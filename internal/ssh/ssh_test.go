@@ -1,0 +1,299 @@
+package ssh_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"routehelm/internal/config"
+	"routehelm/internal/ssh"
+	"routehelm/internal/store"
+	"routehelm/internal/testfixtures/sshserver"
+	"routehelm/internal/vault"
+)
+
+func setupSSHTestEnv(t *testing.T) (*sshserver.Server, *store.Store, *vault.Vault, *ssh.Manager) {
+	t.Helper()
+	ctx := context.Background()
+	srv, err := sshserver.NewServer(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "routehelm.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	v, err := vault.OpenWithKey(st.DB(), []byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatalf("OpenWithKey: %v", err)
+	}
+	cfgMgr, err := config.NewManager(filepath.Join(dir, "settings.json"))
+	if err != nil {
+		t.Fatalf("config.NewManager: %v", err)
+	}
+
+	pwMeta, err := v.Store(ctx, vault.ScopeSSH, "JP Password", vault.KindSSHPassword, vault.SecretPayload{
+		Secret:   sshserver.DefaultTestPassword,
+		Username: "root",
+	})
+	if err != nil {
+		t.Fatalf("Store pw: %v", err)
+	}
+	edMeta, err := v.Store(ctx, vault.ScopeSSH, "SG Ed25519", vault.KindSSHPrivateKey, vault.SecretPayload{
+		Secret:   srv.ClientEd25519PrivateKeyPEM(),
+		Username: "ubuntu",
+	})
+	if err != nil {
+		t.Fatalf("Store ed25519: %v", err)
+	}
+
+	for _, rec := range []store.HostRecord{
+		{ID: "jp-tokyo-01", Name: "JP-Tokyo-01", Host: "127.0.0.1", Port: srv.Port("jp-tokyo-01"), Username: "root", CredRef: pwMeta.Ref},
+		{ID: "sg-bgp-02", Name: "SG-BGP-02", Host: "127.0.0.1", Port: srv.Port("sg-bgp-02"), Username: "ubuntu", CredRef: edMeta.Ref},
+		{ID: "bad-vps-04", Name: "Bad-VPS-04", Host: "127.0.0.1", Port: srv.Port("bad-vps-04"), Username: "root", CredRef: pwMeta.Ref},
+	} {
+		if err := st.UpsertHost(ctx, rec); err != nil {
+			t.Fatalf("UpsertHost %s: %v", rec.ID, err)
+		}
+		_ = v.BindReference(ctx, rec.CredRef, "host", rec.ID, "credRef")
+	}
+
+	mgr := ssh.NewManager(st, v, cfgMgr, nil, nil)
+	t.Cleanup(func() { _ = mgr.CloseAll() })
+	return srv, st, v, mgr
+}
+
+func waitForScrollback(t *testing.T, mgr *ssh.Manager, sessID, substr string) string {
+	t.Helper()
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		sb, err := mgr.GetScrollback(sessID)
+		if err == nil && strings.Contains(sb, substr) {
+			return sb
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	sb, _ := mgr.GetScrollback(sessID)
+	t.Fatalf("timed out waiting for %q in scrollback:\n%s", substr, sb)
+	return ""
+}
+
+func TestPTYKeepAliveSwitchResizeCtrlCAndScrub(t *testing.T) {
+	ctx := context.Background()
+	srv, _, _, mgr := setupSSHTestEnv(t)
+
+	// 1. Open PTY on jp-tokyo-01, change dir & export env var
+	s1, err := mgr.OpenOrAttachPTY(ctx, "jp-tokyo-01", 100, 30)
+	if err != nil {
+		t.Fatalf("OpenOrAttachPTY jp: %v", err)
+	}
+	if s1.Reused {
+		t.Fatalf("expected initial session Reused=false")
+	}
+	if err := mgr.SendInput(s1.SessionID, "cd /etc/sing-box && export RH_KEEP=alive_123\n"); err != nil {
+		t.Fatalf("SendInput: %v", err)
+	}
+	waitForScrollback(t, mgr, s1.SessionID, "/etc/sing-box#")
+
+	// 2. Open SG PTY via Ed25519 key (simulating switching host)
+	s2, err := mgr.OpenOrAttachPTY(ctx, "sg-bgp-02", 90, 24)
+	if err != nil {
+		t.Fatalf("OpenOrAttachPTY sg: %v", err)
+	}
+	if mgr.ActiveSSHSessions() != 2 {
+		t.Fatalf("expected 2 active SSH sessions, got %d", mgr.ActiveSSHSessions())
+	}
+
+	// 3. Re-attach to jp-tokyo-01 -> reused=true, CWD & env intact!
+	reattached, err := mgr.OpenOrAttachPTY(ctx, "jp-tokyo-01", 100, 30)
+	if err != nil {
+		t.Fatalf("re-attach jp: %v", err)
+	}
+	if !reattached.Reused || reattached.SessionID != s1.SessionID {
+		t.Fatalf("expected reused session %s, got %+v", s1.SessionID, reattached)
+	}
+	_ = mgr.SendInput(s1.SessionID, "pwd && echo $RH_KEEP\n")
+	sb := waitForScrollback(t, mgr, s1.SessionID, "alive_123")
+	if !strings.Contains(sb, "/etc/sing-box") {
+		t.Fatalf("expected preserved CWD /etc/sing-box, got:\n%s", sb)
+	}
+
+	// 4. ResizePTY reflected in stty size
+	if err := mgr.ResizePTY(s1.SessionID, 72, 22); err != nil {
+		t.Fatalf("ResizePTY: %v", err)
+	}
+	_ = mgr.SendInput(s1.SessionID, "stty size\n")
+	waitForScrollback(t, mgr, s1.SessionID, "22 72")
+
+	// 5. Streaming command interrupted by Ctrl+C (\x03)
+	_ = mgr.SendInput(s1.SessionID, "stream\n")
+	waitForScrollback(t, mgr, s1.SessionID, "streaming tick")
+	_ = mgr.SendInput(s1.SessionID, "\x03")
+	waitForScrollback(t, mgr, s1.SessionID, "^C")
+
+	// 6. Secret scrubbing for Agent excerpt
+	srv.SetJournalErrors("jp-tokyo-01", true)
+	_ = mgr.SendInput(s1.SessionID, "journalctl -u sing-box -n 30\n")
+	raw := waitForScrollback(t, mgr, s1.SessionID, "TLS handshake timeout")
+	scrubbed := mgr.ScrubForAgent(raw)
+	if strings.Contains(scrubbed, "sk-test-secret-TOKEN12345") || strings.Contains(scrubbed, sshserver.DefaultTestPassword) {
+		t.Fatalf("ScrubForAgent leaked secret:\n%s", scrubbed)
+	}
+
+	// 7. ForceAuthFail isolates bad-vps-04 without affecting jp-tokyo-01
+	srv.ForceAuthFail("bad-vps-04", true)
+	if _, err := mgr.OpenOrAttachPTY(ctx, "bad-vps-04", 80, 24); !errors.Is(err, ssh.ErrAuthFailed) {
+		t.Fatalf("expected ErrAuthFailed on bad-vps-04, got %v", err)
+	}
+	if err := mgr.CloseSession(s2.SessionID); err != nil {
+		t.Fatalf("CloseSession: %v", err)
+	}
+	if mgr.ActiveSSHSessions() != 1 {
+		t.Fatalf("expected 1 active session left, got %d", mgr.ActiveSSHSessions())
+	}
+}
+
+func TestSFTPBakRollbackTraversalBinaryLargeAndDropCleanup(t *testing.T) {
+	ctx := context.Background()
+	srv, st, _, mgr := setupSSHTestEnv(t)
+
+	// 1. Path traversal & backslash rejected
+	for _, bad := range []string{"../../../../etc/shadow", `..\..\win.ini`, "relative/path", "/etc/\x00bad"} {
+		if _, err := ssh.CleanRemotePath(bad); !errors.Is(err, ssh.ErrInvalidPath) {
+			t.Fatalf("expected ErrInvalidPath for %q, got %v", bad, err)
+		}
+	}
+
+	// 2. ListDir & ReadTextPreview (text vs binary)
+	entries, err := mgr.ListDir(ctx, "jp-tokyo-01", "/etc/sing-box")
+	if err != nil || len(entries) < 2 {
+		t.Fatalf("ListDir failed: len=%d err=%v", len(entries), err)
+	}
+	binPrev, err := mgr.ReadTextPreview(ctx, "jp-tokyo-01", "/etc/sing-box/ruleset-cn.srs", 0)
+	if err != nil || !binPrev.IsBinary {
+		t.Fatalf("expected IsBinary=true for .srs, got %+v err=%v", binPrev, err)
+	}
+
+	// 3. SaveTextFile with .bak backup creates exact V1 .bak
+	origPrev, err := mgr.ReadTextPreview(ctx, "jp-tokyo-01", "/etc/sing-box/config.json", 0)
+	if err != nil || origPrev.IsBinary {
+		t.Fatalf("ReadTextPreview config.json: %+v %v", origPrev, err)
+	}
+	updated := strings.ReplaceAll(origPrev.Content, `"info"`, `"debug"`)
+	res, err := mgr.SaveTextFile(ctx, "jp-tokyo-01", "/etc/sing-box/config.json", updated, true)
+	if err != nil || res.BackupPath != "/etc/sing-box/config.json.bak" {
+		t.Fatalf("SaveTextFile failed: %+v err=%v", res, err)
+	}
+	bakBytes, _ := os.ReadFile(filepath.Join(srv.FSRoot("jp-tokyo-01"), "etc", "sing-box", "config.json.bak"))
+	if string(bakBytes) != origPrev.Content {
+		t.Fatalf(".bak content mismatch: got %q want %q", string(bakBytes), origPrev.Content)
+	}
+	mutated, _ := st.HasHostMutated(ctx, "jp-tokyo-01")
+	if !mutated {
+		t.Fatalf("expected host marked mutated after SFTP save")
+	}
+
+	// 4. Permission denied on /readonly/locked.conf leaves ZERO .bak
+	if _, err := mgr.SaveTextFile(ctx, "jp-tokyo-01", "/readonly/locked.conf", "hacked", true); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("expected os.ErrPermission on /readonly/locked.conf, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(srv.FSRoot("jp-tokyo-01"), "readonly", "locked.conf.bak")); !os.IsNotExist(err) {
+		t.Fatalf("corrupt .bak left in /readonly/!")
+	}
+
+	// 5. 0-byte & 5MB Upload + DownloadToFile SHA-256 verification
+	if err := mgr.UploadBytes(ctx, "jp-tokyo-01", "/tmp/empty.txt", nil); err != nil {
+		t.Fatalf("0-byte upload failed: %v", err)
+	}
+	bigBlob := bytes.Repeat([]byte("ROUTEHELM-5MB-DATA-"), 270000) // ~5.1MB
+	sumWant := sha256.Sum256(bigBlob)
+	if err := mgr.UploadBytes(ctx, "jp-tokyo-01", "/tmp/blob.bin", bigBlob); err != nil {
+		t.Fatalf("5MB upload failed: %v", err)
+	}
+	dest := filepath.Join(t.TempDir(), "downloaded.bin")
+	if err := mgr.DownloadToFile(ctx, "jp-tokyo-01", "/tmp/blob.bin", dest, nil); err != nil {
+		t.Fatalf("DownloadToFile failed: %v", err)
+	}
+	gotBlob, _ := os.ReadFile(dest)
+	if sha256.Sum256(gotBlob) != sumWant {
+		t.Fatalf("downloaded SHA-256 mismatch")
+	}
+
+	// 6. Canceled download cleans up .part file
+	dropDest := filepath.Join(t.TempDir(), "aborted.bin")
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	_ = mgr.DownloadToFile(cctx, "jp-tokyo-01", "/tmp/blob.bin", dropDest, nil)
+	if _, err := os.Stat(dropDest + ".part"); !os.IsNotExist(err) {
+		t.Fatalf(".part file was not cleaned up on canceled download")
+	}
+
+	// 7. Active mid-transfer stream drop cleans up .part file after bytes were written
+	midDest := filepath.Join(t.TempDir(), "mid-drop.bin")
+	midCtx, midCancel := context.WithCancel(ctx)
+	sawPartOnDisk := false
+	err = mgr.DownloadToFile(midCtx, "jp-tokyo-01", "/tmp/blob.bin", midDest, func(done, _ int64) {
+		if done > 0 && !sawPartOnDisk {
+			if _, serr := os.Stat(midDest + ".part"); serr == nil {
+				sawPartOnDisk = true
+			}
+			midCancel()
+		}
+	})
+	if err == nil {
+		t.Fatalf("expected mid-transfer cancel to return error")
+	}
+	if !sawPartOnDisk {
+		t.Fatalf("expected .part file to exist mid-transfer before cancel")
+	}
+	if _, err := os.Stat(midDest + ".part"); !os.IsNotExist(err) {
+		t.Fatalf(".part file was not cleaned up after mid-transfer abort")
+	}
+	if _, err := os.Stat(midDest); !os.IsNotExist(err) {
+		t.Fatalf("final dest file should not exist after mid-transfer abort")
+	}
+}
+
+func TestConcurrentOpenOrAttachPTYDeduplicatesSession(t *testing.T) {
+	ctx := context.Background()
+	_, _, _, mgr := setupSSHTestEnv(t)
+
+	var wg sync.WaitGroup
+	snaps := make([]ssh.SessionSnapshot, 4)
+	errs := make([]error, 4)
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			snaps[idx], errs[idx] = mgr.OpenOrAttachPTY(ctx, "jp-tokyo-01", 100, 30)
+		}(i)
+	}
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("goroutine %d OpenOrAttachPTY failed: %v", i, err)
+		}
+	}
+	wantID := snaps[0].SessionID
+	for i, s := range snaps {
+		if s.SessionID != wantID {
+			t.Fatalf("expected single deduplicated session ID %s, goroutine %d got %s", wantID, i, s.SessionID)
+		}
+	}
+	if got := mgr.ActiveSSHSessions(); got != 1 {
+		t.Fatalf("expected exactly 1 active SSH session after concurrent attach, got %d", got)
+	}
+}

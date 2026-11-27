@@ -300,11 +300,11 @@
         "F_SHELL_FRAME",
         "F_VAULT_STORE"
       ],
-      "plan": "later",
-      "verify_cmd": "go test ./internal/hosts/... && npm --prefix frontend test",
-      "feat_hash": "eb0ec335f6684c08",
+      "plan": "active",
+      "verify_cmd": "go test ./internal/store/... ./internal/app/... && npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
+      "feat_hash": "6348e88ddbebe084",
       "created_at": "2026-11-27T20:53:25.324Z",
-      "updated_at": "2026-11-27T20:53:25.324Z"
+      "updated_at": "2026-11-27T22:31:43.477Z"
     },
     {
       "id": "F_SETTINGS_SCHEMA",
@@ -343,11 +343,11 @@
       "deps": [
         "F_HOST_TREE_IMPORT"
       ],
-      "plan": "later",
-      "verify_cmd": "go test ./internal/hosts/...",
-      "feat_hash": "d24f03e2d78d749b",
+      "plan": "active",
+      "verify_cmd": "go test ./internal/probe/... ./internal/store/... ./internal/app/...",
+      "feat_hash": "48f29829d810133a",
       "created_at": "2026-11-27T20:53:25.325Z",
-      "updated_at": "2026-11-27T20:53:25.325Z"
+      "updated_at": "2026-11-27T22:31:43.482Z"
     },
     {
       "id": "F_HOST_SSH_PTY",
@@ -357,11 +357,11 @@
       "deps": [
         "F_HOST_TREE_IMPORT"
       ],
-      "plan": "later",
-      "verify_cmd": "go test ./internal/ssh/...",
-      "feat_hash": "27a6a741f58edf96",
+      "plan": "active",
+      "verify_cmd": "go test ./internal/ssh/... ./internal/testfixtures/sshserver/... ./internal/app/...",
+      "feat_hash": "853f527beb30eb9a",
       "created_at": "2026-11-27T20:53:25.325Z",
-      "updated_at": "2026-11-27T20:53:25.325Z"
+      "updated_at": "2026-11-27T22:31:43.483Z"
     },
     {
       "id": "F_AGENT_CAPABILITIES",
@@ -414,11 +414,11 @@
       "deps": [
         "F_HOST_TREE_IMPORT"
       ],
-      "plan": "later",
-      "verify_cmd": "go test ./internal/sftp/...",
-      "feat_hash": "f24bc132c9ddef99",
+      "plan": "active",
+      "verify_cmd": "go test ./internal/ssh/... ./internal/store/... ./internal/testfixtures/sshserver/...",
+      "feat_hash": "d306d3f1cf8195ef",
       "created_at": "2026-11-27T20:53:25.326Z",
-      "updated_at": "2026-11-27T20:53:25.326Z"
+      "updated_at": "2026-11-27T22:31:43.483Z"
     },
     {
       "id": "F_AGENT_DRAWER_HITL",
@@ -661,6 +661,89 @@
       "is_terminal": true,
       "created_at": "2026-11-27T20:53:25.332Z",
       "updated_at": "2026-11-27T20:53:25.332Z"
+    },
+    {
+      "id": "FL_HOST_1",
+      "scene": "主机SSH与SFTP生命周期",
+      "from_state": "未连接",
+      "to_state": "已入库并保活PTY",
+      "trigger_event": "新增主机写入 Vault 并建立真实 SSH PTY 会话",
+      "features": [
+        "F_HOST_OVERVIEW",
+        "F_HOST_SSH_PTY",
+        "F_HOST_TREE_IMPORT"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-11-27T22:31:43.484Z",
+      "updated_at": "2026-11-27T22:31:43.484Z"
+    },
+    {
+      "id": "FL_HOST_2",
+      "scene": "主机SSH与SFTP生命周期",
+      "from_state": "已入库并保活PTY",
+      "to_state": "切机后台保活",
+      "trigger_event": "在左侧 VPS 树切换选中其他主机",
+      "features": [
+        "F_HOST_SSH_PTY",
+        "F_HOST_TREE_IMPORT"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-11-27T22:31:43.485Z",
+      "updated_at": "2026-11-27T22:31:43.485Z"
+    },
+    {
+      "id": "FL_HOST_3",
+      "scene": "主机SSH与SFTP生命周期",
+      "from_state": "切机后台保活",
+      "to_state": "已入库并保活PTY",
+      "trigger_event": "切回原主机恢复缓冲并继续交互",
+      "features": [
+        "F_HOST_SFTP_LOGS",
+        "F_HOST_SSH_PTY"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-11-27T22:31:43.485Z",
+      "updated_at": "2026-11-27T22:31:43.485Z"
+    },
+    {
+      "id": "FL_HOST_4",
+      "scene": "主机SSH与SFTP生命周期",
+      "from_state": "已入库并保活PTY",
+      "to_state": "SFTP安全写入",
+      "trigger_event": "确认 .bak 备份后通过 SFTP 保存或上传文件",
+      "features": [
+        "F_HOST_SFTP_LOGS"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-11-27T22:31:43.485Z",
+      "updated_at": "2026-11-27T22:31:43.485Z"
+    },
+    {
+      "id": "FL_HOST_5",
+      "scene": "主机SSH与SFTP生命周期",
+      "from_state": "SFTP安全写入",
+      "to_state": "已入库并保活PTY",
+      "trigger_event": "写入完成记录脱敏日志并保持会话存活",
+      "features": [
+        "F_HOST_SFTP_LOGS"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-11-27T22:31:43.485Z",
+      "updated_at": "2026-11-27T22:31:43.485Z"
+    },
+    {
+      "id": "FL_HOST_6",
+      "scene": "主机SSH与SFTP生命周期",
+      "from_state": "已入库并保活PTY",
+      "to_state": "已断开清理",
+      "trigger_event": "主动断开会话或退出前清理活跃连接",
+      "features": [
+        "F_HOST_SFTP_LOGS",
+        "F_HOST_SSH_PTY"
+      ],
+      "is_terminal": true,
+      "created_at": "2026-11-27T22:31:43.485Z",
+      "updated_at": "2026-11-27T22:31:43.485Z"
     }
   ],
   "questions": [

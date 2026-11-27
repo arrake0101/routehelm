@@ -9,10 +9,16 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"os"
+	"path"
 	"strings"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"routehelm/internal/config"
+	"routehelm/internal/ssh"
+	"routehelm/internal/store"
 	"routehelm/internal/vault"
 )
 
@@ -90,7 +96,7 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 			return
 		}
 		methodName := strings.TrimPrefix(r.URL.Path, "/api/rpc/")
-		body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+		body, err := io.ReadAll(io.LimitReader(r.Body, 16<<20))
 		if err != nil {
 			writeRPCError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
 			return
@@ -101,6 +107,148 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, rpcResponse{Result: res})
+	})
+
+	mux.HandleFunc("/api/ws/ssh/", func(w http.ResponseWriter, r *http.Request) {
+		sessionID := strings.TrimPrefix(r.URL.Path, "/api/ws/ssh/")
+		if sessionID == "" {
+			sessionID = r.URL.Query().Get("sessionId")
+		}
+		if sessionID == "" {
+			http.Error(w, "missing sessionId", http.StatusBadRequest)
+			return
+		}
+		ch, unsub, err := deps.SSH.SubscribeSession(sessionID)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		defer unsub()
+
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+
+		ctx := r.Context()
+		if r.URL.Query().Get("scrollback") == "1" {
+			if sb, hid, seq, sberr := deps.SSH.GetScrollbackWithSeq(sessionID); sberr == nil && sb != "" {
+				payload, _ := json.Marshal(ssh.StreamChunk{
+					Type:      "data",
+					SessionID: sessionID,
+					HostID:    hid,
+					Data:      sb,
+					Seq:       seq,
+				})
+				_ = conn.Write(ctx, websocket.MessageText, payload)
+			}
+		}
+
+		go func() {
+			for {
+				_, raw, rerr := conn.Read(ctx)
+				if rerr != nil {
+					return
+				}
+				var msg struct {
+					Type string `json:"type"`
+					Data string `json:"data"`
+					Cols int    `json:"cols"`
+					Rows int    `json:"rows"`
+				}
+				if err := json.Unmarshal(raw, &msg); err != nil {
+					continue
+				}
+				switch msg.Type {
+				case "input":
+					_ = deps.SSH.SendInput(sessionID, msg.Data)
+				case "resize":
+					_ = deps.SSH.ResizePTY(sessionID, msg.Cols, msg.Rows)
+				}
+			}
+		}()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case chunk, ok := <-ch:
+				if !ok {
+					_ = conn.Close(websocket.StatusNormalClosure, "session closed")
+					return
+				}
+				payload, _ := json.Marshal(chunk)
+				if werr := conn.Write(ctx, websocket.MessageText, payload); werr != nil {
+					return
+				}
+			}
+		}
+	})
+
+	mux.HandleFunc("/api/sftp/upload", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST", nil)
+			return
+		}
+		hostID := strings.TrimSpace(r.URL.Query().Get("hostId"))
+		remotePath := strings.TrimSpace(r.URL.Query().Get("path"))
+		if hostID == "" || remotePath == "" {
+			writeRPCError(w, http.StatusBadRequest, "bad_request", "hostId and path are required", nil)
+			return
+		}
+		var (
+			reader io.Reader = r.Body
+			size             = r.ContentLength
+		)
+		if strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
+			if err := r.ParseMultipartForm(64 << 20); err != nil {
+				writeRPCError(w, http.StatusBadRequest, "bad_multipart", err.Error(), nil)
+				return
+			}
+			file, hdr, err := r.FormFile("file")
+			if err != nil {
+				writeRPCError(w, http.StatusBadRequest, "missing_file", err.Error(), nil)
+				return
+			}
+			defer file.Close()
+			reader = file
+			size = hdr.Size
+		}
+		if err := deps.SSH.Upload(r.Context(), hostID, remotePath, reader, size, nil); err != nil {
+			_, code, rErr := wrapRes(nil, err)
+			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
+			return
+		}
+		writeJSON(w, http.StatusOK, rpcResponse{Result: map[string]bool{"ok": true}})
+	})
+
+	mux.HandleFunc("/api/sftp/download", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET", nil)
+			return
+		}
+		hostID := strings.TrimSpace(r.URL.Query().Get("hostId"))
+		remotePath := strings.TrimSpace(r.URL.Query().Get("path"))
+		if hostID == "" || remotePath == "" {
+			writeRPCError(w, http.StatusBadRequest, "bad_request", "hostId and path are required", nil)
+			return
+		}
+		data, err := deps.SSH.DownloadBytes(r.Context(), hostID, remotePath)
+		if err != nil {
+			_, code, rErr := wrapRes(nil, err)
+			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
+			return
+		}
+		name := path.Base(remotePath)
+		if name == "" || name == "/" || name == "." {
+			name = "download.bin"
+		}
+		safeName := strings.NewReplacer(`"`, "", "\r", "", "\n", "").Replace(name)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, safeName))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
 	})
 
 	if assets != nil {
@@ -418,6 +566,234 @@ func dispatchRPC(deps *Deps, name string, raw []byte) (any, int, *rpcError) {
 		}
 		return deps.LogSvc.PublishClientAudit(in.Category, in.Level, in.Source, in.Message), http.StatusOK, nil
 
+	// HostService
+	case "HostService.ListHosts":
+		res, err := deps.HostSvc.ListHosts()
+		return wrapRes(res, err)
+	case "HostService.GetHost":
+		var in struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal([]byte(trimmed), &in)
+		res, err := deps.HostSvc.GetHost(in.ID)
+		return wrapRes(res, err)
+	case "HostService.ParseMerchantEmail":
+		var in struct {
+			Raw string `json:"raw"`
+		}
+		_ = json.Unmarshal([]byte(trimmed), &in)
+		return deps.HostSvc.ParseMerchantEmail(in.Raw), http.StatusOK, nil
+	case "HostService.AddHost":
+		var in AddHostInput
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.HostSvc.AddHost(in)
+		return wrapRes(res, err)
+	case "HostService.UpdateHost":
+		var in UpdateHostInput
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.HostSvc.UpdateHost(in)
+		return wrapRes(res, err)
+	case "HostService.DeleteHost":
+		var in struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		err := deps.HostSvc.DeleteHost(in.ID)
+		return wrapRes(map[string]bool{"ok": err == nil}, err)
+	case "HostService.ProbeHost":
+		var in struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.HostSvc.ProbeHost(in.ID)
+		if err != nil && res.HostID != "" && res.Stale {
+			return res, http.StatusOK, nil
+		}
+		return wrapRes(res, err)
+	case "HostService.BuildRefundEvidence":
+		var in struct {
+			HostID         string `json:"hostId"`
+			LocaleOverride string `json:"localeOverride"`
+			Reason         string `json:"reason"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.HostSvc.BuildRefundEvidence(in.HostID, in.LocaleOverride, in.Reason)
+		return wrapRes(res, err)
+	case "HostService.ListHostLogs":
+		var in struct {
+			HostID string `json:"hostId"`
+			Limit  int    `json:"limit"`
+		}
+		_ = json.Unmarshal([]byte(trimmed), &in)
+		res, err := deps.HostSvc.ListHostLogs(in.HostID, in.Limit)
+		return wrapRes(res, err)
+	case "HostService.ListHostWorkflowRuns":
+		var in struct {
+			HostID string `json:"hostId"`
+			Limit  int    `json:"limit"`
+		}
+		_ = json.Unmarshal([]byte(trimmed), &in)
+		res, err := deps.HostSvc.ListHostWorkflowRuns(in.HostID, in.Limit)
+		return wrapRes(res, err)
+
+	// SSHService
+	case "SSHService.OpenOrAttachPTY":
+		var in struct {
+			HostID string `json:"hostId"`
+			Cols   int    `json:"cols"`
+			Rows   int    `json:"rows"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.SSHSvc.OpenOrAttachPTY(in.HostID, in.Cols, in.Rows)
+		return wrapRes(res, err)
+	case "SSHService.SendInput":
+		var in struct {
+			SessionID string `json:"sessionId"`
+			Data      string `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		err := deps.SSHSvc.SendInput(in.SessionID, in.Data)
+		return wrapRes(map[string]bool{"ok": err == nil}, err)
+	case "SSHService.ResizePTY":
+		var in struct {
+			SessionID string `json:"sessionId"`
+			Cols      int    `json:"cols"`
+			Rows      int    `json:"rows"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		err := deps.SSHSvc.ResizePTY(in.SessionID, in.Cols, in.Rows)
+		return wrapRes(map[string]bool{"ok": err == nil}, err)
+	case "SSHService.CloseSession":
+		var in struct {
+			SessionID string `json:"sessionId"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		err := deps.SSHSvc.CloseSession(in.SessionID)
+		return wrapRes(map[string]bool{"ok": err == nil}, err)
+	case "SSHService.ListActiveSessions":
+		return deps.SSHSvc.ListActiveSessions(), http.StatusOK, nil
+	case "SSHService.PrepareAgentDiagnostic":
+		var in struct {
+			HostID  string `json:"hostId"`
+			Excerpt string `json:"excerpt"`
+		}
+		_ = json.Unmarshal([]byte(trimmed), &in)
+		return deps.SSHSvc.PrepareAgentDiagnostic(in.HostID, in.Excerpt), http.StatusOK, nil
+
+	// SFTPService
+	case "SFTPService.ListDir":
+		var in struct {
+			HostID    string `json:"hostId"`
+			RemoteDir string `json:"remoteDir"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.SFTPSvc.ListDir(in.HostID, in.RemoteDir)
+		return wrapRes(res, err)
+	case "SFTPService.Stat":
+		var in struct {
+			HostID     string `json:"hostId"`
+			RemotePath string `json:"remotePath"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.SFTPSvc.Stat(in.HostID, in.RemotePath)
+		return wrapRes(res, err)
+	case "SFTPService.ReadTextPreview":
+		var in struct {
+			HostID     string `json:"hostId"`
+			RemotePath string `json:"remotePath"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.SFTPSvc.ReadTextPreview(in.HostID, in.RemotePath)
+		return wrapRes(res, err)
+	case "SFTPService.SaveTextFile":
+		var in struct {
+			HostID       string `json:"hostId"`
+			RemotePath   string `json:"remotePath"`
+			Content      string `json:"content"`
+			CreateBackup bool   `json:"createBackup"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.SFTPSvc.SaveTextFile(in.HostID, in.RemotePath, in.Content, in.CreateBackup)
+		return wrapRes(res, err)
+	case "SFTPService.UploadBase64":
+		var in struct {
+			HostID     string `json:"hostId"`
+			RemotePath string `json:"remotePath"`
+			Base64Data string `json:"base64Data"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		err := deps.SFTPSvc.UploadBase64(in.HostID, in.RemotePath, in.Base64Data)
+		return wrapRes(map[string]bool{"ok": err == nil}, err)
+	case "SFTPService.DownloadBase64":
+		var in struct {
+			HostID     string `json:"hostId"`
+			RemotePath string `json:"remotePath"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.SFTPSvc.DownloadBase64(in.HostID, in.RemotePath)
+		return wrapRes(res, err)
+	case "SFTPService.Mkdir":
+		var in struct {
+			HostID    string `json:"hostId"`
+			RemoteDir string `json:"remoteDir"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		err := deps.SFTPSvc.Mkdir(in.HostID, in.RemoteDir)
+		return wrapRes(map[string]bool{"ok": err == nil}, err)
+	case "SFTPService.Remove":
+		var in struct {
+			HostID     string `json:"hostId"`
+			RemotePath string `json:"remotePath"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		err := deps.SFTPSvc.Remove(in.HostID, in.RemotePath)
+		return wrapRes(map[string]bool{"ok": err == nil}, err)
+	case "SFTPService.Rename":
+		var in struct {
+			HostID  string `json:"hostId"`
+			OldPath string `json:"oldPath"`
+			NewPath string `json:"newPath"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		err := deps.SFTPSvc.Rename(in.HostID, in.OldPath, in.NewPath)
+		return wrapRes(map[string]bool{"ok": err == nil}, err)
+
 	default:
 		return nil, http.StatusNotFound, &rpcError{Code: "unknown_method", Message: "unknown rpc method: " + name}
 	}
@@ -431,13 +807,25 @@ func wrapRes(res any, err error) (any, int, *rpcError) {
 	if errors.As(err, &ve) {
 		return nil, http.StatusBadRequest, &rpcError{Code: ve.Code, Message: ve.Error(), Details: ve}
 	}
+	if errors.Is(err, ErrInvalidHost) || errors.Is(err, ssh.ErrInvalidPath) {
+		return nil, http.StatusBadRequest, &rpcError{Code: "invalid_request", Message: err.Error()}
+	}
+	if errors.Is(err, ErrDuplicateHost) {
+		return nil, http.StatusConflict, &rpcError{Code: "duplicate_host", Message: err.Error()}
+	}
+	if errors.Is(err, ssh.ErrAuthFailed) {
+		return nil, http.StatusUnauthorized, &rpcError{Code: "ssh_auth_failed", Message: err.Error()}
+	}
+	if errors.Is(err, os.ErrPermission) {
+		return nil, http.StatusForbidden, &rpcError{Code: "permission_denied", Message: err.Error()}
+	}
 	if errors.Is(err, config.ErrInvalidToken) {
 		return nil, http.StatusBadRequest, &rpcError{Code: "invalid_token", Message: err.Error()}
 	}
 	if errors.Is(err, config.ErrNothingUndo) {
 		return nil, http.StatusBadRequest, &rpcError{Code: "nothing_to_undo", Message: err.Error()}
 	}
-	if errors.Is(err, vault.ErrCredentialNotFound) {
+	if errors.Is(err, vault.ErrCredentialNotFound) || errors.Is(err, store.ErrHostNotFound) || errors.Is(err, ssh.ErrSessionNotFound) {
 		return nil, http.StatusNotFound, &rpcError{Code: "not_found", Message: err.Error()}
 	}
 	return nil, http.StatusInternalServerError, &rpcError{Code: "internal_error", Message: err.Error()}

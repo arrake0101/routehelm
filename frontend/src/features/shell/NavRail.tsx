@@ -14,6 +14,13 @@ import { translate } from '@/lib/i18n';
 
 export type ActiveRoute = 'hosts' | 'workflows' | 'settings';
 
+export interface ActiveSessionItem {
+  sessionId: string;
+  hostId: string;
+  hostName: string;
+  kind: 'SSH' | 'SFTP' | 'CRON' | string;
+}
+
 export interface NavRailProps {
   expanded: boolean;
   activeRoute: ActiveRoute;
@@ -21,7 +28,9 @@ export interface NavRailProps {
   effectiveMode: 'light' | 'dark';
   locale: string;
   hasUpdateNotice?: boolean;
+  activeSessions?: ActiveSessionItem[];
   onSelectRoute: (route: ActiveRoute) => void;
+  onSelectSession?: (session: ActiveSessionItem) => void;
   onOpenPalette: () => void;
   onToggleAgentDrawer: () => void;
   onToggleTheme: () => void;
@@ -87,7 +96,9 @@ export function NavRail({
   effectiveMode,
   locale,
   hasUpdateNotice = false,
+  activeSessions = [],
   onSelectRoute,
+  onSelectSession,
   onOpenPalette,
   onToggleAgentDrawer,
   onToggleTheme,
@@ -133,28 +144,34 @@ export function NavRail({
           testId="rail-workflows"
         />
 
-        {expanded && (
+        {expanded && activeSessions.length > 0 && (
           <>
             <div className="rh-rail-section-label">{t('core.shell.rail.activeSessions')}</div>
-            <div className="rh-rail-sessions flex flex-col gap-0.5">
-              <button
-                type="button"
-                className="rh-rail-session"
-                aria-label="Session jp-tokyo-01 SSH"
-                onClick={() => onSelectRoute('hosts')}
-              >
-                <span className="mono truncate">jp-tokyo-01</span>
-                <span className="mono text-[10.5px] text-[var(--rh-success)]">SSH</span>
-              </button>
-              <button
-                type="button"
-                className="rh-rail-session"
-                aria-label="Session hourly-patrol Cron"
-                onClick={() => onSelectRoute('workflows')}
-              >
-                <span className="mono truncate">hourly-patrol</span>
-                <span className="mono text-[10.5px] text-[var(--rh-brand-text)]">CRON</span>
-              </button>
+            <div className="rh-rail-sessions flex max-h-[160px] flex-col gap-0.5 overflow-y-auto">
+              {activeSessions.map((sess) => (
+                <button
+                  key={sess.sessionId}
+                  type="button"
+                  className="rh-rail-session"
+                  aria-label={`Session ${sess.hostName} ${sess.kind}`}
+                  data-testid={`rail-session-${sess.hostId}`}
+                  onClick={() => {
+                    if (onSelectSession) onSelectSession(sess);
+                    else onSelectRoute(sess.kind === 'CRON' ? 'workflows' : 'hosts');
+                  }}
+                >
+                  <span className="truncate">{sess.hostName}</span>
+                  <span
+                    className={`mono text-[10.5px] ${
+                      sess.kind === 'CRON'
+                        ? 'text-[var(--rh-brand-text)]'
+                        : 'text-[var(--rh-success)]'
+                    }`}
+                  >
+                    {sess.kind}
+                  </span>
+                </button>
+              ))}
             </div>
           </>
         )}

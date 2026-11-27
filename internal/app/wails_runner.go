@@ -14,6 +14,11 @@ func init() {
 	application.RegisterEvent[any]("vault:updated")
 	application.RegisterEvent[any]("i18n:updated")
 	application.RegisterEvent[any]("shell:updated")
+	application.RegisterEvent[any]("vps:updated")
+	application.RegisterEvent[any]("ssh:data")
+	application.RegisterEvent[any]("ssh:state")
+	application.RegisterEvent[any]("sftp:progress")
+	application.RegisterEvent[any]("probe:updated")
 }
 
 func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
@@ -26,6 +31,9 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 			application.NewService(deps.VaultSvc),
 			application.NewService(deps.I18nSvc),
 			application.NewService(deps.LogSvc),
+			application.NewService(deps.HostSvc),
+			application.NewService(deps.SSHSvc),
+			application.NewService(deps.SFTPSvc),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),

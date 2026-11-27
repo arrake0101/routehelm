@@ -123,11 +123,31 @@ func ImportLegacyReadOnly(ctx context.Context, legacyDBPath, legacyDPAPIPath str
 	}
 
 	if hasTable(ctx, legDB, "vps_assets") {
-		rows, err := legDB.QueryContext(ctx, `
+		cols := tableColumns(ctx, legDB, "vps_assets")
+		qualExpr := "''"
+		if cols["qualification_report"] {
+			qualExpr = "COALESCE(qualification_report, '')"
+		}
+		netModeExpr := "'public_ip'"
+		if cols["network_mode"] {
+			netModeExpr = "COALESCE(network_mode, 'public_ip')"
+		}
+		portRangeExpr := "''"
+		if cols["port_range"] {
+			portRangeExpr = "COALESCE(port_range, '')"
+		}
+		internalIPExpr := "''"
+		if cols["internal_ip"] {
+			internalIPExpr = "COALESCE(internal_ip, '')"
+		}
+
+		query := fmt.Sprintf(`
 SELECT id, name, host, port, username, auth_cred_ref, host_key_fp, provider, region,
        line_tags, role, monthly_bw_gb, used_bw_gb, expire_date, status, last_latency_ms,
-       system_snapshot, notes
-FROM vps_assets`)
+       system_snapshot, notes, %s, %s, %s, %s
+FROM vps_assets`, qualExpr, netModeExpr, portRangeExpr, internalIPExpr)
+
+		rows, err := legDB.QueryContext(ctx, query)
 		if err != nil {
 			return report, fmt.Errorf("query legacy vps_assets: %w", err)
 		}
@@ -136,14 +156,15 @@ FROM vps_assets`)
 				idNull, nameNull, hostNull, usernameNull, authCredRefNull sql.NullString
 				hostKeyFPNull, providerNull, regionNull, lineTagsNull     sql.NullString
 				roleNull, expireDateNull, statusNull, sysSnapNull         sql.NullString
-				notesNull                                                 sql.NullString
+				notesNull, qualReportNull, netModeNull, portRangeNull     sql.NullString
+				internalIPNull                                            sql.NullString
 				portNull, lastLatencyMsNull                               sql.NullInt64
 				monthlyBwNull, usedBwNull                                 sql.NullFloat64
 			)
 			if err := rows.Scan(
 				&idNull, &nameNull, &hostNull, &portNull, &usernameNull, &authCredRefNull, &hostKeyFPNull, &providerNull, &regionNull,
 				&lineTagsNull, &roleNull, &monthlyBwNull, &usedBwNull, &expireDateNull, &statusNull, &lastLatencyMsNull,
-				&sysSnapNull, &notesNull,
+				&sysSnapNull, &notesNull, &qualReportNull, &netModeNull, &portRangeNull, &internalIPNull,
 			); err != nil {
 				rows.Close()
 				return report, fmt.Errorf("scan legacy vps_asset: %w", err)
@@ -176,6 +197,11 @@ FROM vps_assets`)
 				Status:      defaultIfEmpty(strings.ToValidUTF8(statusNull.String, "?"), "unknown"),
 				LastRTTMs:   int(lastLatencyMsNull.Int64),
 				FactsJSON:   defaultIfEmpty(strings.ToValidUTF8(sysSnapNull.String, "?"), "{}"),
+				ProbeJSON:   defaultIfEmpty(strings.ToValidUTF8(qualReportNull.String, "?"), "{}"),
+				ZeroWrite:   true,
+				NetworkMode: defaultIfEmpty(strings.ToValidUTF8(netModeNull.String, "?"), "public_ip"),
+				PortRange:   strings.ToValidUTF8(portRangeNull.String, "?"),
+				InternalIP:  strings.ToValidUTF8(internalIPNull.String, "?"),
 				Notes:       strings.ToValidUTF8(notesNull.String, "?"),
 				LegacyID:    strings.ToValidUTF8(id, "?"),
 			}
@@ -184,7 +210,9 @@ FROM vps_assets`)
 				return report, fmt.Errorf("upsert imported host %s: %w", rec.ID, err)
 			}
 			if mappedCred != "" {
-				_ = v.BindReference(ctx, mappedCred, "host", rec.ID, "credRef")
+				if berr := v.BindReference(ctx, mappedCred, "host", rec.ID, "credRef"); berr != nil {
+					report.Warnings = append(report.Warnings, fmt.Sprintf("bind credential %s to host %s: %v", mappedCred, rec.ID, berr))
+				}
 			}
 			report.HostsImported++
 		}
@@ -196,6 +224,29 @@ FROM vps_assets`)
 	}
 
 	return report, nil
+}
+
+func tableColumns(ctx context.Context, db *sql.DB, table string) map[string]bool {
+	out := make(map[string]bool)
+	rows, err := db.QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			ctype     string
+			notnull   int
+			dflt      sql.NullString
+			pk        int
+		)
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err == nil {
+			out[strings.ToLower(strings.TrimSpace(name))] = true
+		}
+	}
+	return out
 }
 
 func hasTable(ctx context.Context, db *sql.DB, table string) bool {

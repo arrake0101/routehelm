@@ -6,32 +6,45 @@ import {
   LogsApi,
   SettingsApi,
   ShellApi,
+  SshApi,
   VaultApi,
+  type ActiveSessionInfo,
   type CredentialMeta,
   type LogEntry,
+  type SshStreamChunk,
 } from '@/lib/bridge';
 import { resolveEffectiveLocale, translate, type LocaleInfo } from '@/lib/i18n';
 import { defaultSettings, type HITLApprovalCard, type Settings } from '@/lib/settings-schema';
 import { applyThemeState, resolveEffectiveMode } from '@/lib/theme';
+import { HostWorkbench, type HostTabId } from '@/features/host/HostWorkbench';
+import {
+  handleSshDataFromWsOrEvent,
+  updateAllTerminalsTheme,
+} from '@/features/host/sshSessionPool';
 import { SettingsWorkspace, type SettingsTabId } from '@/features/settings/SettingsWorkspace';
 import { CommandPalette } from '@/features/shell/CommandPalette';
 import { LiveLogBar } from '@/features/shell/LiveLogBar';
 import { NavRail, type ActiveRoute } from '@/features/shell/NavRail';
 import {
   AgentDrawerShell,
-  HostsWorkbenchPlaceholder,
   WorkflowHubPlaceholder,
 } from '@/features/shell/ShellPlaceholders';
 import { Titlebar } from '@/features/shell/Titlebar';
 
-export function App(): React.ReactElement {
+export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } = {}): React.ReactElement {
   const [savedSettings, setSavedSettings] = useState<Settings>(() => defaultSettings());
   const [settings, setSettings] = useState<Settings>(() => defaultSettings());
   const [dirtyPreview, setDirtyPreview] = useState(false);
   const [catalogVersion, setCatalogVersion] = useState(0);
   const [pendingHitlCard, setPendingHitlCard] = useState<HITLApprovalCard | null>(null);
-  const [activeRoute, setActiveRoute] = useState<ActiveRoute>('settings');
+  const [activeRoute, setActiveRoute] = useState<ActiveRoute>(initialRoute);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('appearance');
+  const [selectedHostId, setSelectedHostId] = useState('');
+  const [checkedHostIds, setCheckedHostIds] = useState<Set<string>>(() => new Set());
+  const [hostTab, setHostTab] = useState<HostTabId>('overview');
+  const [addHostTick, setAddHostTick] = useState(0);
+  const [hostsRefreshTick, setHostsRefreshTick] = useState(0);
+  const [activeSessions, setActiveSessions] = useState<ActiveSessionInfo[]>([]);
   const [railExpanded, setRailExpanded] = useState(false);
   const [logExpanded, setLogExpanded] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -53,7 +66,8 @@ export function App(): React.ReactElement {
 
   useEffect(() => {
     applyThemeState(settings.appearance);
-  }, [settings.appearance]);
+    updateAllTerminalsTheme(effectiveMode, settings.terminal.fontSize);
+  }, [settings.appearance, settings.terminal.fontSize, effectiveMode]);
 
   useEffect(() => {
     const wanted = settings.ui.locale;
@@ -134,6 +148,14 @@ export function App(): React.ReactElement {
         void refreshVault();
       } else if (ev === 'i18n:updated' && Array.isArray(data)) {
         setLocales(data as LocaleInfo[]);
+      } else if (ev === 'ssh:data' && data) {
+        handleSshDataFromWsOrEvent(data as SshStreamChunk, false);
+      } else if (ev === 'ssh:state' && data) {
+        handleSshDataFromWsOrEvent(data as SshStreamChunk, false);
+        void SshApi.listActiveSessions().then(setActiveSessions).catch(() => {});
+        setHostsRefreshTick((v) => v + 1);
+      } else if (ev === 'vps:updated' || ev === 'probe:updated') {
+        setHostsRefreshTick((v) => v + 1);
       }
     });
 
@@ -193,7 +215,17 @@ export function App(): React.ReactElement {
 
   const handlePaletteAction = (action: string) => {
     if (action === 'route:hosts') setActiveRoute('hosts');
-    else if (action === 'route:workflows') setActiveRoute('workflows');
+    else if (action === 'action:add-host') {
+      setActiveRoute('hosts');
+      setAddHostTick((v) => v + 1);
+    } else if (action.startsWith('host:')) {
+      const [, hid, tab] = action.split(':');
+      if (hid) setSelectedHostId(hid);
+      if (tab === 'overview' || tab === 'ssh' || tab === 'sftp' || tab === 'logs') {
+        setHostTab(tab);
+      }
+      setActiveRoute('hosts');
+    } else if (action === 'route:workflows') setActiveRoute('workflows');
     else if (action.startsWith('settings:')) {
       setActiveRoute('settings');
       setSettingsTab(action.split(':')[1] as SettingsTabId);
@@ -233,7 +265,18 @@ export function App(): React.ReactElement {
             agentDrawerOpen={agentOpen}
             effectiveMode={effectiveMode}
             locale={effectiveLocale}
+            activeSessions={activeSessions.map((s) => ({
+              sessionId: s.sessionId,
+              hostId: s.hostId,
+              hostName: s.hostName,
+              kind: s.kind,
+            }))}
             onSelectRoute={setActiveRoute}
+            onSelectSession={(sess) => {
+              setActiveRoute('hosts');
+              setSelectedHostId(sess.hostId);
+              setHostTab(sess.kind === 'SFTP' ? 'sftp' : 'ssh');
+            }}
             onOpenPalette={() => setPaletteOpen(true)}
             onToggleAgentDrawer={() => setAgentOpen((v) => !v)}
             onToggleTheme={() => void handleToggleTheme()}
@@ -242,9 +285,33 @@ export function App(): React.ReactElement {
           <div className="rh-main-col">
             <div className="rh-workspace">
               {activeRoute === 'hosts' && (
-                <HostsWorkbenchPlaceholder
+                <HostWorkbench
                   locale={effectiveLocale}
-                  onOpenSettings={() => setActiveRoute('settings')}
+                  effectiveMode={effectiveMode}
+                  settings={settings}
+                  credentials={credentials}
+                  selectedHostId={selectedHostId}
+                  checkedHostIds={checkedHostIds}
+                  activeTab={hostTab}
+                  addModalRequestTick={addHostTick}
+                  refreshTick={hostsRefreshTick}
+                  onSelectHost={setSelectedHostId}
+                  onCheckedHostIdsChange={setCheckedHostIds}
+                  onChangeTab={setHostTab}
+                  onActiveSessionsChange={setActiveSessions}
+                  onRefreshVault={() => void refreshVault()}
+                  onOpenVaultSettings={() => {
+                    setActiveRoute('settings');
+                    setSettingsTab('vault');
+                  }}
+                  onRunWorkflow={(hostIds) => {
+                    setAgentPromptSeed(`Target hosts for audit workflow: ${hostIds.join(', ')}`);
+                    setActiveRoute('workflows');
+                  }}
+                  onAskAgent={({ prompt }) => {
+                    setAgentPromptSeed(prompt);
+                    setAgentOpen(true);
+                  }}
                 />
               )}
               {activeRoute === 'workflows' && (

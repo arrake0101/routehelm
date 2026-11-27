@@ -19,6 +19,11 @@ export const I18nUpdated = "i18n:updated";
 export const LogsEntry = "logs:entry";
 
 /**
+ * Name of the custom event "probe:updated".
+ */
+export const ProbeUpdated = "probe:updated";
+
+/**
  * Name of the custom event "settings:hitl_required".
  */
 export const SettingsHitlRequired = "settings:hitl_required";
@@ -29,12 +34,32 @@ export const SettingsHitlRequired = "settings:hitl_required";
 export const SettingsUpdated = "settings:updated";
 
 /**
+ * Name of the custom event "sftp:progress".
+ */
+export const SftpProgress = "sftp:progress";
+
+/**
  * Name of the custom event "shell:updated".
  */
 export const ShellUpdated = "shell:updated";
 
 /**
+ * Name of the custom event "ssh:data".
+ */
+export const SshData = "ssh:data";
+
+/**
+ * Name of the custom event "ssh:state".
+ */
+export const SshState = "ssh:state";
+
+/**
  * Name of the custom event "vault:updated".
  */
 export const VaultUpdated = "vault:updated";
+
+/**
+ * Name of the custom event "vps:updated".
+ */
+export const VpsUpdated = "vps:updated";
 

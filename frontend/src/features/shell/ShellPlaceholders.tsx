@@ -130,8 +130,12 @@ export function AgentDrawerShell({
         </div>
 
         {promptSeed && (
-          <div className="rh-term">
-            <pre>{promptSeed}</pre>
+          <div
+            className="rounded-[var(--rh-radius-md)] border border-[var(--rh-border-default)] bg-[var(--rh-bg-subtle)] p-2.5 text-[12px] whitespace-pre-wrap break-words text-[var(--rh-text-primary)]"
+            style={{ fontFamily: 'var(--rh-font-sans)' }}
+            data-testid="agent-prompt-seed-card"
+          >
+            {promptSeed}
           </div>
         )}
       </div>

@@ -10,7 +10,7 @@ describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
   });
 
   it('supports low-risk hot preview + Undo and blocks high-risk changes behind HitlDiffModal', async () => {
-    render(<App />);
+    render(<App initialRoute="settings" />);
 
     // 1. Trigger low-risk dark preset preview -> banner shows -> Undo restores light
     const darkPreset = await screen.findByTestId('preset-obsidian-charcoal-v2');
@@ -56,7 +56,7 @@ describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
       ops: [{ path: 'appearance.density', value: 'compact' }],
     });
 
-    render(<App />);
+    render(<App initialRoute="settings" />);
     await waitFor(() => {
       expect(document.documentElement.getAttribute('data-density')).toBe('compact');
     });
@@ -106,7 +106,7 @@ describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
       ],
     });
 
-    render(<App />);
+    render(<App initialRoute="settings" />);
     fireEvent.click(await screen.findByTestId('view-mode-json'));
     const textarea = (await screen.findByTestId('raw-json-textarea')) as HTMLTextAreaElement;
 
@@ -139,7 +139,7 @@ describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
       ops: [{ path: 'ui.locale', value: 'ja-JP' }],
     });
 
-    render(<App />);
+    render(<App initialRoute="settings" />);
     await waitFor(() => {
       expect(getPackSpy).toHaveBeenCalledWith('ja-JP');
       expect(screen.getByTestId('settings-nav-appearance').textContent).toBe('外観とテーマ');

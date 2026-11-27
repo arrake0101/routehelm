@@ -10,10 +10,15 @@ declare module "@wailsio/runtime" {
         interface CustomEvents {
             "i18n:updated": any;
             "logs:entry": any;
+            "probe:updated": any;
             "settings:hitl_required": any;
             "settings:updated": any;
+            "sftp:progress": any;
             "shell:updated": any;
+            "ssh:data": any;
+            "ssh:state": any;
             "vault:updated": any;
+            "vps:updated": any;
         }
     }
 }

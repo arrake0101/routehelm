@@ -10,8 +10,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	_ "modernc.org/sqlite"
+
+	"routehelm/internal/vault"
 )
+
+var ErrHostNotFound = errors.New("host not found")
 
 type Store struct {
 	db     *sql.DB
@@ -19,27 +24,60 @@ type Store struct {
 }
 
 type HostRecord struct {
-	ID          string  `json:"id"`
-	Name        string  `json:"name"`
-	Host        string  `json:"host"`
-	Port        int     `json:"port"`
-	Username    string  `json:"username"`
-	CredRef     string  `json:"credRef"`
-	HostKeyFP   string  `json:"hostKeyFp"`
-	TagsJSON    string  `json:"tagsJson"`
-	Role        string  `json:"role"`
-	Provider    string  `json:"provider"`
-	Region      string  `json:"region"`
-	ExpireDate  string  `json:"expireDate"`
-	MonthlyBwGB float64 `json:"monthlyBwGb"`
-	UsedBwGB    float64 `json:"usedBwGb"`
-	Status      string  `json:"status"`
-	LastRTTMs   int     `json:"lastRttMs"`
-	FactsJSON   string  `json:"factsJson"`
-	Notes       string  `json:"notes"`
-	LegacyID    string  `json:"legacyId,omitempty"`
-	CreatedAt   string  `json:"createdAt"`
-	UpdatedAt   string  `json:"updatedAt"`
+	ID            string  `json:"id"`
+	Name          string  `json:"name"`
+	Host          string  `json:"host"`
+	Port          int     `json:"port"`
+	Username      string  `json:"username"`
+	CredRef       string  `json:"credRef"`
+	HostKeyFP     string  `json:"hostKeyFp"`
+	TagsJSON      string  `json:"tagsJson"`
+	Role          string  `json:"role"`
+	Provider      string  `json:"provider"`
+	Region        string  `json:"region"`
+	ExpireDate    string  `json:"expireDate"`
+	MonthlyBwGB   float64 `json:"monthlyBwGb"`
+	UsedBwGB      float64 `json:"usedBwGb"`
+	Status        string  `json:"status"`
+	LastRTTMs     int     `json:"lastRttMs"`
+	FactsJSON     string  `json:"factsJson"`
+	ProbeJSON     string  `json:"probeJson"`
+	ZeroWrite     bool    `json:"zeroWrite"`
+	MutatingOps   int     `json:"mutatingOps"`
+	LastMutatedAt string  `json:"lastMutatedAt"`
+	NetworkMode   string  `json:"networkMode"`
+	PortRange     string  `json:"portRange"`
+	InternalIP    string  `json:"internalIp"`
+	Notes         string  `json:"notes"`
+	LegacyID      string  `json:"legacyId,omitempty"`
+	CreatedAt     string  `json:"createdAt"`
+	UpdatedAt     string  `json:"updatedAt"`
+}
+
+type HostLogRecord struct {
+	ID        string `json:"id"`
+	HostID    string `json:"hostId"`
+	Category  string `json:"category"`
+	Level     string `json:"level"`
+	Source    string `json:"source"`
+	Message   string `json:"message"`
+	MetaJSON  string `json:"metaJson"`
+	CreatedAt string `json:"createdAt"`
+}
+
+type HostWorkflowRunRecord struct {
+	ID            string `json:"id"`
+	HostID        string `json:"hostId"`
+	WorkflowID    string `json:"workflowId"`
+	WorkflowName  string `json:"workflowName"`
+	Status        string `json:"status"`
+	TriggerSource string `json:"triggerSource"`
+	Summary       string `json:"summary"`
+	LogsJSON      string `json:"logsJson"`
+	ZeroWrite     bool   `json:"zeroWrite"`
+	StartedAt     string `json:"startedAt"`
+	FinishedAt    string `json:"finishedAt"`
+	CreatedAt     string `json:"createdAt"`
 }
 
 func Open(dbPath string) (*Store, error) {
@@ -151,6 +189,45 @@ CREATE TABLE IF NOT EXISTS app_kv (
 	updated_at TEXT NOT NULL
 );`,
 	},
+	{
+		version: 2,
+		sql: `
+ALTER TABLE hosts ADD COLUMN probe_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE hosts ADD COLUMN zero_write INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE hosts ADD COLUMN mutating_ops INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE hosts ADD COLUMN last_mutated_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE hosts ADD COLUMN network_mode TEXT NOT NULL DEFAULT 'public_ip';
+ALTER TABLE hosts ADD COLUMN port_range TEXT NOT NULL DEFAULT '';
+ALTER TABLE hosts ADD COLUMN internal_ip TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS host_logs (
+	id TEXT PRIMARY KEY,
+	host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+	category TEXT NOT NULL,
+	level TEXT NOT NULL,
+	source TEXT NOT NULL,
+	message TEXT NOT NULL,
+	meta_json TEXT NOT NULL DEFAULT '{}',
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_host_logs_host_created ON host_logs(host_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS host_workflow_runs (
+	id TEXT PRIMARY KEY,
+	host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+	workflow_id TEXT NOT NULL DEFAULT '',
+	workflow_name TEXT NOT NULL,
+	status TEXT NOT NULL,
+	trigger_source TEXT NOT NULL DEFAULT 'manual',
+	summary TEXT NOT NULL DEFAULT '',
+	logs_json TEXT NOT NULL DEFAULT '[]',
+	zero_write INTEGER NOT NULL DEFAULT 1,
+	started_at TEXT NOT NULL,
+	finished_at TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_host_wf_runs_host_created ON host_workflow_runs(host_id, created_at DESC);`,
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -239,52 +316,92 @@ func (s *Store) UpsertHost(ctx context.Context, h HostRecord) error {
 	if h.FactsJSON == "" {
 		h.FactsJSON = "{}"
 	}
+	if h.ProbeJSON == "" {
+		h.ProbeJSON = "{}"
+	}
 	if h.Role == "" {
 		h.Role = "general"
 	}
 	if h.Status == "" {
 		h.Status = "unknown"
 	}
+	if h.NetworkMode == "" {
+		h.NetworkMode = "public_ip"
+	}
+	zeroWriteInt := 1
+	if h.MutatingOps > 0 || strings.TrimSpace(h.LastMutatedAt) != "" {
+		zeroWriteInt = 0
+	}
 
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO hosts (
 	id, name, host, port, username, cred_ref, host_key_fp, tags_json, role,
 	provider, region, expire_date, monthly_bw_gb, used_bw_gb, status, last_rtt_ms,
-	facts_json, notes, legacy_id, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	facts_json, probe_json, zero_write, mutating_ops, last_mutated_at,
+	network_mode, port_range, internal_ip,
+	notes, legacy_id, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	name = excluded.name,
 	host = excluded.host,
 	port = excluded.port,
 	username = excluded.username,
 	cred_ref = excluded.cred_ref,
-	host_key_fp = excluded.host_key_fp,
+	host_key_fp = CASE WHEN excluded.host_key_fp != '' THEN excluded.host_key_fp ELSE hosts.host_key_fp END,
 	tags_json = excluded.tags_json,
 	role = excluded.role,
 	provider = excluded.provider,
 	region = excluded.region,
 	expire_date = excluded.expire_date,
 	monthly_bw_gb = excluded.monthly_bw_gb,
-	used_bw_gb = excluded.used_bw_gb,
-	status = excluded.status,
-	last_rtt_ms = excluded.last_rtt_ms,
-	facts_json = excluded.facts_json,
+	used_bw_gb = CASE WHEN excluded.used_bw_gb > 0 THEN excluded.used_bw_gb ELSE hosts.used_bw_gb END,
+	status = CASE WHEN excluded.status != 'unknown' THEN excluded.status ELSE hosts.status END,
+	last_rtt_ms = CASE WHEN excluded.last_rtt_ms >= 0 THEN excluded.last_rtt_ms ELSE hosts.last_rtt_ms END,
+	facts_json = CASE WHEN excluded.facts_json != '{}' AND excluded.facts_json != '' THEN excluded.facts_json ELSE hosts.facts_json END,
+	probe_json = CASE WHEN excluded.probe_json != '{}' AND excluded.probe_json != '' THEN excluded.probe_json ELSE hosts.probe_json END,
+	zero_write = CASE WHEN excluded.mutating_ops > 0 THEN 0 ELSE hosts.zero_write END,
+	mutating_ops = CASE WHEN excluded.mutating_ops > 0 THEN excluded.mutating_ops ELSE hosts.mutating_ops END,
+	last_mutated_at = CASE WHEN excluded.last_mutated_at != '' THEN excluded.last_mutated_at ELSE hosts.last_mutated_at END,
+	network_mode = excluded.network_mode,
+	port_range = excluded.port_range,
+	internal_ip = excluded.internal_ip,
 	notes = excluded.notes,
-	legacy_id = excluded.legacy_id,
+	legacy_id = CASE WHEN excluded.legacy_id != '' THEN excluded.legacy_id ELSE hosts.legacy_id END,
 	updated_at = excluded.updated_at
 `, h.ID, h.Name, h.Host, h.Port, h.Username, h.CredRef, h.HostKeyFP, h.TagsJSON, h.Role,
 		h.Provider, h.Region, h.ExpireDate, h.MonthlyBwGB, h.UsedBwGB, h.Status, h.LastRTTMs,
-		h.FactsJSON, h.Notes, h.LegacyID, h.CreatedAt, h.UpdatedAt)
+		h.FactsJSON, h.ProbeJSON, zeroWriteInt, h.MutatingOps, h.LastMutatedAt,
+		h.NetworkMode, h.PortRange, h.InternalIP,
+		h.Notes, h.LegacyID, h.CreatedAt, h.UpdatedAt)
 	return err
 }
 
-func (s *Store) ListHosts(ctx context.Context) ([]HostRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `
-SELECT id, name, host, port, username, cred_ref, host_key_fp, tags_json, role,
+func scanHostRow(scanner interface {
+	Scan(dest ...any) error
+}) (HostRecord, error) {
+	var h HostRecord
+	var zeroWriteInt int
+	if err := scanner.Scan(
+		&h.ID, &h.Name, &h.Host, &h.Port, &h.Username, &h.CredRef, &h.HostKeyFP, &h.TagsJSON, &h.Role,
+		&h.Provider, &h.Region, &h.ExpireDate, &h.MonthlyBwGB, &h.UsedBwGB, &h.Status, &h.LastRTTMs,
+		&h.FactsJSON, &h.ProbeJSON, &zeroWriteInt, &h.MutatingOps, &h.LastMutatedAt,
+		&h.NetworkMode, &h.PortRange, &h.InternalIP,
+		&h.Notes, &h.LegacyID, &h.CreatedAt, &h.UpdatedAt,
+	); err != nil {
+		return HostRecord{}, err
+	}
+	h.ZeroWrite = zeroWriteInt != 0 && h.MutatingOps == 0
+	return h, nil
+}
+
+const hostSelectColumns = `id, name, host, port, username, cred_ref, host_key_fp, tags_json, role,
        provider, region, expire_date, monthly_bw_gb, used_bw_gb, status, last_rtt_ms,
-       facts_json, notes, legacy_id, created_at, updated_at
-FROM hosts ORDER BY name ASC, id ASC
-`)
+       facts_json, probe_json, zero_write, mutating_ops, last_mutated_at,
+       network_mode, port_range, internal_ip,
+       notes, legacy_id, created_at, updated_at`
+
+func (s *Store) ListHosts(ctx context.Context) ([]HostRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+hostSelectColumns+` FROM hosts ORDER BY name ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -292,15 +409,235 @@ FROM hosts ORDER BY name ASC, id ASC
 
 	out := make([]HostRecord, 0)
 	for rows.Next() {
-		var h HostRecord
-		if err := rows.Scan(
-			&h.ID, &h.Name, &h.Host, &h.Port, &h.Username, &h.CredRef, &h.HostKeyFP, &h.TagsJSON, &h.Role,
-			&h.Provider, &h.Region, &h.ExpireDate, &h.MonthlyBwGB, &h.UsedBwGB, &h.Status, &h.LastRTTMs,
-			&h.FactsJSON, &h.Notes, &h.LegacyID, &h.CreatedAt, &h.UpdatedAt,
-		); err != nil {
+		h, err := scanHostRow(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetHost(ctx context.Context, id string) (HostRecord, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT `+hostSelectColumns+` FROM hosts WHERE id = ?`, strings.TrimSpace(id))
+	h, err := scanHostRow(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return HostRecord{}, fmt.Errorf("%w: %s", ErrHostNotFound, id)
+	}
+	return h, err
+}
+
+func (s *Store) DeleteHost(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM hosts WHERE id = ?`, strings.TrimSpace(id))
+	if err != nil {
+		return err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return fmt.Errorf("%w: %s", ErrHostNotFound, id)
+	}
+	return nil
+}
+
+func (s *Store) UpdateHostKeyFP(ctx context.Context, id, fp string) error {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	res, err := s.db.ExecContext(ctx, `UPDATE hosts SET host_key_fp = ?, updated_at = ? WHERE id = ?`, fp, now, strings.TrimSpace(id))
+	if err != nil {
+		return err
+	}
+	if affected, _ := res.RowsAffected(); affected == 0 {
+		return fmt.Errorf("%w: %s", ErrHostNotFound, id)
+	}
+	return nil
+}
+
+func (s *Store) UpdateHostProbe(ctx context.Context, id, status string, lastRTTMs int, factsJSON, probeJSON string, usedBwGB float64) error {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if strings.TrimSpace(status) == "" {
+		status = "unknown"
+	}
+	if strings.TrimSpace(factsJSON) == "" {
+		factsJSON = "{}"
+	}
+	if strings.TrimSpace(probeJSON) == "" {
+		probeJSON = "{}"
+	}
+	res, err := s.db.ExecContext(ctx, `
+UPDATE hosts SET
+	status = ?,
+	last_rtt_ms = ?,
+	facts_json = CASE WHEN ? != '{}' THEN ? ELSE facts_json END,
+	probe_json = CASE WHEN ? != '{}' THEN ? ELSE probe_json END,
+	used_bw_gb = CASE WHEN ? > 0 THEN ? ELSE used_bw_gb END,
+	updated_at = ?
+WHERE id = ?`,
+		status, lastRTTMs,
+		factsJSON, factsJSON,
+		probeJSON, probeJSON,
+		usedBwGB, usedBwGB,
+		now, strings.TrimSpace(id))
+	if err != nil {
+		return err
+	}
+	if affected, _ := res.RowsAffected(); affected == 0 {
+		return fmt.Errorf("%w: %s", ErrHostNotFound, id)
+	}
+	return nil
+}
+
+func (s *Store) MarkHostMutated(ctx context.Context, id string) error {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	res, err := s.db.ExecContext(ctx, `
+UPDATE hosts SET
+	zero_write = 0,
+	mutating_ops = mutating_ops + 1,
+	last_mutated_at = ?,
+	updated_at = ?
+WHERE id = ?`, now, now, strings.TrimSpace(id))
+	if err != nil {
+		return err
+	}
+	if affected, _ := res.RowsAffected(); affected == 0 {
+		return fmt.Errorf("%w: %s", ErrHostNotFound, id)
+	}
+	return nil
+}
+
+func (s *Store) HasHostMutated(ctx context.Context, id string) (bool, error) {
+	var zeroWriteInt, mutatingOps int
+	err := s.db.QueryRowContext(ctx, `SELECT zero_write, mutating_ops FROM hosts WHERE id = ?`, strings.TrimSpace(id)).Scan(&zeroWriteInt, &mutatingOps)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("%w: %s", ErrHostNotFound, id)
+	}
+	if err != nil {
+		return false, err
+	}
+	return zeroWriteInt == 0 || mutatingOps > 0, nil
+}
+
+func (s *Store) AppendHostLog(ctx context.Context, v *vault.Vault, entry HostLogRecord) (HostLogRecord, error) {
+	if strings.TrimSpace(entry.ID) == "" {
+		entry.ID = uuid.NewString()
+	}
+	if strings.TrimSpace(entry.CreatedAt) == "" {
+		entry.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	if strings.TrimSpace(entry.Category) == "" {
+		entry.Category = "system"
+	}
+	if strings.TrimSpace(entry.Level) == "" {
+		entry.Level = "info"
+	}
+	if strings.TrimSpace(entry.MetaJSON) == "" {
+		entry.MetaJSON = "{}"
+	}
+	if v != nil {
+		entry.Source = v.ScrubText(entry.Source)
+		entry.Message = v.ScrubText(entry.Message)
+		entry.MetaJSON = v.ScrubText(entry.MetaJSON)
+	}
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO host_logs (id, host_id, category, level, source, message, meta_json, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		entry.ID, entry.HostID, entry.Category, entry.Level, entry.Source, entry.Message, entry.MetaJSON, entry.CreatedAt)
+	if err != nil {
+		return HostLogRecord{}, err
+	}
+	return entry, nil
+}
+
+func (s *Store) ListHostLogs(ctx context.Context, hostID string, limit int) ([]HostLogRecord, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, host_id, category, level, source, message, meta_json, created_at
+FROM host_logs
+WHERE host_id = ?
+ORDER BY created_at DESC, id DESC
+LIMIT ?`, strings.TrimSpace(hostID), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]HostLogRecord, 0)
+	for rows.Next() {
+		var r HostLogRecord
+		if err := rows.Scan(&r.ID, &r.HostID, &r.Category, &r.Level, &r.Source, &r.Message, &r.MetaJSON, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) RecordHostWorkflowRun(ctx context.Context, v *vault.Vault, run HostWorkflowRunRecord) (HostWorkflowRunRecord, error) {
+	if strings.TrimSpace(run.ID) == "" {
+		run.ID = uuid.NewString()
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if strings.TrimSpace(run.StartedAt) == "" {
+		run.StartedAt = now
+	}
+	if strings.TrimSpace(run.CreatedAt) == "" {
+		run.CreatedAt = now
+	}
+	if strings.TrimSpace(run.TriggerSource) == "" {
+		run.TriggerSource = "manual"
+	}
+	if strings.TrimSpace(run.LogsJSON) == "" {
+		run.LogsJSON = "[]"
+	}
+	if v != nil {
+		run.Summary = v.ScrubText(run.Summary)
+		run.LogsJSON = v.ScrubText(run.LogsJSON)
+	}
+	zw := 0
+	if run.ZeroWrite {
+		zw = 1
+	}
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO host_workflow_runs (
+	id, host_id, workflow_id, workflow_name, status, trigger_source,
+	summary, logs_json, zero_write, started_at, finished_at, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		run.ID, run.HostID, run.WorkflowID, run.WorkflowName, run.Status, run.TriggerSource,
+		run.Summary, run.LogsJSON, zw, run.StartedAt, run.FinishedAt, run.CreatedAt)
+	if err != nil {
+		return HostWorkflowRunRecord{}, err
+	}
+	return run, nil
+}
+
+func (s *Store) ListHostWorkflowRuns(ctx context.Context, hostID string, limit int) ([]HostWorkflowRunRecord, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, host_id, workflow_id, workflow_name, status, trigger_source,
+       summary, logs_json, zero_write, started_at, finished_at, created_at
+FROM host_workflow_runs
+WHERE host_id = ?
+ORDER BY created_at DESC, id DESC
+LIMIT ?`, strings.TrimSpace(hostID), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]HostWorkflowRunRecord, 0)
+	for rows.Next() {
+		var r HostWorkflowRunRecord
+		var zw int
+		if err := rows.Scan(
+			&r.ID, &r.HostID, &r.WorkflowID, &r.WorkflowName, &r.Status, &r.TriggerSource,
+			&r.Summary, &r.LogsJSON, &zw, &r.StartedAt, &r.FinishedAt, &r.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		r.ZeroWrite = zw != 0
+		out = append(out, r)
 	}
 	return out, rows.Err()
 }

@@ -7,6 +7,45 @@ import * as config$0 from "../config/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as i18n$0 from "../i18n/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as probe$0 from "../probe/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as store$0 from "../store/models.js";
+
+export interface AddHostInput {
+    "id"?: string;
+    "name": string;
+    "host": string;
+    "port": number;
+    "username": string;
+
+    /**
+     * ssh_password | ssh_private_key
+     */
+    "authKind"?: string;
+    "secret"?: string;
+    "passphrase"?: string;
+    "credRef"?: string;
+    "role"?: string;
+    "tags"?: string[] | null;
+    "provider"?: string;
+    "region"?: string;
+    "expireDate"?: string;
+    "monthlyBwGb"?: number;
+    "networkMode"?: string;
+    "portRange"?: string;
+    "internalIp"?: string;
+    "notes"?: string;
+    "skipProbe"?: boolean;
+}
+
+export interface AddHostResult {
+    "host": store$0.HostRecord;
+    "probe"?: probe$0.ProbeSnapshot | null;
+    "probeError"?: string;
+}
 
 export interface BootstrapState {
     "settings": config$0.Settings;
@@ -64,4 +103,23 @@ export interface StoreCredentialInput {
     "secret": string;
     "passphrase"?: string;
     "username"?: string;
+}
+
+export interface UpdateHostInput {
+    "id": string;
+    "name": string;
+    "host": string;
+    "port": number;
+    "username": string;
+    "credRef"?: string;
+    "role"?: string;
+    "tags"?: string[] | null;
+    "provider"?: string;
+    "region"?: string;
+    "expireDate"?: string;
+    "monthlyBwGb"?: number;
+    "networkMode"?: string;
+    "portRange"?: string;
+    "internalIp"?: string;
+    "notes"?: string;
 }

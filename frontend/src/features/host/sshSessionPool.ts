@@ -1,0 +1,356 @@
+import { FitAddon } from '@xterm/addon-fit';
+import { Terminal } from '@xterm/xterm';
+import { SshApi, type SshStreamChunk } from '@/lib/bridge';
+
+export type PtyConnectionState = 'idle' | 'connecting' | 'connected' | 'disconnected' | 'auth_failed';
+
+export interface HostTerminalEntry {
+  hostId: string;
+  sessionId: string;
+  state: PtyConnectionState;
+  error?: string;
+  term: Terminal | null;
+  fitAddon: FitAddon | null;
+  innerEl: HTMLDivElement;
+  fallbackPre: HTMLPreElement | null;
+  ws: WebSocket | null;
+  rawTail: string;
+  lastSeq: number;
+  lastCols: number;
+  lastRows: number;
+  listeners: Set<(state: PtyConnectionState, error?: string) => void>;
+}
+
+const pool = new Map<string, HostTerminalEntry>();
+
+function notifyEntry(entry: HostTerminalEntry) {
+  for (const fn of entry.listeners) {
+    fn(entry.state, entry.error);
+  }
+}
+
+function appendTextToEntry(entry: HostTerminalEntry, text: string) {
+  if (!text) return;
+  entry.rawTail = (entry.rawTail + text).slice(-32768);
+  if (entry.term) {
+    entry.term.write(text);
+  } else if (entry.fallbackPre) {
+    entry.fallbackPre.textContent = entry.rawTail;
+  }
+}
+
+function createTerminalVisual(entry: HostTerminalEntry, fontSize: number, scrollback: number, mode: 'light' | 'dark') {
+  const bg = mode === 'dark' ? '#080a0d' : '#0b1220';
+  const fg = '#e2e8f0';
+  try {
+    // jsdom lacks real canvas 2d context unless mocked; guard cleanly so Vitest never crashes.
+    const testCanvas = document.createElement('canvas');
+    const ctx = typeof testCanvas.getContext === 'function' ? testCanvas.getContext('2d') : null;
+    if (!ctx) {
+      throw new Error('canvas 2d unavailable');
+    }
+    const term = new Terminal({
+      fontFamily: '"JetBrains Mono", "Cascadia Code", Consolas, monospace',
+      fontSize: fontSize || 12,
+      scrollback: scrollback || 5000,
+      cursorBlink: true,
+      theme: {
+        background: bg,
+        foreground: fg,
+        cursor: '#38bdf8',
+      },
+    });
+    const fitAddon = new FitAddon();
+    term.loadAddon(fitAddon);
+    term.open(entry.innerEl);
+    fitAddon.fit();
+    term.onData((data) => {
+      sendRawInput(entry.hostId, data);
+    });
+    entry.term = term;
+    entry.fitAddon = fitAddon;
+  } catch {
+    const pre = document.createElement('pre');
+    pre.className = 'mono m-0 whitespace-pre-wrap break-all text-[12px] text-[var(--rh-term-fg)]';
+    pre.textContent = entry.rawTail;
+    entry.innerEl.innerHTML = '';
+    entry.innerEl.appendChild(pre);
+    entry.fallbackPre = pre;
+  }
+}
+
+export function getOrCreateEntry(hostId: string): HostTerminalEntry {
+  let entry = pool.get(hostId);
+  if (!entry) {
+    const innerEl = document.createElement('div');
+    innerEl.className = 'h-full w-full min-h-[260px]';
+    entry = {
+      hostId,
+      sessionId: '',
+      state: 'idle',
+      term: null,
+      fitAddon: null,
+      innerEl,
+      fallbackPre: null,
+      ws: null,
+      rawTail: '',
+      lastSeq: 0,
+      lastCols: 0,
+      lastRows: 0,
+      listeners: new Set(),
+    };
+    pool.set(hostId, entry);
+  }
+  return entry;
+}
+
+export async function attachHostTerminal(
+  hostId: string,
+  mountEl: HTMLElement,
+  opts: {
+    fontSize: number;
+    scrollback: number;
+    mode: 'light' | 'dark';
+    forceReconnect?: boolean;
+    onState?: (state: PtyConnectionState, error?: string) => void;
+  },
+): Promise<() => void> {
+  const entry = getOrCreateEntry(hostId);
+  if (opts.onState) {
+    entry.listeners.add(opts.onState);
+  }
+
+  mountEl.innerHTML = '';
+  mountEl.appendChild(entry.innerEl);
+
+  if (!entry.term && !entry.fallbackPre) {
+    createTerminalVisual(entry, opts.fontSize, opts.scrollback, opts.mode);
+  } else if (entry.fitAddon) {
+    try {
+      entry.fitAddon.fit();
+    } catch {
+      // ignore initial layout measurement errors
+    }
+  }
+
+  const cols = entry.term?.cols || 100;
+  const rows = entry.term?.rows || 30;
+
+  const shouldConnect =
+    entry.state === 'idle' ||
+    (entry.state === 'connected' && !entry.sessionId) ||
+    (Boolean(opts.forceReconnect) && entry.state !== 'connecting' && entry.state !== 'connected');
+
+  if (shouldConnect) {
+    if (entry.ws) {
+      try {
+        entry.ws.close();
+      } catch {
+        // ignore
+      }
+      entry.ws = null;
+    }
+    entry.lastSeq = 0;
+    entry.state = 'connecting';
+    entry.error = undefined;
+    notifyEntry(entry);
+
+    try {
+      const snap = await SshApi.openOrAttach(hostId, cols, rows);
+      entry.sessionId = snap.sessionId;
+      entry.state = (snap.state as PtyConnectionState) || 'connected';
+      entry.error = snap.error;
+      entry.lastCols = snap.cols || cols;
+      entry.lastRows = snap.rows || rows;
+      if (snap.scrollback && entry.rawTail === '') {
+        appendTextToEntry(entry, snap.scrollback);
+      }
+      if (snap.seq && snap.seq > entry.lastSeq) {
+        entry.lastSeq = snap.seq;
+      }
+      if (snap.sessionId && entry.state === 'connected') {
+        const ws = SshApi.openWebSocket(snap.sessionId);
+        if (ws) {
+          entry.ws = ws;
+          ws.onmessage = (ev) => {
+            try {
+              const chunk = JSON.parse(String(ev.data)) as SshStreamChunk;
+              handleSshDataFromWsOrEvent(chunk, true);
+            } catch {
+              // ignore malformed frame
+            }
+          };
+          ws.onclose = () => {
+            if (entry.ws === ws) entry.ws = null;
+          };
+        }
+      }
+      notifyEntry(entry);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      entry.sessionId = '';
+      entry.state = /auth/i.test(msg) ? 'auth_failed' : 'disconnected';
+      entry.error = msg;
+      notifyEntry(entry);
+    }
+  } else {
+    notifyEntry(entry);
+  }
+
+  let ro: ResizeObserver | null = null;
+  if (typeof ResizeObserver !== 'undefined') {
+    ro = new ResizeObserver(() => {
+      if (!entry.fitAddon || !entry.term) return;
+      try {
+        entry.fitAddon.fit();
+        const nextCols = entry.term.cols;
+        const nextRows = entry.term.rows;
+        if (
+          entry.sessionId &&
+          entry.state === 'connected' &&
+          nextCols > 0 &&
+          nextRows > 0 &&
+          (nextCols !== entry.lastCols || nextRows !== entry.lastRows)
+        ) {
+          entry.lastCols = nextCols;
+          entry.lastRows = nextRows;
+          if (entry.ws && entry.ws.readyState === WebSocket.OPEN) {
+            entry.ws.send(JSON.stringify({ type: 'resize', cols: nextCols, rows: nextRows }));
+          } else {
+            void SshApi.resize(entry.sessionId, nextCols, nextRows);
+          }
+        }
+      } catch {
+        // ignore hidden container fit errors
+      }
+    });
+    ro.observe(mountEl);
+  }
+
+  return () => {
+    if (opts.onState) {
+      entry.listeners.delete(opts.onState);
+    }
+    ro?.disconnect();
+  };
+}
+
+export function handleSshChunk(chunk: SshStreamChunk): void {
+  handleSshDataFromWsOrEvent(chunk, false);
+}
+
+export function handleSshDataFromWsOrEvent(chunk: SshStreamChunk, fromWs = false): void {
+  if (!chunk || !chunk.hostId) return;
+  const entry = getOrCreateEntry(chunk.hostId);
+  if (chunk.sessionId && !entry.sessionId && chunk.type === 'data') {
+    entry.sessionId = chunk.sessionId;
+  }
+  if (chunk.type === 'data' && chunk.data) {
+    if (!fromWs && entry.ws && entry.ws.readyState === WebSocket.OPEN) {
+      // WebSocket owns live stream when open; ignore duplicate SSE data
+      return;
+    }
+    if (chunk.seq && chunk.seq > 0) {
+      if (chunk.seq <= entry.lastSeq) {
+        return;
+      }
+      entry.lastSeq = chunk.seq;
+      appendTextToEntry(entry, chunk.data);
+    } else if (
+      entry.lastSeq > 0 &&
+      (entry.rawTail === chunk.data || entry.rawTail.endsWith(chunk.data))
+    ) {
+      return;
+    } else {
+      appendTextToEntry(entry, chunk.data);
+    }
+  } else if (chunk.type === 'state' && chunk.state) {
+    const nextState = chunk.state as PtyConnectionState;
+    const nextErr = chunk.error;
+    const changed = entry.state !== nextState || entry.error !== nextErr;
+    entry.state = nextState;
+    entry.error = nextErr;
+    if (nextState === 'disconnected' || nextState === 'auth_failed') {
+      entry.sessionId = '';
+      if (entry.ws) {
+        try {
+          entry.ws.close();
+        } catch {
+          // ignore
+        }
+        entry.ws = null;
+      }
+    }
+    if (changed) {
+      notifyEntry(entry);
+    }
+  }
+}
+
+export function resetHostTerminal(hostId: string): void {
+  const entry = pool.get(hostId);
+  if (!entry) return;
+  if (entry.ws) {
+    try {
+      entry.ws.close();
+    } catch {
+      // ignore
+    }
+    entry.ws = null;
+  }
+  if (entry.term) {
+    try {
+      entry.term.dispose();
+    } catch {
+      // ignore
+    }
+  }
+  pool.delete(hostId);
+}
+
+export function sendRawInput(hostId: string, data: string): void {
+  const entry = pool.get(hostId);
+  if (!entry || !entry.sessionId) return;
+  if (entry.ws && entry.ws.readyState === WebSocket.OPEN) {
+    entry.ws.send(JSON.stringify({ type: 'input', data }));
+  } else {
+    void SshApi.sendInput(entry.sessionId, data);
+  }
+}
+
+export async function disconnectHostTerminal(hostId: string): Promise<void> {
+  const entry = pool.get(hostId);
+  if (!entry) return;
+  if (entry.ws) {
+    entry.ws.close();
+    entry.ws = null;
+  }
+  if (entry.sessionId) {
+    await SshApi.closeSession(entry.sessionId);
+    entry.sessionId = '';
+  }
+  entry.state = 'disconnected';
+  notifyEntry(entry);
+}
+
+export function getSelectionOrTail(hostId: string, maxLines = 30): { text: string; lineCount: number } {
+  const entry = pool.get(hostId);
+  if (!entry) return { text: '', lineCount: 0 };
+  const selected = entry.term?.getSelection()?.trim() ?? '';
+  if (selected) {
+    return { text: selected, lineCount: selected.split(/\r?\n/).length };
+  }
+  const lines = entry.rawTail.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  const tail = lines.slice(-maxLines).join('\n');
+  return { text: tail, lineCount: Math.min(lines.length, maxLines) };
+}
+
+export function updateAllTerminalsTheme(mode: 'light' | 'dark', fontSize: number): void {
+  const bg = mode === 'dark' ? '#080a0d' : '#0b1220';
+  for (const entry of pool.values()) {
+    if (entry.term) {
+      entry.term.options.fontSize = fontSize || 12;
+      entry.term.options.theme = { background: bg, foreground: '#e2e8f0', cursor: '#38bdf8' };
+    }
+  }
+}

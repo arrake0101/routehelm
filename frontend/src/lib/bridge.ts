@@ -74,6 +74,237 @@ export interface PaletteItem {
   shortcut?: string;
 }
 
+export interface HostRecord {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  credRef: string;
+  hostKeyFp: string;
+  tagsJson: string;
+  role: string;
+  provider: string;
+  region: string;
+  expireDate: string;
+  monthlyBwGb: number;
+  usedBwGb: number;
+  status: string;
+  lastRttMs: number;
+  factsJson: string;
+  probeJson: string;
+  zeroWrite: boolean;
+  mutatingOps: number;
+  lastMutatedAt: string;
+  networkMode: string;
+  portRange: string;
+  internalIp: string;
+  notes: string;
+  legacyId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HostFacts {
+  os: string;
+  kernel: string;
+  arch: string;
+  virt: string;
+  privilegeCmd: string;
+  cpuCores: number;
+  cpuUsagePct: number;
+  ramUsedMb: number;
+  ramTotalMb: number;
+  diskUsedGb: number;
+  diskTotalGb: number;
+  bbrStatus: string;
+  publicIp: string;
+  usedBwGb: number;
+  monthlyBwGb: number;
+  networkMode: string;
+  portRange?: string;
+  collectedAt: string;
+}
+
+export interface NetworkMetrics {
+  avgRttMs: number;
+  minRttMs: number;
+  maxRttMs: number;
+  lossPct: number;
+  samples: number;
+  reachable: boolean;
+  error?: string;
+}
+
+export interface UnlockStatus {
+  service: string;
+  status: string;
+  region?: string;
+  detail?: string;
+}
+
+export interface FraudReport {
+  score: number;
+  riskLevel: string;
+  provider: string;
+  publicIp?: string;
+  error?: string;
+}
+
+export interface ProbeSnapshot {
+  hostId: string;
+  facts: HostFacts;
+  network: NetworkMetrics;
+  unlock: UnlockStatus[];
+  fraud: FraudReport;
+  probedAt: string;
+  stale: boolean;
+  error?: string;
+}
+
+export interface ParsedHostEmail {
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  password?: string;
+  privateKey?: string;
+  passphrase?: string;
+  role: string;
+  tags: string[];
+  provider: string;
+  region: string;
+  monthlyBwGb: number;
+  networkMode: string;
+  portRange: string;
+  internalIp: string;
+  missing?: string[];
+  valid: boolean;
+}
+
+export interface AddHostInput {
+  id?: string;
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  authKind?: string;
+  secret?: string;
+  passphrase?: string;
+  credRef?: string;
+  role?: string;
+  tags?: string[];
+  provider?: string;
+  region?: string;
+  expireDate?: string;
+  monthlyBwGb?: number;
+  networkMode?: string;
+  portRange?: string;
+  internalIp?: string;
+  notes?: string;
+}
+
+export interface AddHostResult {
+  host: HostRecord;
+  probe?: ProbeSnapshot;
+  probeError?: string;
+}
+
+export interface RefundEvidence {
+  hostId: string;
+  hostName: string;
+  locale: string;
+  zeroWrite: boolean;
+  mutatingOps: number;
+  header: string;
+  summary: string;
+  plainText: string;
+  isPureAscii: boolean;
+}
+
+export interface HostLogRecord {
+  id: string;
+  hostId: string;
+  category: string;
+  level: string;
+  source: string;
+  message: string;
+  metaJson: string;
+  createdAt: string;
+}
+
+export interface HostWorkflowRunRecord {
+  id: string;
+  hostId: string;
+  workflowId: string;
+  workflowName: string;
+  status: string;
+  triggerSource: string;
+  summary: string;
+  logsJson: string;
+  zeroWrite: boolean;
+  startedAt: string;
+  finishedAt: string;
+  createdAt: string;
+}
+
+export interface SshSessionSnapshot {
+  sessionId: string;
+  hostId: string;
+  hostName: string;
+  state: string;
+  reused: boolean;
+  scrollback: string;
+  seq: number;
+  cols: number;
+  rows: number;
+  error?: string;
+}
+
+export interface ActiveSessionInfo {
+  sessionId: string;
+  hostId: string;
+  hostName: string;
+  kind: string;
+  state: string;
+  createdAt: string;
+  cols: number;
+  rows: number;
+}
+
+export interface SshStreamChunk {
+  type: 'data' | 'state';
+  sessionId: string;
+  hostId: string;
+  data?: string;
+  state?: string;
+  error?: string;
+  seq?: number;
+}
+
+export interface RemoteFileEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: number;
+  mode: string;
+  modTime: string;
+}
+
+export interface TextPreview {
+  path: string;
+  size: number;
+  content: string;
+  isBinary: boolean;
+  tooLarge: boolean;
+}
+
+export interface SaveFileResult {
+  path: string;
+  backupPath?: string;
+  bytes: number;
+}
+
 export type AgentStreamPart =
   | { type: 'text'; text: string }
   | { type: 'reasoning'; text: string }
@@ -173,8 +404,82 @@ interface StandaloneState {
   pendingHITL: Map<string, { ops: PatchRequest['ops']; next: Settings }>;
   credentials: Array<CredentialMeta & { _secret: string }>;
   logs: LogEntry[];
+  hosts: HostRecord[];
+  hostLogs: HostLogRecord[];
+  hostRuns: HostWorkflowRunRecord[];
+  sshSessions: Map<string, { sessionId: string; hostId: string; hostName: string; scrollback: string; cwd: string; cols: number; rows: number; seq: number }>;
+  sftpFiles: Map<string, Map<string, { content: string; isDir: boolean; binary?: boolean; mode: string; readonly?: boolean }>>;
   listeners: Set<(ev: string, data: unknown) => void>;
 }
+
+function makeSeededProbe(
+  hostId: string,
+  os: string,
+  virt: string,
+  bbrStatus: string,
+  cpuUsagePct: number,
+  ramUsedMb: number,
+  ramTotalMb: number,
+  avgRttMs: number,
+  lossPct: number,
+  fraudScore: number,
+  riskLevel: string,
+  unlock: UnlockStatus[],
+): string {
+  const snap: ProbeSnapshot = {
+    hostId,
+    facts: {
+      os,
+      kernel: '6.1.0-26-amd64',
+      arch: 'x86_64',
+      virt,
+      privilegeCmd: virt === 'lxc' ? 'doas' : 'root',
+      cpuCores: 2,
+      cpuUsagePct,
+      ramUsedMb,
+      ramTotalMb,
+      diskUsedGb: 6.4,
+      diskTotalGb: 40,
+      bbrStatus,
+      publicIp: '203.0.113.42',
+      usedBwGb: 312,
+      monthlyBwGb: 1000,
+      networkMode: virt === 'lxc' ? 'nat' : 'public_ip',
+      collectedAt: '2026-11-27T21:00:00Z',
+    },
+    network: {
+      avgRttMs,
+      minRttMs: Math.max(1, avgRttMs - 3),
+      maxRttMs: avgRttMs + 4,
+      lossPct,
+      samples: 8,
+      reachable: true,
+    },
+    unlock,
+    fraud: { score: fraudScore, riskLevel, provider: 'Scamalytics' },
+    probedAt: '2026-11-27T21:00:00Z',
+    stale: false,
+  };
+  return JSON.stringify(snap);
+}
+
+const defaultSftpFs = (): Map<string, { content: string; isDir: boolean; binary?: boolean; mode: string; readonly?: boolean }> =>
+  new Map([
+    ['/', { content: '', isDir: true, mode: '0755' }],
+    ['/etc', { content: '', isDir: true, mode: '0755' }],
+    ['/etc/sing-box', { content: '', isDir: true, mode: '0755' }],
+    [
+      '/etc/sing-box/config.json',
+      {
+        content: '{\n  "log": {\n    "level": "info"\n  },\n  "inbounds": []\n}\n',
+        isDir: false,
+        mode: '0644',
+      },
+    ],
+    ['/etc/sing-box/ruleset-cn.srs', { content: '', isDir: false, binary: true, mode: '0644' }],
+    ['/readonly', { content: '', isDir: true, mode: '0555', readonly: true }],
+    ['/readonly/locked.conf', { content: '# readonly system config\nlock=true\n', isDir: false, mode: '0444', readonly: true }],
+  ]);
 
 const standalone: StandaloneState = {
   settings: defaultSettings(),
@@ -230,6 +535,239 @@ const standalone: StandaloneState = {
       message: 'Blocked plaintext secret pattern; use vault:// handle instead',
     },
   ],
+  hosts: [
+    {
+      id: 'jp-tokyo-01',
+      name: 'JP-Tokyo-01',
+      host: '203.0.113.42',
+      port: 22,
+      username: 'root',
+      credRef: 'vault://ssh/demo_jp01',
+      hostKeyFp: 'SHA256:DemoTokyoFingerprint01',
+      tagsJson: '["直连","日本"]',
+      role: 'direct',
+      provider: 'TokyoKVM',
+      region: 'JP-TYO',
+      expireDate: '2027-03-15',
+      monthlyBwGb: 1000,
+      usedBwGb: 312,
+      status: 'online',
+      lastRttMs: 38,
+      factsJson: '{}',
+      probeJson: makeSeededProbe(
+        'jp-tokyo-01',
+        'Debian GNU/Linux 12 (bookworm)',
+        'kvm',
+        'bbr + fq',
+        14,
+        420,
+        2048,
+        38,
+        0,
+        18,
+        'low',
+        [
+          { service: 'ChatGPT', status: 'Unlocked', region: 'JP' },
+          { service: 'Claude', status: 'Unlocked', region: 'JP' },
+          { service: 'Gemini', status: 'Unlocked', region: 'JP' },
+          { service: 'Netflix', status: 'Unlocked', region: 'Full' },
+          { service: 'YouTube', status: 'Unlocked', region: 'JP' },
+          { service: 'Disney+', status: 'Unlocked', region: 'CDN' },
+        ],
+      ),
+      zeroWrite: true,
+      mutatingOps: 0,
+      lastMutatedAt: '',
+      networkMode: 'public_ip',
+      portRange: '',
+      internalIp: '',
+      notes: 'Primary Tokyo direct node',
+      createdAt: '2026-11-27T12:00:00Z',
+      updatedAt: '2026-11-27T21:00:00Z',
+    },
+    {
+      id: 'sg-bgp-02',
+      name: 'SG-BGP-02',
+      host: '198.51.100.22',
+      port: 22,
+      username: 'ubuntu',
+      credRef: 'vault://ssh/demo_jp01',
+      hostKeyFp: 'SHA256:DemoSGFingerprint02',
+      tagsJson: '["中转","新加坡"]',
+      role: 'relay',
+      provider: 'CloudRelay',
+      region: 'SG-SIN',
+      expireDate: '2027-06-01',
+      monthlyBwGb: 2000,
+      usedBwGb: 480,
+      status: 'online',
+      lastRttMs: 54,
+      factsJson: '{}',
+      probeJson: makeSeededProbe(
+        'sg-bgp-02',
+        'Ubuntu 24.04 LTS',
+        'kvm',
+        'bbr + fq',
+        22,
+        960,
+        4096,
+        54,
+        0,
+        24,
+        'low',
+        [
+          { service: 'ChatGPT', status: 'Unlocked', region: 'SG' },
+          { service: 'Claude', status: 'Unlocked', region: 'SG' },
+          { service: 'Gemini', status: 'Unlocked', region: 'SG' },
+          { service: 'Netflix', status: 'Unlocked', region: 'Full' },
+          { service: 'YouTube', status: 'Unlocked', region: 'SG' },
+          { service: 'Disney+', status: 'Unlocked', region: 'SG' },
+        ],
+      ),
+      zeroWrite: true,
+      mutatingOps: 0,
+      lastMutatedAt: '',
+      networkMode: 'public_ip',
+      portRange: '',
+      internalIp: '',
+      notes: 'Singapore BGP relay',
+      createdAt: '2026-11-27T12:10:00Z',
+      updatedAt: '2026-11-27T21:00:00Z',
+    },
+    {
+      id: 'us-lax-03',
+      name: 'US-LAX-03',
+      host: '192.0.2.88',
+      port: 22,
+      username: 'root',
+      credRef: 'vault://ssh/demo_jp01',
+      hostKeyFp: 'SHA256:DemoUSFingerprint03',
+      tagsJson: '["落地","美国"]',
+      role: 'landing',
+      provider: 'LAXEdge',
+      region: 'US-LAX',
+      expireDate: '2027-09-10',
+      monthlyBwGb: 1000,
+      usedBwGb: 190,
+      status: 'online',
+      lastRttMs: 142,
+      factsJson: '{}',
+      probeJson: makeSeededProbe(
+        'us-lax-03',
+        'Debian GNU/Linux 12 (bookworm)',
+        'kvm',
+        'bbr + fq',
+        9,
+        310,
+        2048,
+        142,
+        0.2,
+        12,
+        'low',
+        [
+          { service: 'ChatGPT', status: 'Unlocked', region: 'US' },
+          { service: 'Claude', status: 'Unlocked', region: 'US' },
+          { service: 'Gemini', status: 'Unlocked', region: 'US' },
+          { service: 'Netflix', status: 'Unlocked', region: 'Full' },
+          { service: 'YouTube', status: 'Unlocked', region: 'US' },
+          { service: 'Disney+', status: 'Unlocked', region: 'Full' },
+        ],
+      ),
+      zeroWrite: true,
+      mutatingOps: 0,
+      lastMutatedAt: '',
+      networkMode: 'public_ip',
+      portRange: '',
+      internalIp: '',
+      notes: 'US West clean landing node',
+      createdAt: '2026-11-27T12:20:00Z',
+      updatedAt: '2026-11-27T21:00:00Z',
+    },
+    {
+      id: 'bad-vps-04',
+      name: 'Bad-VPS-04',
+      host: '203.0.113.99',
+      port: 22,
+      username: 'root',
+      credRef: 'vault://ssh/demo_jp01',
+      hostKeyFp: 'SHA256:DemoBadFingerprint04',
+      tagsJson: '["直连","试用"]',
+      role: 'direct',
+      provider: 'TrialHost',
+      region: 'US-MIA',
+      expireDate: '2026-12-01',
+      monthlyBwGb: 1000,
+      usedBwGb: 820,
+      status: 'online',
+      lastRttMs: 310,
+      factsJson: '{}',
+      probeJson: makeSeededProbe(
+        'bad-vps-04',
+        'Debian GNU/Linux 12 (bookworm)',
+        'kvm',
+        'cubic + pfifo_fast',
+        78,
+        890,
+        1024,
+        310,
+        12.5,
+        88,
+        'high',
+        [
+          { service: 'ChatGPT', status: 'Blocked' },
+          { service: 'Claude', status: 'Blocked' },
+          { service: 'Gemini', status: 'Blocked' },
+          { service: 'Netflix', status: 'Blocked' },
+          { service: 'YouTube', status: 'Unlocked', region: 'US' },
+          { service: 'Disney+', status: 'Blocked' },
+        ],
+      ),
+      zeroWrite: true,
+      mutatingOps: 0,
+      lastMutatedAt: '',
+      networkMode: 'public_ip',
+      portRange: '',
+      internalIp: '',
+      notes: 'High fraud score candidate for zero-write refund',
+      createdAt: '2026-11-27T12:30:00Z',
+      updatedAt: '2026-11-27T21:00:00Z',
+    },
+  ],
+  hostLogs: [
+    {
+      id: 'hlog-1',
+      hostId: 'jp-tokyo-01',
+      category: 'probe',
+      level: 'info',
+      source: 'probe.network',
+      message: 'Zero-write probe completed for jp-tokyo-01 (rtt=38ms)',
+      metaJson: '{}',
+      createdAt: '2026-11-27T21:00:00Z',
+    },
+  ],
+  hostRuns: [
+    {
+      id: 'hrun-1',
+      hostId: 'jp-tokyo-01',
+      workflowId: 'tpl-01-audit',
+      workflowName: '01 New VPS Zero-Write Audit',
+      status: 'passed',
+      triggerSource: 'manual',
+      summary: 'Zero-write inspection passed: RTT 38ms, Fraud 18/100, 6/6 unlocked',
+      logsJson: '[]',
+      zeroWrite: true,
+      startedAt: '2026-11-27T21:00:00Z',
+      finishedAt: '2026-11-27T21:00:03Z',
+      createdAt: '2026-11-27T21:00:03Z',
+    },
+  ],
+  sshSessions: new Map(),
+  sftpFiles: new Map([
+    ['jp-tokyo-01', defaultSftpFs()],
+    ['sg-bgp-02', defaultSftpFs()],
+    ['us-lax-03', defaultSftpFs()],
+    ['bad-vps-04', defaultSftpFs()],
+  ]),
   listeners: new Set(),
 };
 
@@ -344,6 +882,7 @@ export const ShellApi = {
     }
     const items: PaletteItem[] = [
       { id: 'nav-hosts', group: 'navigation', title: 'VPS Hosts Workbench', subtitle: 'Switch to VPS workspace', action: 'route:hosts' },
+      { id: 'act-add-host', group: 'action', title: 'Add VPS Host', subtitle: 'Open merchant email parser or manual VPS form', action: 'action:add-host' },
       { id: 'nav-workflows', group: 'navigation', title: 'Visual Workflow Hub', subtitle: 'Open workflow templates & canvas', action: 'route:workflows' },
       { id: 'nav-settings-appearance', group: 'settings', title: 'Settings: Appearance & Theme', subtitle: 'Presets, density, radius, WCAG audit', action: 'settings:appearance' },
       { id: 'nav-settings-agent', group: 'settings', title: 'Settings: Models & Agent', subtitle: 'Providers, capabilities & routing', action: 'settings:agent' },
@@ -352,6 +891,29 @@ export const ShellApi = {
       { id: 'act-theme-toggle', group: 'action', title: 'Toggle Light / Dark Theme', subtitle: 'Switch between 航舵晨光 and obsidian-charcoal-v2', action: 'action:toggle-theme' },
       { id: 'act-agent-drawer', group: 'action', title: 'Toggle Agent Drawer', subtitle: 'Open/close 376px right Agent drawer', action: 'action:toggle-agent', shortcut: 'Ctrl+J' },
       { id: 'act-log-toggle', group: 'action', title: 'Toggle Global Live Log Bar', subtitle: 'Expand or collapse bottom log stream', action: 'action:toggle-logs' },
+      ...standalone.hosts.flatMap((h) => [
+        {
+          id: `host-${h.id}-ssh`,
+          group: 'host',
+          title: `${h.name} · SSH Terminal`,
+          subtitle: `Open interactive PTY on ${h.host}:${h.port}`,
+          action: `host:${h.id}:ssh`,
+        },
+        {
+          id: `host-${h.id}-overview`,
+          group: 'host',
+          title: `${h.name} · Overview & Profile`,
+          subtitle: `Inspect HostFacts & refund evidence (${h.host}:${h.port})`,
+          action: `host:${h.id}:overview`,
+        },
+        {
+          id: `host-${h.id}-sftp`,
+          group: 'host',
+          title: `${h.name} · SFTP Files`,
+          subtitle: `Browse remote files on ${h.host}:${h.port}`,
+          action: `host:${h.id}:sftp`,
+        },
+      ]),
     ];
     const q = query.trim().toLowerCase();
     return q
@@ -729,9 +1291,21 @@ export const LogsApi = {
 
   subscribe(handler: (event: string, data: unknown) => void): () => void {
     const mode = detectRuntimeMode();
+    const events = [
+      'logs:entry',
+      'settings:updated',
+      'settings:hitl_required',
+      'vault:updated',
+      'i18n:updated',
+      'shell:updated',
+      'vps:updated',
+      'ssh:data',
+      'ssh:state',
+      'sftp:progress',
+      'probe:updated',
+    ];
     if (mode === 'http') {
       const es = new EventSource(`${getHttpApiBase()}/api/events`);
-      const events = ['logs:entry', 'settings:updated', 'settings:hitl_required', 'vault:updated', 'i18n:updated'];
       for (const ev of events) {
         es.addEventListener(ev, (e) => {
           try {
@@ -746,7 +1320,7 @@ export const LogsApi = {
     if (mode === 'wails') {
       const unsubs: Array<() => void> = [];
       void import('@wailsio/runtime').then((rt) => {
-        for (const ev of ['logs:entry', 'settings:updated', 'settings:hitl_required', 'vault:updated', 'i18n:updated']) {
+        for (const ev of events) {
           const u = rt.Events.On(ev, (eventObj: { data: unknown }) => handler(ev, eventObj?.data));
           if (typeof u === 'function') unsubs.push(u);
         }
@@ -759,5 +1333,563 @@ export const LogsApi = {
     return () => {
       standalone.listeners.delete(handler);
     };
+  },
+};
+
+export const HostsApi = {
+  async list(): Promise<HostRecord[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return (await callBackend<HostRecord[] | null>('HostService.ListHosts', {}, [])) ?? [];
+    }
+    return standalone.hosts.map((h) => ({ ...h }));
+  },
+
+  async get(id: string): Promise<HostRecord> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<HostRecord>('HostService.GetHost', { id }, [id]);
+    }
+    const found = standalone.hosts.find((h) => h.id === id);
+    if (!found) throw new Error(`Host not found: ${id}`);
+    return { ...found };
+  },
+
+  async parseMerchantEmail(raw: string): Promise<ParsedHostEmail> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<ParsedHostEmail>('HostService.ParseMerchantEmail', { raw }, [raw]);
+    }
+    const ipMatch = raw.match(/\b((?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3})\b/);
+    const portMatch = raw.match(/(?:port|端口)\s*[:：=]\s*(\d+)/i) || raw.match(/-p\s+(\d+)/);
+    const userMatch = raw.match(/(?:username|user|用户名)\s*[:：=]\s*([^\s|]+)/i);
+    const passMatch = raw.match(/(?:password|pass|passwd|密码)\s*[:：=]\s*([^\s|\n]+)/i);
+    const bwMatch = raw.match(/(\d+(?:\.\d+)?)\s*(TB|GB)/i);
+    const tagMatch = raw.match(/(?:tag|标签)\s*[:：=]\s*([^\n|]+)/i);
+    const planMatch = raw.match(/(?:plan|alias|name|节点|套餐)\s*[:：=]\s*([^\n|]+)/i);
+    const host = ipMatch?.[1] ?? '';
+    const port = portMatch ? Number(portMatch[1]) : 22;
+    const username = userMatch?.[1] ?? '';
+    const password = passMatch?.[1] ?? '';
+    const bw = bwMatch ? Number(bwMatch[1]) * (bwMatch[2].toUpperCase() === 'TB' ? 1000 : 1) : 0;
+    const tags = tagMatch ? tagMatch[1].split(/[,，/]/).map((s) => s.trim()).filter(Boolean) : [];
+    const role = tags.some((t) => /relay|中转/i.test(t))
+      ? 'relay'
+      : tags.some((t) => /landing|落地/i.test(t))
+        ? 'landing'
+        : tags.some((t) => /general|通用/i.test(t))
+          ? 'general'
+          : 'direct';
+    const missing: string[] = [];
+    if (!host || port < 1 || port > 65535) missing.push('host');
+    if (!username) missing.push('username');
+    if (!password) missing.push('credential');
+    return {
+      name: planMatch?.[1]?.trim() || host,
+      host,
+      port,
+      username,
+      password,
+      role,
+      tags,
+      provider: planMatch?.[1]?.trim() || '',
+      region: '',
+      monthlyBwGb: bw,
+      networkMode: 'public_ip',
+      portRange: '',
+      internalIp: '',
+      missing,
+      valid: missing.length === 0,
+    };
+  },
+
+  async create(input: AddHostInput): Promise<AddHostResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<AddHostResult>('HostService.AddHost', input, [input]);
+    }
+    const hostAddr = input.host.trim();
+    if (!hostAddr || /[\s/\\@]/.test(hostAddr)) throw new Error('Invalid host address');
+    if (input.port < 1 || input.port > 65535) throw new Error('Port out of range (1-65535)');
+    const name = (input.name || hostAddr).trim();
+    if (standalone.hosts.some((h) => h.name.toLowerCase() === name.toLowerCase() || (h.host === hostAddr && h.port === input.port))) {
+      throw new Error('Duplicate host alias or target');
+    }
+    let credRef = input.credRef ?? '';
+    if (!credRef) {
+      if (!input.secret?.trim()) throw new Error('Credential secret is required');
+      const created = await VaultApi.create({
+        scope: 'ssh',
+        label: `${name} SSH`,
+        kind: input.authKind || (input.secret.includes('-----BEGIN ') ? 'ssh_private_key' : 'ssh_password'),
+        secret: input.secret,
+        passphrase: input.passphrase,
+        username: input.username,
+      });
+      credRef = created.ref;
+    }
+    const credItem = standalone.credentials.find((c) => c.ref === credRef);
+    if (credItem) credItem.refCount += 1;
+
+    const id = input.id || name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '') || `host-${Date.now()}`;
+    const now = new Date().toISOString();
+    const rec: HostRecord = {
+      id,
+      name,
+      host: hostAddr,
+      port: input.port || 22,
+      username: input.username || 'root',
+      credRef,
+      hostKeyFp: 'SHA256:StandaloneHostKey',
+      tagsJson: JSON.stringify(input.tags ?? []),
+      role: input.role || 'direct',
+      provider: input.provider || '',
+      region: input.region || '',
+      expireDate: input.expireDate || '',
+      monthlyBwGb: input.monthlyBwGb || 1000,
+      usedBwGb: 0,
+      status: input.port === 1 ? 'offline' : 'online',
+      lastRttMs: input.port === 1 ? -1 : 35,
+      factsJson: '{}',
+      probeJson: makeSeededProbe(id, 'Debian GNU/Linux 12 (bookworm)', 'kvm', 'bbr + fq', 8, 256, 2048, input.port === 1 ? -1 : 35, 0, 14, 'low', [
+        { service: 'ChatGPT', status: 'Unlocked', region: 'JP' },
+        { service: 'Claude', status: 'Unlocked', region: 'JP' },
+        { service: 'Gemini', status: 'Unlocked', region: 'JP' },
+        { service: 'Netflix', status: 'Unlocked', region: 'Full' },
+        { service: 'YouTube', status: 'Unlocked', region: 'JP' },
+        { service: 'Disney+', status: 'Unlocked', region: 'CDN' },
+      ]),
+      zeroWrite: true,
+      mutatingOps: 0,
+      lastMutatedAt: '',
+      networkMode: input.networkMode || 'public_ip',
+      portRange: input.portRange || '',
+      internalIp: input.internalIp || '',
+      notes: input.notes || '',
+      createdAt: now,
+      updatedAt: now,
+    };
+    standalone.hosts.push(rec);
+    standalone.sftpFiles.set(id, defaultSftpFs());
+    standalone.hostLogs.unshift({
+      id: `hlog-${Date.now()}`,
+      hostId: id,
+      category: 'system',
+      level: 'info',
+      source: 'host.add',
+      message: `Added host ${name} (${hostAddr}:${rec.port}) bound to ${credRef}`,
+      metaJson: '{}',
+      createdAt: now,
+    });
+    LogsApi.publishLocal('system', 'info', 'host.add', `Added host ${name} bound to ${credRef}`);
+    emitStandalone('vps:updated', rec);
+    emitStandalone('vault:updated', { hostId: id, credRef });
+    return { host: { ...rec } };
+  },
+
+  async delete(id: string): Promise<void> {
+    if (detectRuntimeMode() !== 'standalone') {
+      await callBackend('HostService.DeleteHost', { id }, [id]);
+      return;
+    }
+    const idx = standalone.hosts.findIndex((h) => h.id === id);
+    if (idx >= 0) {
+      const removed = standalone.hosts[idx];
+      const cred = standalone.credentials.find((c) => c.ref === removed.credRef);
+      if (cred && cred.refCount > 0) cred.refCount -= 1;
+      standalone.hosts.splice(idx, 1);
+      standalone.sshSessions.delete(id);
+      emitStandalone('vps:updated', { deleted: id });
+      emitStandalone('vault:updated', { unbound: id });
+    }
+  },
+
+  async probe(id: string): Promise<ProbeSnapshot> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<ProbeSnapshot>('HostService.ProbeHost', { id }, [id]);
+    }
+    const host = standalone.hosts.find((h) => h.id === id);
+    if (!host) throw new Error(`Host not found: ${id}`);
+    const snap = JSON.parse(host.probeJson || '{}') as ProbeSnapshot;
+    snap.probedAt = new Date().toISOString();
+    host.probeJson = JSON.stringify(snap);
+    emitStandalone('probe:updated', snap);
+    emitStandalone('vps:updated', host);
+    return snap;
+  },
+
+  async refundEvidence(hostId: string, localeOverride = '', reason = ''): Promise<RefundEvidence> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<RefundEvidence>(
+        'HostService.BuildRefundEvidence',
+        { hostId, localeOverride, reason },
+        [hostId, localeOverride, reason],
+      );
+    }
+    const host = standalone.hosts.find((h) => h.id === hostId);
+    if (!host) throw new Error(`Host not found: ${hostId}`);
+    const loc = localeOverride || standalone.settings.export.refundTicketLocale || 'en-US';
+    const snap = JSON.parse(host.probeJson || '{}') as Partial<ProbeSnapshot>;
+    const zeroWrite = host.zeroWrite && host.mutatingOps === 0;
+    const isZh = loc.toLowerCase().startsWith('zh');
+    const r = reason || 'Network / IP Quality Inspection';
+    const header = isZh
+      ? `退款证据工单 — 主机: ${host.name} | 原因: ${r}`
+      : `REFUND EVIDENCE TICKET - Host: ${host.name} | Reason: ${r}`;
+    const summary = zeroWrite
+      ? isZh
+        ? '在配置写入发生前已触发硬熔断保护，零写入退出。'
+        : 'Zero-write circuit breaker triggered prior to configuration mutation.'
+      : isZh
+        ? '主机已发生过远端磁盘写入操作，零写入状态已失效。'
+        : 'Host has recorded mutating disk writes; zero-write guarantee is no longer active.';
+    const unlockParts = (snap.unlock ?? []).map(
+      (u) => `${u.service}=${u.status}${u.region ? `:${u.region}` : ''}`,
+    );
+    const unlockLine = unlockParts.length > 0 ? unlockParts.join(', ') : 'N/A';
+    const generatedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+    const plainText = isZh
+      ? [
+          header,
+          `主机: ${host.name} (${host.host}:${host.port}) | 虚拟化: ${(snap.facts?.virt ?? 'kvm').toUpperCase()} | 系统: ${snap.facts?.os ?? 'Linux'}`,
+          `网络直连 RTT/丢包: ${host.lastRttMs}ms / ${(snap.network?.lossPct ?? 0).toFixed(1)}% | IP 欺诈分 (Scamalytics): ${snap.fraud?.score ?? 0}/100 (${snap.fraud?.riskLevel ?? 'low'})`,
+          `流媒体与 AI 解锁: ${unlockLine}`,
+          zeroWrite ? '磁盘写入: 0 bytes (零写入无痕验收)' : `磁盘写入: 已写入 (${host.mutatingOps} 次远端变更操作)`,
+          `结论: ${summary}`,
+          `生成时间 (UTC): ${generatedAt}`,
+        ].join('\n')
+      : [
+          header,
+          `Host: ${host.name} (${host.host}:${host.port}) | Virt: ${(snap.facts?.virt ?? 'kvm').toUpperCase()} | OS: ${snap.facts?.os ?? 'Linux'}`,
+          `RTT/Loss: ${host.lastRttMs}ms / ${(snap.network?.lossPct ?? 0).toFixed(1)}% | Scamalytics: ${snap.fraud?.score ?? 0}/100 (${snap.fraud?.riskLevel ?? 'low'})`,
+          `Unlock Matrix: ${unlockLine}`,
+          zeroWrite ? 'Disk Writes: 0 bytes (Zero-Write Verified)' : `Disk Writes: MUTATED (${host.mutatingOps} mutating operations recorded)`,
+          `Summary: ${summary}`,
+          `GeneratedAt: ${generatedAt}`,
+        ].join('\n');
+    return {
+      hostId: host.id,
+      hostName: host.name,
+      locale: loc,
+      zeroWrite,
+      mutatingOps: host.mutatingOps,
+      header,
+      summary,
+      plainText,
+      isPureAscii: !/[^\x00-\x7f]/.test(plainText),
+    };
+  },
+
+  async listLogs(hostId: string, limit = 100): Promise<HostLogRecord[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return (
+        (await callBackend<HostLogRecord[] | null>(
+          'HostService.ListHostLogs',
+          { hostId, limit },
+          [hostId, limit],
+        )) ?? []
+      );
+    }
+    return standalone.hostLogs.filter((l) => l.hostId === hostId).slice(0, limit);
+  },
+
+  async listWorkflowRuns(hostId: string, limit = 50): Promise<HostWorkflowRunRecord[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return (
+        (await callBackend<HostWorkflowRunRecord[] | null>(
+          'HostService.ListHostWorkflowRuns',
+          { hostId, limit },
+          [hostId, limit],
+        )) ?? []
+      );
+    }
+    return standalone.hostRuns.filter((r) => r.hostId === hostId).slice(0, limit);
+  },
+};
+
+export const SshApi = {
+  async openOrAttach(hostId: string, cols = 100, rows = 30): Promise<SshSessionSnapshot> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<SshSessionSnapshot>(
+        'SSHService.OpenOrAttachPTY',
+        { hostId, cols, rows },
+        [hostId, cols, rows],
+      );
+    }
+    const existing = standalone.sshSessions.get(hostId);
+    if (existing) {
+      return {
+        sessionId: existing.sessionId,
+        hostId: existing.hostId,
+        hostName: existing.hostName,
+        state: 'connected',
+        reused: true,
+        scrollback: existing.scrollback,
+        seq: existing.seq,
+        cols: existing.cols,
+        rows: existing.rows,
+      };
+    }
+    const host = standalone.hosts.find((h) => h.id === hostId);
+    const hostName = host?.name ?? hostId;
+    const sessionId = `pty_demo_${hostId}`;
+    const banner = `Welcome to ${hostName} (RouteHelm PTY)\r\n${host?.username ?? 'root'}@${hostId}:/root# `;
+    const sess = { sessionId, hostId, hostName, scrollback: banner, cwd: '/root', cols, rows, seq: 1 };
+    standalone.sshSessions.set(hostId, sess);
+    emitStandalone('ssh:state', { type: 'state', sessionId, hostId, state: 'connected' });
+    return {
+      sessionId,
+      hostId,
+      hostName,
+      state: 'connected',
+      reused: false,
+      scrollback: banner,
+      seq: 1,
+      cols,
+      rows,
+    };
+  },
+
+  async sendInput(sessionId: string, data: string): Promise<void> {
+    if (detectRuntimeMode() !== 'standalone') {
+      await callBackend('SSHService.SendInput', { sessionId, data }, [sessionId, data]);
+      return;
+    }
+    const sess = Array.from(standalone.sshSessions.values()).find((s) => s.sessionId === sessionId);
+    if (!sess) return;
+    const out = data.includes('\n') || data.includes('\r') ? `${data.trim()}\r\n${sess.hostId}:${sess.cwd}# ` : data;
+    sess.scrollback += out;
+    sess.seq += 1;
+    emitStandalone('ssh:data', { type: 'data', sessionId, hostId: sess.hostId, data: out, seq: sess.seq });
+  },
+
+  async resize(sessionId: string, cols: number, rows: number): Promise<void> {
+    if (detectRuntimeMode() !== 'standalone') {
+      await callBackend('SSHService.ResizePTY', { sessionId, cols, rows }, [sessionId, cols, rows]);
+      return;
+    }
+    const sess = Array.from(standalone.sshSessions.values()).find((s) => s.sessionId === sessionId);
+    if (sess) {
+      sess.cols = cols;
+      sess.rows = rows;
+    }
+  },
+
+  async closeSession(sessionId: string): Promise<void> {
+    if (detectRuntimeMode() !== 'standalone') {
+      await callBackend('SSHService.CloseSession', { sessionId }, [sessionId]);
+      return;
+    }
+    for (const [hid, s] of standalone.sshSessions.entries()) {
+      if (s.sessionId === sessionId) {
+        standalone.sshSessions.delete(hid);
+        emitStandalone('ssh:state', { type: 'state', sessionId, hostId: hid, state: 'disconnected' });
+      }
+    }
+  },
+
+  async listActiveSessions(): Promise<ActiveSessionInfo[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return (await callBackend<ActiveSessionInfo[] | null>('SSHService.ListActiveSessions', {}, [])) ?? [];
+    }
+    return Array.from(standalone.sshSessions.values()).map((s) => ({
+      sessionId: s.sessionId,
+      hostId: s.hostId,
+      hostName: s.hostName,
+      kind: 'SSH',
+      state: 'connected',
+      createdAt: new Date().toISOString(),
+      cols: s.cols,
+      rows: s.rows,
+    }));
+  },
+
+  async prepareAgentDiagnostic(hostId: string, excerpt: string): Promise<string> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<string>('SSHService.PrepareAgentDiagnostic', { hostId, excerpt }, [hostId, excerpt]);
+    }
+    return scrubStandalone(excerpt);
+  },
+
+  openWebSocket(sessionId: string): WebSocket | null {
+    if (detectRuntimeMode() !== 'http' || typeof WebSocket === 'undefined') return null;
+    const base = getHttpApiBase() || window.location.origin;
+    const wsUrl = `${base.replace(/^http/i, 'ws')}/api/ws/ssh/${encodeURIComponent(sessionId)}?scrollback=1`;
+    return new WebSocket(wsUrl);
+  },
+};
+
+export const SftpApi = {
+  async listDir(hostId: string, remoteDir: string): Promise<RemoteFileEntry[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return (
+        (await callBackend<RemoteFileEntry[] | null>(
+          'SFTPService.ListDir',
+          { hostId, remoteDir },
+          [hostId, remoteDir],
+        )) ?? []
+      );
+    }
+    const fsMap = standalone.sftpFiles.get(hostId) ?? defaultSftpFs();
+    const prefix = remoteDir === '/' ? '/' : `${remoteDir.replace(/\/$/, '')}/`;
+    const entries: RemoteFileEntry[] = [];
+    for (const [p, meta] of fsMap.entries()) {
+      if (p === remoteDir) continue;
+      if (p.startsWith(prefix)) {
+        const rest = p.slice(prefix.length);
+        if (!rest.includes('/')) {
+          entries.push({
+            name: rest,
+            path: p,
+            isDir: meta.isDir,
+            size: meta.isDir ? 0 : meta.binary ? 128 : meta.content.length,
+            mode: meta.mode,
+            modTime: '2026-11-27T21:00:00Z',
+          });
+        }
+      }
+    }
+    return entries.sort((a, b) => (a.isDir === b.isDir ? a.name.localeCompare(b.name) : a.isDir ? -1 : 1));
+  },
+
+  async readTextPreview(hostId: string, remotePath: string): Promise<TextPreview> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<TextPreview>(
+        'SFTPService.ReadTextPreview',
+        { hostId, remotePath },
+        [hostId, remotePath],
+      );
+    }
+    const fsMap = standalone.sftpFiles.get(hostId) ?? defaultSftpFs();
+    const item = fsMap.get(remotePath);
+    if (!item) throw new Error(`File not found: ${remotePath}`);
+    if (item.binary) {
+      return { path: remotePath, size: 128, content: '', isBinary: true, tooLarge: false };
+    }
+    return { path: remotePath, size: item.content.length, content: item.content, isBinary: false, tooLarge: false };
+  },
+
+  async saveTextFile(
+    hostId: string,
+    remotePath: string,
+    content: string,
+    createBackup: boolean,
+  ): Promise<SaveFileResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<SaveFileResult>(
+        'SFTPService.SaveTextFile',
+        { hostId, remotePath, content, createBackup },
+        [hostId, remotePath, content, createBackup],
+      );
+    }
+    if (remotePath.startsWith('/readonly')) {
+      throw new Error('permission denied');
+    }
+    const fsMap = standalone.sftpFiles.get(hostId) ?? defaultSftpFs();
+    const existing = fsMap.get(remotePath);
+    let backupPath = '';
+    if (createBackup && existing && !existing.isDir) {
+      backupPath = `${remotePath}.bak`;
+      fsMap.set(backupPath, { ...existing });
+    }
+    fsMap.set(remotePath, { content, isDir: false, mode: existing?.mode ?? '0644' });
+    const host = standalone.hosts.find((h) => h.id === hostId);
+    if (host) {
+      host.zeroWrite = false;
+      host.mutatingOps += 1;
+    }
+    return { path: remotePath, backupPath, bytes: content.length };
+  },
+
+  async uploadFile(hostId: string, remotePath: string, file: File): Promise<void> {
+    if (detectRuntimeMode() === 'http') {
+      const base = getHttpApiBase();
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await fetch(
+        `${base}/api/sftp/upload?hostId=${encodeURIComponent(hostId)}&path=${encodeURIComponent(remotePath)}`,
+        { method: 'POST', body: fd },
+      );
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+        throw new Error(err.error?.message || `Upload HTTP ${res.status}`);
+      }
+      return;
+    }
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    const b64 = btoa(bin);
+    if (detectRuntimeMode() === 'wails') {
+      await callBackend('SFTPService.UploadBase64', { hostId, remotePath, base64Data: b64 }, [
+        hostId,
+        remotePath,
+        b64,
+      ]);
+      return;
+    }
+    if (remotePath.startsWith('/readonly')) throw new Error('permission denied');
+    const fsMap = standalone.sftpFiles.get(hostId) ?? defaultSftpFs();
+    fsMap.set(remotePath, { content: new TextDecoder().decode(bytes), isDir: false, mode: '0644' });
+  },
+
+  async downloadFileBytes(hostId: string, remotePath: string): Promise<Blob> {
+    if (detectRuntimeMode() === 'http') {
+      const base = getHttpApiBase();
+      const res = await fetch(
+        `${base}/api/sftp/download?hostId=${encodeURIComponent(hostId)}&path=${encodeURIComponent(remotePath)}`,
+      );
+      if (!res.ok) throw new Error(`Download HTTP ${res.status}`);
+      return res.blob();
+    }
+    if (detectRuntimeMode() === 'wails') {
+      const b64 = await callBackend<string>('SFTPService.DownloadBase64', { hostId, remotePath }, [
+        hostId,
+        remotePath,
+      ]);
+      const bin = atob(b64);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      return new Blob([arr]);
+    }
+    const fsMap = standalone.sftpFiles.get(hostId) ?? defaultSftpFs();
+    const item = fsMap.get(remotePath);
+    if (!item) throw new Error(`File not found: ${remotePath}`);
+    return new Blob([item.content], { type: 'application/octet-stream' });
+  },
+
+  async mkdir(hostId: string, remoteDir: string): Promise<void> {
+    if (detectRuntimeMode() !== 'standalone') {
+      await callBackend('SFTPService.Mkdir', { hostId, remoteDir }, [hostId, remoteDir]);
+      return;
+    }
+    const fsMap = standalone.sftpFiles.get(hostId) ?? defaultSftpFs();
+    fsMap.set(remoteDir, { content: '', isDir: true, mode: '0755' });
+  },
+
+  async remove(hostId: string, remotePath: string): Promise<void> {
+    if (detectRuntimeMode() !== 'standalone') {
+      await callBackend('SFTPService.Remove', { hostId, remotePath }, [hostId, remotePath]);
+      return;
+    }
+    if (remotePath.startsWith('/readonly')) throw new Error('permission denied');
+    standalone.sftpFiles.get(hostId)?.delete(remotePath);
+  },
+
+  async rename(hostId: string, oldPath: string, newPath: string): Promise<void> {
+    if (detectRuntimeMode() !== 'standalone') {
+      await callBackend('SFTPService.Rename', { hostId, oldPath, newPath }, [
+        hostId,
+        oldPath,
+        newPath,
+      ]);
+      return;
+    }
+    if (oldPath.startsWith('/readonly') || newPath.startsWith('/readonly')) {
+      throw new Error('permission denied');
+    }
+    const fsMap = standalone.sftpFiles.get(hostId);
+    const cur = fsMap?.get(oldPath);
+    if (fsMap && cur) {
+      fsMap.delete(oldPath);
+      fsMap.set(newPath, cur);
+    }
   },
 };

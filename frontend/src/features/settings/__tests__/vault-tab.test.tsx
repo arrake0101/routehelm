@@ -4,7 +4,7 @@ import { App } from '@/App';
 
 describe('VaultTab Lifecycle & Reference Guard', () => {
   it('stores credential as vault:// handle without rendering plaintext secret and blocks referenced delete', async () => {
-    render(<App />);
+    render(<App initialRoute="settings" />);
 
     fireEvent.click(screen.getByTestId('settings-nav-vault'));
     await screen.findByTestId('vault-tab');

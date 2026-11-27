@@ -47,7 +47,7 @@ export function CommandPalette({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogPopup closeLabel="Close command palette" className="max-w-[540px]">
+      <DialogPopup closeLabel={t('core.shell.palette.close')} className="max-w-[540px]">
         <DialogHeader>
           <DialogTitle>{t('core.shell.nav.palette')}</DialogTitle>
           <DialogDescription>{t('core.shell.palette.placeholder')}</DialogDescription>

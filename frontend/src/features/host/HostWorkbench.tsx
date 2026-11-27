@@ -1,0 +1,368 @@
+import {
+  KeyRoundIcon,
+  PlayIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  ServerIcon,
+  TerminalIcon,
+  Trash2Icon,
+} from 'lucide-react';
+import type * as React from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Badge,
+  Button,
+  Tabs,
+  TabsList,
+  TabsPanel,
+  TabsTab,
+} from '@/components/ui';
+import {
+  HostsApi,
+  SshApi,
+  type ActiveSessionInfo,
+  type CredentialMeta,
+  type HostRecord,
+} from '@/lib/bridge';
+import { translate } from '@/lib/i18n';
+import type { Settings } from '@/lib/settings-schema';
+import { AddHostModal } from './AddHostModal';
+import { HostFlowsLogsTab } from './HostFlowsLogsTab';
+import { HostOverviewTab } from './HostOverviewTab';
+import { SftpFilesTab } from './SftpFilesTab';
+import { resetHostTerminal } from './sshSessionPool';
+import { SshTerminalTab } from './SshTerminalTab';
+import { VpsTreeSidebar, type TagFilter } from './VpsTreeSidebar';
+
+export type HostTabId = 'overview' | 'ssh' | 'sftp' | 'logs';
+
+export interface HostWorkbenchProps {
+  locale: string;
+  effectiveMode: 'light' | 'dark';
+  settings: Settings;
+  credentials: CredentialMeta[];
+  selectedHostId: string;
+  checkedHostIds?: Set<string>;
+  activeTab: HostTabId;
+  addModalRequestTick?: number;
+  refreshTick?: number;
+  onSelectHost: (hostId: string) => void;
+  onCheckedHostIdsChange?: (next: Set<string>) => void;
+  onChangeTab: (tab: HostTabId) => void;
+  onActiveSessionsChange: (sessions: ActiveSessionInfo[]) => void;
+  onRefreshVault: () => void;
+  onOpenVaultSettings: () => void;
+  onRunWorkflow: (hostIds: string[]) => void;
+  onAskAgent: (payload: { hostIds: string[]; prompt: string }) => void;
+}
+
+export function HostWorkbench({
+  locale,
+  effectiveMode,
+  settings,
+  credentials,
+  selectedHostId,
+  checkedHostIds: controlledCheckedHostIds,
+  activeTab,
+  addModalRequestTick = 0,
+  refreshTick = 0,
+  onSelectHost,
+  onCheckedHostIdsChange,
+  onChangeTab,
+  onActiveSessionsChange,
+  onRefreshVault,
+  onOpenVaultSettings,
+  onRunWorkflow,
+  onAskAgent,
+}: HostWorkbenchProps): React.ReactElement {
+  const t = (k: string) => translate(locale, k);
+  const [hosts, setHosts] = useState<HostRecord[]>([]);
+  const [activeSessions, setActiveSessions] = useState<ActiveSessionInfo[]>([]);
+  const [uncontrolledCheckedHostIds, setUncontrolledCheckedHostIds] = useState<Set<string>>(() => new Set());
+  const checkedHostIds = controlledCheckedHostIds ?? uncontrolledCheckedHostIds;
+  const setCheckedHostIds = useCallback(
+    (updater: Set<string> | ((prev: Set<string>) => Set<string>)) => {
+      if (onCheckedHostIdsChange) {
+        const next = typeof updater === 'function' ? updater(checkedHostIds) : updater;
+        onCheckedHostIdsChange(next);
+      } else {
+        setUncontrolledCheckedHostIds(updater);
+      }
+    },
+    [checkedHostIds, onCheckedHostIdsChange],
+  );
+  const [searchQuery, setSearchQuery] = useState('');
+  const [tagFilter, setTagFilter] = useState<TagFilter>('all');
+  const [treeCollapsed, setTreeCollapsed] = useState(false);
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [probing, setProbing] = useState(false);
+
+  const selectedHostIdRef = useRef(selectedHostId);
+  selectedHostIdRef.current = selectedHostId;
+
+  const refreshHostsAndSessions = useCallback(async () => {
+    try {
+      const [hList, sList] = await Promise.all([HostsApi.list(), SshApi.listActiveSessions()]);
+      setHosts(hList);
+      setActiveSessions(sList);
+      onActiveSessionsChange(sList);
+      const curSelected = selectedHostIdRef.current;
+      if (hList.length > 0 && (!curSelected || !hList.some((h) => h.id === curSelected))) {
+        onSelectHost(hList[0].id);
+      }
+    } catch {
+      // ignore transient errors
+    }
+  }, [onActiveSessionsChange, onSelectHost]);
+
+  const handleSessionStateChanged = useCallback(() => {
+    void refreshHostsAndSessions();
+  }, [refreshHostsAndSessions]);
+
+  useEffect(() => {
+    void refreshHostsAndSessions();
+  }, [refreshHostsAndSessions, refreshTick]);
+
+  useEffect(() => {
+    if (addModalRequestTick > 0) {
+      setAddModalOpen(true);
+    }
+  }, [addModalRequestTick]);
+
+  const selectedHost = hosts.find((h) => h.id === selectedHostId) ?? hosts[0] ?? null;
+  const activeSshHostIds = new Set(activeSessions.map((s) => s.hostId));
+
+  const handleToggleCheck = (hostId: string) => {
+    setCheckedHostIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(hostId)) next.delete(hostId);
+      else next.add(hostId);
+      return next;
+    });
+  };
+
+  const handleToggleCheckAllVisible = (visibleIds: string[]) => {
+    setCheckedHostIds((prev) => {
+      const allSelected = visibleIds.length > 0 && visibleIds.every((id) => prev.has(id));
+      const next = new Set(prev);
+      if (allSelected) {
+        for (const id of visibleIds) next.delete(id);
+      } else {
+        for (const id of visibleIds) next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const handleProbe = async (hostId: string) => {
+    setProbing(true);
+    try {
+      await HostsApi.probe(hostId);
+      await refreshHostsAndSessions();
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  const handleDelete = async (hostId: string) => {
+    await HostsApi.delete(hostId);
+    resetHostTerminal(hostId);
+    setCheckedHostIds((prev) => {
+      const next = new Set(prev);
+      next.delete(hostId);
+      return next;
+    });
+    onRefreshVault();
+    await refreshHostsAndSessions();
+  };
+
+  return (
+    <div className="rh-host-workbench" data-testid="host-workbench">
+      <VpsTreeSidebar
+        hosts={hosts}
+        selectedHostId={selectedHost?.id ?? ''}
+        checkedHostIds={checkedHostIds}
+        activeSshHostIds={activeSshHostIds}
+        searchQuery={searchQuery}
+        tagFilter={tagFilter}
+        collapsed={treeCollapsed}
+        locale={locale}
+        onToggleCollapse={() => setTreeCollapsed((v) => !v)}
+        onSelectHost={onSelectHost}
+        onToggleCheck={handleToggleCheck}
+        onToggleCheckAllVisible={handleToggleCheckAllVisible}
+        onSearchChange={setSearchQuery}
+        onTagFilterChange={setTagFilter}
+        onOpenAddModal={() => setAddModalOpen(true)}
+        onProbeHost={(id) => void handleProbe(id)}
+        onOpenSsh={(id) => {
+          onSelectHost(id);
+          onChangeTab('ssh');
+        }}
+        onDeleteHost={(id) => void handleDelete(id)}
+        onBatchWorkflow={(ids) => onRunWorkflow(ids)}
+        onBatchAgent={(ids) => {
+          const names = ids
+            .map((id) => hosts.find((h) => h.id === id)?.name ?? id)
+            .map((n) => `@${n}`)
+            .join(' ');
+          onAskAgent({ hostIds: ids, prompt: `${names} ` });
+        }}
+      />
+
+      <div className="rh-center">
+        {!selectedHost ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+            <ServerIcon className="h-8 w-8 text-[var(--rh-primary)]" />
+            <div className="text-[14px] font-semibold text-[var(--rh-text-primary)]">
+              {t('host.header.noHostTitle')}
+            </div>
+            <div className="max-w-[380px] text-[12px] text-[var(--rh-text-muted)]">
+              {t('host.header.noHostDesc')}
+            </div>
+            <Button
+              size="sm"
+              variant="primary"
+              aria-label={t('host.tree.add')}
+              onClick={() => setAddModalOpen(true)}
+            >
+              <PlusIcon className="h-3.5 w-3.5" />
+              <span>{t('host.tree.add')}</span>
+            </Button>
+          </div>
+        ) : (
+          <>
+            <div className="rh-pane-header">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="text-[13.5px] font-semibold text-[var(--rh-text-primary)]">
+                  {selectedHost.name}
+                </span>
+                <span className="mono text-[12px] text-[var(--rh-text-muted)]">
+                  {selectedHost.host}:{selectedHost.port}
+                </span>
+                <Badge variant="neutral" className="mono gap-1">
+                  <KeyRoundIcon className="h-3 w-3" />
+                  <span>{selectedHost.credRef || 'unbound'}</span>
+                </Badge>
+                {activeSshHostIds.has(selectedHost.id) && (
+                  <Badge variant="success" className="gap-1">
+                    <TerminalIcon className="h-3 w-3" />
+                    <span>{t('host.header.ptyKeepalive')}</span>
+                  </Badge>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={probing}
+                  aria-label={t('host.header.refreshProbe')}
+                  data-testid="host-probe-btn"
+                  onClick={() => void handleProbe(selectedHost.id)}
+                >
+                  <RefreshCwIcon className={`h-3 w-3 ${probing ? 'animate-spin' : ''}`} />
+                  <span>{t('host.header.refreshProbe')}</span>
+                </Button>
+                <Button
+                  size="xs"
+                  variant="primary"
+                  aria-label={t('host.header.startAudit')}
+                  data-testid="host-start-audit-btn"
+                  onClick={() => onRunWorkflow([selectedHost.id])}
+                >
+                  <PlayIcon className="h-3 w-3" />
+                  <span>{t('host.header.startAudit')}</span>
+                </Button>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  aria-label={t('host.header.deleteHost')}
+                  data-testid="host-delete-btn"
+                  onClick={() => void handleDelete(selectedHost.id)}
+                >
+                  <Trash2Icon className="h-3.5 w-3.5 text-[var(--rh-danger)]" />
+                </Button>
+              </div>
+            </div>
+
+            <Tabs
+              value={activeTab}
+              onValueChange={(v) => onChangeTab(v as HostTabId)}
+              className="flex min-h-0 flex-1 flex-col"
+            >
+              <TabsList variant="underline">
+                <TabsTab variant="underline" value="overview" data-testid="host-tab-overview">
+                  {t('host.tab.overview')}
+                </TabsTab>
+                <TabsTab variant="underline" value="ssh" data-testid="host-tab-ssh">
+                  {t('host.tab.ssh')}
+                </TabsTab>
+                <TabsTab variant="underline" value="sftp" data-testid="host-tab-sftp">
+                  {t('host.tab.sftp')}
+                </TabsTab>
+                <TabsTab variant="underline" value="logs" data-testid="host-tab-logs">
+                  {t('host.tab.logs')}
+                </TabsTab>
+              </TabsList>
+
+              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+                <TabsPanel value="overview" className="flex-1">
+                  <HostOverviewTab
+                    host={selectedHost}
+                    locale={locale}
+                    refundTicketLocale={settings.export.refundTicketLocale}
+                    probing={probing}
+                    onProbe={() => void handleProbe(selectedHost.id)}
+                    onManageVault={onOpenVaultSettings}
+                  />
+                </TabsPanel>
+                <TabsPanel value="ssh" className="flex flex-1 flex-col">
+                  <SshTerminalTab
+                    host={selectedHost}
+                    locale={locale}
+                    mode={effectiveMode}
+                    fontSize={settings.terminal.fontSize}
+                    scrollback={settings.terminal.scrollback}
+                    onSessionStateChanged={handleSessionStateChanged}
+                    onOpenVaultSettings={onOpenVaultSettings}
+                    onAskAgent={onAskAgent}
+                  />
+                </TabsPanel>
+                <TabsPanel value="sftp" className="flex flex-1 flex-col">
+                  <SftpFilesTab
+                    host={selectedHost}
+                    locale={locale}
+                    onHostMutated={() => void refreshHostsAndSessions()}
+                    onAttachToAgent={onAskAgent}
+                  />
+                </TabsPanel>
+                <TabsPanel value="logs" className="flex-1">
+                  <HostFlowsLogsTab
+                    host={selectedHost}
+                    locale={locale}
+                    refundTicketLocale={settings.export.refundTicketLocale}
+                    onAskAgent={onAskAgent}
+                  />
+                </TabsPanel>
+              </div>
+            </Tabs>
+          </>
+        )}
+      </div>
+
+      <AddHostModal
+        open={addModalOpen}
+        locale={locale}
+        credentials={credentials}
+        onOpenChange={setAddModalOpen}
+        onHostAdded={(res) => {
+          onRefreshVault();
+          onSelectHost(res.host.id);
+          onChangeTab('overview');
+          void refreshHostsAndSessions();
+        }}
+      />
+    </div>
+  );
+}

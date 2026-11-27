@@ -28,6 +28,9 @@ func TestScrubTextAndScrubAny(t *testing.T) {
 		"proxyAt=socks5://alice:P@ssw0rd!@1.2.3.4:1080",
 		"header Authorization: Bearer tok_live_abcdefghijklmnop",
 		"openai=sk-proj-1234567890abcdef123456",
+		"KomariToken=km_live_998877",
+		"AccessToken=\"km_test_abc12345\"",
+		"ClientSecret: MyCamelCaseSecret!42",
 		"密码为TopSecretCJK99",
 		"-----BEGIN OPENSSH PRIVATE KEY-----\nabcdef123456\n-----END OPENSSH PRIVATE KEY-----",
 	}, " | ")
@@ -49,6 +52,9 @@ func TestScrubTextAndScrubAny(t *testing.T) {
 		"ssw0rd!",
 		"tok_live_abcdefghijklmnop",
 		"sk-proj-1234567890abcdef123456",
+		"km_live_998877",
+		"km_test_abc12345",
+		"MyCamelCaseSecret!42",
 		"TopSecretCJK99",
 		"abcdef123456",
 	} {

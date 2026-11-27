@@ -1,0 +1,548 @@
+package app
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"routehelm/internal/probe"
+	"routehelm/internal/ssh"
+	"routehelm/internal/store"
+	"routehelm/internal/vault"
+)
+
+var (
+	ErrDuplicateHost = errors.New("duplicate host alias or target")
+	ErrInvalidHost   = errors.New("invalid host parameters")
+)
+
+type scrubbedError struct {
+	msg string
+	err error
+}
+
+func (e *scrubbedError) Error() string { return e.msg }
+func (e *scrubbedError) Unwrap() error { return e.err }
+
+func (d *Deps) scrubErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	if d != nil && d.Vault != nil {
+		return &scrubbedError{
+			msg: d.Vault.ScrubText(err.Error()),
+			err: err,
+		}
+	}
+	return err
+}
+
+// --- HostService ---
+
+type HostService struct{ deps *Deps }
+
+func NewHostService(deps *Deps) *HostService { return &HostService{deps: deps} }
+
+type AddHostInput struct {
+	ID          string   `json:"id,omitempty"`
+	Name        string   `json:"name"`
+	Host        string   `json:"host"`
+	Port        int      `json:"port"`
+	Username    string   `json:"username"`
+	AuthKind    string   `json:"authKind,omitempty"` // ssh_password | ssh_private_key
+	Secret      string   `json:"secret,omitempty"`
+	Passphrase  string   `json:"passphrase,omitempty"`
+	CredRef     string   `json:"credRef,omitempty"`
+	Role        string   `json:"role,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+	Provider    string   `json:"provider,omitempty"`
+	Region      string   `json:"region,omitempty"`
+	ExpireDate  string   `json:"expireDate,omitempty"`
+	MonthlyBwGB float64  `json:"monthlyBwGb,omitempty"`
+	NetworkMode string   `json:"networkMode,omitempty"`
+	PortRange   string   `json:"portRange,omitempty"`
+	InternalIP  string   `json:"internalIp,omitempty"`
+	Notes       string   `json:"notes,omitempty"`
+	SkipProbe   bool     `json:"skipProbe,omitempty"`
+}
+
+type AddHostResult struct {
+	Host       store.HostRecord     `json:"host"`
+	Probe      *probe.ProbeSnapshot `json:"probe,omitempty"`
+	ProbeError string               `json:"probeError,omitempty"`
+}
+
+type UpdateHostInput struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Host        string   `json:"host"`
+	Port        int      `json:"port"`
+	Username    string   `json:"username"`
+	CredRef     string   `json:"credRef,omitempty"`
+	Role        string   `json:"role,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+	Provider    string   `json:"provider,omitempty"`
+	Region      string   `json:"region,omitempty"`
+	ExpireDate  string   `json:"expireDate,omitempty"`
+	MonthlyBwGB float64  `json:"monthlyBwGb,omitempty"`
+	NetworkMode string   `json:"networkMode,omitempty"`
+	PortRange   string   `json:"portRange,omitempty"`
+	InternalIP  string   `json:"internalIp,omitempty"`
+	Notes       string   `json:"notes,omitempty"`
+}
+
+func (h *HostService) ListHosts() ([]store.HostRecord, error) {
+	res, err := h.deps.Store.ListHosts(context.Background())
+	return res, h.deps.scrubErr(err)
+}
+
+func (h *HostService) GetHost(id string) (store.HostRecord, error) {
+	res, err := h.deps.Store.GetHost(context.Background(), id)
+	return res, h.deps.scrubErr(err)
+}
+
+func (h *HostService) ParseMerchantEmail(raw string) probe.ParsedHostEmail {
+	return probe.ParseMerchantEmail(raw)
+}
+
+func (h *HostService) AddHost(input AddHostInput) (AddHostResult, error) {
+	ctx := context.Background()
+	if input.Port == 0 {
+		input.Port = 22
+	}
+	if err := probe.ValidateHostTarget(input.Host, input.Port); err != nil {
+		return AddHostResult{}, fmt.Errorf("%w: %s", ErrInvalidHost, err.Error())
+	}
+	name := strings.TrimSpace(input.Name)
+	if name == "" {
+		name = strings.TrimSpace(input.Host)
+	}
+	username := strings.TrimSpace(input.Username)
+	if username == "" {
+		username = "root"
+	}
+
+	existing, err := h.deps.Store.ListHosts(ctx)
+	if err != nil {
+		return AddHostResult{}, err
+	}
+	for _, ex := range existing {
+		if strings.EqualFold(ex.Name, name) {
+			return AddHostResult{}, fmt.Errorf("%w: alias %q already exists", ErrDuplicateHost, name)
+		}
+		if strings.EqualFold(ex.Host, strings.TrimSpace(input.Host)) && ex.Port == input.Port {
+			return AddHostResult{}, fmt.Errorf("%w: target %s:%d already exists", ErrDuplicateHost, input.Host, input.Port)
+		}
+	}
+
+	hostID := strings.TrimSpace(input.ID)
+	if hostID == "" {
+		hostID = makeHostSlug(name)
+		for _, ex := range existing {
+			if ex.ID == hostID {
+				hostID = hostID + "-" + uuid.NewString()[:6]
+				break
+			}
+		}
+	}
+
+	credRef := strings.TrimSpace(input.CredRef)
+	if credRef == "" {
+		if strings.TrimSpace(input.Secret) == "" {
+			return AddHostResult{}, fmt.Errorf("%w: ssh secret or vault credRef is required", ErrInvalidHost)
+		}
+		kind := strings.TrimSpace(input.AuthKind)
+		if kind == "" {
+			if strings.Contains(input.Secret, "-----BEGIN ") {
+				kind = vault.KindSSHPrivateKey
+			} else {
+				kind = vault.KindSSHPassword
+			}
+		}
+		meta, verr := h.deps.Vault.Store(ctx, vault.ScopeSSH, name+" SSH", kind, vault.SecretPayload{
+			Secret:     input.Secret,
+			Passphrase: input.Passphrase,
+			Username:   username,
+		})
+		// Wipe plaintext from input copy immediately
+		input.Secret = ""
+		input.Passphrase = ""
+		if verr != nil {
+			return AddHostResult{}, verr
+		}
+		credRef = meta.Ref
+	} else {
+		if _, _, rerr := h.deps.Vault.Resolve(ctx, credRef); rerr != nil {
+			return AddHostResult{}, fmt.Errorf("invalid vault credRef %s: %w", credRef, rerr)
+		}
+	}
+
+	tags := input.Tags
+	if len(tags) == 0 {
+		tags = []string{}
+	}
+	tagsBytes, _ := json.Marshal(tags)
+	role := strings.TrimSpace(input.Role)
+	if role == "" {
+		role = "direct"
+	}
+	netMode := strings.TrimSpace(input.NetworkMode)
+	if netMode == "" {
+		if strings.TrimSpace(input.PortRange) != "" {
+			netMode = "nat"
+		} else {
+			netMode = "public_ip"
+		}
+	}
+
+	rec := store.HostRecord{
+		ID:          hostID,
+		Name:        name,
+		Host:        strings.TrimSpace(input.Host),
+		Port:        input.Port,
+		Username:    username,
+		CredRef:     credRef,
+		TagsJSON:    string(tagsBytes),
+		Role:        role,
+		Provider:    strings.TrimSpace(input.Provider),
+		Region:      strings.TrimSpace(input.Region),
+		ExpireDate:  strings.TrimSpace(input.ExpireDate),
+		MonthlyBwGB: input.MonthlyBwGB,
+		Status:      "unknown",
+		LastRTTMs:   -1,
+		FactsJSON:   "{}",
+		ProbeJSON:   "{}",
+		ZeroWrite:   true,
+		NetworkMode: netMode,
+		PortRange:   strings.TrimSpace(input.PortRange),
+		InternalIP:  strings.TrimSpace(input.InternalIP),
+		Notes:       strings.TrimSpace(input.Notes),
+	}
+
+	if err := h.deps.Store.UpsertHost(ctx, rec); err != nil {
+		return AddHostResult{}, err
+	}
+	if err := h.deps.Vault.BindReference(ctx, credRef, "host", rec.ID, "credRef"); err != nil {
+		_ = h.deps.Store.DeleteHost(ctx, rec.ID)
+		return AddHostResult{}, err
+	}
+
+	var probePtr *probe.ProbeSnapshot
+	var probeErrStr string
+	if !input.SkipProbe {
+		pctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		snap, perr := probe.RunHostProbe(pctx, h.deps.SSH, h.deps.Store, rec.ID)
+		cancel()
+		probePtr = &snap
+		if perr != nil {
+			probeErrStr = h.deps.Vault.ScrubText(perr.Error())
+		}
+	}
+
+	latest, _ := h.deps.Store.GetHost(ctx, rec.ID)
+	if latest.ID != "" {
+		rec = latest
+	}
+	_, _ = h.deps.Store.AppendHostLog(ctx, h.deps.Vault, store.HostLogRecord{
+		HostID:   rec.ID,
+		Category: "system",
+		Level:    "info",
+		Source:   "host.add",
+		Message:  fmt.Sprintf("Added host %s (%s:%d) bound to %s", rec.Name, rec.Host, rec.Port, rec.CredRef),
+	})
+	h.deps.Logs.Publish(CategorySystem, "info", "host.add", fmt.Sprintf("Added host %s bound to %s", rec.Name, rec.CredRef), map[string]any{
+		"hostId":  rec.ID,
+		"credRef": rec.CredRef,
+	})
+	h.deps.Emit("vault:updated", map[string]string{"hostId": rec.ID, "credRef": rec.CredRef})
+	h.deps.Emit("vps:updated", rec)
+
+	return AddHostResult{
+		Host:       rec,
+		Probe:      probePtr,
+		ProbeError: probeErrStr,
+	}, nil
+}
+
+func (h *HostService) UpdateHost(input UpdateHostInput) (store.HostRecord, error) {
+	ctx := context.Background()
+	cur, err := h.deps.Store.GetHost(ctx, input.ID)
+	if err != nil {
+		return store.HostRecord{}, err
+	}
+	if input.Port <= 0 {
+		input.Port = cur.Port
+	}
+	if strings.TrimSpace(input.Host) == "" {
+		input.Host = cur.Host
+	}
+	if err := probe.ValidateHostTarget(input.Host, input.Port); err != nil {
+		return store.HostRecord{}, fmt.Errorf("%w: %s", ErrInvalidHost, err.Error())
+	}
+
+	newCredRef := strings.TrimSpace(input.CredRef)
+	if newCredRef == "" {
+		newCredRef = cur.CredRef
+	}
+	if newCredRef != cur.CredRef {
+		if _, _, rerr := h.deps.Vault.Resolve(ctx, newCredRef); rerr != nil {
+			return store.HostRecord{}, fmt.Errorf("invalid vault credRef %s: %w", newCredRef, rerr)
+		}
+		if cur.CredRef != "" {
+			_ = h.deps.Vault.UnbindReference(ctx, cur.CredRef, "host", cur.ID, "credRef")
+		}
+		if berr := h.deps.Vault.BindReference(ctx, newCredRef, "host", cur.ID, "credRef"); berr != nil {
+			return store.HostRecord{}, berr
+		}
+	}
+
+	if strings.TrimSpace(input.Name) != "" {
+		cur.Name = strings.TrimSpace(input.Name)
+	}
+	cur.Host = strings.TrimSpace(input.Host)
+	cur.Port = input.Port
+	if strings.TrimSpace(input.Username) != "" {
+		cur.Username = strings.TrimSpace(input.Username)
+	}
+	cur.CredRef = newCredRef
+	if input.Tags != nil {
+		tb, _ := json.Marshal(input.Tags)
+		cur.TagsJSON = string(tb)
+	}
+	if strings.TrimSpace(input.Role) != "" {
+		cur.Role = strings.TrimSpace(input.Role)
+	}
+	if input.Provider != "" {
+		cur.Provider = strings.TrimSpace(input.Provider)
+	}
+	if input.Region != "" {
+		cur.Region = strings.TrimSpace(input.Region)
+	}
+	if input.ExpireDate != "" {
+		cur.ExpireDate = strings.TrimSpace(input.ExpireDate)
+	}
+	if input.MonthlyBwGB > 0 {
+		cur.MonthlyBwGB = input.MonthlyBwGB
+	}
+	if input.NetworkMode != "" {
+		cur.NetworkMode = strings.TrimSpace(input.NetworkMode)
+	}
+	if input.PortRange != "" {
+		cur.PortRange = strings.TrimSpace(input.PortRange)
+	}
+	if input.InternalIP != "" {
+		cur.InternalIP = strings.TrimSpace(input.InternalIP)
+	}
+	cur.Notes = input.Notes
+
+	if err := h.deps.Store.UpsertHost(ctx, cur); err != nil {
+		return store.HostRecord{}, err
+	}
+	h.deps.SSH.CloseHostClient(cur.ID)
+	updated, _ := h.deps.Store.GetHost(ctx, cur.ID)
+	h.deps.Emit("vps:updated", updated)
+	h.deps.Emit("vault:updated", map[string]string{"hostId": cur.ID})
+	return updated, nil
+}
+
+func (h *HostService) DeleteHost(id string) error {
+	ctx := context.Background()
+	cur, err := h.deps.Store.GetHost(ctx, id)
+	if err != nil {
+		return err
+	}
+	h.deps.SSH.CloseHostClient(cur.ID)
+	if cur.CredRef != "" {
+		_ = h.deps.Vault.UnbindReference(ctx, cur.CredRef, "host", cur.ID, "credRef")
+	}
+	if err := h.deps.Store.DeleteHost(ctx, cur.ID); err != nil {
+		return err
+	}
+	h.deps.Logs.Publish(CategorySystem, "info", "host.delete", "Deleted host "+cur.Name, map[string]any{"hostId": cur.ID})
+	h.deps.Emit("vps:updated", map[string]string{"deleted": cur.ID})
+	h.deps.Emit("vault:updated", map[string]string{"unbound": cur.ID})
+	return nil
+}
+
+func (h *HostService) ProbeHost(id string) (probe.ProbeSnapshot, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	snap, err := probe.RunHostProbe(ctx, h.deps.SSH, h.deps.Store, id)
+	level := "info"
+	msg := fmt.Sprintf("Zero-write probe completed for %s (rtt=%dms)", id, snap.Network.AvgRTTMs)
+	if err != nil {
+		level = "warn"
+		msg = h.deps.Vault.ScrubText(fmt.Sprintf("Probe failed for %s: %v", id, err))
+	}
+	_, _ = h.deps.Store.AppendHostLog(context.Background(), h.deps.Vault, store.HostLogRecord{
+		HostID:   id,
+		Category: "probe",
+		Level:    level,
+		Source:   "probe.network",
+		Message:  msg,
+	})
+	h.deps.Logs.Publish(CategorySystem, level, "probe.network", msg, map[string]any{"hostId": id})
+	h.deps.Emit("probe:updated", snap)
+	h.deps.Emit("vps:updated", map[string]string{"hostId": id})
+	return snap, h.deps.scrubErr(err)
+}
+
+func (h *HostService) BuildRefundEvidence(hostID, localeOverride, reason string) (probe.RefundEvidence, error) {
+	ctx := context.Background()
+	host, err := h.deps.Store.GetHost(ctx, hostID)
+	if err != nil {
+		return probe.RefundEvidence{}, err
+	}
+	mutated, _ := h.deps.Store.HasHostMutated(ctx, hostID)
+	loc := strings.TrimSpace(localeOverride)
+	if loc == "" {
+		loc = h.deps.Config.Get().Export.RefundTicketLocale
+	}
+	return probe.BuildRefundEvidence(host, mutated, loc, reason, h.deps.I18n, h.deps.Vault), nil
+}
+
+func (h *HostService) ListHostLogs(hostID string, limit int) ([]store.HostLogRecord, error) {
+	return h.deps.Store.ListHostLogs(context.Background(), hostID, limit)
+}
+
+func (h *HostService) ListHostWorkflowRuns(hostID string, limit int) ([]store.HostWorkflowRunRecord, error) {
+	return h.deps.Store.ListHostWorkflowRuns(context.Background(), hostID, limit)
+}
+
+// --- SSHService ---
+
+type SSHService struct{ deps *Deps }
+
+func NewSSHService(deps *Deps) *SSHService { return &SSHService{deps: deps} }
+
+func (s *SSHService) OpenOrAttachPTY(hostID string, cols, rows int) (ssh.SessionSnapshot, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	snap, err := s.deps.SSH.OpenOrAttachPTY(ctx, hostID, cols, rows)
+	if err != nil {
+		return snap, s.deps.scrubErr(err)
+	}
+	return snap, nil
+}
+
+func (s *SSHService) SendInput(sessionID, data string) error {
+	return s.deps.scrubErr(s.deps.SSH.SendInput(sessionID, data))
+}
+
+func (s *SSHService) ResizePTY(sessionID string, cols, rows int) error {
+	return s.deps.scrubErr(s.deps.SSH.ResizePTY(sessionID, cols, rows))
+}
+
+func (s *SSHService) CloseSession(sessionID string) error {
+	return s.deps.scrubErr(s.deps.SSH.CloseSession(sessionID))
+}
+
+func (s *SSHService) ListActiveSessions() []ssh.ActiveSessionInfo {
+	return s.deps.SSH.ListActiveSessions()
+}
+
+func (s *SSHService) PrepareAgentDiagnostic(hostID, excerpt string) string {
+	scrubbed := s.deps.SSH.ScrubForAgent(excerpt)
+	_, _ = s.deps.Store.AppendHostLog(context.Background(), s.deps.Vault, store.HostLogRecord{
+		HostID:   hostID,
+		Category: "agent_audit",
+		Level:    "info",
+		Source:   "ssh.diagnostic",
+		Message:  fmt.Sprintf("Prepared %d chars of scrubbed PTY output for Agent diagnosis", len(scrubbed)),
+	})
+	s.deps.Logs.Publish(CategoryAgentAudit, "info", "ssh.diagnostic", fmt.Sprintf("Sent scrubbed SSH excerpt from %s to Agent", hostID), map[string]any{
+		"hostId": hostID,
+	})
+	return scrubbed
+}
+
+// --- SFTPService ---
+
+type SFTPService struct{ deps *Deps }
+
+func NewSFTPService(deps *Deps) *SFTPService { return &SFTPService{deps: deps} }
+
+func (s *SFTPService) ListDir(hostID, remoteDir string) ([]ssh.RemoteFileEntry, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	res, err := s.deps.SSH.ListDir(ctx, hostID, remoteDir)
+	return res, s.deps.scrubErr(err)
+}
+
+func (s *SFTPService) Stat(hostID, remotePath string) (ssh.RemoteFileEntry, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	res, err := s.deps.SSH.Stat(ctx, hostID, remotePath)
+	return res, s.deps.scrubErr(err)
+}
+
+func (s *SFTPService) ReadTextPreview(hostID, remotePath string) (ssh.TextPreview, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	res, err := s.deps.SSH.ReadTextPreview(ctx, hostID, remotePath, ssh.DefaultTextPreviewMaxBytes)
+	return res, s.deps.scrubErr(err)
+}
+
+func (s *SFTPService) SaveTextFile(hostID, remotePath, content string, createBackup bool) (ssh.SaveFileResult, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	res, err := s.deps.SSH.SaveTextFile(ctx, hostID, remotePath, content, createBackup)
+	return res, s.deps.scrubErr(err)
+}
+
+func (s *SFTPService) UploadBase64(hostID, remotePath, base64Data string) error {
+	raw, err := base64.StdEncoding.DecodeString(base64Data)
+	if err != nil {
+		return fmt.Errorf("decode upload base64: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	return s.deps.scrubErr(s.deps.SSH.UploadBytes(ctx, hostID, remotePath, raw))
+}
+
+func (s *SFTPService) DownloadBase64(hostID, remotePath string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	raw, err := s.deps.SSH.DownloadBytes(ctx, hostID, remotePath)
+	if err != nil {
+		return "", s.deps.scrubErr(err)
+	}
+	return base64.StdEncoding.EncodeToString(raw), nil
+}
+
+func (s *SFTPService) Mkdir(hostID, remoteDir string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return s.deps.scrubErr(s.deps.SSH.Mkdir(ctx, hostID, remoteDir))
+}
+
+func (s *SFTPService) Remove(hostID, remotePath string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return s.deps.scrubErr(s.deps.SSH.Remove(ctx, hostID, remotePath))
+}
+
+func (s *SFTPService) Rename(hostID, oldPath, newPath string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return s.deps.scrubErr(s.deps.SSH.Rename(ctx, hostID, oldPath, newPath))
+}
+
+var reSlug = regexp.MustCompile(`[^a-z0-9-]+`)
+
+func makeHostSlug(name string) string {
+	s := strings.ToLower(strings.TrimSpace(name))
+	s = reSlug.ReplaceAllString(s, "-")
+	s = strings.Trim(s, "-")
+	if s == "" {
+		return "host-" + uuid.NewString()[:8]
+	}
+	return s
+}

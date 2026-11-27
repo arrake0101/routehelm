@@ -12,6 +12,7 @@ import (
 
 	"routehelm/internal/config"
 	"routehelm/internal/i18n"
+	"routehelm/internal/ssh"
 	"routehelm/internal/store"
 	"routehelm/internal/vault"
 )
@@ -28,12 +29,16 @@ type Deps struct {
 	I18n   *i18n.Engine
 	Config *config.Manager
 	Logs   *LogBus
+	SSH    *ssh.Manager
 
 	Shell    *ShellService
 	Settings *SettingsService
 	VaultSvc *VaultService
 	I18nSvc  *I18nService
 	LogSvc   *LogService
+	HostSvc  *HostService
+	SSHSvc   *SSHService
+	SFTPSvc  *SFTPService
 
 	mu      sync.RWMutex
 	emitFns []func(event string, data any)
@@ -79,11 +84,18 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	}
 	d.I18n = eng
 
+	d.SSH = ssh.NewManager(st, v, cfgMgr, d.Emit, func(cat, level, source, msg string, meta map[string]any) {
+		d.Logs.Publish(LogCategory(cat), level, source, msg, meta)
+	})
+
 	d.Shell = NewShellService(d)
 	d.Settings = NewSettingsService(d)
 	d.VaultSvc = NewVaultService(d)
 	d.I18nSvc = NewI18nService(d)
 	d.LogSvc = NewLogService(d)
+	d.HostSvc = NewHostService(d)
+	d.SSHSvc = NewSSHService(d)
+	d.SFTPSvc = NewSFTPService(d)
 
 	d.Logs.Publish(CategorySystem, "info", "app.bootstrap", "RouteHelm v1 runtime initialized", map[string]any{
 		"homeDir": paths.HomeDir,
@@ -92,7 +104,13 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 }
 
 func (d *Deps) Close() error {
-	if d == nil || d.Store == nil {
+	if d == nil {
+		return nil
+	}
+	if d.SSH != nil {
+		_ = d.SSH.CloseAll()
+	}
+	if d.Store == nil {
 		return nil
 	}
 	return d.Store.Close()
@@ -226,6 +244,7 @@ type PaletteItem struct {
 func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 	items := []PaletteItem{
 		{ID: "nav-hosts", Group: "navigation", Title: "VPS Hosts Workbench", Subtitle: "Switch to VPS asset tree & SSH workspace", Action: "route:hosts"},
+		{ID: "act-add-host", Group: "action", Title: "Add VPS Host", Subtitle: "Open merchant email parser or manual VPS form", Action: "action:add-host"},
 		{ID: "nav-workflows", Group: "navigation", Title: "Visual Workflow Hub", Subtitle: "Open workflow templates & n8n canvas", Action: "route:workflows"},
 		{ID: "nav-settings-appearance", Group: "settings", Title: "Settings: Appearance & Theme", Subtitle: "Theme presets, density, radius, WCAG audit", Action: "settings:appearance"},
 		{ID: "nav-settings-agent", Group: "settings", Title: "Settings: Models & Agent", Subtitle: "Providers, capabilities & routing", Action: "settings:agent"},
@@ -234,6 +253,37 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 		{ID: "act-theme-toggle", Group: "action", Title: "Toggle Light / Dark Theme", Subtitle: "Switch between 航舵晨光 and obsidian-charcoal-v2", Action: "action:toggle-theme"},
 		{ID: "act-agent-drawer", Group: "action", Title: "Toggle Agent Drawer", Subtitle: "Open/close 376px right Agent drawer", Action: "action:toggle-agent", Shortcut: "Ctrl+J"},
 		{ID: "act-log-toggle", Group: "action", Title: "Toggle Global Live Log Bar", Subtitle: "Expand or collapse bottom log stream", Action: "action:toggle-logs"},
+	}
+
+	if s.deps != nil && s.deps.Store != nil {
+		if hosts, err := s.deps.Store.ListHosts(context.Background()); err == nil {
+			for _, h := range hosts {
+				addr := fmt.Sprintf("%s:%d", h.Host, h.Port)
+				items = append(items,
+					PaletteItem{
+						ID:       "host-" + h.ID + "-ssh",
+						Group:    "host",
+						Title:    fmt.Sprintf("%s · SSH Terminal", h.Name),
+						Subtitle: fmt.Sprintf("Open interactive PTY on %s (%s)", addr, h.CredRef),
+						Action:   "host:" + h.ID + ":ssh",
+					},
+					PaletteItem{
+						ID:       "host-" + h.ID + "-overview",
+						Group:    "host",
+						Title:    fmt.Sprintf("%s · Overview & Profile", h.Name),
+						Subtitle: fmt.Sprintf("Inspect HostFacts, unlock matrix & refund evidence (%s)", addr),
+						Action:   "host:" + h.ID + ":overview",
+					},
+					PaletteItem{
+						ID:       "host-" + h.ID + "-sftp",
+						Group:    "host",
+						Title:    fmt.Sprintf("%s · SFTP Files", h.Name),
+						Subtitle: fmt.Sprintf("Browse & edit remote files on %s", addr),
+						Action:   "host:" + h.ID + ":sftp",
+					},
+				)
+			}
+		}
 	}
 
 	q := strings.TrimSpace(strings.ToLower(query))
@@ -256,6 +306,18 @@ type QuitGuardStatus struct {
 }
 
 func (s *ShellService) CanQuit() QuitGuardStatus {
+	var reasons []string
+	if s.deps != nil && s.deps.SSH != nil {
+		if n := s.deps.SSH.ActiveSSHSessions(); n > 0 {
+			reasons = append(reasons, fmt.Sprintf("%d active SSH PTY session(s)", n))
+		}
+		if n := s.deps.SSH.ActiveSFTPTransfers(); n > 0 {
+			reasons = append(reasons, fmt.Sprintf("%d active SFTP transfer(s)", n))
+		}
+	}
+	if len(reasons) > 0 {
+		return QuitGuardStatus{Allowed: false, Reasons: reasons}
+	}
 	return QuitGuardStatus{Allowed: true}
 }
 

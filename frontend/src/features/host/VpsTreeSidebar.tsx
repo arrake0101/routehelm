@@ -1,0 +1,330 @@
+import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  PlusIcon,
+  SearchIcon,
+  TerminalIcon,
+  Trash2Icon,
+  RefreshCwIcon,
+} from 'lucide-react';
+import type * as React from 'react';
+import {
+  Badge,
+  Button,
+  Checkbox,
+  ContextMenu,
+  ContextMenuItem,
+  ContextMenuPopup,
+  ContextMenuTrigger,
+  Input,
+  Tree,
+  TreeItem,
+} from '@/components/ui';
+import type { HostRecord } from '@/lib/bridge';
+import { translate } from '@/lib/i18n';
+
+export type TagFilter = 'all' | 'direct' | 'relay' | 'landing' | 'general';
+
+export interface VpsTreeSidebarProps {
+  hosts: HostRecord[];
+  selectedHostId: string;
+  checkedHostIds: Set<string>;
+  activeSshHostIds: Set<string>;
+  searchQuery: string;
+  tagFilter: TagFilter;
+  collapsed: boolean;
+  locale: string;
+  onToggleCollapse: () => void;
+  onSelectHost: (hostId: string) => void;
+  onToggleCheck: (hostId: string) => void;
+  onToggleCheckAllVisible: (visibleIds: string[]) => void;
+  onSearchChange: (q: string) => void;
+  onTagFilterChange: (tag: TagFilter) => void;
+  onOpenAddModal: () => void;
+  onProbeHost: (hostId: string) => void;
+  onOpenSsh: (hostId: string) => void;
+  onDeleteHost: (hostId: string) => void;
+  onBatchWorkflow: (hostIds: string[]) => void;
+  onBatchAgent: (hostIds: string[]) => void;
+}
+
+const TAG_CHIPS: Array<{ id: TagFilter; key: string }> = [
+  { id: 'all', key: 'host.tree.tag.all' },
+  { id: 'direct', key: 'host.tree.tag.direct' },
+  { id: 'relay', key: 'host.tree.tag.relay' },
+  { id: 'landing', key: 'host.tree.tag.landing' },
+  { id: 'general', key: 'host.tree.tag.general' },
+];
+
+export function matchesTagFilter(h: HostRecord, filter: TagFilter): boolean {
+  if (filter === 'all') return true;
+  if (h.role === filter) return true;
+  const tags = h.tagsJson.toLowerCase();
+  if (filter === 'direct') return tags.includes('直连') || tags.includes('direct');
+  if (filter === 'relay') return tags.includes('中转') || tags.includes('relay');
+  if (filter === 'landing') return tags.includes('落地') || tags.includes('landing');
+  return tags.includes('通用') || tags.includes('general') || tags.includes('nat');
+}
+
+export function VpsTreeSidebar({
+  hosts,
+  selectedHostId,
+  checkedHostIds,
+  activeSshHostIds,
+  searchQuery,
+  tagFilter,
+  collapsed,
+  locale,
+  onToggleCollapse,
+  onSelectHost,
+  onToggleCheck,
+  onToggleCheckAllVisible,
+  onSearchChange,
+  onTagFilterChange,
+  onOpenAddModal,
+  onProbeHost,
+  onOpenSsh,
+  onDeleteHost,
+  onBatchWorkflow,
+  onBatchAgent,
+}: VpsTreeSidebarProps): React.ReactElement {
+  const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
+
+  if (collapsed) {
+    return (
+      <aside className="rh-tree is-collapsed" aria-label={t('host.tree.title')} data-testid="vps-tree">
+        <Button
+          size="icon"
+          variant="ghost"
+          aria-label={t('host.tree.expand')}
+          data-testid="vps-tree-toggle"
+          onClick={onToggleCollapse}
+        >
+          <ChevronRightIcon className="h-4 w-4" />
+        </Button>
+      </aside>
+    );
+  }
+
+  const q = searchQuery.trim().toLowerCase();
+  const visibleHosts = hosts.filter((h) => {
+    if (!matchesTagFilter(h, tagFilter)) return false;
+    if (!q) return true;
+    const hay = `${h.name} ${h.host} ${h.provider} ${h.region} ${h.tagsJson}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  const visibleIds = visibleHosts.map((h) => h.id);
+  const checkedVisibleCount = visibleIds.filter((id) => checkedHostIds.has(id)).length;
+  const allVisibleChecked = visibleIds.length > 0 && checkedVisibleCount === visibleIds.length;
+  const someVisibleChecked = checkedVisibleCount > 0 && !allVisibleChecked;
+
+  return (
+    <aside className="rh-tree" aria-label={t('host.tree.title')} data-testid="vps-tree">
+      <div className="rh-tree-header">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <Button
+            size="icon"
+            variant="ghost"
+            className="h-6 w-6"
+            aria-label={t('host.tree.collapse')}
+            data-testid="vps-tree-toggle"
+            onClick={onToggleCollapse}
+          >
+            <ChevronLeftIcon className="h-3.5 w-3.5" />
+          </Button>
+          <span className="truncate text-[12px] font-semibold text-[var(--rh-text-primary)]">
+            {t('host.tree.title')} ({hosts.length})
+          </span>
+        </div>
+        <Button
+          size="xs"
+          variant="primary"
+          aria-label={t('host.tree.add')}
+          data-testid="add-host-btn"
+          onClick={onOpenAddModal}
+        >
+          <PlusIcon className="h-3 w-3" />
+          <span>{t('host.tree.add').replace(/^\+\s*/, '')}</span>
+        </Button>
+      </div>
+
+      <div className="flex flex-col gap-1.5 border-b border-[var(--rh-border-subtle)] p-2">
+        <div className="relative flex items-center">
+          <SearchIcon className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-[var(--rh-text-muted)]" />
+          <Input
+            aria-label={t('host.tree.searchPlaceholder')}
+            placeholder={t('host.tree.searchPlaceholder')}
+            value={searchQuery}
+            onChange={(e) => onSearchChange(e.target.value)}
+            className="h-7 pl-7 text-[11.5px]"
+            data-testid="vps-search-input"
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-1">
+          {TAG_CHIPS.map((chip) => (
+            <Button
+              key={chip.id}
+              size="xs"
+              variant={tagFilter === chip.id ? 'primary' : 'ghost'}
+              aria-label={t(chip.key)}
+              data-testid={`vps-tag-${chip.id}`}
+              onClick={() => onTagFilterChange(chip.id)}
+              className="h-5 px-1.5 text-[10.5px]"
+            >
+              {t(chip.key)}
+            </Button>
+          ))}
+        </div>
+        {visibleHosts.length > 0 && (
+          <div className="flex items-center gap-1.5 px-1 pt-0.5">
+            <Checkbox
+              aria-label={t('host.tree.selectAll')}
+              checked={allVisibleChecked}
+              indeterminate={someVisibleChecked}
+              onCheckedChange={() => onToggleCheckAllVisible(visibleIds)}
+            />
+            <span className="text-[11px] text-[var(--rh-text-muted)]">
+              {t('host.tree.selectAll')}
+            </span>
+          </div>
+        )}
+      </div>
+
+      <div className="rh-tree-list">
+        {visibleHosts.length === 0 ? (
+          <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-[11.5px] text-[var(--rh-text-muted)]">
+            <span>{hosts.length === 0 ? t('host.tree.emptyFleet') : t('host.tree.empty')}</span>
+            {(searchQuery || tagFilter !== 'all') && (
+              <Button
+                size="xs"
+                variant="outline"
+                aria-label={t('host.tree.clearSearch')}
+                onClick={() => {
+                  onSearchChange('');
+                  onTagFilterChange('all');
+                }}
+              >
+                {t('host.tree.clearSearch')}
+              </Button>
+            )}
+          </div>
+        ) : (
+          <Tree aria-label={t('host.tree.title')}>
+            {visibleHosts.map((h) => {
+              const selected = h.id === selectedHostId;
+              const checked = checkedHostIds.has(h.id);
+              const activePty = activeSshHostIds.has(h.id);
+              const dotClass =
+                h.status === 'online'
+                  ? 'bg-[var(--rh-success)]'
+                  : h.status === 'offline' || h.status === 'auth_failed' || h.status === 'error'
+                    ? 'bg-[var(--rh-danger)]'
+                    : 'bg-[var(--rh-warning)]';
+
+              return (
+                <ContextMenu key={h.id}>
+                  <ContextMenuTrigger
+                    render={
+                      <TreeItem
+                        selected={selected}
+                        data-testid={`vps-item-${h.id}`}
+                        onClick={() => onSelectHost(h.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            onSelectHost(h.id);
+                          }
+                        }}
+                      >
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          onKeyDown={(e) => e.stopPropagation()}
+                          className="flex shrink-0 items-center"
+                        >
+                          <Checkbox
+                            aria-label={t('host.tree.selectHost', { name: h.name })}
+                            checked={checked}
+                            data-testid={`vps-check-${h.id}`}
+                            onCheckedChange={() => onToggleCheck(h.id)}
+                          />
+                        </div>
+                        <span
+                          className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`}
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0 flex-1 truncate text-[12px] font-medium">
+                          {h.name}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {h.lastRttMs >= 0 && (
+                            <span className="mono text-[10.5px] text-[var(--rh-text-muted)]">
+                              {h.lastRttMs}ms
+                            </span>
+                          )}
+                          {activePty && (
+                            <Badge
+                              variant="success"
+                              className="mono px-1 py-0 text-[10px]"
+                              data-testid={`vps-pty-badge-${h.id}`}
+                            >
+                              &gt;_
+                            </Badge>
+                          )}
+                        </div>
+                      </TreeItem>
+                    }
+                  />
+                  <ContextMenuPopup>
+                    <ContextMenuItem onClick={() => onOpenSsh(h.id)}>
+                      <TerminalIcon className="h-3.5 w-3.5" />
+                      <span>{t('host.tab.ssh')}</span>
+                    </ContextMenuItem>
+                    <ContextMenuItem onClick={() => onProbeHost(h.id)}>
+                      <RefreshCwIcon className="h-3.5 w-3.5" />
+                      <span>{t('host.header.refreshProbe')}</span>
+                    </ContextMenuItem>
+                    <ContextMenuItem variant="danger" onClick={() => onDeleteHost(h.id)}>
+                      <Trash2Icon className="h-3.5 w-3.5" />
+                      <span>{t('host.header.deleteHost')}</span>
+                    </ContextMenuItem>
+                  </ContextMenuPopup>
+                </ContextMenu>
+              );
+            })}
+          </Tree>
+        )}
+      </div>
+
+      {checkedHostIds.size > 0 && (
+        <div className="rh-batch-bar" data-testid="vps-batch-bar">
+          <div className="flex items-center justify-between text-[11.5px] font-semibold text-[var(--rh-text-primary)]">
+            <span>{t('host.tree.selectedCount', { count: checkedHostIds.size })}</span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <Button
+              size="xs"
+              variant="default"
+              aria-label={t('host.tree.batchWorkflow')}
+              data-testid="batch-workflow-btn"
+              onClick={() => onBatchWorkflow(Array.from(checkedHostIds))}
+              className="flex-1"
+            >
+              {t('host.tree.batchWorkflow')}
+            </Button>
+            <Button
+              size="xs"
+              variant="agent"
+              aria-label={t('host.tree.batchAgent')}
+              data-testid="batch-agent-btn"
+              onClick={() => onBatchAgent(Array.from(checkedHostIds))}
+              className="flex-1"
+            >
+              {t('host.tree.batchAgent')}
+            </Button>
+          </div>
+        </div>
+      )}
+    </aside>
+  );
+}
