@@ -1,0 +1,13 @@
+# Local runtime data (Vault DPAPI keys, local SQLite DBs, caches)
+data/
+
+# Spec SQLite runtime state (snapshot.json is tracked)
+.spec/*.db
+.spec/*.db-wal
+.spec/*.db-shm
+
+node_modules/
+dist/
+.specflow/*.db
+.specflow/*.db-wal
+.specflow/*.db-shm
