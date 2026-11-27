@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RouteHelm — Shell (172px Expanded Sidebar)</title>
+  <link rel="stylesheet" href="../../tokens.css" />
+  <link rel="stylesheet" href="../proto-base.css" />
+  <style>
+    .tree-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 10px;
+      border-radius: var(--rh-radius-sm);
+      border: 1px solid transparent;
+      gap: 6px;
+      cursor: pointer;
+    }
+    .tree-row.is-active {
+      background: var(--rh-primary-soft);
+      border-color: var(--rh-primary-border);
+    }
+  </style>
+</head>
+<body>
+  <div class="rh-app">
+    <header class="rh-titlebar">
+      <div class="rh-titlebar-left">
+        <button class="rh-titlebar-toggle" type="button" title="收起侧边栏" aria-label="收起侧边栏">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <rect x="2" y="2.5" width="12" height="11" rx="2" />
+            <line x1="6" y1="2.5" x2="6" y2="13.5" />
+          </svg>
+        </button>
+        <span class="rh-titlebar-crumb">主机 / JP-Tokyo-01 · 侧边栏展开态 (172px)</span>
+      </div>
+      <div class="rh-titlebar-drag" aria-hidden="true"></div>
+      <div class="rh-titlebar-actions">
+        <button class="rh-btn rh-btn-sm" type="button" id="btnThemeToggle">暗色预览</button>
+        <div class="rh-win-controls">
+          <button class="rh-win-btn" type="button" aria-label="最小化">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><line x1="3" y1="8" x2="13" y2="8"/></svg>
+          </button>
+          <button class="rh-win-btn" type="button" aria-label="最大化">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg>
+          </button>
+          <button class="rh-win-btn" type="button" aria-label="关闭">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="rh-shell-body">
+      <nav class="rh-rail is-expanded" aria-label="展开主导航">
+        <div>
+          <a class="rh-rail-search" href="rail-collapsed.html">
+            <span>搜索</span>
+            <span class="mono" style="font-size: 10.5px;">Ctrl+K</span>
+          </a>
+          <div class="rh-rail-group">
+            <a class="rh-rail-item is-active" href="../host-workspace/ssh.html">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                <rect x="2" y="2.5" width="12" height="4.5" rx="1" />
+                <rect x="2" y="9" width="12" height="4.5" rx="1" />
+              </svg>
+              <span>主机</span>
+            </a>
+            <a class="rh-rail-item" href="../workflow-hub/default.html">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                <rect x="2" y="2.5" width="4.5" height="4.5" rx="1" />
+                <rect x="9.5" y="9" width="4.5" height="4.5" rx="1" />
+                <path d="M6.5 4.75h2.5a1.5 1.5 0 0 1 1.5 1.5V9" />
+              </svg>
+              <span>流程</span>
+            </a>
+          </div>
+
+          <div class="rh-rail-section-label">活跃后台会话</div>
+          <div class="rh-rail-sessions">
+            <button class="rh-rail-session" type="button">
+              <span class="rh-row" style="gap: 6px; min-width: 0;">
+                <span class="rh-dot rh-dot-success"></span>
+                <span class="mono" style="font-size: 11.5px;">JP-Tokyo-01</span>
+              </span>
+              <span class="mono rh-muted" style="font-size: 10.5px;">SSH</span>
+            </button>
+            <button class="rh-rail-session" type="button">
+              <span class="rh-row" style="gap: 6px; min-width: 0;">
+                <span class="rh-dot rh-dot-primary"></span>
+                <span style="font-size: 11.5px;">每小时巡检</span>
+              </span>
+              <span class="mono rh-muted" style="font-size: 10.5px;">Cron</span>
+            </button>
+            <button class="rh-rail-session" type="button">
+              <span class="rh-row" style="gap: 6px; min-width: 0;">
+                <span class="rh-dot rh-dot-warning"></span>
+                <span class="mono" style="font-size: 11.5px;">HK-CN2</span>
+              </span>
+              <span class="mono rh-muted" style="font-size: 10.5px;">SFTP</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="rh-rail-group">
+          <a class="rh-rail-item is-agent-active" href="../agent-drawer/chat.html">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.4L8 2z" />
+            </svg>
+            <span>Agent 抽屉</span>
+          </a>
+          <a class="rh-rail-item" href="../settings-general/default.html">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <circle cx="8" cy="8" r="2.2" />
+              <path d="M8 2.2v1.3M8 12.5v1.3M2.2 8h1.3M12.5 8h1.3" />
+            </svg>
+            <span>设置</span>
+          </a>
+        </div>
+      </nav>
+
+      <div class="rh-main-col">
+        <main class="rh-workspace">
+          <aside class="rh-tree" aria-label="VPS 资产树">
+            <div class="rh-pane-header" style="padding: 8px 10px;">
+              <input class="rh-input" type="text" placeholder="搜索主机或标签..." aria-label="搜索主机" />
+            </div>
+            <div style="padding: 8px; display: flex; flex-direction: column; gap: 4px;">
+              <div class="tree-row is-active">
+                <span class="rh-row" style="gap: 6px;"><span class="rh-dot rh-dot-success"></span><strong class="mono" style="font-size: 12px;">JP-Tokyo-01</strong></span>
+                <span class="rh-badge rh-badge-primary mono">38ms &gt;_</span>
+              </div>
+              <div class="tree-row">
+                <span class="rh-row" style="gap: 6px;"><span class="rh-dot rh-dot-success"></span><span class="mono" style="font-size: 12px;">SG-BGP-02</span></span>
+                <span class="rh-badge mono">54ms</span>
+              </div>
+              <div class="tree-row">
+                <span class="rh-row" style="gap: 6px;"><span class="rh-dot rh-dot-warning"></span><span class="mono" style="font-size: 12px;">HK-CN2-Edge</span></span>
+                <span class="rh-badge mono">19ms</span>
+              </div>
+            </div>
+          </aside>
+
+          <section class="rh-center">
+            <div class="rh-pane-header">
+              <div class="rh-row-wrap">
+                <strong class="mono">JP-Tokyo-01</strong>
+                <span class="rh-badge rh-badge-success">在线 · SSH 保活</span>
+              </div>
+              <a class="rh-btn rh-btn-sm" href="rail-collapsed.html">收起至 52px</a>
+            </div>
+            <div style="padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;">
+              <div class="rh-term">
+                <pre class="mono">root@jp-tokyo-01:~# systemctl status sing-box --no-pager
+* sing-box.service - sing-box service
+   Loaded: loaded (/etc/systemd/system/sing-box.service; enabled)
+   Active: active (running) since Thu 2026-11-27 19:40:12 UTC
+   Memory: 18.4M (max: 256.0M)
+root@jp-tokyo-01:~# _</pre>
+              </div>
+              <p class="rh-muted" style="margin: 0; font-size: 12px;">
+                验证 `172px` 展开导轨 + `232px` 资产树 + 居中 SSH 工作区 + `376px` Agent 抽屉在 `1280x800` 桌面视口下的挤压自适应，无横向溢出。
+              </p>
+            </div>
+          </section>
+
+          <aside class="rh-drawer" aria-label="Agent 抽屉">
+            <div class="rh-pane-header" style="min-height: 40px; padding: 6px 12px;">
+              <strong style="font-size: 13px;">RouteHelm Agent</strong>
+              <span class="rh-badge rh-badge-agent">受控模式</span>
+            </div>
+            <div style="padding: 12px; display: flex; flex-direction: column; gap: 10px;">
+              <div class="rh-hitl-card">
+                <div class="rh-row" style="justify-content: space-between;">
+                  <strong>待确认远端命令</strong>
+                  <span class="rh-badge rh-badge-warning">HITL</span>
+                </div>
+                <div class="rh-term" style="padding: 8px 10px;">
+                  <pre class="mono">sing-box check -c /etc/sing-box/config.json</pre>
+                </div>
+                <div class="rh-row" style="justify-content: flex-end;">
+                  <button class="rh-btn rh-btn-sm" type="button">拒绝</button>
+                  <button class="rh-btn rh-btn-sm rh-btn-primary" type="button">批准执行</button>
+                </div>
+              </div>
+            </div>
+          </aside>
+        </main>
+
+        <footer class="rh-logbar">
+          <span class="mono rh-muted" style="font-size: 11.5px;">[14:08:11] Shell expanded (172px) | 3 background sessions active</span>
+          <span class="rh-badge">Live Logs</span>
+        </footer>
+      </div>
+    </div>
+  </div>
+  <script>
+    document.getElementById('btnThemeToggle').addEventListener('click', function () {
+      var root = document.documentElement;
+      var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      this.textContent = next === 'dark' ? '浅色预览' : '暗色预览';
+    });
+  </script>
+</body>
+</html>

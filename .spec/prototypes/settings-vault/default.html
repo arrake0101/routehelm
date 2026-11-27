@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RouteHelm — Settings: Credential Vault &amp; settings.json Source Editor</title>
+  <link rel="stylesheet" href="../../tokens.css" />
+  <link rel="stylesheet" href="../proto-base.css" />
+</head>
+<body>
+  <div class="rh-app">
+    <header class="rh-titlebar">
+      <div class="rh-titlebar-left">
+        <span class="rh-titlebar-crumb">设置 / 凭据保险箱 (Vault) &amp; settings.json</span>
+      </div>
+      <div class="rh-titlebar-drag" aria-hidden="true"></div>
+      <div class="rh-titlebar-actions">
+        <button class="rh-btn rh-btn-sm" type="button" id="btnThemeToggle">暗色预览</button>
+      </div>
+    </header>
+
+    <div class="rh-shell-body">
+      <nav class="rh-rail" aria-label="主导航">
+        <div class="rh-rail-group">
+          <a class="rh-rail-item" href="../host-workspace/ssh.html" title="主机">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/></svg>
+          </a>
+          <a class="rh-rail-item" href="../workflow-hub/default.html" title="流程">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="9" width="4.5" height="4.5" rx="1"/><path d="M6.5 4.75h2.5a1.5 1.5 0 0 1 1.5 1.5V9"/></svg>
+          </a>
+        </div>
+        <div class="rh-rail-group">
+          <a class="rh-rail-item" href="../agent-drawer/chat.html" title="Agent 抽屉">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.4L8 2z"/></svg>
+          </a>
+          <a class="rh-rail-item is-active" href="default.html" title="设置">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.2"/></svg>
+          </a>
+        </div>
+      </nav>
+
+      <div class="rh-main-col">
+        <main class="rh-workspace">
+          <aside class="rh-settings-nav" aria-label="设置子导航">
+            <div class="rh-col" style="gap: 4px;">
+              <strong style="font-size: 13px; padding: 4px 8px;">设置</strong>
+              <a class="rh-btn rh-btn-ghost" style="justify-content: flex-start;" href="../settings-appearance/default.html">外观与主题</a>
+              <a class="rh-btn rh-btn-ghost" style="justify-content: flex-start;" href="../settings-agent/default.html">模型与 Agent</a>
+              <a class="rh-btn rh-btn-primary" style="justify-content: flex-start;" href="default.html">凭据保险箱</a>
+              <a class="rh-btn rh-btn-ghost" style="justify-content: flex-start;" href="../settings-general/default.html">通用与语言</a>
+            </div>
+            <div class="rh-col" style="gap: 4px; font-size: 11.5px; border-top: 1px solid var(--rh-border-subtle); padding-top: 10px;">
+              <span class="rh-badge rh-badge-success">AES-256-GCM + DPAPI</span>
+              <span class="mono rh-muted">RouteHelm v1.0.0</span>
+            </div>
+          </aside>
+
+          <section class="rh-center">
+            <div class="rh-pane-header">
+              <strong>凭据保险箱与声明式配置文件</strong>
+              <div class="rh-row-wrap">
+                <button class="rh-btn rh-btn-sm" type="button">导出加密备份</button>
+                <button class="rh-btn rh-btn-sm rh-btn-primary" type="button">+ 新建凭据</button>
+              </div>
+            </div>
+
+            <div style="padding: 14px;" class="rh-grid-2">
+              <div class="rh-card">
+                <div class="rh-card-header">
+                  <strong>Vault 句柄台账 (5)</strong>
+                  <span class="rh-badge rh-badge-success">全链路零明文</span>
+                </div>
+                <div class="rh-table-wrap">
+                  <table class="rh-table">
+                    <thead><tr><th>句柄</th><th>类型</th><th>引用对象</th><th>操作</th></tr></thead>
+                    <tbody>
+                      <tr>
+                        <td class="mono">vault://ssh-jp-01</td>
+                        <td>SSH 私钥</td>
+                        <td class="mono">JP-Tokyo-01</td>
+                        <td><button class="rh-btn rh-btn-sm" type="button">轮换</button></td>
+                      </tr>
+                      <tr>
+                        <td class="mono">vault://key-ocgo</td>
+                        <td>API Key</td>
+                        <td>OpenCode Go</td>
+                        <td><button class="rh-btn rh-btn-sm" type="button">验证</button></td>
+                      </tr>
+                      <tr>
+                        <td class="mono">vault://key-ollama</td>
+                        <td>API Key</td>
+                        <td>Ollama Cloud</td>
+                        <td><button class="rh-btn rh-btn-sm" type="button">验证</button></td>
+                      </tr>
+                      <tr>
+                        <td class="mono">vault://script-r2</td>
+                        <td>脚本密钥</td>
+                        <td>R2 发布步骤</td>
+                        <td><button class="rh-btn rh-btn-sm" type="button">轮换</button></td>
+                      </tr>
+                      <tr>
+                        <td class="mono">vault://cli-token-v2</td>
+                        <td>规划令牌</td>
+                        <td>CLI 预留</td>
+                        <td><button class="rh-btn rh-btn-sm" type="button">验证</button></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="rh-card">
+                <div class="rh-card-header">
+                  <strong class="mono" style="font-size: 12px;">~/.routehelm/settings.json</strong>
+                  <span class="rh-badge rh-badge-warning">HITL 保护键已加锁</span>
+                </div>
+                <div class="rh-card-body rh-col">
+                  <div class="rh-term">
+                    <pre class="mono">{
+  "$schema": "routehelm://schemas/settings.v1.json",
+  "appearance": { "mode": "light", "theme": "routehelm-daylight" },
+  "ui": { "locale": "zh-CN" },
+  "export": { "refundTicketLocale": "en-US" },
+  "agent": {
+    "autonomy": "controlled",            /* [LOCKED: HITL REQUIRED] */
+    "capabilities": { "sftpWrite": false }, /* [LOCKED: HITL REQUIRED] */
+    "providers": {
+      "opencodeGo": { "secretRef": "vault://key-ocgo" }
+    }
+  },
+  "updater": {
+    "channel": "stable",                 /* [LOCKED: HITL REQUIRED] */
+    "downloadPolicy": "notify-only"      /* [LOCKED: HITL REQUIRED] */
+  }
+}</pre>
+                  </div>
+                  <div class="rh-row" style="justify-content: space-between;">
+                    <span class="rh-badge rh-badge-success">Schema 实时校验通过</span>
+                    <button class="rh-btn rh-btn-sm rh-btn-primary" type="button">校验并保存</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </main>
+        <footer class="rh-logbar">
+          <span class="mono rh-muted" style="font-size: 11.5px;">[20:20:10] vault.audit handles=5 plaintext_leaks=0 schema=valid</span>
+          <span class="rh-badge">Vault Sealed</span>
+        </footer>
+      </div>
+    </div>
+  </div>
+  <script>
+    document.getElementById('btnThemeToggle').addEventListener('click', function () {
+      var root = document.documentElement;
+      var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      this.textContent = next === 'dark' ? '浅色预览' : '暗色预览';
+    });
+  </script>
+</body>
+</html>

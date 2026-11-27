@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RouteHelm — Add Host Modal (Smart Email Extraction &amp; Vault)</title>
+  <link rel="stylesheet" href="../../tokens.css" />
+  <link rel="stylesheet" href="../proto-base.css" />
+</head>
+<body>
+  <div class="rh-app">
+    <header class="rh-titlebar">
+      <div class="rh-titlebar-left">
+        <span class="rh-titlebar-crumb">主机 / 新增 VPS 主机</span>
+      </div>
+      <div class="rh-titlebar-drag" aria-hidden="true"></div>
+      <div class="rh-titlebar-actions">
+        <a class="rh-btn rh-btn-sm" href="../host-workspace/ssh.html">返回工作台</a>
+      </div>
+    </header>
+    <div class="rh-shell-body">
+      <nav class="rh-rail" aria-label="主导航">
+        <div class="rh-rail-group">
+          <a class="rh-rail-item is-active" href="../host-workspace/ssh.html" title="主机">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/></svg>
+          </a>
+        </div>
+      </nav>
+      <div class="rh-main-col">
+        <main class="rh-workspace">
+          <section class="rh-center" style="padding: 16px;">
+            <div class="rh-card rh-card-body">背景工作台：新增主机完成入库后将自动触发零写入初检。</div>
+          </section>
+        </main>
+      </div>
+    </div>
+  </div>
+
+  <div class="rh-modal-backdrop" role="dialog" aria-modal="true" aria-label="新增 VPS 主机">
+    <div class="rh-modal">
+      <div class="rh-pane-header">
+        <strong>新增 VPS 主机（自动入库 Vault 加密）</strong>
+        <a class="rh-btn rh-btn-sm rh-btn-ghost" href="../host-workspace/ssh.html">关闭</a>
+      </div>
+
+      <div class="rh-tabs">
+        <button class="rh-tab is-active" type="button" id="tabParse">粘贴商家开通邮件（智能提取）</button>
+        <button class="rh-tab" type="button" id="tabManual">手动录入表单</button>
+      </div>
+
+      <div class="rh-card-body rh-col" id="panelParse">
+        <label class="rh-muted" style="font-size: 12px;" for="mailInput">粘贴商家开通邮件原文（明文密码解析后立即抹除并写入 Vault）：</label>
+        <textarea class="rh-textarea mono" id="mailInput" rows="4">IP Address: 198.51.100.77
+SSH Port: 22022
+Username: root
+Password: [REDACTED-AFTER-PARSE]
+Plan: Tokyo KVM 2C2G | Bandwidth: 1000GB/mo</textarea>
+
+        <div class="rh-card" style="background: var(--rh-bg-subtle);">
+          <div class="rh-card-header">
+            <strong style="font-size: 12px;">结构化提取预览（5 字段）</strong>
+            <span class="rh-badge rh-badge-success mono">vault://ssh-jp-new</span>
+          </div>
+          <div class="rh-card-body rh-grid-2" style="font-size: 12px;">
+            <div><span class="rh-muted">节点别名：</span><strong class="mono">JP-Tokyo-New</strong></div>
+            <div><span class="rh-muted">地址端口：</span><strong class="mono">198.51.100.77:22022</strong></div>
+            <div><span class="rh-muted">登录用户：</span><strong class="mono">root</strong></div>
+            <div><span class="rh-muted">凭据句柄：</span><strong class="mono">vault://ssh-jp-new (AES-256)</strong></div>
+            <div><span class="rh-muted">月流量配额：</span><strong class="mono">1000 GB</strong></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="rh-card-body rh-col" id="panelManual" style="display: none;">
+        <div class="rh-grid-2">
+          <div><label style="font-size: 12px;">主机别名</label><input class="rh-input mono" value="JP-Tokyo-New" /></div>
+          <div><label style="font-size: 12px;">标签分组</label><input class="rh-input" value="直连" /></div>
+          <div><label style="font-size: 12px;">IP / 域名</label><input class="rh-input mono" value="198.51.100.77" /></div>
+          <div><label style="font-size: 12px;">SSH 端口</label><input class="rh-input mono" value="22022" /></div>
+          <div><label style="font-size: 12px;">用户名</label><input class="rh-input mono" value="root" /></div>
+          <div><label style="font-size: 12px;">绑定 Vault 凭据</label><input class="rh-input mono" value="vault://ssh-jp-new" /></div>
+        </div>
+      </div>
+
+      <div class="rh-pane-header" style="border-top: 1px solid var(--rh-border-subtle); border-bottom: none;">
+        <span class="rh-badge rh-badge-primary">保存后将自动运行零写入无痕初检</span>
+        <div class="rh-row">
+          <a class="rh-btn rh-btn-sm" href="../host-workspace/ssh.html">取消</a>
+          <a class="rh-btn rh-btn-sm rh-btn-primary" href="../host-workspace/overview.html">加密入库并验收</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      var tp = document.getElementById('tabParse');
+      var tm = document.getElementById('tabManual');
+      var pp = document.getElementById('panelParse');
+      var pm = document.getElementById('panelManual');
+      tp.addEventListener('click', function () {
+        tp.classList.add('is-active'); tm.classList.remove('is-active');
+        pp.style.display = 'flex'; pm.style.display = 'none';
+      });
+      tm.addEventListener('click', function () {
+        tm.classList.add('is-active'); tp.classList.remove('is-active');
+        pm.style.display = 'flex'; pp.style.display = 'none';
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RouteHelm — n8n Workflow Canvas (Authoring &amp; Dark Mode obsidian-charcoal-v2)</title>
+  <link rel="stylesheet" href="../../tokens.css" />
+  <link rel="stylesheet" href="../proto-base.css" />
+  <style>
+    .wf-canvas {
+      flex: 1;
+      padding: 18px;
+      background-color: var(--rh-bg-canvas);
+      background-image: radial-gradient(var(--rh-border-default) 1px, transparent 1px);
+      background-size: 18px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      overflow-y: auto;
+    }
+    .wf-chain {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .wf-node {
+      width: 210px;
+      max-width: 100%;
+      background: var(--rh-bg-surface);
+      border: 1px solid var(--rh-border-default);
+      border-radius: var(--rh-radius-md);
+      box-shadow: var(--rh-shadow-card);
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    .wf-node.is-selected {
+      border-color: var(--rh-primary);
+      box-shadow: 0 0 0 2px var(--rh-primary-soft);
+    }
+    .wf-node-head {
+      padding: 6px 9px;
+      border-bottom: 1px solid var(--rh-border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      border-left: 3px solid var(--rh-node-trigger);
+    }
+    .wf-node-head.is-inspect { border-left-color: var(--rh-node-inspect); }
+    .wf-node-head.is-gate { border-left-color: var(--rh-node-gate); }
+    .wf-node-head.is-action { border-left-color: var(--rh-node-action); }
+    .wf-node-head.is-agent { border-left-color: var(--rh-node-agent); }
+    .wf-node-mid {
+      padding: 7px 9px;
+      font-size: 11.5px;
+      color: var(--rh-text-secondary);
+    }
+    .wf-node-foot {
+      padding: 5px 9px;
+      background: var(--rh-bg-subtle);
+      border-top: 1px solid var(--rh-border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+    }
+    .wf-conn {
+      width: 20px;
+      height: 16px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--rh-text-muted);
+      flex-shrink: 0;
+    }
+    @media (max-width: 640px) {
+      .wf-node { width: 100%; }
+      .wf-conn { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="rh-app">
+    <header class="rh-titlebar">
+      <div class="rh-titlebar-left">
+        <span class="rh-titlebar-crumb">流程画布 · 新机开荒与熔断自愈 (Dark: obsidian-charcoal-v2)</span>
+      </div>
+      <div class="rh-titlebar-drag" aria-hidden="true"></div>
+      <div class="rh-titlebar-actions">
+        <button class="rh-btn rh-btn-sm" type="button" id="btnThemeToggle">浅色 航舵晨光</button>
+      </div>
+    </header>
+
+    <div class="rh-shell-body">
+      <nav class="rh-rail" aria-label="主导航">
+        <div class="rh-rail-group">
+          <a class="rh-rail-item" href="../host-workspace/ssh.html" title="主机">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/></svg>
+          </a>
+          <a class="rh-rail-item is-active" href="../workflow-hub/default.html" title="流程">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="9" width="4.5" height="4.5" rx="1"/><path d="M6.5 4.75h2.5a1.5 1.5 0 0 1 1.5 1.5V9"/></svg>
+          </a>
+        </div>
+        <div class="rh-rail-group">
+          <a class="rh-rail-item" href="../agent-drawer/chat.html" title="Agent 抽屉">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.4L8 2z"/></svg>
+          </a>
+          <a class="rh-rail-item" href="../settings-appearance/default.html" title="设置">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.2"/></svg>
+          </a>
+        </div>
+      </nav>
+
+      <div class="rh-main-col">
+        <div class="rh-pane-header">
+          <div class="rh-row-wrap">
+            <a class="rh-btn rh-btn-sm rh-btn-primary" href="authoring.html">画布编排</a>
+            <a class="rh-btn rh-btn-sm" href="../workflow-hub/default.html">流程与模板库 (5)</a>
+            <a class="rh-btn rh-btn-sm" href="replay.html">运行回放 &amp; + 添加积木</a>
+          </div>
+          <div class="rh-row-wrap">
+            <span class="rh-badge mono">- 100% +</span>
+            <button class="rh-btn rh-btn-sm rh-btn-primary" type="button">试跑金丝雀</button>
+          </div>
+        </div>
+
+        <div class="rh-banner">
+          <div class="rh-row-wrap">
+            <span class="rh-badge rh-badge-agent">热预览草稿</span>
+            <span style="font-size: 12.5px;">Agent 已更新画布草稿：为 <span class="mono">gate_risk_04</span> 新增高欺诈分零写入熔断出口</span>
+          </div>
+          <div class="rh-row">
+            <button class="rh-btn rh-btn-sm" type="button">一键撤销</button>
+            <button class="rh-btn rh-btn-sm rh-btn-primary" type="button">保存草稿</button>
+          </div>
+        </div>
+
+        <main class="rh-workspace">
+          <section class="wf-canvas" aria-label="n8n 可视化流程画布">
+            <div class="wf-chain">
+              <article class="wf-node">
+                <div class="wf-node-head">
+                  <strong style="font-size: 12px;">01 · 选机触发</strong>
+                  <span class="rh-badge">触发</span>
+                </div>
+                <div class="wf-node-mid">目标：已勾选 2 台主机 (金丝雀)</div>
+                <div class="wf-node-foot"><span class="mono rh-muted">trigger_01</span><span class="rh-badge rh-badge-success">PASS</span></div>
+              </article>
+
+              <div class="wf-conn" aria-hidden="true">
+                <svg width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-width="1.5"><line x1="1" y1="6" x2="13" y2="6"/><polyline points="9,2 14,6 9,10"/></svg>
+              </div>
+
+              <article class="wf-node">
+                <div class="wf-node-head is-inspect">
+                  <strong style="font-size: 12px;">02 · 无痕体检链</strong>
+                  <span class="rh-badge rh-badge-primary">只读</span>
+                </div>
+                <div class="wf-node-mid">HostFacts + 延迟 + 欺诈分与解锁</div>
+                <div class="wf-node-foot"><span class="mono rh-muted">inspect_02</span><span class="rh-badge rh-badge-success">PASS</span></div>
+              </article>
+
+              <div class="wf-conn" aria-hidden="true">
+                <svg width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-width="1.5"><line x1="1" y1="6" x2="13" y2="6"/><polyline points="9,2 14,6 9,10"/></svg>
+              </div>
+
+              <article class="wf-node is-selected">
+                <div class="wf-node-head is-gate">
+                  <strong style="font-size: 12px;">04 · 硬熔断门控</strong>
+                  <span class="rh-badge rh-badge-warning">门控</span>
+                </div>
+                <div class="wf-node-mid">延迟 &lt;= 120ms · 欺诈分 &lt;= 45</div>
+                <div class="wf-node-foot"><span class="mono rh-muted">gate_risk_04</span><span class="rh-badge rh-badge-warning">双出口</span></div>
+              </article>
+
+              <div class="wf-conn" aria-hidden="true">
+                <svg width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-width="1.5"><line x1="1" y1="6" x2="13" y2="6"/><polyline points="9,2 14,6 9,10"/></svg>
+              </div>
+
+              <article class="wf-node">
+                <div class="wf-node-head is-action">
+                  <strong style="font-size: 12px;">05 · 协议栈部署</strong>
+                  <span class="rh-badge rh-badge-danger">远端写入</span>
+                </div>
+                <div class="wf-node-mid">sing-box 1.12 + 失败自动回滚</div>
+                <div class="wf-node-foot"><span class="mono rh-muted">deploy_05</span><span class="rh-badge rh-badge-agent">含异常口</span></div>
+              </article>
+
+              <div class="wf-conn" aria-hidden="true">
+                <svg width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-width="1.5"><line x1="1" y1="6" x2="13" y2="6"/><polyline points="9,2 14,6 9,10"/></svg>
+              </div>
+
+              <article class="wf-node">
+                <div class="wf-node-head is-agent">
+                  <strong style="font-size: 12px;">06 · Agent 自愈审批</strong>
+                  <span class="rh-badge rh-badge-agent">AI</span>
+                </div>
+                <div class="wf-node-mid">异常出口命中 → HITL 断点续跑</div>
+                <div class="wf-node-foot"><span class="mono rh-muted">agent_fix_06</span><span class="rh-badge">待命中</span></div>
+              </article>
+            </div>
+          </section>
+
+          <aside class="rh-inspector" aria-label="右侧节点检查器">
+            <div class="rh-pane-header">
+              <div>
+                <strong style="font-size: 12.5px;">04 · 硬熔断红线门控</strong>
+                <div class="mono rh-muted" style="font-size: 11px;">node_id: gate_risk_04</div>
+              </div>
+              <span class="rh-badge rh-badge-warning">编排态</span>
+            </div>
+
+            <div class="rh-tabs">
+              <button class="rh-tab is-active" type="button">参数设置</button>
+              <button class="rh-tab" type="button">执行策略</button>
+              <button class="rh-tab" type="button">运行输出</button>
+            </div>
+
+            <div style="padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto;">
+              <div>
+                <label style="font-size: 12px; display: block; margin-bottom: 4px;">最大直连延迟阈值 (ms)</label>
+                <input class="rh-input mono" value="120" aria-label="延迟阈值" />
+              </div>
+              <div>
+                <label style="font-size: 12px; display: block; margin-bottom: 4px;">上游动态表达式</label>
+                <input class="rh-input mono" value="{{ inspect_02.fraud_score <= 45 && inspect_02.loss_pct <= 2 }}" aria-label="表达式" />
+              </div>
+              <div>
+                <label style="font-size: 12px; display: block; margin-bottom: 4px;">熔断分支动作</label>
+                <select class="rh-select" aria-label="熔断动作">
+                  <option>零写入终止并生成退款工单 (en-US)</option>
+                  <option>仅告警并暂停人工门控</option>
+                </select>
+              </div>
+            </div>
+          </aside>
+        </main>
+
+        <footer class="rh-logbar">
+          <span class="mono rh-muted" style="font-size: 11.5px;">[20:16:04] canvas.preview theme=obsidian-charcoal-v2 nodes=5 edges=4</span>
+          <span class="rh-badge">Authoring</span>
+        </footer>
+      </div>
+    </div>
+  </div>
+  <script>
+    document.getElementById('btnThemeToggle').addEventListener('click', function () {
+      var root = document.documentElement;
+      var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      this.textContent = next === 'dark' ? '浅色 航舵晨光' : '暗色 obsidian-charcoal-v2';
+    });
+  </script>
+</body>
+</html>

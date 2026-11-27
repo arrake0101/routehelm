@@ -1,0 +1,433 @@
+import { BotIcon, GlobeIcon, KeyRoundIcon, PaletteIcon } from 'lucide-react';
+import type * as React from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { Alert, AlertDescription, AlertTitle, Badge, Tabs, TabsList, TabsTab } from '@/components/ui';
+import { SettingsApi, type CredentialMeta } from '@/lib/bridge';
+import { translate, type LocaleInfo } from '@/lib/i18n';
+import {
+  applyOpsToSettings,
+  diffSettings,
+  validateSettingsClient,
+  type HITLApprovalCard,
+  type Settings,
+} from '@/lib/settings-schema';
+import { AgentSettingsTab } from './AgentSettingsTab';
+import { AppearanceTab } from './AppearanceTab';
+import { GeneralI18nTab } from './GeneralI18nTab';
+import { HitlDiffModal } from './HitlDiffModal';
+import { SettingsJsonEditor } from './SettingsJsonEditor';
+import { VaultTab } from './VaultTab';
+
+export type SettingsTabId = 'appearance' | 'agent' | 'vault' | 'general';
+
+export interface SettingsWorkspaceProps {
+  settings: Settings;
+  savedSettings?: Settings;
+  dirtyPreview?: boolean;
+  externalHitlCard?: HITLApprovalCard | null;
+  activeTab: SettingsTabId;
+  effectiveLocale: string;
+  locales: LocaleInfo[];
+  credentials: CredentialMeta[];
+  onChangeTab: (tab: SettingsTabId) => void;
+  onSettingsUpdated: (next: Settings, previewOnly?: boolean) => void;
+  onClearExternalHitlCard?: () => void;
+  onRefreshVault: () => void;
+  onLocalesReloaded: (locales: LocaleInfo[]) => void;
+}
+
+export function SettingsWorkspace({
+  settings,
+  savedSettings,
+  dirtyPreview: dirtyPreviewProp,
+  externalHitlCard,
+  activeTab,
+  effectiveLocale,
+  locales,
+  credentials,
+  onChangeTab,
+  onSettingsUpdated,
+  onClearExternalHitlCard,
+  onRefreshVault,
+  onLocalesReloaded,
+}: SettingsWorkspaceProps): React.ReactElement {
+  const [viewMode, setViewMode] = useState<'form' | 'json'>('form');
+  const [rawJson, setRawJson] = useState(() => JSON.stringify(settings, null, 2));
+  const [localSaved, setLocalSaved] = useState<Settings>(settings);
+  const [localDirty, setLocalDirty] = useState(false);
+  const [hitlCard, setHitlCard] = useState<HITLApprovalCard | null>(null);
+  const [exportedSliceJson, setExportedSliceJson] = useState('');
+  const [importWarning, setImportWarning] = useState('');
+  const [importError, setImportError] = useState('');
+  const [workspaceError, setWorkspaceError] = useState('');
+  const t = (k: string) => translate(effectiveLocale, k);
+
+  const committedSettings = savedSettings ?? localSaved;
+  const dirtyPreview = dirtyPreviewProp ?? localDirty;
+  const activeHitlCard = hitlCard ?? externalHitlCard ?? null;
+
+  const emitSettingsUpdate = (next: Settings, previewOnly = false) => {
+    if (!previewOnly) {
+      setLocalSaved(next);
+    }
+    setLocalDirty(previewOnly);
+    onSettingsUpdated(next, previewOnly);
+  };
+
+  useEffect(() => {
+    if (viewMode !== 'json') {
+      setRawJson(JSON.stringify(settings, null, 2));
+    }
+  }, [settings, viewMode]);
+
+  const jsonCheck = useMemo(() => {
+    try {
+      const parsed = JSON.parse(rawJson);
+      return validateSettingsClient(parsed);
+    } catch (e) {
+      return {
+        valid: false,
+        errors: [e instanceof Error ? e.message : 'Invalid JSON syntax'],
+      };
+    }
+  }, [rawJson]);
+
+  const handleLowRiskPreview = async (ops: Array<{ path: string; value: unknown }>) => {
+    setWorkspaceError('');
+    try {
+      const candidate = applyOpsToSettings(settings, ops);
+      const { ops: composedOps } = diffSettings(committedSettings, candidate);
+      if (composedOps.length === 0) {
+        emitSettingsUpdate(committedSettings, false);
+        return;
+      }
+      const out = await SettingsApi.patch({ caller: 'user', ops: composedOps, previewOnly: true });
+      emitSettingsUpdate(out.settings, true);
+    } catch (e) {
+      setWorkspaceError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleLowRiskImmediate = async (ops: Array<{ path: string; value: unknown }>) => {
+    setWorkspaceError('');
+    try {
+      const out = await SettingsApi.patch({ caller: 'user', ops });
+      if (out.hitlCard) {
+        setHitlCard(out.hitlCard);
+        return;
+      }
+      emitSettingsUpdate(out.settings, false);
+    } catch (e) {
+      setWorkspaceError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleSavePreview = async () => {
+    setWorkspaceError('');
+    try {
+      const res = await SettingsApi.saveRawJson(JSON.stringify(settings, null, 2), 'user');
+      if (res?.hitlCard) {
+        setHitlCard(res.hitlCard);
+        return;
+      }
+      emitSettingsUpdate(res.settings, false);
+    } catch (e) {
+      const err = e as Error & { details?: { hitlCard?: HITLApprovalCard } };
+      if (err.details?.hitlCard) {
+        setHitlCard(err.details.hitlCard);
+        return;
+      }
+      setWorkspaceError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleDiscardPreview = async () => {
+    setWorkspaceError('');
+    try {
+      const saved = await SettingsApi.get();
+      emitSettingsUpdate(saved, false);
+      setRawJson(JSON.stringify(saved, null, 2));
+    } catch (e) {
+      setWorkspaceError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleUndoSaved = async () => {
+    setWorkspaceError('');
+    try {
+      const prev = await SettingsApi.undoLast();
+      emitSettingsUpdate(prev, false);
+      setRawJson(JSON.stringify(prev, null, 2));
+    } catch (e) {
+      setWorkspaceError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleProposeHighRisk = async (ops: Array<{ path: string; value: unknown }>) => {
+    setWorkspaceError('');
+    try {
+      const out = await SettingsApi.patch({ caller: 'user', ops });
+      if (out?.hitlCard) {
+        setHitlCard(out.hitlCard);
+        return;
+      }
+      emitSettingsUpdate(out.settings, false);
+    } catch (e) {
+      const err = e as Error & { details?: { hitlCard?: HITLApprovalCard } };
+      if (err.details?.hitlCard) {
+        setHitlCard(err.details.hitlCard);
+        return;
+      }
+      setWorkspaceError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleSaveRawJson = async () => {
+    setWorkspaceError('');
+    try {
+      const res = await SettingsApi.saveRawJson(rawJson, 'user');
+      if (res?.hitlCard) {
+        setHitlCard(res.hitlCard);
+        return;
+      }
+      setRawJson(JSON.stringify(res.settings, null, 2));
+      emitSettingsUpdate(res.settings, false);
+    } catch (e) {
+      const err = e as Error & { details?: { hitlCard?: HITLApprovalCard } };
+      if (err.details?.hitlCard) {
+        setHitlCard(err.details.hitlCard);
+        return;
+      }
+      setWorkspaceError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleApproveHitl = async (token: string) => {
+    setWorkspaceError('');
+    try {
+      const next = await SettingsApi.approvePatch(token);
+      setHitlCard(null);
+      onClearExternalHitlCard?.();
+      setRawJson(JSON.stringify(next, null, 2));
+      emitSettingsUpdate(next, false);
+    } catch (e) {
+      setWorkspaceError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleRejectHitl = async (token: string) => {
+    setWorkspaceError('');
+    try {
+      await SettingsApi.rejectPatch(token);
+      setHitlCard(null);
+      onClearExternalHitlCard?.();
+      const saved = await SettingsApi.get();
+      setRawJson(JSON.stringify(saved, null, 2));
+      emitSettingsUpdate(saved, false);
+    } catch (e) {
+      setWorkspaceError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const navItems: Array<{ id: SettingsTabId; labelKey: string; icon: React.ReactNode }> = [
+    { id: 'appearance', labelKey: 'core.settings.tab.appearance', icon: <PaletteIcon className="h-3.5 w-3.5" /> },
+    { id: 'agent', labelKey: 'core.settings.tab.agent', icon: <BotIcon className="h-3.5 w-3.5" /> },
+    { id: 'vault', labelKey: 'core.settings.tab.vault', icon: <KeyRoundIcon className="h-3.5 w-3.5" /> },
+    { id: 'general', labelKey: 'core.settings.tab.general', icon: <GlobeIcon className="h-3.5 w-3.5" /> },
+  ];
+
+  return (
+    <div className="rh-workspace" data-testid="settings-workspace">
+      <nav className="rh-settings-nav" aria-label="Settings sections">
+        <div className="flex flex-col gap-1">
+          <div className="px-2 pb-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--rh-text-muted)]">
+            {t('core.settings.title')}
+          </div>
+          {navItems.map((item) => {
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-label={t(item.labelKey)}
+                onClick={() => onChangeTab(item.id)}
+                data-testid={`settings-nav-${item.id}`}
+                className={[
+                  'flex w-full cursor-pointer items-center gap-2 rounded-[var(--rh-radius-sm)] border px-2.5 py-2 text-left text-[12.5px] font-medium transition-colors',
+                  active
+                    ? 'border-[var(--rh-primary-border)] bg-[var(--rh-primary-soft)] text-[var(--rh-brand-text)]'
+                    : 'border-transparent bg-transparent text-[var(--rh-text-secondary)] hover:bg-[var(--rh-bg-muted)] hover:text-[var(--rh-text-primary)]',
+                ].join(' ')}
+              >
+                {item.icon}
+                <span className="truncate">{t(item.labelKey)}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-col gap-1.5 border-t border-[var(--rh-border-subtle)] pt-3">
+          <Badge variant={jsonCheck.valid ? 'success' : 'danger'}>
+            {jsonCheck.valid ? t('core.settings.schema.valid') : t('core.settings.schema.invalid')}
+          </Badge>
+          <span className="mono text-[11px] text-[var(--rh-text-muted)]">
+            RouteHelm v1.0.0
+          </span>
+        </div>
+      </nav>
+
+      <div className="rh-center">
+        <div className="rh-pane-header">
+          <div className="flex items-center gap-2">
+            <h1 className="m-0 text-[14px] font-semibold text-[var(--rh-text-primary)]">
+              {t(`core.settings.tab.${activeTab}`)}
+            </h1>
+            <Badge variant="neutral" className="mono">
+              settings.json
+            </Badge>
+          </div>
+
+          <Tabs
+            value={viewMode}
+            onValueChange={(val) => setViewMode(val as 'form' | 'json')}
+          >
+            <TabsList variant="segmented" aria-label="Settings editor view mode">
+              <TabsTab value="form" variant="segmented" data-testid="view-mode-form">
+                {t('core.settings.view.form')}
+              </TabsTab>
+              <TabsTab value="json" variant="segmented" data-testid="view-mode-json">
+                {t('core.settings.view.json')}
+              </TabsTab>
+            </TabsList>
+          </Tabs>
+        </div>
+
+        {workspaceError && (
+          <div className="px-4 pt-3">
+            <Alert variant="danger" data-testid="settings-error-alert">
+              <div>
+                <AlertTitle>{t('core.settings.schema.invalid')}</AlertTitle>
+                <AlertDescription>{workspaceError}</AlertDescription>
+              </div>
+            </Alert>
+          </div>
+        )}
+
+        {viewMode === 'json' ? (
+          <SettingsJsonEditor
+            rawJson={rawJson}
+            schemaValid={jsonCheck.valid}
+            schemaErrors={jsonCheck.errors}
+            locale={effectiveLocale}
+            onChangeRaw={(nextRaw) => {
+              setRawJson(nextRaw);
+              setWorkspaceError('');
+              try {
+                const parsed = JSON.parse(nextRaw);
+                const res = validateSettingsClient(parsed);
+                if (res.valid && res.settings) {
+                  const lowRiskPreview: Settings = {
+                    ...committedSettings,
+                    appearance: res.settings.appearance,
+                    terminal: res.settings.terminal,
+                    ui: res.settings.ui,
+                    export: res.settings.export,
+                    agent: {
+                      ...committedSettings.agent,
+                      replyLanguage: res.settings.agent.replyLanguage,
+                    },
+                  };
+                  const { ops: lowRiskDiffs } = diffSettings(committedSettings, lowRiskPreview);
+                  emitSettingsUpdate(lowRiskPreview, lowRiskDiffs.length > 0);
+                }
+              } catch {
+                // ignore invalid intermediate typing
+              }
+            }}
+            onSaveRaw={() => void handleSaveRawJson()}
+            onFormat={() => {
+              try {
+                setRawJson(JSON.stringify(JSON.parse(rawJson), null, 2));
+              } catch {
+                // ignore syntax error
+              }
+            }}
+          />
+        ) : (
+          <>
+            {activeTab === 'appearance' && (
+              <AppearanceTab
+                settings={settings}
+                dirtyPreview={dirtyPreview}
+                locale={effectiveLocale}
+                exportedSliceJson={exportedSliceJson}
+                importWarning={importWarning}
+                importError={importError}
+                onPreviewPatch={(ops) => void handleLowRiskPreview(ops)}
+                onSavePreview={() => void handleSavePreview()}
+                onUndo={() => void handleDiscardPreview()}
+                onUndoSaved={() => void handleUndoSaved()}
+                onExportSlice={async () => {
+                  setWorkspaceError('');
+                  try {
+                    const slice = await SettingsApi.exportThemeSlice();
+                    setExportedSliceJson(JSON.stringify(slice, null, 2));
+                  } catch (e) {
+                    setWorkspaceError(e instanceof Error ? e.message : String(e));
+                  }
+                }}
+                onImportSlice={async (raw) => {
+                  setImportError('');
+                  setImportWarning('');
+                  try {
+                    const res = await SettingsApi.importThemeSlice(raw);
+                    setImportWarning(
+                      res.strippedKeys && res.strippedKeys.length > 0
+                        ? `Stripped forbidden keys: ${res.strippedKeys.join(', ')}`
+                        : '',
+                    );
+                    const fresh = await SettingsApi.get();
+                    emitSettingsUpdate(fresh, false);
+                  } catch (e) {
+                    setImportError(e instanceof Error ? e.message : String(e));
+                  }
+                }}
+              />
+            )}
+            {activeTab === 'agent' && (
+              <AgentSettingsTab
+                settings={settings}
+                locale={effectiveLocale}
+                onProposeHighRiskPatch={(ops) => void handleProposeHighRisk(ops)}
+              />
+            )}
+            {activeTab === 'vault' && (
+              <VaultTab
+                credentials={credentials}
+                locale={effectiveLocale}
+                onRefresh={onRefreshVault}
+              />
+            )}
+            {activeTab === 'general' && (
+              <GeneralI18nTab
+                settings={settings}
+                locales={locales}
+                effectiveLocale={effectiveLocale}
+                onLowRiskPatch={(ops) => void handleLowRiskImmediate(ops)}
+                onHighRiskPatch={(ops) => void handleProposeHighRisk(ops)}
+                onLocalesReloaded={onLocalesReloaded}
+              />
+            )}
+          </>
+        )}
+      </div>
+
+      <HitlDiffModal
+        card={activeHitlCard}
+        locale={effectiveLocale}
+        onApprove={(token) => void handleApproveHitl(token)}
+        onReject={(token) => void handleRejectHitl(token)}
+      />
+    </div>
+  );
+}

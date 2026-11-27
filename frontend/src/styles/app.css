@@ -1,0 +1,34 @@
+@import "tailwindcss";
+@import "@spec-tokens";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@theme inline {
+  --color-background: var(--rh-bg-canvas);
+  --color-foreground: var(--rh-text-primary);
+  --color-card: var(--rh-bg-surface);
+  --color-card-foreground: var(--rh-text-primary);
+  --color-popover: var(--rh-bg-surface);
+  --color-popover-foreground: var(--rh-text-primary);
+  --color-primary: var(--rh-primary);
+  --color-primary-foreground: var(--rh-text-on-primary);
+  --color-secondary: var(--rh-bg-subtle);
+  --color-secondary-foreground: var(--rh-text-secondary);
+  --color-muted: var(--rh-bg-muted);
+  --color-muted-foreground: var(--rh-text-muted);
+  --color-accent: var(--rh-bg-muted);
+  --color-accent-foreground: var(--rh-text-primary);
+  --color-destructive: var(--rh-danger);
+  --color-success: var(--rh-success);
+  --color-warning: var(--rh-warning);
+  --color-border: var(--rh-border-default);
+  --color-input: var(--rh-border-default);
+  --color-ring: var(--rh-primary);
+  --font-sans: var(--rh-font-sans);
+  --font-mono: var(--rh-font-mono);
+}
+
+#root {
+  isolation: isolate;
+  height: 100%;
+}

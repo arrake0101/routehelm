@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RouteHelm — Settings: Appearance &amp; Theme Engine</title>
+  <link rel="stylesheet" href="../../tokens.css" />
+  <link rel="stylesheet" href="../proto-base.css" />
+</head>
+<body>
+  <div class="rh-app">
+    <header class="rh-titlebar">
+      <div class="rh-titlebar-left">
+        <span class="rh-titlebar-crumb">设置 / 外观与主题</span>
+      </div>
+      <div class="rh-titlebar-drag" aria-hidden="true"></div>
+      <div class="rh-titlebar-actions">
+        <button class="rh-btn rh-btn-sm" type="button" id="btnThemeToggle">暗色预览</button>
+      </div>
+    </header>
+
+    <div class="rh-shell-body">
+      <nav class="rh-rail" aria-label="主导航">
+        <div class="rh-rail-group">
+          <a class="rh-rail-item" href="../host-workspace/ssh.html" title="主机">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/></svg>
+          </a>
+          <a class="rh-rail-item" href="../workflow-hub/default.html" title="流程">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="9" width="4.5" height="4.5" rx="1"/><path d="M6.5 4.75h2.5a1.5 1.5 0 0 1 1.5 1.5V9"/></svg>
+          </a>
+        </div>
+        <div class="rh-rail-group">
+          <a class="rh-rail-item" href="../agent-drawer/chat.html" title="Agent 抽屉">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.4L8 2z"/></svg>
+          </a>
+          <a class="rh-rail-item is-active" href="default.html" title="设置">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.2"/></svg>
+          </a>
+        </div>
+      </nav>
+
+      <div class="rh-main-col">
+        <main class="rh-workspace">
+          <aside class="rh-settings-nav" aria-label="设置子导航">
+            <div class="rh-col" style="gap: 4px;">
+              <strong style="font-size: 13px; padding: 4px 8px;">设置</strong>
+              <a class="rh-btn rh-btn-primary" style="justify-content: flex-start;" href="default.html">外观与主题</a>
+              <a class="rh-btn rh-btn-ghost" style="justify-content: flex-start;" href="../settings-agent/default.html">模型与 Agent</a>
+              <a class="rh-btn rh-btn-ghost" style="justify-content: flex-start;" href="../settings-vault/default.html">凭据保险箱</a>
+              <a class="rh-btn rh-btn-ghost" style="justify-content: flex-start;" href="../settings-general/default.html">通用与语言</a>
+            </div>
+            <div class="rh-col" style="gap: 4px; font-size: 11.5px; border-top: 1px solid var(--rh-border-subtle); padding-top: 10px;">
+              <span class="rh-badge rh-badge-success">Schema 校验通过</span>
+              <span class="mono rh-muted">RouteHelm v1.0.0</span>
+            </div>
+          </aside>
+
+          <section class="rh-center">
+            <div class="rh-pane-header">
+              <strong>外观与主题引擎</strong>
+              <div class="rh-segmented">
+                <button class="rh-segmented-btn is-active" type="button">表单视图</button>
+                <a class="rh-segmented-btn" href="../settings-vault/default.html">settings.json</a>
+              </div>
+            </div>
+
+            <div class="rh-banner is-preview">
+              <div class="rh-row-wrap">
+                <span class="rh-badge rh-badge-primary">低风险热预览</span>
+                <span style="font-size: 12.5px;">主题切换实时生效；导出主题切片将自动剔除凭据、<span class="mono">ui.locale</span> 与 <span class="mono">updater.*</span></span>
+              </div>
+              <div class="rh-row-wrap">
+                <button class="rh-btn rh-btn-sm" type="button">一键撤销</button>
+                <button class="rh-btn rh-btn-sm" type="button">导出主题切片</button>
+                <button class="rh-btn rh-btn-sm rh-btn-primary" type="button">写入配置</button>
+              </div>
+            </div>
+
+            <div style="padding: 14px; display: flex; flex-direction: column; gap: 12px;">
+              <div class="rh-card">
+                <div class="rh-card-header">
+                  <strong>语义主题预设与显示参数</strong>
+                  <span class="rh-badge mono">.spec/tokens.css</span>
+                </div>
+                <div class="rh-card-body rh-col">
+                  <div class="rh-row-wrap">
+                    <button class="rh-btn rh-btn-primary" type="button" id="btnPresetLight">航舵晨光 (Light)</button>
+                    <button class="rh-btn" type="button" id="btnPresetDark">obsidian-charcoal-v2 (Dark)</button>
+                    <button class="rh-btn" type="button">导入主题切片 (.json)</button>
+                  </div>
+                  <div class="rh-grid-3">
+                    <div>
+                      <label style="font-size: 12px; display: block; margin-bottom: 4px;">色彩模式</label>
+                      <select class="rh-select" aria-label="色彩模式">
+                        <option>浅色 (航舵晨光)</option>
+                        <option>深色 (obsidian-charcoal-v2)</option>
+                        <option>跟随系统</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label style="font-size: 12px; display: block; margin-bottom: 4px;">界面密度</label>
+                      <select class="rh-select" aria-label="界面密度">
+                        <option>紧凑 (运维推荐)</option>
+                        <option>平衡</option>
+                        <option>舒适</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label style="font-size: 12px; display: block; margin-bottom: 4px;">圆角规格</label>
+                      <select class="rh-select" aria-label="圆角规格">
+                        <option>8px (默认)</option>
+                        <option>6px</option>
+                        <option>12px</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="rh-grid-2">
+                <div class="rh-card">
+                  <div class="rh-card-header">
+                    <strong>实时终端与组件预览</strong>
+                    <span class="rh-badge rh-badge-success">Live</span>
+                  </div>
+                  <div class="rh-card-body">
+                    <div class="rh-term">
+                      <pre class="mono">$ routehelm theme check --wcag
+surface: #ffffff | terminal: #0b1220 | status: PASS</pre>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="rh-card">
+                  <div class="rh-card-header">
+                    <strong>WCAG 2.1 对比度自检</strong>
+                    <span class="rh-badge rh-badge-success">AA 通过</span>
+                  </div>
+                  <div class="rh-card-body rh-col" style="font-size: 12px;">
+                    <div class="rh-row" style="justify-content: space-between;"><span>正文 / 画布</span><span class="rh-badge rh-badge-success mono">12.4:1</span></div>
+                    <div class="rh-row" style="justify-content: space-between;"><span>次级标签 / 卡片</span><span class="rh-badge rh-badge-success mono">7.8:1</span></div>
+                    <div class="rh-row" style="justify-content: space-between;"><span>终端前景 / 暗井</span><span class="rh-badge rh-badge-success mono">11.6:1</span></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </main>
+        <footer class="rh-logbar">
+          <span class="mono rh-muted" style="font-size: 11.5px;">[20:18:01] theme.preview wcag=PASS strip_keys=vault,ui.locale,updater</span>
+          <span class="rh-badge">Theme Engine</span>
+        </footer>
+      </div>
+    </div>
+  </div>
+  <script>
+    (function () {
+      var root = document.documentElement;
+      function setTheme(mode) { root.setAttribute('data-theme', mode); }
+      document.getElementById('btnThemeToggle').addEventListener('click', function () {
+        var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        setTheme(next);
+        this.textContent = next === 'dark' ? '浅色预览' : '暗色预览';
+      });
+      document.getElementById('btnPresetLight').addEventListener('click', function () { setTheme('light'); });
+      document.getElementById('btnPresetDark').addEventListener('click', function () { setTheme('dark'); });
+    })();
+  </script>
+</body>
+</html>

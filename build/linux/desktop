@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=My Product
+Comment=A routehelm application
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/routehelm.exe %u
+Terminal=false
+Type=Application
+Icon=routehelm.exe
+Categories=Utility;
+StartupWMClass=routehelm.exe
+
+ 

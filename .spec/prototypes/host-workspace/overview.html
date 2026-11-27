@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RouteHelm — Host Overview, HostFacts &amp; Refund Evidence</title>
+  <link rel="stylesheet" href="../../tokens.css" />
+  <link rel="stylesheet" href="../proto-base.css" />
+</head>
+<body>
+  <div class="rh-app">
+    <header class="rh-titlebar">
+      <div class="rh-titlebar-left">
+        <span class="rh-titlebar-crumb">主机 / JP-Tokyo-01 · 概览与画像 + 零写入退款取证</span>
+      </div>
+      <div class="rh-titlebar-drag" aria-hidden="true"></div>
+      <div class="rh-titlebar-actions">
+        <button class="rh-btn rh-btn-sm" type="button" id="btnThemeToggle">暗色预览</button>
+      </div>
+    </header>
+
+    <div class="rh-shell-body">
+      <nav class="rh-rail" aria-label="主导航">
+        <div class="rh-rail-group">
+          <a class="rh-rail-item is-active" href="ssh.html" title="主机">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/></svg>
+          </a>
+          <a class="rh-rail-item" href="../workflow-hub/default.html" title="流程">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="9" width="4.5" height="4.5" rx="1"/><path d="M6.5 4.75h2.5a1.5 1.5 0 0 1 1.5 1.5V9"/></svg>
+          </a>
+        </div>
+        <div class="rh-rail-group">
+          <a class="rh-rail-item" href="../agent-drawer/chat.html" title="Agent 抽屉">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.4L8 2z"/></svg>
+          </a>
+          <a class="rh-rail-item" href="../settings-general/default.html" title="设置">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.2"/></svg>
+          </a>
+        </div>
+      </nav>
+
+      <div class="rh-main-col">
+        <main class="rh-workspace">
+          <aside class="rh-tree" aria-label="VPS 资产树">
+            <div style="padding: 8px 10px; border-bottom: 1px solid var(--rh-border-subtle); display: flex; justify-content: space-between; align-items: center;">
+              <strong style="font-size: 12.5px;">VPS 资产 (4)</strong>
+              <a class="rh-btn rh-btn-sm" href="../host-add-modal/default.html">+ 新增</a>
+            </div>
+            <div style="padding: 8px; display: flex; flex-direction: column; gap: 4px;">
+              <div class="rh-card" style="padding: 7px 9px; border-color: var(--rh-primary-border); background: var(--rh-primary-soft);">
+                <div class="rh-row" style="justify-content: space-between;"><strong class="mono" style="font-size: 12px;">JP-Tokyo-01</strong><span class="rh-badge rh-badge-success mono">38ms</span></div>
+              </div>
+              <div style="padding: 7px 9px;" class="rh-row"><span class="rh-dot rh-dot-danger"></span><span class="mono" style="font-size: 12px;">LA-Trial-09</span></div>
+            </div>
+          </aside>
+
+          <section class="rh-center">
+            <div class="rh-pane-header">
+              <div class="rh-row-wrap">
+                <strong class="mono">JP-Tokyo-01</strong>
+                <span class="rh-badge">标签: 直连 / 日本</span>
+                <span class="rh-badge mono">vault://ssh-jp-01</span>
+              </div>
+              <div class="rh-row-wrap">
+                <a class="rh-btn rh-btn-sm rh-btn-primary" href="../workflow-hub/default.html">启动验货流程</a>
+              </div>
+            </div>
+
+            <div class="rh-tabs">
+              <a class="rh-tab is-active" href="overview.html">概览与画像</a>
+              <a class="rh-tab" href="ssh.html">SSH 终端</a>
+              <a class="rh-tab" href="sftp.html">SFTP 文件</a>
+              <a class="rh-tab" href="../workflow-canvas/replay.html">流程与日志</a>
+            </div>
+
+            <div style="padding: 14px; display: flex; flex-direction: column; gap: 12px;">
+              <div class="rh-grid-3">
+                <div class="rh-card rh-card-body">
+                  <div class="rh-muted" style="font-size: 11px;">IP 欺诈分 (Scamalytics)</div>
+                  <div class="rh-row" style="justify-content: space-between; margin-top: 4px;">
+                    <strong class="mono" style="font-size: 18px;">18 / 100</strong>
+                    <span class="rh-badge rh-badge-success">低风险</span>
+                  </div>
+                </div>
+                <div class="rh-card rh-card-body">
+                  <div class="rh-muted" style="font-size: 11px;">物理网卡直连 RTT / 丢包</div>
+                  <div class="rh-row" style="justify-content: space-between; margin-top: 4px;">
+                    <strong class="mono" style="font-size: 18px;">38ms / 0.0%</strong>
+                    <span class="rh-badge rh-badge-success">正常</span>
+                  </div>
+                </div>
+                <div class="rh-card rh-card-body">
+                  <div class="rh-muted" style="font-size: 11px;">月流量配额 &amp; 实时负载</div>
+                  <div class="rh-row" style="justify-content: space-between; margin-top: 4px;">
+                    <strong class="mono" style="font-size: 16px;">312 GB / 1 TB</strong>
+                    <span class="rh-badge mono">CPU 14%</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="rh-grid-2">
+                <div class="rh-card">
+                  <div class="rh-card-header">
+                    <strong>HostFacts 硬件与内核画像</strong>
+                    <span class="rh-badge mono">KVM · Debian 12</span>
+                  </div>
+                  <div class="rh-card-body rh-col" style="font-size: 12px;">
+                    <div class="rh-row" style="justify-content: space-between;"><span class="rh-muted">CPU / RAM</span><span class="mono">2 vCPU AMD EPYC · 420 MB / 2048 MB</span></div>
+                    <div class="rh-row" style="justify-content: space-between;"><span class="rh-muted">Kernel / BBR</span><span class="mono">6.1.0-26-amd64 · bbr + fq</span></div>
+                    <div class="rh-row" style="justify-content: space-between;"><span class="rh-muted">到期时间 / 商家</span><span>2027-02-15 · AkariCloud JP</span></div>
+                  </div>
+                </div>
+
+                <div class="rh-card">
+                  <div class="rh-card-header">
+                    <strong>AI 与流媒体解锁矩阵</strong>
+                    <span class="rh-badge rh-badge-primary">6/6 已检测</span>
+                  </div>
+                  <div class="rh-card-body rh-row-wrap">
+                    <span class="rh-badge rh-badge-success">ChatGPT · JP</span>
+                    <span class="rh-badge rh-badge-success">Claude · JP</span>
+                    <span class="rh-badge rh-badge-success">Gemini · JP</span>
+                    <span class="rh-badge rh-badge-success">Netflix · Full</span>
+                    <span class="rh-badge rh-badge-success">YouTube · JP</span>
+                    <span class="rh-badge rh-badge-warning">Disney+ · CDN</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="rh-hitl-card">
+                <div class="rh-row" style="justify-content: space-between;">
+                  <strong>零写入无痕验货 · 退款工单取证导出</strong>
+                  <span class="rh-badge rh-badge-primary mono">export.refundTicketLocale: en-US</span>
+                </div>
+                <div class="rh-term" style="padding: 8px 10px;">
+                  <pre class="mono">[RouteHelm Zero-Write Qualification Evidence]
+Host: 203.0.113.42 | Virt: KVM | Disk Writes: 0 bytes
+Direct ICMP RTT: 38.2ms (0.0% loss) | Scamalytics: 18/100</pre>
+                </div>
+                <div class="rh-row" style="justify-content: flex-end;">
+                  <button class="rh-btn rh-btn-sm" type="button">复制中文证据</button>
+                  <button class="rh-btn rh-btn-sm rh-btn-primary" type="button">一键复制英文退款工单</button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </main>
+        <footer class="rh-logbar">
+          <span class="mono rh-muted" style="font-size: 11.5px;">[20:10:00] host.facts.cached jp-tokyo-01 zero_write=true</span>
+          <span class="rh-badge">Live Logs</span>
+        </footer>
+      </div>
+    </div>
+  </div>
+  <script>
+    document.getElementById('btnThemeToggle').addEventListener('click', function () {
+      var root = document.documentElement;
+      var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      this.textContent = next === 'dark' ? '浅色预览' : '暗色预览';
+    });
+  </script>
+</body>
+</html>

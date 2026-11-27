@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RouteHelm — Settings: Models, Providers &amp; Agent Capabilities</title>
+  <link rel="stylesheet" href="../../tokens.css" />
+  <link rel="stylesheet" href="../proto-base.css" />
+</head>
+<body>
+  <div class="rh-app">
+    <header class="rh-titlebar">
+      <div class="rh-titlebar-left">
+        <span class="rh-titlebar-crumb">设置 / 模型与 Agent 能力开关</span>
+      </div>
+      <div class="rh-titlebar-drag" aria-hidden="true"></div>
+      <div class="rh-titlebar-actions">
+        <button class="rh-btn rh-btn-sm" type="button" id="btnThemeToggle">暗色预览</button>
+      </div>
+    </header>
+
+    <div class="rh-shell-body">
+      <nav class="rh-rail" aria-label="主导航">
+        <div class="rh-rail-group">
+          <a class="rh-rail-item" href="../host-workspace/ssh.html" title="主机">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/></svg>
+          </a>
+          <a class="rh-rail-item" href="../workflow-hub/default.html" title="流程">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="9" width="4.5" height="4.5" rx="1"/><path d="M6.5 4.75h2.5a1.5 1.5 0 0 1 1.5 1.5V9"/></svg>
+          </a>
+        </div>
+        <div class="rh-rail-group">
+          <a class="rh-rail-item" href="../agent-drawer/chat.html" title="Agent 抽屉">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.4L8 2z"/></svg>
+          </a>
+          <a class="rh-rail-item is-active" href="default.html" title="设置">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.2"/></svg>
+          </a>
+        </div>
+      </nav>
+
+      <div class="rh-main-col">
+        <main class="rh-workspace">
+          <aside class="rh-settings-nav" aria-label="设置子导航">
+            <div class="rh-col" style="gap: 4px;">
+              <strong style="font-size: 13px; padding: 4px 8px;">设置</strong>
+              <a class="rh-btn rh-btn-ghost" style="justify-content: flex-start;" href="../settings-appearance/default.html">外观与主题</a>
+              <a class="rh-btn rh-btn-primary" style="justify-content: flex-start;" href="default.html">模型与 Agent</a>
+              <a class="rh-btn rh-btn-ghost" style="justify-content: flex-start;" href="../settings-vault/default.html">凭据保险箱</a>
+              <a class="rh-btn rh-btn-ghost" style="justify-content: flex-start;" href="../settings-general/default.html">通用与语言</a>
+            </div>
+            <div class="rh-col" style="gap: 4px; font-size: 11.5px; border-top: 1px solid var(--rh-border-subtle); padding-top: 10px;">
+              <span class="rh-badge rh-badge-success">Schema 校验通过</span>
+              <span class="mono rh-muted">RouteHelm v1.0.0</span>
+            </div>
+          </aside>
+
+          <section class="rh-center">
+            <div class="rh-pane-header">
+              <strong>模型提供商与 Agent 能力总线</strong>
+              <button class="rh-btn rh-btn-sm rh-btn-primary" type="button">同步 models.dev 目录 (42)</button>
+            </div>
+
+            <div style="padding: 14px; display: flex; flex-direction: column; gap: 12px;">
+              <div class="rh-card">
+                <div class="rh-card-header">
+                  <strong>模型提供商与主备降级路由</strong>
+                  <span class="rh-badge rh-badge-success">Magpie 本地优先已探测</span>
+                </div>
+                <div class="rh-table-wrap">
+                  <table class="rh-table">
+                    <thead><tr><th>提供商</th><th>端点 / 目录</th><th>Vault 凭据</th><th>角色</th></tr></thead>
+                    <tbody>
+                      <tr>
+                        <td><strong>本地 Magpie</strong></td>
+                        <td class="mono">http://127.0.0.1:4190/v1</td>
+                        <td class="mono">local-none</td>
+                        <td><span class="rh-badge rh-badge-success">主选 / 巡检默认</span></td>
+                      </tr>
+                      <tr>
+                        <td><strong>OpenCode Go</strong></td>
+                        <td class="mono">models.dev/opencode-go</td>
+                        <td class="mono">vault://key-ocgo</td>
+                        <td><span class="rh-badge rh-badge-primary">主对话备选</span></td>
+                      </tr>
+                      <tr>
+                        <td><strong>Ollama Cloud</strong></td>
+                        <td class="mono">models.dev/ollama-cloud</td>
+                        <td class="mono">vault://key-ollama</td>
+                        <td><span class="rh-badge">故障降级 #2</span></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="rh-card">
+                <div class="rh-card-header">
+                  <strong>Agent 显式可插拔能力开关（仅支持手动修改）</strong>
+                  <span class="rh-badge rh-badge-warning">已开启 7/8</span>
+                </div>
+                <div class="rh-card-body rh-grid-2">
+                  <label class="rh-card" style="padding: 8px 10px; display: flex; justify-content: space-between; align-items: center;">
+                    <span>1. 界面导航与筛选操控（低风险）</span><input type="checkbox" checked />
+                  </label>
+                  <label class="rh-card" style="padding: 8px 10px; display: flex; justify-content: space-between; align-items: center;">
+                    <span>2. 声明式配置修改（分级预览/HITL）</span><input type="checkbox" checked />
+                  </label>
+                  <label class="rh-card" style="padding: 8px 10px; display: flex; justify-content: space-between; align-items: center;">
+                    <span>3. VPS 资产与画像只读查询</span><input type="checkbox" checked />
+                  </label>
+                  <label class="rh-card" style="padding: 8px 10px; display: flex; justify-content: space-between; align-items: center;">
+                    <span>4. 日志检索与巡检分析（只读）</span><input type="checkbox" checked />
+                  </label>
+                  <label class="rh-card" style="padding: 8px 10px; display: flex; justify-content: space-between; align-items: center;">
+                    <span>5. n8n 流程画布编排（热预览）</span><input type="checkbox" checked />
+                  </label>
+                  <label class="rh-card" style="padding: 8px 10px; display: flex; justify-content: space-between; align-items: center;">
+                    <span>6. 流程触发与多机调度（HITL）</span><input type="checkbox" checked />
+                  </label>
+                  <label class="rh-card" style="padding: 8px 10px; display: flex; justify-content: space-between; align-items: center;">
+                    <span>7. SSH 远端命令协同（HITL）</span><input type="checkbox" checked />
+                  </label>
+                  <label class="rh-card" style="padding: 8px 10px; display: flex; justify-content: space-between; align-items: center;">
+                    <span>8. SFTP 文件读写与传输（按需）</span><input type="checkbox" />
+                  </label>
+                </div>
+              </div>
+
+              <div class="rh-card rh-card-body">
+                <div class="rh-row" style="justify-content: space-between;">
+                  <strong>外部 CLI 接入（Codex / AGY / Claude Code）</strong>
+                  <span class="rh-badge">v2 规划中</span>
+                </div>
+                <p class="rh-muted" style="margin: 6px 0 0; font-size: 12px;">
+                  v1 聚焦桌面端内置 Agent 闭环；外部 CLI 网关令牌与 Vercel ui-sdk（@ui-sdk/react + createAgent WebMCP 桥接）已列入后续演进规划。
+                </p>
+              </div>
+            </div>
+          </section>
+        </main>
+        <footer class="rh-logbar">
+          <span class="mono rh-muted" style="font-size: 11.5px;">[20:19:00] magpie.probe ok=true providers=42 capabilities=7/8</span>
+          <span class="rh-badge">Agent Settings</span>
+        </footer>
+      </div>
+    </div>
+  </div>
+  <script>
+    document.getElementById('btnThemeToggle').addEventListener('click', function () {
+      var root = document.documentElement;
+      var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      this.textContent = next === 'dark' ? '浅色预览' : '暗色预览';
+    });
+  </script>
+</body>
+</html>

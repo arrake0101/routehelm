@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RouteHelm — Host Workspace (SSH Terminal + Multi-Host Agent)</title>
+  <link rel="stylesheet" href="../../tokens.css" />
+  <link rel="stylesheet" href="../proto-base.css" />
+  <style>
+    .vps-item {
+      padding: 7px 9px;
+      border-radius: var(--rh-radius-sm);
+      border: 1px solid transparent;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      cursor: pointer;
+    }
+    .vps-item.is-selected {
+      background: var(--rh-primary-soft);
+      border-color: var(--rh-primary-border);
+    }
+    .batch-bar {
+      margin-top: auto;
+      padding: 8px 10px;
+      background: var(--rh-bg-subtle);
+      border-top: 1px solid var(--rh-border-default);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+  </style>
+</head>
+<body>
+  <div class="rh-app">
+    <header class="rh-titlebar">
+      <div class="rh-titlebar-left">
+        <a class="rh-titlebar-toggle" href="../shell/rail-expanded.html" title="展开导航栏" aria-label="展开导航栏">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="11" rx="2"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>
+        </a>
+        <span class="rh-titlebar-crumb" id="crumbTitle">主机 / JP-Tokyo-01 · SSH 终端</span>
+      </div>
+      <div class="rh-titlebar-drag" aria-hidden="true"></div>
+      <div class="rh-titlebar-actions">
+        <button class="rh-btn rh-btn-sm" type="button" id="btnThemeToggle">暗色 obsidian-charcoal-v2</button>
+        <button class="rh-btn rh-btn-sm" type="button" id="btnLocaleToggle">en-US</button>
+      </div>
+    </header>
+
+    <div class="rh-shell-body">
+      <nav class="rh-rail" aria-label="主导航">
+        <div class="rh-rail-group">
+          <a class="rh-rail-item is-active" href="ssh.html" title="主机">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/></svg>
+          </a>
+          <a class="rh-rail-item" href="../workflow-hub/default.html" title="流程">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="9" width="4.5" height="4.5" rx="1"/><path d="M6.5 4.75h2.5a1.5 1.5 0 0 1 1.5 1.5V9"/></svg>
+          </a>
+        </div>
+        <div class="rh-rail-group">
+          <a class="rh-rail-item" href="../shell/rail-collapsed.html" title="命令面板 (Ctrl+K)">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.5"/><line x1="10.5" y1="10.5" x2="13.5" y2="13.5"/></svg>
+          </a>
+          <a class="rh-rail-item is-agent-active" href="../agent-drawer/chat.html" title="Agent 抽屉">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.4L8 2z"/></svg>
+          </a>
+          <a class="rh-rail-item" href="../settings-appearance/default.html" title="设置">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.2"/></svg>
+          </a>
+        </div>
+      </nav>
+
+      <div class="rh-main-col">
+        <main class="rh-workspace">
+          <aside class="rh-tree" aria-label="VPS 资产树">
+            <div style="padding: 8px 10px; border-bottom: 1px solid var(--rh-border-subtle); display: flex; flex-direction: column; gap: 6px;">
+              <div class="rh-row" style="justify-content: space-between;">
+                <strong style="font-size: 12.5px;" id="lblHosts">VPS 资产 (4)</strong>
+                <a class="rh-btn rh-btn-sm rh-btn-primary" href="../host-add-modal/default.html">+ 添加 VPS</a>
+              </div>
+              <input class="rh-input" type="text" placeholder="搜索节点 / IP..." aria-label="搜索节点" />
+              <div class="rh-row-wrap" style="gap: 4px;">
+                <span class="rh-badge rh-badge-primary">全部</span>
+                <span class="rh-badge">直连</span>
+                <span class="rh-badge">落地</span>
+              </div>
+            </div>
+
+            <div style="padding: 8px; display: flex; flex-direction: column; gap: 4px; overflow-y: auto;">
+              <label class="vps-item is-selected">
+                <span class="rh-row" style="gap: 6px; min-width: 0;">
+                  <input type="checkbox" checked aria-label="选择 JP-Tokyo-01" />
+                  <span class="rh-dot rh-dot-success"></span>
+                  <span class="mono" style="font-size: 12px; font-weight: 600;">JP-Tokyo-01</span>
+                </span>
+                <span class="rh-badge rh-badge-primary mono">38ms &gt;_</span>
+              </label>
+              <label class="vps-item is-selected">
+                <span class="rh-row" style="gap: 6px; min-width: 0;">
+                  <input type="checkbox" checked aria-label="选择 SG-BGP-02" />
+                  <span class="rh-dot rh-dot-success"></span>
+                  <span class="mono" style="font-size: 12px;">SG-BGP-02</span>
+                </span>
+                <span class="rh-badge mono">54ms</span>
+              </label>
+              <label class="vps-item">
+                <span class="rh-row" style="gap: 6px; min-width: 0;">
+                  <input type="checkbox" aria-label="选择 HK-CN2-Edge" />
+                  <span class="rh-dot rh-dot-warning"></span>
+                  <span class="mono" style="font-size: 12px;">HK-CN2-Edge</span>
+                </span>
+                <span class="rh-badge mono">19ms</span>
+              </label>
+              <label class="vps-item">
+                <span class="rh-row" style="gap: 6px; min-width: 0;">
+                  <input type="checkbox" aria-label="选择 US-LAX-Landing" />
+                  <span class="rh-dot rh-dot-success"></span>
+                  <span class="mono" style="font-size: 12px;">US-LAX-Land</span>
+                </span>
+                <span class="rh-badge mono">142ms</span>
+              </label>
+            </div>
+
+            <div class="batch-bar">
+              <div class="rh-row" style="justify-content: space-between; font-size: 11.5px;">
+                <strong id="lblBatchCount">已选 2 台主机</strong>
+                <span class="rh-muted">多机模式</span>
+              </div>
+              <div class="rh-row" style="gap: 6px;">
+                <a class="rh-btn rh-btn-sm" style="flex: 1;" href="../workflow-hub/default.html">批量运行流程</a>
+                <button class="rh-btn rh-btn-sm rh-btn-agent" style="flex: 1;" type="button">交给 Agent</button>
+              </div>
+            </div>
+          </aside>
+
+          <section class="rh-center">
+            <div class="rh-pane-header">
+              <div class="rh-row-wrap">
+                <strong class="mono">JP-Tokyo-01</strong>
+                <span class="rh-badge mono">203.0.113.42:22</span>
+                <span class="rh-badge rh-badge-success" id="lblPtyKeep">后台 PTY 保活</span>
+              </div>
+              <div class="rh-row-wrap">
+                <span class="rh-badge mono">vault://ssh-jp-01</span>
+                <button class="rh-btn rh-btn-sm rh-btn-agent" type="button" id="btnAskLines">发给 Agent 诊断 (3 行)</button>
+              </div>
+            </div>
+
+            <div class="rh-tabs" role="tablist">
+              <a class="rh-tab" role="tab" href="overview.html" id="tabOverview">概览与画像</a>
+              <a class="rh-tab is-active" role="tab" href="ssh.html" id="tabSsh">SSH 终端</a>
+              <a class="rh-tab" role="tab" href="sftp.html" id="tabSftp">SFTP 文件</a>
+              <a class="rh-tab" role="tab" href="../workflow-canvas/replay.html" id="tabFlows">流程与日志</a>
+            </div>
+
+            <div style="padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; flex: 1;">
+              <div class="rh-row-wrap">
+                <span class="rh-muted" style="font-size: 11.5px;">快捷命令：</span>
+                <button class="rh-btn rh-btn-sm mono" type="button">ss -tulnp</button>
+                <button class="rh-btn rh-btn-sm mono" type="button">journalctl -u sing-box -n 30</button>
+                <button class="rh-btn rh-btn-sm mono" type="button">df -h</button>
+              </div>
+
+              <div class="rh-term" style="flex: 1; min-height: 260px;">
+                <pre class="mono">Connected via x/crypto/ssh -> jp-tokyo-01 (Debian 12.7 x86_64, BBR enabled)
+Last login: Fri Nov 27 20:11:04 2026 from 198.51.100.12
+
+root@jp-tokyo-01:~# journalctl -u sing-box -n 3 --no-pager
+Nov 27 20:14:21 jp-tokyo-01 sing-box[1482]: ERROR[0194] inbound/vless[vless-in]: TLS handshake timeout 198.51.100.88:53214
+Nov 27 20:14:22 jp-tokyo-01 sing-box[1482]: WARN[0195] dns: DoH upstream cloudflare responded in 148ms
+Nov 27 20:14:25 jp-tokyo-01 sing-box[1482]: INFO[0196] outbound/direct: active connections=42
+
+root@jp-tokyo-01:~# uname -r &amp;&amp; sysctl net.ipv4.tcp_congestion_control
+6.1.0-26-amd64
+net.ipv4.tcp_congestion_control = bbr
+root@jp-tokyo-01:~# _</pre>
+              </div>
+            </div>
+          </section>
+
+          <aside class="rh-drawer" aria-label="Agent 抽屉">
+            <div class="rh-pane-header" style="min-height: 40px; padding: 6px 12px;">
+              <div class="rh-row" style="gap: 6px;">
+                <span class="rh-dot rh-dot-agent"></span>
+                <strong style="font-size: 13px;">RouteHelm Agent</strong>
+              </div>
+              <div class="rh-row" style="gap: 4px;">
+                <a class="rh-btn rh-btn-sm rh-btn-ghost" href="../agent-drawer/history.html">历史</a>
+                <a class="rh-btn rh-btn-sm rh-btn-ghost" href="../agent-drawer/chat.html">展开</a>
+              </div>
+            </div>
+            <div style="padding: 12px; display: flex; flex-direction: column; gap: 10px; flex: 1; overflow-y: auto;">
+              <div class="rh-badge rh-badge-primary mono" style="align-self: flex-start;">@JP-Tokyo-01 · 3 lines attached</div>
+              <div class="rh-hitl-card">
+                <div class="rh-row" style="justify-content: space-between;">
+                  <strong>单机终端协同审批 (HITL)</strong>
+                  <span class="rh-badge rh-badge-warning">需确认</span>
+                </div>
+                <p class="rh-secondary" style="margin: 0; font-size: 12px;">检测到 TLS 握手超时，建议校验端口放行与证书链（可编辑后执行）：</p>
+                <div class="rh-term" style="padding: 8px;">
+                  <pre class="mono">ss -tulnp | grep 443 &amp;&amp; sing-box check -c /etc/sing-box/config.json</pre>
+                </div>
+                <div class="rh-row" style="justify-content: flex-end;">
+                  <button class="rh-btn rh-btn-sm" type="button">拒绝</button>
+                  <button class="rh-btn rh-btn-sm rh-btn-primary" type="button">批准执行</button>
+                </div>
+              </div>
+            </div>
+            <div style="padding: 10px 12px; border-top: 1px solid var(--rh-border-default); display: flex; gap: 6px;">
+              <input class="rh-input" type="text" placeholder="向 Agent 提问或附加终端输出..." aria-label="Agent 对话输入" />
+              <button class="rh-btn rh-btn-sm rh-btn-agent" type="button">发送</button>
+            </div>
+          </aside>
+        </main>
+
+        <footer class="rh-logbar">
+          <div class="rh-row" style="min-width: 0;">
+            <span class="rh-dot rh-dot-success"></span>
+            <span style="font-weight: 600; font-size: 12px;" id="lblLiveLogs">实时日志</span>
+            <span class="mono rh-muted" style="font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+              [20:14:25] ssh.pty.keepalive active=2 | vault://ssh-jp-01 REDACTED
+            </span>
+          </div>
+          <a class="rh-btn rh-btn-sm" href="sftp.html">展开日志</a>
+        </footer>
+      </div>
+    </div>
+  </div>
+  <script>
+    (function () {
+      var root = document.documentElement;
+      document.getElementById('btnThemeToggle').addEventListener('click', function () {
+        var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        root.setAttribute('data-theme', next);
+        this.textContent = next === 'dark' ? '浅色 航舵晨光' : '暗色 obsidian-charcoal-v2';
+      });
+      document.getElementById('btnLocaleToggle').addEventListener('click', function () {
+        var toEn = root.lang !== 'en-US';
+        root.lang = toEn ? 'en-US' : 'zh-CN';
+        this.textContent = toEn ? 'zh-CN' : 'en-US';
+        document.getElementById('crumbTitle').textContent = toEn ? 'Hosts / JP-Tokyo-01 · SSH Terminal' : '主机 / JP-Tokyo-01 · SSH 终端';
+        document.getElementById('tabOverview').textContent = toEn ? 'Overview' : '概览与画像';
+        document.getElementById('tabSsh').textContent = toEn ? 'SSH Terminal' : 'SSH 终端';
+        document.getElementById('tabSftp').textContent = toEn ? 'SFTP Files' : 'SFTP 文件';
+        document.getElementById('tabFlows').textContent = toEn ? 'Flows & Logs' : '流程与日志';
+        document.getElementById('btnAskLines').textContent = toEn ? 'Ask Agent (3 lines)' : '发给 Agent 诊断 (3 行)';
+        document.getElementById('lblLiveLogs').textContent = toEn ? 'Live Logs' : '实时日志';
+        document.getElementById('lblHosts').textContent = toEn ? 'VPS Hosts (4)' : 'VPS 资产 (4)';
+        document.getElementById('lblPtyKeep').textContent = toEn ? 'PTY Keepalive' : '后台 PTY 保活';
+        document.getElementById('lblBatchCount').textContent = toEn ? '2 Hosts Selected' : '已选 2 台主机';
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RouteHelm — Agent Drawer (Chat, Tool Trace, HITL &amp; Model Popover)</title>
+  <link rel="stylesheet" href="../../tokens.css" />
+  <link rel="stylesheet" href="../proto-base.css" />
+  <style>
+    .chat-stream {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .user-bubble {
+      align-self: flex-end;
+      max-width: 90%;
+      background: var(--rh-primary-soft);
+      border: 1px solid var(--rh-primary-border);
+      border-radius: var(--rh-radius-md);
+      padding: 8px 10px;
+    }
+    .trace-box {
+      border: 1px solid var(--rh-border-subtle);
+      background: var(--rh-bg-subtle);
+      border-radius: var(--rh-radius-md);
+      padding: 8px 10px;
+      font-size: 12px;
+    }
+    .composer-dock {
+      border-top: 1px solid var(--rh-border-default);
+      padding: 10px 12px;
+      background: var(--rh-bg-surface);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      position: relative;
+    }
+    .model-popover {
+      position: fixed;
+      right: 16px;
+      bottom: 132px;
+      width: min(344px, calc(100vw - 24px));
+      background: var(--rh-bg-surface);
+      border: 1px solid var(--rh-border-strong);
+      border-radius: var(--rh-radius-md);
+      box-shadow: var(--rh-shadow-modal);
+      padding: 10px;
+      z-index: 50;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+  </style>
+</head>
+<body>
+  <div class="rh-app">
+    <header class="rh-titlebar">
+      <div class="rh-titlebar-left">
+        <span class="rh-titlebar-crumb">Agent 抽屉 · 现代对话与多机审批流</span>
+      </div>
+      <div class="rh-titlebar-drag" aria-hidden="true"></div>
+      <div class="rh-titlebar-actions">
+        <button class="rh-btn rh-btn-sm" type="button" id="btnTogglePopover">切换模型浮层</button>
+        <button class="rh-btn rh-btn-sm" type="button" id="btnThemeToggle">暗色预览</button>
+      </div>
+    </header>
+
+    <div class="rh-shell-body">
+      <nav class="rh-rail" aria-label="主导航">
+        <div class="rh-rail-group">
+          <a class="rh-rail-item" href="../host-workspace/ssh.html" title="主机工作台">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/></svg>
+          </a>
+          <a class="rh-rail-item" href="../workflow-hub/default.html" title="流程与模板">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="9" width="4.5" height="4.5" rx="1"/><path d="M6.5 4.75h2.5a1.5 1.5 0 0 1 1.5 1.5V9"/></svg>
+          </a>
+        </div>
+        <div class="rh-rail-group">
+          <a class="rh-rail-item is-agent-active" href="chat.html" title="Agent 对话">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.4L8 2z"/></svg>
+          </a>
+          <a class="rh-rail-item" href="../settings-agent/default.html" title="设置">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.2"/></svg>
+          </a>
+        </div>
+      </nav>
+
+      <div class="rh-main-col">
+        <main class="rh-workspace">
+          <section class="rh-center" style="padding: 14px; gap: 10px;">
+            <div class="rh-card">
+              <div class="rh-card-header">
+                <strong>当前宿主机上下文：多机选定状态</strong>
+                <span class="rh-badge rh-badge-primary">2 台主机已附加</span>
+              </div>
+              <div class="rh-card-body rh-col">
+                <div class="rh-row-wrap">
+                  <span class="rh-badge rh-badge-success mono">@JP-Tokyo-01</span>
+                  <span class="rh-badge rh-badge-success mono">@SG-BGP-02</span>
+                  <span class="rh-badge">策略：金丝雀先试 1 台</span>
+                </div>
+                <p class="rh-muted" style="margin: 0; font-size: 12px;">
+                  右侧 376px Agent 抽屉保留 >= 85% 垂直阅读区：40px 单行顶栏、可折叠只读轨迹、3px 左侧色条内联 HITL 审批/矩阵进度卡、3 层复合输入区及 models.dev 选模气泡。
+                </p>
+              </div>
+            </div>
+          </section>
+
+          <aside class="rh-drawer" aria-label="全局 Agent 抽屉">
+            <div class="rh-pane-header" style="min-height: 40px; padding: 6px 12px;">
+              <div class="rh-row" style="gap: 6px;">
+                <span class="rh-dot rh-dot-agent"></span>
+                <strong style="font-size: 13px;">RouteHelm Agent</strong>
+              </div>
+              <div class="rh-row" style="gap: 4px;">
+                <button class="rh-btn rh-btn-sm rh-btn-ghost" type="button" title="新对话">+</button>
+                <a class="rh-btn rh-btn-sm rh-btn-ghost" href="history.html" title="会话历史">历史(3)</a>
+                <button class="rh-btn rh-btn-sm rh-btn-ghost" type="button" title="关闭">×</button>
+              </div>
+            </div>
+
+            <div class="chat-stream">
+              <div class="user-bubble">
+                <div class="rh-row-wrap" style="margin-bottom: 4px;">
+                  <span class="rh-badge rh-badge-primary mono">@JP-Tokyo-01</span>
+                  <span class="rh-badge rh-badge-primary mono">@SG-BGP-02</span>
+                </div>
+                <div style="font-size: 12.5px;">帮我给这两台主机先校验并重启 sing-box，优先金丝雀试跑第 1 台。</div>
+              </div>
+
+              <div class="trace-box">
+                <div class="rh-row" style="justify-content: space-between;">
+                  <strong>已完成 3 项只读排查</strong>
+                  <span class="mono rh-muted">2.4s</span>
+                </div>
+                <div class="rh-col" style="gap: 3px; margin-top: 6px; font-size: 11.5px;">
+                  <div class="rh-row" style="justify-content: space-between;"><span class="mono">vps.facts.read</span><span class="rh-badge rh-badge-success mono">OK 0.4s</span></div>
+                  <div class="rh-row" style="justify-content: space-between;"><span class="mono">logs.tail.redacted</span><span class="rh-badge rh-badge-success mono">OK 1.1s</span></div>
+                  <div class="rh-row" style="justify-content: space-between;"><span class="mono">vault.refs.check</span><span class="rh-badge rh-badge-success mono">OK 0.9s</span></div>
+                </div>
+              </div>
+
+              <div class="rh-hitl-card is-agent">
+                <div class="rh-row" style="justify-content: space-between;">
+                  <strong>多机执行计划审批卡</strong>
+                  <span class="rh-badge rh-badge-warning">高风险写入</span>
+                </div>
+                <div style="font-size: 12px;" class="rh-secondary">策略：金丝雀先试 1 台 · 失败策略：单台报错即停</div>
+                <div class="rh-term" style="padding: 8px;">
+                  <pre class="mono">+ sing-box check -c /etc/sing-box/config.json
++ systemctl restart sing-box</pre>
+                </div>
+                <div class="rh-col" style="gap: 4px; font-size: 11.5px;">
+                  <div class="rh-row" style="justify-content: space-between;"><span class="mono">1. JP-Tokyo-01</span><span class="rh-badge rh-badge-success mono">PASS 4.2s</span></div>
+                  <div class="rh-row" style="justify-content: space-between;"><span class="mono">2. SG-BGP-02</span><span class="rh-badge rh-badge-warning">等待确认</span></div>
+                </div>
+                <div class="rh-row" style="justify-content: flex-end;">
+                  <button class="rh-btn rh-btn-sm" type="button">拒绝</button>
+                  <button class="rh-btn rh-btn-sm rh-btn-primary" type="button">批准继续第 2 台</button>
+                </div>
+              </div>
+
+              <div class="rh-row" style="justify-content: space-between; font-size: 11px;">
+                <span class="mono rh-muted">magpie/qwen3-32b · 2.4s</span>
+                <div class="rh-row" style="gap: 4px;">
+                  <button class="rh-btn rh-btn-sm rh-btn-ghost" type="button">复制</button>
+                  <button class="rh-btn rh-btn-sm rh-btn-ghost" type="button">重试</button>
+                  <button class="rh-btn rh-btn-sm rh-btn-ghost" type="button">从此分叉</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="composer-dock">
+              <div class="rh-row-wrap">
+                <span class="rh-badge rh-badge-primary mono">@JP-Tokyo-01</span>
+                <button class="rh-btn rh-btn-sm" type="button">+ 上下文</button>
+              </div>
+              <textarea class="rh-textarea" rows="2" aria-label="Agent 输入框">确认 SG-BGP-02 延迟正常后继续执行</textarea>
+              <div class="rh-row" style="justify-content: space-between;">
+                <div class="rh-row-wrap" style="gap: 4px;">
+                  <button class="rh-btn rh-btn-sm" type="button" id="btnModelChip">Magpie 本地</button>
+                  <span class="rh-badge">受控</span>
+                  <a class="rh-badge" href="../settings-agent/default.html">能力 7/8</a>
+                </div>
+                <button class="rh-btn rh-btn-sm rh-btn-agent" type="button">发送</button>
+              </div>
+            </div>
+          </aside>
+        </main>
+
+        <footer class="rh-logbar">
+          <span class="mono rh-muted" style="font-size: 11.5px;">[14:09:02] agent.canary.step1 PASS jp-tokyo-01 (4.2s)</span>
+          <span class="rh-badge rh-badge-agent">Agent Ready</span>
+        </footer>
+      </div>
+    </div>
+  </div>
+
+  <!-- Floating models.dev Model Picker Popover (Separate Dialog Layer) -->
+  <div class="model-popover" id="modelPopover" role="dialog" aria-label="选择模型" style="display: none;">
+    <div class="rh-row" style="justify-content: space-between;">
+      <strong style="font-size: 12px;">models.dev &amp; 本地运行时</strong>
+      <button class="rh-btn rh-btn-sm rh-btn-ghost" type="button" id="btnClosePopover">关闭</button>
+    </div>
+    <input class="rh-input" type="text" placeholder="搜索模型..." aria-label="搜索模型" />
+    <button class="rh-btn" style="justify-content: space-between;" type="button">
+      <span>本地 Magpie <span class="mono">qwen3-32b</span></span>
+      <span class="rh-badge rh-badge-success">LOCAL</span>
+    </button>
+    <button class="rh-btn" style="justify-content: space-between;" type="button">
+      <span>OpenCode Go <span class="mono">claude-sonnet-4</span></span>
+      <span class="rh-badge rh-badge-primary">200K</span>
+    </button>
+    <button class="rh-btn" style="justify-content: space-between;" type="button">
+      <span>Ollama Cloud <span class="mono">qwen2.5-72b</span></span>
+      <span class="rh-badge">TOOLS</span>
+    </button>
+  </div>
+
+  <script>
+    (function () {
+      var pop = document.getElementById('modelPopover');
+      function togglePop() { pop.style.display = pop.style.display === 'none' ? 'flex' : 'none'; }
+      document.getElementById('btnTogglePopover').addEventListener('click', togglePop);
+      document.getElementById('btnModelChip').addEventListener('click', togglePop);
+      document.getElementById('btnClosePopover').addEventListener('click', function () { pop.style.display = 'none'; });
+      document.getElementById('btnThemeToggle').addEventListener('click', function () {
+        var root = document.documentElement;
+        var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        root.setAttribute('data-theme', next);
+        this.textContent = next === 'dark' ? '浅色预览' : '暗色预览';
+      });
+    })();
+  </script>
+</body>
+</html>

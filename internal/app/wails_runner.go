@@ -1,0 +1,89 @@
+package app
+
+import (
+	"embed"
+	"sync"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+)
+
+func init() {
+	application.RegisterEvent[any]("logs:entry")
+	application.RegisterEvent[any]("settings:updated")
+	application.RegisterEvent[any]("settings:hitl_required")
+	application.RegisterEvent[any]("vault:updated")
+	application.RegisterEvent[any]("i18n:updated")
+	application.RegisterEvent[any]("shell:updated")
+}
+
+func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
+	wailsApp := application.New(application.Options{
+		Name:        "RouteHelm",
+		Description: "RouteHelm v1 Desktop VPS Operations Workbench & Visual Workflow Orchestrator",
+		Services: []application.Service{
+			application.NewService(deps.Shell),
+			application.NewService(deps.Settings),
+			application.NewService(deps.VaultSvc),
+			application.NewService(deps.I18nSvc),
+			application.NewService(deps.LogSvc),
+		},
+		Assets: application.AssetOptions{
+			Handler: application.AssetFileServerFS(assets),
+		},
+		Windows: application.WindowsOptions{
+			DisableQuitOnLastWindowClosed: true,
+			WebviewUserDataPath:           deps.Paths.WebView2Dir,
+		},
+		Server: application.ServerOptions{
+			Host: "127.0.0.1",
+			Port: 8080,
+		},
+	})
+
+	deps.AddEmitter(func(event string, data any) {
+		wailsApp.Event.Emit(event, data)
+	})
+
+	var winMu sync.Mutex
+	var mainWin *application.WebviewWindow
+	openMainWindow := func() {
+		winMu.Lock()
+		defer winMu.Unlock()
+		if mainWin != nil {
+			mainWin.Show()
+			mainWin.Focus()
+			return
+		}
+		mainWin = wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
+			Title:            "RouteHelm",
+			Width:            1280,
+			Height:           800,
+			MinWidth:         720,
+			MinHeight:        600,
+			Frameless:        true,
+			BackgroundColour: application.NewRGB(247, 248, 250),
+			URL:              "/",
+		})
+	}
+	openMainWindow()
+
+	systray := wailsApp.SystemTray.New()
+	if len(trayIcon) > 0 {
+		systray.SetIcon(trayIcon)
+	}
+	systray.SetTooltip("RouteHelm v1")
+	menu := wailsApp.NewMenu()
+	menu.Add("Open RouteHelm").OnClick(func(_ *application.Context) {
+		openMainWindow()
+	})
+	menu.AddSeparator()
+	menu.Add("Quit RouteHelm").OnClick(func(_ *application.Context) {
+		if deps.Shell.CanQuit().Allowed {
+			wailsApp.Quit()
+		}
+	})
+	systray.SetMenu(menu)
+	systray.OnClick(func() { openMainWindow() })
+
+	return wailsApp.Run()
+}

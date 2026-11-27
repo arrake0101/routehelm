@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RouteHelm — Workflow Hub, Cron &amp; 5 Official Templates</title>
+  <link rel="stylesheet" href="../../tokens.css" />
+  <link rel="stylesheet" href="../proto-base.css" />
+</head>
+<body>
+  <div class="rh-app">
+    <header class="rh-titlebar">
+      <div class="rh-titlebar-left">
+        <span class="rh-titlebar-crumb">流程与模板 · 我的流程与 5 套官方模板</span>
+      </div>
+      <div class="rh-titlebar-drag" aria-hidden="true"></div>
+      <div class="rh-titlebar-actions">
+        <button class="rh-btn rh-btn-sm" type="button" id="btnThemeToggle">暗色预览</button>
+      </div>
+    </header>
+
+    <div class="rh-shell-body">
+      <nav class="rh-rail" aria-label="主导航">
+        <div class="rh-rail-group">
+          <a class="rh-rail-item" href="../host-workspace/ssh.html" title="主机">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/></svg>
+          </a>
+          <a class="rh-rail-item is-active" href="default.html" title="流程">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="9" width="4.5" height="4.5" rx="1"/><path d="M6.5 4.75h2.5a1.5 1.5 0 0 1 1.5 1.5V9"/></svg>
+          </a>
+        </div>
+        <div class="rh-rail-group">
+          <a class="rh-rail-item" href="../agent-drawer/chat.html" title="Agent 抽屉">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.4L8 2z"/></svg>
+          </a>
+          <a class="rh-rail-item" href="../settings-appearance/default.html" title="设置">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.2"/></svg>
+          </a>
+        </div>
+      </nav>
+
+      <div class="rh-main-col">
+        <main class="rh-workspace">
+          <section class="rh-center">
+            <div class="rh-pane-header">
+              <div class="rh-row-wrap">
+                <a class="rh-btn rh-btn-sm" href="../workflow-canvas/authoring.html">画布编排</a>
+                <a class="rh-btn rh-btn-sm rh-btn-primary" href="default.html">流程与模板库 (5)</a>
+                <a class="rh-btn rh-btn-sm" href="../workflow-canvas/replay.html">运行回放</a>
+              </div>
+              <a class="rh-btn rh-btn-sm rh-btn-agent" href="../agent-drawer/chat.html">让 Agent 生成流程</a>
+            </div>
+
+            <div style="padding: 14px; display: flex; flex-direction: column; gap: 14px;">
+              <div class="rh-card">
+                <div class="rh-card-header">
+                  <strong>我的流程与定时调度 (3)</strong>
+                  <span class="rh-badge rh-badge-primary">本地 JSON 持久化</span>
+                </div>
+                <div class="rh-card-body rh-grid-3">
+                  <div class="rh-card rh-card-body rh-col">
+                    <div class="rh-row" style="justify-content: space-between;">
+                      <strong>每小时在役日志巡检</strong>
+                      <span class="rh-badge rh-badge-primary mono">0 * * * *</span>
+                    </div>
+                    <div class="rh-muted" style="font-size: 12px;">规则预过滤（无异常 0 Token 结束）→ Ollama Cloud 总结</div>
+                    <div class="rh-row" style="justify-content: space-between;">
+                      <span class="rh-badge rh-badge-success">Cron 启用</span>
+                      <a class="rh-btn rh-btn-sm" href="../workflow-canvas/replay.html">回放</a>
+                    </div>
+                  </div>
+
+                  <div class="rh-card rh-card-body rh-col">
+                    <div class="rh-row" style="justify-content: space-between;">
+                      <strong>东京直连开荒定制流</strong>
+                      <span class="rh-badge">派生自模板 02</span>
+                    </div>
+                    <div class="rh-muted" style="font-size: 12px;">无痕体检 → 硬熔断 → sing-box 1.12 → 异常口联动 Agent</div>
+                    <div class="rh-row" style="justify-content: space-between;">
+                      <span class="rh-badge">手动触发</span>
+                      <a class="rh-btn rh-btn-sm" href="../workflow-canvas/authoring.html">编辑画布</a>
+                    </div>
+                  </div>
+
+                  <div class="rh-card rh-card-body rh-col">
+                    <div class="rh-row" style="justify-content: space-between;">
+                      <strong>全量 BBR 与防火墙加固</strong>
+                      <span class="rh-badge rh-badge-warning">金丝雀先试 1 台</span>
+                    </div>
+                    <div class="rh-muted" style="font-size: 12px;">Debian/Alpine 自动适配 · 失败即停</div>
+                    <div class="rh-row" style="justify-content: space-between;">
+                      <span class="rh-badge rh-badge-success">上次 PASS</span>
+                      <a class="rh-btn rh-btn-sm" href="../workflow-canvas/replay.html">查看矩阵</a>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="rh-card">
+                <div class="rh-card-header">
+                  <strong>官方流程模板 (5)</strong>
+                  <span class="rh-badge">一键克隆定制</span>
+                </div>
+                <div class="rh-card-body rh-grid-2">
+                  <div class="rh-card rh-card-body rh-col">
+                    <div class="rh-row" style="justify-content: space-between;">
+                      <strong>01 · 新机无痕验货与退款取证</strong>
+                      <span class="rh-badge rh-badge-success">零写入</span>
+                    </div>
+                    <div class="rh-muted" style="font-size: 12px;">HostFacts + 延迟丢包 + 欺诈分与解锁 + 回程 + 限额测速 → 硬熔断输出退款证据</div>
+                    <div class="rh-row" style="justify-content: flex-end;"><a class="rh-btn rh-btn-sm rh-btn-primary" href="../workflow-canvas/authoring.html">克隆使用</a></div>
+                  </div>
+                  <div class="rh-card rh-card-body rh-col">
+                    <div class="rh-row" style="justify-content: space-between;">
+                      <strong>02 · 翻墙直连主机开荒上线</strong>
+                      <span class="rh-badge rh-badge-warning">含 HITL 异常口</span>
+                    </div>
+                    <div class="rh-muted" style="font-size: 12px;">无痕体检链 → 硬熔断 → 探针部署(禁用WebSSH) → 协议栈部署 → 物理真连验收</div>
+                    <div class="rh-row" style="justify-content: flex-end;"><a class="rh-btn rh-btn-sm rh-btn-primary" href="../workflow-canvas/authoring.html">克隆使用</a></div>
+                  </div>
+                  <div class="rh-card rh-card-body rh-col">
+                    <div class="rh-row" style="justify-content: space-between;">
+                      <strong>03 · 解锁落地机专用验货上线</strong>
+                      <span class="rh-badge rh-badge-primary">解锁优先</span>
+                    </div>
+                    <div class="rh-muted" style="font-size: 12px;">跳过直连延迟与回程，重点核验欺诈分 ≤ 45 与 ChatGPT/Netflix 解锁</div>
+                    <div class="rh-row" style="justify-content: flex-end;"><a class="rh-btn rh-btn-sm rh-btn-primary" href="../workflow-canvas/authoring.html">克隆使用</a></div>
+                  </div>
+                  <div class="rh-card rh-card-body rh-col">
+                    <div class="rh-row" style="justify-content: space-between;">
+                      <strong>04 · 通用 Linux 服务器初始化与加固</strong>
+                      <span class="rh-badge">金丝雀支持</span>
+                    </div>
+                    <div class="rh-muted" style="font-size: 12px;">系统更新 + BBR + 防火墙与 SSH 安全加固 + 探针部署 + 多机聚合报告</div>
+                    <div class="rh-row" style="justify-content: flex-end;"><a class="rh-btn rh-btn-sm rh-btn-primary" href="../workflow-canvas/authoring.html">克隆使用</a></div>
+                  </div>
+                  <div class="rh-card rh-card-body rh-col">
+                    <div class="rh-row" style="justify-content: space-between;">
+                      <strong>05 · VPS 定时日志推送 Agent 自动分析</strong>
+                      <span class="rh-badge rh-badge-agent">Cron + AI</span>
+                    </div>
+                    <div class="rh-muted" style="font-size: 12px;">拉取近 1h 脱敏日志 → 0-Token 规则预过滤 → Agent 摘要写入定时报告会话</div>
+                    <div class="rh-row" style="justify-content: flex-end;"><a class="rh-btn rh-btn-sm rh-btn-primary" href="../workflow-canvas/authoring.html">克隆使用</a></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="rh-card rh-card-body">
+                <div class="rh-row-wrap" style="justify-content: space-between;">
+                  <strong>内置 6 大类 22 个核心积木（含 5 项子变体，完整覆盖 PRD 27 项能力）</strong>
+                  <div class="rh-row-wrap" style="gap: 6px;">
+                    <span class="rh-badge">触发器 4</span>
+                    <span class="rh-badge">目标与多机 3</span>
+                    <span class="rh-badge rh-badge-primary">体检只读 5(+1)</span>
+                    <span class="rh-badge rh-badge-warning">逻辑门控 3(+1)</span>
+                    <span class="rh-badge rh-badge-success">运维动作 5(+2)</span>
+                    <span class="rh-badge rh-badge-agent">Agent 智能 2(+1)</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </main>
+        <footer class="rh-logbar">
+          <span class="mono rh-muted" style="font-size: 11.5px;">[20:15:00] workflow.hub loaded templates=5 user_flows=3 atomic_blocks=27</span>
+          <span class="rh-badge">Hub Ready</span>
+        </footer>
+      </div>
+    </div>
+  </div>
+  <script>
+    document.getElementById('btnThemeToggle').addEventListener('click', function () {
+      var root = document.documentElement;
+      var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      this.textContent = next === 'dark' ? '浅色预览' : '暗色预览';
+    });
+  </script>
+</body>
+</html>

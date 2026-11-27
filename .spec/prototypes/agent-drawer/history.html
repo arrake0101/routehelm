@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RouteHelm — Agent Drawer (Session History)</title>
+  <link rel="stylesheet" href="../../tokens.css" />
+  <link rel="stylesheet" href="../proto-base.css" />
+</head>
+<body>
+  <div class="rh-app">
+    <header class="rh-titlebar">
+      <div class="rh-titlebar-left">
+        <span class="rh-titlebar-crumb">Agent 抽屉 · 分类会话历史管理</span>
+      </div>
+      <div class="rh-titlebar-drag" aria-hidden="true"></div>
+      <div class="rh-titlebar-actions">
+        <button class="rh-btn rh-btn-sm" type="button" id="btnThemeToggle">暗色预览</button>
+      </div>
+    </header>
+
+    <div class="rh-shell-body">
+      <nav class="rh-rail" aria-label="主导航">
+        <div class="rh-rail-group">
+          <a class="rh-rail-item" href="../host-workspace/ssh.html" title="主机工作台">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/></svg>
+          </a>
+          <a class="rh-rail-item" href="../workflow-hub/default.html" title="流程与模板">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="9" width="4.5" height="4.5" rx="1"/><path d="M6.5 4.75h2.5a1.5 1.5 0 0 1 1.5 1.5V9"/></svg>
+          </a>
+        </div>
+        <div class="rh-rail-group">
+          <a class="rh-rail-item is-agent-active" href="chat.html" title="Agent 抽屉">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.4L8 2z"/></svg>
+          </a>
+          <a class="rh-rail-item" href="../settings-agent/default.html" title="设置">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.2"/></svg>
+          </a>
+        </div>
+      </nav>
+
+      <div class="rh-main-col">
+        <main class="rh-workspace">
+          <section class="rh-center" style="padding: 16px; gap: 12px;">
+            <div class="rh-card">
+              <div class="rh-card-header">
+                <strong>会话自动分类与上下文关联</strong>
+                <span class="rh-badge rh-badge-agent">4 类自动来源</span>
+              </div>
+              <div class="rh-card-body rh-col">
+                <p class="rh-secondary" style="margin: 0;">
+                  定时日志推送自动写入「定时日志报告」，不污染「手动对话」流；每条会话保留关联 VPS 与流程节点上下文，支持置顶、重命名、归档、导出 Markdown/JSON、消息分叉与长上下文压缩。
+                </p>
+              </div>
+            </div>
+          </section>
+
+          <aside class="rh-drawer" aria-label="Agent 历史记录">
+            <div class="rh-pane-header" style="min-height: 40px; padding: 6px 12px;">
+              <div class="rh-row" style="gap: 6px;">
+                <a class="rh-btn rh-btn-sm rh-btn-ghost" href="chat.html">← 返回</a>
+                <strong style="font-size: 13px;">会话历史</strong>
+              </div>
+              <button class="rh-btn rh-btn-sm rh-btn-ghost" type="button">压缩</button>
+            </div>
+
+            <div style="padding: 10px 12px; border-bottom: 1px solid var(--rh-border-subtle); display: flex; flex-direction: column; gap: 8px;">
+              <input class="rh-input" type="text" placeholder="全文检索会话消息..." aria-label="全文检索会话" />
+              <div class="rh-row-wrap" style="gap: 4px;">
+                <button class="rh-btn rh-btn-sm rh-btn-primary" type="button">全部</button>
+                <button class="rh-btn rh-btn-sm" type="button">手动对话</button>
+                <button class="rh-btn rh-btn-sm" type="button">定时报告 3</button>
+                <button class="rh-btn rh-btn-sm" type="button">异常诊断</button>
+                <button class="rh-btn rh-btn-sm" type="button">多机操作</button>
+              </div>
+            </div>
+
+            <div style="flex: 1; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;">
+              <div class="rh-muted" style="font-size: 11px;">今天</div>
+              <div class="rh-card" style="padding: 9px 10px;">
+                <div class="rh-row" style="justify-content: space-between;">
+                  <strong><span class="mono">JP-Tokyo-01</span> 定时巡检异常</strong>
+                  <span class="rh-badge rh-badge-warning">置顶</span>
+                </div>
+                <div class="rh-row-wrap" style="margin-top: 4px; font-size: 11px;">
+                  <span class="rh-badge rh-badge-agent">定时报告</span>
+                  <span class="mono rh-muted">14:00 · 12 msgs</span>
+                </div>
+                <div class="rh-row-wrap" style="margin-top: 6px;">
+                  <a class="rh-btn rh-btn-sm" href="chat.html">回跳节点</a>
+                  <button class="rh-btn rh-btn-sm" type="button">重命名</button>
+                  <button class="rh-btn rh-btn-sm" type="button">归档</button>
+                </div>
+              </div>
+
+              <div class="rh-card" style="padding: 9px 10px;">
+                <div class="rh-row" style="justify-content: space-between;">
+                  <strong>双机金丝雀重启 sing-box</strong>
+                  <span class="rh-badge rh-badge-primary">多机操作</span>
+                </div>
+                <div class="mono rh-muted" style="font-size: 11px; margin-top: 4px;">13:42 · JP-Tokyo-01, SG-BGP-02</div>
+              </div>
+
+              <div class="rh-muted" style="font-size: 11px; margin-top: 4px;">昨天</div>
+              <div class="rh-card" style="padding: 9px 10px;">
+                <div class="rh-row" style="justify-content: space-between;">
+                  <strong>新购主机退款取证解析</strong>
+                  <span class="rh-badge">手动对话</span>
+                </div>
+                <div class="mono rh-muted" style="font-size: 11px; margin-top: 4px;">2026-11-26 · 8 msgs</div>
+              </div>
+            </div>
+
+            <div style="padding: 8px 12px; border-top: 1px solid var(--rh-border-default); display: flex; align-items: center; justify-content: space-between; gap: 6px;">
+              <button class="rh-btn rh-btn-sm" type="button">导出 Markdown</button>
+              <button class="rh-btn rh-btn-sm" type="button">导出 JSON</button>
+              <button class="rh-btn rh-btn-sm rh-btn-danger" type="button">删除</button>
+            </div>
+          </aside>
+        </main>
+        <footer class="rh-logbar">
+          <span class="mono rh-muted" style="font-size: 11.5px;">[14:00:04] cron.report -> session#cron-108 stored (3 unread)</span>
+          <span class="rh-badge">Live Logs</span>
+        </footer>
+      </div>
+    </div>
+  </div>
+  <script>
+    document.getElementById('btnThemeToggle').addEventListener('click', function () {
+      var root = document.documentElement;
+      var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      this.textContent = next === 'dark' ? '浅色预览' : '暗色预览';
+    });
+  </script>
+</body>
+</html>

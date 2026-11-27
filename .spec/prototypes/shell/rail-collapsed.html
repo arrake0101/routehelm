@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RouteHelm — Shell (Collapsed Rail &amp; Command Palette)</title>
+  <link rel="stylesheet" href="../../tokens.css" />
+  <link rel="stylesheet" href="../proto-base.css" />
+  <style>
+    .cmdk-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 12px;
+      border-radius: var(--rh-radius-sm);
+      border: 1px solid transparent;
+      background: transparent;
+      width: 100%;
+      text-align: left;
+      cursor: pointer;
+      gap: 8px;
+    }
+    .cmdk-row:hover, .cmdk-row.is-selected {
+      background: var(--rh-primary-soft);
+      border-color: var(--rh-primary-border);
+    }
+    .kbd-chip {
+      padding: 2px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--rh-border-default);
+      background: var(--rh-bg-subtle);
+      color: var(--rh-text-secondary);
+      font-size: 11px;
+    }
+  </style>
+</head>
+<body>
+  <div class="rh-app">
+    <header class="rh-titlebar">
+      <div class="rh-titlebar-left">
+        <button class="rh-titlebar-toggle" type="button" title="展开侧边栏" aria-label="展开侧边栏">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <rect x="2" y="2.5" width="12" height="11" rx="2" />
+            <line x1="6" y1="2.5" x2="6" y2="13.5" />
+          </svg>
+        </button>
+        <span class="rh-titlebar-crumb" id="crumbText">主机 / JP-Tokyo-01 · 概览与终端</span>
+      </div>
+      <div class="rh-titlebar-drag" aria-hidden="true"></div>
+      <div class="rh-titlebar-actions">
+        <button class="rh-btn rh-btn-sm" type="button" id="btnToggleCmdk">命令面板 <span class="mono">Ctrl+K</span></button>
+        <button class="rh-btn rh-btn-sm" type="button" id="btnThemeToggle">暗色预览</button>
+        <button class="rh-btn rh-btn-sm" type="button" id="btnLocaleToggle">EN</button>
+        <div class="rh-win-controls" aria-label="窗口控制">
+          <button class="rh-win-btn" type="button" aria-label="最小化">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><line x1="3" y1="8" x2="13" y2="8"/></svg>
+          </button>
+          <button class="rh-win-btn" type="button" aria-label="最大化">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg>
+          </button>
+          <button class="rh-win-btn" type="button" aria-label="关闭">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="rh-shell-body">
+      <nav class="rh-rail" aria-label="主导航">
+        <div class="rh-rail-group">
+          <a class="rh-rail-item is-active" href="../host-workspace/ssh.html" title="主机工作台">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <rect x="2" y="2.5" width="12" height="4.5" rx="1" />
+              <rect x="2" y="9" width="12" height="4.5" rx="1" />
+              <circle cx="4.5" cy="4.75" r="0.8" fill="currentColor" />
+              <circle cx="4.5" cy="11.25" r="0.8" fill="currentColor" />
+            </svg>
+          </a>
+          <a class="rh-rail-item" href="../workflow-hub/default.html" title="流程与模板">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <rect x="2" y="2.5" width="4.5" height="4.5" rx="1" />
+              <rect x="9.5" y="9" width="4.5" height="4.5" rx="1" />
+              <path d="M6.5 4.75h2.5a1.5 1.5 0 0 1 1.5 1.5V9" />
+            </svg>
+          </a>
+        </div>
+
+        <div class="rh-rail-group">
+          <button class="rh-rail-item" type="button" id="btnRailCmdk" title="命令面板 (Ctrl+K)">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <circle cx="7" cy="7" r="4.5" />
+              <line x1="10.5" y1="10.5" x2="13.5" y2="13.5" />
+            </svg>
+          </button>
+          <a class="rh-rail-item is-agent-active" href="../agent-drawer/chat.html" title="Agent 抽屉 (Ctrl+J)">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.4L8 2z" />
+            </svg>
+          </a>
+          <button class="rh-rail-item" type="button" id="btnRailTheme" title="切换明暗主题">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <path d="M13 9.5A5.5 5.5 0 0 1 6.5 3a5.5 5.5 0 1 0 6.5 6.5z" />
+            </svg>
+          </button>
+          <a class="rh-rail-item" href="../settings-general/default.html" title="设置 (Ctrl+,)">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <circle cx="8" cy="8" r="2.2" />
+              <path d="M8 2.2v1.3M8 12.5v1.3M2.2 8h1.3M12.5 8h1.3M3.9 3.9l.9.9M11.2 11.2l.9.9M12.1 3.9l-.9.9M4.8 11.2l-.9.9" />
+            </svg>
+            <span class="rh-rail-badge-dot" title="发现新版本 v2.1.0"></span>
+          </a>
+        </div>
+      </nav>
+
+      <div class="rh-main-col">
+        <main class="rh-workspace">
+          <section class="rh-center" style="padding: 16px; gap: 12px;">
+            <div class="rh-card">
+              <div class="rh-card-header">
+                <div class="rh-row-wrap">
+                  <strong id="shellTitle">桌面外壳与紧凑 52px 导轨（收起态）</strong>
+                  <span class="rh-badge rh-badge-primary">Light / obsidian-charcoal-v2</span>
+                  <span class="rh-badge rh-badge-success">PTY 保活 2 路</span>
+                </div>
+                <div class="rh-row-wrap">
+                  <a class="rh-btn rh-btn-sm" href="rail-expanded.html">查看 172px 展开态</a>
+                  <button class="rh-btn rh-btn-sm rh-btn-primary" type="button" id="btnOpenCmdkCard">打开命令面板</button>
+                </div>
+              </div>
+              <div class="rh-card-body rh-col">
+                <p class="rh-secondary" style="margin: 0;" id="shellDesc">
+                  30px 极简可拖拽标题栏 + 52px 纯图标导轨（零文字裁剪风险）+ 底部全局实时日志条 + ⌘K 快速跳转面板。点击右上角或左侧搜索按钮可切换命令面板与双主题预览。
+                </p>
+                <div class="rh-grid-3">
+                  <div class="rh-card" style="padding: 10px 12px;">
+                    <div class="rh-muted" style="font-size: 11px;">左侧导轨尺寸</div>
+                    <div class="mono" style="font-weight: 600; margin-top: 4px;">52px &lt;-&gt; 172px</div>
+                  </div>
+                  <div class="rh-card" style="padding: 10px 12px;">
+                    <div class="rh-muted" style="font-size: 11px;">标题栏与底栏</div>
+                    <div class="mono" style="font-weight: 600; margin-top: 4px;">30px / 32px-186px</div>
+                  </div>
+                  <div class="rh-card" style="padding: 10px 12px;">
+                    <div class="rh-muted" style="font-size: 11px;">核心业务入口</div>
+                    <div style="font-weight: 600; margin-top: 4px;">主机工作台 · 流程画布</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="rh-card">
+              <div class="rh-card-header">
+                <strong>导航与快捷键映射（Orthogonal Shell Links）</strong>
+                <span class="rh-badge">10 正交界面</span>
+              </div>
+              <div class="rh-card-body rh-row-wrap">
+                <a class="rh-btn rh-btn-sm" href="../host-workspace/ssh.html">主机 · SSH</a>
+                <a class="rh-btn rh-btn-sm" href="../host-workspace/sftp.html">主机 · SFTP + 展开日志</a>
+                <a class="rh-btn rh-btn-sm" href="../host-workspace/overview.html">主机 · 概览与退款取证</a>
+                <a class="rh-btn rh-btn-sm" href="../host-add-modal/default.html">新增主机浮层</a>
+                <a class="rh-btn rh-btn-sm" href="../workflow-hub/default.html">流程与官方模板</a>
+                <a class="rh-btn rh-btn-sm" href="../workflow-canvas/authoring.html">n8n 画布编排</a>
+                <a class="rh-btn rh-btn-sm" href="../workflow-canvas/replay.html">积木抽屉与回放</a>
+                <a class="rh-btn rh-btn-sm" href="../settings-appearance/default.html">设置 · 外观</a>
+                <a class="rh-btn rh-btn-sm" href="../settings-agent/default.html">设置 · 模型与能力</a>
+                <a class="rh-btn rh-btn-sm" href="../settings-vault/default.html">设置 · Vault &amp; JSON</a>
+                <a class="rh-btn rh-btn-sm" href="../settings-general/default.html">设置 · 语言与更新</a>
+              </div>
+            </div>
+          </section>
+        </main>
+
+        <footer class="rh-logbar">
+          <div class="rh-row" style="min-width: 0;">
+            <span class="rh-dot rh-dot-success"></span>
+            <span style="font-weight: 600; font-size: 12px;">全局实时日志</span>
+            <span class="mono rh-muted" style="font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+              [14:08:11] SSH keepalive OK jp-tokyo-01 | vault://ssh-jp-01 REDACTED
+            </span>
+          </div>
+          <div class="rh-row">
+            <span class="rh-badge rh-badge-warning">告警 1</span>
+            <a class="rh-btn rh-btn-sm" href="../host-workspace/sftp.html">展开日志</a>
+          </div>
+        </footer>
+      </div>
+    </div>
+  </div>
+
+  <!-- ⌘K Command Palette Overlay (Closed by default; toggleable) -->
+  <div class="rh-modal-backdrop" id="cmdkModal" role="dialog" aria-modal="true" aria-label="命令面板" style="display: none;">
+    <div class="rh-modal rh-modal-sm">
+      <div class="rh-pane-header">
+        <div class="rh-row" style="flex: 1; min-width: 0;">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <circle cx="7" cy="7" r="4.5" />
+            <line x1="10.5" y1="10.5" x2="13.5" y2="13.5" />
+          </svg>
+          <input class="rh-input" type="text" value="jp" aria-label="命令搜索" />
+        </div>
+        <button class="rh-btn rh-btn-sm" type="button" id="btnCloseCmdk">关闭 <span class="mono">ESC</span></button>
+      </div>
+      <div class="rh-card-body rh-col" style="gap: 4px;">
+        <div class="rh-muted" style="font-size: 11px; padding: 2px 6px;">快速跳转与操作</div>
+        <button class="cmdk-row is-selected" type="button">
+          <span><strong class="mono">JP-Tokyo-01</strong> · 打开 SSH 终端</span>
+          <span class="kbd-chip mono">Enter</span>
+        </button>
+        <button class="cmdk-row" type="button">
+          <span><strong class="mono">JP-Tokyo-01</strong> · 查看概览与退款取证</span>
+          <span class="kbd-chip mono">G O</span>
+        </button>
+        <button class="cmdk-row" type="button">
+          <span>运行模板 01 · 新机无痕验货与退款取证</span>
+          <span class="kbd-chip mono">Ctrl+R</span>
+        </button>
+        <button class="cmdk-row" type="button">
+          <span>打开声明式配置 <span class="mono">settings.json</span></span>
+          <span class="kbd-chip mono">Ctrl+,</span>
+        </button>
+        <button class="cmdk-row" type="button">
+          <span>唤醒 Agent 抽屉诊断当前告警</span>
+          <span class="kbd-chip mono">Ctrl+J</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      var root = document.documentElement;
+      var btnTheme = document.getElementById('btnThemeToggle');
+      var btnRailTheme = document.getElementById('btnRailTheme');
+      var btnLocale = document.getElementById('btnLocaleToggle');
+      var crumb = document.getElementById('crumbText');
+      var title = document.getElementById('shellTitle');
+      var modal = document.getElementById('cmdkModal');
+
+      function toggleTheme() {
+        var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        root.setAttribute('data-theme', next);
+        btnTheme.textContent = next === 'dark' ? '浅色预览' : '暗色预览';
+      }
+      function toggleLocale() {
+        var isEn = root.lang === 'en-US';
+        root.lang = isEn ? 'zh-CN' : 'en-US';
+        btnLocale.textContent = isEn ? 'EN' : '中文';
+        crumb.textContent = isEn ? '主机 / JP-Tokyo-01 · 概览与终端' : 'Hosts / JP-Tokyo-01 · Overview & Terminal';
+        title.textContent = isEn ? '桌面外壳与紧凑 52px 导轨（收起态）' : 'Desktop Shell & 52px Collapsed Rail';
+      }
+      function setCmdk(open) {
+        modal.style.display = open ? 'flex' : 'none';
+      }
+
+      btnTheme.addEventListener('click', toggleTheme);
+      btnRailTheme.addEventListener('click', toggleTheme);
+      btnLocale.addEventListener('click', toggleLocale);
+      document.getElementById('btnToggleCmdk').addEventListener('click', function () { setCmdk(true); });
+      document.getElementById('btnRailCmdk').addEventListener('click', function () { setCmdk(true); });
+      document.getElementById('btnOpenCmdkCard').addEventListener('click', function () { setCmdk(true); });
+      document.getElementById('btnCloseCmdk').addEventListener('click', function () { setCmdk(false); });
+    })();
+  </script>
+</body>
+</html>

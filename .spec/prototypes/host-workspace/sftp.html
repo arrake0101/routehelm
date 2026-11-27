@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RouteHelm — Host Workspace (SFTP &amp; Expanded Global Log Drawer)</title>
+  <link rel="stylesheet" href="../../tokens.css" />
+  <link rel="stylesheet" href="../proto-base.css" />
+</head>
+<body>
+  <div class="rh-app">
+    <header class="rh-titlebar">
+      <div class="rh-titlebar-left">
+        <span class="rh-titlebar-crumb">主机 / JP-Tokyo-01 · SFTP 文件管理 + 展开日志条</span>
+      </div>
+      <div class="rh-titlebar-drag" aria-hidden="true"></div>
+      <div class="rh-titlebar-actions">
+        <button class="rh-btn rh-btn-sm" type="button" id="btnThemeToggle">暗色预览</button>
+      </div>
+    </header>
+
+    <div class="rh-shell-body">
+      <nav class="rh-rail" aria-label="主导航">
+        <div class="rh-rail-group">
+          <a class="rh-rail-item is-active" href="ssh.html" title="主机">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/></svg>
+          </a>
+          <a class="rh-rail-item" href="../workflow-hub/default.html" title="流程">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="9" width="4.5" height="4.5" rx="1"/><path d="M6.5 4.75h2.5a1.5 1.5 0 0 1 1.5 1.5V9"/></svg>
+          </a>
+        </div>
+        <div class="rh-rail-group">
+          <a class="rh-rail-item" href="../agent-drawer/chat.html" title="Agent 抽屉">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.4L8 2z"/></svg>
+          </a>
+          <a class="rh-rail-item" href="../settings-vault/default.html" title="设置">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.2"/></svg>
+          </a>
+        </div>
+      </nav>
+
+      <div class="rh-main-col">
+        <main class="rh-workspace">
+          <aside class="rh-tree" aria-label="VPS 资产树">
+            <div style="padding: 8px 10px; border-bottom: 1px solid var(--rh-border-subtle);">
+              <strong style="font-size: 12.5px;">VPS 资产 (4)</strong>
+            </div>
+            <div style="padding: 8px; display: flex; flex-direction: column; gap: 4px;">
+              <div class="rh-card" style="padding: 7px 9px; border-color: var(--rh-primary-border); background: var(--rh-primary-soft);">
+                <div class="rh-row" style="justify-content: space-between;">
+                  <strong class="mono" style="font-size: 12px;">JP-Tokyo-01</strong>
+                  <span class="rh-badge rh-badge-primary mono">SFTP</span>
+                </div>
+              </div>
+              <div style="padding: 7px 9px;" class="rh-row">
+                <span class="rh-dot rh-dot-success"></span>
+                <span class="mono" style="font-size: 12px;">SG-BGP-02</span>
+              </div>
+            </div>
+          </aside>
+
+          <section class="rh-center">
+            <div class="rh-pane-header">
+              <div class="rh-row-wrap">
+                <strong class="mono">JP-Tokyo-01</strong>
+                <span class="rh-badge mono">/etc/sing-box</span>
+              </div>
+              <div class="rh-row-wrap">
+                <button class="rh-btn rh-btn-sm" type="button">上传文件</button>
+                <button class="rh-btn rh-btn-sm rh-btn-agent" type="button">挂载给 Agent</button>
+              </div>
+            </div>
+
+            <div class="rh-tabs">
+              <a class="rh-tab" href="overview.html">概览与画像</a>
+              <a class="rh-tab" href="ssh.html">SSH 终端</a>
+              <a class="rh-tab is-active" href="sftp.html">SFTP 文件</a>
+              <a class="rh-tab" href="../workflow-canvas/replay.html">流程与日志</a>
+            </div>
+
+            <div style="padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;">
+              <div class="rh-grid-2">
+                <div class="rh-card">
+                  <div class="rh-card-header">
+                    <strong style="font-size: 12px;">远端文件列表</strong>
+                    <span class="rh-badge mono">pkg/sftp</span>
+                  </div>
+                  <div class="rh-table-wrap">
+                    <table class="rh-table">
+                      <thead><tr><th>文件名</th><th>大小</th><th>权限</th></tr></thead>
+                      <tbody>
+                        <tr><td class="mono">config.json</td><td class="mono">4.2 KB</td><td class="mono">0640</td></tr>
+                        <tr><td class="mono">config.json.bak</td><td class="mono">4.1 KB</td><td class="mono">0640</td></tr>
+                        <tr><td class="mono">ruleset-cn.srs</td><td class="mono">182 KB</td><td class="mono">0644</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div class="rh-card">
+                  <div class="rh-card-header">
+                    <strong class="mono" style="font-size: 12px;">/etc/sing-box/config.json</strong>
+                    <button class="rh-btn rh-btn-sm rh-btn-primary" type="button">保存 (自动备份 .bak)</button>
+                  </div>
+                  <div class="rh-card-body">
+                    <div class="rh-term">
+                      <pre class="mono">{
+  "log": { "level": "info", "timestamp": true },
+  "dns": { "servers": [{ "tag": "cf", "address": "https://1.1.1.1/dns-query" }] },
+  "route": { "auto_detect_interface": true }
+}</pre>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </main>
+
+        <!-- Expanded 186px Global Log Drawer -->
+        <footer class="rh-logbar is-expanded" aria-label="展开的全局实时日志抽屉">
+          <div class="rh-logbar-header">
+            <div class="rh-row-wrap" style="gap: 4px;">
+              <button class="rh-btn rh-btn-sm rh-btn-primary" type="button">全部 24</button>
+              <button class="rh-btn rh-btn-sm" type="button">流程运行</button>
+              <button class="rh-btn rh-btn-sm" type="button">定时推送</button>
+              <button class="rh-btn rh-btn-sm" type="button">Agent 审计</button>
+              <button class="rh-btn rh-btn-sm rh-btn-danger" type="button">告警 1</button>
+            </div>
+            <div class="rh-row" style="gap: 6px;">
+              <a class="rh-btn rh-btn-sm rh-btn-agent" href="../agent-drawer/chat.html">交给 Agent 诊断</a>
+              <a class="rh-btn rh-btn-sm" href="ssh.html">收起</a>
+            </div>
+          </div>
+          <div class="rh-logbar-stream">
+            <div><span style="color: var(--rh-term-muted);">[20:12:04]</span> <span style="color: var(--rh-term-green);">INFO</span> sftp.read host=jp-tokyo-01 path=/etc/sing-box/config.json bytes=4312</div>
+            <div><span style="color: var(--rh-term-muted);">[20:13:19]</span> <span style="color: var(--rh-term-cyan);">AUDIT</span> vault.redact key=vault://ssh-jp-01 status=REDACTED</div>
+            <div><span style="color: var(--rh-term-muted);">[20:14:21]</span> <span style="color: var(--rh-term-red);">WARN</span> workflow.cron.prefilter host=jp-tokyo-01 match=TLS_HANDSHAKE_TIMEOUT</div>
+          </div>
+        </footer>
+      </div>
+    </div>
+  </div>
+  <script>
+    document.getElementById('btnThemeToggle').addEventListener('click', function () {
+      var root = document.documentElement;
+      var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      this.textContent = next === 'dark' ? '浅色预览' : '暗色预览';
+    });
+  </script>
+</body>
+</html>
