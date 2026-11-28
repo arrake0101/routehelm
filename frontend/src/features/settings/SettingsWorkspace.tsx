@@ -25,12 +25,14 @@ export interface SettingsWorkspaceProps {
   savedSettings?: Settings;
   dirtyPreview?: boolean;
   externalHitlCard?: HITLApprovalCard | null;
+  hitlManagedByParent?: boolean;
   activeTab: SettingsTabId;
   effectiveLocale: string;
   locales: LocaleInfo[];
   credentials: CredentialMeta[];
   onChangeTab: (tab: SettingsTabId) => void;
   onSettingsUpdated: (next: Settings, previewOnly?: boolean) => void;
+  onRequestHitlCard?: (card: HITLApprovalCard) => void;
   onClearExternalHitlCard?: () => void;
   onRefreshVault: () => void;
   onLocalesReloaded: (locales: LocaleInfo[]) => void;
@@ -41,12 +43,14 @@ export function SettingsWorkspace({
   savedSettings,
   dirtyPreview: dirtyPreviewProp,
   externalHitlCard,
+  hitlManagedByParent = false,
   activeTab,
   effectiveLocale,
   locales,
   credentials,
   onChangeTab,
   onSettingsUpdated,
+  onRequestHitlCard,
   onClearExternalHitlCard,
   onRefreshVault,
   onLocalesReloaded,
@@ -56,6 +60,7 @@ export function SettingsWorkspace({
   const [localSaved, setLocalSaved] = useState<Settings>(settings);
   const [localDirty, setLocalDirty] = useState(false);
   const [hitlCard, setHitlCard] = useState<HITLApprovalCard | null>(null);
+  const [hitlModalError, setHitlModalError] = useState('');
   const [exportedSliceJson, setExportedSliceJson] = useState('');
   const [importWarning, setImportWarning] = useState('');
   const [importError, setImportError] = useState('');
@@ -65,6 +70,14 @@ export function SettingsWorkspace({
   const committedSettings = savedSettings ?? localSaved;
   const dirtyPreview = dirtyPreviewProp ?? localDirty;
   const activeHitlCard = hitlCard ?? externalHitlCard ?? null;
+  const presentHitlCard = (card: HITLApprovalCard) => {
+    setHitlModalError('');
+    if (hitlManagedByParent && onRequestHitlCard) {
+      onRequestHitlCard(card);
+    } else {
+      setHitlCard(card);
+    }
+  };
 
   const emitSettingsUpdate = (next: Settings, previewOnly = false) => {
     if (!previewOnly) {
@@ -113,7 +126,7 @@ export function SettingsWorkspace({
     try {
       const out = await SettingsApi.patch({ caller: 'user', ops });
       if (out.hitlCard) {
-        setHitlCard(out.hitlCard);
+        presentHitlCard(out.hitlCard);
         return;
       }
       emitSettingsUpdate(out.settings, false);
@@ -127,14 +140,14 @@ export function SettingsWorkspace({
     try {
       const res = await SettingsApi.saveRawJson(JSON.stringify(settings, null, 2), 'user');
       if (res?.hitlCard) {
-        setHitlCard(res.hitlCard);
+        presentHitlCard(res.hitlCard);
         return;
       }
       emitSettingsUpdate(res.settings, false);
     } catch (e) {
       const err = e as Error & { details?: { hitlCard?: HITLApprovalCard } };
       if (err.details?.hitlCard) {
-        setHitlCard(err.details.hitlCard);
+        presentHitlCard(err.details.hitlCard);
         return;
       }
       setWorkspaceError(e instanceof Error ? e.message : String(e));
@@ -168,14 +181,14 @@ export function SettingsWorkspace({
     try {
       const out = await SettingsApi.patch({ caller: 'user', ops });
       if (out?.hitlCard) {
-        setHitlCard(out.hitlCard);
+        presentHitlCard(out.hitlCard);
         return;
       }
       emitSettingsUpdate(out.settings, false);
     } catch (e) {
       const err = e as Error & { details?: { hitlCard?: HITLApprovalCard } };
       if (err.details?.hitlCard) {
-        setHitlCard(err.details.hitlCard);
+        presentHitlCard(err.details.hitlCard);
         return;
       }
       setWorkspaceError(e instanceof Error ? e.message : String(e));
@@ -187,7 +200,7 @@ export function SettingsWorkspace({
     try {
       const res = await SettingsApi.saveRawJson(rawJson, 'user');
       if (res?.hitlCard) {
-        setHitlCard(res.hitlCard);
+        presentHitlCard(res.hitlCard);
         return;
       }
       setRawJson(JSON.stringify(res.settings, null, 2));
@@ -195,7 +208,7 @@ export function SettingsWorkspace({
     } catch (e) {
       const err = e as Error & { details?: { hitlCard?: HITLApprovalCard } };
       if (err.details?.hitlCard) {
-        setHitlCard(err.details.hitlCard);
+        presentHitlCard(err.details.hitlCard);
         return;
       }
       setWorkspaceError(e instanceof Error ? e.message : String(e));
@@ -204,6 +217,7 @@ export function SettingsWorkspace({
 
   const handleApproveHitl = async (token: string) => {
     setWorkspaceError('');
+    setHitlModalError('');
     try {
       const next = await SettingsApi.approvePatch(token);
       setHitlCard(null);
@@ -211,12 +225,13 @@ export function SettingsWorkspace({
       setRawJson(JSON.stringify(next, null, 2));
       emitSettingsUpdate(next, false);
     } catch (e) {
-      setWorkspaceError(e instanceof Error ? e.message : String(e));
+      setHitlModalError(e instanceof Error ? e.message : String(e));
     }
   };
 
   const handleRejectHitl = async (token: string) => {
     setWorkspaceError('');
+    setHitlModalError('');
     try {
       await SettingsApi.rejectPatch(token);
       setHitlCard(null);
@@ -225,6 +240,8 @@ export function SettingsWorkspace({
       setRawJson(JSON.stringify(saved, null, 2));
       emitSettingsUpdate(saved, false);
     } catch (e) {
+      setHitlCard(null);
+      onClearExternalHitlCard?.();
       setWorkspaceError(e instanceof Error ? e.message : String(e));
     }
   };
@@ -422,12 +439,20 @@ export function SettingsWorkspace({
         )}
       </div>
 
-      <HitlDiffModal
-        card={activeHitlCard}
-        locale={effectiveLocale}
-        onApprove={(token) => void handleApproveHitl(token)}
-        onReject={(token) => void handleRejectHitl(token)}
-      />
+      {!hitlManagedByParent && (
+        <HitlDiffModal
+          card={activeHitlCard}
+          locale={effectiveLocale}
+          error={hitlModalError}
+          onForceClose={() => {
+            setHitlCard(null);
+            onClearExternalHitlCard?.();
+            setHitlModalError('');
+          }}
+          onApprove={(token) => void handleApproveHitl(token)}
+          onReject={(token) => void handleRejectHitl(token)}
+        />
+      )}
     </div>
   );
 }

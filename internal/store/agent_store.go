@@ -1,0 +1,854 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"routehelm/internal/vault"
+)
+
+var (
+	ErrSessionNotFound = errors.New("chat session not found")
+	ErrMessageNotFound = errors.New("chat message not found")
+	ErrHITLNotFound    = errors.New("agent hitl request not found")
+)
+
+const (
+	CategoryManual     = "manual"
+	CategoryCronReport = "cron_report"
+	CategoryAutoDiag   = "auto_diag"
+	CategoryMultihost  = "multihost"
+)
+
+func NormalizeSessionCategory(cat string) string {
+	switch strings.ToLower(strings.TrimSpace(cat)) {
+	case CategoryCronReport:
+		return CategoryCronReport
+	case CategoryAutoDiag:
+		return CategoryAutoDiag
+	case CategoryMultihost, "batch_ops":
+		return CategoryMultihost
+	default:
+		return CategoryManual
+	}
+}
+
+type ChatSessionRecord struct {
+	ID                 string `json:"id"`
+	Title              string `json:"title"`
+	Category           string `json:"category"`
+	Pinned             bool   `json:"pinned"`
+	Archived           bool   `json:"archived"`
+	Unread             bool   `json:"unread"`
+	ParentSessionID    string `json:"parentSessionId,omitempty"`
+	ForkMessageID      string `json:"forkMessageId,omitempty"`
+	HostIDsJSON        string `json:"hostIdsJson"`
+	WorkflowID         string `json:"workflowId,omitempty"`
+	WorkflowRunID      string `json:"workflowRunId,omitempty"`
+	WorkflowNodeID     string `json:"workflowNodeId,omitempty"`
+	ProviderID         string `json:"providerId,omitempty"`
+	ModelID            string `json:"modelId,omitempty"`
+	CompactedSummary   string `json:"compactedSummary,omitempty"`
+	CompactedBeforeSeq int    `json:"compactedBeforeSeq,omitempty"`
+	MessageCount       int    `json:"messageCount"`
+	CreatedAt          string `json:"createdAt"`
+	UpdatedAt          string `json:"updatedAt"`
+}
+
+type ChatSessionFilter struct {
+	Category        string `json:"category"`
+	Query           string `json:"query"`
+	IncludeArchived bool   `json:"includeArchived"`
+	OnlyArchived    bool   `json:"onlyArchived"`
+	Limit           int    `json:"limit"`
+}
+
+type ChatMessageRecord struct {
+	ID              string `json:"id"`
+	SessionID       string `json:"sessionId"`
+	Seq             int    `json:"seq"`
+	Role            string `json:"role"`
+	PartsJSON       string `json:"partsJson"`
+	PlainText       string `json:"plainText"`
+	ContextRefsJSON string `json:"contextRefsJson"`
+	ProviderID      string `json:"providerId,omitempty"`
+	ModelID         string `json:"modelId,omitempty"`
+	LatencyMs       int64  `json:"latencyMs,omitempty"`
+	TokenUsageJSON  string `json:"tokenUsageJson,omitempty"`
+	Compacted       bool   `json:"compacted"`
+	CreatedAt       string `json:"createdAt"`
+}
+
+type AgentRunRecord struct {
+	ID            string `json:"id"`
+	SessionID     string `json:"sessionId"`
+	TriggerSource string `json:"triggerSource"`
+	Status        string `json:"status"`
+	ProviderID    string `json:"providerId"`
+	ModelID       string `json:"modelId"`
+	HostIDsJSON   string `json:"hostIdsJson"`
+	WorkflowRunID string `json:"workflowRunId,omitempty"`
+	ErrorText     string `json:"errorText,omitempty"`
+	StartedAt     string `json:"startedAt"`
+	FinishedAt    string `json:"finishedAt,omitempty"`
+	CreatedAt     string `json:"createdAt"`
+}
+
+type AgentHITLRecord struct {
+	ID          string `json:"id"`
+	RunID       string `json:"runId"`
+	SessionID   string `json:"sessionId"`
+	Kind        string `json:"kind"`
+	Status      string `json:"status"`
+	Summary     string `json:"summary"`
+	PayloadJSON string `json:"payloadJson"`
+	ResultJSON  string `json:"resultJson"`
+	ExpiresAt   string `json:"expiresAt,omitempty"`
+	CreatedAt   string `json:"createdAt"`
+	ResolvedAt  string `json:"resolvedAt,omitempty"`
+}
+
+func scrubStr(v *vault.Vault, s string) string {
+	if v == nil || s == "" {
+		return s
+	}
+	return v.ScrubText(s)
+}
+
+func (s *Store) CreateChatSession(ctx context.Context, v *vault.Vault, rec ChatSessionRecord) (ChatSessionRecord, error) {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if strings.TrimSpace(rec.ID) == "" {
+		rec.ID = "sess_" + uuid.NewString()[:12]
+	}
+	if strings.TrimSpace(rec.Title) == "" {
+		rec.Title = "New Agent Session"
+	}
+	rec.Title = scrubStr(v, rec.Title)
+	rec.Category = NormalizeSessionCategory(rec.Category)
+	if strings.TrimSpace(rec.HostIDsJSON) == "" {
+		rec.HostIDsJSON = "[]"
+	}
+	if strings.TrimSpace(rec.CreatedAt) == "" {
+		rec.CreatedAt = now
+	}
+	if strings.TrimSpace(rec.UpdatedAt) == "" {
+		rec.UpdatedAt = now
+	}
+
+	pinnedInt, archivedInt, unreadInt := boolToInt(rec.Pinned), boolToInt(rec.Archived), boolToInt(rec.Unread)
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO chat_sessions (
+	id, title, category, pinned, archived, unread,
+	parent_session_id, fork_message_id, host_ids_json,
+	workflow_id, workflow_run_id, workflow_node_id,
+	provider_id, model_id, compacted_summary, compacted_before_seq,
+	created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		rec.ID, rec.Title, rec.Category, pinnedInt, archivedInt, unreadInt,
+		rec.ParentSessionID, rec.ForkMessageID, scrubStr(v, rec.HostIDsJSON),
+		rec.WorkflowID, rec.WorkflowRunID, rec.WorkflowNodeID,
+		rec.ProviderID, rec.ModelID, scrubStr(v, rec.CompactedSummary), rec.CompactedBeforeSeq,
+		rec.CreatedAt, rec.UpdatedAt,
+	)
+	if err != nil {
+		return ChatSessionRecord{}, err
+	}
+	// Index session title in FTS so title-only sessions are searchable even before messages arrive.
+	_, _ = s.db.ExecContext(ctx, `INSERT INTO chat_messages_fts (session_id, message_id, title, plain_text) VALUES (?, '', ?, '')`, rec.ID, rec.Title)
+	return rec, nil
+}
+
+func (s *Store) GetChatSession(ctx context.Context, id string) (ChatSessionRecord, error) {
+	row := s.db.QueryRowContext(ctx, `
+SELECT cs.id, cs.title, cs.category, cs.pinned, cs.archived, cs.unread,
+       cs.parent_session_id, cs.fork_message_id, cs.host_ids_json,
+       cs.workflow_id, cs.workflow_run_id, cs.workflow_node_id,
+       cs.provider_id, cs.model_id, cs.compacted_summary, cs.compacted_before_seq,
+       (SELECT COUNT(*) FROM chat_messages cm WHERE cm.session_id = cs.id) AS msg_count,
+       cs.created_at, cs.updated_at
+FROM chat_sessions cs
+WHERE cs.id = ?`, strings.TrimSpace(id))
+	rec, err := scanChatSessionRow(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ChatSessionRecord{}, fmt.Errorf("%w: %s", ErrSessionNotFound, id)
+	}
+	return rec, err
+}
+
+func scanChatSessionRow(scanner interface{ Scan(dest ...any) error }) (ChatSessionRecord, error) {
+	var r ChatSessionRecord
+	var pinned, archived, unread int
+	if err := scanner.Scan(
+		&r.ID, &r.Title, &r.Category, &pinned, &archived, &unread,
+		&r.ParentSessionID, &r.ForkMessageID, &r.HostIDsJSON,
+		&r.WorkflowID, &r.WorkflowRunID, &r.WorkflowNodeID,
+		&r.ProviderID, &r.ModelID, &r.CompactedSummary, &r.CompactedBeforeSeq,
+		&r.MessageCount,
+		&r.CreatedAt, &r.UpdatedAt,
+	); err != nil {
+		return ChatSessionRecord{}, err
+	}
+	r.Pinned = pinned != 0
+	r.Archived = archived != 0
+	r.Unread = unread != 0
+	return r, nil
+}
+
+func (s *Store) ListChatSessions(ctx context.Context, filter ChatSessionFilter) ([]ChatSessionRecord, error) {
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 200
+	}
+
+	var args []any
+	var where []string
+
+	if filter.OnlyArchived {
+		where = append(where, "cs.archived = 1")
+	} else if !filter.IncludeArchived {
+		where = append(where, "cs.archived = 0")
+	}
+	if cat := strings.TrimSpace(filter.Category); cat != "" && cat != "all" {
+		where = append(where, "cs.category = ?")
+		args = append(args, NormalizeSessionCategory(cat))
+	}
+
+	query := strings.TrimSpace(filter.Query)
+	if query != "" {
+		likePattern := "%" + escapeLike(query) + "%"
+		ftsToken := buildFTSQuery(query)
+		if ftsToken != "" {
+			where = append(where, `(
+				cs.title LIKE ? ESCAPE '\'
+				OR cs.compacted_summary LIKE ? ESCAPE '\'
+				OR EXISTS (SELECT 1 FROM chat_messages cm WHERE cm.session_id = cs.id AND cm.plain_text LIKE ? ESCAPE '\')
+				OR cs.id IN (SELECT session_id FROM chat_messages_fts WHERE chat_messages_fts MATCH ?)
+			)`)
+			args = append(args, likePattern, likePattern, likePattern, ftsToken)
+		} else {
+			where = append(where, `(
+				cs.title LIKE ? ESCAPE '\'
+				OR cs.compacted_summary LIKE ? ESCAPE '\'
+				OR EXISTS (SELECT 1 FROM chat_messages cm WHERE cm.session_id = cs.id AND cm.plain_text LIKE ? ESCAPE '\')
+			)`)
+			args = append(args, likePattern, likePattern, likePattern)
+		}
+	}
+
+	sqlStr := `
+SELECT cs.id, cs.title, cs.category, cs.pinned, cs.archived, cs.unread,
+       cs.parent_session_id, cs.fork_message_id, cs.host_ids_json,
+       cs.workflow_id, cs.workflow_run_id, cs.workflow_node_id,
+       cs.provider_id, cs.model_id, cs.compacted_summary, cs.compacted_before_seq,
+       (SELECT COUNT(*) FROM chat_messages cm WHERE cm.session_id = cs.id) AS msg_count,
+       cs.created_at, cs.updated_at
+FROM chat_sessions cs`
+	if len(where) > 0 {
+		sqlStr += " WHERE " + strings.Join(where, " AND ")
+	}
+	sqlStr += " ORDER BY cs.pinned DESC, cs.updated_at DESC, cs.id DESC LIMIT ?"
+	args = append(args, limit)
+
+	rows, err := s.db.QueryContext(ctx, sqlStr, args...)
+	if err != nil {
+		// If FTS MATCH fails on an unusual punctuation query, fall back strictly to LIKE.
+		if query != "" {
+			return s.listChatSessionsLikeOnly(ctx, filter, limit)
+		}
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]ChatSessionRecord, 0)
+	for rows.Next() {
+		rec, err := scanChatSessionRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) listChatSessionsLikeOnly(ctx context.Context, filter ChatSessionFilter, limit int) ([]ChatSessionRecord, error) {
+	var args []any
+	var where []string
+	if filter.OnlyArchived {
+		where = append(where, "cs.archived = 1")
+	} else if !filter.IncludeArchived {
+		where = append(where, "cs.archived = 0")
+	}
+	if cat := strings.TrimSpace(filter.Category); cat != "" && cat != "all" {
+		where = append(where, "cs.category = ?")
+		args = append(args, NormalizeSessionCategory(cat))
+	}
+	likePattern := "%" + escapeLike(strings.TrimSpace(filter.Query)) + "%"
+	where = append(where, `(
+		cs.title LIKE ? ESCAPE '\'
+		OR cs.compacted_summary LIKE ? ESCAPE '\'
+		OR EXISTS (SELECT 1 FROM chat_messages cm WHERE cm.session_id = cs.id AND cm.plain_text LIKE ? ESCAPE '\')
+	)`)
+	args = append(args, likePattern, likePattern, likePattern, limit)
+
+	sqlStr := `
+SELECT cs.id, cs.title, cs.category, cs.pinned, cs.archived, cs.unread,
+       cs.parent_session_id, cs.fork_message_id, cs.host_ids_json,
+       cs.workflow_id, cs.workflow_run_id, cs.workflow_node_id,
+       cs.provider_id, cs.model_id, cs.compacted_summary, cs.compacted_before_seq,
+       (SELECT COUNT(*) FROM chat_messages cm WHERE cm.session_id = cs.id) AS msg_count,
+       cs.created_at, cs.updated_at
+FROM chat_sessions cs WHERE ` + strings.Join(where, " AND ") + `
+ORDER BY cs.pinned DESC, cs.updated_at DESC, cs.id DESC LIMIT ?`
+
+	rows, err := s.db.QueryContext(ctx, sqlStr, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ChatSessionRecord, 0)
+	for rows.Next() {
+		rec, err := scanChatSessionRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+type UpdateChatSessionMetaInput struct {
+	Title      *string `json:"title,omitempty"`
+	Pinned     *bool   `json:"pinned,omitempty"`
+	Archived   *bool   `json:"archived,omitempty"`
+	Unread     *bool   `json:"unread,omitempty"`
+	ProviderID *string `json:"providerId,omitempty"`
+	ModelID    *string `json:"modelId,omitempty"`
+}
+
+func (s *Store) UpdateChatSessionMeta(ctx context.Context, v *vault.Vault, id string, in UpdateChatSessionMetaInput) (ChatSessionRecord, error) {
+	cur, err := s.GetChatSession(ctx, id)
+	if err != nil {
+		return ChatSessionRecord{}, err
+	}
+	titleChanged := false
+	if in.Title != nil && strings.TrimSpace(*in.Title) != "" {
+		cur.Title = scrubStr(v, strings.TrimSpace(*in.Title))
+		titleChanged = true
+	}
+	if in.Pinned != nil {
+		cur.Pinned = *in.Pinned
+	}
+	if in.Archived != nil {
+		cur.Archived = *in.Archived
+	}
+	if in.Unread != nil {
+		cur.Unread = *in.Unread
+	}
+	if in.ProviderID != nil {
+		cur.ProviderID = strings.TrimSpace(*in.ProviderID)
+	}
+	if in.ModelID != nil {
+		cur.ModelID = strings.TrimSpace(*in.ModelID)
+	}
+	cur.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+
+	_, err = s.db.ExecContext(ctx, `
+UPDATE chat_sessions
+SET title = ?, pinned = ?, archived = ?, unread = ?, provider_id = ?, model_id = ?, updated_at = ?
+WHERE id = ?`,
+		cur.Title, boolToInt(cur.Pinned), boolToInt(cur.Archived), boolToInt(cur.Unread),
+		cur.ProviderID, cur.ModelID, cur.UpdatedAt, cur.ID,
+	)
+	if err != nil {
+		return ChatSessionRecord{}, err
+	}
+	if titleChanged {
+		_, _ = s.db.ExecContext(ctx, `UPDATE chat_messages_fts SET title = ? WHERE session_id = ?`, cur.Title, cur.ID)
+	}
+	return s.GetChatSession(ctx, cur.ID)
+}
+
+func (s *Store) DeleteChatSession(ctx context.Context, id string) error {
+	sid := strings.TrimSpace(id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	_, _ = tx.ExecContext(ctx, `DELETE FROM chat_messages_fts WHERE session_id = ?`, sid)
+	res, err := tx.ExecContext(ctx, `DELETE FROM chat_sessions WHERE id = ?`, sid)
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		_ = tx.Rollback()
+		return fmt.Errorf("%w: %s", ErrSessionNotFound, id)
+	}
+	return tx.Commit()
+}
+
+func (s *Store) CountUnreadCronReports(ctx context.Context) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_sessions WHERE category = ? AND unread = 1 AND archived = 0`, CategoryCronReport).Scan(&count)
+	return count, err
+}
+
+func (s *Store) MarkSessionRead(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE chat_sessions SET unread = 0 WHERE id = ?`, strings.TrimSpace(id))
+	return err
+}
+
+func (s *Store) MarkCategoryRead(ctx context.Context, category string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE chat_sessions SET unread = 0 WHERE category = ?`, NormalizeSessionCategory(category))
+	return err
+}
+
+func (s *Store) AppendChatMessage(ctx context.Context, v *vault.Vault, msg ChatMessageRecord) (ChatMessageRecord, error) {
+	if strings.TrimSpace(msg.ID) == "" {
+		msg.ID = "msg_" + uuid.NewString()[:12]
+	}
+	if strings.TrimSpace(msg.PartsJSON) == "" {
+		msg.PartsJSON = "[]"
+	}
+	if strings.TrimSpace(msg.ContextRefsJSON) == "" {
+		msg.ContextRefsJSON = "[]"
+	}
+	if strings.TrimSpace(msg.TokenUsageJSON) == "" {
+		msg.TokenUsageJSON = "{}"
+	}
+	if strings.TrimSpace(msg.CreatedAt) == "" {
+		msg.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+
+	msg.PartsJSON = scrubStr(v, msg.PartsJSON)
+	msg.PlainText = scrubStr(v, msg.PlainText)
+	msg.ContextRefsJSON = scrubStr(v, msg.ContextRefsJSON)
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ChatMessageRecord{}, err
+	}
+
+	var sessionTitle string
+	err = tx.QueryRowContext(ctx, `SELECT title FROM chat_sessions WHERE id = ?`, msg.SessionID).Scan(&sessionTitle)
+	if errors.Is(err, sql.ErrNoRows) {
+		_ = tx.Rollback()
+		return ChatMessageRecord{}, fmt.Errorf("%w: %s", ErrSessionNotFound, msg.SessionID)
+	}
+	if err != nil {
+		_ = tx.Rollback()
+		return ChatMessageRecord{}, err
+	}
+
+	if msg.Seq <= 0 {
+		var maxSeq int
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM chat_messages WHERE session_id = ?`, msg.SessionID).Scan(&maxSeq); err != nil {
+			_ = tx.Rollback()
+			return ChatMessageRecord{}, err
+		}
+		msg.Seq = maxSeq + 1
+	}
+
+	_, err = tx.ExecContext(ctx, `
+INSERT INTO chat_messages (
+	id, session_id, seq, role, parts_json, plain_text, context_refs_json,
+	provider_id, model_id, latency_ms, token_usage_json, compacted, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		msg.ID, msg.SessionID, msg.Seq, msg.Role, msg.PartsJSON, msg.PlainText, msg.ContextRefsJSON,
+		msg.ProviderID, msg.ModelID, msg.LatencyMs, msg.TokenUsageJSON, boolToInt(msg.Compacted), msg.CreatedAt,
+	)
+	if err != nil {
+		_ = tx.Rollback()
+		return ChatMessageRecord{}, err
+	}
+
+	_, err = tx.ExecContext(ctx, `UPDATE chat_sessions SET updated_at = ? WHERE id = ?`, msg.CreatedAt, msg.SessionID)
+	if err != nil {
+		_ = tx.Rollback()
+		return ChatMessageRecord{}, err
+	}
+
+	_, _ = tx.ExecContext(ctx, `INSERT INTO chat_messages_fts (session_id, message_id, title, plain_text) VALUES (?, ?, ?, ?)`,
+		msg.SessionID, msg.ID, sessionTitle, msg.PlainText)
+
+	if err := tx.Commit(); err != nil {
+		return ChatMessageRecord{}, err
+	}
+	return msg, nil
+}
+
+func (s *Store) UpdateChatMessage(ctx context.Context, v *vault.Vault, msg ChatMessageRecord) error {
+	msg.PartsJSON = scrubStr(v, msg.PartsJSON)
+	msg.PlainText = scrubStr(v, msg.PlainText)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `
+UPDATE chat_messages
+SET parts_json = ?, plain_text = ?, provider_id = ?, model_id = ?, latency_ms = ?, token_usage_json = ?
+WHERE id = ?`,
+		msg.PartsJSON, msg.PlainText, msg.ProviderID, msg.ModelID, msg.LatencyMs, msg.TokenUsageJSON, msg.ID,
+	)
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		_ = tx.Rollback()
+		return fmt.Errorf("%w: %s", ErrMessageNotFound, msg.ID)
+	}
+	_, _ = tx.ExecContext(ctx, `UPDATE chat_messages_fts SET plain_text = ? WHERE message_id = ?`, msg.PlainText, msg.ID)
+	_, _ = tx.ExecContext(ctx, `UPDATE chat_sessions SET updated_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339Nano), msg.SessionID)
+	return tx.Commit()
+}
+
+func (s *Store) ListChatMessages(ctx context.Context, sessionID string, includeCompacted bool) ([]ChatMessageRecord, error) {
+	query := `
+SELECT id, session_id, seq, role, parts_json, plain_text, context_refs_json,
+       provider_id, model_id, latency_ms, token_usage_json, compacted, created_at
+FROM chat_messages
+WHERE session_id = ?`
+	if !includeCompacted {
+		query += ` AND compacted = 0`
+	}
+	query += ` ORDER BY seq ASC`
+
+	rows, err := s.db.QueryContext(ctx, query, strings.TrimSpace(sessionID))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]ChatMessageRecord, 0)
+	for rows.Next() {
+		var m ChatMessageRecord
+		var comp int
+		if err := rows.Scan(
+			&m.ID, &m.SessionID, &m.Seq, &m.Role, &m.PartsJSON, &m.PlainText, &m.ContextRefsJSON,
+			&m.ProviderID, &m.ModelID, &m.LatencyMs, &m.TokenUsageJSON, &comp, &m.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		m.Compacted = comp != 0
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ForkChatSession(ctx context.Context, v *vault.Vault, sourceSessionID, upToMessageID, newTitle string) (ChatSessionRecord, error) {
+	src, err := s.GetChatSession(ctx, sourceSessionID)
+	if err != nil {
+		return ChatSessionRecord{}, err
+	}
+	msgs, err := s.ListChatMessages(ctx, sourceSessionID, true)
+	if err != nil {
+		return ChatSessionRecord{}, err
+	}
+	cutoffSeq := len(msgs)
+	if strings.TrimSpace(upToMessageID) != "" {
+		found := false
+		for _, m := range msgs {
+			if m.ID == upToMessageID {
+				cutoffSeq = m.Seq
+				found = true
+				break
+			}
+		}
+		if !found {
+			return ChatSessionRecord{}, fmt.Errorf("%w: %s", ErrMessageNotFound, upToMessageID)
+		}
+	}
+
+	title := strings.TrimSpace(newTitle)
+	if title == "" {
+		title = src.Title + " (Fork)"
+	}
+
+	forked, err := s.CreateChatSession(ctx, v, ChatSessionRecord{
+		Title:           title,
+		Category:        src.Category,
+		ParentSessionID: src.ID,
+		ForkMessageID:   upToMessageID,
+		HostIDsJSON:     src.HostIDsJSON,
+		WorkflowID:      src.WorkflowID,
+		WorkflowRunID:   src.WorkflowRunID,
+		WorkflowNodeID:  src.WorkflowNodeID,
+		ProviderID:      src.ProviderID,
+		ModelID:         src.ModelID,
+	})
+	if err != nil {
+		return ChatSessionRecord{}, err
+	}
+
+	for _, m := range msgs {
+		if m.Seq > cutoffSeq {
+			continue
+		}
+		cp := m
+		cp.ID = "msg_" + uuid.NewString()[:12]
+		cp.SessionID = forked.ID
+		if _, err := s.AppendChatMessage(ctx, v, cp); err != nil {
+			return ChatSessionRecord{}, err
+		}
+	}
+	return s.GetChatSession(ctx, forked.ID)
+}
+
+func (s *Store) CompactChatSession(ctx context.Context, v *vault.Vault, sessionID, summary string, keepRecent int) (ChatSessionRecord, error) {
+	if keepRecent <= 0 {
+		keepRecent = 4
+	}
+	msgs, err := s.ListChatMessages(ctx, sessionID, false)
+	if err != nil {
+		return ChatSessionRecord{}, err
+	}
+	cur, err := s.GetChatSession(ctx, sessionID)
+	if err != nil {
+		return ChatSessionRecord{}, err
+	}
+	cleanSummary := scrubStr(v, summary)
+	cutoffSeq := 0
+	if len(msgs) > keepRecent {
+		cutoffSeq = msgs[len(msgs)-keepRecent-1].Seq
+	} else if len(msgs) > 0 {
+		cutoffSeq = msgs[len(msgs)-1].Seq
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ChatSessionRecord{}, err
+	}
+	if cutoffSeq > 0 && len(msgs) > keepRecent {
+		if _, err := tx.ExecContext(ctx, `UPDATE chat_messages SET compacted = 1 WHERE session_id = ? AND seq <= ?`, sessionID, cutoffSeq); err != nil {
+			_ = tx.Rollback()
+			return ChatSessionRecord{}, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE chat_sessions
+SET compacted_summary = ?, compacted_before_seq = ?, updated_at = ?
+WHERE id = ?`, cleanSummary, cutoffSeq, now, sessionID); err != nil {
+		_ = tx.Rollback()
+		return ChatSessionRecord{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return ChatSessionRecord{}, err
+	}
+	_ = cur
+	return s.GetChatSession(ctx, sessionID)
+}
+
+func (s *Store) CreateAgentRun(ctx context.Context, v *vault.Vault, run AgentRunRecord) (AgentRunRecord, error) {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if strings.TrimSpace(run.ID) == "" {
+		run.ID = "run_" + uuid.NewString()[:12]
+	}
+	if strings.TrimSpace(run.TriggerSource) == "" {
+		run.TriggerSource = "manual"
+	}
+	if strings.TrimSpace(run.Status) == "" {
+		run.Status = "running"
+	}
+	if strings.TrimSpace(run.HostIDsJSON) == "" {
+		run.HostIDsJSON = "[]"
+	}
+	if strings.TrimSpace(run.StartedAt) == "" {
+		run.StartedAt = now
+	}
+	if strings.TrimSpace(run.CreatedAt) == "" {
+		run.CreatedAt = now
+	}
+	run.ErrorText = scrubStr(v, run.ErrorText)
+
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO agent_runs (
+	id, session_id, trigger_source, status, provider_id, model_id,
+	host_ids_json, workflow_run_id, error_text, started_at, finished_at, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		run.ID, run.SessionID, run.TriggerSource, run.Status, run.ProviderID, run.ModelID,
+		run.HostIDsJSON, run.WorkflowRunID, run.ErrorText, run.StartedAt, run.FinishedAt, run.CreatedAt,
+	)
+	if err != nil {
+		return AgentRunRecord{}, err
+	}
+	return run, nil
+}
+
+func (s *Store) UpdateAgentRunStatus(ctx context.Context, v *vault.Vault, runID, status, errorText string) error {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	finishedAt := ""
+	if status != "running" && status != "waiting_hitl" {
+		finishedAt = now
+	}
+	_, err := s.db.ExecContext(ctx, `
+UPDATE agent_runs SET status = ?, error_text = ?, finished_at = ? WHERE id = ?`,
+		status, scrubStr(v, errorText), finishedAt, strings.TrimSpace(runID))
+	return err
+}
+
+func (s *Store) GetAgentRun(ctx context.Context, runID string) (AgentRunRecord, error) {
+	var r AgentRunRecord
+	err := s.db.QueryRowContext(ctx, `
+SELECT id, session_id, trigger_source, status, provider_id, model_id,
+       host_ids_json, workflow_run_id, error_text, started_at, finished_at, created_at
+FROM agent_runs WHERE id = ?`, strings.TrimSpace(runID)).Scan(
+		&r.ID, &r.SessionID, &r.TriggerSource, &r.Status, &r.ProviderID, &r.ModelID,
+		&r.HostIDsJSON, &r.WorkflowRunID, &r.ErrorText, &r.StartedAt, &r.FinishedAt, &r.CreatedAt,
+	)
+	return r, err
+}
+
+func (s *Store) UpsertHITLRequest(ctx context.Context, v *vault.Vault, req AgentHITLRecord) (AgentHITLRecord, error) {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if strings.TrimSpace(req.ID) == "" {
+		req.ID = "hitl_" + uuid.NewString()[:12]
+	}
+	if strings.TrimSpace(req.Status) == "" {
+		req.Status = "pending"
+	}
+	if strings.TrimSpace(req.PayloadJSON) == "" {
+		req.PayloadJSON = "{}"
+	}
+	if strings.TrimSpace(req.ResultJSON) == "" {
+		req.ResultJSON = "{}"
+	}
+	if strings.TrimSpace(req.CreatedAt) == "" {
+		req.CreatedAt = now
+	}
+	req.Summary = scrubStr(v, req.Summary)
+	req.PayloadJSON = scrubStr(v, req.PayloadJSON)
+	req.ResultJSON = scrubStr(v, req.ResultJSON)
+
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO agent_hitl_requests (
+	id, run_id, session_id, kind, status, summary, payload_json, result_json, expires_at, created_at, resolved_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+	status = excluded.status,
+	summary = excluded.summary,
+	payload_json = excluded.payload_json,
+	result_json = excluded.result_json,
+	resolved_at = excluded.resolved_at`,
+		req.ID, req.RunID, req.SessionID, req.Kind, req.Status, req.Summary,
+		req.PayloadJSON, req.ResultJSON, req.ExpiresAt, req.CreatedAt, req.ResolvedAt,
+	)
+	if err != nil {
+		return AgentHITLRecord{}, err
+	}
+	return req, nil
+}
+
+func (s *Store) GetHITLRequest(ctx context.Context, id string) (AgentHITLRecord, error) {
+	var r AgentHITLRecord
+	err := s.db.QueryRowContext(ctx, `
+SELECT id, run_id, session_id, kind, status, summary, payload_json, result_json, expires_at, created_at, resolved_at
+FROM agent_hitl_requests WHERE id = ?`, strings.TrimSpace(id)).Scan(
+		&r.ID, &r.RunID, &r.SessionID, &r.Kind, &r.Status, &r.Summary,
+		&r.PayloadJSON, &r.ResultJSON, &r.ExpiresAt, &r.CreatedAt, &r.ResolvedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AgentHITLRecord{}, fmt.Errorf("%w: %s", ErrHITLNotFound, id)
+	}
+	return r, err
+}
+
+func (s *Store) ResolveHITLRequest(ctx context.Context, v *vault.Vault, id, status, resultJSON string) (AgentHITLRecord, error) {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if strings.TrimSpace(resultJSON) == "" {
+		resultJSON = "{}"
+	}
+	res, err := s.db.ExecContext(ctx, `
+UPDATE agent_hitl_requests SET status = ?, result_json = ?, resolved_at = ? WHERE id = ?`,
+		status, scrubStr(v, resultJSON), now, strings.TrimSpace(id))
+	if err != nil {
+		return AgentHITLRecord{}, err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return AgentHITLRecord{}, fmt.Errorf("%w: %s", ErrHITLNotFound, id)
+	}
+	return s.GetHITLRequest(ctx, id)
+}
+
+func (s *Store) CountPendingHITLRequests(ctx context.Context) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_hitl_requests WHERE status = 'pending'`).Scan(&count)
+	return count, err
+}
+
+func (s *Store) ListPendingHITLRequests(ctx context.Context) ([]AgentHITLRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, run_id, session_id, kind, status, summary, payload_json, result_json, expires_at, created_at, resolved_at
+FROM agent_hitl_requests
+WHERE status = 'pending'
+ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]AgentHITLRecord, 0)
+	for rows.Next() {
+		var r AgentHITLRecord
+		if err := rows.Scan(
+			&r.ID, &r.RunID, &r.SessionID, &r.Kind, &r.Status, &r.Summary,
+			&r.PayloadJSON, &r.ResultJSON, &r.ExpiresAt, &r.CreatedAt, &r.ResolvedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func escapeLike(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `%`, `\%`)
+	s = strings.ReplaceAll(s, `_`, `\_`)
+	return s
+}
+
+func buildFTSQuery(raw string) string {
+	fields := strings.Fields(raw)
+	if len(fields) == 0 {
+		return ""
+	}
+	tokens := make([]string, 0, len(fields))
+	for _, f := range fields {
+		clean := strings.Map(func(r rune) rune {
+			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r >= 0x4E00 {
+				return r
+			}
+			return -1
+		}, f)
+		if clean != "" {
+			tokens = append(tokens, `"`+clean+`"`)
+		}
+	}
+	return strings.Join(tokens, " AND ")
+}
+
+func MarshalStringListJSON(items []string) string {
+	if len(items) == 0 {
+		return "[]"
+	}
+	b, _ := json.Marshal(items)
+	return string(b)
+}

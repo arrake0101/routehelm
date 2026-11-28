@@ -106,8 +106,9 @@ type PTYSession struct {
 	stdin   io.WriteCloser
 	scroll  *utf8RingBuffer
 
-	mu     sync.Mutex
-	state  string
+	mu      sync.Mutex
+	writeMu sync.Mutex
+	state   string
 	cols   int
 	rows   int
 	seq    uint64
@@ -124,31 +125,31 @@ func (s *PTYSession) appendOutput(chunk []byte) {
 	text := strings.ToValidUTF8(string(chunk), "\ufffd")
 
 	s.mu.Lock()
-	s.seq++
-	seq := s.seq
-	subs := make([]chan StreamChunk, 0, len(s.subs))
-	for _, ch := range s.subs {
-		subs = append(subs, ch)
+	if s.closed {
+		s.mu.Unlock()
+		return
 	}
-	s.mu.Unlock()
-
+	s.seq++
 	msg := StreamChunk{
 		Type:      "data",
 		SessionID: s.ID,
 		HostID:    s.HostID,
 		Data:      text,
-		Seq:       seq,
+		Seq:       s.seq,
 	}
-	for _, ch := range subs {
+	for _, ch := range s.subs {
 		select {
 		case ch <- msg:
 		default:
 		}
 	}
+	s.mu.Unlock()
+
 	s.mgr.emit("ssh:data", msg)
 }
 
 func (s *PTYSession) markDisconnected(reason string) {
+	scrubbedErr := s.mgr.scrub(reason)
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -156,34 +157,34 @@ func (s *PTYSession) markDisconnected(reason string) {
 	}
 	s.closed = true
 	s.state = "disconnected"
-	subs := make([]chan StreamChunk, 0, len(s.subs))
-	for _, ch := range s.subs {
-		subs = append(subs, ch)
-	}
-	s.mu.Unlock()
-
 	msg := StreamChunk{
 		Type:      "state",
 		SessionID: s.ID,
 		HostID:    s.HostID,
 		State:     "disconnected",
-		Error:     s.mgr.scrub(reason),
+		Error:     scrubbedErr,
 	}
-	for _, ch := range subs {
+	for id, ch := range s.subs {
 		select {
 		case ch <- msg:
 		default:
 		}
+		delete(s.subs, id)
+		close(ch)
 	}
+	s.mu.Unlock()
+
 	s.mgr.emit("ssh:state", msg)
 	s.mgr.emit("ssh:data", msg)
 }
 
 func (s *PTYSession) closeNow(reason string) {
 	s.markDisconnected(reason)
+	s.writeMu.Lock()
 	if s.stdin != nil {
 		_ = s.stdin.Close()
 	}
+	s.writeMu.Unlock()
 	if s.sshSess != nil {
 		_ = s.sshSess.Close()
 	}
@@ -414,7 +415,9 @@ func (m *Manager) SendInput(sessionID, data string) error {
 	if closed || stdin == nil {
 		return fmt.Errorf("%w: session %s is disconnected", ErrSessionNotFound, sessionID)
 	}
+	s.writeMu.Lock()
 	_, err = io.WriteString(stdin, data)
+	s.writeMu.Unlock()
 	return err
 }
 
@@ -464,17 +467,24 @@ func (m *Manager) SubscribeSession(sessionID string) (<-chan StreamChunk, func()
 	}
 	ch := make(chan StreamChunk, 128)
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, nil, fmt.Errorf("%w: session %s is disconnected", ErrSessionNotFound, sessionID)
+	}
 	id := s.nextID
 	s.nextID++
 	s.subs[id] = ch
 	s.mu.Unlock()
+	var unsubOnce sync.Once
 	return ch, func() {
-		s.mu.Lock()
-		if existing, ok := s.subs[id]; ok {
-			delete(s.subs, id)
-			close(existing)
-		}
-		s.mu.Unlock()
+		unsubOnce.Do(func() {
+			s.mu.Lock()
+			if existing, ok := s.subs[id]; ok {
+				delete(s.subs, id)
+				close(existing)
+			}
+			s.mu.Unlock()
+		})
 	}, nil
 }
 

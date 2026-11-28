@@ -1,5 +1,6 @@
 import type * as React from 'react';
 import {
+  Alert,
   Badge,
   Button,
   Dialog,
@@ -16,28 +17,48 @@ import type { HITLApprovalCard } from '@/lib/settings-schema';
 export interface HitlDiffModalProps {
   card: HITLApprovalCard | null;
   locale: string;
+  error?: string;
   onApprove: (token: string) => void;
   onReject: (token: string) => void;
+  onForceClose?: () => void;
 }
 
 export function HitlDiffModal({
   card,
   locale,
+  error,
   onApprove,
   onReject,
+  onForceClose,
 }: HitlDiffModalProps): React.ReactElement {
   if (!card) return <></>;
   const t = (k: string) => translate(locale, k);
 
   return (
-    <Dialog open={Boolean(card)} onOpenChange={(open) => !open && onReject(card.token)}>
-      <DialogPopup closeLabel="Close HITL approval dialog" data-testid="hitl-diff-modal">
+    <Dialog
+      open={Boolean(card)}
+      onOpenChange={(open) => {
+        if (!open) {
+          if (error && onForceClose) {
+            onForceClose();
+          } else {
+            onReject(card.token);
+          }
+        }
+      }}
+    >
+      <DialogPopup closeLabel={t('core.settings.hitl.close')} data-testid="hitl-diff-modal">
         <DialogHeader>
           <DialogTitle>{t('core.settings.hitl.title')}</DialogTitle>
           <DialogDescription>{t('core.settings.hitl.description')}</DialogDescription>
         </DialogHeader>
 
         <div className="flex flex-col gap-3 p-4">
+          {error && (
+            <Alert variant="danger" data-testid="hitl-diff-error">
+              <span>{error}</span>
+            </Alert>
+          )}
           <HitlCard tone="warning">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[12.5px] font-semibold text-[var(--rh-text-primary)]">

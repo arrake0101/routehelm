@@ -214,7 +214,7 @@ export function defaultSettings(): Settings {
       providers: {
         'magpie-local': {
           kind: 'magpie',
-          endpoint: 'http://127.0.0.1:11435/v1',
+          endpoint: 'http://127.0.0.1:4190/v1',
           enabled: true,
           priority: 1,
           models: ['magpie-default'],

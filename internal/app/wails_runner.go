@@ -19,6 +19,10 @@ func init() {
 	application.RegisterEvent[any]("ssh:state")
 	application.RegisterEvent[any]("sftp:progress")
 	application.RegisterEvent[any]("probe:updated")
+	application.RegisterEvent[any]("agent:stream")
+	application.RegisterEvent[any]("agent:session")
+	application.RegisterEvent[any]("agent:hitl")
+	application.RegisterEvent[any]("agent:providers")
 }
 
 func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
@@ -34,6 +38,7 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 			application.NewService(deps.HostSvc),
 			application.NewService(deps.SSHSvc),
 			application.NewService(deps.SFTPSvc),
+			application.NewService(deps.AgentSvc),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),

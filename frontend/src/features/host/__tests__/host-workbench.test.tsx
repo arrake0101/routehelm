@@ -36,9 +36,12 @@ describe('Wave 2 Host Workbench, Email Import, SSH PTY, SFTP & Refund Evidence',
     expect(batchBar.textContent).toContain('2');
 
     fireEvent.click(screen.getByTestId('batch-agent-btn'));
-    const drawer = await screen.findByTestId('agent-drawer');
-    expect(drawer.textContent).toContain('@JP-Tokyo-01');
-    expect(drawer.textContent).toContain('@SG-BGP-02');
+    await screen.findByTestId('agent-drawer');
+    await waitFor(() => {
+      const text = screen.getByTestId('agent-drawer').textContent ?? '';
+      expect(text).toContain('@JP-Tokyo-01');
+      expect(text).toContain('@SG-BGP-02');
+    });
   });
 
   it('extracts merchant email in AddHostModal, scrubs password, and generates ASCII EN refund evidence under zh-CN UI', async () => {
@@ -91,8 +94,10 @@ describe('Wave 2 Host Workbench, Email Import, SSH PTY, SFTP & Refund Evidence',
 
     // Send SSH diagnostic to Agent
     fireEvent.click(screen.getByTestId('ssh-send-agent-btn'));
-    const drawer = await screen.findByTestId('agent-drawer');
-    expect(drawer.textContent).toContain('@SG-BGP-02');
+    await screen.findByTestId('agent-drawer');
+    await waitFor(() => {
+      expect(screen.getByTestId('agent-drawer').textContent).toContain('@SG-BGP-02');
+    });
 
     // Switch to SFTP tab, open config.json, cancel .bak dialog, then confirm .bak save
     fireEvent.click(screen.getByTestId('host-tab-sftp'));
@@ -119,7 +124,10 @@ describe('Wave 2 Host Workbench, Email Import, SSH PTY, SFTP & Refund Evidence',
 
     // Attach file to Agent
     fireEvent.click(screen.getByTestId('sftp-attach-agent-btn'));
-    expect((await screen.findByTestId('agent-drawer')).textContent).toContain('/etc/sing-box/config.json');
+    await screen.findByTestId('agent-drawer');
+    await waitFor(() => {
+      expect(screen.getByTestId('agent-drawer').textContent).toContain('/etc/sing-box/config.json');
+    });
 
     // Navigate to /readonly and verify permission error on locked.conf save
     const pathInput = screen.getByTestId('sftp-path-input');

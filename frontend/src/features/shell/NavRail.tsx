@@ -28,6 +28,7 @@ export interface NavRailProps {
   effectiveMode: 'light' | 'dark';
   locale: string;
   hasUpdateNotice?: boolean;
+  hasAgentUnread?: boolean;
   activeSessions?: ActiveSessionItem[];
   onSelectRoute: (route: ActiveRoute) => void;
   onSelectSession?: (session: ActiveSessionItem) => void;
@@ -96,6 +97,7 @@ export function NavRail({
   effectiveMode,
   locale,
   hasUpdateNotice = false,
+  hasAgentUnread = false,
   activeSessions = [],
   onSelectRoute,
   onSelectSession,
@@ -189,6 +191,7 @@ export function NavRail({
           expanded={expanded}
           label={`${t('core.shell.nav.agent')} (Ctrl+J)`}
           agentActive={agentDrawerOpen}
+          badgeDot={hasAgentUnread}
           onClick={onToggleAgentDrawer}
           icon={<BotIcon className="h-4 w-4 shrink-0" />}
           testId="rail-agent"

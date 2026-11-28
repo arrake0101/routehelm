@@ -130,12 +130,24 @@ func TestPTYKeepAliveSwitchResizeCtrlCAndScrub(t *testing.T) {
 		t.Fatalf("expected preserved CWD /etc/sing-box, got:\n%s", sb)
 	}
 
-	// 4. ResizePTY reflected in stty size
+	// 4. ResizePTY reflected in stty size (poll since SSH window-change is async wantReply=false)
 	if err := mgr.ResizePTY(s1.SessionID, 72, 22); err != nil {
 		t.Fatalf("ResizePTY: %v", err)
 	}
-	_ = mgr.SendInput(s1.SessionID, "stty size\n")
-	waitForScrollback(t, mgr, s1.SessionID, "22 72")
+	resizeDeadline := time.Now().Add(4 * time.Second)
+	resized := false
+	for time.Now().Before(resizeDeadline) {
+		_ = mgr.SendInput(s1.SessionID, "stty size\n")
+		time.Sleep(40 * time.Millisecond)
+		if sb, gerr := mgr.GetScrollback(s1.SessionID); gerr == nil && strings.Contains(sb, "22 72") {
+			resized = true
+			break
+		}
+	}
+	if !resized {
+		sb, _ := mgr.GetScrollback(s1.SessionID)
+		t.Fatalf("timed out waiting for \"22 72\" in scrollback after ResizePTY:\n%s", sb)
+	}
 
 	// 5. Streaming command interrupted by Ctrl+C (\x03)
 	_ = mgr.SendInput(s1.SessionID, "stream\n")
@@ -295,5 +307,71 @@ func TestConcurrentOpenOrAttachPTYDeduplicatesSession(t *testing.T) {
 	}
 	if got := mgr.ActiveSSHSessions(); got != 1 {
 		t.Fatalf("expected exactly 1 active SSH session after concurrent attach, got %d", got)
+	}
+}
+
+func TestSubscribeSessionConcurrentOutputUnsubscribeAndCloseNoRace(t *testing.T) {
+	ctx := context.Background()
+	_, _, _, mgr := setupSSHTestEnv(t)
+
+	snap, err := mgr.OpenOrAttachPTY(ctx, "jp-tokyo-01", 100, 30)
+	if err != nil {
+		t.Fatalf("OpenOrAttachPTY: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	// Continuous PTY output stream
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			_ = mgr.SendInput(snap.SessionID, "uname -r\n")
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+
+	// Concurrent subscribe + unsubscribe churn while output is actively streaming
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 5; j++ {
+				ch, unsub, serr := mgr.SubscribeSession(snap.SessionID)
+				if serr != nil {
+					return
+				}
+				select {
+				case <-ch:
+				case <-time.After(10 * time.Millisecond):
+				}
+				unsub()
+				unsub() // idempotent double-unsub must not panic
+			}
+		}()
+	}
+
+	// Keep one subscriber until CloseSession closes the channel via markDisconnected
+	tailCh, tailUnsub, err := mgr.SubscribeSession(snap.SessionID)
+	if err != nil {
+		t.Fatalf("SubscribeSession tail: %v", err)
+	}
+	defer tailUnsub()
+
+	wg.Wait()
+	if err := mgr.CloseSession(snap.SessionID); err != nil {
+		t.Fatalf("CloseSession: %v", err)
+	}
+
+	closed := false
+	deadline := time.After(2 * time.Second)
+	for !closed {
+		select {
+		case _, ok := <-tailCh:
+			if !ok {
+				closed = true
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for tail subscriber channel close after CloseSession")
+		}
 	}
 }

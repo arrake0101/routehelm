@@ -1,3 +1,21 @@
+import type {
+  AgentExportResult,
+  AgentHITLState,
+  AgentSession,
+  AgentSessionCategory,
+  AgentSessionDetail,
+  CapabilityMeta,
+  CatalogModel,
+  MagpieStatus,
+  ModelsDevCatalog,
+  MultiHostExecMode,
+  MultiHostFailPolicy,
+  MultiHostHostStatus,
+  SendMessageAck,
+  SendMessageInput,
+  UIMessage,
+  UIMessagePart,
+} from './agent-types';
 import { registerExternalLocale, type LocaleInfo } from './i18n';
 import {
   applyOpsToSettings,
@@ -409,6 +427,12 @@ interface StandaloneState {
   hostRuns: HostWorkflowRunRecord[];
   sshSessions: Map<string, { sessionId: string; hostId: string; hostName: string; scrollback: string; cwd: string; cols: number; rows: number; seq: number }>;
   sftpFiles: Map<string, Map<string, { content: string; isDir: boolean; binary?: boolean; mode: string; readonly?: boolean }>>;
+  agentSessions: AgentSession[];
+  agentMessages: Map<string, UIMessage[]>;
+  agentHitl: Map<string, AgentHITLState>;
+  agentCatalog: ModelsDevCatalog;
+  magpieStatus: MagpieStatus;
+  activeRuns: Set<string>;
   listeners: Set<(ev: string, data: unknown) => void>;
 }
 
@@ -768,6 +792,197 @@ const standalone: StandaloneState = {
     ['us-lax-03', defaultSftpFs()],
     ['bad-vps-04', defaultSftpFs()],
   ]),
+  agentSessions: [
+    {
+      id: 'sess-demo-manual',
+      title: 'JP-Tokyo-01 sing-box DoH timeout check',
+      category: 'manual',
+      pinned: true,
+      archived: false,
+      unread: false,
+      hostIds: ['jp-tokyo-01'],
+      providerId: 'magpie-local',
+      modelId: 'magpie/qwen3-32b',
+      messageCount: 2,
+      createdAt: '2026-11-27T20:40:00Z',
+      updatedAt: '2026-11-27T21:15:00Z',
+    },
+    {
+      id: 'sess-demo-cron',
+      title: 'Cron Hourly Triage: SG-BGP-02 RTT spike',
+      category: 'cron_report',
+      pinned: false,
+      archived: false,
+      unread: true,
+      hostIds: ['sg-bgp-02'],
+      workflowId: 'tpl-05-cron-triage',
+      workflowRunId: 'run-cron-102',
+      providerId: 'magpie-local',
+      modelId: 'magpie/llama3.3-8b',
+      messageCount: 1,
+      createdAt: '2026-11-27T21:00:00Z',
+      updatedAt: '2026-11-27T21:05:00Z',
+    },
+    {
+      id: 'sess-demo-diag',
+      title: 'Auto-Diag: Bad-VPS-04 Fraud Gate Rescue',
+      category: 'auto_diag',
+      pinned: false,
+      archived: false,
+      unread: false,
+      hostIds: ['bad-vps-04'],
+      workflowId: 'tpl-01-new-vps-audit',
+      workflowRunId: 'run-108',
+      workflowNodeId: 'gate_risk_04',
+      providerId: 'opencode-go',
+      modelId: 'glm-5',
+      messageCount: 1,
+      createdAt: '2026-11-27T19:30:00Z',
+      updatedAt: '2026-11-27T19:35:00Z',
+    },
+    {
+      id: 'sess-demo-multihost',
+      title: 'Multi-Host Canary: sing-box config reload',
+      category: 'multihost',
+      pinned: false,
+      archived: false,
+      unread: false,
+      hostIds: ['jp-tokyo-01', 'sg-bgp-02'],
+      providerId: 'magpie-local',
+      modelId: 'magpie/qwen3-32b',
+      messageCount: 1,
+      createdAt: '2026-11-27T18:10:00Z',
+      updatedAt: '2026-11-27T18:15:00Z',
+    },
+  ],
+  agentMessages: new Map([
+    [
+      'sess-demo-manual',
+      [
+        {
+          id: 'msg-demo-1',
+          sessionId: 'sess-demo-manual',
+          seq: 1,
+          role: 'user',
+          parts: [{ type: 'text', text: 'Check sing-box DoH timeout on JP-Tokyo-01' }],
+          plainText: 'Check sing-box DoH timeout on JP-Tokyo-01',
+          contextRefs: [{ type: 'host', id: 'jp-tokyo-01', label: 'JP-Tokyo-01', hostId: 'jp-tokyo-01' }],
+          createdAt: '2026-11-27T21:14:00Z',
+        },
+        {
+          id: 'msg-demo-2',
+          sessionId: 'sess-demo-manual',
+          seq: 2,
+          role: 'assistant',
+          parts: [
+            {
+              type: 'tool-call',
+              toolCallId: 'tc-1',
+              toolName: 'vps.facts.read',
+              args: { hostId: 'jp-tokyo-01' },
+              status: 'ok',
+              durationMs: 320,
+              readOnly: true,
+            },
+            {
+              type: 'tool-result',
+              toolCallId: 'tc-1',
+              toolName: 'vps.facts.read',
+              result: { hostId: 'jp-tokyo-01', rttMs: 38, bbr: 'bbr+fq', zeroWrite: true },
+              durationMs: 320,
+              readOnly: true,
+            },
+            {
+              type: 'text',
+              text: 'Read-only diagnostics complete: JP-Tokyo-01 RTT is 38ms with bbr+fq active. Zero disk writes performed.',
+            },
+          ],
+          plainText: 'Read-only diagnostics complete: JP-Tokyo-01 RTT is 38ms with bbr+fq active. Zero disk writes performed.',
+          providerId: 'magpie-local',
+          modelId: 'magpie/qwen3-32b',
+          latencyMs: 640,
+          createdAt: '2026-11-27T21:15:00Z',
+        },
+      ],
+    ],
+  ]),
+  agentHitl: new Map(),
+  agentCatalog: {
+    source: 'seed',
+    syncedAt: '2026-11-27T21:00:00Z',
+    providerCount: 7,
+    modelCount: 14,
+    providers: [
+      {
+        id: 'opencode-go',
+        name: 'OpenCode Go',
+        api: 'https://opencode.ai/zen/v1',
+        models: [
+          { id: 'glm-5', providerId: 'opencode-go', name: 'GLM-5', contextLen: 128000, outputLen: 16384, toolCall: true, reasoning: true, inputCost: 0.5, outputCost: 1.5 },
+          { id: 'kimi-k2.5', providerId: 'opencode-go', name: 'Kimi K2.5', contextLen: 200000, outputLen: 32768, toolCall: true, reasoning: true, inputCost: 0.8, outputCost: 2.4 },
+          { id: 'claude-sonnet-4', providerId: 'opencode-go', name: 'Claude Sonnet 4', contextLen: 200000, outputLen: 16384, toolCall: true, reasoning: true, inputCost: 3, outputCost: 15 },
+        ],
+      },
+      {
+        id: 'ollama-cloud',
+        name: 'Ollama Cloud',
+        api: 'https://ollama.com/v1',
+        models: [
+          { id: 'qwen2.5-72b', providerId: 'ollama-cloud', name: 'Qwen 2.5 72B', contextLen: 128000, outputLen: 8192, toolCall: true, reasoning: false, inputCost: 0.4, outputCost: 0.9 },
+          { id: 'llama3.3-70b', providerId: 'ollama-cloud', name: 'Llama 3.3 70B', contextLen: 128000, outputLen: 8192, toolCall: true, reasoning: false, inputCost: 0.35, outputCost: 0.8 },
+        ],
+      },
+      {
+        id: 'openrouter',
+        name: 'OpenRouter',
+        api: 'https://openrouter.ai/api/v1',
+        models: [
+          { id: 'anthropic/claude-sonnet-4', providerId: 'openrouter', name: 'Claude Sonnet 4 (OR)', contextLen: 200000, outputLen: 16384, toolCall: true, reasoning: true, inputCost: 3, outputCost: 15 },
+          { id: 'openai/gpt-4.1', providerId: 'openrouter', name: 'GPT-4.1 (OR)', contextLen: 1000000, outputLen: 32768, toolCall: true, reasoning: false, inputCost: 2, outputCost: 8 },
+        ],
+      },
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        api: 'https://api.openai.com/v1',
+        models: [
+          { id: 'gpt-4.1', providerId: 'openai', name: 'GPT-4.1', contextLen: 1000000, outputLen: 32768, toolCall: true, reasoning: false, inputCost: 2, outputCost: 8 },
+        ],
+      },
+      {
+        id: 'anthropic',
+        name: 'Anthropic',
+        api: 'https://api.anthropic.com/v1',
+        models: [
+          { id: 'claude-sonnet-4-20250514', providerId: 'anthropic', name: 'Claude Sonnet 4', contextLen: 200000, outputLen: 16384, toolCall: true, reasoning: true, inputCost: 3, outputCost: 15 },
+        ],
+      },
+      {
+        id: 'deepseek',
+        name: 'DeepSeek',
+        api: 'https://api.deepseek.com/v1',
+        models: [
+          { id: 'deepseek-chat', providerId: 'deepseek', name: 'DeepSeek V3', contextLen: 128000, outputLen: 8192, toolCall: true, reasoning: false, inputCost: 0.27, outputCost: 1.1 },
+          { id: 'deepseek-reasoner', providerId: 'deepseek', name: 'DeepSeek R1', contextLen: 128000, outputLen: 16384, toolCall: true, reasoning: true, inputCost: 0.55, outputCost: 2.19 },
+        ],
+      },
+      {
+        id: 'google',
+        name: 'Google',
+        api: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        models: [
+          { id: 'gemini-2.5-pro', providerId: 'google', name: 'Gemini 2.5 Pro', contextLen: 1000000, outputLen: 65536, toolCall: true, reasoning: true, inputCost: 1.25, outputCost: 10 },
+        ],
+      },
+    ],
+  },
+  magpieStatus: {
+    detected: true,
+    endpoint: 'http://127.0.0.1:4190/v1',
+    models: ['magpie/qwen3-32b', 'magpie/llama3.3-8b'],
+    latencyMs: 12,
+  },
+  activeRuns: new Set(),
   listeners: new Set(),
 };
 
@@ -1303,6 +1518,10 @@ export const LogsApi = {
       'ssh:state',
       'sftp:progress',
       'probe:updated',
+      'agent:stream',
+      'agent:session',
+      'agent:hitl',
+      'agent:providers',
     ];
     if (mode === 'http') {
       const es = new EventSource(`${getHttpApiBase()}/api/events`);
@@ -1891,5 +2110,558 @@ export const SftpApi = {
       fsMap.delete(oldPath);
       fsMap.set(newPath, cur);
     }
+  },
+};
+
+function syncStandaloneApprovalPart(sessionId: string, state: AgentHITLState) {
+  const msgs = standalone.agentMessages.get(sessionId);
+  if (!msgs) return;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const parts = msgs[i].parts;
+    let changed = false;
+    for (const p of parts) {
+      if (p.type === 'approval-request' && p.approvalId === state.approvalId) {
+        p.approvalStatus = state.status;
+        if (state.editedCommand) p.editedCommand = state.editedCommand;
+        if (state.mode) p.mode = state.mode;
+        if (state.failPolicy) p.failPolicy = state.failPolicy;
+        if (state.matrix) p.matrix = state.matrix;
+        changed = true;
+      }
+    }
+    if (changed) break;
+  }
+}
+
+export const AgentApi = {
+  async probeMagpie(): Promise<MagpieStatus> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<MagpieStatus>('AgentService.ProbeMagpie', {}, []);
+    }
+    emitStandalone('agent:providers', { magpie: standalone.magpieStatus });
+    return { ...standalone.magpieStatus };
+  },
+
+  async syncModelsDev(): Promise<ModelsDevCatalog> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<ModelsDevCatalog>('AgentService.SyncModelsDev', {}, []);
+    }
+    standalone.agentCatalog = {
+      ...standalone.agentCatalog,
+      source: 'online',
+      syncedAt: new Date().toISOString(),
+    };
+    emitStandalone('agent:providers', { catalog: standalone.agentCatalog });
+    return standalone.agentCatalog;
+  },
+
+  async listCatalogProviders(): Promise<ModelsDevCatalog> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<ModelsDevCatalog>('AgentService.ListCatalogProviders', {}, []);
+    }
+    return standalone.agentCatalog;
+  },
+
+  async searchModels(query = '', providerId = ''): Promise<CatalogModel[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return (
+        (await callBackend<CatalogModel[] | null>(
+          'AgentService.SearchModels',
+          { query, providerId },
+          [query, providerId],
+        )) ?? []
+      );
+    }
+    const q = query.trim().toLowerCase();
+    const pf = providerId.trim().toLowerCase();
+    const out: CatalogModel[] = [];
+    for (const p of standalone.agentCatalog.providers) {
+      if (pf && p.id.toLowerCase() !== pf) continue;
+      for (const m of p.models) {
+        if (!q || m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q) || p.name.toLowerCase().includes(q)) {
+          out.push(m);
+        }
+      }
+    }
+    return out;
+  },
+
+  async listCapabilities(): Promise<CapabilityMeta[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return (await callBackend<CapabilityMeta[] | null>('AgentService.ListCapabilities', {}, [])) ?? [];
+    }
+    const c = standalone.settings.agent.capabilities;
+    return [
+      { key: 'uiNav', toolNames: ['ui_nav'], enabled: c.uiNav, riskTier: 'low', manualOnly: true },
+      { key: 'settingsPatch', toolNames: ['settings_patch'], enabled: c.settingsPatch, riskTier: 'tiered', manualOnly: true },
+      { key: 'vpsRead', toolNames: ['vps_facts_read', 'probe_doh'], enabled: c.vpsRead, riskTier: 'read-only', manualOnly: true },
+      { key: 'logSearch', toolNames: ['logs_search'], enabled: c.logSearch, riskTier: 'read-only', manualOnly: true },
+      { key: 'workflowEdit', toolNames: ['workflow_draft'], enabled: c.workflowEdit, riskTier: 'medium', manualOnly: true },
+      { key: 'workflowDispatch', toolNames: ['workflow_run', 'multihost_exec'], enabled: c.workflowDispatch, riskTier: 'high', manualOnly: true },
+      { key: 'sshExec', toolNames: ['ssh_exec'], enabled: c.sshExec, riskTier: 'high', manualOnly: true },
+      { key: 'sftpTransfer', toolNames: ['sftp_read', 'sftp_write'], enabled: c.sftpTransfer, riskTier: 'high', manualOnly: true },
+    ];
+  },
+
+  async listSessions(filter: {
+    category?: string;
+    query?: string;
+    includeArchived?: boolean;
+    onlyArchived?: boolean;
+  } = {}): Promise<AgentSession[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return (
+        (await callBackend<AgentSession[] | null>('AgentService.ListSessions', filter, [filter])) ?? []
+      );
+    }
+    const cat = filter.category && filter.category !== 'all' ? filter.category : '';
+    const q = (filter.query ?? '').trim().toLowerCase();
+    return standalone.agentSessions
+      .filter((s) => {
+        if (filter.onlyArchived && !s.archived) return false;
+        if (!filter.onlyArchived && !filter.includeArchived && s.archived) return false;
+        if (cat && s.category !== cat) return false;
+        if (q) {
+          const msgs = standalone.agentMessages.get(s.id) ?? [];
+          const hitTitle = s.title.toLowerCase().includes(q);
+          const hitBody = msgs.some((m) => m.plainText.toLowerCase().includes(q));
+          if (!hitTitle && !hitBody) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt));
+  },
+
+  async createSession(input: {
+    title: string;
+    category?: AgentSessionCategory;
+    hostIds?: string[];
+  }): Promise<AgentSession> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<AgentSession>('AgentService.CreateSession', input, [input]);
+    }
+    const now = new Date().toISOString();
+    const sess: AgentSession = {
+      id: `sess-${Date.now().toString(36)}`,
+      title: scrubStandalone(input.title || 'New Agent Session'),
+      category: input.category ?? 'manual',
+      pinned: false,
+      archived: false,
+      unread: false,
+      hostIds: input.hostIds ?? [],
+      messageCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    standalone.agentSessions = [sess, ...standalone.agentSessions];
+    standalone.agentMessages.set(sess.id, []);
+    emitStandalone('agent:session', { action: 'created', session: sess });
+    return sess;
+  },
+
+  async getSession(sessionId: string): Promise<AgentSessionDetail> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<AgentSessionDetail>('AgentService.GetSession', { sessionId }, [sessionId]);
+    }
+    const sess = standalone.agentSessions.find((s) => s.id === sessionId);
+    if (!sess) throw new Error(`Session not found: ${sessionId}`);
+    const msgs = standalone.agentMessages.get(sessionId) ?? [];
+    return {
+      session: { ...sess, messageCount: msgs.length },
+      messages: msgs.map((m) => ({ ...m, parts: [...m.parts] })),
+    };
+  },
+
+  async updateSession(input: {
+    sessionId: string;
+    title?: string;
+    pinned?: boolean;
+    archived?: boolean;
+    unread?: boolean;
+  }): Promise<AgentSession> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<AgentSession>('AgentService.UpdateSession', input, [input]);
+    }
+    const idx = standalone.agentSessions.findIndex((s) => s.id === input.sessionId);
+    if (idx < 0) throw new Error(`Session not found: ${input.sessionId}`);
+    const cur = standalone.agentSessions[idx];
+    const next: AgentSession = {
+      ...cur,
+      title: input.title !== undefined ? scrubStandalone(input.title) : cur.title,
+      pinned: input.pinned !== undefined ? input.pinned : cur.pinned,
+      archived: input.archived !== undefined ? input.archived : cur.archived,
+      unread: input.unread !== undefined ? input.unread : cur.unread,
+      updatedAt: new Date().toISOString(),
+    };
+    standalone.agentSessions[idx] = next;
+    emitStandalone('agent:session', { action: 'updated', session: next });
+    return next;
+  },
+
+  async deleteSession(sessionId: string): Promise<void> {
+    if (detectRuntimeMode() !== 'standalone') {
+      await callBackend('AgentService.DeleteSession', { sessionId }, [sessionId]);
+      return;
+    }
+    standalone.agentSessions = standalone.agentSessions.filter((s) => s.id !== sessionId);
+    standalone.agentMessages.delete(sessionId);
+    emitStandalone('agent:session', { action: 'deleted', sessionId });
+  },
+
+  async forkSession(sessionId: string, messageId: string, newTitle = ''): Promise<AgentSessionDetail> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<AgentSessionDetail>(
+        'AgentService.ForkSession',
+        { sessionId, messageId, newTitle },
+        [sessionId, messageId, newTitle],
+      );
+    }
+    const src = await AgentApi.getSession(sessionId);
+    const idx = src.messages.findIndex((m) => m.id === messageId);
+    const sliced = idx >= 0 ? src.messages.slice(0, idx + 1) : src.messages;
+    const now = new Date().toISOString();
+    const forked: AgentSession = {
+      ...src.session,
+      id: `sess-fork-${Date.now().toString(36)}`,
+      title: newTitle || `${src.session.title} (Fork)`,
+      parentSessionId: src.session.id,
+      forkMessageId: messageId,
+      pinned: false,
+      messageCount: sliced.length,
+      createdAt: now,
+      updatedAt: now,
+    };
+    standalone.agentSessions = [forked, ...standalone.agentSessions];
+    standalone.agentMessages.set(
+      forked.id,
+      sliced.map((m, i) => ({ ...m, id: `msg-fork-${i}-${Date.now()}`, sessionId: forked.id })),
+    );
+    emitStandalone('agent:session', { action: 'forked', session: forked });
+    return AgentApi.getSession(forked.id);
+  },
+
+  async compactSession(sessionId: string): Promise<AgentSessionDetail> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<AgentSessionDetail>('AgentService.CompactSession', { sessionId }, [sessionId]);
+    }
+    const detail = await AgentApi.getSession(sessionId);
+    const msgs = detail.messages;
+    const kept = msgs.slice(-4);
+    const summary = `Compacted ${Math.max(0, msgs.length - kept.length)} older messages.`;
+    const idx = standalone.agentSessions.findIndex((s) => s.id === sessionId);
+    if (idx >= 0) {
+      standalone.agentSessions[idx] = {
+        ...standalone.agentSessions[idx],
+        compactedSummary: summary,
+        messageCount: kept.length,
+      };
+    }
+    standalone.agentMessages.set(sessionId, kept);
+    return AgentApi.getSession(sessionId);
+  },
+
+  async exportSession(sessionId: string, format: 'md' | 'json'): Promise<AgentExportResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<AgentExportResult>('AgentService.ExportSession', { sessionId, format }, [
+        sessionId,
+        format,
+      ]);
+    }
+    const detail = await AgentApi.getSession(sessionId);
+    if (format === 'json') {
+      return {
+        sessionId,
+        format: 'json',
+        filename: `routehelm-session-${sessionId}.json`,
+        content: scrubStandalone(JSON.stringify(detail, null, 2)),
+      };
+    }
+    const lines = [`# ${detail.session.title}`, '', `- Category: ${detail.session.category}`, ''];
+    for (const m of detail.messages) {
+      lines.push(`## ${m.role.toUpperCase()}`, '', scrubStandalone(m.plainText), '');
+    }
+    return {
+      sessionId,
+      format: 'md',
+      filename: `routehelm-session-${sessionId}.md`,
+      content: scrubStandalone(lines.join('\n')),
+    };
+  },
+
+  async markSessionRead(sessionId: string): Promise<void> {
+    if (detectRuntimeMode() !== 'standalone') {
+      await callBackend('AgentService.MarkSessionRead', { sessionId }, [sessionId]);
+      return;
+    }
+    const s = standalone.agentSessions.find((item) => item.id === sessionId);
+    if (s) s.unread = false;
+  },
+
+  async unreadCronCount(): Promise<number> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<number>('AgentService.UnreadCronCount', {}, []);
+    }
+    return standalone.agentSessions.filter((s) => s.category === 'cron_report' && s.unread && !s.archived).length;
+  },
+
+  async listPendingHitl(): Promise<AgentHITLState[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return (await callBackend<AgentHITLState[] | null>('AgentService.ListPendingHITL', {}, [])) ?? [];
+    }
+    return Array.from(standalone.agentHitl.values()).filter((h) => h.status === 'pending');
+  },
+
+  async sendMessage(input: SendMessageInput): Promise<SendMessageAck> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<SendMessageAck>('AgentService.SendMessage', input, [input]);
+    }
+    const prompt = scrubStandalone(input.prompt.trim());
+    const hostIds = Array.from(
+      new Set([
+        ...(input.hostIds ?? []),
+        ...(input.contextRefs ?? []).map((r) => r.hostId).filter((v): v is string => Boolean(v)),
+      ]),
+    );
+    let sessId = input.sessionId ?? '';
+    if (!sessId) {
+      const created = await AgentApi.createSession({
+        title: prompt.slice(0, 42) || 'Agent Session',
+        category: input.category ?? (hostIds.length > 1 ? 'multihost' : 'manual'),
+        hostIds,
+      });
+      sessId = created.id;
+    }
+
+    const existing = standalone.agentMessages.get(sessId) ?? [];
+    const retryTargetIdx = input.retryFromMessageId
+      ? existing.findIndex((m) => m.id === input.retryFromMessageId && m.role === 'assistant')
+      : -1;
+    const userMsg: UIMessage = {
+      id: `msg-u-${Date.now().toString(36)}`,
+      sessionId: sessId,
+      seq: existing.length + 1,
+      role: 'user',
+      parts: [{ type: 'text', text: prompt }],
+      plainText: prompt,
+      contextRefs: input.contextRefs,
+      createdAt: new Date().toISOString(),
+    };
+    const runId = `run-${Date.now().toString(36)}`;
+    const assistantId =
+      retryTargetIdx >= 0 ? existing[retryTargetIdx].id : `msg-a-${Date.now().toString(36)}`;
+    const modelId = input.modelId || standalone.settings.agent.routing.primary;
+    const providerId = input.providerId || standalone.settings.agent.routing.primary;
+
+    const assistantParts: UIMessagePart[] = [
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-read-1',
+        toolName: 'vps.facts.read',
+        args: { hostId: hostIds[0] || 'jp-tokyo-01' },
+        status: 'ok',
+        durationMs: 210,
+        readOnly: true,
+      },
+      {
+        type: 'tool-result',
+        toolCallId: 'tc-read-1',
+        toolName: 'vps.facts.read',
+        result: { hostId: hostIds[0] || 'jp-tokyo-01', rttMs: 38, zeroWrite: true },
+        durationMs: 210,
+        readOnly: true,
+      },
+    ];
+
+    const lower = prompt.toLowerCase();
+    const wantsMutate =
+      lower.includes('restart') ||
+      lower.includes('sing-box') ||
+      lower.includes('canary') ||
+      lower.includes('重启') ||
+      hostIds.length > 1;
+
+    if (wantsMutate) {
+      const targets = hostIds.length > 0 ? hostIds : ['jp-tokyo-01'];
+      const matrix: MultiHostHostStatus[] = targets.map((hid) => ({
+        hostId: hid,
+        hostName: standalone.hosts.find((h) => h.id === hid)?.name ?? hid,
+        status: 'pending',
+        exitCode: 0,
+        durationMs: 0,
+      }));
+      const approvalId = `hitl-${Date.now().toString(36)}`;
+      const kind = targets.length > 1 ? 'workflow_multihost' : 'ssh_exec';
+      const cmd = 'systemctl restart sing-box';
+      const hitlState: AgentHITLState = {
+        approvalId,
+        runId,
+        sessionId: sessId,
+        kind,
+        status: 'pending',
+        summary: `${kind === 'workflow_multihost' ? 'Multi-host canary' : 'SSH exec'}: ${cmd}`,
+        command: cmd,
+        hostIds: targets,
+        mode: targets.length > 1 ? 'canary' : 'serial',
+        failPolicy: 'stop_on_error',
+        matrix,
+      };
+      standalone.agentHitl.set(approvalId, hitlState);
+      assistantParts.push({
+        type: 'approval-request',
+        approvalId,
+        approvalKind: kind,
+        summary: hitlState.summary,
+        risk: 'high',
+        approvalStatus: 'pending',
+        command: cmd,
+        hostIds: targets,
+        mode: hitlState.mode,
+        failPolicy: hitlState.failPolicy,
+        matrix,
+      });
+    } else {
+      assistantParts.push({
+        type: 'text',
+        text: `Analyzed ${hostIds.length || 1} host context(s) safely in read-only mode.`,
+      });
+    }
+
+    const assistantMsg: UIMessage = {
+      id: assistantId,
+      sessionId: sessId,
+      seq: retryTargetIdx >= 0 ? existing[retryTargetIdx].seq : existing.length + 2,
+      role: 'assistant',
+      parts: assistantParts,
+      plainText: assistantParts.find((p) => p.type === 'text')?.text ?? 'Awaiting HITL confirmation.',
+      providerId,
+      modelId,
+      latencyMs: 320,
+      createdAt: new Date().toISOString(),
+    };
+
+    if (retryTargetIdx >= 0) {
+      const nextList = [...existing];
+      nextList[retryTargetIdx] = assistantMsg;
+      standalone.agentMessages.set(sessId, nextList);
+    } else {
+      standalone.agentMessages.set(sessId, [...existing, userMsg, assistantMsg]);
+    }
+    const sessObj = standalone.agentSessions.find((s) => s.id === sessId);
+    if (sessObj) {
+      sessObj.messageCount = (standalone.agentMessages.get(sessId) ?? []).length;
+      sessObj.updatedAt = new Date().toISOString();
+    }
+
+    standalone.activeRuns.add(runId);
+    setTimeout(() => {
+      standalone.activeRuns.delete(runId);
+      for (const p of assistantParts) {
+        emitStandalone('agent:stream', {
+          sessionId: sessId,
+          runId,
+          messageId: assistantId,
+          eventType: 'part',
+          part: p,
+        });
+      }
+      emitStandalone('agent:stream', {
+        sessionId: sessId,
+        runId,
+        messageId: assistantId,
+        eventType: 'finish',
+        providerId,
+        modelId,
+        latencyMs: 320,
+      });
+    }, 10);
+
+    return { sessionId: sessId, runId, messageId: userMsg.id };
+  },
+
+  async stopRun(runId: string): Promise<void> {
+    if (detectRuntimeMode() !== 'standalone') {
+      await callBackend('AgentService.StopRun', { runId }, [runId]);
+      return;
+    }
+    standalone.activeRuns.delete(runId);
+  },
+
+  async approveHitl(
+    approvalId: string,
+    editedCommand = '',
+    mode: MultiHostExecMode | '' = '',
+    failPolicy: MultiHostFailPolicy | '' = '',
+  ): Promise<AgentHITLState> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<AgentHITLState>(
+        'AgentService.ApproveHITL',
+        { approvalId, editedCommand, mode, failPolicy },
+        [approvalId, editedCommand, mode, failPolicy],
+      );
+    }
+    const cur = standalone.agentHitl.get(approvalId);
+    if (!cur) throw new Error(`HITL approval not found: ${approvalId}`);
+    if (editedCommand && !editedCommand.trim()) {
+      throw new Error('Command cannot be empty');
+    }
+    const nextMatrix = (cur.matrix ?? []).map((row, idx) => {
+      if (cur.mode === 'canary' && !cur.canaryPending && (cur.matrix?.length ?? 0) > 1) {
+        return idx === 0
+          ? { ...row, status: 'pass' as const, exitCode: 0, durationMs: 140, logExcerpt: 'sing-box check passed' }
+          : { ...row, status: 'waiting_confirm' as const };
+      }
+      return { ...row, status: 'pass' as const, exitCode: 0, durationMs: 140, logExcerpt: 'ok' };
+    });
+    const canaryPending =
+      cur.mode === 'canary' && !cur.canaryPending && (cur.matrix?.length ?? 0) > 1;
+    const next: AgentHITLState = {
+      ...cur,
+      editedCommand: editedCommand.trim() || cur.editedCommand,
+      mode: mode || cur.mode,
+      failPolicy: failPolicy || cur.failPolicy,
+      status: canaryPending ? 'pending' : 'completed',
+      canaryPending,
+      matrix: nextMatrix,
+    };
+    standalone.agentHitl.set(approvalId, next);
+    syncStandaloneApprovalPart(cur.sessionId, next);
+    emitStandalone('agent:hitl', next);
+    return next;
+  },
+
+  async rejectHitl(approvalId: string, reason = 'rejected'): Promise<AgentHITLState> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<AgentHITLState>('AgentService.RejectHITL', { approvalId, reason }, [
+        approvalId,
+        reason,
+      ]);
+    }
+    const cur = standalone.agentHitl.get(approvalId);
+    if (!cur) throw new Error(`HITL approval not found: ${approvalId}`);
+    const next: AgentHITLState = { ...cur, status: 'rejected' };
+    standalone.agentHitl.set(approvalId, next);
+    syncStandaloneApprovalPart(cur.sessionId, next);
+    emitStandalone('agent:hitl', next);
+    return next;
+  },
+
+  async retryMultiHost(approvalId: string, hostId: string): Promise<AgentHITLState> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<AgentHITLState>(
+        'AgentService.RetryMultiHost',
+        { approvalId, hostId },
+        [approvalId, hostId],
+      );
+    }
+    const cur = standalone.agentHitl.get(approvalId);
+    if (!cur) throw new Error(`HITL approval not found: ${approvalId}`);
+    const nextMatrix = (cur.matrix ?? []).map((row) =>
+      row.hostId === hostId ? { ...row, status: 'pass' as const, exitCode: 0, error: '' } : row,
+    );
+    const next: AgentHITLState = { ...cur, matrix: nextMatrix };
+    standalone.agentHitl.set(approvalId, next);
+    syncStandaloneApprovalPart(cur.sessionId, next);
+    emitStandalone('agent:hitl', next);
+    return next;
   },
 };

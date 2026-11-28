@@ -8,6 +8,10 @@ import type { Events } from "@wailsio/runtime";
 declare module "@wailsio/runtime" {
     namespace Events {
         interface CustomEvents {
+            "agent:hitl": any;
+            "agent:providers": any;
+            "agent:session": any;
+            "agent:stream": any;
             "i18n:updated": any;
             "logs:entry": any;
             "probe:updated": any;

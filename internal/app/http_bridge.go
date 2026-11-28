@@ -16,6 +16,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"routehelm/internal/agent"
 	"routehelm/internal/config"
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
@@ -131,7 +132,8 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 		}
 		defer conn.CloseNow()
 
-		ctx := r.Context()
+		wsCtx, wsCancel := context.WithCancel(r.Context())
+		defer wsCancel()
 		if r.URL.Query().Get("scrollback") == "1" {
 			if sb, hid, seq, sberr := deps.SSH.GetScrollbackWithSeq(sessionID); sberr == nil && sb != "" {
 				payload, _ := json.Marshal(ssh.StreamChunk{
@@ -141,13 +143,14 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 					Data:      sb,
 					Seq:       seq,
 				})
-				_ = conn.Write(ctx, websocket.MessageText, payload)
+				_ = conn.Write(wsCtx, websocket.MessageText, payload)
 			}
 		}
 
 		go func() {
+			defer wsCancel()
 			for {
-				_, raw, rerr := conn.Read(ctx)
+				_, raw, rerr := conn.Read(wsCtx)
 				if rerr != nil {
 					return
 				}
@@ -171,7 +174,7 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 
 		for {
 			select {
-			case <-ctx.Done():
+			case <-wsCtx.Done():
 				return
 			case chunk, ok := <-ch:
 				if !ok {
@@ -179,7 +182,7 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 					return
 				}
 				payload, _ := json.Marshal(chunk)
-				if werr := conn.Write(ctx, websocket.MessageText, payload); werr != nil {
+				if werr := conn.Write(wsCtx, websocket.MessageText, payload); werr != nil {
 					return
 				}
 			}
@@ -794,6 +797,154 @@ func dispatchRPC(deps *Deps, name string, raw []byte) (any, int, *rpcError) {
 		err := deps.SFTPSvc.Rename(in.HostID, in.OldPath, in.NewPath)
 		return wrapRes(map[string]bool{"ok": err == nil}, err)
 
+	// AgentService
+	case "AgentService.ProbeMagpie":
+		return deps.AgentSvc.ProbeMagpie(), http.StatusOK, nil
+	case "AgentService.SyncModelsDev":
+		return deps.AgentSvc.SyncModelsDev(), http.StatusOK, nil
+	case "AgentService.ListCatalogProviders":
+		return deps.AgentSvc.ListCatalogProviders(), http.StatusOK, nil
+	case "AgentService.SearchModels":
+		var in struct {
+			Query      string `json:"query"`
+			ProviderID string `json:"providerId"`
+		}
+		_ = json.Unmarshal([]byte(trimmed), &in)
+		return deps.AgentSvc.SearchModels(in.Query, in.ProviderID), http.StatusOK, nil
+	case "AgentService.ListCapabilities":
+		return deps.AgentSvc.ListCapabilities(), http.StatusOK, nil
+	case "AgentService.ListSkills":
+		return deps.AgentSvc.ListSkills(), http.StatusOK, nil
+	case "AgentService.ListSessions":
+		var in agent.SessionFilter
+		_ = json.Unmarshal([]byte(trimmed), &in)
+		res, err := deps.AgentSvc.ListSessions(in)
+		return wrapRes(res, err)
+	case "AgentService.CreateSession":
+		var in agent.CreateSessionInput
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.AgentSvc.CreateSession(in)
+		return wrapRes(res, err)
+	case "AgentService.GetSession":
+		var in struct {
+			SessionID string `json:"sessionId"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.AgentSvc.GetSession(in.SessionID)
+		return wrapRes(res, err)
+	case "AgentService.UpdateSession":
+		var in agent.UpdateSessionInput
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.AgentSvc.UpdateSession(in)
+		return wrapRes(res, err)
+	case "AgentService.DeleteSession":
+		var in struct {
+			SessionID string `json:"sessionId"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		err := deps.AgentSvc.DeleteSession(in.SessionID)
+		return wrapRes(map[string]bool{"ok": err == nil}, err)
+	case "AgentService.ForkSession":
+		var in struct {
+			SessionID string `json:"sessionId"`
+			MessageID string `json:"messageId"`
+			NewTitle  string `json:"newTitle"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.AgentSvc.ForkSession(in.SessionID, in.MessageID, in.NewTitle)
+		return wrapRes(res, err)
+	case "AgentService.CompactSession":
+		var in struct {
+			SessionID string `json:"sessionId"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.AgentSvc.CompactSession(in.SessionID)
+		return wrapRes(res, err)
+	case "AgentService.ExportSession":
+		var in struct {
+			SessionID string `json:"sessionId"`
+			Format    string `json:"format"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.AgentSvc.ExportSession(in.SessionID, in.Format)
+		return wrapRes(res, err)
+	case "AgentService.MarkSessionRead":
+		var in struct {
+			SessionID string `json:"sessionId"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		err := deps.AgentSvc.MarkSessionRead(in.SessionID)
+		return wrapRes(map[string]bool{"ok": err == nil}, err)
+	case "AgentService.UnreadCronCount":
+		return deps.AgentSvc.UnreadCronCount(), http.StatusOK, nil
+	case "AgentService.ListPendingHITL":
+		res, err := deps.AgentSvc.ListPendingHITL()
+		return wrapRes(res, err)
+	case "AgentService.SendMessage":
+		var in agent.SendMessageInput
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.AgentSvc.SendMessage(in)
+		return wrapRes(res, err)
+	case "AgentService.StopRun":
+		var in struct {
+			RunID string `json:"runId"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		err := deps.AgentSvc.StopRun(in.RunID)
+		return wrapRes(map[string]bool{"ok": err == nil}, err)
+	case "AgentService.ApproveHITL":
+		var in struct {
+			ApprovalID    string `json:"approvalId"`
+			EditedCommand string `json:"editedCommand"`
+			Mode          string `json:"mode"`
+			FailPolicy    string `json:"failPolicy"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.AgentSvc.ApproveHITL(in.ApprovalID, in.EditedCommand, in.Mode, in.FailPolicy)
+		return wrapRes(res, err)
+	case "AgentService.RejectHITL":
+		var in struct {
+			ApprovalID string `json:"approvalId"`
+			Reason     string `json:"reason"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.AgentSvc.RejectHITL(in.ApprovalID, in.Reason)
+		return wrapRes(res, err)
+	case "AgentService.RetryMultiHost":
+		var in struct {
+			ApprovalID string `json:"approvalId"`
+			HostID     string `json:"hostId"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.AgentSvc.RetryMultiHost(in.ApprovalID, in.HostID)
+		return wrapRes(res, err)
+
 	default:
 		return nil, http.StatusNotFound, &rpcError{Code: "unknown_method", Message: "unknown rpc method: " + name}
 	}
@@ -807,7 +958,7 @@ func wrapRes(res any, err error) (any, int, *rpcError) {
 	if errors.As(err, &ve) {
 		return nil, http.StatusBadRequest, &rpcError{Code: ve.Code, Message: ve.Error(), Details: ve}
 	}
-	if errors.Is(err, ErrInvalidHost) || errors.Is(err, ssh.ErrInvalidPath) {
+	if errors.Is(err, ErrInvalidHost) || errors.Is(err, ssh.ErrInvalidPath) || errors.Is(err, agent.ErrInvalidInput) || errors.Is(err, agent.ErrInvalidProvider) {
 		return nil, http.StatusBadRequest, &rpcError{Code: "invalid_request", Message: err.Error()}
 	}
 	if errors.Is(err, ErrDuplicateHost) {
@@ -816,7 +967,7 @@ func wrapRes(res any, err error) (any, int, *rpcError) {
 	if errors.Is(err, ssh.ErrAuthFailed) {
 		return nil, http.StatusUnauthorized, &rpcError{Code: "ssh_auth_failed", Message: err.Error()}
 	}
-	if errors.Is(err, os.ErrPermission) {
+	if errors.Is(err, os.ErrPermission) || errors.Is(err, agent.ErrCapabilityDisabled) || errors.Is(err, agent.ErrManualOnlySetting) {
 		return nil, http.StatusForbidden, &rpcError{Code: "permission_denied", Message: err.Error()}
 	}
 	if errors.Is(err, config.ErrInvalidToken) {
@@ -825,7 +976,8 @@ func wrapRes(res any, err error) (any, int, *rpcError) {
 	if errors.Is(err, config.ErrNothingUndo) {
 		return nil, http.StatusBadRequest, &rpcError{Code: "nothing_to_undo", Message: err.Error()}
 	}
-	if errors.Is(err, vault.ErrCredentialNotFound) || errors.Is(err, store.ErrHostNotFound) || errors.Is(err, ssh.ErrSessionNotFound) {
+	if errors.Is(err, vault.ErrCredentialNotFound) || errors.Is(err, store.ErrHostNotFound) || errors.Is(err, ssh.ErrSessionNotFound) ||
+		errors.Is(err, agent.ErrSessionNotFound) || errors.Is(err, agent.ErrApprovalNotFound) || errors.Is(err, agent.ErrRunNotFound) {
 		return nil, http.StatusNotFound, &rpcError{Code: "not_found", Message: err.Error()}
 	}
 	return nil, http.StatusInternalServerError, &rpcError{Code: "internal_error", Message: err.Error()}

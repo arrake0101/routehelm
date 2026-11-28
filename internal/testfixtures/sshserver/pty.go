@@ -123,7 +123,19 @@ func (s *Server) handleSessionChannel(rt *profileRuntime, ch gossh.Channel, reqs
 	wg.Wait()
 }
 
-func runShellLoop(rt *profileRuntime, st *ptyState, ch gossh.Channel, hasPTY bool) {
+type syncChannel struct {
+	gossh.Channel
+	writeMu sync.Mutex
+}
+
+func (s *syncChannel) Write(p []byte) (int, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.Channel.Write(p)
+}
+
+func runShellLoop(rt *profileRuntime, st *ptyState, rawCh gossh.Channel, hasPTY bool) {
+	ch := &syncChannel{Channel: rawCh}
 	writePrompt := func() {
 		st.mu.Lock()
 		cwd := st.cwd

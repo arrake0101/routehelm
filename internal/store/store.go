@@ -226,7 +226,90 @@ CREATE TABLE IF NOT EXISTS host_workflow_runs (
 	finished_at TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_host_wf_runs_host_created ON host_workflow_runs(host_id, created_at DESC);`,
+	CREATE INDEX IF NOT EXISTS idx_host_wf_runs_host_created ON host_workflow_runs(host_id, created_at DESC);`,
+	},
+	{
+		version: 3,
+		sql: `
+CREATE TABLE IF NOT EXISTS chat_sessions (
+	id TEXT PRIMARY KEY,
+	title TEXT NOT NULL,
+	category TEXT NOT NULL DEFAULT 'manual',
+	pinned INTEGER NOT NULL DEFAULT 0,
+	archived INTEGER NOT NULL DEFAULT 0,
+	unread INTEGER NOT NULL DEFAULT 0,
+	parent_session_id TEXT NOT NULL DEFAULT '',
+	fork_message_id TEXT NOT NULL DEFAULT '',
+	host_ids_json TEXT NOT NULL DEFAULT '[]',
+	workflow_id TEXT NOT NULL DEFAULT '',
+	workflow_run_id TEXT NOT NULL DEFAULT '',
+	workflow_node_id TEXT NOT NULL DEFAULT '',
+	provider_id TEXT NOT NULL DEFAULT '',
+	model_id TEXT NOT NULL DEFAULT '',
+	compacted_summary TEXT NOT NULL DEFAULT '',
+	compacted_before_seq INTEGER NOT NULL DEFAULT 0,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_list ON chat_sessions(archived, pinned DESC, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_cat_unread ON chat_sessions(category, unread);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+	id TEXT PRIMARY KEY,
+	session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+	seq INTEGER NOT NULL,
+	role TEXT NOT NULL,
+	parts_json TEXT NOT NULL DEFAULT '[]',
+	plain_text TEXT NOT NULL DEFAULT '',
+	context_refs_json TEXT NOT NULL DEFAULT '[]',
+	provider_id TEXT NOT NULL DEFAULT '',
+	model_id TEXT NOT NULL DEFAULT '',
+	latency_ms INTEGER NOT NULL DEFAULT 0,
+	token_usage_json TEXT NOT NULL DEFAULT '{}',
+	compacted INTEGER NOT NULL DEFAULT 0,
+	created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_messages_session_seq ON chat_messages(session_id, seq);
+
+CREATE TABLE IF NOT EXISTS agent_runs (
+	id TEXT PRIMARY KEY,
+	session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+	trigger_source TEXT NOT NULL DEFAULT 'manual',
+	status TEXT NOT NULL DEFAULT 'running',
+	provider_id TEXT NOT NULL DEFAULT '',
+	model_id TEXT NOT NULL DEFAULT '',
+	host_ids_json TEXT NOT NULL DEFAULT '[]',
+	workflow_run_id TEXT NOT NULL DEFAULT '',
+	error_text TEXT NOT NULL DEFAULT '',
+	started_at TEXT NOT NULL,
+	finished_at TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_runs_session ON agent_runs(session_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_runs_status ON agent_runs(status);
+
+CREATE TABLE IF NOT EXISTS agent_hitl_requests (
+	id TEXT PRIMARY KEY,
+	run_id TEXT NOT NULL DEFAULT '',
+	session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+	kind TEXT NOT NULL,
+	status TEXT NOT NULL DEFAULT 'pending',
+	summary TEXT NOT NULL DEFAULT '',
+	payload_json TEXT NOT NULL DEFAULT '{}',
+	result_json TEXT NOT NULL DEFAULT '{}',
+	expires_at TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	resolved_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_agent_hitl_status ON agent_hitl_requests(status, created_at DESC);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS chat_messages_fts USING fts5(
+	session_id UNINDEXED,
+	message_id UNINDEXED,
+	title,
+	plain_text,
+	tokenize='unicode61'
+);`,
 	},
 }
 

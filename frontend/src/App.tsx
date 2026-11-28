@@ -1,7 +1,9 @@
+import { XIcon } from 'lucide-react';
 import type * as React from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { TooltipProvider } from '@/components/ui';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Button, TooltipProvider } from '@/components/ui';
 import {
+  AgentApi,
   I18nApi,
   LogsApi,
   SettingsApi,
@@ -16,20 +18,20 @@ import {
 import { resolveEffectiveLocale, translate, type LocaleInfo } from '@/lib/i18n';
 import { defaultSettings, type HITLApprovalCard, type Settings } from '@/lib/settings-schema';
 import { applyThemeState, resolveEffectiveMode } from '@/lib/theme';
+import { AgentDrawer } from '@/features/agent/AgentDrawer';
 import { HostWorkbench, type HostTabId } from '@/features/host/HostWorkbench';
 import {
   handleSshDataFromWsOrEvent,
   updateAllTerminalsTheme,
 } from '@/features/host/sshSessionPool';
+import { HitlDiffModal } from '@/features/settings/HitlDiffModal';
 import { SettingsWorkspace, type SettingsTabId } from '@/features/settings/SettingsWorkspace';
 import { CommandPalette } from '@/features/shell/CommandPalette';
 import { LiveLogBar } from '@/features/shell/LiveLogBar';
 import { NavRail, type ActiveRoute } from '@/features/shell/NavRail';
-import {
-  AgentDrawerShell,
-  WorkflowHubPlaceholder,
-} from '@/features/shell/ShellPlaceholders';
+import { WorkflowHubPlaceholder } from '@/features/shell/ShellPlaceholders';
 import { Titlebar } from '@/features/shell/Titlebar';
+import type { AgentContextSeed } from '@/lib/agent-types';
 
 export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } = {}): React.ReactElement {
   const [savedSettings, setSavedSettings] = useState<Settings>(() => defaultSettings());
@@ -37,6 +39,9 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const [dirtyPreview, setDirtyPreview] = useState(false);
   const [catalogVersion, setCatalogVersion] = useState(0);
   const [pendingHitlCard, setPendingHitlCard] = useState<HITLApprovalCard | null>(null);
+  const pendingHitlCardRef = useRef<HITLApprovalCard | null>(null);
+  pendingHitlCardRef.current = pendingHitlCard;
+  const [hitlError, setHitlError] = useState('');
   const [activeRoute, setActiveRoute] = useState<ActiveRoute>(initialRoute);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('appearance');
   const [selectedHostId, setSelectedHostId] = useState('');
@@ -49,7 +54,8 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const [logExpanded, setLogExpanded] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
-  const [agentPromptSeed, setAgentPromptSeed] = useState('');
+  const [agentSeed, setAgentSeed] = useState<AgentContextSeed | null>(null);
+  const [unreadCronCount, setUnreadCronCount] = useState(0);
   const [locales, setLocales] = useState<LocaleInfo[]>([
     { code: 'zh-CN', name: '简体中文', builtIn: true, coverage: 100, valid: true },
     { code: 'en-US', name: 'English', builtIn: true, coverage: 100, valid: true },
@@ -113,11 +119,12 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     let active = true;
     void (async () => {
       try {
-        const [s, locs, creds, recentLogs] = await Promise.all([
+        const [s, locs, creds, recentLogs, unread] = await Promise.all([
           SettingsApi.get(),
           I18nApi.listLocales(),
           VaultApi.list(),
           LogsApi.list('all', '', 100),
+          AgentApi.unreadCronCount().catch(() => 0),
         ]);
         if (!active) return;
         setSavedSettings(s);
@@ -128,6 +135,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         setLocales(locs);
         setCredentials(creds);
         setLogs(recentLogs);
+        setUnreadCronCount(unread);
       } catch {
         // fallback defaults already hydrated
       }
@@ -141,9 +149,17 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         setSavedSettings(next);
         setSettings(next);
         setDirtyPreview(false);
+        setHitlError('');
         setPendingHitlCard(null);
       } else if (ev === 'settings:hitl_required' && data) {
-        setPendingHitlCard(data as HITLApprovalCard);
+        const incoming = data as HITLApprovalCard;
+        const incomingTokenValid = Boolean(incoming.token && incoming.token !== '[REDACTED_SECRET]');
+        const cur = pendingHitlCardRef.current;
+        if (!incomingTokenValid && cur?.token && cur.token !== '[REDACTED_SECRET]') {
+          return;
+        }
+        setHitlError('');
+        setPendingHitlCard(incoming);
       } else if (ev === 'vault:updated') {
         void refreshVault();
       } else if (ev === 'i18n:updated' && Array.isArray(data)) {
@@ -156,6 +172,8 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         setHostsRefreshTick((v) => v + 1);
       } else if (ev === 'vps:updated' || ev === 'probe:updated') {
         setHostsRefreshTick((v) => v + 1);
+      } else if (ev === 'agent:session') {
+        void AgentApi.unreadCronCount().then(setUnreadCronCount).catch(() => {});
       }
     });
 
@@ -265,6 +283,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
             agentDrawerOpen={agentOpen}
             effectiveMode={effectiveMode}
             locale={effectiveLocale}
+            hasAgentUnread={unreadCronCount > 0}
             activeSessions={activeSessions.map((s) => ({
               sessionId: s.sessionId,
               hostId: s.hostId,
@@ -283,6 +302,22 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           />
 
           <div className="rh-main-col">
+            {hitlError && !pendingHitlCard && (
+              <div className="px-3 pt-2">
+                <Alert variant="danger" data-testid="app-hitl-error">
+                  <span>{hitlError}</span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label={translate(effectiveLocale, 'core.agent.drawer.close')}
+                    data-testid="app-hitl-error-dismiss"
+                    onClick={() => setHitlError('')}
+                  >
+                    <XIcon className="h-3.5 w-3.5" />
+                  </Button>
+                </Alert>
+              </div>
+            )}
             <div className="rh-workspace">
               {activeRoute === 'hosts' && (
                 <HostWorkbench
@@ -305,11 +340,21 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                     setSettingsTab('vault');
                   }}
                   onRunWorkflow={(hostIds) => {
-                    setAgentPromptSeed(`Target hosts for audit workflow: ${hostIds.join(', ')}`);
+                    setAgentSeed({
+                      nonce: Date.now(),
+                      hostIds,
+                      contextRefs: [],
+                      prompt: `Target hosts for audit workflow: ${hostIds.join(', ')}`,
+                    });
                     setActiveRoute('workflows');
                   }}
-                  onAskAgent={({ prompt }) => {
-                    setAgentPromptSeed(prompt);
+                  onAskAgent={({ hostIds, prompt }) => {
+                    setAgentSeed({
+                      nonce: Date.now(),
+                      hostIds,
+                      contextRefs: [],
+                      prompt,
+                    });
                     setAgentOpen(true);
                   }}
                 />
@@ -326,6 +371,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                   savedSettings={savedSettings}
                   dirtyPreview={dirtyPreview}
                   externalHitlCard={pendingHitlCard}
+                  hitlManagedByParent={true}
                   activeTab={settingsTab}
                   effectiveLocale={effectiveLocale}
                   locales={locales}
@@ -341,17 +387,43 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                       setDirtyPreview(false);
                     }
                   }}
-                  onClearExternalHitlCard={() => setPendingHitlCard(null)}
+                  onRequestHitlCard={(card) => {
+                    setHitlError('');
+                    setPendingHitlCard(card);
+                  }}
+                  onClearExternalHitlCard={() => {
+                    setHitlError('');
+                    setPendingHitlCard(null);
+                  }}
                   onRefreshVault={() => void refreshVault()}
                   onLocalesReloaded={setLocales}
                 />
               )}
 
-              <AgentDrawerShell
+              <AgentDrawer
                 open={agentOpen}
                 settings={settings}
-                promptSeed={agentPromptSeed}
+                locale={effectiveLocale}
+                contextSeed={agentSeed}
                 onClose={() => setAgentOpen(false)}
+                onUnreadCronChange={setUnreadCronCount}
+                onSettingsHitlRequired={(card) => {
+                  setHitlError('');
+                  setPendingHitlCard(card);
+                }}
+                onOpenAgentSettings={() => {
+                  setActiveRoute('settings');
+                  setSettingsTab('agent');
+                }}
+                onJumpToHost={(hostId) => {
+                  setActiveRoute('hosts');
+                  setSelectedHostId(hostId);
+                  return true;
+                }}
+                onJumpToWorkflow={() => {
+                  setActiveRoute('workflows');
+                  return true;
+                }}
               />
             </div>
 
@@ -361,7 +433,19 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
               locale={effectiveLocale}
               onToggleExpanded={() => setLogExpanded((v) => !v)}
               onAskAgent={(summary) => {
-                setAgentPromptSeed(`Diagnose log entry:\n${summary}`);
+                setAgentSeed({
+                  nonce: Date.now(),
+                  hostIds: [],
+                  contextRefs: [
+                    {
+                      type: 'logs',
+                      id: `logs-${Date.now()}`,
+                      label: 'live-logs',
+                      excerpt: summary,
+                    },
+                  ],
+                  prompt: `Diagnose log entry:\n${summary}`,
+                });
                 setAgentOpen(true);
               }}
             />
@@ -373,6 +457,44 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           locale={effectiveLocale}
           onOpenChange={setPaletteOpen}
           onExecuteAction={handlePaletteAction}
+        />
+
+        <HitlDiffModal
+          card={pendingHitlCard}
+          locale={effectiveLocale}
+          error={hitlError}
+          onForceClose={() => {
+            setPendingHitlCard(null);
+            setHitlError('');
+          }}
+          onApprove={(token) => {
+            setHitlError('');
+            void SettingsApi.approvePatch(token)
+              .then((next) => {
+                setPendingHitlCard(null);
+                setSavedSettings(next);
+                setSettings(next);
+                setDirtyPreview(false);
+              })
+              .catch((e: unknown) => {
+                setHitlError(e instanceof Error ? e.message : String(e));
+              });
+          }}
+          onReject={(token) => {
+            setHitlError('');
+            void SettingsApi.rejectPatch(token)
+              .then(async () => {
+                setPendingHitlCard(null);
+                const saved = await SettingsApi.get();
+                setSavedSettings(saved);
+                setSettings(saved);
+                setDirtyPreview(false);
+              })
+              .catch((e: unknown) => {
+                setPendingHitlCard(null);
+                setHitlError(e instanceof Error ? e.message : String(e));
+              });
+          }}
         />
       </div>
     </TooltipProvider>

@@ -371,11 +371,11 @@
       "deps": [
         "F_SETTINGS_SCHEMA"
       ],
-      "plan": "later",
-      "verify_cmd": "go test ./internal/agent/...",
-      "feat_hash": "6c138019cd615f85",
+      "plan": "active",
+      "verify_cmd": "go test ./internal/agent/... ./internal/config/... ./internal/app/...",
+      "feat_hash": "972a580c1e6e2e95",
       "created_at": "2026-11-27T20:53:25.326Z",
-      "updated_at": "2026-11-27T20:53:25.326Z"
+      "updated_at": "2026-11-27T23:38:00.550Z"
     },
     {
       "id": "F_AGENT_PROVIDERS",
@@ -386,11 +386,11 @@
         "F_SETTINGS_SCHEMA",
         "F_VAULT_STORE"
       ],
-      "plan": "later",
-      "verify_cmd": "go test ./internal/agent/...",
-      "feat_hash": "56c7ef74e8091423",
+      "plan": "active",
+      "verify_cmd": "go test ./internal/agent/... ./internal/testfixtures/agenthttp/... ./internal/config/... ./internal/app/...",
+      "feat_hash": "516b01cf99b273af",
       "created_at": "2026-11-27T20:53:25.326Z",
-      "updated_at": "2026-11-27T20:53:25.326Z"
+      "updated_at": "2026-11-27T23:38:00.547Z"
     },
     {
       "id": "F_AGENT_SESSIONS",
@@ -400,11 +400,11 @@
       "deps": [
         "F_AGENT_PROVIDERS"
       ],
-      "plan": "later",
-      "verify_cmd": "go test ./internal/agent/...",
-      "feat_hash": "35c87da4dd93e3b9",
+      "plan": "active",
+      "verify_cmd": "go test ./internal/agent/... ./internal/store/... ./internal/app/...",
+      "feat_hash": "46513e4bb6450de5",
       "created_at": "2026-11-27T20:53:25.326Z",
-      "updated_at": "2026-11-27T20:53:25.326Z"
+      "updated_at": "2026-11-27T23:38:00.550Z"
     },
     {
       "id": "F_HOST_SFTP_LOGS",
@@ -430,11 +430,11 @@
         "F_AGENT_SESSIONS",
         "F_SHELL_FRAME"
       ],
-      "plan": "later",
-      "verify_cmd": "go test ./internal/agent/... && npm --prefix frontend test",
-      "feat_hash": "2ef4762c221a9a3a",
+      "plan": "active",
+      "verify_cmd": "go test ./internal/agent/... ./internal/testfixtures/agenthttp/... ./internal/app/... && npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
+      "feat_hash": "6f36bdfb1ce1eb6c",
       "created_at": "2026-11-27T20:53:25.327Z",
-      "updated_at": "2026-11-27T20:53:25.327Z"
+      "updated_at": "2026-11-27T23:38:00.551Z"
     },
     {
       "id": "F_AGENT_VERCEL_SDK",
@@ -448,7 +448,7 @@
       "verify_cmd": "npm --prefix frontend run typecheck && npm --prefix frontend test",
       "feat_hash": "2db853ccebdad477",
       "created_at": "2026-11-27T20:53:25.327Z",
-      "updated_at": "2026-11-27T21:23:11.469Z"
+      "updated_at": "2026-11-27T23:38:00.551Z"
     },
     {
       "id": "F_WF_HUB_CRON",
@@ -744,6 +744,106 @@
       "is_terminal": true,
       "created_at": "2026-11-27T22:31:43.485Z",
       "updated_at": "2026-11-27T22:31:43.485Z"
+    },
+    {
+      "id": "FL_AGT_1",
+      "scene": "Agent会话与HITL审批闭环",
+      "from_state": "空闲会话",
+      "to_state": "流式推理与只读排查",
+      "trigger_event": "选定主备模型并提交带@上下文的Prompt",
+      "features": [
+        "F_AGENT_DRAWER_HITL",
+        "F_AGENT_PROVIDERS",
+        "F_AGENT_SESSIONS"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-11-27T23:38:00.552Z",
+      "updated_at": "2026-11-27T23:38:00.552Z"
+    },
+    {
+      "id": "FL_AGT_2",
+      "scene": "Agent会话与HITL审批闭环",
+      "from_state": "流式推理与只读排查",
+      "to_state": "流式推理与只读排查",
+      "trigger_event": "能力总线自动放行只读工具或低风险热预览并回传脱敏结果",
+      "features": [
+        "F_AGENT_CAPABILITIES",
+        "F_AGENT_DRAWER_HITL"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-11-27T23:38:00.553Z",
+      "updated_at": "2026-11-27T23:38:00.553Z"
+    },
+    {
+      "id": "FL_AGT_3",
+      "scene": "Agent会话与HITL审批闭环",
+      "from_state": "流式推理与只读排查",
+      "to_state": "待HITL审批",
+      "trigger_event": "拦截ssh_exec、sftp_transfer、多机调度或高风险配置修改",
+      "features": [
+        "F_AGENT_CAPABILITIES",
+        "F_AGENT_DRAWER_HITL"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-11-27T23:38:00.553Z",
+      "updated_at": "2026-11-27T23:38:00.553Z"
+    },
+    {
+      "id": "FL_AGT_4",
+      "scene": "Agent会话与HITL审批闭环",
+      "from_state": "待HITL审批",
+      "to_state": "执行与多机进度回流",
+      "trigger_event": "人工编辑或确认批准卡片",
+      "features": [
+        "F_AGENT_CAPABILITIES",
+        "F_AGENT_DRAWER_HITL"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-11-27T23:38:00.553Z",
+      "updated_at": "2026-11-27T23:38:00.553Z"
+    },
+    {
+      "id": "FL_AGT_5",
+      "scene": "Agent会话与HITL审批闭环",
+      "from_state": "执行与多机进度回流",
+      "to_state": "已完成",
+      "trigger_event": "单机或多机矩阵执行完成并写入分类会话历史",
+      "features": [
+        "F_AGENT_DRAWER_HITL",
+        "F_AGENT_SESSIONS"
+      ],
+      "is_terminal": true,
+      "created_at": "2026-11-27T23:38:00.553Z",
+      "updated_at": "2026-11-27T23:38:00.553Z"
+    },
+    {
+      "id": "FL_AGT_6",
+      "scene": "Agent会话与HITL审批闭环",
+      "from_state": "待HITL审批",
+      "to_state": "已拒绝终止",
+      "trigger_event": "人工拒绝高风险操作或关闭审批",
+      "features": [
+        "F_AGENT_CAPABILITIES",
+        "F_AGENT_DRAWER_HITL"
+      ],
+      "is_terminal": true,
+      "created_at": "2026-11-27T23:38:00.553Z",
+      "updated_at": "2026-11-27T23:38:00.553Z"
+    },
+    {
+      "id": "FL_AGT_7",
+      "scene": "Agent会话与HITL审批闭环",
+      "from_state": "流式推理与只读排查",
+      "to_state": "已完成",
+      "trigger_event": "无需高风险写操作直接输出最终答复或Abort中止",
+      "features": [
+        "F_AGENT_DRAWER_HITL",
+        "F_AGENT_PROVIDERS",
+        "F_AGENT_SESSIONS"
+      ],
+      "is_terminal": true,
+      "created_at": "2026-11-27T23:38:00.554Z",
+      "updated_at": "2026-11-27T23:38:00.554Z"
     }
   ],
   "questions": [

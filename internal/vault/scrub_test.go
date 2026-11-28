@@ -95,4 +95,23 @@ func TestScrubTextAndScrubAny(t *testing.T) {
 	if strings.Contains(inner["msg"].(string), "MySuperSecret!Pass42") {
 		t.Fatalf("nested secret leaked: %v", inner["msg"])
 	}
+
+	// Generic structs/maps with Token / "token" must still be redacted to [REDACTED_SECRET]
+	type genericTokenStruct struct {
+		Token string `json:"token"`
+		Label string `json:"label"`
+	}
+	scrubbedTok := v.ScrubAny(genericTokenStruct{
+		Token: "tok_generic_live_123456",
+		Label: "ok",
+	}).(genericTokenStruct)
+	if scrubbedTok.Token != RedactedPlaceholder {
+		t.Fatalf("expected generic struct Token redacted to %q, got %q", RedactedPlaceholder, scrubbedTok.Token)
+	}
+	scrubbedMap := v.ScrubAny(map[string]any{
+		"token": "tok_map_live_654321",
+	}).(map[string]any)
+	if scrubbedMap["token"] != RedactedPlaceholder {
+		t.Fatalf("expected map token redacted to %q, got %v", RedactedPlaceholder, scrubbedMap["token"])
+	}
 }

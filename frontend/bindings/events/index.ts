@@ -9,6 +9,26 @@ import type {} from "../github.com/wailsapp/wails/v3/internal/eventdata.js";
 import "../github.com/wailsapp/wails/v3/internal/eventcreate.js";
 
 /**
+ * Name of the custom event "agent:hitl".
+ */
+export const AgentHitl = "agent:hitl";
+
+/**
+ * Name of the custom event "agent:providers".
+ */
+export const AgentProviders = "agent:providers";
+
+/**
+ * Name of the custom event "agent:session".
+ */
+export const AgentSession = "agent:session";
+
+/**
+ * Name of the custom event "agent:stream".
+ */
+export const AgentStream = "agent:stream";
+
+/**
  * Name of the custom event "i18n:updated".
  */
 export const I18nUpdated = "i18n:updated";

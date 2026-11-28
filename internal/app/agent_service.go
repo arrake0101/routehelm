@@ -1,0 +1,169 @@
+package app
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"routehelm/internal/agent"
+	"routehelm/internal/probe"
+	"routehelm/internal/ssh"
+)
+
+type sshPortBridge struct {
+	deps *Deps
+}
+
+func (b sshPortBridge) ExecCommand(ctx context.Context, hostID, command string, opts agent.ExecBridgeOpts) (agent.ExecBridgeResult, error) {
+	res, err := b.deps.SSH.ExecCommand(ctx, hostID, command, ssh.ExecOptions{
+		Timeout:        opts.Timeout,
+		MaxOutputBytes: opts.MaxOutputBytes,
+		Mutating:       opts.Mutating,
+	})
+	return agent.ExecBridgeResult{
+		HostID:     res.HostID,
+		Command:    res.Command,
+		ExitCode:   res.ExitCode,
+		Stdout:     res.Stdout,
+		Stderr:     res.Stderr,
+		DurationMs: res.DurationMs,
+		Truncated:  res.Truncated,
+	}, err
+}
+
+func (b sshPortBridge) ReadTextPreview(ctx context.Context, hostID, remotePath string) (agent.SFTPPreviewResult, error) {
+	res, err := b.deps.SSH.ReadTextPreview(ctx, hostID, remotePath, 64*1024)
+	return agent.SFTPPreviewResult{
+		Path:     res.Path,
+		Size:     res.Size,
+		Content:  res.Content,
+		IsBinary: res.IsBinary,
+		TooLarge: res.TooLarge,
+	}, err
+}
+
+func (b sshPortBridge) SaveTextFile(ctx context.Context, hostID, remotePath, content string, createBackup bool) (agent.SFTPSaveResult, error) {
+	res, err := b.deps.SSH.SaveTextFile(ctx, hostID, remotePath, content, createBackup)
+	return agent.SFTPSaveResult{
+		Path:       res.Path,
+		BackupPath: res.BackupPath,
+		Bytes:      res.Bytes,
+	}, err
+}
+
+func (b sshPortBridge) RunProbe(ctx context.Context, hostID string) (any, error) {
+	return probe.RunHostProbe(ctx, b.deps.SSH, b.deps.Store, hostID)
+}
+
+// AgentService exposes Wave 3 Agent endpoints to Wails v3 bindings and HTTP RPC.
+type AgentService struct {
+	deps *Deps
+}
+
+func NewAgentService(deps *Deps) *AgentService {
+	return &AgentService{deps: deps}
+}
+
+func (a *AgentService) ProbeMagpie() agent.MagpieStatus {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return a.deps.Agent.ProbeMagpie(ctx)
+}
+
+func (a *AgentService) SyncModelsDev() agent.ModelsDevCatalog {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return a.deps.Agent.SyncModelsDev(ctx)
+}
+
+func (a *AgentService) ListCatalogProviders() agent.ModelsDevCatalog {
+	return a.deps.Agent.ListCatalogProviders()
+}
+
+func (a *AgentService) SearchModels(query, providerID string) []agent.CatalogModel {
+	return a.deps.Agent.SearchModels(query, providerID)
+}
+
+func (a *AgentService) ListCapabilities() []agent.CapabilityMeta {
+	return a.deps.Agent.ListCapabilities()
+}
+
+func (a *AgentService) ListSkills() []agent.SkillSOP {
+	return a.deps.Agent.ListSkills()
+}
+
+func (a *AgentService) ListSessions(filter agent.SessionFilter) ([]agent.SessionDTO, error) {
+	res, err := a.deps.Agent.ListSessions(context.Background(), filter)
+	return res, a.deps.scrubErr(err)
+}
+
+func (a *AgentService) CreateSession(in agent.CreateSessionInput) (agent.SessionDTO, error) {
+	res, err := a.deps.Agent.CreateSession(context.Background(), in)
+	return res, a.deps.scrubErr(err)
+}
+
+func (a *AgentService) GetSession(sessionID string) (agent.SessionDetail, error) {
+	res, err := a.deps.Agent.GetSession(context.Background(), sessionID)
+	return res, a.deps.scrubErr(err)
+}
+
+func (a *AgentService) UpdateSession(in agent.UpdateSessionInput) (agent.SessionDTO, error) {
+	res, err := a.deps.Agent.UpdateSession(context.Background(), in)
+	return res, a.deps.scrubErr(err)
+}
+
+func (a *AgentService) DeleteSession(sessionID string) error {
+	return a.deps.scrubErr(a.deps.Agent.DeleteSession(context.Background(), sessionID))
+}
+
+func (a *AgentService) ForkSession(sessionID, messageID, newTitle string) (agent.SessionDetail, error) {
+	res, err := a.deps.Agent.ForkSession(context.Background(), sessionID, messageID, newTitle)
+	return res, a.deps.scrubErr(err)
+}
+
+func (a *AgentService) CompactSession(sessionID string) (agent.SessionDetail, error) {
+	res, err := a.deps.Agent.CompactSession(context.Background(), sessionID)
+	return res, a.deps.scrubErr(err)
+}
+
+func (a *AgentService) ExportSession(sessionID, format string) (agent.ExportResult, error) {
+	res, err := a.deps.Agent.ExportSession(context.Background(), sessionID, format)
+	return res, a.deps.scrubErr(err)
+}
+
+func (a *AgentService) MarkSessionRead(sessionID string) error {
+	return a.deps.scrubErr(a.deps.Agent.MarkSessionRead(context.Background(), sessionID))
+}
+
+func (a *AgentService) UnreadCronCount() int {
+	return a.deps.Agent.UnreadCronCount(context.Background())
+}
+
+func (a *AgentService) ListPendingHITL() ([]agent.HITLState, error) {
+	res, err := a.deps.Agent.ListPendingHITL(context.Background())
+	return res, a.deps.scrubErr(err)
+}
+
+func (a *AgentService) SendMessage(in agent.SendMessageInput) (agent.SendMessageAck, error) {
+	res, err := a.deps.Agent.SendMessage(context.Background(), in)
+	return res, a.deps.scrubErr(err)
+}
+
+func (a *AgentService) StopRun(runID string) error {
+	return a.deps.scrubErr(a.deps.Agent.StopRun(strings.TrimSpace(runID)))
+}
+
+func (a *AgentService) ApproveHITL(approvalID, editedCommand, mode, failPolicy string) (agent.HITLState, error) {
+	res, err := a.deps.Agent.ApproveHITL(context.Background(), approvalID, editedCommand, mode, failPolicy)
+	return res, a.deps.scrubErr(err)
+}
+
+func (a *AgentService) RejectHITL(approvalID, reason string) (agent.HITLState, error) {
+	res, err := a.deps.Agent.RejectHITL(context.Background(), approvalID, reason)
+	return res, a.deps.scrubErr(err)
+}
+
+func (a *AgentService) RetryMultiHost(approvalID, hostID string) (agent.HITLState, error) {
+	res, err := a.deps.Agent.RetryHost(context.Background(), approvalID, hostID)
+	return res, a.deps.scrubErr(err)
+}

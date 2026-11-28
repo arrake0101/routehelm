@@ -153,7 +153,7 @@ func DefaultSettings() Settings {
 			Providers: map[string]ProviderConfig{
 				"magpie-local": {
 					Kind:     "magpie",
-					Endpoint: "http://127.0.0.1:11435/v1",
+					Endpoint: "http://127.0.0.1:4190/v1",
 					Enabled:  true,
 					Priority: 1,
 					Models:   []string{"magpie-default"},

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"routehelm/internal/agent"
 	"routehelm/internal/config"
 	"routehelm/internal/i18n"
 	"routehelm/internal/ssh"
@@ -30,6 +31,7 @@ type Deps struct {
 	Config *config.Manager
 	Logs   *LogBus
 	SSH    *ssh.Manager
+	Agent  *agent.Manager
 
 	Shell    *ShellService
 	Settings *SettingsService
@@ -39,6 +41,7 @@ type Deps struct {
 	HostSvc  *HostService
 	SSHSvc   *SSHService
 	SFTPSvc  *SFTPService
+	AgentSvc *AgentService
 
 	mu      sync.RWMutex
 	emitFns []func(event string, data any)
@@ -87,6 +90,33 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	d.SSH = ssh.NewManager(st, v, cfgMgr, d.Emit, func(cat, level, source, msg string, meta map[string]any) {
 		d.Logs.Publish(LogCategory(cat), level, source, msg, meta)
 	})
+	d.Agent = agent.NewManager(
+		paths.HomeDir,
+		st,
+		v,
+		cfgMgr,
+		eng,
+		sshPortBridge{deps: d},
+		func(category, query string, limit int) []agent.LogEntryView {
+			entries := d.Logs.List(category, query, limit)
+			out := make([]agent.LogEntryView, 0, len(entries))
+			for _, e := range entries {
+				out = append(out, agent.LogEntryView{
+					ID:        e.ID,
+					Timestamp: e.Timestamp,
+					Category:  string(e.Category),
+					Level:     e.Level,
+					Source:    e.Source,
+					Message:   e.Message,
+				})
+			}
+			return out
+		},
+		d.Emit,
+		func(cat, level, source, msg string, meta map[string]any) {
+			d.Logs.Publish(LogCategory(cat), level, source, msg, meta)
+		},
+	)
 
 	d.Shell = NewShellService(d)
 	d.Settings = NewSettingsService(d)
@@ -96,6 +126,7 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	d.HostSvc = NewHostService(d)
 	d.SSHSvc = NewSSHService(d)
 	d.SFTPSvc = NewSFTPService(d)
+	d.AgentSvc = NewAgentService(d)
 
 	d.Logs.Publish(CategorySystem, "info", "app.bootstrap", "RouteHelm v1 runtime initialized", map[string]any{
 		"homeDir": paths.HomeDir,
@@ -106,6 +137,9 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 func (d *Deps) Close() error {
 	if d == nil {
 		return nil
+	}
+	if d.Agent != nil {
+		_ = d.Agent.Close()
 	}
 	if d.SSH != nil {
 		_ = d.SSH.CloseAll()
@@ -142,10 +176,37 @@ func (d *Deps) SubscribeEvents() (<-chan SSEEvent, func()) {
 	}
 }
 
+func scrubHITLCardPreserveToken(v *vault.Vault, card *config.HITLApprovalCard) *config.HITLApprovalCard {
+	if v == nil || card == nil {
+		return card
+	}
+	scrubbed, _ := v.ScrubAny(card).(*config.HITLApprovalCard)
+	if scrubbed == nil {
+		return card
+	}
+	scrubbed.Token = card.Token
+	return scrubbed
+}
+
 func (d *Deps) Emit(event string, data any) {
 	scrubbed := data
 	if d.Vault != nil {
 		scrubbed = d.Vault.ScrubAny(data)
+		if event == "settings:hitl_required" {
+			switch orig := data.(type) {
+			case *config.HITLApprovalCard:
+				if orig != nil {
+					if sc, ok := scrubbed.(*config.HITLApprovalCard); ok && sc != nil {
+						sc.Token = orig.Token
+					}
+				}
+			case config.HITLApprovalCard:
+				if sc, ok := scrubbed.(config.HITLApprovalCard); ok {
+					sc.Token = orig.Token
+					scrubbed = sc
+				}
+			}
+		}
 	}
 
 	d.mu.RLock()
@@ -315,6 +376,14 @@ func (s *ShellService) CanQuit() QuitGuardStatus {
 			reasons = append(reasons, fmt.Sprintf("%d active SFTP transfer(s)", n))
 		}
 	}
+	if s.deps != nil && s.deps.Agent != nil {
+		if n := s.deps.Agent.ActiveRunsCount(); n > 0 {
+			reasons = append(reasons, fmt.Sprintf("%d active Agent run(s)", n))
+		}
+		if n := s.deps.Agent.PendingHITLCount(context.Background()); n > 0 {
+			reasons = append(reasons, fmt.Sprintf("%d pending Agent HITL approval(s)", n))
+		}
+	}
 	if len(reasons) > 0 {
 		return QuitGuardStatus{Allowed: false, Reasons: reasons}
 	}
@@ -345,6 +414,7 @@ func (s *SettingsService) SaveRawJSON(raw, caller, approvalToken string) (config
 	}
 	out, err := s.deps.Config.SaveRawJSON(raw, caller, approvalToken)
 	if errors.Is(err, config.ErrHITLRequired) {
+		out.HITLCard = scrubHITLCardPreserveToken(s.deps.Vault, out.HITLCard)
 		s.deps.Emit("settings:hitl_required", out.HITLCard)
 		s.deps.Logs.Publish(CategoryConfig, "warn", "settings.raw", "HITL approval required for raw settings.json write", nil)
 		return out, nil
@@ -362,6 +432,7 @@ func (s *SettingsService) SaveRawJSON(raw, caller, approvalToken string) (config
 func (s *SettingsService) Patch(req config.PatchRequest) (config.PatchOutcome, error) {
 	out, err := s.deps.Config.Patch(req)
 	if errors.Is(err, config.ErrHITLRequired) {
+		out.HITLCard = scrubHITLCardPreserveToken(s.deps.Vault, out.HITLCard)
 		s.deps.Emit("settings:hitl_required", out.HITLCard)
 		s.deps.Logs.Publish(CategoryConfig, "warn", "settings.patch", "Blocked silent high-risk patch; HITL card generated", map[string]any{
 			"caller": req.Caller,
