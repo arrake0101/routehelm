@@ -200,6 +200,44 @@ func (v *Vault) SetSettingsRefScanner(fn SettingsRefScanner) {
 	v.refScanner = fn
 }
 
+// SetDB updates the underlying *sql.DB handle (e.g. after live snapshot rollback) and refreshes active secret cache.
+func (v *Vault) SetDB(db *sql.DB) {
+	if v == nil || db == nil {
+		return
+	}
+	_ = EnsureSchema(db)
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.db = db
+	v.activeSecrets = make(map[string]struct{})
+	v.warmupActiveSecrets(context.Background())
+}
+
+// BeginDBSwap acquires Vault's write lock to quiesce all in-flight v.db operations
+// before the shared *sql.DB handle is closed and replaced during live rollback.
+// Callers MUST pair BeginDBSwap with EndDBSwap.
+func (v *Vault) BeginDBSwap() {
+	if v == nil {
+		return
+	}
+	v.mu.Lock()
+}
+
+// EndDBSwap installs the replacement *sql.DB handle (if non-nil) and releases the write lock
+// acquired by BeginDBSwap.
+func (v *Vault) EndDBSwap(db *sql.DB) {
+	if v == nil {
+		return
+	}
+	defer v.mu.Unlock()
+	if db != nil {
+		_ = EnsureSchema(db)
+		v.db = db
+		v.activeSecrets = make(map[string]struct{})
+		v.warmupActiveSecrets(context.Background())
+	}
+}
+
 // IsValidVaultRef returns true if ref matches vault://<scope>/<id> with no traversal segments.
 func IsValidVaultRef(ref string) bool {
 	if strings.Contains(ref, "..") || strings.Contains(ref, "\\") {
@@ -339,17 +377,22 @@ func (v *Vault) Resolve(ctx context.Context, ref string) (SecretPayload, Credent
 	v.mu.RLock()
 	masterKey := make([]byte, len(v.masterKey))
 	copy(masterKey, v.masterKey)
-	v.mu.RUnlock()
-	defer zeroBytes(masterKey)
-
 	var (
 		meta       CredentialMeta
 		ciphertext []byte
+		err        error
 	)
-	err := v.db.QueryRowContext(ctx, `
+	if v.db == nil {
+		err = errors.New("vault db cannot be nil")
+	} else {
+		err = v.db.QueryRowContext(ctx, `
 SELECT ref, label, kind, hint, ciphertext, key_version, legacy_ref, created_at, updated_at
 FROM credentials WHERE ref = ?
 `, ref).Scan(&meta.Ref, &meta.Label, &meta.Kind, &meta.Hint, &ciphertext, &meta.KeyVersion, &meta.LegacyRef, &meta.CreatedAt, &meta.UpdatedAt)
+	}
+	v.mu.RUnlock()
+	defer zeroBytes(masterKey)
+
 	if errors.Is(err, sql.ErrNoRows) {
 		return SecretPayload{}, CredentialMeta{}, fmt.Errorf("%w: %s", ErrCredentialNotFound, ref)
 	}
@@ -386,6 +429,11 @@ FROM credentials c`
 	}
 	query += ` ORDER BY c.updated_at DESC, c.ref ASC`
 
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.db == nil {
+		return nil, errors.New("vault db cannot be nil")
+	}
 	rows, err := v.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list credentials: %w", err)
@@ -563,6 +611,11 @@ func (v *Vault) BindReference(ctx context.Context, ref, ownerType, ownerID, fiel
 		return fmt.Errorf("%w: %q", ErrInvalidRef, ref)
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.db == nil {
+		return errors.New("vault db cannot be nil")
+	}
 	_, err := v.db.ExecContext(ctx, `
 INSERT INTO credential_refs (cred_ref, owner_type, owner_id, field, created_at)
 VALUES (?, ?, ?, ?, ?)
@@ -573,6 +626,11 @@ ON CONFLICT(cred_ref, owner_type, owner_id, field) DO NOTHING
 
 // UnbindReference removes a dependency record on a vault:// credential.
 func (v *Vault) UnbindReference(ctx context.Context, ref, ownerType, ownerID, field string) error {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.db == nil {
+		return errors.New("vault db cannot be nil")
+	}
 	_, err := v.db.ExecContext(ctx, `
 DELETE FROM credential_refs WHERE cred_ref = ? AND owner_type = ? AND owner_id = ? AND field = ?
 `, ref, strings.TrimSpace(ownerType), strings.TrimSpace(ownerID), strings.TrimSpace(field))
@@ -706,50 +764,56 @@ func (v *Vault) ExportEncryptedBackup(ctx context.Context, passphrase string) ([
 		return nil, errors.New("backup passphrase cannot be empty")
 	}
 
-	v.mu.RLock()
-	masterKey := make([]byte, len(v.masterKey))
-	copy(masterKey, v.masterKey)
-	v.mu.RUnlock()
-	defer zeroBytes(masterKey)
-
-	rows, err := v.db.QueryContext(ctx, `
-SELECT ref, label, kind, ciphertext, key_version, legacy_ref, created_at, updated_at
-FROM credentials ORDER BY ref
-`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
 	env := backupEnvelope{
 		Version:    1,
 		ExportedAt: time.Now().UTC().Format(time.RFC3339Nano),
 		Items:      make([]backupEntry, 0),
 	}
-	for rows.Next() {
-		var (
-			ref, label, kind, legacyRef, createdAt, updatedAt string
-			keyVer                                            int
-			ct                                                []byte
-		)
-		if err := rows.Scan(&ref, &label, &kind, &ct, &keyVer, &legacyRef, &createdAt, &updatedAt); err != nil {
-			return nil, err
+
+	if err := func() error {
+		v.mu.RLock()
+		defer v.mu.RUnlock()
+		if v.db == nil {
+			return errors.New("vault db cannot be nil")
 		}
-		payload, err := decryptPayload(masterKey, ref, kind, keyVer, ct)
+		masterKey := make([]byte, len(v.masterKey))
+		copy(masterKey, v.masterKey)
+		defer zeroBytes(masterKey)
+
+		rows, err := v.db.QueryContext(ctx, `
+SELECT ref, label, kind, ciphertext, key_version, legacy_ref, created_at, updated_at
+FROM credentials ORDER BY ref
+`)
 		if err != nil {
-			return nil, fmt.Errorf("decrypt %s for backup: %w", ref, err)
+			return err
 		}
-		env.Items = append(env.Items, backupEntry{
-			Ref:       ref,
-			Label:     label,
-			Kind:      kind,
-			LegacyRef: legacyRef,
-			Payload:   payload,
-			CreatedAt: createdAt,
-			UpdatedAt: updatedAt,
-		})
-	}
-	if err := rows.Err(); err != nil {
+		defer rows.Close()
+
+		for rows.Next() {
+			var (
+				ref, label, kind, legacyRef, createdAt, updatedAt string
+				keyVer                                            int
+				ct                                                []byte
+			)
+			if err := rows.Scan(&ref, &label, &kind, &ct, &keyVer, &legacyRef, &createdAt, &updatedAt); err != nil {
+				return err
+			}
+			payload, err := decryptPayload(masterKey, ref, kind, keyVer, ct)
+			if err != nil {
+				return fmt.Errorf("decrypt %s for backup: %w", ref, err)
+			}
+			env.Items = append(env.Items, backupEntry{
+				Ref:       ref,
+				Label:     label,
+				Kind:      kind,
+				LegacyRef: legacyRef,
+				Payload:   payload,
+				CreatedAt: createdAt,
+				UpdatedAt: updatedAt,
+			})
+		}
+		return rows.Err()
+	}(); err != nil {
 		return nil, err
 	}
 

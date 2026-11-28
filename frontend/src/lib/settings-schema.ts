@@ -81,6 +81,7 @@ export interface UpdaterSettings {
   checkInterval: 'daily' | 'weekly' | 'startup' | 'manual';
   downloadPolicy: 'notify-only' | 'auto-download';
   proxyMode: 'system' | 'direct' | 'custom';
+  customProxyUrl?: string;
   mirrorUrl?: string;
   autoBackupConfig: boolean;
   skippedVersion?: string;
@@ -354,8 +355,34 @@ export function validateSettingsClient(raw: unknown): {
   if (!s.updater || !['stable', 'beta'].includes(s.updater.channel)) {
     errors.push('updater.channel must be stable or beta');
   }
+  if (!s.updater || !['daily', 'weekly', 'startup', 'manual'].includes(s.updater.checkInterval)) {
+    errors.push('updater.checkInterval must be daily, weekly, startup, or manual');
+  }
   if (!s.updater || !['notify-only', 'auto-download'].includes(s.updater.downloadPolicy)) {
     errors.push('updater.downloadPolicy must be notify-only or auto-download');
+  }
+  if (!s.updater || !['system', 'direct', 'custom'].includes(s.updater.proxyMode)) {
+    errors.push('updater.proxyMode must be system, direct, or custom');
+  }
+  if (s.updater?.customProxyUrl && s.updater.customProxyUrl.trim() !== '') {
+    try {
+      const u = new URL(s.updater.customProxyUrl.trim());
+      if (!['http:', 'https:', 'socks5:', 'socks5h:'].includes(u.protocol) || !u.host) {
+        errors.push('updater.customProxyUrl must be a valid http/https/socks5/socks5h URL with host');
+      }
+    } catch {
+      errors.push('updater.customProxyUrl must be a valid URL');
+    }
+  }
+  if (s.updater?.mirrorUrl && s.updater.mirrorUrl.trim() !== '') {
+    try {
+      const u = new URL(s.updater.mirrorUrl.trim());
+      if (!['http:', 'https:'].includes(u.protocol) || !u.host) {
+        errors.push('updater.mirrorUrl must be a valid http:// or https:// URL with host');
+      }
+    } catch {
+      errors.push('updater.mirrorUrl must be a valid URL');
+    }
   }
 
   return {

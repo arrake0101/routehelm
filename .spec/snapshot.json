@@ -504,11 +504,11 @@
         "F_I18N_ENGINE",
         "F_SETTINGS_SCHEMA"
       ],
-      "plan": "later",
-      "verify_cmd": "go test ./internal/updater/...",
-      "feat_hash": "6165e427bb3ddb3f",
+      "plan": "active",
+      "verify_cmd": "go test ./internal/updater/... ./internal/testfixtures/releaseserver/... ./internal/config/... ./internal/app/... && npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
+      "feat_hash": "d711337c57f30e8b",
       "created_at": "2026-11-27T20:53:25.329Z",
-      "updated_at": "2026-11-27T20:53:25.329Z"
+      "updated_at": "2026-11-28T04:54:26.415Z"
     },
     {
       "id": "F_UPDATER_VERIFY_GUARD",
@@ -519,11 +519,11 @@
         "F_SHELL_FRAME",
         "F_UPDATER_POLICY"
       ],
-      "plan": "later",
-      "verify_cmd": "go test ./internal/updater/... && wails3 task build",
-      "feat_hash": "279d89ecfe394023",
+      "plan": "active",
+      "verify_cmd": "go test ./internal/updater/... ./internal/testfixtures/releaseserver/... ./internal/app/... ./cmd/... && wails3 task build",
+      "feat_hash": "5c32128ee841264b",
       "created_at": "2026-11-27T20:53:25.329Z",
-      "updated_at": "2026-11-27T20:53:25.329Z"
+      "updated_at": "2026-11-28T04:54:26.419Z"
     },
     {
       "id": "F_WF_MULTIHOST_RESCUE",
@@ -974,6 +974,167 @@
       "is_terminal": true,
       "created_at": "2026-11-28T01:45:14.258Z",
       "updated_at": "2026-11-28T01:45:14.258Z"
+    },
+    {
+      "id": "FL_UPD_1",
+      "scene": "软件更新与防误杀保护",
+      "from_state": "版本巡检待命",
+      "to_state": "已是最新无操作",
+      "trigger_event": "定时或手动检查清单后版本不高于当前版本",
+      "features": [
+        "F_UPDATER_POLICY"
+      ],
+      "is_terminal": true,
+      "created_at": "2026-11-28T04:54:26.419Z",
+      "updated_at": "2026-11-28T04:54:26.419Z"
+    },
+    {
+      "id": "FL_UPD_2",
+      "scene": "软件更新与防误杀保护",
+      "from_state": "版本巡检待命",
+      "to_state": "发现新版本",
+      "trigger_event": "拉取签名清单发现更高版本且未被跳过，仅点亮设置齿轮静默微点（notify-only 不下载）",
+      "features": [
+        "F_SHELL_FRAME",
+        "F_UPDATER_POLICY"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-11-28T04:54:26.420Z",
+      "updated_at": "2026-11-28T04:54:26.420Z"
+    },
+    {
+      "id": "FL_UPD_3",
+      "scene": "软件更新与防误杀保护",
+      "from_state": "发现新版本",
+      "to_state": "已跳过版本",
+      "trigger_event": "用户点击跳过此版本并持久化 skippedVersion",
+      "features": [
+        "F_SETTINGS_SCHEMA",
+        "F_UPDATER_POLICY"
+      ],
+      "is_terminal": true,
+      "created_at": "2026-11-28T04:54:26.420Z",
+      "updated_at": "2026-11-28T04:54:26.420Z"
+    },
+    {
+      "id": "FL_UPD_4",
+      "scene": "软件更新与防误杀保护",
+      "from_state": "发现新版本",
+      "to_state": "断点下载与验签中",
+      "trigger_event": "用户手动点击下载（或已通过 HITL 开启 auto-download），经代理或 mirrorUrl 执行 Range 断点下载",
+      "features": [
+        "F_UPDATER_POLICY",
+        "F_UPDATER_VERIFY_GUARD"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-11-28T04:54:26.420Z",
+      "updated_at": "2026-11-28T04:54:26.420Z"
+    },
+    {
+      "id": "FL_UPD_5",
+      "scene": "软件更新与防误杀保护",
+      "from_state": "断点下载与验签中",
+      "to_state": "验签失败已丢弃",
+      "trigger_event": "SHA-256 或 Ed25519 验签失败，立即删除暂存包并写入告警日志",
+      "features": [
+        "F_UPDATER_VERIFY_GUARD"
+      ],
+      "is_terminal": true,
+      "created_at": "2026-11-28T04:54:26.420Z",
+      "updated_at": "2026-11-28T04:54:26.420Z"
+    },
+    {
+      "id": "FL_UPD_6",
+      "scene": "软件更新与防误杀保护",
+      "from_state": "断点下载与验签中",
+      "to_state": "已就绪待更新",
+      "trigger_event": "SHA-256 与 Ed25519 双重校验通过并进入暂存就绪态",
+      "features": [
+        "F_UPDATER_VERIFY_GUARD"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-11-28T04:54:26.420Z",
+      "updated_at": "2026-11-28T04:54:26.420Z"
+    },
+    {
+      "id": "FL_UPD_7",
+      "scene": "软件更新与防误杀保护",
+      "from_state": "已就绪待更新",
+      "to_state": "防误杀拦截中",
+      "trigger_event": "用户触发立即重启并更新，检测到活跃 SSH/SFTP/Workflow/HITL 会话并展示三选一安全保护",
+      "features": [
+        "F_SHELL_FRAME",
+        "F_UPDATER_VERIFY_GUARD"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-11-28T04:54:26.420Z",
+      "updated_at": "2026-11-28T04:54:26.420Z"
+    },
+    {
+      "id": "FL_UPD_10",
+      "scene": "软件更新与防误杀保护",
+      "from_state": "已就绪待更新",
+      "to_state": "快照备份与升级交接中",
+      "trigger_event": "巡检无活跃任务（0 阻断）时直接生成配置与数据库快照并执行更新交接",
+      "features": [
+        "F_UPDATER_VERIFY_GUARD"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-11-28T04:54:26.421Z",
+      "updated_at": "2026-11-28T04:54:26.421Z"
+    },
+    {
+      "id": "FL_UPD_11",
+      "scene": "软件更新与防误杀保护",
+      "from_state": "快照备份与升级交接中",
+      "to_state": "升级完成",
+      "trigger_event": "新版本交接成功",
+      "features": [
+        "F_UPDATER_VERIFY_GUARD"
+      ],
+      "is_terminal": true,
+      "created_at": "2026-11-28T04:54:26.421Z",
+      "updated_at": "2026-11-28T04:54:26.421Z"
+    },
+    {
+      "id": "FL_UPD_12",
+      "scene": "软件更新与防误杀保护",
+      "from_state": "快照备份与升级交接中",
+      "to_state": "已回滚至升级前快照",
+      "trigger_event": "升级交接或迁移失败，恢复 settings.json 与 routehelm.db 快照",
+      "features": [
+        "F_UPDATER_VERIFY_GUARD"
+      ],
+      "is_terminal": true,
+      "created_at": "2026-11-28T04:54:26.421Z",
+      "updated_at": "2026-11-28T04:54:26.421Z"
+    },
+    {
+      "id": "FL_UPD_8",
+      "scene": "软件更新与防误杀保护",
+      "from_state": "防误杀拦截中",
+      "to_state": "已排队退出安装",
+      "trigger_event": "用户选择改为退出软件时安装，保留活跃会话待进程退出时再交接更新",
+      "features": [
+        "F_UPDATER_POLICY",
+        "F_UPDATER_VERIFY_GUARD"
+      ],
+      "is_terminal": true,
+      "created_at": "2026-11-28T04:54:26.421Z",
+      "updated_at": "2026-11-28T04:54:26.421Z"
+    },
+    {
+      "id": "FL_UPD_9",
+      "scene": "软件更新与防误杀保护",
+      "from_state": "防误杀拦截中",
+      "to_state": "快照备份与升级交接中",
+      "trigger_event": "等待活跃任务全部清零后自动触发，或用户选择强制保存快照并立即重启",
+      "features": [
+        "F_UPDATER_VERIFY_GUARD"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-11-28T04:54:26.421Z",
+      "updated_at": "2026-11-28T04:54:26.421Z"
     }
   ],
   "questions": [

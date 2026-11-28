@@ -158,6 +158,7 @@ export interface UpdaterSettings {
     "checkInterval": string;
     "downloadPolicy": string;
     "proxyMode": string;
+    "customProxyUrl"?: string;
     "mirrorUrl"?: string;
     "autoBackupConfig": boolean;
     "skippedVersion"?: string;

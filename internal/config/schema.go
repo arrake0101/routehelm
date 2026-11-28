@@ -174,6 +174,11 @@ func ValidateSettings(s Settings) error {
 	default:
 		return &ValidationError{Path: "updater.proxyMode", Code: "invalid_enum", Message: "must be system, direct, or custom"}
 	}
+	if strings.TrimSpace(s.Updater.CustomProxyURL) != "" {
+		if err := validateProxyURL(s.Updater.CustomProxyURL); err != nil {
+			return &ValidationError{Path: "updater.customProxyUrl", Code: "invalid_url", Message: err.Error()}
+		}
+	}
 	if strings.TrimSpace(s.Updater.MirrorURL) != "" {
 		if err := validateHTTPURL(s.Updater.MirrorURL); err != nil {
 			return &ValidationError{Path: "updater.mirrorUrl", Code: "invalid_url", Message: err.Error()}
@@ -227,6 +232,22 @@ func validateHTTPURL(raw string) error {
 	}
 	if u.Host == "" {
 		return errors.New("URL host cannot be empty")
+	}
+	return nil
+}
+
+func validateProxyURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return err
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return errors.New("proxy URL scheme must be http, https, socks5, or socks5h")
+	}
+	if strings.TrimSpace(u.Host) == "" {
+		return errors.New("proxy URL host cannot be empty")
 	}
 	return nil
 }

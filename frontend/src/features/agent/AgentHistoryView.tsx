@@ -126,10 +126,16 @@ export function AgentHistoryView({
                 value={renameDraft}
                 onChange={(e) => setRenameDraft(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && renameDraft.trim()) {
-                    onRename(s.id, renameDraft.trim());
-                    setRenamingId('');
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!e.nativeEvent.isComposing && renameDraft.trim()) {
+                      onRename(s.id, renameDraft.trim());
+                      setRenamingId('');
+                    }
                   } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
                     setRenamingId('');
                   }
                 }}

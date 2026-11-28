@@ -27,6 +27,8 @@ func init() {
 	application.RegisterEvent[any]("workflow:run_updated")
 	application.RegisterEvent[any]("workflow:draft_preview")
 	application.RegisterEvent[any]("workflow:notification")
+	application.RegisterEvent[any]("updater:event")
+	application.RegisterEvent[any]("shell:quit_blocked")
 }
 
 func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
@@ -44,6 +46,7 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 			application.NewService(deps.SFTPSvc),
 			application.NewService(deps.AgentSvc),
 			application.NewService(deps.WorkflowSvc),
+			application.NewService(deps.UpdaterSvc),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
@@ -96,9 +99,13 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 	})
 	menu.AddSeparator()
 	menu.Add("Quit RouteHelm").OnClick(func(_ *application.Context) {
-		if deps.Shell.CanQuit().Allowed {
+		st := deps.Shell.CanQuit()
+		if st.Allowed {
 			wailsApp.Quit()
+			return
 		}
+		openMainWindow()
+		deps.Emit("shell:quit_blocked", st)
 	})
 	systray.SetMenu(menu)
 	systray.OnClick(func() { openMainWindow() })

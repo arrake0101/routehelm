@@ -31,14 +31,13 @@ export function HitlDiffModal({
   onReject,
   onForceClose,
 }: HitlDiffModalProps): React.ReactElement {
-  if (!card) return <></>;
   const t = (k: string) => translate(locale, k);
 
   return (
     <Dialog
       open={Boolean(card)}
       onOpenChange={(open) => {
-        if (!open) {
+        if (!open && card) {
           if (error && onForceClose) {
             onForceClose();
           } else {
@@ -59,38 +58,44 @@ export function HitlDiffModal({
               <span>{error}</span>
             </Alert>
           )}
-          <HitlCard tone="warning">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[12.5px] font-semibold text-[var(--rh-text-primary)]">
-                {card.summary}
-              </span>
-              <Badge variant="warning">HITL REQUIRED</Badge>
-            </div>
-            <div className="rh-term">
-              <pre>{stripCjkInMono(card.unifiedDiff)}</pre>
-            </div>
-          </HitlCard>
+          {card && (
+            <HitlCard tone="warning">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[12.5px] font-semibold text-[var(--rh-text-primary)]">
+                  {card.summary}
+                </span>
+                <Badge variant="warning">HITL REQUIRED</Badge>
+              </div>
+              <div className="rh-term">
+                <pre>{stripCjkInMono(card.unifiedDiff)}</pre>
+              </div>
+            </HitlCard>
+          )}
         </div>
 
         <DialogFooter>
-          <Button
-            size="sm"
-            variant="ghost"
-            aria-label={t('core.settings.hitl.reject')}
-            onClick={() => onReject(card.token)}
-            data-testid="hitl-reject-btn"
-          >
-            {t('core.settings.hitl.reject')}
-          </Button>
-          <Button
-            size="sm"
-            variant="primary"
-            aria-label={t('core.settings.hitl.approve')}
-            onClick={() => onApprove(card.token)}
-            data-testid="hitl-approve-btn"
-          >
-            {t('core.settings.hitl.approve')}
-          </Button>
+          {card && (
+            <>
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-label={t('core.settings.hitl.reject')}
+                onClick={() => onReject(card.token)}
+                data-testid="hitl-reject-btn"
+              >
+                {t('core.settings.hitl.reject')}
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                aria-label={t('core.settings.hitl.approve')}
+                onClick={() => onApprove(card.token)}
+                data-testid="hitl-approve-btn"
+              >
+                {t('core.settings.hitl.approve')}
+              </Button>
+            </>
+          )}
         </DialogFooter>
       </DialogPopup>
     </Dialog>

@@ -18,9 +18,11 @@ declare module "@wailsio/runtime" {
             "settings:hitl_required": any;
             "settings:updated": any;
             "sftp:progress": any;
+            "shell:quit_blocked": any;
             "shell:updated": any;
             "ssh:data": any;
             "ssh:state": any;
+            "updater:event": any;
             "vault:updated": any;
             "vps:updated": any;
             "workflow:draft_preview": any;

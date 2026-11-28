@@ -4,17 +4,23 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, TooltipProvider } from '@/components/ui';
 import {
   AgentApi,
+  detectRuntimeMode,
   I18nApi,
   LogsApi,
   SettingsApi,
   ShellApi,
   SshApi,
+  UpdaterApi,
   VaultApi,
   WorkflowApi,
   type ActiveSessionInfo,
+  type BackupSnapshotInfo,
   type CredentialMeta,
+  type GuardChoice,
   type LogEntry,
+  type QuitGuardStatus,
   type SshStreamChunk,
+  type UpdaterStatus,
 } from '@/lib/bridge';
 import { resolveEffectiveLocale, translate, type LocaleInfo } from '@/lib/i18n';
 import { defaultSettings, type HITLApprovalCard, type Settings } from '@/lib/settings-schema';
@@ -28,6 +34,7 @@ import {
 import { HitlDiffModal } from '@/features/settings/HitlDiffModal';
 import { SettingsWorkspace, type SettingsTabId } from '@/features/settings/SettingsWorkspace';
 import { CommandPalette } from '@/features/shell/CommandPalette';
+import { AntiKillGuardModal } from '@/features/shell/AntiKillGuardModal';
 import { LiveLogBar } from '@/features/shell/LiveLogBar';
 import { NavRail, type ActiveRoute } from '@/features/shell/NavRail';
 import { Titlebar } from '@/features/shell/Titlebar';
@@ -72,6 +79,29 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   ]);
   const [credentials, setCredentials] = useState<CredentialMeta[]>([]);
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [updaterStatus, setUpdaterStatus] = useState<UpdaterStatus>(() => ({
+    currentVersion: '1.0.0',
+    channel: 'stable',
+    checkInterval: 'daily',
+    downloadPolicy: 'notify-only',
+    proxyMode: 'system',
+    state: 'idle',
+    updateAvailable: false,
+    skipped: false,
+    assetSize: 0,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    progressPercent: 0,
+    verified: false,
+    installOnQuit: false,
+    restartPending: false,
+  }));
+  const [snapshots, setSnapshots] = useState<BackupSnapshotInfo[]>([]);
+  const [updaterBusy, setUpdaterBusy] = useState(false);
+  const [guardModalOpen, setGuardModalOpen] = useState(false);
+  const [guardStatus, setGuardStatus] = useState<QuitGuardStatus | null>(null);
+  const [guardError, setGuardError] = useState('');
+  const [quitWaiting, setQuitWaiting] = useState(false);
 
   // catalogVersion is read via state re-render after external pack registration
   const effectiveLocale = catalogVersion >= 0 ? resolveEffectiveLocale(settings.ui.locale) : 'en-US';
@@ -150,13 +180,15 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     let active = true;
     void (async () => {
       try {
-        const [s, locs, creds, recentLogs, unread, crons] = await Promise.all([
+        const [s, locs, creds, recentLogs, unread, crons, updSt, snapList] = await Promise.all([
           SettingsApi.get(),
           I18nApi.listLocales(),
           VaultApi.list(),
           LogsApi.list('all', '', 100),
           AgentApi.unreadCronCount().catch(() => 0),
           WorkflowApi.listActiveCronSessions().catch(() => []),
+          UpdaterApi.getStatus().catch(() => null),
+          UpdaterApi.listSnapshots().catch(() => []),
         ]);
         if (!active) return;
         setSavedSettings(s);
@@ -169,6 +201,8 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         setLogs(recentLogs);
         setUnreadCronCount(unread);
         setCronSessions(crons);
+        if (updSt) setUpdaterStatus(updSt);
+        setSnapshots(snapList);
       } catch {
         // fallback defaults already hydrated
       }
@@ -218,6 +252,21 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         setHostsRefreshTick((v) => v + 1);
       } else if (ev === 'workflow:run_updated') {
         setHostsRefreshTick((v) => v + 1);
+      } else if (ev === 'updater:event' && data && typeof data === 'object') {
+        const nextUpd = data as UpdaterStatus;
+        setUpdaterStatus(nextUpd);
+        if (nextUpd.guardStatus && nextUpd.state === 'waiting_guard') {
+          setGuardStatus(nextUpd.guardStatus);
+        }
+        if (nextUpd.state === 'applied') {
+          setGuardModalOpen(false);
+          setGuardError('');
+          void UpdaterApi.listSnapshots().then(setSnapshots).catch(() => {});
+        }
+      } else if (ev === 'shell:quit_blocked' && data && typeof data === 'object') {
+        setGuardStatus(data as QuitGuardStatus);
+        setGuardError('');
+        setGuardModalOpen(true);
       }
     });
 
@@ -247,6 +296,42 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  useEffect(() => {
+    if (!quitWaiting) return;
+    let active = true;
+    const poll = async () => {
+      try {
+        const guard = await ShellApi.canQuit();
+        if (!active) return;
+        setGuardStatus(guard);
+        if (guard.allowed) {
+          setQuitWaiting(false);
+          setGuardModalOpen(false);
+          setGuardError('');
+          if (detectRuntimeMode() === 'wails') {
+            try {
+              const rt = await import('@wailsio/runtime');
+              await rt.Window.Close();
+            } catch {
+              // ignore outside Wails
+            }
+          }
+        }
+      } catch (e) {
+        if (!active) return;
+        setGuardError(e instanceof Error ? e.message : String(e));
+        setQuitWaiting(false);
+      }
+    };
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 450);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [quitWaiting]);
+
   const handleToggleTheme = async () => {
     const next = await ShellApi.toggleThemeMode();
     setSavedSettings(next);
@@ -274,6 +359,192 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       // keep local UI state
     }
   };
+
+  const handleCheckUpdates = useCallback(async () => {
+    setUpdaterBusy(true);
+    try {
+      const next = await UpdaterApi.checkNow();
+      setUpdaterStatus(next);
+    } catch {
+      const latest = await UpdaterApi.getStatus().catch(() => null);
+      if (latest) setUpdaterStatus(latest);
+    } finally {
+      setUpdaterBusy(false);
+    }
+  }, []);
+
+  const handleDownloadUpdate = useCallback(async () => {
+    setUpdaterBusy(true);
+    try {
+      const next = await UpdaterApi.startDownload();
+      setUpdaterStatus(next);
+    } catch {
+      const latest = await UpdaterApi.getStatus().catch(() => null);
+      if (latest) setUpdaterStatus(latest);
+    } finally {
+      setUpdaterBusy(false);
+    }
+  }, []);
+
+  const handleCancelDownload = useCallback(async () => {
+    const next = await UpdaterApi.cancelDownload();
+    setUpdaterStatus(next);
+  }, []);
+
+  const handleSkipVersion = useCallback(async (version?: string) => {
+    setUpdaterBusy(true);
+    try {
+      const next = await UpdaterApi.skipVersion(version);
+      setUpdaterStatus(next);
+      const freshSettings = await SettingsApi.get();
+      setSavedSettings(freshSettings);
+      setSettings(freshSettings);
+    } finally {
+      setUpdaterBusy(false);
+    }
+  }, []);
+
+  const handleToggleInstallOnQuit = useCallback(async (enabled: boolean) => {
+    setUpdaterBusy(true);
+    try {
+      const next = await UpdaterApi.setInstallOnQuit(enabled);
+      setUpdaterStatus(next);
+      const freshSettings = await SettingsApi.get();
+      setSavedSettings(freshSettings);
+      setSettings(freshSettings);
+    } finally {
+      setUpdaterBusy(false);
+    }
+  }, []);
+
+  const handleRestartAndUpdate = useCallback(async () => {
+    setUpdaterBusy(true);
+    setGuardError('');
+    try {
+      const guard = await UpdaterApi.checkRestartGuard();
+      if (!guard.allowed) {
+        setGuardStatus(guard);
+        setGuardModalOpen(true);
+        return;
+      }
+      const next = await UpdaterApi.prepareInstall('');
+      setUpdaterStatus(next);
+      const snaps = await UpdaterApi.listSnapshots().catch(() => []);
+      setSnapshots(snaps);
+    } catch (e) {
+      const guard = await UpdaterApi.checkRestartGuard().catch(() => null);
+      if (guard && !guard.allowed) {
+        setGuardStatus(guard);
+        setGuardModalOpen(true);
+      } else {
+        setGuardError(e instanceof Error ? e.message : String(e));
+      }
+    } finally {
+      setUpdaterBusy(false);
+    }
+  }, []);
+
+  const handleGuardChoice = useCallback(async (choice: Exclude<GuardChoice, ''>) => {
+    setUpdaterBusy(true);
+    setGuardError('');
+    try {
+      if (updaterStatus.verified && updaterStatus.stagedPath) {
+        const next = await UpdaterApi.prepareInstall(choice);
+        setUpdaterStatus(next);
+        if (choice === 'install_on_quit') {
+          setGuardModalOpen(false);
+          const freshSettings = await SettingsApi.get();
+          setSavedSettings(freshSettings);
+          setSettings(freshSettings);
+        } else if (choice === 'force_snapshot_restart') {
+          setGuardModalOpen(false);
+          const snaps = await UpdaterApi.listSnapshots().catch(() => []);
+          setSnapshots(snaps);
+        }
+      } else {
+        // Window quit blocked when no staged update exists
+        if (choice === 'wait_completion') {
+          setQuitWaiting(true);
+        } else if (choice === 'install_on_quit') {
+          setQuitWaiting(false);
+          setGuardModalOpen(false);
+        } else if (choice === 'force_snapshot_restart') {
+          setQuitWaiting(false);
+          await UpdaterApi.createSnapshot('force_quit');
+          setGuardModalOpen(false);
+          if (detectRuntimeMode() === 'wails') {
+            const rt = await import('@wailsio/runtime');
+            await rt.Window.Close();
+          }
+        }
+      }
+    } catch (e) {
+      setGuardError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setUpdaterBusy(false);
+    }
+  }, [updaterStatus.verified, updaterStatus.stagedPath]);
+
+  const handleCancelWait = useCallback(async () => {
+    setQuitWaiting(false);
+    try {
+      if (updaterStatus.state === 'waiting_guard' || updaterStatus.pendingChoice === 'wait_completion') {
+        const next = await UpdaterApi.cancelWait();
+        setUpdaterStatus(next);
+      }
+    } catch {
+      // Ensure modal still closes cleanly even if cancelWait rejects in HTTP RPC mode
+    } finally {
+      setGuardModalOpen(false);
+    }
+  }, [updaterStatus.state, updaterStatus.pendingChoice]);
+
+  const handleCreateSnapshot = useCallback(async () => {
+    setUpdaterBusy(true);
+    try {
+      await UpdaterApi.createSnapshot('manual');
+      const list = await UpdaterApi.listSnapshots();
+      setSnapshots(list);
+    } finally {
+      setUpdaterBusy(false);
+    }
+  }, []);
+
+  const handleRollbackSnapshot = useCallback(async (snapshotId: string) => {
+    setUpdaterBusy(true);
+    try {
+      await UpdaterApi.rollbackSnapshot(snapshotId);
+      const [freshSettings, creds] = await Promise.all([
+        SettingsApi.get(),
+        VaultApi.list().catch(() => []),
+      ]);
+      setSavedSettings(freshSettings);
+      setSettings(freshSettings);
+      setDirtyPreview(false);
+      setCredentials(creds);
+      setHostsRefreshTick((v) => v + 1);
+    } finally {
+      setUpdaterBusy(false);
+    }
+  }, []);
+
+  const handleRequestClose = useCallback(async () => {
+    const guard = await ShellApi.canQuit();
+    if (!guard.allowed) {
+      setGuardStatus(guard);
+      setGuardError('');
+      setGuardModalOpen(true);
+      return;
+    }
+    if (detectRuntimeMode() === 'wails') {
+      try {
+        const rt = await import('@wailsio/runtime');
+        await rt.Window.Close();
+      } catch {
+        // ignore outside Wails
+      }
+    }
+  }, []);
 
   const handlePaletteAction = (action: string) => {
     if (action === 'route:hosts') setActiveRoute('hosts');
@@ -312,6 +583,8 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       setSettingsTab(action.split(':')[1] as SettingsTabId);
     } else if (action === 'action:toggle-theme') {
       void handleToggleTheme();
+    } else if (action === 'action:check-updates') {
+      void handleCheckUpdates();
     } else if (action === 'action:toggle-agent') {
       setAgentOpen((v) => !v);
     } else if (action === 'action:toggle-logs') {
@@ -337,6 +610,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           onToggleRail={() => void handleToggleRail()}
           onToggleTheme={() => void handleToggleTheme()}
           onToggleLocale={() => void handleToggleLocale()}
+          onRequestClose={() => void handleRequestClose()}
         />
 
         <div className="rh-shell-body">
@@ -347,6 +621,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
             effectiveMode={effectiveMode}
             locale={effectiveLocale}
             hasAgentUnread={unreadCronCount > 0}
+            hasUpdateNotice={Boolean(updaterStatus.updateAvailable && !updaterStatus.skipped)}
             activeSessions={[
               ...activeSessions.map((s) => ({
                 sessionId: s.sessionId,
@@ -476,6 +751,9 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                   effectiveLocale={effectiveLocale}
                   locales={locales}
                   credentials={credentials}
+                  updaterStatus={updaterStatus}
+                  snapshots={snapshots}
+                  updaterBusy={updaterBusy}
                   onChangeTab={setSettingsTab}
                   onSettingsUpdated={(next, previewOnly) => {
                     if (previewOnly) {
@@ -497,6 +775,15 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                   }}
                   onRefreshVault={() => void refreshVault()}
                   onLocalesReloaded={setLocales}
+                  onCheckUpdates={() => void handleCheckUpdates()}
+                  onDownloadUpdate={() => void handleDownloadUpdate()}
+                  onCancelDownload={() => void handleCancelDownload()}
+                  onSkipVersion={(ver) => void handleSkipVersion(ver)}
+                  onToggleInstallOnQuit={(enabled) => void handleToggleInstallOnQuit(enabled)}
+                  onRestartAndUpdate={() => void handleRestartAndUpdate()}
+                  onCancelWait={() => void handleCancelWait()}
+                  onCreateSnapshot={() => void handleCreateSnapshot()}
+                  onRollbackSnapshot={(id) => void handleRollbackSnapshot(id)}
                 />
               )}
 
@@ -601,6 +888,24 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                 setHitlError(e instanceof Error ? e.message : String(e));
               });
           }}
+        />
+
+        <AntiKillGuardModal
+          open={guardModalOpen}
+          locale={effectiveLocale}
+          guardStatus={guardStatus}
+          waiting={
+            quitWaiting ||
+            (updaterStatus.state === 'waiting_guard' && updaterStatus.pendingChoice === 'wait_completion')
+          }
+          busy={updaterBusy}
+          error={guardError}
+          onClose={() => {
+            setQuitWaiting(false);
+            setGuardModalOpen(false);
+          }}
+          onChoose={(choice) => void handleGuardChoice(choice)}
+          onCancelWait={() => void handleCancelWait()}
         />
       </div>
     </TooltipProvider>

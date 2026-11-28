@@ -68,12 +68,17 @@ type SFTPSaveResult struct {
 	Bytes      int64  `json:"bytes"`
 }
 
+type UpdaterPort interface {
+	CheckNowReadOnly(ctx context.Context) (any, error)
+}
+
 type CapabilityRegistry struct {
 	store        *store.Store
 	vault        *vault.Vault
 	cfg          *config.Manager
 	sshPort      SSHPort
 	workflowPort WorkflowPort
+	updaterPort  UpdaterPort
 	listLog      func(category, query string, limit int) []LogEntryView
 	emitFn       func(event string, data any)
 }
@@ -273,6 +278,15 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 			},
 		)
 	}
+
+	defs = append(defs, LLMToolDef{
+		Name:        "updater_check",
+		Description: "Read-only check for RouteHelm updates, release channel, version, and changelog (never downloads or restarts)",
+		Parameters: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{},
+		},
+	})
 
 	return defs
 }
@@ -726,6 +740,30 @@ func (r *CapabilityRegistry) ExecuteTool(
 			PendingHITL:  state,
 			ApprovalPart: part,
 			DurationMs:   time.Since(start).Milliseconds(),
+		}, nil
+
+	case "updater_check":
+		if r.updaterPort != nil {
+			res, err := r.updaterPort.CheckNowReadOnly(ctx)
+			if err != nil {
+				return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, err
+			}
+			return toolExecOutcome{
+				Result:     r.scrubAny(res),
+				ReadOnly:   true,
+				DurationMs: time.Since(start).Milliseconds(),
+			}, nil
+		}
+		return toolExecOutcome{
+			Result: r.scrubAny(map[string]any{
+				"channel":        cfg.Updater.Channel,
+				"checkInterval":  cfg.Updater.CheckInterval,
+				"downloadPolicy": cfg.Updater.DownloadPolicy,
+				"skippedVersion": cfg.Updater.SkippedVersion,
+				"installOnQuit":  cfg.Updater.InstallOnQuit,
+			}),
+			ReadOnly:   true,
+			DurationMs: time.Since(start).Milliseconds(),
 		}, nil
 
 	default:

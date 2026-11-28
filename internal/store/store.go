@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,9 +18,13 @@ import (
 	"routehelm/internal/vault"
 )
 
-var ErrHostNotFound = errors.New("host not found")
+var (
+	ErrHostNotFound = errors.New("host not found")
+	errStoreClosed  = errors.New("store database is closed")
+)
 
 type Store struct {
+	mu     sync.RWMutex
 	db     *sql.DB
 	dbPath string
 }
@@ -116,13 +122,125 @@ func Open(dbPath string) (*Store, error) {
 	return st, nil
 }
 
-func (s *Store) DB() *sql.DB { return s.db }
+func (s *Store) DB() *sql.DB {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.db
+}
+
+func (s *Store) DBPath() string {
+	return s.dbPath
+}
 
 func (s *Store) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s == nil || s.db == nil {
 		return nil
 	}
-	return s.db.Close()
+	err := s.db.Close()
+	s.db = nil
+	return err
+}
+
+// BackupTo creates a consistent single-file SQLite snapshot using VACUUM INTO.
+func (s *Store) BackupTo(ctx context.Context, destPath string) error {
+	cleanDest := strings.TrimSpace(destPath)
+	if cleanDest == "" {
+		return errors.New("backup destPath cannot be empty")
+	}
+	if err := os.MkdirAll(filepath.Dir(cleanDest), 0o700); err != nil {
+		return fmt.Errorf("mkdir backup dir: %w", err)
+	}
+	_ = os.Remove(cleanDest)
+	if s == nil {
+		return errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
+	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, cleanDest); err != nil {
+		return fmt.Errorf("sqlite VACUUM INTO %s: %w", cleanDest, err)
+	}
+	return nil
+}
+
+// RestoreFromFile closes the active DB, clears WAL/SHM sidecars, atomically replaces routehelm.db,
+// and re-opens the store cleanly, returning the new *sql.DB handle.
+func (s *Store) RestoreFromFile(ctx context.Context, srcPath string) (*sql.DB, error) {
+	cleanSrc := strings.TrimSpace(srcPath)
+	if cleanSrc == "" {
+		return nil, errors.New("restore srcPath cannot be empty")
+	}
+	if s.dbPath == "" || s.dbPath == ":memory:" || strings.HasPrefix(s.dbPath, "file:") {
+		return nil, errors.New("RestoreFromFile requires a file-backed store")
+	}
+	srcFile, err := os.Open(cleanSrc)
+	if err != nil {
+		return nil, fmt.Errorf("open backup db %s: %w", cleanSrc, err)
+	}
+	defer srcFile.Close()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.db != nil {
+		if err := s.db.Close(); err != nil {
+			return nil, fmt.Errorf("close active db before restore: %w", err)
+		}
+		s.db = nil
+	}
+	_ = os.Remove(s.dbPath + "-wal")
+	_ = os.Remove(s.dbPath + "-shm")
+
+	tmpPath := s.dbPath + ".restore.tmp"
+	dstFile, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("create restore temp db: %w", err)
+	}
+	if _, err := io.Copy(dstFile, srcFile); err != nil {
+		_ = dstFile.Close()
+		_ = os.Remove(tmpPath)
+		return nil, fmt.Errorf("copy backup db: %w", err)
+	}
+	if err := dstFile.Sync(); err != nil {
+		_ = dstFile.Close()
+		_ = os.Remove(tmpPath)
+		return nil, fmt.Errorf("sync restore temp db: %w", err)
+	}
+	if err := dstFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return nil, fmt.Errorf("close restore temp db: %w", err)
+	}
+	if err := os.Rename(tmpPath, s.dbPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return nil, fmt.Errorf("replace db %s: %w", s.dbPath, err)
+	}
+
+	db, err := sql.Open("sqlite", s.dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("re-open restored sqlite %s: %w", s.dbPath, err)
+	}
+	db.SetMaxOpenConns(1)
+	for _, p := range []string{
+		`PRAGMA journal_mode = WAL;`,
+		`PRAGMA busy_timeout = 5000;`,
+		`PRAGMA foreign_keys = ON;`,
+	} {
+		if _, err := db.ExecContext(ctx, p); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("re-open pragma %q: %w", p, err)
+		}
+	}
+	s.db = db
+	if err := s.migrate(ctx); err != nil {
+		_ = db.Close()
+		s.db = nil
+		return nil, fmt.Errorf("migrate restored db: %w", err)
+	}
+	return s.db, nil
 }
 
 type migration struct {
@@ -424,6 +542,14 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 }
 
 func (s *Store) SetKV(ctx context.Context, key, value string) error {
+	if s == nil {
+		return errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO app_kv (key, value, updated_at) VALUES (?, ?, ?)
@@ -433,6 +559,14 @@ ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.upd
 }
 
 func (s *Store) GetKV(ctx context.Context, key string) (string, error) {
+	if s == nil {
+		return "", errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return "", errStoreClosed
+	}
 	var val string
 	err := s.db.QueryRowContext(ctx, `SELECT value FROM app_kv WHERE key = ?`, key).Scan(&val)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -442,6 +576,14 @@ func (s *Store) GetKV(ctx context.Context, key string) (string, error) {
 }
 
 func (s *Store) RecordAuditLog(ctx context.Context, id, category, action, summary, metaJSON string) error {
+	if s == nil {
+		return errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
 	if strings.TrimSpace(metaJSON) == "" {
 		metaJSON = "{}"
 	}
@@ -454,6 +596,14 @@ VALUES (?, ?, ?, ?, ?, ?)
 }
 
 func (s *Store) UpsertHost(ctx context.Context, h HostRecord) error {
+	if s == nil {
+		return errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if h.CreatedAt == "" {
 		h.CreatedAt = now
@@ -556,6 +706,14 @@ const hostSelectColumns = `id, name, host, port, username, cred_ref, host_key_fp
        notes, legacy_id, created_at, updated_at`
 
 func (s *Store) ListHosts(ctx context.Context) ([]HostRecord, error) {
+	if s == nil {
+		return nil, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return nil, errStoreClosed
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+hostSelectColumns+` FROM hosts ORDER BY name ASC, id ASC`)
 	if err != nil {
 		return nil, err
@@ -574,6 +732,14 @@ func (s *Store) ListHosts(ctx context.Context) ([]HostRecord, error) {
 }
 
 func (s *Store) GetHost(ctx context.Context, id string) (HostRecord, error) {
+	if s == nil {
+		return HostRecord{}, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return HostRecord{}, errStoreClosed
+	}
 	row := s.db.QueryRowContext(ctx, `SELECT `+hostSelectColumns+` FROM hosts WHERE id = ?`, strings.TrimSpace(id))
 	h, err := scanHostRow(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -583,6 +749,14 @@ func (s *Store) GetHost(ctx context.Context, id string) (HostRecord, error) {
 }
 
 func (s *Store) DeleteHost(ctx context.Context, id string) error {
+	if s == nil {
+		return errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
 	res, err := s.db.ExecContext(ctx, `DELETE FROM hosts WHERE id = ?`, strings.TrimSpace(id))
 	if err != nil {
 		return err
@@ -595,6 +769,14 @@ func (s *Store) DeleteHost(ctx context.Context, id string) error {
 }
 
 func (s *Store) UpdateHostKeyFP(ctx context.Context, id, fp string) error {
+	if s == nil {
+		return errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	res, err := s.db.ExecContext(ctx, `UPDATE hosts SET host_key_fp = ?, updated_at = ? WHERE id = ?`, fp, now, strings.TrimSpace(id))
 	if err != nil {
@@ -607,6 +789,14 @@ func (s *Store) UpdateHostKeyFP(ctx context.Context, id, fp string) error {
 }
 
 func (s *Store) UpdateHostProbe(ctx context.Context, id, status string, lastRTTMs int, factsJSON, probeJSON string, usedBwGB float64) error {
+	if s == nil {
+		return errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if strings.TrimSpace(status) == "" {
 		status = "unknown"
@@ -641,6 +831,14 @@ WHERE id = ?`,
 }
 
 func (s *Store) MarkHostMutated(ctx context.Context, id string) error {
+	if s == nil {
+		return errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	res, err := s.db.ExecContext(ctx, `
 UPDATE hosts SET
@@ -659,6 +857,14 @@ WHERE id = ?`, now, now, strings.TrimSpace(id))
 }
 
 func (s *Store) HasHostMutated(ctx context.Context, id string) (bool, error) {
+	if s == nil {
+		return false, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return false, errStoreClosed
+	}
 	var zeroWriteInt, mutatingOps int
 	err := s.db.QueryRowContext(ctx, `SELECT zero_write, mutating_ops FROM hosts WHERE id = ?`, strings.TrimSpace(id)).Scan(&zeroWriteInt, &mutatingOps)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -691,6 +897,14 @@ func (s *Store) AppendHostLog(ctx context.Context, v *vault.Vault, entry HostLog
 		entry.Message = v.ScrubText(entry.Message)
 		entry.MetaJSON = v.ScrubText(entry.MetaJSON)
 	}
+	if s == nil {
+		return HostLogRecord{}, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return HostLogRecord{}, errStoreClosed
+	}
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO host_logs (id, host_id, category, level, source, message, meta_json, created_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -704,6 +918,14 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 func (s *Store) ListHostLogs(ctx context.Context, hostID string, limit int) ([]HostLogRecord, error) {
 	if limit <= 0 {
 		limit = 200
+	}
+	if s == nil {
+		return nil, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return nil, errStoreClosed
 	}
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, host_id, category, level, source, message, meta_json, created_at
@@ -752,6 +974,14 @@ func (s *Store) RecordHostWorkflowRun(ctx context.Context, v *vault.Vault, run H
 	if run.ZeroWrite {
 		zw = 1
 	}
+	if s == nil {
+		return HostWorkflowRunRecord{}, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return HostWorkflowRunRecord{}, errStoreClosed
+	}
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO host_workflow_runs (
 	id, workflow_run_id, host_id, workflow_id, workflow_name, status, trigger_source,
@@ -775,6 +1005,14 @@ ON CONFLICT(id) DO UPDATE SET
 func (s *Store) ListHostWorkflowRuns(ctx context.Context, hostID string, limit int) ([]HostWorkflowRunRecord, error) {
 	if limit <= 0 {
 		limit = 50
+	}
+	if s == nil {
+		return nil, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return nil, errStoreClosed
 	}
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, workflow_run_id, host_id, workflow_id, workflow_name, status, trigger_source,

@@ -55,6 +55,14 @@ func (m *Manager) SetWorkflowPort(p WorkflowPort) {
 	m.mu.Unlock()
 }
 
+func (m *Manager) SetUpdaterPort(p UpdaterPort) {
+	m.mu.Lock()
+	if m.caps != nil {
+		m.caps.updaterPort = p
+	}
+	m.mu.Unlock()
+}
+
 func (m *Manager) SetWorkflowHITLCallback(cb WorkflowHITLCallback) {
 	m.mu.Lock()
 	m.workflowHITLCb = cb

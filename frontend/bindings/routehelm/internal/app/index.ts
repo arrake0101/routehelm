@@ -9,6 +9,7 @@ import * as SFTPService from "./sftpservice.js";
 import * as SSHService from "./sshservice.js";
 import * as SettingsService from "./settingsservice.js";
 import * as ShellService from "./shellservice.js";
+import * as UpdaterService from "./updaterservice.js";
 import * as VaultService from "./vaultservice.js";
 import * as WorkflowService from "./workflowservice.js";
 export {
@@ -20,6 +21,7 @@ export {
     SSHService,
     SettingsService,
     ShellService,
+    UpdaterService,
     VaultService,
     WorkflowService
 };

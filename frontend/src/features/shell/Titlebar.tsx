@@ -19,6 +19,7 @@ export interface TitlebarProps {
   onToggleRail: () => void;
   onToggleTheme: () => void;
   onToggleLocale: () => void;
+  onRequestClose?: () => void;
 }
 
 export function Titlebar({
@@ -29,8 +30,13 @@ export function Titlebar({
   onToggleRail,
   onToggleTheme,
   onToggleLocale,
+  onRequestClose,
 }: TitlebarProps): React.ReactElement {
   const handleWinAction = async (action: 'min' | 'max' | 'close') => {
+    if (action === 'close' && onRequestClose) {
+      onRequestClose();
+      return;
+    }
     if (detectRuntimeMode() !== 'wails') return;
     try {
       const rt = await import('@wailsio/runtime');

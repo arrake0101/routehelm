@@ -13,6 +13,9 @@ import * as probe$0 from "../probe/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as store$0 from "../store/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as updater$0 from "../updater/models.js";
 
 export interface AddHostInput {
     "id"?: string;
@@ -94,6 +97,7 @@ export interface PaletteItem {
 export interface QuitGuardStatus {
     "allowed": boolean;
     "reasons"?: string[] | null;
+    "counts": updater$0.ActiveTaskCounts;
 }
 
 export interface StoreCredentialInput {

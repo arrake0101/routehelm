@@ -103,6 +103,7 @@ type UpdaterSettings struct {
 	CheckInterval    string `json:"checkInterval"`
 	DownloadPolicy   string `json:"downloadPolicy"`
 	ProxyMode        string `json:"proxyMode"`
+	CustomProxyURL   string `json:"customProxyUrl,omitempty"`
 	MirrorURL        string `json:"mirrorUrl,omitempty"`
 	AutoBackupConfig bool   `json:"autoBackupConfig"`
 	SkippedVersion   string `json:"skippedVersion,omitempty"`
@@ -229,6 +230,76 @@ func (m *Manager) Get() Settings {
 	return cloneSettings(m.current)
 }
 
+// ReloadFromDisk reloads settings.json from disk after a backup/snapshot restore.
+func (m *Manager) ReloadFromDisk() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	raw, err := os.ReadFile(m.settingsPath)
+	if err != nil {
+		return fmt.Errorf("read settings %s: %w", m.settingsPath, err)
+	}
+	parsed, err := ParseAndValidateJSON(raw)
+	if err != nil {
+		return fmt.Errorf("validate settings %s: %w", m.settingsPath, err)
+	}
+	m.current = parsed
+	m.undoStack = nil
+	return nil
+}
+
+// RestoreFromFile validates a backup settings.json file, atomically replaces m.settingsPath
+// via a unique temp file, and updates in-memory state while holding m.mu.Lock().
+func (m *Manager) RestoreFromFile(srcPath string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	raw, err := os.ReadFile(srcPath)
+	if err != nil {
+		return fmt.Errorf("read settings %s: %w", srcPath, err)
+	}
+	parsed, err := ParseAndValidateJSON(raw)
+	if err != nil {
+		return fmt.Errorf("validate settings %s: %w", srcPath, err)
+	}
+	if err := writeFileAtomic(m.settingsPath, raw, 0o600); err != nil {
+		return fmt.Errorf("write settings %s: %w", m.settingsPath, err)
+	}
+	m.current = parsed
+	m.undoStack = nil
+	return nil
+}
+
+// SnapshotTo atomically copies m.settingsPath to dstPath while holding m.mu.RLock()
+// so concurrent persistLocked/RestoreFromFile renames cannot collide with reading m.settingsPath.
+func (m *Manager) SnapshotTo(dstPath string) error {
+	m.mu.RLock()
+	raw, err := os.ReadFile(m.settingsPath)
+	m.mu.RUnlock()
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(dstPath, raw, 0o600)
+}
+
+// SetUpdaterLocalFlags updates skippedVersion / installOnQuit directly for explicit user UI actions
+// while keeping Patch()/SaveRawJSON() RiskHigh HITL gating intact for all updater.* writes.
+func (m *Manager) SetUpdaterLocalFlags(skippedVersion *string, installOnQuit *bool) (Settings, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	next := cloneSettings(m.current)
+	if skippedVersion != nil {
+		next.Updater.SkippedVersion = *skippedVersion
+	}
+	if installOnQuit != nil {
+		next.Updater.InstallOnQuit = *installOnQuit
+	}
+	if err := m.persistLocked(next); err != nil {
+		return cloneSettings(m.current), err
+	}
+	m.current = next
+	return cloneSettings(next), nil
+}
+
 func (m *Manager) GetRawJSON() (string, error) {
 	m.mu.RLock()
 	cur := cloneSettings(m.current)
@@ -276,14 +347,42 @@ func (m *Manager) persistLocked(s Settings) error {
 		return err
 	}
 	data = append(data, '\n')
-	if err := os.MkdirAll(filepath.Dir(m.settingsPath), 0o700); err != nil {
+	return writeFileAtomic(m.settingsPath, data, 0o600)
+}
+
+func writeFileAtomic(dstPath string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(dstPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp := m.settingsPath + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	f, err := os.CreateTemp(dir, filepath.Base(dstPath)+".*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, m.settingsPath)
+	tmp := f.Name()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Chmod(tmp, perm); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, dstPath); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func cloneSettings(s Settings) Settings {

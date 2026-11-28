@@ -15,6 +15,7 @@ import (
 	"routehelm/internal/i18n"
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
+	"routehelm/internal/updater"
 	"routehelm/internal/vault"
 	"routehelm/internal/workflow"
 )
@@ -34,6 +35,7 @@ type Deps struct {
 	SSH      *ssh.Manager
 	Agent    *agent.Manager
 	Workflow *workflow.Manager
+	Updater  *updater.Manager
 
 	Shell       *ShellService
 	Settings    *SettingsService
@@ -45,6 +47,7 @@ type Deps struct {
 	SFTPSvc     *SFTPService
 	AgentSvc    *AgentService
 	WorkflowSvc *WorkflowService
+	UpdaterSvc  *UpdaterService
 
 	mu      sync.RWMutex
 	emitFns []func(event string, data any)
@@ -151,6 +154,35 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	d.AgentSvc = NewAgentService(d)
 	d.WorkflowSvc = NewWorkflowService(d)
 
+	d.Updater = updater.NewManager(updater.ManagerConfig{
+		Paths:  paths,
+		Store:  st,
+		Vault:  v,
+		Config: cfgMgr,
+		Emit:   d.Emit,
+		Log: func(cat, level, source, msg string, meta map[string]any) {
+			d.Logs.Publish(LogCategory(cat), level, source, msg, meta)
+		},
+		InspectGuard: func(ctx context.Context) updater.RestartGuardStatus {
+			return d.inspectActiveTasks(ctx, false)
+		},
+		TerminateTasks: func(_ context.Context) error {
+			if d.Workflow != nil {
+				_ = d.Workflow.Close()
+			}
+			if d.Agent != nil {
+				_ = d.Agent.Close()
+			}
+			if d.SSH != nil {
+				_ = d.SSH.CloseAll()
+			}
+			return nil
+		},
+	})
+	d.UpdaterSvc = NewUpdaterService(d)
+	d.Agent.SetUpdaterPort(agentUpdaterBridge{deps: d})
+	d.Updater.StartScheduleLoop()
+
 	d.Logs.Publish(CategorySystem, "info", "app.bootstrap", "RouteHelm v1 runtime initialized", map[string]any{
 		"homeDir": paths.HomeDir,
 	})
@@ -169,6 +201,11 @@ func (d *Deps) Close() error {
 	}
 	if d.SSH != nil {
 		_ = d.SSH.CloseAll()
+	}
+	if d.Updater != nil {
+		d.Updater.StopBackground()
+		_ = d.Updater.ApplyStagedOnQuit(context.Background())
+		_ = d.Updater.Close()
 	}
 	if d.Store == nil {
 		return nil
@@ -345,6 +382,7 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 			{ID: "nav-settings-vault", Group: "settings", Title: "设置：凭据保险箱", Subtitle: "管理 vault:// 加密隔离凭据", Action: "settings:vault"},
 			{ID: "nav-settings-general", Group: "settings", Title: "设置：通用与语言", Subtitle: "界面语言、退款工单语言与更新策略", Action: "settings:general"},
 			{ID: "act-theme-toggle", Group: "action", Title: "切换浅色 / 暗色主题", Subtitle: "在 航舵晨光 与 obsidian-charcoal-v2 之间切换", Action: "action:toggle-theme"},
+			{ID: "act-check-updates", Group: "action", Title: "检查软件更新", Subtitle: "按当前通道与代理/镜像源检查最新签名发布清单", Action: "action:check-updates"},
 			{ID: "act-agent-drawer", Group: "action", Title: "切换 Agent 抽屉", Subtitle: "展开或收起右侧 376px Agent 抽屉", Action: "action:toggle-agent", Shortcut: "Ctrl+J"},
 			{ID: "act-log-toggle", Group: "action", Title: "切换全局实时日志条", Subtitle: "展开或收起底部实时日志流", Action: "action:toggle-logs"},
 		}
@@ -359,6 +397,7 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 			{ID: "nav-settings-vault", Group: "settings", Title: "Settings: Credential Vault", Subtitle: "Manage vault:// encrypted credentials", Action: "settings:vault"},
 			{ID: "nav-settings-general", Group: "settings", Title: "Settings: General & Language", Subtitle: "ui.locale, refundTicketLocale & updater", Action: "settings:general"},
 			{ID: "act-theme-toggle", Group: "action", Title: "Toggle Light / Dark Theme", Subtitle: "Switch between RouteHelm Daylight and obsidian-charcoal-v2", Action: "action:toggle-theme"},
+			{ID: "act-check-updates", Group: "action", Title: "Check for Updates", Subtitle: "Fetch signed release manifest using current channel and proxy", Action: "action:check-updates"},
 			{ID: "act-agent-drawer", Group: "action", Title: "Toggle Agent Drawer", Subtitle: "Open/close 376px right Agent drawer", Action: "action:toggle-agent", Shortcut: "Ctrl+J"},
 			{ID: "act-log-toggle", Group: "action", Title: "Toggle Global Live Log Bar", Subtitle: "Expand or collapse bottom log stream", Action: "action:toggle-logs"},
 		}
@@ -469,41 +508,74 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 }
 
 type QuitGuardStatus struct {
-	Allowed bool     `json:"allowed"`
-	Reasons []string `json:"reasons,omitempty"`
+	Allowed bool                     `json:"allowed"`
+	Reasons []string                 `json:"reasons,omitempty"`
+	Counts  updater.ActiveTaskCounts `json:"counts"`
 }
 
-func (s *ShellService) CanQuit() QuitGuardStatus {
+func (d *Deps) inspectActiveTasks(ctx context.Context, includeUpdater bool) updater.RestartGuardStatus {
+	var counts updater.ActiveTaskCounts
 	var reasons []string
-	if s.deps != nil && s.deps.SSH != nil {
-		if n := s.deps.SSH.ActiveSSHSessions(); n > 0 {
+	if d != nil && d.SSH != nil {
+		if n := d.SSH.ActiveSSHSessions(); n > 0 {
+			counts.SSHSessions = n
 			reasons = append(reasons, fmt.Sprintf("%d active SSH PTY session(s)", n))
 		}
-		if n := s.deps.SSH.ActiveSFTPTransfers(); n > 0 {
+		if n := d.SSH.ActiveSFTPTransfers(); n > 0 {
+			counts.SFTPTransfers = n
 			reasons = append(reasons, fmt.Sprintf("%d active SFTP transfer(s)", n))
 		}
 	}
-	if s.deps != nil && s.deps.Agent != nil {
-		if n := s.deps.Agent.ActiveRunsCount(); n > 0 {
+	if d != nil && d.Agent != nil {
+		if n := d.Agent.ActiveRunsCount(); n > 0 {
+			counts.AgentRuns = n
 			reasons = append(reasons, fmt.Sprintf("%d active Agent run(s)", n))
 		}
-		if n := s.deps.Agent.PendingHITLCount(context.Background()); n > 0 {
+		if n := d.Agent.PendingHITLCount(ctx); n > 0 {
+			counts.PendingHITL += n
 			reasons = append(reasons, fmt.Sprintf("%d pending Agent HITL approval(s)", n))
 		}
 	}
-	if s.deps != nil && s.deps.Workflow != nil {
-		if n := s.deps.Workflow.ActiveRunsCount(); n > 0 {
+	if d != nil && d.Config != nil {
+		if n := d.Config.PendingHITLCount(); n > 0 {
+			counts.PendingHITL += n
+			reasons = append(reasons, fmt.Sprintf("%d pending Settings HITL approval(s)", n))
+		}
+	}
+	if d != nil && d.Workflow != nil {
+		if n := d.Workflow.ActiveRunsCount(); n > 0 {
+			counts.WorkflowRuns = n
 			reasons = append(reasons, fmt.Sprintf("%d active workflow run(s)", n))
 		}
 	}
-	if len(reasons) > 0 {
-		return QuitGuardStatus{Allowed: false, Reasons: reasons}
+	counts.TotalBlocking = counts.SSHSessions + counts.SFTPTransfers + counts.WorkflowRuns + counts.AgentRuns + counts.PendingHITL
+	if includeUpdater && d != nil && d.Updater != nil && d.Updater.IsDownloading() {
+		counts.UpdaterDownloading = true
+		counts.TotalBlocking++
+		reasons = append(reasons, "1 active update download in progress")
 	}
-	return QuitGuardStatus{Allowed: true}
+	return updater.RestartGuardStatus{
+		Allowed: counts.TotalBlocking == 0 && len(reasons) == 0,
+		Reasons: reasons,
+		Counts:  counts,
+	}
+}
+
+func (s *ShellService) CanQuit() QuitGuardStatus {
+	st := s.deps.inspectActiveTasks(context.Background(), true)
+	return QuitGuardStatus{
+		Allowed: st.Allowed,
+		Reasons: st.Reasons,
+		Counts:  st.Counts,
+	}
 }
 
 func (s *ShellService) RequestQuit() QuitGuardStatus {
-	return s.CanQuit()
+	st := s.CanQuit()
+	if !st.Allowed && s.deps != nil {
+		s.deps.Emit("shell:quit_blocked", st)
+	}
+	return st
 }
 
 // --- SettingsService ---
@@ -535,6 +607,9 @@ func (s *SettingsService) SaveRawJSON(raw, caller, approvalToken string) (config
 		return out, err
 	}
 	if out.Applied {
+		if s.deps.Updater != nil {
+			s.deps.Updater.OnSettingsUpdated()
+		}
 		s.deps.Emit("settings:updated", out.Settings)
 		s.deps.Logs.Publish(CategoryConfig, "info", "settings.raw", "settings.json saved after schema validation", nil)
 	}
@@ -556,6 +631,9 @@ func (s *SettingsService) Patch(req config.PatchRequest) (config.PatchOutcome, e
 		return out, err
 	}
 	if out.Applied {
+		if s.deps.Updater != nil {
+			s.deps.Updater.OnSettingsUpdated()
+		}
 		s.deps.Emit("settings:updated", out.Settings)
 		s.deps.Logs.Publish(CategoryConfig, "info", "settings.patch", "Applied settings patch", map[string]any{
 			"caller": req.Caller,
@@ -569,6 +647,9 @@ func (s *SettingsService) ApprovePatch(token string) (config.Settings, error) {
 	next, err := s.deps.Config.ApprovePatch(token)
 	if err != nil {
 		return next, err
+	}
+	if s.deps.Updater != nil {
+		s.deps.Updater.OnSettingsUpdated()
 	}
 	s.deps.Emit("settings:updated", next)
 	s.deps.Logs.Publish(CategoryConfig, "info", "settings.hitl", "Approved HITL patch and persisted settings.json", nil)
@@ -587,6 +668,9 @@ func (s *SettingsService) UndoLast() (config.Settings, error) {
 	prev, err := s.deps.Config.UndoLast()
 	if err != nil {
 		return prev, err
+	}
+	if s.deps.Updater != nil {
+		s.deps.Updater.OnSettingsUpdated()
 	}
 	s.deps.Emit("settings:updated", prev)
 	s.deps.Logs.Publish(CategoryConfig, "info", "settings.undo", "Reverted last settings.json change", nil)
@@ -822,4 +906,78 @@ func (l *LogService) PublishClientAudit(category, level, source, message string)
 func marshalJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+// --- UpdaterService & Agent Bridge ---
+
+type UpdaterService struct{ deps *Deps }
+
+func NewUpdaterService(deps *Deps) *UpdaterService { return &UpdaterService{deps: deps} }
+
+func (u *UpdaterService) GetStatus() updater.StatusDTO {
+	return u.deps.Updater.GetStatus()
+}
+
+func (u *UpdaterService) CheckNow() (updater.StatusDTO, error) {
+	return u.deps.Updater.CheckNow(context.Background())
+}
+
+func (u *UpdaterService) StartDownload() (updater.StatusDTO, error) {
+	return u.deps.Updater.StartDownload(context.Background())
+}
+
+func (u *UpdaterService) CancelDownload() updater.StatusDTO {
+	return u.deps.Updater.CancelDownload()
+}
+
+func (u *UpdaterService) SkipVersion(version string) (updater.StatusDTO, error) {
+	st, err := u.deps.Updater.SkipVersion(version)
+	if err == nil {
+		u.deps.Emit("settings:updated", u.deps.Config.Get())
+	}
+	return st, err
+}
+
+func (u *UpdaterService) SetInstallOnQuit(enabled bool) (updater.StatusDTO, error) {
+	st, err := u.deps.Updater.SetInstallOnQuit(enabled)
+	if err == nil {
+		u.deps.Emit("settings:updated", u.deps.Config.Get())
+	}
+	return st, err
+}
+
+func (u *UpdaterService) CheckRestartGuard() updater.RestartGuardStatus {
+	return u.deps.Updater.CheckRestartGuard(context.Background())
+}
+
+func (u *UpdaterService) PrepareInstall(choice string) (updater.StatusDTO, error) {
+	return u.deps.Updater.PrepareInstall(context.Background(), updater.GuardChoice(strings.TrimSpace(choice)))
+}
+
+func (u *UpdaterService) CancelWait() updater.StatusDTO {
+	return u.deps.Updater.CancelWait()
+}
+
+func (u *UpdaterService) CreateSnapshot(reason string) (updater.SnapshotInfo, error) {
+	if strings.TrimSpace(reason) == "" {
+		reason = "manual"
+	}
+	return u.deps.Updater.CreateSnapshot(context.Background(), updater.CurrentAppVersion(), reason)
+}
+
+func (u *UpdaterService) ListSnapshots() ([]updater.SnapshotInfo, error) {
+	return u.deps.Updater.ListSnapshots()
+}
+
+func (u *UpdaterService) RollbackSnapshot(snapshotID string) (updater.SnapshotInfo, error) {
+	return u.deps.Updater.RollbackSnapshot(context.Background(), snapshotID)
+}
+
+type agentUpdaterBridge struct{ deps *Deps }
+
+func (b agentUpdaterBridge) CheckNowReadOnly(ctx context.Context) (any, error) {
+	if b.deps == nil || b.deps.Updater == nil {
+		return map[string]any{}, nil
+	}
+	return b.deps.Updater.CheckManifestOnly(ctx)
 }

@@ -352,6 +352,65 @@ export interface AgentTransport {
   send(prompt: string, contextRefs?: string[]): AsyncIterable<AgentStreamPart>;
 }
 
+export interface ActiveTaskCounts {
+  sshSessions: number;
+  sftpTransfers: number;
+  workflowRuns: number;
+  agentRuns: number;
+  pendingHitl: number;
+  updaterDownloading: boolean;
+  totalBlocking: number;
+}
+
+export interface QuitGuardStatus {
+  allowed: boolean;
+  reasons?: string[];
+  counts: ActiveTaskCounts;
+}
+
+export type GuardChoice = '' | 'wait_completion' | 'install_on_quit' | 'force_snapshot_restart';
+
+export interface UpdaterStatus {
+  currentVersion: string;
+  latestVersion?: string;
+  channel: string;
+  checkInterval: string;
+  downloadPolicy: string;
+  proxyMode: string;
+  state: string;
+  updateAvailable: boolean;
+  skipped: boolean;
+  skippedVersion?: string;
+  changelog?: string;
+  publishedAt?: string;
+  assetUrl?: string;
+  assetSize: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  progressPercent: number;
+  verifyStatus?: '' | 'pass' | 'fail';
+  verified: boolean;
+  stagedPath?: string;
+  installOnQuit: boolean;
+  lastCheckedAt?: string;
+  lastError?: string;
+  activeSnapshotId?: string;
+  guardStatus?: QuitGuardStatus;
+  pendingChoice?: string;
+  restartPending: boolean;
+}
+
+export interface BackupSnapshotInfo {
+  id: string;
+  createdAt: string;
+  version: string;
+  reason?: string;
+  dir: string;
+  settingsSha256: string;
+  dbSha256: string;
+  files: string[];
+}
+
 export function detectRuntimeMode(): RuntimeMode {
   if (typeof window === 'undefined') return 'standalone';
   const w = window as unknown as {
@@ -452,6 +511,8 @@ interface StandaloneState {
   workflows: WorkflowDefinition[];
   workflowRuns: RunDetail[];
   activeRuns: Set<string>;
+  updaterStatus: UpdaterStatus;
+  snapshots: BackupSnapshotInfo[];
   listeners: Set<(ev: string, data: unknown) => void>;
 }
 
@@ -1005,6 +1066,24 @@ const standalone: StandaloneState = {
   workflows: createStandaloneInitialWorkflows(),
   workflowRuns: [createStandaloneSampleRun()],
   activeRuns: new Set(),
+  updaterStatus: {
+    currentVersion: '1.0.0',
+    channel: 'stable',
+    checkInterval: 'daily',
+    downloadPolicy: 'notify-only',
+    proxyMode: 'system',
+    state: 'idle',
+    updateAvailable: false,
+    skipped: false,
+    assetSize: 0,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    progressPercent: 0,
+    verified: false,
+    installOnQuit: false,
+    restartPending: false,
+  },
+  snapshots: [],
   listeners: new Set(),
 };
 
@@ -1129,6 +1208,7 @@ export const ShellApi = {
           { id: 'nav-settings-vault', group: 'settings', title: '设置：凭据保险箱', subtitle: '管理 vault:// 加密隔离凭据', action: 'settings:vault' },
           { id: 'nav-settings-general', group: 'settings', title: '设置：通用与语言', subtitle: '界面语言、退款工单语言与更新策略', action: 'settings:general' },
           { id: 'act-theme-toggle', group: 'action', title: '切换浅色 / 暗色主题', subtitle: '在 航舵晨光 与 obsidian-charcoal-v2 之间切换', action: 'action:toggle-theme' },
+          { id: 'act-check-updates', group: 'action', title: '检查软件更新', subtitle: '按当前通道与代理/镜像源检查最新签名发布清单', action: 'action:check-updates' },
           { id: 'act-agent-drawer', group: 'action', title: '切换 Agent 抽屉', subtitle: '展开或收起右侧 376px Agent 抽屉', action: 'action:toggle-agent', shortcut: 'Ctrl+J' },
           { id: 'act-log-toggle', group: 'action', title: '切换全局实时日志条', subtitle: '展开或收起底部实时日志流', action: 'action:toggle-logs' },
         ]
@@ -1142,6 +1222,7 @@ export const ShellApi = {
           { id: 'nav-settings-vault', group: 'settings', title: 'Settings: Credential Vault', subtitle: 'Manage vault:// encrypted credentials', action: 'settings:vault' },
           { id: 'nav-settings-general', group: 'settings', title: 'Settings: General & Language', subtitle: 'ui.locale, refundTicketLocale & updater', action: 'settings:general' },
           { id: 'act-theme-toggle', group: 'action', title: 'Toggle Light / Dark Theme', subtitle: 'Switch between RouteHelm Daylight and obsidian-charcoal-v2', action: 'action:toggle-theme' },
+          { id: 'act-check-updates', group: 'action', title: 'Check for Updates', subtitle: 'Fetch signed release manifest using current channel and proxy', action: 'action:check-updates' },
           { id: 'act-agent-drawer', group: 'action', title: 'Toggle Agent Drawer', subtitle: 'Open/close 376px right Agent drawer', action: 'action:toggle-agent', shortcut: 'Ctrl+J' },
           { id: 'act-log-toggle', group: 'action', title: 'Toggle Global Live Log Bar', subtitle: 'Expand or collapse bottom log stream', action: 'action:toggle-logs' },
         ];
@@ -1189,6 +1270,48 @@ export const ShellApi = {
     return q
       ? items.filter((i) => `${i.title} ${i.subtitle} ${i.action}`.toLowerCase().includes(q))
       : items;
+  },
+
+  async canQuit(): Promise<QuitGuardStatus> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<QuitGuardStatus>('ShellService.CanQuit', {}, []);
+    }
+    const sshSessions = standalone.sshSessions.size;
+    const agentRuns = standalone.activeRuns.size;
+    const pendingHitl =
+      standalone.pendingHITL.size +
+      Array.from(standalone.agentHitl.values()).filter((h) => h.status === 'pending').length;
+    const updaterDownloading = standalone.updaterStatus.state === 'downloading';
+    const totalBlocking = sshSessions + agentRuns + pendingHitl + (updaterDownloading ? 1 : 0);
+    const reasons: string[] = [];
+    if (sshSessions > 0) reasons.push(`${sshSessions} active SSH PTY session(s)`);
+    if (agentRuns > 0) reasons.push(`${agentRuns} active Agent run(s)`);
+    if (pendingHitl > 0) reasons.push(`${pendingHitl} pending HITL approval(s)`);
+    if (updaterDownloading) reasons.push('1 active update download in progress');
+    return {
+      allowed: totalBlocking === 0,
+      reasons,
+      counts: {
+        sshSessions,
+        sftpTransfers: 0,
+        workflowRuns: 0,
+        agentRuns,
+        pendingHitl,
+        updaterDownloading,
+        totalBlocking,
+      },
+    };
+  },
+
+  async requestQuit(): Promise<QuitGuardStatus> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<QuitGuardStatus>('ShellService.RequestQuit', {}, []);
+    }
+    const st = await ShellApi.canQuit();
+    if (!st.allowed) {
+      emitStandalone('shell:quit_blocked', st);
+    }
+    return st;
   },
 };
 
@@ -1581,6 +1704,8 @@ export const LogsApi = {
       'workflow:run_updated',
       'workflow:draft_preview',
       'workflow:notification',
+      'updater:event',
+      'shell:quit_blocked',
     ];
     if (mode === 'http') {
       const es = new EventSource(`${getHttpApiBase()}/api/events`);
@@ -3036,5 +3161,250 @@ export const WorkflowApi = {
         cronExpr: w.cronExpr || '0 * * * *',
         kind: 'CRON',
       }));
+  },
+};
+
+
+export const UpdaterApi = {
+  async getStatus(): Promise<UpdaterStatus> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<UpdaterStatus>('UpdaterService.GetStatus', {}, []);
+    }
+    const u = standalone.settings.updater;
+    standalone.updaterStatus = {
+      ...standalone.updaterStatus,
+      channel: u.channel,
+      checkInterval: u.checkInterval,
+      downloadPolicy: u.downloadPolicy,
+      proxyMode: u.proxyMode,
+      skippedVersion: u.skippedVersion,
+      installOnQuit: u.installOnQuit,
+    };
+    return { ...standalone.updaterStatus };
+  },
+
+  async checkNow(): Promise<UpdaterStatus> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<UpdaterStatus>('UpdaterService.CheckNow', {}, []);
+    }
+    const u = standalone.settings.updater;
+    const latest = u.channel === 'beta' ? 'v2.2.0-beta.1' : 'v2.1.0';
+    const skipped = Boolean(u.skippedVersion && u.skippedVersion === latest);
+    const size = 40265318;
+    const sameStaged =
+      standalone.updaterStatus.verified &&
+      standalone.updaterStatus.latestVersion === latest &&
+      Boolean(standalone.updaterStatus.stagedPath);
+    standalone.updaterStatus = {
+      ...standalone.updaterStatus,
+      currentVersion: '1.0.0',
+      latestVersion: latest,
+      channel: u.channel,
+      checkInterval: u.checkInterval,
+      downloadPolicy: u.downloadPolicy,
+      proxyMode: u.proxyMode,
+      state: sameStaged ? 'staged' : 'available',
+      updateAvailable: !skipped,
+      skipped,
+      skippedVersion: u.skippedVersion,
+      changelog: `RouteHelm ${latest} (${u.channel})\n- Resumable updater with Ed25519 + SHA-256 verification\n- Anti-kill guard for SSH, SFTP, Workflow & pending HITL`,
+      publishedAt: '2026-11-28T00:00:00Z',
+      assetSize: size,
+      totalBytes: size,
+      downloadedBytes: sameStaged ? size : 0,
+      progressPercent: sameStaged ? 100 : 0,
+      verified: sameStaged,
+      verifyStatus: sameStaged ? 'pass' : '',
+      stagedPath: sameStaged ? standalone.updaterStatus.stagedPath : '',
+      lastCheckedAt: new Date().toISOString(),
+      lastError: '',
+      installOnQuit: u.installOnQuit,
+    };
+    LogsApi.publishLocal(
+      'system',
+      'info',
+      'updater.manifest',
+      `latest=${latest} policy=${u.downloadPolicy} channel=${u.channel}`,
+    );
+    emitStandalone('updater:event', standalone.updaterStatus);
+    if (u.downloadPolicy === 'auto-download' && !skipped) {
+      return UpdaterApi.startDownload();
+    }
+    return { ...standalone.updaterStatus };
+  },
+
+  async startDownload(): Promise<UpdaterStatus> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<UpdaterStatus>('UpdaterService.StartDownload', {}, []);
+    }
+    const cur = standalone.updaterStatus;
+    const latest = cur.latestVersion || (standalone.settings.updater.channel === 'beta' ? 'v2.2.0-beta.1' : 'v2.1.0');
+    const size = cur.assetSize || 40265318;
+    standalone.updaterStatus = {
+      ...cur,
+      latestVersion: latest,
+      state: 'staged',
+      assetSize: size,
+      totalBytes: size,
+      downloadedBytes: size,
+      progressPercent: 100,
+      verifyStatus: 'pass',
+      verified: true,
+      stagedPath: `updates/staging/${latest}/routehelm-windows-amd64.exe`,
+      lastError: '',
+    };
+    LogsApi.publishLocal('system', 'info', 'updater.verify', `SHA-256 + Ed25519 verify PASS for ${latest}`);
+    emitStandalone('updater:event', standalone.updaterStatus);
+    return { ...standalone.updaterStatus };
+  },
+
+  async cancelDownload(): Promise<UpdaterStatus> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<UpdaterStatus>('UpdaterService.CancelDownload', {}, []);
+    }
+    standalone.updaterStatus = {
+      ...standalone.updaterStatus,
+      state: 'available',
+      downloadedBytes: 0,
+      progressPercent: 0,
+      verified: false,
+      verifyStatus: '',
+      stagedPath: '',
+    };
+    emitStandalone('updater:event', standalone.updaterStatus);
+    return { ...standalone.updaterStatus };
+  },
+
+  async skipVersion(version?: string): Promise<UpdaterStatus> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<UpdaterStatus>('UpdaterService.SkipVersion', { version: version ?? '' }, [version ?? '']);
+    }
+    const ver = version === undefined ? (standalone.updaterStatus.latestVersion || 'v2.1.0') : version;
+    standalone.settings.updater.skippedVersion = ver;
+    const isSkipped = Boolean(ver && standalone.updaterStatus.latestVersion === ver);
+    standalone.updaterStatus = {
+      ...standalone.updaterStatus,
+      skippedVersion: ver,
+      skipped: isSkipped,
+      updateAvailable: Boolean(standalone.updaterStatus.latestVersion && !isSkipped),
+    };
+    emitStandalone('settings:updated', standalone.settings);
+    emitStandalone('updater:event', standalone.updaterStatus);
+    return { ...standalone.updaterStatus };
+  },
+
+  async setInstallOnQuit(enabled: boolean): Promise<UpdaterStatus> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<UpdaterStatus>('UpdaterService.SetInstallOnQuit', { enabled }, [enabled]);
+    }
+    standalone.settings.updater.installOnQuit = enabled;
+    standalone.updaterStatus = {
+      ...standalone.updaterStatus,
+      installOnQuit: enabled,
+      pendingChoice: enabled ? 'install_on_quit' : '',
+    };
+    emitStandalone('settings:updated', standalone.settings);
+    emitStandalone('updater:event', standalone.updaterStatus);
+    return { ...standalone.updaterStatus };
+  },
+
+  async checkRestartGuard(): Promise<QuitGuardStatus> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<QuitGuardStatus>('UpdaterService.CheckRestartGuard', {}, []);
+    }
+    return ShellApi.canQuit();
+  },
+
+  async prepareInstall(choice: GuardChoice = ''): Promise<UpdaterStatus> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<UpdaterStatus>('UpdaterService.PrepareInstall', { choice }, [choice]);
+    }
+    const guard = await ShellApi.canQuit();
+    if (!guard.allowed && !choice) {
+      standalone.updaterStatus = {
+        ...standalone.updaterStatus,
+        state: 'waiting_guard',
+        guardStatus: guard,
+      };
+      emitStandalone('updater:event', standalone.updaterStatus);
+      const err = new Error('restart blocked by active operations') as Error & { details?: unknown };
+      err.details = standalone.updaterStatus;
+      throw err;
+    }
+    if (choice === 'install_on_quit') {
+      return UpdaterApi.setInstallOnQuit(true);
+    }
+    if (choice === 'wait_completion' && !guard.allowed) {
+      standalone.updaterStatus = {
+        ...standalone.updaterStatus,
+        state: 'waiting_guard',
+        pendingChoice: 'wait_completion',
+        guardStatus: guard,
+      };
+      emitStandalone('updater:event', standalone.updaterStatus);
+      return { ...standalone.updaterStatus };
+    }
+    const snap = await UpdaterApi.createSnapshot(choice === 'force_snapshot_restart' ? 'pre_upgrade_force' : 'pre_upgrade');
+    standalone.updaterStatus = {
+      ...standalone.updaterStatus,
+      state: 'applied',
+      activeSnapshotId: snap.id,
+      restartPending: true,
+      guardStatus: undefined,
+    };
+    emitStandalone('updater:event', standalone.updaterStatus);
+    return { ...standalone.updaterStatus };
+  },
+
+  async cancelWait(): Promise<UpdaterStatus> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<UpdaterStatus>('UpdaterService.CancelWait', {}, []);
+    }
+    standalone.updaterStatus = {
+      ...standalone.updaterStatus,
+      state: standalone.updaterStatus.verified ? 'staged' : 'available',
+      pendingChoice: '',
+    };
+    emitStandalone('updater:event', standalone.updaterStatus);
+    return { ...standalone.updaterStatus };
+  },
+
+  async createSnapshot(reason = 'manual'): Promise<BackupSnapshotInfo> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<BackupSnapshotInfo>('UpdaterService.CreateSnapshot', { reason }, [reason]);
+    }
+    const id = `${new Date().toISOString().replace(/[-:.]/g, '').slice(0, 15)}Z-${standalone.updaterStatus.currentVersion}-${Math.random().toString(16).slice(2, 10)}`;
+    const snap: BackupSnapshotInfo = {
+      id,
+      createdAt: new Date().toISOString(),
+      version: standalone.updaterStatus.currentVersion,
+      reason,
+      dir: `backups/${id}`,
+      settingsSha256: 'sha256-standalone-settings',
+      dbSha256: 'sha256-standalone-db',
+      files: ['settings.json', 'routehelm.db', 'snapshot.json'],
+    };
+    standalone.snapshots = [snap, ...standalone.snapshots];
+    standalone.updaterStatus = { ...standalone.updaterStatus, activeSnapshotId: id };
+    emitStandalone('updater:event', standalone.updaterStatus);
+    return snap;
+  },
+
+  async listSnapshots(): Promise<BackupSnapshotInfo[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return (await callBackend<BackupSnapshotInfo[] | null>('UpdaterService.ListSnapshots', {}, [])) ?? [];
+    }
+    return standalone.snapshots.map((s) => ({ ...s }));
+  },
+
+  async rollbackSnapshot(snapshotId: string): Promise<BackupSnapshotInfo> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<BackupSnapshotInfo>('UpdaterService.RollbackSnapshot', { snapshotId }, [snapshotId]);
+    }
+    const found = standalone.snapshots.find((s) => s.id === snapshotId) ?? standalone.snapshots[0];
+    if (!found) throw new Error(`Snapshot not found: ${snapshotId}`);
+    standalone.updaterStatus = { ...standalone.updaterStatus, activeSnapshotId: found.id };
+    emitStandalone('updater:event', standalone.updaterStatus);
+    return found;
   },
 };

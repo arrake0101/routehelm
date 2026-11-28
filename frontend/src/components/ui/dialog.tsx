@@ -29,6 +29,7 @@ export function DialogPopup({
         className="fixed inset-0 z-50 flex items-center justify-center p-4"
       >
         <DialogPrimitive.Popup
+          aria-modal="true"
           data-slot="dialog-popup"
           className={cn(
             'relative flex max-h-[calc(100vh-32px)] w-full max-w-[640px] flex-col overflow-hidden rounded-[var(--rh-radius-lg)] border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] text-[var(--rh-text-primary)] shadow-[var(--rh-shadow-modal)] outline-none',

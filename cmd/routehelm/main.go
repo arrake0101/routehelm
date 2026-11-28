@@ -17,11 +17,12 @@ import (
 func main() {
 	defaultAddr := envOr("ROUTEHELM_LISTEN", envOr("ROUTEHELM_HTTP_ADDR", "127.0.0.1:18490"))
 	var (
-		headless = flag.Bool("headless", os.Getenv("ROUTEHELM_HEADLESS") == "1", "run headless HTTP/JSON-RPC + SSE server")
-		httpAddr = flag.String("http-addr", defaultAddr, "headless HTTP listen address")
-		listen   = flag.String("listen", "", "alias for --http-addr")
-		homeDir  = flag.String("home-dir", "", "override runtime home dir (defaults to ROUTEHELM_HOME or ~/.routehelm)")
-		dataDir  = flag.String("data-dir", "", "alias for --home-dir")
+		headless  = flag.Bool("headless", os.Getenv("ROUTEHELM_HEADLESS") == "1", "run headless HTTP/JSON-RPC + SSE server")
+		httpAddr  = flag.String("http-addr", defaultAddr, "headless HTTP listen address")
+		listen    = flag.String("listen", "", "alias for --http-addr")
+		homeDir   = flag.String("home-dir", "", "override runtime home dir (defaults to ROUTEHELM_HOME or ~/.routehelm)")
+		dataDir   = flag.String("data-dir", "", "alias for --home-dir")
+		smokeExit = flag.Bool("smoke-exit", false, "initialize runtime dependencies cleanly and exit 0")
 	)
 	flag.Parse()
 
@@ -47,6 +48,11 @@ func main() {
 		log.Fatalf("initialize dependencies: %v", err)
 	}
 	defer deps.Close()
+
+	if *smokeExit {
+		log.Printf("RouteHelm smoke-exit OK (home=%s)", paths.HomeDir)
+		return
+	}
 
 	if *headless {
 		addr := *httpAddr

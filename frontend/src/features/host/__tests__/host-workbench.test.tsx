@@ -149,4 +149,35 @@ describe('Wave 2 Host Workbench, Email Import, SSH PTY, SFTP & Refund Evidence',
     fireEvent.click(screen.getByTestId('host-tab-logs'));
     await screen.findByTestId('host-logs-tab');
   });
+
+  it('opens and closes AddHostModal cleanly via Escape without leaving listbox or inert overlays', async () => {
+    render(<App />);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    fireEvent.click(await screen.findByTestId('add-host-btn'));
+    const modal = await screen.findByTestId('add-host-modal');
+    expect(modal).toHaveAttribute('role', 'dialog');
+
+    fireEvent.click(screen.getByTestId('add-host-tab-manual'));
+    const roleSelect = await screen.findByTestId('add-host-role-select');
+    fireEvent.click(roleSelect);
+    const relayOption = await screen.findByRole('option', { name: /relay|中转/i });
+    fireEvent.pointerDown(relayOption);
+    fireEvent.mouseDown(relayOption);
+    fireEvent.pointerUp(relayOption);
+    fireEvent.mouseUp(relayOption);
+    fireEvent.click(relayOption);
+
+    await waitFor(() => {
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    });
+
+    fireEvent.keyDown(modal, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('add-host-modal')).not.toBeInTheDocument();
+    });
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(0);
+    expect(document.querySelectorAll('[role="listbox"]')).toHaveLength(0);
+    expect(document.querySelectorAll('[data-base-ui-inert]')).toHaveLength(0);
+  });
 });

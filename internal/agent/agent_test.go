@@ -1213,3 +1213,29 @@ func TestRejectHITLTerminalGuard(t *testing.T) {
 		t.Fatalf("expected agent_runs status completed, got %+v (%v)", runRec, err)
 	}
 }
+
+func TestUpdaterCheckToolIsReadOnlyAndListed(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := context.Background()
+	reg := agent.NewCapabilityRegistry(h.st, h.v, h.cfg, nil, nil, nil)
+
+	defs := reg.ToolDefinitions(h.cfg.Get())
+	found := false
+	for _, d := range defs {
+		if d.Name == "updater_check" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected updater_check in ToolDefinitions")
+	}
+	out, err := reg.ExecuteTool(ctx, "s_upd", "r_upd", nil, agent.LLMToolCall{
+		ID:        "c_upd_1",
+		Name:      "updater.check",
+		Arguments: `{}`,
+	})
+	if err != nil || !out.ReadOnly {
+		t.Fatalf("expected read-only updater.check execution, got err=%v out=%+v", err, out)
+	}
+}

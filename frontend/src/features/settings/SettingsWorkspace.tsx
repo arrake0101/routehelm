@@ -2,7 +2,12 @@ import { BotIcon, GlobeIcon, KeyRoundIcon, PaletteIcon } from 'lucide-react';
 import type * as React from 'react';
 import { useEffect, useMemo, useState } from 'react';
 import { Alert, AlertDescription, AlertTitle, Badge, Tabs, TabsList, TabsTab } from '@/components/ui';
-import { SettingsApi, type CredentialMeta } from '@/lib/bridge';
+import {
+  SettingsApi,
+  type BackupSnapshotInfo,
+  type CredentialMeta,
+  type UpdaterStatus,
+} from '@/lib/bridge';
 import { translate, type LocaleInfo } from '@/lib/i18n';
 import {
   applyOpsToSettings,
@@ -30,12 +35,24 @@ export interface SettingsWorkspaceProps {
   effectiveLocale: string;
   locales: LocaleInfo[];
   credentials: CredentialMeta[];
+  updaterStatus?: UpdaterStatus;
+  snapshots?: BackupSnapshotInfo[];
+  updaterBusy?: boolean;
   onChangeTab: (tab: SettingsTabId) => void;
   onSettingsUpdated: (next: Settings, previewOnly?: boolean) => void;
   onRequestHitlCard?: (card: HITLApprovalCard) => void;
   onClearExternalHitlCard?: () => void;
   onRefreshVault: () => void;
   onLocalesReloaded: (locales: LocaleInfo[]) => void;
+  onCheckUpdates?: () => void;
+  onDownloadUpdate?: () => void;
+  onCancelDownload?: () => void;
+  onSkipVersion?: (version?: string) => void;
+  onToggleInstallOnQuit?: (enabled: boolean) => void;
+  onRestartAndUpdate?: () => void;
+  onCancelWait?: () => void;
+  onCreateSnapshot?: () => void;
+  onRollbackSnapshot?: (snapshotId: string) => void;
 }
 
 export function SettingsWorkspace({
@@ -48,12 +65,24 @@ export function SettingsWorkspace({
   effectiveLocale,
   locales,
   credentials,
+  updaterStatus,
+  snapshots,
+  updaterBusy,
   onChangeTab,
   onSettingsUpdated,
   onRequestHitlCard,
   onClearExternalHitlCard,
   onRefreshVault,
   onLocalesReloaded,
+  onCheckUpdates,
+  onDownloadUpdate,
+  onCancelDownload,
+  onSkipVersion,
+  onToggleInstallOnQuit,
+  onRestartAndUpdate,
+  onCancelWait,
+  onCreateSnapshot,
+  onRollbackSnapshot,
 }: SettingsWorkspaceProps): React.ReactElement {
   const [viewMode, setViewMode] = useState<'form' | 'json'>('form');
   const [rawJson, setRawJson] = useState(() => JSON.stringify(settings, null, 2));
@@ -284,11 +313,24 @@ export function SettingsWorkspace({
         </div>
 
         <div className="flex flex-col gap-1.5 border-t border-[var(--rh-border-subtle)] pt-3">
+          {updaterStatus?.verified && updaterStatus?.latestVersion ? (
+            <Badge variant="success" data-testid="settings-footer-update-badge">
+              {translate(effectiveLocale, 'core.updater.footerReady', {
+                version: updaterStatus.latestVersion,
+              })}
+            </Badge>
+          ) : updaterStatus?.updateAvailable && !updaterStatus?.skipped && updaterStatus?.latestVersion ? (
+            <Badge variant="warning" data-testid="settings-footer-update-badge">
+              {translate(effectiveLocale, 'core.updater.footerNewVersion', {
+                version: updaterStatus.latestVersion,
+              })}
+            </Badge>
+          ) : null}
           <Badge variant={jsonCheck.valid ? 'success' : 'danger'}>
             {jsonCheck.valid ? t('core.settings.schema.valid') : t('core.settings.schema.invalid')}
           </Badge>
           <span className="mono text-[11px] text-[var(--rh-text-muted)]">
-            RouteHelm v1.0.0
+            RouteHelm v{(updaterStatus?.currentVersion || '1.0.0').replace(/^v/i, '')}
           </span>
         </div>
       </nav>
@@ -430,9 +472,21 @@ export function SettingsWorkspace({
                 settings={settings}
                 locales={locales}
                 effectiveLocale={effectiveLocale}
+                updaterStatus={updaterStatus}
+                snapshots={snapshots}
+                updaterBusy={updaterBusy}
                 onLowRiskPatch={(ops) => void handleLowRiskImmediate(ops)}
                 onHighRiskPatch={(ops) => void handleProposeHighRisk(ops)}
                 onLocalesReloaded={onLocalesReloaded}
+                onCheckUpdates={onCheckUpdates}
+                onDownloadUpdate={onDownloadUpdate}
+                onCancelDownload={onCancelDownload}
+                onSkipVersion={onSkipVersion}
+                onToggleInstallOnQuit={onToggleInstallOnQuit}
+                onRestartAndUpdate={onRestartAndUpdate}
+                onCancelWait={onCancelWait}
+                onCreateSnapshot={onCreateSnapshot}
+                onRollbackSnapshot={onRollbackSnapshot}
               />
             )}
           </>

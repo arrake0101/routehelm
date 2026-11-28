@@ -142,6 +142,15 @@ func (s *Store) CreateChatSession(ctx context.Context, v *vault.Vault, rec ChatS
 		rec.UpdatedAt = now
 	}
 
+	if s == nil {
+		return ChatSessionRecord{}, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return ChatSessionRecord{}, errStoreClosed
+	}
+
 	pinnedInt, archivedInt, unreadInt := boolToInt(rec.Pinned), boolToInt(rec.Archived), boolToInt(rec.Unread)
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO chat_sessions (
@@ -166,6 +175,14 @@ INSERT INTO chat_sessions (
 }
 
 func (s *Store) GetChatSession(ctx context.Context, id string) (ChatSessionRecord, error) {
+	if s == nil {
+		return ChatSessionRecord{}, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return ChatSessionRecord{}, errStoreClosed
+	}
 	row := s.db.QueryRowContext(ctx, `
 SELECT cs.id, cs.title, cs.category, cs.pinned, cs.archived, cs.unread,
        cs.parent_session_id, cs.fork_message_id, cs.host_ids_json,
@@ -255,6 +272,15 @@ FROM chat_sessions cs`
 	}
 	sqlStr += " ORDER BY cs.pinned DESC, cs.updated_at DESC, cs.id DESC LIMIT ?"
 	args = append(args, limit)
+
+	if s == nil {
+		return nil, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return nil, errStoreClosed
+	}
 
 	rows, err := s.db.QueryContext(ctx, sqlStr, args...)
 	if err != nil {
@@ -359,6 +385,14 @@ func (s *Store) UpdateChatSessionMeta(ctx context.Context, v *vault.Vault, id st
 	}
 	cur.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 
+	if s == nil {
+		return ChatSessionRecord{}, errStoreClosed
+	}
+	s.mu.RLock()
+	if s.db == nil {
+		s.mu.RUnlock()
+		return ChatSessionRecord{}, errStoreClosed
+	}
 	_, err = s.db.ExecContext(ctx, `
 UPDATE chat_sessions
 SET title = ?, pinned = ?, archived = ?, unread = ?, provider_id = ?, model_id = ?, updated_at = ?
@@ -367,15 +401,25 @@ WHERE id = ?`,
 		cur.ProviderID, cur.ModelID, cur.UpdatedAt, cur.ID,
 	)
 	if err != nil {
+		s.mu.RUnlock()
 		return ChatSessionRecord{}, err
 	}
 	if titleChanged {
 		_, _ = s.db.ExecContext(ctx, `UPDATE chat_messages_fts SET title = ? WHERE session_id = ?`, cur.Title, cur.ID)
 	}
+	s.mu.RUnlock()
 	return s.GetChatSession(ctx, cur.ID)
 }
 
 func (s *Store) DeleteChatSession(ctx context.Context, id string) error {
+	if s == nil {
+		return errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
 	sid := strings.TrimSpace(id)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -396,17 +440,41 @@ func (s *Store) DeleteChatSession(ctx context.Context, id string) error {
 }
 
 func (s *Store) CountUnreadCronReports(ctx context.Context) (int, error) {
+	if s == nil {
+		return 0, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return 0, errStoreClosed
+	}
 	var count int
 	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_sessions WHERE category = ? AND unread = 1 AND archived = 0`, CategoryCronReport).Scan(&count)
 	return count, err
 }
 
 func (s *Store) MarkSessionRead(ctx context.Context, id string) error {
+	if s == nil {
+		return errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
 	_, err := s.db.ExecContext(ctx, `UPDATE chat_sessions SET unread = 0 WHERE id = ?`, strings.TrimSpace(id))
 	return err
 }
 
 func (s *Store) MarkCategoryRead(ctx context.Context, category string) error {
+	if s == nil {
+		return errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
 	_, err := s.db.ExecContext(ctx, `UPDATE chat_sessions SET unread = 0 WHERE category = ?`, NormalizeSessionCategory(category))
 	return err
 }
@@ -431,6 +499,15 @@ func (s *Store) AppendChatMessage(ctx context.Context, v *vault.Vault, msg ChatM
 	msg.PartsJSON = scrubStr(v, msg.PartsJSON)
 	msg.PlainText = scrubStr(v, msg.PlainText)
 	msg.ContextRefsJSON = scrubStr(v, msg.ContextRefsJSON)
+
+	if s == nil {
+		return ChatMessageRecord{}, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return ChatMessageRecord{}, errStoreClosed
+	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -488,6 +565,14 @@ INSERT INTO chat_messages (
 func (s *Store) UpdateChatMessage(ctx context.Context, v *vault.Vault, msg ChatMessageRecord) error {
 	msg.PartsJSON = scrubStr(v, msg.PartsJSON)
 	msg.PlainText = scrubStr(v, msg.PlainText)
+	if s == nil {
+		return errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -522,6 +607,15 @@ WHERE session_id = ?`
 		query += ` AND compacted = 0`
 	}
 	query += ` ORDER BY seq ASC`
+
+	if s == nil {
+		return nil, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return nil, errStoreClosed
+	}
 
 	rows, err := s.db.QueryContext(ctx, query, strings.TrimSpace(sessionID))
 	if err != nil {
@@ -625,13 +719,23 @@ func (s *Store) CompactChatSession(ctx context.Context, v *vault.Vault, sessionI
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if s == nil {
+		return ChatSessionRecord{}, errStoreClosed
+	}
+	s.mu.RLock()
+	if s.db == nil {
+		s.mu.RUnlock()
+		return ChatSessionRecord{}, errStoreClosed
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		s.mu.RUnlock()
 		return ChatSessionRecord{}, err
 	}
 	if cutoffSeq > 0 && len(msgs) > keepRecent {
 		if _, err := tx.ExecContext(ctx, `UPDATE chat_messages SET compacted = 1 WHERE session_id = ? AND seq <= ?`, sessionID, cutoffSeq); err != nil {
 			_ = tx.Rollback()
+			s.mu.RUnlock()
 			return ChatSessionRecord{}, err
 		}
 	}
@@ -640,11 +744,14 @@ UPDATE chat_sessions
 SET compacted_summary = ?, compacted_before_seq = ?, updated_at = ?
 WHERE id = ?`, cleanSummary, cutoffSeq, now, sessionID); err != nil {
 		_ = tx.Rollback()
+		s.mu.RUnlock()
 		return ChatSessionRecord{}, err
 	}
 	if err := tx.Commit(); err != nil {
+		s.mu.RUnlock()
 		return ChatSessionRecord{}, err
 	}
+	s.mu.RUnlock()
 	_ = cur
 	return s.GetChatSession(ctx, sessionID)
 }
@@ -671,6 +778,15 @@ func (s *Store) CreateAgentRun(ctx context.Context, v *vault.Vault, run AgentRun
 	}
 	run.ErrorText = scrubStr(v, run.ErrorText)
 
+	if s == nil {
+		return AgentRunRecord{}, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return AgentRunRecord{}, errStoreClosed
+	}
+
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO agent_runs (
 	id, session_id, trigger_source, status, provider_id, model_id,
@@ -691,13 +807,30 @@ func (s *Store) UpdateAgentRunStatus(ctx context.Context, v *vault.Vault, runID,
 	if status != "running" && status != "waiting_hitl" {
 		finishedAt = now
 	}
+	scrubbedErr := scrubStr(v, errorText)
+	if s == nil {
+		return errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
 	_, err := s.db.ExecContext(ctx, `
 UPDATE agent_runs SET status = ?, error_text = ?, finished_at = ? WHERE id = ?`,
-		status, scrubStr(v, errorText), finishedAt, strings.TrimSpace(runID))
+		status, scrubbedErr, finishedAt, strings.TrimSpace(runID))
 	return err
 }
 
 func (s *Store) GetAgentRun(ctx context.Context, runID string) (AgentRunRecord, error) {
+	if s == nil {
+		return AgentRunRecord{}, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return AgentRunRecord{}, errStoreClosed
+	}
 	var r AgentRunRecord
 	err := s.db.QueryRowContext(ctx, `
 SELECT id, session_id, trigger_source, status, provider_id, model_id,
@@ -730,6 +863,15 @@ func (s *Store) UpsertHITLRequest(ctx context.Context, v *vault.Vault, req Agent
 	req.PayloadJSON = scrubStr(v, req.PayloadJSON)
 	req.ResultJSON = scrubStr(v, req.ResultJSON)
 
+	if s == nil {
+		return AgentHITLRecord{}, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return AgentHITLRecord{}, errStoreClosed
+	}
+
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO agent_hitl_requests (
 	id, run_id, session_id, kind, status, summary, payload_json, result_json, expires_at, created_at, resolved_at
@@ -750,6 +892,14 @@ ON CONFLICT(id) DO UPDATE SET
 }
 
 func (s *Store) GetHITLRequest(ctx context.Context, id string) (AgentHITLRecord, error) {
+	if s == nil {
+		return AgentHITLRecord{}, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return AgentHITLRecord{}, errStoreClosed
+	}
 	var r AgentHITLRecord
 	err := s.db.QueryRowContext(ctx, `
 SELECT id, run_id, session_id, kind, status, summary, payload_json, result_json, expires_at, created_at, resolved_at
@@ -768,9 +918,19 @@ func (s *Store) ResolveHITLRequest(ctx context.Context, v *vault.Vault, id, stat
 	if strings.TrimSpace(resultJSON) == "" {
 		resultJSON = "{}"
 	}
+	scrubbedResult := scrubStr(v, resultJSON)
+	if s == nil {
+		return AgentHITLRecord{}, errStoreClosed
+	}
+	s.mu.RLock()
+	if s.db == nil {
+		s.mu.RUnlock()
+		return AgentHITLRecord{}, errStoreClosed
+	}
 	res, err := s.db.ExecContext(ctx, `
 UPDATE agent_hitl_requests SET status = ?, result_json = ?, resolved_at = ? WHERE id = ?`,
-		status, scrubStr(v, resultJSON), now, strings.TrimSpace(id))
+		status, scrubbedResult, now, strings.TrimSpace(id))
+	s.mu.RUnlock()
 	if err != nil {
 		return AgentHITLRecord{}, err
 	}
@@ -782,12 +942,28 @@ UPDATE agent_hitl_requests SET status = ?, result_json = ?, resolved_at = ? WHER
 }
 
 func (s *Store) CountPendingHITLRequests(ctx context.Context) (int, error) {
+	if s == nil {
+		return 0, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return 0, errStoreClosed
+	}
 	var count int
 	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_hitl_requests WHERE status = 'pending'`).Scan(&count)
 	return count, err
 }
 
 func (s *Store) ListPendingHITLRequests(ctx context.Context) ([]AgentHITLRecord, error) {
+	if s == nil {
+		return nil, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return nil, errStoreClosed
+	}
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, run_id, session_id, kind, status, summary, payload_json, result_json, expires_at, created_at, resolved_at
 FROM agent_hitl_requests

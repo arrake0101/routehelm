@@ -59,6 +59,11 @@ export const SettingsUpdated = "settings:updated";
 export const SftpProgress = "sftp:progress";
 
 /**
+ * Name of the custom event "shell:quit_blocked".
+ */
+export const ShellQuitBlocked = "shell:quit_blocked";
+
+/**
  * Name of the custom event "shell:updated".
  */
 export const ShellUpdated = "shell:updated";
@@ -72,6 +77,11 @@ export const SshData = "ssh:data";
  * Name of the custom event "ssh:state".
  */
 export const SshState = "ssh:state";
+
+/**
+ * Name of the custom event "updater:event".
+ */
+export const UpdaterEvent = "updater:event";
 
 /**
  * Name of the custom event "vault:updated".

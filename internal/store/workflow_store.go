@@ -113,6 +113,15 @@ func (s *Store) UpsertWorkflow(ctx context.Context, v *vault.Vault, rec Workflow
 		cronEn = 1
 	}
 
+	if s == nil {
+		return WorkflowRecord{}, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return WorkflowRecord{}, errStoreClosed
+	}
+
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO workflows (
 	id, name, description, is_official, template_id, cron_expr, cron_enabled,
@@ -142,6 +151,14 @@ ON CONFLICT(id) DO UPDATE SET
 }
 
 func (s *Store) GetWorkflow(ctx context.Context, id string) (WorkflowRecord, error) {
+	if s == nil {
+		return WorkflowRecord{}, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return WorkflowRecord{}, errStoreClosed
+	}
 	var rec WorkflowRecord
 	var isOff, cronEn int
 	err := s.db.QueryRowContext(ctx, `
@@ -165,6 +182,14 @@ FROM workflows WHERE id = ?`, strings.TrimSpace(id)).Scan(
 }
 
 func (s *Store) ListWorkflows(ctx context.Context) ([]WorkflowRecord, error) {
+	if s == nil {
+		return nil, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return nil, errStoreClosed
+	}
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, name, description, is_official, template_id, cron_expr, cron_enabled,
        last_cron_at, default_mode, default_fail_policy, definition_json, draft_json,
@@ -195,6 +220,14 @@ ORDER BY updated_at DESC, id ASC`)
 }
 
 func (s *Store) DeleteWorkflow(ctx context.Context, id string) error {
+	if s == nil {
+		return errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
 	res, err := s.db.ExecContext(ctx, `DELETE FROM workflows WHERE id = ?`, strings.TrimSpace(id))
 	if err != nil {
 		return err
@@ -206,6 +239,14 @@ func (s *Store) DeleteWorkflow(ctx context.Context, id string) error {
 }
 
 func (s *Store) UpdateWorkflowCron(ctx context.Context, id, cronExpr string, enabled bool, lastCronAt string) error {
+	if s == nil {
+		return errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	cronEn := 0
 	if enabled {
@@ -272,6 +313,15 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, v *vault.Vault, rec Workf
 		zt = 1
 	}
 
+	if s == nil {
+		return WorkflowRunRecord{}, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return WorkflowRunRecord{}, errStoreClosed
+	}
+
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO workflow_runs (
 	id, workflow_id, workflow_name, trigger_source, mode, fail_policy, status,
@@ -305,6 +355,15 @@ func (s *Store) UpdateWorkflowRun(ctx context.Context, v *vault.Vault, rec Workf
 		zt = 1
 	}
 
+	if s == nil {
+		return WorkflowRunRecord{}, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return WorkflowRunRecord{}, errStoreClosed
+	}
+
 	res, err := s.db.ExecContext(ctx, `
 UPDATE workflow_runs
 SET status = ?,
@@ -329,6 +388,14 @@ WHERE id = ?`,
 }
 
 func (s *Store) GetWorkflowRun(ctx context.Context, id string) (WorkflowRunRecord, error) {
+	if s == nil {
+		return WorkflowRunRecord{}, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return WorkflowRunRecord{}, errStoreClosed
+	}
 	var rec WorkflowRunRecord
 	var zt int
 	err := s.db.QueryRowContext(ctx, `
@@ -355,6 +422,14 @@ FROM workflow_runs WHERE id = ?`, strings.TrimSpace(id)).Scan(
 func (s *Store) ListWorkflowRuns(ctx context.Context, workflowID string, limit int) ([]WorkflowRunRecord, error) {
 	if limit <= 0 {
 		limit = 50
+	}
+	if s == nil {
+		return nil, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return nil, errStoreClosed
 	}
 	var rows *sql.Rows
 	var err error
@@ -435,6 +510,15 @@ func (s *Store) UpsertWorkflowStepLog(ctx context.Context, v *vault.Vault, rec W
 		zw = 1
 	}
 
+	if s == nil {
+		return WorkflowStepLogRecord{}, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return WorkflowStepLogRecord{}, errStoreClosed
+	}
+
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO workflow_step_logs (
 	id, run_id, host_id, node_id, block_type, status, out_port,
@@ -462,6 +546,14 @@ ON CONFLICT(id) DO UPDATE SET
 }
 
 func (s *Store) ListWorkflowStepLogs(ctx context.Context, runID, hostID string) ([]WorkflowStepLogRecord, error) {
+	if s == nil {
+		return nil, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return nil, errStoreClosed
+	}
 	var rows *sql.Rows
 	var err error
 	if strings.TrimSpace(hostID) != "" {

@@ -20,6 +20,7 @@ import (
 	"routehelm/internal/config"
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
+	"routehelm/internal/updater"
 	"routehelm/internal/vault"
 	"routehelm/internal/workflow"
 )
@@ -355,6 +356,8 @@ func dispatchRPC(deps *Deps, name string, raw []byte) (any, int, *rpcError) {
 		return deps.Shell.SearchCommandPalette(in.Query), http.StatusOK, nil
 	case "ShellService.CanQuit":
 		return deps.Shell.CanQuit(), http.StatusOK, nil
+	case "ShellService.RequestQuit":
+		return deps.Shell.RequestQuit(), http.StatusOK, nil
 
 	// SettingsService
 	case "SettingsService.GetSettings":
@@ -1064,6 +1067,95 @@ func dispatchRPC(deps *Deps, name string, raw []byte) (any, int, *rpcError) {
 	case "WorkflowService.ListActiveCronSessions":
 		return deps.WorkflowSvc.ListActiveCronSessions(), http.StatusOK, nil
 
+	// UpdaterService
+	case "UpdaterService.GetStatus":
+		return deps.UpdaterSvc.GetStatus(), http.StatusOK, nil
+	case "UpdaterService.CheckNow":
+		res, err := deps.UpdaterSvc.CheckNow()
+		if err != nil {
+			if _, code, rpcErr := wrapRes(res, err); code < http.StatusInternalServerError {
+				return nil, code, rpcErr
+			}
+			return nil, http.StatusUnprocessableEntity, &rpcError{Code: "updater_check_failed", Message: err.Error(), Details: res}
+		}
+		return res, http.StatusOK, nil
+	case "UpdaterService.StartDownload":
+		res, err := deps.UpdaterSvc.StartDownload()
+		if err != nil {
+			if _, code, rpcErr := wrapRes(res, err); code < http.StatusInternalServerError {
+				return nil, code, rpcErr
+			}
+			return nil, http.StatusUnprocessableEntity, &rpcError{Code: "updater_download_failed", Message: err.Error(), Details: res}
+		}
+		return res, http.StatusOK, nil
+	case "UpdaterService.CancelDownload":
+		return deps.UpdaterSvc.CancelDownload(), http.StatusOK, nil
+	case "UpdaterService.SkipVersion":
+		var in struct {
+			Version string `json:"version"`
+		}
+		_ = json.Unmarshal([]byte(trimmed), &in)
+		res, err := deps.UpdaterSvc.SkipVersion(in.Version)
+		return wrapRes(res, err)
+	case "UpdaterService.SetInstallOnQuit":
+		var in struct {
+			Enabled bool `json:"enabled"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.UpdaterSvc.SetInstallOnQuit(in.Enabled)
+		return wrapRes(res, err)
+	case "UpdaterService.CheckRestartGuard":
+		return deps.UpdaterSvc.CheckRestartGuard(), http.StatusOK, nil
+	case "UpdaterService.PrepareInstall":
+		var in struct {
+			Choice string `json:"choice"`
+		}
+		_ = json.Unmarshal([]byte(trimmed), &in)
+		res, err := deps.UpdaterSvc.PrepareInstall(in.Choice)
+		if errors.Is(err, updater.ErrGuardBlocked) {
+			return res, http.StatusConflict, &rpcError{Code: "guard_blocked", Message: err.Error(), Details: res}
+		}
+		if err != nil {
+			if _, code, rpcErr := wrapRes(res, err); code < http.StatusInternalServerError {
+				return nil, code, rpcErr
+			}
+			return nil, http.StatusUnprocessableEntity, &rpcError{Code: "updater_prepare_failed", Message: err.Error(), Details: res}
+		}
+		return res, http.StatusOK, nil
+	case "UpdaterService.CancelWait":
+		return deps.UpdaterSvc.CancelWait(), http.StatusOK, nil
+	case "UpdaterService.CreateSnapshot":
+		var in struct {
+			Reason string `json:"reason"`
+		}
+		_ = json.Unmarshal([]byte(trimmed), &in)
+		res, err := deps.UpdaterSvc.CreateSnapshot(in.Reason)
+		if err != nil {
+			if _, code, rpcErr := wrapRes(res, err); code < http.StatusInternalServerError {
+				return nil, code, rpcErr
+			}
+			return nil, http.StatusUnprocessableEntity, &rpcError{Code: "updater_snapshot_failed", Message: err.Error(), Details: res}
+		}
+		return res, http.StatusOK, nil
+	case "UpdaterService.ListSnapshots":
+		res, err := deps.UpdaterSvc.ListSnapshots()
+		return wrapRes(res, err)
+	case "UpdaterService.RollbackSnapshot":
+		var in struct {
+			SnapshotID string `json:"snapshotId"`
+		}
+		_ = json.Unmarshal([]byte(trimmed), &in)
+		res, err := deps.UpdaterSvc.RollbackSnapshot(in.SnapshotID)
+		if err != nil {
+			if _, code, rpcErr := wrapRes(res, err); code < http.StatusInternalServerError {
+				return nil, code, rpcErr
+			}
+			return nil, http.StatusUnprocessableEntity, &rpcError{Code: "updater_rollback_failed", Message: err.Error(), Details: res}
+		}
+		return res, http.StatusOK, nil
+
 	default:
 		return nil, http.StatusNotFound, &rpcError{Code: "unknown_method", Message: "unknown rpc method: " + name}
 	}
@@ -1079,8 +1171,14 @@ func wrapRes(res any, err error) (any, int, *rpcError) {
 	}
 	if errors.Is(err, ErrInvalidHost) || errors.Is(err, ssh.ErrInvalidPath) || errors.Is(err, agent.ErrInvalidInput) || errors.Is(err, agent.ErrInvalidProvider) ||
 		errors.Is(err, workflow.ErrDAGCycle) || errors.Is(err, workflow.ErrDAGInvalid) || errors.Is(err, workflow.ErrInvalidCron) ||
-		errors.Is(err, workflow.ErrMissingHost) || errors.Is(err, workflow.ErrExpressionInvalid) {
+		errors.Is(err, workflow.ErrMissingHost) || errors.Is(err, workflow.ErrExpressionInvalid) ||
+		errors.Is(err, updater.ErrInvalidManifest) || errors.Is(err, updater.ErrMissingSignature) ||
+		errors.Is(err, updater.ErrDigestMismatch) || errors.Is(err, updater.ErrSignatureInvalid) ||
+		errors.Is(err, updater.ErrInvalidProxyConfig) || errors.Is(err, updater.ErrNoStagedUpdate) {
 		return nil, http.StatusBadRequest, &rpcError{Code: "invalid_request", Message: err.Error()}
+	}
+	if errors.Is(err, updater.ErrGuardBlocked) || errors.Is(err, updater.ErrDownloadCanceled) {
+		return nil, http.StatusConflict, &rpcError{Code: "updater_conflict", Message: err.Error()}
 	}
 	if errors.Is(err, ErrDuplicateHost) {
 		return nil, http.StatusConflict, &rpcError{Code: "duplicate_host", Message: err.Error()}
@@ -1099,7 +1197,8 @@ func wrapRes(res any, err error) (any, int, *rpcError) {
 	}
 	if errors.Is(err, vault.ErrCredentialNotFound) || errors.Is(err, store.ErrHostNotFound) || errors.Is(err, ssh.ErrSessionNotFound) ||
 		errors.Is(err, agent.ErrSessionNotFound) || errors.Is(err, agent.ErrApprovalNotFound) || errors.Is(err, agent.ErrRunNotFound) ||
-		errors.Is(err, workflow.ErrWorkflowNotFound) || errors.Is(err, store.ErrWorkflowNotFound) || errors.Is(err, store.ErrWorkflowRunNotFound) {
+		errors.Is(err, workflow.ErrWorkflowNotFound) || errors.Is(err, store.ErrWorkflowNotFound) || errors.Is(err, store.ErrWorkflowRunNotFound) ||
+		errors.Is(err, updater.ErrSnapshotNotFound) {
 		return nil, http.StatusNotFound, &rpcError{Code: "not_found", Message: err.Error()}
 	}
 	return nil, http.StatusInternalServerError, &rpcError{Code: "internal_error", Message: err.Error()}

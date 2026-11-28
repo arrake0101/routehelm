@@ -218,8 +218,6 @@ export function AddHostModal({
     }
   };
 
-  if (!open) return <></>;
-
   const sshCreds = credentials.filter(
     (c) => c.kind === 'ssh_password' || c.kind === 'ssh_private_key' || c.ref.startsWith('vault://ssh/'),
   );

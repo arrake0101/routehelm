@@ -1,9 +1,11 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -73,5 +75,93 @@ func TestManagerCreatesDefaultSettingsOnFreshHome(t *testing.T) {
 	}
 	if mgr.Get().Updater.DownloadPolicy != "notify-only" {
 		t.Fatalf("expected default notify-only downloadPolicy")
+	}
+}
+
+func TestManagerRestoreFromFileAndConcurrentPersistRace(t *testing.T) {
+	paths, err := ResolveHomePathsAt(t.TempDir())
+	if err != nil {
+		t.Fatalf("ResolveHomePathsAt: %v", err)
+	}
+	mgr, err := NewManager(paths.SettingsPath)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	snapPath := filepath.Join(paths.BackupsDir, "settings.snapshot.json")
+	if err := mgr.SnapshotTo(snapPath); err != nil {
+		t.Fatalf("SnapshotTo: %v", err)
+	}
+
+	// Mutate settings after snapshot
+	if _, err := mgr.Patch(PatchRequest{
+		Caller: "user",
+		Ops:    []PatchOp{{Path: "ui.locale", Value: "en-US"}},
+	}); err != nil {
+		t.Fatalf("Patch: %v", err)
+	}
+
+	// Invalid snapshot file must be rejected without modifying current settings
+	badSnap := filepath.Join(paths.BackupsDir, "bad.json")
+	if err := os.WriteFile(badSnap, []byte(`{"invalidField":true}`), 0o600); err != nil {
+		t.Fatalf("WriteFile badSnap: %v", err)
+	}
+	if err := mgr.RestoreFromFile(badSnap); err == nil {
+		t.Fatalf("expected RestoreFromFile on invalid JSON to fail")
+	}
+	if mgr.Get().UI.Locale != "en-US" {
+		t.Fatalf("expected in-memory locale to stay en-US after failed restore")
+	}
+
+	// Valid RestoreFromFile restores disk & memory & clears undo stack
+	if err := mgr.RestoreFromFile(snapPath); err != nil {
+		t.Fatalf("RestoreFromFile: %v", err)
+	}
+	if mgr.Get().UI.Locale != "zh-CN" {
+		t.Fatalf("expected locale restored to zh-CN, got %s", mgr.Get().UI.Locale)
+	}
+	if _, err := mgr.UndoLast(); err != ErrNothingUndo {
+		t.Fatalf("expected undoStack cleared after RestoreFromFile, got %v", err)
+	}
+
+	// Stress concurrent Patch, SnapshotTo, and RestoreFromFile under -race
+	var wg sync.WaitGroup
+	errCh := make(chan error, 64)
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < 8; i++ {
+				if _, e := mgr.Patch(PatchRequest{
+					Caller: "user",
+					Ops:    []PatchOp{{Path: "ui.railExpanded", Value: (i+worker)%2 == 0}},
+				}); e != nil {
+					errCh <- fmt.Errorf("patch worker %d iter %d: %w", worker, i, e)
+					return
+				}
+			}
+		}(w)
+	}
+	for w := 0; w < 2; w++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < 8; i++ {
+				if e := mgr.RestoreFromFile(snapPath); e != nil {
+					errCh <- fmt.Errorf("restore worker %d iter %d: %w", worker, i, e)
+					return
+				}
+				dst := filepath.Join(paths.BackupsDir, fmt.Sprintf("snap-%d-%d.json", worker, i))
+				if e := mgr.SnapshotTo(dst); e != nil {
+					errCh <- fmt.Errorf("snapshot worker %d iter %d: %w", worker, i, e)
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errCh)
+	for e := range errCh {
+		t.Fatalf("concurrent config stress failed: %v", e)
 	}
 }

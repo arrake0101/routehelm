@@ -294,6 +294,13 @@ func (m *Manager) RejectPatch(token string) error {
 	return nil
 }
 
+func (m *Manager) PendingHITLCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.prunePendingHITLLocked(time.Now().UTC())
+	return len(m.pendingHITL)
+}
+
 func (m *Manager) UndoLast() (Settings, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

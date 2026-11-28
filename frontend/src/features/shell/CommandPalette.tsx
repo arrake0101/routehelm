@@ -1,6 +1,6 @@
 import { SearchIcon } from 'lucide-react';
 import type * as React from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Badge,
   Dialog,
@@ -28,7 +28,16 @@ export function CommandPalette({
 }: CommandPaletteProps): React.ReactElement {
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<PaletteItem[]>([]);
+  const inputRef = useRef<HTMLInputElement>(null);
   const t = (k: string) => translate(locale, k);
+
+  useEffect(() => {
+    if (!open) {
+      setQuery('');
+      return;
+    }
+    inputRef.current?.focus();
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -40,10 +49,6 @@ export function CommandPalette({
       cancelled = true;
     };
   }, [open, query]);
-
-  if (!open) {
-    return <></>;
-  }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -57,15 +62,20 @@ export function CommandPalette({
           <div className="relative flex items-center">
             <SearchIcon className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--rh-text-muted)]" />
             <Input
+              ref={inputRef}
               autoFocus
               aria-label={t('core.shell.palette.placeholder')}
               placeholder={t('core.shell.palette.placeholder')}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && items.length > 0) {
-                  onExecuteAction(items[0].action);
-                  onOpenChange(false);
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (!e.nativeEvent.isComposing && items.length > 0) {
+                    onExecuteAction(items[0].action);
+                    onOpenChange(false);
+                  }
                 }
               }}
               className="pl-8"
@@ -84,7 +94,18 @@ export function CommandPalette({
                   key={item.id}
                   type="button"
                   aria-label={item.title}
-                  onClick={() => {
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (!e.nativeEvent.isComposing) {
+                        onExecuteAction(item.action);
+                        onOpenChange(false);
+                      }
+                    }
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
                     onExecuteAction(item.action);
                     onOpenChange(false);
                   }}
