@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"routehelm/internal/vault"
@@ -198,4 +199,145 @@ func contains(s, sub string) bool {
 		}
 		return false
 	})()
+}
+
+func TestStore_WorkflowCRUD_BackupRestore_AuditLog_AndConcurrentRace(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "routehelm.db")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	v, err := vault.OpenWithKey(st.DB(), []byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatalf("OpenWithKey: %v", err)
+	}
+
+	// Host Key FP & AuditLog
+	if err := st.UpsertHost(ctx, HostRecord{ID: "h1", Name: "H1", Host: "127.0.0.1", Port: 22}); err != nil {
+		t.Fatalf("UpsertHost: %v", err)
+	}
+	if err := st.UpdateHostKeyFP(ctx, "h1", "SHA256:abc123"); err != nil {
+		t.Fatalf("UpdateHostKeyFP: %v", err)
+	}
+	if h, err := st.GetHost(ctx, "h1"); err != nil || h.HostKeyFP != "SHA256:abc123" {
+		t.Fatalf("GetHost after UpdateHostKeyFP: %+v (%v)", h, err)
+	}
+	if err := st.RecordAuditLog(ctx, "aud_1", "security", "host.fp", "verified fingerprint", `{"host":"h1"}`); err != nil {
+		t.Fatalf("RecordAuditLog: %v", err)
+	}
+
+	// Workflow CRUD + Runs + StepLogs
+	wf, err := st.UpsertWorkflow(ctx, v, WorkflowRecord{
+		ID:             "wf_store_1",
+		Name:           "Store WF",
+		DefinitionJSON: `{"id":"wf_store_1","nodes":[]}`,
+	})
+	if err != nil {
+		t.Fatalf("UpsertWorkflow: %v", err)
+	}
+	if err := st.UpdateWorkflowCron(ctx, wf.ID, "*/10 * * * *", true, "2026-11-28T00:00:00Z"); err != nil {
+		t.Fatalf("UpdateWorkflowCron: %v", err)
+	}
+	if list, err := st.ListWorkflows(ctx); err != nil || len(list) != 1 || !list[0].CronEnabled {
+		t.Fatalf("ListWorkflows: %+v (%v)", list, err)
+	}
+	run, err := st.CreateWorkflowRun(ctx, v, WorkflowRunRecord{
+		ID:           "wfr_store_1",
+		WorkflowID:   wf.ID,
+		WorkflowName: wf.Name,
+		Status:       "running",
+		HostIDsJSON:  `["h1"]`,
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkflowRun: %v", err)
+	}
+	run.Status = "passed"
+	if _, err := st.UpdateWorkflowRun(ctx, v, run); err != nil {
+		t.Fatalf("UpdateWorkflowRun: %v", err)
+	}
+	if _, err := st.UpsertWorkflowStepLog(ctx, v, WorkflowStepLogRecord{
+		RunID:     run.ID,
+		HostID:    "h1",
+		NodeID:    "n1",
+		BlockType: "trigger.manual",
+		Status:    "pass",
+		LogsText:  "token=sk-leak-secret-12345678",
+	}); err != nil {
+		t.Fatalf("UpsertWorkflowStepLog: %v", err)
+	}
+	logs, err := st.ListWorkflowStepLogs(ctx, run.ID, "h1")
+	if err != nil || len(logs) != 1 || contains(logs[0].LogsText, "sk-leak-secret") {
+		t.Fatalf("ListWorkflowStepLogs unexpected: %+v (%v)", logs, err)
+	}
+	if runs, err := st.ListWorkflowRuns(ctx, wf.ID, 10); err != nil || len(runs) != 1 {
+		t.Fatalf("ListWorkflowRuns: %+v (%v)", runs, err)
+	}
+	if gotRun, err := st.GetWorkflowRun(ctx, run.ID); err != nil || gotRun.Status != "passed" {
+		t.Fatalf("GetWorkflowRun: %+v (%v)", gotRun, err)
+	}
+
+	// Agent Store methods: UpdateChatSessionMeta, CreateAgentRun, UpdateAgentRunStatus, UpsertHITLRequest, ResolveHITLRequest
+	sess, err := st.CreateChatSession(ctx, v, ChatSessionRecord{ID: "cs_1", Title: "Initial", Category: CategoryManual})
+	if err != nil {
+		t.Fatalf("CreateChatSession: %v", err)
+	}
+	pinned := true
+	renamed := "Renamed"
+	if updated, err := st.UpdateChatSessionMeta(ctx, v, sess.ID, UpdateChatSessionMetaInput{Title: &renamed, Pinned: &pinned}); err != nil || !updated.Pinned || updated.Title != "Renamed" {
+		t.Fatalf("UpdateChatSessionMeta: %+v (%v)", updated, err)
+	}
+	if _, err := st.CreateAgentRun(ctx, v, AgentRunRecord{ID: "ar_1", SessionID: sess.ID, Status: "running", TriggerSource: "manual"}); err != nil {
+		t.Fatalf("CreateAgentRun: %v", err)
+	}
+	if err := st.UpdateAgentRunStatus(ctx, v, "ar_1", "completed", ""); err != nil {
+		t.Fatalf("UpdateAgentRunStatus: %v", err)
+	}
+	if _, err := st.UpsertHITLRequest(ctx, v, AgentHITLRecord{
+		ID:          "hitl_s1",
+		RunID:       "ar_1",
+		SessionID:   sess.ID,
+		Kind:        "ssh_exec",
+		Status:      "pending",
+		PayloadJSON: `{"cmd":"ls"}`,
+	}); err != nil {
+		t.Fatalf("UpsertHITLRequest: %v", err)
+	}
+	if res, err := st.ResolveHITLRequest(ctx, v, "hitl_s1", "approved", `{"ok":true}`); err != nil || res.Status != "approved" {
+		t.Fatalf("ResolveHITLRequest: %+v (%v)", res, err)
+	}
+
+	// BackupTo & RestoreFromFile
+	backupFile := filepath.Join(t.TempDir(), "snap.db")
+	if err := st.BackupTo(ctx, backupFile); err != nil {
+		t.Fatalf("BackupTo: %v", err)
+	}
+	if err := st.DeleteWorkflow(ctx, wf.ID); err != nil {
+		t.Fatalf("DeleteWorkflow: %v", err)
+	}
+	newDB, err := st.RestoreFromFile(ctx, backupFile)
+	if err != nil || newDB == nil {
+		t.Fatalf("RestoreFromFile: %v", err)
+	}
+	v.SetDB(newDB)
+	if restoredWF, err := st.GetWorkflow(ctx, wf.ID); err != nil || restoredWF.Name != "Store WF" {
+		t.Fatalf("expected workflow restored after RestoreFromFile, got %+v (%v)", restoredWF, err)
+	}
+
+	// Concurrent reads/writes under -race
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 5; i++ {
+				_, _ = st.ListWorkflows(ctx)
+				_, _ = st.ListWorkflowRuns(ctx, wf.ID, 5)
+				_, _ = st.GetHost(ctx, "h1")
+			}
+		}(g)
+	}
+	wg.Wait()
 }

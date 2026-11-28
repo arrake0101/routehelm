@@ -77,14 +77,7 @@ func (m *Manager) ExecCommand(ctx context.Context, hostID, command string, opts 
 	sess, err := client.NewSession()
 	if err != nil {
 		// Stale pooled connection retry (1x)
-		m.mu.Lock()
-		if old := m.clients[hostID]; old != nil && old.client == client {
-			delete(m.clients, hostID)
-			old.closed.Store(true)
-			old.cancelKA()
-			_ = old.client.Close()
-		}
-		m.mu.Unlock()
+		m.evictStaleClient(hostID, client, "ssh exec session init failed: "+err.Error())
 
 		client, _, err = m.GetOrDialClient(execCtx, hostID)
 		if err != nil {
@@ -92,6 +85,10 @@ func (m *Manager) ExecCommand(ctx context.Context, hostID, command string, opts 
 		}
 		sess, err = client.NewSession()
 		if err != nil {
+			if isClosedTransportErr(err) {
+				m.evictStaleClient(hostID, client, "ssh exec session retry failed: "+err.Error())
+				return ExecResult{}, fmt.Errorf("%w: new ssh exec session: %s", ErrConnectionLost, m.scrub(err.Error()))
+			}
 			return ExecResult{}, fmt.Errorf("new ssh exec session: %s", m.scrub(err.Error()))
 		}
 	}
@@ -103,6 +100,10 @@ func (m *Manager) ExecCommand(ctx context.Context, hostID, command string, opts 
 	sess.Stderr = io.Writer(stderrBuf)
 
 	if err := sess.Start(cmd); err != nil {
+		if isClosedTransportErr(err) {
+			m.evictStaleClient(hostID, client, "start ssh command failed: "+err.Error())
+			return ExecResult{}, fmt.Errorf("%w: start ssh command: %s", ErrConnectionLost, m.scrub(err.Error()))
+		}
 		return ExecResult{}, fmt.Errorf("start ssh command: %s", m.scrub(err.Error()))
 	}
 
@@ -129,7 +130,14 @@ func (m *Manager) ExecCommand(ctx context.Context, hostID, command string, opts 
 			exitCode = exitErr.ExitStatus()
 		} else {
 			exitCode = -1
-			retErr = fmt.Errorf("exec command: %s", m.scrub(waitErr.Error()))
+			if execCtx.Err() == nil && isClosedTransportErr(waitErr) {
+				m.evictStaleClient(hostID, client, "exec wait failed: "+waitErr.Error())
+				retErr = fmt.Errorf("%w: exec command: %s", ErrConnectionLost, m.scrub(waitErr.Error()))
+			} else if errors.Is(waitErr, context.DeadlineExceeded) || errors.Is(waitErr, context.Canceled) {
+				retErr = fmt.Errorf("exec command: %w", waitErr)
+			} else {
+				retErr = fmt.Errorf("exec command: %s", m.scrub(waitErr.Error()))
+			}
 		}
 	}
 

@@ -193,6 +193,7 @@ type Manager struct {
 	mu           sync.RWMutex
 	settingsPath string
 	current      Settings
+	rev          uint64
 	undoStack    []Settings
 	pendingHITL  map[string]pendingApproval
 }
@@ -201,6 +202,7 @@ func NewManager(settingsPath string) (*Manager, error) {
 	m := &Manager{
 		settingsPath: settingsPath,
 		current:      DefaultSettings(),
+		rev:          1,
 		pendingHITL:  make(map[string]pendingApproval),
 	}
 	if _, err := os.Stat(settingsPath); errors.Is(err, os.ErrNotExist) {
@@ -230,6 +232,18 @@ func (m *Manager) Get() Settings {
 	return cloneSettings(m.current)
 }
 
+func (m *Manager) GetWithRev() (Settings, uint64) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return cloneSettings(m.current), m.rev
+}
+
+func (m *Manager) Revision() uint64 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.rev
+}
+
 // ReloadFromDisk reloads settings.json from disk after a backup/snapshot restore.
 func (m *Manager) ReloadFromDisk() error {
 	m.mu.Lock()
@@ -243,6 +257,7 @@ func (m *Manager) ReloadFromDisk() error {
 		return fmt.Errorf("validate settings %s: %w", m.settingsPath, err)
 	}
 	m.current = parsed
+	m.rev++
 	m.undoStack = nil
 	return nil
 }
@@ -264,6 +279,7 @@ func (m *Manager) RestoreFromFile(srcPath string) error {
 		return fmt.Errorf("write settings %s: %w", m.settingsPath, err)
 	}
 	m.current = parsed
+	m.rev++
 	m.undoStack = nil
 	return nil
 }
@@ -283,6 +299,11 @@ func (m *Manager) SnapshotTo(dstPath string) error {
 // SetUpdaterLocalFlags updates skippedVersion / installOnQuit directly for explicit user UI actions
 // while keeping Patch()/SaveRawJSON() RiskHigh HITL gating intact for all updater.* writes.
 func (m *Manager) SetUpdaterLocalFlags(skippedVersion *string, installOnQuit *bool) (Settings, error) {
+	s, _, err := m.SetUpdaterLocalFlagsWithRev(skippedVersion, installOnQuit)
+	return s, err
+}
+
+func (m *Manager) SetUpdaterLocalFlagsWithRev(skippedVersion *string, installOnQuit *bool) (Settings, uint64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -294,10 +315,53 @@ func (m *Manager) SetUpdaterLocalFlags(skippedVersion *string, installOnQuit *bo
 		next.Updater.InstallOnQuit = *installOnQuit
 	}
 	if err := m.persistLocked(next); err != nil {
-		return cloneSettings(m.current), err
+		return cloneSettings(m.current), m.rev, err
 	}
 	m.current = next
-	return cloneSettings(next), nil
+	m.rev++
+	return cloneSettings(next), m.rev, nil
+}
+
+// ToggleThemeMode atomically toggles light <-> dark theme mode under m.mu.Lock(),
+// keeping Teal accent overrides WCAG-compliant across modes.
+func (m *Manager) ToggleThemeMode() (Settings, uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	nextMode := "dark"
+	nextTheme := "obsidian-charcoal-v2"
+	if m.current.Appearance.Mode == "dark" {
+		nextMode = "light"
+		nextTheme = "routehelm-daylight"
+	}
+	ops := []PatchOp{
+		{Path: "appearance.mode", Value: nextMode},
+		{Path: "appearance.theme", Value: nextTheme},
+	}
+	if m.current.Appearance.Overrides["--rh-primary"] == "#0f766e" {
+		brand := m.current.Appearance.Overrides["--rh-brand-text"]
+		if brand == "#0f766e" || brand == "#2dd4bf" {
+			nextOverrides := make(map[string]string, len(m.current.Appearance.Overrides)+2)
+			for k, v := range m.current.Appearance.Overrides {
+				nextOverrides[k] = v
+			}
+			if nextMode == "dark" {
+				nextOverrides["--rh-brand-text"] = "#2dd4bf"
+				nextOverrides["--rh-primary-soft"] = "rgba(20, 184, 166, 0.14)"
+				nextOverrides["--rh-primary-border"] = "rgba(45, 212, 191, 0.30)"
+			} else {
+				nextOverrides["--rh-brand-text"] = "#0f766e"
+				nextOverrides["--rh-primary-soft"] = "rgba(15, 118, 110, 0.10)"
+				nextOverrides["--rh-primary-border"] = "rgba(15, 118, 110, 0.28)"
+			}
+			ops = append(ops, PatchOp{Path: "appearance.overrides", Value: nextOverrides})
+		}
+	}
+	out, rev, err := m.patchLocked(PatchRequest{Caller: "user", Ops: ops})
+	if err != nil {
+		return cloneSettings(m.current), rev, err
+	}
+	return out.Settings, rev, nil
 }
 
 func (m *Manager) GetRawJSON() (string, error) {

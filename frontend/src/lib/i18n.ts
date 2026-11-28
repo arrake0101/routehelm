@@ -24,7 +24,16 @@ export function registerExternalLocale(code: string, pack: Record<string, string
 export function resolveEffectiveLocale(setting: string): string {
   if (!setting || setting === 'auto') {
     const nav = typeof navigator !== 'undefined' ? navigator.language : 'zh-CN';
-    return nav.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en-US';
+    const navLower = nav.toLowerCase();
+    const keys = Object.keys(catalogs);
+    const exact = keys.find((k) => k.toLowerCase() === navLower);
+    if (exact) return exact;
+    const prefix = navLower.split('-')[0];
+    if (prefix) {
+      const prefixMatch = keys.find((k) => k.toLowerCase().split('-')[0] === prefix);
+      if (prefixMatch) return prefixMatch;
+    }
+    return navLower.startsWith('zh') ? 'zh-CN' : 'en-US';
   }
   if (catalogs[setting]) return setting;
   if (setting.toLowerCase().startsWith('zh')) return 'zh-CN';

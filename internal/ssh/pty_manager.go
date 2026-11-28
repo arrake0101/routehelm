@@ -246,8 +246,8 @@ func (m *Manager) OpenOrAttachPTY(ctx context.Context, hostID string, cols, rows
 
 	sshSess, err := client.NewSession()
 	if err != nil {
-		// Pooled client might have gone stale; retry once with a fresh dial
-		m.CloseHostClient(hostID)
+		// Pooled client might have gone stale; evict only this stale client and retry once with a fresh dial
+		m.evictStaleClient(hostID, client, "ssh session init failed")
 		client, host, err = m.GetOrDialClient(ctx, hostID)
 		if err != nil {
 			state := "disconnected"
@@ -258,8 +258,21 @@ func (m *Manager) OpenOrAttachPTY(ctx context.Context, hostID string, cols, rows
 		}
 		sshSess, err = client.NewSession()
 		if err != nil {
+			if isClosedTransportErr(err) {
+				m.evictStaleClient(hostID, client, "ssh session retry init failed: "+err.Error())
+				err = fmt.Errorf("%w: %s", ErrConnectionLost, m.scrub(err.Error()))
+			}
 			return SessionSnapshot{HostID: hostID, State: "disconnected", Error: m.scrub(err.Error())}, err
 		}
+	}
+
+	wrapPTYSetupErr := func(op string, err error) error {
+		_ = sshSess.Close()
+		if isClosedTransportErr(err) {
+			m.evictStaleClient(hostID, client, op+": "+err.Error())
+			return fmt.Errorf("%w: %s: %s", ErrConnectionLost, op, m.scrub(err.Error()))
+		}
+		return fmt.Errorf("%s: %s", op, m.scrub(err.Error()))
 	}
 
 	modes := gossh.TerminalModes{
@@ -268,27 +281,22 @@ func (m *Manager) OpenOrAttachPTY(ctx context.Context, hostID string, cols, rows
 		gossh.TTY_OP_OSPEED: 14400,
 	}
 	if err := sshSess.RequestPty("xterm-256color", rows, cols, modes); err != nil {
-		_ = sshSess.Close()
-		return SessionSnapshot{}, fmt.Errorf("request pty: %s", m.scrub(err.Error()))
+		return SessionSnapshot{}, wrapPTYSetupErr("request pty", err)
 	}
 	stdin, err := sshSess.StdinPipe()
 	if err != nil {
-		_ = sshSess.Close()
-		return SessionSnapshot{}, err
+		return SessionSnapshot{}, wrapPTYSetupErr("stdin pipe", err)
 	}
 	stdout, err := sshSess.StdoutPipe()
 	if err != nil {
-		_ = sshSess.Close()
-		return SessionSnapshot{}, err
+		return SessionSnapshot{}, wrapPTYSetupErr("stdout pipe", err)
 	}
 	stderr, err := sshSess.StderrPipe()
 	if err != nil {
-		_ = sshSess.Close()
-		return SessionSnapshot{}, err
+		return SessionSnapshot{}, wrapPTYSetupErr("stderr pipe", err)
 	}
 	if err := sshSess.Shell(); err != nil {
-		_ = sshSess.Close()
-		return SessionSnapshot{}, fmt.Errorf("start shell: %s", m.scrub(err.Error()))
+		return SessionSnapshot{}, wrapPTYSetupErr("start shell", err)
 	}
 
 	ptySess := &PTYSession{
@@ -403,6 +411,39 @@ func (m *Manager) getSession(sessionID string) (*PTYSession, error) {
 	return s, nil
 }
 
+func isClosedSessionErr(s *PTYSession, err error) bool {
+	if s != nil {
+		s.mu.Lock()
+		closed := s.closed
+		mgr := s.mgr
+		hostID := s.HostID
+		client := s.client
+		s.mu.Unlock()
+		if closed {
+			return true
+		}
+		if mgr != nil && mgr.isClientClosedOrReplaced(hostID, client) {
+			return true
+		}
+	}
+	return isClosedTransportErr(err)
+}
+
+func (m *Manager) evictDeadSession(s *PTYSession, reason string) {
+	if s == nil {
+		return
+	}
+	m.mu.Lock()
+	if cur, ok := m.sessions[s.ID]; ok && cur == s {
+		delete(m.sessions, s.ID)
+	}
+	if curSID, ok := m.hostSessions[s.HostID]; ok && curSID == s.ID {
+		delete(m.hostSessions, s.HostID)
+	}
+	m.mu.Unlock()
+	s.closeNow(reason)
+}
+
 func (m *Manager) SendInput(sessionID, data string) error {
 	s, err := m.getSession(sessionID)
 	if err != nil {
@@ -418,12 +459,21 @@ func (m *Manager) SendInput(sessionID, data string) error {
 	s.writeMu.Lock()
 	_, err = io.WriteString(stdin, data)
 	s.writeMu.Unlock()
+	if err != nil && isClosedSessionErr(s, err) {
+		reason := m.scrub(err.Error())
+		if isClosedTransportErr(err) {
+			m.evictStaleClient(s.HostID, s.client, reason)
+		} else {
+			m.evictDeadSession(s, reason)
+		}
+		return fmt.Errorf("%w: session %s closed: %s", ErrSessionNotFound, sessionID, reason)
+	}
 	return err
 }
 
 func (m *Manager) ResizePTY(sessionID string, cols, rows int) error {
 	if cols <= 0 || rows <= 0 {
-		return errors.New("cols and rows must be positive")
+		return fmt.Errorf("%w: cols and rows must be positive", ErrInvalidInput)
 	}
 	s, err := m.getSession(sessionID)
 	if err != nil {
@@ -437,7 +487,19 @@ func (m *Manager) ResizePTY(sessionID string, cols, rows int) error {
 	if closed {
 		return fmt.Errorf("%w: session %s is disconnected", ErrSessionNotFound, sessionID)
 	}
-	return s.sshSess.WindowChange(rows, cols)
+	if err := s.sshSess.WindowChange(rows, cols); err != nil {
+		if isClosedSessionErr(s, err) {
+			reason := m.scrub(err.Error())
+			if isClosedTransportErr(err) {
+				m.evictStaleClient(s.HostID, s.client, reason)
+			} else {
+				m.evictDeadSession(s, reason)
+			}
+			return fmt.Errorf("%w: session %s closed: %s", ErrSessionNotFound, sessionID, reason)
+		}
+		return err
+	}
+	return nil
 }
 
 func (m *Manager) GetScrollback(sessionID string) (string, error) {

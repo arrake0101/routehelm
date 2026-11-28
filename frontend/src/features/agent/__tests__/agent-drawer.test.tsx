@@ -320,6 +320,23 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
     await screen.findByTestId('agent-history-card-sess-demo-manual');
   });
 
+  it('resets History view back to Chat view when drawer closes and reopens', async () => {
+    const props = {
+      settings: defaultSettings(),
+      locale: 'en-US',
+      onClose: vi.fn(),
+      onOpenAgentSettings: vi.fn(),
+    };
+    const { rerender } = render(<AgentDrawer open={true} {...props} />);
+    fireEvent.click(await screen.findByTestId('agent-history-toggle-btn'));
+    await screen.findByTestId('agent-history-view');
+
+    rerender(<AgentDrawer open={false} {...props} />);
+    rerender(<AgentDrawer open={true} {...props} />);
+    await screen.findByTestId('agent-model-picker-trigger');
+    expect(screen.queryByTestId('agent-history-view')).not.toBeInTheDocument();
+  });
+
   it('syncs selected model with routing.primary on settings load, flags unconfigured catalog models, and retries without duplicating user bubble', async () => {
     const baseSettings = defaultSettings();
     const updatedSettings = defaultSettings();
@@ -712,6 +729,94 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
       expect(modeSelectTrigger).not.toBeDisabled();
       expect(failSelectTrigger).not.toBeDisabled();
       expect(within(card).getByTestId('agent-hitl-edit-btn-hitl-busy-1')).not.toBeDisabled();
+    });
+  });
+
+  it('ignores stale transport.send ack after switching session or clicking New Chat and catches fork/export errors', async () => {
+    let resolveFirstSend!: (ack: { sessionId: string; runId: string; messageId: string }) => void;
+    const sendMock = vi
+      .fn()
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveFirstSend = resolve;
+        }),
+      );
+    vi.spyOn(AgentApi, 'sendMessage').mockImplementation(sendMock);
+    vi.spyOn(AgentApi, 'listSessions').mockResolvedValue([
+      {
+        id: 'sess-existing',
+        title: 'Existing Session',
+        category: 'manual',
+        pinned: false,
+        archived: false,
+        unread: false,
+        hostIds: [],
+        createdAt: '2026-11-28T00:00:00Z',
+        updatedAt: '2026-11-28T00:00:00Z',
+        messageCount: 1,
+      },
+    ]);
+    vi.spyOn(AgentApi, 'getSession').mockResolvedValue({
+      session: {
+        id: 'sess-existing',
+        title: 'Existing Session',
+        category: 'manual',
+        pinned: false,
+        archived: false,
+        unread: false,
+        hostIds: [],
+        createdAt: '2026-11-28T00:00:00Z',
+        updatedAt: '2026-11-28T00:00:00Z',
+        messageCount: 1,
+      },
+      messages: [
+        {
+          id: 'm-existing',
+          sessionId: 'sess-existing',
+          seq: 1,
+          role: 'user',
+          parts: [{ type: 'text', text: 'Existing prompt' }],
+          plainText: 'Existing prompt',
+          createdAt: '2026-11-28T00:00:00Z',
+        },
+      ],
+    });
+    vi.spyOn(AgentApi, 'exportSession').mockRejectedValue(new Error('export failed safely'));
+
+    render(
+      <AgentDrawer
+        open={true}
+        settings={defaultSettings()}
+        locale="en-US"
+        onClose={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+      />,
+    );
+
+    const textarea = await screen.findByTestId('agent-composer-textarea');
+    fireEvent.change(textarea, { target: { value: 'Stale outbound message' } });
+    fireEvent.click(screen.getByTestId('agent-composer-send-btn'));
+
+    // Immediately click New Chat while send #1 is still pending
+    fireEvent.click(screen.getByTestId('agent-new-chat-btn'));
+
+    // Now resolve stale send #1 targeting old session
+    await act(async () => {
+      resolveFirstSend({ sessionId: 'sess-zombie', runId: 'run-zombie', messageId: 'msg-zombie' });
+    });
+
+    // Must NOT hijack active new chat or enter streaming Stop lock
+    expect(screen.queryByTestId('agent-composer-stop-btn')).not.toBeInTheDocument();
+    expect(screen.getByTestId('agent-composer-send-btn')).toBeInTheDocument();
+
+    // Switch to history, trigger failing export -> return to chat -> streamError alert rendered cleanly
+    fireEvent.click(screen.getByTestId('agent-history-toggle-btn'));
+    const exportBtn = await screen.findByTestId('agent-history-export-md');
+    fireEvent.click(exportBtn);
+    await waitFor(() => expect(AgentApi.exportSession).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId('agent-history-back-btn'));
+    await waitFor(() => {
+      expect(screen.queryByText(/export failed safely/)).toBeInTheDocument();
     });
   });
 });

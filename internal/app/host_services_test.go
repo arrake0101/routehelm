@@ -242,3 +242,63 @@ func TestHostLifecycleVaultBindQuitGuardPaletteAndWebSocketSFTP(t *testing.T) {
 		t.Fatalf("DeleteCredential after DeleteHost failed: %v", err)
 	}
 }
+
+func TestAddHost_DuplicateExplicitIDRejectedAndUploadBase64InvalidInput(t *testing.T) {
+	deps, srv := newTestAppDeps(t)
+
+	// 1. AddHost with explicit ID
+	first, err := deps.HostSvc.AddHost(AddHostInput{
+		ID:        "explicit-id-1",
+		Name:      "FirstAlias",
+		Host:      "127.0.0.1",
+		Port:      srv.Port("jp-tokyo-01"),
+		Username:  "root",
+		Secret:    sshserver.DefaultTestPassword,
+		SkipProbe: true,
+	})
+	if err != nil {
+		t.Fatalf("AddHost first: %v", err)
+	}
+
+	// Second AddHost reusing same explicit ID with different alias/target MUST fail with ErrDuplicateHost
+	credsBefore, _ := deps.VaultSvc.ListCredentials("")
+	if _, err := deps.HostSvc.AddHost(AddHostInput{
+		ID:        "explicit-id-1",
+		Name:      "SecondAlias",
+		Host:      "127.0.0.1",
+		Port:      srv.Port("sg-bgp-02"),
+		Username:  "root",
+		Secret:    sshserver.DefaultTestPassword,
+		SkipProbe: true,
+	}); !errors.Is(err, ErrDuplicateHost) {
+		t.Fatalf("expected ErrDuplicateHost on duplicate explicit ID, got %v", err)
+	}
+	got, err := deps.HostSvc.GetHost("explicit-id-1")
+	if err != nil || got.Name != "FirstAlias" || got.CredRef != first.Host.CredRef {
+		t.Fatalf("duplicate explicit ID mutated existing host: %+v (%v)", got, err)
+	}
+	credsAfter, _ := deps.VaultSvc.ListCredentials("")
+	if len(credsAfter) != len(credsBefore) {
+		t.Fatalf("duplicate explicit ID stranded extra credential in vault: before=%d after=%d", len(credsBefore), len(credsAfter))
+	}
+
+	// UpdateHost with invalid credRef preserves original Vault binding
+	if _, err := deps.HostSvc.UpdateHost(UpdateHostInput{
+		ID:      "explicit-id-1",
+		Name:    "FirstAlias",
+		Host:    "127.0.0.1",
+		Port:    srv.Port("jp-tokyo-01"),
+		CredRef: "vault://ssh/../evil",
+	}); err == nil {
+		t.Fatalf("expected UpdateHost with invalid credRef to fail")
+	}
+	refs, err := deps.VaultSvc.ListReferences(first.Host.CredRef)
+	if err != nil || len(refs) != 1 {
+		t.Fatalf("expected original credRef binding preserved, got refs=%+v err=%v", refs, err)
+	}
+
+	// 2. SFTPService.UploadBase64 invalid base64 wraps ssh.ErrInvalidInput
+	if err := deps.SFTPSvc.UploadBase64("explicit-id-1", "/tmp/bad.txt", "!not-base64!"); !errors.Is(err, ssh.ErrInvalidInput) {
+		t.Fatalf("expected ssh.ErrInvalidInput for invalid base64, got %v", err)
+	}
+}

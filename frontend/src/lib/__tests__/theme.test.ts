@@ -86,4 +86,127 @@ describe('Theme Engine, Slice Sanitizer & WCAG Audit', () => {
     });
     expect(darkTokens['--rh-bg-canvas']).toBe('#0a0b0e');
   });
+
+  it('passes WCAG 2.1 AA for Teal accent override in both Light and Dark modes', () => {
+    const lightTeal = auditThemeWcag({
+      mode: 'light',
+      theme: 'routehelm-daylight',
+      density: 'balanced',
+      radius: 8,
+      overrides: {
+        '--rh-primary': '#0f766e',
+        '--rh-brand-text': '#0f766e',
+      },
+    });
+    expect(lightTeal.passed).toBe(true);
+    expect(lightTeal.minRatio).toBeGreaterThanOrEqual(4.5);
+
+    const darkTeal = auditThemeWcag({
+      mode: 'dark',
+      theme: 'obsidian-charcoal-v2',
+      density: 'balanced',
+      radius: 8,
+      overrides: {
+        '--rh-primary': '#0f766e',
+        '--rh-brand-text': '#2dd4bf',
+      },
+    });
+    expect(darkTeal.passed).toBe(true);
+    expect(darkTeal.minRatio).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('strips case-insensitive VAULT://, secrets, personal paths, and url(...) across overrides, theme, and terminalPalette', () => {
+    const s = defaultSettings();
+    s.appearance.theme = 'VAULT://providers/secret_leak';
+    s.appearance.overrides = {
+      '--rh-primary': '#0f766e',
+      '--rh-danger': 'url(https://evil.example/x)',
+      'not-rh-token': '#123456',
+      '--rh-leak': 'sk-ant-api03-secretkeyvalue1234567890',
+    };
+    s.terminal.palette = {
+      background: '#0a0b0e',
+      foreground: 'VAULT://ssh/key',
+      cursor: 'C:\\Users\\Alice\\secret',
+      selectionBackground: 'rgba(15, 118, 110, 0.28)',
+    };
+
+    const fallbackPalette = defaultSettings().terminal.palette;
+    const slice = sanitizeThemeSlice(s);
+    expect(slice.appearance.theme).not.toMatch(/vault:\/\//i);
+    expect(slice.appearance.overrides?.['--rh-primary']).toBe('#0f766e');
+    expect(slice.appearance.overrides?.['--rh-danger']).toBeUndefined();
+    expect(slice.appearance.overrides?.['not-rh-token']).toBeUndefined();
+    expect(slice.appearance.overrides?.['--rh-leak']).toBeUndefined();
+    expect(slice.terminalPalette?.background).toBe('#0a0b0e');
+    expect(slice.terminalPalette?.selectionBackground).toBe('rgba(15, 118, 110, 0.28)');
+    expect(slice.terminalPalette?.foreground).toBe(fallbackPalette.foreground);
+    expect(slice.terminalPalette?.cursor).toBe(fallbackPalette.cursor);
+
+    // v1 legacy import strips secret/url overrides & falls back terminalPalette safely
+    const v1 = adaptLegacyTheme({
+      schemaVersion: 1,
+      id: 'custom-v1',
+      mode: 'dark',
+      colors: {
+        bgCanvas: '#0b0c10',
+        primary: 'url(javascript:alert(1))',
+        danger: 'ghp_1234567890abcdefghijklmnopqrstuvwx',
+      },
+    });
+    expect(v1.slice.appearance.overrides?.['--rh-bg-canvas']).toBe('#0b0c10');
+    expect(v1.slice.appearance.overrides?.['--rh-primary']).toBeUndefined();
+    expect(v1.slice.appearance.overrides?.['--rh-danger']).toBeUndefined();
+    expect(v1.slice.terminalPalette).toEqual(fallbackPalette);
+    expect(v1.strippedKeys).toEqual(expect.arrayContaining(['colors.primary', 'colors.danger']));
+
+    // v2 legacy import strips poisoned overrides & terminalPalette entries cleanly
+    const v2 = adaptLegacyTheme(
+      JSON.stringify({
+        schemaVersion: 2,
+        name: 'custom-v2',
+        mode: 'dark',
+        appearance: {
+          mode: 'dark',
+          theme: 'obsidian-charcoal-v2',
+          density: 'balanced',
+          radius: 8,
+          overrides: { '--rh-primary': 'url(https://evil.example)' },
+        },
+        terminalPalette: {
+          background: '#0b0c10',
+          foreground: '-----BEGIN RSA PRIVATE KEY-----',
+          cursor: 'url(https://attacker.example)',
+          selectionBackground: '#1e293b',
+        },
+      }),
+    );
+    expect(v2.slice.appearance.overrides?.['--rh-primary']).toBeUndefined();
+    expect(v2.slice.terminalPalette?.background).toBe('#0b0c10');
+    expect(v2.slice.terminalPalette?.foreground).toBe(fallbackPalette.foreground);
+    expect(v2.slice.terminalPalette?.cursor).toBe(fallbackPalette.cursor);
+    expect(v2.strippedKeys).toEqual(
+      expect.arrayContaining([
+        'appearance.overrides.--rh-primary',
+        'terminalPalette.foreground',
+        'terminalPalette.cursor',
+      ]),
+    );
+
+    expect(() =>
+      adaptLegacyTheme(
+        JSON.stringify({
+          schemaVersion: 2,
+          name: 'bad-v2',
+          mode: 'dark',
+          appearance: {
+            mode: 'dark',
+            theme: 'VAULT://ssh/leak',
+            density: 'balanced',
+            radius: 8,
+          },
+        }),
+      ),
+    ).toThrow(/vault:\/\//i);
+  });
 });

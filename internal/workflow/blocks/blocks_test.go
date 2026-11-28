@@ -667,3 +667,311 @@ func TestActionNotifyExportCloudflareR2SigV4(t *testing.T) {
 		t.Fatalf("expected error on unsupported publishMode, got %+v", outUnsupported)
 	}
 }
+
+func TestBlocks_RejectShellMetacharactersInPortsUnitAndConfigPath(t *testing.T) {
+	h := newBlocksHarness(t)
+	ctx := context.Background()
+	jpHost, _ := h.st.GetHost(ctx, "jp-tokyo-01")
+	deps := directDeps{h: h}
+
+	// 1. action.linux_init rejects shell metacharacters in allowPorts
+	a3, _ := h.reg.Get("action.linux_init")
+	for _, badPorts := range []string{"22; id > /tmp/pwned", "22 | cat /etc/passwd", "22$(id)", "22\n443", "99999"} {
+		if err := a3.Validate(map[string]any{"enableFirewall": true, "allowPorts": badPorts}); err == nil {
+			t.Fatalf("expected Validate to reject allowPorts=%q", badPorts)
+		}
+		out, err := a3.Execute(ctx, blocks.ExecContext{
+			Host:   jpHost,
+			Params: map[string]any{"enableBbr": false, "enableFirewall": true, "allowPorts": badPorts},
+		}, deps)
+		if err == nil || out.Status != "error" {
+			t.Fatalf("expected Execute to reject allowPorts=%q, got out=%+v err=%v", badPorts, out, err)
+		}
+	}
+
+	// 2. inspect.logs_pull rejects shell metacharacters in unit
+	logsBlk, _ := h.reg.Get("inspect.logs_pull")
+	for _, badUnit := range []string{"ssh; rm -rf /", "sing-box && id", "unit`id`", "../etc/passwd"} {
+		if err := logsBlk.Validate(map[string]any{"unit": badUnit}); err == nil {
+			t.Fatalf("expected Validate to reject unit=%q", badUnit)
+		}
+		out, err := logsBlk.Execute(ctx, blocks.ExecContext{
+			Host:   jpHost,
+			Params: map[string]any{"unit": badUnit, "lines": 10},
+		}, deps)
+		if err == nil || out.Status != "error" {
+			t.Fatalf("expected Execute to reject unit=%q, got out=%+v err=%v", badUnit, out, err)
+		}
+	}
+
+	// 3. action.protocol_deploy rejects unsafe configPath
+	a5, _ := h.reg.Get("action.protocol_deploy")
+	for _, badPath := range []string{`/tmp/"$(id)".json`, "/etc/sing-box/config.json;id", "/etc/sing-box/`id`.json"} {
+		if err := a5.Validate(map[string]any{"configPath": badPath}); err == nil {
+			t.Fatalf("expected Validate to reject configPath=%q", badPath)
+		}
+		out, err := a5.Execute(ctx, blocks.ExecContext{
+			Host:   jpHost,
+			Params: map[string]any{"configPath": badPath},
+		}, deps)
+		if err == nil || out.Status != "error" {
+			t.Fatalf("expected Execute to reject configPath=%q, got out=%+v err=%v", badPath, out, err)
+		}
+	}
+
+	// 4. action.probe_deploy rejects unsafe endpoints/control-char tokens and POSIX-quotes endpoint/token/host.Name
+	a4, _ := h.reg.Get("action.probe_deploy")
+	beforeProbeAudit := len(h.sshSrv.AuditLog("jp-tokyo-01"))
+	for _, badEndpoint := range []string{
+		"https://probe.local; id > /tmp/pwned",
+		"https://probe.local$(id)",
+		"https://probe.local\nid",
+		"https://probe.local extra",
+		"ftp://probe.local",
+		"javascript:alert(1)",
+	} {
+		if err := a4.Validate(map[string]any{"driver": "komari", "endpoint": badEndpoint}); err == nil {
+			t.Fatalf("expected Validate to reject endpoint=%q", badEndpoint)
+		}
+		out, err := a4.Execute(ctx, blocks.ExecContext{
+			Host:   jpHost,
+			Params: map[string]any{"driver": "komari", "endpoint": badEndpoint, "token": "tok"},
+		}, deps)
+		if err == nil || out.Status != "error" {
+			t.Fatalf("expected Execute to reject endpoint=%q, got out=%+v err=%v", badEndpoint, out, err)
+		}
+	}
+	for _, badToken := range []string{"tok\nid", "tok\rid", "tok\x00id"} {
+		if err := a4.Validate(map[string]any{"driver": "cfsm", "endpoint": "https://probe.local", "token": badToken}); err == nil {
+			t.Fatalf("expected Validate to reject control-char token=%q", badToken)
+		}
+		out, err := a4.Execute(ctx, blocks.ExecContext{
+			Host:   jpHost,
+			Params: map[string]any{"driver": "cfsm", "endpoint": "https://probe.local", "token": badToken},
+		}, deps)
+		if err == nil || out.Status != "error" {
+			t.Fatalf("expected Execute to reject control-char token=%q, got out=%+v err=%v", badToken, out, err)
+		}
+	}
+	if len(h.sshSrv.AuditLog("jp-tokyo-01")) != beforeProbeAudit {
+		t.Fatalf("expected zero SSH commands executed for rejected probe_deploy params")
+	}
+
+	// Verify POSIX single-quoting in komari and cfsm when token or host.Name contains metacharacters
+	injectHost := jpHost
+	injectHost.Name = "Node; echo PWNED_NAME $(id)"
+	for _, drv := range []string{"komari", "cfsm"} {
+		outSafe, err := a4.Execute(ctx, blocks.ExecContext{
+			Host: injectHost,
+			Params: map[string]any{
+				"driver":   drv,
+				"endpoint": "https://probe.local:8443",
+				"token":    "tok; id $(whoami)'quote",
+			},
+		}, deps)
+		if err != nil || outSafe.Status != "pass" {
+			t.Fatalf("expected %s with quoted metacharacters to pass, got out=%+v err=%v", drv, outSafe, err)
+		}
+	}
+	audit := h.sshSrv.AuditLog("jp-tokyo-01")
+	var komariCmd, cfsmCmd string
+	for _, entry := range audit[beforeProbeAudit:] {
+		if strings.Contains(entry.Detail, "komari-agent -e ") {
+			komariCmd = entry.Detail
+		}
+		if strings.Contains(entry.Detail, "CFSM_SECRET=") {
+			cfsmCmd = entry.Detail
+		}
+	}
+	wantQuotedEndpoint := "'https://probe.local:8443'"
+	wantQuotedToken := `'tok; id $(whoami)'"'"'quote'`
+	wantQuotedHost := `'Node; echo PWNED_NAME $(id)'`
+	if !strings.Contains(komariCmd, "-e "+wantQuotedEndpoint+" -t "+wantQuotedToken) {
+		t.Fatalf("expected komari command POSIX-quoted, got %q", komariCmd)
+	}
+	if !strings.Contains(cfsmCmd, "CFSM_SECRET="+wantQuotedToken) ||
+		!strings.Contains(cfsmCmd, "-secret="+wantQuotedToken) ||
+		!strings.Contains(cfsmCmd, "-url="+wantQuotedEndpoint) ||
+		!strings.Contains(cfsmCmd, "-name="+wantQuotedHost) {
+		t.Fatalf("expected cfsm command POSIX-quoted, got %q", cfsmCmd)
+	}
+}
+
+func TestBlocks_TemplateInterpolationInValidateAndExecute(t *testing.T) {
+	h := newBlocksHarness(t)
+	ctx := context.Background()
+
+	// Rename jp-tokyo-01 to an ASCII systemd-unit-safe name so {{ host.name }} works in unit and configPath
+	jpHost, err := h.st.GetHost(ctx, "jp-tokyo-01")
+	if err != nil {
+		t.Fatalf("GetHost: %v", err)
+	}
+	jpHost.Name = "sing-box"
+	if err := h.st.UpsertHost(ctx, jpHost); err != nil {
+		t.Fatalf("UpsertHost: %v", err)
+	}
+
+	def := workflow.Definition{
+		ID:   "wf_interp_validate_exec",
+		Name: "Interpolated Params Workflow",
+		Nodes: []workflow.Node{
+			{ID: "t1", BlockType: "trigger.manual", Title: "Trigger"},
+			{ID: "a3", BlockType: "action.linux_init", Title: "Init", Params: map[string]any{"enableBbr": false, "enableFirewall": true, "allowPorts": "{{ trigger.ports }}"}},
+			{ID: "i6", BlockType: "inspect.logs_pull", Title: "Logs", Params: map[string]any{"unit": "{{ host.name }}", "lines": 10}},
+			{ID: "a5", BlockType: "action.protocol_deploy", Title: "Deploy", Params: map[string]any{"listenPort": 443, "configPath": "/etc/sing-box/{{ host.name }}.json"}},
+			{ID: "a4", BlockType: "action.probe_deploy", Title: "Probe", Params: map[string]any{"driver": "komari", "endpoint": "{{ trigger.endpoint }}", "token": "safe-tok"}},
+		},
+		Edges: []workflow.Edge{
+			{ID: "e1", FromNodeID: "t1", FromPort: "pass", ToNodeID: "a3"},
+			{ID: "e2", FromNodeID: "a3", FromPort: "pass", ToNodeID: "i6"},
+			{ID: "e3", FromNodeID: "i6", FromPort: "pass", ToNodeID: "a5"},
+			{ID: "e4", FromNodeID: "a5", FromPort: "pass", ToNodeID: "a4"},
+		},
+	}
+
+	rep := h.wfMgr.ValidateWorkflow(def)
+	if !rep.Valid {
+		t.Fatalf("expected ValidateWorkflow to accept {{ }} templates, got %+v", rep)
+	}
+
+	runOK, err := h.wfMgr.RunWorkflow(ctx, workflow.RunRequest{
+		Definition: &def,
+		HostIDs:    []string{"jp-tokyo-01"},
+		TriggerPayload: map[string]any{
+			"ports":    "22,443",
+			"endpoint": "https://probe.local",
+		},
+	})
+	if err != nil || runOK.Status != "passed" {
+		t.Fatalf("expected interpolated workflow to pass, got %+v (%v)", runOK, err)
+	}
+
+	// Interpolated shell metacharacters must STILL be rejected at Execute time
+	runBadPorts, err := h.wfMgr.RunWorkflow(ctx, workflow.RunRequest{
+		Definition: &def,
+		HostIDs:    []string{"jp-tokyo-01"},
+		TriggerPayload: map[string]any{
+			"ports":    "22; id",
+			"endpoint": "https://probe.local",
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunWorkflow bad ports unexpected error: %v", err)
+	}
+	if runBadPorts.Status != "failed" || !strings.Contains(runBadPorts.HostStates["jp-tokyo-01"].Error, "allowPorts") {
+		t.Fatalf("expected interpolated metacharacter ports rejected, got %+v", runBadPorts)
+	}
+
+	runBadEndpoint, err := h.wfMgr.RunWorkflow(ctx, workflow.RunRequest{
+		Definition: &def,
+		HostIDs:    []string{"jp-tokyo-01"},
+		TriggerPayload: map[string]any{
+			"ports":    "22,443",
+			"endpoint": "https://probe.local; id",
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunWorkflow bad endpoint unexpected error: %v", err)
+	}
+	if runBadEndpoint.Status != "failed" || !strings.Contains(runBadEndpoint.HostStates["jp-tokyo-01"].Error, "endpoint") {
+		t.Fatalf("expected interpolated metacharacter endpoint rejected, got %+v", runBadEndpoint)
+	}
+}
+
+func TestBlocks_GateAgentAndE2EVerifyUnitCoverage(t *testing.T) {
+	h := newBlocksHarness(t)
+	ctx := context.Background()
+	jpHost, _ := h.st.GetHost(ctx, "jp-tokyo-01")
+	deps := directDeps{h: h}
+
+	// gate.if_switch pass, fail, and invalid expression error
+	g1, _ := h.reg.Get("gate.if_switch")
+	outPass, _ := g1.Execute(ctx, blocks.ExecContext{
+		Host:   jpHost,
+		Vars:   map[string]any{"画像": map[string]any{"virt": "kvm"}},
+		Params: map[string]any{"expression": "{{ 画像.virt != 'openvz' }}"},
+	}, deps)
+	if outPass.OutPort != "pass" {
+		t.Fatalf("expected pass, got %+v", outPass)
+	}
+	outFail, _ := g1.Execute(ctx, blocks.ExecContext{
+		Host:   jpHost,
+		Vars:   map[string]any{"画像": map[string]any{"virt": "openvz"}},
+		Params: map[string]any{"expression": "{{ 画像.virt != 'openvz' }}"},
+	}, deps)
+	if outFail.OutPort != "fail" {
+		t.Fatalf("expected fail, got %+v", outFail)
+	}
+	outErr, _ := g1.Execute(ctx, blocks.ExecContext{
+		Host:   jpHost,
+		Params: map[string]any{"expression": "{{ unknown_var.x == 1 }}"},
+	}, deps)
+	if outErr.Status != "error" {
+		t.Fatalf("expected error on unknown var, got %+v", outErr)
+	}
+
+	// gate.manual_gate waiting_gate -> resumed pass/fail
+	g4, _ := h.reg.Get("gate.manual_gate")
+	mgWait, _ := g4.Execute(ctx, blocks.ExecContext{
+		Host:   jpHost,
+		RunID:  "run_mg_1",
+		NodeID: "gate_m",
+		Params: map[string]any{"title": "Confirm Rollout"},
+	}, deps)
+	if mgWait.Status != "waiting_gate" || mgWait.Output["waitingGate"] != true {
+		t.Fatalf("expected waiting_gate, got %+v", mgWait)
+	}
+	mgResumed, _ := g4.Execute(ctx, blocks.ExecContext{
+		Host:         jpHost,
+		IsResumed:    true,
+		ManualOption: "fail",
+	}, deps)
+	if mgResumed.OutPort != "fail" {
+		t.Fatalf("expected manual_gate fail branch, got %+v", mgResumed)
+	}
+
+	// agent.log_analyze & agent.structured_extract
+	h.httpSrv.SetLLMRules([]agenthttp.LLMRule{
+		{Target: "oai", Action: "stream_script", Script: []agenthttp.ScriptStep{{Kind: "text", Text: `{"host":"10.0.0.2","port":22,"username":"root","summary":"ok"}`}}},
+		{Target: "magpie", Action: "stream_script", Script: []agenthttp.ScriptStep{{Kind: "text", Text: `{"host":"10.0.0.2","port":22,"username":"root","summary":"ok"}`}}},
+	})
+	ai1, _ := h.reg.Get("agent.log_analyze")
+	ai1Out, _ := ai1.Execute(ctx, blocks.ExecContext{
+		Host:       jpHost,
+		WorkflowID: "wf_unit",
+		RunID:      "run_unit",
+		NodeID:     "n_ai1",
+		Params:     map[string]any{"logsText": "ERROR[01] TLS handshake timeout"},
+	}, deps)
+	if ai1Out.Status != "pass" || ai1Out.Output["sessionId"] == "" {
+		t.Fatalf("expected agent.log_analyze pass, got %+v", ai1Out)
+	}
+	ai2, _ := h.reg.Get("agent.structured_extract")
+	ai2Out, _ := ai2.Execute(ctx, blocks.ExecContext{
+		Host:   jpHost,
+		Params: map[string]any{"rawText": "IP 10.0.0.2 port 22 user root"},
+	}, deps)
+	if ai2Out.Status != "pass" || ai2Out.Output["extracted"] == nil {
+		t.Fatalf("expected agent.structured_extract pass, got %+v", ai2Out)
+	}
+
+	// action.e2e_verify pass & fail-with-rollback
+	a6, _ := h.reg.Get("action.e2e_verify")
+	_, _ = h.sshMgr.SaveTextFile(ctx, "jp-tokyo-01", "/etc/sing-box/config.json.prev", `{"log":{"level":"warn"}}`, false)
+	e2ePass, _ := a6.Execute(ctx, blocks.ExecContext{
+		Host:   jpHost,
+		Params: map[string]any{"configPath": "/etc/sing-box/config.json", "e2eUrl": h.probeTS.URL + "/e2e-check?hostId=jp-tokyo-01"},
+	}, deps)
+	if e2ePass.Status != "pass" {
+		t.Fatalf("expected action.e2e_verify pass, got %+v", e2ePass)
+	}
+	h.sshSrv.SetServiceActionFault("jp-tokyo-01", true, true)
+	defer h.sshSrv.SetServiceActionFault("jp-tokyo-01", false, false)
+	e2eFail, _ := a6.Execute(ctx, blocks.ExecContext{
+		Host:   jpHost,
+		Params: map[string]any{"configPath": "/etc/sing-box/config.json"},
+	}, deps)
+	if e2eFail.Status != "error" || e2eFail.Output["rolledBack"] != true {
+		t.Fatalf("expected action.e2e_verify rollback on failure, got %+v", e2eFail)
+	}
+}

@@ -10,6 +10,7 @@ import {
 import type * as React from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Alert,
   Badge,
   Button,
   Tabs,
@@ -98,6 +99,7 @@ export function HostWorkbench({
   const [treeCollapsed, setTreeCollapsed] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [probing, setProbing] = useState(false);
+  const [workbenchError, setWorkbenchError] = useState('');
 
   const selectedHostIdRef = useRef(selectedHostId);
   selectedHostIdRef.current = selectedHostId;
@@ -158,24 +160,32 @@ export function HostWorkbench({
 
   const handleProbe = async (hostId: string) => {
     setProbing(true);
+    setWorkbenchError('');
     try {
       await HostsApi.probe(hostId);
       await refreshHostsAndSessions();
+    } catch (e) {
+      setWorkbenchError(e instanceof Error ? e.message : String(e));
     } finally {
       setProbing(false);
     }
   };
 
   const handleDelete = async (hostId: string) => {
-    await HostsApi.delete(hostId);
-    resetHostTerminal(hostId);
-    setCheckedHostIds((prev) => {
-      const next = new Set(prev);
-      next.delete(hostId);
-      return next;
-    });
-    onRefreshVault();
-    await refreshHostsAndSessions();
+    setWorkbenchError('');
+    try {
+      await HostsApi.delete(hostId);
+      resetHostTerminal(hostId);
+      setCheckedHostIds((prev) => {
+        const next = new Set(prev);
+        next.delete(hostId);
+        return next;
+      });
+      onRefreshVault();
+      await refreshHostsAndSessions();
+    } catch (e) {
+      setWorkbenchError(e instanceof Error ? e.message : String(e));
+    }
   };
 
   return (
@@ -234,6 +244,13 @@ export function HostWorkbench({
           </div>
         ) : (
           <>
+            {workbenchError && (
+              <div className="px-3.5 pt-2.5">
+                <Alert variant="danger" data-testid="host-workbench-error">
+                  {workbenchError}
+                </Alert>
+              </div>
+            )}
             <div className="rh-pane-header">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="text-[13.5px] font-semibold text-[var(--rh-text-primary)]">

@@ -114,7 +114,10 @@ export function WorkflowCanvas({
   const renderNodeCard = (node: WorkflowNode) => {
     const meta = blockByType.get(node.blockType);
     const isSelected = selectedNodeId === node.id;
-    const stepLog = (selectedRun?.steps ?? []).find((s) => s.nodeId === node.id);
+    const stepLog =
+      subView === 'replay' && selectedRun?.workflowId === workflow.id
+        ? (selectedRun.steps ?? []).find((s) => s.nodeId === node.id)
+        : undefined;
     const hasErrorPort = Boolean(meta?.ports.includes('error'));
     const isDualGate = Boolean(meta?.ports.includes('fail') && meta?.ports.includes('pass'));
 

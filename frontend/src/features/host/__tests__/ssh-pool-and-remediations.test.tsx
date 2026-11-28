@@ -1,23 +1,43 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
 import { AddHostModal } from '@/features/host/AddHostModal';
+import { HostOverviewTab } from '@/features/host/HostOverviewTab';
 import { HostWorkbench } from '@/features/host/HostWorkbench';
+import { SftpFilesTab } from '@/features/host/SftpFilesTab';
 import {
   attachHostTerminal,
   disconnectHostTerminal,
   getOrCreateEntry,
+  getSelectionOrTail,
+  handleSshChunk,
   handleSshDataFromWsOrEvent,
   resetHostTerminal,
+  sendRawInput,
 } from '@/features/host/sshSessionPool';
 import { AgentDrawerShell } from '@/features/shell/ShellPlaceholders';
-import { HostsApi, SshApi, type HostRecord } from '@/lib/bridge';
+import { HostsApi, SftpApi, SshApi, type HostRecord, type RemoteFileEntry } from '@/lib/bridge';
+import { hasCjk } from '@/lib/i18n';
 import { defaultSettings } from '@/lib/settings-schema';
 
 describe('Wave 2 Remediation Regression Tests', () => {
   afterEach(() => {
     vi.restoreAllMocks();
-    for (const id of ['ws-host-1', 'loop-host-1', 'auth-fail-host', 'disconnect-host-1']) {
+    for (const id of [
+      'ws-host-1',
+      'loop-host-1',
+      'auth-fail-host',
+      'disconnect-host-1',
+      'ro-drop-host',
+      'fifo-http-host',
+      'fifo-ws-handoff-host',
+      'fifo-drop-host',
+      'stale-sse-host',
+      'stale-connecting-host',
+      'race-disc-host',
+      'race-reset-host',
+      'race-reject-host',
+    ]) {
       resetHostTerminal(id);
     }
   });
@@ -456,5 +476,757 @@ describe('Wave 2 Remediation Regression Tests', () => {
     fireEvent.click(screen.getByTestId('rail-workflows'));
     fireEvent.click(screen.getByTestId('rail-hosts'));
     expect(await screen.findByTestId('vps-batch-bar')).toBeInTheDocument();
+  });
+
+  it('swallows ResizeObserver SshApi.resize rejection and suppresses resize during disconnect/reset teardown', async () => {
+    let roCallback: ResizeObserverCallback | undefined;
+    const origRO = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) {
+        roCallback = cb;
+      }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    } as unknown as typeof ResizeObserver;
+
+    const unhandledRejections: unknown[] = [];
+    const onUnhandled = (ev: PromiseRejectionEvent) => {
+      unhandledRejections.push(ev.reason);
+    };
+    window.addEventListener('unhandledrejection', onUnhandled);
+    const consoleErrSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      vi.spyOn(SshApi, 'openOrAttach').mockResolvedValue({
+        sessionId: 'pty_ro_drop',
+        hostId: 'ro-drop-host',
+        hostName: 'RO-Drop',
+        state: 'connected',
+        reused: false,
+        scrollback: '',
+        seq: 0,
+        cols: 100,
+        rows: 30,
+      });
+      vi.spyOn(SshApi, 'openWebSocket').mockReturnValue(null);
+      const resizeSpy = vi
+        .spyOn(SshApi, 'resize')
+        .mockRejectedValue(new Error('ssh session not found: pty_ro_drop'));
+
+      const entry = getOrCreateEntry('ro-drop-host');
+      const fakeTerm = { cols: 100, rows: 30, options: {}, write: vi.fn(), dispose: vi.fn() };
+      entry.term = fakeTerm as unknown as NonNullable<typeof entry.term>;
+      entry.fitAddon = { fit: vi.fn() } as unknown as NonNullable<typeof entry.fitAddon>;
+
+      const mount = document.createElement('div');
+      const unsub = await attachHostTerminal('ro-drop-host', mount, {
+        fontSize: 12,
+        scrollback: 5000,
+        mode: 'dark',
+      });
+
+      // 1. Resize rejects when WS is null -> must NOT leak unhandledrejection or console.error
+      fakeTerm.cols = 110;
+      fakeTerm.rows = 32;
+      roCallback?.([], {} as ResizeObserver);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(resizeSpy).toHaveBeenCalledTimes(1);
+      expect(unhandledRejections).toHaveLength(0);
+      expect(consoleErrSpy).not.toHaveBeenCalled();
+
+      // 2. While closeSession is in flight, ResizeObserver must NOT invoke SshApi.resize
+      let resolveClose!: () => void;
+      vi.spyOn(SshApi, 'closeSession').mockReturnValue(
+        new Promise<void>((resolve) => {
+          resolveClose = resolve;
+        }),
+      );
+      const discPromise = disconnectHostTerminal('ro-drop-host');
+      fakeTerm.cols = 120;
+      fakeTerm.rows = 35;
+      roCallback?.([], {} as ResizeObserver);
+      expect(resizeSpy).toHaveBeenCalledTimes(1);
+      resolveClose();
+      await discPromise;
+
+      // 3. After resetHostTerminal, pending ResizeObserver callback is a no-op
+      resetHostTerminal('ro-drop-host');
+      fakeTerm.cols = 130;
+      fakeTerm.rows = 40;
+      roCallback?.([], {} as ResizeObserver);
+      expect(resizeSpy).toHaveBeenCalledTimes(1);
+      unsub();
+    } finally {
+      window.removeEventListener('unhandledrejection', onUnhandled);
+      globalThis.ResizeObserver = origRO;
+    }
+  });
+
+  it('serializes and coalesces sendRawInput HTTP fallback in strict FIFO order and across CONNECTING -> OPEN', async () => {
+    const unhandledRejections: unknown[] = [];
+    const onUnhandled = (ev: PromiseRejectionEvent) => {
+      unhandledRejections.push(ev.reason);
+    };
+    window.addEventListener('unhandledrejection', onUnhandled);
+
+    try {
+      // Case A: pure HTTP fallback coalescing ('e' then 'xport A=1\n')
+      let resolveFirst!: () => void;
+      const sentChunks: string[] = [];
+      const sendSpy = vi.spyOn(SshApi, 'sendInput').mockImplementation((_sid, data) => {
+        sentChunks.push(data);
+        if (sentChunks.length === 1) {
+          return new Promise<void>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return Promise.resolve();
+      });
+      vi.spyOn(SshApi, 'openOrAttach').mockResolvedValueOnce({
+        sessionId: 'pty_fifo_1',
+        hostId: 'fifo-http-host',
+        hostName: 'FIFO-HTTP',
+        state: 'connected',
+        reused: false,
+        scrollback: '',
+        seq: 0,
+        cols: 100,
+        rows: 30,
+      });
+      vi.spyOn(SshApi, 'openWebSocket').mockReturnValueOnce(null);
+
+      const unsubA = await attachHostTerminal('fifo-http-host', document.createElement('div'), {
+        fontSize: 12,
+        scrollback: 5000,
+        mode: 'dark',
+      });
+      for (const ch of 'export A=1\n') {
+        sendRawInput('fifo-http-host', ch);
+      }
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+      expect(sentChunks).toEqual(['e']);
+
+      resolveFirst();
+      await waitFor(() => {
+        expect(sentChunks).toEqual(['e', 'xport A=1\n']);
+      });
+      unsubA();
+
+      // Case B: CONNECTING -> OPEN cross-channel handoff preserves order ('a' via HTTP, then 'bc' via WS)
+      const orderLog: string[] = [];
+      let resolveHttpA!: () => void;
+      vi.spyOn(SshApi, 'sendInput').mockImplementation((_sid, data) => {
+        return new Promise<void>((resolve) => {
+          resolveHttpA = () => {
+            orderLog.push(`http:${data}`);
+            resolve();
+          };
+        });
+      });
+      const mockWs = {
+        readyState: WebSocket.CONNECTING as number,
+        onmessage: null as ((ev: MessageEvent) => void) | null,
+        onclose: null as (() => void) | null,
+        send: vi.fn((raw: string) => {
+          const parsed = JSON.parse(raw) as { type: string; data: string };
+          orderLog.push(`ws:${parsed.data}`);
+        }),
+        close: vi.fn(),
+      };
+      vi.spyOn(SshApi, 'openOrAttach').mockResolvedValueOnce({
+        sessionId: 'pty_fifo_2',
+        hostId: 'fifo-ws-handoff-host',
+        hostName: 'FIFO-WS',
+        state: 'connected',
+        reused: false,
+        scrollback: '',
+        seq: 0,
+        cols: 100,
+        rows: 30,
+      });
+      vi.spyOn(SshApi, 'openWebSocket').mockReturnValueOnce(mockWs as unknown as WebSocket);
+
+      const unsubB = await attachHostTerminal('fifo-ws-handoff-host', document.createElement('div'), {
+        fontSize: 12,
+        scrollback: 5000,
+        mode: 'dark',
+      });
+      sendRawInput('fifo-ws-handoff-host', 'a');
+      mockWs.readyState = WebSocket.OPEN;
+      sendRawInput('fifo-ws-handoff-host', 'b');
+      sendRawInput('fifo-ws-handoff-host', 'c');
+
+      expect(mockWs.send).not.toHaveBeenCalled();
+      resolveHttpA();
+      await waitFor(() => {
+        expect(orderLog).toEqual(['http:a', 'ws:bc']);
+      });
+      unsubB();
+
+      // Case C: hung/rejecting sendInput does not block disconnect or leak stale bytes into reconnect
+      let rejectHung!: (err: Error) => void;
+      const dropCalls: Array<{ sid: string; data: string }> = [];
+      vi.spyOn(SshApi, 'sendInput').mockImplementation((sid, data) => {
+        dropCalls.push({ sid, data });
+        if (sid === 'pty_old') {
+          return new Promise<void>((_resolve, reject) => {
+            rejectHung = reject;
+          });
+        }
+        return Promise.resolve();
+      });
+      vi.spyOn(SshApi, 'closeSession').mockResolvedValue();
+      vi.spyOn(SshApi, 'openOrAttach')
+        .mockResolvedValueOnce({
+          sessionId: 'pty_old',
+          hostId: 'fifo-drop-host',
+          hostName: 'FIFO-Drop',
+          state: 'connected',
+          reused: false,
+          scrollback: '',
+          seq: 0,
+          cols: 100,
+          rows: 30,
+        })
+        .mockResolvedValueOnce({
+          sessionId: 'pty_new',
+          hostId: 'fifo-drop-host',
+          hostName: 'FIFO-Drop',
+          state: 'connected',
+          reused: false,
+          scrollback: '',
+          seq: 0,
+          cols: 100,
+          rows: 30,
+        });
+      vi.spyOn(SshApi, 'openWebSocket').mockReturnValue(null);
+
+      const unsubC1 = await attachHostTerminal('fifo-drop-host', document.createElement('div'), {
+        fontSize: 12,
+        scrollback: 5000,
+        mode: 'dark',
+      });
+      sendRawInput('fifo-drop-host', 'old1');
+      sendRawInput('fifo-drop-host', 'old2');
+      await disconnectHostTerminal('fifo-drop-host');
+      unsubC1();
+
+      // Reconnect with new session and reject the old hung call -> zero leaks & zero unhandled rejections
+      const unsubC2 = await attachHostTerminal('fifo-drop-host', document.createElement('div'), {
+        fontSize: 12,
+        scrollback: 5000,
+        mode: 'dark',
+        forceReconnect: true,
+      });
+      rejectHung(new Error('ssh session not found: pty_old'));
+      await new Promise((r) => setTimeout(r, 20));
+      sendRawInput('fifo-drop-host', 'new');
+      await waitFor(() => {
+        expect(dropCalls).toContainEqual({ sid: 'pty_new', data: 'new' });
+      });
+      expect(dropCalls.some((c) => c.sid === 'pty_new' && c.data.includes('old2'))).toBe(false);
+      expect(unhandledRejections).toHaveLength(0);
+      unsubC2();
+    } finally {
+      window.removeEventListener('unhandledrejection', onUnhandled);
+    }
+  });
+
+  it('ignores stale ssh:state and ssh:data from prior session after reconnect without clobbering ws or lastSeq', async () => {
+    const mockWs1 = {
+      readyState: WebSocket.OPEN,
+      onmessage: null as ((ev: MessageEvent) => void) | null,
+      onclose: null as (() => void) | null,
+      send: vi.fn(),
+      close: vi.fn(),
+    };
+    const mockWs2 = {
+      readyState: WebSocket.OPEN,
+      onmessage: null as ((ev: MessageEvent) => void) | null,
+      onclose: null as (() => void) | null,
+      send: vi.fn(),
+      close: vi.fn(),
+    };
+    vi.spyOn(SshApi, 'openOrAttach')
+      .mockResolvedValueOnce({
+        sessionId: 'pty_old_1',
+        hostId: 'stale-sse-host',
+        hostName: 'Stale-SSE',
+        state: 'connected',
+        reused: false,
+        scrollback: 'old\n',
+        seq: 5,
+        cols: 100,
+        rows: 30,
+      })
+      .mockResolvedValueOnce({
+        sessionId: 'pty_new_2',
+        hostId: 'stale-sse-host',
+        hostName: 'Stale-SSE',
+        state: 'connected',
+        reused: false,
+        scrollback: 'new\n',
+        seq: 1,
+        cols: 100,
+        rows: 30,
+      });
+    vi.spyOn(SshApi, 'openWebSocket')
+      .mockReturnValueOnce(mockWs1 as unknown as WebSocket)
+      .mockReturnValueOnce(mockWs2 as unknown as WebSocket);
+    vi.spyOn(SshApi, 'closeSession').mockResolvedValue();
+
+    const mount = document.createElement('div');
+    const unsub1 = await attachHostTerminal('stale-sse-host', mount, {
+      fontSize: 12,
+      scrollback: 5000,
+      mode: 'dark',
+    });
+    await disconnectHostTerminal('stale-sse-host');
+    unsub1();
+
+    const unsub2 = await attachHostTerminal('stale-sse-host', mount, {
+      fontSize: 12,
+      scrollback: 5000,
+      mode: 'dark',
+      forceReconnect: true,
+    });
+
+    const entry = getOrCreateEntry('stale-sse-host');
+    expect(entry.state).toBe('connected');
+    expect(entry.sessionId).toBe('pty_new_2');
+    expect(entry.lastSeq).toBe(1);
+
+    // Delayed SSE & WS frames from pty_old_1 must be ignored
+    handleSshChunk({
+      type: 'state',
+      sessionId: 'pty_old_1',
+      hostId: 'stale-sse-host',
+      state: 'disconnected',
+      error: 'closed by user',
+    });
+    handleSshChunk({
+      type: 'data',
+      sessionId: 'pty_old_1',
+      hostId: 'stale-sse-host',
+      data: 'STALE\n',
+      seq: 99,
+    });
+    mockWs1.onmessage?.({
+      data: JSON.stringify({
+        type: 'data',
+        sessionId: 'pty_old_1',
+        hostId: 'stale-sse-host',
+        data: 'STALE_WS\n',
+        seq: 100,
+      }),
+    } as MessageEvent);
+
+    expect(entry.state).toBe('connected');
+    expect(entry.sessionId).toBe('pty_new_2');
+    expect(entry.lastSeq).toBe(1);
+    expect(entry.rawTail).not.toContain('STALE');
+    expect(mockWs2.close).not.toHaveBeenCalled();
+
+    // Live frame from pty_new_2 advances seq and appends output
+    mockWs2.onmessage?.({
+      data: JSON.stringify({
+        type: 'data',
+        sessionId: 'pty_new_2',
+        hostId: 'stale-sse-host',
+        data: 'LIVE_OK\n',
+        seq: 2,
+      }),
+    } as MessageEvent);
+    expect(entry.lastSeq).toBe(2);
+    expect(entry.rawTail).toContain('LIVE_OK');
+
+    // Legitimate disconnect for pty_new_2 transitions state and closes mockWs2
+    handleSshChunk({
+      type: 'state',
+      sessionId: 'pty_new_2',
+      hostId: 'stale-sse-host',
+      state: 'disconnected',
+      error: 'remote exit',
+    });
+    expect(entry.state).toBe('disconnected');
+    expect(entry.sessionId).toBe('');
+    expect(mockWs2.close).toHaveBeenCalledTimes(1);
+    unsub2();
+  });
+
+  it('ignores stale ssh:state and ssh:data frames arriving while a new attachHostTerminal is still connecting', async () => {
+    let resolveAttach!: (snap: Awaited<ReturnType<typeof SshApi.openOrAttach>>) => void;
+    vi.spyOn(SshApi, 'openOrAttach').mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveAttach = resolve;
+      }),
+    );
+    vi.spyOn(SshApi, 'openWebSocket').mockReturnValueOnce(null);
+
+    const mount = document.createElement('div');
+    const attachPromise = attachHostTerminal('stale-connecting-host', mount, {
+      fontSize: 12,
+      scrollback: 5000,
+      mode: 'dark',
+    });
+
+    const entry = getOrCreateEntry('stale-connecting-host');
+    expect(entry.state).toBe('connecting');
+    expect(entry.sessionId).toBe('');
+
+    handleSshChunk({
+      type: 'state',
+      sessionId: 'pty_unknown_old',
+      hostId: 'stale-connecting-host',
+      state: 'disconnected',
+      error: 'stale exit',
+    });
+    handleSshChunk({
+      type: 'data',
+      sessionId: 'pty_unknown_old',
+      hostId: 'stale-connecting-host',
+      data: 'OLD_DATA\n',
+      seq: 50,
+    });
+    handleSshChunk({
+      type: 'state',
+      sessionId: '',
+      hostId: 'stale-connecting-host',
+      state: 'disconnected',
+      error: 'late dial fail',
+    });
+
+    expect(entry.state).toBe('connecting');
+    expect(entry.sessionId).toBe('');
+    expect(entry.lastSeq).toBe(0);
+    expect(entry.rawTail).toBe('');
+
+    resolveAttach({
+      sessionId: 'pty_connect_ok',
+      hostId: 'stale-connecting-host',
+      hostName: 'Connect-OK',
+      state: 'connected',
+      reused: false,
+      scrollback: '',
+      seq: 0,
+      cols: 100,
+      rows: 30,
+    });
+    const unsub = await attachPromise;
+
+    handleSshChunk({
+      type: 'data',
+      sessionId: 'pty_connect_ok',
+      hostId: 'stale-connecting-host',
+      data: 'FIRST\n',
+      seq: 1,
+    });
+    expect(entry.state).toBe('connected');
+    expect(entry.sessionId).toBe('pty_connect_ok');
+    expect(entry.lastSeq).toBe(1);
+    expect(entry.rawTail).toContain('FIRST');
+    unsub();
+  });
+
+  it('closes late-resolving openOrAttach session when disconnectHostTerminal or resetHostTerminal runs mid-connect, and ignores superseded rejections', async () => {
+    const closeSpy = vi.spyOn(SshApi, 'closeSession').mockResolvedValue();
+    const openWsSpy = vi.spyOn(SshApi, 'openWebSocket').mockReturnValue(null);
+
+    // Subcase A: disconnectHostTerminal mid-connect
+    let resolveDiscAttach!: (snap: Awaited<ReturnType<typeof SshApi.openOrAttach>>) => void;
+    vi.spyOn(SshApi, 'openOrAttach').mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveDiscAttach = resolve;
+      }),
+    );
+    const statesA: string[] = [];
+    const mountA = document.createElement('div');
+    const attachA = attachHostTerminal('race-disc-host', mountA, {
+      fontSize: 12,
+      scrollback: 5000,
+      mode: 'dark',
+      onState: (st) => statesA.push(st),
+    });
+
+    await disconnectHostTerminal('race-disc-host');
+    const idxDisc = statesA.length;
+    resolveDiscAttach({
+      sessionId: 'pty_zombie_disc',
+      hostId: 'race-disc-host',
+      hostName: 'Race-Disc',
+      state: 'connected',
+      reused: false,
+      scrollback: '',
+      seq: 0,
+      cols: 100,
+      rows: 30,
+    });
+    const unsubA = await attachA;
+
+    expect(closeSpy).toHaveBeenCalledWith('pty_zombie_disc');
+    expect(openWsSpy).not.toHaveBeenCalled();
+    expect(getOrCreateEntry('race-disc-host').state).toBe('disconnected');
+    expect(getOrCreateEntry('race-disc-host').sessionId).toBe('');
+    expect(statesA.slice(idxDisc)).not.toContain('connected');
+    unsubA();
+
+    // Subcase B: resetHostTerminal mid-connect
+    let resolveResetAttach!: (snap: Awaited<ReturnType<typeof SshApi.openOrAttach>>) => void;
+    vi.spyOn(SshApi, 'openOrAttach')
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveResetAttach = resolve;
+        }),
+      )
+      .mockResolvedValueOnce({
+        sessionId: 'pty_fresh_after_reset',
+        hostId: 'race-reset-host',
+        hostName: 'Race-Reset',
+        state: 'connected',
+        reused: false,
+        scrollback: '',
+        seq: 0,
+        cols: 100,
+        rows: 30,
+      });
+
+    const mountB = document.createElement('div');
+    const attachB1 = attachHostTerminal('race-reset-host', mountB, {
+      fontSize: 12,
+      scrollback: 5000,
+      mode: 'dark',
+    });
+    resetHostTerminal('race-reset-host');
+    resolveResetAttach({
+      sessionId: 'pty_zombie_reset',
+      hostId: 'race-reset-host',
+      hostName: 'Race-Reset',
+      state: 'connected',
+      reused: false,
+      scrollback: '',
+      seq: 0,
+      cols: 100,
+      rows: 30,
+    });
+    const unsubB1 = await attachB1;
+    unsubB1();
+
+    expect(closeSpy).toHaveBeenCalledWith('pty_zombie_reset');
+    expect(openWsSpy).not.toHaveBeenCalled();
+
+    const freshEntry = getOrCreateEntry('race-reset-host');
+    expect(freshEntry.state).toBe('idle');
+    const unsubB2 = await attachHostTerminal('race-reset-host', mountB, {
+      fontSize: 12,
+      scrollback: 5000,
+      mode: 'dark',
+    });
+    expect(freshEntry.state).toBe('connected');
+    expect(freshEntry.sessionId).toBe('pty_fresh_after_reset');
+    unsubB2();
+
+    // Subcase C: late rejection from superseded attach #1 must not clobber attach #2
+    let rejectSuperseded!: (err: Error) => void;
+    vi.spyOn(SshApi, 'openOrAttach')
+      .mockReturnValueOnce(
+        new Promise((_resolve, reject) => {
+          rejectSuperseded = reject;
+        }),
+      )
+      .mockResolvedValueOnce({
+        sessionId: 'pty_alive_2',
+        hostId: 'race-reject-host',
+        hostName: 'Race-Reject',
+        state: 'connected',
+        reused: false,
+        scrollback: '',
+        seq: 0,
+        cols: 100,
+        rows: 30,
+      });
+
+    const mountC = document.createElement('div');
+    const attachC1 = attachHostTerminal('race-reject-host', mountC, {
+      fontSize: 12,
+      scrollback: 5000,
+      mode: 'dark',
+    });
+    await disconnectHostTerminal('race-reject-host');
+    const unsubC2 = await attachHostTerminal('race-reject-host', mountC, {
+      fontSize: 12,
+      scrollback: 5000,
+      mode: 'dark',
+      forceReconnect: true,
+    });
+    rejectSuperseded(new Error('ssh_auth_failed: invalid key'));
+    const unsubC1 = await attachC1;
+
+    const entryC = getOrCreateEntry('race-reject-host');
+    expect(entryC.state).toBe('connected');
+    expect(entryC.sessionId).toBe('pty_alive_2');
+    expect(entryC.error).toBeUndefined();
+    unsubC1();
+    unsubC2();
+  });
+
+  it('guards SftpFilesTab against host-switch races, strips CJK from mono cells, and handles binary files & mkdir', async () => {
+    const hostA = (await HostsApi.list())[0];
+    const hostB = { ...hostA, id: 'sg-bgp-02', name: 'SG-BGP-02' };
+
+    let resolveHostADir!: (entries: RemoteFileEntry[]) => void;
+    const listDirSpy = vi.spyOn(SftpApi, 'listDir').mockImplementation((hostId) => {
+      if (hostId === hostA.id) {
+        return new Promise<RemoteFileEntry[]>((resolve) => {
+          resolveHostADir = resolve;
+        });
+      }
+      return Promise.resolve([
+        { name: '配置说明.json', path: '/etc/sing-box/配置说明.json', isDir: false, size: 128, mode: '-rw-r--r--', modTime: '2026-11-28T00:00:00Z' },
+        { name: 'archive.tar.gz', path: '/etc/sing-box/archive.tar.gz', isDir: false, size: 4096, mode: '-rw-r--r--', modTime: '2026-11-28T00:00:00Z' },
+      ]);
+    });
+    vi.spyOn(SftpApi, 'readTextPreview').mockImplementation(async (_hid, path) => {
+      if (path.endsWith('.tar.gz')) {
+        return { path, content: '', isBinary: true, tooLarge: false, size: 4096 };
+      }
+      return { path, content: '{"ok":true}', isBinary: false, tooLarge: false, size: 11 };
+    });
+    const mkdirSpy = vi.spyOn(SftpApi, 'mkdir').mockResolvedValue(undefined);
+
+    const { container, rerender } = render(
+      <SftpFilesTab
+        host={hostA}
+        locale="en-US"
+        onHostMutated={vi.fn()}
+        onAttachToAgent={vi.fn()}
+      />,
+    );
+
+    // Switch immediately to hostB while hostA listDir is still in flight
+    rerender(
+      <SftpFilesTab
+        host={hostB}
+        locale="en-US"
+        onHostMutated={vi.fn()}
+        onAttachToAgent={vi.fn()}
+      />,
+    );
+
+    await screen.findByRole('button', { name: '配置说明.json' });
+    // Now resolve stale hostA listDir -> MUST NOT overwrite hostB's file list
+    await act(async () => {
+      resolveHostADir([
+        { name: 'stale-host-a.conf', path: '/etc/sing-box/stale-host-a.conf', isDir: false, size: 10, mode: '-rw-r--r--', modTime: '2026-11-28T00:00:00Z' },
+      ]);
+    });
+    expect(screen.queryByRole('button', { name: 'stale-host-a.conf' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '配置说明.json' })).toBeInTheDocument();
+    expect(listDirSpy).toHaveBeenCalledTimes(2);
+
+    // Mono cells must have zero CJK characters
+    for (const el of Array.from(container.querySelectorAll('.mono, pre, code'))) {
+      expect(hasCjk(el.textContent ?? '')).toBe(false);
+    }
+
+    // Binary file preview renders binaryNotice and disables Save button
+    fireEvent.click(screen.getByRole('button', { name: 'archive.tar.gz' }));
+    await screen.findByTestId('sftp-binary-notice');
+    expect(screen.getByTestId('sftp-save-btn')).toBeDisabled();
+
+    // New folder triggers SftpApi.mkdir
+    fireEvent.click(screen.getByRole('button', { name: /New Folder|新建文件夹/i }));
+    await waitFor(() => expect(mkdirSpy).toHaveBeenCalled());
+  });
+
+  it('surfaces HostWorkbench probe/delete errors cleanly, renders HostOverviewTab stale/fraud/bw states, and covers ws.onclose + getSelectionOrTail', async () => {
+    const hosts = await HostsApi.list();
+    vi.spyOn(HostsApi, 'probe').mockRejectedValue(new Error('probe unreachable'));
+
+    render(
+      <HostWorkbench
+        locale="en-US"
+        effectiveMode="light"
+        settings={defaultSettings()}
+        credentials={[]}
+        selectedHostId={hosts[0].id}
+        activeTab="overview"
+        onSelectHost={vi.fn()}
+        onChangeTab={vi.fn()}
+        onActiveSessionsChange={vi.fn()}
+        onRefreshVault={vi.fn()}
+        onOpenVaultSettings={vi.fn()}
+        onRunWorkflow={vi.fn()}
+        onAskAgent={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByTestId('host-probe-btn'));
+    const errAlert = await screen.findByTestId('host-workbench-error');
+    expect(errAlert.textContent).toContain('probe unreachable');
+
+    // HostOverviewTab stale alert + high fraud + 95% bandwidth
+    const highHost: HostRecord = {
+      ...hosts[0],
+      usedBwGb: 950,
+      monthlyBwGb: 1000,
+      probeJson: JSON.stringify({
+        stale: true,
+        error: 'cache expired',
+        fraud: { score: 85, riskLevel: 'high', provider: 'Scamalytics' },
+        network: { avgRttMs: 42, lossPct: 2.5 },
+        facts: { os: 'Debian 12', cpuUsagePct: 50, ramUsedMb: 512, ramTotalMb: 1024 },
+      }),
+    };
+    render(
+      <HostOverviewTab
+        host={highHost}
+        locale="en-US"
+        refundTicketLocale="en-US"
+        probing={false}
+        onProbe={vi.fn()}
+        onManageVault={vi.fn()}
+      />,
+    );
+    expect(await screen.findByTestId('host-probe-stale-alert')).toHaveTextContent('cache expired');
+    expect(screen.getByText('85 / 100')).toBeInTheDocument();
+    expect(screen.getByText('95%')).toBeInTheDocument();
+
+    // sshSessionPool ws.onclose fallback & getSelectionOrTail
+    const mockWs = {
+      readyState: WebSocket.OPEN,
+      onmessage: null as ((ev: MessageEvent) => void) | null,
+      onclose: null as (() => void) | null,
+      onerror: null as (() => void) | null,
+      send: vi.fn(),
+      close: vi.fn(),
+    };
+    vi.spyOn(SshApi, 'openOrAttach').mockResolvedValue({
+      sessionId: 'pty_tail_1',
+      hostId: 'ws-host-1',
+      hostName: 'Tail-Host',
+      state: 'connected',
+      reused: false,
+      scrollback: 'line1\nline2\n',
+      seq: 2,
+      cols: 80,
+      rows: 24,
+    });
+    vi.spyOn(SshApi, 'openWebSocket').mockReturnValue(mockWs as unknown as WebSocket);
+    const sendInputSpy = vi.spyOn(SshApi, 'sendInput').mockResolvedValue(undefined);
+
+    const mount = document.createElement('div');
+    const unsub = await attachHostTerminal('ws-host-1', mount, {
+      fontSize: 12,
+      scrollback: 5000,
+      mode: 'dark',
+    });
+    expect(getSelectionOrTail('ws-host-1', 10).text).toContain('line2');
+
+    // Simulate WebSocket closing -> sendRawInput falls back to HTTP sendInput
+    mockWs.onclose?.();
+    sendRawInput('ws-host-1', 'uptime\n');
+    await waitFor(() => expect(sendInputSpy).toHaveBeenCalledWith('pty_tail_1', 'uptime\n'));
+    unsub();
   });
 });

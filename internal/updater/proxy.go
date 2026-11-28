@@ -148,6 +148,7 @@ func noProxyMatches(host, noProxy string) bool {
 		return false
 	}
 	h := strings.ToLower(strings.TrimSpace(host))
+	hostIP := net.ParseIP(h)
 	for _, item := range strings.Split(np, ",") {
 		p := strings.ToLower(strings.TrimSpace(item))
 		if p == "" {
@@ -155,6 +156,12 @@ func noProxyMatches(host, noProxy string) bool {
 		}
 		if p == "*" {
 			return true
+		}
+		if _, ipNet, err := net.ParseCIDR(p); err == nil {
+			if hostIP != nil && ipNet.Contains(hostIP) {
+				return true
+			}
+			continue
 		}
 		if pHost, _, err := net.SplitHostPort(p); err == nil {
 			p = pHost

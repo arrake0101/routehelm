@@ -4,7 +4,6 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
-	"errors"
 	"fmt"
 	"io"
 
@@ -26,7 +25,7 @@ var rhkAAD = []byte("routehelm-rhk1")
 // SealWithPassphrase encrypts plaintext with Argon2id + AES-256-GCM using the RHK1 envelope.
 func SealWithPassphrase(plain []byte, passphrase string) ([]byte, error) {
 	if passphrase == "" {
-		return nil, errors.New("passphrase cannot be empty")
+		return nil, fmt.Errorf("%w: passphrase cannot be empty", ErrInvalidBackup)
 	}
 	salt := make([]byte, rhkSaltLen)
 	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
@@ -60,14 +59,14 @@ func SealWithPassphrase(plain []byte, passphrase string) ([]byte, error) {
 // OpenWithPassphrase decrypts an RHK1 Argon2id + AES-256-GCM envelope.
 func OpenWithPassphrase(blob []byte, passphrase string) ([]byte, error) {
 	if passphrase == "" {
-		return nil, errors.New("passphrase cannot be empty")
+		return nil, fmt.Errorf("%w: passphrase cannot be empty", ErrInvalidBackup)
 	}
 	headerLen := len(rhkMagic) + rhkSaltLen + rhkNonce
 	if len(blob) <= headerLen {
-		return nil, errors.New("invalid RHK1 payload: too short")
+		return nil, fmt.Errorf("%w: invalid RHK1 payload: too short", ErrInvalidBackup)
 	}
 	if string(blob[:len(rhkMagic)]) != rhkMagic {
-		return nil, errors.New("invalid RHK1 magic header")
+		return nil, fmt.Errorf("%w: invalid RHK1 magic header", ErrInvalidBackup)
 	}
 	salt := blob[len(rhkMagic) : len(rhkMagic)+rhkSaltLen]
 	nonce := blob[len(rhkMagic)+rhkSaltLen : headerLen]
@@ -86,7 +85,7 @@ func OpenWithPassphrase(blob []byte, passphrase string) ([]byte, error) {
 	}
 	plain, err := gcm.Open(nil, nonce, ct, rhkAAD)
 	if err != nil {
-		return nil, fmt.Errorf("decrypt RHK1 payload: %w", err)
+		return nil, fmt.Errorf("%w: decrypt RHK1 payload: %v", ErrInvalidBackup, err)
 	}
 	return plain, nil
 }

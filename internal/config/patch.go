@@ -100,18 +100,25 @@ func ClassifyPath(path string) RiskTier {
 }
 
 func (m *Manager) Patch(req PatchRequest) (PatchOutcome, error) {
-	if len(req.Ops) == 0 {
-		cur := m.Get()
-		return PatchOutcome{Applied: false, Settings: cur}, nil
-	}
+	out, _, err := m.PatchWithRev(req)
+	return out, err
+}
 
+func (m *Manager) PatchWithRev(req PatchRequest) (PatchOutcome, uint64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.patchLocked(req)
+}
+
+func (m *Manager) patchLocked(req PatchRequest) (PatchOutcome, uint64, error) {
+	if len(req.Ops) == 0 {
+		return PatchOutcome{Applied: false, Settings: cloneSettings(m.current)}, m.rev, nil
+	}
 
 	cur := cloneSettings(m.current)
 	curMap, err := structToMap(cur)
 	if err != nil {
-		return PatchOutcome{}, err
+		return PatchOutcome{}, m.rev, err
 	}
 
 	diffs := make([]DiffEntry, 0, len(req.Ops))
@@ -119,7 +126,7 @@ func (m *Manager) Patch(req PatchRequest) (PatchOutcome, error) {
 	for _, op := range req.Ops {
 		cleanPath := strings.TrimSpace(op.Path)
 		if cleanPath == "" {
-			return PatchOutcome{}, &ValidationError{Path: "$", Code: "empty_patch_path", Message: "patch path cannot be empty"}
+			return PatchOutcome{}, m.rev, &ValidationError{Path: "$", Code: "empty_patch_path", Message: "patch path cannot be empty"}
 		}
 		risk := ClassifyPath(cleanPath)
 		if risk == RiskHigh {
@@ -127,7 +134,7 @@ func (m *Manager) Patch(req PatchRequest) (PatchOutcome, error) {
 		}
 		oldVal, _ := getPath(curMap, cleanPath)
 		if err := setPath(curMap, cleanPath, op.Value); err != nil {
-			return PatchOutcome{}, &ValidationError{Path: cleanPath, Code: "invalid_patch_path", Message: err.Error()}
+			return PatchOutcome{}, m.rev, &ValidationError{Path: cleanPath, Code: "invalid_patch_path", Message: err.Error()}
 		}
 		diffs = append(diffs, DiffEntry{
 			Path:     cleanPath,
@@ -139,11 +146,11 @@ func (m *Manager) Patch(req PatchRequest) (PatchOutcome, error) {
 
 	candidateBytes, err := json.Marshal(curMap)
 	if err != nil {
-		return PatchOutcome{}, err
+		return PatchOutcome{}, m.rev, err
 	}
 	candidate, err := ParseAndValidateJSON(candidateBytes)
 	if err != nil {
-		return PatchOutcome{}, err
+		return PatchOutcome{}, m.rev, err
 	}
 
 	// High-risk paths NEVER allow silent preview or disk write without HITL token.
@@ -153,13 +160,13 @@ func (m *Manager) Patch(req PatchRequest) (PatchOutcome, error) {
 		if req.ApprovalToken != "" {
 			pend, ok := m.pendingHITL[req.ApprovalToken]
 			if !ok || time.Now().UTC().After(pend.expiresAt) || pend.opsHash != opsHash {
-				return PatchOutcome{}, ErrInvalidToken
+				return PatchOutcome{}, m.rev, ErrInvalidToken
 			}
 			delete(m.pendingHITL, req.ApprovalToken)
 		} else {
 			card, pend, cerr := buildHITLCard(diffs, req.Ops, candidate)
 			if cerr != nil {
-				return PatchOutcome{}, cerr
+				return PatchOutcome{}, m.rev, cerr
 			}
 			m.pendingHITL[card.Token] = pend
 			return PatchOutcome{
@@ -167,7 +174,7 @@ func (m *Manager) Patch(req PatchRequest) (PatchOutcome, error) {
 				Settings: cloneSettings(m.current),
 				Diffs:    diffs,
 				HITLCard: &card,
-			}, ErrHITLRequired
+			}, m.rev, ErrHITLRequired
 		}
 	}
 
@@ -176,40 +183,46 @@ func (m *Manager) Patch(req PatchRequest) (PatchOutcome, error) {
 			Applied:  false,
 			Settings: candidate,
 			Diffs:    diffs,
-		}, nil
+		}, m.rev, nil
 	}
 
 	m.undoStack = append(m.undoStack, cloneSettings(m.current))
 	if err := m.persistLocked(candidate); err != nil {
 		m.undoStack = m.undoStack[:len(m.undoStack)-1]
-		return PatchOutcome{}, err
+		return PatchOutcome{}, m.rev, err
 	}
 	m.current = candidate
+	m.rev++
 	return PatchOutcome{
 		Applied:  true,
 		Settings: cloneSettings(candidate),
 		Diffs:    diffs,
-	}, nil
+	}, m.rev, nil
 }
 
 // SaveRawJSON validates raw settings.json and enforces HITL if any high-risk path changed without approvalToken.
 func (m *Manager) SaveRawJSON(raw string, caller string, approvalToken string) (PatchOutcome, error) {
+	out, _, err := m.SaveRawJSONWithRev(raw, caller, approvalToken)
+	return out, err
+}
+
+func (m *Manager) SaveRawJSONWithRev(raw string, caller string, approvalToken string) (PatchOutcome, uint64, error) {
 	parsed, err := ParseAndValidateJSON([]byte(raw))
 	if err != nil {
-		return PatchOutcome{}, err
+		return PatchOutcome{}, m.Revision(), err
 	}
 
-	m.mu.RLock()
-	cur := cloneSettings(m.current)
-	m.mu.RUnlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
+	cur := cloneSettings(m.current)
 	curMap, _ := structToMap(cur)
 	nextMap, _ := structToMap(parsed)
 	ops := diffMaps("", curMap, nextMap)
 	if len(ops) == 0 {
-		return PatchOutcome{Applied: false, Settings: cur}, nil
+		return PatchOutcome{Applied: false, Settings: cur}, m.rev, nil
 	}
-	return m.Patch(PatchRequest{
+	return m.patchLocked(PatchRequest{
 		Caller:        caller,
 		Ops:           ops,
 		ApprovalToken: approvalToken,
@@ -217,6 +230,11 @@ func (m *Manager) SaveRawJSON(raw string, caller string, approvalToken string) (
 }
 
 func (m *Manager) ApprovePatch(token string) (Settings, error) {
+	next, _, err := m.ApprovePatchWithRev(token)
+	return next, err
+}
+
+func (m *Manager) ApprovePatchWithRev(token string) (Settings, uint64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -227,7 +245,7 @@ func (m *Manager) ApprovePatch(token string) (Settings, error) {
 	pend, ok := m.pendingHITL[cleanTok]
 	if !ok || now.After(pend.expiresAt) {
 		delete(m.pendingHITL, cleanTok)
-		return cloneSettings(m.current), ErrInvalidToken
+		return cloneSettings(m.current), m.rev, ErrInvalidToken
 	}
 	delete(m.pendingHITL, pend.token)
 
@@ -235,30 +253,31 @@ func (m *Manager) ApprovePatch(token string) (Settings, error) {
 	cur := cloneSettings(m.current)
 	curMap, err := structToMap(cur)
 	if err != nil {
-		return cloneSettings(m.current), err
+		return cloneSettings(m.current), m.rev, err
 	}
 	for _, op := range pend.ops {
 		cleanPath := strings.TrimSpace(op.Path)
 		if err := setPath(curMap, cleanPath, op.Value); err != nil {
-			return cloneSettings(m.current), &ValidationError{Path: cleanPath, Code: "invalid_patch_path", Message: err.Error()}
+			return cloneSettings(m.current), m.rev, &ValidationError{Path: cleanPath, Code: "invalid_patch_path", Message: err.Error()}
 		}
 	}
 	candidateBytes, err := json.Marshal(curMap)
 	if err != nil {
-		return cloneSettings(m.current), err
+		return cloneSettings(m.current), m.rev, err
 	}
 	next, err := ParseAndValidateJSON(candidateBytes)
 	if err != nil {
-		return cloneSettings(m.current), err
+		return cloneSettings(m.current), m.rev, err
 	}
 
 	m.undoStack = append(m.undoStack, cloneSettings(m.current))
 	if err := m.persistLocked(next); err != nil {
 		m.undoStack = m.undoStack[:len(m.undoStack)-1]
-		return cloneSettings(m.current), err
+		return cloneSettings(m.current), m.rev, err
 	}
 	m.current = next
-	return cloneSettings(m.current), nil
+	m.rev++
+	return cloneSettings(m.current), m.rev, nil
 }
 
 const maxPendingHITL = 64
@@ -302,18 +321,24 @@ func (m *Manager) PendingHITLCount() int {
 }
 
 func (m *Manager) UndoLast() (Settings, error) {
+	prev, _, err := m.UndoLastWithRev()
+	return prev, err
+}
+
+func (m *Manager) UndoLastWithRev() (Settings, uint64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if len(m.undoStack) == 0 {
-		return cloneSettings(m.current), ErrNothingUndo
+		return cloneSettings(m.current), m.rev, ErrNothingUndo
 	}
 	prev := m.undoStack[len(m.undoStack)-1]
 	if err := m.persistLocked(prev); err != nil {
-		return cloneSettings(m.current), err
+		return cloneSettings(m.current), m.rev, err
 	}
 	m.undoStack = m.undoStack[:len(m.undoStack)-1]
 	m.current = prev
-	return cloneSettings(prev), nil
+	m.rev++
+	return cloneSettings(prev), m.rev, nil
 }
 
 func buildHITLCard(diffs []DiffEntry, ops []PatchOp, next Settings) (HITLApprovalCard, pendingApproval, error) {

@@ -42,6 +42,10 @@ type Manager struct {
 	cronJobs    map[string]*cronEntry
 	cronStopCh  chan struct{}
 	cronStarted bool
+	cronCtx     context.Context
+	cronCancel  context.CancelFunc
+	cronSem     chan struct{}
+	cronWg      sync.WaitGroup
 }
 
 type cronEntry struct {
@@ -57,6 +61,8 @@ type pausedHostCtx struct {
 	stage         string
 	vars          map[string]any
 	upstream      map[string]map[string]any
+	pending       []string
+	executed      map[string]bool
 }
 
 type pausedRunCtx struct {
@@ -115,6 +121,7 @@ func NewManager(
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 30 * time.Second}
 	}
+	cronCtx, cronCancel := context.WithCancel(context.Background())
 	m := &Manager{
 		store:       st,
 		vault:       v,
@@ -131,6 +138,9 @@ func NewManager(
 		runResumeMu: make(map[string]*sync.Mutex),
 		cronJobs:    make(map[string]*cronEntry),
 		cronStopCh:  make(chan struct{}),
+		cronCtx:     cronCtx,
+		cronCancel:  cronCancel,
+		cronSem:     make(chan struct{}, 8),
 	}
 	m.syncCronFromStore(context.Background())
 	return m
@@ -148,10 +158,34 @@ func (m *Manager) lockRunResume(runID string) func() {
 	return rm.Unlock
 }
 
+func copyStringSlice(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
+}
+
+func copyBoolMap(in map[string]bool) map[string]bool {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(in))
+	for k, v := range in {
+		if v {
+			out[k] = true
+		}
+	}
+	return out
+}
+
 func (m *Manager) savePausedHost(
 	runID, hostID, nodeID, hitlID, stage string,
 	vars map[string]any,
 	upstream map[string]map[string]any,
+	pending []string,
+	executed map[string]bool,
 	hostQueue []string,
 	setQueue bool,
 ) {
@@ -172,6 +206,8 @@ func (m *Manager) savePausedHost(
 		stage:         stage,
 		vars:          vars,
 		upstream:      upstream,
+		pending:       copyStringSlice(pending),
+		executed:      copyBoolMap(executed),
 	}
 	if setQueue {
 		pr.hostQueue = append([]string(nil), hostQueue...)
@@ -212,6 +248,9 @@ func (m *Manager) StartCronLoop() {
 
 func (m *Manager) Close() error {
 	m.mu.Lock()
+	if m.cronCancel != nil {
+		m.cronCancel()
+	}
 	if m.cronStopCh != nil {
 		select {
 		case <-m.cronStopCh:
@@ -227,6 +266,7 @@ func (m *Manager) Close() error {
 	for _, fn := range cancels {
 		fn()
 	}
+	m.cronWg.Wait()
 	return nil
 }
 
@@ -562,10 +602,30 @@ func (m *Manager) evaluateCronTick(nowUTC time.Time) {
 			due = append(due, id)
 		}
 	}
+	cronCtx := m.cronCtx
+	sem := m.cronSem
 	m.mu.Unlock()
 
+	if cronCtx == nil {
+		cronCtx = context.Background()
+	}
 	for _, id := range due {
-		_, _ = m.TriggerCronNow(context.Background(), id)
+		if cronCtx.Err() != nil {
+			return
+		}
+		m.cronWg.Add(1)
+		go func(wfID string) {
+			defer m.cronWg.Done()
+			if sem != nil {
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-cronCtx.Done():
+					return
+				}
+			}
+			_, _ = m.TriggerCronNow(cronCtx, wfID)
+		}(id)
 	}
 }
 
@@ -858,7 +918,7 @@ func (m *Manager) RunWorkflow(ctx context.Context, req RunRequest) (RunDetail, e
 		stateMu.Unlock()
 		m.emit("workflow:event", map[string]any{"type": "host_started", "runId": runID, "hostId": hid})
 
-		resState, pausedNode, pausedVars, pausedUpstream := m.executeHostDAG(hctx, dagCtx, h, stage, req.TriggerPayload, "")
+		resState, pausedNode, pausedVars, pausedUpstream, pausedPending, pausedExecuted := m.executeHostDAG(hctx, dagCtx, h, stage, req.TriggerPayload, "")
 		stateMu.Lock()
 		detail.HostStates[hid] = resState
 		if resState.RefundEvidence != nil {
@@ -876,7 +936,7 @@ func (m *Manager) RunWorkflow(ctx context.Context, req RunRequest) (RunDetail, e
 		stateMu.Unlock()
 
 		if resState.Status == "waiting_hitl" || resState.Status == "waiting_gate" {
-			m.savePausedHost(runID, hid, pausedNode, resState.PendingHITLID, stage, pausedVars, pausedUpstream, nil, false)
+			m.savePausedHost(runID, hid, pausedNode, resState.PendingHITLID, stage, pausedVars, pausedUpstream, pausedPending, pausedExecuted, nil, false)
 		} else {
 			m.syncHostWorkflowRunRecord(ctx, runMeta, resState)
 		}
@@ -975,6 +1035,9 @@ func (m *Manager) RunWorkflow(ctx context.Context, req RunRequest) (RunDetail, e
 }
 
 func (m *Manager) RetryRunHost(ctx context.Context, runID, hostID string) (RunDetail, error) {
+	unlock := m.lockRunResume(runID)
+	defer unlock()
+
 	detail, err := m.GetRunDetail(ctx, runID)
 	if err != nil {
 		return RunDetail{}, err
@@ -992,7 +1055,7 @@ func (m *Manager) RetryRunHost(ctx context.Context, runID, hostID string) (RunDe
 	hs.StartedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	detail.HostStates[hostID] = hs
 
-	resState, _, _, _ := m.executeHostDAG(ctx, dagCtx, h, stage, nil, "")
+	resState, pausedNode, pausedVars, pausedUpstream, pausedPending, pausedExecuted := m.executeHostDAG(ctx, dagCtx, h, stage, nil, "")
 	resState.Stage = stage
 	detail.HostStates[hostID] = resState
 	if resState.RefundEvidence != nil {
@@ -1001,7 +1064,14 @@ func (m *Manager) RetryRunHost(ctx context.Context, runID, hostID string) (RunDe
 		}
 		detail.RefundEvidence[hostID] = *resState.RefundEvidence
 	}
+	if resState.Status == "waiting_hitl" || resState.Status == "waiting_gate" {
+		m.savePausedHost(runID, hostID, pausedNode, resState.PendingHITLID, stage, pausedVars, pausedUpstream, pausedPending, pausedExecuted, nil, false)
+		m.refreshPendingFromPaused(runID, &detail)
+		m.persistRun(ctx, &detail)
+		return m.emitAndGetRunDetail(ctx, runID, detail)
+	}
 	m.syncHostWorkflowRunRecord(ctx, runMeta, resState)
+	m.refreshPendingFromPaused(runID, &detail)
 	finalizeRunStatus(&detail)
 	m.persistRun(ctx, &detail)
 	return m.emitAndGetRunDetail(ctx, runID, detail)
@@ -1209,7 +1279,7 @@ func (m *Manager) resumePausedHost(
 	if stage == "" && ph != nil {
 		stage = ph.stage
 	}
-	resState, pausedNode, pausedVars, pausedUpstream := m.executeHostDAGResume(ctx, dagCtx, h, stage, nodeID, manualOption, editedCommand, ph)
+	resState, pausedNode, pausedVars, pausedUpstream, pausedPending, pausedExecuted := m.executeHostDAGResume(ctx, dagCtx, h, stage, nodeID, manualOption, editedCommand, ph)
 	detail.HostStates[hostID] = resState
 	if resState.RefundEvidence != nil {
 		if detail.RefundEvidence == nil {
@@ -1219,7 +1289,7 @@ func (m *Manager) resumePausedHost(
 	}
 
 	if resState.Status == "waiting_hitl" || resState.Status == "waiting_gate" {
-		m.savePausedHost(runID, hostID, pausedNode, resState.PendingHITLID, stage, pausedVars, pausedUpstream, hostQueue, len(hostQueue) > 0)
+		m.savePausedHost(runID, hostID, pausedNode, resState.PendingHITLID, stage, pausedVars, pausedUpstream, pausedPending, pausedExecuted, hostQueue, len(hostQueue) > 0)
 		m.refreshPendingFromPaused(runID, &detail)
 		m.persistRun(ctx, &detail)
 		return m.emitAndGetRunDetail(ctx, runID, detail)
@@ -1235,7 +1305,7 @@ func (m *Manager) resumePausedHost(
 					continue
 				}
 				remStage := detail.HostStates[rem].Stage
-				rst, rPausedNode, rPausedVars, rPausedUpstream := m.executeHostDAG(ctx, dagCtx, rh, remStage, nil, "")
+				rst, rPausedNode, rPausedVars, rPausedUpstream, rPausedPending, rPausedExecuted := m.executeHostDAG(ctx, dagCtx, rh, remStage, nil, "")
 				detail.HostStates[rem] = rst
 				if rst.RefundEvidence != nil {
 					if detail.RefundEvidence == nil {
@@ -1245,7 +1315,7 @@ func (m *Manager) resumePausedHost(
 				}
 				if rst.Status == "waiting_hitl" || rst.Status == "waiting_gate" {
 					remaining := hostQueue[i+1:]
-					m.savePausedHost(runID, rem, rPausedNode, rst.PendingHITLID, remStage, rPausedVars, rPausedUpstream, remaining, true)
+					m.savePausedHost(runID, rem, rPausedNode, rst.PendingHITLID, remStage, rPausedVars, rPausedUpstream, rPausedPending, rPausedExecuted, remaining, true)
 					m.refreshPendingFromPaused(runID, &detail)
 					m.persistRun(ctx, &detail)
 					return m.emitAndGetRunDetail(ctx, runID, detail)
@@ -1284,7 +1354,7 @@ func (m *Manager) executeHostDAG(
 	stage string,
 	triggerPayload map[string]any,
 	startNodeID string,
-) (HostRunState, string, map[string]any, map[string]map[string]any) {
+) (HostRunState, string, map[string]any, map[string]map[string]any, []string, map[string]bool) {
 	return m.executeHostDAGInternal(ctx, dagCtx, host, stage, triggerPayload, startNodeID, false, "", "", nil)
 }
 
@@ -1294,22 +1364,30 @@ func (m *Manager) executeHostDAGResume(
 	host store.HostRecord,
 	stage, resumeNodeID, manualOption, editedCmd string,
 	ph *pausedHostCtx,
-) (HostRunState, string, map[string]any, map[string]map[string]any) {
+) (HostRunState, string, map[string]any, map[string]map[string]any, []string, map[string]bool) {
 	var initVars map[string]any
 	var initUp map[string]map[string]any
+	var initPending []string
+	var initExecuted map[string]bool
 	if ph != nil {
 		initVars = ph.vars
 		initUp = ph.upstream
+		initPending = copyStringSlice(ph.pending)
+		initExecuted = copyBoolMap(ph.executed)
 	}
 	return m.executeHostDAGInternal(ctx, dagCtx, host, stage, nil, resumeNodeID, true, manualOption, editedCmd, &resumeState{
 		vars:     initVars,
 		upstream: initUp,
+		pending:  initPending,
+		executed: initExecuted,
 	})
 }
 
 type resumeState struct {
 	vars     map[string]any
 	upstream map[string]map[string]any
+	pending  []string
+	executed map[string]bool
 }
 
 func (m *Manager) executeHostDAGInternal(
@@ -1322,7 +1400,7 @@ func (m *Manager) executeHostDAGInternal(
 	isResume bool,
 	manualOption, editedCmd string,
 	resumed *resumeState,
-) (HostRunState, string, map[string]any, map[string]map[string]any) {
+) (HostRunState, string, map[string]any, map[string]map[string]any, []string, map[string]bool) {
 	start := time.Now()
 	def := dagCtx.def
 	nodeMap := make(map[string]Node, len(def.Nodes))
@@ -1372,11 +1450,92 @@ func (m *Manager) executeHostDAGInternal(
 		}
 	}
 
-	queue := append([]string(nil), triggerNodes...)
-	if startNodeID != "" {
-		queue = []string{startNodeID}
+	reachable := make(map[string]map[string]bool, len(nodeMap))
+	for id := range nodeMap {
+		seen := make(map[string]bool)
+		var stack []string
+		for _, e := range outEdges[id] {
+			if _, ok := nodeMap[e.ToNodeID]; ok && !seen[e.ToNodeID] {
+				seen[e.ToNodeID] = true
+				stack = append(stack, e.ToNodeID)
+			}
+		}
+		for len(stack) > 0 {
+			cur := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			for _, e := range outEdges[cur] {
+				if _, ok := nodeMap[e.ToNodeID]; ok && !seen[e.ToNodeID] {
+					seen[e.ToNodeID] = true
+					stack = append(stack, e.ToNodeID)
+				}
+			}
+		}
+		reachable[id] = seen
 	}
-	visited := make(map[string]bool)
+
+	pending := make([]string, 0, len(nodeMap))
+	inPending := make(map[string]bool, len(nodeMap))
+	executed := make(map[string]bool, len(nodeMap))
+	if resumed != nil && len(resumed.executed) > 0 {
+		for k, v := range resumed.executed {
+			if v {
+				executed[k] = true
+			}
+		}
+	}
+	enqueuePending := func(targetID string) {
+		if targetID == "" || executed[targetID] || inPending[targetID] {
+			return
+		}
+		if _, ok := nodeMap[targetID]; !ok {
+			return
+		}
+		inPending[targetID] = true
+		pending = append(pending, targetID)
+	}
+	if startNodeID != "" {
+		delete(executed, startNodeID)
+		enqueuePending(startNodeID)
+		if resumed != nil {
+			for _, pid := range resumed.pending {
+				enqueuePending(pid)
+			}
+		}
+	} else {
+		for _, t := range triggerNodes {
+			enqueuePending(t)
+		}
+	}
+
+	popReady := func() (string, bool) {
+		if len(pending) == 0 {
+			return "", false
+		}
+		chosenIdx := -1
+		for i, cand := range pending {
+			blocked := false
+			for j, other := range pending {
+				if i == j {
+					continue
+				}
+				if reachable[other][cand] {
+					blocked = true
+					break
+				}
+			}
+			if !blocked {
+				chosenIdx = i
+				break
+			}
+		}
+		if chosenIdx < 0 {
+			chosenIdx = 0
+		}
+		nid := pending[chosenIdx]
+		pending = append(pending[:chosenIdx], pending[chosenIdx+1:]...)
+		delete(inPending, nid)
+		return nid, true
+	}
 
 	hs := HostRunState{
 		HostID:     host.ID,
@@ -1391,17 +1550,19 @@ func (m *Manager) executeHostDAGInternal(
 	depsAdapter := m.runtimeDeps()
 	circuitBroken := false
 
-	for len(queue) > 0 {
-		nid := queue[0]
-		queue = queue[1:]
-		if visited[nid] {
+	for {
+		nid, ok := popReady()
+		if !ok {
+			break
+		}
+		if executed[nid] {
 			continue
 		}
 		node, ok := nodeMap[nid]
 		if !ok {
 			continue
 		}
-		visited[nid] = true
+		executed[nid] = true
 
 		if ctx.Err() != nil {
 			hs.Status = "aborted"
@@ -1428,7 +1589,7 @@ func (m *Manager) executeHostDAGInternal(
 			})
 			for _, e := range outEdges[node.ID] {
 				if e.FromPort == "pass" {
-					queue = append(queue, e.ToNodeID)
+					enqueuePending(e.ToNodeID)
 				}
 			}
 			continue
@@ -1547,7 +1708,8 @@ func (m *Manager) executeHostDAGInternal(
 			hs.PendingHITLID = out.PendingHITLID
 			hs.PendingNodeID = node.ID
 			hs.DurationMs = time.Since(start).Milliseconds()
-			return hs, node.ID, vars, upstreamOutputs
+			delete(executed, node.ID)
+			return hs, node.ID, vars, upstreamOutputs, copyStringSlice(pending), copyBoolMap(executed)
 		}
 
 		if out.Status == "circuit_broken" {
@@ -1561,17 +1723,17 @@ func (m *Manager) executeHostDAGInternal(
 			}
 			hs.Error = strings.Join(strSliceAny(out.Output["reasons"]), "; ")
 			// Only follow non-mutating fail edges (e.g. target.result_aggregator)
-			var failQueue []string
+			pending = pending[:0]
+			inPending = make(map[string]bool, len(nodeMap))
 			for _, e := range outEdges[node.ID] {
 				if e.FromPort == "fail" {
 					if targetNode, ok := nodeMap[e.ToNodeID]; ok {
 						if tex, ok2 := m.reg.Get(targetNode.BlockType); ok2 && tex.Meta().RiskBadge != "remote-write" && tex.Meta().ZeroWrite {
-							failQueue = append(failQueue, e.ToNodeID)
+							enqueuePending(e.ToNodeID)
 						}
 					}
 				}
 			}
-			queue = failQueue
 			continue
 		}
 
@@ -1584,13 +1746,15 @@ func (m *Manager) executeHostDAGInternal(
 				}
 			}
 			if len(errTargets) > 0 {
-				queue = append(queue, errTargets...)
+				for _, et := range errTargets {
+					enqueuePending(et)
+				}
 				continue
 			}
 			if node.Policy.OnFail == "continue" {
 				for _, e := range outEdges[node.ID] {
 					if e.FromPort == "pass" {
-						queue = append(queue, e.ToNodeID)
+						enqueuePending(e.ToNodeID)
 					}
 				}
 				continue
@@ -1614,7 +1778,7 @@ func (m *Manager) executeHostDAGInternal(
 		}
 		for _, e := range outEdges[node.ID] {
 			if e.FromPort == targetPort {
-				queue = append(queue, e.ToNodeID)
+				enqueuePending(e.ToNodeID)
 			}
 		}
 	}
@@ -1628,7 +1792,7 @@ func (m *Manager) executeHostDAGInternal(
 	}
 	hs.DurationMs = time.Since(start).Milliseconds()
 	hs.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	return hs, "", vars, upstreamOutputs
+	return hs, "", vars, upstreamOutputs, nil, nil
 }
 
 func bindBlockAliases(blockType string, output map[string]any, vars map[string]any) {

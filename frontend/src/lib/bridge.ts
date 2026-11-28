@@ -22,6 +22,7 @@ import {
   classifyPath,
   defaultSettings,
   diffSettings,
+  validatePatchPath,
   validateSettingsClient,
   type HITLApprovalCard,
   type PatchOutcome,
@@ -447,6 +448,17 @@ function getHttpApiBase(): string {
   return meta ? meta.replace(/\/$/, '') : '';
 }
 
+const latestHttpRpcSettingsRevByBase = new Map<string, number>();
+
+interface HttpSseHub {
+  base: string;
+  es: EventSource;
+  lastSseRev: number;
+  handlers: Set<(event: string, data: unknown) => void>;
+}
+
+let activeHttpSse: HttpSseHub | null = null;
+
 async function callBackend<T>(
   serviceMethod: string,
   httpPayload?: unknown,
@@ -472,6 +484,13 @@ async function callBackend<T>(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(httpPayload ?? {}),
     });
+    const revHeader = Number(res.headers?.get?.('X-RouteHelm-Settings-Rev') || '0');
+    if (Number.isFinite(revHeader) && revHeader > 0) {
+      const prevRev = latestHttpRpcSettingsRevByBase.get(base) ?? 0;
+      if (revHeader > prevRev) {
+        latestHttpRpcSettingsRevByBase.set(base, revHeader);
+      }
+    }
     const data = (await res.json()) as {
       result?: T;
       error?: { code: string; message: string; details?: unknown };
@@ -1105,11 +1124,15 @@ function scrubStandalone(msg: string): string {
 }
 
 function setByPath(target: Record<string, unknown>, path: string, value: unknown): void {
-  const parts = path.split('.');
+  const parts = validatePatchPath(path);
   let cur = target;
   for (let i = 0; i < parts.length - 1; i++) {
     const p = parts[i];
-    if (!cur[p] || typeof cur[p] !== 'object') {
+    if (
+      !Object.prototype.hasOwnProperty.call(cur, p) ||
+      !cur[p] ||
+      typeof cur[p] !== 'object'
+    ) {
       cur[p] = {};
     }
     cur = cur[p] as Record<string, unknown>;
@@ -1169,12 +1192,30 @@ export const ShellApi = {
     }
     const nextMode = standalone.settings.appearance.mode === 'dark' ? 'light' : 'dark';
     const nextTheme = nextMode === 'dark' ? 'obsidian-charcoal-v2' : 'routehelm-daylight';
+    const ops: PatchRequest['ops'] = [
+      { path: 'appearance.mode', value: nextMode },
+      { path: 'appearance.theme', value: nextTheme },
+    ];
+    const curOverrides = standalone.settings.appearance.overrides;
+    if (
+      curOverrides?.['--rh-primary'] === '#0f766e' &&
+      (curOverrides['--rh-brand-text'] === '#0f766e' || curOverrides['--rh-brand-text'] === '#2dd4bf')
+    ) {
+      ops.push({
+        path: 'appearance.overrides',
+        value: {
+          ...curOverrides,
+          '--rh-brand-text': nextMode === 'dark' ? '#2dd4bf' : '#0f766e',
+          '--rh-primary-soft':
+            nextMode === 'dark' ? 'rgba(20, 184, 166, 0.14)' : 'rgba(15, 118, 110, 0.10)',
+          '--rh-primary-border':
+            nextMode === 'dark' ? 'rgba(45, 212, 191, 0.30)' : 'rgba(15, 118, 110, 0.28)',
+        },
+      });
+    }
     return applyStandalonePatch({
       caller: 'user',
-      ops: [
-        { path: 'appearance.mode', value: nextMode },
-        { path: 'appearance.theme', value: nextTheme },
-      ],
+      ops,
     }).settings;
   },
 
@@ -1208,6 +1249,8 @@ export const ShellApi = {
           { id: 'nav-settings-vault', group: 'settings', title: '设置：凭据保险箱', subtitle: '管理 vault:// 加密隔离凭据', action: 'settings:vault' },
           { id: 'nav-settings-general', group: 'settings', title: '设置：通用与语言', subtitle: '界面语言、退款工单语言与更新策略', action: 'settings:general' },
           { id: 'act-theme-toggle', group: 'action', title: '切换浅色 / 暗色主题', subtitle: '在 航舵晨光 与 obsidian-charcoal-v2 之间切换', action: 'action:toggle-theme' },
+          { id: 'act-locale-en-us', group: 'settings', title: '切换界面语言：English (en-US)', subtitle: '将界面语言切换为 English (en-US)', action: 'locale:set:en-US' },
+          { id: 'act-locale-zh-cn', group: 'settings', title: '切换界面语言：简体中文 (zh-CN)', subtitle: '将界面语言切换为 简体中文 (zh-CN)', action: 'locale:set:zh-CN' },
           { id: 'act-check-updates', group: 'action', title: '检查软件更新', subtitle: '按当前通道与代理/镜像源检查最新签名发布清单', action: 'action:check-updates' },
           { id: 'act-agent-drawer', group: 'action', title: '切换 Agent 抽屉', subtitle: '展开或收起右侧 376px Agent 抽屉', action: 'action:toggle-agent', shortcut: 'Ctrl+J' },
           { id: 'act-log-toggle', group: 'action', title: '切换全局实时日志条', subtitle: '展开或收起底部实时日志流', action: 'action:toggle-logs' },
@@ -1222,6 +1265,8 @@ export const ShellApi = {
           { id: 'nav-settings-vault', group: 'settings', title: 'Settings: Credential Vault', subtitle: 'Manage vault:// encrypted credentials', action: 'settings:vault' },
           { id: 'nav-settings-general', group: 'settings', title: 'Settings: General & Language', subtitle: 'ui.locale, refundTicketLocale & updater', action: 'settings:general' },
           { id: 'act-theme-toggle', group: 'action', title: 'Toggle Light / Dark Theme', subtitle: 'Switch between RouteHelm Daylight and obsidian-charcoal-v2', action: 'action:toggle-theme' },
+          { id: 'act-locale-en-us', group: 'settings', title: 'Switch UI Language: English (en-US)', subtitle: 'Set interface language to English (en-US)', action: 'locale:set:en-US' },
+          { id: 'act-locale-zh-cn', group: 'settings', title: 'Switch UI Language: Simplified Chinese (zh-CN)', subtitle: 'Set interface language to Simplified Chinese (zh-CN)', action: 'locale:set:zh-CN' },
           { id: 'act-check-updates', group: 'action', title: 'Check for Updates', subtitle: 'Fetch signed release manifest using current channel and proxy', action: 'action:check-updates' },
           { id: 'act-agent-drawer', group: 'action', title: 'Toggle Agent Drawer', subtitle: 'Open/close 376px right Agent drawer', action: 'action:toggle-agent', shortcut: 'Ctrl+J' },
           { id: 'act-log-toggle', group: 'action', title: 'Toggle Global Live Log Bar', subtitle: 'Expand or collapse bottom log stream', action: 'action:toggle-logs' },
@@ -1267,9 +1312,17 @@ export const ShellApi = {
       ]),
     ];
     const q = query.trim().toLowerCase();
-    return q
-      ? items.filter((i) => `${i.title} ${i.subtitle} ${i.action}`.toLowerCase().includes(q))
-      : items;
+    if (!q) return items;
+    const titleMatches: PaletteItem[] = [];
+    const otherMatches: PaletteItem[] = [];
+    for (const item of items) {
+      if (item.title.toLowerCase().includes(q)) {
+        titleMatches.push(item);
+      } else if (`${item.subtitle} ${item.action}`.toLowerCase().includes(q)) {
+        otherMatches.push(item);
+      }
+    }
+    return [...titleMatches, ...otherMatches];
   },
 
   async canQuit(): Promise<QuitGuardStatus> {
@@ -1708,28 +1761,85 @@ export const LogsApi = {
       'shell:quit_blocked',
     ];
     if (mode === 'http') {
-      const es = new EventSource(`${getHttpApiBase()}/api/events`);
-      for (const ev of events) {
-        es.addEventListener(ev, (e) => {
-          try {
-            handler(ev, JSON.parse((e as MessageEvent).data));
-          } catch {
-            handler(ev, (e as MessageEvent).data);
-          }
-        });
+      const base = getHttpApiBase();
+      if (activeHttpSse && activeHttpSse.base !== base) {
+        activeHttpSse.es.close();
+        activeHttpSse = null;
       }
-      return () => es.close();
+      if (!activeHttpSse) {
+        const hub: HttpSseHub = {
+          base,
+          es: new EventSource(`${base}/api/events`),
+          lastSseRev: 0,
+          handlers: new Set(),
+        };
+        for (const ev of events) {
+          hub.es.addEventListener(ev, (e) => {
+            const msgEv = e as MessageEvent;
+            if (ev === 'settings:updated') {
+              const evRev = Number(msgEv.lastEventId || '0');
+              const rpcRev = latestHttpRpcSettingsRevByBase.get(hub.base) ?? 0;
+              if (Number.isFinite(evRev) && evRev > 0) {
+                if (evRev <= Math.max(rpcRev, hub.lastSseRev)) {
+                  return;
+                }
+                hub.lastSseRev = evRev;
+              }
+            }
+            let parsed: unknown;
+            try {
+              parsed = JSON.parse(msgEv.data);
+            } catch {
+              parsed = msgEv.data;
+            }
+            for (const fn of [...hub.handlers]) {
+              try {
+                fn(ev, parsed);
+              } catch {
+                // isolate subscriber errors so other listeners continue receiving events
+              }
+            }
+          });
+        }
+        activeHttpSse = hub;
+      }
+      const hub = activeHttpSse;
+      hub.handlers.add(handler);
+      let closed = false;
+      return () => {
+        if (closed) return;
+        closed = true;
+        hub.handlers.delete(handler);
+        if (hub.handlers.size === 0) {
+          hub.es.close();
+          if (activeHttpSse === hub) {
+            activeHttpSse = null;
+          }
+        }
+      };
     }
     if (mode === 'wails') {
+      let disposed = false;
       const unsubs: Array<() => void> = [];
-      void import('@wailsio/runtime').then((rt) => {
-        for (const ev of events) {
-          const u = rt.Events.On(ev, (eventObj: { data: unknown }) => handler(ev, eventObj?.data));
-          if (typeof u === 'function') unsubs.push(u);
-        }
-      });
+      void import('@wailsio/runtime')
+        .then((rt) => {
+          if (disposed) return;
+          for (const ev of events) {
+            const u = rt.Events.On(ev, (eventObj: { data: unknown }) => {
+              if (disposed) return;
+              handler(ev, eventObj?.data);
+            });
+            if (typeof u === 'function') unsubs.push(u);
+          }
+        })
+        .catch(() => {
+          // ignore outside Wails runtime
+        });
       return () => {
+        if (disposed) return;
+        disposed = true;
         for (const u of unsubs) u();
+        unsubs.length = 0;
       };
     }
     standalone.listeners.add(handler);

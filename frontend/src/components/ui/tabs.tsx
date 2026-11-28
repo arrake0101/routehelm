@@ -33,8 +33,8 @@ export function TabsTab({
       data-slot="tabs-tab"
       className={cn(
         variant === 'segmented'
-          ? 'cursor-pointer rounded-[4px] border-0 bg-transparent px-2.5 py-1 text-[11.5px] font-medium text-[var(--rh-text-secondary)] outline-none data-[active]:bg-[var(--rh-bg-surface)] data-[active]:text-[var(--rh-text-primary)] data-[active]:shadow-[var(--rh-shadow-card)]'
-          : 'cursor-pointer border-b-2 border-transparent bg-transparent px-2.5 py-2 text-[12.5px] font-medium text-[var(--rh-text-secondary)] outline-none data-[active]:border-[var(--rh-primary)] data-[active]:text-[var(--rh-brand-text)]',
+          ? 'cursor-pointer rounded-[4px] border-0 bg-transparent px-2.5 py-1 text-[11.5px] font-medium text-[var(--rh-text-secondary)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--rh-primary)] data-[active]:bg-[var(--rh-bg-surface)] data-[active]:text-[var(--rh-text-primary)] data-[active]:shadow-[var(--rh-shadow-card)]'
+          : 'cursor-pointer border-b-2 border-transparent bg-transparent px-2.5 py-2 text-[12.5px] font-medium text-[var(--rh-text-secondary)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--rh-primary)] data-[active]:border-[var(--rh-primary)] data-[active]:text-[var(--rh-brand-text)]',
         className,
       )}
       {...props}

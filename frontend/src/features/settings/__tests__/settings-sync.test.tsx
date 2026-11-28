@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
-import { I18nApi, SettingsApi } from '@/lib/bridge';
+import { I18nApi, SettingsApi, ShellApi, VaultApi } from '@/lib/bridge';
 import { registerExternalLocale } from '@/lib/i18n';
+import { defaultSettings, type Settings } from '@/lib/settings-schema';
 
 describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
   afterEach(() => {
@@ -70,7 +71,7 @@ describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
     const tealBtn = screen.getByRole('button', { name: /Apply Teal accent token/i });
     fireEvent.click(tealBtn);
     await waitFor(() => {
-      expect(document.documentElement.style.getPropertyValue('--rh-primary')).toBe('#0d9488');
+      expect(document.documentElement.style.getPropertyValue('--rh-primary')).toBe('#0f766e');
     });
     // Both B (dark) and C (teal) must still be active together
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
@@ -144,5 +145,148 @@ describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
       expect(getPackSpy).toHaveBeenCalledWith('ja-JP');
       expect(screen.getByTestId('settings-nav-appearance').textContent).toBe('外観とテーマ');
     });
+  });
+
+  it('serializes App rail-theme against SettingsWorkspace mutations and guards out-of-order Appearance previews', async () => {
+    let state: Settings = defaultSettings();
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    vi.spyOn(SettingsApi, 'get').mockImplementation(async () => structuredClone(state));
+    vi.spyOn(ShellApi, 'toggleThemeMode').mockImplementation(async () => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 35));
+      const nextMode = state.appearance.mode === 'dark' ? 'light' : 'dark';
+      state = {
+        ...state,
+        appearance: {
+          ...state.appearance,
+          mode: nextMode,
+          theme: nextMode === 'dark' ? 'obsidian-charcoal-v2' : 'routehelm-daylight',
+        },
+      };
+      inFlight -= 1;
+      return structuredClone(state);
+    });
+    // Out-of-order previewSettings responses: slow #1 (dark) resolves AFTER fast #2 (Teal accent in light) -> Teal+light must win
+    let resolvePreview1!: (s: Settings) => void;
+    let previewCall = 0;
+    vi.spyOn(SettingsApi, 'patch').mockImplementation(async (req) => {
+      if (req.previewOnly) {
+        previewCall += 1;
+        if (previewCall === 1) {
+          const s = await new Promise<Settings>((resolve) => {
+            resolvePreview1 = resolve;
+          });
+          return { applied: false, settings: s, diffs: [] };
+        }
+        const next = structuredClone(state);
+        for (const op of req.ops) {
+          if (op.path === 'appearance.mode') next.appearance.mode = op.value as Settings['appearance']['mode'];
+          if (op.path === 'appearance.theme') next.appearance.theme = String(op.value);
+          if (op.path === 'appearance.overrides') {
+            next.appearance.overrides = op.value as Record<string, string>;
+          }
+        }
+        return { applied: false, settings: next, diffs: [] };
+      }
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      for (const op of req.ops) {
+        if (op.path === 'appearance.overrides') {
+          state = {
+            ...state,
+            appearance: {
+              ...state.appearance,
+              overrides: op.value as Record<string, string>,
+            },
+          };
+        }
+      }
+      inFlight -= 1;
+      return { applied: true, settings: structuredClone(state), diffs: [] };
+    });
+
+    render(<App initialRoute="settings" />);
+    const darkPreset = await screen.findByTestId('preset-obsidian-charcoal-v2');
+    const tealBtn = screen.getByRole('button', { name: /Apply Teal accent token/i });
+
+    fireEvent.click(darkPreset);
+    fireEvent.click(tealBtn);
+    await waitFor(() => {
+      expect(document.documentElement.style.getPropertyValue('--rh-primary')).toBe('#0f766e');
+    });
+
+    const staleDark = defaultSettings();
+    staleDark.appearance.mode = 'dark';
+    staleDark.appearance.theme = 'obsidian-charcoal-v2';
+    resolvePreview1(staleDark);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(document.documentElement.style.getPropertyValue('--rh-primary')).toBe('#0f766e');
+
+    // Now interleave App rail-theme toggle (35ms) with SettingsWorkspace handleSavePreview (5ms)
+    const savePreviewBtn = await screen.findByTestId('preview-save-btn');
+    fireEvent.click(screen.getByTestId('rail-theme'));
+    fireEvent.click(savePreviewBtn);
+
+    await waitFor(() => {
+      expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+      expect(state.appearance.overrides?.['--rh-primary']).toBe('#0f766e');
+    });
+    expect(maxInFlight).toBe(1);
+  });
+
+  it('exercises VaultTab rotate/cleanup/importLegacy/refs and GeneralI18nTab reloadExternal & custom proxy', async () => {
+    await SettingsApi.patch({
+      caller: 'user',
+      ops: [{ path: 'ui.locale', value: 'zh-CN' }],
+    });
+    const rotateSpy = vi.spyOn(VaultApi, 'rotate');
+    const cleanupSpy = vi.spyOn(VaultApi, 'cleanupOrphans');
+    const importSpy = vi.spyOn(VaultApi, 'importLegacy');
+    const getRefsSpy = vi.spyOn(VaultApi, 'refs');
+    const reloadSpy = vi.spyOn(I18nApi, 'reloadExternal').mockResolvedValue([
+      { code: 'zh-CN', name: '简体中文', builtIn: true, coverage: 100, valid: true },
+      { code: 'en-US', name: 'English', builtIn: true, coverage: 100, valid: true },
+    ]);
+
+    render(<App initialRoute="settings" />);
+    fireEvent.click(await screen.findByTestId('settings-nav-vault'));
+
+    const cleanupBtn = await screen.findByRole('button', { name: /清理孤立凭据|Cleanup/i });
+    fireEvent.click(cleanupBtn);
+    await waitFor(() => expect(cleanupSpy).toHaveBeenCalledTimes(1));
+
+    const importBtn = screen.getByRole('button', { name: /只读导入旧版|Import Legacy/i });
+    fireEvent.click(importBtn);
+    await waitFor(() => expect(importSpy).toHaveBeenCalledWith('data'));
+    await screen.findByTestId('vault-status-alert');
+
+    const refButtons = screen.getAllByRole('button', { name: /Inspect references for /i });
+    fireEvent.click(refButtons[0]);
+    await waitFor(() => expect(getRefsSpy).toHaveBeenCalled());
+
+    const rotateButtons = screen.getAllByRole('button', { name: /Rotate /i });
+    fireEvent.click(rotateButtons[0]);
+    await waitFor(() => expect(rotateSpy).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByTestId('settings-nav-general'));
+    const reloadBtn = await screen.findByRole('button', { name: /重载 ~\/\.routehelm\/locales|Reload/i });
+    fireEvent.click(reloadBtn);
+    await waitFor(() => expect(reloadSpy).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByTestId('updater-proxy-mode-select'));
+    const customOpt = await screen.findByRole('option', { name: 'custom' });
+    fireEvent.pointerDown(customOpt);
+    fireEvent.mouseDown(customOpt);
+    fireEvent.pointerUp(customOpt);
+    fireEvent.mouseUp(customOpt);
+    fireEvent.click(customOpt);
+    const modal = await screen.findByTestId('hitl-diff-modal');
+    expect(within(modal).getByTestId('hitl-approve-btn')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('hitl-approve-btn'));
+    await screen.findByTestId('updater-custom-proxy-input');
   });
 });

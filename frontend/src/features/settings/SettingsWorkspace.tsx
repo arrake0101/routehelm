@@ -1,6 +1,6 @@
 import { BotIcon, GlobeIcon, KeyRoundIcon, PaletteIcon } from 'lucide-react';
 import type * as React from 'react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, AlertDescription, AlertTitle, Badge, Tabs, TabsList, TabsTab } from '@/components/ui';
 import {
   SettingsApi,
@@ -40,6 +40,7 @@ export interface SettingsWorkspaceProps {
   updaterBusy?: boolean;
   onChangeTab: (tab: SettingsTabId) => void;
   onSettingsUpdated: (next: Settings, previewOnly?: boolean) => void;
+  runCommittedSettingsMutation?: (task: () => Promise<void>) => Promise<void>;
   onRequestHitlCard?: (card: HITLApprovalCard) => void;
   onClearExternalHitlCard?: () => void;
   onRefreshVault: () => void;
@@ -70,6 +71,7 @@ export function SettingsWorkspace({
   updaterBusy,
   onChangeTab,
   onSettingsUpdated,
+  runCommittedSettingsMutation,
   onRequestHitlCard,
   onClearExternalHitlCard,
   onRefreshVault,
@@ -96,6 +98,13 @@ export function SettingsWorkspace({
   const [workspaceError, setWorkspaceError] = useState('');
   const t = (k: string) => translate(effectiveLocale, k);
 
+  const previewSeqRef = useRef(0);
+  const latestPreviewSettingsRef = useRef(settings);
+  latestPreviewSettingsRef.current = settings;
+
+  const runSerializedCommitted = (task: () => Promise<void>): Promise<void> =>
+    runCommittedSettingsMutation ? runCommittedSettingsMutation(task) : task();
+
   const committedSettings = savedSettings ?? localSaved;
   const dirtyPreview = dirtyPreviewProp ?? localDirty;
   const activeHitlCard = hitlCard ?? externalHitlCard ?? null;
@@ -109,6 +118,7 @@ export function SettingsWorkspace({
   };
 
   const emitSettingsUpdate = (next: Settings, previewOnly = false) => {
+    latestPreviewSettingsRef.current = next;
     if (!previewOnly) {
       setLocalSaved(next);
     }
@@ -136,143 +146,177 @@ export function SettingsWorkspace({
 
   const handleLowRiskPreview = async (ops: Array<{ path: string; value: unknown }>) => {
     setWorkspaceError('');
+    const seq = ++previewSeqRef.current;
     try {
-      const candidate = applyOpsToSettings(settings, ops);
+      const baseCandidate = latestPreviewSettingsRef.current;
+      const candidate = applyOpsToSettings(baseCandidate, ops);
+      latestPreviewSettingsRef.current = candidate;
       const { ops: composedOps } = diffSettings(committedSettings, candidate);
       if (composedOps.length === 0) {
         emitSettingsUpdate(committedSettings, false);
         return;
       }
       const out = await SettingsApi.patch({ caller: 'user', ops: composedOps, previewOnly: true });
+      if (seq !== previewSeqRef.current) return;
       emitSettingsUpdate(out.settings, true);
     } catch (e) {
-      setWorkspaceError(e instanceof Error ? e.message : String(e));
+      if (seq === previewSeqRef.current) {
+        setWorkspaceError(e instanceof Error ? e.message : String(e));
+      }
     }
   };
 
   const handleLowRiskImmediate = async (ops: Array<{ path: string; value: unknown }>) => {
     setWorkspaceError('');
-    try {
-      const out = await SettingsApi.patch({ caller: 'user', ops });
-      if (out.hitlCard) {
-        presentHitlCard(out.hitlCard);
-        return;
+    previewSeqRef.current += 1;
+    await runSerializedCommitted(async () => {
+      try {
+        const out = await SettingsApi.patch({ caller: 'user', ops });
+        if (out.hitlCard) {
+          presentHitlCard(out.hitlCard);
+          return;
+        }
+        emitSettingsUpdate(out.settings, false);
+      } catch (e) {
+        setWorkspaceError(e instanceof Error ? e.message : String(e));
       }
-      emitSettingsUpdate(out.settings, false);
-    } catch (e) {
-      setWorkspaceError(e instanceof Error ? e.message : String(e));
-    }
+    });
   };
 
   const handleSavePreview = async () => {
     setWorkspaceError('');
-    try {
-      const res = await SettingsApi.saveRawJson(JSON.stringify(settings, null, 2), 'user');
-      if (res?.hitlCard) {
-        presentHitlCard(res.hitlCard);
-        return;
+    previewSeqRef.current += 1;
+    await runSerializedCommitted(async () => {
+      try {
+        const { ops } = diffSettings(committedSettings, latestPreviewSettingsRef.current);
+        if (ops.length === 0) {
+          emitSettingsUpdate(committedSettings, false);
+          return;
+        }
+        const out = await SettingsApi.patch({ caller: 'user', ops });
+        if (out?.hitlCard) {
+          presentHitlCard(out.hitlCard);
+          return;
+        }
+        emitSettingsUpdate(out.settings, false);
+      } catch (e) {
+        const err = e as Error & { details?: { hitlCard?: HITLApprovalCard } };
+        if (err.details?.hitlCard) {
+          presentHitlCard(err.details.hitlCard);
+          return;
+        }
+        setWorkspaceError(e instanceof Error ? e.message : String(e));
       }
-      emitSettingsUpdate(res.settings, false);
-    } catch (e) {
-      const err = e as Error & { details?: { hitlCard?: HITLApprovalCard } };
-      if (err.details?.hitlCard) {
-        presentHitlCard(err.details.hitlCard);
-        return;
-      }
-      setWorkspaceError(e instanceof Error ? e.message : String(e));
-    }
+    });
   };
 
   const handleDiscardPreview = async () => {
     setWorkspaceError('');
-    try {
-      const saved = await SettingsApi.get();
-      emitSettingsUpdate(saved, false);
-      setRawJson(JSON.stringify(saved, null, 2));
-    } catch (e) {
-      setWorkspaceError(e instanceof Error ? e.message : String(e));
-    }
+    previewSeqRef.current += 1;
+    await runSerializedCommitted(async () => {
+      try {
+        const saved = await SettingsApi.get();
+        emitSettingsUpdate(saved, false);
+        setRawJson(JSON.stringify(saved, null, 2));
+      } catch (e) {
+        setWorkspaceError(e instanceof Error ? e.message : String(e));
+      }
+    });
   };
 
   const handleUndoSaved = async () => {
     setWorkspaceError('');
-    try {
-      const prev = await SettingsApi.undoLast();
-      emitSettingsUpdate(prev, false);
-      setRawJson(JSON.stringify(prev, null, 2));
-    } catch (e) {
-      setWorkspaceError(e instanceof Error ? e.message : String(e));
-    }
+    previewSeqRef.current += 1;
+    await runSerializedCommitted(async () => {
+      try {
+        const prev = await SettingsApi.undoLast();
+        emitSettingsUpdate(prev, false);
+        setRawJson(JSON.stringify(prev, null, 2));
+      } catch (e) {
+        setWorkspaceError(e instanceof Error ? e.message : String(e));
+      }
+    });
   };
 
   const handleProposeHighRisk = async (ops: Array<{ path: string; value: unknown }>) => {
     setWorkspaceError('');
-    try {
-      const out = await SettingsApi.patch({ caller: 'user', ops });
-      if (out?.hitlCard) {
-        presentHitlCard(out.hitlCard);
-        return;
+    await runSerializedCommitted(async () => {
+      try {
+        const out = await SettingsApi.patch({ caller: 'user', ops });
+        if (out?.hitlCard) {
+          presentHitlCard(out.hitlCard);
+          return;
+        }
+        emitSettingsUpdate(out.settings, false);
+      } catch (e) {
+        const err = e as Error & { details?: { hitlCard?: HITLApprovalCard } };
+        if (err.details?.hitlCard) {
+          presentHitlCard(err.details.hitlCard);
+          return;
+        }
+        setWorkspaceError(e instanceof Error ? e.message : String(e));
       }
-      emitSettingsUpdate(out.settings, false);
-    } catch (e) {
-      const err = e as Error & { details?: { hitlCard?: HITLApprovalCard } };
-      if (err.details?.hitlCard) {
-        presentHitlCard(err.details.hitlCard);
-        return;
-      }
-      setWorkspaceError(e instanceof Error ? e.message : String(e));
-    }
+    });
   };
 
   const handleSaveRawJson = async () => {
     setWorkspaceError('');
-    try {
-      const res = await SettingsApi.saveRawJson(rawJson, 'user');
-      if (res?.hitlCard) {
-        presentHitlCard(res.hitlCard);
-        return;
+    previewSeqRef.current += 1;
+    await runSerializedCommitted(async () => {
+      try {
+        const res = await SettingsApi.saveRawJson(rawJson, 'user');
+        if (res?.hitlCard) {
+          presentHitlCard(res.hitlCard);
+          return;
+        }
+        setRawJson(JSON.stringify(res.settings, null, 2));
+        emitSettingsUpdate(res.settings, false);
+      } catch (e) {
+        const err = e as Error & { details?: { hitlCard?: HITLApprovalCard } };
+        if (err.details?.hitlCard) {
+          presentHitlCard(err.details.hitlCard);
+          return;
+        }
+        setWorkspaceError(e instanceof Error ? e.message : String(e));
       }
-      setRawJson(JSON.stringify(res.settings, null, 2));
-      emitSettingsUpdate(res.settings, false);
-    } catch (e) {
-      const err = e as Error & { details?: { hitlCard?: HITLApprovalCard } };
-      if (err.details?.hitlCard) {
-        presentHitlCard(err.details.hitlCard);
-        return;
-      }
-      setWorkspaceError(e instanceof Error ? e.message : String(e));
-    }
+    });
   };
 
   const handleApproveHitl = async (token: string) => {
     setWorkspaceError('');
     setHitlModalError('');
-    try {
-      const next = await SettingsApi.approvePatch(token);
-      setHitlCard(null);
-      onClearExternalHitlCard?.();
-      setRawJson(JSON.stringify(next, null, 2));
-      emitSettingsUpdate(next, false);
-    } catch (e) {
-      setHitlModalError(e instanceof Error ? e.message : String(e));
-    }
+    previewSeqRef.current += 1;
+    await runSerializedCommitted(async () => {
+      try {
+        const next = await SettingsApi.approvePatch(token);
+        setHitlCard(null);
+        onClearExternalHitlCard?.();
+        setRawJson(JSON.stringify(next, null, 2));
+        emitSettingsUpdate(next, false);
+      } catch (e) {
+        setHitlModalError(e instanceof Error ? e.message : String(e));
+      }
+    });
   };
 
   const handleRejectHitl = async (token: string) => {
     setWorkspaceError('');
     setHitlModalError('');
-    try {
-      await SettingsApi.rejectPatch(token);
-      setHitlCard(null);
-      onClearExternalHitlCard?.();
-      const saved = await SettingsApi.get();
-      setRawJson(JSON.stringify(saved, null, 2));
-      emitSettingsUpdate(saved, false);
-    } catch (e) {
-      setHitlCard(null);
-      onClearExternalHitlCard?.();
-      setWorkspaceError(e instanceof Error ? e.message : String(e));
-    }
+    previewSeqRef.current += 1;
+    await runSerializedCommitted(async () => {
+      try {
+        await SettingsApi.rejectPatch(token);
+        setHitlCard(null);
+        onClearExternalHitlCard?.();
+        const saved = await SettingsApi.get();
+        setRawJson(JSON.stringify(saved, null, 2));
+        emitSettingsUpdate(saved, false);
+      } catch (e) {
+        setHitlCard(null);
+        onClearExternalHitlCard?.();
+        setWorkspaceError(e instanceof Error ? e.message : String(e));
+      }
+    });
   };
 
   const navItems: Array<{ id: SettingsTabId; labelKey: string; icon: React.ReactNode }> = [
@@ -438,18 +482,21 @@ export function SettingsWorkspace({
                 onImportSlice={async (raw) => {
                   setImportError('');
                   setImportWarning('');
-                  try {
-                    const res = await SettingsApi.importThemeSlice(raw);
-                    setImportWarning(
-                      res.strippedKeys && res.strippedKeys.length > 0
-                        ? `Stripped forbidden keys: ${res.strippedKeys.join(', ')}`
-                        : '',
-                    );
-                    const fresh = await SettingsApi.get();
-                    emitSettingsUpdate(fresh, false);
-                  } catch (e) {
-                    setImportError(e instanceof Error ? e.message : String(e));
-                  }
+                  previewSeqRef.current += 1;
+                  await runSerializedCommitted(async () => {
+                    try {
+                      const res = await SettingsApi.importThemeSlice(raw);
+                      setImportWarning(
+                        res.strippedKeys && res.strippedKeys.length > 0
+                          ? `Stripped forbidden keys: ${res.strippedKeys.join(', ')}`
+                          : '',
+                      );
+                      const fresh = await SettingsApi.get();
+                      emitSettingsUpdate(fresh, false);
+                    } catch (e) {
+                      setImportError(e instanceof Error ? e.message : String(e));
+                    }
+                  });
                 }}
               />
             )}

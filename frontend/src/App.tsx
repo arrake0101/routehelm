@@ -46,6 +46,15 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const [savedSettings, setSavedSettings] = useState<Settings>(() => defaultSettings());
   const [settings, setSettings] = useState<Settings>(() => defaultSettings());
   const [dirtyPreview, setDirtyPreview] = useState(false);
+  const savedSettingsRef = useRef<Settings>(savedSettings);
+  const settingsRef = useRef<Settings>(settings);
+  const dirtyPreviewRef = useRef(false);
+  const userToggledRailRef = useRef(false);
+  const userToggledLogRef = useRef(false);
+  const userCommittedSettingsRef = useRef(false);
+  const userDirtyPreviewRef = useRef(false);
+  const settingsQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const inFlightSettingsOpsRef = useRef(0);
   const [catalogVersion, setCatalogVersion] = useState(0);
   const [pendingHitlCard, setPendingHitlCard] = useState<HITLApprovalCard | null>(null);
   const pendingHitlCardRef = useRef<HITLApprovalCard | null>(null);
@@ -60,6 +69,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const [hostsRefreshTick, setHostsRefreshTick] = useState(0);
   const [activeSessions, setActiveSessions] = useState<ActiveSessionInfo[]>([]);
   const [railExpanded, setRailExpanded] = useState(false);
+  const railExpandedRef = useRef(false);
   const [logExpanded, setLogExpanded] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
@@ -114,6 +124,39 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     applyThemeState(settings.appearance);
     updateAllTerminalsTheme(effectiveMode, settings.terminal.fontSize);
   }, [settings.appearance, settings.terminal.fontSize, effectiveMode]);
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = effectiveLocale;
+    }
+  }, [effectiveLocale]);
+
+  const applyCommittedSettings = useCallback((next: Settings) => {
+    savedSettingsRef.current = next;
+    settingsRef.current = next;
+    dirtyPreviewRef.current = false;
+    setSavedSettings(next);
+    setSettings(next);
+    setDirtyPreview(false);
+  }, []);
+
+  const enqueueSettingsMutation = useCallback((task: () => Promise<void>): Promise<void> => {
+    inFlightSettingsOpsRef.current += 1;
+    const run = settingsQueueRef.current.then(
+      () => task(),
+      () => task(),
+    );
+    const settled = run.then(
+      () => {
+        inFlightSettingsOpsRef.current = Math.max(0, inFlightSettingsOpsRef.current - 1);
+      },
+      () => {
+        inFlightSettingsOpsRef.current = Math.max(0, inFlightSettingsOpsRef.current - 1);
+      },
+    );
+    settingsQueueRef.current = settled;
+    return settled;
+  }, []);
 
   useEffect(() => {
     const wanted = settings.ui.locale;
@@ -191,11 +234,23 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           UpdaterApi.listSnapshots().catch(() => []),
         ]);
         if (!active) return;
-        setSavedSettings(s);
-        setSettings(s);
-        setDirtyPreview(false);
-        setRailExpanded(s.ui.railExpanded);
-        setLogExpanded(s.ui.logBarExpanded);
+        if (!userCommittedSettingsRef.current) {
+          savedSettingsRef.current = s;
+          setSavedSettings(s);
+          if (!userDirtyPreviewRef.current) {
+            settingsRef.current = s;
+            dirtyPreviewRef.current = false;
+            setSettings(s);
+            setDirtyPreview(false);
+          }
+        }
+        if (!userToggledRailRef.current) {
+          railExpandedRef.current = s.ui.railExpanded;
+          setRailExpanded(s.ui.railExpanded);
+        }
+        if (!userToggledLogRef.current) {
+          setLogExpanded(s.ui.logBarExpanded);
+        }
         setLocales(locs);
         setCredentials(creds);
         setLogs(recentLogs);
@@ -212,10 +267,13 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       if (ev === 'logs:entry' && data) {
         setLogs((prev) => [...prev.slice(-199), data as LogEntry]);
       } else if (ev === 'settings:updated' && data) {
+        if (inFlightSettingsOpsRef.current > 0) {
+          return;
+        }
         const next = data as Settings;
-        setSavedSettings(next);
-        setSettings(next);
-        setDirtyPreview(false);
+        userCommittedSettingsRef.current = true;
+        userDirtyPreviewRef.current = false;
+        applyCommittedSettings(next);
         setHitlError('');
         setPendingHitlCard(null);
       } else if (ev === 'settings:hitl_required' && data) {
@@ -274,7 +332,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       active = false;
       unsub();
     };
-  }, [refreshVault, refreshCronSessions]);
+  }, [refreshVault, refreshCronSessions, applyCommittedSettings]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -332,33 +390,53 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     };
   }, [quitWaiting]);
 
-  const handleToggleTheme = async () => {
-    const next = await ShellApi.toggleThemeMode();
-    setSavedSettings(next);
-    setSettings(next);
-    setDirtyPreview(false);
-  };
+  const handleToggleTheme = useCallback(() => {
+    userCommittedSettingsRef.current = true;
+    userDirtyPreviewRef.current = false;
+    return enqueueSettingsMutation(async () => {
+      const next = await ShellApi.toggleThemeMode();
+      applyCommittedSettings(next);
+    });
+  }, [applyCommittedSettings, enqueueSettingsMutation]);
 
-  const handleToggleLocale = async () => {
-    const nextLoc = effectiveLocale === 'zh-CN' ? 'en-US' : 'zh-CN';
-    const next = await I18nApi.setLocale(nextLoc);
-    setSavedSettings(next);
-    setSettings(next);
-    setDirtyPreview(false);
-  };
+  const handleSetLocale = useCallback(
+    (nextLoc: string) => {
+      userCommittedSettingsRef.current = true;
+      userDirtyPreviewRef.current = false;
+      return enqueueSettingsMutation(async () => {
+        const next = await I18nApi.setLocale(nextLoc);
+        applyCommittedSettings(next);
+      });
+    },
+    [applyCommittedSettings, enqueueSettingsMutation],
+  );
 
-  const handleToggleRail = async () => {
-    const nextExp = !railExpanded;
+  const handleToggleLocale = useCallback(() => {
+    userCommittedSettingsRef.current = true;
+    userDirtyPreviewRef.current = false;
+    return enqueueSettingsMutation(async () => {
+      const curLoc = resolveEffectiveLocale(savedSettingsRef.current.ui.locale);
+      const nextLoc = curLoc === 'zh-CN' ? 'en-US' : 'zh-CN';
+      const next = await I18nApi.setLocale(nextLoc);
+      applyCommittedSettings(next);
+    });
+  }, [applyCommittedSettings, enqueueSettingsMutation]);
+
+  const handleToggleRail = useCallback(() => {
+    const nextExp = !railExpandedRef.current;
+    railExpandedRef.current = nextExp;
+    userToggledRailRef.current = true;
+    userCommittedSettingsRef.current = true;
     setRailExpanded(nextExp);
-    try {
-      const next = await ShellApi.setRailExpanded(nextExp);
-      setSavedSettings(next);
-      setSettings(next);
-      setDirtyPreview(false);
-    } catch {
-      // keep local UI state
-    }
-  };
+    return enqueueSettingsMutation(async () => {
+      try {
+        const next = await ShellApi.setRailExpanded(nextExp);
+        applyCommittedSettings(next);
+      } catch {
+        // keep local UI state
+      }
+    });
+  }, [applyCommittedSettings, enqueueSettingsMutation]);
 
   const handleCheckUpdates = useCallback(async () => {
     setUpdaterBusy(true);
@@ -387,35 +465,49 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   }, []);
 
   const handleCancelDownload = useCallback(async () => {
-    const next = await UpdaterApi.cancelDownload();
-    setUpdaterStatus(next);
+    try {
+      const next = await UpdaterApi.cancelDownload();
+      setUpdaterStatus(next);
+    } catch (e) {
+      setGuardError(e instanceof Error ? e.message : String(e));
+    }
   }, []);
 
   const handleSkipVersion = useCallback(async (version?: string) => {
     setUpdaterBusy(true);
     try {
-      const next = await UpdaterApi.skipVersion(version);
-      setUpdaterStatus(next);
-      const freshSettings = await SettingsApi.get();
-      setSavedSettings(freshSettings);
-      setSettings(freshSettings);
+      await enqueueSettingsMutation(async () => {
+        const next = await UpdaterApi.skipVersion(version);
+        setUpdaterStatus(next);
+        const freshSettings = await SettingsApi.get();
+        userCommittedSettingsRef.current = true;
+        userDirtyPreviewRef.current = false;
+        applyCommittedSettings(freshSettings);
+      });
+    } catch (e) {
+      setGuardError(e instanceof Error ? e.message : String(e));
     } finally {
       setUpdaterBusy(false);
     }
-  }, []);
+  }, [applyCommittedSettings, enqueueSettingsMutation]);
 
   const handleToggleInstallOnQuit = useCallback(async (enabled: boolean) => {
     setUpdaterBusy(true);
     try {
-      const next = await UpdaterApi.setInstallOnQuit(enabled);
-      setUpdaterStatus(next);
-      const freshSettings = await SettingsApi.get();
-      setSavedSettings(freshSettings);
-      setSettings(freshSettings);
+      await enqueueSettingsMutation(async () => {
+        const next = await UpdaterApi.setInstallOnQuit(enabled);
+        setUpdaterStatus(next);
+        const freshSettings = await SettingsApi.get();
+        userCommittedSettingsRef.current = true;
+        userDirtyPreviewRef.current = false;
+        applyCommittedSettings(freshSettings);
+      });
+    } catch (e) {
+      setGuardError(e instanceof Error ? e.message : String(e));
     } finally {
       setUpdaterBusy(false);
     }
-  }, []);
+  }, [applyCommittedSettings, enqueueSettingsMutation]);
 
   const handleRestartAndUpdate = useCallback(async () => {
     setUpdaterBusy(true);
@@ -449,17 +541,28 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     setGuardError('');
     try {
       if (updaterStatus.verified && updaterStatus.stagedPath) {
-        const next = await UpdaterApi.prepareInstall(choice);
-        setUpdaterStatus(next);
         if (choice === 'install_on_quit') {
-          setGuardModalOpen(false);
-          const freshSettings = await SettingsApi.get();
-          setSavedSettings(freshSettings);
-          setSettings(freshSettings);
-        } else if (choice === 'force_snapshot_restart') {
-          setGuardModalOpen(false);
-          const snaps = await UpdaterApi.listSnapshots().catch(() => []);
-          setSnapshots(snaps);
+          await enqueueSettingsMutation(async () => {
+            try {
+              const next = await UpdaterApi.prepareInstall(choice);
+              setUpdaterStatus(next);
+              setGuardModalOpen(false);
+              const freshSettings = await SettingsApi.get();
+              userCommittedSettingsRef.current = true;
+              userDirtyPreviewRef.current = false;
+              applyCommittedSettings(freshSettings);
+            } catch (e) {
+              setGuardError(e instanceof Error ? e.message : String(e));
+            }
+          });
+        } else {
+          const next = await UpdaterApi.prepareInstall(choice);
+          setUpdaterStatus(next);
+          if (choice === 'force_snapshot_restart') {
+            setGuardModalOpen(false);
+            const snaps = await UpdaterApi.listSnapshots().catch(() => []);
+            setSnapshots(snaps);
+          }
         }
       } else {
         // Window quit blocked when no staged update exists
@@ -483,7 +586,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     } finally {
       setUpdaterBusy(false);
     }
-  }, [updaterStatus.verified, updaterStatus.stagedPath]);
+  }, [updaterStatus.verified, updaterStatus.stagedPath, applyCommittedSettings, enqueueSettingsMutation]);
 
   const handleCancelWait = useCallback(async () => {
     setQuitWaiting(false);
@@ -505,6 +608,8 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       await UpdaterApi.createSnapshot('manual');
       const list = await UpdaterApi.listSnapshots();
       setSnapshots(list);
+    } catch (e) {
+      setGuardError(e instanceof Error ? e.message : String(e));
     } finally {
       setUpdaterBusy(false);
     }
@@ -513,36 +618,40 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const handleRollbackSnapshot = useCallback(async (snapshotId: string) => {
     setUpdaterBusy(true);
     try {
-      await UpdaterApi.rollbackSnapshot(snapshotId);
-      const [freshSettings, creds] = await Promise.all([
-        SettingsApi.get(),
-        VaultApi.list().catch(() => []),
-      ]);
-      setSavedSettings(freshSettings);
-      setSettings(freshSettings);
-      setDirtyPreview(false);
-      setCredentials(creds);
-      setHostsRefreshTick((v) => v + 1);
+      await enqueueSettingsMutation(async () => {
+        await UpdaterApi.rollbackSnapshot(snapshotId);
+        const [freshSettings, creds] = await Promise.all([
+          SettingsApi.get(),
+          VaultApi.list().catch(() => []),
+        ]);
+        userCommittedSettingsRef.current = true;
+        userDirtyPreviewRef.current = false;
+        applyCommittedSettings(freshSettings);
+        setCredentials(creds);
+        setHostsRefreshTick((v) => v + 1);
+      });
+    } catch (e) {
+      setGuardError(e instanceof Error ? e.message : String(e));
     } finally {
       setUpdaterBusy(false);
     }
-  }, []);
+  }, [applyCommittedSettings, enqueueSettingsMutation]);
 
   const handleRequestClose = useCallback(async () => {
-    const guard = await ShellApi.canQuit();
-    if (!guard.allowed) {
-      setGuardStatus(guard);
-      setGuardError('');
-      setGuardModalOpen(true);
-      return;
-    }
-    if (detectRuntimeMode() === 'wails') {
-      try {
+    try {
+      const guard = await ShellApi.canQuit();
+      if (!guard.allowed) {
+        setGuardStatus(guard);
+        setGuardError('');
+        setGuardModalOpen(true);
+        return;
+      }
+      if (detectRuntimeMode() === 'wails') {
         const rt = await import('@wailsio/runtime');
         await rt.Window.Close();
-      } catch {
-        // ignore outside Wails
       }
+    } catch {
+      // ignore close guard / Wails runtime errors outside desktop shell
     }
   }, []);
 
@@ -581,6 +690,11 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     } else if (action.startsWith('settings:')) {
       setActiveRoute('settings');
       setSettingsTab(action.split(':')[1] as SettingsTabId);
+    } else if (action.startsWith('locale:set:')) {
+      const nextLoc = action.slice('locale:set:'.length);
+      if (nextLoc) {
+        void handleSetLocale(nextLoc);
+      }
     } else if (action === 'action:toggle-theme') {
       void handleToggleTheme();
     } else if (action === 'action:check-updates') {
@@ -588,6 +702,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     } else if (action === 'action:toggle-agent') {
       setAgentOpen((v) => !v);
     } else if (action === 'action:toggle-logs') {
+      userToggledLogRef.current = true;
       setLogExpanded((v) => !v);
     }
   };
@@ -755,14 +870,18 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                   snapshots={snapshots}
                   updaterBusy={updaterBusy}
                   onChangeTab={setSettingsTab}
+                  runCommittedSettingsMutation={enqueueSettingsMutation}
                   onSettingsUpdated={(next, previewOnly) => {
                     if (previewOnly) {
+                      userDirtyPreviewRef.current = true;
+                      settingsRef.current = next;
+                      dirtyPreviewRef.current = true;
                       setSettings(next);
                       setDirtyPreview(true);
                     } else {
-                      setSavedSettings(next);
-                      setSettings(next);
-                      setDirtyPreview(false);
+                      userCommittedSettingsRef.current = true;
+                      userDirtyPreviewRef.current = false;
+                      applyCommittedSettings(next);
                     }
                   }}
                   onRequestHitlCard={(card) => {
@@ -824,7 +943,10 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
               expanded={logExpanded}
               logs={logs}
               locale={effectiveLocale}
-              onToggleExpanded={() => setLogExpanded((v) => !v)}
+              onToggleExpanded={() => {
+                userToggledLogRef.current = true;
+                setLogExpanded((v) => !v);
+              }}
               onAskAgent={(summary) => {
                 setAgentSeed({
                   nonce: Date.now(),
@@ -862,31 +984,33 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           }}
           onApprove={(token) => {
             setHitlError('');
-            void SettingsApi.approvePatch(token)
-              .then((next) => {
+            void enqueueSettingsMutation(async () => {
+              try {
+                const next = await SettingsApi.approvePatch(token);
                 setPendingHitlCard(null);
-                setSavedSettings(next);
-                setSettings(next);
-                setDirtyPreview(false);
-              })
-              .catch((e: unknown) => {
+                userCommittedSettingsRef.current = true;
+                userDirtyPreviewRef.current = false;
+                applyCommittedSettings(next);
+              } catch (e: unknown) {
                 setHitlError(e instanceof Error ? e.message : String(e));
-              });
+              }
+            });
           }}
           onReject={(token) => {
             setHitlError('');
-            void SettingsApi.rejectPatch(token)
-              .then(async () => {
+            void enqueueSettingsMutation(async () => {
+              try {
+                await SettingsApi.rejectPatch(token);
                 setPendingHitlCard(null);
                 const saved = await SettingsApi.get();
-                setSavedSettings(saved);
-                setSettings(saved);
-                setDirtyPreview(false);
-              })
-              .catch((e: unknown) => {
+                userCommittedSettingsRef.current = true;
+                userDirtyPreviewRef.current = false;
+                applyCommittedSettings(saved);
+              } catch (e: unknown) {
                 setPendingHitlCard(null);
                 setHitlError(e instanceof Error ? e.message : String(e));
-              });
+              }
+            });
           }}
         />
 

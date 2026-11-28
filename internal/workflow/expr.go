@@ -522,32 +522,79 @@ func unwrapMustache(s string) string {
 	return t
 }
 
-func ValidateTemplateReferences(raw string, upstreamNodeIDs map[string]bool) error {
-	// Check for unclosed {{ or }}
-	if strings.Contains(raw, "{{") {
-		openCount := strings.Count(raw, "{{")
-		closeCount := strings.Count(raw, "}}")
-		if openCount != closeCount {
-			return fmt.Errorf("%w: unclosed '{{' or '}}' in %q", ErrExpressionInvalid, raw)
-		}
-		matches := reMustache.FindAllStringSubmatch(raw, -1)
-		for _, m := range matches {
-			if err := validateSingleExprRefs(m[1], upstreamNodeIDs); err != nil {
-				return err
+// scanMustacheSpans scans raw for balanced, non-nested {{ ... }} template spans.
+// It rejects unmatched '}}', unclosed '{{', nested '{{' inside an open tag, and reversed '}} {{'.
+func scanMustacheSpans(raw string) ([]string, error) {
+	var spans []string
+	inTag := false
+	tagStart := -1
+	for i := 0; i < len(raw); {
+		if !inTag {
+			if strings.HasPrefix(raw[i:], "{{") {
+				inTag = true
+				tagStart = i + 2
+				i += 2
+				continue
 			}
+			if strings.HasPrefix(raw[i:], "}}") {
+				return nil, fmt.Errorf("%w: unmatched '}}' in %q", ErrExpressionInvalid, raw)
+			}
+			i++
+			continue
 		}
-		return nil
+		// Inside {{ ... }}: skip string literals so braces inside quotes don't confuse nesting.
+		ch := raw[i]
+		if ch == '"' || ch == '\'' {
+			q := ch
+			i++
+			for i < len(raw) {
+				if raw[i] == '\\' && i+1 < len(raw) {
+					i += 2
+					continue
+				}
+				if raw[i] == q {
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(raw[i:], "{{") {
+			return nil, fmt.Errorf("%w: nested or unclosed '{{' in %q", ErrExpressionInvalid, raw)
+		}
+		if strings.HasPrefix(raw[i:], "}}") {
+			spans = append(spans, raw[tagStart:i])
+			inTag = false
+			tagStart = -1
+			i += 2
+			continue
+		}
+		i++
 	}
-	if strings.Contains(raw, "}}") {
-		return fmt.Errorf("%w: unmatched '}}' in %q", ErrExpressionInvalid, raw)
+	if inTag {
+		return nil, fmt.Errorf("%w: unclosed '{{' in %q", ErrExpressionInvalid, raw)
+	}
+	return spans, nil
+}
+
+func ValidateTemplateReferences(raw string, upstreamNodeIDs map[string]bool) error {
+	spans, err := scanMustacheSpans(raw)
+	if err != nil {
+		return err
+	}
+	for _, inner := range spans {
+		if err := validateSingleExprRefs(inner, upstreamNodeIDs); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
 func ValidateBooleanExpr(raw string, upstreamNodeIDs map[string]bool) error {
 	if strings.Contains(raw, "{{") || strings.Contains(raw, "}}") {
-		if strings.Count(raw, "{{") != strings.Count(raw, "}}") {
-			return fmt.Errorf("%w: unclosed '{{' or '}}' in %q", ErrExpressionInvalid, raw)
+		if _, err := scanMustacheSpans(raw); err != nil {
+			return err
 		}
 	}
 	return validateSingleExprRefs(raw, upstreamNodeIDs)
@@ -597,14 +644,11 @@ func EvalBool(expr string, vars map[string]any) (bool, error) {
 }
 
 func InterpolateString(tmpl string, vars map[string]any) (string, error) {
-	if !strings.Contains(tmpl, "{{") {
-		if strings.Contains(tmpl, "}}") {
-			return "", fmt.Errorf("%w: unmatched '}}' in %q", ErrExpressionInvalid, tmpl)
-		}
-		return tmpl, nil
+	if _, err := scanMustacheSpans(tmpl); err != nil {
+		return "", err
 	}
-	if strings.Count(tmpl, "{{") != strings.Count(tmpl, "}}") {
-		return "", fmt.Errorf("%w: unclosed '{{' in %q", ErrExpressionInvalid, tmpl)
+	if !strings.Contains(tmpl, "{{") {
+		return tmpl, nil
 	}
 	var firstErr error
 	res := reMustache.ReplaceAllStringFunc(tmpl, func(match string) string {

@@ -1,6 +1,6 @@
 import { BotIcon, Link2Icon, Trash2Icon } from 'lucide-react';
 import type * as React from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Badge,
@@ -68,6 +68,8 @@ export function NodeInspector({
   const [selectedHostId, setSelectedHostId] = useState('');
   const [edgePort, setEdgePort] = useState('pass');
   const [edgeTarget, setEdgeTarget] = useState('');
+  const workflowNodesRef = useRef(workflow.nodes);
+  workflowNodesRef.current = workflow.nodes;
 
   useEffect(() => {
     const runHostIds = selectedRun?.hostIds ?? [];
@@ -79,9 +81,9 @@ export function NodeInspector({
   useEffect(() => {
     const firstPort = blockMeta?.ports?.[0] ?? 'pass';
     setEdgePort(firstPort);
-    const other = workflow.nodes.find((n) => n.id !== selectedNode?.id)?.id ?? '';
+    const other = workflowNodesRef.current.find((n) => n.id !== selectedNode?.id)?.id ?? '';
     setEdgeTarget(other);
-  }, [selectedNode?.id, blockMeta, workflow.nodes]);
+  }, [selectedNode?.id, blockMeta]);
 
   const nodeIssues = validationIssues.filter((iss) => iss.nodeId === selectedNode?.id);
 

@@ -40,6 +40,7 @@ var (
 	ErrCredentialNotFound = errors.New("credential not found")
 	ErrInvalidRef         = errors.New("invalid vault reference handle")
 	ErrInvalidSecret      = errors.New("invalid secret payload")
+	ErrInvalidBackup      = errors.New("invalid encrypted backup payload")
 )
 
 var (
@@ -761,7 +762,7 @@ type backupEnvelope struct {
 // ExportEncryptedBackup exports all credentials into a passphrase-protected RHK1 envelope.
 func (v *Vault) ExportEncryptedBackup(ctx context.Context, passphrase string) ([]byte, error) {
 	if strings.TrimSpace(passphrase) == "" {
-		return nil, errors.New("backup passphrase cannot be empty")
+		return nil, fmt.Errorf("%w: backup passphrase cannot be empty", ErrInvalidBackup)
 	}
 
 	env := backupEnvelope{
@@ -835,7 +836,7 @@ func (v *Vault) ImportEncryptedBackup(ctx context.Context, blob []byte, passphra
 
 	var env backupEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return 0, fmt.Errorf("decode backup json: %w", err)
+		return 0, fmt.Errorf("%w: decode backup json: %v", ErrInvalidBackup, err)
 	}
 	count := 0
 	for _, it := range env.Items {
@@ -860,7 +861,7 @@ func (v *Vault) ExportEncryptedBackupBase64(ctx context.Context, passphrase stri
 func (v *Vault) ImportEncryptedBackupBase64(ctx context.Context, b64 string, passphrase string) (int, error) {
 	blob, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
 	if err != nil {
-		return 0, fmt.Errorf("decode backup base64: %w", err)
+		return 0, fmt.Errorf("%w: decode backup base64: %v", ErrInvalidBackup, err)
 	}
 	return v.ImportEncryptedBackup(ctx, blob, passphrase)
 }

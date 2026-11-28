@@ -11,10 +11,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"routehelm/internal/ssh"
 )
@@ -201,11 +203,81 @@ func (actionLinuxInitBlock) Meta() BlockMeta {
 		},
 	}
 }
-func (actionLinuxInitBlock) Validate(_ map[string]any) error { return nil }
+var rePortToken = regexp.MustCompile(`^(\d{1,5})(?::(\d{1,5}))?(?:/(?:tcp|udp))?$`)
+
+func validateAllowPorts(raw string) ([]string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, fmt.Errorf("allowPorts cannot be empty")
+	}
+	if strings.ContainsAny(s, ";|&$`\r\n\x00'\"\\<>()") {
+		return nil, fmt.Errorf("invalid characters in allowPorts %q", raw)
+	}
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		tok := strings.TrimSpace(p)
+		m := rePortToken.FindStringSubmatch(tok)
+		if m == nil {
+			return nil, fmt.Errorf("invalid port specification %q in allowPorts", tok)
+		}
+		p1, err := strconv.Atoi(m[1])
+		if err != nil || p1 < 1 || p1 > 65535 {
+			return nil, fmt.Errorf("port %q out of range [1..65535]", m[1])
+		}
+		if m[2] != "" {
+			p2, err := strconv.Atoi(m[2])
+			if err != nil || p2 < 1 || p2 > 65535 || p2 < p1 {
+				return nil, fmt.Errorf("invalid port range %q", tok)
+			}
+		}
+		out = append(out, tok)
+	}
+	return out, nil
+}
+
+func validateConfigPath(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "", fmt.Errorf("configPath cannot be empty")
+	}
+	if strings.ContainsAny(p, ";|&$`\r\n\x00'\"\\<>()") {
+		return "", fmt.Errorf("unsafe characters in configPath %q", raw)
+	}
+	return p, nil
+}
+
+func posixShellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
+}
+
+func (actionLinuxInitBlock) Validate(params map[string]any) error {
+	if !boolParam(params, "enableFirewall", true) {
+		return nil
+	}
+	raw := strParam(params, "allowPorts", "22,443")
+	if strings.Contains(raw, "{{") {
+		return nil
+	}
+	_, err := validateAllowPorts(raw)
+	return err
+}
 func (actionLinuxInitBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeDeps) (StepOutput, error) {
-	enableBBR := boolParam(ec.Params, "enableBbr", true)
-	enableFW := boolParam(ec.Params, "enableFirewall", true)
-	allowPorts := strParam(ec.Params, "allowPorts", "22,443")
+	interp, err := deps.InterpolateParams(ec.Params, ec.Vars)
+	if err != nil {
+		return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: true}, err
+	}
+	enableBBR := boolParam(interp, "enableBbr", true)
+	enableFW := boolParam(interp, "enableFirewall", true)
+	allowPorts := strParam(interp, "allowPorts", "22,443")
+	var validatedPorts []string
+	if enableFW {
+		var err error
+		validatedPorts, err = validateAllowPorts(allowPorts)
+		if err != nil {
+			return StepOutput{Status: "error", OutPort: "error", Error: err.Error(), ZeroWrite: true}, err
+		}
+	}
 
 	virt := "kvm"
 	osName := "Debian"
@@ -270,9 +342,9 @@ func (actionLinuxInitBlock) Execute(ctx context.Context, ec ExecContext, deps Ru
 	}
 
 	if enableFW {
-		fwCmd := fmt.Sprintf("%sufw allow %s", prefix, strings.ReplaceAll(allowPorts, ",", " "))
+		fwCmd := fmt.Sprintf("%sufw allow %s", prefix, strings.Join(validatedPorts, " "))
 		if isAlpine {
-			fwCmd = fmt.Sprintf("%siptables -A INPUT -p tcp -m multiport --dports %s -j ACCEPT", prefix, allowPorts)
+			fwCmd = fmt.Sprintf("%siptables -A INPUT -p tcp -m multiport --dports %s -j ACCEPT", prefix, strings.Join(validatedPorts, ","))
 		}
 		fwRes, fwErr := deps.SSH().ExecCommand(ctx, ec.Host.ID, fwCmd, ssh.ExecOptions{Timeout: 15 * time.Second, Mutating: true})
 		if fwErr != nil || fwRes.ExitCode != 0 {
@@ -325,12 +397,66 @@ func (actionProbeDeployBlock) Meta() BlockMeta {
 		},
 	}
 }
-func (actionProbeDeployBlock) Validate(_ map[string]any) error { return nil }
+func validateProbeEndpoint(raw string) (string, error) {
+	ep := strings.TrimSpace(raw)
+	if ep == "" {
+		return "", fmt.Errorf("probe endpoint cannot be empty")
+	}
+	for _, r := range ep {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return "", fmt.Errorf("invalid whitespace or control character in probe endpoint %q", raw)
+		}
+	}
+	if strings.ContainsAny(ep, ";|&$`'\"\\<>()") {
+		return "", fmt.Errorf("unsafe shell characters in probe endpoint %q", raw)
+	}
+	u, err := url.Parse(ep)
+	if err != nil {
+		return "", fmt.Errorf("invalid probe endpoint URL %q: %w", raw, err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || u.Host == "" || u.Hostname() == "" {
+		return "", fmt.Errorf("probe endpoint %q must be a valid http:// or https:// URL", raw)
+	}
+	return ep, nil
+}
+
+func validateProbeToken(raw string) error {
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("probe token contains invalid control characters")
+		}
+	}
+	return nil
+}
+
+func (actionProbeDeployBlock) Validate(params map[string]any) error {
+	endpoint := strParam(params, "endpoint", "https://probe.example.internal")
+	if !strings.Contains(endpoint, "{{") {
+		if _, err := validateProbeEndpoint(endpoint); err != nil {
+			return err
+		}
+	}
+	token := strParam(params, "token", "")
+	if token != "" && !strings.Contains(token, "{{") {
+		if err := validateProbeToken(token); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 func (actionProbeDeployBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeDeps) (StepOutput, error) {
-	driver := strings.ToLower(strParam(ec.Params, "driver", "komari"))
-	endpoint := strParam(ec.Params, "endpoint", "https://probe.example.internal")
-	secretRef := strParam(ec.Params, "secretRef", "")
-	token := strParam(ec.Params, "token", "")
+	interp, err := deps.InterpolateParams(ec.Params, ec.Vars)
+	if err != nil {
+		return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: true}, err
+	}
+	driver := strings.ToLower(strParam(interp, "driver", "komari"))
+	endpoint, err := validateProbeEndpoint(strParam(interp, "endpoint", "https://probe.example.internal"))
+	if err != nil {
+		return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: true}, err
+	}
+	secretRef := strParam(interp, "secretRef", "")
+	token := strParam(interp, "token", "")
 	if token == "" && secretRef != "" && deps.Vault() != nil {
 		if payload, _, err := deps.Vault().Resolve(ctx, secretRef); err == nil && payload.Secret != "" {
 			token = payload.Secret
@@ -338,6 +464,9 @@ func (actionProbeDeployBlock) Execute(ctx context.Context, ec ExecContext, deps 
 	}
 	if token == "" {
 		token = "probe-token"
+	}
+	if err := validateProbeToken(token); err != nil {
+		return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: true}, err
 	}
 
 	// Detect Alpine/OpenRC vs systemd per komari-probe / cfsm-probe SOPs
@@ -358,7 +487,7 @@ func (actionProbeDeployBlock) Execute(ctx context.Context, ec ExecContext, deps 
 			fetchTool = "wget -4 -qO-"
 		}
 		installCmd = fmt.Sprintf("CFSM_SECRET=%s %s https://raw.githubusercontent.com/huilang-me/cfsm-agent/main/install.sh | sh -s -- install -secret=%s -url=%s -name=%s",
-			token, fetchTool, token, endpoint, ec.Host.Name)
+			posixShellQuote(token), fetchTool, posixShellQuote(token), posixShellQuote(endpoint), posixShellQuote(ec.Host.Name))
 		if hasSystemctl {
 			verifyCmd = "systemctl is-active cfsm-agent"
 		} else {
@@ -367,10 +496,10 @@ func (actionProbeDeployBlock) Execute(ctx context.Context, ec ExecContext, deps 
 	} else {
 		// komari-probe SOP: mandatory --disable-web-ssh
 		if !hasSystemctl {
-			installCmd = fmt.Sprintf("rc_ulimit='-n 65535' komari-agent -e %s -t %s --disable-web-ssh", endpoint, token)
+			installCmd = fmt.Sprintf("rc_ulimit='-n 65535' komari-agent -e %s -t %s --disable-web-ssh", posixShellQuote(endpoint), posixShellQuote(token))
 			verifyCmd = "rc-service komari-agent status"
 		} else {
-			installCmd = fmt.Sprintf("komari-agent -e %s -t %s --disable-web-ssh", endpoint, token)
+			installCmd = fmt.Sprintf("komari-agent -e %s -t %s --disable-web-ssh", posixShellQuote(endpoint), posixShellQuote(token))
 			verifyCmd = "systemctl is-active komari-agent"
 		}
 	}
@@ -445,12 +574,26 @@ func (actionProtocolDeployBlock) Meta() BlockMeta {
 		},
 	}
 }
-func (actionProtocolDeployBlock) Validate(_ map[string]any) error { return nil }
+func (actionProtocolDeployBlock) Validate(params map[string]any) error {
+	raw := strParam(params, "configPath", "/etc/sing-box/config.json")
+	if strings.Contains(raw, "{{") {
+		return nil
+	}
+	_, err := validateConfigPath(raw)
+	return err
+}
 func (actionProtocolDeployBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeDeps) (StepOutput, error) {
-	mode := strParam(ec.Params, "mode", "direct")
-	listenPort := intParam(ec.Params, "listenPort", 443)
-	configPath := strParam(ec.Params, "configPath", "/etc/sing-box/config.json")
-	rawConfig := strings.TrimSpace(strParam(ec.Params, "configJson", ""))
+	interp, err := deps.InterpolateParams(ec.Params, ec.Vars)
+	if err != nil {
+		return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: true}, err
+	}
+	mode := strParam(interp, "mode", "direct")
+	listenPort := intParam(interp, "listenPort", 443)
+	configPath, err := validateConfigPath(strParam(interp, "configPath", "/etc/sing-box/config.json"))
+	if err != nil {
+		return StepOutput{Status: "error", OutPort: "error", Error: err.Error(), ZeroWrite: true}, err
+	}
+	rawConfig := strings.TrimSpace(strParam(interp, "configJson", ""))
 
 	// Resolve port range from HostRecord or upstream HostFacts
 	portRange := strings.TrimSpace(ec.Host.PortRange)
@@ -498,7 +641,7 @@ func (actionProtocolDeployBlock) Execute(ctx context.Context, ec ExecContext, de
 	}
 
 	// Run sing-box check before restart
-	checkRes, checkErr := deps.SSH().ExecCommand(ctx, ec.Host.ID, fmt.Sprintf(`sing-box check -c "%s"`, configPath), ssh.ExecOptions{
+	checkRes, checkErr := deps.SSH().ExecCommand(ctx, ec.Host.ID, "sing-box check -c "+posixShellQuote(configPath), ssh.ExecOptions{
 		Timeout:  15 * time.Second,
 		Mutating: false,
 	})
@@ -652,9 +795,13 @@ func (actionE2EVerifyBlock) Meta() BlockMeta {
 }
 func (actionE2EVerifyBlock) Validate(_ map[string]any) error { return nil }
 func (actionE2EVerifyBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeDeps) (StepOutput, error) {
-	configPath := strParam(ec.Params, "configPath", "/etc/sing-box/config.json")
+	interp, err := deps.InterpolateParams(ec.Params, ec.Vars)
+	if err != nil {
+		return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: true}, err
+	}
+	configPath := strParam(interp, "configPath", "/etc/sing-box/config.json")
 	prevPath := configPath + ".prev"
-	e2eURL := strings.TrimSpace(strParam(ec.Params, "e2eUrl", ""))
+	e2eURL := strings.TrimSpace(strParam(interp, "e2eUrl", ""))
 
 	failReason := ""
 	ssRes, ssErr := deps.SSH().ExecCommand(ctx, ec.Host.ID, "ss -tulnp", ssh.ExecOptions{Timeout: 10 * time.Second, Mutating: false})
@@ -745,13 +892,17 @@ func (actionNotifyExportBlock) Meta() BlockMeta {
 }
 func (actionNotifyExportBlock) Validate(_ map[string]any) error { return nil }
 func (actionNotifyExportBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeDeps) (StepOutput, error) {
-	clientType := strings.ToLower(strParam(ec.Params, "targetClient", "desktop"))
-	publishMode := strParam(ec.Params, "publishMode", "local_http")
-	remotePath := strings.TrimSpace(strParam(ec.Params, "remotePath", ""))
-	publishURL := strings.TrimSpace(strParam(ec.Params, "publishUrl", ""))
-	r2Endpoint := strings.TrimSpace(strParam(ec.Params, "r2Endpoint", ""))
-	r2SecretRef := strings.TrimSpace(strParam(ec.Params, "r2SecretRef", ""))
-	msg := strParam(ec.Params, "message", fmt.Sprintf("Workflow %s completed on %s", ec.WorkflowName, ec.Host.Name))
+	interp, err := deps.InterpolateParams(ec.Params, ec.Vars)
+	if err != nil {
+		return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: true}, err
+	}
+	clientType := strings.ToLower(strParam(interp, "targetClient", "desktop"))
+	publishMode := strParam(interp, "publishMode", "local_http")
+	remotePath := strings.TrimSpace(strParam(interp, "remotePath", ""))
+	publishURL := strings.TrimSpace(strParam(interp, "publishUrl", ""))
+	r2Endpoint := strings.TrimSpace(strParam(interp, "r2Endpoint", ""))
+	r2SecretRef := strings.TrimSpace(strParam(interp, "r2SecretRef", ""))
+	msg := strParam(interp, "message", fmt.Sprintf("Workflow %s completed on %s", ec.WorkflowName, ec.Host.Name))
 
 	// Build subscription artifact honoring singbox-shunt-webshare Desktop vs Mobile rule
 	ruleSets := make([]string, 0, 12)

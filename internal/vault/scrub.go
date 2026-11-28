@@ -11,14 +11,15 @@ import (
 const RedactedPlaceholder = "[REDACTED_SECRET]"
 
 var (
-	reVaultHandle = regexp.MustCompile(`vault://(?:ssh|providers|scripts|generic)/[a-zA-Z0-9._-]+`)
-	reLegacyCred  = regexp.MustCompile(`cred_[a-z]+_[a-f0-9]+`)
-	rePEMBlock    = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
-	reURLCreds    = regexp.MustCompile(`((?:https?|socks5h?|ssh)://)([^:/\s@]+):([^\s/]+)@((?:\[[0-9a-fA-F:]+\]|[^\s/@?#:]+)(?::\d+)?)`)
-	reBearerAuth  = regexp.MustCompile(`(?i)(Authorization\s*:\s*Bearer\s+|Bearer\s+)([A-Za-z0-9._~+/=-]{8,})`)
-	reKnownTokens = regexp.MustCompile(`\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{16,}|AIza[0-9A-Za-z_-]{16,}|cfat_[A-Za-z0-9_-]{12,}|xoxb-[A-Za-z0-9-]{12,}|km_(?:live|test)_[A-Za-z0-9_-]{4,})\b`)
-	reKVSecret    = regexp.MustCompile(`(?i)\b([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|api[_-]?key|token|passphrase))\b(\s*[:=]\s*|\s+is\s+)(?:"([^"]+)"|'([^']+)'|([^\s,;'"` + "`" + `]+))`)
-	reCJKPassword = regexp.MustCompile(`(密码|口令|密钥|令牌)(?:为|是|[:：=]\s*)([^\s，。,；;]+)`)
+	reVaultHandle  = regexp.MustCompile(`vault://(?:ssh|providers|scripts|generic)/[a-zA-Z0-9._-]+`)
+	reLegacyCred   = regexp.MustCompile(`cred_[a-z]+_[a-f0-9]+`)
+	rePEMBlock     = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	reTruncatedPEM = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*`)
+	reURLCreds     = regexp.MustCompile(`((?:https?|socks5h?|ssh)://)([^:/\s@]+):([^\s/]+)@((?:\[[0-9a-fA-F:]+\]|[^\s/@?#:]+)(?::\d+)?)`)
+	reBearerAuth   = regexp.MustCompile(`(?i)(Authorization\s*:\s*Bearer\s+|Bearer\s+)([A-Za-z0-9._~+/=-]{8,})`)
+	reKnownTokens  = regexp.MustCompile(`\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{16,}|AIza[0-9A-Za-z_-]{16,}|cfat_[A-Za-z0-9_-]{12,}|xoxb-[A-Za-z0-9-]{12,}|km_(?:live|test)_[A-Za-z0-9_-]{4,})\b`)
+	reKVSecret     = regexp.MustCompile(`(?i)(?:(["'])([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|secret[_-]?key|authorization|token|passphrase))["']|\b([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|secret[_-]?key|authorization|token|passphrase))\b)(\s*[:=]\s*|\s+is\s+)(?:"([^"]+)"|'([^']+)'|([^\s,;'"` + "`" + `]+))`)
+	reCJKPassword  = regexp.MustCompile(`(密码|口令|密钥|令牌)(?:为|是|[:：=]\s*)([^\s，。,；;]+)`)
 )
 
 // ScrubText removes all registered plaintext secrets, extra secrets, and common secret patterns
@@ -72,27 +73,38 @@ func (v *Vault) ScrubText(text string, extra ...string) string {
 	}
 
 	masked = rePEMBlock.ReplaceAllString(masked, RedactedPlaceholder)
+	masked = reTruncatedPEM.ReplaceAllString(masked, RedactedPlaceholder)
 	masked = reURLCreds.ReplaceAllString(masked, "${1}${2}:"+RedactedPlaceholder+"@${4}")
 	masked = reBearerAuth.ReplaceAllString(masked, "${1}"+RedactedPlaceholder)
 	masked = reKnownTokens.ReplaceAllString(masked, RedactedPlaceholder)
 
 	masked = reKVSecret.ReplaceAllStringFunc(masked, func(full string) string {
 		m := reKVSecret.FindStringSubmatch(full)
-		if len(m) < 6 {
+		if len(m) < 8 {
 			return full
 		}
-		key, sep := m[1], m[2]
-		val := m[3]
-		if val == "" {
-			val = m[4]
+		keyQuote, quotedKey, unquotedKey, sep := m[1], m[2], m[3], m[4]
+		keyPart := unquotedKey
+		if quotedKey != "" {
+			keyPart = keyQuote + quotedKey + keyQuote
 		}
-		if val == "" {
-			val = m[5]
+		val := m[5]
+		valQuote := ""
+		if val != "" {
+			valQuote = `"`
+		} else if m[6] != "" {
+			val = m[6]
+			valQuote = `'`
+		} else {
+			val = m[7]
 		}
 		if strings.HasPrefix(val, "\x00RHV") || strings.HasPrefix(val, "[REDACTED") {
 			return full
 		}
-		return key + sep + RedactedPlaceholder
+		if keyQuote != "" && valQuote != "" {
+			return keyPart + sep + valQuote + RedactedPlaceholder + valQuote
+		}
+		return keyPart + sep + RedactedPlaceholder
 	})
 
 	masked = reCJKPassword.ReplaceAllStringFunc(masked, func(full string) string {
@@ -241,7 +253,11 @@ func extractStringValue(rv reflect.Value) (string, bool) {
 func isSensitiveFieldName(key string) bool {
 	lower := strings.ToLower(strings.TrimSpace(key))
 	switch lower {
-	case "secret", "password", "passphrase", "apikey", "api_key", "token", "privatekey", "private_key":
+	case "secret", "password", "passwd", "pwd", "passphrase",
+		"apikey", "api_key", "api-key", "x-api-key", "x_api_key",
+		"accesskey", "access_key", "access-key",
+		"secretkey", "secret_key", "secret-key",
+		"authorization", "token", "privatekey", "private_key", "private-key":
 		return true
 	default:
 		return false

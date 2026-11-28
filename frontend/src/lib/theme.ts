@@ -123,27 +123,91 @@ export function applyThemeState(appearance: AppearanceSettings): void {
   }
 }
 
-export function sanitizeThemeSlice(settings: Settings): ThemeSlice {
-  const safeOverrides: Record<string, string> = {};
-  if (settings.appearance.overrides) {
-    for (const [k, v] of Object.entries(settings.appearance.overrides)) {
-      if (k.startsWith('--rh-') && !v.includes('vault://')) {
-        safeOverrides[k] = v;
-      }
+const CSS_COLOR_RE =
+  /^(#[0-9a-fA-F]{3,8}|rgba?\(\s*\d+\s*,\s*\d+\s*,\s*\d+(?:\s*,\s*[\d.]+\s*)?\))$/;
+
+function hasUnsafeThemeText(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  if (lower.includes('vault://') || lower.includes('url(')) {
+    return true;
+  }
+  if (
+    /(?:^|[\s"'=])[a-z]:[\\/]/i.test(trimmed) ||
+    /\\\\[a-zA-Z0-9_.-]+\\/.test(trimmed) ||
+    /(?:^|[\s"'=])\/(?:Users|home)\/[^\s/]+/i.test(trimmed) ||
+    trimmed.startsWith('~/')
+  ) {
+    return true;
+  }
+  if (/sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{12,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
+function sanitizeOverridesMap(
+  rawOverrides: Record<string, unknown> | undefined,
+  strippedKeys?: string[],
+): Record<string, string> {
+  const safe: Record<string, string> = {};
+  if (!rawOverrides || typeof rawOverrides !== 'object') return safe;
+  for (const [k, v] of Object.entries(rawOverrides)) {
+    const strVal = typeof v === 'string' ? v.trim() : '';
+    if (
+      k.startsWith('--rh-') &&
+      strVal !== '' &&
+      CSS_COLOR_RE.test(strVal) &&
+      !hasUnsafeThemeText(strVal)
+    ) {
+      safe[k] = strVal;
+    } else {
+      strippedKeys?.push(`appearance.overrides.${k}`);
     }
   }
+  return safe;
+}
+
+function sanitizeTerminalPalette(
+  rawPalette: unknown,
+  strippedKeys?: string[],
+): Settings['terminal']['palette'] {
+  const fallback = defaultSettings().terminal.palette;
+  if (!rawPalette || typeof rawPalette !== 'object') return { ...fallback };
+  const src = rawPalette as Record<string, unknown>;
+  const out = { ...fallback };
+  for (const key of ['background', 'foreground', 'cursor', 'selectionBackground'] as const) {
+    const rawVal = typeof src[key] === 'string' ? src[key].trim() : '';
+    if (rawVal !== '' && CSS_COLOR_RE.test(rawVal) && !hasUnsafeThemeText(rawVal)) {
+      out[key] = rawVal;
+    } else if (key in src) {
+      strippedKeys?.push(`terminalPalette.${key}`);
+    }
+  }
+  return out;
+}
+
+export function sanitizeThemeSlice(settings: Settings): ThemeSlice {
+  const safeOverrides = sanitizeOverridesMap(settings.appearance.overrides);
+  const mode = settings.appearance.mode;
+  const fallbackTheme = mode === 'dark' ? 'obsidian-charcoal-v2' : 'routehelm-daylight';
+  const safeTheme =
+    settings.appearance.theme && !hasUnsafeThemeText(settings.appearance.theme)
+      ? settings.appearance.theme
+      : fallbackTheme;
   return {
     schemaVersion: 2,
-    name: settings.appearance.theme,
-    mode: settings.appearance.mode,
+    name: safeTheme,
+    mode,
     appearance: {
-      mode: settings.appearance.mode,
-      theme: settings.appearance.theme,
+      mode,
+      theme: safeTheme,
       density: settings.appearance.density,
       radius: settings.appearance.radius,
       ...(Object.keys(safeOverrides).length > 0 ? { overrides: safeOverrides } : {}),
     },
-    terminalPalette: { ...settings.terminal.palette },
+    terminalPalette: sanitizeTerminalPalette(settings.terminal.palette),
   };
 }
 
@@ -185,6 +249,7 @@ export function adaptLegacyTheme(rawInput: string | Record<string, unknown>): Th
     typeof rawInput === 'string' ? (JSON.parse(rawInput) as Record<string, unknown>) : { ...rawInput };
 
   if (parsed.schemaVersion === 1) {
+    const strippedKeys: string[] = [];
     const colors = (parsed.colors ?? {}) as Record<string, unknown>;
     const overrides: Record<string, string> = {};
     const map: Record<string, string> = {
@@ -204,7 +269,12 @@ export function adaptLegacyTheme(rawInput: string | Record<string, unknown>): Th
     for (const [src, dst] of Object.entries(map)) {
       const val = colors[src];
       if (typeof val === 'string') {
-        overrides[dst] = val;
+        const trimmed = val.trim();
+        if (CSS_COLOR_RE.test(trimmed) && !hasUnsafeThemeText(trimmed)) {
+          overrides[dst] = trimmed;
+        } else {
+          strippedKeys.push(`colors.${src}`);
+        }
       }
     }
     const mode = parsed.mode === 'dark' ? 'dark' : 'light';
@@ -223,7 +293,11 @@ export function adaptLegacyTheme(rawInput: string | Record<string, unknown>): Th
       },
       terminalPalette: defaultSettings().terminal.palette,
     };
-    return { slice, audit: auditThemeWcag(slice.appearance) };
+    return {
+      slice,
+      ...(strippedKeys.length > 0 ? { strippedKeys } : {}),
+      audit: auditThemeWcag(slice.appearance),
+    };
   }
 
   const strippedKeys: string[] = [];
@@ -255,6 +329,11 @@ export function adaptLegacyTheme(rawInput: string | Record<string, unknown>): Th
   validateSafeThemeText('name', name);
   validateSafeThemeText('author', author);
   validateSafeThemeText('appearance.theme', theme);
+  const safeOverrides = sanitizeOverridesMap(
+    typedApp.overrides as Record<string, unknown> | undefined,
+    strippedKeys,
+  );
+  const safePalette = sanitizeTerminalPalette(parsed.terminalPalette, strippedKeys);
   const slice: ThemeSlice = {
     schemaVersion: 2,
     name,
@@ -268,10 +347,9 @@ export function adaptLegacyTheme(rawInput: string | Record<string, unknown>): Th
           ? typedApp.density
           : 'balanced',
       radius: typedApp.radius === 6 || typedApp.radius === 12 ? typedApp.radius : 8,
-      overrides: typedApp.overrides,
+      ...(Object.keys(safeOverrides).length > 0 ? { overrides: safeOverrides } : {}),
     },
-    terminalPalette:
-      (parsed.terminalPalette as ThemeSlice['terminalPalette']) ?? defaultSettings().terminal.palette,
+    terminalPalette: safePalette,
   };
   return {
     slice,

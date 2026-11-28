@@ -225,6 +225,18 @@ func TestWorkflowServiceHTTPBridgeCanQuitAndPalette(t *testing.T) {
 	}
 
 	// 6. Verify SearchCommandPalette honors ui.locale (en-US has zero CJK; zh-CN has Chinese titles)
+	// and exposes locale:set:en-US / locale:set:zh-CN in both locales.
+	zhEnItems := deps.Shell.SearchCommandPalette("en-US")
+	foundEnInZh := false
+	for _, it := range zhEnItems {
+		if it.Action == "locale:set:en-US" {
+			foundEnInZh = true
+			break
+		}
+	}
+	if !foundEnInZh {
+		t.Fatalf("expected locale:set:en-US in zh-CN SearchCommandPalette(\"en-US\"), got %+v", zhEnItems)
+	}
 	if _, err := deps.I18nSvc.SetUILocale("en-US"); err != nil {
 		t.Fatalf("SetUILocale en-US: %v", err)
 	}
@@ -236,6 +248,34 @@ func TestWorkflowServiceHTTPBridgeCanQuitAndPalette(t *testing.T) {
 		if containsCJK(it.Title) || containsCJK(it.Subtitle) {
 			t.Fatalf("en-US SearchCommandPalette leaked CJK text: %+v", it)
 		}
+	}
+	enLocaleItems := deps.Shell.SearchCommandPalette("en-US")
+	foundEnInEn := false
+	for _, it := range enLocaleItems {
+		if it.Action == "locale:set:en-US" {
+			foundEnInEn = true
+			break
+		}
+	}
+	if !foundEnInEn {
+		t.Fatalf("expected locale:set:en-US in en-US SearchCommandPalette(\"en-US\"), got %+v", enLocaleItems)
+	}
+	zhSwitchInEn := deps.Shell.SearchCommandPalette("zh-CN")
+	foundZhInEn := false
+	for _, it := range zhSwitchInEn {
+		if it.Action == "locale:set:zh-CN" {
+			foundZhInEn = true
+			if containsCJK(it.Title) || containsCJK(it.Subtitle) {
+				t.Fatalf("en-US zh-CN switch item leaked CJK: %+v", it)
+			}
+		}
+	}
+	if !foundZhInEn {
+		t.Fatalf("expected locale:set:zh-CN in en-US SearchCommandPalette(\"zh-CN\"), got %+v", zhSwitchInEn)
+	}
+	updInEn := deps.Shell.SearchCommandPalette("Update")
+	if len(updInEn) == 0 || updInEn[0].Action != "action:check-updates" {
+		t.Fatalf("expected action:check-updates first for Update query in en-US, got %+v", updInEn)
 	}
 	if _, err := deps.I18nSvc.SetUILocale("zh-CN"); err != nil {
 		t.Fatalf("SetUILocale zh-CN: %v", err)

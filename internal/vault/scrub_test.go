@@ -115,3 +115,53 @@ func TestScrubTextAndScrubAny(t *testing.T) {
 		t.Fatalf("expected map token redacted to %q, got %v", RedactedPlaceholder, scrubbedMap["token"])
 	}
 }
+
+func TestScrubText_JSONKeysSensitiveHeadersAndTruncatedPEM(t *testing.T) {
+	db := openTestDB(t)
+	v, err := OpenWithKey(db, testKey32())
+	if err != nil {
+		t.Fatalf("OpenWithKey: %v", err)
+	}
+
+	raw := `{"password":"RawJsonPass999","apiKey":"RawJsonApiKey888","x-api-key":"RawXApiKey777","access_key":"AKIA123456","secret_key":"SuperSecretKey99","vaultRef":"vault://ssh/keep-me"}
+Authorization: Bearer raw_bearer_token_abc123
+-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW`
+
+	out := v.ScrubText(raw)
+	for _, leak := range []string{
+		"RawJsonPass999",
+		"RawJsonApiKey888",
+		"RawXApiKey777",
+		"AKIA123456",
+		"SuperSecretKey99",
+		"raw_bearer_token_abc123",
+		"b3BlbnNzaC1rZXktdjEAAAAABG5vbmU",
+	} {
+		if strings.Contains(out, leak) {
+			t.Fatalf("ScrubText leaked %q in output:\n%s", leak, out)
+		}
+	}
+	if !strings.Contains(out, "vault://ssh/keep-me") {
+		t.Fatalf("expected vault:// handle preserved, got:\n%s", out)
+	}
+	if !strings.Contains(out, RedactedPlaceholder) {
+		t.Fatalf("expected %s placeholder in scrubbed text", RedactedPlaceholder)
+	}
+
+	scrubbedHeaders := v.ScrubAny(map[string]any{
+		"x-api-key":     "HdrKeySecret123",
+		"authorization": "Basic dXNlcjpwYXNz",
+		"access_key":    "AccessKeyVal123",
+		"secret_key":    "SecretKeyVal456",
+		"safeRef":       "vault://providers/oai-1",
+	}).(map[string]any)
+	for _, k := range []string{"x-api-key", "authorization", "access_key", "secret_key"} {
+		if scrubbedHeaders[k] != RedactedPlaceholder {
+			t.Fatalf("expected ScrubAny[%q] redacted, got %v", k, scrubbedHeaders[k])
+		}
+	}
+	if scrubbedHeaders["safeRef"] != "vault://providers/oai-1" {
+		t.Fatalf("expected vault ref preserved, got %v", scrubbedHeaders["safeRef"])
+	}
+}

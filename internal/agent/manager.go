@@ -315,6 +315,9 @@ func (m *Manager) DeleteSession(ctx context.Context, sessionID string) error {
 func (m *Manager) ForkSession(ctx context.Context, sessionID, messageID, newTitle string) (SessionDetail, error) {
 	rec, err := m.store.ForkChatSession(ctx, m.vault, sessionID, messageID, newTitle)
 	if err != nil {
+		if errors.Is(err, store.ErrSessionNotFound) {
+			return SessionDetail{}, fmt.Errorf("%w: %s", ErrSessionNotFound, sessionID)
+		}
 		return SessionDetail{}, err
 	}
 	m.emit("agent:session", map[string]any{"action": "forked", "session": sessionRecordToDTO(rec)})
@@ -324,6 +327,9 @@ func (m *Manager) ForkSession(ctx context.Context, sessionID, messageID, newTitl
 func (m *Manager) CompactSession(ctx context.Context, sessionID string) (SessionDetail, error) {
 	msgs, err := m.store.ListChatMessages(ctx, sessionID, false)
 	if err != nil {
+		if errors.Is(err, store.ErrSessionNotFound) {
+			return SessionDetail{}, fmt.Errorf("%w: %s", ErrSessionNotFound, sessionID)
+		}
 		return SessionDetail{}, err
 	}
 	var lines []string
@@ -335,6 +341,9 @@ func (m *Manager) CompactSession(ctx context.Context, sessionID string) (Session
 	}
 	summary := truncateRunes("Compacted conversation context:\n"+strings.Join(lines, "\n"), 1200)
 	if _, err := m.store.CompactChatSession(ctx, m.vault, sessionID, summary, 4); err != nil {
+		if errors.Is(err, store.ErrSessionNotFound) {
+			return SessionDetail{}, fmt.Errorf("%w: %s", ErrSessionNotFound, sessionID)
+		}
 		return SessionDetail{}, err
 	}
 	m.emit("agent:session", map[string]any{"action": "compacted", "sessionId": sessionID})

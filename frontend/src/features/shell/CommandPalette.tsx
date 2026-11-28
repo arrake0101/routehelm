@@ -42,9 +42,13 @@ export function CommandPalette({
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    void ShellApi.searchCommandPalette(query).then((res) => {
-      if (!cancelled) setItems(res);
-    });
+    void ShellApi.searchCommandPalette(query)
+      .then((res) => {
+        if (!cancelled) setItems(res);
+      })
+      .catch(() => {
+        if (!cancelled) setItems([]);
+      });
     return () => {
       cancelled = true;
     };

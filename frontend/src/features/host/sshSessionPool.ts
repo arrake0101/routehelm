@@ -7,6 +7,7 @@ export type PtyConnectionState = 'idle' | 'connecting' | 'connected' | 'disconne
 export interface HostTerminalEntry {
   hostId: string;
   sessionId: string;
+  connectToken: number;
   state: PtyConnectionState;
   error?: string;
   term: Terminal | null;
@@ -18,10 +19,25 @@ export interface HostTerminalEntry {
   lastSeq: number;
   lastCols: number;
   lastRows: number;
+  pendingInput: string;
+  inputDrainPromise: Promise<void> | null;
   listeners: Set<(state: PtyConnectionState, error?: string) => void>;
 }
 
 const pool = new Map<string, HostTerminalEntry>();
+const MAX_RETIRED_SESSION_IDS = 512;
+const retiredSessionIds = new Set<string>();
+
+function retireSessionId(sessionId: string): void {
+  if (!sessionId) return;
+  if (retiredSessionIds.size >= MAX_RETIRED_SESSION_IDS) {
+    const oldest = retiredSessionIds.values().next().value;
+    if (oldest !== undefined) {
+      retiredSessionIds.delete(oldest);
+    }
+  }
+  retiredSessionIds.add(sessionId);
+}
 
 function notifyEntry(entry: HostTerminalEntry) {
   for (const fn of entry.listeners) {
@@ -87,6 +103,7 @@ export function getOrCreateEntry(hostId: string): HostTerminalEntry {
     entry = {
       hostId,
       sessionId: '',
+      connectToken: 0,
       state: 'idle',
       term: null,
       fitAddon: null,
@@ -97,6 +114,8 @@ export function getOrCreateEntry(hostId: string): HostTerminalEntry {
       lastSeq: 0,
       lastCols: 0,
       lastRows: 0,
+      pendingInput: '',
+      inputDrainPromise: null,
       listeners: new Set(),
     };
     pool.set(hostId, entry);
@@ -142,6 +161,10 @@ export async function attachHostTerminal(
     (Boolean(opts.forceReconnect) && entry.state !== 'connecting' && entry.state !== 'connected');
 
   if (shouldConnect) {
+    const token = ++entry.connectToken;
+    if (entry.sessionId) {
+      retireSessionId(entry.sessionId);
+    }
     if (entry.ws) {
       try {
         entry.ws.close();
@@ -150,6 +173,9 @@ export async function attachHostTerminal(
       }
       entry.ws = null;
     }
+    entry.sessionId = '';
+    entry.pendingInput = '';
+    entry.inputDrainPromise = null;
     entry.lastSeq = 0;
     entry.state = 'connecting';
     entry.error = undefined;
@@ -157,6 +183,17 @@ export async function attachHostTerminal(
 
     try {
       const snap = await SshApi.openOrAttach(hostId, cols, rows);
+      if (pool.get(hostId) !== entry || entry.connectToken !== token) {
+        if (snap.sessionId && (pool.get(hostId) !== entry || entry.sessionId !== snap.sessionId)) {
+          retireSessionId(snap.sessionId);
+          void SshApi.closeSession(snap.sessionId).catch(() => {});
+        }
+        return () => {
+          if (opts.onState) {
+            entry.listeners.delete(opts.onState);
+          }
+        };
+      }
       entry.sessionId = snap.sessionId;
       entry.state = (snap.state as PtyConnectionState) || 'connected';
       entry.error = snap.error;
@@ -173,6 +210,7 @@ export async function attachHostTerminal(
         if (ws) {
           entry.ws = ws;
           ws.onmessage = (ev) => {
+            if (entry.ws !== ws) return;
             try {
               const chunk = JSON.parse(String(ev.data)) as SshStreamChunk;
               handleSshDataFromWsOrEvent(chunk, true);
@@ -187,8 +225,17 @@ export async function attachHostTerminal(
       }
       notifyEntry(entry);
     } catch (err) {
+      if (pool.get(hostId) !== entry || entry.connectToken !== token) {
+        return () => {
+          if (opts.onState) {
+            entry.listeners.delete(opts.onState);
+          }
+        };
+      }
       const msg = err instanceof Error ? err.message : String(err);
       entry.sessionId = '';
+      entry.pendingInput = '';
+      entry.inputDrainPromise = null;
       entry.state = /auth/i.test(msg) ? 'auth_failed' : 'disconnected';
       entry.error = msg;
       notifyEntry(entry);
@@ -217,7 +264,7 @@ export async function attachHostTerminal(
           if (entry.ws && entry.ws.readyState === WebSocket.OPEN) {
             entry.ws.send(JSON.stringify({ type: 'resize', cols: nextCols, rows: nextRows }));
           } else {
-            void SshApi.resize(entry.sessionId, nextCols, nextRows);
+            void SshApi.resize(entry.sessionId, nextCols, nextRows).catch(() => {});
           }
         }
       } catch {
@@ -241,10 +288,19 @@ export function handleSshChunk(chunk: SshStreamChunk): void {
 
 export function handleSshDataFromWsOrEvent(chunk: SshStreamChunk, fromWs = false): void {
   if (!chunk || !chunk.hostId) return;
-  const entry = getOrCreateEntry(chunk.hostId);
-  if (chunk.sessionId && !entry.sessionId && chunk.type === 'data') {
-    entry.sessionId = chunk.sessionId;
+  if (chunk.sessionId && retiredSessionIds.has(chunk.sessionId)) return;
+
+  const entry = pool.get(chunk.hostId);
+  if (!entry || !entry.sessionId) return;
+
+  if (chunk.sessionId) {
+    if (chunk.sessionId !== entry.sessionId) {
+      return;
+    }
+  } else if (!fromWs) {
+    return;
   }
+
   if (chunk.type === 'data' && chunk.data) {
     if (!fromWs && entry.ws && entry.ws.readyState === WebSocket.OPEN) {
       // WebSocket owns live stream when open; ignore duplicate SSE data
@@ -265,13 +321,19 @@ export function handleSshDataFromWsOrEvent(chunk: SshStreamChunk, fromWs = false
       appendTextToEntry(entry, chunk.data);
     }
   } else if (chunk.type === 'state' && chunk.state) {
+    if (!chunk.sessionId && entry.state === 'connected') {
+      return;
+    }
     const nextState = chunk.state as PtyConnectionState;
     const nextErr = chunk.error;
     const changed = entry.state !== nextState || entry.error !== nextErr;
     entry.state = nextState;
     entry.error = nextErr;
     if (nextState === 'disconnected' || nextState === 'auth_failed') {
+      retireSessionId(entry.sessionId);
       entry.sessionId = '';
+      entry.pendingInput = '';
+      entry.inputDrainPromise = null;
       if (entry.ws) {
         try {
           entry.ws.close();
@@ -290,6 +352,15 @@ export function handleSshDataFromWsOrEvent(chunk: SshStreamChunk, fromWs = false
 export function resetHostTerminal(hostId: string): void {
   const entry = pool.get(hostId);
   if (!entry) return;
+  entry.connectToken += 1;
+  if (entry.sessionId) {
+    retireSessionId(entry.sessionId);
+  }
+  entry.state = 'disconnected';
+  entry.sessionId = '';
+  entry.pendingInput = '';
+  entry.inputDrainPromise = null;
+  entry.listeners.clear();
   if (entry.ws) {
     try {
       entry.ws.close();
@@ -309,28 +380,100 @@ export function resetHostTerminal(hostId: string): void {
 }
 
 export function sendRawInput(hostId: string, data: string): void {
+  if (!data) return;
   const entry = pool.get(hostId);
-  if (!entry || !entry.sessionId) return;
-  if (entry.ws && entry.ws.readyState === WebSocket.OPEN) {
-    entry.ws.send(JSON.stringify({ type: 'input', data }));
-  } else {
-    void SshApi.sendInput(entry.sessionId, data);
+  if (!entry || !entry.sessionId || entry.state !== 'connected') return;
+
+  // Fast path only when WS is OPEN and no prior HTTP fallback drain is in flight.
+  if (entry.ws && entry.ws.readyState === WebSocket.OPEN && !entry.inputDrainPromise) {
+    try {
+      entry.ws.send(JSON.stringify({ type: 'input', data }));
+      return;
+    } catch {
+      if (entry.ws) {
+        try {
+          entry.ws.close();
+        } catch {
+          // ignore
+        }
+        entry.ws = null;
+      }
+    }
   }
+
+  entry.pendingInput += data;
+  if (entry.inputDrainPromise) return;
+
+  const targetSessionId = entry.sessionId;
+  let drainPromise: Promise<void> | null = null;
+  drainPromise = (async () => {
+    try {
+      while (entry.pendingInput.length > 0) {
+        if (entry.sessionId !== targetSessionId || entry.state !== 'connected') {
+          break;
+        }
+        const chunk = entry.pendingInput;
+        entry.pendingInput = '';
+        if (entry.ws && entry.ws.readyState === WebSocket.OPEN) {
+          try {
+            entry.ws.send(JSON.stringify({ type: 'input', data: chunk }));
+            continue;
+          } catch {
+            if (entry.ws) {
+              try {
+                entry.ws.close();
+              } catch {
+                // ignore
+              }
+              entry.ws = null;
+            }
+          }
+        }
+        await SshApi.sendInput(targetSessionId, chunk);
+      }
+    } catch {
+      // Swallow stale/disconnected sendInput rejections to prevent uncaught pageerror.
+    } finally {
+      if (entry.sessionId === targetSessionId) {
+        entry.pendingInput = '';
+      }
+      if (entry.inputDrainPromise === drainPromise) {
+        entry.inputDrainPromise = null;
+      }
+    }
+  })();
+  entry.inputDrainPromise = drainPromise;
 }
 
 export async function disconnectHostTerminal(hostId: string): Promise<void> {
   const entry = pool.get(hostId);
   if (!entry) return;
+  entry.connectToken += 1;
+  const sid = entry.sessionId;
+  if (sid) {
+    retireSessionId(sid);
+  }
+  entry.sessionId = '';
+  entry.pendingInput = '';
+  entry.inputDrainPromise = null;
+  entry.state = 'disconnected';
+  entry.error = undefined;
   if (entry.ws) {
-    entry.ws.close();
+    try {
+      entry.ws.close();
+    } catch {
+      // ignore
+    }
     entry.ws = null;
   }
-  if (entry.sessionId) {
-    await SshApi.closeSession(entry.sessionId);
-    entry.sessionId = '';
-  }
-  entry.state = 'disconnected';
   notifyEntry(entry);
+  if (sid) {
+    try {
+      await SshApi.closeSession(sid);
+    } catch {
+      // ignore stale close
+    }
+  }
 }
 
 export function getSelectionOrTail(hostId: string, maxLines = 30): { text: string; lineCount: number } {

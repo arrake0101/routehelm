@@ -165,3 +165,108 @@ func TestManagerRestoreFromFileAndConcurrentPersistRace(t *testing.T) {
 		t.Fatalf("concurrent config stress failed: %v", e)
 	}
 }
+
+func TestManagerToggleThemeAndLocaleConcurrentRace(t *testing.T) {
+	paths, err := ResolveHomePathsAt(t.TempDir())
+	if err != nil {
+		t.Fatalf("ResolveHomePathsAt: %v", err)
+	}
+	mgr, err := NewManager(paths.SettingsPath)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	// Sequential odd-parity check (3 toggles from light -> dark)
+	var lastRev uint64
+	for i := 0; i < 3; i++ {
+		s, rev, terr := mgr.ToggleThemeMode()
+		if terr != nil {
+			t.Fatalf("ToggleThemeMode %d: %v", i, terr)
+		}
+		if rev <= lastRev {
+			t.Fatalf("expected monotonic rev > %d, got %d", lastRev, rev)
+		}
+		lastRev = rev
+		wantMode := "dark"
+		if i%2 == 1 {
+			wantMode = "light"
+		}
+		if s.Appearance.Mode != wantMode {
+			t.Fatalf("toggle %d expected mode=%s, got %s", i, wantMode, s.Appearance.Mode)
+		}
+	}
+
+	// Concurrent theme toggles (even count = 20) + locale patches + GetWithRev
+	var wg sync.WaitGroup
+	errCh := make(chan error, 64)
+	for w := 0; w < 2; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var prev uint64
+			for i := 0; i < 10; i++ {
+				_, rev, terr := mgr.ToggleThemeMode()
+				if terr != nil {
+					errCh <- terr
+					return
+				}
+				if rev <= prev {
+					errCh <- fmt.Errorf("non-monotonic toggle rev: %d <= %d", rev, prev)
+					return
+				}
+				prev = rev
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 10; i++ {
+			loc := "en-US"
+			if i%2 == 1 {
+				loc = "zh-CN"
+			}
+			if _, perr := mgr.Patch(PatchRequest{
+				Caller: "user",
+				Ops:    []PatchOp{{Path: "ui.locale", Value: loc}},
+			}); perr != nil {
+				errCh <- perr
+				return
+			}
+		}
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		var prev uint64
+		for i := 0; i < 20; i++ {
+			_, rev := mgr.GetWithRev()
+			if rev < prev {
+				errCh <- fmt.Errorf("GetWithRev went backwards: %d < %d", rev, prev)
+				return
+			}
+			prev = rev
+		}
+	}()
+	wg.Wait()
+	close(errCh)
+	for e := range errCh {
+		t.Fatalf("concurrent ToggleThemeMode/Patch failed: %v", e)
+	}
+
+	// 20 concurrent toggles from dark must end back on dark (exact parity preserved, no lost updates!)
+	finalSettings, finalRev := mgr.GetWithRev()
+	if finalRev <= lastRev {
+		t.Fatalf("expected finalRev > %d, got %d", lastRev, finalRev)
+	}
+	if finalSettings.Appearance.Mode != "dark" {
+		t.Fatalf("expected exact even-toggle parity back to dark, got %s", finalSettings.Appearance.Mode)
+	}
+	raw, err := os.ReadFile(paths.SettingsPath)
+	if err != nil {
+		t.Fatalf("ReadFile settings.json: %v", err)
+	}
+	if _, err := ParseAndValidateJSON(raw); err != nil {
+		t.Fatalf("settings.json invalid after concurrent stress: %v", err)
+	}
+}

@@ -123,15 +123,23 @@ export function AgentSettingsTab({
   }, [catalog, catalogSearch]);
 
   const handleProbeMagpie = async () => {
-    const res = await AgentApi.probeMagpie();
-    setMagpie(res);
+    setProvError('');
+    try {
+      const res = await AgentApi.probeMagpie();
+      setMagpie(res);
+    } catch (e) {
+      setProvError(e instanceof Error ? e.message : String(e));
+    }
   };
 
   const handleSyncModelsDev = async () => {
     setSyncing(true);
+    setProvError('');
     try {
       const res = await AgentApi.syncModelsDev();
       setCatalog(res);
+    } catch (e) {
+      setProvError(e instanceof Error ? e.message : String(e));
     } finally {
       setSyncing(false);
     }
@@ -152,14 +160,19 @@ export function AgentSettingsTab({
 
     let secretRef = settings.agent.providers[id]?.secretRef || '';
     if (provApiKey.trim()) {
-      const meta = await VaultApi.create({
-        scope: 'providers',
-        label: `API Key: ${id}`,
-        kind: 'llm_api_key',
-        secret: provApiKey.trim(),
-      });
-      secretRef = meta.ref;
-      setProvApiKey('');
+      try {
+        const meta = await VaultApi.create({
+          scope: 'providers',
+          label: `API Key: ${id}`,
+          kind: 'llm_api_key',
+          secret: provApiKey.trim(),
+        });
+        secretRef = meta.ref;
+        setProvApiKey('');
+      } catch (e) {
+        setProvError(e instanceof Error ? e.message : String(e));
+        return;
+      }
     }
 
     const models = provModels

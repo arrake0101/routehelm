@@ -1,18 +1,38 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
-import { SettingsApi, UpdaterApi } from '@/lib/bridge';
+import { I18nApi, SettingsApi, ShellApi, UpdaterApi } from '@/lib/bridge';
+import { defaultSettings, type Settings } from '@/lib/settings-schema';
 
 describe('Desktop Shell Frame, Palette & Live Log Bar', () => {
   afterEach(async () => {
+    cleanup();
+    await new Promise((r) => setTimeout(r, 0));
     vi.restoreAllMocks();
+    const defaults = defaultSettings();
     const cur = await SettingsApi.get();
-    if (cur.ui.locale !== 'zh-CN') {
-      await SettingsApi.patch({
-        caller: 'user',
-        ops: [{ path: 'ui.locale', value: 'zh-CN' }],
-      });
+    const ops: Array<{ path: string; value: unknown }> = [];
+    if (
+      cur.appearance.mode !== defaults.appearance.mode ||
+      cur.appearance.theme !== defaults.appearance.theme ||
+      cur.appearance.density !== defaults.appearance.density ||
+      cur.appearance.radius !== defaults.appearance.radius ||
+      Object.keys(cur.appearance.overrides ?? {}).length > 0
+    ) {
+      ops.push({ path: 'appearance', value: defaults.appearance });
     }
+    if (
+      cur.ui.locale !== defaults.ui.locale ||
+      cur.ui.railExpanded !== defaults.ui.railExpanded ||
+      cur.ui.logBarExpanded !== defaults.ui.logBarExpanded
+    ) {
+      ops.push({ path: 'ui', value: defaults.ui });
+    }
+    if (ops.length > 0) {
+      await SettingsApi.patch({ caller: 'user', ops });
+    }
+    document.documentElement.lang = defaults.ui.locale;
+    document.documentElement.setAttribute('data-theme', defaults.appearance.mode);
   });
 
   it('toggles 52px/172px rail, opens Command Palette, expands Live Log Bar, and sets aria-labels', async () => {
@@ -134,5 +154,167 @@ describe('Desktop Shell Frame, Palette & Live Log Bar', () => {
     } finally {
       window.removeEventListener('keydown', windowKeydownSpy);
     }
+  });
+
+  it('switches UI locale via Ctrl+K Command Palette and syncs documentElement.lang', async () => {
+    render(<App />);
+    const localeBtn = await screen.findByRole('button', { name: 'Quick switch interface language' });
+    expect(localeBtn.textContent).toContain('zh-CN');
+    expect(document.documentElement.lang).toBe('zh-CN');
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const paletteInput = await screen.findByTestId('palette-input');
+    fireEvent.change(paletteInput, { target: { value: 'en-US' } });
+    const enResult = await within(screen.getByRole('dialog')).findByRole('button', {
+      name: /en-US|English/i,
+    });
+    fireEvent.click(enResult);
+
+    await waitFor(() => {
+      expect(localeBtn.textContent).toContain('en-US');
+      expect(document.documentElement.lang).toBe('en-US');
+    });
+
+    // Switch back to zh-CN via Ctrl+K
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const paletteInput2 = await screen.findByTestId('palette-input');
+    fireEvent.change(paletteInput2, { target: { value: 'zh-CN' } });
+    const zhResult = await within(screen.getByRole('dialog')).findByRole('button', {
+      name: /zh-CN|Chinese/i,
+    });
+    fireEvent.click(zhResult);
+
+    await waitFor(() => {
+      expect(localeBtn.textContent).toContain('zh-CN');
+      expect(document.documentElement.lang).toBe('zh-CN');
+    });
+  });
+
+  it('preserves final theme and alternating locale under rapid thrashing with out-of-order RPC latencies', async () => {
+    let state: Settings = defaultSettings();
+    let toggleCallIdx = 0;
+    let localeCallIdx = 0;
+    const localeArgs: string[] = [];
+    const pendingCalls = new Set<Promise<Settings>>();
+
+    vi.spyOn(SettingsApi, 'get').mockImplementation(async () => structuredClone(state));
+    vi.spyOn(ShellApi, 'toggleThemeMode').mockImplementation(() => {
+      const idx = toggleCallIdx++;
+      const delay = idx === 0 ? 45 : 5;
+      const p = (async () => {
+        await new Promise((r) => setTimeout(r, delay));
+        const nextMode = state.appearance.mode === 'dark' ? 'light' : 'dark';
+        state = {
+          ...state,
+          appearance: {
+            ...state.appearance,
+            mode: nextMode,
+            theme: nextMode === 'dark' ? 'obsidian-charcoal-v2' : 'routehelm-daylight',
+          },
+        };
+        return structuredClone(state);
+      })();
+      pendingCalls.add(p);
+      void p.finally(() => pendingCalls.delete(p));
+      return p;
+    });
+    vi.spyOn(I18nApi, 'setLocale').mockImplementation((loc: string) => {
+      localeArgs.push(loc);
+      const idx = localeCallIdx++;
+      const delay = idx === 0 ? 40 : 5;
+      const p = (async () => {
+        await new Promise((r) => setTimeout(r, delay));
+        state = { ...state, ui: { ...state.ui, locale: loc } };
+        return structuredClone(state);
+      })();
+      pendingCalls.add(p);
+      void p.finally(() => pendingCalls.delete(p));
+      return p;
+    });
+
+    try {
+      render(<App />);
+      const themeBtn = await screen.findByTestId('rail-theme');
+      const localeBtn = screen.getByRole('button', { name: 'Quick switch interface language' });
+      await waitFor(() => {
+        expect(document.documentElement.getAttribute('data-theme')).toBe('light');
+        expect(localeBtn.textContent).toContain('zh-CN');
+      });
+
+      for (let i = 0; i < 5; i++) {
+        fireEvent.click(themeBtn);
+        fireEvent.click(localeBtn);
+      }
+
+      await waitFor(
+        () => {
+          expect(toggleCallIdx).toBe(5);
+          expect(localeCallIdx).toBe(5);
+          expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+          expect(localeBtn.textContent).toContain('en-US');
+        },
+        { timeout: 5000 },
+      );
+      expect(localeArgs).toEqual(['en-US', 'zh-CN', 'en-US', 'zh-CN', 'en-US']);
+    } finally {
+      await Promise.allSettled(Array.from(pendingCalls));
+    }
+  });
+
+  it('guards boot hydration against overwriting early user rail, log bar, theme, and locale actions', async () => {
+    let resolveBootSettings!: (s: Settings) => void;
+    const deferredBoot = new Promise<Settings>((resolve) => {
+      resolveBootSettings = resolve;
+    });
+    vi.spyOn(SettingsApi, 'get').mockReturnValueOnce(deferredBoot);
+
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: /navigation rail/i }));
+    fireEvent.click(screen.getByTestId('logbar-toggle'));
+    fireEvent.click(screen.getByTestId('rail-theme'));
+    fireEvent.click(screen.getByRole('button', { name: 'Quick switch interface language' }));
+
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('nav-rail').className).toContain('is-expanded');
+        expect(screen.getByTestId('live-log-bar').className).toContain('is-expanded');
+        expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+        expect(screen.getByRole('button', { name: 'Quick switch interface language' }).textContent).toContain(
+          'en-US',
+        );
+      },
+      { timeout: 5000 },
+    );
+
+    // Now resolve the slow initial SettingsApi.get() with stale light / collapsed defaults
+    await act(async () => {
+      const stale = defaultSettings();
+      stale.ui.railExpanded = false;
+      stale.ui.logBarExpanded = false;
+      stale.ui.locale = 'zh-CN';
+      stale.appearance.mode = 'light';
+      resolveBootSettings(stale);
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('nav-rail').className).toContain('is-expanded');
+    expect(screen.getByTestId('live-log-bar').className).toContain('is-expanded');
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+    expect(screen.getByRole('button', { name: 'Quick switch interface language' }).textContent).toContain(
+      'en-US',
+    );
+  });
+
+  it('hydrates rail and log bar on fresh mount when user has not interacted', async () => {
+    const hydrated = defaultSettings();
+    hydrated.ui.railExpanded = true;
+    hydrated.ui.logBarExpanded = true;
+    vi.spyOn(SettingsApi, 'get').mockResolvedValueOnce(hydrated);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId('nav-rail').className).toContain('is-expanded');
+      expect(screen.getByTestId('live-log-bar').className).toContain('is-expanded');
+    });
   });
 });

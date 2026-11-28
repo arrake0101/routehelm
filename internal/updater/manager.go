@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -403,6 +405,31 @@ func (m *Manager) checkNow(ctx context.Context, allowAutoDownload bool) (StatusD
 	return m.GetStatus(), nil
 }
 
+func safeAssetFilename(assetURL string) string {
+	clean := strings.TrimSpace(assetURL)
+	if parsed, err := url.Parse(clean); err == nil && parsed.Path != "" {
+		clean = parsed.Path
+	} else {
+		if idx := strings.IndexAny(clean, "?#"); idx >= 0 {
+			clean = clean[:idx]
+		}
+	}
+	clean = strings.ReplaceAll(clean, "\\", "/")
+	base := path.Base(clean)
+	if base == "" || base == "." || base == "/" {
+		return "routehelm-update.bin"
+	}
+	if base == ".." || strings.Contains(base, "..") || strings.ContainsAny(base, "/\\:*?\"<>|\x00") {
+		return ""
+	}
+	for i := 0; i < len(base); i++ {
+		if base[i] < 0x20 || base[i] == 0x7f {
+			return ""
+		}
+	}
+	return base
+}
+
 func (m *Manager) failCheck(err error) (StatusDTO, error) {
 	m.mu.Lock()
 	m.status.State = "error"
@@ -472,12 +499,19 @@ func (m *Manager) StartDownload(ctx context.Context) (StatusDTO, error) {
 	}
 
 	assetURL := ResolveAssetURL(u, asset.URL)
-	stagingDir := filepath.Join(m.cfg.Paths.HomeDir, "updates", "staging", manifest.Version)
-	fileName := filepath.Base(assetURL)
-	if fileName == "" || fileName == "." || fileName == "/" {
-		fileName = "routehelm-update.bin"
+	stagingRoot := filepath.Clean(filepath.Join(m.cfg.Paths.HomeDir, "updates", "staging"))
+	stagingDir := filepath.Clean(filepath.Join(stagingRoot, manifest.Version))
+	if rel, rerr := filepath.Rel(stagingRoot, stagingDir); rerr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return m.failCheck(fmt.Errorf("%w: unsafe staging version %q", ErrInvalidManifest, manifest.Version))
 	}
-	stagedPath := filepath.Join(stagingDir, fileName)
+	fileName := safeAssetFilename(assetURL)
+	if fileName == "" {
+		return m.failCheck(fmt.Errorf("%w: unsafe asset filename in %q", ErrInvalidManifest, assetURL))
+	}
+	stagedPath := filepath.Clean(filepath.Join(stagingDir, fileName))
+	if rel, rerr := filepath.Rel(stagingRoot, stagedPath); rerr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return m.failCheck(fmt.Errorf("%w: staged path escapes staging root", ErrInvalidManifest))
+	}
 	partPath := stagedPath + ".part"
 
 	m.mu.Lock()

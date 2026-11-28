@@ -96,14 +96,23 @@ export function VaultTab({
 
   const handleCleanup = async () => {
     setErrorMsg('');
-    const removed = await VaultApi.cleanupOrphans();
-    setStatusMsg(`Cleaned ${removed.length} orphan credentials`);
-    onRefresh();
+    try {
+      const removed = await VaultApi.cleanupOrphans();
+      setStatusMsg(`Cleaned ${removed.length} orphan credentials`);
+      onRefresh();
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : String(e));
+    }
   };
 
   const handleLoadRefs = async (ref: string) => {
-    const list = await VaultApi.refs(ref);
-    setRefsByHandle((prev) => ({ ...prev, [ref]: list }));
+    setErrorMsg('');
+    try {
+      const list = await VaultApi.refs(ref);
+      setRefsByHandle((prev) => ({ ...prev, [ref]: list }));
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : String(e));
+    }
   };
 
   return (
@@ -140,9 +149,14 @@ export function VaultTab({
               variant="outline"
               aria-label={t('core.vault.importLegacy')}
               onClick={async () => {
-                const rep = await VaultApi.importLegacy('data');
-                setStatusMsg(`Imported ${rep.hostsImported} hosts (locked=${rep.credentialsLocked}, sanitizedHints=${rep.sanitizedHints})`);
-                onRefresh();
+                setErrorMsg('');
+                try {
+                  const rep = await VaultApi.importLegacy('data');
+                  setStatusMsg(`Imported ${rep.hostsImported} hosts (locked=${rep.credentialsLocked}, sanitizedHints=${rep.sanitizedHints})`);
+                  onRefresh();
+                } catch (e) {
+                  setErrorMsg(e instanceof Error ? e.message : String(e));
+                }
               }}
             >
               {t('core.vault.importLegacy')}

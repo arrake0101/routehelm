@@ -24,11 +24,45 @@ type Semver struct {
 	Prerelease []string
 }
 
+func isSemverIdentPart(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 func ParseSemver(raw string) (Semver, error) {
 	s := strings.TrimSpace(raw)
+	if s == "" {
+		return Semver{}, fmt.Errorf("%w: empty version", ErrInvalidManifest)
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c == 0x7f || c == '/' || c == '\\' {
+			return Semver{}, fmt.Errorf("%w: invalid character in version %q", ErrInvalidManifest, raw)
+		}
+	}
+	if strings.Contains(s, "..") {
+		return Semver{}, fmt.Errorf("%w: invalid '..' in version %q", ErrInvalidManifest, raw)
+	}
 	s = strings.TrimPrefix(strings.TrimPrefix(s, "v"), "V")
 	if idx := strings.IndexByte(s, '+'); idx >= 0 {
+		buildStr := s[idx+1:]
 		s = s[:idx]
+		if buildStr == "" {
+			return Semver{}, fmt.Errorf("%w: empty build metadata in %q", ErrInvalidManifest, raw)
+		}
+		for _, part := range strings.Split(buildStr, ".") {
+			if !isSemverIdentPart(part) {
+				return Semver{}, fmt.Errorf("%w: invalid build identifier %q in %q", ErrInvalidManifest, part, raw)
+			}
+		}
 	}
 	if s == "" {
 		return Semver{}, fmt.Errorf("%w: empty version", ErrInvalidManifest)
@@ -41,6 +75,11 @@ func ParseSemver(raw string) (Semver, error) {
 			return Semver{}, fmt.Errorf("%w: empty prerelease in %q", ErrInvalidManifest, raw)
 		}
 		pre = strings.Split(preStr, ".")
+		for _, part := range pre {
+			if !isSemverIdentPart(part) {
+				return Semver{}, fmt.Errorf("%w: invalid prerelease identifier %q in %q", ErrInvalidManifest, part, raw)
+			}
+		}
 	}
 	parts := strings.Split(s, ".")
 	if len(parts) != 3 {

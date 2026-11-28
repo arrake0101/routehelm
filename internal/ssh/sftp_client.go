@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/pkg/sftp"
+	gossh "golang.org/x/crypto/ssh"
 )
 
 const DefaultTextPreviewMaxBytes int64 = 512 * 1024
@@ -74,24 +75,24 @@ func CleanRemotePath(p string) (string, error) {
 	return cleaned, nil
 }
 
-func (m *Manager) openSFTP(ctx context.Context, hostID string) (*sftp.Client, error) {
+func (m *Manager) openSFTP(ctx context.Context, hostID string) (*sftp.Client, *gossh.Client, error) {
 	client, _, err := m.GetOrDialClient(ctx, hostID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	sc, err := sftp.NewClient(client, sftp.MaxConcurrentRequestsPerFile(64))
 	if err != nil {
-		m.CloseHostClient(hostID)
+		m.evictStaleClient(hostID, client, "stale sftp client")
 		client, _, err = m.GetOrDialClient(ctx, hostID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		sc, err = sftp.NewClient(client, sftp.MaxConcurrentRequestsPerFile(64))
 		if err != nil {
-			return nil, fmt.Errorf("open sftp subsystem: %s", m.scrub(err.Error()))
+			return nil, nil, m.wrapSFTPError(hostID, client, "open sftp subsystem", "", err)
 		}
 	}
-	return sc, nil
+	return sc, client, nil
 }
 
 func (m *Manager) ActiveSFTPTransfers() int {
@@ -103,7 +104,7 @@ func (m *Manager) ListDir(ctx context.Context, hostID, remoteDir string) ([]Remo
 	if err != nil {
 		return nil, err
 	}
-	sc, err := m.openSFTP(ctx, hostID)
+	sc, client, err := m.openSFTP(ctx, hostID)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +112,7 @@ func (m *Manager) ListDir(ctx context.Context, hostID, remoteDir string) ([]Remo
 
 	infos, err := sc.ReadDir(clean)
 	if err != nil {
-		return nil, fmt.Errorf("sftp readdir %s: %s", clean, m.scrub(err.Error()))
+		return nil, m.wrapSFTPError(hostID, client, "sftp readdir", clean, err)
 	}
 
 	out := make([]RemoteFileEntry, 0, len(infos))
@@ -143,7 +144,7 @@ func (m *Manager) Stat(ctx context.Context, hostID, remotePath string) (RemoteFi
 	if err != nil {
 		return RemoteFileEntry{}, err
 	}
-	sc, err := m.openSFTP(ctx, hostID)
+	sc, client, err := m.openSFTP(ctx, hostID)
 	if err != nil {
 		return RemoteFileEntry{}, err
 	}
@@ -151,7 +152,7 @@ func (m *Manager) Stat(ctx context.Context, hostID, remotePath string) (RemoteFi
 
 	info, err := sc.Stat(clean)
 	if err != nil {
-		return RemoteFileEntry{}, fmt.Errorf("sftp stat %s: %s", clean, m.scrub(err.Error()))
+		return RemoteFileEntry{}, m.wrapSFTPError(hostID, client, "sftp stat", clean, err)
 	}
 	return RemoteFileEntry{
 		Name:    info.Name(),
@@ -171,7 +172,7 @@ func (m *Manager) ReadTextPreview(ctx context.Context, hostID, remotePath string
 	if err != nil {
 		return TextPreview{}, err
 	}
-	sc, err := m.openSFTP(ctx, hostID)
+	sc, client, err := m.openSFTP(ctx, hostID)
 	if err != nil {
 		return TextPreview{}, err
 	}
@@ -179,10 +180,10 @@ func (m *Manager) ReadTextPreview(ctx context.Context, hostID, remotePath string
 
 	info, err := sc.Stat(clean)
 	if err != nil {
-		return TextPreview{}, fmt.Errorf("sftp stat %s: %s", clean, m.scrub(err.Error()))
+		return TextPreview{}, m.wrapSFTPError(hostID, client, "sftp stat", clean, err)
 	}
 	if info.IsDir() {
-		return TextPreview{}, fmt.Errorf("%s is a directory", clean)
+		return TextPreview{}, fmt.Errorf("%w: %s is a directory", ErrInvalidPath, clean)
 	}
 	if info.Size() > maxBytes {
 		return TextPreview{
@@ -194,13 +195,13 @@ func (m *Manager) ReadTextPreview(ctx context.Context, hostID, remotePath string
 
 	f, err := sc.Open(clean)
 	if err != nil {
-		return TextPreview{}, fmt.Errorf("sftp open %s: %s", clean, m.scrub(err.Error()))
+		return TextPreview{}, m.wrapSFTPError(hostID, client, "sftp open", clean, err)
 	}
 	defer f.Close()
 
 	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
-		return TextPreview{}, fmt.Errorf("sftp read %s: %s", clean, m.scrub(err.Error()))
+		return TextPreview{}, m.wrapSFTPError(hostID, client, "sftp read", clean, err)
 	}
 	if int64(len(data)) > maxBytes {
 		return TextPreview{
@@ -231,26 +232,26 @@ func (m *Manager) SaveTextFile(ctx context.Context, hostID, remotePath, content 
 	m.activeTransfers.Add(1)
 	defer m.activeTransfers.Add(-1)
 
-	sc, err := m.openSFTP(ctx, hostID)
+	sc, client, err := m.openSFTP(ctx, hostID)
 	if err != nil {
 		return SaveFileResult{}, err
 	}
 	defer sc.Close()
 
 	var (
-		backupPath     string
-		createdNewBak  bool
+		backupPath    string
+		createdNewBak bool
 	)
 	if createBackup {
 		if origInfo, statErr := sc.Stat(clean); statErr == nil && !origInfo.IsDir() {
 			origFile, err := sc.Open(clean)
 			if err != nil {
-				return SaveFileResult{}, wrapSFTPPermError("sftp read before backup", clean, err, m.scrub)
+				return SaveFileResult{}, m.wrapSFTPError(hostID, client, "sftp read before backup", clean, err)
 			}
 			origBytes, rerr := io.ReadAll(origFile)
 			_ = origFile.Close()
 			if rerr != nil {
-				return SaveFileResult{}, wrapSFTPPermError("sftp read before backup", clean, rerr, m.scrub)
+				return SaveFileResult{}, m.wrapSFTPError(hostID, client, "sftp read before backup", clean, rerr)
 			}
 
 			backupPath = clean + ".bak"
@@ -259,20 +260,20 @@ func (m *Manager) SaveTextFile(ctx context.Context, hostID, remotePath, content 
 			}
 			bakFile, berr := sc.OpenFile(backupPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 			if berr != nil {
-				return SaveFileResult{}, wrapSFTPPermError("sftp write backup", backupPath, berr, m.scrub)
+				return SaveFileResult{}, m.wrapSFTPError(hostID, client, "sftp write backup", backupPath, berr)
 			}
 			if _, werr := bakFile.Write(origBytes); werr != nil {
 				_ = bakFile.Close()
 				if createdNewBak {
 					_ = sc.Remove(backupPath)
 				}
-				return SaveFileResult{}, wrapSFTPPermError("sftp write backup", backupPath, werr, m.scrub)
+				return SaveFileResult{}, m.wrapSFTPError(hostID, client, "sftp write backup", backupPath, werr)
 			}
 			if cerr := bakFile.Close(); cerr != nil {
 				if createdNewBak {
 					_ = sc.Remove(backupPath)
 				}
-				return SaveFileResult{}, wrapSFTPPermError("sftp close backup", backupPath, cerr, m.scrub)
+				return SaveFileResult{}, m.wrapSFTPError(hostID, client, "sftp close backup", backupPath, cerr)
 			}
 		}
 	}
@@ -282,16 +283,16 @@ func (m *Manager) SaveTextFile(ctx context.Context, hostID, remotePath, content 
 		if createdNewBak && backupPath != "" {
 			_ = sc.Remove(backupPath)
 		}
-		return SaveFileResult{}, wrapSFTPPermError("sftp open for write", clean, err, m.scrub)
+		return SaveFileResult{}, m.wrapSFTPError(hostID, client, "sftp open for write", clean, err)
 	}
 	payload := []byte(content)
 	n, werr := target.Write(payload)
 	cerr := target.Close()
 	if werr != nil {
-		return SaveFileResult{}, wrapSFTPPermError("sftp write", clean, werr, m.scrub)
+		return SaveFileResult{}, m.wrapSFTPError(hostID, client, "sftp write", clean, werr)
 	}
 	if cerr != nil {
-		return SaveFileResult{}, wrapSFTPPermError("sftp close", clean, cerr, m.scrub)
+		return SaveFileResult{}, m.wrapSFTPError(hostID, client, "sftp close", clean, cerr)
 	}
 
 	if m.store != nil {
@@ -315,7 +316,7 @@ func (m *Manager) Upload(ctx context.Context, hostID, remotePath string, r io.Re
 	m.activeTransfers.Add(1)
 	defer m.activeTransfers.Add(-1)
 
-	sc, err := m.openSFTP(ctx, hostID)
+	sc, client, err := m.openSFTP(ctx, hostID)
 	if err != nil {
 		return err
 	}
@@ -323,7 +324,7 @@ func (m *Manager) Upload(ctx context.Context, hostID, remotePath string, r io.Re
 
 	dst, err := sc.OpenFile(clean, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
-		return wrapSFTPPermError("sftp upload open", clean, err, m.scrub)
+		return m.wrapSFTPError(hostID, client, "sftp upload open", clean, err)
 	}
 
 	buf := make([]byte, 32*1024)
@@ -331,7 +332,7 @@ func (m *Manager) Upload(ctx context.Context, hostID, remotePath string, r io.Re
 	for {
 		if err := ctx.Err(); err != nil {
 			_ = dst.Close()
-			return err
+			return m.wrapSFTPError(hostID, client, "sftp upload", clean, err)
 		}
 		n, rerr := r.Read(buf)
 		if n > 0 {
@@ -339,7 +340,7 @@ func (m *Manager) Upload(ctx context.Context, hostID, remotePath string, r io.Re
 			written += int64(wn)
 			if werr != nil {
 				_ = dst.Close()
-				return wrapSFTPPermError("sftp upload write", clean, werr, m.scrub)
+				return m.wrapSFTPError(hostID, client, "sftp upload write", clean, werr)
 			}
 			if onProgress != nil {
 				onProgress(written, total)
@@ -357,11 +358,11 @@ func (m *Manager) Upload(ctx context.Context, hostID, remotePath string, r io.Re
 		}
 		if rerr != nil {
 			_ = dst.Close()
-			return rerr
+			return m.wrapSFTPError(hostID, client, "sftp upload read", clean, rerr)
 		}
 	}
 	if err := dst.Close(); err != nil {
-		return wrapSFTPPermError("sftp upload close", clean, err, m.scrub)
+		return m.wrapSFTPError(hostID, client, "sftp upload close", clean, err)
 	}
 
 	m.emit("sftp:progress", SFTPProgress{
@@ -392,7 +393,7 @@ func (m *Manager) DownloadToFile(ctx context.Context, hostID, remotePath, localD
 	m.activeTransfers.Add(1)
 	defer m.activeTransfers.Add(-1)
 
-	sc, err := m.openSFTP(ctx, hostID)
+	sc, client, err := m.openSFTP(ctx, hostID)
 	if err != nil {
 		return err
 	}
@@ -400,16 +401,16 @@ func (m *Manager) DownloadToFile(ctx context.Context, hostID, remotePath, localD
 
 	info, err := sc.Stat(clean)
 	if err != nil {
-		return wrapSFTPPermError("sftp download stat", clean, err, m.scrub)
+		return m.wrapSFTPError(hostID, client, "sftp download stat", clean, err)
 	}
 	if info.IsDir() {
-		return fmt.Errorf("%s is a directory", clean)
+		return fmt.Errorf("%w: %s is a directory", ErrInvalidPath, clean)
 	}
 	total := info.Size()
 
 	src, err := sc.Open(clean)
 	if err != nil {
-		return wrapSFTPPermError("sftp download open", clean, err, m.scrub)
+		return m.wrapSFTPError(hostID, client, "sftp download open", clean, err)
 	}
 	defer src.Close()
 
@@ -431,7 +432,7 @@ func (m *Manager) DownloadToFile(ctx context.Context, hostID, remotePath, localD
 	var copied int64
 	for {
 		if err := ctx.Err(); err != nil {
-			return err
+			return m.wrapSFTPError(hostID, client, "sftp download", clean, err)
 		}
 		n, rerr := src.Read(buf)
 		if n > 0 {
@@ -455,11 +456,12 @@ func (m *Manager) DownloadToFile(ctx context.Context, hostID, remotePath, localD
 			break
 		}
 		if rerr != nil {
-			return fmt.Errorf("sftp download read %s: %s", clean, m.scrub(rerr.Error()))
+			return m.wrapSFTPError(hostID, client, "sftp download read", clean, rerr)
 		}
 	}
 	if copied != total {
-		return fmt.Errorf("incomplete download for %s: got %d of %d bytes", clean, copied, total)
+		m.evictStaleClient(hostID, client, "sftp incomplete download")
+		return fmt.Errorf("%w: incomplete download for %s: got %d of %d bytes", ErrConnectionLost, clean, copied, total)
 	}
 	if err := dst.Close(); err != nil {
 		return err
@@ -488,20 +490,32 @@ func (m *Manager) DownloadBytes(ctx context.Context, hostID, remotePath string) 
 	m.activeTransfers.Add(1)
 	defer m.activeTransfers.Add(-1)
 
-	sc, err := m.openSFTP(ctx, hostID)
+	sc, client, err := m.openSFTP(ctx, hostID)
 	if err != nil {
 		return nil, err
 	}
 	defer sc.Close()
 
+	info, err := sc.Stat(clean)
+	if err != nil {
+		return nil, m.wrapSFTPError(hostID, client, "sftp download stat", clean, err)
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("%w: %s is a directory", ErrInvalidPath, clean)
+	}
+
 	src, err := sc.Open(clean)
 	if err != nil {
-		return nil, wrapSFTPPermError("sftp download open", clean, err, m.scrub)
+		return nil, m.wrapSFTPError(hostID, client, "sftp download open", clean, err)
 	}
 	defer src.Close()
 	data, err := io.ReadAll(src)
 	if err != nil {
-		return nil, fmt.Errorf("sftp read %s: %s", clean, m.scrub(err.Error()))
+		return nil, m.wrapSFTPError(hostID, client, "sftp read", clean, err)
+	}
+	if int64(len(data)) < info.Size() {
+		m.evictStaleClient(hostID, client, "sftp incomplete download")
+		return nil, fmt.Errorf("%w: incomplete download for %s: got %d of %d bytes", ErrConnectionLost, clean, len(data), info.Size())
 	}
 	return data, nil
 }
@@ -511,13 +525,13 @@ func (m *Manager) Mkdir(ctx context.Context, hostID, remoteDir string) error {
 	if err != nil {
 		return err
 	}
-	sc, err := m.openSFTP(ctx, hostID)
+	sc, client, err := m.openSFTP(ctx, hostID)
 	if err != nil {
 		return err
 	}
 	defer sc.Close()
 	if err := sc.MkdirAll(clean); err != nil {
-		return wrapSFTPPermError("sftp mkdir", clean, err, m.scrub)
+		return m.wrapSFTPError(hostID, client, "sftp mkdir", clean, err)
 	}
 	if m.store != nil {
 		_ = m.store.MarkHostMutated(ctx, hostID)
@@ -531,13 +545,13 @@ func (m *Manager) Remove(ctx context.Context, hostID, remotePath string) error {
 	if err != nil {
 		return err
 	}
-	sc, err := m.openSFTP(ctx, hostID)
+	sc, client, err := m.openSFTP(ctx, hostID)
 	if err != nil {
 		return err
 	}
 	defer sc.Close()
 	if err := sc.Remove(clean); err != nil {
-		return wrapSFTPPermError("sftp remove", clean, err, m.scrub)
+		return m.wrapSFTPError(hostID, client, "sftp remove", clean, err)
 	}
 	if m.store != nil {
 		_ = m.store.MarkHostMutated(ctx, hostID)
@@ -555,13 +569,13 @@ func (m *Manager) Rename(ctx context.Context, hostID, oldPath, newPath string) e
 	if err != nil {
 		return err
 	}
-	sc, err := m.openSFTP(ctx, hostID)
+	sc, client, err := m.openSFTP(ctx, hostID)
 	if err != nil {
 		return err
 	}
 	defer sc.Close()
 	if err := sc.Rename(oldClean, newClean); err != nil {
-		return wrapSFTPPermError("sftp rename", oldClean, err, m.scrub)
+		return m.wrapSFTPError(hostID, client, "sftp rename", oldClean, err)
 	}
 	if m.store != nil {
 		_ = m.store.MarkHostMutated(ctx, hostID)
@@ -570,9 +584,31 @@ func (m *Manager) Rename(ctx context.Context, hostID, oldPath, newPath string) e
 	return nil
 }
 
-func wrapSFTPPermError(op, remotePath string, err error, scrub func(string) string) error {
-	if errors.Is(err, os.ErrPermission) {
-		return fmt.Errorf("%w: %s %s: %s", os.ErrPermission, op, remotePath, scrub(err.Error()))
+func (m *Manager) wrapSFTPError(hostID string, client *gossh.Client, op, remotePath string, err error) error {
+	msg := m.scrub(err.Error())
+	target := op
+	if remotePath != "" {
+		target = op + " " + remotePath
 	}
-	return fmt.Errorf("%s %s: %s", op, remotePath, scrub(err.Error()))
+	if errors.Is(err, os.ErrPermission) {
+		return fmt.Errorf("%w: %s: %s", os.ErrPermission, target, msg)
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: %s: %s", os.ErrNotExist, target, msg)
+	}
+	if errors.Is(err, context.Canceled) {
+		return fmt.Errorf("%w: %s: %s", context.Canceled, target, msg)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%w: %s: %s", context.DeadlineExceeded, target, msg)
+	}
+	if isClosedTransportErr(err) {
+		m.evictStaleClient(hostID, client, "sftp connection lost")
+		return fmt.Errorf("%w: %s: %s", ErrConnectionLost, target, msg)
+	}
+	var statusErr *sftp.StatusError
+	if errors.As(err, &statusErr) {
+		return fmt.Errorf("%w: %s: %s", ErrInvalidInput, target, msg)
+	}
+	return fmt.Errorf("%s: %s", target, msg)
 }

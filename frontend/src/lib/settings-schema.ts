@@ -282,6 +282,35 @@ const TOP_LEVEL_KEYS = new Set([
   'updater',
 ]);
 
+const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function validatePatchPath(path: string): string[] {
+  const parts = path.trim().split('.');
+  if (parts.length === 0 || parts.some((p) => p.trim() === '' || FORBIDDEN_PATH_SEGMENTS.has(p.trim()))) {
+    throw new Error(`Invalid or forbidden settings path: ${path}`);
+  }
+  return parts.map((p) => p.trim());
+}
+
+function hasForbiddenOwnKeys(obj: unknown): string | null {
+  if (!obj || typeof obj !== 'object') return null;
+  if (Array.isArray(obj)) {
+    for (const item of obj) {
+      const hit = hasForbiddenOwnKeys(item);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  for (const k of Object.getOwnPropertyNames(obj)) {
+    if (FORBIDDEN_PATH_SEGMENTS.has(k)) {
+      return k;
+    }
+    const hit = hasForbiddenOwnKeys((obj as Record<string, unknown>)[k]);
+    if (hit) return hit;
+  }
+  return null;
+}
+
 export function validateSettingsClient(raw: unknown): {
   valid: boolean;
   errors: string[];
@@ -290,6 +319,10 @@ export function validateSettingsClient(raw: unknown): {
   const errors: string[] = [];
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { valid: false, errors: ['Root settings must be a JSON object'] };
+  }
+  const badKey = hasForbiddenOwnKeys(raw);
+  if (badKey) {
+    errors.push(`Forbidden key in settings: ${badKey}`);
   }
   const obj = raw as Record<string, unknown>;
   for (const key of Object.keys(obj)) {
@@ -327,6 +360,16 @@ export function validateSettingsClient(raw: unknown): {
   }
   if (!s.terminal || s.terminal.scrollback < 500 || s.terminal.scrollback > 50000) {
     errors.push('terminal.scrollback must be between 500 and 50000');
+  }
+  if (!s.terminal?.palette) {
+    errors.push('terminal.palette is required');
+  } else {
+    for (const pk of ['background', 'foreground', 'cursor', 'selectionBackground'] as const) {
+      const val = s.terminal.palette[pk];
+      if (!val || !CSS_COLOR_RE.test(String(val).trim())) {
+        errors.push(`terminal.palette.${pk} must be a valid hex or rgb/rgba color`);
+      }
+    }
   }
 
   if (!s.ui?.locale) {
@@ -437,11 +480,15 @@ export function diffSettings(
 export function applyOpsToSettings(base: Settings, ops: PatchOp[]): Settings {
   const next = JSON.parse(JSON.stringify(base)) as Settings;
   for (const op of ops) {
-    const parts = op.path.trim().split('.');
+    const parts = validatePatchPath(op.path);
     let cur = next as unknown as Record<string, unknown>;
     for (let i = 0; i < parts.length - 1; i++) {
       const p = parts[i];
-      if (!cur[p] || typeof cur[p] !== 'object') {
+      if (
+        !Object.prototype.hasOwnProperty.call(cur, p) ||
+        !cur[p] ||
+        typeof cur[p] !== 'object'
+      ) {
         cur[p] = {};
       }
       cur = cur[p] as Record<string, unknown>;

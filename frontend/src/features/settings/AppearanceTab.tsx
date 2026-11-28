@@ -25,7 +25,24 @@ import {
 } from '@/components/ui';
 import { translate } from '@/lib/i18n';
 import type { DensityMode, Settings, ThemeMode } from '@/lib/settings-schema';
-import { auditThemeWcag, BUILTIN_PRESETS } from '@/lib/theme';
+import { auditThemeWcag, BUILTIN_PRESETS, resolveEffectiveMode } from '@/lib/theme';
+
+function syncTealOverridesForMode(
+  overrides: Record<string, string> | undefined,
+  targetMode: 'light' | 'dark',
+): Record<string, string> | null {
+  if (!overrides || overrides['--rh-primary'] !== '#0f766e') return null;
+  const brand = overrides['--rh-brand-text'];
+  if (brand !== '#0f766e' && brand !== '#2dd4bf') return null;
+  return {
+    ...overrides,
+    '--rh-brand-text': targetMode === 'dark' ? '#2dd4bf' : '#0f766e',
+    '--rh-primary-soft':
+      targetMode === 'dark' ? 'rgba(20, 184, 166, 0.14)' : 'rgba(15, 118, 110, 0.10)',
+    '--rh-primary-border':
+      targetMode === 'dark' ? 'rgba(45, 212, 191, 0.30)' : 'rgba(15, 118, 110, 0.28)',
+  };
+}
 
 export interface AppearanceTabProps {
   settings: Settings;
@@ -122,12 +139,20 @@ export function AppearanceTab({
                     variant={active ? 'primary' : 'outline'}
                     data-risk-tier="low"
                     aria-label={`Select theme preset ${preset.id}`}
-                    onClick={() =>
-                      onPreviewPatch([
+                    onClick={() => {
+                      const ops: Array<{ path: string; value: unknown }> = [
                         { path: 'appearance.mode', value: preset.mode },
                         { path: 'appearance.theme', value: preset.id },
-                      ])
-                    }
+                      ];
+                      const synced = syncTealOverridesForMode(
+                        settings.appearance.overrides,
+                        preset.mode,
+                      );
+                      if (synced) {
+                        ops.push({ path: 'appearance.overrides', value: synced });
+                      }
+                      onPreviewPatch(ops);
+                    }}
                     data-testid={`preset-${preset.id}`}
                   >
                     {preset.name}
@@ -139,18 +164,27 @@ export function AppearanceTab({
                 variant="outline"
                 data-risk-tier="low"
                 aria-label="Apply Teal accent token"
-                onClick={() =>
+                onClick={() => {
+                  const effectiveMode = resolveEffectiveMode(settings.appearance.mode);
                   onPreviewPatch([
                     {
                       path: 'appearance.overrides',
                       value: {
                         ...(settings.appearance.overrides ?? {}),
-                        '--rh-primary': '#0d9488',
-                        '--rh-brand-text': '#0f766e',
+                        '--rh-primary': '#0f766e',
+                        '--rh-brand-text': effectiveMode === 'dark' ? '#2dd4bf' : '#0f766e',
+                        '--rh-primary-soft':
+                          effectiveMode === 'dark'
+                            ? 'rgba(20, 184, 166, 0.14)'
+                            : 'rgba(15, 118, 110, 0.10)',
+                        '--rh-primary-border':
+                          effectiveMode === 'dark'
+                            ? 'rgba(45, 212, 191, 0.30)'
+                            : 'rgba(15, 118, 110, 0.28)',
                       },
                     },
-                  ])
-                }
+                  ]);
+                }}
               >
                 {t('core.settings.appearance.tealAccent')}
               </Button>
@@ -161,9 +195,21 @@ export function AppearanceTab({
                 <span>{t('core.settings.appearance.mode')}</span>
                 <Select
                   value={settings.appearance.mode}
-                  onValueChange={(val) =>
-                    val && onPreviewPatch([{ path: 'appearance.mode', value: val as ThemeMode }])
-                  }
+                  onValueChange={(val) => {
+                    if (!val) return;
+                    const mode = val as ThemeMode;
+                    const ops: Array<{ path: string; value: unknown }> = [
+                      { path: 'appearance.mode', value: mode },
+                    ];
+                    const synced = syncTealOverridesForMode(
+                      settings.appearance.overrides,
+                      resolveEffectiveMode(mode),
+                    );
+                    if (synced) {
+                      ops.push({ path: 'appearance.overrides', value: synced });
+                    }
+                    onPreviewPatch(ops);
+                  }}
                 >
                   <SelectTrigger aria-label="Appearance mode" data-testid="appearance-mode-select">
                     <SelectValue />

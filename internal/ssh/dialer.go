@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
+	"github.com/pkg/sftp"
 	gossh "golang.org/x/crypto/ssh"
 
 	"routehelm/internal/config"
@@ -23,6 +26,8 @@ var (
 	ErrHostKeyMismatch = errors.New("ssh host key fingerprint mismatch")
 	ErrSessionNotFound = errors.New("ssh session not found")
 	ErrInvalidPath     = errors.New("invalid remote sftp path")
+	ErrInvalidInput    = errors.New("invalid ssh pty parameters")
+	ErrConnectionLost  = errors.New("ssh connection lost")
 )
 
 type EmitFunc func(event string, data any)
@@ -221,7 +226,10 @@ func (m *Manager) dialHost(ctx context.Context, host store.HostRecord) (*gossh.C
 	if err != nil {
 		msg := m.scrub(err.Error())
 		m.logEvent(ctx, host.ID, "system", "error", "ssh.dialer", fmt.Sprintf("SSH TCP dial failed for %s (%s): %s", host.Name, addr, msg), nil)
-		return nil, host, fmt.Errorf("dial ssh %s: %s", addr, msg)
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, host, fmt.Errorf("%w: dial ssh %s: %w", ErrConnectionLost, addr, err)
+		}
+		return nil, host, fmt.Errorf("%w: dial ssh %s: %s", ErrConnectionLost, addr, msg)
 	}
 
 	c, chans, reqs, err := gossh.NewClientConn(rawConn, addr, cfg)
@@ -237,7 +245,10 @@ func (m *Manager) dialHost(ctx context.Context, host store.HostRecord) (*gossh.C
 			return nil, host, fmt.Errorf("%w: %s", ErrAuthFailed, errMsg)
 		}
 		m.logEvent(ctx, host.ID, "alert", "error", "ssh.dialer", fmt.Sprintf("SSH handshake failed for %s: %s", host.Name, errMsg), nil)
-		return nil, host, fmt.Errorf("ssh handshake %s: %s", addr, errMsg)
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, host, fmt.Errorf("%w: ssh handshake %s: %w", ErrConnectionLost, addr, err)
+		}
+		return nil, host, fmt.Errorf("%w: ssh handshake %s: %s", ErrConnectionLost, addr, errMsg)
 	}
 
 	client := gossh.NewClient(c, chans, reqs)
@@ -360,6 +371,104 @@ func isAuthError(msg string) bool {
 	return strings.Contains(low, "unable to authenticate") ||
 		strings.Contains(low, "no supported methods remain") ||
 		strings.Contains(low, "permission denied")
+}
+
+func isClosedTransportErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, io.ErrClosedPipe) ||
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, sftp.ErrSSHFxConnectionLost) ||
+		errors.Is(err, sftp.ErrSSHFxNoConnection) ||
+		errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.ECONNABORTED) ||
+		errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.ENOTCONN) ||
+		errors.Is(err, syscall.ESHUTDOWN) ||
+		errors.Is(err, syscall.Errno(10053)) || // WSAECONNABORTED
+		errors.Is(err, syscall.Errno(10054)) || // WSAECONNRESET
+		errors.Is(err, syscall.Errno(10057)) || // WSAENOTCONN
+		errors.Is(err, syscall.Errno(10058)) || // WSAESHUTDOWN
+		errors.Is(err, syscall.Errno(10060)) || // WSAETIMEDOUT
+		errors.Is(err, syscall.Errno(10061)) || // WSAECONNREFUSED
+		errors.Is(err, syscall.Errno(64)) || // ERROR_NETNAME_DELETED
+		errors.Is(err, syscall.Errno(109)) || // ERROR_BROKEN_PIPE
+		errors.Is(err, syscall.Errno(995)) || // ERROR_OPERATION_ABORTED
+		errors.Is(err, syscall.Errno(1236)) { // ERROR_CONNECTION_ABORTED
+		return true
+	}
+	var netOpErr *net.OpError
+	if errors.As(err, &netOpErr) {
+		return true
+	}
+	var exitMissing *gossh.ExitMissingError
+	if errors.As(err, &exitMissing) {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "eof") ||
+		strings.Contains(low, "closed") ||
+		strings.Contains(low, "broken pipe") ||
+		strings.Contains(low, "connection reset") ||
+		strings.Contains(low, "connection was aborted") ||
+		strings.Contains(low, "connection aborted") ||
+		strings.Contains(low, "connection lost") ||
+		strings.Contains(low, "no connection") ||
+		strings.Contains(low, "connection refused") ||
+		strings.Contains(low, "wsasend") ||
+		strings.Contains(low, "wsarecv") ||
+		strings.Contains(low, "ssh: disconnect") ||
+		strings.Contains(low, "network name is no longer available")
+}
+
+func (m *Manager) isClientClosedOrReplaced(hostID string, client *gossh.Client) bool {
+	if client == nil {
+		return true
+	}
+	m.mu.RLock()
+	pc := m.clients[hostID]
+	m.mu.RUnlock()
+	return pc == nil || pc.client != client || pc.closed.Load()
+}
+
+func (m *Manager) evictStaleClient(hostID string, client *gossh.Client, reason string) {
+	if client == nil {
+		return
+	}
+	var evicted *pooledClient
+	var toClose []*PTYSession
+
+	m.mu.Lock()
+	if cur, ok := m.clients[hostID]; ok && cur != nil && cur.client == client {
+		delete(m.clients, hostID)
+		evicted = cur
+	}
+	for sid, s := range m.sessions {
+		if s.HostID == hostID && s.client == client {
+			toClose = append(toClose, s)
+			delete(m.sessions, sid)
+			if curSID, ok := m.hostSessions[hostID]; ok && curSID == sid {
+				delete(m.hostSessions, hostID)
+			}
+		}
+	}
+	m.mu.Unlock()
+
+	if evicted != nil {
+		evicted.closed.Store(true)
+		evicted.cancelKA()
+		_ = evicted.client.Close()
+	}
+	if reason == "" {
+		reason = "connection closed"
+	}
+	for _, s := range toClose {
+		s.closeNow(reason)
+	}
 }
 
 // CloseHostClient closes the pooled SSH client for a host (and any attached PTY sessions).

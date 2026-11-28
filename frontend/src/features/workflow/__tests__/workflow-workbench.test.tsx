@@ -566,4 +566,76 @@ describe('Wave 4 Workflow Hub, Canvas, 27 Blocks, Inspector, Replay & Cross-Feat
       expect(screen.getByTestId('workflow-replay-matrix').textContent).toContain('No runs recorded yet');
     });
   });
+
+  it('prevents Replay selectedRun badges from leaking onto Canvas, clears activeWorkflow on delete, and preserves NodeInspector edge selection across param edits', { timeout: 15000 }, async () => {
+    const tpl = createStandaloneSampleRun();
+    const wfA = tpl.definitionSnapshot!;
+    const wfB = {
+      ...structuredClone(wfA),
+      id: 'wf-second-flow',
+      name: 'Second Flow',
+      nodes: [
+        {
+          id: 'second_node_01',
+          blockType: 'trigger.manual',
+          title: 'Second Flow Node',
+          posX: 40,
+          posY: 120,
+        },
+      ],
+      edges: [],
+    };
+    const wfList = [wfA, wfB];
+    vi.spyOn(WorkflowApi, 'listWorkflows').mockImplementation(async () => structuredClone(wfList));
+    vi.spyOn(WorkflowApi, 'listRuns').mockResolvedValue([tpl]);
+    vi.spyOn(WorkflowApi, 'getRunDetail').mockResolvedValue(tpl);
+    const deleteSpy = vi.spyOn(WorkflowApi, 'deleteWorkflow').mockImplementation(async (id) => {
+      const idx = wfList.findIndex((w) => w.id === id);
+      if (idx >= 0) wfList.splice(idx, 1);
+    });
+
+    render(<App initialRoute="workflows" />);
+    await screen.findByTestId('wf-template-tpl-01-new-vps-audit');
+
+    // Open Replay for wfA first so selectedRun is populated for wfA
+    fireEvent.click(await screen.findByTestId(`wf-replay-btn-${wfA.id}`));
+    await screen.findByTestId('workflow-replay-matrix');
+
+    // Switch back to Hub and Edit wfA in Authoring Canvas -> Canvas node card MUST NOT show PASS step badge from Replay
+    fireEvent.click(screen.getByTestId('wf-tab-hub'));
+    fireEvent.click(await screen.findByTestId(`wf-edit-btn-${wfA.id}`));
+    await screen.findByTestId('workflow-canvas');
+
+    const deployNode = screen.getByTestId('wf-node-deploy_05');
+    expect(within(deployNode).queryByText('PASS')).not.toBeInTheDocument();
+
+    // Select deploy_05, choose an edge target, edit a parameter, and verify edge target does not reset
+    fireEvent.click(within(deployNode).getByRole('button'));
+    const targetTrigger = await screen.findByRole('combobox', { name: /目标节点|Target Node/i });
+    fireEvent.click(targetTrigger);
+    const firstOpt = (await screen.findAllByRole('option'))[0];
+    const chosenTarget = firstOpt.textContent ?? '';
+    fireEvent.click(firstOpt);
+    expect(targetTrigger.textContent).toContain(chosenTarget);
+
+    // Edit parameter on deploy_05 (or switch to Policy tab and modify timeout) -> edge target stays preserved
+    fireEvent.click(screen.getByRole('tab', { name: /Policy|策略/i }));
+    const timeoutInput = await screen.findByTestId('policy-timeout-input');
+    fireEvent.change(timeoutInput, { target: { value: '45' } });
+    fireEvent.click(screen.getByRole('tab', { name: /Params|参数/i }));
+    expect(screen.getByRole('combobox', { name: /目标节点|Target Node/i }).textContent).toContain(
+      chosenTarget,
+    );
+
+    // Delete activeWorkflow wfA from Hub -> falls back cleanly to wfB
+    fireEvent.click(screen.getByTestId('wf-tab-hub'));
+    fireEvent.click(await screen.findByTestId(`wf-delete-btn-${wfA.id}`));
+    await waitFor(() => {
+      expect(deleteSpy).toHaveBeenCalledWith(wfA.id);
+      expect(screen.queryByTestId(`wf-delete-btn-${wfA.id}`)).not.toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('wf-tab-canvas'));
+    const canvas = await screen.findByTestId('workflow-canvas');
+    expect(within(canvas).getByTestId('wf-node-second_node_01')).toBeInTheDocument();
+  });
 });

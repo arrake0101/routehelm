@@ -143,7 +143,13 @@ func (h *HostService) AddHost(input AddHostInput) (AddHostResult, error) {
 	}
 
 	hostID := strings.TrimSpace(input.ID)
-	if hostID == "" {
+	if hostID != "" {
+		for _, ex := range existing {
+			if ex.ID == hostID {
+				return AddHostResult{}, fmt.Errorf("%w: host id %q already exists", ErrDuplicateHost, hostID)
+			}
+		}
+	} else {
 		hostID = makeHostSlug(name)
 		for _, ex := range existing {
 			if ex.ID == hostID {
@@ -287,19 +293,15 @@ func (h *HostService) UpdateHost(input UpdateHostInput) (store.HostRecord, error
 		return store.HostRecord{}, fmt.Errorf("%w: %s", ErrInvalidHost, err.Error())
 	}
 
+	origCur := cur
+	oldCredRef := cur.CredRef
 	newCredRef := strings.TrimSpace(input.CredRef)
 	if newCredRef == "" {
-		newCredRef = cur.CredRef
+		newCredRef = oldCredRef
 	}
-	if newCredRef != cur.CredRef {
+	if newCredRef != oldCredRef {
 		if _, _, rerr := h.deps.Vault.Resolve(ctx, newCredRef); rerr != nil {
 			return store.HostRecord{}, fmt.Errorf("invalid vault credRef %s: %w", newCredRef, rerr)
-		}
-		if cur.CredRef != "" {
-			_ = h.deps.Vault.UnbindReference(ctx, cur.CredRef, "host", cur.ID, "credRef")
-		}
-		if berr := h.deps.Vault.BindReference(ctx, newCredRef, "host", cur.ID, "credRef"); berr != nil {
-			return store.HostRecord{}, berr
 		}
 	}
 
@@ -344,6 +346,15 @@ func (h *HostService) UpdateHost(input UpdateHostInput) (store.HostRecord, error
 
 	if err := h.deps.Store.UpsertHost(ctx, cur); err != nil {
 		return store.HostRecord{}, err
+	}
+	if newCredRef != oldCredRef {
+		if berr := h.deps.Vault.BindReference(ctx, newCredRef, "host", cur.ID, "credRef"); berr != nil {
+			_ = h.deps.Store.UpsertHost(ctx, origCur)
+			return store.HostRecord{}, berr
+		}
+		if oldCredRef != "" {
+			_ = h.deps.Vault.UnbindReference(ctx, oldCredRef, "host", cur.ID, "credRef")
+		}
 	}
 	h.deps.SSH.CloseHostClient(cur.ID)
 	updated, _ := h.deps.Store.GetHost(ctx, cur.ID)
@@ -500,7 +511,7 @@ func (s *SFTPService) SaveTextFile(hostID, remotePath, content string, createBac
 func (s *SFTPService) UploadBase64(hostID, remotePath, base64Data string) error {
 	raw, err := base64.StdEncoding.DecodeString(base64Data)
 	if err != nil {
-		return fmt.Errorf("decode upload base64: %w", err)
+		return fmt.Errorf("%w: decode upload base64: %v", ssh.ErrInvalidInput, err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()

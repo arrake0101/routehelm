@@ -860,7 +860,29 @@ func (s *Store) UpsertHITLRequest(ctx context.Context, v *vault.Vault, req Agent
 		req.CreatedAt = now
 	}
 	req.Summary = scrubStr(v, req.Summary)
-	req.PayloadJSON = scrubStr(v, req.PayloadJSON)
+	if req.Kind == "settings_patch" {
+		var tmp map[string]any
+		if json.Unmarshal([]byte(req.PayloadJSON), &tmp) == nil {
+			pt, _ := tmp["patchToken"].(string)
+			delete(tmp, "patchToken")
+			if b, err := json.Marshal(tmp); err == nil {
+				scrubbed := scrubStr(v, string(b))
+				var tmp2 map[string]any
+				if json.Unmarshal([]byte(scrubbed), &tmp2) == nil {
+					if pt != "" {
+						tmp2["patchToken"] = pt
+					}
+					if b2, err2 := json.Marshal(tmp2); err2 == nil {
+						req.PayloadJSON = string(b2)
+					}
+				}
+			}
+		} else {
+			req.PayloadJSON = scrubStr(v, req.PayloadJSON)
+		}
+	} else {
+		req.PayloadJSON = scrubStr(v, req.PayloadJSON)
+	}
 	req.ResultJSON = scrubStr(v, req.ResultJSON)
 
 	if s == nil {

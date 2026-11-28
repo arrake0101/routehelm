@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"routehelm/internal/agent"
 	"routehelm/internal/config"
@@ -986,5 +987,302 @@ func TestHostWorkflowRunIDAlignmentAndRetry(t *testing.T) {
 	}
 	if det, err := h.mgr.GetRunDetail(ctx, badRows[0].ID); err != nil || det.ID != multiRun.ID {
 		t.Fatalf("GetRunDetail on composite ID %s failed: %+v (%v)", badRows[0].ID, det, err)
+	}
+}
+
+func TestExecuteHostDAG_AsymmetricDiamondOrdersAllBranchesBeforeJoin(t *testing.T) {
+	h := newWFHarness(t)
+	ctx := context.Background()
+
+	def := workflow.Definition{
+		ID:   "wf_diamond_3hop",
+		Name: "Asymmetric Diamond",
+		Nodes: []workflow.Node{
+			{ID: "t1", BlockType: "trigger.manual", Title: "Trigger"},
+			{ID: "a1", BlockType: "action.ssh_exec", Title: "A1", Params: map[string]any{"command": "echo A1"}},
+			{ID: "mid1", BlockType: "action.ssh_exec", Title: "Mid1", Params: map[string]any{"command": "echo MID1"}},
+			{ID: "mid2", BlockType: "action.ssh_exec", Title: "Mid2", Params: map[string]any{"command": "echo MID2"}},
+			{ID: "b1", BlockType: "action.ssh_exec", Title: "B1", Params: map[string]any{"command": "echo B1"}},
+			{ID: "join1", BlockType: "action.ssh_exec", Title: "Join", Params: map[string]any{"command": "echo {{ mid2.stdout }}:{{ b1.stdout }}"}},
+		},
+		Edges: []workflow.Edge{
+			{ID: "e1", FromNodeID: "t1", FromPort: "pass", ToNodeID: "a1"},
+			{ID: "e2", FromNodeID: "a1", FromPort: "pass", ToNodeID: "mid1"},
+			{ID: "e3", FromNodeID: "mid1", FromPort: "pass", ToNodeID: "mid2"},
+			{ID: "e4", FromNodeID: "mid2", FromPort: "pass", ToNodeID: "join1"},
+			{ID: "e5", FromNodeID: "t1", FromPort: "pass", ToNodeID: "b1"},
+			{ID: "e6", FromNodeID: "b1", FromPort: "pass", ToNodeID: "join1"},
+		},
+	}
+
+	run, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
+		Definition: &def,
+		HostIDs:    []string{"jp-tokyo-01"},
+	})
+	if err != nil {
+		t.Fatalf("RunWorkflow diamond: %v", err)
+	}
+	if run.Status != "passed" {
+		t.Fatalf("expected diamond run passed, got %+v", run)
+	}
+
+	pos := map[string]int{}
+	for idx, st := range run.Steps {
+		pos[st.NodeID] = idx
+	}
+	for _, pred := range []string{"t1", "a1", "mid1", "mid2", "b1"} {
+		if _, ok := pos[pred]; !ok {
+			t.Fatalf("expected predecessor %s to execute, steps=%+v", pred, run.Steps)
+		}
+		if pos[pred] >= pos["join1"] {
+			t.Fatalf("expected %s (idx %d) before join1 (idx %d)", pred, pos[pred], pos["join1"])
+		}
+	}
+}
+
+func TestValidateTemplateReferences_RejectsReversedBraces(t *testing.T) {
+	upstream := map[string]bool{"host": true}
+	for _, bad := range []string{
+		"echo {{ host.name }} }} {{",
+		"}} {{ host.name",
+		"prefix {{ host.name ",
+		"prefix }} suffix",
+		"{{ {{ host.name }} }}",
+	} {
+		if err := workflow.ValidateTemplateReferences(bad, upstream); !errors.Is(err, workflow.ErrExpressionInvalid) {
+			t.Fatalf("ValidateTemplateReferences(%q) expected ErrExpressionInvalid, got %v", bad, err)
+		}
+		if _, err := workflow.InterpolateString(bad, map[string]any{"host": map[string]any{"name": "jp"}}); !errors.Is(err, workflow.ErrExpressionInvalid) {
+			t.Fatalf("InterpolateString(%q) expected ErrExpressionInvalid, got %v", bad, err)
+		}
+	}
+}
+
+func TestRetryRunHost_PersistsPausedHITLAndLockSafety(t *testing.T) {
+	h := newWFHarness(t)
+	ctx := context.Background()
+
+	def := workflow.Definition{
+		ID:                "wf_retry_hitl",
+		Name:              "Retry HITL",
+		DefaultMode:       "parallel",
+		DefaultFailPolicy: "continue_on_error",
+		Nodes: []workflow.Node{
+			{ID: "t1", BlockType: "trigger.manual", Title: "Trigger"},
+			{ID: "cmd1", BlockType: "action.ssh_exec", Title: "Run", Params: map[string]any{"command": "systemctl reload sing-box"}},
+			{ID: "rescue", BlockType: "agent.rescue_hitl", Title: "Rescue", Params: map[string]any{"proposedCommand": "echo fixed"}},
+		},
+		Edges: []workflow.Edge{
+			{ID: "e1", FromNodeID: "t1", FromPort: "pass", ToNodeID: "cmd1"},
+			{ID: "e2", FromNodeID: "cmd1", FromPort: "error", ToNodeID: "rescue"},
+		},
+	}
+
+	// Run 1: cmd1 errors -> enters waiting_hitl -> reject HITL so host enters aborted state
+	h.sshSrv.SetServiceActionFault("bad-vps-04", true, false)
+	defer h.sshSrv.SetServiceActionFault("bad-vps-04", false, false)
+	run1, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
+		Definition: &def,
+		HostIDs:    []string{"bad-vps-04"},
+	})
+	if err != nil || run1.Status != "waiting_hitl" {
+		t.Fatalf("expected initial waiting_hitl run, got %+v (%v)", run1, err)
+	}
+	abortedRun, err := h.mgr.ResumeFromHITLByApproval(ctx, run1.ID, "rescue", run1.PendingHITLID, false, "", "retry later")
+	if err != nil || abortedRun.HostStates["bad-vps-04"].Status != "aborted" {
+		t.Fatalf("expected aborted status after rejection, got %+v (%v)", abortedRun, err)
+	}
+
+	// Now RetryRunHost -> cmd1 errors again -> enters agent.rescue_hitl (waiting_hitl) and persists paused state
+	retried, err := h.mgr.RetryRunHost(ctx, abortedRun.ID, "bad-vps-04")
+	if err != nil {
+		t.Fatalf("RetryRunHost: %v", err)
+	}
+	if retried.Status != "waiting_hitl" || retried.PendingNodeID != "rescue" || retried.PendingHITLID == "" {
+		t.Fatalf("expected waiting_hitl persisted at rescue, got %+v", retried)
+	}
+
+	// Resuming the HITL approval now succeeds cleanly using the persisted pausedHostCtx
+	h.sshSrv.SetServiceActionFault("bad-vps-04", false, false)
+	resumed, err := h.mgr.ResumeFromHITLByApproval(ctx, abortedRun.ID, "rescue", retried.PendingHITLID, true, "echo fixed", "approved")
+	if err != nil {
+		t.Fatalf("ResumeFromHITLByApproval: %v", err)
+	}
+	if resumed.Status != "passed" {
+		t.Fatalf("expected passed after resuming retried HITL host, got %+v", resumed)
+	}
+}
+
+func TestCronMatchesAndNextAfter(t *testing.T) {
+	cs, err := workflow.ParseCron("15 2 * * 1-5")
+	if err != nil {
+		t.Fatalf("ParseCron: %v", err)
+	}
+	// 2026-11-30 is Monday (Weekday=1)
+	mon := parseUTC(t, "2026-11-30T02:15:00Z")
+	if !cs.Matches(mon) {
+		t.Fatalf("expected %v to match 15 2 * * 1-5", mon)
+	}
+	// 2026-11-29 is Sunday (Weekday=0) -> should NOT match 1-5
+	sun := parseUTC(t, "2026-11-29T02:15:00Z")
+	if cs.Matches(sun) {
+		t.Fatalf("did not expect Sunday %v to match 1-5", sun)
+	}
+	next, err := cs.NextAfter(parseUTC(t, "2026-11-28T10:00:00Z"))
+	if err != nil || !next.Equal(mon) {
+		t.Fatalf("NextAfter got (%v, %v), want %v", next, err, mon)
+	}
+
+	// Macro & step syntax + impossible date (Feb 31)
+	hourly, err := workflow.ParseCron("@hourly")
+	if err != nil || !hourly.Matches(parseUTC(t, "2026-11-28T13:00:00Z")) {
+		t.Fatalf("expected @hourly match")
+	}
+	feb31, err := workflow.ParseCron("0 0 31 2 *")
+	if err != nil {
+		t.Fatalf("ParseCron feb31: %v", err)
+	}
+	if _, err := feb31.NextAfter(parseUTC(t, "2026-11-28T00:00:00Z")); err == nil {
+		t.Fatalf("expected Feb 31 NextAfter to fail within 1 year")
+	}
+	if (*workflow.CronSchedule)(nil).Matches(mon) {
+		t.Fatalf("nil CronSchedule should return false")
+	}
+	if _, err := (*workflow.CronSchedule)(nil).NextAfter(mon); !errors.Is(err, workflow.ErrInvalidCron) {
+		t.Fatalf("nil CronSchedule NextAfter should return ErrInvalidCron")
+	}
+}
+
+func parseUTC(t *testing.T, s string) time.Time {
+	t.Helper()
+	tm, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		t.Fatalf("time.Parse(%q): %v", s, err)
+	}
+	return tm.UTC()
+}
+
+func TestExecuteHostDAG_PauseResumePreservesParallelBranches(t *testing.T) {
+	h := newWFHarness(t)
+	ctx := context.Background()
+
+	// 1. waiting_gate diamond: t1 -> g_pause (manual_gate) -> join1, t1 -> b_branch (if_switch) -> join1 -> agg1
+	gateDef := workflow.Definition{
+		ID:   "wf_diamond_pause_gate",
+		Name: "Diamond Pause Gate",
+		Nodes: []workflow.Node{
+			{ID: "t1", BlockType: "trigger.manual", Title: "Trigger"},
+			{ID: "g_pause", BlockType: "gate.manual_gate", Title: "Manual Gate", Params: map[string]any{"prompt": "Approve branch"}},
+			{ID: "b_branch", BlockType: "gate.if_switch", Title: "Parallel Branch", Params: map[string]any{"expression": "{{ host.id != '' }}"}},
+			{ID: "join1", BlockType: "gate.if_switch", Title: "Join Check", Params: map[string]any{"expression": "{{ b_branch.matched == true }}"}},
+			{ID: "agg1", BlockType: "target.result_aggregator", Title: "Aggregate"},
+		},
+		Edges: []workflow.Edge{
+			{ID: "e1", FromNodeID: "t1", FromPort: "pass", ToNodeID: "g_pause"},
+			{ID: "e2", FromNodeID: "t1", FromPort: "pass", ToNodeID: "b_branch"},
+			{ID: "e3", FromNodeID: "g_pause", FromPort: "pass", ToNodeID: "join1"},
+			{ID: "e4", FromNodeID: "b_branch", FromPort: "pass", ToNodeID: "join1"},
+			{ID: "e5", FromNodeID: "join1", FromPort: "pass", ToNodeID: "agg1"},
+		},
+	}
+
+	runGate, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
+		Definition: &gateDef,
+		HostIDs:    []string{"jp-tokyo-01"},
+	})
+	if err != nil || runGate.Status != "waiting_gate" || runGate.PendingNodeID != "g_pause" {
+		t.Fatalf("expected waiting_gate at g_pause, got %+v (%v)", runGate, err)
+	}
+
+	resumedGate, err := h.mgr.ResolveManualGate(ctx, runGate.ID, "g_pause", "pass")
+	if err != nil {
+		t.Fatalf("ResolveManualGate: %v", err)
+	}
+	if resumedGate.Status != "passed" || resumedGate.HostStates["jp-tokyo-01"].Status != "pass" {
+		t.Fatalf("expected diamond gate run passed, got %+v", resumedGate)
+	}
+	gatePos := map[string]int{}
+	for idx, st := range resumedGate.Steps {
+		gatePos[st.NodeID] = idx
+	}
+	for _, pred := range []string{"t1", "g_pause", "b_branch"} {
+		idx, ok := gatePos[pred]
+		if !ok {
+			t.Fatalf("expected predecessor %s executed, steps=%+v", pred, resumedGate.Steps)
+		}
+		if idx >= gatePos["join1"] {
+			t.Fatalf("expected %s (idx %d) before join1 (idx %d)", pred, idx, gatePos["join1"])
+		}
+	}
+	if _, ok := gatePos["agg1"]; !ok || gatePos["join1"] >= gatePos["agg1"] {
+		t.Fatalf("expected join1 before agg1, pos=%+v", gatePos)
+	}
+
+	// 2. waiting_hitl diamond via agent.rescue_hitl + ApproveHITL
+	hitlDef := workflow.Definition{
+		ID:   "wf_diamond_pause_hitl",
+		Name: "Diamond Pause HITL",
+		Nodes: []workflow.Node{
+			{ID: "t1", BlockType: "trigger.manual", Title: "Trigger"},
+			{ID: "cmd_err", BlockType: "action.ssh_exec", Title: "Failing Cmd", Params: map[string]any{"command": "systemctl reload sing-box"}},
+			{ID: "rescue", BlockType: "agent.rescue_hitl", Title: "Rescue HITL", Params: map[string]any{"proposedCommand": "echo fixed"}},
+			{ID: "b_branch", BlockType: "gate.if_switch", Title: "Parallel Branch", Params: map[string]any{"expression": "{{ host.id != '' }}"}},
+			{ID: "join1", BlockType: "gate.if_switch", Title: "Join Check", Params: map[string]any{"expression": "{{ b_branch.matched == true }}"}},
+			{ID: "agg1", BlockType: "target.result_aggregator", Title: "Aggregate"},
+		},
+		Edges: []workflow.Edge{
+			{ID: "e1", FromNodeID: "t1", FromPort: "pass", ToNodeID: "cmd_err"},
+			{ID: "e2", FromNodeID: "cmd_err", FromPort: "error", ToNodeID: "rescue"},
+			{ID: "e3", FromNodeID: "rescue", FromPort: "pass", ToNodeID: "join1"},
+			{ID: "e4", FromNodeID: "t1", FromPort: "pass", ToNodeID: "b_branch"},
+			{ID: "e5", FromNodeID: "b_branch", FromPort: "pass", ToNodeID: "join1"},
+			{ID: "e6", FromNodeID: "join1", FromPort: "pass", ToNodeID: "agg1"},
+		},
+	}
+
+	h.sshSrv.SetServiceActionFault("jp-tokyo-01", true, false)
+	defer h.sshSrv.SetServiceActionFault("jp-tokyo-01", false, false)
+	runHITL, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
+		Definition: &hitlDef,
+		HostIDs:    []string{"jp-tokyo-01"},
+	})
+	if err != nil || runHITL.Status != "waiting_hitl" || runHITL.PendingHITLID == "" {
+		t.Fatalf("expected waiting_hitl at rescue, got %+v (%v)", runHITL, err)
+	}
+	h.sshSrv.SetServiceActionFault("jp-tokyo-01", false, false)
+	if _, err := h.agtMgr.ApproveHITL(ctx, runHITL.PendingHITLID, "echo fixed", "", ""); err != nil {
+		t.Fatalf("ApproveHITL: %v", err)
+	}
+	resumedHITL, err := h.mgr.GetRunDetail(ctx, runHITL.ID)
+	if err != nil || resumedHITL.Status != "passed" {
+		t.Fatalf("expected diamond HITL run passed, got %+v (%v)", resumedHITL, err)
+	}
+	hitlPos := map[string]int{}
+	for idx, st := range resumedHITL.Steps {
+		hitlPos[st.NodeID] = idx
+	}
+	if _, ok := hitlPos["b_branch"]; !ok || hitlPos["b_branch"] >= hitlPos["join1"] || hitlPos["join1"] >= hitlPos["agg1"] {
+		t.Fatalf("expected b_branch -> join1 -> agg1 ordering, pos=%+v steps=%+v", hitlPos, resumedHITL.Steps)
+	}
+
+	// 3. RetryRunHost on paused diamond preserves parallel branch upon subsequent resume
+	runRetryBase, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
+		Definition: &gateDef,
+		HostIDs:    []string{"jp-tokyo-01"},
+	})
+	if err != nil || runRetryBase.Status != "waiting_gate" {
+		t.Fatalf("expected waiting_gate before retry, got %+v (%v)", runRetryBase, err)
+	}
+	aborted, err := h.mgr.ResumeFromHITL(ctx, runRetryBase.ID, "g_pause", false, "", "reject before retry")
+	if err != nil || aborted.Status != "aborted" {
+		t.Fatalf("expected aborted before RetryRunHost, got %+v (%v)", aborted, err)
+	}
+	retried, err := h.mgr.RetryRunHost(ctx, runRetryBase.ID, "jp-tokyo-01")
+	if err != nil || retried.Status != "waiting_gate" {
+		t.Fatalf("expected waiting_gate after RetryRunHost, got %+v (%v)", retried, err)
+	}
+	resumedRetry, err := h.mgr.ResolveManualGate(ctx, runRetryBase.ID, "g_pause", "pass")
+	if err != nil || resumedRetry.Status != "passed" {
+		t.Fatalf("expected passed after ResolveManualGate on retried diamond, got %+v (%v)", resumedRetry, err)
 	}
 }

@@ -200,3 +200,65 @@ func TestVaultLifecycleRefsRotationBackup(t *testing.T) {
 		t.Fatalf("rotated vault resolve failed: %v", err)
 	}
 }
+
+func TestVault_BackupImportInvalidBase64AndDBSwapAndUnbind(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	v, err := OpenWithKey(db, testKey32())
+	if err != nil {
+		t.Fatalf("OpenWithKey: %v", err)
+	}
+
+	meta, err := v.Store(ctx, ScopeSSH, "Swap Node", KindSSHPassword, SecretPayload{Secret: "SwapPass!23"})
+	if err != nil {
+		t.Fatalf("Store: %v", err)
+	}
+	if err := v.BindReference(ctx, meta.Ref, "host", "h-swap", "credRef"); err != nil {
+		t.Fatalf("BindReference: %v", err)
+	}
+	if err := v.Delete(ctx, meta.Ref); !errors.Is(err, ErrCredentialInUse) {
+		t.Fatalf("expected ErrCredentialInUse while bound, got %v", err)
+	}
+
+	b64, err := v.ExportEncryptedBackupBase64(ctx, "pass-xyz")
+	if err != nil || b64 == "" {
+		t.Fatalf("ExportEncryptedBackupBase64: %v", err)
+	}
+
+	// Malformed base64 & wrong passphrase both return ErrInvalidBackup
+	if _, err := v.ImportEncryptedBackupBase64(ctx, "!not-valid-base64!", "pass-xyz"); !errors.Is(err, ErrInvalidBackup) {
+		t.Fatalf("expected ErrInvalidBackup for bad base64, got %v", err)
+	}
+	if _, err := v.ImportEncryptedBackupBase64(ctx, b64, "wrong-pass"); !errors.Is(err, ErrInvalidBackup) {
+		t.Fatalf("expected ErrInvalidBackup for wrong passphrase, got %v", err)
+	}
+
+	// Fresh DB + BeginDBSwap/EndDBSwap/SetDB + valid ImportEncryptedBackupBase64
+	db2 := openTestDB(t)
+	v2, err := OpenWithKey(db2, testKey32())
+	if err != nil {
+		t.Fatalf("OpenWithKey v2: %v", err)
+	}
+	n, err := v2.ImportEncryptedBackupBase64(ctx, b64, "pass-xyz")
+	if err != nil || n != 1 {
+		t.Fatalf("ImportEncryptedBackupBase64 got (%d, %v), want (1, nil)", n, err)
+	}
+	db3 := openTestDB(t)
+	if err := EnsureSchema(db3); err != nil {
+		t.Fatalf("EnsureSchema db3: %v", err)
+	}
+	v2.BeginDBSwap()
+	v2.EndDBSwap(db3)
+	v2.SetDB(db3)
+	if _, err := v2.ImportEncryptedBackupBase64(ctx, b64, "pass-xyz"); err != nil {
+		t.Fatalf("ImportEncryptedBackupBase64 after DB swap: %v", err)
+	}
+
+	// UnbindReference removes binding so Delete succeeds
+	if err := v.UnbindReference(ctx, meta.Ref, "host", "h-swap", "credRef"); err != nil {
+		t.Fatalf("UnbindReference: %v", err)
+	}
+	if err := v.Delete(ctx, meta.Ref); err != nil {
+		t.Fatalf("Delete after UnbindReference failed: %v", err)
+	}
+}

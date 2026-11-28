@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   assertAsciiOnly,
   hasCjk,
   registerExternalLocale,
   renderRefundTicketHeader,
+  resolveEffectiveLocale,
   stripCjkInMono,
   translate,
 } from '@/lib/i18n';
@@ -32,5 +33,29 @@ describe('i18n Multi-Locale Engine & ASCII Mono Guard', () => {
     expect(hasCjk('status: 正常')).toBe(true);
     expect(() => assertAsciiOnly('mono', 'error: 中文')).toThrow();
     expect(stripCjkInMono('host=ホスト — ok')).toBe('host=[non-ascii-redacted] [non-ascii-redacted] ok');
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('resolveEffectiveLocale(auto) matches registered external locale packs before falling back', () => {
+    registerExternalLocale('fr-FR', {
+      '_meta.name': 'Français',
+      'core.settings.title': 'Paramètres',
+    });
+    const langSpy = vi.spyOn(window.navigator, 'language', 'get');
+
+    langSpy.mockReturnValue('fr-FR');
+    expect(resolveEffectiveLocale('auto')).toBe('fr-FR');
+
+    langSpy.mockReturnValue('fr-CA');
+    expect(resolveEffectiveLocale('auto')).toBe('fr-FR');
+
+    langSpy.mockReturnValue('de-DE');
+    expect(resolveEffectiveLocale('auto')).toBe('en-US');
+
+    langSpy.mockReturnValue('zh-TW');
+    expect(resolveEffectiveLocale('auto')).toBe('zh-CN');
   });
 });

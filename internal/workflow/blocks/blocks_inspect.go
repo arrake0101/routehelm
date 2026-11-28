@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -262,7 +263,11 @@ func isValidHTTPURL(raw string) bool {
 }
 
 func (inspectReturnRouteBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeDeps) (StepOutput, error) {
-	targetIP := strings.TrimSpace(strParam(ec.Params, "targetIp", "202.97.33.1"))
+	interp, err := deps.InterpolateParams(ec.Params, ec.Vars)
+	if err != nil {
+		return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: true}, err
+	}
+	targetIP := strings.TrimSpace(strParam(interp, "targetIp", "202.97.33.1"))
 	if !isSafeTargetHostOrIP(targetIP) {
 		return StepOutput{Status: "error", OutPort: "error", Error: "invalid targetIp", ZeroWrite: true}, nil
 	}
@@ -340,14 +345,18 @@ func (inspectSpeedtestCappedBlock) Meta() BlockMeta {
 }
 func (inspectSpeedtestCappedBlock) Validate(_ map[string]any) error { return nil }
 func (inspectSpeedtestCappedBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeDeps) (StepOutput, error) {
-	maxMB := intParam(ec.Params, "maxMb", 10)
+	interp, err := deps.InterpolateParams(ec.Params, ec.Vars)
+	if err != nil {
+		return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: true}, err
+	}
+	maxMB := intParam(interp, "maxMb", 10)
 	if maxMB <= 0 {
 		maxMB = 10
 	}
 	if maxMB > 100 {
 		maxMB = 100
 	}
-	reserveMinGB := floatParam(ec.Params, "reserveMinGb", 10.0)
+	reserveMinGB := floatParam(interp, "reserveMinGb", 10.0)
 	if ec.Host.MonthlyBwGB > 0 {
 		rem := ec.Host.MonthlyBwGB - ec.Host.UsedBwGB
 		if rem < reserveMinGB {
@@ -413,7 +422,7 @@ func (inspectSpeedtestCappedBlock) Execute(ctx context.Context, ec ExecContext, 
 		}, nil
 	}
 
-	targetURL := strings.TrimSpace(strParam(ec.Params, "url", ""))
+	targetURL := strings.TrimSpace(strParam(interp, "url", ""))
 	if targetURL == "" {
 		targetURL = fmt.Sprintf("https://speed.cloudflare.com/__down?bytes=%d", maxBytes)
 	}
@@ -533,10 +542,37 @@ func (inspectLogsPullBlock) Meta() BlockMeta {
 		},
 	}
 }
-func (inspectLogsPullBlock) Validate(_ map[string]any) error { return nil }
+var reSystemdUnit = regexp.MustCompile(`^[A-Za-z0-9@._:-]+$`)
+
+func validateUnitName(raw string) (string, error) {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return "", fmt.Errorf("unit cannot be empty")
+	}
+	if !reSystemdUnit.MatchString(u) {
+		return "", fmt.Errorf("invalid unit name %q", raw)
+	}
+	return u, nil
+}
+
+func (inspectLogsPullBlock) Validate(params map[string]any) error {
+	raw := strParam(params, "unit", "sing-box")
+	if strings.Contains(raw, "{{") {
+		return nil
+	}
+	_, err := validateUnitName(raw)
+	return err
+}
 func (inspectLogsPullBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeDeps) (StepOutput, error) {
-	unit := strParam(ec.Params, "unit", "sing-box")
-	lines := intParam(ec.Params, "lines", 50)
+	interp, err := deps.InterpolateParams(ec.Params, ec.Vars)
+	if err != nil {
+		return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: true}, err
+	}
+	unit, err := validateUnitName(strParam(interp, "unit", "sing-box"))
+	if err != nil {
+		return StepOutput{Status: "error", OutPort: "error", Error: err.Error(), ZeroWrite: true}, err
+	}
+	lines := intParam(interp, "lines", 50)
 	if lines <= 0 {
 		lines = 50
 	}

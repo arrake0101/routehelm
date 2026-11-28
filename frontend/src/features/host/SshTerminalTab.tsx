@@ -74,10 +74,12 @@ export function SshTerminalTab({
           onSessionStateChangedRef.current();
         }
       },
-    }).then((unsub) => {
-      if (cancelled) unsub();
-      else cleanup = unsub;
-    });
+    })
+      .then((unsub) => {
+        if (cancelled) unsub();
+        else cleanup = unsub;
+      })
+      .catch(() => {});
 
     return () => {
       cancelled = true;
@@ -87,10 +89,13 @@ export function SshTerminalTab({
 
   const handleSendToAgent = async () => {
     const { text, lineCount } = getSelectionOrTail(host.id, 30);
-    const scrubbed = await SshApi.prepareAgentDiagnostic(
-      host.id,
-      text || `Check SSH PTY status on ${host.name} (${host.host}:${host.port})`,
-    );
+    const fallback = text || `Check SSH PTY status on ${host.name} (${host.host}:${host.port})`;
+    let scrubbed = fallback;
+    try {
+      scrubbed = await SshApi.prepareAgentDiagnostic(host.id, fallback);
+    } catch {
+      // fall back to local excerpt on transient IPC/HTTP error
+    }
     onAskAgent({
       hostIds: [host.id],
       prompt: `@${host.name} · ${lineCount || 1} lines attached\n${scrubbed}`,
@@ -140,7 +145,9 @@ export function SshTerminalTab({
               aria-label={t('host.ssh.disconnect')}
               data-testid="ssh-disconnect-btn"
               onClick={() => {
-                void disconnectHostTerminal(host.id).then(() => onSessionStateChanged());
+                void disconnectHostTerminal(host.id)
+                  .then(() => onSessionStateChanged())
+                  .catch(() => {});
               }}
             >
               <PowerOffIcon className="h-3 w-3" />

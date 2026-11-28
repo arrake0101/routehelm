@@ -619,7 +619,11 @@ export function WorkflowWorkspace({
               onDeleteWorkflow={(wf) => {
                 void WorkflowApi.deleteWorkflow(wf.id)
                   .then(() => {
-                    setWorkflows((prev) => prev.filter((w) => w.id !== wf.id));
+                    setWorkflows((prev) => {
+                      const remaining = prev.filter((w) => w.id !== wf.id);
+                      setActiveWorkflow((cur) => (cur?.id === wf.id ? (remaining[0] ?? null) : cur));
+                      return remaining;
+                    });
                     onCronSessionsChanged?.();
                   })
                   .catch((e: unknown) => setErrorMsg(e instanceof Error ? e.message : String(e)));
@@ -659,7 +663,9 @@ export function WorkflowWorkspace({
                   if (blk) handleAddBlockToCanvas(blk);
                 }}
                 onRetryRunHost={(runId, hostId) => {
-                  void WorkflowApi.retryRunHost(runId, hostId).then((r) => setSelectedRun(normalizeRun(r)));
+                  void WorkflowApi.retryRunHost(runId, hostId)
+                    .then((r) => setSelectedRun(normalizeRun(r)))
+                    .catch((e: unknown) => setErrorMsg(e instanceof Error ? e.message : String(e)));
                 }}
                 onOpenAgentRescue={(run, nodeId) => {
                   onAskAgent({

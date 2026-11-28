@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -80,7 +81,11 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 					return
 				}
 				payload, _ := json.Marshal(ev.Data)
-				_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Event, payload)
+				if ev.ID != "" {
+					_, _ = fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", ev.ID, ev.Event, payload)
+				} else {
+					_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Event, payload)
+				}
 				flusher.Flush()
 			}
 		}
@@ -104,7 +109,10 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 			writeRPCError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
 			return
 		}
-		res, code, rErr := dispatchRPC(deps, methodName, body)
+		res, code, settingsRev, rErr := dispatchRPCWithRev(deps, methodName, body)
+		if settingsRev > 0 {
+			w.Header().Set("X-RouteHelm-Settings-Rev", strconv.FormatUint(settingsRev, 10))
+		}
 		if rErr != nil {
 			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
 			return
@@ -221,7 +229,7 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 			size = hdr.Size
 		}
 		if err := deps.SSH.Upload(r.Context(), hostID, remotePath, reader, size, nil); err != nil {
-			_, code, rErr := wrapRes(nil, err)
+			_, code, rErr := wrapRes(nil, deps.scrubErr(err))
 			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
 			return
 		}
@@ -241,7 +249,7 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 		}
 		data, err := deps.SSH.DownloadBytes(r.Context(), hostID, remotePath)
 		if err != nil {
-			_, code, rErr := wrapRes(nil, err)
+			_, code, rErr := wrapRes(nil, deps.scrubErr(err))
 			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
 			return
 		}
@@ -327,44 +335,59 @@ func ServeHeadless(ctx context.Context, deps *Deps, assets fs.FS, addr string) e
 }
 
 func dispatchRPC(deps *Deps, name string, raw []byte) (any, int, *rpcError) {
+	res, code, _, rErr := dispatchRPCWithRev(deps, name, raw)
+	return res, code, rErr
+}
+
+func dispatchRPCWithRev(deps *Deps, name string, raw []byte) (any, int, uint64, *rpcError) {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" {
 		trimmed = "{}"
 	}
 
+	wrap := func(res any, err error) (any, int, uint64, *rpcError) {
+		r, c, re := wrapRes(res, err)
+		return r, c, 0, re
+	}
+	wrapWithRev := func(res any, rev uint64, err error) (any, int, uint64, *rpcError) {
+		r, c, re := wrapRes(res, err)
+		return r, c, rev, re
+	}
+
 	switch name {
 	// ShellService
 	case "ShellService.GetBootstrapState":
-		return deps.Shell.GetBootstrapState(), http.StatusOK, nil
+		return deps.Shell.GetBootstrapState(), http.StatusOK, 0, nil
 	case "ShellService.SetRailExpanded":
 		var in struct {
 			Expanded bool `json:"expanded"`
 		}
 		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
-			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+			return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
 		}
-		res, err := deps.Shell.SetRailExpanded(in.Expanded)
-		return wrapRes(res, err)
+		res, rev, err := deps.Shell.setRailExpandedWithRev(in.Expanded)
+		return wrapWithRev(res, rev, err)
 	case "ShellService.ToggleThemeMode":
-		res, err := deps.Shell.ToggleThemeMode()
-		return wrapRes(res, err)
+		res, rev, err := deps.Shell.toggleThemeModeWithRev()
+		return wrapWithRev(res, rev, err)
 	case "ShellService.SearchCommandPalette":
 		var in struct {
 			Query string `json:"query"`
 		}
 		_ = json.Unmarshal([]byte(trimmed), &in)
-		return deps.Shell.SearchCommandPalette(in.Query), http.StatusOK, nil
+		return deps.Shell.SearchCommandPalette(in.Query), http.StatusOK, 0, nil
 	case "ShellService.CanQuit":
-		return deps.Shell.CanQuit(), http.StatusOK, nil
+		return deps.Shell.CanQuit(), http.StatusOK, 0, nil
 	case "ShellService.RequestQuit":
-		return deps.Shell.RequestQuit(), http.StatusOK, nil
+		return deps.Shell.RequestQuit(), http.StatusOK, 0, nil
 
 	// SettingsService
 	case "SettingsService.GetSettings":
-		return deps.Settings.GetSettings(), http.StatusOK, nil
+		res, rev := deps.Settings.getSettingsWithRev()
+		return res, http.StatusOK, rev, nil
 	case "SettingsService.GetRawJSON":
 		res, err := deps.Settings.GetRawJSON()
-		return wrapRes(res, err)
+		return wrap(res, err)
 	case "SettingsService.SaveRawJSON":
 		var in struct {
 			Raw           string `json:"raw"`
@@ -372,65 +395,113 @@ func dispatchRPC(deps *Deps, name string, raw []byte) (any, int, *rpcError) {
 			ApprovalToken string `json:"approvalToken"`
 		}
 		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
-			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+			return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
 		}
-		res, err := deps.Settings.SaveRawJSON(in.Raw, in.Caller, in.ApprovalToken)
+		res, rev, err := deps.Settings.saveRawJSONWithRev(in.Raw, in.Caller, in.ApprovalToken)
 		if errors.Is(err, config.ErrHITLRequired) || (err == nil && res.HITLCard != nil) {
-			return res, http.StatusOK, nil
+			return res, http.StatusOK, rev, nil
 		}
-		return wrapRes(res, err)
+		return wrapWithRev(res, rev, err)
 	case "SettingsService.Patch":
 		var in config.PatchRequest
 		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
-			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+			return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
 		}
-		res, err := deps.Settings.Patch(in)
+		res, rev, err := deps.Settings.patchWithRev(in)
 		if errors.Is(err, config.ErrHITLRequired) || (err == nil && res.HITLCard != nil) {
-			return res, http.StatusOK, nil
+			return res, http.StatusOK, rev, nil
 		}
-		return wrapRes(res, err)
+		return wrapWithRev(res, rev, err)
 	case "SettingsService.ApprovePatch":
 		var in struct {
 			Token string `json:"token"`
 		}
 		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
-			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+			return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
 		}
-		res, err := deps.Settings.ApprovePatch(in.Token)
-		return wrapRes(res, err)
+		res, rev, err := deps.Settings.approvePatchWithRev(in.Token)
+		return wrapWithRev(res, rev, err)
 	case "SettingsService.RejectPatch":
 		var in struct {
 			Token string `json:"token"`
 		}
 		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
-			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+			return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
 		}
 		err := deps.Settings.RejectPatch(in.Token)
-		return wrapRes(map[string]bool{"ok": err == nil}, err)
+		return wrap(map[string]bool{"ok": err == nil}, err)
 	case "SettingsService.UndoLast":
-		res, err := deps.Settings.UndoLast()
-		return wrapRes(res, err)
+		res, rev, err := deps.Settings.undoLastWithRev()
+		return wrapWithRev(res, rev, err)
 	case "SettingsService.GetThemePresets":
-		return deps.Settings.GetThemePresets(), http.StatusOK, nil
+		return deps.Settings.GetThemePresets(), http.StatusOK, 0, nil
 	case "SettingsService.ExportThemeSlice":
 		res, err := deps.Settings.ExportThemeSlice()
-		return wrapRes(res, err)
+		return wrap(res, err)
 	case "SettingsService.ImportThemeSlice":
 		var in struct {
 			RawJSON string `json:"rawJson"`
 		}
 		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
-			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+			return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
 		}
-		res, err := deps.Settings.ImportThemeSlice(in.RawJSON)
-		return wrapRes(res, err)
+		res, rev, err := deps.Settings.importThemeSliceWithRev(in.RawJSON)
+		return wrapWithRev(res, rev, err)
 	case "SettingsService.AuditThemeWCAG":
 		var in struct {
 			Tokens map[string]string `json:"tokens"`
 		}
 		_ = json.Unmarshal([]byte(trimmed), &in)
-		return deps.Settings.AuditThemeWCAG(in.Tokens), http.StatusOK, nil
+		return deps.Settings.AuditThemeWCAG(in.Tokens), http.StatusOK, 0, nil
 
+	// I18nService
+	case "I18nService.ListLocales":
+		return deps.I18nSvc.ListLocales(), http.StatusOK, 0, nil
+	case "I18nService.GetCatalog":
+		var in struct {
+			Locale string `json:"locale"`
+		}
+		_ = json.Unmarshal([]byte(trimmed), &in)
+		return deps.I18nSvc.GetCatalog(in.Locale), http.StatusOK, 0, nil
+	case "I18nService.ReloadExternalLocales":
+		res, err := deps.I18nSvc.ReloadExternalLocales()
+		return wrap(res, err)
+	case "I18nService.SetUILocale":
+		var in struct {
+			Locale string `json:"locale"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, rev, err := deps.I18nSvc.setUILocaleWithRev(in.Locale)
+		return wrapWithRev(res, rev, err)
+	case "I18nService.SetAgentReplyLanguage":
+		var in struct {
+			Policy string `json:"policy"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, rev, err := deps.I18nSvc.setAgentReplyLanguageWithRev(in.Policy)
+		return wrapWithRev(res, rev, err)
+	case "I18nService.SetRefundTicketLocale":
+		var in struct {
+			Locale string `json:"locale"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, rev, err := deps.I18nSvc.setRefundTicketLocaleWithRev(in.Locale)
+		return wrapWithRev(res, rev, err)
+
+	default:
+		res, code, rErr := dispatchRPCOther(deps, name, trimmed)
+		return res, code, 0, rErr
+	}
+}
+
+func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
+	switch name {
 	// VaultService
 	case "VaultService.ListCredentials":
 		var in struct {
@@ -507,46 +578,6 @@ func dispatchRPC(deps *Deps, name string, raw []byte) (any, int, *rpcError) {
 			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
 		}
 		res, err := deps.VaultSvc.ImportLegacyFromDataDir(in.DataDir)
-		return wrapRes(res, err)
-
-	// I18nService
-	case "I18nService.ListLocales":
-		return deps.I18nSvc.ListLocales(), http.StatusOK, nil
-	case "I18nService.GetCatalog":
-		var in struct {
-			Locale string `json:"locale"`
-		}
-		_ = json.Unmarshal([]byte(trimmed), &in)
-		return deps.I18nSvc.GetCatalog(in.Locale), http.StatusOK, nil
-	case "I18nService.ReloadExternalLocales":
-		res, err := deps.I18nSvc.ReloadExternalLocales()
-		return wrapRes(res, err)
-	case "I18nService.SetUILocale":
-		var in struct {
-			Locale string `json:"locale"`
-		}
-		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
-			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
-		}
-		res, err := deps.I18nSvc.SetUILocale(in.Locale)
-		return wrapRes(res, err)
-	case "I18nService.SetAgentReplyLanguage":
-		var in struct {
-			Policy string `json:"policy"`
-		}
-		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
-			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
-		}
-		res, err := deps.I18nSvc.SetAgentReplyLanguage(in.Policy)
-		return wrapRes(res, err)
-	case "I18nService.SetRefundTicketLocale":
-		var in struct {
-			Locale string `json:"locale"`
-		}
-		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
-			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
-		}
-		res, err := deps.I18nSvc.SetRefundTicketLocale(in.Locale)
 		return wrapRes(res, err)
 
 	// LogService
@@ -1169,7 +1200,8 @@ func wrapRes(res any, err error) (any, int, *rpcError) {
 	if errors.As(err, &ve) {
 		return nil, http.StatusBadRequest, &rpcError{Code: ve.Code, Message: ve.Error(), Details: ve}
 	}
-	if errors.Is(err, ErrInvalidHost) || errors.Is(err, ssh.ErrInvalidPath) || errors.Is(err, agent.ErrInvalidInput) || errors.Is(err, agent.ErrInvalidProvider) ||
+	if errors.Is(err, ErrInvalidHost) || errors.Is(err, ErrInvalidInput) || errors.Is(err, ssh.ErrInvalidPath) || errors.Is(err, ssh.ErrInvalidInput) || errors.Is(err, agent.ErrInvalidInput) || errors.Is(err, agent.ErrInvalidProvider) ||
+		errors.Is(err, vault.ErrInvalidRef) || errors.Is(err, vault.ErrInvalidSecret) || errors.Is(err, vault.ErrInvalidBackup) ||
 		errors.Is(err, workflow.ErrDAGCycle) || errors.Is(err, workflow.ErrDAGInvalid) || errors.Is(err, workflow.ErrInvalidCron) ||
 		errors.Is(err, workflow.ErrMissingHost) || errors.Is(err, workflow.ErrExpressionInvalid) ||
 		errors.Is(err, updater.ErrInvalidManifest) || errors.Is(err, updater.ErrMissingSignature) ||
@@ -1177,14 +1209,23 @@ func wrapRes(res any, err error) (any, int, *rpcError) {
 		errors.Is(err, updater.ErrInvalidProxyConfig) || errors.Is(err, updater.ErrNoStagedUpdate) {
 		return nil, http.StatusBadRequest, &rpcError{Code: "invalid_request", Message: err.Error()}
 	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return nil, http.StatusRequestTimeout, &rpcError{Code: "request_timeout", Message: err.Error()}
+	}
 	if errors.Is(err, updater.ErrGuardBlocked) || errors.Is(err, updater.ErrDownloadCanceled) {
 		return nil, http.StatusConflict, &rpcError{Code: "updater_conflict", Message: err.Error()}
 	}
 	if errors.Is(err, ErrDuplicateHost) {
 		return nil, http.StatusConflict, &rpcError{Code: "duplicate_host", Message: err.Error()}
 	}
+	if errors.Is(err, ssh.ErrConnectionLost) {
+		return nil, http.StatusConflict, &rpcError{Code: "ssh_connection_lost", Message: err.Error()}
+	}
 	if errors.Is(err, ssh.ErrAuthFailed) {
 		return nil, http.StatusUnauthorized, &rpcError{Code: "ssh_auth_failed", Message: err.Error()}
+	}
+	if errors.Is(err, ssh.ErrHostKeyMismatch) {
+		return nil, http.StatusForbidden, &rpcError{Code: "host_key_mismatch", Message: err.Error()}
 	}
 	if errors.Is(err, os.ErrPermission) || errors.Is(err, agent.ErrCapabilityDisabled) || errors.Is(err, agent.ErrManualOnlySetting) || errors.Is(err, workflow.ErrOfficialImmutable) {
 		return nil, http.StatusForbidden, &rpcError{Code: "permission_denied", Message: err.Error()}
@@ -1195,7 +1236,7 @@ func wrapRes(res any, err error) (any, int, *rpcError) {
 	if errors.Is(err, config.ErrNothingUndo) {
 		return nil, http.StatusBadRequest, &rpcError{Code: "nothing_to_undo", Message: err.Error()}
 	}
-	if errors.Is(err, vault.ErrCredentialNotFound) || errors.Is(err, store.ErrHostNotFound) || errors.Is(err, ssh.ErrSessionNotFound) ||
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, vault.ErrCredentialNotFound) || errors.Is(err, store.ErrHostNotFound) || errors.Is(err, store.ErrSessionNotFound) || errors.Is(err, store.ErrMessageNotFound) || errors.Is(err, ssh.ErrSessionNotFound) ||
 		errors.Is(err, agent.ErrSessionNotFound) || errors.Is(err, agent.ErrApprovalNotFound) || errors.Is(err, agent.ErrRunNotFound) ||
 		errors.Is(err, workflow.ErrWorkflowNotFound) || errors.Is(err, store.ErrWorkflowNotFound) || errors.Is(err, store.ErrWorkflowRunNotFound) ||
 		errors.Is(err, updater.ErrSnapshotNotFound) {

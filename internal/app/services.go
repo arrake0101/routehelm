@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -20,9 +21,12 @@ import (
 	"routehelm/internal/workflow"
 )
 
+var ErrInvalidInput = errors.New("invalid input parameters")
+
 type SSEEvent struct {
 	Event string `json:"event"`
 	Data  any    `json:"data"`
+	ID    string `json:"-"`
 }
 
 type Deps struct {
@@ -49,10 +53,12 @@ type Deps struct {
 	WorkflowSvc *WorkflowService
 	UpdaterSvc  *UpdaterService
 
-	mu      sync.RWMutex
-	emitFns []func(event string, data any)
-	sseSubs map[uint64]chan SSEEvent
-	nextSub uint64
+	mu                  sync.RWMutex
+	emitFns             []func(event string, data any)
+	sseSubs             map[uint64]chan SSEEvent
+	nextSub             uint64
+	settingsEmitMu      sync.Mutex
+	lastSettingsEmitRev uint64
 }
 
 func NewDeps(paths config.HomePaths) (*Deps, error) {
@@ -252,6 +258,43 @@ func scrubHITLCardPreserveToken(v *vault.Vault, card *config.HITLApprovalCard) *
 }
 
 func (d *Deps) Emit(event string, data any) {
+	if event == "settings:updated" {
+		if s, ok := data.(config.Settings); ok {
+			d.emitSettingsUpdated(0, s)
+			return
+		}
+		if d.Config != nil {
+			cur, rev := d.Config.GetWithRev()
+			d.emitSettingsUpdated(rev, cur)
+			return
+		}
+	}
+	d.emitInternal(event, data, "")
+}
+
+func (d *Deps) emitSettingsUpdated(rev uint64, s config.Settings) {
+	if d == nil {
+		return
+	}
+	d.settingsEmitMu.Lock()
+	defer d.settingsEmitMu.Unlock()
+	if rev == 0 && d.Config != nil {
+		s, rev = d.Config.GetWithRev()
+	}
+	if rev > 0 && rev <= d.lastSettingsEmitRev {
+		return
+	}
+	if rev > 0 {
+		d.lastSettingsEmitRev = rev
+	}
+	var evID string
+	if rev > 0 {
+		evID = strconv.FormatUint(rev, 10)
+	}
+	d.emitInternal("settings:updated", s, evID)
+}
+
+func (d *Deps) emitInternal(event string, data any, evID string) {
 	scrubbed := data
 	if d.Vault != nil {
 		scrubbed = d.Vault.ScrubAny(data)
@@ -279,7 +322,7 @@ func (d *Deps) Emit(event string, data any) {
 	for _, fn := range fns {
 		fn(event, scrubbed)
 	}
-	ev := SSEEvent{Event: event, Data: scrubbed}
+	ev := SSEEvent{Event: event, Data: scrubbed, ID: evID}
 	d.mu.RLock()
 	for _, ch := range d.sseSubs {
 		select {
@@ -321,37 +364,35 @@ func (s *ShellService) GetBootstrapState() BootstrapState {
 }
 
 func (s *ShellService) SetRailExpanded(expanded bool) (config.Settings, error) {
-	out, err := s.deps.Config.Patch(config.PatchRequest{
+	out, _, err := s.setRailExpandedWithRev(expanded)
+	return out, err
+}
+
+func (s *ShellService) setRailExpandedWithRev(expanded bool) (config.Settings, uint64, error) {
+	out, rev, err := s.deps.Config.PatchWithRev(config.PatchRequest{
 		Caller: "user",
 		Ops:    []config.PatchOp{{Path: "ui.railExpanded", Value: expanded}},
 	})
 	if err != nil {
-		return s.deps.Config.Get(), err
+		cur, curRev := s.deps.Config.GetWithRev()
+		return cur, curRev, err
 	}
 	s.deps.Emit("shell:updated", out.Settings)
-	return out.Settings, nil
+	return out.Settings, rev, nil
 }
 
 func (s *ShellService) ToggleThemeMode() (config.Settings, error) {
-	cur := s.deps.Config.Get()
-	nextMode := "dark"
-	nextTheme := "obsidian-charcoal-v2"
-	if cur.Appearance.Mode == "dark" {
-		nextMode = "light"
-		nextTheme = "routehelm-daylight"
-	}
-	out, err := s.deps.Config.Patch(config.PatchRequest{
-		Caller: "user",
-		Ops: []config.PatchOp{
-			{Path: "appearance.mode", Value: nextMode},
-			{Path: "appearance.theme", Value: nextTheme},
-		},
-	})
+	out, _, err := s.toggleThemeModeWithRev()
+	return out, err
+}
+
+func (s *ShellService) toggleThemeModeWithRev() (config.Settings, uint64, error) {
+	next, rev, err := s.deps.Config.ToggleThemeMode()
 	if err != nil {
-		return cur, err
+		return next, rev, err
 	}
-	s.deps.Emit("settings:updated", out.Settings)
-	return out.Settings, nil
+	s.deps.emitSettingsUpdated(rev, next)
+	return next, rev, nil
 }
 
 type PaletteItem struct {
@@ -382,6 +423,8 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 			{ID: "nav-settings-vault", Group: "settings", Title: "设置：凭据保险箱", Subtitle: "管理 vault:// 加密隔离凭据", Action: "settings:vault"},
 			{ID: "nav-settings-general", Group: "settings", Title: "设置：通用与语言", Subtitle: "界面语言、退款工单语言与更新策略", Action: "settings:general"},
 			{ID: "act-theme-toggle", Group: "action", Title: "切换浅色 / 暗色主题", Subtitle: "在 航舵晨光 与 obsidian-charcoal-v2 之间切换", Action: "action:toggle-theme"},
+			{ID: "act-locale-en-us", Group: "settings", Title: "切换界面语言：English (en-US)", Subtitle: "将界面语言切换为 English (en-US)", Action: "locale:set:en-US"},
+			{ID: "act-locale-zh-cn", Group: "settings", Title: "切换界面语言：简体中文 (zh-CN)", Subtitle: "将界面语言切换为 简体中文 (zh-CN)", Action: "locale:set:zh-CN"},
 			{ID: "act-check-updates", Group: "action", Title: "检查软件更新", Subtitle: "按当前通道与代理/镜像源检查最新签名发布清单", Action: "action:check-updates"},
 			{ID: "act-agent-drawer", Group: "action", Title: "切换 Agent 抽屉", Subtitle: "展开或收起右侧 376px Agent 抽屉", Action: "action:toggle-agent", Shortcut: "Ctrl+J"},
 			{ID: "act-log-toggle", Group: "action", Title: "切换全局实时日志条", Subtitle: "展开或收起底部实时日志流", Action: "action:toggle-logs"},
@@ -397,9 +440,44 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 			{ID: "nav-settings-vault", Group: "settings", Title: "Settings: Credential Vault", Subtitle: "Manage vault:// encrypted credentials", Action: "settings:vault"},
 			{ID: "nav-settings-general", Group: "settings", Title: "Settings: General & Language", Subtitle: "ui.locale, refundTicketLocale & updater", Action: "settings:general"},
 			{ID: "act-theme-toggle", Group: "action", Title: "Toggle Light / Dark Theme", Subtitle: "Switch between RouteHelm Daylight and obsidian-charcoal-v2", Action: "action:toggle-theme"},
+			{ID: "act-locale-en-us", Group: "settings", Title: "Switch UI Language: English (en-US)", Subtitle: "Set interface language to English (en-US)", Action: "locale:set:en-US"},
+			{ID: "act-locale-zh-cn", Group: "settings", Title: "Switch UI Language: Simplified Chinese (zh-CN)", Subtitle: "Set interface language to Simplified Chinese (zh-CN)", Action: "locale:set:zh-CN"},
 			{ID: "act-check-updates", Group: "action", Title: "Check for Updates", Subtitle: "Fetch signed release manifest using current channel and proxy", Action: "action:check-updates"},
 			{ID: "act-agent-drawer", Group: "action", Title: "Toggle Agent Drawer", Subtitle: "Open/close 376px right Agent drawer", Action: "action:toggle-agent", Shortcut: "Ctrl+J"},
 			{ID: "act-log-toggle", Group: "action", Title: "Toggle Global Live Log Bar", Subtitle: "Expand or collapse bottom log stream", Action: "action:toggle-logs"},
+		}
+	}
+
+	if s.deps != nil && s.deps.I18n != nil {
+		for _, l := range s.deps.I18n.ListLocales() {
+			if l.BuiltIn || !l.Valid {
+				continue
+			}
+			if isZh {
+				items = append(items, PaletteItem{
+					ID:       "act-locale-" + strings.ToLower(l.Code),
+					Group:    "settings",
+					Title:    fmt.Sprintf("切换界面语言：%s (%s)", l.Name, l.Code),
+					Subtitle: fmt.Sprintf("将界面语言切换为 %s (%s)", l.Name, l.Code),
+					Action:   "locale:set:" + l.Code,
+				})
+			} else {
+				displayName := strings.TrimSpace(l.Name)
+				if displayName == "" || hasCJKRunes(displayName) {
+					displayName = l.Code
+				}
+				title := fmt.Sprintf("Switch UI Language: %s (%s)", displayName, l.Code)
+				if displayName == l.Code {
+					title = fmt.Sprintf("Switch UI Language: %s", l.Code)
+				}
+				items = append(items, PaletteItem{
+					ID:       "act-locale-" + strings.ToLower(l.Code),
+					Group:    "settings",
+					Title:    title,
+					Subtitle: fmt.Sprintf("Set interface language to %s", l.Code),
+					Action:   "locale:set:" + l.Code,
+				})
+			}
 		}
 	}
 
@@ -497,14 +575,32 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 	if q == "" {
 		return items
 	}
-	out := make([]PaletteItem, 0, len(items))
+	titleMatches := make([]PaletteItem, 0, len(items))
+	otherMatches := make([]PaletteItem, 0, len(items))
 	for _, it := range items {
-		hay := strings.ToLower(it.Title + " " + it.Subtitle + " " + it.Group + " " + it.Action)
+		if strings.Contains(strings.ToLower(it.Title), q) {
+			titleMatches = append(titleMatches, it)
+			continue
+		}
+		hay := strings.ToLower(it.Subtitle + " " + it.Group + " " + it.Action)
 		if strings.Contains(hay, q) {
-			out = append(out, it)
+			otherMatches = append(otherMatches, it)
 		}
 	}
-	return out
+	return append(titleMatches, otherMatches...)
+}
+
+func hasCJKRunes(s string) bool {
+	for _, r := range s {
+		if (r >= 0x4E00 && r <= 0x9FFF) ||
+			(r >= 0x3400 && r <= 0x4DBF) ||
+			(r >= 0xF900 && r <= 0xFAFF) ||
+			(r >= 0x3040 && r <= 0x30FF) ||
+			(r >= 0xAC00 && r <= 0xD7AF) {
+			return true
+		}
+	}
+	return false
 }
 
 type QuitGuardStatus struct {
@@ -585,7 +681,12 @@ type SettingsService struct{ deps *Deps }
 func NewSettingsService(deps *Deps) *SettingsService { return &SettingsService{deps: deps} }
 
 func (s *SettingsService) GetSettings() config.Settings {
-	return s.deps.Config.Get()
+	cur, _ := s.getSettingsWithRev()
+	return cur
+}
+
+func (s *SettingsService) getSettingsWithRev() (config.Settings, uint64) {
+	return s.deps.Config.GetWithRev()
 }
 
 func (s *SettingsService) GetRawJSON() (string, error) {
@@ -593,31 +694,41 @@ func (s *SettingsService) GetRawJSON() (string, error) {
 }
 
 func (s *SettingsService) SaveRawJSON(raw, caller, approvalToken string) (config.PatchOutcome, error) {
+	out, _, err := s.saveRawJSONWithRev(raw, caller, approvalToken)
+	return out, err
+}
+
+func (s *SettingsService) saveRawJSONWithRev(raw, caller, approvalToken string) (config.PatchOutcome, uint64, error) {
 	if strings.TrimSpace(caller) == "" {
 		caller = "user"
 	}
-	out, err := s.deps.Config.SaveRawJSON(raw, caller, approvalToken)
+	out, rev, err := s.deps.Config.SaveRawJSONWithRev(raw, caller, approvalToken)
 	if errors.Is(err, config.ErrHITLRequired) {
 		out.HITLCard = scrubHITLCardPreserveToken(s.deps.Vault, out.HITLCard)
 		s.deps.Emit("settings:hitl_required", out.HITLCard)
 		s.deps.Logs.Publish(CategoryConfig, "warn", "settings.raw", "HITL approval required for raw settings.json write", nil)
-		return out, nil
+		return out, rev, nil
 	}
 	if err != nil {
-		return out, err
+		return out, rev, err
 	}
 	if out.Applied {
 		if s.deps.Updater != nil {
 			s.deps.Updater.OnSettingsUpdated()
 		}
-		s.deps.Emit("settings:updated", out.Settings)
+		s.deps.emitSettingsUpdated(rev, out.Settings)
 		s.deps.Logs.Publish(CategoryConfig, "info", "settings.raw", "settings.json saved after schema validation", nil)
 	}
-	return out, nil
+	return out, rev, nil
 }
 
 func (s *SettingsService) Patch(req config.PatchRequest) (config.PatchOutcome, error) {
-	out, err := s.deps.Config.Patch(req)
+	out, _, err := s.patchWithRev(req)
+	return out, err
+}
+
+func (s *SettingsService) patchWithRev(req config.PatchRequest) (config.PatchOutcome, uint64, error) {
+	out, rev, err := s.deps.Config.PatchWithRev(req)
 	if errors.Is(err, config.ErrHITLRequired) {
 		out.HITLCard = scrubHITLCardPreserveToken(s.deps.Vault, out.HITLCard)
 		s.deps.Emit("settings:hitl_required", out.HITLCard)
@@ -625,35 +736,40 @@ func (s *SettingsService) Patch(req config.PatchRequest) (config.PatchOutcome, e
 			"caller": req.Caller,
 			"token":  out.HITLCard.Token,
 		})
-		return out, nil
+		return out, rev, nil
 	}
 	if err != nil {
-		return out, err
+		return out, rev, err
 	}
 	if out.Applied {
 		if s.deps.Updater != nil {
 			s.deps.Updater.OnSettingsUpdated()
 		}
-		s.deps.Emit("settings:updated", out.Settings)
+		s.deps.emitSettingsUpdated(rev, out.Settings)
 		s.deps.Logs.Publish(CategoryConfig, "info", "settings.patch", "Applied settings patch", map[string]any{
 			"caller": req.Caller,
 			"count":  len(out.Diffs),
 		})
 	}
-	return out, nil
+	return out, rev, nil
 }
 
 func (s *SettingsService) ApprovePatch(token string) (config.Settings, error) {
-	next, err := s.deps.Config.ApprovePatch(token)
+	next, _, err := s.approvePatchWithRev(token)
+	return next, err
+}
+
+func (s *SettingsService) approvePatchWithRev(token string) (config.Settings, uint64, error) {
+	next, rev, err := s.deps.Config.ApprovePatchWithRev(token)
 	if err != nil {
-		return next, err
+		return next, rev, err
 	}
 	if s.deps.Updater != nil {
 		s.deps.Updater.OnSettingsUpdated()
 	}
-	s.deps.Emit("settings:updated", next)
+	s.deps.emitSettingsUpdated(rev, next)
 	s.deps.Logs.Publish(CategoryConfig, "info", "settings.hitl", "Approved HITL patch and persisted settings.json", nil)
-	return next, nil
+	return next, rev, nil
 }
 
 func (s *SettingsService) RejectPatch(token string) error {
@@ -665,16 +781,21 @@ func (s *SettingsService) RejectPatch(token string) error {
 }
 
 func (s *SettingsService) UndoLast() (config.Settings, error) {
-	prev, err := s.deps.Config.UndoLast()
+	prev, _, err := s.undoLastWithRev()
+	return prev, err
+}
+
+func (s *SettingsService) undoLastWithRev() (config.Settings, uint64, error) {
+	prev, rev, err := s.deps.Config.UndoLastWithRev()
 	if err != nil {
-		return prev, err
+		return prev, rev, err
 	}
 	if s.deps.Updater != nil {
 		s.deps.Updater.OnSettingsUpdated()
 	}
-	s.deps.Emit("settings:updated", prev)
+	s.deps.emitSettingsUpdated(rev, prev)
 	s.deps.Logs.Publish(CategoryConfig, "info", "settings.undo", "Reverted last settings.json change", nil)
-	return prev, nil
+	return prev, rev, nil
 }
 
 func (s *SettingsService) GetThemePresets() []config.ThemePreset {
@@ -686,23 +807,29 @@ func (s *SettingsService) ExportThemeSlice() (config.ThemeSlice, error) {
 }
 
 func (s *SettingsService) ImportThemeSlice(rawJSON string) (config.ThemeImportResult, error) {
+	res, _, err := s.importThemeSliceWithRev(rawJSON)
+	return res, err
+}
+
+func (s *SettingsService) importThemeSliceWithRev(rawJSON string) (config.ThemeImportResult, uint64, error) {
 	res, err := config.ImportThemeSlice([]byte(rawJSON))
 	if err != nil {
-		return res, err
+		return res, 0, err
 	}
 	ops := []config.PatchOp{
 		{Path: "appearance", Value: res.Slice.Appearance},
 		{Path: "terminal.palette", Value: res.Slice.TerminalPalette},
 	}
-	if _, perr := s.deps.Config.Patch(config.PatchRequest{Caller: "user", Ops: ops}); perr != nil {
-		return res, perr
+	out, rev, perr := s.deps.Config.PatchWithRev(config.PatchRequest{Caller: "user", Ops: ops})
+	if perr != nil {
+		return res, rev, perr
 	}
-	s.deps.Emit("settings:updated", s.deps.Config.Get())
+	s.deps.emitSettingsUpdated(rev, out.Settings)
 	s.deps.Logs.Publish(CategoryConfig, "info", "settings.theme", "Imported sanitized theme slice", map[string]any{
 		"theme":        res.Slice.Name,
 		"strippedKeys": res.StrippedKeys,
 	})
-	return res, nil
+	return res, rev, nil
 }
 
 func (s *SettingsService) AuditThemeWCAG(tokens map[string]string) config.WCAGReport {
@@ -805,7 +932,7 @@ func (v *VaultService) ImportLegacyFromDataDir(dataDir string) (store.LegacyImpo
 		dir = envDir
 	}
 	if dir == "" {
-		return store.LegacyImportReport{}, errors.New("dataDir cannot be empty")
+		return store.LegacyImportReport{}, fmt.Errorf("%w: dataDir cannot be empty", ErrInvalidInput)
 	}
 	dbPath := filepath.Join(dir, "routehelm.db")
 	dpapiPath := filepath.Join(dir, "vault.key.dpapi")
@@ -848,40 +975,58 @@ func (i *I18nService) ReloadExternalLocales() ([]i18n.LocaleInfo, error) {
 }
 
 func (i *I18nService) SetUILocale(locale string) (config.Settings, error) {
-	out, err := i.deps.Config.Patch(config.PatchRequest{
+	out, _, err := i.setUILocaleWithRev(locale)
+	return out, err
+}
+
+func (i *I18nService) setUILocaleWithRev(locale string) (config.Settings, uint64, error) {
+	out, rev, err := i.deps.Config.PatchWithRev(config.PatchRequest{
 		Caller: "user",
 		Ops:    []config.PatchOp{{Path: "ui.locale", Value: locale}},
 	})
 	if err != nil {
-		return i.deps.Config.Get(), err
+		cur, curRev := i.deps.Config.GetWithRev()
+		return cur, curRev, err
 	}
-	i.deps.Emit("settings:updated", out.Settings)
+	i.deps.emitSettingsUpdated(rev, out.Settings)
 	i.deps.Emit("i18n:updated", i.deps.I18n.ListLocales())
-	return out.Settings, nil
+	return out.Settings, rev, nil
 }
 
 func (i *I18nService) SetAgentReplyLanguage(policy string) (config.Settings, error) {
-	out, err := i.deps.Config.Patch(config.PatchRequest{
+	out, _, err := i.setAgentReplyLanguageWithRev(policy)
+	return out, err
+}
+
+func (i *I18nService) setAgentReplyLanguageWithRev(policy string) (config.Settings, uint64, error) {
+	out, rev, err := i.deps.Config.PatchWithRev(config.PatchRequest{
 		Caller: "user",
 		Ops:    []config.PatchOp{{Path: "agent.replyLanguage", Value: policy}},
 	})
 	if err != nil {
-		return i.deps.Config.Get(), err
+		cur, curRev := i.deps.Config.GetWithRev()
+		return cur, curRev, err
 	}
-	i.deps.Emit("settings:updated", out.Settings)
-	return out.Settings, nil
+	i.deps.emitSettingsUpdated(rev, out.Settings)
+	return out.Settings, rev, nil
 }
 
 func (i *I18nService) SetRefundTicketLocale(locale string) (config.Settings, error) {
-	out, err := i.deps.Config.Patch(config.PatchRequest{
+	out, _, err := i.setRefundTicketLocaleWithRev(locale)
+	return out, err
+}
+
+func (i *I18nService) setRefundTicketLocaleWithRev(locale string) (config.Settings, uint64, error) {
+	out, rev, err := i.deps.Config.PatchWithRev(config.PatchRequest{
 		Caller: "user",
 		Ops:    []config.PatchOp{{Path: "export.refundTicketLocale", Value: locale}},
 	})
 	if err != nil {
-		return i.deps.Config.Get(), err
+		cur, curRev := i.deps.Config.GetWithRev()
+		return cur, curRev, err
 	}
-	i.deps.Emit("settings:updated", out.Settings)
-	return out.Settings, nil
+	i.deps.emitSettingsUpdated(rev, out.Settings)
+	return out.Settings, rev, nil
 }
 
 // --- LogService ---
@@ -933,7 +1078,8 @@ func (u *UpdaterService) CancelDownload() updater.StatusDTO {
 func (u *UpdaterService) SkipVersion(version string) (updater.StatusDTO, error) {
 	st, err := u.deps.Updater.SkipVersion(version)
 	if err == nil {
-		u.deps.Emit("settings:updated", u.deps.Config.Get())
+		cur, rev := u.deps.Config.GetWithRev()
+		u.deps.emitSettingsUpdated(rev, cur)
 	}
 	return st, err
 }
@@ -941,7 +1087,8 @@ func (u *UpdaterService) SkipVersion(version string) (updater.StatusDTO, error) 
 func (u *UpdaterService) SetInstallOnQuit(enabled bool) (updater.StatusDTO, error) {
 	st, err := u.deps.Updater.SetInstallOnQuit(enabled)
 	if err == nil {
-		u.deps.Emit("settings:updated", u.deps.Config.Get())
+		cur, rev := u.deps.Config.GetWithRev()
+		u.deps.emitSettingsUpdated(rev, cur)
 	}
 	return st, err
 }

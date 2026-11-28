@@ -38,7 +38,7 @@ import {
   TreeItem,
 } from '@/components/ui';
 import { SftpApi, type HostRecord, type RemoteFileEntry } from '@/lib/bridge';
-import { translate } from '@/lib/i18n';
+import { stripCjkInMono, translate } from '@/lib/i18n';
 
 export interface SftpFilesTabProps {
   host: HostRecord;
@@ -67,27 +67,42 @@ export function SftpFilesTab({
   const [binaryNotice, setBinaryNotice] = useState(false);
   const [confirmBakOpen, setConfirmBakOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const activeHostIdRef = useRef(host.id);
+  activeHostIdRef.current = host.id;
+  const loadSeqRef = useRef(0);
+  const openSeqRef = useRef(0);
 
   const loadDir = useCallback(
     async (dirPath: string) => {
+      const reqHostId = host.id;
+      const seq = ++loadSeqRef.current;
       setLoading(true);
       setErrorMsg('');
       try {
-        const list = await SftpApi.listDir(host.id, dirPath);
+        const list = await SftpApi.listDir(reqHostId, dirPath);
+        if (seq !== loadSeqRef.current || activeHostIdRef.current !== reqHostId) {
+          return;
+        }
         setEntries(list);
         setCwd(dirPath);
         setPathInput(dirPath);
       } catch (err) {
+        if (seq !== loadSeqRef.current || activeHostIdRef.current !== reqHostId) {
+          return;
+        }
         const msg = err instanceof Error ? err.message : String(err);
         setErrorMsg(/permission/i.test(msg) ? `${t('host.sftp.permissionDenied')} (${msg})` : msg);
       } finally {
-        setLoading(false);
+        if (seq === loadSeqRef.current && activeHostIdRef.current === reqHostId) {
+          setLoading(false);
+        }
       }
     },
     [host.id],
   );
 
   useEffect(() => {
+    openSeqRef.current += 1;
     setSelectedFile('');
     setEditorText('');
     setSavedText('');
@@ -96,11 +111,16 @@ export function SftpFilesTab({
   }, [host.id, loadDir]);
 
   const openFile = async (remotePath: string) => {
+    const reqHostId = host.id;
+    const seq = ++openSeqRef.current;
     setErrorMsg('');
     setStatusMsg('');
     setBinaryNotice(false);
     try {
-      const prev = await SftpApi.readTextPreview(host.id, remotePath);
+      const prev = await SftpApi.readTextPreview(reqHostId, remotePath);
+      if (seq !== openSeqRef.current || activeHostIdRef.current !== reqHostId) {
+        return;
+      }
       setSelectedFile(remotePath);
       if (prev.isBinary || prev.tooLarge) {
         setBinaryNotice(true);
@@ -111,6 +131,9 @@ export function SftpFilesTab({
         setSavedText(prev.content);
       }
     } catch (err) {
+      if (seq !== openSeqRef.current || activeHostIdRef.current !== reqHostId) {
+        return;
+      }
       setErrorMsg(err instanceof Error ? err.message : String(err));
     }
   };
@@ -316,7 +339,7 @@ export function SftpFilesTab({
                 }}
               >
                 <FolderIcon className="h-3.5 w-3.5 text-[var(--rh-primary)]" />
-                <span className="mono truncate">{d.name}</span>
+                <span className="mono truncate">{stripCjkInMono(d.name)}</span>
               </TreeItem>
             ))}
           </Tree>
@@ -353,7 +376,7 @@ export function SftpFilesTab({
                       ) : (
                         <FileTextIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-text-muted)]" />
                       )}
-                      <span className="truncate">{item.name}</span>
+                      <span className="truncate">{stripCjkInMono(item.name)}</span>
                     </button>
                   </TableCell>
                   <TableCell className="mono text-[11.5px] text-[var(--rh-text-muted)]">
@@ -426,7 +449,7 @@ export function SftpFilesTab({
               </span>
               {selectedFile && (
                 <span className="mono truncate text-[11px] text-[var(--rh-text-muted)]">
-                  {selectedFile}
+                  {stripCjkInMono(selectedFile)}
                 </span>
               )}
               {dirty && (
@@ -478,7 +501,7 @@ export function SftpFilesTab({
           <div className="p-4">
             <div className="rh-term">
               <pre>
-                {selectedFile} -&gt; {selectedFile}.bak
+                {stripCjkInMono(selectedFile)} -&gt; {stripCjkInMono(selectedFile)}.bak
               </pre>
             </div>
           </div>

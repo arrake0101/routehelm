@@ -84,6 +84,7 @@ export function AgentDrawer({
   const streamingRunIdRef = useRef(streamingRunId);
   streamingRunIdRef.current = streamingRunId;
   const pendingNewChatSendRef = useRef(false);
+  const sendEpochRef = useRef(0);
   const finishedRunsRef = useRef<Set<string>>(new Set());
   const lastAppliedSeedNonceRef = useRef<number | null>(null);
   const localeRef = useRef(locale);
@@ -123,6 +124,11 @@ export function AgentDrawer({
   }, [historyCategory, historyQuery, historyShowArchived]);
 
   const loadSession = useCallback(async (sid: string) => {
+    sendEpochRef.current += 1;
+    pendingNewChatSendRef.current = false;
+    streamingRunIdRef.current = '';
+    setStreamingRunId('');
+    const epoch = sendEpochRef.current;
     if (!sid) {
       activeSessionIdRef.current = '';
       setActiveSessionId('');
@@ -131,6 +137,7 @@ export function AgentDrawer({
     }
     try {
       const detail = await AgentApi.getSession(sid);
+      if (epoch !== sendEpochRef.current) return;
       activeSessionIdRef.current = detail.session.id;
       setActiveSessionId(detail.session.id);
       setMessages(detail.messages);
@@ -139,6 +146,7 @@ export function AgentDrawer({
         void refreshUnread();
       }
     } catch {
+      if (epoch !== sendEpochRef.current) return;
       activeSessionIdRef.current = '';
       setActiveSessionId('');
       setMessages([]);
@@ -179,6 +187,13 @@ export function AgentDrawer({
     if (!open) return;
     void refreshSessions();
   }, [open, refreshSessions]);
+
+  // Reset to Chat view whenever the drawer closes so re-opening via Ctrl+J always lands on Chat
+  useEffect(() => {
+    if (!open) {
+      setView('chat');
+    }
+  }, [open]);
 
   // Apply incoming M2 context seeds (SSH/SFTP/VPS tree/LogBar)
   useEffect(() => {
@@ -392,6 +407,7 @@ export function AgentDrawer({
     if (wasEmptySession) {
       pendingNewChatSendRef.current = true;
     }
+    const epoch = sendEpochRef.current;
 
     try {
       const ack = await transport.send({
@@ -403,6 +419,9 @@ export function AgentDrawer({
         modelId: selectedModelId,
         retryFromMessageId: opts?.retryFromMessageId,
       });
+      if (epoch !== sendEpochRef.current) {
+        return;
+      }
       pendingNewChatSendRef.current = false;
       const latchedDifferent =
         wasEmptySession &&
@@ -432,6 +451,9 @@ export function AgentDrawer({
       }
       void refreshSessions();
     } catch (e) {
+      if (epoch !== sendEpochRef.current) {
+        return;
+      }
       pendingNewChatSendRef.current = false;
       if (!opts?.skipUserBubble) {
         setMessages((prev) => prev.filter((m) => m.id !== tempUserId));
@@ -479,11 +501,15 @@ export function AgentDrawer({
 
   const handleFork = async (messageId: string) => {
     if (!activeSessionId) return;
-    const forked = await AgentApi.forkSession(activeSessionId, messageId);
-    activeSessionIdRef.current = forked.session.id;
-    setActiveSessionId(forked.session.id);
-    setMessages(forked.messages);
-    await refreshSessions();
+    try {
+      const forked = await AgentApi.forkSession(activeSessionId, messageId);
+      activeSessionIdRef.current = forked.session.id;
+      setActiveSessionId(forked.session.id);
+      setMessages(forked.messages);
+      await refreshSessions();
+    } catch (e) {
+      setStreamError(e instanceof Error ? e.message : String(e));
+    }
   };
 
   const handleChangeAutonomy = async (next: 'controlled' | 'hot-preview') => {
@@ -531,6 +557,7 @@ export function AgentDrawer({
             data-testid="agent-new-chat-btn"
             onClick={() => {
               setView('chat');
+              sendEpochRef.current += 1;
               pendingNewChatSendRef.current = false;
               activeSessionIdRef.current = '';
               setActiveSessionId('');
@@ -599,43 +626,63 @@ export function AgentDrawer({
           onShowArchivedChange={setHistoryShowArchived}
           onCompactActive={() => {
             if (activeSessionId) {
-              void AgentApi.compactSession(activeSessionId).then((detail) => {
-                setMessages(detail.messages);
-                void refreshSessions();
-              });
+              void AgentApi.compactSession(activeSessionId)
+                .then((detail) => {
+                  setMessages(detail.messages);
+                  void refreshSessions();
+                })
+                .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)));
             }
           }}
           onPinToggle={(s) => {
-            void AgentApi.updateSession({ sessionId: s.id, pinned: !s.pinned }).then(() => refreshSessions());
+            void AgentApi.updateSession({ sessionId: s.id, pinned: !s.pinned })
+              .then(() => refreshSessions())
+              .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)));
           }}
           onRename={(sid, title) => {
-            void AgentApi.updateSession({ sessionId: sid, title }).then(() => refreshSessions());
+            void AgentApi.updateSession({ sessionId: sid, title })
+              .then(() => refreshSessions())
+              .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)));
           }}
           onArchiveToggle={(s) => {
-            void AgentApi.updateSession({ sessionId: s.id, archived: !s.archived }).then(() => refreshSessions());
+            void AgentApi.updateSession({ sessionId: s.id, archived: !s.archived })
+              .then(() => refreshSessions())
+              .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)));
           }}
           onDelete={(sid) => {
-            void AgentApi.deleteSession(sid).then(() => {
-              if (sid === activeSessionId) {
-                activeSessionIdRef.current = '';
-                setActiveSessionId('');
-                setMessages([]);
-              }
-              void refreshSessions();
-            });
+            if (sid === activeSessionIdRef.current) {
+              sendEpochRef.current += 1;
+              pendingNewChatSendRef.current = false;
+              streamingRunIdRef.current = '';
+              setStreamingRunId('');
+            }
+            void AgentApi.deleteSession(sid)
+              .then(() => {
+                if (sid === activeSessionId) {
+                  activeSessionIdRef.current = '';
+                  setActiveSessionId('');
+                  setMessages([]);
+                }
+                void refreshSessions();
+              })
+              .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)));
           }}
           onExport={async (sid, fmt) => {
-            const res = await AgentApi.exportSession(sid, fmt);
-            if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-              void navigator.clipboard.writeText(res.content).catch(() => {});
+            try {
+              const res = await AgentApi.exportSession(sid, fmt);
+              if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                void navigator.clipboard.writeText(res.content).catch(() => {});
+              }
+              setExportBanner(
+                translate(locale, 'core.agent.drawer.exportedNotice', {
+                  filename: res.filename,
+                  count: res.content.length,
+                }),
+              );
+              setTimeout(() => setExportBanner(''), 3000);
+            } catch (e) {
+              setStreamError(e instanceof Error ? e.message : String(e));
             }
-            setExportBanner(
-              translate(locale, 'core.agent.drawer.exportedNotice', {
-                filename: res.filename,
-                count: res.content.length,
-              }),
-            );
-            setTimeout(() => setExportBanner(''), 3000);
           }}
           onJumpBack={(s) => {
             if (s.workflowId && onJumpToWorkflow) {
@@ -669,50 +716,62 @@ export function AgentDrawer({
             onRetry={handleRetryMessage}
             onFork={(mid) => void handleFork(mid)}
             onApproveHitl={async (aid, cmd, md, fp) => {
-              const next = await transport.approveHitl(aid, cmd, md, fp);
-              setMessages((prev) =>
-                prev.map((m) => ({
-                  ...m,
-                  parts: m.parts.map((p) =>
-                    p.type === 'approval-request' && p.approvalId === aid
-                      ? {
-                          ...p,
-                          approvalStatus: next.status,
-                          editedCommand: next.editedCommand ?? p.editedCommand,
-                          mode: next.mode ?? p.mode,
-                          failPolicy: next.failPolicy ?? p.failPolicy,
-                          matrix: next.matrix ?? p.matrix,
-                        }
-                      : p,
-                  ),
-                })),
-              );
+              try {
+                const next = await transport.approveHitl(aid, cmd, md, fp);
+                setMessages((prev) =>
+                  prev.map((m) => ({
+                    ...m,
+                    parts: m.parts.map((p) =>
+                      p.type === 'approval-request' && p.approvalId === aid
+                        ? {
+                            ...p,
+                            approvalStatus: next.status,
+                            editedCommand: next.editedCommand ?? p.editedCommand,
+                            mode: next.mode ?? p.mode,
+                            failPolicy: next.failPolicy ?? p.failPolicy,
+                            matrix: next.matrix ?? p.matrix,
+                          }
+                        : p,
+                    ),
+                  })),
+                );
+              } catch (e) {
+                setStreamError(e instanceof Error ? e.message : String(e));
+              }
             }}
             onRejectHitl={async (aid) => {
-              const next = await transport.rejectHitl(aid);
-              setMessages((prev) =>
-                prev.map((m) => ({
-                  ...m,
-                  parts: m.parts.map((p) =>
-                    p.type === 'approval-request' && p.approvalId === aid
-                      ? { ...p, approvalStatus: next.status }
-                      : p,
-                  ),
-                })),
-              );
+              try {
+                const next = await transport.rejectHitl(aid);
+                setMessages((prev) =>
+                  prev.map((m) => ({
+                    ...m,
+                    parts: m.parts.map((p) =>
+                      p.type === 'approval-request' && p.approvalId === aid
+                        ? { ...p, approvalStatus: next.status }
+                        : p,
+                    ),
+                  })),
+                );
+              } catch (e) {
+                setStreamError(e instanceof Error ? e.message : String(e));
+              }
             }}
             onRetryHost={async (aid, hid) => {
-              const next = await transport.retryHost(aid, hid);
-              setMessages((prev) =>
-                prev.map((m) => ({
-                  ...m,
-                  parts: m.parts.map((p) =>
-                    p.type === 'approval-request' && p.approvalId === aid
-                      ? { ...p, matrix: next.matrix ?? p.matrix }
-                      : p,
-                  ),
-                })),
-              );
+              try {
+                const next = await transport.retryHost(aid, hid);
+                setMessages((prev) =>
+                  prev.map((m) => ({
+                    ...m,
+                    parts: m.parts.map((p) =>
+                      p.type === 'approval-request' && p.approvalId === aid
+                        ? { ...p, matrix: next.matrix ?? p.matrix }
+                        : p,
+                    ),
+                  })),
+                );
+              } catch (e) {
+                setStreamError(e instanceof Error ? e.message : String(e));
+              }
             }}
           />
 
