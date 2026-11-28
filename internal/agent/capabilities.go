@@ -69,12 +69,13 @@ type SFTPSaveResult struct {
 }
 
 type CapabilityRegistry struct {
-	store   *store.Store
-	vault   *vault.Vault
-	cfg     *config.Manager
-	sshPort SSHPort
-	listLog func(category, query string, limit int) []LogEntryView
-	emitFn  func(event string, data any)
+	store        *store.Store
+	vault        *vault.Vault
+	cfg          *config.Manager
+	sshPort      SSHPort
+	workflowPort WorkflowPort
+	listLog      func(category, query string, limit int) []LogEntryView
+	emitFn       func(event string, data any)
 }
 
 func NewCapabilityRegistry(
@@ -195,20 +196,36 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 		})
 	}
 	if caps.WorkflowDispatch {
-		defs = append(defs, LLMToolDef{
-			Name:        "multihost_exec",
-			Description: "Propose a multi-host execution plan (parallel/serial/canary) gated by HITL approval",
-			Parameters: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"hostIds":    map[string]any{"type": "array"},
-					"command":    map[string]any{"type": "string"},
-					"strategy":   map[string]any{"type": "string"},
-					"failPolicy": map[string]any{"type": "string"},
+		defs = append(defs,
+			LLMToolDef{
+				Name:        "workflow_run",
+				Description: "Propose running a saved workflow across target hosts (parallel/serial/canary) gated by HITL approval",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"workflowId": map[string]any{"type": "string"},
+						"hostIds":    map[string]any{"type": "array"},
+						"strategy":   map[string]any{"type": "string"},
+						"failPolicy": map[string]any{"type": "string"},
+					},
+					"required": []string{"workflowId"},
 				},
-				"required": []string{"hostIds", "command"},
 			},
-		})
+			LLMToolDef{
+				Name:        "multihost_exec",
+				Description: "Propose a multi-host execution plan (parallel/serial/canary) gated by HITL approval",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"hostIds":    map[string]any{"type": "array"},
+						"command":    map[string]any{"type": "string"},
+						"strategy":   map[string]any{"type": "string"},
+						"failPolicy": map[string]any{"type": "string"},
+					},
+					"required": []string{"hostIds", "command"},
+				},
+			},
+		)
 	}
 	if caps.SSHExec {
 		defs = append(defs, LLMToolDef{
@@ -267,7 +284,7 @@ func canonicalToolName(raw string) string {
 	case "read_logs", "logs_tail_redacted":
 		return "logs_search"
 	case "workflow_run":
-		return "multihost_exec"
+		return "workflow_run"
 	case "vps_facts_read":
 		return "vps_facts_read"
 	default:
@@ -403,12 +420,29 @@ func (r *CapabilityRegistry) ExecuteTool(
 		if !caps.WorkflowEdit {
 			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (workflowEdit)", ErrCapabilityDisabled)
 		}
-		draft := r.scrubAny(args)
+		draft, _ := r.scrubAny(args).(map[string]any)
+		if draft == nil {
+			draft = map[string]any{}
+		}
+		valid := true
+		var issues []string
+		if r.workflowPort != nil {
+			vOK, vIssues, vErr := r.workflowPort.ValidateDraft(draft)
+			valid = vOK
+			issues = vIssues
+			if vErr != nil && len(issues) == 0 {
+				issues = append(issues, vErr.Error())
+			}
+			draft["valid"] = valid
+			if len(issues) > 0 {
+				draft["validationIssues"] = issues
+			}
+		}
 		if r.emitFn != nil {
 			r.emitFn("workflow:draft_preview", draft)
 		}
 		return toolExecOutcome{
-			Result:     map[string]any{"ok": true, "hotPreview": true, "draft": draft},
+			Result:     map[string]any{"ok": true, "hotPreview": true, "valid": valid, "issues": issues, "draft": draft},
 			ReadOnly:   false,
 			DurationMs: time.Since(start).Milliseconds(),
 		}, nil
@@ -492,16 +526,23 @@ func (r *CapabilityRegistry) ExecuteTool(
 			DurationMs: time.Since(start).Milliseconds(),
 		}, nil
 
-	case "ssh_exec", "multihost_exec":
+	case "ssh_exec", "multihost_exec", "workflow_run":
 		if name == "ssh_exec" && !caps.SSHExec {
 			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (sshExec)", ErrCapabilityDisabled)
 		}
-		if name == "multihost_exec" && !caps.WorkflowDispatch {
+		if (name == "multihost_exec" || name == "workflow_run") && !caps.WorkflowDispatch {
 			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (workflowDispatch)", ErrCapabilityDisabled)
 		}
+		workflowID := stringArg(args, "workflowId")
 		command := r.scrubText(stringArg(args, "command"))
-		if command == "" {
+		if name == "workflow_run" && workflowID == "" && command == "" {
+			return toolExecOutcome{}, errors.New("INVALID_ARGS: workflow_run requires workflowId or command")
+		}
+		if name != "workflow_run" && command == "" {
 			return toolExecOutcome{}, errors.New("INVALID_ARGS: ssh_exec requires command")
+		}
+		if workflowID != "" && command == "" {
+			command = fmt.Sprintf("workflow.run(%s)", workflowID)
 		}
 		hostIDs := stringSliceArg(args, "hostIds")
 		if single := stringArg(args, "hostId"); single != "" && len(hostIDs) == 0 {
@@ -510,7 +551,7 @@ func (r *CapabilityRegistry) ExecuteTool(
 		if len(hostIDs) == 0 {
 			hostIDs = append([]string(nil), defaultHostIDs...)
 		}
-		if len(hostIDs) == 0 {
+		if len(hostIDs) == 0 && workflowID == "" {
 			return toolExecOutcome{}, errors.New("INVALID_ARGS: no target hostId specified")
 		}
 		mode := stringArg(args, "strategy")
@@ -530,7 +571,7 @@ func (r *CapabilityRegistry) ExecuteTool(
 		}
 
 		kind := "ssh_exec"
-		if len(hostIDs) > 1 || name == "multihost_exec" {
+		if len(hostIDs) > 1 || name == "multihost_exec" || name == "workflow_run" {
 			kind = "workflow_multihost"
 		}
 		matrix := make([]MultiHostHostStatus, 0, len(hostIDs))
@@ -548,11 +589,14 @@ func (r *CapabilityRegistry) ExecuteTool(
 
 		approvalID := "hitl_" + uuid.NewString()[:12]
 		summary := fmt.Sprintf("SSH exec on %d host(s): %s", len(hostIDs), command)
-		if kind == "workflow_multihost" {
+		if workflowID != "" {
+			summary = fmt.Sprintf("Workflow plan %s (%s / %s) on %d host(s)", workflowID, mode, failPolicy, len(hostIDs))
+		} else if kind == "workflow_multihost" {
 			summary = fmt.Sprintf("Multi-host (%s / %s) on %d host(s): %s", mode, failPolicy, len(hostIDs), command)
 		}
 		payloadObj := map[string]any{
 			"command":    command,
+			"workflowId": workflowID,
 			"hostIds":    hostIDs,
 			"mode":       mode,
 			"failPolicy": failPolicy,

@@ -16,6 +16,7 @@ import (
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
 	"routehelm/internal/vault"
+	"routehelm/internal/workflow"
 )
 
 type SSEEvent struct {
@@ -30,18 +31,20 @@ type Deps struct {
 	I18n   *i18n.Engine
 	Config *config.Manager
 	Logs   *LogBus
-	SSH    *ssh.Manager
-	Agent  *agent.Manager
+	SSH      *ssh.Manager
+	Agent    *agent.Manager
+	Workflow *workflow.Manager
 
-	Shell    *ShellService
-	Settings *SettingsService
-	VaultSvc *VaultService
-	I18nSvc  *I18nService
-	LogSvc   *LogService
-	HostSvc  *HostService
-	SSHSvc   *SSHService
-	SFTPSvc  *SFTPService
-	AgentSvc *AgentService
+	Shell       *ShellService
+	Settings    *SettingsService
+	VaultSvc    *VaultService
+	I18nSvc     *I18nService
+	LogSvc      *LogService
+	HostSvc     *HostService
+	SSHSvc      *SSHService
+	SFTPSvc     *SFTPService
+	AgentSvc    *AgentService
+	WorkflowSvc *WorkflowService
 
 	mu      sync.RWMutex
 	emitFns []func(event string, data any)
@@ -118,6 +121,25 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 		},
 	)
 
+	d.Workflow = workflow.NewManager(
+		st,
+		v,
+		cfgMgr,
+		eng,
+		d.SSH,
+		d.Agent,
+		nil,
+		d.Emit,
+		func(cat, level, source, msg string, meta map[string]any) {
+			d.Logs.Publish(LogCategory(cat), level, source, msg, meta)
+		},
+	)
+	d.Workflow.StartCronLoop()
+	d.Agent.SetWorkflowPort(d.Workflow)
+	d.Agent.SetWorkflowHITLCallback(func(ctx context.Context, approvalID, workflowRunID, workflowNodeID string, approved bool, editedCommand, reason string) {
+		_, _ = d.Workflow.ResumeFromHITLByApproval(ctx, workflowRunID, workflowNodeID, approvalID, approved, editedCommand, reason)
+	})
+
 	d.Shell = NewShellService(d)
 	d.Settings = NewSettingsService(d)
 	d.VaultSvc = NewVaultService(d)
@@ -127,6 +149,7 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	d.SSHSvc = NewSSHService(d)
 	d.SFTPSvc = NewSFTPService(d)
 	d.AgentSvc = NewAgentService(d)
+	d.WorkflowSvc = NewWorkflowService(d)
 
 	d.Logs.Publish(CategorySystem, "info", "app.bootstrap", "RouteHelm v1 runtime initialized", map[string]any{
 		"homeDir": paths.HomeDir,
@@ -137,6 +160,9 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 func (d *Deps) Close() error {
 	if d == nil {
 		return nil
+	}
+	if d.Workflow != nil {
+		_ = d.Workflow.Close()
 	}
 	if d.Agent != nil {
 		_ = d.Agent.Close()
@@ -211,22 +237,20 @@ func (d *Deps) Emit(event string, data any) {
 
 	d.mu.RLock()
 	fns := append([]func(string, any){}, d.emitFns...)
-	subs := make([]chan SSEEvent, 0, len(d.sseSubs))
-	for _, ch := range d.sseSubs {
-		subs = append(subs, ch)
-	}
 	d.mu.RUnlock()
 
 	for _, fn := range fns {
 		fn(event, scrubbed)
 	}
 	ev := SSEEvent{Event: event, Data: scrubbed}
-	for _, ch := range subs {
+	d.mu.RLock()
+	for _, ch := range d.sseSubs {
 		select {
 		case ch <- ev:
 		default:
 		}
 	}
+	d.mu.RUnlock()
 }
 
 // --- ShellService ---
@@ -303,46 +327,129 @@ type PaletteItem struct {
 }
 
 func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
-	items := []PaletteItem{
-		{ID: "nav-hosts", Group: "navigation", Title: "VPS Hosts Workbench", Subtitle: "Switch to VPS asset tree & SSH workspace", Action: "route:hosts"},
-		{ID: "act-add-host", Group: "action", Title: "Add VPS Host", Subtitle: "Open merchant email parser or manual VPS form", Action: "action:add-host"},
-		{ID: "nav-workflows", Group: "navigation", Title: "Visual Workflow Hub", Subtitle: "Open workflow templates & n8n canvas", Action: "route:workflows"},
-		{ID: "nav-settings-appearance", Group: "settings", Title: "Settings: Appearance & Theme", Subtitle: "Theme presets, density, radius, WCAG audit", Action: "settings:appearance"},
-		{ID: "nav-settings-agent", Group: "settings", Title: "Settings: Models & Agent", Subtitle: "Providers, capabilities & routing", Action: "settings:agent"},
-		{ID: "nav-settings-vault", Group: "settings", Title: "Settings: Credential Vault", Subtitle: "Manage vault:// encrypted credentials", Action: "settings:vault"},
-		{ID: "nav-settings-general", Group: "settings", Title: "Settings: General & Language", Subtitle: "ui.locale, refundTicketLocale & updater", Action: "settings:general"},
-		{ID: "act-theme-toggle", Group: "action", Title: "Toggle Light / Dark Theme", Subtitle: "Switch between 航舵晨光 and obsidian-charcoal-v2", Action: "action:toggle-theme"},
-		{ID: "act-agent-drawer", Group: "action", Title: "Toggle Agent Drawer", Subtitle: "Open/close 376px right Agent drawer", Action: "action:toggle-agent", Shortcut: "Ctrl+J"},
-		{ID: "act-log-toggle", Group: "action", Title: "Toggle Global Live Log Bar", Subtitle: "Expand or collapse bottom log stream", Action: "action:toggle-logs"},
+	loc := "zh-CN"
+	if s.deps != nil && s.deps.I18n != nil && s.deps.Config != nil {
+		loc = s.deps.I18n.ResolveEffectiveUILocale(s.deps.Config.Get().UI.Locale, "zh-CN")
+	}
+	isZh := strings.HasPrefix(strings.ToLower(loc), "zh")
+
+	var items []PaletteItem
+	if isZh {
+		items = []PaletteItem{
+			{ID: "nav-hosts", Group: "navigation", Title: "VPS 资产与运维工作台", Subtitle: "切换至 VPS 资产树、SSH 终端与 SFTP 工作区", Action: "route:hosts"},
+			{ID: "act-add-host", Group: "action", Title: "添加 VPS 主机", Subtitle: "打开商家邮件解析器或手动主机表单", Action: "action:add-host"},
+			{ID: "nav-workflows", Group: "navigation", Title: "可视化流程中心", Subtitle: "打开官方流程模板与 n8n 编排画布", Action: "route:workflows"},
+			{ID: "act-workflow-generate", Group: "workflow", Title: "让 Agent 生成流程草案", Subtitle: "打开 Agent 抽屉并注入 n8n 编排上下文", Action: "workflow:generate"},
+			{ID: "nav-settings-appearance", Group: "settings", Title: "设置：外观与主题", Subtitle: "主题预设、密度、圆角与 WCAG 对比度审计", Action: "settings:appearance"},
+			{ID: "nav-settings-agent", Group: "settings", Title: "设置：模型与 Agent", Subtitle: "服务商配置、能力开关与模型路由", Action: "settings:agent"},
+			{ID: "nav-settings-vault", Group: "settings", Title: "设置：凭据保险箱", Subtitle: "管理 vault:// 加密隔离凭据", Action: "settings:vault"},
+			{ID: "nav-settings-general", Group: "settings", Title: "设置：通用与语言", Subtitle: "界面语言、退款工单语言与更新策略", Action: "settings:general"},
+			{ID: "act-theme-toggle", Group: "action", Title: "切换浅色 / 暗色主题", Subtitle: "在 航舵晨光 与 obsidian-charcoal-v2 之间切换", Action: "action:toggle-theme"},
+			{ID: "act-agent-drawer", Group: "action", Title: "切换 Agent 抽屉", Subtitle: "展开或收起右侧 376px Agent 抽屉", Action: "action:toggle-agent", Shortcut: "Ctrl+J"},
+			{ID: "act-log-toggle", Group: "action", Title: "切换全局实时日志条", Subtitle: "展开或收起底部实时日志流", Action: "action:toggle-logs"},
+		}
+	} else {
+		items = []PaletteItem{
+			{ID: "nav-hosts", Group: "navigation", Title: "VPS Hosts Workbench", Subtitle: "Switch to VPS asset tree & SSH workspace", Action: "route:hosts"},
+			{ID: "act-add-host", Group: "action", Title: "Add VPS Host", Subtitle: "Open merchant email parser or manual VPS form", Action: "action:add-host"},
+			{ID: "nav-workflows", Group: "navigation", Title: "Visual Workflow Hub", Subtitle: "Open workflow templates & n8n canvas", Action: "route:workflows"},
+			{ID: "act-workflow-generate", Group: "workflow", Title: "Let Agent Generate Workflow", Subtitle: "Open Agent Drawer with n8n workflow authoring context", Action: "workflow:generate"},
+			{ID: "nav-settings-appearance", Group: "settings", Title: "Settings: Appearance & Theme", Subtitle: "Theme presets, density, radius, WCAG audit", Action: "settings:appearance"},
+			{ID: "nav-settings-agent", Group: "settings", Title: "Settings: Models & Agent", Subtitle: "Providers, capabilities & routing", Action: "settings:agent"},
+			{ID: "nav-settings-vault", Group: "settings", Title: "Settings: Credential Vault", Subtitle: "Manage vault:// encrypted credentials", Action: "settings:vault"},
+			{ID: "nav-settings-general", Group: "settings", Title: "Settings: General & Language", Subtitle: "ui.locale, refundTicketLocale & updater", Action: "settings:general"},
+			{ID: "act-theme-toggle", Group: "action", Title: "Toggle Light / Dark Theme", Subtitle: "Switch between RouteHelm Daylight and obsidian-charcoal-v2", Action: "action:toggle-theme"},
+			{ID: "act-agent-drawer", Group: "action", Title: "Toggle Agent Drawer", Subtitle: "Open/close 376px right Agent drawer", Action: "action:toggle-agent", Shortcut: "Ctrl+J"},
+			{ID: "act-log-toggle", Group: "action", Title: "Toggle Global Live Log Bar", Subtitle: "Expand or collapse bottom log stream", Action: "action:toggle-logs"},
+		}
 	}
 
 	if s.deps != nil && s.deps.Store != nil {
 		if hosts, err := s.deps.Store.ListHosts(context.Background()); err == nil {
 			for _, h := range hosts {
 				addr := fmt.Sprintf("%s:%d", h.Host, h.Port)
-				items = append(items,
-					PaletteItem{
-						ID:       "host-" + h.ID + "-ssh",
-						Group:    "host",
-						Title:    fmt.Sprintf("%s · SSH Terminal", h.Name),
-						Subtitle: fmt.Sprintf("Open interactive PTY on %s (%s)", addr, h.CredRef),
-						Action:   "host:" + h.ID + ":ssh",
-					},
-					PaletteItem{
-						ID:       "host-" + h.ID + "-overview",
-						Group:    "host",
-						Title:    fmt.Sprintf("%s · Overview & Profile", h.Name),
-						Subtitle: fmt.Sprintf("Inspect HostFacts, unlock matrix & refund evidence (%s)", addr),
-						Action:   "host:" + h.ID + ":overview",
-					},
-					PaletteItem{
-						ID:       "host-" + h.ID + "-sftp",
-						Group:    "host",
-						Title:    fmt.Sprintf("%s · SFTP Files", h.Name),
-						Subtitle: fmt.Sprintf("Browse & edit remote files on %s", addr),
-						Action:   "host:" + h.ID + ":sftp",
-					},
-				)
+				if isZh {
+					items = append(items,
+						PaletteItem{
+							ID:       "host-" + h.ID + "-ssh",
+							Group:    "host",
+							Title:    fmt.Sprintf("%s · SSH 终端", h.Name),
+							Subtitle: fmt.Sprintf("打开 %s 交互式 PTY 终端 (%s)", addr, h.CredRef),
+							Action:   "host:" + h.ID + ":ssh",
+						},
+						PaletteItem{
+							ID:       "host-" + h.ID + "-overview",
+							Group:    "host",
+							Title:    fmt.Sprintf("%s · 概览与画像", h.Name),
+							Subtitle: fmt.Sprintf("查看 HostFacts 画像、解锁矩阵与退款证据 (%s)", addr),
+							Action:   "host:" + h.ID + ":overview",
+						},
+						PaletteItem{
+							ID:       "host-" + h.ID + "-sftp",
+							Group:    "host",
+							Title:    fmt.Sprintf("%s · SFTP 文件", h.Name),
+							Subtitle: fmt.Sprintf("浏览与在线编辑 %s 远端文件", addr),
+							Action:   "host:" + h.ID + ":sftp",
+						},
+					)
+				} else {
+					items = append(items,
+						PaletteItem{
+							ID:       "host-" + h.ID + "-ssh",
+							Group:    "host",
+							Title:    fmt.Sprintf("%s · SSH Terminal", h.Name),
+							Subtitle: fmt.Sprintf("Open interactive PTY on %s (%s)", addr, h.CredRef),
+							Action:   "host:" + h.ID + ":ssh",
+						},
+						PaletteItem{
+							ID:       "host-" + h.ID + "-overview",
+							Group:    "host",
+							Title:    fmt.Sprintf("%s · Overview & Profile", h.Name),
+							Subtitle: fmt.Sprintf("Inspect HostFacts, unlock matrix & refund evidence (%s)", addr),
+							Action:   "host:" + h.ID + ":overview",
+						},
+						PaletteItem{
+							ID:       "host-" + h.ID + "-sftp",
+							Group:    "host",
+							Title:    fmt.Sprintf("%s · SFTP Files", h.Name),
+							Subtitle: fmt.Sprintf("Browse & edit remote files on %s", addr),
+							Action:   "host:" + h.ID + ":sftp",
+						},
+					)
+				}
+			}
+		}
+	}
+
+	if s.deps != nil && s.deps.Workflow != nil {
+		for _, tpl := range s.deps.Workflow.ListTemplates() {
+			title := tpl.NameEN
+			sub := tpl.DescEN
+			if isZh {
+				title = tpl.NameZH
+				sub = tpl.DescZH
+			}
+			items = append(items, PaletteItem{
+				ID:       "tpl-" + tpl.ID,
+				Group:    "workflow",
+				Title:    title,
+				Subtitle: sub,
+				Action:   "workflow:template:" + tpl.ID,
+			})
+		}
+		if wfs, err := s.deps.Workflow.ListWorkflows(context.Background()); err == nil {
+			for _, wf := range wfs {
+				sub := wf.Description
+				if wf.CronEnabled && wf.CronExpr != "" {
+					sub = "Cron: " + wf.CronExpr + " · " + sub
+				}
+				items = append(items, PaletteItem{
+					ID:       "wf-" + wf.ID,
+					Group:    "workflow",
+					Title:    wf.Name,
+					Subtitle: sub,
+					Action:   "workflow:open:" + wf.ID,
+				})
 			}
 		}
 	}
@@ -382,6 +489,11 @@ func (s *ShellService) CanQuit() QuitGuardStatus {
 		}
 		if n := s.deps.Agent.PendingHITLCount(context.Background()); n > 0 {
 			reasons = append(reasons, fmt.Sprintf("%d pending Agent HITL approval(s)", n))
+		}
+	}
+	if s.deps != nil && s.deps.Workflow != nil {
+		if n := s.deps.Workflow.ActiveRunsCount(); n > 0 {
+			reasons = append(reasons, fmt.Sprintf("%d active workflow run(s)", n))
 		}
 	}
 	if len(reasons) > 0 {

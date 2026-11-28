@@ -209,3 +209,60 @@ func TestFixture2SSEStreamsAndInspectorZeroLeak(t *testing.T) {
 		t.Fatalf("expected 400 when secret leaked in body, got %d", ctrlResp.StatusCode)
 	}
 }
+
+func TestFixture2UserPromptContainsIgnoresSystemPrompt(t *testing.T) {
+	srv, err := NewServer()
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	srv.SetLLMRules([]LLMRule{
+		{
+			Target:             "oai",
+			UserPromptContains: "workflow_secret_needle",
+			Action:             "stream_script",
+			Script:             []ScriptStep{{Kind: "text", Text: "MATCHED_USER_ONLY"}},
+		},
+	})
+
+	// System prompt contains the needle, user prompt does NOT -> should NOT match
+	req1, _ := http.NewRequest(http.MethodPost, srv.OpenAIURL()+"/chat/completions", strings.NewReader(`{
+		"model":"glm-5",
+		"stream":false,
+		"messages":[
+			{"role":"system","content":"system mentions workflow_secret_needle"},
+			{"role":"user","content":"hello"}
+		]
+	}`))
+	req1.Header.Set("Content-Type", "application/json")
+	resp1, err := http.DefaultClient.Do(req1)
+	if err != nil {
+		t.Fatalf("req1: %v", err)
+	}
+	b1, _ := io.ReadAll(resp1.Body)
+	_ = resp1.Body.Close()
+	if strings.Contains(string(b1), "MATCHED_USER_ONLY") {
+		t.Fatalf("expected system prompt NOT to match UserPromptContains: %s", string(b1))
+	}
+
+	// User prompt contains the needle -> SHOULD match
+	req2, _ := http.NewRequest(http.MethodPost, srv.OpenAIURL()+"/chat/completions", strings.NewReader(`{
+		"model":"glm-5",
+		"stream":false,
+		"messages":[
+			{"role":"system","content":"system"},
+			{"role":"user","content":"please run workflow_secret_needle"}
+		]
+	}`))
+	req2.Header.Set("Content-Type", "application/json")
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatalf("req2: %v", err)
+	}
+	b2, _ := io.ReadAll(resp2.Body)
+	_ = resp2.Body.Close()
+	if !strings.Contains(string(b2), "MATCHED_USER_ONLY") {
+		t.Fatalf("expected user prompt to match UserPromptContains: %s", string(b2))
+	}
+}

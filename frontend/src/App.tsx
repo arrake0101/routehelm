@@ -10,6 +10,7 @@ import {
   ShellApi,
   SshApi,
   VaultApi,
+  WorkflowApi,
   type ActiveSessionInfo,
   type CredentialMeta,
   type LogEntry,
@@ -29,9 +30,10 @@ import { SettingsWorkspace, type SettingsTabId } from '@/features/settings/Setti
 import { CommandPalette } from '@/features/shell/CommandPalette';
 import { LiveLogBar } from '@/features/shell/LiveLogBar';
 import { NavRail, type ActiveRoute } from '@/features/shell/NavRail';
-import { WorkflowHubPlaceholder } from '@/features/shell/ShellPlaceholders';
 import { Titlebar } from '@/features/shell/Titlebar';
+import { WorkflowWorkspace } from '@/features/workflow/WorkflowWorkspace';
 import type { AgentContextSeed } from '@/lib/agent-types';
+import type { WorkflowSeed } from '@/lib/workflow-types';
 
 export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } = {}): React.ReactElement {
   const [savedSettings, setSavedSettings] = useState<Settings>(() => defaultSettings());
@@ -56,6 +58,14 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const [agentOpen, setAgentOpen] = useState(false);
   const [agentSeed, setAgentSeed] = useState<AgentContextSeed | null>(null);
   const [unreadCronCount, setUnreadCronCount] = useState(0);
+  const [workflowSeed, setWorkflowSeed] = useState<WorkflowSeed | null>(null);
+  const [draftPreviewEvent, setDraftPreviewEvent] = useState<{
+    nonce: number;
+    payload: Record<string, unknown>;
+  } | null>(null);
+  const [cronSessions, setCronSessions] = useState<
+    Array<{ workflowId: string; name: string; cronExpr: string; kind: string }>
+  >([]);
   const [locales, setLocales] = useState<LocaleInfo[]>([
     { code: 'zh-CN', name: '简体中文', builtIn: true, coverage: 100, valid: true },
     { code: 'en-US', name: 'English', builtIn: true, coverage: 100, valid: true },
@@ -115,16 +125,38 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     }
   }, []);
 
+  const refreshCronSessions = useCallback(async () => {
+    try {
+      const list = await WorkflowApi.listActiveCronSessions();
+      setCronSessions(list);
+    } catch {
+      // ignore initial transient errors
+    }
+  }, []);
+
+  const handleClearWorkflowSeed = useCallback(() => {
+    setWorkflowSeed(null);
+  }, []);
+
+  const handleClearDraftPreview = useCallback(() => {
+    setDraftPreviewEvent(null);
+  }, []);
+
+  const handleCronSessionsChanged = useCallback(() => {
+    void refreshCronSessions();
+  }, [refreshCronSessions]);
+
   useEffect(() => {
     let active = true;
     void (async () => {
       try {
-        const [s, locs, creds, recentLogs, unread] = await Promise.all([
+        const [s, locs, creds, recentLogs, unread, crons] = await Promise.all([
           SettingsApi.get(),
           I18nApi.listLocales(),
           VaultApi.list(),
           LogsApi.list('all', '', 100),
           AgentApi.unreadCronCount().catch(() => 0),
+          WorkflowApi.listActiveCronSessions().catch(() => []),
         ]);
         if (!active) return;
         setSavedSettings(s);
@@ -136,6 +168,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         setCredentials(creds);
         setLogs(recentLogs);
         setUnreadCronCount(unread);
+        setCronSessions(crons);
       } catch {
         // fallback defaults already hydrated
       }
@@ -174,6 +207,17 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         setHostsRefreshTick((v) => v + 1);
       } else if (ev === 'agent:session') {
         void AgentApi.unreadCronCount().then(setUnreadCronCount).catch(() => {});
+      } else if (ev === 'workflow:draft_preview' && data && typeof data === 'object') {
+        setDraftPreviewEvent((prev) => ({
+          nonce: Math.max(Date.now(), (prev?.nonce ?? 0) + 1),
+          payload: data as Record<string, unknown>,
+        }));
+        setActiveRoute('workflows');
+      } else if (ev === 'workflow:event') {
+        void refreshCronSessions();
+        setHostsRefreshTick((v) => v + 1);
+      } else if (ev === 'workflow:run_updated') {
+        setHostsRefreshTick((v) => v + 1);
       }
     });
 
@@ -181,7 +225,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       active = false;
       unsub();
     };
-  }, [refreshVault]);
+  }, [refreshVault, refreshCronSessions]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -244,7 +288,26 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       }
       setActiveRoute('hosts');
     } else if (action === 'route:workflows') setActiveRoute('workflows');
-    else if (action.startsWith('settings:')) {
+    else if (action.startsWith('workflow:template:')) {
+      const templateId = action.slice('workflow:template:'.length);
+      setWorkflowSeed({ nonce: Date.now(), templateId, subView: 'canvas' });
+      setActiveRoute('workflows');
+    } else if (action.startsWith('workflow:open:')) {
+      const workflowId = action.slice('workflow:open:'.length);
+      setWorkflowSeed({ nonce: Date.now(), workflowId, subView: 'canvas' });
+      setActiveRoute('workflows');
+    } else if (action === 'workflow:generate') {
+      setActiveRoute('workflows');
+      setAgentSeed({
+        nonce: Date.now(),
+        hostIds: Array.from(checkedHostIds),
+        contextRefs: [],
+        prompt: effectiveLocale.startsWith('zh')
+          ? '请帮我生成一条巡检与部署工作流草稿'
+          : 'Draft a route audit and deploy workflow for my VPS hosts',
+      });
+      setAgentOpen(true);
+    } else if (action.startsWith('settings:')) {
       setActiveRoute('settings');
       setSettingsTab(action.split(':')[1] as SettingsTabId);
     } else if (action === 'action:toggle-theme') {
@@ -284,14 +347,27 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
             effectiveMode={effectiveMode}
             locale={effectiveLocale}
             hasAgentUnread={unreadCronCount > 0}
-            activeSessions={activeSessions.map((s) => ({
-              sessionId: s.sessionId,
-              hostId: s.hostId,
-              hostName: s.hostName,
-              kind: s.kind,
-            }))}
+            activeSessions={[
+              ...activeSessions.map((s) => ({
+                sessionId: s.sessionId,
+                hostId: s.hostId,
+                hostName: s.hostName,
+                kind: s.kind,
+              })),
+              ...cronSessions.map((c) => ({
+                sessionId: `cron-${c.workflowId}`,
+                hostId: c.workflowId,
+                hostName: c.name,
+                kind: 'CRON',
+              })),
+            ]}
             onSelectRoute={setActiveRoute}
             onSelectSession={(sess) => {
+              if (sess.kind === 'CRON' || sess.kind === 'WORKFLOW') {
+                setWorkflowSeed({ nonce: Date.now(), workflowId: sess.hostId, subView: 'canvas' });
+                setActiveRoute('workflows');
+                return;
+              }
               setActiveRoute('hosts');
               setSelectedHostId(sess.hostId);
               setHostTab(sess.kind === 'SFTP' ? 'sftp' : 'ssh');
@@ -340,11 +416,20 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                     setSettingsTab('vault');
                   }}
                   onRunWorkflow={(hostIds) => {
-                    setAgentSeed({
+                    setWorkflowSeed({
                       nonce: Date.now(),
                       hostIds,
-                      contextRefs: [],
-                      prompt: `Target hosts for audit workflow: ${hostIds.join(', ')}`,
+                      subView: 'hub',
+                    });
+                    setActiveRoute('workflows');
+                  }}
+                  onOpenWorkflowRun={(workflowId, runId, hostId) => {
+                    setWorkflowSeed({
+                      nonce: Date.now(),
+                      workflowId,
+                      runId,
+                      hostIds: hostId ? [hostId] : undefined,
+                      subView: 'replay',
                     });
                     setActiveRoute('workflows');
                   }}
@@ -360,9 +445,24 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                 />
               )}
               {activeRoute === 'workflows' && (
-                <WorkflowHubPlaceholder
+                <WorkflowWorkspace
                   locale={effectiveLocale}
-                  onOpenSettings={() => setActiveRoute('settings')}
+                  seed={workflowSeed}
+                  draftPreviewEvent={draftPreviewEvent}
+                  onClearSeed={handleClearWorkflowSeed}
+                  onClearDraftPreview={handleClearDraftPreview}
+                  onAskAgent={({ hostIds, prompt, workflowId }) => {
+                    setAgentSeed({
+                      nonce: Date.now(),
+                      hostIds,
+                      contextRefs: workflowId
+                        ? [{ type: 'workflow', id: `workflow:${workflowId}`, label: workflowId }]
+                        : [],
+                      prompt,
+                    });
+                    setAgentOpen(true);
+                  }}
+                  onCronSessionsChanged={handleCronSessionsChanged}
                 />
               )}
               {activeRoute === 'settings' && (
@@ -420,7 +520,13 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                   setSelectedHostId(hostId);
                   return true;
                 }}
-                onJumpToWorkflow={() => {
+                onJumpToWorkflow={(workflowId, nodeId) => {
+                  setWorkflowSeed({
+                    nonce: Date.now(),
+                    workflowId,
+                    nodeId,
+                    subView: 'canvas',
+                  });
                   setActiveRoute('workflows');
                   return true;
                 }}

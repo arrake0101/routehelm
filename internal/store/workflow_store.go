@@ -1,0 +1,504 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"routehelm/internal/vault"
+)
+
+var (
+	ErrWorkflowNotFound    = errors.New("workflow not found")
+	ErrWorkflowRunNotFound = errors.New("workflow run not found")
+)
+
+type WorkflowRecord struct {
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	Description       string `json:"description"`
+	IsOfficial        bool   `json:"isOfficial"`
+	TemplateID        string `json:"templateId"`
+	CronExpr          string `json:"cronExpr"`
+	CronEnabled       bool   `json:"cronEnabled"`
+	LastCronAt        string `json:"lastCronAt"`
+	DefaultMode       string `json:"defaultMode"`
+	DefaultFailPolicy string `json:"defaultFailPolicy"`
+	DefinitionJSON    string `json:"definitionJson"`
+	DraftJSON         string `json:"draftJson"`
+	CreatedAt         string `json:"createdAt"`
+	UpdatedAt         string `json:"updatedAt"`
+}
+
+type WorkflowRunRecord struct {
+	ID                     string `json:"id"`
+	WorkflowID             string `json:"workflowId"`
+	WorkflowName           string `json:"workflowName"`
+	TriggerSource          string `json:"triggerSource"`
+	Mode                   string `json:"mode"`
+	FailPolicy             string `json:"failPolicy"`
+	Status                 string `json:"status"`
+	HostIDsJSON            string `json:"hostIdsJson"`
+	CanaryHostID           string `json:"canaryHostId"`
+	PendingHITLID          string `json:"pendingHitlId"`
+	PendingNodeID          string `json:"pendingNodeId"`
+	DefinitionSnapshotJSON string `json:"definitionSnapshotJson"`
+	HostStatesJSON         string `json:"hostStatesJson"`
+	RefundEvidenceJSON     string `json:"refundEvidenceJson"`
+	Summary                string `json:"summary"`
+	ZeroTokens             bool   `json:"zeroTokens"`
+	StartedAt              string `json:"startedAt"`
+	FinishedAt             string `json:"finishedAt"`
+	CreatedAt              string `json:"createdAt"`
+}
+
+type WorkflowStepLogRecord struct {
+	ID         string `json:"id"`
+	RunID      string `json:"runId"`
+	HostID     string `json:"hostId"`
+	NodeID     string `json:"nodeId"`
+	BlockType  string `json:"blockType"`
+	Status     string `json:"status"`
+	OutPort    string `json:"outPort"`
+	InputJSON  string `json:"inputJson"`
+	OutputJSON string `json:"outputJson"`
+	LogsText   string `json:"logsText"`
+	ErrorText  string `json:"errorText"`
+	ZeroWrite  bool   `json:"zeroWrite"`
+	DurationMs int64  `json:"durationMs"`
+	Attempt    int    `json:"attempt"`
+	StartedAt  string `json:"startedAt"`
+	FinishedAt string `json:"finishedAt"`
+	CreatedAt  string `json:"createdAt"`
+}
+
+func (s *Store) UpsertWorkflow(ctx context.Context, v *vault.Vault, rec WorkflowRecord) (WorkflowRecord, error) {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if strings.TrimSpace(rec.ID) == "" {
+		rec.ID = "wf_" + uuid.NewString()[:12]
+	}
+	if strings.TrimSpace(rec.CreatedAt) == "" {
+		if existing, err := s.GetWorkflow(ctx, rec.ID); err == nil && existing.CreatedAt != "" {
+			rec.CreatedAt = existing.CreatedAt
+		} else {
+			rec.CreatedAt = now
+		}
+	}
+	rec.UpdatedAt = now
+	if strings.TrimSpace(rec.DefaultMode) == "" {
+		rec.DefaultMode = "canary"
+	}
+	if strings.TrimSpace(rec.DefaultFailPolicy) == "" {
+		rec.DefaultFailPolicy = "stop_on_error"
+	}
+	if strings.TrimSpace(rec.DefinitionJSON) == "" {
+		rec.DefinitionJSON = "{}"
+	}
+	rec.Name = scrubStr(v, strings.TrimSpace(rec.Name))
+	rec.Description = scrubStr(v, rec.Description)
+	rec.DefinitionJSON = scrubStr(v, rec.DefinitionJSON)
+	rec.DraftJSON = scrubStr(v, rec.DraftJSON)
+
+	isOff := 0
+	if rec.IsOfficial {
+		isOff = 1
+	}
+	cronEn := 0
+	if rec.CronEnabled {
+		cronEn = 1
+	}
+
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO workflows (
+	id, name, description, is_official, template_id, cron_expr, cron_enabled,
+	last_cron_at, default_mode, default_fail_policy, definition_json, draft_json,
+	created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+	name = excluded.name,
+	description = excluded.description,
+	is_official = excluded.is_official,
+	template_id = excluded.template_id,
+	cron_expr = excluded.cron_expr,
+	cron_enabled = excluded.cron_enabled,
+	last_cron_at = excluded.last_cron_at,
+	default_mode = excluded.default_mode,
+	default_fail_policy = excluded.default_fail_policy,
+	definition_json = excluded.definition_json,
+	draft_json = excluded.draft_json,
+	updated_at = excluded.updated_at`,
+		rec.ID, rec.Name, rec.Description, isOff, rec.TemplateID, rec.CronExpr, cronEn,
+		rec.LastCronAt, rec.DefaultMode, rec.DefaultFailPolicy, rec.DefinitionJSON, rec.DraftJSON,
+		rec.CreatedAt, rec.UpdatedAt)
+	if err != nil {
+		return WorkflowRecord{}, err
+	}
+	return rec, nil
+}
+
+func (s *Store) GetWorkflow(ctx context.Context, id string) (WorkflowRecord, error) {
+	var rec WorkflowRecord
+	var isOff, cronEn int
+	err := s.db.QueryRowContext(ctx, `
+SELECT id, name, description, is_official, template_id, cron_expr, cron_enabled,
+       last_cron_at, default_mode, default_fail_policy, definition_json, draft_json,
+       created_at, updated_at
+FROM workflows WHERE id = ?`, strings.TrimSpace(id)).Scan(
+		&rec.ID, &rec.Name, &rec.Description, &isOff, &rec.TemplateID, &rec.CronExpr, &cronEn,
+		&rec.LastCronAt, &rec.DefaultMode, &rec.DefaultFailPolicy, &rec.DefinitionJSON, &rec.DraftJSON,
+		&rec.CreatedAt, &rec.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return WorkflowRecord{}, fmt.Errorf("%w: %s", ErrWorkflowNotFound, id)
+	}
+	if err != nil {
+		return WorkflowRecord{}, err
+	}
+	rec.IsOfficial = isOff != 0
+	rec.CronEnabled = cronEn != 0
+	return rec, nil
+}
+
+func (s *Store) ListWorkflows(ctx context.Context) ([]WorkflowRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, name, description, is_official, template_id, cron_expr, cron_enabled,
+       last_cron_at, default_mode, default_fail_policy, definition_json, draft_json,
+       created_at, updated_at
+FROM workflows
+ORDER BY updated_at DESC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]WorkflowRecord, 0)
+	for rows.Next() {
+		var rec WorkflowRecord
+		var isOff, cronEn int
+		if err := rows.Scan(
+			&rec.ID, &rec.Name, &rec.Description, &isOff, &rec.TemplateID, &rec.CronExpr, &cronEn,
+			&rec.LastCronAt, &rec.DefaultMode, &rec.DefaultFailPolicy, &rec.DefinitionJSON, &rec.DraftJSON,
+			&rec.CreatedAt, &rec.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		rec.IsOfficial = isOff != 0
+		rec.CronEnabled = cronEn != 0
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteWorkflow(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM workflows WHERE id = ?`, strings.TrimSpace(id))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: %s", ErrWorkflowNotFound, id)
+	}
+	return nil
+}
+
+func (s *Store) UpdateWorkflowCron(ctx context.Context, id, cronExpr string, enabled bool, lastCronAt string) error {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	cronEn := 0
+	if enabled {
+		cronEn = 1
+	}
+	res, err := s.db.ExecContext(ctx, `
+UPDATE workflows
+SET cron_expr = ?,
+    cron_enabled = ?,
+    last_cron_at = CASE WHEN ? != '' THEN ? ELSE last_cron_at END,
+    updated_at = ?
+WHERE id = ?`,
+		strings.TrimSpace(cronExpr), cronEn, lastCronAt, lastCronAt, now, strings.TrimSpace(id))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: %s", ErrWorkflowNotFound, id)
+	}
+	return nil
+}
+
+func (s *Store) CreateWorkflowRun(ctx context.Context, v *vault.Vault, rec WorkflowRunRecord) (WorkflowRunRecord, error) {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if strings.TrimSpace(rec.ID) == "" {
+		rec.ID = "wfr_" + uuid.NewString()[:12]
+	}
+	if strings.TrimSpace(rec.StartedAt) == "" {
+		rec.StartedAt = now
+	}
+	if strings.TrimSpace(rec.CreatedAt) == "" {
+		rec.CreatedAt = now
+	}
+	if strings.TrimSpace(rec.TriggerSource) == "" {
+		rec.TriggerSource = "manual"
+	}
+	if strings.TrimSpace(rec.Mode) == "" {
+		rec.Mode = "canary"
+	}
+	if strings.TrimSpace(rec.FailPolicy) == "" {
+		rec.FailPolicy = "stop_on_error"
+	}
+	if strings.TrimSpace(rec.HostIDsJSON) == "" {
+		rec.HostIDsJSON = "[]"
+	}
+	if strings.TrimSpace(rec.DefinitionSnapshotJSON) == "" {
+		rec.DefinitionSnapshotJSON = "{}"
+	}
+	if strings.TrimSpace(rec.HostStatesJSON) == "" {
+		rec.HostStatesJSON = "{}"
+	}
+	if strings.TrimSpace(rec.RefundEvidenceJSON) == "" {
+		rec.RefundEvidenceJSON = "{}"
+	}
+
+	rec.WorkflowName = scrubStr(v, rec.WorkflowName)
+	rec.DefinitionSnapshotJSON = scrubStr(v, rec.DefinitionSnapshotJSON)
+	rec.HostStatesJSON = scrubStr(v, rec.HostStatesJSON)
+	rec.RefundEvidenceJSON = scrubStr(v, rec.RefundEvidenceJSON)
+	rec.Summary = scrubStr(v, rec.Summary)
+
+	zt := 0
+	if rec.ZeroTokens {
+		zt = 1
+	}
+
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO workflow_runs (
+	id, workflow_id, workflow_name, trigger_source, mode, fail_policy, status,
+	host_ids_json, canary_host_id, pending_hitl_id, pending_node_id,
+	definition_snapshot_json, host_states_json, refund_evidence_json,
+	summary, zero_tokens, started_at, finished_at, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		rec.ID, rec.WorkflowID, rec.WorkflowName, rec.TriggerSource, rec.Mode, rec.FailPolicy, rec.Status,
+		rec.HostIDsJSON, rec.CanaryHostID, rec.PendingHITLID, rec.PendingNodeID,
+		rec.DefinitionSnapshotJSON, rec.HostStatesJSON, rec.RefundEvidenceJSON,
+		rec.Summary, zt, rec.StartedAt, rec.FinishedAt, rec.CreatedAt)
+	if err != nil {
+		return WorkflowRunRecord{}, err
+	}
+	return rec, nil
+}
+
+func (s *Store) UpdateWorkflowRun(ctx context.Context, v *vault.Vault, rec WorkflowRunRecord) (WorkflowRunRecord, error) {
+	if strings.TrimSpace(rec.HostStatesJSON) == "" {
+		rec.HostStatesJSON = "{}"
+	}
+	if strings.TrimSpace(rec.RefundEvidenceJSON) == "" {
+		rec.RefundEvidenceJSON = "{}"
+	}
+	rec.HostStatesJSON = scrubStr(v, rec.HostStatesJSON)
+	rec.RefundEvidenceJSON = scrubStr(v, rec.RefundEvidenceJSON)
+	rec.Summary = scrubStr(v, rec.Summary)
+
+	zt := 0
+	if rec.ZeroTokens {
+		zt = 1
+	}
+
+	res, err := s.db.ExecContext(ctx, `
+UPDATE workflow_runs
+SET status = ?,
+    canary_host_id = ?,
+    pending_hitl_id = ?,
+    pending_node_id = ?,
+    host_states_json = ?,
+    refund_evidence_json = ?,
+    summary = ?,
+    zero_tokens = ?,
+    finished_at = ?
+WHERE id = ?`,
+		rec.Status, rec.CanaryHostID, rec.PendingHITLID, rec.PendingNodeID,
+		rec.HostStatesJSON, rec.RefundEvidenceJSON, rec.Summary, zt, rec.FinishedAt, rec.ID)
+	if err != nil {
+		return WorkflowRunRecord{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return WorkflowRunRecord{}, fmt.Errorf("%w: %s", ErrWorkflowRunNotFound, rec.ID)
+	}
+	return rec, nil
+}
+
+func (s *Store) GetWorkflowRun(ctx context.Context, id string) (WorkflowRunRecord, error) {
+	var rec WorkflowRunRecord
+	var zt int
+	err := s.db.QueryRowContext(ctx, `
+SELECT id, workflow_id, workflow_name, trigger_source, mode, fail_policy, status,
+       host_ids_json, canary_host_id, pending_hitl_id, pending_node_id,
+       definition_snapshot_json, host_states_json, refund_evidence_json,
+       summary, zero_tokens, started_at, finished_at, created_at
+FROM workflow_runs WHERE id = ?`, strings.TrimSpace(id)).Scan(
+		&rec.ID, &rec.WorkflowID, &rec.WorkflowName, &rec.TriggerSource, &rec.Mode, &rec.FailPolicy, &rec.Status,
+		&rec.HostIDsJSON, &rec.CanaryHostID, &rec.PendingHITLID, &rec.PendingNodeID,
+		&rec.DefinitionSnapshotJSON, &rec.HostStatesJSON, &rec.RefundEvidenceJSON,
+		&rec.Summary, &zt, &rec.StartedAt, &rec.FinishedAt, &rec.CreatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return WorkflowRunRecord{}, fmt.Errorf("%w: %s", ErrWorkflowRunNotFound, id)
+	}
+	if err != nil {
+		return WorkflowRunRecord{}, err
+	}
+	rec.ZeroTokens = zt != 0
+	return rec, nil
+}
+
+func (s *Store) ListWorkflowRuns(ctx context.Context, workflowID string, limit int) ([]WorkflowRunRecord, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	var rows *sql.Rows
+	var err error
+	if strings.TrimSpace(workflowID) != "" {
+		rows, err = s.db.QueryContext(ctx, `
+SELECT id, workflow_id, workflow_name, trigger_source, mode, fail_policy, status,
+       host_ids_json, canary_host_id, pending_hitl_id, pending_node_id,
+       definition_snapshot_json, host_states_json, refund_evidence_json,
+       summary, zero_tokens, started_at, finished_at, created_at
+FROM workflow_runs
+WHERE workflow_id = ?
+ORDER BY created_at DESC, id DESC
+LIMIT ?`, strings.TrimSpace(workflowID), limit)
+	} else {
+		rows, err = s.db.QueryContext(ctx, `
+SELECT id, workflow_id, workflow_name, trigger_source, mode, fail_policy, status,
+       host_ids_json, canary_host_id, pending_hitl_id, pending_node_id,
+       definition_snapshot_json, host_states_json, refund_evidence_json,
+       summary, zero_tokens, started_at, finished_at, created_at
+FROM workflow_runs
+ORDER BY created_at DESC, id DESC
+LIMIT ?`, limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]WorkflowRunRecord, 0)
+	for rows.Next() {
+		var rec WorkflowRunRecord
+		var zt int
+		if err := rows.Scan(
+			&rec.ID, &rec.WorkflowID, &rec.WorkflowName, &rec.TriggerSource, &rec.Mode, &rec.FailPolicy, &rec.Status,
+			&rec.HostIDsJSON, &rec.CanaryHostID, &rec.PendingHITLID, &rec.PendingNodeID,
+			&rec.DefinitionSnapshotJSON, &rec.HostStatesJSON, &rec.RefundEvidenceJSON,
+			&rec.Summary, &zt, &rec.StartedAt, &rec.FinishedAt, &rec.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		rec.ZeroTokens = zt != 0
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpsertWorkflowStepLog(ctx context.Context, v *vault.Vault, rec WorkflowStepLogRecord) (WorkflowStepLogRecord, error) {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if strings.TrimSpace(rec.ID) == "" {
+		rec.ID = "wsl_" + uuid.NewString()[:12]
+	}
+	if strings.TrimSpace(rec.StartedAt) == "" {
+		rec.StartedAt = now
+	}
+	if strings.TrimSpace(rec.CreatedAt) == "" {
+		rec.CreatedAt = now
+	}
+	if strings.TrimSpace(rec.OutPort) == "" {
+		rec.OutPort = "pass"
+	}
+	if strings.TrimSpace(rec.InputJSON) == "" {
+		rec.InputJSON = "{}"
+	}
+	if strings.TrimSpace(rec.OutputJSON) == "" {
+		rec.OutputJSON = "{}"
+	}
+	if rec.Attempt <= 0 {
+		rec.Attempt = 1
+	}
+
+	rec.InputJSON = scrubStr(v, rec.InputJSON)
+	rec.OutputJSON = scrubStr(v, rec.OutputJSON)
+	rec.LogsText = scrubStr(v, rec.LogsText)
+	rec.ErrorText = scrubStr(v, rec.ErrorText)
+
+	zw := 0
+	if rec.ZeroWrite {
+		zw = 1
+	}
+
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO workflow_step_logs (
+	id, run_id, host_id, node_id, block_type, status, out_port,
+	input_json, output_json, logs_text, error_text, zero_write,
+	duration_ms, attempt, started_at, finished_at, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+	status = excluded.status,
+	out_port = excluded.out_port,
+	input_json = excluded.input_json,
+	output_json = excluded.output_json,
+	logs_text = excluded.logs_text,
+	error_text = excluded.error_text,
+	zero_write = excluded.zero_write,
+	duration_ms = excluded.duration_ms,
+	attempt = excluded.attempt,
+	finished_at = excluded.finished_at`,
+		rec.ID, rec.RunID, rec.HostID, rec.NodeID, rec.BlockType, rec.Status, rec.OutPort,
+		rec.InputJSON, rec.OutputJSON, rec.LogsText, rec.ErrorText, zw,
+		rec.DurationMs, rec.Attempt, rec.StartedAt, rec.FinishedAt, rec.CreatedAt)
+	if err != nil {
+		return WorkflowStepLogRecord{}, err
+	}
+	return rec, nil
+}
+
+func (s *Store) ListWorkflowStepLogs(ctx context.Context, runID, hostID string) ([]WorkflowStepLogRecord, error) {
+	var rows *sql.Rows
+	var err error
+	if strings.TrimSpace(hostID) != "" {
+		rows, err = s.db.QueryContext(ctx, `
+SELECT id, run_id, host_id, node_id, block_type, status, out_port,
+       input_json, output_json, logs_text, error_text, zero_write,
+       duration_ms, attempt, started_at, finished_at, created_at
+FROM workflow_step_logs
+WHERE run_id = ? AND host_id = ?
+ORDER BY created_at ASC, id ASC`, strings.TrimSpace(runID), strings.TrimSpace(hostID))
+	} else {
+		rows, err = s.db.QueryContext(ctx, `
+SELECT id, run_id, host_id, node_id, block_type, status, out_port,
+       input_json, output_json, logs_text, error_text, zero_write,
+       duration_ms, attempt, started_at, finished_at, created_at
+FROM workflow_step_logs
+WHERE run_id = ?
+ORDER BY created_at ASC, id ASC`, strings.TrimSpace(runID))
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]WorkflowStepLogRecord, 0)
+	for rows.Next() {
+		var rec WorkflowStepLogRecord
+		var zw int
+		if err := rows.Scan(
+			&rec.ID, &rec.RunID, &rec.HostID, &rec.NodeID, &rec.BlockType, &rec.Status, &rec.OutPort,
+			&rec.InputJSON, &rec.OutputJSON, &rec.LogsText, &rec.ErrorText, &zw,
+			&rec.DurationMs, &rec.Attempt, &rec.StartedAt, &rec.FinishedAt, &rec.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		rec.ZeroWrite = zw != 0
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}

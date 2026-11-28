@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"errors"
 
 	"routehelm/internal/config"
@@ -43,7 +44,7 @@ type UIMessagePart struct {
 
 	// approval-request (HITL)
 	ApprovalID     string                   `json:"approvalId,omitempty"`
-	ApprovalKind   string                   `json:"approvalKind,omitempty"` // "settings_patch" | "ssh_exec" | "sftp_transfer" | "workflow_multihost"
+	ApprovalKind   string                   `json:"approvalKind,omitempty"` // "settings_patch" | "ssh_exec" | "sftp_transfer" | "workflow_multihost" | "workflow_rescue"
 	Summary        string                   `json:"summary,omitempty"`
 	Risk           string                   `json:"risk,omitempty"`           // "high"
 	ApprovalStatus string                   `json:"approvalStatus,omitempty"` // "pending" | "approved" | "rejected" | "completed"
@@ -51,6 +52,9 @@ type UIMessagePart struct {
 	EditedCommand  string                   `json:"editedCommand,omitempty"`
 	RemotePath     string                   `json:"remotePath,omitempty"`
 	HostIDs        []string                 `json:"hostIds,omitempty"`
+	WorkflowID     string                   `json:"workflowId,omitempty"`
+	WorkflowRunID  string                   `json:"workflowRunId,omitempty"`
+	WorkflowNodeID string                   `json:"workflowNodeId,omitempty"`
 	Mode           string                   `json:"mode,omitempty"`       // "parallel" | "serial" | "canary"
 	FailPolicy     string                   `json:"failPolicy,omitempty"` // "stop_on_error" | "continue_on_error"
 	DiffCard       *config.HITLApprovalCard `json:"diffCard,omitempty"`
@@ -233,12 +237,38 @@ type HITLState struct {
 	EditedCommand  string                   `json:"editedCommand,omitempty"`
 	RemotePath     string                   `json:"remotePath,omitempty"`
 	HostIDs        []string                 `json:"hostIds,omitempty"`
+	WorkflowID     string                   `json:"workflowId,omitempty"`
+	WorkflowRunID  string                   `json:"workflowRunId,omitempty"`
+	WorkflowNodeID string                   `json:"workflowNodeId,omitempty"`
 	Mode           string                   `json:"mode,omitempty"`
 	FailPolicy     string                   `json:"failPolicy,omitempty"`
 	DiffCard       *config.HITLApprovalCard `json:"diffCard,omitempty"`
 	Matrix         []MultiHostHostStatus    `json:"matrix,omitempty"`
 	CanaryPending  bool                     `json:"canaryPending,omitempty"`
 	Error          string                   `json:"error,omitempty"`
+}
+
+type WorkflowPort interface {
+	ValidateDraft(draft map[string]any) (bool, []string, error)
+	RunApprovedWorkflow(ctx context.Context, workflowID string, hostIDs []string, mode, failPolicy string) (map[string]any, error)
+}
+
+type WorkflowRescueRequest struct {
+	WorkflowID      string
+	WorkflowName    string
+	WorkflowRunID   string
+	WorkflowNodeID  string
+	HostID          string
+	HostName        string
+	ProposedCommand string
+	ErrorSummary    string
+}
+
+type WorkflowAIAnalysis struct {
+	SessionID string `json:"sessionId"`
+	Severity  string `json:"severity"` // "low" | "high"
+	Summary   string `json:"summary"`
+	ModelID   string `json:"modelId"`
 }
 
 type SkillSOP struct {

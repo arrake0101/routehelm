@@ -21,6 +21,7 @@ import (
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
 	"routehelm/internal/vault"
+	"routehelm/internal/workflow"
 )
 
 type rpcError struct {
@@ -945,6 +946,124 @@ func dispatchRPC(deps *Deps, name string, raw []byte) (any, int, *rpcError) {
 		res, err := deps.AgentSvc.RetryMultiHost(in.ApprovalID, in.HostID)
 		return wrapRes(res, err)
 
+	// WorkflowService
+	case "WorkflowService.ListBlocks":
+		return deps.WorkflowSvc.ListBlocks(), http.StatusOK, nil
+	case "WorkflowService.ListTemplates":
+		return deps.WorkflowSvc.ListTemplates(), http.StatusOK, nil
+	case "WorkflowService.ListWorkflows":
+		res, err := deps.WorkflowSvc.ListWorkflows()
+		return wrapRes(res, err)
+	case "WorkflowService.GetWorkflow":
+		var in struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.GetWorkflow(in.ID)
+		return wrapRes(res, err)
+	case "WorkflowService.CloneTemplate":
+		var in struct {
+			TemplateID    string   `json:"templateId"`
+			CustomName    string   `json:"customName"`
+			TargetHostIDs []string `json:"targetHostIds"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.CloneTemplate(in.TemplateID, in.CustomName, in.TargetHostIDs)
+		return wrapRes(res, err)
+	case "WorkflowService.SaveWorkflow":
+		var in workflow.Definition
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.SaveWorkflow(in)
+		return wrapRes(res, err)
+	case "WorkflowService.DeleteWorkflow":
+		var in struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		err := deps.WorkflowSvc.DeleteWorkflow(in.ID)
+		return wrapRes(map[string]bool{"ok": err == nil}, err)
+	case "WorkflowService.SetCronEnabled":
+		var in struct {
+			ID       string `json:"id"`
+			CronExpr string `json:"cronExpr"`
+			Enabled  bool   `json:"enabled"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.SetCronEnabled(in.ID, in.CronExpr, in.Enabled)
+		return wrapRes(res, err)
+	case "WorkflowService.ValidateWorkflow":
+		var in workflow.Definition
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		return deps.WorkflowSvc.ValidateWorkflow(in), http.StatusOK, nil
+	case "WorkflowService.RunWorkflow":
+		var in workflow.RunRequest
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.RunWorkflow(in)
+		return wrapRes(res, err)
+	case "WorkflowService.RetryRunHost":
+		var in struct {
+			RunID  string `json:"runId"`
+			HostID string `json:"hostId"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.RetryRunHost(in.RunID, in.HostID)
+		return wrapRes(res, err)
+	case "WorkflowService.ResolveManualGate":
+		var in struct {
+			RunID    string `json:"runId"`
+			NodeID   string `json:"nodeId"`
+			OptionID string `json:"optionId"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.ResolveManualGate(in.RunID, in.NodeID, in.OptionID)
+		return wrapRes(res, err)
+	case "WorkflowService.TriggerCronNow":
+		var in struct {
+			WorkflowID string `json:"workflowId"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.TriggerCronNow(in.WorkflowID)
+		return wrapRes(res, err)
+	case "WorkflowService.ListRuns":
+		var in struct {
+			WorkflowID string `json:"workflowId"`
+			Limit      int    `json:"limit"`
+		}
+		_ = json.Unmarshal([]byte(trimmed), &in)
+		res, err := deps.WorkflowSvc.ListRuns(in.WorkflowID, in.Limit)
+		return wrapRes(res, err)
+	case "WorkflowService.GetRunDetail":
+		var in struct {
+			RunID string `json:"runId"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.GetRunDetail(in.RunID)
+		return wrapRes(res, err)
+	case "WorkflowService.ListActiveCronSessions":
+		return deps.WorkflowSvc.ListActiveCronSessions(), http.StatusOK, nil
+
 	default:
 		return nil, http.StatusNotFound, &rpcError{Code: "unknown_method", Message: "unknown rpc method: " + name}
 	}
@@ -958,7 +1077,9 @@ func wrapRes(res any, err error) (any, int, *rpcError) {
 	if errors.As(err, &ve) {
 		return nil, http.StatusBadRequest, &rpcError{Code: ve.Code, Message: ve.Error(), Details: ve}
 	}
-	if errors.Is(err, ErrInvalidHost) || errors.Is(err, ssh.ErrInvalidPath) || errors.Is(err, agent.ErrInvalidInput) || errors.Is(err, agent.ErrInvalidProvider) {
+	if errors.Is(err, ErrInvalidHost) || errors.Is(err, ssh.ErrInvalidPath) || errors.Is(err, agent.ErrInvalidInput) || errors.Is(err, agent.ErrInvalidProvider) ||
+		errors.Is(err, workflow.ErrDAGCycle) || errors.Is(err, workflow.ErrDAGInvalid) || errors.Is(err, workflow.ErrInvalidCron) ||
+		errors.Is(err, workflow.ErrMissingHost) || errors.Is(err, workflow.ErrExpressionInvalid) {
 		return nil, http.StatusBadRequest, &rpcError{Code: "invalid_request", Message: err.Error()}
 	}
 	if errors.Is(err, ErrDuplicateHost) {
@@ -967,7 +1088,7 @@ func wrapRes(res any, err error) (any, int, *rpcError) {
 	if errors.Is(err, ssh.ErrAuthFailed) {
 		return nil, http.StatusUnauthorized, &rpcError{Code: "ssh_auth_failed", Message: err.Error()}
 	}
-	if errors.Is(err, os.ErrPermission) || errors.Is(err, agent.ErrCapabilityDisabled) || errors.Is(err, agent.ErrManualOnlySetting) {
+	if errors.Is(err, os.ErrPermission) || errors.Is(err, agent.ErrCapabilityDisabled) || errors.Is(err, agent.ErrManualOnlySetting) || errors.Is(err, workflow.ErrOfficialImmutable) {
 		return nil, http.StatusForbidden, &rpcError{Code: "permission_denied", Message: err.Error()}
 	}
 	if errors.Is(err, config.ErrInvalidToken) {
@@ -977,7 +1098,8 @@ func wrapRes(res any, err error) (any, int, *rpcError) {
 		return nil, http.StatusBadRequest, &rpcError{Code: "nothing_to_undo", Message: err.Error()}
 	}
 	if errors.Is(err, vault.ErrCredentialNotFound) || errors.Is(err, store.ErrHostNotFound) || errors.Is(err, ssh.ErrSessionNotFound) ||
-		errors.Is(err, agent.ErrSessionNotFound) || errors.Is(err, agent.ErrApprovalNotFound) || errors.Is(err, agent.ErrRunNotFound) {
+		errors.Is(err, agent.ErrSessionNotFound) || errors.Is(err, agent.ErrApprovalNotFound) || errors.Is(err, agent.ErrRunNotFound) ||
+		errors.Is(err, workflow.ErrWorkflowNotFound) || errors.Is(err, store.ErrWorkflowNotFound) || errors.Is(err, store.ErrWorkflowRunNotFound) {
 		return nil, http.StatusNotFound, &rpcError{Code: "not_found", Message: err.Error()}
 	}
 	return nil, http.StatusInternalServerError, &rpcError{Code: "internal_error", Message: err.Error()}

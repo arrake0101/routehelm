@@ -1,0 +1,182 @@
+import { PlusIcon, SearchIcon } from 'lucide-react';
+import type * as React from 'react';
+import { useMemo, useState } from 'react';
+import { Badge, Button, Input, ScrollArea } from '@/components/ui';
+import { translate } from '@/lib/i18n';
+import type { BlockMeta, WorkflowCategory } from '@/lib/workflow-types';
+
+export interface BlockPaletteDrawerProps {
+  locale: string;
+  blocks: BlockMeta[];
+  onAddBlock: (block: BlockMeta) => void;
+}
+
+const CATEGORY_ORDER: WorkflowCategory[] = [
+  'trigger',
+  'scope',
+  'inspect',
+  'gate',
+  'action',
+  'agent',
+];
+
+export function BlockPaletteDrawer({
+  locale,
+  blocks,
+  onAddBlock,
+}: BlockPaletteDrawerProps): React.ReactElement {
+  const t = (k: string) => translate(locale, k);
+  const isZh = locale.toLowerCase().startsWith('zh');
+  const [query, setQuery] = useState('');
+
+  const filteredByCat = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const map = new Map<WorkflowCategory, BlockMeta[]>();
+    for (const c of CATEGORY_ORDER) map.set(c, []);
+    for (const b of blocks) {
+      if (q) {
+        const hay = `${b.type} ${b.code} ${b.titleZh} ${b.titleEn} ${b.summaryZh} ${b.summaryEn}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      map.get(b.category)?.push(b);
+    }
+    return map;
+  }, [blocks, query]);
+
+  const catLabel = (c: WorkflowCategory): string => {
+    switch (c) {
+      case 'trigger':
+        return t('workflow.cat.trigger');
+      case 'scope':
+        return t('workflow.cat.scope');
+      case 'inspect':
+        return t('workflow.cat.inspect');
+      case 'gate':
+        return t('workflow.cat.gate');
+      case 'action':
+        return t('workflow.cat.action');
+      case 'agent':
+        return t('workflow.cat.agent');
+    }
+  };
+
+  const riskBadgeVariant = (risk: BlockMeta['riskBadge']) => {
+    switch (risk) {
+      case 'read-only':
+        return 'primary';
+      case 'gate':
+        return 'warning';
+      case 'remote-write':
+        return 'danger';
+      case 'ai':
+        return 'agent';
+      default:
+        return 'neutral';
+    }
+  };
+
+  const riskLabel = (risk: BlockMeta['riskBadge']) => {
+    switch (risk) {
+      case 'trigger':
+        return t('workflow.risk.trigger');
+      case 'scope':
+        return t('workflow.risk.scope');
+      case 'read-only':
+        return t('workflow.risk.readonly');
+      case 'gate':
+        return t('workflow.risk.gate');
+      case 'remote-write':
+        return t('workflow.risk.write');
+      case 'ai':
+        return t('workflow.risk.ai');
+    }
+  };
+
+  return (
+    <aside
+      className="rh-palette-drawer"
+      aria-label={t('workflow.palette.title')}
+      data-testid="workflow-palette-drawer"
+    >
+      <div className="flex flex-col gap-2 border-b border-[var(--rh-border-subtle)] p-2.5">
+        <div className="flex items-center justify-between gap-1.5">
+          <strong className="truncate text-[12px] text-[var(--rh-text-primary)]">
+            {t('workflow.palette.title')}
+          </strong>
+          <Badge variant="neutral">{t('workflow.palette.categoriesBadge')}</Badge>
+        </div>
+        <div className="relative flex items-center">
+          <SearchIcon className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-[var(--rh-text-muted)]" />
+          <Input
+            aria-label={t('workflow.palette.searchPlaceholder')}
+            data-testid="workflow-palette-search"
+            placeholder={t('workflow.palette.searchPlaceholder')}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            className="h-7 pl-7 text-[11.5px]"
+          />
+        </div>
+      </div>
+
+      <ScrollArea className="flex-1 p-2">
+        <div className="flex flex-col gap-2.5">
+          {CATEGORY_ORDER.map((cat) => {
+            const list = filteredByCat.get(cat) ?? [];
+            if (list.length === 0) return null;
+            return (
+              <div key={cat} className="flex flex-col gap-1" data-testid={`palette-cat-${cat}`}>
+                <div className="px-1 text-[11px] font-semibold text-[var(--rh-text-muted)]">
+                  {catLabel(cat)}
+                </div>
+                {list.map((block) => {
+                  const title = isZh ? block.titleZh : block.titleEn;
+                  return (
+                    <div
+                      key={block.type}
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer?.setData('application/x-routehelm-block', block.type);
+                      }}
+                      className="flex items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2 py-1.5 hover:border-[var(--rh-primary)]"
+                      data-testid={`palette-block-${block.type}`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1">
+                          <span className="mono text-[10px] font-semibold text-[var(--rh-text-muted)]">
+                            {block.code}
+                          </span>
+                          <span className="truncate text-[11.5px] font-medium text-[var(--rh-text-primary)]">
+                            {title}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1">
+                          <Badge variant={riskBadgeVariant(block.riskBadge)} className="text-[10px]">
+                            {riskLabel(block.riskBadge)}
+                          </Badge>
+                          {block.isSubVariant && (
+                            <Badge variant="neutral" className="text-[10px]">
+                              {t('workflow.palette.subVariant')}
+                            </Badge>
+                          )}
+                        </div>
+                      </div>
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        aria-label={`${t('workflow.palette.addLabel')} ${title}`}
+                        data-testid={`palette-add-${block.type}`}
+                        onClick={() => onAddBlock(block)}
+                      >
+                        <PlusIcon className="h-3 w-3" />
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })}
+        </div>
+      </ScrollArea>
+    </aside>
+  );
+}

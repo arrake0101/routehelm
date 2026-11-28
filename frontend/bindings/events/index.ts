@@ -83,3 +83,23 @@ export const VaultUpdated = "vault:updated";
  */
 export const VpsUpdated = "vps:updated";
 
+/**
+ * Name of the custom event "workflow:draft_preview".
+ */
+export const WorkflowDraftPreview = "workflow:draft_preview";
+
+/**
+ * Name of the custom event "workflow:event".
+ */
+export const WorkflowEvent = "workflow:event";
+
+/**
+ * Name of the custom event "workflow:notification".
+ */
+export const WorkflowNotification = "workflow:notification";
+
+/**
+ * Name of the custom event "workflow:run_updated".
+ */
+export const WorkflowRunUpdated = "workflow:run_updated";
+

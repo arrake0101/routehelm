@@ -23,6 +23,10 @@ declare module "@wailsio/runtime" {
             "ssh:state": any;
             "vault:updated": any;
             "vps:updated": any;
+            "workflow:draft_preview": any;
+            "workflow:event": any;
+            "workflow:notification": any;
+            "workflow:run_updated": any;
         }
     }
 }

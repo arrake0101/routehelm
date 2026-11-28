@@ -10,6 +10,7 @@ import * as SSHService from "./sshservice.js";
 import * as SettingsService from "./settingsservice.js";
 import * as ShellService from "./shellservice.js";
 import * as VaultService from "./vaultservice.js";
+import * as WorkflowService from "./workflowservice.js";
 export {
     AgentService,
     HostService,
@@ -19,7 +20,8 @@ export {
     SSHService,
     SettingsService,
     ShellService,
-    VaultService
+    VaultService,
+    WorkflowService
 };
 
 export {

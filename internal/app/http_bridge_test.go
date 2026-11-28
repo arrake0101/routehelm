@@ -2,16 +2,24 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"routehelm/internal/config"
+	"routehelm/internal/store"
+	"routehelm/internal/testfixtures/agenthttp"
+	"routehelm/internal/testfixtures/sshserver"
 	"routehelm/internal/vault"
+	"routehelm/internal/workflow"
 )
 
 func TestHTTPBridgeEndToEndFlow(t *testing.T) {
@@ -164,4 +172,292 @@ func callRPC(t *testing.T, baseURL, method string, body any, wantStatus int) map
 		t.Fatalf("decode %s response: %v", method, err)
 	}
 	return out
+}
+
+func TestHTTPBridgeSSEDisconnectChurnRace(t *testing.T) {
+	t.Run("AuditAndEmitChurn", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("ROUTEHELM_HOME", home)
+		paths, err := config.ResolveHomePathsAt(home)
+		if err != nil {
+			t.Fatalf("ResolveHomePathsAt: %v", err)
+		}
+		deps, err := NewDeps(paths)
+		if err != nil {
+			t.Fatalf("NewDeps: %v", err)
+		}
+		defer deps.Close()
+
+		srv := httptest.NewServer(NewHTTPHandler(deps, nil))
+		defer srv.Close()
+
+		stopCtx, stopCancel := context.WithCancel(context.Background())
+		defer stopCancel()
+
+		var errMu sync.Mutex
+		var errs []string
+		recordErr := func(msg string) {
+			errMu.Lock()
+			errs = append(errs, msg)
+			errMu.Unlock()
+		}
+
+		client := &http.Client{
+			Transport: &http.Transport{
+				DisableKeepAlives: true,
+			},
+		}
+		defer client.CloseIdleConnections()
+
+		// 1. Concurrent SSE /api/events clients connecting and immediately disconnecting after initial chunk.
+		var sseWG sync.WaitGroup
+		for w := 0; w < 8; w++ {
+			sseWG.Add(1)
+			go func(workerID int) {
+				defer sseWG.Done()
+				for i := 0; i < 40; i++ {
+					if stopCtx.Err() != nil {
+						return
+					}
+					reqCtx, cancel := context.WithTimeout(stopCtx, 200*time.Millisecond)
+					req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, srv.URL+"/api/events", nil)
+					if err != nil {
+						cancel()
+						continue
+					}
+					resp, err := client.Do(req)
+					if err == nil && resp != nil {
+						buf := make([]byte, 64)
+						_, _ = resp.Body.Read(buf)
+						_ = resp.Body.Close()
+					}
+					cancel()
+				}
+			}(w)
+		}
+
+		// 2. Concurrent LogBus.Subscribe / unsub churn to verify LogBus.Publish vs Subscribe synchronization.
+		var logSubWG sync.WaitGroup
+		for w := 0; w < 4; w++ {
+			logSubWG.Add(1)
+			go func() {
+				defer logSubWG.Done()
+				for i := 0; i < 60; i++ {
+					if stopCtx.Err() != nil {
+						return
+					}
+					ch, unsub := deps.Logs.Subscribe()
+					select {
+					case <-ch:
+					case <-time.After(time.Millisecond):
+					}
+					unsub()
+				}
+			}()
+		}
+
+		// 3. Concurrent LogService.PublishClientAudit HTTP RPC + Deps.Emit storm.
+		var emitWG sync.WaitGroup
+		for w := 0; w < 4; w++ {
+			emitWG.Add(1)
+			go func(workerID int) {
+				defer emitWG.Done()
+				for i := 0; i < 50; i++ {
+					body, _ := json.Marshal(map[string]string{
+						"category": "workflow",
+						"level":    "info",
+						"source":   fmt.Sprintf("churn.worker.%d", workerID),
+						"message":  fmt.Sprintf("sse disconnect churn event %d", i),
+					})
+					resp, err := client.Post(srv.URL+"/api/rpc/LogService.PublishClientAudit", "application/json", bytes.NewReader(body))
+					if err != nil {
+						recordErr(fmt.Sprintf("PublishClientAudit w=%d i=%d err=%v", workerID, i, err))
+						return
+					}
+					_ = resp.Body.Close()
+					if resp.StatusCode != http.StatusOK {
+						recordErr(fmt.Sprintf("PublishClientAudit w=%d i=%d status=%d", workerID, i, resp.StatusCode))
+						return
+					}
+					deps.Emit("workflow:event", map[string]any{
+						"worker": workerID,
+						"seq":    i,
+					})
+				}
+			}(w)
+		}
+
+		emitWG.Wait()
+		stopCancel()
+		sseWG.Wait()
+		logSubWG.Wait()
+
+		if len(errs) > 0 {
+			t.Fatalf("unexpected churn errors: %v", errs)
+		}
+		healthResp, err := client.Get(srv.URL + "/api/health")
+		if err != nil || healthResp.StatusCode != http.StatusOK {
+			t.Fatalf("server unhealthy after SSE churn: err=%v resp=%+v", err, healthResp)
+		}
+		_ = healthResp.Body.Close()
+	})
+
+	t.Run("ParallelWorkflowRunWithSSEChurn", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("ROUTEHELM_HOME", home)
+		paths, err := config.ResolveHomePathsAt(home)
+		if err != nil {
+			t.Fatalf("ResolveHomePathsAt: %v", err)
+		}
+		deps, err := NewDeps(paths)
+		if err != nil {
+			t.Fatalf("NewDeps: %v", err)
+		}
+		defer deps.Close()
+
+		sshSrv, err := sshserver.NewServer(t.TempDir())
+		if err != nil {
+			t.Fatalf("sshserver.NewServer: %v", err)
+		}
+		defer sshSrv.Close()
+
+		probeTS := httptest.NewServer(sshSrv.ProbeHTTPHandler())
+		defer probeTS.Close()
+		t.Setenv("ROUTEHELM_SCAMALYTICS_URL", probeTS.URL+"/ip/{ip}")
+		t.Setenv("ROUTEHELM_SPEEDTEST_URL", probeTS.URL+"/speedtest/stream?mb=8")
+
+		httpSrv, err := agenthttp.NewServer()
+		if err != nil {
+			t.Fatalf("agenthttp.NewServer: %v", err)
+		}
+		defer httpSrv.Close()
+		_ = httpSrv.SetMagpieRunning(true)
+		t.Setenv("ROUTEHELM_MAGPIE_URL", httpSrv.MagpieURL())
+
+		ctx := context.Background()
+		pwMeta, err := deps.Vault.Store(ctx, vault.ScopeSSH, "Churn SSH PW", vault.KindSSHPassword, vault.SecretPayload{
+			Secret:   sshserver.DefaultTestPassword,
+			Username: "root",
+		})
+		if err != nil {
+			t.Fatalf("Vault.Store: %v", err)
+		}
+		for _, p := range sshserver.DefaultProfiles() {
+			if p.HostID != "jp-tokyo-01" && p.HostID != "sg-bgp-02" {
+				continue
+			}
+			if err := deps.Store.UpsertHost(ctx, store.HostRecord{
+				ID:          p.HostID,
+				Name:        p.Name,
+				Host:        "127.0.0.1",
+				Port:        sshSrv.Port(p.HostID),
+				Username:    p.Username,
+				CredRef:     pwMeta.Ref,
+				Role:        p.Role,
+				MonthlyBwGB: p.MonthlyBwGB,
+				UsedBwGB:    p.UsedBwGB,
+				NetworkMode: "public_ip",
+			}); err != nil {
+				t.Fatalf("UpsertHost %s: %v", p.HostID, err)
+			}
+		}
+
+		srv := httptest.NewServer(NewHTTPHandler(deps, nil))
+		defer srv.Close()
+
+		cloneRes := callRPC(t, srv.URL, "WorkflowService.CloneTemplate", map[string]any{
+			"templateId":    "tpl-02-direct-proxy",
+			"customName":    "SSE Churn Parallel Flow",
+			"targetHostIds": []string{"jp-tokyo-01", "sg-bgp-02"},
+		}, http.StatusOK)
+		clonedMap, _ := cloneRes["result"].(map[string]any)
+		clonedBytes, err := json.Marshal(clonedMap)
+		if err != nil {
+			t.Fatalf("marshal cloned workflow: %v", err)
+		}
+		var clonedDef workflow.Definition
+		if err := json.Unmarshal(clonedBytes, &clonedDef); err != nil {
+			t.Fatalf("unmarshal cloned workflow: %v", err)
+		}
+		if clonedDef.ID == "" {
+			t.Fatalf("expected cloned workflow ID, got %+v", clonedMap)
+		}
+		updatedGate := false
+		for i := range clonedDef.Nodes {
+			if clonedDef.Nodes[i].ID == "gate_risk_04" {
+				if clonedDef.Nodes[i].Params == nil {
+					clonedDef.Nodes[i].Params = map[string]any{}
+				}
+				clonedDef.Nodes[i].Params["maxRttMs"] = 1500
+				updatedGate = true
+				break
+			}
+		}
+		if !updatedGate {
+			t.Fatalf("expected gate_risk_04 node in cloned tpl-02-direct-proxy")
+		}
+		_ = callRPC(t, srv.URL, "WorkflowService.SaveWorkflow", clonedDef, http.StatusOK)
+		clonedID := clonedDef.ID
+
+		churnCtx, churnCancel := context.WithCancel(context.Background())
+		defer churnCancel()
+
+		sseClient := &http.Client{
+			Transport: &http.Transport{
+				DisableKeepAlives: true,
+			},
+		}
+		defer sseClient.CloseIdleConnections()
+		var sseWG sync.WaitGroup
+		for w := 0; w < 4; w++ {
+			sseWG.Add(1)
+			go func() {
+				defer sseWG.Done()
+				for churnCtx.Err() == nil {
+					reqCtx, cancel := context.WithTimeout(churnCtx, 250*time.Millisecond)
+					req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, srv.URL+"/api/events", nil)
+					if err != nil {
+						cancel()
+						return
+					}
+					resp, err := sseClient.Do(req)
+					if err == nil && resp != nil {
+						buf := make([]byte, 128)
+						_, _ = resp.Body.Read(buf)
+						_ = resp.Body.Close()
+					}
+					cancel()
+					select {
+					case <-churnCtx.Done():
+						return
+					case <-time.After(2 * time.Millisecond):
+					}
+				}
+			}()
+		}
+
+		for round := 0; round < 3; round++ {
+			runRes := callRPC(t, srv.URL, "WorkflowService.RunWorkflow", map[string]any{
+				"workflowId": clonedID,
+				"hostIds":    []string{"jp-tokyo-01", "sg-bgp-02"},
+				"mode":       "parallel",
+				"failPolicy": "continue_on_error",
+			}, http.StatusOK)
+			runMap, _ := runRes["result"].(map[string]any)
+			if runMap["status"] != "passed" {
+				churnCancel()
+				sseWG.Wait()
+				t.Fatalf("round %d expected passed workflow run, got %+v", round, runMap)
+			}
+		}
+
+		churnCancel()
+		sseWG.Wait()
+
+		healthResp, err := sseClient.Get(srv.URL + "/api/health")
+		if err != nil || healthResp.StatusCode != http.StatusOK {
+			t.Fatalf("server unhealthy after parallel workflow + SSE churn: err=%v resp=%+v", err, healthResp)
+		}
+		_ = healthResp.Body.Close()
+	})
 }

@@ -1150,3 +1150,66 @@ func TestSettingsPatchHITLApproveRejectScrubAndTokenInvalidation(t *testing.T) {
 		}
 	})
 }
+
+func TestRejectHITLTerminalGuard(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := context.Background()
+	if err := h.httpSrv.SetMagpieRunning(true); err != nil {
+		t.Fatalf("SetMagpieRunning: %v", err)
+	}
+
+	hasToolFalse := false
+	h.httpSrv.SetLLMRules([]agenthttp.LLMRule{
+		{
+			Target:        "magpie",
+			HasToolResult: &hasToolFalse,
+			Action:        "stream_script",
+			Script: []agenthttp.ScriptStep{
+				{
+					Kind:       "tool_call",
+					ToolCallID: "c_term_1",
+					ToolName:   "ssh_exec",
+					Arguments:  `{"hostId":"jp-tokyo-01","command":"echo terminal-guard"}`,
+				},
+			},
+		},
+	})
+
+	ack, err := h.mgr.SendMessage(ctx, agent.SendMessageInput{
+		Prompt:  "Run terminal guard command",
+		HostIDs: []string{"jp-tokyo-01"},
+	})
+	if err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	if err := h.mgr.WaitRun(ctx, ack.RunID); err != nil {
+		t.Fatalf("WaitRun: %v", err)
+	}
+	pending, err := h.mgr.ListPendingHITL(ctx)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("ListPendingHITL: %v (len=%d)", err, len(pending))
+	}
+	approvalID := pending[0].ApprovalID
+
+	approved, err := h.mgr.ApproveHITL(ctx, approvalID, "", "", "")
+	if err != nil || approved.Status != "completed" {
+		t.Fatalf("ApproveHITL: %+v (%v)", approved, err)
+	}
+
+	// M3 Advisory 1: Calling RejectHITL on a completed HITL request must NOT overwrite status to rejected.
+	afterReject, err := h.mgr.RejectHITL(ctx, approvalID, "late reject")
+	if err != nil {
+		t.Fatalf("RejectHITL on completed: %v", err)
+	}
+	if afterReject.Status != "completed" {
+		t.Fatalf("expected terminal completed status preserved, got %q", afterReject.Status)
+	}
+	rec, err := h.st.GetHITLRequest(ctx, approvalID)
+	if err != nil || rec.Status != "completed" {
+		t.Fatalf("expected DB status completed, got %+v (%v)", rec, err)
+	}
+	runRec, err := h.st.GetAgentRun(ctx, ack.RunID)
+	if err != nil || runRec.Status != "completed" {
+		t.Fatalf("expected agent_runs status completed, got %+v (%v)", runRec, err)
+	}
+}

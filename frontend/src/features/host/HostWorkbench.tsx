@@ -53,6 +53,7 @@ export interface HostWorkbenchProps {
   onRefreshVault: () => void;
   onOpenVaultSettings: () => void;
   onRunWorkflow: (hostIds: string[]) => void;
+  onOpenWorkflowRun?: (workflowId: string, runId: string, hostId: string) => void;
   onAskAgent: (payload: { hostIds: string[]; prompt: string }) => void;
 }
 
@@ -73,6 +74,7 @@ export function HostWorkbench({
   onRefreshVault,
   onOpenVaultSettings,
   onRunWorkflow,
+  onOpenWorkflowRun,
   onAskAgent,
 }: HostWorkbenchProps): React.ReactElement {
   const t = (k: string) => translate(locale, k);
@@ -343,6 +345,7 @@ export function HostWorkbench({
                     locale={locale}
                     refundTicketLocale={settings.export.refundTicketLocale}
                     onAskAgent={onAskAgent}
+                    onOpenWorkflowRun={onOpenWorkflowRun}
                   />
                 </TabsPanel>
               </div>

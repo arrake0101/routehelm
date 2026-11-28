@@ -27,7 +27,7 @@ export interface UIMessagePart {
   readOnly?: boolean;
 
   approvalId?: string;
-  approvalKind?: 'settings_patch' | 'ssh_exec' | 'sftp_transfer' | 'workflow_multihost';
+  approvalKind?: 'settings_patch' | 'ssh_exec' | 'sftp_transfer' | 'workflow_multihost' | 'workflow_rescue';
   summary?: string;
   risk?: 'high';
   approvalStatus?: 'pending' | 'approved' | 'rejected' | 'completed';
@@ -181,7 +181,7 @@ export interface AgentHITLState {
   approvalId: string;
   runId: string;
   sessionId: string;
-  kind: 'settings_patch' | 'ssh_exec' | 'sftp_transfer' | 'workflow_multihost';
+  kind: 'settings_patch' | 'ssh_exec' | 'sftp_transfer' | 'workflow_multihost' | 'workflow_rescue';
   status: 'pending' | 'approved' | 'rejected' | 'completed';
   summary: string;
   command?: string;

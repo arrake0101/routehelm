@@ -27,6 +27,7 @@ export interface AgentComposerProps {
   draft: string;
   contextRefs: AgentContextRef[];
   hosts: HostRecord[];
+  workflows?: Array<{ id: string; name: string }>;
   magpie: MagpieStatus | null;
   catalog: ModelsDevCatalog | null;
   selectedProviderId: string;
@@ -48,6 +49,7 @@ export function AgentComposer({
   draft,
   contextRefs,
   hosts,
+  workflows = [],
   magpie,
   catalog,
   selectedProviderId,
@@ -126,6 +128,25 @@ export function AgentComposer({
                   >
                     <span className="truncate font-medium">@{h.name}</span>
                     <span className="mono text-[10px] text-[var(--rh-text-muted)]">{h.host}</span>
+                  </button>
+                ))}
+                {workflows.map((wf) => (
+                  <button
+                    key={wf.id}
+                    type="button"
+                    aria-label={`${t('core.agent.composer.attachWorkflow')} ${wf.name}`}
+                    className="flex items-center justify-between rounded-[var(--rh-radius-sm)] px-2 py-1 text-left text-[11.5px] hover:bg-[var(--rh-bg-subtle)]"
+                    onClick={() => {
+                      onAddContextRef({
+                        type: 'workflow',
+                        id: `workflow:${wf.id}`,
+                        label: wf.name,
+                      });
+                      setCtxOpen(false);
+                    }}
+                  >
+                    <span className="truncate font-medium">@wf:{wf.name}</span>
+                    <span className="mono text-[10px] text-[var(--rh-text-muted)]">{wf.id}</span>
                   </button>
                 ))}
                 <button

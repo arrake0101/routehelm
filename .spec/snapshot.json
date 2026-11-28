@@ -458,11 +458,11 @@
       "deps": [
         "F_HOST_TREE_IMPORT"
       ],
-      "plan": "later",
-      "verify_cmd": "go test ./internal/workflow/...",
-      "feat_hash": "abbe3728b5a9cd8b",
+      "plan": "active",
+      "verify_cmd": "go test ./internal/workflow/... ./internal/app/... ./internal/store/... ./internal/testfixtures/sshserver/... ./internal/testfixtures/agenthttp/...",
+      "feat_hash": "9ff411728aa61c7f",
       "created_at": "2026-11-27T20:53:25.327Z",
-      "updated_at": "2026-11-27T20:53:25.327Z"
+      "updated_at": "2026-11-28T01:45:14.249Z"
     },
     {
       "id": "F_WF_BLOCKS_27",
@@ -474,11 +474,11 @@
         "F_HOST_SSH_PTY",
         "F_WF_CANVAS_INSPECTOR"
       ],
-      "plan": "later",
-      "verify_cmd": "go test ./internal/workflow/blocks/...",
-      "feat_hash": "ad9eaf237ca19aae",
+      "plan": "active",
+      "verify_cmd": "go test ./internal/workflow/... ./internal/app/... ./internal/store/... ./internal/testfixtures/sshserver/... ./internal/testfixtures/agenthttp/...",
+      "feat_hash": "1af73c5fec748639",
       "created_at": "2026-11-27T20:53:25.328Z",
-      "updated_at": "2026-11-27T20:53:25.328Z"
+      "updated_at": "2026-11-28T01:45:14.254Z"
     },
     {
       "id": "F_WF_CANVAS_INSPECTOR",
@@ -489,11 +489,11 @@
         "F_SHELL_FRAME",
         "F_WF_HUB_CRON"
       ],
-      "plan": "later",
-      "verify_cmd": "npm --prefix frontend test && spec ui-check --entry frontend/dist",
-      "feat_hash": "50a2ddeb54656675",
+      "plan": "active",
+      "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
+      "feat_hash": "b7a92abf90b62aef",
       "created_at": "2026-11-27T20:53:25.328Z",
-      "updated_at": "2026-11-27T20:53:25.328Z"
+      "updated_at": "2026-11-28T01:45:14.253Z"
     },
     {
       "id": "F_UPDATER_POLICY",
@@ -534,11 +534,11 @@
         "F_AGENT_DRAWER_HITL",
         "F_WF_BLOCKS_27"
       ],
-      "plan": "later",
-      "verify_cmd": "go test ./internal/workflow/...",
-      "feat_hash": "2d4409580ebaf837",
+      "plan": "active",
+      "verify_cmd": "go test ./internal/workflow/... ./internal/app/... ./internal/store/... ./internal/testfixtures/sshserver/... ./internal/testfixtures/agenthttp/...",
+      "feat_hash": "aeb39a4b607cc6cb",
       "created_at": "2026-11-27T20:53:25.329Z",
-      "updated_at": "2026-11-27T20:53:25.329Z"
+      "updated_at": "2026-11-28T01:45:14.254Z"
     }
   ],
   "flows": [
@@ -844,6 +844,136 @@
       "is_terminal": true,
       "created_at": "2026-11-27T23:38:00.554Z",
       "updated_at": "2026-11-27T23:38:00.554Z"
+    },
+    {
+      "id": "FL_WF_1",
+      "scene": "多机流程编排与熔断救援闭环",
+      "from_state": "流程中心待命",
+      "to_state": "画布编排中",
+      "trigger_event": "克隆官方模板、新建或唤醒 Agent 热预览生成流程草稿",
+      "features": [
+        "F_WF_BLOCKS_27",
+        "F_WF_CANVAS_INSPECTOR",
+        "F_WF_HUB_CRON"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-11-28T01:45:14.255Z",
+      "updated_at": "2026-11-28T01:45:14.255Z"
+    },
+    {
+      "id": "FL_WF_2",
+      "scene": "多机流程编排与熔断救援闭环",
+      "from_state": "画布编排中",
+      "to_state": "流程中心待命",
+      "trigger_event": "保存校验通过的流程或撤销 Agent 热预览草稿",
+      "features": [
+        "F_WF_CANVAS_INSPECTOR",
+        "F_WF_HUB_CRON"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-11-28T01:45:14.256Z",
+      "updated_at": "2026-11-28T01:45:14.256Z"
+    },
+    {
+      "id": "FL_WF_3",
+      "scene": "多机流程编排与熔断救援闭环",
+      "from_state": "画布编排中",
+      "to_state": "多机执行中",
+      "trigger_event": "校验无环路与缺失表达式后按并行/串行/金丝雀启动引擎",
+      "features": [
+        "F_WF_BLOCKS_27",
+        "F_WF_CANVAS_INSPECTOR",
+        "F_WF_MULTIHOST_RESCUE"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-11-28T01:45:14.257Z",
+      "updated_at": "2026-11-28T01:45:14.257Z"
+    },
+    {
+      "id": "FL_WF_4",
+      "scene": "多机流程编排与熔断救援闭环",
+      "from_state": "流程中心待命",
+      "to_state": "多机执行中",
+      "trigger_event": "手动选机或 Cron 定时调度触发模板/用户流程执行",
+      "features": [
+        "F_WF_BLOCKS_27",
+        "F_WF_HUB_CRON",
+        "F_WF_MULTIHOST_RESCUE"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-11-28T01:45:14.257Z",
+      "updated_at": "2026-11-28T01:45:14.257Z"
+    },
+    {
+      "id": "FL_WF_5",
+      "scene": "多机流程编排与熔断救援闭环",
+      "from_state": "多机执行中",
+      "to_state": "硬熔断零写入终止",
+      "trigger_event": "红线门控命中高欺诈分或高丢包，零写入中止并生成双语退款证据",
+      "features": [
+        "F_WF_BLOCKS_27",
+        "F_WF_MULTIHOST_RESCUE"
+      ],
+      "is_terminal": true,
+      "created_at": "2026-11-28T01:45:14.257Z",
+      "updated_at": "2026-11-28T01:45:14.257Z"
+    },
+    {
+      "id": "FL_WF_6",
+      "scene": "多机流程编排与熔断救援闭环",
+      "from_state": "多机执行中",
+      "to_state": "待异常HITL救援",
+      "trigger_event": "远端动作失败经异常出口路由至 AI3 修复审批或人工停靠门",
+      "features": [
+        "F_AGENT_DRAWER_HITL",
+        "F_WF_BLOCKS_27",
+        "F_WF_MULTIHOST_RESCUE"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-11-28T01:45:14.257Z",
+      "updated_at": "2026-11-28T01:45:14.257Z"
+    },
+    {
+      "id": "FL_WF_7",
+      "scene": "多机流程编排与熔断救援闭环",
+      "from_state": "待异常HITL救援",
+      "to_state": "多机执行中",
+      "trigger_event": "人工批准修复指令或放行人工门控并从断点续跑",
+      "features": [
+        "F_AGENT_DRAWER_HITL",
+        "F_WF_MULTIHOST_RESCUE"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-11-28T01:45:14.258Z",
+      "updated_at": "2026-11-28T01:45:14.258Z"
+    },
+    {
+      "id": "FL_WF_8",
+      "scene": "多机流程编排与熔断救援闭环",
+      "from_state": "待异常HITL救援",
+      "to_state": "异常中止已回滚",
+      "trigger_event": "人工拒绝修复或端到端真连验收失败自动回滚 .prev 快照",
+      "features": [
+        "F_AGENT_DRAWER_HITL",
+        "F_WF_MULTIHOST_RESCUE"
+      ],
+      "is_terminal": true,
+      "created_at": "2026-11-28T01:45:14.258Z",
+      "updated_at": "2026-11-28T01:45:14.258Z"
+    },
+    {
+      "id": "FL_WF_9",
+      "scene": "多机流程编排与熔断救援闭环",
+      "from_state": "多机执行中",
+      "to_state": "已完成并写入回放",
+      "trigger_event": "规则预过滤 0 Token 静默跳过或全部允许主机执行完成并写入脱敏回放",
+      "features": [
+        "F_WF_CANVAS_INSPECTOR",
+        "F_WF_MULTIHOST_RESCUE"
+      ],
+      "is_terminal": true,
+      "created_at": "2026-11-28T01:45:14.258Z",
+      "updated_at": "2026-11-28T01:45:14.258Z"
     }
   ],
   "questions": [

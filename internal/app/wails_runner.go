@@ -23,6 +23,10 @@ func init() {
 	application.RegisterEvent[any]("agent:session")
 	application.RegisterEvent[any]("agent:hitl")
 	application.RegisterEvent[any]("agent:providers")
+	application.RegisterEvent[any]("workflow:event")
+	application.RegisterEvent[any]("workflow:run_updated")
+	application.RegisterEvent[any]("workflow:draft_preview")
+	application.RegisterEvent[any]("workflow:notification")
 }
 
 func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
@@ -39,6 +43,7 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 			application.NewService(deps.SSHSvc),
 			application.NewService(deps.SFTPSvc),
 			application.NewService(deps.AgentSvc),
+			application.NewService(deps.WorkflowSvc),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),

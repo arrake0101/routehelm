@@ -1,4 +1,4 @@
-import { BotIcon, CopyIcon } from 'lucide-react';
+import { BotIcon, CopyIcon, ExternalLinkIcon } from 'lucide-react';
 import type * as React from 'react';
 import { useEffect, useState } from 'react';
 import {
@@ -28,6 +28,7 @@ export interface HostFlowsLogsTabProps {
   locale: string;
   refundTicketLocale: string;
   onAskAgent: (payload: { hostIds: string[]; prompt: string }) => void;
+  onOpenWorkflowRun?: (workflowId: string, runId: string, hostId: string) => void;
 }
 
 export function HostFlowsLogsTab({
@@ -35,6 +36,7 @@ export function HostFlowsLogsTab({
   locale,
   refundTicketLocale,
   onAskAgent,
+  onOpenWorkflowRun,
 }: HostFlowsLogsTabProps): React.ReactElement {
   const t = (k: string) => translate(locale, k);
   const [runs, setRuns] = useState<HostWorkflowRunRecord[]>([]);
@@ -106,14 +108,29 @@ export function HostFlowsLogsTab({
                       {run.summary}
                     </TableCell>
                     <TableCell>
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        aria-label={t('host.overview.copyEn')}
-                        onClick={() => void handleCopyRefund()}
-                      >
-                        <CopyIcon className="h-3 w-3" />
-                      </Button>
+                      <div className="flex items-center gap-1">
+                        {onOpenWorkflowRun && (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            aria-label={`${t('workflow.action.openReplay')} ${run.workflowName}`}
+                            data-testid={`host-run-open-${run.id}`}
+                            onClick={() =>
+                              onOpenWorkflowRun(run.workflowId, run.workflowRunId || run.id, host.id)
+                            }
+                          >
+                            <ExternalLinkIcon className="h-3 w-3" />
+                          </Button>
+                        )}
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          aria-label={t('host.overview.copyEn')}
+                          onClick={() => void handleCopyRefund()}
+                        >
+                          <CopyIcon className="h-3 w-3" />
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))}

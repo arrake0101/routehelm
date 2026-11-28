@@ -7,14 +7,17 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/pkg/sftp"
 	gossh "golang.org/x/crypto/ssh"
 )
 
-func (s *Server) handleExec(rt *profileRuntime, cmd string, ch gossh.Channel) uint32 {
+func (s *Server) handleExec(rt *profileRuntime, cmd string, ch gossh.Channel, cancelCh <-chan struct{}) uint32 {
 	trimmed := strings.TrimSpace(cmd)
+	low := strings.ToLower(trimmed)
 
 	// 1. HostFacts read-only probe script
 	if strings.Contains(trimmed, "uname -srm") && strings.Contains(trimmed, "tcp_congestion_control") {
@@ -59,45 +62,198 @@ func (s *Server) handleExec(rt *profileRuntime, cmd string, ch gossh.Channel) ui
 		return 0
 	}
 
-	// 4. sing-box check -c <path>
+	// 4. journalctl / syslog tail read-only probe
+	if strings.Contains(low, "journalctl") || strings.Contains(low, "/var/log/syslog") || strings.Contains(low, "/var/log/messages") {
+		rt.recordAudit("exec:journalctl", trimmed, false)
+		if rt.journalErrors.Load() {
+			_, _ = io.WriteString(ch, "ERROR[0194] inbound/vless: TLS handshake timeout from 198.51.100.7\n")
+			_, _ = io.WriteString(ch, "ERROR[0195] outbound/direct: TLS handshake timeout token=sk-test-secret-TOKEN12345\n")
+			_, _ = io.WriteString(ch, "ERROR[0196] probe/komari: TLS handshake timeout KomariToken=km_live_998877\n")
+		} else {
+			_, _ = io.WriteString(ch, "INFO[0001] sing-box started cleanly\n")
+		}
+		return 0
+	}
+
+	// 5. 3-net return route probe
+	if strings.Contains(trimmed, "ROUTE|") || strings.Contains(low, "traceroute") || strings.Contains(low, "nexttrace") || strings.Contains(low, "mtr ") {
+		rt.recordAudit("exec:return_route", trimmed, false)
+		if rt.returnRouteFault.Load() {
+			_, _ = io.WriteString(ch.Stderr(), "traceroute/mtr not found\n")
+			return 127
+		}
+		_, _ = io.WriteString(ch, "ROUTE|CT|AS4809|CN2-GIA|38ms\n")
+		_, _ = io.WriteString(ch, "ROUTE|CU|AS4837|CU169|46ms\n")
+		_, _ = io.WriteString(ch, "ROUTE|CM|AS9808|CMI|52ms\n")
+		return 0
+	}
+
+	// 6. Quota-capped speedtest stream probe (must precede step 7 command -v check)
+	if strings.Contains(trimmed, "SPEEDTEST_BYTES=") || strings.Contains(low, "/speedtest/stream") {
+		rt.recordAudit("exec:speedtest", trimmed, false)
+		if code := rt.speedtestFaultExit.Load(); code != 0 {
+			msg, _ := rt.speedtestFaultMsg.Load().(string)
+			if strings.TrimSpace(msg) == "" {
+				msg = "speedtest transfer failed"
+			}
+			_, _ = fmt.Fprintf(ch.Stderr(), "%s\n", msg)
+			return uint32(code)
+		}
+		if rt.speedtestMalformed.Load() {
+			_, _ = io.WriteString(ch, "unexpected garbage output\n")
+			return 0
+		}
+		capBytes := int64(10 * 1024 * 1024)
+		if idx := strings.Index(trimmed, "CAP="); idx >= 0 {
+			rest := trimmed[idx+4:]
+			end := 0
+			for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+				end++
+			}
+			if end > 0 {
+				if parsed, perr := strconv.ParseInt(rest[:end], 10, 64); perr == nil && parsed > 0 {
+					capBytes = parsed
+				}
+			}
+		}
+		if capBytes > 100*1024*1024 {
+			capBytes = 100 * 1024 * 1024
+		}
+		start := time.Now()
+		chunk := make([]byte, 64*1024)
+		var transferred int64
+		for transferred < capBytes {
+			select {
+			case <-cancelCh:
+				return 137
+			default:
+			}
+			rem := capBytes - transferred
+			n := int64(len(chunk))
+			if rem < n {
+				n = rem
+			}
+			written, _ := io.Discard.Write(chunk[:n])
+			transferred += int64(written)
+		}
+		pace := 12*time.Millisecond + time.Duration(capBytes/(512*1024))*time.Millisecond
+		if pace > 50*time.Millisecond {
+			pace = 50 * time.Millisecond
+		}
+		timer := time.NewTimer(pace)
+		select {
+		case <-timer.C:
+		case <-cancelCh:
+			timer.Stop()
+			return 137
+		}
+		elapsedMs := time.Since(start).Milliseconds()
+		if elapsedMs < 1 {
+			elapsedMs = 1
+		}
+		_, _ = fmt.Fprintf(ch, "SPEEDTEST_BYTES=%d\nSPEEDTEST_ELAPSED_MS=%d\n", transferred, elapsedMs)
+		return 0
+	}
+
+	// 7. Alpine / LXC environment capability checks (read-only)
+	if strings.Contains(low, "command -v ") {
+		rt.recordAudit("exec:command_v", trimmed, false)
+		isAlpineOrLXC := rt.profile.Virt == "lxc" || strings.Contains(strings.ToLower(rt.profile.OS), "alpine")
+		if isAlpineOrLXC {
+			if strings.Contains(low, "command -v curl") || strings.Contains(low, "command -v systemctl") || strings.Contains(low, "command -v sudo") {
+				return 1
+			}
+			if strings.Contains(low, "command -v wget") || strings.Contains(low, "command -v rc-service") || strings.Contains(low, "command -v doas") {
+				_, _ = io.WriteString(ch, "/usr/bin/ok\n")
+				return 0
+			}
+		}
+		_, _ = io.WriteString(ch, "/usr/bin/ok\n")
+		return 0
+	}
+	if strings.Contains(low, "test -w /proc/sys/net/ipv4/tcp_congestion_control") {
+		rt.recordAudit("exec:test_bbr_writable", trimmed, false)
+		if !rt.profile.BBRWritable {
+			return 1
+		}
+		return 0
+	}
+
+	// 8. sing-box check -c <path>
 	if strings.Contains(trimmed, "sing-box check") {
 		rt.recordAudit("exec:singbox_check", trimmed, false)
 		idx := strings.Index(trimmed, "-c ")
 		if idx >= 0 {
-			p := strings.Fields(trimmed[idx+3:])[0]
-			diskPath, _, err := resolveJailedPath(rt.fsRoot, p)
-			if err != nil {
-				_, _ = fmt.Fprintf(ch.Stderr(), "invalid path: %v\n", err)
-				return 1
-			}
-			raw, rerr := os.ReadFile(diskPath)
-			if rerr != nil {
-				_, _ = fmt.Fprintf(ch.Stderr(), "read error: %v\n", rerr)
-				return 1
-			}
-			var js any
-			if jerr := json.Unmarshal(raw, &js); jerr != nil {
-				_, _ = fmt.Fprintf(ch.Stderr(), "FATAL[0000] decode config: %v\n", jerr)
-				return 1
+			fields := strings.Fields(trimmed[idx+3:])
+			if len(fields) > 0 {
+				p := strings.Trim(fields[0], `"'`)
+				diskPath, _, err := resolveJailedPath(rt.fsRoot, p)
+				if err != nil {
+					_, _ = fmt.Fprintf(ch.Stderr(), "invalid path: %v\n", err)
+					return 1
+				}
+				raw, rerr := os.ReadFile(diskPath)
+				if rerr != nil {
+					_, _ = fmt.Fprintf(ch.Stderr(), "read error: %v\n", rerr)
+					return 1
+				}
+				var js any
+				if jerr := json.Unmarshal(raw, &js); jerr != nil {
+					_, _ = fmt.Fprintf(ch.Stderr(), "FATAL[0000] decode config: %v\n", jerr)
+					return 1
+				}
 			}
 		}
 		_, _ = io.WriteString(ch, "sing-box check passed\n")
 		return 0
 	}
 
-	// 5. systemctl / rc-service actions
-	if strings.Contains(trimmed, "systemctl") || strings.Contains(trimmed, "rc-service") {
-		mut := strings.Contains(trimmed, "restart") || strings.Contains(trimmed, "start") || strings.Contains(trimmed, "stop")
-		rt.recordAudit("exec:service", trimmed, mut)
-		if rt.serviceFault.Load() && mut {
-			_, _ = io.WriteString(ch.Stderr(), "Job for sing-box.service failed\n")
+	// 9. E2E physical NIC port/process verification (ss / netstat / pgrep / pidof)
+	if trimmed == "ss" || strings.HasPrefix(low, "ss ") || strings.Contains(low, " netstat") || strings.HasPrefix(low, "netstat") || strings.Contains(low, "pgrep") || strings.Contains(low, "pidof") {
+		rt.recordAudit("exec:e2e_probe", trimmed, false)
+		if rt.failE2EVerify.Load() {
+			_, _ = io.WriteString(ch.Stderr(), "E2E verify failed: target process/port not listening\n")
 			return 1
+		}
+		if strings.Contains(low, "pgrep") || strings.Contains(low, "pidof") {
+			_, _ = io.WriteString(ch, "4242\n")
+			return 0
+		}
+		listenPort := "443"
+		if rt.profile.NATPortRange != "" {
+			if dash := strings.IndexByte(rt.profile.NATPortRange, '-'); dash > 0 {
+				if base, err := strconv.Atoi(strings.TrimSpace(rt.profile.NATPortRange[:dash])); err == nil && base > 0 {
+					listenPort = strconv.Itoa(base + 10)
+				}
+			}
+		}
+		_, _ = io.WriteString(ch, "Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port\n")
+		_, _ = fmt.Fprintf(ch, "tcp   LISTEN 0      128    0.0.0.0:%s       0.0.0.0:*\n", listenPort)
+		_, _ = io.WriteString(ch, "tcp   LISTEN 0      128    0.0.0.0:443        0.0.0.0:*\n")
+		return 0
+	}
+
+	// 10. systemctl / rc-service actions
+	if strings.Contains(low, "systemctl") || strings.Contains(low, "rc-service") {
+		mut := strings.Contains(low, "restart") || strings.Contains(low, "start") || strings.Contains(low, "stop") ||
+			strings.Contains(low, "reload") || strings.Contains(low, "enable")
+		rt.recordAudit("exec:service", trimmed, mut)
+		isProbeUnit := strings.Contains(low, "komari-agent") || strings.Contains(low, "cfsm-agent")
+		if rt.serviceFault.Load() && !isProbeUnit {
+			if mut {
+				_, _ = io.WriteString(ch.Stderr(), "Job for sing-box.service failed\n")
+				return 1
+			}
+			if strings.Contains(low, "is-active") || strings.Contains(low, " status") {
+				_, _ = io.WriteString(ch, "inactive\n")
+				return 3
+			}
 		}
 		_, _ = io.WriteString(ch, "active\n")
 		return 0
 	}
 
-	// 6. BBR sysctl patch check for LXC
+	// 11. BBR sysctl patch check for LXC
 	if strings.Contains(trimmed, "tcp_congestion_control") && (strings.Contains(trimmed, "sysctl -w") || strings.Contains(trimmed, ">") || strings.Contains(trimmed, "tee")) {
 		rt.recordAudit("exec:bbr_patch", trimmed, true)
 		if !rt.profile.BBRWritable {
@@ -108,7 +264,34 @@ func (s *Server) handleExec(rt *profileRuntime, cmd string, ch gossh.Channel) ui
 		return 0
 	}
 
-	// 7. Generic read-only vs mutating classification
+	// 12. sleep <N> with SSH signal / channel-close cancellation
+	if strings.HasPrefix(low, "sleep ") {
+		fields := strings.Fields(low)
+		sec := 1.0
+		if len(fields) >= 2 {
+			if v, err := strconv.ParseFloat(fields[1], 64); err == nil && v >= 0 {
+				sec = v
+			}
+		}
+		rt.recordAudit("exec:sleep", trimmed, false)
+		timer := time.NewTimer(time.Duration(sec * float64(time.Second)))
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			return 0
+		case <-cancelCh:
+			return 137
+		}
+	}
+
+	// 13. Probe deployment commands (komari-agent / cfsm-agent)
+	if strings.Contains(low, "komari-agent") || strings.Contains(low, "cfsm") {
+		rt.recordAudit("exec:probe_deploy", trimmed, true)
+		_, _ = fmt.Fprintf(ch, "ok: probe deployed (%s)\n", trimmed)
+		return 0
+	}
+
+	// 14. Generic read-only vs mutating classification
 	mutating := isMutatingCommand(trimmed)
 	rt.recordAudit("exec:cmd", trimmed, mutating)
 	_, _ = fmt.Fprintf(ch, "ok: %s\n", trimmed)
@@ -117,7 +300,14 @@ func (s *Server) handleExec(rt *profileRuntime, cmd string, ch gossh.Channel) ui
 
 func isMutatingCommand(cmd string) bool {
 	low := strings.ToLower(cmd)
-	for _, kw := range []string{"tee ", "rm ", "mv ", "cp ", "mkdir ", "chmod ", "chown ", "apt ", "apk ", "yum ", "install", ">", "sysctl -w"} {
+	for _, harmless := range []string{"2>/dev/null", "&>/dev/null", "1>/dev/null", ">/dev/null", "2>&1"} {
+		low = strings.ReplaceAll(low, harmless, "")
+	}
+	for _, kw := range []string{
+		"tee ", "rm ", "mv ", "cp ", "mkdir ", "chmod ", "chown ",
+		"apt ", "apt-get ", "apk ", "yum ", "install", ">", "sysctl -w",
+		"ufw ", "iptables ", "komari-agent", "cfsm-agent",
+	} {
 		if strings.Contains(low, kw) {
 			return true
 		}

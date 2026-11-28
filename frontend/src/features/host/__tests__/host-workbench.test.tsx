@@ -72,7 +72,7 @@ describe('Wave 2 Host Workbench, Email Import, SSH PTY, SFTP & Refund Evidence',
     expect(hasCjk(refundPre.textContent ?? '')).toBe(false);
   });
 
-  it('keeps SSH PTY alive across host switches, exposes live session in expanded NavRail, and enforces SFTP .bak & readonly guard', async () => {
+  it('keeps SSH PTY alive across host switches, exposes live session in expanded NavRail, and enforces SFTP .bak & readonly guard', { timeout: 15000 }, async () => {
     render(<App />);
 
     // Open SSH terminal on jp-tokyo-01

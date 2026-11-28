@@ -45,6 +45,7 @@ export interface HostRecord {
 
 export interface HostWorkflowRunRecord {
     "id": string;
+    "workflowRunId": string;
     "hostId": string;
     "workflowId": string;
     "workflowName": string;

@@ -67,7 +67,10 @@ export function HitlApprovalCard({
       : t('core.agent.hitl.failPolicy.continueOnError');
 
   const status = part.approvalStatus ?? 'pending';
-  const isSsh = part.approvalKind === 'ssh_exec' || part.approvalKind === 'workflow_multihost';
+  const isSsh =
+    part.approvalKind === 'ssh_exec' ||
+    part.approvalKind === 'workflow_multihost' ||
+    part.approvalKind === 'workflow_rescue';
   const isMultihost = (part.matrix?.length ?? 0) > 1 || part.approvalKind === 'workflow_multihost';
   const hasWaitingCanary = Boolean(part.matrix?.some((r) => r.status === 'waiting_confirm'));
   const isActionable = status === 'pending' || hasWaitingCanary;
@@ -152,8 +155,8 @@ export function HitlApprovalCard({
           <div className="flex items-center gap-1">
             <span>{t('core.agent.hitl.strategyLabel')}:</span>
             {isActionable && !hasWaitingCanary ? (
-              <Select value={mode} onValueChange={(v) => v && setMode(v as MultiHostExecMode)}>
-                <SelectTrigger aria-label={t('core.agent.hitl.strategyLabel')} className="h-6 min-w-[96px] text-[11px]">
+              <Select value={mode} disabled={busy} onValueChange={(v) => v && setMode(v as MultiHostExecMode)}>
+                <SelectTrigger disabled={busy} aria-label={t('core.agent.hitl.strategyLabel')} className="h-6 min-w-[96px] text-[11px]">
                   <SelectValue>{modeLabel(mode)}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
@@ -169,8 +172,8 @@ export function HitlApprovalCard({
           <div className="flex items-center gap-1">
             <span>{t('core.agent.hitl.failPolicyLabel')}:</span>
             {isActionable && !hasWaitingCanary ? (
-              <Select value={failPolicy} onValueChange={(v) => v && setFailPolicy(v as MultiHostFailPolicy)}>
-                <SelectTrigger aria-label={t('core.agent.hitl.failPolicyLabel')} className="h-6 min-w-[120px] text-[11px]">
+              <Select value={failPolicy} disabled={busy} onValueChange={(v) => v && setFailPolicy(v as MultiHostFailPolicy)}>
+                <SelectTrigger disabled={busy} aria-label={t('core.agent.hitl.failPolicyLabel')} className="h-6 min-w-[120px] text-[11px]">
                   <SelectValue>{failPolicyLabel(failPolicy)}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
@@ -193,6 +196,7 @@ export function HitlApprovalCard({
         <div className="flex flex-col gap-1.5">
           {editing ? (
             <Textarea
+              disabled={busy}
               aria-label={t('core.agent.hitl.editCommand')}
               data-testid={`agent-hitl-edit-input-${approvalId}`}
               className="mono min-h-[54px] text-[11.5px]"
@@ -293,6 +297,7 @@ export function HitlApprovalCard({
             <Button
               size="xs"
               variant="ghost"
+              disabled={busy}
               aria-label={editing ? t('core.agent.hitl.cancelEdit') : t('core.agent.hitl.editCommand')}
               data-testid={`agent-hitl-edit-btn-${approvalId}`}
               onClick={() => {

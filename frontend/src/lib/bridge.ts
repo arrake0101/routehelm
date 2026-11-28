@@ -16,7 +16,7 @@ import type {
   UIMessage,
   UIMessagePart,
 } from './agent-types';
-import { registerExternalLocale, type LocaleInfo } from './i18n';
+import { registerExternalLocale, resolveEffectiveLocale, type LocaleInfo } from './i18n';
 import {
   applyOpsToSettings,
   classifyPath,
@@ -33,6 +33,22 @@ import {
   type WCAGReport,
 } from './settings-schema';
 import { adaptLegacyTheme, auditThemeWcag, BUILTIN_PRESETS, sanitizeThemeSlice } from './theme';
+import {
+  STANDALONE_BLOCKS_27,
+  STANDALONE_TEMPLATES_5,
+  createStandaloneInitialWorkflows,
+  createStandaloneSampleRun,
+  validateWorkflowClient,
+} from './workflow-standalone';
+import type {
+  BlockMeta,
+  OfficialTemplateMeta,
+  RunDetail,
+  RunRequest,
+  StepLogDTO,
+  ValidationReport,
+  WorkflowDefinition,
+} from './workflow-types';
 
 export type RuntimeMode = 'wails' | 'http' | 'standalone';
 
@@ -253,6 +269,7 @@ export interface HostLogRecord {
 
 export interface HostWorkflowRunRecord {
   id: string;
+  workflowRunId?: string;
   hostId: string;
   workflowId: string;
   workflowName: string;
@@ -432,6 +449,8 @@ interface StandaloneState {
   agentHitl: Map<string, AgentHITLState>;
   agentCatalog: ModelsDevCatalog;
   magpieStatus: MagpieStatus;
+  workflows: WorkflowDefinition[];
+  workflowRuns: RunDetail[];
   activeRuns: Set<string>;
   listeners: Set<(ev: string, data: unknown) => void>;
 }
@@ -771,15 +790,16 @@ const standalone: StandaloneState = {
   ],
   hostRuns: [
     {
-      id: 'hrun-1',
+      id: 'run-108',
+      workflowRunId: 'run-108',
       hostId: 'jp-tokyo-01',
-      workflowId: 'tpl-01-audit',
-      workflowName: '01 New VPS Zero-Write Audit',
+      workflowId: 'wf-tokyo-direct',
+      workflowName: '东京直连开荒定制流',
       status: 'passed',
       triggerSource: 'manual',
-      summary: 'Zero-write inspection passed: RTT 38ms, Fraud 18/100, 6/6 unlocked',
+      summary: 'HostFacts -> RTT 38ms -> sing-box check OK -> E2E verify PASS',
       logsJson: '[]',
-      zeroWrite: true,
+      zeroWrite: false,
       startedAt: '2026-11-27T21:00:00Z',
       finishedAt: '2026-11-27T21:00:03Z',
       createdAt: '2026-11-27T21:00:03Z',
@@ -982,6 +1002,8 @@ const standalone: StandaloneState = {
     models: ['magpie/qwen3-32b', 'magpie/llama3.3-8b'],
     latencyMs: 12,
   },
+  workflows: createStandaloneInitialWorkflows(),
+  workflowRuns: [createStandaloneSampleRun()],
   activeRuns: new Set(),
   listeners: new Set(),
 };
@@ -1095,37 +1117,70 @@ export const ShellApi = {
         ])) ?? []
       );
     }
+    const isZh = resolveEffectiveLocale(standalone.settings.ui.locale).toLowerCase().startsWith('zh');
+    const baseItems: PaletteItem[] = isZh
+      ? [
+          { id: 'nav-hosts', group: 'navigation', title: 'VPS 资产与运维工作台', subtitle: '切换至 VPS 资产树、SSH 终端与 SFTP 工作区', action: 'route:hosts' },
+          { id: 'act-add-host', group: 'action', title: '添加 VPS 主机', subtitle: '打开商家邮件解析器或手动主机表单', action: 'action:add-host' },
+          { id: 'nav-workflows', group: 'navigation', title: '可视化流程中心', subtitle: '打开官方流程模板与 n8n 编排画布', action: 'route:workflows' },
+          { id: 'act-workflow-generate', group: 'workflow', title: '让 Agent 生成流程草案', subtitle: '打开 Agent 抽屉并注入流程编排上下文', action: 'workflow:generate' },
+          { id: 'nav-settings-appearance', group: 'settings', title: '设置：外观与主题', subtitle: '预设主题、密度、圆角与 WCAG 审计', action: 'settings:appearance' },
+          { id: 'nav-settings-agent', group: 'settings', title: '设置：模型与 Agent', subtitle: '服务商配置、能力开关与模型路由', action: 'settings:agent' },
+          { id: 'nav-settings-vault', group: 'settings', title: '设置：凭据保险箱', subtitle: '管理 vault:// 加密隔离凭据', action: 'settings:vault' },
+          { id: 'nav-settings-general', group: 'settings', title: '设置：通用与语言', subtitle: '界面语言、退款工单语言与更新策略', action: 'settings:general' },
+          { id: 'act-theme-toggle', group: 'action', title: '切换浅色 / 暗色主题', subtitle: '在 航舵晨光 与 obsidian-charcoal-v2 之间切换', action: 'action:toggle-theme' },
+          { id: 'act-agent-drawer', group: 'action', title: '切换 Agent 抽屉', subtitle: '展开或收起右侧 376px Agent 抽屉', action: 'action:toggle-agent', shortcut: 'Ctrl+J' },
+          { id: 'act-log-toggle', group: 'action', title: '切换全局实时日志条', subtitle: '展开或收起底部实时日志流', action: 'action:toggle-logs' },
+        ]
+      : [
+          { id: 'nav-hosts', group: 'navigation', title: 'VPS Hosts Workbench', subtitle: 'Switch to VPS workspace', action: 'route:hosts' },
+          { id: 'act-add-host', group: 'action', title: 'Add VPS Host', subtitle: 'Open merchant email parser or manual VPS form', action: 'action:add-host' },
+          { id: 'nav-workflows', group: 'navigation', title: 'Visual Workflow Hub', subtitle: 'Open workflow templates & canvas', action: 'route:workflows' },
+          { id: 'act-workflow-generate', group: 'workflow', title: 'Let Agent Generate Workflow', subtitle: 'Open Agent Drawer with workflow authoring context', action: 'workflow:generate' },
+          { id: 'nav-settings-appearance', group: 'settings', title: 'Settings: Appearance & Theme', subtitle: 'Presets, density, radius, WCAG audit', action: 'settings:appearance' },
+          { id: 'nav-settings-agent', group: 'settings', title: 'Settings: Models & Agent', subtitle: 'Providers, capabilities & routing', action: 'settings:agent' },
+          { id: 'nav-settings-vault', group: 'settings', title: 'Settings: Credential Vault', subtitle: 'Manage vault:// encrypted credentials', action: 'settings:vault' },
+          { id: 'nav-settings-general', group: 'settings', title: 'Settings: General & Language', subtitle: 'ui.locale, refundTicketLocale & updater', action: 'settings:general' },
+          { id: 'act-theme-toggle', group: 'action', title: 'Toggle Light / Dark Theme', subtitle: 'Switch between RouteHelm Daylight and obsidian-charcoal-v2', action: 'action:toggle-theme' },
+          { id: 'act-agent-drawer', group: 'action', title: 'Toggle Agent Drawer', subtitle: 'Open/close 376px right Agent drawer', action: 'action:toggle-agent', shortcut: 'Ctrl+J' },
+          { id: 'act-log-toggle', group: 'action', title: 'Toggle Global Live Log Bar', subtitle: 'Expand or collapse bottom log stream', action: 'action:toggle-logs' },
+        ];
     const items: PaletteItem[] = [
-      { id: 'nav-hosts', group: 'navigation', title: 'VPS Hosts Workbench', subtitle: 'Switch to VPS workspace', action: 'route:hosts' },
-      { id: 'act-add-host', group: 'action', title: 'Add VPS Host', subtitle: 'Open merchant email parser or manual VPS form', action: 'action:add-host' },
-      { id: 'nav-workflows', group: 'navigation', title: 'Visual Workflow Hub', subtitle: 'Open workflow templates & canvas', action: 'route:workflows' },
-      { id: 'nav-settings-appearance', group: 'settings', title: 'Settings: Appearance & Theme', subtitle: 'Presets, density, radius, WCAG audit', action: 'settings:appearance' },
-      { id: 'nav-settings-agent', group: 'settings', title: 'Settings: Models & Agent', subtitle: 'Providers, capabilities & routing', action: 'settings:agent' },
-      { id: 'nav-settings-vault', group: 'settings', title: 'Settings: Credential Vault', subtitle: 'Manage vault:// encrypted credentials', action: 'settings:vault' },
-      { id: 'nav-settings-general', group: 'settings', title: 'Settings: General & Language', subtitle: 'ui.locale, refundTicketLocale & updater', action: 'settings:general' },
-      { id: 'act-theme-toggle', group: 'action', title: 'Toggle Light / Dark Theme', subtitle: 'Switch between 航舵晨光 and obsidian-charcoal-v2', action: 'action:toggle-theme' },
-      { id: 'act-agent-drawer', group: 'action', title: 'Toggle Agent Drawer', subtitle: 'Open/close 376px right Agent drawer', action: 'action:toggle-agent', shortcut: 'Ctrl+J' },
-      { id: 'act-log-toggle', group: 'action', title: 'Toggle Global Live Log Bar', subtitle: 'Expand or collapse bottom log stream', action: 'action:toggle-logs' },
+      ...baseItems,
+      ...STANDALONE_TEMPLATES_5.map((tpl) => ({
+        id: `tpl-${tpl.id}`,
+        group: 'workflow',
+        title: isZh ? tpl.nameZh : tpl.nameEn,
+        subtitle: isZh ? tpl.descZh : tpl.descEn,
+        action: `workflow:template:${tpl.id}`,
+      })),
+      ...standalone.workflows.map((wf) => ({
+        id: `wf-${wf.id}`,
+        group: 'workflow',
+        title: wf.name,
+        subtitle: wf.cronEnabled && wf.cronExpr ? `Cron: ${wf.cronExpr}` : wf.description || (isZh ? '自定义流程' : 'User workflow'),
+        action: `workflow:open:${wf.id}`,
+      })),
       ...standalone.hosts.flatMap((h) => [
         {
           id: `host-${h.id}-ssh`,
           group: 'host',
-          title: `${h.name} · SSH Terminal`,
-          subtitle: `Open interactive PTY on ${h.host}:${h.port}`,
+          title: isZh ? `${h.name} · SSH 终端` : `${h.name} · SSH Terminal`,
+          subtitle: isZh ? `打开 ${h.host}:${h.port} 交互式 PTY 终端` : `Open interactive PTY on ${h.host}:${h.port}`,
           action: `host:${h.id}:ssh`,
         },
         {
           id: `host-${h.id}-overview`,
           group: 'host',
-          title: `${h.name} · Overview & Profile`,
-          subtitle: `Inspect HostFacts & refund evidence (${h.host}:${h.port})`,
+          title: isZh ? `${h.name} · 概览与画像` : `${h.name} · Overview & Profile`,
+          subtitle: isZh ? `查看 HostFacts 画像与退款证据 (${h.host}:${h.port})` : `Inspect HostFacts & refund evidence (${h.host}:${h.port})`,
           action: `host:${h.id}:overview`,
         },
         {
           id: `host-${h.id}-sftp`,
           group: 'host',
-          title: `${h.name} · SFTP Files`,
-          subtitle: `Browse remote files on ${h.host}:${h.port}`,
+          title: isZh ? `${h.name} · SFTP 文件` : `${h.name} · SFTP Files`,
+          subtitle: isZh ? `浏览 ${h.host}:${h.port} 远端文件` : `Browse remote files on ${h.host}:${h.port}`,
           action: `host:${h.id}:sftp`,
         },
       ]),
@@ -1522,6 +1577,10 @@ export const LogsApi = {
       'agent:session',
       'agent:hitl',
       'agent:providers',
+      'workflow:event',
+      'workflow:run_updated',
+      'workflow:draft_preview',
+      'workflow:notification',
     ];
     if (mode === 'http') {
       const es = new EventSource(`${getHttpApiBase()}/api/events`);
@@ -2663,5 +2722,319 @@ export const AgentApi = {
     syncStandaloneApprovalPart(cur.sessionId, next);
     emitStandalone('agent:hitl', next);
     return next;
+  },
+};
+
+export const WorkflowApi = {
+  async listBlocks(): Promise<BlockMeta[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return (await callBackend<BlockMeta[] | null>('WorkflowService.ListBlocks', {}, [])) ?? [];
+    }
+    return JSON.parse(JSON.stringify(STANDALONE_BLOCKS_27)) as BlockMeta[];
+  },
+
+  async listTemplates(): Promise<OfficialTemplateMeta[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return (await callBackend<OfficialTemplateMeta[] | null>('WorkflowService.ListTemplates', {}, [])) ?? [];
+    }
+    return JSON.parse(JSON.stringify(STANDALONE_TEMPLATES_5)) as OfficialTemplateMeta[];
+  },
+
+  async listWorkflows(): Promise<WorkflowDefinition[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return (await callBackend<WorkflowDefinition[] | null>('WorkflowService.ListWorkflows', {}, [])) ?? [];
+    }
+    return JSON.parse(JSON.stringify(standalone.workflows)) as WorkflowDefinition[];
+  },
+
+  async getWorkflow(id: string): Promise<WorkflowDefinition> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<WorkflowDefinition>('WorkflowService.GetWorkflow', { id }, [id]);
+    }
+    const tpl = STANDALONE_TEMPLATES_5.find((t) => t.id === id || t.code === id);
+    if (tpl) return JSON.parse(JSON.stringify(tpl.definition)) as WorkflowDefinition;
+    const found = standalone.workflows.find((w) => w.id === id);
+    if (!found) throw new Error(`Workflow not found: ${id}`);
+    return JSON.parse(JSON.stringify(found)) as WorkflowDefinition;
+  },
+
+  async cloneTemplate(
+    templateId: string,
+    customName = '',
+    targetHostIds: string[] = [],
+  ): Promise<WorkflowDefinition> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<WorkflowDefinition>(
+        'WorkflowService.CloneTemplate',
+        { templateId, customName, targetHostIds },
+        [templateId, customName, targetHostIds],
+      );
+    }
+    const tpl = STANDALONE_TEMPLATES_5.find((t) => t.id === templateId || t.code === templateId);
+    if (!tpl) throw new Error(`Template not found: ${templateId}`);
+    const baseName = customName.trim() || tpl.nameZh;
+    const existingNames = new Set(standalone.workflows.map((w) => w.name));
+    let finalName = baseName;
+    let idx = 2;
+    while (existingNames.has(finalName)) {
+      finalName = `${baseName} (${idx++})`;
+    }
+    const cloned: WorkflowDefinition = {
+      ...(JSON.parse(JSON.stringify(tpl.definition)) as WorkflowDefinition),
+      id: `wf_${Date.now().toString(16)}_${Math.random().toString(16).slice(2, 6)}`,
+      name: finalName,
+      isOfficial: false,
+      templateId: tpl.id,
+      targetHostIds: targetHostIds.length > 0 ? [...targetHostIds] : ['jp-tokyo-01'],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    standalone.workflows = [cloned, ...standalone.workflows];
+    emitStandalone('workflow:event', { action: 'saved', workflow: cloned });
+    return JSON.parse(JSON.stringify(cloned)) as WorkflowDefinition;
+  },
+
+  async saveWorkflow(def: WorkflowDefinition): Promise<WorkflowDefinition> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<WorkflowDefinition>('WorkflowService.SaveWorkflow', def, [def]);
+    }
+    if (def.isOfficial || STANDALONE_TEMPLATES_5.some((t) => t.id === def.id)) {
+      throw new Error('Official templates are immutable');
+    }
+    const rep = validateWorkflowClient(def);
+    if (!rep.valid) {
+      throw new Error(rep.issues?.[0]?.message || 'Invalid DAG');
+    }
+    const saved: WorkflowDefinition = {
+      ...(JSON.parse(JSON.stringify(def)) as WorkflowDefinition),
+      id: def.id || `wf_${Date.now().toString(16)}`,
+      isOfficial: false,
+      updatedAt: new Date().toISOString(),
+    };
+    const idx = standalone.workflows.findIndex((w) => w.id === saved.id);
+    if (idx >= 0) {
+      standalone.workflows[idx] = saved;
+    } else {
+      standalone.workflows = [saved, ...standalone.workflows];
+    }
+    emitStandalone('workflow:event', { action: 'saved', workflow: saved });
+    return JSON.parse(JSON.stringify(saved)) as WorkflowDefinition;
+  },
+
+  async deleteWorkflow(id: string): Promise<void> {
+    if (detectRuntimeMode() !== 'standalone') {
+      await callBackend('WorkflowService.DeleteWorkflow', { id }, [id]);
+      return;
+    }
+    if (STANDALONE_TEMPLATES_5.some((t) => t.id === id)) {
+      throw new Error('Official templates are immutable');
+    }
+    standalone.workflows = standalone.workflows.filter((w) => w.id !== id);
+    emitStandalone('workflow:event', { action: 'deleted', workflowId: id });
+  },
+
+  async setCronEnabled(id: string, cronExpr: string, enabled: boolean): Promise<WorkflowDefinition> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<WorkflowDefinition>(
+        'WorkflowService.SetCronEnabled',
+        { id, cronExpr, enabled },
+        [id, cronExpr, enabled],
+      );
+    }
+    const found = standalone.workflows.find((w) => w.id === id);
+    if (!found) throw new Error(`Workflow not found: ${id}`);
+    const nextExpr = cronExpr.trim() || found.cronExpr || '0 * * * *';
+    const fields = nextExpr.split(/\s+/);
+    if (fields.length !== 5 || nextExpr === '99 * * * *') {
+      throw new Error(`Invalid cron expression: ${nextExpr}`);
+    }
+    found.cronExpr = nextExpr;
+    found.cronEnabled = enabled;
+    found.updatedAt = new Date().toISOString();
+    emitStandalone('workflow:event', { action: 'saved', workflow: found });
+    return JSON.parse(JSON.stringify(found)) as WorkflowDefinition;
+  },
+
+  async validateWorkflow(def: WorkflowDefinition): Promise<ValidationReport> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<ValidationReport>('WorkflowService.ValidateWorkflow', def, [def]);
+    }
+    return validateWorkflowClient(def);
+  },
+
+  async runWorkflow(req: RunRequest): Promise<RunDetail> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<RunDetail>('WorkflowService.RunWorkflow', req, [req]);
+    }
+    const def = req.definition ?? (await WorkflowApi.getWorkflow(req.workflowId));
+    const rep = validateWorkflowClient(def);
+    if (!rep.valid) {
+      throw new Error(rep.issues?.[0]?.message || 'Invalid DAG');
+    }
+    const hostIds = req.hostIds && req.hostIds.length > 0 ? req.hostIds : def.targetHostIds ?? ['jp-tokyo-01'];
+    const mode = req.mode || def.defaultMode || 'canary';
+    const failPolicy = req.failPolicy || def.defaultFailPolicy || 'stop_on_error';
+    const now = new Date().toISOString();
+    const runId = `run-${Date.now().toString(36)}`;
+    const hostStates: RunDetail['hostStates'] = {};
+    const steps: StepLogDTO[] = [];
+
+    for (let i = 0; i < hostIds.length; i++) {
+      const hid = hostIds[i];
+      const host = standalone.hosts.find((h) => h.id === hid);
+      const isBad = hid === 'bad-vps-04';
+      const stage = mode === 'canary' && hostIds.length > 1 ? (i === 0 ? 'canary' : 'rollout') : 'single';
+      const skipped = mode === 'canary' && failPolicy === 'stop_on_error' && i > 0 && hostIds[0] === 'bad-vps-04';
+      hostStates[hid] = {
+        hostId: hid,
+        hostName: host?.name || hid,
+        stage,
+        status: skipped ? 'skipped' : isBad ? 'circuit_broken' : 'pass',
+        zeroWrite: isBad || def.id === 'tpl-01-new-vps-audit',
+        zeroTokens: true,
+        durationMs: skipped ? 0 : 1200 + i * 340,
+        summary: skipped
+          ? 'Skipped after Stage 1 Canary failure'
+          : isBad
+            ? 'Hard circuit-breaker tripped (zero-write verified)'
+            : 'Completed cleanly',
+        startedAt: now,
+        finishedAt: now,
+      };
+      if (!skipped) {
+        for (const n of def.nodes) {
+          steps.push({
+            id: `step-${runId}-${hid}-${n.id}`,
+            runId,
+            hostId: hid,
+            nodeId: n.id,
+            blockType: n.blockType,
+            status: n.policy?.disabled ? 'skipped' : isBad && n.blockType === 'gate.circuit_breaker' ? 'circuit_broken' : 'pass',
+            outPort: isBad && n.blockType === 'gate.circuit_breaker' ? 'fail' : 'pass',
+            input: n.params ?? {},
+            output: {
+              host: hid,
+              node: n.id,
+              credential_ref: host?.credRef || 'vault://ssh/demo_jp01',
+              secret_exposure: 'REDACTED',
+              status: n.policy?.disabled ? 'SKIPPED' : isBad ? 'TRIPPED' : 'PASS',
+            },
+            logsText: `[${now.slice(11, 19)}] ${n.blockType} host=${hid} vault=${host?.credRef || 'vault://...'} secret=REDACTED`,
+            zeroWrite: !n.blockType.startsWith('action.') || isBad,
+            durationMs: 140,
+            attempt: 1,
+            startedAt: now,
+            finishedAt: now,
+          });
+        }
+      }
+    }
+    const detail: RunDetail = {
+      id: runId,
+      workflowId: def.id,
+      workflowName: def.name,
+      triggerSource: req.triggerSource || 'manual',
+      mode,
+      failPolicy,
+      status: hostIds.some((id) => hostStates[id].status === 'circuit_broken') ? 'circuit_broken' : 'passed',
+      hostIds,
+      canaryHostId: mode === 'canary' ? hostIds[0] : undefined,
+      definitionSnapshot: def,
+      hostStates,
+      steps,
+      summary: `${hostIds.filter((id) => hostStates[id].status === 'pass').length}/${hostIds.length} PASS`,
+      zeroTokens: true,
+      startedAt: now,
+      finishedAt: now,
+    };
+    standalone.workflowRuns = [detail, ...standalone.workflowRuns];
+    emitStandalone('workflow:run_updated', detail);
+    LogsApi.publishLocal('workflow', 'info', 'workflow.run', `Completed ${def.name} (${detail.summary})`);
+    return JSON.parse(JSON.stringify(detail)) as RunDetail;
+  },
+
+  async retryRunHost(runId: string, hostId: string): Promise<RunDetail> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<RunDetail>('WorkflowService.RetryRunHost', { runId, hostId }, [runId, hostId]);
+    }
+    const run = standalone.workflowRuns.find((r) => r.id === runId);
+    if (!run) throw new Error(`Run not found: ${runId}`);
+    if (run.hostStates[hostId]) {
+      run.hostStates[hostId] = {
+        ...run.hostStates[hostId],
+        status: 'pass',
+        error: '',
+        summary: 'Retried single host PASS',
+      };
+    }
+    run.status = 'passed';
+    emitStandalone('workflow:run_updated', run);
+    return JSON.parse(JSON.stringify(run)) as RunDetail;
+  },
+
+  async resolveManualGate(runId: string, nodeId: string, optionId: string): Promise<RunDetail> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<RunDetail>(
+        'WorkflowService.ResolveManualGate',
+        { runId, nodeId, optionId },
+        [runId, nodeId, optionId],
+      );
+    }
+    const run = standalone.workflowRuns.find((r) => r.id === runId);
+    if (!run) throw new Error(`Run not found: ${runId}`);
+    run.status = optionId === 'fail' ? 'aborted' : 'passed';
+    emitStandalone('workflow:run_updated', run);
+    return JSON.parse(JSON.stringify(run)) as RunDetail;
+  },
+
+  async triggerCronNow(workflowId: string): Promise<RunDetail> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<RunDetail>('WorkflowService.TriggerCronNow', { workflowId }, [workflowId]);
+    }
+    LogsApi.publishLocal('cron', 'info', 'workflow.cron', `Triggered Cron patrol for ${workflowId}`);
+    return WorkflowApi.runWorkflow({ workflowId, triggerSource: 'cron' });
+  },
+
+  async listRuns(workflowId = '', limit = 30): Promise<RunDetail[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return (
+        (await callBackend<RunDetail[] | null>('WorkflowService.ListRuns', { workflowId, limit }, [
+          workflowId,
+          limit,
+        ])) ?? []
+      );
+    }
+    return standalone.workflowRuns
+      .filter((r) => !workflowId || r.workflowId === workflowId)
+      .slice(0, limit);
+  },
+
+  async getRunDetail(runId: string): Promise<RunDetail> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<RunDetail>('WorkflowService.GetRunDetail', { runId }, [runId]);
+    }
+    const run = standalone.workflowRuns.find((r) => r.id === runId);
+    if (!run) throw new Error(`Run not found: ${runId}`);
+    return JSON.parse(JSON.stringify(run)) as RunDetail;
+  },
+
+  async listActiveCronSessions(): Promise<Array<{ workflowId: string; name: string; cronExpr: string; kind: string }>> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return (
+        (await callBackend<Array<{ workflowId: string; name: string; cronExpr: string; kind: string }> | null>(
+          'WorkflowService.ListActiveCronSessions',
+          {},
+          [],
+        )) ?? []
+      );
+    }
+    return standalone.workflows
+      .filter((w) => w.cronEnabled && w.cronExpr)
+      .map((w) => ({
+        workflowId: w.id,
+        name: w.name,
+        cronExpr: w.cronExpr || '0 * * * *',
+        kind: 'CRON',
+      }));
   },
 };

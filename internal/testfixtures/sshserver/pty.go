@@ -42,9 +42,14 @@ func (s *Server) handleSessionChannel(rt *profileRuntime, ch gossh.Channel, reqs
 	}
 
 	var (
-		hasPTY   bool
-		wg       sync.WaitGroup
+		hasPTY     bool
+		wg         sync.WaitGroup
+		cancelOnce sync.Once
+		execCancel = make(chan struct{})
 	)
+	cancelExec := func() {
+		cancelOnce.Do(func() { close(execCancel) })
+	}
 	for req := range reqs {
 		switch req.Type {
 		case "pty-req":
@@ -77,6 +82,11 @@ func (s *Server) handleSessionChannel(rt *profileRuntime, ch gossh.Channel, reqs
 			if req.WantReply {
 				_ = req.Reply(true, nil)
 			}
+		case "signal":
+			cancelExec()
+			if req.WantReply {
+				_ = req.Reply(true, nil)
+			}
 		case "shell":
 			if req.WantReply {
 				_ = req.Reply(true, nil)
@@ -96,7 +106,7 @@ func (s *Server) handleSessionChannel(rt *profileRuntime, ch gossh.Channel, reqs
 			go func() {
 				defer wg.Done()
 				defer ch.Close()
-				code := s.handleExec(rt, cmd, ch)
+				code := s.handleExec(rt, cmd, ch, execCancel)
 				sendExitStatus(ch, code)
 			}()
 		case "subsystem":
@@ -120,6 +130,7 @@ func (s *Server) handleSessionChannel(rt *profileRuntime, ch gossh.Channel, reqs
 			}
 		}
 	}
+	cancelExec()
 	wg.Wait()
 }
 

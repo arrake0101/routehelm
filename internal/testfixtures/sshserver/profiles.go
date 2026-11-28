@@ -65,7 +65,7 @@ func DefaultProfiles() []Profile {
 			BBRQdisc:      "fq",
 			BBRWritable:   true,
 			PublicIP:      "203.0.113.42",
-			BannerDelay:   38 * time.Millisecond,
+			BannerDelay:   10 * time.Millisecond,
 			FraudScore:    18,
 			Unlock: map[string]string{
 				"ChatGPT": "Unlocked:JP",
@@ -102,7 +102,7 @@ func DefaultProfiles() []Profile {
 			BBRQdisc:      "fq",
 			BBRWritable:   true,
 			PublicIP:      "198.51.100.22",
-			BannerDelay:   54 * time.Millisecond,
+			BannerDelay:   12 * time.Millisecond,
 			FraudScore:    24,
 			Unlock: map[string]string{
 				"ChatGPT": "Unlocked:SG",
@@ -215,7 +215,7 @@ func DefaultProfiles() []Profile {
 			BBRWritable:   false,
 			NATPortRange:  "10000-10050",
 			PublicIP:      "198.51.100.105",
-			BannerDelay:   42 * time.Millisecond,
+			BannerDelay:   10 * time.Millisecond,
 			FraudScore:    15,
 			Unlock: map[string]string{
 				"ChatGPT": "Unlocked:SG",

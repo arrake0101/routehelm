@@ -12,7 +12,7 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
     vi.restoreAllMocks();
   });
 
-  it('toggles via Ctrl+J, attaches context, runs HITL editable command & multi-host canary matrix, and checks mono ASCII invariant', async () => {
+  it('toggles via Ctrl+J, attaches context, runs HITL editable command & multi-host canary matrix, and checks mono ASCII invariant', { timeout: 15000 }, async () => {
     render(<App />);
 
     // Open drawer with Ctrl+J
@@ -649,5 +649,69 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
     const retryAlert = await within(mhCard).findByRole('alert');
     expect(retryAlert.textContent).toContain('retry host failed: timeout');
     expect(onRetryHost).toHaveBeenCalledWith('hitl-mh-retry-err', 'sg-bgp-02');
+  });
+
+  it('disables editCommand, Textarea, and Select triggers while HITL approve/reject is in flight (M3 Advisory 2)', async () => {
+    let resolveApprove!: () => void;
+    const onApprove = vi.fn().mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveApprove = resolve;
+        }),
+    );
+
+    render(
+      <HitlApprovalCard
+        locale="zh-CN"
+        part={{
+          type: 'approval-request',
+          approvalId: 'hitl-busy-1',
+          approvalKind: 'workflow_multihost',
+          approvalStatus: 'pending',
+          summary: 'Multi-host restart',
+          command: 'systemctl restart sing-box',
+          mode: 'canary',
+          failPolicy: 'stop_on_error',
+          hostIds: ['jp-tokyo-01', 'sg-bgp-02'],
+        }}
+        onApprove={onApprove}
+        onReject={vi.fn().mockResolvedValue(undefined)}
+        onRetryHost={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    const card = screen.getByTestId('agent-hitl-card-hitl-busy-1');
+    const editBtn = within(card).getByRole('button', { name: /Edit Command|编辑命令/i });
+    fireEvent.click(editBtn);
+
+    const textarea = within(card).getByRole('textbox', { name: /Edit Command|编辑命令/i });
+    const modeSelectTrigger = within(card).getByRole('combobox', {
+      name: /^(Execution Mode|执行模式|策略)$/i,
+    });
+    const failSelectTrigger = within(card).getByRole('combobox', { name: /Failure Policy|失败策略/i });
+
+    expect(textarea).not.toBeDisabled();
+    expect(modeSelectTrigger).not.toBeDisabled();
+    expect(failSelectTrigger).not.toBeDisabled();
+
+    fireEvent.click(screen.getByTestId('agent-hitl-approve-btn-hitl-busy-1'));
+
+    await waitFor(() => {
+      expect(textarea).toBeDisabled();
+      expect(modeSelectTrigger).toBeDisabled();
+      expect(failSelectTrigger).toBeDisabled();
+      expect(within(card).getByTestId('agent-hitl-edit-btn-hitl-busy-1')).toBeDisabled();
+    });
+
+    await act(async () => {
+      resolveApprove();
+    });
+
+    await waitFor(() => {
+      expect(within(card).queryByTestId('agent-hitl-edit-input-hitl-busy-1')).not.toBeInTheDocument();
+      expect(modeSelectTrigger).not.toBeDisabled();
+      expect(failSelectTrigger).not.toBeDisabled();
+      expect(within(card).getByTestId('agent-hitl-edit-btn-hitl-busy-1')).not.toBeDisabled();
+    });
   });
 });

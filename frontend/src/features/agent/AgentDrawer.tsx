@@ -15,7 +15,7 @@ import type {
   UIMessage,
   UIMessagePart,
 } from '@/lib/agent-types';
-import { AgentApi, HostsApi, LogsApi, SettingsApi, type HostRecord } from '@/lib/bridge';
+import { AgentApi, HostsApi, LogsApi, SettingsApi, WorkflowApi, type HostRecord } from '@/lib/bridge';
 import { translate } from '@/lib/i18n';
 import type { HITLApprovalCard, Settings } from '@/lib/settings-schema';
 import { AgentComposer } from './AgentComposer';
@@ -65,6 +65,7 @@ export function AgentDrawer({
   const [pendingSeedCard, setPendingSeedCard] = useState(legacyPromptSeed || '');
   const [contextRefs, setContextRefs] = useState<AgentContextRef[]>([]);
   const [hosts, setHosts] = useState<HostRecord[]>([]);
+  const [workflows, setWorkflows] = useState<Array<{ id: string; name: string }>>([]);
   const [magpie, setMagpie] = useState<MagpieStatus | null>(null);
   const [catalog, setCatalog] = useState<ModelsDevCatalog | null>(null);
   const [selectedProviderId, setSelectedProviderId] = useState(initialPrimary);
@@ -156,12 +157,14 @@ export function AgentDrawer({
     if (!open) return;
     void (async () => {
       try {
-        const [hostList, mp, cat] = await Promise.all([
+        const [hostList, mp, cat, wfList] = await Promise.all([
           HostsApi.list(),
           AgentApi.probeMagpie(),
           AgentApi.listCatalogProviders(),
+          WorkflowApi.listWorkflows().catch(() => []),
         ]);
         setHosts(hostList);
+        setWorkflows(wfList.map((w) => ({ id: w.id, name: w.name })));
         setMagpie(mp);
         setCatalog(cat);
       } catch {
@@ -719,6 +722,7 @@ export function AgentDrawer({
             draft={draft}
             contextRefs={contextRefs}
             hosts={hosts}
+            workflows={workflows}
             magpie={magpie}
             catalog={catalog}
             selectedProviderId={selectedProviderId}

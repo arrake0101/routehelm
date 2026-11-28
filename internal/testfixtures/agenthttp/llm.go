@@ -18,19 +18,20 @@ type ScriptStep struct {
 }
 
 type LLMRule struct {
-	ID              string       `json:"id,omitempty"`
-	Target          string       `json:"target,omitempty"` // "oai" | "anthropic" | "magpie" | ""
-	Model           string       `json:"model,omitempty"`
-	PromptContains  string       `json:"promptContains,omitempty"`
-	HasToolResult   *bool        `json:"hasToolResult,omitempty"`
-	OneShot         bool         `json:"oneShot,omitempty"`
-	Action          string       `json:"action"` // "stream_script" | "http_error" | "hang_ms" | "drop_mid_stream"
-	StatusCode      int          `json:"statusCode,omitempty"`
-	ErrorBody       string       `json:"errorBody,omitempty"`
-	HangMs          int          `json:"hangMs,omitempty"`
-	TokenDelayMs    int          `json:"tokenDelayMs,omitempty"`
-	DropAfterChunks int          `json:"dropAfterChunks,omitempty"`
-	Script          []ScriptStep `json:"script,omitempty"`
+	ID                 string       `json:"id,omitempty"`
+	Target             string       `json:"target,omitempty"` // "oai" | "anthropic" | "magpie" | ""
+	Model              string       `json:"model,omitempty"`
+	PromptContains     string       `json:"promptContains,omitempty"`
+	UserPromptContains string       `json:"userPromptContains,omitempty"`
+	HasToolResult      *bool        `json:"hasToolResult,omitempty"`
+	OneShot            bool         `json:"oneShot,omitempty"`
+	Action             string       `json:"action"` // "stream_script" | "http_error" | "hang_ms" | "drop_mid_stream"
+	StatusCode         int          `json:"statusCode,omitempty"`
+	ErrorBody          string       `json:"errorBody,omitempty"`
+	HangMs             int          `json:"hangMs,omitempty"`
+	TokenDelayMs       int          `json:"tokenDelayMs,omitempty"`
+	DropAfterChunks    int          `json:"dropAfterChunks,omitempty"`
+	Script             []ScriptStep `json:"script,omitempty"`
 }
 
 func (s *Server) SetLLMRules(rules []LLMRule) {
@@ -45,7 +46,7 @@ func (s *Server) AddLLMRule(rule LLMRule) {
 	s.llmRules = append(s.llmRules, rule)
 }
 
-func (s *Server) matchRule(target, model, promptText string, hasToolResult bool) (LLMRule, bool) {
+func (s *Server) matchRule(target, model, promptText, userPromptText string, hasToolResult bool) (LLMRule, bool) {
 	s.llmMu.Lock()
 	defer s.llmMu.Unlock()
 
@@ -57,6 +58,9 @@ func (s *Server) matchRule(target, model, promptText string, hasToolResult bool)
 			continue
 		}
 		if rule.PromptContains != "" && !strings.Contains(strings.ToLower(promptText), strings.ToLower(rule.PromptContains)) {
+			continue
+		}
+		if rule.UserPromptContains != "" && !strings.Contains(strings.ToLower(userPromptText), strings.ToLower(rule.UserPromptContains)) {
 			continue
 		}
 		if rule.HasToolResult != nil && *rule.HasToolResult != hasToolResult {
@@ -107,22 +111,28 @@ type openAIChatReq struct {
 	} `json:"messages"`
 }
 
-func extractPromptAndToolStateOAI(req openAIChatReq) (string, bool) {
+func extractPromptAndToolStateOAI(req openAIChatReq) (string, string, bool) {
 	var parts []string
+	var userParts []string
 	hasToolResult := false
 	for _, m := range req.Messages {
 		if m.Role == "tool" {
 			hasToolResult = true
 		}
+		var text string
 		switch v := m.Content.(type) {
 		case string:
-			parts = append(parts, v)
+			text = v
 		default:
 			b, _ := json.Marshal(v)
-			parts = append(parts, string(b))
+			text = string(b)
+		}
+		parts = append(parts, text)
+		if m.Role == "user" {
+			userParts = append(userParts, text)
 		}
 	}
-	return strings.Join(parts, "\n"), hasToolResult
+	return strings.Join(parts, "\n"), strings.Join(userParts, "\n"), hasToolResult
 }
 
 func (s *Server) handleOpenAIChat(target string, w http.ResponseWriter, r *http.Request) {
@@ -143,9 +153,9 @@ func (s *Server) handleOpenAIChat(target string, w http.ResponseWriter, r *http.
 	if req.Model == "" {
 		req.Model = "magpie/qwen3-32b"
 	}
-	promptText, hasToolResult := extractPromptAndToolStateOAI(req)
+	promptText, userPromptText, hasToolResult := extractPromptAndToolStateOAI(req)
 
-	rule, matched := s.matchRule(target, req.Model, promptText, hasToolResult)
+	rule, matched := s.matchRule(target, req.Model, promptText, userPromptText, hasToolResult)
 	if !matched {
 		rule = LLMRule{
 			Action: "stream_script",
@@ -391,6 +401,7 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 		req.Model = "claude-sonnet-4"
 	}
 	var promptParts []string
+	var userPromptParts []string
 	hasToolResult := false
 	for i, m := range req.Messages {
 		if i > 0 && m.Role == "user" && req.Messages[i-1].Role == "user" {
@@ -406,8 +417,11 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 			hasToolResult = true
 		}
 		promptParts = append(promptParts, txt)
+		if m.Role == "user" {
+			userPromptParts = append(userPromptParts, txt)
+		}
 	}
-	rule, matched := s.matchRule("anthropic", req.Model, strings.Join(promptParts, "\n"), hasToolResult)
+	rule, matched := s.matchRule("anthropic", req.Model, strings.Join(promptParts, "\n"), strings.Join(userPromptParts, "\n"), hasToolResult)
 	if !matched {
 		rule = LLMRule{
 			Action: "stream_script",

@@ -67,6 +67,7 @@ type HostLogRecord struct {
 
 type HostWorkflowRunRecord struct {
 	ID            string `json:"id"`
+	WorkflowRunID string `json:"workflowRunId"`
 	HostID        string `json:"hostId"`
 	WorkflowID    string `json:"workflowId"`
 	WorkflowName  string `json:"workflowName"`
@@ -310,6 +311,77 @@ CREATE VIRTUAL TABLE IF NOT EXISTS chat_messages_fts USING fts5(
 	plain_text,
 	tokenize='unicode61'
 );`,
+	},
+	{
+		version: 4,
+		sql: `
+CREATE TABLE IF NOT EXISTS workflows (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	description TEXT NOT NULL DEFAULT '',
+	is_official INTEGER NOT NULL DEFAULT 0,
+	template_id TEXT NOT NULL DEFAULT '',
+	cron_expr TEXT NOT NULL DEFAULT '',
+	cron_enabled INTEGER NOT NULL DEFAULT 0,
+	last_cron_at TEXT NOT NULL DEFAULT '',
+	default_mode TEXT NOT NULL DEFAULT 'canary',
+	default_fail_policy TEXT NOT NULL DEFAULT 'stop_on_error',
+	definition_json TEXT NOT NULL,
+	draft_json TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workflow_runs (
+	id TEXT PRIMARY KEY,
+	workflow_id TEXT NOT NULL,
+	workflow_name TEXT NOT NULL,
+	trigger_source TEXT NOT NULL DEFAULT 'manual',
+	mode TEXT NOT NULL DEFAULT 'canary',
+	fail_policy TEXT NOT NULL DEFAULT 'stop_on_error',
+	status TEXT NOT NULL,
+	host_ids_json TEXT NOT NULL DEFAULT '[]',
+	canary_host_id TEXT NOT NULL DEFAULT '',
+	pending_hitl_id TEXT NOT NULL DEFAULT '',
+	pending_node_id TEXT NOT NULL DEFAULT '',
+	definition_snapshot_json TEXT NOT NULL DEFAULT '{}',
+	host_states_json TEXT NOT NULL DEFAULT '{}',
+	refund_evidence_json TEXT NOT NULL DEFAULT '{}',
+	summary TEXT NOT NULL DEFAULT '',
+	zero_tokens INTEGER NOT NULL DEFAULT 0,
+	started_at TEXT NOT NULL,
+	finished_at TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_runs_wf ON workflow_runs(workflow_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_workflow_runs_status ON workflow_runs(status);
+
+CREATE TABLE IF NOT EXISTS workflow_step_logs (
+	id TEXT PRIMARY KEY,
+	run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+	host_id TEXT NOT NULL DEFAULT '',
+	node_id TEXT NOT NULL,
+	block_type TEXT NOT NULL,
+	status TEXT NOT NULL,
+	out_port TEXT NOT NULL DEFAULT 'pass',
+	input_json TEXT NOT NULL DEFAULT '{}',
+	output_json TEXT NOT NULL DEFAULT '{}',
+	logs_text TEXT NOT NULL DEFAULT '',
+	error_text TEXT NOT NULL DEFAULT '',
+	zero_write INTEGER NOT NULL DEFAULT 1,
+	duration_ms INTEGER NOT NULL DEFAULT 0,
+	attempt INTEGER NOT NULL DEFAULT 1,
+	started_at TEXT NOT NULL,
+	finished_at TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_wf_step_logs_run_host ON workflow_step_logs(run_id, host_id, created_at ASC);`,
+	},
+	{
+		version: 5,
+		sql: `
+ALTER TABLE host_workflow_runs ADD COLUMN workflow_run_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_host_wf_runs_wf_run_id ON host_workflow_runs(workflow_run_id);`,
 	},
 }
 
@@ -682,10 +754,17 @@ func (s *Store) RecordHostWorkflowRun(ctx context.Context, v *vault.Vault, run H
 	}
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO host_workflow_runs (
-	id, host_id, workflow_id, workflow_name, status, trigger_source,
+	id, workflow_run_id, host_id, workflow_id, workflow_name, status, trigger_source,
 	summary, logs_json, zero_write, started_at, finished_at, created_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		run.ID, run.HostID, run.WorkflowID, run.WorkflowName, run.Status, run.TriggerSource,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+	workflow_run_id = CASE WHEN excluded.workflow_run_id != '' THEN excluded.workflow_run_id ELSE host_workflow_runs.workflow_run_id END,
+	status = excluded.status,
+	summary = excluded.summary,
+	logs_json = excluded.logs_json,
+	zero_write = excluded.zero_write,
+	finished_at = excluded.finished_at`,
+		run.ID, run.WorkflowRunID, run.HostID, run.WorkflowID, run.WorkflowName, run.Status, run.TriggerSource,
 		run.Summary, run.LogsJSON, zw, run.StartedAt, run.FinishedAt, run.CreatedAt)
 	if err != nil {
 		return HostWorkflowRunRecord{}, err
@@ -698,7 +777,7 @@ func (s *Store) ListHostWorkflowRuns(ctx context.Context, hostID string, limit i
 		limit = 50
 	}
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, host_id, workflow_id, workflow_name, status, trigger_source,
+SELECT id, workflow_run_id, host_id, workflow_id, workflow_name, status, trigger_source,
        summary, logs_json, zero_write, started_at, finished_at, created_at
 FROM host_workflow_runs
 WHERE host_id = ?
@@ -714,7 +793,7 @@ LIMIT ?`, strings.TrimSpace(hostID), limit)
 		var r HostWorkflowRunRecord
 		var zw int
 		if err := rows.Scan(
-			&r.ID, &r.HostID, &r.WorkflowID, &r.WorkflowName, &r.Status, &r.TriggerSource,
+			&r.ID, &r.WorkflowRunID, &r.HostID, &r.WorkflowID, &r.WorkflowName, &r.Status, &r.TriggerSource,
 			&r.Summary, &r.LogsJSON, &zw, &r.StartedAt, &r.FinishedAt, &r.CreatedAt,
 		); err != nil {
 			return nil, err

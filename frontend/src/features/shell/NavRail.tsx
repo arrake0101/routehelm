@@ -156,10 +156,17 @@ export function NavRail({
                   type="button"
                   className="rh-rail-session"
                   aria-label={`Session ${sess.hostName} ${sess.kind}`}
-                  data-testid={`rail-session-${sess.hostId}`}
+                  data-testid={
+                    sess.kind === 'SSH' || sess.kind === 'SFTP'
+                      ? `rail-session-${sess.hostId}`
+                      : `rail-session-${sess.sessionId}`
+                  }
                   onClick={() => {
                     if (onSelectSession) onSelectSession(sess);
-                    else onSelectRoute(sess.kind === 'CRON' ? 'workflows' : 'hosts');
+                    else
+                      onSelectRoute(
+                        sess.kind === 'CRON' || sess.kind === 'WORKFLOW' ? 'workflows' : 'hosts',
+                      );
                   }}
                 >
                   <span className="truncate">{sess.hostName}</span>

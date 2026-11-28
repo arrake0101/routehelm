@@ -101,19 +101,15 @@ func (b *LogBus) Publish(category LogCategory, level, source, message string, me
 	} else {
 		b.entries = append(b.entries, entry)
 	}
-	subs := make([]chan LogEntry, 0, len(b.subs))
 	for _, ch := range b.subs {
-		subs = append(subs, ch)
-	}
-	emitFn := b.emitFn
-	b.mu.Unlock()
-
-	for _, ch := range subs {
 		select {
 		case ch <- entry:
 		default:
 		}
 	}
+	emitFn := b.emitFn
+	b.mu.Unlock()
+
 	if emitFn != nil {
 		emitFn("logs:entry", entry)
 	}

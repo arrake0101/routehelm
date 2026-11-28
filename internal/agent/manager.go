@@ -24,22 +24,41 @@ type activeRun struct {
 	done      chan struct{}
 }
 
+type WorkflowHITLCallback func(ctx context.Context, approvalID, workflowRunID, workflowNodeID string, approved bool, editedCommand, reason string)
+
 type Manager struct {
-	homeDir  string
-	store    *store.Store
-	vault    *vault.Vault
-	cfg      *config.Manager
-	i18nEng  *i18n.Engine
-	sshPort  SSHPort
-	emitFn   func(event string, data any)
-	logFn    func(category, level, source, message string, meta map[string]any)
-	syncer   *ModelsDevSyncer
-	llm      *LLMClient
-	caps     *CapabilityRegistry
-	skills   []SkillSOP
+	homeDir        string
+	store          *store.Store
+	vault          *vault.Vault
+	cfg            *config.Manager
+	i18nEng        *i18n.Engine
+	sshPort        SSHPort
+	workflowPort   WorkflowPort
+	workflowHITLCb WorkflowHITLCallback
+	emitFn         func(event string, data any)
+	logFn          func(category, level, source, message string, meta map[string]any)
+	syncer         *ModelsDevSyncer
+	llm            *LLMClient
+	caps           *CapabilityRegistry
+	skills         []SkillSOP
 
 	mu         sync.Mutex
 	activeRuns map[string]*activeRun
+}
+
+func (m *Manager) SetWorkflowPort(p WorkflowPort) {
+	m.mu.Lock()
+	m.workflowPort = p
+	if m.caps != nil {
+		m.caps.workflowPort = p
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) SetWorkflowHITLCallback(cb WorkflowHITLCallback) {
+	m.mu.Lock()
+	m.workflowHITLCb = cb
+	m.mu.Unlock()
 }
 
 func NewManager(
@@ -941,8 +960,42 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 
 	case "ssh_exec", "workflow_multihost":
 		// Validate command is non-empty when edited
-		var p multiHostPayload
+		var p struct {
+			Command        string   `json:"command"`
+			WorkflowID     string   `json:"workflowId"`
+			WorkflowRunID  string   `json:"workflowRunId"`
+			WorkflowNodeID string   `json:"workflowNodeId"`
+			HostIDs        []string `json:"hostIds"`
+			Mode           string   `json:"mode"`
+			FailPolicy     string   `json:"failPolicy"`
+		}
 		_ = json.Unmarshal([]byte(rec.PayloadJSON), &p)
+		if p.WorkflowID != "" && m.workflowPort != nil {
+			effMode := strings.TrimSpace(mode)
+			if effMode == "" {
+				effMode = p.Mode
+			}
+			effFP := strings.TrimSpace(failPolicy)
+			if effFP == "" {
+				effFP = p.FailPolicy
+			}
+			wfRes, werr := m.workflowPort.RunApprovedWorkflow(ctx, p.WorkflowID, p.HostIDs, effMode, effFP)
+			if werr != nil {
+				if rec.RunID != "" {
+					_ = m.store.UpdateAgentRunStatus(ctx, m.vault, rec.RunID, "failed", m.scrubText(werr.Error()))
+				}
+				return HITLState{}, werr
+			}
+			resJSON, _ := json.Marshal(m.scrubAny(wfRes))
+			rec, _ = m.store.ResolveHITLRequest(ctx, m.vault, rec.ID, "completed", string(resJSON))
+			if rec.RunID != "" {
+				_ = m.store.UpdateAgentRunStatus(ctx, m.vault, rec.RunID, "completed", "")
+			}
+			st := hitlRecordToState(rec)
+			m.emit("agent:hitl", st)
+			m.updateApprovalPartInSession(ctx, rec.SessionID, st)
+			return st, nil
+		}
 		if editedCommand != "" && strings.TrimSpace(editedCommand) == "" {
 			return HITLState{}, fmt.Errorf("%w: edited command cannot be whitespace", ErrInvalidInput)
 		}
@@ -950,6 +1003,52 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 			return HITLState{}, fmt.Errorf("%w: command cannot be empty", ErrInvalidInput)
 		}
 		return m.executeMultiHostHITL(ctx, rec, editedCommand, mode, failPolicy)
+
+	case "workflow_rescue":
+		var p struct {
+			Command        string   `json:"command"`
+			WorkflowID     string   `json:"workflowId"`
+			WorkflowRunID  string   `json:"workflowRunId"`
+			WorkflowNodeID string   `json:"workflowNodeId"`
+			HostIDs        []string `json:"hostIds"`
+		}
+		_ = json.Unmarshal([]byte(rec.PayloadJSON), &p)
+		if editedCommand != "" && strings.TrimSpace(editedCommand) == "" {
+			return HITLState{}, fmt.Errorf("%w: edited command cannot be whitespace", ErrInvalidInput)
+		}
+		execCmd := strings.TrimSpace(editedCommand)
+		if execCmd == "" {
+			execCmd = strings.TrimSpace(p.Command)
+		}
+		var st HITLState
+		var runErr error
+		if execCmd != "" {
+			st, runErr = m.executeMultiHostHITL(ctx, rec, editedCommand, mode, failPolicy)
+			if runErr != nil {
+				return st, runErr
+			}
+		} else {
+			resJSON, _ := json.Marshal(map[string]any{"resumed": true})
+			rec, _ = m.store.ResolveHITLRequest(ctx, m.vault, rec.ID, "completed", string(resJSON))
+			st = hitlRecordToState(rec)
+			m.emit("agent:hitl", st)
+			m.updateApprovalPartInSession(ctx, rec.SessionID, st)
+		}
+		m.mu.Lock()
+		cb := m.workflowHITLCb
+		m.mu.Unlock()
+		if cb != nil && p.WorkflowRunID != "" {
+			// Check whether command execution failed
+			approvedOK := true
+			for _, row := range st.Matrix {
+				if row.Status == "fail" {
+					approvedOK = false
+					break
+				}
+			}
+			cb(ctx, rec.ID, p.WorkflowRunID, p.WorkflowNodeID, approvedOK, execCmd, st.Error)
+		}
+		return st, nil
 
 	default:
 		return HITLState{}, fmt.Errorf("%w: unsupported HITL kind %s", ErrInvalidInput, rec.Kind)
@@ -960,6 +1059,9 @@ func (m *Manager) RejectHITL(ctx context.Context, approvalID, reason string) (HI
 	rec, err := m.store.GetHITLRequest(ctx, approvalID)
 	if err != nil {
 		return HITLState{}, fmt.Errorf("%w: %s", ErrApprovalNotFound, approvalID)
+	}
+	if rec.Status == "rejected" || rec.Status == "completed" {
+		return hitlRecordToState(rec), nil
 	}
 	if rec.Kind == "settings_patch" {
 		var payload struct {
@@ -986,6 +1088,19 @@ func (m *Manager) RejectHITL(ctx context.Context, approvalID, reason string) (HI
 	st := hitlRecordToState(rec)
 	m.emit("agent:hitl", st)
 	m.updateApprovalPartInSession(ctx, rec.SessionID, st)
+	if rec.Kind == "workflow_rescue" || rec.Kind == "workflow_multihost" {
+		var p struct {
+			WorkflowRunID  string `json:"workflowRunId"`
+			WorkflowNodeID string `json:"workflowNodeId"`
+		}
+		_ = json.Unmarshal([]byte(rec.PayloadJSON), &p)
+		m.mu.Lock()
+		cb := m.workflowHITLCb
+		m.mu.Unlock()
+		if cb != nil && p.WorkflowRunID != "" {
+			cb(ctx, rec.ID, p.WorkflowRunID, p.WorkflowNodeID, false, "", reason)
+		}
+	}
 	return st, nil
 }
 
@@ -1148,6 +1263,15 @@ func hitlRecordToState(r store.AgentHITLRecord) HITLState {
 		if fp, ok := raw["failPolicy"].(string); ok {
 			st.FailPolicy = fp
 		}
+		if wid, ok := raw["workflowId"].(string); ok {
+			st.WorkflowID = wid
+		}
+		if wrid, ok := raw["workflowRunId"].(string); ok {
+			st.WorkflowRunID = wrid
+		}
+		if wnid, ok := raw["workflowNodeId"].(string); ok {
+			st.WorkflowNodeID = wnid
+		}
 		if b, err := json.Marshal(raw["hostIds"]); err == nil {
 			_ = json.Unmarshal(b, &st.HostIDs)
 		}
@@ -1186,4 +1310,223 @@ func uniqueStrings(in []string) []string {
 		}
 	}
 	return out
+}
+
+// --- Workflow AI Bridges (Blocks AI1 / AI2 / AI3) ---
+
+func (m *Manager) AnalyzeWorkflowLogs(
+	ctx context.Context,
+	hostIDs []string,
+	workflowID, runID, nodeID, providerID, modelID, logsText string,
+) (WorkflowAIAnalysis, error) {
+	scrubbedLogs := m.scrubText(logsText)
+	curCfg := m.cfg.Get()
+	msgs := []LLMMessage{
+		{
+			Role:    "system",
+			Content: "You are RouteHelm v1 Ops Patrol Agent. Analyze the scrubbed VPS logs and summarize anomalies concisely. Never output secrets.",
+		},
+		{
+			Role:    "user",
+			Content: fmt.Sprintf("Analyze logs for workflow=%s hosts=%s:\n%s", workflowID, strings.Join(hostIDs, ","), scrubbedLogs),
+		},
+	}
+
+	var summary string
+	var usedModel = modelID
+	turnRes, err := m.llm.StreamWithFailover(ctx, curCfg, providerID, modelID, "patrol", msgs, nil, nil, nil)
+	if err != nil {
+		return WorkflowAIAnalysis{}, fmt.Errorf("agent log analysis failed: %s", m.scrubText(err.Error()))
+	}
+	summary = m.scrubText(strings.TrimSpace(turnRes.Text))
+	if turnRes.ModelID != "" {
+		usedModel = turnRes.ModelID
+	}
+	if summary == "" {
+		summary = "Log analysis completed with no additional findings."
+	}
+
+	low := strings.ToLower(scrubbedLogs + "\n" + summary)
+	severity := "low"
+	cat := store.CategoryCronReport
+	title := fmt.Sprintf("Cron Log Report · %s", workflowID)
+	unread := true
+	pinned := false
+	if strings.Contains(low, "error") || strings.Contains(low, "fatal") || strings.Contains(low, "panic") || strings.Contains(low, "timeout") || strings.Contains(low, "refused") {
+		severity = "high"
+		title = fmt.Sprintf("Cron Log Alert · %s", workflowID)
+		pinned = true
+	}
+
+	sess, err := m.store.CreateChatSession(ctx, m.vault, store.ChatSessionRecord{
+		Title:          title,
+		Category:       cat,
+		Pinned:         pinned,
+		Unread:         unread,
+		HostIDsJSON:    store.MarshalStringListJSON(hostIDs),
+		WorkflowID:     workflowID,
+		WorkflowRunID:  runID,
+		WorkflowNodeID: nodeID,
+		ProviderID:     turnRes.ProviderID,
+		ModelID:        usedModel,
+	})
+	if err == nil {
+		partsBytes, _ := json.Marshal([]UIMessagePart{{Type: "text", Text: summary}})
+		_, _ = m.store.AppendChatMessage(ctx, m.vault, store.ChatMessageRecord{
+			SessionID:  sess.ID,
+			Role:       "assistant",
+			PartsJSON:  string(partsBytes),
+			PlainText:  summary,
+			ProviderID: turnRes.ProviderID,
+			ModelID:    usedModel,
+		})
+		dto := sessionRecordToDTO(sess)
+		dto.MessageCount = 1
+		m.emit("agent:session", map[string]any{"action": "created", "session": dto})
+	}
+
+	return WorkflowAIAnalysis{
+		SessionID: sess.ID,
+		Severity:  severity,
+		Summary:   summary,
+		ModelID:   usedModel,
+	}, nil
+}
+
+func (m *Manager) ExtractStructuredJSON(
+	ctx context.Context,
+	providerID, modelID, rawText, schemaHint string,
+) (map[string]any, error) {
+	scrubbedInput := m.scrubText(rawText)
+	curCfg := m.cfg.Get()
+	msgs := []LLMMessage{
+		{
+			Role:    "system",
+			Content: "Extract structured JSON strictly matching the requested schema. Respond with valid JSON object only.",
+		},
+		{
+			Role:    "user",
+			Content: fmt.Sprintf("Schema hint: %s\n\nInput text:\n%s", schemaHint, scrubbedInput),
+		},
+	}
+
+	turnRes, err := m.llm.StreamWithFailover(ctx, curCfg, providerID, modelID, "chat", msgs, nil, nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("agent structured extract failed: %s", m.scrubText(err.Error()))
+	}
+	rawOut := strings.TrimSpace(turnRes.Text)
+	// Strip optional markdown code fences
+	rawOut = strings.TrimPrefix(rawOut, "```json")
+	rawOut = strings.TrimPrefix(rawOut, "```")
+	rawOut = strings.TrimSuffix(rawOut, "```")
+	rawOut = strings.TrimSpace(rawOut)
+
+	var parsed map[string]any
+	if jerr := json.Unmarshal([]byte(rawOut), &parsed); jerr != nil {
+		// Try extracting first {...} JSON object from text
+		start := strings.IndexByte(rawOut, '{')
+		end := strings.LastIndexByte(rawOut, '}')
+		if start >= 0 && end > start {
+			if jerr2 := json.Unmarshal([]byte(rawOut[start:end+1]), &parsed); jerr2 != nil {
+				return nil, fmt.Errorf("structured extract returned invalid JSON: %w", jerr)
+			}
+		} else {
+			return nil, fmt.Errorf("structured extract returned invalid JSON: %w", jerr)
+		}
+	}
+	if scrubbed, ok := m.scrubAny(parsed).(map[string]any); ok {
+		parsed = scrubbed
+	}
+	return parsed, nil
+}
+
+func (m *Manager) CreateWorkflowRescueHITL(ctx context.Context, req WorkflowRescueRequest) (HITLState, error) {
+	hostName := req.HostName
+	if hostName == "" {
+		hostName = req.HostID
+	}
+	sessTitle := fmt.Sprintf("Workflow Rescue · %s (%s)", req.WorkflowName, hostName)
+	sess, err := m.store.CreateChatSession(ctx, m.vault, store.ChatSessionRecord{
+		Title:          sessTitle,
+		Category:       store.CategoryAutoDiag,
+		Pinned:         true,
+		Unread:         true,
+		HostIDsJSON:    store.MarshalStringListJSON([]string{req.HostID}),
+		WorkflowID:     req.WorkflowID,
+		WorkflowRunID:  req.WorkflowRunID,
+		WorkflowNodeID: req.WorkflowNodeID,
+	})
+	if err != nil {
+		return HITLState{}, err
+	}
+
+	approvalID := "hitl_" + uuid.NewString()[:12]
+	cmd := m.scrubText(strings.TrimSpace(req.ProposedCommand))
+	if cmd == "" {
+		cmd = "systemctl restart sing-box"
+	}
+	summary := fmt.Sprintf("Workflow rescue on %s (%s): %s", hostName, req.WorkflowNodeID, m.scrubText(req.ErrorSummary))
+	matrix := []MultiHostHostStatus{{
+		HostID:   req.HostID,
+		HostName: hostName,
+		Status:   "pending",
+	}}
+	payloadObj := map[string]any{
+		"command":        cmd,
+		"workflowId":     req.WorkflowID,
+		"workflowRunId":  req.WorkflowRunID,
+		"workflowNodeId": req.WorkflowNodeID,
+		"hostIds":        []string{req.HostID},
+		"mode":           "serial",
+		"failPolicy":     "stop_on_error",
+		"matrix":         matrix,
+	}
+	payloadJSON, _ := json.Marshal(m.scrubAny(payloadObj))
+	rec, err := m.store.UpsertHITLRequest(ctx, m.vault, store.AgentHITLRecord{
+		ID:          approvalID,
+		SessionID:   sess.ID,
+		Kind:        "workflow_rescue",
+		Status:      "pending",
+		Summary:     summary,
+		PayloadJSON: string(payloadJSON),
+		ExpiresAt:   time.Now().UTC().Add(60 * time.Minute).Format(time.RFC3339),
+	})
+	if err != nil {
+		return HITLState{}, err
+	}
+
+	parts := []UIMessagePart{
+		{
+			Type: "text",
+			Text: fmt.Sprintf("Workflow `%s` paused at `%s` on `%s`: %s", req.WorkflowName, req.WorkflowNodeID, hostName, m.scrubText(req.ErrorSummary)),
+		},
+		{
+			Type:           "approval-request",
+			ApprovalID:     approvalID,
+			ApprovalKind:   "workflow_rescue",
+			Summary:        summary,
+			Risk:           "high",
+			ApprovalStatus: "pending",
+			Command:        cmd,
+			HostIDs:        []string{req.HostID},
+			WorkflowID:     req.WorkflowID,
+			WorkflowRunID:  req.WorkflowRunID,
+			WorkflowNodeID: req.WorkflowNodeID,
+			Mode:           "serial",
+			FailPolicy:     "stop_on_error",
+			Matrix:         matrix,
+		},
+	}
+	partsBytes, _ := json.Marshal(m.scrubAny(parts))
+	_, _ = m.store.AppendChatMessage(ctx, m.vault, store.ChatMessageRecord{
+		SessionID: sess.ID,
+		Role:      "assistant",
+		PartsJSON: string(partsBytes),
+		PlainText: parts[0].Text,
+	})
+
+	st := hitlRecordToState(rec)
+	m.emit("agent:session", map[string]any{"action": "created", "session": sessionRecordToDTO(sess)})
+	m.emit("agent:hitl", st)
+	return st, nil
 }

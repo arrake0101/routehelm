@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,16 +38,20 @@ type AssignedProfile struct {
 }
 
 type profileRuntime struct {
-	profile       Profile
-	port          int
-	listener      net.Listener
-	fsRoot        string
-	forceAuthFail atomic.Bool
-	journalErrors atomic.Bool
-	dropAllBanner atomic.Bool
-	serviceFault  atomic.Bool
-	failE2EVerify atomic.Bool
-	bannerSeq     atomic.Int64
+	profile            Profile
+	port               int
+	listener           net.Listener
+	fsRoot             string
+	forceAuthFail      atomic.Bool
+	journalErrors      atomic.Bool
+	dropAllBanner      atomic.Bool
+	serviceFault       atomic.Bool
+	failE2EVerify      atomic.Bool
+	speedtestFaultExit atomic.Int32
+	speedtestFaultMsg  atomic.Value
+	speedtestMalformed atomic.Bool
+	returnRouteFault   atomic.Bool
+	bannerSeq          atomic.Int64
 
 	auditMu       sync.Mutex
 	auditLog      []AuditEntry
@@ -294,6 +300,25 @@ func (s *Server) SetServiceActionFault(hostID string, serviceFault, failE2E bool
 	}
 }
 
+func (s *Server) SetSpeedtestFault(hostID string, exitCode int, errMsg string) {
+	if rt, ok := s.getRT(hostID); ok {
+		rt.speedtestFaultMsg.Store(errMsg)
+		rt.speedtestFaultExit.Store(int32(exitCode))
+	}
+}
+
+func (s *Server) SetSpeedtestMalformed(hostID string, malformed bool) {
+	if rt, ok := s.getRT(hostID); ok {
+		rt.speedtestMalformed.Store(malformed)
+	}
+}
+
+func (s *Server) SetReturnRouteFault(hostID string, fail bool) {
+	if rt, ok := s.getRT(hostID); ok {
+		rt.returnRouteFault.Store(fail)
+	}
+}
+
 func (s *Server) DropActiveConnections(hostID string) {
 	rt, ok := s.getRT(hostID)
 	if !ok {
@@ -432,7 +457,8 @@ func (s *Server) handleConn(rt *profileRuntime, rawConn net.Conn) {
 	}
 }
 
-// ProbeHTTPHandler serves Scamalytics (/ip/{ip}) and unlock probe (/unlock/{service}) test responses.
+// ProbeHTTPHandler serves Scamalytics (/ip/{ip}), speedtest stream (/speedtest/stream),
+// E2E verify (/e2e-check), and published subscription readback (/sub/) test responses.
 func (s *Server) ProbeHTTPHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ip/", func(w http.ResponseWriter, r *http.Request) {
@@ -453,6 +479,85 @@ func (s *Server) ProbeHTTPHandler() http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"ip": ip, "score": score})
+	})
+
+	mux.HandleFunc("/speedtest/stream", func(w http.ResponseWriter, r *http.Request) {
+		mb := 64
+		if rawMB := strings.TrimSpace(r.URL.Query().Get("mb")); rawMB != "" {
+			if parsed, err := strconv.Atoi(rawMB); err == nil && parsed > 0 && parsed <= 256 {
+				mb = parsed
+			}
+		}
+		totalBytes := int64(mb) * 1024 * 1024
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", strconv.FormatInt(totalBytes, 10))
+		w.WriteHeader(http.StatusOK)
+
+		chunk := bytes.Repeat([]byte("R"), 64*1024)
+		var written int64
+		for written < totalBytes {
+			select {
+			case <-r.Context().Done():
+				return
+			default:
+			}
+			rem := totalBytes - written
+			toWrite := chunk
+			if rem < int64(len(chunk)) {
+				toWrite = chunk[:rem]
+			}
+			n, err := w.Write(toWrite)
+			if err != nil {
+				return
+			}
+			written += int64(n)
+		}
+	})
+
+	mux.HandleFunc("/e2e-check", func(w http.ResponseWriter, r *http.Request) {
+		hostID := strings.TrimSpace(r.URL.Query().Get("hostId"))
+		if hostID == "" {
+			hostID = "jp-tokyo-01"
+		}
+		if rt, ok := s.getRT(hostID); ok && rt.failE2EVerify.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"ok":false,"error":"e2e verify fault injected"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	})
+
+	mux.HandleFunc("/sub/", func(w http.ResponseWriter, r *http.Request) {
+		rel := strings.TrimPrefix(r.URL.Path, "/sub/")
+		hostID := strings.TrimSpace(r.URL.Query().Get("hostId"))
+		s.mu.RLock()
+		var rts []*profileRuntime
+		if hostID != "" {
+			if rt, ok := s.profiles[hostID]; ok {
+				rts = []*profileRuntime{rt}
+			}
+		} else {
+			for _, rt := range s.profiles {
+				rts = append(rts, rt)
+			}
+		}
+		s.mu.RUnlock()
+		for _, rt := range rts {
+			if rt.failE2EVerify.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			for _, prefix := range []string{"/var/www/sub", "/srv/sub", "/sub"} {
+				p := filepath.Join(rt.fsRoot, filepath.FromSlash(strings.TrimPrefix(prefix+"/"+rel, "/")))
+				if raw, err := os.ReadFile(p); err == nil {
+					w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+					_, _ = w.Write(raw)
+					return
+				}
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
 	})
 	return mux
 }

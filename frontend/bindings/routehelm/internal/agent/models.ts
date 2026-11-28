@@ -82,6 +82,9 @@ export interface HITLState {
     "editedCommand"?: string;
     "remotePath"?: string;
     "hostIds"?: string[] | null;
+    "workflowId"?: string;
+    "workflowRunId"?: string;
+    "workflowNodeId"?: string;
     "mode"?: string;
     "failPolicy"?: string;
     "diffCard"?: config$0.HITLApprovalCard | null;
@@ -242,7 +245,7 @@ export interface UIMessagePart {
     "approvalId"?: string;
 
     /**
-     * "settings_patch" | "ssh_exec" | "sftp_transfer" | "workflow_multihost"
+     * "settings_patch" | "ssh_exec" | "sftp_transfer" | "workflow_multihost" | "workflow_rescue"
      */
     "approvalKind"?: string;
     "summary"?: string;
@@ -260,6 +263,9 @@ export interface UIMessagePart {
     "editedCommand"?: string;
     "remotePath"?: string;
     "hostIds"?: string[] | null;
+    "workflowId"?: string;
+    "workflowRunId"?: string;
+    "workflowNodeId"?: string;
 
     /**
      * "parallel" | "serial" | "canary"
