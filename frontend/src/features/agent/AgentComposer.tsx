@@ -84,6 +84,16 @@ export function AgentComposer({
   const [mentionRange, setMentionRange] = useState<{ start: number; end: number } | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const cancelMentionBlurTimer = () => {
+    if (blurTimerRef.current !== null) {
+      clearTimeout(blurTimerRef.current);
+      blurTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => () => cancelMentionBlurTimer(), []);
 
   const activeCaps = Object.values(settings.agent.capabilities).filter(Boolean).length;
 
@@ -371,17 +381,25 @@ export function AgentComposer({
             data-testid="agent-composer-textarea"
             placeholder={t('core.agent.composer.placeholder')}
             value={draft}
+            onFocus={() => {
+              cancelMentionBlurTimer();
+            }}
             onChange={(e) => {
+              cancelMentionBlurTimer();
               const val = e.target.value;
               onDraftChange(val);
               updateMentionFromText(val, e.target.selectionStart ?? val.length);
             }}
             onClick={(e) => {
+              cancelMentionBlurTimer();
               const el = e.currentTarget;
               updateMentionFromText(el.value, el.selectionStart ?? el.value.length);
             }}
             onBlur={() => {
-              setTimeout(() => {
+              cancelMentionBlurTimer();
+              blurTimerRef.current = setTimeout(() => {
+                blurTimerRef.current = null;
+                if (document.activeElement === textareaRef.current) return;
                 setMentionQuery(null);
                 setMentionRange(null);
               }, 120);

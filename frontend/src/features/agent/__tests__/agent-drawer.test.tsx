@@ -854,6 +854,7 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
 
     // Live @ mention autocomplete opens directly after CJK characters (e.g. "检查@settings") and attaches capsule cleanly
     const textarea = screen.getByTestId('agent-composer-textarea') as HTMLTextAreaElement;
+    textarea.focus();
     fireEvent.change(textarea, { target: { value: '检查@settings', selectionStart: 11 } });
     const mentionPop = await screen.findByTestId('agent-mention-popover');
     expect(mentionPop).toBeInTheDocument();

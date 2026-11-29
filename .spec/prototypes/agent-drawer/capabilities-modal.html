@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RouteHelm — Agent In-Place Capabilities Modal (Wave 6)</title>
+  <link rel="stylesheet" href="../../tokens.css" />
+  <link rel="stylesheet" href="../proto-base.css" />
+  <style>
+    .bg-workbench {
+      flex: 1;
+      min-width: 0;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      opacity: 0.42;
+      pointer-events: none;
+    }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.36);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 60;
+    }
+    .cap-dialog {
+      width: min(680px, 100%);
+      max-height: calc(100vh - 32px);
+      overflow-y: auto;
+      background: var(--rh-bg-surface);
+      border: 1px solid var(--rh-border-default);
+      border-radius: var(--rh-radius-lg);
+      box-shadow: var(--rh-shadow-modal);
+      display: flex;
+      flex-direction: column;
+    }
+    .cap-head {
+      padding: 14px 18px 12px;
+      border-bottom: 1px solid var(--rh-border-subtle);
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .cap-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--rh-text-primary);
+      margin: 0;
+    }
+    .cap-sub {
+      font-size: 12px;
+      color: var(--rh-text-secondary);
+      margin: 3px 0 0;
+    }
+    .cap-grid {
+      padding: 14px 18px;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .cap-card {
+      border: 1px solid var(--rh-border-default);
+      border-radius: var(--rh-radius-md);
+      background: var(--rh-bg-subtle);
+      padding: 10px 12px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .cap-card-meta {
+      min-width: 0;
+    }
+    .cap-name {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--rh-text-primary);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .cap-desc {
+      margin-top: 3px;
+      font-size: 11.5px;
+      color: var(--rh-text-secondary);
+    }
+    .risk-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 500;
+    }
+    .risk-low {
+      background: var(--rh-success-soft);
+      color: var(--rh-success);
+    }
+    .risk-mid {
+      background: var(--rh-primary-soft);
+      color: var(--rh-brand-text);
+    }
+    .risk-high {
+      background: var(--rh-warning-soft);
+      color: var(--rh-warning);
+    }
+    .cap-switch {
+      width: 34px;
+      height: 19px;
+      border-radius: 999px;
+      border: 1px solid var(--rh-border-strong);
+      background: var(--rh-bg-muted);
+      position: relative;
+      cursor: pointer;
+      flex-shrink: 0;
+      padding: 0;
+    }
+    .cap-switch[aria-checked="true"] {
+      background: var(--rh-primary);
+      border-color: var(--rh-primary);
+    }
+    .cap-switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 13px;
+      height: 13px;
+      border-radius: 999px;
+      background: #ffffff;
+      transition: transform 0.15s ease;
+    }
+    .cap-switch[aria-checked="true"]::after {
+      transform: translateX(15px);
+    }
+    .cap-foot {
+      padding: 12px 18px;
+      border-top: 1px solid var(--rh-border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .cap-foot-note {
+      font-size: 11.5px;
+      color: var(--rh-text-secondary);
+    }
+    @media (max-width: 640px) {
+      .cap-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="rh-app">
+    <header class="rh-titlebar">
+      <div class="rh-titlebar-left">
+        <span class="rh-titlebar-crumb">RouteHelm / 主机工作台（就地弹窗，不跳走设置页）</span>
+      </div>
+      <div class="rh-titlebar-drag" aria-hidden="true"></div>
+      <div class="rh-titlebar-actions">
+        <button class="rh-btn rh-btn-sm" type="button" id="btnThemeToggle">暗色预览</button>
+      </div>
+    </header>
+
+    <div class="rh-shell-body">
+      <div class="bg-workbench" aria-hidden="true">
+        <div class="rh-card">
+          <div class="rh-card-body">主机工作台上下文原地保持：JP-Tokyo-01 · SSH PTY 会话存活</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="capModalTitle">
+      <div class="cap-dialog">
+        <div class="cap-head">
+          <div>
+            <h1 class="cap-title" id="capModalTitle">Agent 能力授权管理（7/8 已开启）</h1>
+            <p class="cap-sub">在当前工作台原地调整授权，不离开主机或流程上下文；高风险开关变更自动触发 HITL 确认。</p>
+          </div>
+          <button class="rh-btn rh-btn-sm" type="button" id="btnThemeModal">切换主题</button>
+        </div>
+
+        <div class="cap-grid">
+          <div class="cap-card">
+            <div class="cap-card-meta">
+              <div class="cap-name">界面导航 <span class="risk-pill risk-low">低风险</span></div>
+              <div class="cap-desc">允许按指令切换主机页签、流程画布与设置分区。</div>
+            </div>
+            <button class="cap-switch" type="button" role="switch" aria-checked="true" aria-label="界面导航"></button>
+          </div>
+
+          <div class="cap-card">
+            <div class="cap-card-meta">
+              <div class="cap-name">配置补丁 <span class="risk-pill risk-mid">分级审批</span></div>
+              <div class="cap-desc">低风险外观支持热预览，高风险安全键强制 HITL Diff。</div>
+            </div>
+            <button class="cap-switch" type="button" role="switch" aria-checked="true" aria-label="配置补丁"></button>
+          </div>
+
+          <div class="cap-card">
+            <div class="cap-card-meta">
+              <div class="cap-name">VPS 只读体检 <span class="risk-pill risk-low">零写入</span></div>
+              <div class="cap-desc">采集硬件内核、延迟丢包与流媒体解锁快照。</div>
+            </div>
+            <button class="cap-switch" type="button" role="switch" aria-checked="true" aria-label="VPS 只读体检"></button>
+          </div>
+
+          <div class="cap-card">
+            <div class="cap-card-meta">
+              <div class="cap-name">日志检索 <span class="risk-pill risk-low">只读脱敏</span></div>
+              <div class="cap-desc">查询全局与单机脱敏日志，自动屏蔽凭据密文。</div>
+            </div>
+            <button class="cap-switch" type="button" role="switch" aria-checked="true" aria-label="日志检索"></button>
+          </div>
+
+          <div class="cap-card">
+            <div class="cap-card-meta">
+              <div class="cap-name">流程草稿编排 <span class="risk-pill risk-mid">热预览</span></div>
+              <div class="cap-desc">生成或修改节点草稿，需人工点击保存生效。</div>
+            </div>
+            <button class="cap-switch" type="button" role="switch" aria-checked="true" aria-label="流程草稿编排"></button>
+          </div>
+
+          <div class="cap-card">
+            <div class="cap-card-meta">
+              <div class="cap-name">流程调度执行 <span class="risk-pill risk-high">高风险 HITL</span></div>
+              <div class="cap-desc">发起单机或多机工作流执行前强制人工确认。</div>
+            </div>
+            <button class="cap-switch" type="button" role="switch" aria-checked="true" aria-label="流程调度执行"></button>
+          </div>
+
+          <div class="cap-card">
+            <div class="cap-card-meta">
+              <div class="cap-name">SSH 命令执行 <span class="risk-pill risk-high">高风险 HITL</span></div>
+              <div class="cap-desc">所有远端变更命令先展示可编辑审批卡后执行。</div>
+            </div>
+            <button class="cap-switch" type="button" role="switch" aria-checked="true" aria-label="SSH 命令执行"></button>
+          </div>
+
+          <div class="cap-card">
+            <div class="cap-card-meta">
+              <div class="cap-name">SFTP 文件传输 <span class="risk-pill risk-high">按需开启</span></div>
+              <div class="cap-desc">默认关闭；开启后写入远端配置自动留存 .bak 备份。</div>
+            </div>
+            <button class="cap-switch" type="button" role="switch" aria-checked="false" aria-label="SFTP 文件传输"></button>
+          </div>
+        </div>
+
+        <div class="cap-foot">
+          <span class="cap-foot-note">如需管理模型路由与 API 密钥，可前往完整 Agent 设置页。</span>
+          <a class="rh-btn rh-btn-sm" href="../settings-agent/default.html">前往完整 Agent 设置</a>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script>
+    function toggleTheme() {
+      const root = document.documentElement;
+      root.setAttribute('data-theme', root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+    }
+    document.getElementById('btnThemeToggle')?.addEventListener('click', toggleTheme);
+    document.getElementById('btnThemeModal')?.addEventListener('click', toggleTheme);
+    document.querySelectorAll('.cap-switch').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.getAttribute('aria-checked') !== 'true';
+        btn.setAttribute('aria-checked', String(next));
+      });
+    });
+  </script>
+</body>
+</html>

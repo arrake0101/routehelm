@@ -3,147 +3,153 @@
   "charter": {
     "goal": "交付面向实际使用的 RouteHelm v1 跨平台桌面 VPS 运维工作台与 n8n 风格可视化流程编排器",
     "form": "desktop",
-    "form_note": "Go 1.27.4 + Wails v3.1.0 + SQLite；React 19 + TS + Vite + Tailwind v4 + Coss UI + xterm.js + .spec/tokens.css（Light 航舵晨光 + Dark obsidian-charcoal-v2，zh-CN/en-US，1280x800 零溢出）",
+    "form_note": "Go 1.27.4 + Wails v3.1.0 + SQLite；React 19 + TS + Vite 7 + Tailwind v4 + Coss UI（Route A 统一封装层）+ xterm.js + .spec/tokens.css（Light 航舵晨光 + Dark obsidian-charcoal-v2，zh-CN/en-US，1280x800 锁栏零溢出，含 12 屏自动化视觉巡检）",
     "non_goals": [
       "不做外部 Agent CLI 网关（Codex/AGY/Claude Code）",
       "不做独立代理链路拓扑与多端订阅分发",
       "不用假数据或桩实现替代真实协议客户端"
     ],
-    "updated_at": "2026-11-27T20:53:25.304Z"
+    "updated_at": "2026-11-29T13:41:51.819Z"
   },
   "modules": [
     {
       "id": "M_AGENT",
       "title": "通用 Agent 底座与能力总线",
       "kind": "module",
-      "responsibility": "Magpie 自动探测、models.dev 同步与故障转移、4 类会话管理、8 项能力开关及 376px 抽屉与 HITL 审批卡",
+      "responsibility": "本地 Magpie 自动探测、models.dev 目录同步与故障降级路由、四类来源会话管理、8 项能力开关及就地管理弹窗、376px 现代抽屉与审批后自动续跑闭环",
       "layout": "",
       "prototype": "",
       "created_at": "2026-11-27T20:53:25.312Z",
-      "updated_at": "2026-11-27T20:53:25.312Z"
+      "updated_at": "2026-11-29T13:41:51.826Z"
     },
     {
       "id": "M_I18N",
       "title": "国际化与多语言引擎",
       "kind": "module",
-      "responsibility": "内置 zh-CN/en-US 与 ~/.routehelm/locales/*.json 回退、三语言策略键及等宽纯 ASCII 约束",
+      "responsibility": "内置 zh-CN/en-US 与 ~/.routehelm/locales/*.json 外部语言包安全回退、三语言策略分离与等宽纯 ASCII 约束",
       "layout": "",
       "prototype": "",
       "created_at": "2026-11-27T20:53:25.312Z",
-      "updated_at": "2026-11-27T20:53:25.312Z"
+      "updated_at": "2026-11-29T13:41:51.826Z"
     },
     {
       "id": "M_SETTINGS",
       "title": "统一声明式配置与主题引擎",
       "kind": "module",
-      "responsibility": "~/.routehelm/settings.json Schema 校验、表单↔JSON 同步、主题切片导出及分级 Patch 审批",
+      "responsibility": "~/.routehelm/settings.json Schema 校验、表单与 JSON 源码双向同步、主题切片安全导入导出及高低风险分级 Patch 审批",
       "layout": "",
       "prototype": "",
       "created_at": "2026-11-27T20:53:25.312Z",
-      "updated_at": "2026-11-27T20:53:25.312Z"
+      "updated_at": "2026-11-29T13:41:51.826Z"
     },
     {
       "id": "M_SHELL",
       "title": "桌面导航骨架与全局外壳",
       "kind": "module",
-      "responsibility": "30px 极简标题栏、52px↔172px 收缩导轨、⌘K 命令面板、底部实时日志条与双主题切换",
+      "responsibility": "30px 无框可拖拽标题栏、52px↔172px 收缩导轨、100vh 桌面锁栏、⌘K 命令面板、底部实时日志条、顶层错误边界与多屏自动化视觉巡检",
       "layout": "",
       "prototype": "",
       "created_at": "2026-11-27T20:53:25.312Z",
-      "updated_at": "2026-11-27T20:53:25.312Z"
+      "updated_at": "2026-11-29T13:41:51.826Z"
     },
     {
       "id": "M_VAULT",
       "title": "凭据保险箱与全链路脱敏",
       "kind": "module",
-      "responsibility": "DPAPI/Argon2id + AES-256-GCM 隔离凭据、vault:// 句柄、引用追踪与全链路脱敏（兼容只读导入 data/）",
+      "responsibility": "DPAPI/Argon2id + AES-256-GCM 隔离凭据、vault:// 句柄、引用追踪轮换与全链路日志/事件脱敏（非破坏只读兼容导入历史 data/）",
       "layout": "",
       "prototype": "",
       "created_at": "2026-11-27T20:53:25.312Z",
-      "updated_at": "2026-11-27T20:53:25.312Z"
+      "updated_at": "2026-11-29T13:41:51.826Z"
     },
     {
       "id": "M_WORKBENCH",
       "title": "VPS 资产与全能运维工作台",
       "kind": "module",
-      "responsibility": "232px VPS 树（搜索/分组/邮件导入/多选）与 4 页签单机工作区（切机不断连 PTY + SFTP）",
+      "responsibility": "232px 可收缩 VPS 资产树（搜索/分组/商家邮件提取/多选批量）与四页签单机工作区（切机后台保活 SSH PTY、真实 SFTP、零写入验货与单机流程日志）",
       "layout": "",
       "prototype": "",
       "created_at": "2026-11-27T20:53:25.312Z",
-      "updated_at": "2026-11-27T20:53:25.312Z"
+      "updated_at": "2026-11-29T13:41:51.826Z"
     },
     {
       "id": "M_UPDATER",
       "title": "软件自动更新与防误杀保护",
       "kind": "module",
-      "responsibility": "定时清单检查（默认 notify-only）、代理/镜像断点续传、SHA-256 + Ed25519 验签、快照回滚与防误杀重启保护",
+      "responsibility": "定时清单巡检（默认 notify-only）、代理/镜像断点续传、SHA-256 + Ed25519 双重验签、升级前快照回滚与活跃会话防误杀重启保护",
       "layout": "",
       "prototype": "",
       "created_at": "2026-11-27T20:53:25.313Z",
-      "updated_at": "2026-11-27T20:53:25.313Z"
+      "updated_at": "2026-11-29T13:41:51.827Z"
     },
     {
       "id": "M_WORKFLOW",
       "title": "n8n 可视化流程画布与模板中心",
       "kind": "module",
-      "responsibility": "三段式节点画布、编排/回放检查器、6 大类 27 项积木（5 项子变体合并）、5 套官方模板、Cron 与多机调度",
+      "responsibility": "分层曲线 DAG 节点画布、编排/回放双态检查器、6 大类 27 项真实协议积木（5 项子变体合并）、5 套官方模板、Cron 定时与并行/串行/金丝雀多机调度",
       "layout": "",
       "prototype": "",
       "created_at": "2026-11-27T20:53:25.313Z",
-      "updated_at": "2026-11-27T20:53:25.313Z"
+      "updated_at": "2026-11-29T13:41:51.827Z"
     }
   ],
   "screens": [
     {
       "id": "S_SHELL",
       "title": "全局桌面外壳、导航导轨与命令面板",
-      "responsibility": "承载 30px 可拖拽标题栏、52px↔172px 收缩导轨、⌘K 命令面板与底部可折叠全局实时日志条",
-      "layout": "30px 顶栏 + 52px/172px 左导轨 + 自适应主区 + 32px/186px 底部实时日志条",
+      "responsibility": "承载 30px 无框可拖拽标题栏、52px↔172px 收缩导轨、桌面 100vh 分栏锁定、⌘K 命令面板、底部可折叠全局实时日志条及自动化多屏视觉回归基线",
+      "layout": "桌面 >1024px 严格锁定 100vh：30px 顶栏 + 52px/172px 左导轨 + 独立滚动自适应主区 + 32px/186px 常驻底部实时日志条",
       "prototype": ".spec/prototypes/shell/",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
       "features": [
         "F_SHELL_FRAME",
-        "F_SHELL_PALETTE_LOG"
+        "F_SHELL_PALETTE_LOG",
+        "F_UI_POLISH_V2",
+        "F_VISUAL_AUDIT_PIPELINE"
       ],
       "created_at": "2026-11-27T20:53:25.314Z",
-      "updated_at": "2026-11-27T20:53:25.314Z"
+      "updated_at": "2026-11-29T13:41:51.829Z"
     },
     {
       "id": "S_AGENT_DRAWER",
-      "title": "全局可折叠 Agent 抽屉与会话历史",
-      "responsibility": "承载 376px ⌘J 全局 Agent 对话流、只读工具轨迹、内联 HITL 审批卡、选模浮层与 4 类会话历史",
-      "layout": "40px 单行顶栏 + 自适应对话/历史流 + 三层复合输入区",
+      "title": "全局可折叠 Agent 抽屉、能力就地弹窗与会话历史",
+      "responsibility": "承载 376px ⌘J 全局 Agent 对话流、安全 Markdown 与代码块、紧凑单行工具轨迹、内联 HITL 审批卡与续跑总结、就地能力管理弹窗、分组选模浮层、实时 @ 上下文补全及四类会话历史",
+      "layout": "40px 单行顶栏 + 独立滚动对话/单头历史流 + 统一圆角三层复合输入卡（含就地 2 列能力开关弹窗，不跳转主路由）",
       "prototype": ".spec/prototypes/agent-drawer/",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
       "features": [
+        "F_AGENT_CAPABILITIES",
         "F_AGENT_DRAWER_HITL",
         "F_AGENT_PROVIDERS",
-        "F_AGENT_SESSIONS"
+        "F_AGENT_SESSIONS",
+        "F_AGENT_UX_REFINEMENT",
+        "F_AGENT_VERCEL_SDK"
       ],
       "created_at": "2026-11-27T20:53:25.315Z",
-      "updated_at": "2026-11-27T20:53:25.315Z"
+      "updated_at": "2026-11-29T13:41:51.830Z"
     },
     {
       "id": "S_HOST_WORKSPACE",
       "title": "VPS 资产树与单机四页签运维工作台",
-      "responsibility": "承载 232px VPS 树与概览画像、保活 SSH 终端、SFTP 文件管理、单机流程日志四页签",
-      "layout": "232px 左资产树 + 居中四页签单机工作区 + 可选 376px 右侧 Agent 抽屉",
+      "responsibility": "承载 232px 紧凑双行 VPS 资产树、均匀双列硬件与解锁矩阵概览、零写入绿色取证卡、切机不断连 SSH PTY 终端、真实 SFTP 文件管理及单机流程日志",
+      "layout": "232px 独立滚动左资产树 + 居中四页签单机工作区 + 可选 376px 右侧 Agent 抽屉",
       "prototype": ".spec/prototypes/host-workspace/",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
       "features": [
         "F_HOST_OVERVIEW",
         "F_HOST_SFTP_LOGS",
         "F_HOST_SSH_PTY",
-        "F_HOST_TREE_IMPORT"
+        "F_HOST_TREE_IMPORT",
+        "F_UI_POLISH_V2"
       ],
       "created_at": "2026-11-27T20:53:25.315Z",
-      "updated_at": "2026-11-27T20:53:25.315Z"
+      "updated_at": "2026-11-29T13:41:51.830Z"
     },
     {
       "id": "S_HOST_ADD_MODAL",
       "title": "新增 VPS 浮层（邮件智能提取/手动录入）",
-      "responsibility": "支持商家开通邮件智能解析或手动表单录入，凭据明文即刻脱敏写入 Vault",
-      "layout": "664x461 居中模态对话框 + 智能提取/手动录入双页签",
+      "responsibility": "支持商家开通邮件智能解析或手动表单录入，凭据明文即刻脱敏写入 Vault 并自动触发零写入初检",
+      "layout": "664x461 居中模态对话框 + 智能提取/手动录入双页签与实时脱敏预览",
       "prototype": ".spec/prototypes/host-add-modal/",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
       "features": [
@@ -151,27 +157,28 @@
         "F_VAULT_STORE"
       ],
       "created_at": "2026-11-27T20:53:25.316Z",
-      "updated_at": "2026-11-27T20:53:25.316Z"
+      "updated_at": "2026-11-29T13:41:51.831Z"
     },
     {
       "id": "S_WORKFLOW_CANVAS",
       "title": "n8n 可视化编排画布、积木抽屉与检查器",
-      "responsibility": "支持三段式节点画布编排、Agent 热预览草稿、+ 添加积木抽屉与多机运行回放检查",
-      "layout": "44px 顶栏 + 可选 236px 积木抽屉 + n8n 节点画布 + 334px/356px 右侧检查器",
+      "responsibility": "支持分层坐标与 SVG 三次贝塞尔曲线连线画布、分支/熔断外弧路由、Agent 热预览草稿、+ 添加积木抽屉、悬浮底部工具条与多机运行回放检查",
+      "layout": "44px 顶栏 + 可选 236px 积木抽屉 + 贝塞尔连线 DAG 画布（含底部悬浮工具条与 6 色图例）+ 334px/356px 右侧双态检查器",
       "prototype": ".spec/prototypes/workflow-canvas/",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
       "features": [
+        "F_UI_POLISH_V2",
         "F_WF_BLOCKS_27",
         "F_WF_CANVAS_INSPECTOR",
         "F_WF_MULTIHOST_RESCUE"
       ],
       "created_at": "2026-11-27T20:53:25.317Z",
-      "updated_at": "2026-11-27T20:53:25.317Z"
+      "updated_at": "2026-11-29T13:41:51.832Z"
     },
     {
       "id": "S_WORKFLOW_HUB",
       "title": "我的流程、Cron 调度与 5 套官方模板中心",
-      "responsibility": "集中展示用户本地流程、Cron 定时任务、5 套官方流程模板及 6 大类积木总览",
+      "responsibility": "集中展示用户本地持久化流程、Cron 定时任务、5 套可克隆定制官方运维模板及 6 大类积木能力总览",
       "layout": "44px 顶栏 + 我的流程卡片网格 + 5 套官方模板卡片 + 积木能力总览条",
       "prototype": ".spec/prototypes/workflow-hub/",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
@@ -180,41 +187,43 @@
         "F_WF_HUB_CRON"
       ],
       "created_at": "2026-11-27T20:53:25.317Z",
-      "updated_at": "2026-11-27T20:53:25.317Z"
+      "updated_at": "2026-11-29T13:41:51.832Z"
     },
     {
       "id": "S_SETTINGS_APPEARANCE",
       "title": "设置 · 外观与主题（表单/热预览/对比度）",
-      "responsibility": "配置浅色航舵晨光与暗色 obsidian-charcoal-v2 主题、密度圆角、切片导入导出与对比度审计",
-      "layout": "204px 设置子导航 + 热预览横幅 + 外观控件与终端实时预览",
+      "responsibility": "配置浅色航舵晨光与暗色 obsidian-charcoal-v2 主题预设色板、本地化密度与圆角下拉、主题切片安全导入导出及 WCAG 对比度审计",
+      "layout": "204px 设置子导航 + 热预览横幅 + 零重叠外观控件网格与终端实时预览",
       "prototype": ".spec/prototypes/settings-appearance/",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
       "features": [
         "F_SETTINGS_SCHEMA",
-        "F_SETTINGS_THEME_SLICE"
+        "F_SETTINGS_THEME_SLICE",
+        "F_UI_POLISH_V2"
       ],
       "created_at": "2026-11-27T20:53:25.318Z",
-      "updated_at": "2026-11-27T20:53:25.318Z"
+      "updated_at": "2026-11-29T13:41:51.833Z"
     },
     {
       "id": "S_SETTINGS_AGENT",
       "title": "设置 · 模型路由与 Agent 能力开关",
-      "responsibility": "管理本地 Magpie 探测、models.dev 同步与故障降级路由，及 8 项手动能力开关",
-      "layout": "204px 设置子导航 + 模型提供商路由表 + 8 项显式能力开关网格",
+      "responsibility": "管理本地 Magpie 自动探测、models.dev 离线/在线目录同步、主备故障降级路由表与 8 项显式能力开关（亦作为能力就地弹窗的完整设置二级入口）",
+      "layout": "204px 设置子导航 + 不折行模型提供商路由表 + 8 项显式能力开关网格",
       "prototype": ".spec/prototypes/settings-agent/",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
       "features": [
         "F_AGENT_CAPABILITIES",
-        "F_AGENT_PROVIDERS"
+        "F_AGENT_PROVIDERS",
+        "F_AGENT_UX_REFINEMENT"
       ],
       "created_at": "2026-11-27T20:53:25.319Z",
-      "updated_at": "2026-11-27T20:53:25.319Z"
+      "updated_at": "2026-11-29T13:41:51.833Z"
     },
     {
       "id": "S_SETTINGS_VAULT",
       "title": "设置 · 凭据保险箱与 settings.json 源码",
-      "responsibility": "管理 Vault AES-256 句柄台账并实时双向编辑带 HITL 保护标注的 settings.json",
-      "layout": "204px 设置子导航 + 左右分栏（Vault 台账表 | settings.json 校验编辑器）",
+      "responsibility": "管理 Vault AES-256 句柄台账、引用检查与轮换，并支持实时双向编辑带 HITL 风险标注的 settings.json 源码",
+      "layout": "204px 设置子导航 + 左右双栏（Vault 台账表 | settings.json 实时校验编辑器）",
       "prototype": ".spec/prototypes/settings-vault/",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
       "features": [
@@ -222,13 +231,13 @@
         "F_VAULT_STORE"
       ],
       "created_at": "2026-11-27T20:53:25.319Z",
-      "updated_at": "2026-11-27T20:53:25.319Z"
+      "updated_at": "2026-11-29T13:41:51.834Z"
     },
     {
       "id": "S_SETTINGS_GENERAL",
       "title": "设置 · 通用、多语言与软件自动更新",
-      "responsibility": "管理 ui.locale/外部语言包/退款工单语言，及 notify-only 策略与防误杀重启保护更新器",
-      "layout": "204px 设置子导航 + i18n 三语言策略卡 + 软件自动更新与重启保护卡",
+      "responsibility": "管理界面/Agent/退款工单三语言策略与外部语言包，以及默认 notify-only 的软件更新器、验签下载与防误杀重启保护策略",
+      "layout": "204px 设置子导航 + i18n 三语言策略卡 + 软件自动更新与快照回滚保护卡",
       "prototype": ".spec/prototypes/settings-general/",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
       "features": [
@@ -237,7 +246,7 @@
         "F_UPDATER_VERIFY_GUARD"
       ],
       "created_at": "2026-11-27T20:53:25.320Z",
-      "updated_at": "2026-11-27T20:53:25.320Z"
+      "updated_at": "2026-11-29T13:41:51.835Z"
     }
   ],
   "features": [
@@ -245,335 +254,335 @@
       "id": "F_SHELL_FRAME",
       "parent_id": "M_SHELL",
       "title": "30px 无框可拖拽标题栏与 52px↔172px 收缩导轨",
-      "rule": "实现 30px 极简标题栏、52px 纯图标导轨与 172px 展开导轨，内置双主题切换、高密度响应式骨架与统一 UI 封装层。\n\n- **设计思路**：52px 收起态严格使用纯图标配悬浮提示，杜绝多语言文字截断；172px 展开态显示搜索入口与活跃后台会话；低于 1024px 自动折叠/堆叠侧栏。所有 v1 业务页面必须严格通过仓库内 `src/components/ui/` 薄封装层调用 Coss UI（`@base-ui/react`）基础控件，严禁在业务页面中零散直接依赖 `@base-ui/react` 内部细节，并为交互控件提供清晰的 `aria-label` 与语义化属性，以便后续平滑接入 Vercel `ui-sdk`。\n- **验收规则**：\n  1. 切换 Light（航舵晨光）与 Dark（obsidian-charcoal-v2）后全部语义变量即时生效，业务页面无直接导入 `@base-ui/react` 内部细节且交互控件具备完整 `aria-label` 与语义标签\n  2. 在 1280x800、720x800 与 390x844 视口下无横向溢出或控件重叠",
+      "rule": "构建跨平台桌面应用核心外壳，包含 30px 无框可拖拽标题栏、52px 纯图标↔172px 展开左导轨、双主题瞬时切换、顶层渲染错误边界与 Route A 统一 UI 封装层。\n\n### 业务场景与交互流程\n- 启动后直接呈现无原生厚重边框的 30px 极简标题栏（含面包屑、居中拖拽区、语言/主题快捷切换与最小化/最大化/关闭按钮），左侧导轨支持在 52px 高密度纯图标态与 172px 含活跃后台会话列表态之间平滑切换。\n- 窗口关闭时正确清理主窗口句柄并常驻系统托盘，点击托盘图标可可靠重开主窗口；若渲染层发生未捕获异常，顶层错误边界直接呈现报错详情与一键重载按钮而非静默白屏。\n\n### 核心设计机制\n- 严格执行路线 A UI 边界规范：全部业务视图仅允许通过统一内部 UI 原语封装层消费 Coss UI（`@base-ui/react`），禁止业务页面直接依赖底层原语细节，并补齐语义化 `aria-label` 与键盘焦点管理。\n- 52px 收起态严格采用纯图标加悬浮提示消除多语言截断；低于 1024px 视口自动切换为自适应堆叠/抽屉布局；开发环境优化 Vite 7 预构建排除项与直连 HMR 消除启动重载竞态。\n\n### 确定性验收规则与异常边界\n1. 切换浅色与暗色主题后全套 `.spec/tokens.css` 语义变量即时同步生效，UI 边界静态扫描 100% 通过且无直接跨层导入。\n2. 在 `1280x800`、`720x800` 与 `390x844` 三档视口下均保持零横向溢出、零控件重叠与零控制台未捕获报错。",
       "deps": [],
       "plan": "active",
-      "verify_cmd": "go test ./cmd/... ./internal/app/... && npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
-      "feat_hash": "4e152c25db3e9b02",
+      "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
+      "feat_hash": "ba3fd8ff355a4fc3",
       "created_at": "2026-11-27T20:53:25.322Z",
-      "updated_at": "2026-11-27T21:23:11.476Z"
+      "updated_at": "2026-11-29T13:46:46.620Z"
     },
     {
       "id": "F_I18N_ENGINE",
       "parent_id": "M_I18N",
       "title": "多语言引擎、外部语言包回退与等宽纯 ASCII 约束",
-      "rule": "内置 zh-CN 与 en-US，支持加载 ~/.routehelm/locales/*.json 外部语言包并安全回退至 en-US。\n\n- **设计思路**：分离界面语言 ui.locale、Agent 回复策略 agent.replyLanguage 与退款取证语言 export.refundTicketLocale；所有终端、Diff、协议标识与 JSON 区保持纯 ASCII。\n- **验收规则**：\n  1. 外部语言包缺失字段时自动回退至 en-US 且不报错\n  2. 中文界面下可一键导出英文版退款取证文本，等宽字体区域 CJK 字符数为 0",
+      "rule": "内置简体中文（`zh-CN`）与英文（`en-US`）完整词条，支持加载 `~/.routehelm/locales/*.json` 外部语言包并安全回退至英文，且全链路保障等宽区纯 ASCII。\n\n### 业务场景与交互流程\n- 用户可在顶栏一键快捷切换中英文，或在「设置 · 通用与多语言」独立配置三项正交语言策略：界面显示语言、Agent 默认回复语言策略（跟随提问 / 固定中文 / 固定英文）与退款取证工单导出语言。\n- 将自定义 JSON 语言包放入用户配置目录后，可在设置页查看词条覆盖率并切换启用。\n\n### 核心设计机制\n- 前后端共用一致的键值词条规范并由一致性测试校验双语键全覆盖；外部语言包解析遇到缺失键或非法格式时逐键安全回退至内置 `en-US`，绝不阻断界面渲染。\n- 严格隔离自然语言文案与技术等宽区域（SSH 终端、Diff 视图、JSON 编辑器、协议标识、代码块与纯英文退款取证文本），从样式与测试双层保障等宽区零 CJK 字符错位。\n\n### 确定性验收规则与异常边界\n1. 加载仅包含部分词条的外部语言包时，已覆盖词条立即生效，缺失词条自动无报错回退 `en-US`。\n2. 在中文界面下可一键导出纯英文版零写入退款取证文本，且全部等宽字体容器内 CJK 字符计数为 `0`。",
       "deps": [],
       "plan": "active",
-      "verify_cmd": "go test ./internal/i18n/... && npm --prefix frontend run typecheck && npm --prefix frontend test",
-      "feat_hash": "2ba8715b5998e009",
+      "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
+      "feat_hash": "5e508aa483cb9ccf",
       "created_at": "2026-11-27T20:53:25.323Z",
-      "updated_at": "2026-11-27T21:23:11.479Z"
+      "updated_at": "2026-11-29T13:46:46.615Z"
     },
     {
       "id": "F_SHELL_PALETTE_LOG",
       "parent_id": "M_SHELL",
       "title": "⌘K 命令面板与底部可折叠全局实时日志条",
-      "rule": "提供全局 ⌘K 命令跳转面板与跨页面持久化底部实时日志抽屉（32px↔186px）。\n\n- **设计思路**：日志流经全局脱敏中间件过滤 vault:// 凭据后广播，支持按全部/流程/定时推送/Agent审计/告警分类筛选并一键送往 Agent 诊断。\n- **验收规则**：\n  1. 按 Ctrl/Cmd+K 可检索主机、模板与设置项并直达目标视图\n  2. 底部日志条展开态高度 186px，脱敏占位标记不含任何明文密钥或非 ASCII 错位字符",
+      "rule": "提供全局快捷键 `Ctrl/Cmd+K` 模糊检索命令面板与跨页面常驻的底部实时日志抽屉（32px 折叠态↔186px 展开态），贯通全局快速跳转与运维排障。\n\n### 业务场景与交互流程\n- 在任意界面按下 `Ctrl/Cmd+K`（或点击导轨检索入口）即可按主机名、IP、官方流程模板或设置分组模糊搜索，键盘上下选择后回车直达目标视图或触发快捷操作。\n- 窗口底部常驻 32px 紧凑实时日志条显示最新一条脱敏事件与告警计数，点击展开至 186px 后支持按「全部 / 流程 / 定时推送 / Agent 审计 / 告警」分类筛选、关键词过滤，并将任意异常日志一键附带上下文发送给 Agent 诊断。\n\n### 核心设计机制\n- 后端维护线程安全的环形日志总线并通过 Wails 事件 / SSE 实时推送；所有进入总线的日志消息与元数据必须先经过全局脱敏器清洗，阻断明文密钥与私钥片段外泄。\n- 底部日志条展开状态支持持久化记忆，在 100vh 锁栏结构下始终锚定于窗口底缘，不随主工作区滚动消失。\n\n### 确定性验收规则与异常边界\n1. 按 `Ctrl/Cmd+K` 输入主机名、流程模板或设置项关键词能准确命中并直达对应页面，按 `Esc` 立即关闭且不残留焦点遮罩。\n2. 展开底部日志条后高度稳定为 186px，分类筛选准确，且日志流与脱敏占位标记不含任何明文凭据或等宽区非 ASCII 错位。",
       "deps": [
         "F_SHELL_FRAME"
       ],
       "plan": "active",
-      "verify_cmd": "go test ./cmd/... ./internal/app/... && npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
-      "feat_hash": "d31d7da60114c2d0",
+      "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
+      "feat_hash": "c58bc93c79d76df8",
       "created_at": "2026-11-27T20:53:25.323Z",
-      "updated_at": "2026-11-27T21:23:11.477Z"
+      "updated_at": "2026-11-29T13:46:46.622Z"
     },
     {
       "id": "F_VAULT_STORE",
       "parent_id": "M_VAULT",
       "title": "DPAPI/Argon2id + AES-256-GCM 凭据保险箱与全链路脱敏",
-      "rule": "加密隔离 SSH 密码、私钥与模型 API Key，向外仅暴露 vault:// 句柄并支持引用追踪、轮换与非破坏兼容导入。\n\n- **设计思路**：Windows 使用 DPAPI 保护主密钥、跨平台回退 Argon2id，配合 AES-256-GCM 落库；所有日志与事件载荷经统一 ScrubText 脱敏器过滤；只读兼容转换工作区历史数据中的坏 UTF-8 提示。\n- **验收规则**：\n  1. 写入与轮换凭据后，配置与日志中仅出现 vault:// 句柄且零明文泄露\n  2. 被主机或模型引用的凭据禁止直接删除，孤立清理前校验零引用",
+      "rule": "集中加密隔离 SSH 密码、私钥、私钥口令与模型 API Key，系统内外统一仅流转 `vault://` 句柄，支持引用计数保护、密钥轮换、全链路日志脱敏与历史数据只读兼容导入。\n\n### 业务场景与交互流程\n- 用户在新增 VPS、配置模型提供商或「设置 · 凭据保险箱」录入敏感凭据后，界面即刻将其转换为 `vault://ssh/...` 或 `vault://providers/...` 不可逆句柄并仅展示脱敏提示摘要。\n- 在 Vault 台账可查看每条凭据被哪些主机或模型引用、原地轮换密钥而不破坏既有绑定，或安全清理零引用孤立凭据；亦支持从工作区历史 `data/` 目录只读导入既有主机与凭据。\n\n### 核心设计机制\n- 主密钥在 Windows 下由系统 DPAPI 保护、跨平台回退 Argon2id 派生，凭据载荷采用 AES-256-GCM 认证加密落库；所有日志输出、事件广播与错误文本统一经脱敏器过滤常见密钥、私钥块与令牌模式。\n- 删除凭据前强制检查引用表，存在活跃绑定时拒绝删除；只读导入历史数据时自动清洗损坏 UTF-8 提示字符且绝不修改源目录文件。\n\n### 确定性验收规则与异常边界\n1. 写入、读取与轮换凭据全过程中，配置文件、事件流与日志中仅出现 `vault://` 句柄或脱敏占位，零明文泄露。\n2. 试图删除仍被主机或模型提供商引用的凭据时返回明确引用冲突错误；仅在引用数归零后允许安全清理。",
       "deps": [],
       "plan": "active",
-      "verify_cmd": "go test ./internal/vault/... ./internal/store/...",
-      "feat_hash": "e82a1d650cc3c7d4",
+      "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
+      "feat_hash": "53a8784671253177",
       "created_at": "2026-11-27T20:53:25.323Z",
-      "updated_at": "2026-11-27T21:23:11.478Z"
+      "updated_at": "2026-11-29T13:46:46.617Z"
     },
     {
       "id": "F_HOST_TREE_IMPORT",
       "parent_id": "M_WORKBENCH",
       "title": "232px 可收缩 VPS 树、商家邮件提取与多选批量栏",
-      "rule": "提供支持搜索、标签筛选、延迟与活跃终端标识的 VPS 资产树，以及粘贴商家开通邮件智能解析入库浮层。\n\n- **设计思路**：解析邮件后即刻将密码脱敏存入 Vault 并抹除明文，保存新主机后自动触发零写入初检；勾选多台主机时展示底部批量执行与 Agent 协作栏。\n- **验收规则**：\n  1. 商家邮件提取后生成的资产仅绑定 vault:// 句柄\n  2. 多选 >= 1 台主机时可一键发起批量流程或带上下文唤醒 Agent",
+      "rule": "提供支持关键词搜索、角色筛选、延迟与在线状态指示的 232px 紧凑 VPS 资产树，以及粘贴商家开通邮件智能解析入库浮层与多机批量操作栏。\n\n### 业务场景与交互流程\n- 左侧资产树以清爽双行条目展示主机名、角色/地区副标题、延迟毫秒数与活跃 SSH 终端标识，支持按全部/直连/中转/落地/通用运维快速筛选与折叠侧栏以扩大终端视野。\n- 点击「添加 VPS」可在模态框内直接粘贴厂商开通邮件自动提取 IP、端口、用户名、密码与配额字段（或切换手动表单），确认入库后自动触发一次零写入初检；勾选 1 台及以上主机时底部浮现批量执行流程与带多机上下文唤醒 Agent 操作条。\n\n### 核心设计机制\n- 邮件解析器识别常见 VPS 厂商中英文开通格式并校验必填连接要素；提交入库前立即将明文密码/私钥转存 Vault 替换为 `vault://` 句柄并清除内存明文。\n- 多选集合与当前聚焦主机状态解耦，确保勾选批量目标时不中断当前单机工作区浏览或活跃终端。\n\n### 确定性验收规则与异常边界\n1. 粘贴含 IP、非标准端口与密码的开通邮件后可准确回填表单，入库持久化记录仅包含 `vault://` 凭据句柄且绝无明文密码。\n2. 勾选多台主机后可一键带入多机目标发起工作流或以多主机胶囊唤醒 Agent 抽屉，取消全选后批量栏干净收起。",
       "deps": [
         "F_SHELL_FRAME",
         "F_VAULT_STORE"
       ],
       "plan": "active",
-      "verify_cmd": "go test ./internal/store/... ./internal/app/... && npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
-      "feat_hash": "6348e88ddbebe084",
+      "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
+      "feat_hash": "1f0baf623c9e8f49",
       "created_at": "2026-11-27T20:53:25.324Z",
-      "updated_at": "2026-11-27T22:31:43.477Z"
+      "updated_at": "2026-11-29T13:46:46.624Z"
     },
     {
       "id": "F_SETTINGS_SCHEMA",
       "parent_id": "M_SETTINGS",
       "title": "统一声明式 settings.json Schema 校验与分级 Patch 拦截",
-      "rule": "以 ~/.routehelm/settings.json 为单一真源，实现表单与 JSON 源码双向同步及低/高风险键分级治理。\n\n- **设计思路**：低风险外观/终端/语言键支持即时热预览与一键撤销；高风险安全键（能力开关、自主级别、端点、自动备份、更新通道/策略）强制阻断静默写入并弹出 HITL Diff 审批卡。\n- **验收规则**：\n  1. 非法 JSON 或 Schema 违规输入在落盘前被拒绝并给出结构化错误\n  2. 未经人工批准时，高风险 Patch 严禁写入磁盘配置",
+      "rule": "以 `~/.routehelm/settings.json` 为全局配置单一真源，提供表单与 JSON 源码双向同步、严格 Schema 校验及低/高风险配置项分级审批门控。\n\n### 业务场景与交互流程\n- 用户既可在各设置页通过表单控件修改外观、终端、多语言、更新与 Agent 配置，也可在「设置 · 凭据与源码」直接编辑 `settings.json` 原文并即时查看结构化校验结果与受保护字段标注。\n- 修改低风险视觉或终端参数时支持实时热预览与一键撤销；任何企图修改高风险安全键（能力开关、自主级别、远程模型端点、自动备份、更新通道与自动下载策略）的 Patch 均弹出 HITL Diff 审批弹窗。\n\n### 核心设计机制\n- 后端维护配置版本号与原子写入锁，所有变更经统一 Schema 校验器与风险分级表裁决，禁止明文凭据写入配置字段（仅接受 `vault://` 句柄）。\n- 高风险 Patch 必须携带服务端签发的有时效审批令牌并在人工确认后生效；撤销与冲突状态通过事件总线实时广播至所有视图保持一致。\n\n### 确定性验收规则与异常边界\n1. 提交语法错误、枚举越界或含明文密钥特征的 JSON 配置时，落盘前立即拒绝并返回精准字段路径错误。\n2. 未获人工批准或提交过期/伪造审批令牌时，高风险配置项严禁写入磁盘并在界面显式提示错误。",
       "deps": [
         "F_I18N_ENGINE",
         "F_VAULT_STORE"
       ],
       "plan": "active",
-      "verify_cmd": "go test ./internal/config/... && npm --prefix frontend run typecheck && npm --prefix frontend test",
-      "feat_hash": "b4aa52d05cf2d34b",
+      "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
+      "feat_hash": "ff55c5d77dcf2208",
       "created_at": "2026-11-27T20:53:25.324Z",
-      "updated_at": "2026-11-27T21:23:11.480Z"
+      "updated_at": "2026-11-29T13:46:46.617Z"
     },
     {
       "id": "F_SETTINGS_THEME_SLICE",
       "parent_id": "M_SETTINGS",
       "title": "语义主题预设、主题切片导入导出与 WCAG 对比度审计",
-      "rule": "基于 .spec/tokens.css 管理航舵晨光与 obsidian-charcoal-v2 主题预设，支持安全的主题切片导入导出。\n\n- **设计思路**：导出主题切片时严格剥离凭据句柄、模型端点、个人路径、ui.locale 与 updater.* 字段；内置 WCAG 2.1 AA 对比度计算器实时校验前景色与背景色。\n- **验收规则**：\n  1. 导出的主题 JSON 不包含任何凭据、端点、ui.locale 或 updater.* 键\n  2. 浅色与暗色预设在标准正文与状态徽章上均满足 >= 4.5:1 对比度",
+      "rule": "基于本地 `.spec/tokens.css` 语义令牌驱动「航舵晨光（Light）」与「Obsidian Charcoal v2（Dark）」双主题预设，支持脱敏主题切片导入导出与实时 WCAG 对比度审计。\n\n### 业务场景与交互流程\n- 用户在「设置 · 外观与主题」可选择带色板预览的主题预设、调整紧凑/均衡/舒展密度与圆角，并在同页实时预览终端配色效果，支持热预览试看后一键写入或撤销。\n- 支持将当前外观与终端配色导出为可分享的主题切片 JSON，或导入他人主题切片并即时查看前景色/背景色对比度体检结果。\n\n### 核心设计机制\n- 主题切片导出器采用白名单字段裁剪策略，仅保留外观与终端视觉字段，彻底剥离凭据句柄、模型端点、本机路径、`ui.locale` 与 `updater.*` 等个人及安全配置。\n- 内置 WCAG 2.1 AA 亮度对比度算法，对浅色与暗色正文、按钮及语义状态徽章实时计算比值并预警低对比配色。\n\n### 确定性验收规则与异常边界\n1. 导出的主题切片 JSON 绝对不包含任何 `vault://` 句柄、模型端点、`ui.locale` 或 `updater.*` 键，导入含越界字段的旧版/外部切片时自动安全清洗。\n2. 浅色航舵晨光与暗色 obsidian-charcoal-v2 预设在正文与核心交互控件上均满足 `>= 4.5:1` 对比度且多视口渲染无溢出。",
       "deps": [
         "F_SETTINGS_SCHEMA"
       ],
       "plan": "active",
-      "verify_cmd": "go test ./internal/config/... && npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
-      "feat_hash": "6fd844a5e2df9f1c",
+      "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
+      "feat_hash": "841a061fd2a40ae3",
       "created_at": "2026-11-27T20:53:25.324Z",
-      "updated_at": "2026-11-27T21:23:11.481Z"
+      "updated_at": "2026-11-29T13:46:46.622Z"
     },
     {
       "id": "F_HOST_OVERVIEW",
       "parent_id": "M_WORKBENCH",
       "title": "单机概览画像、AI/流媒体解锁矩阵与零写入退款取证",
-      "rule": "展示 HostFacts 硬件内核画像、IP 欺诈分、实时探针配额、解锁矩阵与一键双语退款证据。\n\n- **设计思路**：只读探测结果按主机持久化缓存，退款取证生成零磁盘写入证明并遵循 export.refundTicketLocale。\n- **验收规则**：\n  1. 在线探测与历史画像可准确区分零写入与已写入状态\n  2. 中文界面下可按需复制英文退款工单证据",
+      "rule": "集中呈现单台 VPS 的硬件与内核画像、IP 欺诈分、直连延迟丢包、流量配额、AI/流媒体解锁矩阵，并支持一键生成中/英文零写入无痕验货退款证据。\n\n### 业务场景与交互流程\n- 选中主机进入「概览与画像」页签后，首屏展示欺诈分、直连 RTT/丢包、流量与实时负载三项核心指标，下方左右并列均匀双列 HostFacts 硬件内核表与 6 项 AI/流媒体（ChatGPT/Claude/Gemini/Netflix/YouTube/Disney+）解锁矩阵。\n- 底部绿色左缘强调卡片实时标明当前机器是否处于「零写入无痕」状态，提供「复制中文证据」与「一键复制英文退款工单」按钮，便于在验货不达标时快速提交商家退款工单。\n\n### 核心设计机制\n- 探测引擎以只读方式采集系统内核、虚拟化、BBR 状态、网络延迟丢包与解锁快照并按主机持久化缓存，避免重复探测开销；任何写操作（SSH 写命令或 SFTP 写文件）均递增主机变更计数并自动翻转零写入标记。\n- 退款取证生成器严格遵循 `export.refundTicketLocale` 策略，英文工单输出保证纯 ASCII 等宽文本格式便于跨平台工单系统直接粘贴。\n\n### 确定性验收规则与异常边界\n1. 仅执行只读探测的新机展示「零写入无痕」状态与 `Disk Writes: 0 bytes` 取证声明；发生写操作后状态实时转为已写入。\n2. 中文界面下点击一键英文退款工单输出的纯文本符合纯 ASCII 约束且完整包含主机信息、RTT/丢包、欺诈分与解锁摘要。",
       "deps": [
         "F_HOST_TREE_IMPORT"
       ],
       "plan": "active",
-      "verify_cmd": "go test ./internal/probe/... ./internal/store/... ./internal/app/...",
-      "feat_hash": "48f29829d810133a",
+      "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
+      "feat_hash": "55940e2afb408605",
       "created_at": "2026-11-27T20:53:25.325Z",
-      "updated_at": "2026-11-27T22:31:43.482Z"
+      "updated_at": "2026-11-29T13:46:46.625Z"
     },
     {
       "id": "F_HOST_SSH_PTY",
       "parent_id": "M_WORKBENCH",
       "title": "真实 SSH PTY 交互终端、切机后台保活与划选送诊",
-      "rule": "基于真实 SSH 客户端与 xterm.js 提供交互式 PTY 终端，切换左侧主机时后台会话不断连。\n\n- **设计思路**：后端按主机维护独立连接池与环形缓冲，切回原主机自动恢复终端视口，支持快捷命令片段与划选报错行直接附加给 Agent。\n- **验收规则**：\n  1. 对接本地测试 SSH 服务端验证切换主机后后台会话保持存活\n  2. 划选终端报错行可一键附带主机上下文发送至 Agent 抽屉",
+      "rule": "基于真实 Go SSH 客户端与前端 `xterm.js` 提供全功能交互式 PTY 终端，支持多主机切换时后台连接不断连保活、缓冲恢复、快捷片段及划选报错一键送诊 Agent。\n\n### 业务场景与交互流程\n- 进入单机「SSH 终端」页签建立真实 PTY 会话后，用户可自由交互执行命令、动态缩放窗口行列尺寸或点击常用只读排查快捷片段。\n- 在左侧 VPS 树切换查看其他主机或前往流程/设置页时，已建立的 SSH 终端会话持续在后台保活并实时缓冲输出；切回原主机瞬间恢复完整终端视口，划选终端内报错输出即可一键附带主机与选区文本送入 Agent 抽屉诊断。\n\n### 核心设计机制\n- Go 后端按主机维护独立 SSH 连接池、心跳保活与有界环形回滚缓冲，通过实时流通道推送增量字节与连接状态变化，前端终端实例池与主题/字号联动热更新。\n- 鉴权凭据仅在 Go 侧按 `vault://` 句柄临时解密用于建立握手，支持密码与带口令私钥认证及主机指纹记录，绝不暴露给渲染层。\n\n### 确定性验收规则与异常边界\n1. 对接本地真实测试 SSH 服务端验证交互命令回显、PTY 尺寸调整，以及切换至其他主机再切回后原会话与后台输出保持存活不断连。\n2. 划选终端内任意报错文本点击「发给 Agent 诊断」后，自动打开 Agent 抽屉并准确挂载对应主机胶囊与报错上下文。",
       "deps": [
         "F_HOST_TREE_IMPORT"
       ],
       "plan": "active",
-      "verify_cmd": "go test ./internal/ssh/... ./internal/testfixtures/sshserver/... ./internal/app/...",
-      "feat_hash": "853f527beb30eb9a",
+      "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
+      "feat_hash": "f7aff8bfbfba5d15",
       "created_at": "2026-11-27T20:53:25.325Z",
-      "updated_at": "2026-11-27T22:31:43.483Z"
+      "updated_at": "2026-11-29T13:46:46.626Z"
     },
     {
       "id": "F_AGENT_CAPABILITIES",
       "parent_id": "M_AGENT",
       "title": "8 项显式可插拔能力开关与分级风险总线",
-      "rule": "提供 8 项显式能力开关面板（默认开启 7 项、SFTP 按需开启）并执行统一能力总线风险门控。\n\n- **设计思路**：能力总线按只读、低风险、中风险热预览与高风险 HITL 分级裁决，能力开关本身仅允许人工修改。\n- **验收规则**：\n  1. 关闭任意能力后，Agent 工具注册表即时剔除对应工具并拒绝调用\n  2. Agent 试图修改能力开关时被 HITL 拦截",
+      "rule": "提供 8 项显式能力开关（默认开启 7 项、SFTP 传输按需开启）与统一能力总线风险门控，确保 Agent 所有工具调用均在人工授权边界内运行。\n\n### 业务场景与交互流程\n- 用户可在 Agent 抽屉底部「能力 X/8」就地弹窗或「设置 · 模型与能力」页面逐项启停 8 项能力（界面导航、配置补丁、VPS 只读体检、日志检索、流程草稿编排、流程调度执行、SSH 命令执行、SFTP 文件传输）。\n- 调整自主级别（安全确认 / 低风险热预览）或修改任意能力开关时，界面明确标注风险等级与当前已开启数量，生效后立即同步工具可用范围。\n\n### 核心设计机制\n- 能力总线在 Go 侧统一裁决四级风险策略：只读工具自动放行、低风险 UI/主题参数支持热预览、中风险草稿生成走保存/撤销横幅、高风险写操作（远端 SSH/SFTP 执行、多机调度、安全敏感配置）强制生成带一次性令牌的 HITL 审批卡。\n- 工具注册表随 8 项能力开关实时动态裁剪；能力开关本身与自主级别归为高风险受保护配置，禁止 Agent 自行越权修改。\n\n### 确定性验收规则与异常边界\n1. 关闭任意能力后，Agent 工具列表即时剔除对应工具，若模型强行发起调用则由能力总线直接拒绝并记录审计日志。\n2. Agent 尝试通过配置补丁开启已关闭能力或修改自主级别时，必须被高风险门控拦截并弹出人工 Diff 确认，未批准前磁盘配置零变化。",
       "deps": [
         "F_SETTINGS_SCHEMA"
       ],
       "plan": "active",
-      "verify_cmd": "go test ./internal/agent/... ./internal/config/... ./internal/app/...",
-      "feat_hash": "972a580c1e6e2e95",
+      "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
+      "feat_hash": "2b97f598b6e7635e",
       "created_at": "2026-11-27T20:53:25.326Z",
-      "updated_at": "2026-11-27T23:38:00.550Z"
+      "updated_at": "2026-11-29T13:46:46.618Z"
     },
     {
       "id": "F_AGENT_PROVIDERS",
       "parent_id": "M_AGENT",
       "title": "本地 Magpie 自动探测、models.dev 同步与主备降级路由",
-      "rule": "启动优先探测本地 Magpie，接入 models.dev 目录同步与自定义兼容端点并支持故障转移。\n\n- **设计思路**：内置离线目录缓存并支持 1 键在线同步，API Key 严格经 Vault 句柄引用，分场景绑定主对话与低成本巡检模型。\n- **验收规则**：\n  1. 基于本地模拟 HTTP 端点验证 Magpie 探测、models.dev 同步与主备故障自动降级\n  2. 新增或修改远程 Provider 端点触发 HITL 确认",
+      "rule": "启动时优先探测本地 Magpie 服务，支持接入 models.dev 模型目录与 OpenAI/Anthropic 兼容端点，并按优先级自动故障降级路由。\n\n### 业务场景与交互流程\n- 应用启动或用户点击「重新探测」时，自动检测本机 Magpie 可用状态并拉取其已加载模型列表；在「设置 · 模型与能力」可一键在线同步 models.dev 目录、启用或配置远端模型提供商，并分别指定主对话模型、备用降级模型与低成本后台巡检模型。\n- Agent 抽屉底部模型选择器实时反映渠道在线与凭据就绪状态，未配置密钥的远端渠道明确标记「待配置」并引导前往配置。\n\n### 核心设计机制\n- 离线内置精选模型目录快照并支持在线增量同步，所有远程 Provider API Key 严格以 `vault://` 句柄存储并在请求发出前于 Go 侧即时解密，绝不回传前端或落盘明文。\n- 路由执行器按 `primary → fallback` 链式重试，针对 Anthropic 兼容协议自动合并连续同角色消息以符合协议规范，并对流式连接提供超时与中止信号透传。\n\n### 确定性验收规则与异常边界\n1. 对接本地模拟 HTTP 端点时，可稳定验证 Magpie 自动发现、models.dev 目录刷新以及主端点返回错误后自动切换至备用端点完成答复。\n2. 新增、变更或删除远程模型端点属于高风险配置变更，须经 HITL 确认后落盘；离线且无密钥时不可伪造在线状态或覆盖当前有效模型选择。",
       "deps": [
         "F_SETTINGS_SCHEMA",
         "F_VAULT_STORE"
       ],
       "plan": "active",
-      "verify_cmd": "go test ./internal/agent/... ./internal/testfixtures/agenthttp/... ./internal/config/... ./internal/app/...",
-      "feat_hash": "516b01cf99b273af",
+      "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
+      "feat_hash": "25ebf8b5793e604d",
       "created_at": "2026-11-27T20:53:25.326Z",
-      "updated_at": "2026-11-27T23:38:00.547Z"
+      "updated_at": "2026-11-29T13:46:46.619Z"
     },
     {
       "id": "F_AGENT_SESSIONS",
       "parent_id": "M_AGENT",
       "title": "四类自动来源会话管理与上下文分叉压缩",
-      "rule": "按手动对话、定时日志报告、异常自动诊断、多机批量操作自动归类会话，支持检索、置顶、重命名、归档、导出与分叉。\n\n- **设计思路**：后台 Cron 报告独立写入定时报告分类避免污染手动会话，每条会话保留关联主机与流程节点回跳锚点。\n- **验收规则**：\n  1. 支持全文检索、Markdown/JSON 导出、任意消息分叉与上下文压缩\n  2. 四类自动来源会话隔离存储且可从历史记录回跳原上下文",
+      "rule": "按手动对话、定时日志报告、异常自动诊断与多机批量操作自动归类持久化会话，支持全文检索、置顶、重命名、归档、导出、消息分叉与上下文压缩。\n\n### 业务场景与交互流程\n- 用户在 Agent 抽屉顶栏一键切换「会话历史」视图，可按四类来源页签与关键字实时筛选历史记录，支持查看已归档会话并一键恢复。\n- 每条会话保留来源主机、流程或节点回跳锚点，支持导出为 Markdown/JSON，或在任意历史消息节点创建分叉对话继续排查，未读定时巡检报告同步在导航导轨给出微点提醒。\n\n### 核心设计机制\n- 后台 Cron 定时巡检与流程异常诊断生成的会话独立写入对应来源分类，彻底隔离手动对话上下文，防止后台任务流污染当前前台聊天窗口。\n- 消息体与结构化分片（文本、推理、工具轨迹、审批矩阵）按会话完整持久化，支持长对话历史摘要压缩与二次确认安全删除，避免误触清空排查记录。\n\n### 确定性验收规则与异常边界\n1. 四类来源会话严格按分类隔离检索，支持置顶、重命名、归档/取消归档、全文搜索、Markdown/JSON 导出与任意消息分叉。\n2. 后台写入新定时报告时，未处于该会话的前台空闲抽屉不得被错误劫持绑定到后台流，且可从历史记录准确回跳原主机或流程上下文。",
       "deps": [
         "F_AGENT_PROVIDERS"
       ],
       "plan": "active",
-      "verify_cmd": "go test ./internal/agent/... ./internal/store/... ./internal/app/...",
-      "feat_hash": "46513e4bb6450de5",
+      "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
+      "feat_hash": "a961b944343e7127",
       "created_at": "2026-11-27T20:53:25.326Z",
-      "updated_at": "2026-11-27T23:38:00.550Z"
+      "updated_at": "2026-11-29T13:46:46.619Z"
     },
     {
       "id": "F_HOST_SFTP_LOGS",
       "parent_id": "M_WORKBENCH",
       "title": "真实 SFTP 文件管理、在线编辑 .bak 备份与单机流程日志",
-      "rule": "提供远端目录浏览、上传下载、在线文本编辑（保存前自动 .bak 备份）及单机流程日志页签。\n\n- **设计思路**：所有远端文件读写均使用真实 SFTP 会话，写入配置文件前提供备份确认并支持一键挂载路径给 Agent。\n- **验收规则**：\n  1. 对接本地测试 SFTP 服务端完成浏览、上传、下载与 .bak 备份写入验证\n  2. 单机流程与日志页签按主机过滤历史运行与熔断报告",
+      "rule": "提供基于真实 SFTP 协议的远端目录浏览、文件上传下载与带 `.bak` 自动备份保护的在线配置编辑，并配套单机维度的流程运行与熔断日志视图。\n\n### 业务场景与交互流程\n- 在单机「SFTP 文件」页签可逐级浏览远端目录、查看权限与大小、上传本地文件或下载远端文件；点击文本配置文件可在右侧等宽编辑器预览与修改，保存前默认自动生成 `.bak` 备份文件，亦支持一键将该文件路径挂载至 Agent 上下文。\n- 在单机「流程与日志」页签可集中查看针对该主机的历史工作流执行记录、硬熔断验货报告与脱敏操作日志，并支持一键跳转至工作流回放检查器查看当时每个步骤的输入输出。\n\n### 核心设计机制\n- 全部远端目录列表与文件读写经由真实 SFTP 子系统执行，内置二进制文件检测与超大文件保护阈值防止编辑器卡死；保存修改前优先落盘 `.bak` 备份并记录写操作计数（同步刷新主机零写入状态）。\n- 单机流程记录与操作日志按 `hostId` 索引隔离查询，全部日志片段经脱敏过滤器处理后展示。\n\n### 确定性验收规则与异常边界\n1. 对接本地测试 SFTP 服务端完整验证目录列举、上传下载、在线编辑保存前自动生成 `.bak` 备份，以及二进制/只读文件的安全拦截提示。\n2. 单机「流程与日志」仅展示所属主机的运行与日志条目，点击历史运行记录可精准跳转对应工作流回放详情。",
       "deps": [
         "F_HOST_TREE_IMPORT"
       ],
       "plan": "active",
-      "verify_cmd": "go test ./internal/ssh/... ./internal/store/... ./internal/testfixtures/sshserver/...",
-      "feat_hash": "d306d3f1cf8195ef",
+      "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
+      "feat_hash": "511d26b06be0b29f",
       "created_at": "2026-11-27T20:53:25.326Z",
-      "updated_at": "2026-11-27T22:31:43.483Z"
+      "updated_at": "2026-11-29T13:46:46.626Z"
     },
     {
       "id": "F_AGENT_DRAWER_HITL",
       "parent_id": "M_AGENT",
       "title": "376px 现代 Agent 抽屉、只读轨迹与单/多机 HITL 审批卡",
-      "rule": "实现 40px 单行顶栏抽屉、@ 上下文胶囊、可折叠只读轨迹、3px 色条 HITL Diff/进度矩阵卡与三层输入区。\n\n- **设计思路**：流式消息协议采用可扩展分片抽象（文本、推理、工具调用、工具结果、审批请求与结构化数据分片），在 Go 侧保留零信任执行与 Vault 解密边界。\n- **验收规则**：\n  1. 基于本地模拟 LLM 端点验证流式输出、轨迹折叠及拒绝/批准 HITL 闭环\n  2. 多机审批通过后实时渲染各主机状态与单台重试操作",
+      "rule": "实现快捷键 `Ctrl/Cmd+J` 唤起的 376px 全局 Agent 抽屉，整合上下文胶囊、可折叠只读工具轨迹、3px 色条内联 HITL 审批/多机进度矩阵卡与三层输入区。\n\n### 业务场景与交互流程\n- 在主机工作台、工作流画布或设置页任意位置均可按 `Ctrl/Cmd+J` 展开/收起抽屉，保留当前主区操作不中断；支持从终端划选报错行、SFTP 路径、底部日志或批量选中的主机一键带上下文送诊。\n- 当 Agent 触发高风险写操作时，对话流内联呈现带风险色条、可编辑待执行命令/Diff 与单机/多机执行策略（并行/串行/金丝雀）的 HITL 审批卡，批准后实时展示每台主机的执行进度与失败单台重试按钮。\n\n### 核心设计机制\n- 流式传输采用结构化分片抽象（文本、推理、工具调用、工具结果、审批请求与进度数据分片），在 Go 后端严守零信任执行与 Vault 解密边界。\n- 审批状态、多机矩阵结果与计算进度徽章同步落库，确保页面重载或切换会话后进度与审计记录不丢失；所有代码、命令、Diff 与 JSON 参数严格执行纯 ASCII 等宽渲染与凭据脱敏。\n\n### 确定性验收规则与异常边界\n1. 对接本地模拟 LLM 端点完整验证流式响应、只读工具轨迹展开/折叠、审批拒绝终止与审批编辑命令后执行闭环。\n2. 多机审批执行中及重载会话后均准确展示各主机通过/失败状态与总进度（如 `parallel (3/3)`），单台失败支持就地重试且审批提交中禁用重复点击。",
       "deps": [
         "F_AGENT_CAPABILITIES",
         "F_AGENT_SESSIONS",
         "F_SHELL_FRAME"
       ],
       "plan": "active",
-      "verify_cmd": "go test ./internal/agent/... ./internal/testfixtures/agenthttp/... ./internal/app/... && npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
-      "feat_hash": "6f36bdfb1ce1eb6c",
+      "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
+      "feat_hash": "31c59f4f9ef99bae",
       "created_at": "2026-11-27T20:53:25.327Z",
-      "updated_at": "2026-11-27T23:38:00.551Z"
+      "updated_at": "2026-11-29T13:46:46.620Z"
     },
     {
       "id": "F_AGENT_VERCEL_SDK",
       "parent_id": "M_AGENT",
       "title": "Vercel ui-sdk 权限受控前端 UI 操控桥接（后续规划）",
-      "rule": "在 v1 结构化分片与 UI 基础封装层之上，后续局部渐进混用 Vercel ui-sdk（@ui-sdk/react + @ui-sdk/core + createAgent/allow + WebMCP）实现权限受控的 UI 操控与测试桥接。\n\n- **设计思路**：v1 严格采用路线 A（保持 Coss UI @base-ui/react 不动，业务页面禁止直接导入其内部细节，统一通过 UI 基础封装层并补充语义化 aria-label），零信任 Vault 解密与远端执行控制权始终留在 Go 侧。后续在高价值局部场景渐进接入：\n  (a) **填表不代提的 HITL 协同**：商家邮件解析自动填写入库弹窗、流程节点检查器参数代填，通过 allow 白名单仅放行 setValue，严禁自动触发提交按钮；\n  (b) **实时 UI 上下文感知**：Agent 经只读 snapshot() 读取当前筛选条件与未保存草稿，严格排除密码输入框与 vault:// 凭据区；\n  (c) **低风险外观/终端热预览调参**：仅将 appearance.* 与 terminal.* 控件放行给 createAgent({ allow }) 实时预览，高风险安全开关在 allow 层硬拒绝；\n  (d) **复杂桌面交互原语增强**：VPS/SFTP 树（Tree + createTypeahead + createSelection）、⌘K 命令面板（Command + createRovingFocus）、多机顺序与节点参数拖拽重排（createReorder）；\n  (e) **语义化 UI 回归测试**：基于 WebMCP registerTools 替代脆弱 DOM 选择器做稳定交互断言。\n- **验收规则**：\n  1. createAgent / allow / snapshot() 严格遵守能力开关与零信任边界，高风险开关与凭据区在白名单层硬拒绝\n  2. 局部混用 @ui-sdk/react 与原语增强时共用 .spec/tokens.css 语义变量并通过多视口检查",
+      "rule": "在 v1 结构化分片与 Route A UI 薄封装层之上，后续阶段局部渐进引入 Vercel ui-sdk（`@ui-sdk/react` + `createAgent/allow` + WebMCP）实现权限受控的界面感知与代填协同。\n\n### 业务场景与交互流程\n- 聚焦五类高价值局部场景：填表不代提的 HITL 协同（邮件解析代填主机表单、节点检查器参数代填）、只读实时界面上下文感知、低风险外观/终端热预览调参、复杂桌面键盘/拖拽原语增强以及基于 WebMCP 的语义化 UI 回归测试。\n- 所有代填操作仅填充草稿字段并交由用户人工复核提交，严禁自动触发高风险提交按钮。\n\n### 核心设计机制\n- v1 严格遵循路线 A 底座边界（保持 Coss UI `@base-ui/react` 与统一薄封装层并完善 `aria-label`），零信任 Vault 解密与远端 SSH/SFTP 执行控制权永久留在 Go 后端。\n- 后续接入 `createAgent({ allow })` 与只读 `snapshot()` 时，白名单层硬性放行低风险外观/表单值设置，硬性排除密码输入、Vault 凭据区与高风险安全开关。\n\n### 确定性验收规则与异常边界\n1. `createAgent`、`allow` 与 `snapshot()` 严格服从 8 项能力开关与零信任边界，越权操控高风险开关或读取敏感输入区在白名单层硬拒绝。\n2. 局部混用新原语时完全复用 `.spec/tokens.css` 语义变量并通过 `1280x800 / 720x800 / 390x844` 多视口无溢出校验。",
       "deps": [
         "F_AGENT_DRAWER_HITL"
       ],
       "plan": "later",
       "verify_cmd": "npm --prefix frontend run typecheck && npm --prefix frontend test",
-      "feat_hash": "2db853ccebdad477",
+      "feat_hash": "4b32c7844849743a",
       "created_at": "2026-11-27T20:53:25.327Z",
-      "updated_at": "2026-11-27T23:38:00.551Z"
+      "updated_at": "2026-11-29T13:46:46.621Z"
     },
     {
       "id": "F_WF_HUB_CRON",
       "parent_id": "M_WORKFLOW",
       "title": "流程中心、Cron 定时调度与 5 套官方模板",
-      "rule": "管理本地 JSON 持久化流程、Cron 定时触发器与 5 套可克隆定制的官方运维模板，并集成内置运维技能规范。\n\n- **设计思路**：支持模板克隆派生、禁用/启用 Cron 调度及从流程中心一键唤醒 Agent 生成流程草稿。\n- **验收规则**：\n  1. 5 套官方模板可完整克隆编辑且持久化至本地存储\n  2. Cron 定时巡检在无异常时经规则预过滤 0 Token 静默结束",
+      "rule": "提供「我的流程」与「5 套官方模板中心」双区管理界面，支持本地持久化流程、模板一键克隆定制、Cron 定时巡检调度及一键唤醒 Agent 生成流程草稿。\n\n### 业务场景与交互流程\n- 进入「流程与模板」中心后，顶部展示用户已保存流程卡片（含启用/停用 Cron 开关、最近运行状态、直达编排与回放入口），下方展示 5 套开箱即用的官方运维模板（如新机零写入验货开荒、定时巡检体检、安全加固与协议栈部署等）与 6 大类积木总览。\n- 点击任意官方模板即可一键克隆派生为可自由编辑的本地流程，亦可从中心顶栏直接唤起 Agent 用自然语言生成流程热预览草稿。\n\n### 核心设计机制\n- 所有本地流程定义与运行历史持久化存储于本地 SQLite，Cron 调度器按表达式自动触发后台巡检任务并在左导轨展开态实时呈现活跃后台 Cron 会话。\n- 定时巡检内置确定性规则预过滤：当所有指标均正常时零 Token 静默完成并记录摘要，仅在触发告警阈值时才交由低成本巡检模型分析写入定时报告分类。\n\n### 确定性验收规则与异常边界\n1. 全部 5 套官方模板均可一键克隆为独立本地流程、修改保存并跨重启完整持久化。\n2. 启用 Cron 定时调度后能按期触发执行；规则预过滤判定无异常时消耗 `0` Token 静默结案。",
       "deps": [
         "F_HOST_TREE_IMPORT"
       ],
       "plan": "active",
-      "verify_cmd": "go test ./internal/workflow/... ./internal/app/... ./internal/store/... ./internal/testfixtures/sshserver/... ./internal/testfixtures/agenthttp/...",
-      "feat_hash": "9ff411728aa61c7f",
+      "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
+      "feat_hash": "e635259db580911f",
       "created_at": "2026-11-27T20:53:25.327Z",
-      "updated_at": "2026-11-28T01:45:14.249Z"
+      "updated_at": "2026-11-29T13:46:46.624Z"
     },
     {
       "id": "F_WF_BLOCKS_27",
       "parent_id": "M_WORKFLOW",
       "title": "6 大类 27 项原子积木库（含 5 项子变体合并展示）",
-      "rule": "在 6 大类 22 核心步骤抽屉中通过 5 项子变体合并完整实现 PRD 全部 27 项真实运维与协议原子积木。\n\n- **设计思路**：覆盖触发器、目标调度、只读体检、逻辑熔断、SSH/SFTP/初始化/探针/协议栈写动作及 AI 节点，全部对接真实协议执行器而非桩数据。\n- **验收规则**：\n  1. 全部 27 项积木均可通过单测与本地测试 SSH/SFTP 服务端集成验收\n  2. 只读体检类积木执行后对目标主机磁盘零写入",
+      "rule": "在 6 大类 22 个核心步骤抽屉中通过 5 项子变体合并完整交付全部 27 项真实运维与协议原子积木，杜绝假数据与桩实现。\n\n### 业务场景与交互流程\n- 在流程画布点击「+ 添加步骤」展开 236px 分类积木抽屉，按「触发器 / 目标调度 / 只读体检 / 逻辑熔断 / 远端写动作 / AI 协作」6 大语义色分类浏览、搜索并拖放/点击插入任意原子积木，选中带子变体的积木后在检查器内按模式切换具体子能力。\n- 每个积木在画布节点卡片上清晰呈现类型色条、关键参数摘要与端口出口（通过 / 失败 / 异常）。\n\n### 核心设计机制\n- 覆盖手工/Cron 触发、多机目标选择与策略路由、系统硬件/网络/解锁/欺诈分只读体检、红线条件门控与硬熔断、真实 SSH/SFTP/系统初始化/探针/协议栈部署写动作及 AI 诊断/修复审批节点。\n- 全部积木执行器在 Go 侧对接真实协议与系统接口，只读体检类积木严格保证对远端主机零磁盘写入；写动作统一记录变更审计并支持回滚锚点。\n\n### 确定性验收规则与异常边界\n1. 6 大类全部 27 项积木均具备完整元数据、参数校验与对接本地测试 SSH/SFTP/LLM 服务端的真实执行单测。\n2. 单独或组合执行只读体检类积木后，目标主机磁盘写入计数严格保持为 `0`。",
       "deps": [
         "F_HOST_SFTP_LOGS",
         "F_HOST_SSH_PTY",
         "F_WF_CANVAS_INSPECTOR"
       ],
       "plan": "active",
-      "verify_cmd": "go test ./internal/workflow/... ./internal/app/... ./internal/store/... ./internal/testfixtures/sshserver/... ./internal/testfixtures/agenthttp/...",
-      "feat_hash": "1af73c5fec748639",
+      "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
+      "feat_hash": "fbfa060c13590256",
       "created_at": "2026-11-27T20:53:25.328Z",
-      "updated_at": "2026-11-28T01:45:14.254Z"
+      "updated_at": "2026-11-29T13:46:46.628Z"
     },
     {
       "id": "F_WF_CANVAS_INSPECTOR",
       "parent_id": "M_WORKFLOW",
       "title": "n8n 可视化画布、Agent 热预览横幅与双态检查器",
-      "rule": "提供三段式紧凑节点卡片（含 Pass/Fail/Error 端口）、Agent 草稿热预览保存/撤销横幅及编排/回放双态检查器。\n\n- **设计思路**：编排态支持参数表单与上游表达式；回放态按主机切换查看输入数据、结构化 JSON 输出与 Vault 脱敏终端日志。\n- **验收规则**：\n  1. 节点连线与参数校验可阻断非法环路或缺失表达式\n  2. 回放检查器日志中无明文凭据，多主机切换展示准确",
+      "rule": "提供三段式紧凑节点画布（含通过/失败/异常端口与曲线连线）、Agent 草稿热预览保存/撤销横幅及「编排 / 回放」双态右侧检查器。\n\n### 业务场景与交互流程\n- 编排态下用户可点击节点在右侧检查器配置参数表单、引用上游表达式、增删端口连线并即时获得 DAG 合法性提示；当 Agent 生成或修改流程草稿时，画布顶部弹出热预览横幅允许用户直观检视后再决定「保存生效」或「撤销丢弃」。\n- 切换至回放态（或从主机页历史记录跳入）后，可在顶部按目标主机切换查看该次运行中每个节点的执行状态徽章、输入上下文、结构化 JSON 输出与脱敏终端日志。\n\n### 核心设计机制\n- DAG 静态校验器在保存与运行前阻断有向环路、悬空非法边与缺失必填表达式；编排与回放状态严格隔离，防止历史回放徽章残留污染当前编排草稿。\n- 跨路由接收 `workflow:draft_preview` 事件时支持自动跳转至画布加载热预览，并在离开或撤销时彻底清理瞬态草稿。\n\n### 确定性验收规则与异常边界\n1. 构造闭环连线或缺失必填上游表达式时，校验器明确标红报错并阻止执行。\n2. 回放检查器在多主机间切换时节点状态与日志准确对应，且输出内容严格不含明文凭据，空运行历史或删除当前流程时零崩溃。",
       "deps": [
         "F_SHELL_FRAME",
         "F_WF_HUB_CRON"
       ],
       "plan": "active",
-      "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
-      "feat_hash": "b7a92abf90b62aef",
+      "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
+      "feat_hash": "8093c61859e41648",
       "created_at": "2026-11-27T20:53:25.328Z",
-      "updated_at": "2026-11-28T01:45:14.253Z"
+      "updated_at": "2026-11-29T13:46:46.624Z"
     },
     {
       "id": "F_UPDATER_POLICY",
       "parent_id": "M_UPDATER",
       "title": "定时更新清单检查、notify-only 策略与双通道管理",
-      "rule": "按 updater.checkInterval 定时拉取版本清单，默认严格 notify-only 不静默下载，支持 stable/beta 与跳过版本。\n\n- **设计思路**：发现新版本仅在设置齿轮展示静默微点提示，仅当用户显式开启 auto-download（受 HITL 保护）时才后台预下载。\n- **验收规则**：\n  1. 默认 notify-only 策略下检测到新版本不发起安装包下载请求\n  2. 支持跳过版本与退出软件时安装策略持久化",
+      "rule": "按配置的检查周期定时拉取发布清单，默认严格执行 `notify-only` 策略仅静默提示绝不偷跑下载，支持 `stable/beta` 双通道切换、跳过指定版本与退出时安装设置。\n\n### 业务场景与交互流程\n- 应用按用户设定的频率（每日/每周/手动）检查新版本清单，发现更高版本且未被跳过时，仅在左导轨底部设置齿轮亮起柔和微点提醒，不在使用中弹出打断式弹窗。\n- 用户在「设置 · 通用与自动更新」可查看更新日志、切换稳定/测试通道、点击「跳过此版本」忽略当前版本，或选择「下载并验证」「改为退出时安装」。\n\n### 核心设计机制\n- 更新策略字段统一收纳于 `settings.json`，其中 `downloadPolicy` 默认锁定 `notify-only`；将策略改为自动预下载或切换 `beta` 通道属于高风险变更，须通过 HITL 审批方可持久化。\n- 清单检查与版本比较在后台非阻塞运行，网络不可达或清单返回异常状态码时仅记录轻量系统日志并保持当前稳定状态，绝不阻塞主界面启动。\n\n### 确定性验收规则与异常边界\n1. 默认 `notify-only` 策略下对接本地模拟发布服务检测到新版本时，界面呈现更新可用提示与导轨微点，且服务端收到的安装包下载请求数为 `0`。\n2. 点击跳过版本或开启退出时安装后策略准确持久化，下次检查不再重复提醒已跳过版本。",
       "deps": [
         "F_I18N_ENGINE",
         "F_SETTINGS_SCHEMA"
       ],
       "plan": "active",
-      "verify_cmd": "go test ./internal/updater/... ./internal/testfixtures/releaseserver/... ./internal/config/... ./internal/app/... && npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
-      "feat_hash": "d711337c57f30e8b",
+      "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
+      "feat_hash": "76faeb8c4410f294",
       "created_at": "2026-11-27T20:53:25.329Z",
-      "updated_at": "2026-11-28T04:54:26.415Z"
+      "updated_at": "2026-11-29T13:46:46.627Z"
     },
     {
       "id": "F_UPDATER_VERIFY_GUARD",
       "parent_id": "M_UPDATER",
       "title": "代理镜像下载、SHA-256 + Ed25519 验签与防误杀重启保护",
-      "rule": "支持系统代理与自定义镜像源断点续传、强制 SHA-256 与 Ed25519 验签拒载、升级前快照及活跃会话防误杀重启保护。\n\n- **设计思路**：篡改哈希或签名立即丢弃安装包并记录告警；重启前巡检活跃 SSH、SFTP、运行中流程与挂起 HITL，默认等待任务完成。\n- **验收规则**：\n  1. 本地模拟发布服务端篡改哈希或签名时强制拒载并保留原版本\n  2. 存在活跃 SSH/SFTP/流程/挂起 HITL 时拦截立即重启并提供安全选项",
+      "rule": "支持系统代理与自定义镜像源 Range 断点续传下载、强制 SHA-256 与 Ed25519 双重验签拒载、升级前配置/库快照回滚，以及活跃运维会话防误杀重启保护。\n\n### 业务场景与交互流程\n- 用户手动触发下载（或经审批开启自动预下载）后，可实时观察下载进度并支持断网恢复续传；验签通过进入暂存就绪态，点击「重启并更新」前自动巡检活跃 SSH 终端、SFTP 传输、运行中流程与挂起 HITL 审批。\n- 若检测到任意活跃任务，自动弹出防误杀保护弹窗提供三选一安全方案：「等待任务自动完成」「改为退出软件时安装」或「强制创建快照后立即重启」，并在设置页支持查看与一键回滚历史备份快照。\n\n### 核心设计机制\n- 暂存安装包必须同时通过 SHA-256 摘要比对与 Ed25519 公钥签名验证，任意一项不匹配立即删除暂存文件、记录高优安全告警并禁止进入可安装态。\n- 重启交接前自动对 `settings.json` 与 SQLite 状态库生成带校验和的一致性备份快照；应用退出与托盘退出同样接入统一的活跃任务守卫。\n\n### 确定性验收规则与异常边界\n1. 本地模拟发布服务下发被篡改哈希或伪造签名的安装包时，强制拒载、清空暂存包并完整保留原版本。\n2. 存在活跃 SSH/SFTP/运行中流程或挂起 HITL 审批时，立即重启请求必须被拦截并展示阻断计数与三选一安全策略；快照创建与回滚均验证通过且正式构建无误。",
       "deps": [
         "F_SHELL_FRAME",
         "F_UPDATER_POLICY"
       ],
       "plan": "active",
-      "verify_cmd": "go test ./internal/updater/... ./internal/testfixtures/releaseserver/... ./internal/app/... ./cmd/... && wails3 task build",
-      "feat_hash": "5c32128ee841264b",
+      "verify_cmd": "go test ./internal/updater/... ./internal/testfixtures/releaseserver/... ./internal/app/... ./cmd/... && go build -tags production -o bin/routehelm-verify.tmp ./cmd/routehelm && node -e \"require('fs').rmSync('bin/routehelm-verify.tmp',{force:true})\"",
+      "feat_hash": "2cb6bfadd56df4cb",
       "created_at": "2026-11-27T20:53:25.329Z",
-      "updated_at": "2026-11-28T04:54:26.419Z"
+      "updated_at": "2026-11-29T13:46:46.627Z"
     },
     {
       "id": "F_WF_MULTIHOST_RESCUE",
       "parent_id": "M_WORKFLOW",
       "title": "并行/串行/金丝雀多机调度、硬熔断与异常自愈闭环",
-      "rule": "支持并行、串行与金丝雀先试 1 台多机执行引擎，集成硬熔断零写入终止及异常出口联动 Agent HITL 断点续跑。\n\n- **设计思路**：支持单台报错即停与继续其余策略，协议部署失败时自动回滚 .prev 快照或路由至 Agent 异常修复审批节点。\n- **验收规则**：\n  1. 金丝雀首台失败且策略为报错即停时，其余主机零执行并输出单机重试入口\n  2. 硬熔断触发后立即终止写入动作并生成双语退款证据",
+      "rule": "实现支持并行、串行与金丝雀（先试 1 台）的多机流程执行引擎，内置红线硬熔断零写入终止、部署失败 `.prev` 自动回滚以及异常出口联动 Agent HITL 断点续跑救援。\n\n### 业务场景与交互流程\n- 运行多机工作流时可灵活选择「金丝雀先试 1 台」「并行」或「串行」模式，以及「单台报错即停」或「继续其余主机」失败策略；运行面板与回放检查器实时呈现各主机步进状态，失败单机提供就地重试入口。\n- 当验货门控命中高欺诈分或高丢包红线时立即硬熔断并零写入终止后续安装动作，同时生成双语退款取证；若远端写动作意外失败，自动经异常出口挂起并路由至 Agent 生成修复审批卡，人工批准后从断点继续执行。\n\n### 核心设计机制\n- 调度器按策略编排主机批次与上下文隔离状态机，金丝雀首台未通过且策略为报错即停时严格阻断其余主机调度。\n- 写动作执行前保留 `.prev` 配置快照，当端到端连通性验收失败或人工拒绝救援时自动回滚恢复服务可用性，完整状态流转持久化供事后审计回放。\n\n### 确定性验收规则与异常边界\n1. 金丝雀模式下首台主机执行失败且策略为 `stop_on_error` 时，其余主机执行次数严格为 `0`，并准确产出失败单台重试入口。\n2. 红线硬熔断触发后立即阻断所有下游写入步骤、保持主机零写入状态并产出退款证据；异常出口经人工批准修复后可正确从断点续跑完成。",
       "deps": [
         "F_AGENT_DRAWER_HITL",
         "F_WF_BLOCKS_27"
       ],
       "plan": "active",
-      "verify_cmd": "go test ./internal/workflow/... ./internal/app/... ./internal/store/... ./internal/testfixtures/sshserver/... ./internal/testfixtures/agenthttp/...",
-      "feat_hash": "aeb39a4b607cc6cb",
+      "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
+      "feat_hash": "2bb2464e253ee039",
       "created_at": "2026-11-27T20:53:25.329Z",
-      "updated_at": "2026-11-28T01:45:14.254Z"
+      "updated_at": "2026-11-29T13:46:46.629Z"
     },
     {
       "id": "F_VISUAL_AUDIT_PIPELINE",
       "parent_id": "M_SHELL",
       "title": "自动化多屏视觉巡检脚本与回归流水线",
-      "rule": "提供仓库内可复用的自动化视觉巡检脚本，启动隔离态桌面后端并抓取浅/暗双主题核心界面截图与 DOM 几何指标。\n\n- **设计思路**：复用本地 Playwright Chromium 与隔离临时 ROUTEHELM_HOME，自动灌入真实感多主机、Agent 对话与工作流画布夹具，输出全套截图与 100vh 锁栏/溢出/重叠/截断 JSON 报告，支持 UI/UX 巡检 Agent 多轮闭环对比 Figma v2。\n- **验收规则**：\n  1. 运行脚本零人工干预自动启动并优雅关闭隔离服务，不触碰用户 data/ 目录\n  2. 输出全套浅/暗关键屏截图及零溢出、零元素碰撞、底部日志条可见的结构化验收报告",
+      "rule": "提供仓库内可复用的自动化多屏视觉与几何巡检流水线，自动拉起隔离态桌面后端并抓取浅/暗双主题全部核心界面截图与结构化健康报告。\n\n### 业务场景与交互流程\n- 研发或视觉评审代理在任意 UI/交互改动后运行单条巡检命令，无需手工点击或准备测试数据，即可在本地一次性产出 12 张 1280×800 浅/暗色核心页面截图（覆盖主机工作台、Agent 能力就地弹窗、模型选择器、`@` 提及补全、会话历史、Workflow 曲线画布、流程中心与外观/Agent 设置页）。\n- 巡检结果同时输出结构化 JSON 几何体检报告，供后续独立视觉评审代理与 Figma v2 基准逐屏比对迭代。\n\n### 核心设计机制\n- 脚本自动创建隔离临时运行主目录（绝不触碰用户工作区 `data/` 或 `~/.routehelm`），内置临时本地 Mock Magpie SSE 服务并灌入多主机、多分支工作流与富 Markdown/工具轨迹会话夹具，执行完毕自动清理全部子进程与临时目录。\n- 内置 6 类硬性 DOM 几何与语义断言：桌面 `100vh` 视口锁栏、底部日志条与 Agent 输入卡视口内完整可见、零横向溢出、零下拉控件碰撞、零 `.mono` 等宽区 CJK 混排以及点击能力按钮原地保留主工作台。\n\n### 确定性验收规则与异常边界\n1. 执行巡检命令全自动完成启动、灌数、12 屏抓图、断言与优雅退出，退出码为 `0` 且不污染工作区或用户真实配置目录。\n2. 任一界面出现横向溢出、控件碰撞、底部栏出视口或等宽区中文混排时，报告明确记录违规界面与坐标明细并以非零退出码阻断验收。",
       "deps": [
         "F_SHELL_FRAME"
       ],
       "plan": "active",
       "verify_cmd": "node scripts/visual-audit.mjs --verify",
-      "feat_hash": "ad688b4437a77b09",
+      "feat_hash": "c53b976f46436139",
       "created_at": "2026-11-29T08:55:21.335Z",
-      "updated_at": "2026-11-29T08:55:21.335Z"
+      "updated_at": "2026-11-29T13:46:46.623Z"
     },
     {
       "id": "F_UI_POLISH_V2",
       "parent_id": "M_SHELL",
       "title": "90+ 高保真桌面 UI 精修与 n8n 曲线画布升级",
-      "rule": "对齐 Figma v2 视觉精细度，修复桌面 100vh 锁栏、Windows 中文排版、控件挤压、过度边框噪音与工作流 SVG 曲线连线画布。\n\n- **设计思路**：桌面端（>1024px）锁定 100vh 分栏独立滚动使顶栏/底部日志条与 Agent 输入框常驻可见；优化 Windows CJK 字体回退与字重层级（正文 400、去粗重感）；收敛硬边框改用轻盈表面层次与柔和无框胶囊；修复 AppearanceTab 三下拉框碰撞与 HostOverviewTab 解锁矩阵间距，丰富 VPS 树分组与角色/延迟副标题；为 WorkflowCanvas 增加 SVG 贝塞尔连线、分支标签与底部悬浮工具条，且严格遵守路线 A UI 薄封装边界。\n- **验收规则**：\n  1. 1280x800 桌面视口下浅/暗双主题均锁定 100vh、底部日志条与 Agent 输入卡完整可见且零控件挤压重叠\n  2. WorkflowCanvas 渲染带分支语义标签的 SVG 曲线连线与底部悬浮工具条，视觉巡检独立评分 >= 90/100",
+      "rule": "全面对齐 Figma v2 与 Linear 级桌面工艺质感：锁定 100vh 独立分栏滚动、精修 Windows 中文排版与轻盈表面层次、消除控件挤压，并将流程画布升级为分层 SVG 曲线连线与悬浮工具条。\n\n### 业务场景与交互流程\n- 桌面端打开任意主视图时，顶栏、底部 32px 实时日志条与 Agent 输入卡始终固定在视口内，仅内容区与消息流各自独立滚动；外观设置页下拉控件清晰带本地化中文选项与主题色板且零重叠；主机概览呈现整齐双列硬件表、双列解锁矩阵与绿色点缀零写入退款卡。\n- 流程画布直观展示节点间平滑贝塞尔曲线连线、跨行回绕路径、外右侧虚线琥珀色熔断分支与紫色异常出口，底部悬浮工具条集成了添加步骤、6 色节点图例与缩放适配按钮。\n\n### 核心设计机制\n- 桌面 `>1024px` 实施严格 `100vh` 锁栏与自定义细滚动条；优化 Windows 中文系统字体栈与克制字重（正文 400、柔和表面分层替代厚重硬边框），移除下拉控件硬编码最小宽度冲突并统一使用词级换行。\n- 流程画布采用确定性分层坐标布局引擎，计算端口到端口的三次贝塞尔 SVG 曲线与避障外弧，避免标签与连线碰撞；严格遵守 Route A 薄封装层边界与双主题语义令牌。\n\n### 确定性验收规则与异常边界\n1. 在 1280×800 浅/暗双主题下全部 12 个核心画面零布局违规、零水平溢出与零控件重叠，且独立视觉与交互评审均达到 `>= 90/100`（0 P0 / 0 P1）。\n2. 流程画布在包含多行回绕、熔断失败分支与异常出口的复杂模板下，曲线锚点、语义标签与底部悬浮工具条均无遮挡碰撞。",
       "deps": [
         "F_SHELL_FRAME",
         "F_WF_CANVAS_INSPECTOR"
       ],
       "plan": "active",
       "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
-      "feat_hash": "b18def3418720b5c",
+      "feat_hash": "b6d537dc253d8086",
       "created_at": "2026-11-29T08:55:39.355Z",
-      "updated_at": "2026-11-29T08:55:39.355Z"
+      "updated_at": "2026-11-29T13:46:46.625Z"
     },
     {
       "id": "F_AGENT_UX_REFINEMENT",
       "parent_id": "M_AGENT",
       "title": "Agent 交互体验全面打磨与能力就地弹窗",
-      "rule": "全面对齐日常现代 AI Agent 交互直觉：能力开关改为就地弹窗、支持 Markdown 渲染、IME 保护、@ 实时补全、分组模型选择与 HITL 执行后自动续跑总结。\n\n- **设计思路**：点击底部「能力 X/8」就地打开 AgentCapabilitiesModal 弹窗（不跳转设置页、保留高风险 HITL 确认保护，附次要设置外链）；助手消息接入安全 Markdown + 可复制代码块并移除 break-all；补齐 TTFT 思考态与自动滚底；修复 IME isComposing 回车误发、双加号与多行自增高；模型选择器按「可用 / 待配置」清晰分组且离线不假选 magpie-default；支持输入 @ 弹补全菜单及自动挂载当前聚焦主机胶囊；后端 ApproveHITL 执行完毕后自动续跑一轮 LLM 总结；精简历史视图单顶栏与卡片内安全导出/删除及空态快捷指令。\n- **验收规则**：\n  1. 点击「能力 X/8」弹出就地能力管理窗口且主工作区路由不发生跳转，高风险开关仍走 HITL 确认\n  2. Markdown/代码块正确渲染、中文 IME 回车不误发、输入 @ 弹候选、审批执行后 Agent 自动输出后续总结",
+      "rule": "全面对齐日常现代 AI Agent 交互直觉：能力开关升级为就地弹窗、助手回复支持安全 Markdown 渲染、补齐 IME 与 `@` 实时补全、分组模型选择及审批执行后自动续跑总结。\n\n### 业务场景与交互流程\n- 点击抽屉底部「能力 X/8」在当前页面原地弹出双列 8 项能力管理窗口，全部能力一次同屏可切换且不打断当前主机/终端或工作流上下文，底部保留跳转完整设置页的次级入口。\n- 输入区采用统一圆角卡片，支持中文输入法防误发、自适应多行增高、输入 `@` 实时过滤挂载主机/配置上下文（兼容中文后紧接 `@`）、自动挂载当前聚焦主机药丸以及空会话快捷指令建议；消息流支持零 XSS 安全 Markdown（标题、列表、表格、带语言标签与一键复制的代码块）、紧凑单行工具勾选项、思考态指示与智能滚底。\n\n### 核心设计机制\n- 能力就地弹窗对高风险开关继续复用统一 HITL 审批链路，并在弹出 Diff 审批框前自动收起能力弹窗避免多层模态遮挡。\n- 模型选择器自动同步实际探测到的可用模型，清晰区分「可用」与「待配置」分组，点击未配置渠道仅提示配置而不覆盖当前有效模型。\n- 后端在人工批准 HITL 并完成工具执行后自动续跑一轮 LLM 总结分析，内置超时安全收尾与用户中止时清理空白占位消息机制，杜绝界面永久卡在流式态。\n\n### 确定性验收规则与异常边界\n1. 点击「能力 X/8」在主机/工作流页原地弹出包含全部 8 项开关的双列弹窗且主工作区路由不发生跳转，触发高风险变更时有序转入 HITL Diff 确认。\n2. 助手消息正确渲染 Markdown 表格与可复制代码块且 `.mono` 零中文混排；中文 IME 组合回车不误发；输入 `检查@settings` 弹出候选并可回车挂载；HITL 批准执行完毕后自动输出后续分析总结，超时或中止均优雅收敛。",
       "deps": [
         "F_AGENT_CAPABILITIES",
         "F_AGENT_DRAWER_HITL",
@@ -581,10 +590,10 @@
         "F_AGENT_SESSIONS"
       ],
       "plan": "active",
-      "verify_cmd": "go test -race -count=1 ./internal/agent/... ./internal/app/... && npm --prefix frontend test",
-      "feat_hash": "f6a89d2c631383ee",
+      "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
+      "feat_hash": "eeecea827418c9df",
       "created_at": "2026-11-29T08:55:39.658Z",
-      "updated_at": "2026-11-29T08:55:39.658Z"
+      "updated_at": "2026-11-29T13:46:46.621Z"
     }
   ],
   "flows": [
@@ -796,15 +805,16 @@
       "scene": "Agent会话与HITL审批闭环",
       "from_state": "空闲会话",
       "to_state": "流式推理与只读排查",
-      "trigger_event": "选定主备模型并提交带@上下文的Prompt",
+      "trigger_event": "选定已就绪主备模型，通过实时@补全或聚焦主机胶囊提交Prompt（必要时先在就地能力弹窗调整授权）",
       "features": [
         "F_AGENT_DRAWER_HITL",
         "F_AGENT_PROVIDERS",
-        "F_AGENT_SESSIONS"
+        "F_AGENT_SESSIONS",
+        "F_AGENT_UX_REFINEMENT"
       ],
       "is_terminal": false,
       "created_at": "2026-11-27T23:38:00.552Z",
-      "updated_at": "2026-11-27T23:38:00.552Z"
+      "updated_at": "2026-11-29T13:41:51.852Z"
     },
     {
       "id": "FL_AGT_2",
@@ -839,28 +849,30 @@
       "scene": "Agent会话与HITL审批闭环",
       "from_state": "待HITL审批",
       "to_state": "执行与多机进度回流",
-      "trigger_event": "人工编辑或确认批准卡片",
+      "trigger_event": "人工编辑或确认批准卡片并实时回流单/多机进度矩阵",
       "features": [
         "F_AGENT_CAPABILITIES",
-        "F_AGENT_DRAWER_HITL"
+        "F_AGENT_DRAWER_HITL",
+        "F_AGENT_UX_REFINEMENT"
       ],
       "is_terminal": false,
       "created_at": "2026-11-27T23:38:00.553Z",
-      "updated_at": "2026-11-27T23:38:00.553Z"
+      "updated_at": "2026-11-29T13:41:51.853Z"
     },
     {
       "id": "FL_AGT_5",
       "scene": "Agent会话与HITL审批闭环",
       "from_state": "执行与多机进度回流",
       "to_state": "已完成",
-      "trigger_event": "单机或多机矩阵执行完成并写入分类会话历史",
+      "trigger_event": "单/多机执行完毕后自动续跑LLM输出Markdown结论总结（含超时/中止安全兜底）并写入分类历史",
       "features": [
         "F_AGENT_DRAWER_HITL",
-        "F_AGENT_SESSIONS"
+        "F_AGENT_SESSIONS",
+        "F_AGENT_UX_REFINEMENT"
       ],
       "is_terminal": true,
       "created_at": "2026-11-27T23:38:00.553Z",
-      "updated_at": "2026-11-27T23:38:00.553Z"
+      "updated_at": "2026-11-29T13:41:51.853Z"
     },
     {
       "id": "FL_AGT_6",
@@ -881,15 +893,16 @@
       "scene": "Agent会话与HITL审批闭环",
       "from_state": "流式推理与只读排查",
       "to_state": "已完成",
-      "trigger_event": "无需高风险写操作直接输出最终答复或Abort中止",
+      "trigger_event": "无需高风险写操作直接输出安全Markdown最终答复或Abort安全中止清理",
       "features": [
         "F_AGENT_DRAWER_HITL",
         "F_AGENT_PROVIDERS",
-        "F_AGENT_SESSIONS"
+        "F_AGENT_SESSIONS",
+        "F_AGENT_UX_REFINEMENT"
       ],
       "is_terminal": true,
       "created_at": "2026-11-27T23:38:00.554Z",
-      "updated_at": "2026-11-27T23:38:00.554Z"
+      "updated_at": "2026-11-29T13:41:51.853Z"
     },
     {
       "id": "FL_WF_1",
@@ -1240,5 +1253,26 @@
       "resolved_at": "2026-11-29T08:55:39.022Z"
     }
   ],
-  "review_comments": []
+  "review_comments": [
+    {
+      "id": "C1",
+      "target_id": "F_AGENT_CAPABILITIES",
+      "section_ref": "1.1 8 项显式可插拔能力开关与分级风险总线",
+      "selection": "业务场景与交互流程\n用户可在 Agent 抽屉底部「能力 X/8」就地弹窗或「设置 · 模型与能力」页面逐项启停 8 项能力（界面导航、配置补丁、VPS 只读体检、日志检索、流程草稿编排、流程调度执行、SSH 命令执行、SFTP 文件传输）。\n调整自主级别（安全确认 / 低风险热预览）或修改任意能力开关时，界面明确标注风险等级与当前已开启数量，生效后立即同步工具可用范围。",
+      "comment": "666",
+      "status": "resolved",
+      "created_at": "2026-11-29T13:44:48.178Z",
+      "resolved_at": "2026-11-29T13:52:51.543Z"
+    },
+    {
+      "id": "C2",
+      "target_id": "F_AGENT_CAPABILITIES",
+      "section_ref": "1.1 8 项显式可插拔能力开关与分级风险总线",
+      "selection": "务场景与交互流程\n用户可在 Agent 抽屉底部「能力 X/8」就地弹窗或「设置 · 模型与能力」页面逐项启停 8 项能力（界面导航、配置补丁、VPS 只读体检、日志检索、流程草稿编排、流程调度执行、SSH 命令执行、SFTP 文件传输）。\n调整自主级别（安全确认 / 低风险热预览）或修改任意能力开关时，界面明确标注风险等级与当前已开启数量，生效后立即同步工具可用范围",
+      "comment": "666",
+      "status": "resolved",
+      "created_at": "2026-11-29T13:46:09.345Z",
+      "resolved_at": "2026-11-29T13:52:51.543Z"
+    }
+  ]
 }
