@@ -15,9 +15,10 @@ import (
 )
 
 var (
-	ErrSessionNotFound = errors.New("chat session not found")
-	ErrMessageNotFound = errors.New("chat message not found")
-	ErrHITLNotFound    = errors.New("agent hitl request not found")
+	ErrSessionNotFound      = errors.New("chat session not found")
+	ErrMessageNotFound      = errors.New("chat message not found")
+	ErrHITLNotFound         = errors.New("agent hitl request not found")
+	ErrSecretPromptNotFound = errors.New("agent secret prompt not found")
 )
 
 const (
@@ -1025,6 +1026,164 @@ ORDER BY created_at DESC`)
 		); err != nil {
 			return nil, err
 		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+type AgentSecretPromptRecord struct {
+	ID            string `json:"id"`
+	RunID         string `json:"runId"`
+	SessionID     string `json:"sessionId"`
+	ToolCallID    string `json:"toolCallId"`
+	ToolName      string `json:"toolName"`
+	Kind          string `json:"kind"`
+	Status        string `json:"status"` // "awaiting_secret_input" | "completed" | "cancelled"
+	Label         string `json:"label"`
+	Description   string `json:"description"`
+	VaultPrefix   string `json:"vaultPrefix"`
+	AllowExisting bool   `json:"allowExisting"`
+	PayloadJSON   string `json:"payloadJson"`
+	ResultJSON    string `json:"resultJson"`
+	CreatedAt     string `json:"createdAt"`
+	ResolvedAt    string `json:"resolvedAt"`
+}
+
+func (s *Store) CreateSecretPrompt(ctx context.Context, v *vault.Vault, rec AgentSecretPromptRecord) (AgentSecretPromptRecord, error) {
+	if s == nil {
+		return AgentSecretPromptRecord{}, errStoreClosed
+	}
+	if strings.TrimSpace(rec.ID) == "" {
+		rec.ID = "sp_" + uuid.NewString()[:12]
+	}
+	if strings.TrimSpace(rec.Status) == "" {
+		rec.Status = "awaiting_secret_input"
+	}
+	if strings.TrimSpace(rec.VaultPrefix) == "" {
+		rec.VaultPrefix = "vault://secret/"
+	}
+	if strings.TrimSpace(rec.PayloadJSON) == "" {
+		rec.PayloadJSON = "{}"
+	}
+	if strings.TrimSpace(rec.ResultJSON) == "" {
+		rec.ResultJSON = "{}"
+	}
+	rec.Label = scrubStr(v, rec.Label)
+	rec.Description = scrubStr(v, rec.Description)
+	rec.PayloadJSON = scrubStr(v, rec.PayloadJSON)
+	rec.ResultJSON = scrubStr(v, rec.ResultJSON)
+	rec.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+
+	s.mu.RLock()
+	if s.db == nil {
+		s.mu.RUnlock()
+		return AgentSecretPromptRecord{}, errStoreClosed
+	}
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO agent_secret_prompts (
+	id, run_id, session_id, tool_call_id, tool_name, kind, status, label, description,
+	vault_prefix, allow_existing, payload_json, result_json, created_at, resolved_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')`,
+		rec.ID, rec.RunID, rec.SessionID, rec.ToolCallID, rec.ToolName, rec.Kind, rec.Status,
+		rec.Label, rec.Description, rec.VaultPrefix, boolToInt(rec.AllowExisting),
+		rec.PayloadJSON, rec.ResultJSON, rec.CreatedAt,
+	)
+	s.mu.RUnlock()
+	if err != nil {
+		return AgentSecretPromptRecord{}, err
+	}
+	return rec, nil
+}
+
+func (s *Store) GetSecretPrompt(ctx context.Context, id string) (AgentSecretPromptRecord, error) {
+	if s == nil {
+		return AgentSecretPromptRecord{}, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return AgentSecretPromptRecord{}, errStoreClosed
+	}
+	var r AgentSecretPromptRecord
+	var allowInt int
+	err := s.db.QueryRowContext(ctx, `
+SELECT id, run_id, session_id, tool_call_id, tool_name, kind, status, label, description,
+       vault_prefix, allow_existing, payload_json, result_json, created_at, resolved_at
+FROM agent_secret_prompts WHERE id = ?`, strings.TrimSpace(id)).Scan(
+		&r.ID, &r.RunID, &r.SessionID, &r.ToolCallID, &r.ToolName, &r.Kind, &r.Status,
+		&r.Label, &r.Description, &r.VaultPrefix, &allowInt, &r.PayloadJSON, &r.ResultJSON,
+		&r.CreatedAt, &r.ResolvedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AgentSecretPromptRecord{}, fmt.Errorf("%w: %s", ErrSecretPromptNotFound, id)
+	}
+	if err != nil {
+		return AgentSecretPromptRecord{}, err
+	}
+	r.AllowExisting = allowInt != 0
+	return r, nil
+}
+
+func (s *Store) ResolveSecretPrompt(ctx context.Context, v *vault.Vault, id, status, resultJSON string) (AgentSecretPromptRecord, error) {
+	if s == nil {
+		return AgentSecretPromptRecord{}, errStoreClosed
+	}
+	if strings.TrimSpace(resultJSON) == "" {
+		resultJSON = "{}"
+	}
+	scrubbedResult := scrubStr(v, resultJSON)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+
+	s.mu.RLock()
+	if s.db == nil {
+		s.mu.RUnlock()
+		return AgentSecretPromptRecord{}, errStoreClosed
+	}
+	res, err := s.db.ExecContext(ctx, `
+UPDATE agent_secret_prompts SET status = ?, result_json = ?, resolved_at = ? WHERE id = ?`,
+		status, scrubbedResult, now, strings.TrimSpace(id))
+	s.mu.RUnlock()
+	if err != nil {
+		return AgentSecretPromptRecord{}, err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return AgentSecretPromptRecord{}, fmt.Errorf("%w: %s", ErrSecretPromptNotFound, id)
+	}
+	return s.GetSecretPrompt(ctx, id)
+}
+
+func (s *Store) ListPendingSecretPrompts(ctx context.Context) ([]AgentSecretPromptRecord, error) {
+	if s == nil {
+		return nil, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return nil, errStoreClosed
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, run_id, session_id, tool_call_id, tool_name, kind, status, label, description,
+       vault_prefix, allow_existing, payload_json, result_json, created_at, resolved_at
+FROM agent_secret_prompts
+WHERE status = 'awaiting_secret_input'
+ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]AgentSecretPromptRecord, 0)
+	for rows.Next() {
+		var r AgentSecretPromptRecord
+		var allowInt int
+		if err := rows.Scan(
+			&r.ID, &r.RunID, &r.SessionID, &r.ToolCallID, &r.ToolName, &r.Kind, &r.Status,
+			&r.Label, &r.Description, &r.VaultPrefix, &allowInt, &r.PayloadJSON, &r.ResultJSON,
+			&r.CreatedAt, &r.ResolvedAt,
+		); err != nil {
+			return nil, err
+		}
+		r.AllowExisting = allowInt != 0
 		out = append(out, r)
 	}
 	return out, rows.Err()

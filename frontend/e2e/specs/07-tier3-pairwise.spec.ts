@@ -259,7 +259,7 @@ test.describe('Tier 3: Cross-Feature Pairwise Matrix (T3-01 .. T3-33)', () => {
     await checkInvariants('T3-04');
   });
 
-  test('T3-05: zh-CN UI + Template 01 Hard Circuit-Breaker + English Refund Export', async ({
+  test('T3-05: zh-CN UI + Template 01 Hard Circuit-Breaker stops bad host without refund export card', async ({
     page,
     app,
     ctrl,
@@ -270,7 +270,7 @@ test.describe('Tier 3: Cross-Feature Pairwise Matrix (T3-01 .. T3-33)', () => {
     const beforeMut = (await ctrl.sshAudit('bad-vps-04')).mutatingCount;
     const wf = await rpc<{ id: string }>(app.appUrl, 'WorkflowService.CloneTemplate', {
       templateId: 'tpl-01-new-vps-audit',
-      customName: 'T3-05-Refund',
+      customName: 'T3-05-Breaker',
       targetHostIds: [hosts['bad-vps-04'].id],
     });
     await rpc(app.appUrl, 'WorkflowService.RunWorkflow', {
@@ -280,8 +280,8 @@ test.describe('Tier 3: Cross-Feature Pairwise Matrix (T3-01 .. T3-33)', () => {
     expect((await ctrl.sshAudit('bad-vps-04')).mutatingCount - beforeMut).toBe(0);
 
     await page.goto(appPageUrl(app.appUrl));
-    await page.getByTestId('copy-en-refund-btn').click();
-    await expect(page.getByTestId('refund-evidence-pre')).toContainText('88/100');
+    await expect(page.getByTestId('host-overview-tab')).toContainText('88 / 100');
+    await expect(page.getByTestId('refund-evidence-card')).toHaveCount(0);
     await checkInvariants('T3-05');
   });
 
@@ -728,7 +728,7 @@ test.describe('Tier 3: Cross-Feature Pairwise Matrix (T3-01 .. T3-33)', () => {
 
     for (const mode of ['light', 'dark'] as const) {
       if (mode === 'dark') {
-        await page.getByTestId('rail-theme').click();
+        await page.getByTestId('titlebar-theme').click();
         await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
       }
       await page.getByTestId('rail-hosts').click();
@@ -794,7 +794,7 @@ test.describe('Tier 3: Cross-Feature Pairwise Matrix (T3-01 .. T3-33)', () => {
     ]);
 
     await gotoApp(page, app.appUrl);
-    await page.getByTestId('rail-theme').click();
+    await page.getByTestId('titlebar-theme').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 
     await ctrl.clearInspectorRequests();
@@ -1288,7 +1288,7 @@ test.describe('Tier 3: Cross-Feature Pairwise Matrix (T3-01 .. T3-33)', () => {
     });
 
     await gotoApp(page, app.appUrl);
-    await page.getByTestId('rail-theme').click();
+    await page.getByTestId('titlebar-theme').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 
     await page.getByRole('button', { name: /navigation rail/i }).click();

@@ -91,6 +91,30 @@ func (s *Server) SetMagpieLatency(latencyMs int) {
 
 func (s *Server) magpieHandler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		s.magpieMu.Lock()
+		lat := s.magpieLatencyMs
+		modelCount := len(s.magpieModels)
+		s.magpieMu.Unlock()
+		if lat > 0 {
+			select {
+			case <-time.After(time.Duration(lat) * time.Millisecond):
+			case <-r.Context().Done():
+				return
+			}
+		}
+		writeJSONResp(w, http.StatusOK, map[string]any{
+			"name":    "magpie",
+			"version": "fixture",
+			"serves":  "app",
+			"models":  modelCount,
+			"apis":    []string{"/v1/chat/completions", "/v1/models"},
+		})
+	})
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		s.magpieMu.Lock()
 		lat := s.magpieLatencyMs

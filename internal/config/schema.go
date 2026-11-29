@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
 	"strings"
@@ -28,6 +29,7 @@ var (
 	reWinDrivePath  = regexp.MustCompile(`(?i)(?:^|[\s"'=])[a-z]:[\\/]`)
 	reUNCPath       = regexp.MustCompile(`\\\\[a-zA-Z0-9_.-]+\\`)
 	reUnixHomePath  = regexp.MustCompile(`(?i)(?:^|[\s"'=])/(?:Users|home)/[^\s/]+`)
+	reConnectorID   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 )
 
 func ParseAndValidateJSON(raw []byte) (Settings, error) {
@@ -38,7 +40,11 @@ func ParseAndValidateJSON(raw []byte) (Settings, error) {
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
 
-	var s Settings
+	s := Settings{}
+	// Pre-seed newly added default-enabled capabilities so legacy settings.json files without
+	// vpsManage / vaultInput remain enabled on load while explicit false values are respected.
+	s.Agent.Capabilities.VPSManage = true
+	s.Agent.Capabilities.VaultInput = true
 	if err := dec.Decode(&s); err != nil {
 		return Settings{}, &ValidationError{Path: "$", Code: "invalid_json_schema", Message: err.Error()}
 	}
@@ -108,9 +114,6 @@ func ValidateSettings(s Settings) error {
 	if strings.TrimSpace(s.UI.Locale) == "" {
 		return &ValidationError{Path: "ui.locale", Code: "required", Message: "locale cannot be empty"}
 	}
-	if strings.TrimSpace(s.Export.RefundTicketLocale) == "" {
-		return &ValidationError{Path: "export.refundTicketLocale", Code: "required", Message: "refundTicketLocale cannot be empty"}
-	}
 
 	switch s.Agent.Autonomy {
 	case "controlled", "hot-preview":
@@ -139,6 +142,49 @@ func ValidateSettings(s Settings) error {
 				Path:    "agent.providers." + id + ".secretRef",
 				Code:    "plaintext_secret_forbidden",
 				Message: "secretRef must be an opaque vault://<scope>/<id> handle; plaintext keys are forbidden",
+			}
+		}
+	}
+
+	seenConn := make(map[string]struct{}, len(s.Connectors))
+	for i, c := range s.Connectors {
+		prefix := fmt.Sprintf("connectors[%d]", i)
+		id := strings.ToLower(strings.TrimSpace(c.ID))
+		if !reConnectorID.MatchString(id) {
+			return &ValidationError{Path: prefix + ".id", Code: "invalid_id", Message: "connector id must match ^[a-z0-9][a-z0-9_-]{0,63}$"}
+		}
+		if _, dup := seenConn[id]; dup {
+			return &ValidationError{Path: prefix + ".id", Code: "duplicate_id", Message: "duplicate connector id: " + id}
+		}
+		seenConn[id] = struct{}{}
+		if strings.TrimSpace(c.Name) == "" {
+			return &ValidationError{Path: prefix + ".name", Code: "required", Message: "connector name cannot be empty"}
+		}
+		baseU, uerr := parseConnectorBaseURL(c.BaseURL)
+		if uerr != nil {
+			return &ValidationError{Path: prefix + ".baseUrl", Code: "invalid_url", Message: uerr.Error()}
+		}
+		if len(c.AllowedHosts) == 0 {
+			return &ValidationError{Path: prefix + ".allowedHosts", Code: "required", Message: "allowedHosts cannot be empty"}
+		}
+		for j, ah := range c.AllowedHosts {
+			if err := ValidateConnectorAllowedHost(ah); err != nil {
+				return &ValidationError{Path: fmt.Sprintf("%s.allowedHosts[%d]", prefix, j), Code: "invalid_host", Message: err.Error()}
+			}
+		}
+		if !HostMatchesAllowed(baseU.Host, c.AllowedHosts) {
+			return &ValidationError{Path: prefix + ".baseUrl", Code: "host_not_allowed", Message: "baseUrl host must be listed in allowedHosts"}
+		}
+		switch strings.ToLower(strings.TrimSpace(c.AuthType)) {
+		case "", "bearer", "header", "query", "basic", "custom", "none":
+		default:
+			return &ValidationError{Path: prefix + ".authType", Code: "invalid_enum", Message: "unsupported connector authType"}
+		}
+		if strings.TrimSpace(c.SecretRef) != "" && !vault.IsValidVaultRef(c.SecretRef) {
+			return &ValidationError{
+				Path:    prefix + ".secretRef",
+				Code:    "plaintext_secret_forbidden",
+				Message: "connector secretRef must be an opaque vault://<scope>/<id> handle; plaintext keys are forbidden",
 			}
 		}
 	}
@@ -250,4 +296,114 @@ func validateProxyURL(raw string) error {
 		return errors.New("proxy URL host cannot be empty")
 	}
 	return nil
+}
+
+func IsValidConnectorID(id string) bool {
+	return reConnectorID.MatchString(strings.ToLower(strings.TrimSpace(id)))
+}
+
+func parseConnectorBaseURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, err
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, errors.New("baseUrl scheme must be http or https")
+	}
+	if u.User != nil {
+		return nil, errors.New("baseUrl cannot contain embedded credentials")
+	}
+	if strings.TrimSpace(u.Hostname()) == "" {
+		return nil, errors.New("baseUrl host cannot be empty")
+	}
+	return u, nil
+}
+
+// ValidateConnectorAllowedHost ensures an allowedHosts entry is a concrete hostname (optional :port)
+// with zero wildcards, schemes, paths, or credentials.
+func ValidateConnectorAllowedHost(raw string) error {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return errors.New("allowed host cannot be empty")
+	}
+	if strings.ContainsAny(s, " \t\r\n/@?*#\\") {
+		return fmt.Errorf("invalid allowed host %q: wildcards, paths, and credentials are forbidden", raw)
+	}
+	host := s
+	if strings.Contains(s, ":") {
+		h, p, err := net.SplitHostPort(s)
+		if err != nil {
+			// Might be bare IPv6 without port
+			if ip := net.ParseIP(strings.Trim(s, "[]")); ip != nil {
+				host = ip.String()
+			} else {
+				return fmt.Errorf("invalid allowed host %q", raw)
+			}
+		} else {
+			if strings.TrimSpace(h) == "" || strings.TrimSpace(p) == "" {
+				return fmt.Errorf("invalid allowed host:port %q", raw)
+			}
+			host = h
+		}
+	}
+	host = strings.TrimSuffix(host, ".")
+	if host == "" || strings.HasPrefix(host, ".") || strings.Contains(host, "..") {
+		return fmt.Errorf("invalid allowed hostname %q", raw)
+	}
+	return nil
+}
+
+func NormalizeAllowedHosts(hosts []string) []string {
+	seen := make(map[string]struct{}, len(hosts))
+	out := make([]string, 0, len(hosts))
+	for _, raw := range hosts {
+		clean := strings.ToLower(strings.TrimSpace(raw))
+		clean = strings.TrimSuffix(clean, ".")
+		if clean == "" {
+			continue
+		}
+		if _, ok := seen[clean]; ok {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	return out
+}
+
+// HostMatchesAllowed checks whether a URL's Host (hostname or hostname:port) strictly matches
+// one of the connector's locked allowedHosts entries.
+func HostMatchesAllowed(targetHostPort string, allowedHosts []string) bool {
+	targetClean := strings.ToLower(strings.TrimSpace(targetHostPort))
+	if targetClean == "" || len(allowedHosts) == 0 {
+		return false
+	}
+	targetHost := targetClean
+	targetPort := ""
+	if h, p, err := net.SplitHostPort(targetClean); err == nil {
+		targetHost = h
+		targetPort = p
+	} else {
+		targetHost = strings.Trim(targetClean, "[]")
+	}
+	targetHost = strings.TrimSuffix(targetHost, ".")
+
+	for _, raw := range allowedHosts {
+		entry := strings.ToLower(strings.TrimSpace(raw))
+		if entry == "" {
+			continue
+		}
+		if eh, ep, err := net.SplitHostPort(entry); err == nil {
+			eh = strings.TrimSuffix(strings.Trim(eh, "[]"), ".")
+			if eh == targetHost && ep == targetPort {
+				return true
+			}
+			continue
+		}
+		entryHost := strings.TrimSuffix(strings.Trim(entry, "[]"), ".")
+		if entryHost == targetHost {
+			return true
+		}
+	}
+	return false
 }

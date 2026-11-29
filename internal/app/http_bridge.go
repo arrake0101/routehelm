@@ -199,6 +199,35 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 		}
 	})
 
+	mux.HandleFunc("/api/agent/sessions/rename", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodOptions {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method != http.MethodPost {
+			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST", nil)
+			return
+		}
+		var in struct {
+			SessionID string `json:"sessionId"`
+			Title     string `json:"title"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
+			writeRPCError(w, http.StatusBadRequest, "bad_json", err.Error(), nil)
+			return
+		}
+		res, err := deps.AgentSvc.RenameSession(in.SessionID, in.Title)
+		if err != nil {
+			_, code, rErr := wrapRes(nil, err)
+			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
+			return
+		}
+		writeJSON(w, http.StatusOK, rpcResponse{Result: res})
+	})
+
 	mux.HandleFunc("/api/sftp/upload", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST", nil)
@@ -453,6 +482,35 @@ func dispatchRPCWithRev(deps *Deps, name string, raw []byte) (any, int, uint64, 
 		}
 		_ = json.Unmarshal([]byte(trimmed), &in)
 		return deps.Settings.AuditThemeWCAG(in.Tokens), http.StatusOK, 0, nil
+	case "SettingsService.ListConnectors":
+		return deps.Settings.ListConnectors(), http.StatusOK, 0, nil
+	case "SettingsService.UpsertConnector":
+		var in UpsertConnectorInput
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, rev, err := deps.Settings.upsertConnectorWithRev(in)
+		in.Secret = ""
+		return wrapWithRev(res, rev, err)
+	case "SettingsService.SetConnectorEnabled":
+		var in struct {
+			ID      string `json:"id"`
+			Enabled bool   `json:"enabled"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, rev, err := deps.Settings.setConnectorEnabledWithRev(in.ID, in.Enabled)
+		return wrapWithRev(res, rev, err)
+	case "SettingsService.DeleteConnector":
+		var in struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		rev, err := deps.Settings.deleteConnectorWithRev(in.ID)
+		return wrapWithRev(map[string]bool{"ok": err == nil}, rev, err)
 
 	// I18nService
 	case "I18nService.ListLocales":
@@ -483,15 +541,6 @@ func dispatchRPCWithRev(deps *Deps, name string, raw []byte) (any, int, uint64, 
 			return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
 		}
 		res, rev, err := deps.I18nSvc.setAgentReplyLanguageWithRev(in.Policy)
-		return wrapWithRev(res, rev, err)
-	case "I18nService.SetRefundTicketLocale":
-		var in struct {
-			Locale string `json:"locale"`
-		}
-		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
-			return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
-		}
-		res, rev, err := deps.I18nSvc.setRefundTicketLocaleWithRev(in.Locale)
 		return wrapWithRev(res, rev, err)
 
 	default:
@@ -655,17 +704,6 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		if err != nil && res.HostID != "" && res.Stale {
 			return res, http.StatusOK, nil
 		}
-		return wrapRes(res, err)
-	case "HostService.BuildRefundEvidence":
-		var in struct {
-			HostID         string `json:"hostId"`
-			LocaleOverride string `json:"localeOverride"`
-			Reason         string `json:"reason"`
-		}
-		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
-			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
-		}
-		res, err := deps.HostSvc.BuildRefundEvidence(in.HostID, in.LocaleOverride, in.Reason)
 		return wrapRes(res, err)
 	case "HostService.ListHostLogs":
 		var in struct {
@@ -878,6 +916,16 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		}
 		res, err := deps.AgentSvc.UpdateSession(in)
 		return wrapRes(res, err)
+	case "AgentService.RenameSession":
+		var in struct {
+			SessionID string `json:"sessionId"`
+			Title     string `json:"title"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.AgentSvc.RenameSession(in.SessionID, in.Title)
+		return wrapRes(res, err)
 	case "AgentService.DeleteSession":
 		var in struct {
 			SessionID string `json:"sessionId"`
@@ -930,6 +978,47 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		return deps.AgentSvc.UnreadCronCount(), http.StatusOK, nil
 	case "AgentService.ListPendingHITL":
 		res, err := deps.AgentSvc.ListPendingHITL()
+		return wrapRes(res, err)
+	case "AgentService.ListPendingSecretPrompts":
+		res, err := deps.AgentSvc.ListPendingSecretPrompts()
+		return wrapRes(res, err)
+	case "AgentService.ResolveSecretInput":
+		var in struct {
+			SessionID   string                           `json:"sessionId"`
+			RequestID   string                           `json:"requestId"`
+			Payload     *agent.ResolveSecretInputPayload `json:"payload"`
+			Action      string                           `json:"action"`
+			CredMode    string                           `json:"credMode"`
+			Secret      string                           `json:"secret"`
+			Passphrase  string                           `json:"passphrase"`
+			ExistingRef string                           `json:"existingRef"`
+			Label       string                           `json:"label"`
+			HostDraft   *agent.SecretPromptHostDraft     `json:"hostDraft"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		var payload agent.ResolveSecretInputPayload
+		if in.Payload != nil {
+			payload = *in.Payload
+		} else {
+			payload = agent.ResolveSecretInputPayload{
+				Action:      in.Action,
+				CredMode:    in.CredMode,
+				Secret:      in.Secret,
+				Passphrase:  in.Passphrase,
+				ExistingRef: in.ExistingRef,
+				Label:       in.Label,
+				HostDraft:   in.HostDraft,
+			}
+		}
+		res, err := deps.AgentSvc.ResolveSecretInput(in.SessionID, in.RequestID, payload)
+		in.Secret = ""
+		in.Passphrase = ""
+		if in.Payload != nil {
+			in.Payload.Secret = ""
+			in.Payload.Passphrase = ""
+		}
 		return wrapRes(res, err)
 	case "AgentService.SendMessage":
 		var in agent.SendMessageInput
@@ -1227,7 +1316,9 @@ func wrapRes(res any, err error) (any, int, *rpcError) {
 	if errors.Is(err, ssh.ErrHostKeyMismatch) {
 		return nil, http.StatusForbidden, &rpcError{Code: "host_key_mismatch", Message: err.Error()}
 	}
-	if errors.Is(err, os.ErrPermission) || errors.Is(err, agent.ErrCapabilityDisabled) || errors.Is(err, agent.ErrManualOnlySetting) || errors.Is(err, workflow.ErrOfficialImmutable) {
+	if errors.Is(err, os.ErrPermission) || errors.Is(err, agent.ErrCapabilityDisabled) || errors.Is(err, agent.ErrManualOnlySetting) ||
+		errors.Is(err, agent.ErrSSRFBlocked) || errors.Is(err, agent.ErrCrossScopeVaultForbidden) || errors.Is(err, agent.ErrHostNotAllowed) || errors.Is(err, agent.ErrConnectorDisabled) ||
+		errors.Is(err, workflow.ErrOfficialImmutable) {
 		return nil, http.StatusForbidden, &rpcError{Code: "permission_denied", Message: err.Error()}
 	}
 	if errors.Is(err, config.ErrInvalidToken) {
@@ -1236,8 +1327,8 @@ func wrapRes(res any, err error) (any, int, *rpcError) {
 	if errors.Is(err, config.ErrNothingUndo) {
 		return nil, http.StatusBadRequest, &rpcError{Code: "nothing_to_undo", Message: err.Error()}
 	}
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, vault.ErrCredentialNotFound) || errors.Is(err, store.ErrHostNotFound) || errors.Is(err, store.ErrSessionNotFound) || errors.Is(err, store.ErrMessageNotFound) || errors.Is(err, ssh.ErrSessionNotFound) ||
-		errors.Is(err, agent.ErrSessionNotFound) || errors.Is(err, agent.ErrApprovalNotFound) || errors.Is(err, agent.ErrRunNotFound) ||
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, vault.ErrCredentialNotFound) || errors.Is(err, config.ErrConnectorNotFound) || errors.Is(err, store.ErrHostNotFound) || errors.Is(err, store.ErrSessionNotFound) || errors.Is(err, store.ErrMessageNotFound) || errors.Is(err, store.ErrSecretPromptNotFound) || errors.Is(err, ssh.ErrSessionNotFound) ||
+		errors.Is(err, agent.ErrSessionNotFound) || errors.Is(err, agent.ErrApprovalNotFound) || errors.Is(err, agent.ErrSecretPromptNotFound) || errors.Is(err, agent.ErrRunNotFound) ||
 		errors.Is(err, workflow.ErrWorkflowNotFound) || errors.Is(err, store.ErrWorkflowNotFound) || errors.Is(err, store.ErrWorkflowRunNotFound) ||
 		errors.Is(err, updater.ErrSnapshotNotFound) {
 		return nil, http.StatusNotFound, &rpcError{Code: "not_found", Message: err.Error()}

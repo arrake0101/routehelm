@@ -11,15 +11,23 @@ import {
 import type * as React from 'react';
 import { useEffect, useRef, useState } from 'react';
 import { Badge, Button, ScrollArea } from '@/components/ui';
-import type { MultiHostExecMode, MultiHostFailPolicy, UIMessage } from '@/lib/agent-types';
+import type {
+  MultiHostExecMode,
+  MultiHostFailPolicy,
+  ResolveSecretInputPayload,
+  UIMessage,
+} from '@/lib/agent-types';
+import type { CredentialMeta } from '@/lib/bridge';
 import { stripCjkInMono, translate } from '@/lib/i18n';
 import { HitlApprovalCard } from './HitlApprovalCard';
+import { InlineVaultInputCard } from './InlineVaultInputCard';
 import { MarkdownMessage } from './MarkdownMessage';
 import { ToolTraceCollapsible } from './ToolTraceCollapsible';
 
 export interface AgentMessageListProps {
   sessionId?: string;
   messages: UIMessage[];
+  credentials?: CredentialMeta[];
   promptSeed?: string;
   streaming: boolean;
   streamError?: string;
@@ -28,6 +36,11 @@ export interface AgentMessageListProps {
   onRetry: (message: UIMessage) => void;
   onFork: (messageId: string) => void;
   onSelectQuickPrompt?: (prompt: string) => void;
+  onResolveSecretInput?: (
+    sessionId: string,
+    requestId: string,
+    payload: ResolveSecretInputPayload,
+  ) => Promise<void>;
   onApproveHitl: (
     approvalId: string,
     editedCommand?: string,
@@ -41,6 +54,7 @@ export interface AgentMessageListProps {
 export function AgentMessageList({
   sessionId,
   messages,
+  credentials = [],
   promptSeed,
   streaming,
   streamError,
@@ -49,6 +63,7 @@ export function AgentMessageList({
   onRetry,
   onFork,
   onSelectQuickPrompt,
+  onResolveSecretInput,
   onApproveHitl,
   onRejectHitl,
   onRetryHost,
@@ -71,8 +86,14 @@ export function AgentMessageList({
   // Smart auto-scroll: reset on session switch or new user send; follow deltas only when at bottom
   const lastMsg = messages[messages.length - 1];
   const userMsgCount = messages.reduce((acc, m) => acc + (m.role === 'user' ? 1 : 0), 0);
+  const lastSecretFingerprint = lastMsg
+    ? lastMsg.parts
+        .filter((p) => p.type === 'secret-input-request' && p.secretPrompt)
+        .map((p) => `${p.secretPrompt?.requestId}:${p.secretPrompt?.status}`)
+        .join(',')
+    : '';
   const lastMsgFingerprint = lastMsg
-    ? `${lastMsg.id}:${lastMsg.plainText.length}:${lastMsg.parts.length}`
+    ? `${lastMsg.id}:${lastMsg.plainText.length}:${lastMsg.parts.length}:${lastSecretFingerprint}`
     : 'empty';
 
   useEffect(() => {
@@ -95,8 +116,14 @@ export function AgentMessageList({
     }
   }, [sessionId, userMsgCount, messages.length, lastMsgFingerprint, streaming]);
 
+  const hasAwaitingSecretInput = Boolean(
+    lastMsg?.parts.some(
+      (p) => p.type === 'secret-input-request' && p.secretPrompt?.status === 'awaiting_secret_input',
+    ),
+  );
+
   const showThinking = (() => {
-    if (!streaming) return false;
+    if (!streaming || hasAwaitingSecretInput) return false;
     if (!lastMsg || lastMsg.role === 'user') return true;
     const hasStreamedText = lastMsg.parts.some((p) => p.type === 'text' && Boolean(p.text?.trim()));
     const hasApproval = lastMsg.parts.some((p) => p.type === 'approval-request');
@@ -123,8 +150,8 @@ export function AgentMessageList({
         stickToBottomRef.current = distFromBottom <= 56;
       }}
     >
-      <ScrollArea className="flex-1 min-h-0" data-testid="agent-message-scroll">
-        <div className="flex flex-col gap-3.5 p-3">
+      <ScrollArea className="flex-1 min-h-0 w-full max-w-full" data-testid="agent-message-scroll">
+        <div className="flex w-full max-w-full min-w-0 flex-col gap-3.5 p-3">
           {messages.length === 0 && !promptSeed && (
             <div
               className="flex flex-col gap-3 rounded-[var(--rh-radius-lg)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/75 p-3.5"
@@ -206,6 +233,9 @@ export function AgentMessageList({
             const reasoningParts = msg.parts.filter((p) => p.type === 'reasoning' && p.text);
             const textParts = msg.parts.filter((p) => p.type === 'text' && p.text);
             const approvalParts = msg.parts.filter((p) => p.type === 'approval-request');
+            const secretPromptParts = msg.parts.filter(
+              (p) => p.type === 'secret-input-request' && p.secretPrompt,
+            );
             const progressParts = msg.parts.filter((p) => p.type === 'data-progress');
             const lastProgress = progressParts.length > 0 ? progressParts[progressParts.length - 1] : null;
             const combinedText = textParts.map((tp) => tp.text ?? '').join('');
@@ -216,7 +246,7 @@ export function AgentMessageList({
             return (
               <div
                 key={msg.id}
-                className="group flex flex-col gap-2"
+                className="group flex min-w-0 max-w-full flex-col gap-2"
                 data-testid={`agent-msg-assistant-${msg.id}`}
               >
                 {reasoningParts.length > 0 && (() => {
@@ -281,6 +311,18 @@ export function AgentMessageList({
                   />
                 ))}
 
+                {secretPromptParts.map((sp) =>
+                  sp.secretPrompt && onResolveSecretInput ? (
+                    <InlineVaultInputCard
+                      key={sp.secretPrompt.requestId}
+                      prompt={sp.secretPrompt}
+                      locale={locale}
+                      credentials={credentials}
+                      onResolve={onResolveSecretInput}
+                    />
+                  ) : null,
+                )}
+
                 {combinedText && <MarkdownMessage text={combinedText} locale={locale} />}
 
                 <div className="flex flex-wrap items-center justify-between gap-1 text-[10.5px] text-[var(--rh-text-muted)]">
@@ -344,6 +386,15 @@ export function AgentMessageList({
               </div>
             );
           })}
+
+          {hasAwaitingSecretInput && (
+            <div
+              className="flex items-center gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-primary-border)] bg-[var(--rh-primary-soft)]/60 px-3 py-1.5 text-[11px] text-[var(--rh-brand-text)]"
+              data-testid="agent-awaiting-secret-banner"
+            >
+              <span>{t('core.agent.secret.waitingBanner')}</span>
+            </div>
+          )}
 
           {showThinking && (
             <div

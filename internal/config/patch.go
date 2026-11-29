@@ -90,6 +90,8 @@ func ClassifyPath(path string) RiskTier {
 		return RiskHigh
 	case p == "agent.routing" || strings.HasPrefix(p, "agent.routing."):
 		return RiskHigh
+	case p == "connectors" || strings.HasPrefix(p, "connectors."):
+		return RiskHigh
 	case p == "workflow" || strings.HasPrefix(p, "workflow."):
 		return RiskHigh
 	case p == "updater" || strings.HasPrefix(p, "updater."):

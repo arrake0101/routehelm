@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
 	"routehelm/internal/config"
+	"routehelm/internal/probe"
 	"routehelm/internal/store"
 	"routehelm/internal/vault"
 )
@@ -73,14 +75,18 @@ type UpdaterPort interface {
 }
 
 type CapabilityRegistry struct {
-	store        *store.Store
-	vault        *vault.Vault
-	cfg          *config.Manager
-	sshPort      SSHPort
-	workflowPort WorkflowPort
-	updaterPort  UpdaterPort
-	listLog      func(category, query string, limit int) []LogEntryView
-	emitFn       func(event string, data any)
+	homeDir         string
+	store           *store.Store
+	vault           *vault.Vault
+	cfg             *config.Manager
+	sshPort         SSHPort
+	hostCreator     HostCreatorPort
+	workflowPort    WorkflowPort
+	updaterPort     UpdaterPort
+	connectors      *ConnectorRuntime
+	renameSessionFn func(ctx context.Context, sessionID, title, source string) (SessionDTO, error)
+	listLog         func(category, query string, limit int) []LogEntryView
+	emitFn          func(event string, data any)
 }
 
 func NewCapabilityRegistry(
@@ -92,12 +98,13 @@ func NewCapabilityRegistry(
 	emitFn func(event string, data any),
 ) *CapabilityRegistry {
 	return &CapabilityRegistry{
-		store:   st,
-		vault:   v,
-		cfg:     cfg,
-		sshPort: sshPort,
-		listLog: listLog,
-		emitFn:  emitFn,
+		store:      st,
+		vault:      v,
+		cfg:        cfg,
+		sshPort:    sshPort,
+		connectors: NewConnectorRuntime(),
+		listLog:    listLog,
+		emitFn:     emitFn,
 	}
 }
 
@@ -107,11 +114,14 @@ func (r *CapabilityRegistry) ListCapabilities(cfg config.Settings) []CapabilityM
 		{Key: "uiNav", ToolNames: []string{"ui_nav"}, Enabled: caps.UINav, RiskTier: "low", ManualOnly: true},
 		{Key: "settingsPatch", ToolNames: []string{"settings_patch"}, Enabled: caps.SettingsPatch, RiskTier: "tiered", ManualOnly: true},
 		{Key: "vpsRead", ToolNames: []string{"vps_facts_read", "probe_doh"}, Enabled: caps.VPSRead, RiskTier: "read-only", ManualOnly: true},
+		{Key: "vpsManage", ToolNames: []string{"vps_create_host", "vps_update_host", "vps_rotate_credential"}, Enabled: caps.VPSManage, RiskTier: "medium", ManualOnly: true},
+		{Key: "vaultInput", ToolNames: []string{"vault_request_secret"}, Enabled: caps.VaultInput, RiskTier: "low", ManualOnly: true},
 		{Key: "logSearch", ToolNames: []string{"logs_search"}, Enabled: caps.LogSearch, RiskTier: "read-only", ManualOnly: true},
 		{Key: "workflowEdit", ToolNames: []string{"workflow_draft"}, Enabled: caps.WorkflowEdit, RiskTier: "medium", ManualOnly: true},
 		{Key: "workflowDispatch", ToolNames: []string{"workflow_run", "multihost_exec"}, Enabled: caps.WorkflowDispatch, RiskTier: "high", ManualOnly: true},
 		{Key: "sshExec", ToolNames: []string{"ssh_exec"}, Enabled: caps.SSHExec, RiskTier: "high", ManualOnly: true},
 		{Key: "sftpTransfer", ToolNames: []string{"sftp_read", "sftp_write"}, Enabled: caps.SFTPTransfer, RiskTier: "high", ManualOnly: true},
+		{Key: "apiConnectors", ToolNames: []string{"doc_fetch", "connector_register", "connector_http_call", "connector_save_skill"}, Enabled: caps.APIConnectors, RiskTier: "high", ManualOnly: true},
 	}
 }
 
@@ -171,6 +181,92 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 				},
 			},
 		)
+	}
+	if caps.VPSManage {
+		defs = append(defs,
+			LLMToolDef{
+				Name:        "vps_create_host",
+				Description: "Create a new VPS host record in RouteHelm. Prefer omitting secret so RouteHelm pauses the turn with a blocking inline zero-trust Vault input card right in chat; if user already pasted a password/key or provider snippet, pass secret/rawText to encrypt directly into Vault.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"rawText":     map[string]any{"type": "string"},
+						"name":        map[string]any{"type": "string"},
+						"host":        map[string]any{"type": "string"},
+						"port":        map[string]any{"type": "integer"},
+						"username":    map[string]any{"type": "string"},
+						"role":        map[string]any{"type": "string"},
+						"tags":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"provider":    map[string]any{"type": "string"},
+						"region":      map[string]any{"type": "string"},
+						"expireDate":  map[string]any{"type": "string"},
+						"monthlyBwGb": map[string]any{"type": "number"},
+						"networkMode": map[string]any{"type": "string"},
+						"portRange":   map[string]any{"type": "string"},
+						"internalIp":  map[string]any{"type": "string"},
+						"notes":       map[string]any{"type": "string"},
+						"authKind":    map[string]any{"type": "string", "enum": []string{"password", "ssh_private_key"}},
+						"secret":      map[string]any{"type": "string"},
+						"passphrase":  map[string]any{"type": "string"},
+						"credRef":     map[string]any{"type": "string"},
+					},
+				},
+			},
+			LLMToolDef{
+				Name:        "vps_update_host",
+				Description: "Update metadata of an existing VPS host record (name, host, port, username, role, tags, provider, region, expireDate, monthlyBwGb, networkMode, portRange, internalIp, notes). Set rotateCredential=true to open the blocking inline Vault credential update card.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"hostId":           map[string]any{"type": "string"},
+						"name":             map[string]any{"type": "string"},
+						"host":             map[string]any{"type": "string"},
+						"port":             map[string]any{"type": "integer"},
+						"username":         map[string]any{"type": "string"},
+						"role":             map[string]any{"type": "string"},
+						"tags":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"provider":         map[string]any{"type": "string"},
+						"region":           map[string]any{"type": "string"},
+						"expireDate":       map[string]any{"type": "string"},
+						"monthlyBwGb":      map[string]any{"type": "number"},
+						"networkMode":      map[string]any{"type": "string"},
+						"portRange":        map[string]any{"type": "string"},
+						"internalIp":       map[string]any{"type": "string"},
+						"notes":            map[string]any{"type": "string"},
+						"rotateCredential": map[string]any{"type": "boolean"},
+					},
+					"required": []string{"hostId"},
+				},
+			},
+			LLMToolDef{
+				Name:        "vps_rotate_credential",
+				Description: "Rotate or update the SSH password/private key of an existing VPS host via a blocking inline zero-trust Vault input card (model never sees plaintext credentials).",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"hostId": map[string]any{"type": "string"},
+					},
+					"required": []string{"hostId"},
+				},
+			},
+		)
+	}
+	if caps.VaultInput {
+		defs = append(defs, LLMToolDef{
+			Name:        "vault_request_secret",
+			Description: "Request ANY sensitive credential (API key, SSH password/key, proxy token, or generic secret) from the user via a blocking inline masked Vault card in chat. Returns only an opaque vault:// handle once encrypted.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"kind":          map[string]any{"type": "string", "enum": []string{"api_key", "ssh_password", "ssh_private_key", "proxy_secret", "generic_secret"}},
+					"label":         map[string]any{"type": "string"},
+					"description":   map[string]any{"type": "string"},
+					"hostId":        map[string]any{"type": "string"},
+					"allowExisting": map[string]any{"type": "boolean"},
+				},
+				"required": []string{"kind", "label"},
+			},
+		})
 	}
 	if caps.LogSearch {
 		defs = append(defs, LLMToolDef{
@@ -279,14 +375,101 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 		)
 	}
 
-	defs = append(defs, LLMToolDef{
-		Name:        "updater_check",
-		Description: "Read-only check for RouteHelm updates, release channel, version, and changelog (never downloads or restarts)",
-		Parameters: map[string]any{
-			"type":       "object",
-			"properties": map[string]any{},
+	if caps.APIConnectors {
+		defs = append(defs,
+			LLMToolDef{
+				Name:        "doc_fetch",
+				Description: "Read-only SSRF-safe external API documentation fetcher with Swagger ?url= unwrap, caching, keyword/section search, and offset/limit slicing.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"url":     map[string]any{"type": "string", "description": "HTTP(S) documentation or Swagger UI URL"},
+						"query":   map[string]any{"type": "string", "description": "Optional keyword/path/tag search query for large OpenAPI docs"},
+						"section": map[string]any{"type": "string", "description": "Optional section or path filter"},
+						"offset":  map[string]any{"type": "integer", "description": "Character offset for pagination"},
+						"limit":   map[string]any{"type": "integer", "description": "Max characters to return (default 12000, max 32000)"},
+					},
+					"required": []string{"url"},
+				},
+			},
+			LLMToolDef{
+				Name:        "connector_register",
+				Description: "Register a domain-locked external API connector (requires mandatory HITL approval for allowedHosts whitelist, followed by inline local Vault capture for the API key).",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"id":              map[string]any{"type": "string", "description": "Optional lowercase slug id (e.g. narwhal-cloud)"},
+						"name":            map[string]any{"type": "string"},
+						"baseUrl":         map[string]any{"type": "string"},
+						"allowedHosts":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"authType":        map[string]any{"type": "string", "enum": []string{"bearer", "header", "query", "basic", "custom", "none"}},
+						"authDescription": map[string]any{"type": "string"},
+						"defaultHeaders":  map[string]any{"type": "object"},
+						"secretPaths":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"requiresSecret":  map[string]any{"type": "boolean"},
+						"secretRef":       map[string]any{"type": "string"},
+						"notes":           map[string]any{"type": "string"},
+					},
+					"required": []string{"name", "baseUrl", "allowedHosts"},
+				},
+			},
+			LLMToolDef{
+				Name:        "connector_http_call",
+				Description: "Call a registered domain-locked external API connector. Use {{vault://connector/<id>}} for auth injection. GET/HEAD/OPTIONS auto-run; POST/PUT/PATCH/DELETE require HITL approval. Sensitive JSON response fields are automatically intercepted into vault://ephemeral/<uuid>.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"connectorId": map[string]any{"type": "string"},
+						"method":      map[string]any{"type": "string", "enum": []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"}},
+						"path":        map[string]any{"type": "string"},
+						"query":       map[string]any{"type": "object"},
+						"headers":     map[string]any{"type": "object"},
+						"body":        map[string]any{"description": "Optional JSON object/array or raw string body"},
+					},
+					"required": []string{"connectorId", "method", "path"},
+				},
+			},
+			LLMToolDef{
+				Name:        "connector_save_skill",
+				Description: "Save a reusable provider playbook Markdown skill to ~/.routehelm/skills/<slug>/SKILL.md (requires mandatory HITL approval; never include plaintext secrets).",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"slug":        map[string]any{"type": "string", "description": "Lowercase slug ^[a-z0-9][a-z0-9_-]{1,48}$"},
+						"title":       map[string]any{"type": "string"},
+						"description": map[string]any{"type": "string"},
+						"content":     map[string]any{"type": "string"},
+					},
+					"required": []string{"slug", "title", "description", "content"},
+				},
+			},
+		)
+	}
+
+	defs = append(defs,
+		LLMToolDef{
+			Name:        "updater_check",
+			Description: "Read-only check for RouteHelm updates, release channel, version, and changelog (never downloads or restarts)",
+			Parameters: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+			},
 		},
-	})
+		LLMToolDef{
+			Name:        "session_rename",
+			Description: "Rename the active RouteHelm Agent conversation title to a concise topic summary (always enabled, no approval required).",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"title": map[string]any{
+						"type":        "string",
+						"description": "Concise conversation title (plain text, max 80 characters, matching the conversation language).",
+					},
+				},
+				"required": []string{"title"},
+			},
+		},
+	)
 
 	return defs
 }
@@ -307,11 +490,13 @@ func canonicalToolName(raw string) string {
 }
 
 type toolExecOutcome struct {
-	Result       any
-	ReadOnly     bool
-	PendingHITL  *HITLState
-	ApprovalPart *UIMessagePart
-	DurationMs   int64
+	Result        any
+	ReadOnly      bool
+	PendingHITL   *HITLState
+	ApprovalPart  *UIMessagePart
+	PendingSecret *SecretPromptState
+	SecretPart    *UIMessagePart
+	DurationMs    int64
 }
 
 func (r *CapabilityRegistry) ExecuteTool(
@@ -391,6 +576,33 @@ func (r *CapabilityRegistry) ExecuteTool(
 			ReadOnly:   true,
 			DurationMs: time.Since(start).Milliseconds(),
 		}, nil
+
+	case "vps_create_host":
+		if !caps.VPSManage {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (vpsManage)", ErrCapabilityDisabled)
+		}
+		return r.execVPSCreateHost(ctx, sessionID, runID, tc.ID, name, caps, args, start)
+
+	case "vps_update_host":
+		if !caps.VPSManage {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (vpsManage)", ErrCapabilityDisabled)
+		}
+		return r.execVPSUpdateHost(ctx, sessionID, runID, tc.ID, name, defaultHostIDs, caps, args, start)
+
+	case "vps_rotate_credential":
+		if !caps.VPSManage {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (vpsManage)", ErrCapabilityDisabled)
+		}
+		if !caps.VaultInput {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (vaultInput)", ErrCapabilityDisabled)
+		}
+		return r.execVPSRotateCredential(ctx, sessionID, runID, tc.ID, name, defaultHostIDs, args, start)
+
+	case "vault_request_secret":
+		if !caps.VaultInput {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (vaultInput)", ErrCapabilityDisabled)
+		}
+		return r.execVaultRequestSecret(ctx, sessionID, runID, tc.ID, name, args, start)
 
 	case "logs_search":
 		if !caps.LogSearch {
@@ -742,6 +954,30 @@ func (r *CapabilityRegistry) ExecuteTool(
 			DurationMs:   time.Since(start).Milliseconds(),
 		}, nil
 
+	case "doc_fetch":
+		if !caps.APIConnectors {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (apiConnectors)", ErrCapabilityDisabled)
+		}
+		return r.execDocFetch(ctx, args, start)
+
+	case "connector_register":
+		if !caps.APIConnectors {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (apiConnectors)", ErrCapabilityDisabled)
+		}
+		return r.execConnectorRegister(ctx, sessionID, runID, args, start)
+
+	case "connector_http_call":
+		if !caps.APIConnectors {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (apiConnectors)", ErrCapabilityDisabled)
+		}
+		return r.execConnectorHTTPCall(ctx, sessionID, runID, args, start)
+
+	case "connector_save_skill":
+		if !caps.APIConnectors {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (apiConnectors)", ErrCapabilityDisabled)
+		}
+		return r.execConnectorSaveSkill(ctx, sessionID, runID, args, start)
+
 	case "updater_check":
 		if r.updaterPort != nil {
 			res, err := r.updaterPort.CheckNowReadOnly(ctx)
@@ -761,6 +997,56 @@ func (r *CapabilityRegistry) ExecuteTool(
 				"downloadPolicy": cfg.Updater.DownloadPolicy,
 				"skippedVersion": cfg.Updater.SkippedVersion,
 				"installOnQuit":  cfg.Updater.InstallOnQuit,
+			}),
+			ReadOnly:   true,
+			DurationMs: time.Since(start).Milliseconds(),
+		}, nil
+
+	case "session_rename":
+		title := stringArg(args, "title")
+		if strings.TrimSpace(sessionID) == "" {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+				fmt.Errorf("%w: no active session to rename", ErrInvalidInput)
+		}
+		var dto SessionDTO
+		var err error
+		if r.renameSessionFn != nil {
+			dto, err = r.renameSessionFn(ctx, sessionID, title, "agent")
+		} else {
+			clean := sanitizeSessionTitle(r.scrubText(title))
+			if clean == "" {
+				return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+					fmt.Errorf("%w: session title cannot be empty", ErrInvalidInput)
+			}
+			rec, uerr := r.store.UpdateChatSessionMeta(ctx, r.vault, sessionID, store.UpdateChatSessionMetaInput{
+				Title: &clean,
+			})
+			if uerr != nil {
+				if errors.Is(uerr, store.ErrSessionNotFound) {
+					err = fmt.Errorf("%w: %s", ErrSessionNotFound, sessionID)
+				} else {
+					err = uerr
+				}
+			} else {
+				dto = sessionRecordToDTO(rec)
+				if r.emitFn != nil {
+					r.emitFn("agent:session_updated", SessionUpdatedEvent{
+						SessionID: dto.ID,
+						Title:     dto.Title,
+						UpdatedAt: dto.UpdatedAt,
+						Source:    "agent",
+					})
+				}
+			}
+		}
+		if err != nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, err
+		}
+		return toolExecOutcome{
+			Result: r.scrubAny(map[string]any{
+				"status":    "renamed",
+				"sessionId": dto.ID,
+				"title":     dto.Title,
 			}),
 			ReadOnly:   true,
 			DurationMs: time.Since(start).Milliseconds(),
@@ -869,4 +1155,1197 @@ func nonEmptyJSON(s string) string {
 		return "{}"
 	}
 	return t
+}
+
+func floatArg(m map[string]any, key string) float64 {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return 0
+	}
+	switch n := v.(type) {
+	case float64:
+		return n
+	case int:
+		return float64(n)
+	case int64:
+		return float64(n)
+	default:
+		return 0
+	}
+}
+
+func (r *CapabilityRegistry) execVPSCreateHost(
+	ctx context.Context,
+	sessionID, runID, toolCallID, toolName string,
+	caps config.AgentCapabilities,
+	args map[string]any,
+	start time.Time,
+) (toolExecOutcome, error) {
+	in := CreateHostInput{
+		Port:        22,
+		Username:    "root",
+		Role:        "general",
+		Tags:        []string{},
+		NetworkMode: "public_ip",
+		SkipProbe:   true,
+	}
+
+	// 1. Parse rawText first if provided, then overlay explicit fields.
+	if rawText := stringArg(args, "rawText"); rawText != "" {
+		parsed := probe.ParseMerchantEmail(rawText)
+		if parsed.Name != "" {
+			in.Name = parsed.Name
+		}
+		if parsed.Host != "" {
+			in.Host = parsed.Host
+		}
+		if parsed.Port > 0 {
+			in.Port = parsed.Port
+		}
+		if parsed.Username != "" {
+			in.Username = parsed.Username
+		}
+		if parsed.Password != "" {
+			in.Secret = parsed.Password
+		} else if parsed.PrivateKey != "" {
+			in.Secret = parsed.PrivateKey
+			in.AuthKind = vault.KindSSHPrivateKey
+		}
+		if parsed.Passphrase != "" {
+			in.Passphrase = parsed.Passphrase
+		}
+		if len(parsed.Tags) > 0 {
+			in.Tags = append([]string(nil), parsed.Tags...)
+			if parsed.Role != "" {
+				in.Role = parsed.Role
+			}
+		}
+		if parsed.Provider != "" {
+			in.Provider = parsed.Provider
+		}
+		if parsed.Region != "" {
+			in.Region = parsed.Region
+		}
+		if parsed.ExpireDate != "" {
+			in.ExpireDate = parsed.ExpireDate
+		}
+		if parsed.MonthlyBwGB > 0 {
+			in.MonthlyBwGB = parsed.MonthlyBwGB
+		}
+		if parsed.NetworkMode != "" {
+			in.NetworkMode = parsed.NetworkMode
+		}
+		if parsed.PortRange != "" {
+			in.PortRange = parsed.PortRange
+		}
+		if parsed.InternalIP != "" {
+			in.InternalIP = parsed.InternalIP
+		}
+	}
+
+	// 2. Overlay explicit arguments.
+	if v := stringArg(args, "name"); v != "" {
+		in.Name = v
+	}
+	if v := stringArg(args, "host"); v != "" {
+		in.Host = v
+	}
+	if p := intArg(args, "port", 0); p > 0 {
+		in.Port = p
+	}
+	if v := stringArg(args, "username"); v != "" {
+		in.Username = v
+	}
+	if v := stringArg(args, "role"); v != "" {
+		in.Role = v
+	}
+	if tags := stringSliceArg(args, "tags"); len(tags) > 0 {
+		in.Tags = tags
+	}
+	if v := stringArg(args, "provider"); v != "" {
+		in.Provider = v
+	}
+	if v := stringArg(args, "region"); v != "" {
+		in.Region = v
+	}
+	if v := stringArg(args, "expireDate"); v != "" {
+		if norm := probe.NormalizeExpireDate(v); norm != "" {
+			in.ExpireDate = norm
+		} else {
+			in.ExpireDate = v
+		}
+	}
+	if bw := floatArg(args, "monthlyBwGb"); bw > 0 {
+		in.MonthlyBwGB = bw
+	}
+	if v := stringArg(args, "networkMode"); v != "" {
+		in.NetworkMode = v
+	}
+	if v := stringArg(args, "portRange"); v != "" {
+		in.PortRange = v
+		if stringArg(args, "networkMode") == "" {
+			in.NetworkMode = "nat"
+		}
+	}
+	if v := stringArg(args, "internalIp"); v != "" {
+		in.InternalIP = v
+	}
+	if v := stringArg(args, "notes"); v != "" {
+		in.Notes = v
+	}
+	if v := stringArg(args, "authKind"); v != "" {
+		in.AuthKind = v
+	}
+	if v := stringArg(args, "secret"); v != "" {
+		in.Secret = v
+	}
+	if v := stringArg(args, "passphrase"); v != "" {
+		in.Passphrase = v
+	}
+	if v := stringArg(args, "credRef"); v != "" {
+		in.CredRef = v
+	}
+
+	if in.Port <= 0 {
+		in.Port = 22
+	}
+	if strings.TrimSpace(in.Username) == "" {
+		in.Username = "root"
+	}
+	if strings.TrimSpace(in.Role) == "" {
+		in.Role = "general"
+	}
+	if in.Tags == nil {
+		in.Tags = []string{}
+	}
+	if strings.TrimSpace(in.NetworkMode) == "" {
+		if in.PortRange != "" {
+			in.NetworkMode = "nat"
+		} else {
+			in.NetworkMode = "public_ip"
+		}
+	}
+
+	if strings.TrimSpace(in.Host) == "" {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			errors.New("INVALID_ARGS: host IP or hostname is required to create a VPS host record")
+	}
+	if err := probe.ValidateHostTarget(in.Host, in.Port); err != nil {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			fmt.Errorf("INVALID_ARGS: %w", err)
+	}
+	if strings.TrimSpace(in.Name) == "" {
+		in.Name = in.Host
+	}
+
+	// Never persist a redacted placeholder as a real credential; fall back to Path B inline Vault card instead.
+	if strings.Contains(in.Secret, vault.RedactedPlaceholder) {
+		in.Secret = ""
+	}
+	if strings.Contains(in.Passphrase, vault.RedactedPlaceholder) {
+		in.Passphrase = ""
+	}
+
+	// Path B: No credential provided -> pause turn with blocking inline Vault secret-input card (requires vaultInput).
+	if strings.TrimSpace(in.Secret) == "" && strings.TrimSpace(in.CredRef) == "" {
+		if !caps.VaultInput {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+				fmt.Errorf("%w: CAPABILITY_DISABLED (vaultInput)", ErrCapabilityDisabled)
+		}
+		draft := &SecretPromptHostDraft{
+			Name:        in.Name,
+			Host:        in.Host,
+			Port:        in.Port,
+			Username:    in.Username,
+			Role:        in.Role,
+			Tags:        append([]string(nil), in.Tags...),
+			Provider:    in.Provider,
+			Region:      in.Region,
+			ExpireDate:  in.ExpireDate,
+			MonthlyBwGB: in.MonthlyBwGB,
+			NetworkMode: in.NetworkMode,
+			PortRange:   in.PortRange,
+			InternalIP:  in.InternalIP,
+			Notes:       in.Notes,
+		}
+		return r.createPendingSecretPrompt(
+			ctx,
+			sessionID,
+			runID,
+			toolCallID,
+			toolName,
+			"host_create",
+			in.Name,
+			fmt.Sprintf("%s@%s:%d", in.Username, in.Host, in.Port),
+			"vault://ssh/",
+			true,
+			draft,
+			start,
+		)
+	}
+
+	// Zero-trust ephemeral promotion: credRef="vault://ephemeral/<uuid>" decrypts strictly inside Go memory
+	// and re-encrypts into a permanent vault://ssh/<new_id> handle before creating the host.
+	promotedFromEphemeral := false
+	sourceEphemeralRef := ""
+	if vault.IsEphemeralVaultRef(strings.TrimSpace(in.CredRef)) {
+		if r.vault == nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+				errors.New("vault unavailable for ephemeral credential promotion")
+		}
+		sourceEphemeralRef = strings.TrimSpace(in.CredRef)
+		meta, perr := r.vault.PromoteEphemeralToSSH(ctx, sourceEphemeralRef, in.Name+" SSH", in.Username)
+		if perr != nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+				fmt.Errorf("promote ephemeral credential failed: %w", perr)
+		}
+		in.CredRef = meta.Ref
+		in.Secret = ""
+		in.Passphrase = ""
+		promotedFromEphemeral = true
+	}
+
+	// Path A: Credential provided (secret or credRef) -> encrypt into Vault and create host record immediately.
+	created, err := r.createHostDirect(ctx, in)
+	// Wipe plaintext secret copies immediately.
+	in.Secret = ""
+	in.Passphrase = ""
+	if err != nil {
+		if promotedFromEphemeral && in.CredRef != "" && r.vault != nil {
+			_ = r.vault.Delete(ctx, in.CredRef)
+		}
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			errors.New(r.scrubText(err.Error()))
+	}
+
+	resultMap := map[string]any{
+		"status":      "created",
+		"hostId":      created.HostID,
+		"name":        created.Name,
+		"host":        created.Host,
+		"port":        created.Port,
+		"username":    created.Username,
+		"credRef":     created.CredRef,
+		"vaultStored": true,
+	}
+	if promotedFromEphemeral {
+		resultMap["promotedFromEphemeral"] = true
+		resultMap["sourceRef"] = sourceEphemeralRef
+	}
+	return toolExecOutcome{
+		Result:     r.scrubAny(resultMap),
+		ReadOnly:   false,
+		DurationMs: time.Since(start).Milliseconds(),
+	}, nil
+}
+
+func (r *CapabilityRegistry) execVPSUpdateHost(
+	ctx context.Context,
+	sessionID, runID, toolCallID, toolName string,
+	defaultHostIDs []string,
+	caps config.AgentCapabilities,
+	args map[string]any,
+	start time.Time,
+) (toolExecOutcome, error) {
+	if boolArg(args, "rotateCredential") {
+		if !caps.VaultInput {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+				fmt.Errorf("%w: CAPABILITY_DISABLED (vaultInput)", ErrCapabilityDisabled)
+		}
+		return r.execVPSRotateCredential(ctx, sessionID, runID, toolCallID, toolName, defaultHostIDs, args, start)
+	}
+
+	hostID := stringArg(args, "hostId")
+	if hostID == "" {
+		hostID = stringArg(args, "id")
+	}
+	if hostID == "" && len(defaultHostIDs) > 0 {
+		hostID = defaultHostIDs[0]
+	}
+	if hostID == "" {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			errors.New("INVALID_ARGS: hostId is required")
+	}
+
+	in := UpdateHostPortInput{
+		ID:          hostID,
+		Name:        stringArg(args, "name"),
+		Host:        stringArg(args, "host"),
+		Port:        intArg(args, "port", 0),
+		Username:    stringArg(args, "username"),
+		CredMode:    "keep",
+		Role:        stringArg(args, "role"),
+		Tags:        stringSliceArg(args, "tags"),
+		Provider:    stringArg(args, "provider"),
+		Region:      stringArg(args, "region"),
+		ExpireDate:  stringArg(args, "expireDate"),
+		MonthlyBwGB: floatArg(args, "monthlyBwGb"),
+		NetworkMode: stringArg(args, "networkMode"),
+		PortRange:   stringArg(args, "portRange"),
+		InternalIP:  stringArg(args, "internalIp"),
+	}
+	if _, hasNotes := args["notes"]; hasNotes {
+		in.Notes = stringArg(args, "notes")
+		in.HasNotes = true
+	}
+	if in.ExpireDate != "" {
+		if norm := probe.NormalizeExpireDate(in.ExpireDate); norm != "" {
+			in.ExpireDate = norm
+		}
+	}
+
+	updated, err := r.updateHostDirect(ctx, in)
+	if err != nil {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			errors.New(r.scrubText(err.Error()))
+	}
+	return toolExecOutcome{
+		Result: r.scrubAny(map[string]any{
+			"status":   "updated",
+			"hostId":   updated.HostID,
+			"name":     updated.Name,
+			"host":     updated.Host,
+			"port":     updated.Port,
+			"username": updated.Username,
+			"credRef":  updated.CredRef,
+		}),
+		ReadOnly:   false,
+		DurationMs: time.Since(start).Milliseconds(),
+	}, nil
+}
+
+func (r *CapabilityRegistry) execVPSRotateCredential(
+	ctx context.Context,
+	sessionID, runID, toolCallID, toolName string,
+	defaultHostIDs []string,
+	args map[string]any,
+	start time.Time,
+) (toolExecOutcome, error) {
+	hostID := stringArg(args, "hostId")
+	if hostID == "" {
+		hostID = stringArg(args, "id")
+	}
+	if hostID == "" && len(defaultHostIDs) > 0 {
+		hostID = defaultHostIDs[0]
+	}
+	if hostID == "" {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			errors.New("INVALID_ARGS: hostId is required to rotate host credential")
+	}
+	h, err := r.store.GetHost(ctx, hostID)
+	if err != nil {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, err
+	}
+	draft := &SecretPromptHostDraft{
+		HostID:   h.ID,
+		HostName: h.Name,
+		Name:     h.Name,
+		Host:     h.Host,
+		Port:     h.Port,
+		Username: h.Username,
+	}
+	return r.createPendingSecretPrompt(
+		ctx,
+		sessionID,
+		runID,
+		toolCallID,
+		toolName,
+		"host_credential_update",
+		h.Name,
+		fmt.Sprintf("%s@%s:%d", h.Username, h.Host, h.Port),
+		"vault://ssh/",
+		true,
+		draft,
+		start,
+	)
+}
+
+func (r *CapabilityRegistry) execVaultRequestSecret(
+	ctx context.Context,
+	sessionID, runID, toolCallID, toolName string,
+	args map[string]any,
+	start time.Time,
+) (toolExecOutcome, error) {
+	kind := strings.ToLower(strings.TrimSpace(stringArg(args, "kind")))
+	switch kind {
+	case "api_key", "ssh_password", "ssh_private_key", "proxy_secret", "generic_secret":
+	case "":
+		kind = "generic_secret"
+	default:
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			fmt.Errorf("INVALID_ARGS: unsupported vault secret kind %q", kind)
+	}
+
+	label := stringArg(args, "label")
+	if label == "" {
+		label = kind
+	}
+	desc := stringArg(args, "description")
+	allowExisting := true
+	if _, has := args["allowExisting"]; has {
+		allowExisting = boolArg(args, "allowExisting")
+	}
+
+	var draft *SecretPromptHostDraft
+	if hostID := stringArg(args, "hostId"); hostID != "" && r.store != nil {
+		if h, err := r.store.GetHost(ctx, hostID); err == nil {
+			draft = &SecretPromptHostDraft{
+				HostID:   h.ID,
+				HostName: h.Name,
+				Name:     h.Name,
+				Host:     h.Host,
+				Port:     h.Port,
+				Username: h.Username,
+			}
+		}
+	}
+
+	vaultPrefix := vaultPrefixForSecretKind(kind)
+	return r.createPendingSecretPrompt(
+		ctx,
+		sessionID,
+		runID,
+		toolCallID,
+		toolName,
+		kind,
+		label,
+		desc,
+		vaultPrefix,
+		allowExisting,
+		draft,
+		start,
+	)
+}
+
+func vaultPrefixForSecretKind(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "host_create", "host_credential_update", "ssh_password", "ssh_private_key":
+		return "vault://ssh/"
+	case "api_key":
+		return "vault://api/"
+	case "proxy_secret":
+		return "vault://proxy/"
+	default:
+		return "vault://secret/"
+	}
+}
+
+func (r *CapabilityRegistry) createPendingSecretPrompt(
+	ctx context.Context,
+	sessionID, runID, toolCallID, toolName, kind, label, description, vaultPrefix string,
+	allowExisting bool,
+	draft *SecretPromptHostDraft,
+	start time.Time,
+) (toolExecOutcome, error) {
+	if r.store == nil {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			errors.New("agent store unavailable for secret prompt")
+	}
+	payloadMap := map[string]any{}
+	if draft != nil {
+		payloadMap["hostDraft"] = draft
+	}
+	payloadBytes, _ := json.Marshal(r.scrubAny(payloadMap))
+	rec, err := r.store.CreateSecretPrompt(ctx, r.vault, store.AgentSecretPromptRecord{
+		RunID:         runID,
+		SessionID:     sessionID,
+		ToolCallID:    toolCallID,
+		ToolName:      toolName,
+		Kind:          kind,
+		Status:        "awaiting_secret_input",
+		Label:         label,
+		Description:   description,
+		VaultPrefix:   vaultPrefix,
+		AllowExisting: allowExisting,
+		PayloadJSON:   string(payloadBytes),
+	})
+	if err != nil {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, err
+	}
+	st := secretPromptRecordToState(rec)
+	part := &UIMessagePart{
+		Type:         "secret-input-request",
+		SecretPrompt: &st,
+	}
+	return toolExecOutcome{
+		Result: r.scrubAny(map[string]any{
+			"status":        "awaiting_secret_input",
+			"requestId":     st.RequestID,
+			"kind":          st.Kind,
+			"label":         st.Label,
+			"vaultPrefix":   st.VaultPrefix,
+			"allowExisting": st.AllowExisting,
+			"hostDraft":     st.HostDraft,
+		}),
+		ReadOnly:      true,
+		PendingSecret: &st,
+		SecretPart:    part,
+		DurationMs:    time.Since(start).Milliseconds(),
+	}, nil
+}
+
+func (r *CapabilityRegistry) createHostDirect(ctx context.Context, in CreateHostInput) (CreateHostOutput, error) {
+	if strings.TrimSpace(in.Secret) != "" {
+		switch strings.ToLower(strings.TrimSpace(in.AuthKind)) {
+		case "ssh_private_key", "private_key":
+			in.AuthKind = vault.KindSSHPrivateKey
+		case "password", "ssh_password":
+			if strings.Contains(in.Secret, "-----BEGIN ") {
+				in.AuthKind = vault.KindSSHPrivateKey
+			} else {
+				in.AuthKind = vault.KindSSHPassword
+			}
+		default:
+			if strings.Contains(in.Secret, "-----BEGIN ") {
+				in.AuthKind = vault.KindSSHPrivateKey
+			} else {
+				in.AuthKind = vault.KindSSHPassword
+			}
+		}
+	}
+	if r.hostCreator != nil {
+		return r.hostCreator.CreateHost(ctx, in)
+	}
+	return r.createHostFallback(ctx, in)
+}
+
+func (r *CapabilityRegistry) updateHostDirect(ctx context.Context, in UpdateHostPortInput) (CreateHostOutput, error) {
+	if r.hostCreator != nil {
+		return r.hostCreator.UpdateHost(ctx, in)
+	}
+	return r.updateHostFallback(ctx, in)
+}
+
+func (r *CapabilityRegistry) updateHostFallback(ctx context.Context, in UpdateHostPortInput) (CreateHostOutput, error) {
+	if r.store == nil || r.vault == nil {
+		return CreateHostOutput{}, errors.New("host store or vault unavailable")
+	}
+	cur, err := r.store.GetHost(ctx, in.ID)
+	if err != nil {
+		return CreateHostOutput{}, err
+	}
+	origCur := cur
+	oldCredRef := cur.CredRef
+	newCredRef := oldCredRef
+
+	mode := strings.ToLower(strings.TrimSpace(in.CredMode))
+	switch mode {
+	case "", "keep":
+		if strings.TrimSpace(in.CredRef) != "" && strings.TrimSpace(in.CredRef) != oldCredRef {
+			newCredRef = strings.TrimSpace(in.CredRef)
+			if _, _, rerr := r.vault.Resolve(ctx, newCredRef); rerr != nil {
+				return CreateHostOutput{}, fmt.Errorf("invalid vault credRef %s: %w", newCredRef, rerr)
+			}
+		}
+	case "existing":
+		newCredRef = strings.TrimSpace(in.CredRef)
+		if newCredRef == "" {
+			return CreateHostOutput{}, errors.New("credRef is required when credMode=existing")
+		}
+		if _, _, rerr := r.vault.Resolve(ctx, newCredRef); rerr != nil {
+			return CreateHostOutput{}, fmt.Errorf("invalid vault credRef %s: %w", newCredRef, rerr)
+		}
+	case "ssh_password", "ssh_private_key":
+		if strings.TrimSpace(in.Secret) == "" {
+			return CreateHostOutput{}, errors.New("secret is required for credential rotation")
+		}
+		kind := vault.KindSSHPassword
+		if mode == "ssh_private_key" || strings.Contains(in.Secret, "-----BEGIN ") {
+			kind = vault.KindSSHPrivateKey
+		}
+		targetName := cur.Name
+		if strings.TrimSpace(in.Name) != "" {
+			targetName = strings.TrimSpace(in.Name)
+		}
+		targetUser := cur.Username
+		if strings.TrimSpace(in.Username) != "" {
+			targetUser = strings.TrimSpace(in.Username)
+		}
+		meta, verr := r.vault.Store(ctx, vault.ScopeSSH, targetName+" SSH", kind, vault.SecretPayload{
+			Secret:     in.Secret,
+			Passphrase: in.Passphrase,
+			Username:   targetUser,
+		})
+		in.Secret = ""
+		in.Passphrase = ""
+		if verr != nil {
+			return CreateHostOutput{}, verr
+		}
+		newCredRef = meta.Ref
+	default:
+		return CreateHostOutput{}, fmt.Errorf("unsupported credMode %q", in.CredMode)
+	}
+
+	if strings.TrimSpace(in.Name) != "" {
+		cur.Name = strings.TrimSpace(in.Name)
+	}
+	if strings.TrimSpace(in.Host) != "" {
+		cur.Host = strings.TrimSpace(in.Host)
+	}
+	if in.Port > 0 {
+		cur.Port = in.Port
+	}
+	if err := probe.ValidateHostTarget(cur.Host, cur.Port); err != nil {
+		return CreateHostOutput{}, err
+	}
+	if strings.TrimSpace(in.Username) != "" {
+		cur.Username = strings.TrimSpace(in.Username)
+	}
+	if in.Tags != nil {
+		tb, _ := json.Marshal(in.Tags)
+		cur.TagsJSON = string(tb)
+	}
+	if strings.TrimSpace(in.Role) != "" {
+		cur.Role = strings.TrimSpace(in.Role)
+	}
+	if in.Provider != "" {
+		cur.Provider = strings.TrimSpace(in.Provider)
+	}
+	if in.Region != "" {
+		cur.Region = strings.TrimSpace(in.Region)
+	}
+	if in.ExpireDate != "" {
+		cur.ExpireDate = strings.TrimSpace(in.ExpireDate)
+	}
+	if in.MonthlyBwGB > 0 {
+		cur.MonthlyBwGB = in.MonthlyBwGB
+	}
+	if in.NetworkMode != "" {
+		cur.NetworkMode = strings.TrimSpace(in.NetworkMode)
+	}
+	if in.PortRange != "" {
+		cur.PortRange = strings.TrimSpace(in.PortRange)
+	}
+	if in.InternalIP != "" {
+		cur.InternalIP = strings.TrimSpace(in.InternalIP)
+	}
+	if in.HasNotes {
+		cur.Notes = in.Notes
+	}
+	cur.CredRef = newCredRef
+
+	if err := r.store.UpsertHost(ctx, cur); err != nil {
+		return CreateHostOutput{}, err
+	}
+	if newCredRef != oldCredRef {
+		if berr := r.vault.BindReference(ctx, newCredRef, "host", cur.ID, "credRef"); berr != nil {
+			_ = r.store.UpsertHost(ctx, origCur)
+			return CreateHostOutput{}, berr
+		}
+		if oldCredRef != "" {
+			_ = r.vault.UnbindReference(ctx, oldCredRef, "host", cur.ID, "credRef")
+		}
+	}
+	if r.emitFn != nil {
+		if newCredRef != oldCredRef {
+			r.emitFn("vault:updated", map[string]string{"hostId": cur.ID, "credRef": cur.CredRef})
+		}
+		r.emitFn("vps:updated", cur)
+	}
+	return CreateHostOutput{
+		HostID:   cur.ID,
+		Name:     cur.Name,
+		Host:     cur.Host,
+		Port:     cur.Port,
+		Username: cur.Username,
+		CredRef:  cur.CredRef,
+	}, nil
+}
+
+var reAgentHostSlug = regexp.MustCompile(`[^a-z0-9-]+`)
+
+func (r *CapabilityRegistry) createHostFallback(ctx context.Context, in CreateHostInput) (CreateHostOutput, error) {
+	if r.store == nil || r.vault == nil {
+		return CreateHostOutput{}, errors.New("host store or vault unavailable")
+	}
+	existing, err := r.store.ListHosts(ctx)
+	if err != nil {
+		return CreateHostOutput{}, err
+	}
+	for _, ex := range existing {
+		if strings.EqualFold(ex.Name, in.Name) {
+			return CreateHostOutput{}, fmt.Errorf("duplicate host alias %q already exists", in.Name)
+		}
+		if strings.EqualFold(ex.Host, in.Host) && ex.Port == in.Port {
+			return CreateHostOutput{}, fmt.Errorf("duplicate host target %s:%d already exists", in.Host, in.Port)
+		}
+	}
+
+	slug := strings.ToLower(strings.TrimSpace(in.Name))
+	slug = strings.ReplaceAll(slug, " ", "-")
+	slug = reAgentHostSlug.ReplaceAllString(slug, "-")
+	slug = strings.Trim(slug, "-")
+	if slug == "" {
+		slug = "vps-" + uuid.NewString()[:8]
+	}
+	for _, ex := range existing {
+		if ex.ID == slug {
+			slug = slug + "-" + uuid.NewString()[:6]
+			break
+		}
+	}
+
+	credRef := strings.TrimSpace(in.CredRef)
+	if credRef == "" {
+		meta, verr := r.vault.Store(ctx, vault.ScopeSSH, in.Name+" SSH", in.AuthKind, vault.SecretPayload{
+			Secret:     in.Secret,
+			Passphrase: in.Passphrase,
+			Username:   in.Username,
+		})
+		if verr != nil {
+			return CreateHostOutput{}, verr
+		}
+		credRef = meta.Ref
+	} else {
+		if _, _, rerr := r.vault.Resolve(ctx, credRef); rerr != nil {
+			return CreateHostOutput{}, fmt.Errorf("invalid vault credRef %s: %w", credRef, rerr)
+		}
+	}
+
+	tagsBytes, _ := json.Marshal(in.Tags)
+	rec := store.HostRecord{
+		ID:          slug,
+		Name:        in.Name,
+		Host:        in.Host,
+		Port:        in.Port,
+		Username:    in.Username,
+		CredRef:     credRef,
+		TagsJSON:    string(tagsBytes),
+		Role:        in.Role,
+		Provider:    in.Provider,
+		Region:      in.Region,
+		ExpireDate:  in.ExpireDate,
+		MonthlyBwGB: in.MonthlyBwGB,
+		Status:      "unknown",
+		LastRTTMs:   -1,
+		FactsJSON:   "{}",
+		ProbeJSON:   "{}",
+		ZeroWrite:   true,
+		NetworkMode: in.NetworkMode,
+		PortRange:   in.PortRange,
+		InternalIP:  in.InternalIP,
+		Notes:       in.Notes,
+	}
+	if err := r.store.UpsertHost(ctx, rec); err != nil {
+		return CreateHostOutput{}, err
+	}
+	if err := r.vault.BindReference(ctx, credRef, "host", rec.ID, "credRef"); err != nil {
+		_ = r.store.DeleteHost(ctx, rec.ID)
+		return CreateHostOutput{}, err
+	}
+	if r.emitFn != nil {
+		r.emitFn("vault:updated", map[string]string{"hostId": rec.ID, "credRef": rec.CredRef})
+		r.emitFn("vps:updated", rec)
+	}
+	return CreateHostOutput{
+		HostID:   rec.ID,
+		Name:     rec.Name,
+		Host:     rec.Host,
+		Port:     rec.Port,
+		Username: rec.Username,
+		CredRef:  rec.CredRef,
+	}, nil
+}
+
+func isSensitiveToolArgKey(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "secret", "password", "passwd", "pwd", "passphrase",
+		"privatekey", "private_key", "apikey", "api_key", "token":
+		return true
+	default:
+		return false
+	}
+}
+
+func redactRawHostText(v *vault.Vault, raw string) string {
+	out := raw
+	parsed := probe.ParseMerchantEmail(raw)
+	for _, s := range []string{parsed.PrivateKey, parsed.Password, parsed.Passphrase} {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			out = strings.ReplaceAll(out, trimmed, "[REDACTED_SECRET]")
+		}
+	}
+	if v != nil {
+		out = v.ScrubText(out)
+	}
+	return out
+}
+
+func sanitizeToolCallArgs(v *vault.Vault, toolName string, args map[string]any) map[string]any {
+	if args == nil {
+		return nil
+	}
+	clean := make(map[string]any, len(args))
+	isCreateHost := canonicalToolName(toolName) == "vps_create_host"
+	for k, val := range args {
+		if isSensitiveToolArgKey(k) {
+			if s, ok := val.(string); ok && strings.TrimSpace(s) != "" && !vault.IsAnyVaultRef(s) && !strings.Contains(s, "{{vault://") {
+				clean[k] = "[REDACTED_SECRET]"
+				continue
+			}
+		}
+		if isCreateHost && strings.EqualFold(k, "rawText") {
+			if s, ok := val.(string); ok && strings.TrimSpace(s) != "" {
+				clean[k] = redactRawHostText(v, s)
+				continue
+			}
+		}
+		if nested, ok := val.(map[string]any); ok {
+			clean[k] = sanitizeToolCallArgs(v, toolName, nested)
+			continue
+		}
+		clean[k] = val
+	}
+	return scrubMap(v, clean)
+}
+
+func stringMapArg(args map[string]any, key string) map[string]string {
+	raw, ok := args[key]
+	if !ok || raw == nil {
+		return nil
+	}
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		ck := strings.TrimSpace(k)
+		if ck == "" {
+			continue
+		}
+		switch tv := v.(type) {
+		case string:
+			out[ck] = tv
+		case nil:
+		default:
+			out[ck] = fmt.Sprint(tv)
+		}
+	}
+	return out
+}
+
+func (r *CapabilityRegistry) execDocFetch(ctx context.Context, args map[string]any, start time.Time) (toolExecOutcome, error) {
+	if r.connectors == nil {
+		r.connectors = NewConnectorRuntime()
+	}
+	rawURL := stringArg(args, "url")
+	if rawURL == "" {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			errors.New("INVALID_ARGS: doc_fetch requires url")
+	}
+	query := stringArg(args, "query")
+	section := stringArg(args, "section")
+	offset := intArg(args, "offset", 0)
+	limit := intArg(args, "limit", docFetchDefaultLimit)
+
+	res, err := r.connectors.DocFetch(ctx, rawURL, query, section, offset, limit)
+	if err != nil {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			errors.New(r.scrubText(err.Error()))
+	}
+	return toolExecOutcome{
+		Result:     r.scrubAny(res),
+		ReadOnly:   true,
+		DurationMs: time.Since(start).Milliseconds(),
+	}, nil
+}
+
+func (r *CapabilityRegistry) execConnectorRegister(ctx context.Context, sessionID, runID string, args map[string]any, start time.Time) (toolExecOutcome, error) {
+	if r.connectors == nil {
+		r.connectors = NewConnectorRuntime()
+	}
+	name := strings.TrimSpace(stringArg(args, "name"))
+	baseURL := strings.TrimSpace(stringArg(args, "baseUrl"))
+	allowedHosts := config.NormalizeAllowedHosts(stringSliceArg(args, "allowedHosts"))
+	if name == "" || baseURL == "" || len(allowedHosts) == 0 {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			errors.New("INVALID_ARGS: connector_register requires name, baseUrl, and non-empty allowedHosts")
+	}
+	if err := r.connectors.ValidateConnectorNetworkPolicy(baseURL, allowedHosts); err != nil {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, err
+	}
+
+	connID := strings.ToLower(strings.TrimSpace(stringArg(args, "id")))
+	if connID == "" {
+		connID = slugifyConnectorID(name)
+	}
+	if !config.IsValidConnectorID(connID) {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			fmt.Errorf("INVALID_ARGS: invalid connector id %q", connID)
+	}
+	authType := strings.ToLower(strings.TrimSpace(stringArg(args, "authType")))
+	if authType == "" {
+		authType = "bearer"
+	}
+	switch authType {
+	case "bearer", "header", "query", "basic", "custom", "none":
+	default:
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			fmt.Errorf("INVALID_ARGS: unsupported authType %q", authType)
+	}
+	authDesc := strings.TrimSpace(stringArg(args, "authDescription"))
+	defaultHeaders := stringMapArg(args, "defaultHeaders")
+	secretPaths := stringSliceArg(args, "secretPaths")
+	secretRef := strings.TrimSpace(stringArg(args, "secretRef"))
+	if secretRef != "" && !vault.IsValidVaultRef(secretRef) {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			errors.New("INVALID_ARGS: secretRef must be an opaque vault:// handle; plaintext secrets are forbidden")
+	}
+	notes := strings.TrimSpace(stringArg(args, "notes"))
+
+	requiresSecret := authType != "none" && secretRef == ""
+	if rawReq, has := args["requiresSecret"]; has {
+		if b, ok := rawReq.(bool); ok {
+			requiresSecret = b && secretRef == ""
+		}
+	}
+
+	preview := &ConnectorHITLPreview{
+		ConnectorID:     connID,
+		Name:            name,
+		BaseURL:         baseURL,
+		AllowedHosts:    allowedHosts,
+		AuthType:        authType,
+		AuthDescription: authDesc,
+		SecretPaths:     secretPaths,
+		RequiresSecret:  requiresSecret,
+	}
+	approvalID := "hitl_" + uuid.NewString()[:12]
+	summary := fmt.Sprintf("Register external API connector %s (%s) locked to %s", name, baseURL, strings.Join(allowedHosts, ", "))
+	payloadObj := map[string]any{
+		"connectorId":      connID,
+		"name":             name,
+		"baseUrl":          baseURL,
+		"allowedHosts":     allowedHosts,
+		"authType":         authType,
+		"authDescription":  authDesc,
+		"defaultHeaders":   defaultHeaders,
+		"secretPaths":      secretPaths,
+		"requiresSecret":   requiresSecret,
+		"secretRef":        secretRef,
+		"notes":            notes,
+		"connectorPreview": preview,
+	}
+	payloadBytes, _ := json.Marshal(r.scrubAny(payloadObj))
+	if _, err := r.store.UpsertHITLRequest(ctx, r.vault, store.AgentHITLRecord{
+		ID:          approvalID,
+		RunID:       runID,
+		SessionID:   sessionID,
+		Kind:        "connector_register",
+		Status:      "pending",
+		Summary:     summary,
+		PayloadJSON: string(payloadBytes),
+	}); err != nil {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, err
+	}
+
+	state := &HITLState{
+		ApprovalID:       approvalID,
+		RunID:            runID,
+		SessionID:        sessionID,
+		Kind:             "connector_register",
+		Status:           "pending",
+		Summary:          summary,
+		ConnectorPreview: preview,
+	}
+	part := &UIMessagePart{
+		Type:             "approval-request",
+		ApprovalID:       approvalID,
+		ApprovalKind:     "connector_register",
+		Summary:          summary,
+		Risk:             "high",
+		ApprovalStatus:   "pending",
+		ConnectorPreview: preview,
+	}
+	return toolExecOutcome{
+		Result: r.scrubAny(map[string]any{
+			"status":       "awaiting_approval",
+			"approvalId":   approvalID,
+			"connectorId":  connID,
+			"name":         name,
+			"baseUrl":      baseURL,
+			"allowedHosts": allowedHosts,
+		}),
+		PendingHITL:  state,
+		ApprovalPart: part,
+		DurationMs:   time.Since(start).Milliseconds(),
+	}, nil
+}
+
+func (r *CapabilityRegistry) execConnectorHTTPCall(ctx context.Context, sessionID, runID string, args map[string]any, start time.Time) (toolExecOutcome, error) {
+	if r.connectors == nil {
+		r.connectors = NewConnectorRuntime()
+	}
+	connectorID := strings.TrimSpace(stringArg(args, "connectorId"))
+	method := strings.TrimSpace(stringArg(args, "method"))
+	reqPath := strings.TrimSpace(stringArg(args, "path"))
+	if connectorID == "" || reqPath == "" {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			errors.New("INVALID_ARGS: connector_http_call requires connectorId and path")
+	}
+	conn, ok := r.cfg.GetConnector(connectorID)
+	if !ok {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			fmt.Errorf("%w: %s", config.ErrConnectorNotFound, connectorID)
+	}
+	query := stringMapArg(args, "query")
+	headers := stringMapArg(args, "headers")
+	body := args["body"]
+
+	prep, err := r.connectors.PrepareHTTPCall(r.vault, conn, method, reqPath, query, headers, body)
+	if err != nil {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, err
+	}
+
+	// Read-only methods (GET / HEAD / OPTIONS) execute immediately without HITL!
+	if prep.ReadOnly {
+		res, execErr := r.connectors.ExecuteHTTPCall(ctx, r.vault, conn, prep)
+		if execErr != nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, execErr
+		}
+		return toolExecOutcome{
+			Result:     res,
+			ReadOnly:   true,
+			DurationMs: time.Since(start).Milliseconds(),
+		}, nil
+	}
+
+	// Mutating methods (POST / PUT / PATCH / DELETE) require mandatory high-risk HITL approval!
+	approvalID := "hitl_" + uuid.NewString()[:12]
+	summary := fmt.Sprintf("HTTP %s %s via connector %s", prep.Method, prep.Path, conn.Name)
+	previewCopy := prep.Preview
+	payloadObj := map[string]any{
+		"prepared":         prep,
+		"connectorPreview": &previewCopy,
+	}
+	payloadBytes, _ := json.Marshal(payloadObj)
+	if _, err := r.store.UpsertHITLRequest(ctx, r.vault, store.AgentHITLRecord{
+		ID:          approvalID,
+		RunID:       runID,
+		SessionID:   sessionID,
+		Kind:        "connector_http_call",
+		Status:      "pending",
+		Summary:     summary,
+		PayloadJSON: string(payloadBytes),
+	}); err != nil {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, err
+	}
+
+	state := &HITLState{
+		ApprovalID:       approvalID,
+		RunID:            runID,
+		SessionID:        sessionID,
+		Kind:             "connector_http_call",
+		Status:           "pending",
+		Summary:          summary,
+		ConnectorPreview: &previewCopy,
+	}
+	part := &UIMessagePart{
+		Type:             "approval-request",
+		ApprovalID:       approvalID,
+		ApprovalKind:     "connector_http_call",
+		Summary:          summary,
+		Risk:             "high",
+		ApprovalStatus:   "pending",
+		ConnectorPreview: &previewCopy,
+	}
+	return toolExecOutcome{
+		Result: r.scrubAny(map[string]any{
+			"status":      "awaiting_approval",
+			"approvalId":  approvalID,
+			"connectorId": conn.ID,
+			"method":      prep.Method,
+			"url":         previewCopy.URL,
+		}),
+		PendingHITL:  state,
+		ApprovalPart: part,
+		DurationMs:   time.Since(start).Milliseconds(),
+	}, nil
+}
+
+func (r *CapabilityRegistry) execConnectorSaveSkill(ctx context.Context, sessionID, runID string, args map[string]any, start time.Time) (toolExecOutcome, error) {
+	slug := strings.ToLower(strings.TrimSpace(stringArg(args, "slug")))
+	title := strings.TrimSpace(stringArg(args, "title"))
+	desc := strings.TrimSpace(stringArg(args, "description"))
+	content := strings.TrimSpace(stringArg(args, "content"))
+	if !IsValidSkillSlug(slug) {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			fmt.Errorf("INVALID_ARGS: invalid skill slug %q (must match ^[a-z0-9][a-z0-9_-]{1,48}$)", slug)
+	}
+	if title == "" {
+		title = slug
+	}
+	if content == "" {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			errors.New("INVALID_ARGS: connector_save_skill requires non-empty content")
+	}
+
+	scrubbedContent := r.scrubText(content)
+	rendered := FormatSkillMarkdown(slug, r.scrubText(title), r.scrubText(desc), scrubbedContent)
+	contentPreview := rendered
+	if len(contentPreview) > 4000 {
+		contentPreview = contentPreview[:4000] + "\n... [truncated]"
+	}
+	targetPath := fmt.Sprintf("~/.routehelm/skills/%s/SKILL.md", slug)
+	preview := &ConnectorHITLPreview{
+		Slug:           slug,
+		TargetPath:     targetPath,
+		Title:          r.scrubText(title),
+		Description:    r.scrubText(desc),
+		ContentPreview: contentPreview,
+	}
+	approvalID := "hitl_" + uuid.NewString()[:12]
+	summary := fmt.Sprintf("Save reusable skill %s (%s)", slug, targetPath)
+	payloadObj := map[string]any{
+		"slug":             slug,
+		"title":            r.scrubText(title),
+		"description":      r.scrubText(desc),
+		"content":          rendered,
+		"targetPath":       targetPath,
+		"connectorPreview": preview,
+	}
+	payloadBytes, _ := json.Marshal(r.scrubAny(payloadObj))
+	if _, err := r.store.UpsertHITLRequest(ctx, r.vault, store.AgentHITLRecord{
+		ID:          approvalID,
+		RunID:       runID,
+		SessionID:   sessionID,
+		Kind:        "connector_save_skill",
+		Status:      "pending",
+		Summary:     summary,
+		PayloadJSON: string(payloadBytes),
+	}); err != nil {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, err
+	}
+
+	state := &HITLState{
+		ApprovalID:       approvalID,
+		RunID:            runID,
+		SessionID:        sessionID,
+		Kind:             "connector_save_skill",
+		Status:           "pending",
+		Summary:          summary,
+		ConnectorPreview: preview,
+	}
+	part := &UIMessagePart{
+		Type:             "approval-request",
+		ApprovalID:       approvalID,
+		ApprovalKind:     "connector_save_skill",
+		Summary:          summary,
+		Risk:             "high",
+		ApprovalStatus:   "pending",
+		ConnectorPreview: preview,
+	}
+	return toolExecOutcome{
+		Result: r.scrubAny(map[string]any{
+			"status":     "awaiting_approval",
+			"approvalId": approvalID,
+			"slug":       slug,
+			"title":      preview.Title,
+			"path":       targetPath,
+		}),
+		PendingHITL:  state,
+		ApprovalPart: part,
+		DurationMs:   time.Since(start).Milliseconds(),
+	}, nil
 }

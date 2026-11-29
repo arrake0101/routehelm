@@ -445,7 +445,7 @@ test.describe('F5: Multi-Locale i18n Engine (zh-CN, en-US, External Packs)', () 
     await checkInvariants('f5-reply-language');
   });
 
-  test('T1-F05-05: export.refundTicketLocale English refund export under Chinese UI', async ({
+  test('T1-F05-05: General Settings & Host Overview omit removed refund ticket export controls', async ({
     page,
     app,
     env,
@@ -454,16 +454,15 @@ test.describe('F5: Multi-Locale i18n Engine (zh-CN, en-US, External Packs)', () 
     await seedStandardVpsFleet(app.appUrl, env, ['bad-vps-04']);
     await page.goto(appPageUrl(app.appUrl));
 
-    // UI is zh-CN, export.refundTicketLocale defaults to en-US
     await expect(page.getByTestId('host-overview-tab')).toBeVisible();
-    await page.getByTestId('copy-en-refund-btn').click();
-    const enPre = page.getByTestId('refund-evidence-pre');
-    await expect(enPre).toBeVisible();
-    await expect(enPre).toContainText(/Disk Writes: 0 bytes|Zero-Write/);
+    await expect(page.getByTestId('refund-evidence-card')).toHaveCount(0);
+    await expect(page.getByTestId('copy-en-refund-btn')).toHaveCount(0);
 
-    await page.getByTestId('copy-zh-refund-btn').click();
-    await expect(page.getByTestId('refund-evidence-prose')).toBeVisible();
-    await checkInvariants('f5-refund-locale-split');
+    await page.getByTestId('rail-settings').click();
+    await page.getByTestId('settings-nav-general').click();
+    await expect(page.getByTestId('ui-locale-select')).toBeVisible();
+    await expect(page.getByTestId('refund-locale-select')).toHaveCount(0);
+    await checkInvariants('f5-no-refund-export');
   });
 
   test('T1-F05-06: Strict ASCII preservation for protocol identifiers & mono zones across locales', async ({
@@ -609,7 +608,8 @@ test.describe('F5: Multi-Locale i18n Engine (zh-CN, en-US, External Packs)', () 
     await page.getByTestId('logbar-toggle').click();
     await expect(page.getByTestId('live-log-bar')).toHaveClass(/is-expanded/);
     await checkInvariants('f5-mono-timestamps-zh');
-    await page.getByRole('button', { name: 'Quick switch interface language' }).click();
+    await page.getByTestId('titlebar-locale-trigger').click();
+    await page.getByTestId('titlebar-locale-option-en-US').click();
     await checkInvariants('f5-mono-timestamps-en');
   });
 });
@@ -626,7 +626,6 @@ test.describe('F6: Unified settings.json & Theme Engine', () => {
     expect(disk.appearance).toBeTruthy();
     expect(disk.terminal).toBeTruthy();
     expect(disk.ui).toBeTruthy();
-    expect(disk.export).toBeTruthy();
     expect(disk.agent).toBeTruthy();
     expect(disk.workflow).toBeTruthy();
     expect(disk.updater).toBeTruthy();

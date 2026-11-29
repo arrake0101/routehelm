@@ -1,14 +1,15 @@
 import {
   ArrowLeftIcon,
+  CheckIcon,
   HistoryIcon,
-  Minimize2Icon,
+  PencilIcon,
   PlusIcon,
   Settings2Icon,
   XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button } from '@/components/ui';
+import { Alert, Button, Input } from '@/components/ui';
 import { createRouteHelmChatTransport } from '@/lib/agent-transport';
 import type {
   AgentContextRef,
@@ -19,10 +20,22 @@ import type {
   AgentStreamEvent,
   MagpieStatus,
   ModelsDevCatalog,
+  ResolveSecretInputPayload,
+  SecretPromptState,
   UIMessage,
   UIMessagePart,
 } from '@/lib/agent-types';
-import { AgentApi, HostsApi, LogsApi, SettingsApi, WorkflowApi, type HostRecord } from '@/lib/bridge';
+import {
+  AgentApi,
+  HostsApi,
+  LogsApi,
+  SettingsApi,
+  VaultApi,
+  WorkflowApi,
+  type AgentSessionUpdatedPayload,
+  type CredentialMeta,
+  type HostRecord,
+} from '@/lib/bridge';
 import { translate } from '@/lib/i18n';
 import type { AgentCapabilities, HITLApprovalCard, Settings } from '@/lib/settings-schema';
 import { AgentCapabilitiesModal } from './AgentCapabilitiesModal';
@@ -34,6 +47,7 @@ export interface AgentDrawerProps {
   open: boolean;
   settings: Settings;
   locale: string;
+  credentials?: CredentialMeta[];
   focusedHostId?: string;
   contextSeed?: AgentContextSeed | null;
   legacyPromptSeed?: string;
@@ -49,6 +63,7 @@ export function AgentDrawer({
   open,
   settings,
   locale,
+  credentials,
   focusedHostId = '',
   contextSeed,
   legacyPromptSeed,
@@ -78,6 +93,7 @@ export function AgentDrawer({
   const [contextRefs, setContextRefs] = useState<AgentContextRef[]>([]);
   const [dismissedFocusedHostIds, setDismissedFocusedHostIds] = useState<Set<string>>(() => new Set());
   const [hosts, setHosts] = useState<HostRecord[]>([]);
+  const [localCredentials, setLocalCredentials] = useState<CredentialMeta[]>([]);
   const [workflows, setWorkflows] = useState<Array<{ id: string; name: string }>>([]);
   const [magpie, setMagpie] = useState<MagpieStatus | null>(null);
   const [catalog, setCatalog] = useState<ModelsDevCatalog | null>(null);
@@ -91,9 +107,17 @@ export function AgentDrawer({
   const [historyCategory, setHistoryCategory] = useState<'all' | AgentSessionCategory>('all');
   const [historyQuery, setHistoryQuery] = useState('');
   const [historyShowArchived, setHistoryShowArchived] = useState(false);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState('');
+  const [renamingTitle, setRenamingTitle] = useState(false);
 
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
+  const editingTitleRef = useRef(editingTitle);
+  editingTitleRef.current = editingTitle;
+  const titleInputRef = useRef<HTMLInputElement>(null);
   const streamingRunIdRef = useRef(streamingRunId);
   streamingRunIdRef.current = streamingRunId;
   const pendingNewChatSendRef = useRef(false);
@@ -194,22 +218,26 @@ export function AgentDrawer({
     setComposerFocusTick((v) => v + 1);
     void (async () => {
       try {
-        const [hostList, mp, cat, wfList] = await Promise.all([
+        const [hostList, mp, cat, wfList, credList] = await Promise.all([
           HostsApi.list(),
           AgentApi.probeMagpie(),
           AgentApi.listCatalogProviders(),
           WorkflowApi.listWorkflows().catch(() => []),
+          credentials === undefined ? VaultApi.list().catch(() => []) : Promise.resolve(credentials),
         ]);
         setHosts(hostList);
         setWorkflows(wfList.map((w) => ({ id: w.id, name: w.name })));
         setMagpie(mp);
         setCatalog(cat);
+        if (credentials === undefined) {
+          setLocalCredentials(credList);
+        }
       } catch {
         // ignore transient discovery failure
       }
       await refreshUnreadRef.current();
     })();
-  }, [open]);
+  }, [open, credentials]);
 
   // History list effect: runs when drawer opens or history filters change without touching hosts/view
   useEffect(() => {
@@ -238,10 +266,24 @@ export function AgentDrawer({
     if (lastAppliedSeedNonceRef.current === contextSeed.nonce) return;
     lastAppliedSeedNonceRef.current = contextSeed.nonce;
     setView('chat');
+    if (contextSeed.startNewChat) {
+      setEditingTitle(false);
+      sendEpochRef.current += 1;
+      pendingNewChatSendRef.current = false;
+      activeSessionIdRef.current = '';
+      setActiveSessionId('');
+      streamingRunIdRef.current = '';
+      setStreamingRunId('');
+      setMessages([]);
+      setStreamError('');
+      setContextRefs([]);
+      setDismissedFocusedHostIds(new Set());
+    }
     if (contextSeed.prompt) {
-      setPendingSeedCard(contextSeed.prompt);
+      setPendingSeedCard(contextSeed.suppressSeedCard ? '' : contextSeed.prompt);
       setDraft(contextSeed.prompt);
     }
+    setComposerFocusTick((v) => v + 1);
     if (contextSeed.contextRefs.length > 0 || contextSeed.hostIds.length > 0) {
       setContextRefs((prev) => {
         const map = new Map(prev.map((r) => [r.id, r]));
@@ -384,14 +426,88 @@ export function AgentDrawer({
                     mode: hs.mode ?? p.mode,
                     failPolicy: hs.failPolicy ?? p.failPolicy,
                     matrix: hs.matrix ?? p.matrix,
+                    connectorPreview: hs.connectorPreview ?? p.connectorPreview,
                   }
                 : p,
             ),
           })),
         );
+      } else if (ev === 'agent:secret_prompt' && data && typeof data === 'object') {
+        const sp = data as SecretPromptState;
+        if (!sp.requestId) return;
+        const curSid = activeSessionIdRef.current;
+        const curRun = streamingRunIdRef.current;
+        const matchesSession = curSid !== '' && sp.sessionId === curSid;
+        const matchesRun = curRun !== '' && sp.runId === curRun;
+        const matchesPending = curSid === '' && pendingNewChatSendRef.current;
+        if (!matchesSession && !matchesRun && !matchesPending) {
+          return;
+        }
+        if (sp.sessionId && curSid === '' && pendingNewChatSendRef.current) {
+          pendingNewChatSendRef.current = false;
+          activeSessionIdRef.current = sp.sessionId;
+          setActiveSessionId(sp.sessionId);
+        }
+        setMessages((prev) => {
+          let found = false;
+          const updated = prev.map((m) => {
+            if (m.parts.some((p) => p.type === 'secret-input-request' && p.secretPrompt?.requestId === sp.requestId)) {
+              found = true;
+              return {
+                ...m,
+                parts: m.parts.map((p) =>
+                  p.type === 'secret-input-request' && p.secretPrompt?.requestId === sp.requestId
+                    ? { ...p, secretPrompt: { ...p.secretPrompt, ...sp } }
+                    : p,
+                ),
+              };
+            }
+            return m;
+          });
+          if (found) return updated;
+          // Attach to latest assistant message or create one if event arrived before stream part
+          const part: UIMessagePart = { type: 'secret-input-request', secretPrompt: sp };
+          for (let i = updated.length - 1; i >= 0; i--) {
+            if (updated[i].role === 'assistant') {
+              const copy = [...updated];
+              copy[i] = { ...copy[i], parts: mergeStreamPart(copy[i].parts, part) };
+              return copy;
+            }
+          }
+          return [
+            ...updated,
+            {
+              id: `msg-secret-${sp.requestId}`,
+              sessionId: sp.sessionId || curSid,
+              seq: updated.length + 1,
+              role: 'assistant',
+              parts: [part],
+              plainText: '',
+              createdAt: new Date().toISOString(),
+            },
+          ];
+        });
+      } else if (ev === 'vault:updated') {
+        void VaultApi.list().then(setLocalCredentials).catch(() => {});
       } else if (ev === 'agent:session') {
         void refreshSessionsRef.current();
         void refreshUnreadRef.current();
+      } else if (ev === 'agent:session_updated' && data && typeof data === 'object') {
+        const upd = data as Partial<AgentSessionUpdatedPayload>;
+        if (upd.sessionId && typeof upd.title === 'string') {
+          const nextTitle = upd.title;
+          const exists = sessionsRef.current.some((s) => s.id === upd.sessionId);
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.id === upd.sessionId
+                ? { ...s, title: nextTitle, updatedAt: upd.updatedAt || s.updatedAt }
+                : s,
+            ),
+          );
+          if (!exists && (!editingTitleRef.current || activeSessionIdRef.current !== upd.sessionId)) {
+            void refreshSessionsRef.current();
+          }
+        }
       } else if (ev === 'agent:providers' && data && typeof data === 'object') {
         const payload = data as { magpie?: MagpieStatus; catalog?: ModelsDevCatalog };
         if (payload.magpie) setMagpie(payload.magpie);
@@ -400,6 +516,18 @@ export function AgentDrawer({
     });
     return unsub;
   }, []);
+
+  useEffect(() => {
+    if (!open || view !== 'chat' || !activeSessionId) {
+      setEditingTitle(false);
+    }
+  }, [open, view, activeSessionId]);
+
+  useEffect(() => {
+    if (!editingTitle) return;
+    titleInputRef.current?.focus();
+    titleInputRef.current?.select();
+  }, [editingTitle]);
 
   if (!open) return <></>;
 
@@ -610,7 +738,50 @@ export function AgentDrawer({
     void handleProposeHighRiskSettingsPatch([{ path: `agent.capabilities.${key}`, value: next }]);
   };
 
+  const startInlineRename = () => {
+    if (!activeSessionId || view !== 'chat') return;
+    setTitleDraft(activeSession?.title || '');
+    setEditingTitle(true);
+  };
+
+  const cancelInlineRename = () => {
+    setEditingTitle(false);
+    setTitleDraft('');
+  };
+
+  const commitInlineRename = async () => {
+    if (renamingTitle) return;
+    const sid = activeSessionId;
+    const cleaned = titleDraft
+      .replace(/[\r\n\t]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const currentTitle = (activeSession?.title || '').trim();
+    if (!sid || !cleaned || cleaned === currentTitle) {
+      setEditingTitle(false);
+      return;
+    }
+    setRenamingTitle(true);
+    try {
+      const updated = await AgentApi.renameSession(sid, cleaned);
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === sid
+            ? { ...s, title: updated.title || cleaned, updatedAt: updated.updatedAt || s.updatedAt }
+            : s,
+        ),
+      );
+      setEditingTitle(false);
+      void refreshSessions();
+    } catch (e) {
+      setStreamError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRenamingTitle(false);
+    }
+  };
+
   const startNewChat = () => {
+    setEditingTitle(false);
     setView('chat');
     sendEpochRef.current += 1;
     pendingNewChatSendRef.current = false;
@@ -636,7 +807,7 @@ export function AgentDrawer({
         className="flex h-[40px] shrink-0 items-center justify-between gap-2 border-b border-[var(--rh-border-subtle)] px-3"
         data-testid="agent-drawer-header"
       >
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {view === 'history' ? (
             <Button
               size="icon"
@@ -651,58 +822,123 @@ export function AgentDrawer({
           ) : (
             <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--rh-agent)]" />
           )}
-          <span className="truncate text-[13px] font-semibold text-[var(--rh-text-primary)]">
-            {headerTitle}
-          </span>
+          {view === 'chat' && editingTitle ? (
+            <Input
+              ref={titleInputRef}
+              value={titleDraft}
+              disabled={renamingTitle}
+              aria-label={t('core.agent.history.renameInputLabel')}
+              data-testid="agent-session-title-input"
+              onChange={(e) => setTitleDraft(e.target.value)}
+              onBlur={cancelInlineRename}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void commitInlineRename();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  cancelInlineRename();
+                }
+              }}
+              className="h-6 min-w-0 flex-1 px-2 text-[12px]"
+            />
+          ) : (
+            <span
+              data-testid="agent-drawer-title"
+              title={view === 'chat' && activeSessionId ? headerTitle : undefined}
+              onDoubleClick={() => {
+                if (view === 'chat' && activeSessionId) {
+                  startInlineRename();
+                }
+              }}
+              className={`truncate text-[13px] font-semibold text-[var(--rh-text-primary)] ${
+                view === 'chat' && activeSessionId ? 'cursor-text' : ''
+              }`}
+            >
+              {headerTitle}
+            </span>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
-          {view === 'chat' && activeSessionId && messages.length > 0 && (
-            <Button
-              size="icon"
-              variant="ghost"
-              aria-label={t('core.agent.drawer.compact')}
-              data-testid="agent-chat-compact-btn"
-              onClick={handleCompactActive}
-            >
-              <Minimize2Icon className="h-3.5 w-3.5" />
-            </Button>
+          {view === 'chat' && editingTitle ? (
+            <>
+              <Button
+                size="icon"
+                variant="ghost"
+                disabled={renamingTitle}
+                aria-label={t('core.agent.history.saveRename')}
+                data-testid="agent-rename-save-btn"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => void commitInlineRename()}
+                className="h-6 w-6 text-[var(--rh-success)]"
+              >
+                <CheckIcon className="h-3.5 w-3.5" />
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                disabled={renamingTitle}
+                aria-label={t('core.agent.drawer.cancelRename')}
+                data-testid="agent-rename-cancel-btn"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={cancelInlineRename}
+                className="h-6 w-6"
+              >
+                <XIcon className="h-3.5 w-3.5" />
+              </Button>
+            </>
+          ) : (
+            <>
+              {view === 'chat' && (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  disabled={!activeSessionId}
+                  aria-label={t('core.agent.drawer.renameTitle')}
+                  data-testid="agent-rename-session-btn"
+                  onClick={startInlineRename}
+                >
+                  <PencilIcon className="h-3.5 w-3.5" />
+                </Button>
+              )}
+              <Button
+                size="icon"
+                variant="ghost"
+                aria-label={t('core.agent.drawer.newChat')}
+                data-testid="agent-new-chat-btn"
+                onClick={startNewChat}
+              >
+                <PlusIcon className="h-3.5 w-3.5" />
+              </Button>
+              <Button
+                size="icon"
+                variant={view === 'history' ? 'agent' : 'ghost'}
+                aria-label={t('core.agent.drawer.history')}
+                data-testid="agent-history-toggle-btn"
+                onClick={() => setView((v) => (v === 'history' ? 'chat' : 'history'))}
+                className="relative"
+              >
+                <HistoryIcon className="h-3.5 w-3.5" />
+                {unreadCron > 0 && (
+                  <span
+                    aria-label={translate(locale, 'core.agent.drawer.unreadCronAria', { count: unreadCron })}
+                    data-testid="agent-cron-unread-dot"
+                    className="absolute right-1 top-1 h-2 w-2 rounded-full bg-[var(--rh-warning)]"
+                  />
+                )}
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                aria-label={t('core.agent.drawer.close')}
+                data-testid="agent-close-btn"
+                onClick={onClose}
+              >
+                <XIcon className="h-3.5 w-3.5" />
+              </Button>
+            </>
           )}
-          <Button
-            size="icon"
-            variant="ghost"
-            aria-label={t('core.agent.drawer.newChat')}
-            data-testid="agent-new-chat-btn"
-            onClick={startNewChat}
-          >
-            <PlusIcon className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            size="icon"
-            variant={view === 'history' ? 'agent' : 'ghost'}
-            aria-label={t('core.agent.drawer.history')}
-            data-testid="agent-history-toggle-btn"
-            onClick={() => setView((v) => (v === 'history' ? 'chat' : 'history'))}
-            className="relative"
-          >
-            <HistoryIcon className="h-3.5 w-3.5" />
-            {unreadCron > 0 && (
-              <span
-                aria-label={translate(locale, 'core.agent.drawer.unreadCronAria', { count: unreadCron })}
-                data-testid="agent-cron-unread-dot"
-                className="absolute right-1 top-1 h-2 w-2 rounded-full bg-[var(--rh-warning)]"
-              />
-            )}
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            aria-label={t('core.agent.drawer.close')}
-            data-testid="agent-close-btn"
-            onClick={onClose}
-          >
-            <XIcon className="h-3.5 w-3.5" />
-          </Button>
         </div>
       </div>
 
@@ -756,7 +992,7 @@ export function AgentDrawer({
               .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)));
           }}
           onRename={(sid, title) => {
-            void AgentApi.updateSession({ sessionId: sid, title })
+            void AgentApi.renameSession(sid, title)
               .then(() => refreshSessions())
               .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)));
           }}
@@ -821,6 +1057,7 @@ export function AgentDrawer({
           <AgentMessageList
             sessionId={activeSessionId}
             messages={messages}
+            credentials={credentials ?? localCredentials}
             promptSeed={pendingSeedCard}
             streaming={Boolean(streamingRunId)}
             streamError={streamError}
@@ -835,6 +1072,20 @@ export function AgentDrawer({
             onSelectQuickPrompt={(prompt) => {
               setDraft(prompt);
               setComposerFocusTick((v) => v + 1);
+            }}
+            onResolveSecretInput={async (sid, reqId, payload: ResolveSecretInputPayload) => {
+              const targetSid = sid || activeSessionIdRef.current;
+              const next = await transport.resolveSecretInput(targetSid, reqId, payload);
+              setMessages((prev) =>
+                prev.map((m) => ({
+                  ...m,
+                  parts: m.parts.map((p) =>
+                    p.type === 'secret-input-request' && p.secretPrompt?.requestId === reqId
+                      ? { ...p, secretPrompt: { ...p.secretPrompt, ...next } }
+                      : p,
+                  ),
+                })),
+              );
             }}
             onApproveHitl={async (aid, cmd, md, fp) => {
               try {
@@ -969,6 +1220,21 @@ function mergeStreamPart(existing: UIMessagePart[], incoming: UIMessagePart): UI
         : p,
     );
     return [...next, incoming];
+  }
+  if (incoming.type === 'secret-input-request' && incoming.secretPrompt?.requestId) {
+    const reqId = incoming.secretPrompt.requestId;
+    const idx = existing.findIndex(
+      (p) => p.type === 'secret-input-request' && p.secretPrompt?.requestId === reqId,
+    );
+    if (idx >= 0) {
+      const next = [...existing];
+      next[idx] = {
+        ...next[idx],
+        secretPrompt: { ...next[idx].secretPrompt, ...incoming.secretPrompt },
+      };
+      return next;
+    }
+    return [...existing, incoming];
   }
   if (incoming.type === 'data-progress') {
     const progIdx = existing.findIndex((p) => p.type === 'data-progress');

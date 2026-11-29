@@ -5,11 +5,14 @@ export interface AgentCapabilities {
     "uiNav": boolean;
     "settingsPatch": boolean;
     "vpsRead": boolean;
+    "vpsManage": boolean;
+    "vaultInput": boolean;
     "logSearch": boolean;
     "workflowEdit": boolean;
     "workflowDispatch": boolean;
     "sshExec": boolean;
     "sftpTransfer": boolean;
+    "apiConnectors": boolean;
 }
 
 export interface AgentRouting {
@@ -34,6 +37,26 @@ export interface AppearanceSettings {
     "overrides"?: { [_ in string]?: string } | null;
 }
 
+export interface ConnectorConfig {
+    "id": string;
+    "name": string;
+    "baseUrl": string;
+    "allowedHosts": string[] | null;
+
+    /**
+     * "bearer" | "header" | "query" | "basic" | "custom" | "none"
+     */
+    "authType": string;
+    "authDescription"?: string;
+    "defaultHeaders"?: { [_ in string]?: string } | null;
+    "secretRef"?: string;
+    "secretPaths"?: string[] | null;
+    "enabled": boolean;
+    "notes"?: string;
+    "createdAt"?: string;
+    "updatedAt"?: string;
+}
+
 export interface DiffEntry {
     "path": string;
     "oldValue": any;
@@ -41,8 +64,12 @@ export interface DiffEntry {
     "risk": RiskTier;
 }
 
+/**
+ * ExportSettings is preserved as an optional legacy compatibility struct so existing
+ * ~/.routehelm/settings.json files containing export.refundTicketLocale remain valid.
+ */
 export interface ExportSettings {
-    "refundTicketLocale": string;
+    "refundTicketLocale"?: string;
 }
 
 export interface HITLApprovalCard {
@@ -99,8 +126,9 @@ export interface Settings {
     "appearance": AppearanceSettings;
     "terminal": TerminalSettings;
     "ui": UISettings;
-    "export": ExportSettings;
+    "export"?: ExportSettings | null;
     "agent": AgentSettings;
+    "connectors"?: ConnectorConfig[] | null;
     "workflow": WorkflowSettings;
     "updater": UpdaterSettings;
 }

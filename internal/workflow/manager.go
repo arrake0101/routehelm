@@ -16,7 +16,6 @@ import (
 	"routehelm/internal/agent"
 	"routehelm/internal/config"
 	"routehelm/internal/i18n"
-	"routehelm/internal/probe"
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
 	"routehelm/internal/vault"
@@ -883,7 +882,6 @@ func (m *Manager) RunWorkflow(ctx context.Context, req RunRequest) (RunDetail, e
 		DefinitionSnapshot: def,
 		HostStates:         hostStates,
 		Steps:              []StepLogDTO{},
-		RefundEvidence:     make(map[string]probe.RefundEvidence),
 		StartedAt:          now,
 	}
 	normalizeRunDetail(&detail)
@@ -921,9 +919,6 @@ func (m *Manager) RunWorkflow(ctx context.Context, req RunRequest) (RunDetail, e
 		resState, pausedNode, pausedVars, pausedUpstream, pausedPending, pausedExecuted := m.executeHostDAG(hctx, dagCtx, h, stage, req.TriggerPayload, "")
 		stateMu.Lock()
 		detail.HostStates[hid] = resState
-		if resState.RefundEvidence != nil {
-			detail.RefundEvidence[hid] = *resState.RefundEvidence
-		}
 		if resState.Status == "waiting_hitl" || resState.Status == "waiting_gate" {
 			detail.Status = resState.Status
 			if detail.PendingHITLID == "" {
@@ -1058,12 +1053,6 @@ func (m *Manager) RetryRunHost(ctx context.Context, runID, hostID string) (RunDe
 	resState, pausedNode, pausedVars, pausedUpstream, pausedPending, pausedExecuted := m.executeHostDAG(ctx, dagCtx, h, stage, nil, "")
 	resState.Stage = stage
 	detail.HostStates[hostID] = resState
-	if resState.RefundEvidence != nil {
-		if detail.RefundEvidence == nil {
-			detail.RefundEvidence = make(map[string]probe.RefundEvidence)
-		}
-		detail.RefundEvidence[hostID] = *resState.RefundEvidence
-	}
 	if resState.Status == "waiting_hitl" || resState.Status == "waiting_gate" {
 		m.savePausedHost(runID, hostID, pausedNode, resState.PendingHITLID, stage, pausedVars, pausedUpstream, pausedPending, pausedExecuted, nil, false)
 		m.refreshPendingFromPaused(runID, &detail)
@@ -1281,12 +1270,6 @@ func (m *Manager) resumePausedHost(
 	}
 	resState, pausedNode, pausedVars, pausedUpstream, pausedPending, pausedExecuted := m.executeHostDAGResume(ctx, dagCtx, h, stage, nodeID, manualOption, editedCommand, ph)
 	detail.HostStates[hostID] = resState
-	if resState.RefundEvidence != nil {
-		if detail.RefundEvidence == nil {
-			detail.RefundEvidence = make(map[string]probe.RefundEvidence)
-		}
-		detail.RefundEvidence[hostID] = *resState.RefundEvidence
-	}
 
 	if resState.Status == "waiting_hitl" || resState.Status == "waiting_gate" {
 		m.savePausedHost(runID, hostID, pausedNode, resState.PendingHITLID, stage, pausedVars, pausedUpstream, pausedPending, pausedExecuted, hostQueue, len(hostQueue) > 0)
@@ -1307,12 +1290,6 @@ func (m *Manager) resumePausedHost(
 				remStage := detail.HostStates[rem].Stage
 				rst, rPausedNode, rPausedVars, rPausedUpstream, rPausedPending, rPausedExecuted := m.executeHostDAG(ctx, dagCtx, rh, remStage, nil, "")
 				detail.HostStates[rem] = rst
-				if rst.RefundEvidence != nil {
-					if detail.RefundEvidence == nil {
-						detail.RefundEvidence = make(map[string]probe.RefundEvidence)
-					}
-					detail.RefundEvidence[rem] = *rst.RefundEvidence
-				}
 				if rst.Status == "waiting_hitl" || rst.Status == "waiting_gate" {
 					remaining := hostQueue[i+1:]
 					m.savePausedHost(runID, rem, rPausedNode, rst.PendingHITLID, remStage, rPausedVars, rPausedUpstream, rPausedPending, rPausedExecuted, remaining, true)
@@ -1715,7 +1692,6 @@ func (m *Manager) executeHostDAGInternal(
 		if out.Status == "circuit_broken" {
 			circuitBroken = true
 			hs.Status = "circuit_broken"
-			hs.RefundEvidence = out.RefundEvidence
 			if hs.ZeroWrite && out.ZeroWrite {
 				hs.Summary = "Hard circuit-breaker tripped (zero-write verified)"
 			} else {
@@ -1910,9 +1886,6 @@ func normalizeRunDetail(d *RunDetail) {
 	if d.Steps == nil {
 		d.Steps = []StepLogDTO{}
 	}
-	if d.RefundEvidence == nil {
-		d.RefundEvidence = map[string]probe.RefundEvidence{}
-	}
 	if d.DefinitionSnapshot.Nodes == nil {
 		d.DefinitionSnapshot.Nodes = []Node{}
 	}
@@ -1929,7 +1902,6 @@ func (m *Manager) persistRun(ctx context.Context, detail *RunDetail) {
 	hostIDsJSON, _ := json.Marshal(detail.HostIDs)
 	defJSON, _ := json.Marshal(detail.DefinitionSnapshot)
 	hsJSON, _ := json.Marshal(detail.HostStates)
-	evJSON, _ := json.Marshal(detail.RefundEvidence)
 
 	rec := store.WorkflowRunRecord{
 		ID:                     detail.ID,
@@ -1945,7 +1917,7 @@ func (m *Manager) persistRun(ctx context.Context, detail *RunDetail) {
 		PendingNodeID:          detail.PendingNodeID,
 		DefinitionSnapshotJSON: string(defJSON),
 		HostStatesJSON:         string(hsJSON),
-		RefundEvidenceJSON:     string(evJSON),
+		RefundEvidenceJSON:     "{}",
 		Summary:                detail.Summary,
 		ZeroTokens:             detail.ZeroTokens,
 		StartedAt:              detail.StartedAt,
@@ -2019,8 +1991,6 @@ func runRecordToDetail(r store.WorkflowRunRecord, steps []StepLogDTO) RunDetail 
 	_ = json.Unmarshal([]byte(r.DefinitionSnapshotJSON), &def)
 	var hostStates map[string]HostRunState
 	_ = json.Unmarshal([]byte(r.HostStatesJSON), &hostStates)
-	var refunds map[string]probe.RefundEvidence
-	_ = json.Unmarshal([]byte(r.RefundEvidenceJSON), &refunds)
 	d := RunDetail{
 		ID:                 r.ID,
 		WorkflowID:         r.WorkflowID,
@@ -2036,7 +2006,6 @@ func runRecordToDetail(r store.WorkflowRunRecord, steps []StepLogDTO) RunDetail 
 		DefinitionSnapshot: def,
 		HostStates:         hostStates,
 		Steps:              steps,
-		RefundEvidence:     refunds,
 		Summary:            r.Summary,
 		ZeroTokens:         r.ZeroTokens,
 		StartedAt:          r.StartedAt,

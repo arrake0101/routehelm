@@ -107,4 +107,18 @@ describe('Settings Schema Validation, Diffing & Prototype Pollution Guard', () =
     expect(rebuilt.appearance.overrides?.['--rh-primary']).toBe('#0f766e');
     expect(rebuilt.updater.mirrorUrl).toBe('https://mirror.example.com/releases');
   });
+
+  it('accepts both legacy settings.json with export.refundTicketLocale and new settings.json without export', () => {
+    const withoutExport = defaultSettings();
+    delete withoutExport.export;
+    expect(validateSettingsClient(withoutExport).valid).toBe(true);
+
+    const legacyWithExport = {
+      ...defaultSettings(),
+      export: { refundTicketLocale: 'en-US' },
+    };
+    const res = validateSettingsClient(legacyWithExport);
+    expect(res.valid).toBe(true);
+    expect(res.settings?.export?.refundTicketLocale).toBe('en-US');
+  });
 });

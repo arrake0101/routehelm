@@ -173,8 +173,8 @@ func TestAgentProvidersSessionsCapabilitiesHITL(t *testing.T) {
 			sftpEnabled = c.Enabled
 		}
 	}
-	if enabledCnt != 7 || sftpEnabled {
-		t.Fatalf("expected 7/8 capabilities with sftpTransfer=false, got enabled=%d sftp=%v", enabledCnt, sftpEnabled)
+	if len(caps) != 11 || enabledCnt != 9 || sftpEnabled {
+		t.Fatalf("expected 9/11 capabilities enabled with sftpTransfer=false and apiConnectors=false, got total=%d enabled=%d sftp=%v", len(caps), enabledCnt, sftpEnabled)
 	}
 
 	// Script OAI to force disabled sftp_write, manual-only settings_patch, unknown tool, and read-only vps_facts_read
@@ -758,16 +758,15 @@ func TestWorkflow27Blocks5TemplatesAndMultiHost(t *testing.T) {
 		t.Fatalf("expected isolated INVALID_EXPRESSION validation error for g1, got: %+v", repExpr)
 	}
 
-	// T4-01 & T1-F18-04: Template 01 Hard Circuit-Breaker on bad-vps-04 -> MutatingCount == 0
+	// T4-01: Template 01 Hard Circuit-Breaker on bad-vps-04 -> MutatingCount == 0
 	var runT01 struct {
-		Status         string         `json:"status"`
-		RefundEvidence map[string]any `json:"refundEvidence"`
+		Status string `json:"status"`
 	}
 	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
 		"workflowId": cloneA.ID, "hostIds": []string{"bad-vps-04"},
 	}, &runT01)
-	if runT01.Status != "circuit_broken" || runT01.RefundEvidence["bad-vps-04"] == nil {
-		t.Fatalf("expected circuit_broken + refundEvidence on bad-vps-04, got: %+v", runT01)
+	if runT01.Status != "circuit_broken" {
+		t.Fatalf("expected circuit_broken on bad-vps-04, got: %+v", runT01)
 	}
 	if rig.sshSrv.MutatingCount("bad-vps-04") != 0 {
 		t.Fatalf("expected 0 remote mutations after Hard Circuit-Breaker, got %d", rig.sshSrv.MutatingCount("bad-vps-04"))

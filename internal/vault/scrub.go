@@ -11,14 +11,14 @@ import (
 const RedactedPlaceholder = "[REDACTED_SECRET]"
 
 var (
-	reVaultHandle  = regexp.MustCompile(`vault://(?:ssh|providers|scripts|generic)/[a-zA-Z0-9._-]+`)
+	reVaultHandle  = regexp.MustCompile(`vault://(?:ssh|providers|scripts|generic|api|proxy|secret|connector|ephemeral)/[a-zA-Z0-9._-]+`)
 	reLegacyCred   = regexp.MustCompile(`cred_[a-z]+_[a-f0-9]+`)
 	rePEMBlock     = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
 	reTruncatedPEM = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*`)
 	reURLCreds     = regexp.MustCompile(`((?:https?|socks5h?|ssh)://)([^:/\s@]+):([^\s/]+)@((?:\[[0-9a-fA-F:]+\]|[^\s/@?#:]+)(?::\d+)?)`)
 	reBearerAuth   = regexp.MustCompile(`(?i)(Authorization\s*:\s*Bearer\s+|Bearer\s+)([A-Za-z0-9._~+/=-]{8,})`)
 	reKnownTokens  = regexp.MustCompile(`\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{16,}|AIza[0-9A-Za-z_-]{16,}|cfat_[A-Za-z0-9_-]{12,}|xoxb-[A-Za-z0-9-]{12,}|km_(?:live|test)_[A-Za-z0-9_-]{4,})\b`)
-	reKVSecret     = regexp.MustCompile(`(?i)(?:(["'])([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|secret[_-]?key|authorization|token|passphrase))["']|\b([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|secret[_-]?key|authorization|token|passphrase))\b)(\s*[:=]\s*|\s+is\s+)(?:"([^"]+)"|'([^']+)'|([^\s,;'"` + "`" + `]+))`)
+	reKVSecret     = regexp.MustCompile(`(?i)(?:(["'])([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|secret[_-]?key|authorization|token|passphrase))["']|\b([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|secret[_-]?key|authorization|token|passphrase))\b)(\s*[:=]\s*|\s+is\s+)(?:"([^"]+)"|'([^']+)'|([^\s,;'"` + "`" + `}\]]+))`)
 	reCJKPassword  = regexp.MustCompile(`(密码|口令|密钥|令牌)(?:为|是|[:：=]\s*)([^\s，。,；;]+)`)
 )
 
@@ -41,7 +41,7 @@ func (v *Vault) ScrubText(text string, extra ...string) string {
 	}
 	for _, ex := range extra {
 		ex = strings.TrimSpace(ex)
-		if len(ex) >= 4 && !IsValidVaultRef(ex) && !reLegacyCred.MatchString(ex) {
+		if len(ex) >= 4 && !IsAnyVaultRef(ex) && !reLegacyCred.MatchString(ex) {
 			dynamicSecrets = append(dynamicSecrets, ex)
 		}
 	}
@@ -98,8 +98,14 @@ func (v *Vault) ScrubText(text string, extra ...string) string {
 		} else {
 			val = m[7]
 		}
-		if strings.HasPrefix(val, "\x00RHV") || strings.HasPrefix(val, "[REDACTED") {
+		if strings.Contains(val, "\x00RHV") || strings.HasPrefix(val, "[REDACTED") {
 			return full
+		}
+		if valQuote == "" {
+			lv := strings.ToLower(val)
+			if lv == "true" || lv == "false" || lv == "null" || lv == "bearer" || lv == "basic" || strings.HasPrefix(val, "[") || strings.HasPrefix(val, "{") {
+				return full
+			}
 		}
 		if keyQuote != "" && valQuote != "" {
 			return keyPart + sep + valQuote + RedactedPlaceholder + valQuote
@@ -113,7 +119,7 @@ func (v *Vault) ScrubText(text string, extra ...string) string {
 			return full
 		}
 		val := m[2]
-		if strings.HasPrefix(val, "\x00RHV") || strings.HasPrefix(val, "[REDACTED") {
+		if strings.Contains(val, "\x00RHV") || strings.HasPrefix(val, "[REDACTED") {
 			return full
 		}
 		idx := strings.Index(full, val)
@@ -191,7 +197,7 @@ func (v *Vault) scrubAnyReflect(rv reflect.Value, extra ...string) reflect.Value
 				keyStr = mk.String()
 			}
 			if keyStr != "" && isSensitiveFieldName(keyStr) {
-				if strVal, ok := extractStringValue(mv); ok && strVal != "" && !IsValidVaultRef(strVal) && !strings.HasPrefix(strVal, "[REDACTED") {
+				if strVal, ok := extractStringValue(mv); ok && strVal != "" && !IsAnyVaultRef(strVal) && !strings.HasPrefix(strVal, "[REDACTED") && !strings.Contains(strVal, "{{vault://") {
 					if mv.Kind() == reflect.Interface {
 						out.SetMapIndex(mk, reflect.ValueOf(RedactedPlaceholder))
 						continue
@@ -221,7 +227,7 @@ func (v *Vault) scrubAnyReflect(rv reflect.Value, extra ...string) reflect.Value
 			sensitive := isSensitiveFieldName(sf.Name) || (jsonName != "" && jsonName != "-" && isSensitiveFieldName(jsonName))
 			if sensitive && fv.Kind() == reflect.String {
 				s := fv.String()
-				if s != "" && !IsValidVaultRef(s) && !strings.HasPrefix(s, "[REDACTED") {
+				if s != "" && !IsAnyVaultRef(s) && !strings.HasPrefix(s, "[REDACTED") && !strings.Contains(s, "{{vault://") {
 					fv.SetString(RedactedPlaceholder)
 					continue
 				}

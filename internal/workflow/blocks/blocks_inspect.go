@@ -38,7 +38,7 @@ func (inspectHostFactsBlock) Meta() BlockMeta {
 		RiskBadge: "read-only",
 		TitleZH:   "SSH 连通与 HostFacts 画像",
 		TitleEN:   "SSH & HostFacts Probe",
-		SummaryZH: "零写入采集 OS、内核、虚拟化、CPU/内存/流量与 NAT 端口段",
+		SummaryZH: "只读采集 OS、内核、虚拟化、CPU/内存/流量与 NAT 端口段",
 		SummaryEN: "Read-only SSH inspection of OS, virt, CPU/RAM, BBR & NAT range",
 		Ports:     []string{"pass", "error"},
 		ZeroWrite: true,

@@ -1,5 +1,6 @@
 import {
   KeyRoundIcon,
+  PencilIcon,
   PlayIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -28,6 +29,7 @@ import {
 import { translate } from '@/lib/i18n';
 import type { Settings } from '@/lib/settings-schema';
 import { AddHostModal } from './AddHostModal';
+import { EditHostModal } from './EditHostModal';
 import { HostFlowsLogsTab } from './HostFlowsLogsTab';
 import { HostOverviewTab } from './HostOverviewTab';
 import { SftpFilesTab } from './SftpFilesTab';
@@ -55,7 +57,12 @@ export interface HostWorkbenchProps {
   onOpenVaultSettings: () => void;
   onRunWorkflow: (hostIds: string[]) => void;
   onOpenWorkflowRun?: (workflowId: string, runId: string, hostId: string) => void;
-  onAskAgent: (payload: { hostIds: string[]; prompt: string }) => void;
+  onAskAgent: (payload: {
+    hostIds: string[];
+    prompt: string;
+    startNewChat?: boolean;
+    suppressSeedCard?: boolean;
+  }) => void;
 }
 
 export function HostWorkbench({
@@ -98,6 +105,7 @@ export function HostWorkbench({
   const [tagFilter, setTagFilter] = useState<TagFilter>('all');
   const [treeCollapsed, setTreeCollapsed] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [editingHost, setEditingHost] = useState<HostRecord | null>(null);
   const [probing, setProbing] = useState(false);
   const [workbenchError, setWorkbenchError] = useState('');
 
@@ -206,6 +214,7 @@ export function HostWorkbench({
         onSearchChange={setSearchQuery}
         onTagFilterChange={setTagFilter}
         onOpenAddModal={() => setAddModalOpen(true)}
+        onEditHost={(h) => setEditingHost(h)}
         onProbeHost={(id) => void handleProbe(id)}
         onOpenSsh={(id) => {
           onSelectHost(id);
@@ -275,6 +284,16 @@ export function HostWorkbench({
                 <Button
                   size="xs"
                   variant="outline"
+                  aria-label={t('host.header.editHost')}
+                  data-testid="host-edit-btn"
+                  onClick={() => setEditingHost(selectedHost)}
+                >
+                  <PencilIcon className="h-3 w-3" />
+                  <span>{t('host.header.editHost')}</span>
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
                   disabled={probing}
                   aria-label={t('host.header.refreshProbe')}
                   data-testid="host-probe-btn"
@@ -330,7 +349,6 @@ export function HostWorkbench({
                   <HostOverviewTab
                     host={selectedHost}
                     locale={locale}
-                    refundTicketLocale={settings.export.refundTicketLocale}
                     probing={probing}
                     onProbe={() => void handleProbe(selectedHost.id)}
                     onManageVault={onOpenVaultSettings}
@@ -360,7 +378,6 @@ export function HostWorkbench({
                   <HostFlowsLogsTab
                     host={selectedHost}
                     locale={locale}
-                    refundTicketLocale={settings.export.refundTicketLocale}
                     onAskAgent={onAskAgent}
                     onOpenWorkflowRun={onOpenWorkflowRun}
                   />
@@ -380,6 +397,26 @@ export function HostWorkbench({
           onRefreshVault();
           onSelectHost(res.host.id);
           onChangeTab('overview');
+          void refreshHostsAndSessions();
+        }}
+        onSmartImportWithAgent={() => {
+          onAskAgent({
+            hostIds: [],
+            prompt: t('host.add.agentImportPrompt'),
+            startNewChat: true,
+            suppressSeedCard: true,
+          });
+        }}
+      />
+
+      <EditHostModal
+        host={editingHost}
+        locale={locale}
+        credentials={credentials}
+        onClose={() => setEditingHost(null)}
+        onHostUpdated={(updated) => {
+          onRefreshVault();
+          setHosts((prev) => prev.map((h) => (h.id === updated.id ? updated : h)));
           void refreshHostsAndSessions();
         }}
       />

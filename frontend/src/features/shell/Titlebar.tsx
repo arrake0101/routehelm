@@ -1,4 +1,6 @@
 import {
+  CheckIcon,
+  ChevronDownIcon,
   GlobeIcon,
   Maximize2Icon,
   MinusIcon,
@@ -8,17 +10,31 @@ import {
   XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { Button } from '@/components/ui';
+import {
+  Button,
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
+} from '@/components/ui';
 import { detectRuntimeMode } from '@/lib/bridge';
+import { translate, type LocaleInfo } from '@/lib/i18n';
+
+const FALLBACK_LOCALES: LocaleInfo[] = [
+  { code: 'zh-CN', name: '简体中文', builtIn: true, coverage: 100, valid: true },
+  { code: 'en-US', name: 'English', builtIn: true, coverage: 100, valid: true },
+];
 
 export interface TitlebarProps {
   breadcrumb: string;
   effectiveMode: 'light' | 'dark';
   locale: string;
+  locales?: LocaleInfo[];
   railExpanded: boolean;
   onToggleRail: () => void;
   onToggleTheme: () => void;
-  onToggleLocale: () => void;
+  onSelectLocale: (code: string) => void;
   onRequestClose?: () => void;
 }
 
@@ -26,12 +42,20 @@ export function Titlebar({
   breadcrumb,
   effectiveMode,
   locale,
+  locales = FALLBACK_LOCALES,
   railExpanded,
   onToggleRail,
   onToggleTheme,
-  onToggleLocale,
+  onSelectLocale,
   onRequestClose,
 }: TitlebarProps): React.ReactElement {
+  const validLocales = locales.filter((item) => item.valid);
+  const selectableLocales = validLocales.length > 0 ? validLocales : FALLBACK_LOCALES;
+  const hasInstalledJapanese = selectableLocales.some(
+    (item) => item.code.toLowerCase() === 'ja-jp',
+  );
+  const soonLabel = locale.toLowerCase().startsWith('zh') ? '下一版' : 'Soon';
+
   const handleWinAction = async (action: 'min' | 'max' | 'close') => {
     if (action === 'close' && onRequestClose) {
       onRequestClose();
@@ -68,20 +92,92 @@ export function Titlebar({
       <div className="rh-titlebar-drag" data-wails-drag="" />
 
       <div className="rh-titlebar-actions">
-        <Button
-          variant="ghost"
-          size="xs"
-          aria-label="Quick switch interface language"
-          onClick={onToggleLocale}
-          className="h-[22px] px-1.5 text-[11px]"
-        >
-          <GlobeIcon className="h-3 w-3" />
-          <span className="rh-btn-text-hide mono">{locale}</span>
-        </Button>
+        <Menu>
+          <MenuTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="xs"
+                aria-label="Quick switch interface language"
+                data-testid="titlebar-locale-trigger"
+                className="h-[22px] gap-1 px-1.5 text-[11px]"
+              >
+                <GlobeIcon className="h-3 w-3 shrink-0" />
+                <span className="rh-btn-text-hide mono">{locale}</span>
+                <ChevronDownIcon className="h-3 w-3 shrink-0 text-[var(--rh-text-muted)]" />
+              </Button>
+            }
+          />
+          <MenuPopup
+            align="end"
+            sideOffset={6}
+            aria-label={translate(locale, 'core.i18n.uiLocale')}
+            data-testid="titlebar-locale-menu"
+            className="min-w-[208px] max-w-[calc(100vw-16px)]"
+          >
+            <div className="px-2.5 py-1 text-[10.5px] font-medium text-[var(--rh-text-muted)] select-none">
+              {translate(locale, 'core.i18n.uiLocale')}
+            </div>
+            {selectableLocales.map((item) => {
+              const isActive = item.code.toLowerCase() === locale.toLowerCase();
+              const label = item.name?.trim() || item.code;
+              return (
+                <MenuItem
+                  key={item.code}
+                  data-testid={`titlebar-locale-option-${item.code}`}
+                  data-active={isActive ? 'true' : undefined}
+                  onClick={() => onSelectLocale(item.code)}
+                  className={
+                    isActive
+                      ? 'justify-between bg-[var(--rh-primary-soft)] font-medium text-[var(--rh-brand-text)]'
+                      : 'justify-between text-[var(--rh-text-primary)]'
+                  }
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <CheckIcon
+                      className={
+                        isActive
+                          ? 'h-3.5 w-3.5 shrink-0 text-[var(--rh-primary)]'
+                          : 'h-3.5 w-3.5 shrink-0 opacity-0'
+                      }
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">{label}</span>
+                  </span>
+                  <span className="mono shrink-0 text-[11px] font-normal text-[var(--rh-text-muted)]">
+                    {item.code}
+                  </span>
+                </MenuItem>
+              );
+            })}
+            {!hasInstalledJapanese && (
+              <>
+                <MenuSeparator />
+                <MenuItem
+                  disabled
+                  data-testid="titlebar-locale-option-ja-JP-preview"
+                  className="justify-between text-[var(--rh-text-muted)]"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">日本語</span>
+                  </span>
+                  <span className="flex shrink-0 items-center gap-1.5">
+                    <span className="mono text-[10.5px] text-[var(--rh-text-muted)]">ja-JP</span>
+                    <span className="rounded-[4px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--rh-text-muted)]">
+                      {soonLabel}
+                    </span>
+                  </span>
+                </MenuItem>
+              </>
+            )}
+          </MenuPopup>
+        </Menu>
         <Button
           variant="ghost"
           size="icon"
           aria-label={effectiveMode === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+          data-testid="titlebar-theme"
           onClick={onToggleTheme}
           className="h-[22px] w-[24px]"
         >

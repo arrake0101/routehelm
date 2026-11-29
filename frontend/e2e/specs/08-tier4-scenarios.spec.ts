@@ -29,7 +29,7 @@ async function approvePatch(
 }
 
 test.describe('Tier 4: Real-World End-to-End Application Scenarios (T4-01 .. T4-12)', () => {
-  test('T4-01: Merchant Email Paste -> Vault -> Template 01 Hard Circuit-Breaker -> EN Refund Export under zh-CN UI', async ({
+  test('T4-01: Merchant Email Paste -> Vault -> Template 01 Hard Circuit-Breaker under zh-CN UI', async ({
     page,
     app,
     ctrl,
@@ -37,7 +37,7 @@ test.describe('Tier 4: Real-World End-to-End Application Scenarios (T4-01 .. T4-
   }) => {
     const vendorPass = 'VendorInitPass!88';
     const reg = await ctrl.sshRegisterProfile({
-      hostId: 'us-test-refund',
+      hostId: 'us-test-breaker',
       publicIp: '203.0.113.201',
       username: 'root',
       password: vendorPass,
@@ -51,12 +51,12 @@ test.describe('Tier 4: Real-World End-to-End Application Scenarios (T4-01 .. T4-
         Netflix: 'Blocked',
       },
     });
-    const beforeMut = (await ctrl.sshAudit('us-test-refund')).mutatingCount;
+    const beforeMut = (await ctrl.sshAudit('us-test-breaker')).mutatingCount;
 
     await page.goto(appPageUrl(app.appUrl));
     await page.getByTestId('add-host-btn').click();
     await page.getByTestId('add-host-email-textarea').fill(
-      `Label: US-Test-Refund\nIP: 127.0.0.1\nSSH Port: ${reg.port}\nUser: root\nPassword: ${vendorPass}`,
+      `Label: US-Test-Breaker\nIP: 127.0.0.1\nSSH Port: ${reg.port}\nUser: root\nPassword: ${vendorPass}`,
     );
     await page.getByTestId('add-host-parse-btn').click();
     await page.getByTestId('add-host-submit-btn').click();
@@ -64,7 +64,7 @@ test.describe('Tier 4: Real-World End-to-End Application Scenarios (T4-01 .. T4-
     expect(scanDirForPlaintext(app.homeDir, vendorPass)).toEqual([]);
 
     const hosts = await rpc<Array<{ id: string; name: string }>>(app.appUrl, 'HostService.ListHosts', {});
-    const target = hosts.find((h) => h.name === 'US-Test-Refund')!;
+    const target = hosts.find((h) => h.name === 'US-Test-Breaker')!;
     const wf = await rpc<{ id: string }>(app.appUrl, 'WorkflowService.CloneTemplate', {
       templateId: 'tpl-01-new-vps-audit',
       customName: 'T4-01-Audit',
@@ -75,12 +75,11 @@ test.describe('Tier 4: Real-World End-to-End Application Scenarios (T4-01 .. T4-
       hostIds: [target.id],
     });
     expect(run.status).not.toBe('passed');
-    expect((await ctrl.sshAudit('us-test-refund')).mutatingCount - beforeMut).toBe(0);
+    expect((await ctrl.sshAudit('us-test-breaker')).mutatingCount - beforeMut).toBe(0);
 
     await page.getByTestId(`vps-item-${target.id}`).click();
-    await page.getByTestId('copy-en-refund-btn').click();
-    await expect(page.getByTestId('refund-evidence-pre')).toContainText('86/100');
-    await expect(page.getByTestId('refund-evidence-pre')).toContainText(/Disk Writes: 0 bytes|Zero-Write/i);
+    await expect(page.getByTestId('host-overview-tab')).toContainText('86 / 100');
+    await expect(page.getByTestId('refund-evidence-card')).toHaveCount(0);
     await checkInvariants('T4-01');
   });
 

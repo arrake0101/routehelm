@@ -85,6 +85,9 @@ type UpdateHostInput struct {
 	Host        string   `json:"host"`
 	Port        int      `json:"port"`
 	Username    string   `json:"username"`
+	CredMode    string   `json:"credMode,omitempty"` // keep | ssh_password | ssh_private_key | existing
+	Secret      string   `json:"secret,omitempty"`
+	Passphrase  string   `json:"passphrase,omitempty"`
 	CredRef     string   `json:"credRef,omitempty"`
 	Role        string   `json:"role,omitempty"`
 	Tags        []string `json:"tags,omitempty"`
@@ -113,6 +116,10 @@ func (h *HostService) ParseMerchantEmail(raw string) probe.ParsedHostEmail {
 }
 
 func (h *HostService) AddHost(input AddHostInput) (AddHostResult, error) {
+	defer func() {
+		input.Secret = ""
+		input.Passphrase = ""
+	}()
 	ctx := context.Background()
 	if input.Port == 0 {
 		input.Port = 22
@@ -240,18 +247,6 @@ func (h *HostService) AddHost(input AddHostInput) (AddHostResult, error) {
 		return AddHostResult{}, err
 	}
 
-	var probePtr *probe.ProbeSnapshot
-	var probeErrStr string
-	if !input.SkipProbe {
-		pctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-		snap, perr := probe.RunHostProbe(pctx, h.deps.SSH, h.deps.Store, rec.ID)
-		cancel()
-		probePtr = &snap
-		if perr != nil {
-			probeErrStr = h.deps.Vault.ScrubText(perr.Error())
-		}
-	}
-
 	latest, _ := h.deps.Store.GetHost(ctx, rec.ID)
 	if latest.ID != "" {
 		rec = latest
@@ -270,14 +265,58 @@ func (h *HostService) AddHost(input AddHostInput) (AddHostResult, error) {
 	h.deps.Emit("vault:updated", map[string]string{"hostId": rec.ID, "credRef": rec.CredRef})
 	h.deps.Emit("vps:updated", rec)
 
+	if !input.SkipProbe {
+		h.startAsyncProbe(rec.ID)
+	}
+
 	return AddHostResult{
-		Host:       rec,
-		Probe:      probePtr,
-		ProbeError: probeErrStr,
+		Host: rec,
 	}, nil
 }
 
+func (h *HostService) startAsyncProbe(hostID string) {
+	if h == nil || h.deps == nil || strings.TrimSpace(hostID) == "" {
+		return
+	}
+	h.deps.goBackground(func(parentCtx context.Context) {
+		pctx, cancel := context.WithTimeout(parentCtx, 12*time.Second)
+		defer cancel()
+		snap, perr := probe.RunHostProbe(pctx, h.deps.SSH, h.deps.Store, hostID)
+		if parentCtx.Err() != nil {
+			return
+		}
+		latest, gerr := h.deps.Store.GetHost(parentCtx, hostID)
+		if errors.Is(gerr, store.ErrHostNotFound) {
+			return
+		}
+		level := "info"
+		msg := fmt.Sprintf("Zero-write background probe completed for %s (rtt=%dms)", hostID, snap.Network.AvgRTTMs)
+		if perr != nil {
+			level = "warn"
+			msg = h.deps.Vault.ScrubText(fmt.Sprintf("Background probe failed for %s: %v", hostID, perr))
+		}
+		_, _ = h.deps.Store.AppendHostLog(parentCtx, h.deps.Vault, store.HostLogRecord{
+			HostID:   hostID,
+			Category: "probe",
+			Level:    level,
+			Source:   "probe.network",
+			Message:  msg,
+		})
+		h.deps.Logs.Publish(CategorySystem, level, "probe.network", msg, map[string]any{"hostId": hostID})
+		h.deps.Emit("probe:updated", snap)
+		if gerr == nil && latest.ID != "" {
+			h.deps.Emit("vps:updated", latest)
+		} else {
+			h.deps.Emit("vps:updated", map[string]string{"hostId": hostID})
+		}
+	})
+}
+
 func (h *HostService) UpdateHost(input UpdateHostInput) (store.HostRecord, error) {
+	defer func() {
+		input.Secret = ""
+		input.Passphrase = ""
+	}()
 	ctx := context.Background()
 	cur, err := h.deps.Store.GetHost(ctx, input.ID)
 	if err != nil {
@@ -293,26 +332,87 @@ func (h *HostService) UpdateHost(input UpdateHostInput) (store.HostRecord, error
 		return store.HostRecord{}, fmt.Errorf("%w: %s", ErrInvalidHost, err.Error())
 	}
 
-	origCur := cur
-	oldCredRef := cur.CredRef
-	newCredRef := strings.TrimSpace(input.CredRef)
-	if newCredRef == "" {
-		newCredRef = oldCredRef
+	targetName := strings.TrimSpace(input.Name)
+	if targetName == "" {
+		targetName = cur.Name
 	}
-	if newCredRef != oldCredRef {
-		if _, _, rerr := h.deps.Vault.Resolve(ctx, newCredRef); rerr != nil {
-			return store.HostRecord{}, fmt.Errorf("invalid vault credRef %s: %w", newCredRef, rerr)
+	targetHost := strings.TrimSpace(input.Host)
+	targetUser := strings.TrimSpace(input.Username)
+	if targetUser == "" {
+		targetUser = cur.Username
+	}
+
+	existing, err := h.deps.Store.ListHosts(ctx)
+	if err != nil {
+		return store.HostRecord{}, err
+	}
+	for _, ex := range existing {
+		if ex.ID == cur.ID {
+			continue
+		}
+		if strings.EqualFold(ex.Name, targetName) {
+			return store.HostRecord{}, fmt.Errorf("%w: alias %q already exists", ErrDuplicateHost, targetName)
+		}
+		if strings.EqualFold(ex.Host, targetHost) && ex.Port == input.Port {
+			return store.HostRecord{}, fmt.Errorf("%w: target %s:%d already exists", ErrDuplicateHost, targetHost, input.Port)
 		}
 	}
 
-	if strings.TrimSpace(input.Name) != "" {
-		cur.Name = strings.TrimSpace(input.Name)
+	origCur := cur
+	oldCredRef := cur.CredRef
+	newCredRef := oldCredRef
+	createdCredRef := ""
+
+	credMode := strings.ToLower(strings.TrimSpace(input.CredMode))
+	if credMode == "" {
+		if strings.TrimSpace(input.Secret) != "" {
+			if strings.Contains(input.Secret, "-----BEGIN ") {
+				credMode = vault.KindSSHPrivateKey
+			} else {
+				credMode = vault.KindSSHPassword
+			}
+		} else if trimmedRef := strings.TrimSpace(input.CredRef); trimmedRef != "" && trimmedRef != oldCredRef {
+			credMode = "existing"
+		} else {
+			credMode = "keep"
+		}
 	}
-	cur.Host = strings.TrimSpace(input.Host)
+
+	switch credMode {
+	case "keep":
+		newCredRef = oldCredRef
+	case "existing":
+		newCredRef = strings.TrimSpace(input.CredRef)
+		if newCredRef == "" {
+			return store.HostRecord{}, fmt.Errorf("%w: existing vault credRef is required", ErrInvalidHost)
+		}
+		if _, _, rerr := h.deps.Vault.Resolve(ctx, newCredRef); rerr != nil {
+			return store.HostRecord{}, fmt.Errorf("invalid vault credRef %s: %w", newCredRef, rerr)
+		}
+	case vault.KindSSHPassword, vault.KindSSHPrivateKey:
+		if strings.TrimSpace(input.Secret) == "" {
+			return store.HostRecord{}, fmt.Errorf("%w: ssh secret is required for credential rotation", ErrInvalidHost)
+		}
+		meta, verr := h.deps.Vault.Store(ctx, vault.ScopeSSH, targetName+" SSH", credMode, vault.SecretPayload{
+			Secret:     input.Secret,
+			Passphrase: input.Passphrase,
+			Username:   targetUser,
+		})
+		input.Secret = ""
+		input.Passphrase = ""
+		if verr != nil {
+			return store.HostRecord{}, verr
+		}
+		newCredRef = meta.Ref
+		createdCredRef = meta.Ref
+	default:
+		return store.HostRecord{}, fmt.Errorf("%w: unsupported credMode %q", ErrInvalidHost, input.CredMode)
+	}
+
+	cur.Name = targetName
+	cur.Host = targetHost
 	cur.Port = input.Port
-	if strings.TrimSpace(input.Username) != "" {
-		cur.Username = strings.TrimSpace(input.Username)
-	}
+	cur.Username = targetUser
 	cur.CredRef = newCredRef
 	if input.Tags != nil {
 		tb, _ := json.Marshal(input.Tags)
@@ -345,21 +445,37 @@ func (h *HostService) UpdateHost(input UpdateHostInput) (store.HostRecord, error
 	cur.Notes = input.Notes
 
 	if err := h.deps.Store.UpsertHost(ctx, cur); err != nil {
+		if createdCredRef != "" {
+			_ = h.deps.Vault.Delete(ctx, createdCredRef)
+		}
 		return store.HostRecord{}, err
 	}
-	if newCredRef != oldCredRef {
+	credChanged := newCredRef != oldCredRef
+	if credChanged {
 		if berr := h.deps.Vault.BindReference(ctx, newCredRef, "host", cur.ID, "credRef"); berr != nil {
 			_ = h.deps.Store.UpsertHost(ctx, origCur)
+			if createdCredRef != "" {
+				_ = h.deps.Vault.Delete(ctx, createdCredRef)
+			}
 			return store.HostRecord{}, berr
 		}
 		if oldCredRef != "" {
 			_ = h.deps.Vault.UnbindReference(ctx, oldCredRef, "host", cur.ID, "credRef")
 		}
+		_, _ = h.deps.Store.AppendHostLog(ctx, h.deps.Vault, store.HostLogRecord{
+			HostID:   cur.ID,
+			Category: "system",
+			Level:    "info",
+			Source:   "host.update",
+			Message:  fmt.Sprintf("Rotated SSH credential for %s to %s", cur.Name, newCredRef),
+		})
 	}
 	h.deps.SSH.CloseHostClient(cur.ID)
 	updated, _ := h.deps.Store.GetHost(ctx, cur.ID)
+	if credChanged {
+		h.deps.Emit("vault:updated", map[string]string{"hostId": cur.ID, "credRef": newCredRef})
+	}
 	h.deps.Emit("vps:updated", updated)
-	h.deps.Emit("vault:updated", map[string]string{"hostId": cur.ID})
 	return updated, nil
 }
 
@@ -403,20 +519,6 @@ func (h *HostService) ProbeHost(id string) (probe.ProbeSnapshot, error) {
 	h.deps.Emit("probe:updated", snap)
 	h.deps.Emit("vps:updated", map[string]string{"hostId": id})
 	return snap, h.deps.scrubErr(err)
-}
-
-func (h *HostService) BuildRefundEvidence(hostID, localeOverride, reason string) (probe.RefundEvidence, error) {
-	ctx := context.Background()
-	host, err := h.deps.Store.GetHost(ctx, hostID)
-	if err != nil {
-		return probe.RefundEvidence{}, err
-	}
-	mutated, _ := h.deps.Store.HasHostMutated(ctx, hostID)
-	loc := strings.TrimSpace(localeOverride)
-	if loc == "" {
-		loc = h.deps.Config.Get().Export.RefundTicketLocale
-	}
-	return probe.BuildRefundEvidence(host, mutated, loc, reason, h.deps.I18n, h.deps.Vault), nil
 }
 
 func (h *HostService) ListHostLogs(hostID string, limit int) ([]store.HostLogRecord, error) {

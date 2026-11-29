@@ -34,15 +34,23 @@ export interface AgentSettingsTabProps {
   onProposeHighRiskPatch: (ops: Array<{ path: string; value: unknown }>) => void;
 }
 
-const CAPABILITY_ITEMS: Array<{ key: keyof AgentCapabilities; labelKey: string; risk: string }> = [
+const CAPABILITY_ITEMS: Array<{
+  key: keyof AgentCapabilities;
+  labelKey: string;
+  risk: string;
+  manualOptIn?: boolean;
+}> = [
   { key: 'uiNav', labelKey: 'core.agent.cap.uiNav', risk: 'low-impact' },
   { key: 'settingsPatch', labelKey: 'core.agent.cap.settingsPatch', risk: 'hitl-gated' },
   { key: 'vpsRead', labelKey: 'core.agent.cap.vpsRead', risk: 'read-only' },
+  { key: 'vpsManage', labelKey: 'core.agent.cap.vpsManage', risk: 'vault-gated' },
+  { key: 'vaultInput', labelKey: 'core.agent.cap.vaultInput', risk: 'zero-trust' },
   { key: 'logSearch', labelKey: 'core.agent.cap.logSearch', risk: 'read-only' },
   { key: 'workflowEdit', labelKey: 'core.agent.cap.workflowEdit', risk: 'preview' },
   { key: 'workflowDispatch', labelKey: 'core.agent.cap.workflowDispatch', risk: 'hitl-gated' },
   { key: 'sshExec', labelKey: 'core.agent.cap.sshExec', risk: 'hitl-gated' },
   { key: 'sftpTransfer', labelKey: 'core.agent.cap.sftpTransfer', risk: 'high-risk' },
+  { key: 'apiConnectors', labelKey: 'core.agent.cap.apiConnectors', risk: 'manual-only', manualOptIn: true },
 ];
 
 export function AgentSettingsTab({
@@ -97,7 +105,8 @@ export function AgentSettingsTab({
     };
   }, []);
 
-  const activeCapCount = Object.values(settings.agent.capabilities).filter(Boolean).length;
+  const totalCapCount = CAPABILITY_ITEMS.length;
+  const activeCapCount = CAPABILITY_ITEMS.filter((item) => Boolean(settings.agent.capabilities[item.key])).length;
 
   const sortedProviders = useMemo(() => {
     const entries = Object.entries(settings.agent.providers);
@@ -270,7 +279,13 @@ export function AgentSettingsTab({
                     )}
                   </TableCell>
                   <TableCell className="mono whitespace-nowrap">{stripCjkInMono(p.kind)}</TableCell>
-                  <TableCell className="mono">{stripCjkInMono(p.endpoint)}</TableCell>
+                  <TableCell className="mono">
+                    {stripCjkInMono(
+                      p.kind === 'magpie' && magpie?.detected && magpie.endpoint
+                        ? magpie.endpoint
+                        : p.endpoint,
+                    )}
+                  </TableCell>
                   <TableCell className="whitespace-nowrap">
                     {p.secretRef ? (
                       <span className="mono whitespace-nowrap">{stripCjkInMono(p.secretRef)}</span>
@@ -550,26 +565,26 @@ export function AgentSettingsTab({
         </CardContent>
       </Card>
 
-      {/* 3. 8 Explicit Capabilities */}
+      {/* 3. Explicit Capabilities (11 switches) */}
       <Card>
         <CardHeader>
           <div className="flex items-center gap-2">
             <CardTitle>{t('core.agent.capabilities')}</CardTitle>
             <Badge variant="agent" data-testid="agent-capabilities-count-badge">
-              {activeCapCount}/8
+              {activeCapCount}/{totalCapCount}
             </Badge>
           </div>
           <Badge variant="primary">{t('core.agent.manualGuard')}</Badge>
         </CardHeader>
         <CardContent className="grid grid-cols-1 gap-2.5 @[560px]:grid-cols-2">
           {CAPABILITY_ITEMS.map((item) => {
-            const checked = settings.agent.capabilities[item.key];
+            const checked = Boolean(settings.agent.capabilities[item.key]);
             const riskTone =
               item.risk === 'read-only' || item.risk === 'low-impact'
                 ? 'success'
-                : item.risk === 'preview'
+                : item.risk === 'preview' || item.risk === 'zero-trust'
                   ? 'primary'
-                  : item.risk === 'high-risk'
+                  : item.risk === 'high-risk' || item.risk === 'manual-only'
                     ? 'danger'
                     : 'warning';
             return (
@@ -578,13 +593,18 @@ export function AgentSettingsTab({
                 className="flex items-center justify-between gap-3 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/50 px-3 py-2.5"
               >
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <span className="truncate text-[12.5px] font-medium text-[var(--rh-text-primary)]">
                       {t(item.labelKey)}
                     </span>
                     <Badge variant={riskTone} className="mono shrink-0 text-[10px]">
                       {item.risk}
                     </Badge>
+                    {item.manualOptIn && (
+                      <Badge variant="warning" className="shrink-0 text-[10px]">
+                        {t('core.agent.cap.manualOptInBadge')}
+                      </Badge>
+                    )}
                   </div>
                   <div className="mono mt-0.5 truncate text-[11px] text-[var(--rh-text-muted)]">
                     agent.capabilities.{item.key}

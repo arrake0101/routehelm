@@ -707,8 +707,8 @@ test.describe('F12: Classified Agent Sessions Manager', () => {
   });
 });
 
-test.describe('F13: Explicit Capability Plugin Panel (7/8) & Risk Bus', () => {
-  test('T1-F13-01: 8 capability cards initial state (7/8, SFTP off) & live counter sync', async ({
+test.describe('F13: Explicit Capability Plugin Panel (9/11) & Risk Bus', () => {
+  test('T1-F13-01: 11 capability cards initial state (9/11, SFTP & Connectors off) & live counter sync', async ({
     page,
     app,
     checkInvariants,
@@ -716,16 +716,16 @@ test.describe('F13: Explicit Capability Plugin Panel (7/8) & Risk Bus', () => {
     await page.goto(appPageUrl(app.appUrl));
     await page.getByTestId('rail-settings').click();
     await page.getByTestId('settings-nav-agent').click();
-    await expect(page.getByTestId('agent-capabilities-count-badge')).toHaveText('7/8');
+    await expect(page.getByTestId('agent-capabilities-count-badge')).toHaveText('9/11');
 
     await page.keyboard.press('Control+j');
-    await expect(page.getByTestId('agent-composer-caps-btn')).toContainText('7/8');
+    await expect(page.getByTestId('agent-composer-caps-btn')).toContainText('9/11');
 
     await page.getByTestId('cap-switch-sftpTransfer').click();
     await approvePendingSettingsHitlModal(page);
-    await expect(page.getByTestId('agent-capabilities-count-badge')).toHaveText('8/8');
-    await expect(page.getByTestId('agent-composer-caps-btn')).toContainText('8/8');
-    await checkInvariants('f13-caps-7-of-8');
+    await expect(page.getByTestId('agent-capabilities-count-badge')).toHaveText('10/11');
+    await expect(page.getByTestId('agent-composer-caps-btn')).toContainText('10/11');
+    await checkInvariants('f13-caps-9-of-11');
   });
 
   test('T1-F13-02..T1-F13-05: Read-only 0-HITL, low-risk preview, medium workflow.draft & high-risk ssh.exec HITL', async ({
@@ -1037,14 +1037,14 @@ test.describe('F13: Explicit Capability Plugin Panel (7/8) & Risk Bus', () => {
       (readSettingsJson(app.homeDir) as { updater?: { mirrorUrl?: string } }).updater?.mirrorUrl || '',
     ).toBe('');
 
-    // T2-F13-02: Live capability revocation mid-session (7/8 -> toggle sshExec OFF -> 6/8 -> tools excludes ssh_exec & forced call CAPABILITY_DISABLED without HITL)
+    // T2-F13-02: Live capability revocation mid-session (9/11 -> toggle sshExec OFF -> 8/11 -> tools excludes ssh_exec & forced call CAPABILITY_DISABLED without HITL)
     await page.getByTestId('rail-settings').click();
     await page.getByTestId('settings-nav-agent').click();
-    await expect(page.getByTestId('agent-capabilities-count-badge')).toHaveText('7/8');
+    await expect(page.getByTestId('agent-capabilities-count-badge')).toHaveText('9/11');
     await page.getByTestId('cap-switch-sshExec').click();
     await approvePendingSettingsHitlModal(page);
-    await expect(page.getByTestId('agent-capabilities-count-badge')).toHaveText('6/8');
-    await expect(page.getByTestId('agent-composer-caps-btn')).toContainText('6/8');
+    await expect(page.getByTestId('agent-capabilities-count-badge')).toHaveText('8/11');
+    await expect(page.getByTestId('agent-composer-caps-btn')).toContainText('8/11');
 
     await ctrl.clearInspectorRequests();
     const beforeRevokeEntries = (await ctrl.sshAudit('jp-tokyo-01')).entries.length;
@@ -1411,13 +1411,13 @@ test.describe('F14: 376px Ctrl+J Agent Drawer & Inline HITL Cards', () => {
       await checkInvariants(tag);
     };
     await checkDrawerFit('f14-stress-light-zh');
-    await page.getByTestId('rail-theme').click();
+    await page.getByTestId('titlebar-theme').click();
     await checkDrawerFit('f14-stress-dark-zh');
     await rpc(app.appUrl, 'I18nService.SetUILocale', { locale: 'en-US' });
     await reloadApp(page);
     await page.keyboard.press('Control+j');
     await checkDrawerFit('f14-stress-dark-en');
-    await page.getByTestId('rail-theme').click();
+    await page.getByTestId('titlebar-theme').click();
     await checkDrawerFit('f14-stress-light-en');
 
     // T2-F14-02, T2-F14-03, T2-F14-05: Pending HITL card empty edit guard + survives close/reopen + reject

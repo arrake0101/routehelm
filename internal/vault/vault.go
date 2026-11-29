@@ -22,17 +22,25 @@ import (
 )
 
 const (
-	KindSSHPassword   = "ssh_password"
-	KindSSHPrivateKey = "ssh_private_key"
-	KindProbeSecret   = "probe_secret"
-	KindLLMAPIKey     = "llm_api_key"
-	KindWebshareKey   = "webshare_key"
-	KindGenericSecret = "generic_secret"
+	KindSSHPassword     = "ssh_password"
+	KindSSHPrivateKey   = "ssh_private_key"
+	KindProbeSecret     = "probe_secret"
+	KindLLMAPIKey       = "llm_api_key"
+	KindAPIKey          = "api_key"
+	KindProxySecret     = "proxy_secret"
+	KindConnectorSecret = "connector_secret"
+	KindWebshareKey     = "webshare_key"
+	KindGenericSecret   = "generic_secret"
 
 	ScopeSSH       = "ssh"
 	ScopeProviders = "providers"
 	ScopeScripts   = "scripts"
 	ScopeGeneric   = "generic"
+	ScopeAPI       = "api"
+	ScopeProxy     = "proxy"
+	ScopeSecret    = "secret"
+	ScopeConnector = "connector"
+	ScopeEphemeral = "ephemeral"
 )
 
 var (
@@ -44,8 +52,9 @@ var (
 )
 
 var (
-	reValidVaultRef = regexp.MustCompile(`^vault://(ssh|providers|scripts|generic)/([a-zA-Z0-9._-]+)$`)
-	rePEMBoundary   = regexp.MustCompile(`-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----([\s\S]+?)-----END ([A-Z0-9 ]*PRIVATE KEY)-----`)
+	reValidVaultRef     = regexp.MustCompile(`^vault://(ssh|providers|scripts|generic|api|proxy|secret|connector)/([a-zA-Z0-9._-]+)$`)
+	reEphemeralVaultRef = regexp.MustCompile(`^vault://ephemeral/([a-zA-Z0-9._-]+)$`)
+	rePEMBoundary       = regexp.MustCompile(`-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----([\s\S]+?)-----END ([A-Z0-9 ]*PRIVATE KEY)-----`)
 )
 
 // SecretPayload holds sensitive fields stored encrypted inside SQLite.
@@ -89,6 +98,10 @@ type Vault struct {
 	activeSecrets map[string]struct{}
 	refScanner    SettingsRefScanner
 	mu            sync.RWMutex
+
+	ephemeralMu    sync.Mutex
+	ephemeralKey   []byte
+	ephemeralSlots map[string]ephemeralSlot
 }
 
 // EnsureSchema creates credentials and credential_refs tables if opened standalone.
@@ -239,7 +252,7 @@ func (v *Vault) EndDBSwap(db *sql.DB) {
 	}
 }
 
-// IsValidVaultRef returns true if ref matches vault://<scope>/<id> with no traversal segments.
+// IsValidVaultRef returns true if ref matches a persistent vault://<scope>/<id> with no traversal segments.
 func IsValidVaultRef(ref string) bool {
 	if strings.Contains(ref, "..") || strings.Contains(ref, "\\") {
 		return false
@@ -250,6 +263,24 @@ func IsValidVaultRef(ref string) bool {
 	}
 	id := m[2]
 	return id != "." && id != ".." && !strings.HasPrefix(id, ".")
+}
+
+// IsEphemeralVaultRef returns true if ref matches vault://ephemeral/<id> with no traversal segments.
+func IsEphemeralVaultRef(ref string) bool {
+	if strings.Contains(ref, "..") || strings.Contains(ref, "\\") {
+		return false
+	}
+	m := reEphemeralVaultRef.FindStringSubmatch(ref)
+	if len(m) != 2 {
+		return false
+	}
+	id := m[1]
+	return id != "." && id != ".." && !strings.HasPrefix(id, ".")
+}
+
+// IsAnyVaultRef returns true for both persistent vault:// refs and in-memory vault://ephemeral/ handles.
+func IsAnyVaultRef(ref string) bool {
+	return IsValidVaultRef(ref) || IsEphemeralVaultRef(ref)
 }
 
 // ValidateAndNormalizePayload validates secret material and normalizes CRLF on PEM private keys.
@@ -1006,6 +1037,12 @@ func normalizeKind(kind string) string {
 		return KindProbeSecret
 	case KindLLMAPIKey:
 		return KindLLMAPIKey
+	case KindAPIKey:
+		return KindAPIKey
+	case KindProxySecret:
+		return KindProxySecret
+	case KindConnectorSecret:
+		return KindConnectorSecret
 	case KindWebshareKey:
 		return KindWebshareKey
 	default:
@@ -1023,10 +1060,24 @@ func normalizeScope(scope, kind string) string {
 		return ScopeScripts
 	case ScopeGeneric:
 		return ScopeGeneric
+	case ScopeAPI:
+		return ScopeAPI
+	case ScopeProxy:
+		return ScopeProxy
+	case ScopeSecret:
+		return ScopeSecret
+	case ScopeConnector:
+		return ScopeConnector
 	}
 	switch normalizeKind(kind) {
 	case KindSSHPassword, KindSSHPrivateKey:
 		return ScopeSSH
+	case KindAPIKey:
+		return ScopeAPI
+	case KindProxySecret:
+		return ScopeProxy
+	case KindConnectorSecret:
+		return ScopeConnector
 	case KindLLMAPIKey, KindWebshareKey:
 		return ScopeProviders
 	case KindProbeSecret:

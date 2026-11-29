@@ -12,6 +12,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"routehelm/internal/config"
@@ -48,22 +49,55 @@ type LLMTurnResult struct {
 type StreamDeltaCallback func(kind string, text string)
 
 type providerCandidate struct {
-	id  string
-	cfg config.ProviderConfig
+	id            string
+	cfg           config.ProviderConfig
+	dynamicMagpie bool
+}
+
+type httpStatusError struct {
+	statusCode int
+	body       string
+}
+
+func (e *httpStatusError) Error() string {
+	return fmt.Sprintf("HTTP %d: %s", e.statusCode, e.body)
 }
 
 type LLMClient struct {
 	vault      *vault.Vault
 	httpClient *http.Client
+
+	mu                     sync.RWMutex
+	detectedMagpieEndpoint string
+	detectedMagpieModels   []string
 }
 
 func NewLLMClient(v *vault.Vault) *LLMClient {
 	return &LLMClient{
 		vault: v,
 		httpClient: &http.Client{
-			Timeout: 90 * time.Second,
+			Timeout:   90 * time.Second,
+			Transport: newLoopbackDirectTransport(15 * time.Second),
 		},
 	}
+}
+
+func (c *LLMClient) UpdateDetectedMagpie(st MagpieStatus) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if st.Detected && strings.TrimSpace(st.Endpoint) != "" {
+		c.detectedMagpieEndpoint = normalizeOpenAIBase(st.Endpoint)
+		c.detectedMagpieModels = append([]string(nil), st.Models...)
+		return
+	}
+	c.detectedMagpieEndpoint = ""
+	c.detectedMagpieModels = nil
+}
+
+func (c *LLMClient) detectedMagpieSnapshot() (string, []string) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.detectedMagpieEndpoint, append([]string(nil), c.detectedMagpieModels...)
 }
 
 func (c *LLMClient) scrub(s string) string {
@@ -73,10 +107,34 @@ func (c *LLMClient) scrub(s string) string {
 	return s
 }
 
-func (c *LLMClient) resolveCandidates(cfg config.Settings, explicitProviderID, scenario string) []providerCandidate {
+func (c *LLMClient) resolveCandidates(ctx context.Context, cfg config.Settings, explicitProviderID, scenario string) []providerCandidate {
 	providers := cfg.Agent.Providers
 	seen := make(map[string]bool)
 	var out []providerCandidate
+	probedMagpie := false
+
+	resolveMagpieEndpoint := func(p config.ProviderConfig) (string, bool) {
+		if env := strings.TrimSpace(os.Getenv("ROUTEHELM_MAGPIE_URL")); env != "" {
+			return normalizeOpenAIBase(env), false
+		}
+		if !isDefaultOrLegacyMagpieEndpoint(p.Endpoint) {
+			return normalizeOpenAIBase(p.Endpoint), false
+		}
+		if ep, _ := c.detectedMagpieSnapshot(); ep != "" {
+			return ep, true
+		}
+		if !probedMagpie {
+			probedMagpie = true
+			probeCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+			st := probeMagpieWithVault(probeCtx, cfg, c.vault)
+			cancel()
+			if st.Detected && strings.TrimSpace(st.Endpoint) != "" {
+				c.UpdateDetectedMagpie(st)
+				return normalizeOpenAIBase(st.Endpoint), true
+			}
+		}
+		return normalizeOpenAIBase(p.Endpoint), true
+	}
 
 	add := func(id string, requireEnabled bool) {
 		id = strings.TrimSpace(id)
@@ -90,16 +148,15 @@ func (c *LLMClient) resolveCandidates(cfg config.Settings, explicitProviderID, s
 		if requireEnabled && !p.Enabled {
 			return
 		}
+		dynamicMagpie := false
 		if p.Kind == "magpie" {
-			if env := strings.TrimSpace(os.Getenv("ROUTEHELM_MAGPIE_URL")); env != "" {
-				p.Endpoint = normalizeOpenAIBase(env)
-			}
+			p.Endpoint, dynamicMagpie = resolveMagpieEndpoint(p)
 		}
 		if strings.TrimSpace(p.Endpoint) == "" {
 			return
 		}
 		seen[id] = true
-		out = append(out, providerCandidate{id: id, cfg: p})
+		out = append(out, providerCandidate{id: id, cfg: p, dynamicMagpie: dynamicMagpie})
 	}
 
 	if explicitProviderID != "" {
@@ -114,13 +171,14 @@ func (c *LLMClient) resolveCandidates(cfg config.Settings, explicitProviderID, s
 	// Remaining enabled providers sorted by priority
 	var rest []providerCandidate
 	for id, p := range providers {
-		if !seen[id] && p.Enabled && strings.TrimSpace(p.Endpoint) != "" {
+		if !seen[id] && p.Enabled {
+			dynamicMagpie := false
 			if p.Kind == "magpie" {
-				if env := strings.TrimSpace(os.Getenv("ROUTEHELM_MAGPIE_URL")); env != "" {
-					p.Endpoint = normalizeOpenAIBase(env)
-				}
+				p.Endpoint, dynamicMagpie = resolveMagpieEndpoint(p)
 			}
-			rest = append(rest, providerCandidate{id: id, cfg: p})
+			if strings.TrimSpace(p.Endpoint) != "" {
+				rest = append(rest, providerCandidate{id: id, cfg: p, dynamicMagpie: dynamicMagpie})
+			}
 		}
 	}
 	sort.Slice(rest, func(i, j int) bool {
@@ -133,9 +191,19 @@ func (c *LLMClient) resolveCandidates(cfg config.Settings, explicitProviderID, s
 	return out
 }
 
-func resolveModelForCandidate(cand providerCandidate, explicitModel string) string {
+func firstRealModel(models []string) string {
+	for _, m := range models {
+		m = strings.TrimSpace(m)
+		if m != "" && m != "magpie-default" {
+			return m
+		}
+	}
+	return ""
+}
+
+func resolveModelForCandidate(cand providerCandidate, explicitModel string, detectedMagpieModels []string) string {
 	m := strings.TrimSpace(explicitModel)
-	if m != "" {
+	if m != "" && (cand.cfg.Kind != "magpie" || m != "magpie-default") {
 		// If explicit model is prefixed with another provider's id or matches candidate models, pick appropriately
 		if len(cand.cfg.Models) == 0 {
 			return m
@@ -148,11 +216,23 @@ func resolveModelForCandidate(cand providerCandidate, explicitModel string) stri
 		// If explicitModel was supplied by user for the primary candidate, use it directly
 		return m
 	}
+	if cand.cfg.Kind == "magpie" {
+		if realCfg := firstRealModel(cand.cfg.Models); realCfg != "" {
+			return realCfg
+		}
+		if realDetected := firstRealModel(detectedMagpieModels); realDetected != "" {
+			return realDetected
+		}
+		if m != "" {
+			return m
+		}
+		if len(cand.cfg.Models) > 0 && cand.cfg.Models[0] != "" {
+			return cand.cfg.Models[0]
+		}
+		return "magpie/qwen3-32b"
+	}
 	if len(cand.cfg.Models) > 0 && cand.cfg.Models[0] != "" {
 		return cand.cfg.Models[0]
-	}
-	if cand.cfg.Kind == "magpie" {
-		return "magpie/qwen3-32b"
 	}
 	return "glm-5"
 }
@@ -175,10 +255,11 @@ func (c *LLMClient) StreamWithFailover(
 			return LLMTurnResult{}, fmt.Errorf("%w: provider %q is disabled; enable it in Settings", ErrInvalidProvider, eid)
 		}
 	}
-	candidates := c.resolveCandidates(cfg, explicitProviderID, scenario)
+	candidates := c.resolveCandidates(ctx, cfg, explicitProviderID, scenario)
 	if len(candidates) == 0 {
 		return LLMTurnResult{}, fmt.Errorf("%w: no enabled LLM provider configured", ErrInvalidProvider)
 	}
+	_, detectedMagpieModels := c.detectedMagpieSnapshot()
 
 	// Defense in depth: scrub all outgoing message bodies so no Vault secret ever reaches HTTP bodyRaw.
 	scrubbedMsgs := make([]LLMMessage, len(messages))
@@ -198,12 +279,11 @@ func (c *LLMClient) StreamWithFailover(
 
 	var errs []string
 	for idx, cand := range candidates {
-		model := resolveModelForCandidate(cand, func() string {
-			if idx == 0 {
-				return explicitModel
-			}
-			return ""
-		}())
+		explicit := ""
+		if idx == 0 {
+			explicit = explicitModel
+		}
+		model := resolveModelForCandidate(cand, explicit, detectedMagpieModels)
 
 		var res LLMTurnResult
 		var err error
@@ -211,6 +291,26 @@ func (c *LLMClient) StreamWithFailover(
 			res, err = c.callAnthropicStream(ctx, cand, model, scrubbedMsgs, tools, onDelta)
 		} else {
 			res, err = c.callOpenAIStream(ctx, cand, model, scrubbedMsgs, tools, onDelta)
+			if err != nil && cand.dynamicMagpie && strings.TrimSpace(os.Getenv("ROUTEHELM_MAGPIE_URL")) == "" &&
+				!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+				var statusErr *httpStatusError
+				if !errors.As(err, &statusErr) {
+					// Cached Magpie endpoint may have moved (e.g. Magpie restarted on a new port); refresh once.
+					probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+					st := probeMagpieWithVault(probeCtx, cfg, c.vault)
+					cancel()
+					c.UpdateDetectedMagpie(st)
+					if st.Detected && strings.TrimSpace(st.Endpoint) != "" {
+						nextEP := normalizeOpenAIBase(st.Endpoint)
+						if nextEP != "" && nextEP != cand.cfg.Endpoint {
+							cand.cfg.Endpoint = nextEP
+							detectedMagpieModels = append([]string(nil), st.Models...)
+							model = resolveModelForCandidate(cand, explicit, detectedMagpieModels)
+							res, err = c.callOpenAIStream(ctx, cand, model, scrubbedMsgs, tools, onDelta)
+						}
+					}
+				}
+			}
 		}
 		if err == nil {
 			return res, nil
@@ -332,7 +432,10 @@ func (c *LLMClient) callOpenAIStream(
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return LLMTurnResult{}, fmt.Errorf("HTTP %d: %s", resp.StatusCode, c.scrub(strings.TrimSpace(string(errBody))))
+		return LLMTurnResult{}, &httpStatusError{
+			statusCode: resp.StatusCode,
+			body:       c.scrub(strings.TrimSpace(string(errBody))),
+		}
 	}
 
 	res := LLMTurnResult{ProviderID: cand.id, ModelID: model}
@@ -367,10 +470,14 @@ func (c *LLMClient) callOpenAIStream(
 				onDelta("text", res.Text)
 			}
 			for _, tc := range m.ToolCalls {
+				args := tc.Function.Arguments
+				if canonicalToolName(tc.Function.Name) != "vps_create_host" {
+					args = c.scrub(args)
+				}
 				res.ToolCalls = append(res.ToolCalls, LLMToolCall{
 					ID:        tc.ID,
 					Name:      tc.Function.Name,
-					Arguments: c.scrub(tc.Function.Arguments),
+					Arguments: args,
 				})
 			}
 		}
@@ -452,7 +559,7 @@ func (c *LLMClient) callOpenAIStream(
 					entry.Name += tc.Function.Name
 				}
 				if tc.Function.Arguments != "" {
-					entry.Arguments += c.scrub(tc.Function.Arguments)
+					entry.Arguments += tc.Function.Arguments
 				}
 			}
 		}
@@ -468,7 +575,11 @@ func (c *LLMClient) callOpenAIStream(
 	}
 	sort.Ints(indices)
 	for _, idx := range indices {
-		res.ToolCalls = append(res.ToolCalls, *toolMap[idx])
+		tc := *toolMap[idx]
+		if canonicalToolName(tc.Name) != "vps_create_host" {
+			tc.Arguments = c.scrub(tc.Arguments)
+		}
+		res.ToolCalls = append(res.ToolCalls, tc)
 	}
 
 	if !sawDone && !sawFinish {
@@ -628,7 +739,10 @@ func (c *LLMClient) callAnthropicStream(
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return LLMTurnResult{}, fmt.Errorf("HTTP %d: %s", resp.StatusCode, c.scrub(strings.TrimSpace(string(errBody))))
+		return LLMTurnResult{}, &httpStatusError{
+			statusCode: resp.StatusCode,
+			body:       c.scrub(strings.TrimSpace(string(errBody))),
+		}
 	}
 
 	res := LLMTurnResult{ProviderID: cand.id, ModelID: model}
@@ -689,7 +803,7 @@ func (c *LLMClient) callAnthropicStream(
 				}
 			case "input_json_delta":
 				if b, ok := blocks[ev.Index]; ok {
-					b.Arguments += c.scrub(ev.Delta.PartialJSON)
+					b.Arguments += ev.Delta.PartialJSON
 				}
 			}
 		case "message_stop":
@@ -707,7 +821,11 @@ func (c *LLMClient) callAnthropicStream(
 	}
 	sort.Ints(indices)
 	for _, idx := range indices {
-		res.ToolCalls = append(res.ToolCalls, *blocks[idx])
+		tc := *blocks[idx]
+		if canonicalToolName(tc.Name) != "vps_create_host" {
+			tc.Arguments = c.scrub(tc.Arguments)
+		}
+		res.ToolCalls = append(res.ToolCalls, tc)
 	}
 	if !sawStop {
 		return res, errors.New("Anthropic SSE stream dropped unexpectedly before message_stop")

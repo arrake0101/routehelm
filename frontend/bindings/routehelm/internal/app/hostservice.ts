@@ -20,10 +20,6 @@ export function AddHost(input: $models.AddHostInput): $CancellablePromise<$model
     return $Call.ByID(1068111150, input);
 }
 
-export function BuildRefundEvidence(hostID: string, localeOverride: string, reason: string): $CancellablePromise<probe$0.RefundEvidence> {
-    return $Call.ByID(3963713528, hostID, localeOverride, reason);
-}
-
 export function DeleteHost(id: string): $CancellablePromise<void> {
     return $Call.ByID(3946145532, id);
 }

@@ -54,6 +54,10 @@ export function ListPendingHITL(): $CancellablePromise<agent$0.HITLState[] | nul
     return $Call.ByID(2266670958);
 }
 
+export function ListPendingSecretPrompts(): $CancellablePromise<agent$0.SecretPromptState[] | null> {
+    return $Call.ByID(9605624);
+}
+
 export function ListSessions(filter: agent$0.SessionFilter): $CancellablePromise<agent$0.SessionDTO[] | null> {
     return $Call.ByID(3789465075, filter);
 }
@@ -72,6 +76,14 @@ export function ProbeMagpie(): $CancellablePromise<agent$0.MagpieStatus> {
 
 export function RejectHITL(approvalID: string, reason: string): $CancellablePromise<agent$0.HITLState> {
     return $Call.ByID(3402767158, approvalID, reason);
+}
+
+export function RenameSession(sessionID: string, title: string): $CancellablePromise<agent$0.SessionDTO> {
+    return $Call.ByID(3167022120, sessionID, title);
+}
+
+export function ResolveSecretInput(sessionID: string, requestID: string, payload: agent$0.ResolveSecretInputPayload): $CancellablePromise<agent$0.SecretPromptState> {
+    return $Call.ByID(2106591734, sessionID, requestID, payload);
 }
 
 export function RetryMultiHost(approvalID: string, hostID: string): $CancellablePromise<agent$0.HITLState> {

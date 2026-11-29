@@ -147,7 +147,7 @@ describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
     });
   });
 
-  it('serializes App rail-theme against SettingsWorkspace mutations and guards out-of-order Appearance previews', async () => {
+  it('serializes App titlebar-theme against SettingsWorkspace mutations and guards out-of-order Appearance previews', async () => {
     let state: Settings = defaultSettings();
     let inFlight = 0;
     let maxInFlight = 0;
@@ -226,9 +226,9 @@ describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(document.documentElement.style.getPropertyValue('--rh-primary')).toBe('#0f766e');
 
-    // Now interleave App rail-theme toggle (35ms) with SettingsWorkspace handleSavePreview (5ms)
+    // Now interleave App titlebar-theme toggle (35ms) with SettingsWorkspace handleSavePreview (5ms)
     const savePreviewBtn = await screen.findByTestId('preview-save-btn');
-    fireEvent.click(screen.getByTestId('rail-theme'));
+    fireEvent.click(screen.getByTestId('titlebar-theme'));
     fireEvent.click(savePreviewBtn);
 
     await waitFor(() => {

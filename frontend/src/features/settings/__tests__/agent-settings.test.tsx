@@ -1,11 +1,11 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { AgentSettingsTab } from '@/features/settings/AgentSettingsTab';
-import { VaultApi } from '@/lib/bridge';
+import { AgentApi, VaultApi } from '@/lib/bridge';
 import { hasCjk } from '@/lib/i18n';
 import { defaultSettings } from '@/lib/settings-schema';
 
-describe('Wave 3 S_SETTINGS_AGENT (Magpie, models.dev, Providers w/ Vault & 8 Capabilities)', () => {
+describe('Wave 3 S_SETTINGS_AGENT (Magpie, models.dev, Providers w/ Vault & 11 Capabilities)', () => {
   it('probes Magpie, syncs 7 models.dev providers, binds API key via Vault handle, and proposes high-risk patches', async () => {
     const onPropose = vi.fn();
     const vaultSpy = vi.spyOn(VaultApi, 'create');
@@ -18,9 +18,13 @@ describe('Wave 3 S_SETTINGS_AGENT (Magpie, models.dev, Providers w/ Vault & 8 Ca
       />,
     );
 
-    // 1. Magpie detected badge + 7/8 capabilities badge + External CLI planned card
+    // 1. Magpie detected badge + 9/11 capabilities badge + External CLI planned card
     await screen.findByTestId('agent-magpie-status-badge');
-    expect(screen.getByTestId('agent-capabilities-count-badge').textContent).toBe('7/8');
+    expect(screen.getByTestId('agent-capabilities-count-badge').textContent).toBe('9/11');
+    expect(screen.getByTestId('cap-switch-vpsManage')).toBeInTheDocument();
+    expect(screen.getByTestId('cap-switch-vaultInput')).toBeInTheDocument();
+    expect(screen.getByTestId('cap-switch-apiConnectors')).toBeInTheDocument();
+    expect(screen.getByTestId('cap-switch-apiConnectors')).toHaveAttribute('aria-checked', 'false');
     expect(screen.getByTestId('agent-external-cli-card')).toBeInTheDocument();
 
     // Verify zh-CN localization & zero CJK in .mono cells
@@ -77,5 +81,29 @@ describe('Wave 3 S_SETTINGS_AGENT (Magpie, models.dev, Providers w/ Vault & 8 Ca
     expect(onPropose).toHaveBeenLastCalledWith([
       { path: 'agent.capabilities.sftpTransfer', value: true },
     ]);
+  });
+
+  it('displays live detected Magpie endpoint even when legacy settings still store port 4190', async () => {
+    const legacy = defaultSettings();
+    legacy.agent.providers['magpie-local'].endpoint = 'http://127.0.0.1:4190/v1';
+    vi.spyOn(AgentApi, 'probeMagpie').mockResolvedValue({
+      detected: true,
+      endpoint: 'http://127.0.0.1:3425/v1',
+      models: ['magpie/qwen3-32b'],
+      latencyMs: 9,
+    });
+
+    render(
+      <AgentSettingsTab
+        settings={legacy}
+        locale="en-US"
+        onProposeHighRiskPatch={vi.fn()}
+      />,
+    );
+
+    const row = await screen.findByTestId('agent-provider-row-magpie-local');
+    await waitFor(() => {
+      expect(row.textContent).toContain('http://127.0.0.1:3425/v1');
+    });
   });
 });

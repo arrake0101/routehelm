@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type ParsedHostEmail struct {
@@ -21,6 +22,7 @@ type ParsedHostEmail struct {
 	Tags        []string `json:"tags"`
 	Provider    string   `json:"provider"`
 	Region      string   `json:"region"`
+	ExpireDate  string   `json:"expireDate,omitempty"`
 	MonthlyBwGB float64  `json:"monthlyBwGb"`
 	NetworkMode string   `json:"networkMode"`
 	PortRange   string   `json:"portRange"`
@@ -30,13 +32,19 @@ type ParsedHostEmail struct {
 }
 
 var (
-	reSSHCli      = regexp.MustCompile(`(?i)\bssh\s+(?:-[^\s]+\s+)*([a-zA-Z0-9._-]+)@([a-zA-Z0-9._:-]+)(?:\s+-p\s+(\d+))?`)
 	reUserAtHost  = regexp.MustCompile(`\b([a-zA-Z0-9._-]+)@(\d{1,3}(?:\.\d{1,3}){3}|[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})(?::(\d+))?\b`)
 	reIPv4        = regexp.MustCompile(`\b((?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3})\b`)
 	reBandwidth   = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*(TB|TiB|GB|GiB)\b`)
 	rePortRange   = regexp.MustCompile(`\b(\d{2,5}\s*[-~:]\s*\d{2,5})\b`)
 	reHostnameStr = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$`)
+	reYMDDate     = regexp.MustCompile(`(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})`)
+	reDateTimeVal = regexp.MustCompile(`^\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}`)
 )
+
+type kvPair struct {
+	key string
+	val string
+}
 
 func ValidateHostTarget(host string, port int) error {
 	h := strings.TrimSpace(host)
@@ -66,13 +74,15 @@ func ParseMerchantEmail(raw string) ParsedHostEmail {
 	}
 	text := strings.ReplaceAll(raw, "\r\n", "\n")
 
-	if m := reSSHCli.FindStringSubmatch(text); len(m) >= 3 {
-		out.Username = strings.TrimSpace(m[1])
-		out.Host = strings.TrimSpace(m[2])
-		if len(m) >= 4 && m[3] != "" {
-			if p, err := strconv.Atoi(m[3]); err == nil && p > 0 {
-				out.Port = p
-			}
+	if user, host, port, ok := extractSSHCommandFromText(text); ok {
+		if user != "" {
+			out.Username = user
+		}
+		if host != "" {
+			out.Host = host
+		}
+		if port > 0 {
+			out.Port = port
 		}
 	}
 
@@ -89,25 +99,27 @@ func ParseMerchantEmail(raw string) ParsedHostEmail {
 		}
 	}
 
-	// Split lines and also split pipe-delimited segments (e.g. "Plan: Tokyo KVM | Bandwidth: 1000GB/mo")
-	var segments []string
-	for _, line := range strings.Split(text, "\n") {
-		for _, part := range strings.Split(line, "|") {
-			p := strings.TrimSpace(part)
-			if p != "" {
-				segments = append(segments, p)
-			}
-		}
-	}
-
-	for _, seg := range segments {
-		k, v, ok := splitKeyVal(seg)
-		if !ok {
+	pairs := extractKeyValPairs(text)
+	for _, pair := range pairs {
+		kl := normalizeKey(pair.key)
+		v := strings.TrimSpace(pair.val)
+		if v == "" {
 			continue
 		}
-		kl := strings.ToLower(k)
-		switch {
-		case matchesAnyKey(kl, "ip", "ip address", "server ip", "host", "hostname", "address", "主机", "地址", "ip地址", "服务器ip"):
+		switch canonicalKeyKind(kl) {
+		case "ssh":
+			if user, host, port, ok := extractSSHCommandLine(v); ok {
+				if out.Username == "" && user != "" {
+					out.Username = user
+				}
+				if out.Host == "" && host != "" {
+					out.Host = host
+				}
+				if port > 0 && out.Port == 22 {
+					out.Port = port
+				}
+			}
+		case "host":
 			if out.Host == "" {
 				hostPart, portPart := splitHostPortLoose(v)
 				out.Host = hostPart
@@ -115,26 +127,37 @@ func ParseMerchantEmail(raw string) ParsedHostEmail {
 					out.Port = portPart
 				}
 			}
-		case matchesAnyKey(kl, "port", "ssh port", "端口", "ssh端口"):
-			if p, err := strconv.Atoi(strings.Fields(v)[0]); err == nil {
-				out.Port = p
+		case "port":
+			if fields := strings.Fields(v); len(fields) > 0 {
+				if p, err := strconv.Atoi(fields[0]); err == nil && p > 0 && p <= 65535 {
+					out.Port = p
+				}
 			}
-		case matchesAnyKey(kl, "user", "username", "login", "ssh user", "用户", "用户名", "登录用户"):
-			out.Username = strings.Fields(v)[0]
-		case matchesAnyKey(kl, "pass", "password", "passwd", "root password", "ssh password", "密码", "口令", "root密码"):
-			out.Password = strings.TrimSpace(v)
-		case matchesAnyKey(kl, "name", "alias", "node", "label", "节点", "别名", "主机名"):
-			out.Name = strings.TrimSpace(v)
-		case matchesAnyKey(kl, "plan", "package", "product", "provider", "vendor", "套餐", "商家", "服务商"):
+		case "username":
+			if fields := strings.Fields(v); len(fields) > 0 {
+				out.Username = fields[0]
+			}
+		case "password":
+			out.Password = v
+		case "passphrase":
+			out.Passphrase = v
+		case "name":
+			out.Name = v
+		case "provider":
 			if out.Provider == "" {
-				out.Provider = strings.TrimSpace(v)
+				out.Provider = v
 			}
-			if out.Name == "" && !strings.Contains(kl, "provider") && !strings.Contains(kl, "vendor") {
-				out.Name = strings.TrimSpace(v)
+			if out.Name == "" && !strings.Contains(kl, "provider") && !strings.Contains(kl, "vendor") &&
+				kl != "商家" && kl != "服务商" && kl != "供应商" {
+				out.Name = v
 			}
-		case matchesAnyKey(kl, "region", "location", "datacenter", "dc", "地区", "机房"):
-			out.Region = strings.TrimSpace(v)
-		case matchesAnyKey(kl, "bandwidth", "traffic", "quota", "月流量", "流量", "配额"):
+		case "region":
+			out.Region = v
+		case "expire":
+			if norm := NormalizeExpireDate(v); norm != "" {
+				out.ExpireDate = norm
+			}
+		case "bandwidth":
 			if bm := reBandwidth.FindStringSubmatch(v); len(bm) == 3 {
 				if val, err := strconv.ParseFloat(bm[1], 64); err == nil {
 					unit := strings.ToUpper(bm[2])
@@ -144,7 +167,7 @@ func ParseMerchantEmail(raw string) ParsedHostEmail {
 					out.MonthlyBwGB = val
 				}
 			}
-		case matchesAnyKey(kl, "tag", "tags", "role", "group", "标签", "分组", "用途"):
+		case "tags":
 			for _, t := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == '，' || r == '/' }) {
 				t = strings.TrimSpace(t)
 				if t != "" {
@@ -152,13 +175,13 @@ func ParseMerchantEmail(raw string) ParsedHostEmail {
 				}
 			}
 			out.Role = inferRoleFromTags(out.Tags, v)
-		case matchesAnyKey(kl, "port range", "nat port", "nat_port_range", "端口范围", "nat端口"):
+		case "port_range":
 			if pm := rePortRange.FindStringSubmatch(v); len(pm) >= 2 {
 				out.PortRange = strings.ReplaceAll(pm[1], " ", "")
 				out.NetworkMode = "nat"
 			}
-		case matchesAnyKey(kl, "internal ip", "private ip", "lan ip", "内网ip"):
-			out.InternalIP = strings.TrimSpace(v)
+		case "internal_ip":
+			out.InternalIP = v
 		}
 	}
 
@@ -168,8 +191,12 @@ func ParseMerchantEmail(raw string) ParsedHostEmail {
 		}
 	}
 	if out.Host == "" {
-		for _, seg := range segments {
-			if k, _, ok := splitKeyVal(seg); ok && isMailHeaderKey(strings.ToLower(k)) {
+		for _, line := range strings.Split(text, "\n") {
+			seg := strings.TrimSpace(line)
+			if seg == "" {
+				continue
+			}
+			if k, _, ok := splitKeyVal(seg); ok && isMailHeaderKey(normalizeKey(k)) {
 				continue
 			}
 			if m := reUserAtHost.FindStringSubmatch(seg); len(m) >= 3 {
@@ -215,18 +242,407 @@ func ParseMerchantEmail(raw string) ParsedHostEmail {
 	return out
 }
 
-func splitKeyVal(line string) (string, string, bool) {
-	for _, sep := range []string{":", "：", "="} {
-		idx := strings.Index(line, sep)
-		if idx > 0 {
-			k := strings.TrimSpace(line[:idx])
-			v := strings.TrimSpace(line[idx+len(sep):])
-			if k != "" && v != "" && len(k) <= 32 {
-				return k, v, true
+func extractSSHCommandFromText(text string) (user, host string, port int, ok bool) {
+	for _, line := range strings.Split(text, "\n") {
+		if u, h, p, found := extractSSHCommandLine(line); found {
+			return u, h, p, true
+		}
+	}
+	return "", "", 0, false
+}
+
+func extractSSHCommandLine(line string) (user, host string, port int, ok bool) {
+	fields := strings.Fields(line)
+	sshIdx := -1
+	for i, f := range fields {
+		if strings.EqualFold(f, "ssh") {
+			sshIdx = i
+			break
+		}
+	}
+	if sshIdx < 0 || sshIdx+1 >= len(fields) {
+		return "", "", 0, false
+	}
+
+	skipNextFlags := map[string]bool{
+		"-b": true, "-c": true, "-D": true, "-E": true, "-e": true,
+		"-F": true, "-I": true, "-i": true, "-J": true, "-L": true,
+		"-m": true, "-O": true, "-o": true, "-Q": true, "-R": true,
+		"-S": true, "-W": true, "-w": true,
+	}
+
+	var explicitUser string
+	var target string
+	for i := sshIdx + 1; i < len(fields); i++ {
+		tok := fields[i]
+		switch {
+		case tok == "-p" && i+1 < len(fields):
+			if p, err := strconv.Atoi(fields[i+1]); err == nil && p > 0 && p <= 65535 {
+				port = p
+			}
+			i++
+		case strings.HasPrefix(tok, "-p") && len(tok) > 2:
+			if p, err := strconv.Atoi(tok[2:]); err == nil && p > 0 && p <= 65535 {
+				port = p
+			}
+		case tok == "-l" && i+1 < len(fields):
+			explicitUser = strings.TrimSpace(fields[i+1])
+			i++
+		case strings.HasPrefix(tok, "-l") && len(tok) > 2:
+			explicitUser = strings.TrimSpace(tok[2:])
+		case skipNextFlags[tok]:
+			i++
+		case strings.HasPrefix(tok, "-"):
+			continue
+		default:
+			if target == "" {
+				target = tok
 			}
 		}
 	}
+
+	if target == "" {
+		return "", "", 0, false
+	}
+	target = strings.Trim(target, `"'`+"`")
+	if at := strings.LastIndex(target, "@"); at > 0 && at+1 < len(target) {
+		user = strings.TrimSpace(target[:at])
+		h, p := splitHostPortLoose(target[at+1:])
+		host = h
+		if p > 0 && port == 0 {
+			port = p
+		}
+	} else if explicitUser != "" {
+		user = explicitUser
+		h, p := splitHostPortLoose(target)
+		host = h
+		if p > 0 && port == 0 {
+			port = p
+		}
+	} else {
+		return "", "", 0, false
+	}
+	if host == "" {
+		return "", "", 0, false
+	}
+	return user, host, port, true
+}
+
+func extractKeyValPairs(text string) []kvPair {
+	lines := strings.Split(text, "\n")
+	var out []kvPair
+	inPEM := false
+
+	for i := 0; i < len(lines); i++ {
+		rawLine := lines[i]
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "-----BEGIN ") {
+			inPEM = true
+			continue
+		}
+		if inPEM {
+			if strings.HasPrefix(trimmed, "-----END ") {
+				inPEM = false
+			}
+			continue
+		}
+
+		// 1. Pipe-delimited multi-field line (e.g. "Plan: Tokyo KVM | Bandwidth: 1000GB/mo").
+		// Only split on '|' when it actually carries structured key/value segments so passwords containing '|' stay intact.
+		if strings.Contains(trimmed, "|") {
+			parts := strings.Split(trimmed, "|")
+			var pipePairs []kvPair
+			for _, part := range parts {
+				p := strings.TrimSpace(part)
+				if p == "" {
+					continue
+				}
+				if k, v, ok := splitKeyVal(p); ok {
+					pipePairs = append(pipePairs, kvPair{key: k, val: v})
+				}
+			}
+			if len(pipePairs) >= 2 || (len(pipePairs) == 1 && canonicalKeyKind(normalizeKey(pipePairs[0].key)) != "") {
+				out = append(out, pipePairs...)
+				continue
+			}
+		}
+
+		// 2. Tab-separated table line (e.g. "IP\t45.207.153.189" or "到期时间\t2026-12-10 13:49:51").
+		if strings.Contains(trimmed, "\t") {
+			if tabPairs := parseTabLine(trimmed); len(tabPairs) > 0 {
+				out = append(out, tabPairs...)
+				continue
+			}
+		}
+
+		// 3. Single-line key: val / key：val / key=val.
+		if k, v, ok := splitKeyVal(trimmed); ok {
+			out = append(out, kvPair{key: k, val: v})
+			continue
+		}
+
+		// 4. Two-line label/value layout: standalone known label on line i, value on the next non-empty line.
+		label := trimTrailingKeySep(trimmed)
+		if canonicalKeyKind(normalizeKey(label)) == "" {
+			continue
+		}
+		// Look ahead for the immediately following non-empty line (allowing at most 1 blank line between label and value).
+		nextIdx := -1
+		for j := i + 1; j < len(lines) && j <= i+2; j++ {
+			if strings.TrimSpace(lines[j]) != "" {
+				nextIdx = j
+				break
+			}
+		}
+		if nextIdx < 0 {
+			continue
+		}
+		nextTrimmed := strings.TrimSpace(lines[nextIdx])
+		if isStandaloneKnownLabel(nextTrimmed) || isStructuredKnownLine(nextTrimmed) || strings.HasPrefix(nextTrimmed, "-----BEGIN ") {
+			continue
+		}
+		out = append(out, kvPair{key: label, val: nextTrimmed})
+		i = nextIdx
+	}
+
+	return out
+}
+
+func parseTabLine(line string) []kvPair {
+	rawCells := strings.Split(line, "\t")
+	cells := make([]string, 0, len(rawCells))
+	for _, c := range rawCells {
+		c = strings.TrimSpace(c)
+		if c != "" {
+			cells = append(cells, c)
+		}
+	}
+	if len(cells) < 2 {
+		return nil
+	}
+
+	// If every cell is itself a "Key: Value" pair (e.g. "IP: 1.2.3.4\tPort: 22"), parse each cell individually.
+	allKV := true
+	cellPairs := make([]kvPair, 0, len(cells))
+	for _, c := range cells {
+		k, v, ok := splitKeyValNoTab(c)
+		if !ok {
+			allKV = false
+			break
+		}
+		cellPairs = append(cellPairs, kvPair{key: k, val: v})
+	}
+	if allKV {
+		return cellPairs
+	}
+
+	if len(cells) == 2 {
+		k := trimTrailingKeySep(cells[0])
+		if k != "" && len(k) <= 40 {
+			return []kvPair{{key: k, val: cells[1]}}
+		}
+		return nil
+	}
+
+	// Multi-column even table: "IP\t1.2.3.4\tPort\t22"
+	if len(cells)%2 == 0 && canonicalKeyKind(normalizeKey(trimTrailingKeySep(cells[0]))) != "" {
+		pairs := make([]kvPair, 0, len(cells)/2)
+		for i := 0; i < len(cells); i += 2 {
+			k := trimTrailingKeySep(cells[i])
+			if k != "" && cells[i+1] != "" {
+				pairs = append(pairs, kvPair{key: k, val: cells[i+1]})
+			}
+		}
+		if len(pairs) > 0 {
+			return pairs
+		}
+	}
+
+	k := trimTrailingKeySep(cells[0])
+	if canonicalKeyKind(normalizeKey(k)) != "" {
+		return []kvPair{{key: k, val: strings.Join(cells[1:], " ")}}
+	}
+	return nil
+}
+
+func isStandaloneKnownLabel(line string) bool {
+	if strings.Contains(line, "\t") {
+		return false
+	}
+	label := trimTrailingKeySep(line)
+	return label != "" && canonicalKeyKind(normalizeKey(label)) != ""
+}
+
+func isStructuredKnownLine(line string) bool {
+	if strings.Contains(line, "\t") {
+		if pairs := parseTabLine(line); len(pairs) > 0 && canonicalKeyKind(normalizeKey(pairs[0].key)) != "" {
+			return true
+		}
+	}
+	if k, _, ok := splitKeyValNoTab(line); ok {
+		kl := normalizeKey(k)
+		if canonicalKeyKind(kl) != "" || isMailHeaderKey(kl) {
+			return true
+		}
+	}
+	return false
+}
+
+func splitKeyVal(line string) (string, string, bool) {
+	if idx := strings.IndexByte(line, '\t'); idx > 0 {
+		k := trimTrailingKeySep(line[:idx])
+		v := strings.TrimSpace(line[idx+1:])
+		if k != "" && v != "" && len(k) <= 40 {
+			return k, v, true
+		}
+	}
+	return splitKeyValNoTab(line)
+}
+
+func splitKeyValNoTab(line string) (string, string, bool) {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" || reDateTimeVal.MatchString(trimmed) {
+		return "", "", false
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return "", "", false
+	}
+	if ip := net.ParseIP(strings.Trim(trimmed, "[]")); ip != nil {
+		return "", "", false
+	}
+
+	bestIdx := -1
+	bestSepLen := 0
+	for _, sep := range []string{":", "：", "="} {
+		idx := strings.Index(trimmed, sep)
+		if idx > 0 && (bestIdx < 0 || idx < bestIdx) {
+			bestIdx = idx
+			bestSepLen = len(sep)
+		}
+	}
+	if bestIdx <= 0 {
+		return "", "", false
+	}
+	k := strings.TrimSpace(trimmed[:bestIdx])
+	v := strings.TrimSpace(trimmed[bestIdx+bestSepLen:])
+	if k != "" && v != "" && len(k) <= 40 {
+		return k, v, true
+	}
 	return "", "", false
+}
+
+func trimTrailingKeySep(s string) string {
+	return strings.TrimSpace(strings.TrimRight(strings.TrimSpace(s), ":：="))
+}
+
+func normalizeKey(raw string) string {
+	s := strings.ToLower(trimTrailingKeySep(raw))
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func canonicalKeyKind(kl string) string {
+	switch {
+	case matchesAnyKey(kl,
+		"ssh", "ssh command", "ssh cmd", "ssh connect", "ssh connection",
+		"ssh连接", "ssh 连接", "ssh命令", "ssh 命令", "连接命令",
+	):
+		return "ssh"
+	case matchesAnyKey(kl,
+		"ip", "ip address", "ipv4", "ipv4 address", "main ip", "primary ip", "public ip",
+		"server ip", "vps ip", "host", "hostname", "address", "ip/host",
+		"主机", "主机地址", "地址", "ip地址", "ip 地址", "主ip", "主 ip",
+		"公网ip", "公网 ip", "公网地址", "服务器ip", "服务器 ip", "服务器地址",
+		"连接地址", "登录地址",
+	):
+		return "host"
+	case matchesAnyKey(kl,
+		"port", "ssh port", "ssh_port", "端口", "ssh端口", "ssh 端口", "连接端口", "登录端口",
+	):
+		return "port"
+	case matchesAnyKey(kl,
+		"user", "username", "login", "login user", "login username", "account",
+		"ssh user", "ssh username", "root user",
+		"用户", "用户名", "登录用户", "登录名", "登录账号", "账号", "ssh用户", "ssh 用户名",
+	):
+		return "username"
+	case matchesAnyKey(kl,
+		"pass", "password", "passwd", "pwd",
+		"root password", "root pass", "ssh password", "ssh pass",
+		"initial password", "default password", "login password", "server password",
+		"密码", "口令", "root密码", "root 密码", "ssh密码", "ssh 密码",
+		"ssh登录密码", "ssh 登录密码", "初始密码", "默认密码", "登录密码", "系统密码", "主机密码",
+	):
+		return "password"
+	case matchesAnyKey(kl, "passphrase", "key passphrase", "私钥密码", "密码短语"):
+		return "passphrase"
+	case matchesAnyKey(kl, "name", "alias", "node", "label", "节点", "节点名称", "别名", "主机名", "实例名称", "名称"):
+		return "name"
+	case matchesAnyKey(kl, "plan", "package", "product", "provider", "vendor", "套餐", "商家", "服务商", "供应商", "产品"):
+		return "provider"
+	case matchesAnyKey(kl, "region", "location", "datacenter", "dc", "area", "地区", "区域", "机房", "数据中心", "位置"):
+		return "region"
+	case matchesAnyKey(kl,
+		"expire", "expires", "expiry", "expire date", "expiry date",
+		"expiration", "expiration date", "expired at", "expires at",
+		"due date", "next due date", "renewal date", "valid until",
+		"到期", "到期时间", "到期日期", "过期时间", "有效期", "有效期至", "续费日期", "下次到期",
+	):
+		return "expire"
+	case matchesAnyKey(kl,
+		"bandwidth", "traffic", "monthly traffic", "monthly bandwidth", "quota", "data transfer", "transfer",
+		"月流量", "流量", "流量配额", "配额", "带宽",
+	):
+		return "bandwidth"
+	case matchesAnyKey(kl, "tag", "tags", "role", "group", "标签", "分组", "用途", "角色"):
+		return "tags"
+	case matchesAnyKey(kl, "port range", "nat port", "nat ports", "nat port range", "nat_port_range", "端口范围", "nat端口", "nat 端口", "可用端口"):
+		return "port_range"
+	case matchesAnyKey(kl, "internal ip", "private ip", "lan ip", "intranet ip", "内网ip", "内网 ip", "内网地址", "私有ip"):
+		return "internal_ip"
+	case matchesAnyKey(kl,
+		"续费价格", "价格", "price", "renewal price", "billing cycle", "计费周期",
+		"状态", "status", "cpu", "内存", "memory", "ram", "硬盘", "磁盘", "disk", "storage",
+		"操作系统", "系统", "os", "ipv6", "ipv6地址", "ipv6 address", "子网掩码", "netmask", "网关", "gateway",
+	):
+		return "ignored_label"
+	default:
+		return ""
+	}
+}
+
+func NormalizeExpireDate(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if m := reYMDDate.FindStringSubmatch(s); len(m) == 4 {
+		y, err1 := strconv.Atoi(m[1])
+		mo, err2 := strconv.Atoi(m[2])
+		d, err3 := strconv.Atoi(m[3])
+		if err1 == nil && err2 == nil && err3 == nil {
+			cand := fmt.Sprintf("%04d-%02d-%02d", y, mo, d)
+			if _, err := time.Parse("2006-01-02", cand); err == nil {
+				return cand
+			}
+		}
+	}
+	for _, layout := range []string{
+		"Jan 2, 2006",
+		"January 2, 2006",
+		"2 Jan 2006",
+		"2 January 2006",
+		"Jan 02 2006",
+		time.RFC3339,
+	} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.Format("2006-01-02")
+		}
+	}
+	return ""
 }
 
 func matchesAnyKey(k string, cands ...string) bool {
@@ -248,7 +664,14 @@ func isMailHeaderKey(k string) bool {
 }
 
 func splitHostPortLoose(v string) (string, int) {
-	first := strings.Fields(v)[0]
+	fields := strings.Fields(v)
+	if len(fields) == 0 {
+		return "", 0
+	}
+	first := fields[0]
+	if ip, _, err := net.ParseCIDR(first); err == nil {
+		return ip.String(), 0
+	}
 	if h, p, err := net.SplitHostPort(first); err == nil {
 		if pn, err := strconv.Atoi(p); err == nil {
 			return h, pn

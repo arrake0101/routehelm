@@ -233,7 +233,7 @@ test.describe('F1: 15 Figma v2 Screens, Tokens & Visual/i18n Matrix', () => {
     );
 
     // Dark en-US sweep
-    await page.getByTestId('rail-theme').click();
+    await page.getByTestId('titlebar-theme').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await visitAll15FigmaScreens(
       page,
@@ -465,11 +465,13 @@ test.describe('F1: 15 Figma v2 Screens, Tokens & Visual/i18n Matrix', () => {
     await page.keyboard.press('Control+j');
     await expect(page.getByTestId('agent-drawer')).toBeVisible();
 
-    const themeBtn = page.getByTestId('rail-theme');
-    const localeBtn = page.getByRole('button', { name: 'Quick switch interface language' });
-    for (let i = 0; i < 5; i++) {
+    const themeBtn = page.getByTestId('titlebar-theme');
+    const localeBtn = page.getByTestId('titlebar-locale-trigger');
+    const localeSequence = ['en-US', 'zh-CN', 'en-US', 'zh-CN', 'en-US'];
+    for (const nextLoc of localeSequence) {
       await themeBtn.click();
       await localeBtn.click();
+      await page.getByTestId(`titlebar-locale-option-${nextLoc}`).click();
     }
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await expect(localeBtn).toContainText('en-US');
@@ -494,7 +496,7 @@ test.describe('F1: 15 Figma v2 Screens, Tokens & Visual/i18n Matrix', () => {
     });
     expect(contrastRatio(lightPrimaryRatio.fg, lightPrimaryRatio.bg)).toBeGreaterThanOrEqual(4.5);
 
-    await page.getByTestId('rail-theme').click();
+    await page.getByTestId('titlebar-theme').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await checkInvariants('contrast-dark');
   });
@@ -602,14 +604,15 @@ test.describe('F2: Minimal 30px Titlebar & 52px<->172px Nav Rail', () => {
     }
   });
 
-  test('T1-F02-05: Bottom rail theme switcher & quiet Settings navigation', async ({
+  test('T1-F02-05: Titlebar theme switcher (no duplicate rail toggle) & quiet Settings navigation', async ({
     page,
     app,
     checkInvariants,
   }) => {
     await gotoApp(page, app.appUrl);
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-    await page.getByTestId('rail-theme').click();
+    await expect(page.getByTestId('rail-theme')).toHaveCount(0);
+    await page.getByTestId('titlebar-theme').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 
     await reloadApp(page);
@@ -1043,12 +1046,12 @@ test.describe('F3: Ctrl+K Command Palette & 32px/186px Global Live Log Bar', () 
       focusStyles.boxShadow !== 'none' || focusStyles.outlineStyle !== 'none',
     ).toBe(true);
 
-    // Interleave rapid Settings GeneralI18nTab locale switch, NavRail theme toggle, and AppearanceTab preview save
+    // Interleave rapid Settings GeneralI18nTab locale switch, Titlebar theme toggle, and AppearanceTab preview save
     await page.getByTestId('settings-nav-general').click();
     await page.getByTestId('ui-locale-select').click();
     await page.getByRole('option', { name: /en-US/i }).click();
 
-    await page.getByTestId('rail-theme').click();
+    await page.getByTestId('titlebar-theme').click();
 
     await page.getByTestId('settings-nav-appearance').click();
     await page.getByRole('button', { name: 'Apply Teal accent token' }).click();

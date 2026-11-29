@@ -18,7 +18,7 @@ export const STANDALONE_BLOCKS_27: BlockMeta[] = [
   { type: 'target.multihost_strategy', code: 'S2', category: 'scope', riskBadge: 'scope', titleZh: '多机执行策略', titleEn: 'Multi-Host Strategy', summaryZh: '设定并行 / 串行 / 金丝雀先试 1 台', summaryEn: 'Configure parallel / serial / canary strategy', isSubVariant: false, ports: ['pass'], zeroWrite: true, defaultParams: { mode: 'canary', failPolicy: 'stop_on_error' } },
   { type: 'target.result_aggregator', code: 'S3', category: 'scope', riskBadge: 'scope', titleZh: '多机结果聚合器', titleEn: 'Multi-Host Result Aggregator', summaryZh: '汇总各主机执行状态与耗时矩阵', summaryEn: 'Aggregate per-host execution outcomes', isSubVariant: false, ports: ['pass'], zeroWrite: true },
   // 3. Inspect (5 + 1 = 6)
-  { type: 'inspect.hostfacts', code: 'I1', category: 'inspect', riskBadge: 'read-only', titleZh: 'SSH 连通与 HostFacts 画像', titleEn: 'SSH & HostFacts Probe', summaryZh: '零写入采集 OS、内核、虚拟化、NAT 端口段', summaryEn: 'Read-only OS, virt, CPU/RAM & NAT probe', isSubVariant: false, ports: ['pass', 'error'], zeroWrite: true },
+  { type: 'inspect.hostfacts', code: 'I1', category: 'inspect', riskBadge: 'read-only', titleZh: 'SSH 连通与 HostFacts 画像', titleEn: 'SSH & HostFacts Probe', summaryZh: '只读采集 OS、内核、虚拟化、NAT 端口段', summaryEn: 'Read-only OS, virt, CPU/RAM & NAT probe', isSubVariant: false, ports: ['pass', 'error'], zeroWrite: true },
   { type: 'inspect.rtt_loss', code: 'I2', category: 'inspect', riskBadge: 'read-only', titleZh: '物理网卡真连延迟与丢包', titleEn: 'Direct NIC RTT & Loss', summaryZh: '并发采样测算直连延迟与丢包率', summaryEn: 'Measure direct TCP+SSH RTT & packet loss', isSubVariant: false, ports: ['pass', 'error'], zeroWrite: true, defaultParams: { samples: 8 } },
   { type: 'inspect.fraud_unlock', code: 'I3', category: 'inspect', riskBadge: 'read-only', titleZh: 'IP 欺诈分与 AI/流媒体解锁', titleEn: 'Fraud Score & Unlock Matrix', summaryZh: 'Scamalytics 欺诈分及 6 项流媒体/AI 解锁', summaryEn: 'Fraud score + 6-service AI/streaming unlock', isSubVariant: false, ports: ['pass', 'error'], zeroWrite: true },
   { type: 'inspect.return_route', code: 'I4', category: 'inspect', riskBadge: 'read-only', titleZh: '三网回程路由检测', titleEn: '3-Net Return Route Probe', summaryZh: '探测电信/联通/移动回程 ASN 与线路', summaryEn: 'Read-only CT/CU/CM return route check', isSubVariant: false, ports: ['pass', 'error'], zeroWrite: true },
@@ -26,7 +26,7 @@ export const STANDALONE_BLOCKS_27: BlockMeta[] = [
   { type: 'inspect.logs_pull', code: 'I6', category: 'inspect', riskBadge: 'read-only', titleZh: '多机系统/服务日志拉取（自动脱敏）', titleEn: 'Pull Redacted System/Service Logs', summaryZh: '只读拉取 journalctl 日志并经 Vault 脱敏', summaryEn: 'Read-only journalctl pull with Vault redaction', isSubVariant: true, variantOf: 'inspect.hostfacts', ports: ['pass', 'error'], zeroWrite: true, defaultParams: { unit: 'sing-box', lines: 50 } },
   // 4. Gate (3 + 1 = 4)
   { type: 'gate.if_switch', code: 'G1', category: 'gate', riskBadge: 'gate', titleZh: 'IF / Switch 条件分支', titleEn: 'IF / Switch Condition', summaryZh: '解析 {{ }} 表达式路由至 Pass / Fail', summaryEn: 'Evaluate {{ }} expression to pass/fail port', isSubVariant: false, ports: ['pass', 'fail'], zeroWrite: true, defaultParams: { expression: '{{ 画像.virt != "openvz" }}' } },
-  { type: 'gate.circuit_breaker', code: 'G2', category: 'gate', riskBadge: 'gate', titleZh: '硬熔断红线门控', titleEn: 'Hard Circuit-Breaker Gate', summaryZh: '红线不达标零写入终止并生成退款证据', summaryEn: 'Zero-write abort + bilingual refund ticket', isSubVariant: false, ports: ['pass', 'fail'], zeroWrite: true, defaultParams: { maxFraudScore: 45, maxLossPct: 2, maxRttMs: 120, skipDirectRtt: false } },
+  { type: 'gate.circuit_breaker', code: 'G2', category: 'gate', riskBadge: 'gate', titleZh: '硬熔断红线门控', titleEn: 'Hard Circuit-Breaker Gate', summaryZh: '红线不达标即刻终止后续写入操作', summaryEn: 'Abort downstream writes when thresholds fail', isSubVariant: false, ports: ['pass', 'fail'], zeroWrite: true, defaultParams: { maxFraudScore: 45, maxLossPct: 2, maxRttMs: 120, skipDirectRtt: false } },
   { type: 'gate.rule_prefilter', code: 'G3', category: 'gate', riskBadge: 'gate', titleZh: '规则预过滤（0 Token）', titleEn: 'Rule Prefilter (0-Token)', summaryZh: '无异常直接 0 Token 静默结束', summaryEn: 'Silent 0-Token exit when logs are clean', isSubVariant: false, ports: ['pass', 'clean'], zeroWrite: true, defaultParams: { pattern: '(?i)(error|fatal|panic|timeout)' } },
   { type: 'gate.manual_gate', code: 'G4', category: 'gate', riskBadge: 'gate', titleZh: '人工停靠确认门（Manual Gate）', titleEn: 'Manual Approval Gate', summaryZh: '暂停流程等待操作员人工放行', summaryEn: 'Pause workflow for operator approval', isSubVariant: true, variantOf: 'gate.if_switch', ports: ['pass', 'fail'], zeroWrite: true },
   // 5. Action (5 + 2 = 7)
@@ -47,17 +47,17 @@ export const STANDALONE_TEMPLATES_5: OfficialTemplateMeta[] = [
   {
     id: 'tpl-01-new-vps-audit',
     code: '01',
-    nameZh: '01 · 新机无痕验货与退款取证',
-    nameEn: '01 · New VPS Zero-Write Audit & Refund Evidence',
-    descZh: 'HostFacts + 延迟丢包 + 欺诈分与解锁 + 回程 + 限额测速 → 硬熔断输出双语退款证据',
+    nameZh: '01 · 新机无痕验货与红线熔断',
+    nameEn: '01 · New VPS Read-Only Audit & Circuit Breaker',
+    descZh: 'HostFacts + 延迟丢包 + 欺诈分与解锁 + 回程 + 限额测速 → 红线不达标自动熔断停止',
     descEn: 'HostFacts + RTT/Loss + Fraud/Unlock + Return Route + Capped Speedtest -> Hard Circuit Breaker',
-    badgeZh: '零写入',
-    badgeEn: 'Zero-Write',
+    badgeZh: '只读验货',
+    badgeEn: 'Read-Only',
     badgeTone: 'success',
     definition: {
       id: 'tpl-01-new-vps-audit',
-      name: '01 · 新机无痕验货与退款取证',
-      description: 'Zero-write VPS audit and refund evidence chain',
+      name: '01 · 新机无痕验货与红线熔断',
+      description: 'Read-only VPS audit and hard circuit-breaker chain',
       isOfficial: true,
       templateId: 'tpl-01-new-vps-audit',
       cronEnabled: false,
@@ -67,7 +67,7 @@ export const STANDALONE_TEMPLATES_5: OfficialTemplateMeta[] = [
         { id: 'trigger_01', blockType: 'trigger.manual', title: '选机触发', posX: 40, posY: 120, ruleSummary: '绑定待验货主机' },
         { id: 'inspect_02', blockType: 'inspect.hostfacts', title: 'HostFacts + 延迟 + 欺诈', posX: 280, posY: 120, ruleSummary: 'HostFacts + RTT + Fraud + Unlock' },
         { id: 'gate_risk_04', blockType: 'gate.circuit_breaker', title: '硬熔断红线门控', posX: 520, posY: 120, ruleSummary: '延迟 <= 120ms · 欺诈分 <= 45', params: { maxFraudScore: 45, maxRttMs: 120, maxLossPct: 2, expression: '{{ inspect_02.fraud_score <= 45 && inspect_02.loss_pct <= 2 }}' } },
-        { id: 'notify_08', blockType: 'action.notify_export', title: '输出验货报告', posX: 760, posY: 120, ruleSummary: '生成验货与退款工单证据' },
+        { id: 'notify_08', blockType: 'action.notify_export', title: '输出验货报告', posX: 760, posY: 120, ruleSummary: '汇总验货体检报告' },
       ],
       edges: [
         { id: 'e1', fromNodeId: 'trigger_01', fromPort: 'pass', toNodeId: 'inspect_02' },

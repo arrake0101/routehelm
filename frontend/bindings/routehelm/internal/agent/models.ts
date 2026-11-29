@@ -36,6 +36,39 @@ export interface CatalogProvider {
     "models": CatalogModel[] | null;
 }
 
+export interface ConnectorHITLPreview {
+    /**
+     * connector_register / shared
+     */
+    "connectorId"?: string;
+    "name"?: string;
+    "baseUrl"?: string;
+    "allowedHosts"?: string[] | null;
+    "authType"?: string;
+    "authDescription"?: string;
+    "secretPaths"?: string[] | null;
+    "requiresSecret"?: boolean;
+
+    /**
+     * connector_http_call
+     */
+    "method"?: string;
+    "url"?: string;
+    "path"?: string;
+    "headers"?: { [_ in string]?: string } | null;
+    "query"?: { [_ in string]?: string } | null;
+    "bodyPreview"?: string;
+
+    /**
+     * connector_save_skill
+     */
+    "slug"?: string;
+    "targetPath"?: string;
+    "title"?: string;
+    "description"?: string;
+    "contentPreview"?: string;
+}
+
 export interface ContextRef {
     /**
      * "host" | "file" | "logs" | "settings" | "workflow"
@@ -89,6 +122,7 @@ export interface HITLState {
     "failPolicy"?: string;
     "diffCard"?: config$0.HITLApprovalCard | null;
     "matrix"?: MultiHostHostStatus[] | null;
+    "connectorPreview"?: ConnectorHITLPreview | null;
     "canaryPending"?: boolean;
     "error"?: string;
 }
@@ -143,6 +177,81 @@ export interface MultiHostHostStatus {
     "exitCode": number;
     "durationMs": number;
     "logExcerpt"?: string;
+    "error"?: string;
+}
+
+export interface ResolveSecretInputPayload {
+    /**
+     * "submit" | "cancel"
+     */
+    "action": string;
+    "credMode"?: string;
+    "secret"?: string;
+    "passphrase"?: string;
+    "existingRef"?: string;
+    "label"?: string;
+    "hostDraft"?: SecretPromptHostDraft | null;
+}
+
+export interface SecretPromptConnectorDraft {
+    "connectorId": string;
+    "name": string;
+    "baseUrl": string;
+    "allowedHosts": string[] | null;
+    "authType"?: string;
+    "authDescription"?: string;
+    "defaultHeaders"?: { [_ in string]?: string } | null;
+    "secretPaths"?: string[] | null;
+    "notes"?: string;
+}
+
+export interface SecretPromptHostDraft {
+    "hostId"?: string;
+    "hostName"?: string;
+    "name"?: string;
+    "host"?: string;
+    "port"?: number;
+    "username"?: string;
+    "role"?: string;
+    "tags"?: string[] | null;
+    "provider"?: string;
+    "region"?: string;
+    "expireDate"?: string;
+    "monthlyBwGb"?: number;
+    "networkMode"?: string;
+    "portRange"?: string;
+    "internalIp"?: string;
+    "notes"?: string;
+}
+
+export interface SecretPromptState {
+    "requestId": string;
+    "runId": string;
+    "sessionId": string;
+    "toolCallId"?: string;
+    "toolName"?: string;
+
+    /**
+     * "host_create" | "host_credential_update" | "api_key" | "ssh_password" | "ssh_private_key" | "proxy_secret" | "generic_secret"
+     */
+    "kind": string;
+
+    /**
+     * "awaiting_secret_input" | "completed" | "cancelled"
+     */
+    "status": string;
+    "label": string;
+    "description"?: string;
+
+    /**
+     * "vault://ssh/" | "vault://api/" | "vault://proxy/" | "vault://secret/"
+     */
+    "vaultPrefix": string;
+    "allowExisting": boolean;
+    "hostDraft"?: SecretPromptHostDraft | null;
+    "connectorDraft"?: SecretPromptConnectorDraft | null;
+    "vaultRef"?: string;
+    "hostId"?: string;
     "error"?: string;
 }
 
@@ -211,11 +320,16 @@ export interface SkillSOP {
     "name": string;
     "description": string;
     "content": string;
+
+    /**
+     * "builtin" | "user"
+     */
+    "source"?: string;
 }
 
 export interface UIMessagePart {
     /**
-     * "text" | "reasoning" | "tool-call" | "tool-result" | "approval-request" | "data-progress"
+     * "text" | "reasoning" | "tool-call" | "tool-result" | "approval-request" | "secret-input-request" | "data-progress"
      */
     "type": string;
 
@@ -245,7 +359,7 @@ export interface UIMessagePart {
     "approvalId"?: string;
 
     /**
-     * "settings_patch" | "ssh_exec" | "sftp_transfer" | "workflow_multihost" | "workflow_rescue"
+     * "settings_patch" | "ssh_exec" | "sftp_transfer" | "workflow_multihost" | "workflow_rescue" | "connector_register" | "connector_http_call" | "connector_save_skill"
      */
     "approvalKind"?: string;
     "summary"?: string;
@@ -278,6 +392,12 @@ export interface UIMessagePart {
     "failPolicy"?: string;
     "diffCard"?: config$0.HITLApprovalCard | null;
     "matrix"?: MultiHostHostStatus[] | null;
+    "connectorPreview"?: ConnectorHITLPreview | null;
+
+    /**
+     * secret-input-request (zero-trust blocking inline Vault capture)
+     */
+    "secretPrompt"?: SecretPromptState | null;
 
     /**
      * data-progress

@@ -534,7 +534,7 @@ test.describe('F16: n8n Visual Canvas & Authoring/Replay Inspector', () => {
     expect(run.steps.find((s) => s.nodeId === 'a1')?.status).toBe('skipped');
 
     await gotoApp(page, app.appUrl);
-    await page.getByTestId('rail-theme').click();
+    await page.getByTestId('titlebar-theme').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await page.getByTestId('rail-workflows').click();
     await page.getByTestId('wf-tab-canvas').click();
@@ -989,7 +989,7 @@ test.describe('F18: Multi-Host Engine, Circuit Breaker & Rescue', () => {
     });
     const rBreaker = await rpc<{
       status: string;
-      hostStates: Record<string, { status: string; refundEvidence?: { plainText?: string } }>;
+      hostStates: Record<string, { status: string }>;
     }>(app.appUrl, 'WorkflowService.RunWorkflow', {
       workflowId: wfMhBreaker.id,
       hostIds: [hosts['jp-tokyo-01'].id, hosts['sg-bgp-02'].id, hosts['bad-vps-04'].id],
@@ -1067,7 +1067,7 @@ test.describe('F18: Multi-Host Engine, Circuit Breaker & Rescue', () => {
     await page.getByTestId('wf-tab-hub').click();
     await page.getByTestId(`wf-replay-btn-${wfMhBreaker.id}`).click();
     await expect(page.getByTestId(`replay-host-row-${hosts['bad-vps-04'].id}`)).toBeVisible();
-    await expect(page.getByTestId(`replay-copy-refund-${hosts['bad-vps-04'].id}`)).toBeVisible();
+    await expect(page.getByTestId(`replay-copy-refund-${hosts['bad-vps-04'].id}`)).toHaveCount(0);
 
     // T2-F18-06: Switch Workflows -> Hosts -> Workflows and inspect redacted Global Log Bar
     await page.getByTestId('wf-tab-hub').click();

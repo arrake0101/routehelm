@@ -56,6 +56,7 @@ export interface ParsedHostEmail {
     "tags": string[] | null;
     "provider": string;
     "region": string;
+    "expireDate"?: string;
     "monthlyBwGb": number;
     "networkMode": string;
     "portRange": string;
@@ -73,18 +74,6 @@ export interface ProbeSnapshot {
     "probedAt": string;
     "stale": boolean;
     "error"?: string;
-}
-
-export interface RefundEvidence {
-    "hostId": string;
-    "hostName": string;
-    "locale": string;
-    "zeroWrite": boolean;
-    "mutatingOps": number;
-    "header": string;
-    "summary": string;
-    "plainText": string;
-    "isPureAscii": boolean;
 }
 
 export interface UnlockStatus {

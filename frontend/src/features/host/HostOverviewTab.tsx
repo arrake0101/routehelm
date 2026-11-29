@@ -1,6 +1,5 @@
-import { CopyIcon, KeyRoundIcon, RefreshCwIcon, ShieldCheckIcon } from 'lucide-react';
+import { KeyRoundIcon, RefreshCwIcon } from 'lucide-react';
 import type * as React from 'react';
-import { useEffect, useState } from 'react';
 import {
   Alert,
   Badge,
@@ -11,19 +10,12 @@ import {
   CardTitle,
   Progress,
 } from '@/components/ui';
-import {
-  HostsApi,
-  type HostFacts,
-  type HostRecord,
-  type ProbeSnapshot,
-  type RefundEvidence,
-} from '@/lib/bridge';
-import { stripCjkInMono, translate } from '@/lib/i18n';
+import type { HostFacts, HostRecord, ProbeSnapshot } from '@/lib/bridge';
+import { translate } from '@/lib/i18n';
 
 export interface HostOverviewTabProps {
   host: HostRecord;
   locale: string;
-  refundTicketLocale: string;
   probing: boolean;
   onProbe: () => void;
   onManageVault: () => void;
@@ -41,33 +33,11 @@ function parseJsonSafe<T>(raw: string, fallback: T): T {
 export function HostOverviewTab({
   host,
   locale,
-  refundTicketLocale,
   probing,
   onProbe,
   onManageVault,
 }: HostOverviewTabProps): React.ReactElement {
   const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
-  const [evidence, setEvidence] = useState<RefundEvidence | null>(null);
-  const [previewLocale, setPreviewLocale] = useState<string>(refundTicketLocale || 'en-US');
-  const [copiedMsg, setCopiedMsg] = useState('');
-
-  useEffect(() => {
-    setPreviewLocale(refundTicketLocale || 'en-US');
-  }, [refundTicketLocale]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void HostsApi.refundEvidence(host.id, previewLocale, '')
-      .then((ev) => {
-        if (!cancelled) setEvidence(ev);
-      })
-      .catch(() => {
-        if (!cancelled) setEvidence(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [host.id, host.zeroWrite, host.mutatingOps, host.probeJson, previewLocale]);
 
   const snap = parseJsonSafe<Partial<ProbeSnapshot>>(host.probeJson, {});
   const factsFallback = parseJsonSafe<Partial<HostFacts>>(host.factsJson, {});
@@ -96,20 +66,6 @@ export function HostOverviewTab({
   const bwVariant = bwPct >= 90 ? 'danger' : bwPct >= 75 ? 'warning' : 'default';
 
   const unlockList = snap.unlock ?? [];
-  const zeroWrite = host.zeroWrite && host.mutatingOps === 0;
-
-  const handleCopy = async (loc: string) => {
-    setPreviewLocale(loc);
-    const ev = await HostsApi.refundEvidence(host.id, loc, '');
-    setEvidence(ev);
-    try {
-      await navigator.clipboard?.writeText(ev.plainText);
-    } catch {
-      // clipboard API may be unavailable in headless tests
-    }
-    setCopiedMsg(`${t('host.overview.copied')} (${loc})`);
-    setTimeout(() => setCopiedMsg(''), 2500);
-  };
 
   return (
     <div className="flex flex-col gap-3 p-3.5" data-testid="host-overview-tab">
@@ -285,74 +241,6 @@ export function HostOverviewTab({
             })}
           </CardContent>
         </Card>
-      </div>
-
-      <div
-        className={
-          zeroWrite
-            ? 'flex flex-col gap-2.5 rounded-[var(--rh-radius-lg)] border border-[var(--rh-border-subtle)] border-l-[3px] border-l-[var(--rh-success)] bg-[var(--rh-bg-surface)] p-3 shadow-[var(--rh-shadow-card)]'
-            : 'rh-hitl-card'
-        }
-        data-testid="refund-evidence-card"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <ShieldCheckIcon
-              className={`h-4 w-4 ${zeroWrite ? 'text-[var(--rh-success)]' : 'text-[var(--rh-danger)]'}`}
-            />
-            <span className="text-[12.5px] font-semibold text-[var(--rh-text-primary)]">
-              {t('host.overview.refundTitle')}
-            </span>
-            <Badge
-              variant={zeroWrite ? 'success' : 'danger'}
-              data-testid="zero-write-status-badge"
-            >
-              {zeroWrite ? t('host.overview.zeroWriteClean') : t('host.overview.zeroWriteMutated')}
-            </Badge>
-            <Badge variant="neutral" className="mono">
-              {previewLocale}
-            </Badge>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {copiedMsg && (
-              <span className="text-[11px] font-medium text-[var(--rh-success)]">{copiedMsg}</span>
-            )}
-            <Button
-              size="xs"
-              variant="outline"
-              aria-label={t('host.overview.copyZh')}
-              data-testid="copy-zh-refund-btn"
-              onClick={() => void handleCopy('zh-CN')}
-            >
-              <CopyIcon className="h-3 w-3" />
-              <span>{t('host.overview.copyZh')}</span>
-            </Button>
-            <Button
-              size="xs"
-              variant="primary"
-              aria-label={t('host.overview.copyEn')}
-              data-testid="copy-en-refund-btn"
-              onClick={() => void handleCopy('en-US')}
-            >
-              <CopyIcon className="h-3 w-3" />
-              <span>{t('host.overview.copyEn')}</span>
-            </Button>
-          </div>
-        </div>
-
-        {evidence &&
-          (evidence.isPureAscii ? (
-            <div className="rh-term" data-testid="refund-evidence-pre">
-              <pre>{stripCjkInMono(evidence.plainText)}</pre>
-            </div>
-          ) : (
-            <div
-              className="rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] p-2.5 text-[12px] whitespace-pre-wrap text-[var(--rh-text-primary)]"
-              data-testid="refund-evidence-prose"
-            >
-              {evidence.plainText}
-            </div>
-          ))}
       </div>
     </div>
   );

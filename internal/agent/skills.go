@@ -1,11 +1,20 @@
 package agent
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
+
+var reSkillSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,48}$`)
+
+// IsValidSkillSlug validates a strict lowercase slug with zero path traversal risk.
+func IsValidSkillSlug(slug string) bool {
+	return reSkillSlug.MatchString(strings.TrimSpace(slug))
+}
 
 // LoadSkillsReadOnly reads data/skills/*/SKILL.md without mutating any files.
 func LoadSkillsReadOnly() []SkillSOP {
@@ -13,6 +22,108 @@ func LoadSkillsReadOnly() []SkillSOP {
 	if skillsDir == "" {
 		return nil
 	}
+	return loadSkillsFromDir(skillsDir, "builtin")
+}
+
+// LoadSkillsWithUserDir loads both built-in read-only skills and user-saved <homeDir>/skills/*/SKILL.md.
+// User skills override built-in skills with the same slug and are sorted deterministically by ID.
+func LoadSkillsWithUserDir(homeDir string) []SkillSOP {
+	byID := make(map[string]SkillSOP)
+	for _, s := range LoadSkillsReadOnly() {
+		byID[s.ID] = s
+	}
+	cleanHome := strings.TrimSpace(homeDir)
+	if cleanHome != "" {
+		userDir := filepath.Join(cleanHome, "skills")
+		for _, s := range loadSkillsFromDir(userDir, "user") {
+			byID[s.ID] = s
+		}
+	}
+	if len(byID) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(byID))
+	for id := range byID {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := make([]SkillSOP, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, byID[id])
+	}
+	return out
+}
+
+// SaveUserSkill writes a validated user skill strictly inside <homeDir>/skills/<slug>/SKILL.md.
+func SaveUserSkill(homeDir, slug, title, description, content string) (string, error) {
+	cleanHome := strings.TrimSpace(homeDir)
+	if cleanHome == "" {
+		return "", fmt.Errorf("%w: homeDir is not configured", ErrInvalidInput)
+	}
+	cleanSlug := strings.ToLower(strings.TrimSpace(slug))
+	if !IsValidSkillSlug(cleanSlug) {
+		return "", fmt.Errorf("%w: invalid skill slug %q (must match ^[a-z0-9][a-z0-9_-]{1,48}$)", ErrInvalidInput, slug)
+	}
+	cleanContent := strings.TrimSpace(content)
+	if cleanContent == "" {
+		return "", fmt.Errorf("%w: skill content cannot be empty", ErrInvalidInput)
+	}
+	rendered := FormatSkillMarkdown(cleanSlug, title, description, cleanContent)
+
+	absBase, err := filepath.Abs(filepath.Join(cleanHome, "skills"))
+	if err != nil {
+		return "", err
+	}
+	skillDir := filepath.Join(absBase, cleanSlug)
+	absSkillDir, err := filepath.Abs(skillDir)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(absBase, absSkillDir)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || strings.ContainsAny(rel, `/\`) {
+		return "", fmt.Errorf("%w: skill path escapes skills directory", ErrInvalidInput)
+	}
+	if err := os.MkdirAll(absSkillDir, 0o700); err != nil {
+		return "", fmt.Errorf("create skill dir: %w", err)
+	}
+	target := filepath.Join(absSkillDir, "SKILL.md")
+	tmp := target + ".tmp"
+	if err := os.WriteFile(tmp, []byte(rendered+"\n"), 0o600); err != nil {
+		return "", fmt.Errorf("write skill temp: %w", err)
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		_ = os.Remove(tmp)
+		return "", fmt.Errorf("commit skill file: %w", err)
+	}
+	return target, nil
+}
+
+// FormatSkillMarkdown ensures the saved SKILL.md carries standard YAML frontmatter.
+func FormatSkillMarkdown(slug, title, description, content string) string {
+	trimmed := strings.TrimSpace(content)
+	if strings.HasPrefix(trimmed, "---\n") || strings.HasPrefix(trimmed, "---\r\n") {
+		return trimmed
+	}
+	cleanTitle := strings.TrimSpace(title)
+	if cleanTitle == "" {
+		cleanTitle = strings.TrimSpace(slug)
+	}
+	cleanDesc := strings.TrimSpace(description)
+	cleanTitle = strings.NewReplacer("\r", " ", "\n", " ", `"`, "'").Replace(cleanTitle)
+	cleanDesc = strings.NewReplacer("\r", " ", "\n", " ", `"`, "'").Replace(cleanDesc)
+
+	var sb strings.Builder
+	sb.WriteString("---\n")
+	sb.WriteString(fmt.Sprintf("name: %q\n", cleanTitle))
+	if cleanDesc != "" {
+		sb.WriteString(fmt.Sprintf("description: %q\n", cleanDesc))
+	}
+	sb.WriteString("---\n\n")
+	sb.WriteString(trimmed)
+	return sb.String()
+}
+
+func loadSkillsFromDir(skillsDir, source string) []SkillSOP {
 	entries, err := os.ReadDir(skillsDir)
 	if err != nil {
 		return nil
@@ -35,6 +146,7 @@ func LoadSkillsReadOnly() []SkillSOP {
 			Name:        name,
 			Description: desc,
 			Content:     body,
+			Source:      source,
 		})
 	}
 	return out
@@ -61,7 +173,7 @@ func resolveSkillsDir() string {
 
 func parseSkillMarkdown(fallbackID, raw string) (name, desc, body string) {
 	name = fallbackID
-	trimmed := strings.TrimSpace(raw)
+	trimmed := strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
 	if strings.HasPrefix(trimmed, "---") {
 		rest := strings.TrimPrefix(trimmed, "---")
 		if end := strings.Index(rest, "\n---"); end >= 0 {

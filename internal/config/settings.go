@@ -8,22 +8,46 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
+	"time"
 
 	"routehelm/internal/vault"
 )
 
-const SettingsSchemaID = "routehelm://schemas/settings.v1.json"
+var ErrConnectorNotFound = errors.New("connector not found")
+
+const (
+	SettingsSchemaID      = "routehelm://schemas/settings.v1.json"
+	DefaultMagpieEndpoint = "http://127.0.0.1:3425/v1"
+)
 
 type Settings struct {
 	Schema     string             `json:"$schema"`
 	Appearance AppearanceSettings `json:"appearance"`
 	Terminal   TerminalSettings   `json:"terminal"`
 	UI         UISettings         `json:"ui"`
-	Export     ExportSettings     `json:"export"`
+	Export     *ExportSettings    `json:"export,omitempty"`
 	Agent      AgentSettings      `json:"agent"`
+	Connectors []ConnectorConfig  `json:"connectors,omitempty"`
 	Workflow   WorkflowSettings   `json:"workflow"`
 	Updater    UpdaterSettings    `json:"updater"`
+}
+
+type ConnectorConfig struct {
+	ID              string            `json:"id"`
+	Name            string            `json:"name"`
+	BaseURL         string            `json:"baseUrl"`
+	AllowedHosts    []string          `json:"allowedHosts"`
+	AuthType        string            `json:"authType"` // "bearer" | "header" | "query" | "basic" | "custom" | "none"
+	AuthDescription string            `json:"authDescription,omitempty"`
+	DefaultHeaders  map[string]string `json:"defaultHeaders,omitempty"`
+	SecretRef       string            `json:"secretRef,omitempty"`
+	SecretPaths     []string          `json:"secretPaths,omitempty"`
+	Enabled         bool              `json:"enabled"`
+	Notes           string            `json:"notes,omitempty"`
+	CreatedAt       string            `json:"createdAt,omitempty"`
+	UpdatedAt       string            `json:"updatedAt,omitempty"`
 }
 
 type AppearanceSettings struct {
@@ -54,19 +78,24 @@ type UISettings struct {
 	LogBarExpanded bool   `json:"logBarExpanded"`
 }
 
+// ExportSettings is preserved as an optional legacy compatibility struct so existing
+// ~/.routehelm/settings.json files containing export.refundTicketLocale remain valid.
 type ExportSettings struct {
-	RefundTicketLocale string `json:"refundTicketLocale"`
+	RefundTicketLocale string `json:"refundTicketLocale,omitempty"`
 }
 
 type AgentCapabilities struct {
 	UINav            bool `json:"uiNav"`
 	SettingsPatch    bool `json:"settingsPatch"`
 	VPSRead          bool `json:"vpsRead"`
+	VPSManage        bool `json:"vpsManage"`
+	VaultInput       bool `json:"vaultInput"`
 	LogSearch        bool `json:"logSearch"`
 	WorkflowEdit     bool `json:"workflowEdit"`
 	WorkflowDispatch bool `json:"workflowDispatch"`
 	SSHExec          bool `json:"sshExec"`
 	SFTPTransfer     bool `json:"sftpTransfer"`
+	APIConnectors    bool `json:"apiConnectors"`
 }
 
 type ProviderConfig struct {
@@ -135,9 +164,6 @@ func DefaultSettings() Settings {
 			RailExpanded:   false,
 			LogBarExpanded: false,
 		},
-		Export: ExportSettings{
-			RefundTicketLocale: "en-US",
-		},
 		Agent: AgentSettings{
 			Autonomy:      "controlled",
 			ReplyLanguage: "follow-prompt",
@@ -145,16 +171,19 @@ func DefaultSettings() Settings {
 				UINav:            true,
 				SettingsPatch:    true,
 				VPSRead:          true,
+				VPSManage:        true,
+				VaultInput:       true,
 				LogSearch:        true,
 				WorkflowEdit:     true,
 				WorkflowDispatch: true,
 				SSHExec:          true,
 				SFTPTransfer:     false,
+				APIConnectors:    false,
 			},
 			Providers: map[string]ProviderConfig{
 				"magpie-local": {
 					Kind:     "magpie",
-					Endpoint: "http://127.0.0.1:4190/v1",
+					Endpoint: DefaultMagpieEndpoint,
 					Enabled:  true,
 					Priority: 1,
 					Models:   []string{"magpie-default"},
@@ -395,8 +424,157 @@ func (m *Manager) VaultRefScanner() vault.SettingsRefScanner {
 				})
 			}
 		}
+		for _, c := range s.Connectors {
+			if c.SecretRef != "" {
+				refs[c.SecretRef] = append(refs[c.SecretRef], vault.CredentialRefUsage{
+					CredRef:   c.SecretRef,
+					OwnerType: "settings.connector",
+					OwnerID:   c.ID,
+					Field:     "connectors." + c.ID + ".secretRef",
+				})
+			}
+		}
 		return refs, nil
 	}
+}
+
+func (m *Manager) ListConnectors() []ConnectorConfig {
+	s := m.Get()
+	if len(s.Connectors) == 0 {
+		return []ConnectorConfig{}
+	}
+	return s.Connectors
+}
+
+func (m *Manager) GetConnector(id string) (ConnectorConfig, bool) {
+	cleanID := strings.TrimSpace(id)
+	if cleanID == "" {
+		return ConnectorConfig{}, false
+	}
+	for _, c := range m.Get().Connectors {
+		if strings.EqualFold(c.ID, cleanID) {
+			return c, true
+		}
+	}
+	return ConnectorConfig{}, false
+}
+
+func (m *Manager) UpsertConnectorWithRev(c ConnectorConfig) (Settings, ConnectorConfig, uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	next := cloneSettings(m.current)
+	now := time.Now().UTC().Format(time.RFC3339)
+	c.ID = strings.ToLower(strings.TrimSpace(c.ID))
+	c.Name = strings.TrimSpace(c.Name)
+	c.BaseURL = strings.TrimSpace(c.BaseURL)
+	c.AuthType = strings.ToLower(strings.TrimSpace(c.AuthType))
+	if c.AuthType == "" {
+		c.AuthType = "bearer"
+	}
+	c.AuthDescription = strings.TrimSpace(c.AuthDescription)
+	c.SecretRef = strings.TrimSpace(c.SecretRef)
+	c.Notes = strings.TrimSpace(c.Notes)
+	c.AllowedHosts = NormalizeAllowedHosts(c.AllowedHosts)
+	c.SecretPaths = normalizeStringList(c.SecretPaths)
+
+	idx := -1
+	for i, existing := range next.Connectors {
+		if existing.ID == c.ID {
+			idx = i
+			if c.CreatedAt == "" {
+				c.CreatedAt = existing.CreatedAt
+			}
+			break
+		}
+	}
+	if c.CreatedAt == "" {
+		c.CreatedAt = now
+	}
+	c.UpdatedAt = now
+	if idx >= 0 {
+		next.Connectors[idx] = c
+	} else {
+		next.Connectors = append(next.Connectors, c)
+	}
+	if err := m.persistLocked(next); err != nil {
+		return cloneSettings(m.current), ConnectorConfig{}, m.rev, err
+	}
+	m.current = next
+	m.rev++
+	return cloneSettings(next), c, m.rev, nil
+}
+
+func (m *Manager) SetConnectorEnabledWithRev(id string, enabled bool) (Settings, ConnectorConfig, uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	cleanID := strings.ToLower(strings.TrimSpace(id))
+	next := cloneSettings(m.current)
+	idx := -1
+	for i, c := range next.Connectors {
+		if strings.EqualFold(c.ID, cleanID) {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return cloneSettings(m.current), ConnectorConfig{}, m.rev, fmt.Errorf("%w: %s", ErrConnectorNotFound, id)
+	}
+	next.Connectors[idx].Enabled = enabled
+	next.Connectors[idx].UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	if err := m.persistLocked(next); err != nil {
+		return cloneSettings(m.current), ConnectorConfig{}, m.rev, err
+	}
+	m.current = next
+	m.rev++
+	return cloneSettings(next), next.Connectors[idx], m.rev, nil
+}
+
+func (m *Manager) DeleteConnectorWithRev(id string) (Settings, ConnectorConfig, uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	cleanID := strings.ToLower(strings.TrimSpace(id))
+	next := cloneSettings(m.current)
+	idx := -1
+	for i, c := range next.Connectors {
+		if strings.EqualFold(c.ID, cleanID) {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return cloneSettings(m.current), ConnectorConfig{}, m.rev, fmt.Errorf("%w: %s", ErrConnectorNotFound, id)
+	}
+	removed := next.Connectors[idx]
+	next.Connectors = append(next.Connectors[:idx], next.Connectors[idx+1:]...)
+	if err := m.persistLocked(next); err != nil {
+		return cloneSettings(m.current), ConnectorConfig{}, m.rev, err
+	}
+	m.current = next
+	m.rev++
+	return cloneSettings(next), removed, m.rev, nil
+}
+
+func normalizeStringList(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		clean := strings.TrimSpace(s)
+		if clean == "" {
+			continue
+		}
+		if _, ok := seen[clean]; ok {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	return out
 }
 
 func (m *Manager) persistLocked(s Settings) error {

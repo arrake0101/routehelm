@@ -59,6 +59,12 @@ type Deps struct {
 	nextSub             uint64
 	settingsEmitMu      sync.Mutex
 	lastSettingsEmitRev uint64
+
+	bgMu     sync.Mutex
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
+	bgClosed bool
+	bgWG     sync.WaitGroup
 }
 
 func NewDeps(paths config.HomePaths) (*Deps, error) {
@@ -81,12 +87,15 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	}
 	v.SetSettingsRefScanner(cfgMgr.VaultRefScanner())
 
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	d := &Deps{
-		Paths:   paths,
-		Store:   st,
-		Vault:   v,
-		Config:  cfgMgr,
-		sseSubs: make(map[uint64]chan SSEEvent),
+		Paths:    paths,
+		Store:    st,
+		Vault:    v,
+		Config:   cfgMgr,
+		sseSubs:  make(map[uint64]chan SSEEvent),
+		bgCtx:    bgCtx,
+		bgCancel: bgCancel,
 	}
 
 	d.Logs = NewLogBus(v, d.Emit)
@@ -155,6 +164,7 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	d.I18nSvc = NewI18nService(d)
 	d.LogSvc = NewLogService(d)
 	d.HostSvc = NewHostService(d)
+	d.Agent.SetHostCreatorPort(agentHostCreatorBridge{deps: d})
 	d.SSHSvc = NewSSHService(d)
 	d.SFTPSvc = NewSFTPService(d)
 	d.AgentSvc = NewAgentService(d)
@@ -195,9 +205,35 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	return d, nil
 }
 
+func (d *Deps) goBackground(fn func(ctx context.Context)) bool {
+	if d == nil || fn == nil {
+		return false
+	}
+	d.bgMu.Lock()
+	if d.bgClosed || d.bgCtx == nil {
+		d.bgMu.Unlock()
+		return false
+	}
+	ctx := d.bgCtx
+	d.bgWG.Add(1)
+	d.bgMu.Unlock()
+	go func() {
+		defer d.bgWG.Done()
+		fn(ctx)
+	}()
+	return true
+}
+
 func (d *Deps) Close() error {
 	if d == nil {
 		return nil
+	}
+	d.bgMu.Lock()
+	d.bgClosed = true
+	cancel := d.bgCancel
+	d.bgMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 	if d.Workflow != nil {
 		_ = d.Workflow.Close()
@@ -205,6 +241,7 @@ func (d *Deps) Close() error {
 	if d.Agent != nil {
 		_ = d.Agent.Close()
 	}
+	d.bgWG.Wait()
 	if d.SSH != nil {
 		_ = d.SSH.CloseAll()
 	}
@@ -421,7 +458,7 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 			{ID: "nav-settings-appearance", Group: "settings", Title: "设置：外观与主题", Subtitle: "主题预设、密度、圆角与 WCAG 对比度审计", Action: "settings:appearance"},
 			{ID: "nav-settings-agent", Group: "settings", Title: "设置：模型与 Agent", Subtitle: "服务商配置、能力开关与模型路由", Action: "settings:agent"},
 			{ID: "nav-settings-vault", Group: "settings", Title: "设置：凭据保险箱", Subtitle: "管理 vault:// 加密隔离凭据", Action: "settings:vault"},
-			{ID: "nav-settings-general", Group: "settings", Title: "设置：通用与语言", Subtitle: "界面语言、退款工单语言与更新策略", Action: "settings:general"},
+			{ID: "nav-settings-general", Group: "settings", Title: "设置：通用与语言", Subtitle: "界面语言与更新策略", Action: "settings:general"},
 			{ID: "act-theme-toggle", Group: "action", Title: "切换浅色 / 暗色主题", Subtitle: "在 航舵晨光 与 obsidian-charcoal-v2 之间切换", Action: "action:toggle-theme"},
 			{ID: "act-locale-en-us", Group: "settings", Title: "切换界面语言：English (en-US)", Subtitle: "将界面语言切换为 English (en-US)", Action: "locale:set:en-US"},
 			{ID: "act-locale-zh-cn", Group: "settings", Title: "切换界面语言：简体中文 (zh-CN)", Subtitle: "将界面语言切换为 简体中文 (zh-CN)", Action: "locale:set:zh-CN"},
@@ -438,7 +475,7 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 			{ID: "nav-settings-appearance", Group: "settings", Title: "Settings: Appearance & Theme", Subtitle: "Theme presets, density, radius, WCAG audit", Action: "settings:appearance"},
 			{ID: "nav-settings-agent", Group: "settings", Title: "Settings: Models & Agent", Subtitle: "Providers, capabilities & routing", Action: "settings:agent"},
 			{ID: "nav-settings-vault", Group: "settings", Title: "Settings: Credential Vault", Subtitle: "Manage vault:// encrypted credentials", Action: "settings:vault"},
-			{ID: "nav-settings-general", Group: "settings", Title: "Settings: General & Language", Subtitle: "ui.locale, refundTicketLocale & updater", Action: "settings:general"},
+			{ID: "nav-settings-general", Group: "settings", Title: "Settings: General & Language", Subtitle: "ui.locale & updater", Action: "settings:general"},
 			{ID: "act-theme-toggle", Group: "action", Title: "Toggle Light / Dark Theme", Subtitle: "Switch between RouteHelm Daylight and obsidian-charcoal-v2", Action: "action:toggle-theme"},
 			{ID: "act-locale-en-us", Group: "settings", Title: "Switch UI Language: English (en-US)", Subtitle: "Set interface language to English (en-US)", Action: "locale:set:en-US"},
 			{ID: "act-locale-zh-cn", Group: "settings", Title: "Switch UI Language: Simplified Chinese (zh-CN)", Subtitle: "Set interface language to Simplified Chinese (zh-CN)", Action: "locale:set:zh-CN"},
@@ -498,7 +535,7 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 							ID:       "host-" + h.ID + "-overview",
 							Group:    "host",
 							Title:    fmt.Sprintf("%s · 概览与画像", h.Name),
-							Subtitle: fmt.Sprintf("查看 HostFacts 画像、解锁矩阵与退款证据 (%s)", addr),
+							Subtitle: fmt.Sprintf("查看 HostFacts 画像与解锁矩阵 (%s)", addr),
 							Action:   "host:" + h.ID + ":overview",
 						},
 						PaletteItem{
@@ -522,7 +559,7 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 							ID:       "host-" + h.ID + "-overview",
 							Group:    "host",
 							Title:    fmt.Sprintf("%s · Overview & Profile", h.Name),
-							Subtitle: fmt.Sprintf("Inspect HostFacts, unlock matrix & refund evidence (%s)", addr),
+							Subtitle: fmt.Sprintf("Inspect HostFacts & unlock matrix (%s)", addr),
 							Action:   "host:" + h.ID + ":overview",
 						},
 						PaletteItem{
@@ -839,6 +876,180 @@ func (s *SettingsService) AuditThemeWCAG(tokens map[string]string) config.WCAGRe
 	return config.AuditWCAG(tokens)
 }
 
+type UpsertConnectorInput struct {
+	ID              string            `json:"id,omitempty"`
+	Name            string            `json:"name"`
+	BaseURL         string            `json:"baseUrl"`
+	AllowedHosts    []string          `json:"allowedHosts"`
+	AuthType        string            `json:"authType,omitempty"`
+	AuthDescription string            `json:"authDescription,omitempty"`
+	DefaultHeaders  map[string]string `json:"defaultHeaders,omitempty"`
+	SecretMode      string            `json:"secretMode,omitempty"` // "keep" | "new" | "existing" | "none"
+	Secret          string            `json:"secret,omitempty"`
+	SecretRef       string            `json:"secretRef,omitempty"`
+	SecretPaths     []string          `json:"secretPaths,omitempty"`
+	Enabled         bool              `json:"enabled"`
+	Notes           string            `json:"notes,omitempty"`
+}
+
+func (s *SettingsService) ListConnectors() []config.ConnectorConfig {
+	return s.deps.Config.ListConnectors()
+}
+
+func (s *SettingsService) UpsertConnector(in UpsertConnectorInput) (config.ConnectorConfig, error) {
+	c, _, err := s.upsertConnectorWithRev(in)
+	return c, err
+}
+
+func (s *SettingsService) upsertConnectorWithRev(in UpsertConnectorInput) (config.ConnectorConfig, uint64, error) {
+	defer func() {
+		in.Secret = ""
+	}()
+	ctx := context.Background()
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return config.ConnectorConfig{}, 0, fmt.Errorf("%w: connector name is required", ErrInvalidInput)
+	}
+	connID := strings.ToLower(strings.TrimSpace(in.ID))
+	if connID == "" {
+		connID = makeHostSlug(name)
+	}
+	if !config.IsValidConnectorID(connID) {
+		return config.ConnectorConfig{}, 0, fmt.Errorf("%w: invalid connector id %q", ErrInvalidInput, connID)
+	}
+	allowedHosts := config.NormalizeAllowedHosts(in.AllowedHosts)
+	if s.deps.Agent != nil {
+		if err := s.deps.Agent.ValidateConnectorNetworkPolicy(in.BaseURL, allowedHosts); err != nil {
+			return config.ConnectorConfig{}, 0, err
+		}
+	}
+
+	existing, hasExisting := s.deps.Config.GetConnector(connID)
+	secretRef := ""
+	if hasExisting {
+		secretRef = existing.SecretRef
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(in.SecretMode))
+	if mode == "" {
+		if strings.TrimSpace(in.Secret) != "" {
+			mode = "new"
+		} else if strings.TrimSpace(in.SecretRef) != "" {
+			mode = "existing"
+		} else {
+			mode = "keep"
+		}
+	}
+
+	vaultChanged := false
+	switch mode {
+	case "keep":
+		// keep existing secretRef
+	case "none":
+		secretRef = ""
+	case "existing":
+		ref := strings.TrimSpace(in.SecretRef)
+		if ref == "" {
+			return config.ConnectorConfig{}, 0, fmt.Errorf("%w: existing secretRef is required", ErrInvalidInput)
+		}
+		if _, _, err := s.deps.Vault.Resolve(ctx, ref); err != nil {
+			return config.ConnectorConfig{}, 0, fmt.Errorf("invalid vault secretRef %s: %w", ref, err)
+		}
+		secretRef = ref
+	case "new":
+		if strings.TrimSpace(in.Secret) == "" {
+			return config.ConnectorConfig{}, 0, fmt.Errorf("%w: secret is required when secretMode=new", ErrInvalidInput)
+		}
+		targetRef := "vault://connector/" + connID
+		meta, verr := s.deps.Vault.StoreWithRef(ctx, targetRef, name+" API Key", vault.KindConnectorSecret, "", vault.SecretPayload{
+			Secret: in.Secret,
+		})
+		in.Secret = ""
+		if verr != nil {
+			return config.ConnectorConfig{}, 0, s.deps.scrubErr(verr)
+		}
+		secretRef = meta.Ref
+		vaultChanged = true
+	default:
+		return config.ConnectorConfig{}, 0, fmt.Errorf("%w: unsupported secretMode %q", ErrInvalidInput, in.SecretMode)
+	}
+
+	authType := strings.ToLower(strings.TrimSpace(in.AuthType))
+	if authType == "" {
+		if secretRef == "" && mode == "none" {
+			authType = "none"
+		} else {
+			authType = "bearer"
+		}
+	}
+
+	nextSettings, saved, rev, err := s.deps.Config.UpsertConnectorWithRev(config.ConnectorConfig{
+		ID:              connID,
+		Name:            name,
+		BaseURL:         strings.TrimSpace(in.BaseURL),
+		AllowedHosts:    allowedHosts,
+		AuthType:        authType,
+		AuthDescription: strings.TrimSpace(in.AuthDescription),
+		DefaultHeaders:  in.DefaultHeaders,
+		SecretRef:       secretRef,
+		SecretPaths:     in.SecretPaths,
+		Enabled:         in.Enabled,
+		Notes:           strings.TrimSpace(in.Notes),
+	})
+	if err != nil {
+		return config.ConnectorConfig{}, rev, s.deps.scrubErr(err)
+	}
+	if vaultChanged {
+		s.deps.Emit("vault:updated", map[string]string{"credRef": saved.SecretRef, "connectorId": saved.ID})
+	}
+	s.deps.emitSettingsUpdated(rev, nextSettings)
+	s.deps.Logs.Publish(CategoryConfig, "info", "settings.connector", fmt.Sprintf("Saved external API connector %s (%s)", saved.Name, saved.ID), map[string]any{
+		"connectorId": saved.ID,
+		"secretRef":   saved.SecretRef,
+	})
+	return saved, rev, nil
+}
+
+func (s *SettingsService) SetConnectorEnabled(id string, enabled bool) (config.ConnectorConfig, error) {
+	c, _, err := s.setConnectorEnabledWithRev(id, enabled)
+	return c, err
+}
+
+func (s *SettingsService) setConnectorEnabledWithRev(id string, enabled bool) (config.ConnectorConfig, uint64, error) {
+	nextSettings, saved, rev, err := s.deps.Config.SetConnectorEnabledWithRev(id, enabled)
+	if err != nil {
+		return config.ConnectorConfig{}, rev, err
+	}
+	s.deps.emitSettingsUpdated(rev, nextSettings)
+	s.deps.Logs.Publish(CategoryConfig, "info", "settings.connector", fmt.Sprintf("Set connector %s enabled=%v", saved.ID, saved.Enabled), map[string]any{
+		"connectorId": saved.ID,
+		"enabled":     saved.Enabled,
+	})
+	return saved, rev, nil
+}
+
+func (s *SettingsService) DeleteConnector(id string) error {
+	_, err := s.deleteConnectorWithRev(id)
+	return err
+}
+
+func (s *SettingsService) deleteConnectorWithRev(id string) (uint64, error) {
+	nextSettings, removed, rev, err := s.deps.Config.DeleteConnectorWithRev(id)
+	if err != nil {
+		return rev, err
+	}
+	s.deps.emitSettingsUpdated(rev, nextSettings)
+	if strings.HasPrefix(removed.SecretRef, "vault://connector/") {
+		if derr := s.deps.Vault.Delete(context.Background(), removed.SecretRef); derr == nil {
+			s.deps.Emit("vault:updated", map[string]string{"deleted": removed.SecretRef, "connectorId": removed.ID})
+		}
+	}
+	s.deps.Logs.Publish(CategoryConfig, "info", "settings.connector", fmt.Sprintf("Deleted connector %s", removed.ID), map[string]any{
+		"connectorId": removed.ID,
+	})
+	return rev, nil
+}
+
 // --- VaultService ---
 
 type VaultService struct{ deps *Deps }
@@ -1002,24 +1213,6 @@ func (i *I18nService) setAgentReplyLanguageWithRev(policy string) (config.Settin
 	out, rev, err := i.deps.Config.PatchWithRev(config.PatchRequest{
 		Caller: "user",
 		Ops:    []config.PatchOp{{Path: "agent.replyLanguage", Value: policy}},
-	})
-	if err != nil {
-		cur, curRev := i.deps.Config.GetWithRev()
-		return cur, curRev, err
-	}
-	i.deps.emitSettingsUpdated(rev, out.Settings)
-	return out.Settings, rev, nil
-}
-
-func (i *I18nService) SetRefundTicketLocale(locale string) (config.Settings, error) {
-	out, _, err := i.setRefundTicketLocaleWithRev(locale)
-	return out, err
-}
-
-func (i *I18nService) setRefundTicketLocaleWithRev(locale string) (config.Settings, uint64, error) {
-	out, rev, err := i.deps.Config.PatchWithRev(config.PatchRequest{
-		Caller: "user",
-		Ops:    []config.PatchOp{{Path: "export.refundTicketLocale", Value: locale}},
 	})
 	if err != nil {
 		cur, curRev := i.deps.Config.GetWithRev()

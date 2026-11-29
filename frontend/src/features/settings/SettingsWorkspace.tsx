@@ -1,4 +1,4 @@
-import { BotIcon, GlobeIcon, KeyRoundIcon, PaletteIcon } from 'lucide-react';
+import { BotIcon, GlobeIcon, KeyRoundIcon, PaletteIcon, PlugIcon } from 'lucide-react';
 import type * as React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, AlertDescription, AlertTitle, Badge, Tabs, TabsList, TabsTab } from '@/components/ui';
@@ -18,12 +18,13 @@ import {
 } from '@/lib/settings-schema';
 import { AgentSettingsTab } from './AgentSettingsTab';
 import { AppearanceTab } from './AppearanceTab';
+import { ConnectorsTab } from './ConnectorsTab';
 import { GeneralI18nTab } from './GeneralI18nTab';
 import { HitlDiffModal } from './HitlDiffModal';
 import { SettingsJsonEditor } from './SettingsJsonEditor';
 import { VaultTab } from './VaultTab';
 
-export type SettingsTabId = 'appearance' | 'agent' | 'vault' | 'general';
+export type SettingsTabId = 'appearance' | 'agent' | 'connectors' | 'vault' | 'general';
 
 export interface SettingsWorkspaceProps {
   settings: Settings;
@@ -322,6 +323,7 @@ export function SettingsWorkspace({
   const navItems: Array<{ id: SettingsTabId; labelKey: string; icon: React.ReactNode }> = [
     { id: 'appearance', labelKey: 'core.settings.tab.appearance', icon: <PaletteIcon className="h-3.5 w-3.5" /> },
     { id: 'agent', labelKey: 'core.settings.tab.agent', icon: <BotIcon className="h-3.5 w-3.5" /> },
+    { id: 'connectors', labelKey: 'core.settings.tab.connectors', icon: <PlugIcon className="h-3.5 w-3.5" /> },
     { id: 'vault', labelKey: 'core.settings.tab.vault', icon: <KeyRoundIcon className="h-3.5 w-3.5" /> },
     { id: 'general', labelKey: 'core.settings.tab.general', icon: <GlobeIcon className="h-3.5 w-3.5" /> },
   ];
@@ -435,7 +437,7 @@ export function SettingsWorkspace({
                     appearance: res.settings.appearance,
                     terminal: res.settings.terminal,
                     ui: res.settings.ui,
-                    export: res.settings.export,
+                    ...(res.settings.export !== undefined ? { export: res.settings.export } : {}),
                     agent: {
                       ...committedSettings.agent,
                       replyLanguage: res.settings.agent.replyLanguage,
@@ -506,6 +508,17 @@ export function SettingsWorkspace({
                 settings={settings}
                 locale={effectiveLocale}
                 onProposeHighRiskPatch={(ops) => void handleProposeHighRisk(ops)}
+              />
+            )}
+            {activeTab === 'connectors' && (
+              <ConnectorsTab
+                settings={settings}
+                locale={effectiveLocale}
+                onConnectorsMutated={async () => {
+                  const fresh = await SettingsApi.get();
+                  emitSettingsUpdate(fresh, false);
+                  onRefreshVault();
+                }}
               />
             )}
             {activeTab === 'vault' && (

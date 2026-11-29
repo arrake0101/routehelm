@@ -1,4 +1,14 @@
-import { CheckIcon, Edit3Icon, RotateCcwIcon, ShieldAlertIcon, XIcon } from 'lucide-react';
+import {
+  BookOpenIcon,
+  CheckIcon,
+  Edit3Icon,
+  GlobeIcon,
+  PlugIcon,
+  RotateCcwIcon,
+  ShieldAlertIcon,
+  ShieldCheckIcon,
+  XIcon,
+} from 'lucide-react';
 import type * as React from 'react';
 import { useEffect, useState } from 'react';
 import {
@@ -16,7 +26,7 @@ import {
   Textarea,
 } from '@/components/ui';
 import type { MultiHostExecMode, MultiHostFailPolicy, UIMessagePart } from '@/lib/agent-types';
-import { translate } from '@/lib/i18n';
+import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
 
 export interface HitlApprovalCardProps {
   part: UIMessagePart;
@@ -117,18 +127,46 @@ export function HitlApprovalCard({
     }
   };
 
+  const isConnectorRegister = part.approvalKind === 'connector_register';
+  const isConnectorHttp = part.approvalKind === 'connector_http_call';
+  const isConnectorSkill = part.approvalKind === 'connector_save_skill';
+  const isConnectorKind = isConnectorRegister || isConnectorHttp || isConnectorSkill;
+  const cp = part.connectorPreview;
+  const httpMethod = (cp?.method || 'POST').toUpperCase();
+  const httpMethodTone =
+    httpMethod === 'DELETE' ? 'danger' : httpMethod === 'GET' || httpMethod === 'HEAD' ? 'primary' : 'warning';
+
+  const headerTitle =
+    part.summary ||
+    (isConnectorRegister
+      ? t('core.agent.hitl.connectorRegisterTitle')
+      : isConnectorHttp
+        ? t('core.agent.hitl.connectorHttpTitle')
+        : isConnectorSkill
+          ? t('core.agent.hitl.connectorSaveSkillTitle')
+          : approvalId);
+
   return (
     <HitlCard
       tone="agent"
-      className="text-[12px]"
+      className="min-w-0 w-full max-w-full overflow-hidden text-[12px]"
       data-testid={`agent-hitl-card-${approvalId}`}
       data-hitl-status={status}
+      data-hitl-kind={part.approvalKind}
     >
-      <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <ShieldAlertIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-agent-text)]" />
-          <span className="truncate font-semibold text-[var(--rh-text-primary)]">
-            {part.summary || approvalId}
+      <div className="flex min-w-0 flex-wrap items-start justify-between gap-1.5">
+        <div className="flex min-w-0 flex-1 items-start gap-1.5">
+          {isConnectorRegister ? (
+            <PlugIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--rh-agent-text)]" />
+          ) : isConnectorHttp ? (
+            <GlobeIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--rh-warning)]" />
+          ) : isConnectorSkill ? (
+            <BookOpenIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--rh-primary)]" />
+          ) : (
+            <ShieldAlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--rh-agent-text)]" />
+          )}
+          <span className="min-w-0 flex-1 break-words font-semibold leading-snug text-[var(--rh-text-primary)] [overflow-wrap:anywhere]">
+            {headerTitle}
           </span>
         </div>
         <Badge
@@ -139,6 +177,7 @@ export function HitlApprovalCard({
                 ? 'success'
                 : 'warning'
           }
+          className="shrink-0"
         >
           {status === 'rejected'
             ? t('core.agent.hitl.rejected')
@@ -146,7 +185,9 @@ export function HitlApprovalCard({
               ? t('core.agent.hitl.completed')
               : status === 'approved'
                 ? t('core.agent.hitl.approved')
-                : t('core.agent.hitl.highRiskWrite')}
+                : isConnectorKind
+                  ? t('core.agent.hitl.highTrustBadge')
+                  : t('core.agent.hitl.highRiskWrite')}
         </Badge>
       </div>
 
@@ -234,6 +275,184 @@ export function HitlApprovalCard({
 
       {part.remotePath && !isSsh && (
         <CodeBlock code={`SFTP write -> ${part.remotePath} (.bak)`} />
+      )}
+
+      {/* Batch 8: connector_register structured domain-lock preview */}
+      {isConnectorRegister && cp && (
+        <div
+          className="flex min-w-0 max-w-full flex-col gap-2 overflow-hidden rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/75 p-2.5 text-[11.5px]"
+          data-testid={`agent-hitl-connector-register-${approvalId}`}
+        >
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
+            <span className="min-w-0 flex-1 break-words font-semibold text-[var(--rh-text-primary)] [overflow-wrap:anywhere]">
+              {cp.name || cp.connectorId}
+            </span>
+            {cp.authType && (
+              <Badge variant="neutral" className="mono shrink-0 text-[10px]">
+                {stripCjkInMono(cp.authType)}
+              </Badge>
+            )}
+          </div>
+          {cp.baseUrl && (
+            <div className="mono break-all rounded bg-[var(--rh-bg-surface)] px-2 py-1 text-[11px] text-[var(--rh-text-secondary)]">
+              {stripCjkInMono(cp.baseUrl)}
+            </div>
+          )}
+          {cp.allowedHosts && cp.allowedHosts.length > 0 && (
+            <div
+              className="flex min-w-0 flex-col gap-1"
+              data-testid={`agent-hitl-allowed-hosts-${approvalId}`}
+            >
+              <span className="text-[10.5px] font-medium text-[var(--rh-text-muted)]">
+                {t('core.agent.hitl.allowedHosts')}
+              </span>
+              <div className="flex min-w-0 flex-wrap gap-1">
+                {cp.allowedHosts.map((host) => (
+                  <Badge key={host} variant="primary" className="mono max-w-full gap-1 whitespace-normal break-all text-[10.5px]">
+                    <ShieldCheckIcon className="h-3 w-3 shrink-0" />
+                    <span className="break-all">{stripCjkInMono(host)}</span>
+                  </Badge>
+                ))}
+              </div>
+            </div>
+          )}
+          {cp.authDescription && (
+            <div className="min-w-0 break-words text-[11px] leading-snug text-[var(--rh-text-secondary)] [overflow-wrap:anywhere]">
+              <span className="text-[var(--rh-text-muted)]">{t('core.agent.secret.authMethodLabel')}: </span>
+              <span>{cp.authDescription}</span>
+            </div>
+          )}
+          {cp.secretPaths && cp.secretPaths.length > 0 && (
+            <div className="flex min-w-0 flex-wrap items-center gap-1">
+              <span className="text-[10.5px] text-[var(--rh-text-muted)]">
+                {t('core.agent.hitl.secretPaths')}:
+              </span>
+              {cp.secretPaths.map((sp) => (
+                <Badge key={sp} variant="neutral" className="mono max-w-full break-all text-[10px]">
+                  {stripCjkInMono(sp)}
+                </Badge>
+              ))}
+            </div>
+          )}
+          {cp.requiresSecret !== false && status === 'pending' && (
+            <div className="flex min-w-0 items-start gap-1.5 rounded bg-[var(--rh-success-soft)]/70 px-2 py-1 text-[10.5px] text-[var(--rh-success)]">
+              <ShieldCheckIcon className="mt-0.5 h-3 w-3 shrink-0" />
+              <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+                {t('core.agent.hitl.requiresSecretHint')}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Batch 8: connector_http_call structured mutating HTTP preview */}
+      {isConnectorHttp && cp && (
+        <div
+          className="flex min-w-0 max-w-full flex-col gap-2 overflow-hidden rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/75 p-2.5 text-[11.5px]"
+          data-testid={`agent-hitl-connector-http-${approvalId}`}
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <Badge
+              variant={httpMethodTone}
+              className="mono shrink-0 px-1.5 py-0.5 text-[10.5px] font-semibold"
+              data-testid={`agent-hitl-http-method-${approvalId}`}
+            >
+              {stripCjkInMono(httpMethod)}
+            </Badge>
+            {cp.name && (
+              <span className="min-w-0 flex-1 break-words font-semibold text-[var(--rh-text-primary)] [overflow-wrap:anywhere]">
+                {cp.name}
+              </span>
+            )}
+          </div>
+          {(cp.url || cp.path) && (
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <span className="text-[10.5px] text-[var(--rh-text-muted)]">
+                {t('core.agent.hitl.targetUrl')}
+              </span>
+              <div className="mono break-all rounded bg-[var(--rh-bg-surface)] px-2 py-1 text-[11px] text-[var(--rh-text-primary)]">
+                {stripCjkInMono(cp.url || cp.path || '')}
+              </div>
+            </div>
+          )}
+          {cp.headers && Object.keys(cp.headers).length > 0 && (
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <span className="text-[10.5px] text-[var(--rh-text-muted)]">
+                {t('core.agent.hitl.requestHeaders')}
+              </span>
+              <CodeBlock
+                code={JSON.stringify(cp.headers, null, 2)}
+                className="max-h-[100px] max-w-full overflow-auto p-1.5 text-[10.5px]"
+              />
+            </div>
+          )}
+          {cp.bodyPreview && (
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <span className="text-[10.5px] text-[var(--rh-text-muted)]">
+                {t('core.agent.hitl.requestBody')}
+              </span>
+              {hasCjk(cp.bodyPreview) ? (
+                <div
+                  className="max-h-[140px] max-w-full overflow-y-auto rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] p-2 text-[11px] whitespace-pre-wrap break-words text-[var(--rh-text-primary)] [overflow-wrap:anywhere]"
+                  style={{ fontFamily: 'var(--rh-font-sans)' }}
+                  data-testid={`agent-hitl-http-body-${approvalId}`}
+                >
+                  {cp.bodyPreview}
+                </div>
+              ) : (
+                <CodeBlock
+                  code={cp.bodyPreview}
+                  className="max-h-[140px] max-w-full overflow-auto p-1.5 text-[10.5px]"
+                  data-testid={`agent-hitl-http-body-${approvalId}`}
+                />
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Batch 8: connector_save_skill Markdown preview */}
+      {isConnectorSkill && cp && (
+        <div
+          className="flex min-w-0 max-w-full flex-col gap-2 overflow-hidden rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/75 p-2.5 text-[11.5px]"
+          data-testid={`agent-hitl-connector-skill-${approvalId}`}
+        >
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <span className="text-[10.5px] text-[var(--rh-text-muted)]">
+              {t('core.agent.hitl.skillSlug')}
+            </span>
+            <span
+              className="mono break-all rounded bg-[var(--rh-bg-surface)] px-2 py-1 text-[11px] text-[var(--rh-brand-text)]"
+              data-testid={`agent-hitl-skill-path-${approvalId}`}
+            >
+              {stripCjkInMono(cp.targetPath || `~/.routehelm/skills/${cp.slug || 'skill'}/SKILL.md`)}
+            </span>
+          </div>
+          {cp.title && (
+            <div className="break-words font-semibold text-[var(--rh-text-primary)] [overflow-wrap:anywhere]">
+              {cp.title}
+            </div>
+          )}
+          {cp.description && (
+            <div className="break-words text-[11px] leading-snug text-[var(--rh-text-secondary)] [overflow-wrap:anywhere]">
+              {cp.description}
+            </div>
+          )}
+          {cp.contentPreview && (
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <span className="text-[10.5px] text-[var(--rh-text-muted)]">
+                {t('core.agent.hitl.skillPreview')}
+              </span>
+              <div
+                className="max-h-[156px] max-w-full overflow-y-auto rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] p-2 text-[11px] leading-relaxed whitespace-pre-wrap break-words text-[var(--rh-text-primary)] [overflow-wrap:anywhere]"
+                style={{ fontFamily: 'var(--rh-font-sans)' }}
+                data-testid={`agent-hitl-skill-preview-${approvalId}`}
+              >
+                {cp.contentPreview}
+              </div>
+            </div>
+          )}
+        </div>
       )}
 
       {part.matrix && part.matrix.length > 0 && (

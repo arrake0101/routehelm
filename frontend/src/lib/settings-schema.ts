@@ -33,18 +33,37 @@ export interface UISettings {
 }
 
 export interface ExportSettings {
-  refundTicketLocale: string;
+  refundTicketLocale?: string;
 }
 
 export interface AgentCapabilities {
   uiNav: boolean;
   settingsPatch: boolean;
   vpsRead: boolean;
+  vpsManage: boolean;
+  vaultInput: boolean;
   logSearch: boolean;
   workflowEdit: boolean;
   workflowDispatch: boolean;
   sshExec: boolean;
   sftpTransfer: boolean;
+  apiConnectors: boolean;
+}
+
+export interface ConnectorConfig {
+  id: string;
+  name: string;
+  baseUrl: string;
+  allowedHosts: string[];
+  authType: string;
+  authDescription?: string;
+  defaultHeaders?: Record<string, string>;
+  secretRef?: string;
+  secretPaths?: string[];
+  enabled: boolean;
+  notes?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface ProviderConfig {
@@ -93,10 +112,11 @@ export interface Settings {
   appearance: AppearanceSettings;
   terminal: TerminalSettings;
   ui: UISettings;
-  export: ExportSettings;
+  export?: ExportSettings;
   agent: AgentSettings;
   workflow: WorkflowSettings;
   updater: UpdaterSettings;
+  connectors?: ConnectorConfig[];
 }
 
 export interface PatchOp {
@@ -196,9 +216,6 @@ export function defaultSettings(): Settings {
       railExpanded: false,
       logBarExpanded: false,
     },
-    export: {
-      refundTicketLocale: 'en-US',
-    },
     agent: {
       autonomy: 'controlled',
       replyLanguage: 'follow-prompt',
@@ -206,16 +223,19 @@ export function defaultSettings(): Settings {
         uiNav: true,
         settingsPatch: true,
         vpsRead: true,
+        vpsManage: true,
+        vaultInput: true,
         logSearch: true,
         workflowEdit: true,
         workflowDispatch: true,
         sshExec: true,
         sftpTransfer: false,
+        apiConnectors: false,
       },
       providers: {
         'magpie-local': {
           kind: 'magpie',
-          endpoint: 'http://127.0.0.1:4190/v1',
+          endpoint: 'http://127.0.0.1:3425/v1',
           enabled: true,
           priority: 1,
           models: ['magpie-default'],
@@ -247,6 +267,7 @@ export function defaultSettings(): Settings {
       autoBackupConfig: true,
       installOnQuit: false,
     },
+    connectors: [],
   };
 }
 
@@ -260,14 +281,15 @@ export function classifyPath(path: string): RiskTier {
     p === 'ui' ||
     p.startsWith('ui.') ||
     p === 'agent.replyLanguage' ||
-    p === 'export.refundTicketLocale'
+    p === 'export' ||
+    p.startsWith('export.')
   ) {
     return 'low';
   }
   return 'high';
 }
 
-const VAULT_REF_RE = /^vault:\/\/(ssh|providers|scripts|generic)\/[a-zA-Z0-9._-]+$/;
+const VAULT_REF_RE = /^vault:\/\/(ssh|providers|scripts|generic|api|proxy|secret|connector|ephemeral)\/[a-zA-Z0-9._-]+$/;
 const CSS_COLOR_RE =
   /^(?:#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\))$/;
 
@@ -280,6 +302,7 @@ const TOP_LEVEL_KEYS = new Set([
   'agent',
   'workflow',
   'updater',
+  'connectors',
 ]);
 
 const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -375,9 +398,6 @@ export function validateSettingsClient(raw: unknown): {
   if (!s.ui?.locale) {
     errors.push('ui.locale is required');
   }
-  if (!s.export?.refundTicketLocale) {
-    errors.push('export.refundTicketLocale is required');
-  }
 
   if (!s.agent || !['controlled', 'hot-preview'].includes(s.agent.autonomy)) {
     errors.push('agent.autonomy must be controlled or hot-preview');
@@ -425,6 +445,27 @@ export function validateSettingsClient(raw: unknown): {
       }
     } catch {
       errors.push('updater.mirrorUrl must be a valid URL');
+    }
+  }
+
+  if (s.connectors !== undefined) {
+    if (!Array.isArray(s.connectors)) {
+      errors.push('connectors must be an array');
+    } else {
+      for (const conn of s.connectors) {
+        if (!conn || typeof conn !== 'object') {
+          errors.push('each connector must be an object');
+          continue;
+        }
+        if (conn.secretRef && (!VAULT_REF_RE.test(conn.secretRef) || conn.secretRef.includes('..'))) {
+          errors.push(
+            `connectors.${conn.id || 'unknown'}.secretRef must be a vault:// handle (plaintext keys forbidden)`,
+          );
+        }
+        if (conn.baseUrl && !/^https?:\/\/.+/.test(conn.baseUrl)) {
+          errors.push(`connectors.${conn.id || 'unknown'}.baseUrl must be http:// or https://`);
+        }
+      }
     }
   }
 

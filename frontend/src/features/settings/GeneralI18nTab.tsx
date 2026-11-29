@@ -25,7 +25,7 @@ import {
   type BackupSnapshotInfo,
   type UpdaterStatus,
 } from '@/lib/bridge';
-import { renderRefundTicketHeader, translate, type LocaleInfo } from '@/lib/i18n';
+import { translate, type LocaleInfo } from '@/lib/i18n';
 import type { Settings } from '@/lib/settings-schema';
 
 export interface GeneralI18nTabProps {
@@ -85,12 +85,6 @@ export function GeneralI18nTab({
   useEffect(() => {
     setCustomProxyDraft(settings.updater.customProxyUrl ?? '');
   }, [settings.updater.customProxyUrl]);
-
-  const refundPreview = renderRefundTicketHeader(
-    settings.export.refundTicketLocale,
-    'jp-tokyo-01',
-    'packet loss > 35%',
-  );
 
   const curVer = updaterStatus?.currentVersion || '1.0.0';
   const latestVer = updaterStatus?.latestVersion || '';
@@ -178,7 +172,7 @@ export function GeneralI18nTab({
             {t('core.i18n.reloadExternal')}
           </Button>
         </CardHeader>
-        <CardContent className="rh-grid-3">
+        <CardContent className="rh-grid-2">
           <label className="flex flex-col gap-1 text-[11.5px] text-[var(--rh-text-secondary)]">
             <span>{t('core.i18n.uiLocale')}</span>
             <Select
@@ -222,38 +216,6 @@ export function GeneralI18nTab({
               </SelectPopup>
             </Select>
           </label>
-
-          <label className="flex flex-col gap-1 text-[11.5px] text-[var(--rh-text-secondary)]">
-            <span>{t('core.i18n.refundLocale')}</span>
-            <Select
-              value={settings.export.refundTicketLocale}
-              onValueChange={(val) =>
-                val && onLowRiskPatch([{ path: 'export.refundTicketLocale', value: val }])
-              }
-            >
-              <SelectTrigger aria-label={t('core.i18n.refundLocale')} data-testid="refund-locale-select">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectPopup>
-                <SelectItem value="en-US">en-US</SelectItem>
-                <SelectItem value="zh-CN">zh-CN</SelectItem>
-              </SelectPopup>
-            </Select>
-          </label>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>{t('core.i18n.refundPreviewTitle')}</CardTitle>
-          <Badge variant="primary" className="mono">
-            export.refundTicketLocale={settings.export.refundTicketLocale}
-          </Badge>
-        </CardHeader>
-        <CardContent>
-          <div className="rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-3 py-2 text-[12px] text-[var(--rh-text-primary)]">
-            {refundPreview}
-          </div>
         </CardContent>
       </Card>
 

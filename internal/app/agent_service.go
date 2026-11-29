@@ -55,6 +55,90 @@ func (b sshPortBridge) RunProbe(ctx context.Context, hostID string) (any, error)
 	return probe.RunHostProbe(ctx, b.deps.SSH, b.deps.Store, hostID)
 }
 
+type agentHostCreatorBridge struct {
+	deps *Deps
+}
+
+func (b agentHostCreatorBridge) CreateHost(_ context.Context, in agent.CreateHostInput) (agent.CreateHostOutput, error) {
+	res, err := b.deps.HostSvc.AddHost(AddHostInput{
+		Name:        in.Name,
+		Host:        in.Host,
+		Port:        in.Port,
+		Username:    in.Username,
+		AuthKind:    in.AuthKind,
+		Secret:      in.Secret,
+		Passphrase:  in.Passphrase,
+		CredRef:     in.CredRef,
+		Role:        in.Role,
+		Tags:        in.Tags,
+		Provider:    in.Provider,
+		Region:      in.Region,
+		ExpireDate:  in.ExpireDate,
+		MonthlyBwGB: in.MonthlyBwGB,
+		NetworkMode: in.NetworkMode,
+		PortRange:   in.PortRange,
+		InternalIP:  in.InternalIP,
+		Notes:       in.Notes,
+		SkipProbe:   in.SkipProbe,
+	})
+	if err != nil {
+		return agent.CreateHostOutput{}, err
+	}
+	return agent.CreateHostOutput{
+		HostID:   res.Host.ID,
+		Name:     res.Host.Name,
+		Host:     res.Host.Host,
+		Port:     res.Host.Port,
+		Username: res.Host.Username,
+		CredRef:  res.Host.CredRef,
+	}, nil
+}
+
+func (b agentHostCreatorBridge) UpdateHost(_ context.Context, in agent.UpdateHostPortInput) (agent.CreateHostOutput, error) {
+	defer func() {
+		in.Secret = ""
+		in.Passphrase = ""
+	}()
+	notes := in.Notes
+	if !in.HasNotes {
+		if cur, gerr := b.deps.HostSvc.GetHost(in.ID); gerr == nil {
+			notes = cur.Notes
+		}
+	}
+	updated, err := b.deps.HostSvc.UpdateHost(UpdateHostInput{
+		ID:          in.ID,
+		Name:        in.Name,
+		Host:        in.Host,
+		Port:        in.Port,
+		Username:    in.Username,
+		CredMode:    in.CredMode,
+		Secret:      in.Secret,
+		Passphrase:  in.Passphrase,
+		CredRef:     in.CredRef,
+		Role:        in.Role,
+		Tags:        in.Tags,
+		Provider:    in.Provider,
+		Region:      in.Region,
+		ExpireDate:  in.ExpireDate,
+		MonthlyBwGB: in.MonthlyBwGB,
+		NetworkMode: in.NetworkMode,
+		PortRange:   in.PortRange,
+		InternalIP:  in.InternalIP,
+		Notes:       notes,
+	})
+	if err != nil {
+		return agent.CreateHostOutput{}, err
+	}
+	return agent.CreateHostOutput{
+		HostID:   updated.ID,
+		Name:     updated.Name,
+		Host:     updated.Host,
+		Port:     updated.Port,
+		Username: updated.Username,
+		CredRef:  updated.CredRef,
+	}, nil
+}
+
 // AgentService exposes Wave 3 Agent endpoints to Wails v3 bindings and HTTP RPC.
 type AgentService struct {
 	deps *Deps
@@ -112,6 +196,11 @@ func (a *AgentService) UpdateSession(in agent.UpdateSessionInput) (agent.Session
 	return res, a.deps.scrubErr(err)
 }
 
+func (a *AgentService) RenameSession(sessionID, title string) (agent.SessionDTO, error) {
+	res, err := a.deps.Agent.RenameSession(context.Background(), sessionID, title)
+	return res, a.deps.scrubErr(err)
+}
+
 func (a *AgentService) DeleteSession(sessionID string) error {
 	return a.deps.scrubErr(a.deps.Agent.DeleteSession(context.Background(), sessionID))
 }
@@ -141,6 +230,20 @@ func (a *AgentService) UnreadCronCount() int {
 
 func (a *AgentService) ListPendingHITL() ([]agent.HITLState, error) {
 	res, err := a.deps.Agent.ListPendingHITL(context.Background())
+	return res, a.deps.scrubErr(err)
+}
+
+func (a *AgentService) ListPendingSecretPrompts() ([]agent.SecretPromptState, error) {
+	res, err := a.deps.Agent.ListPendingSecretPrompts(context.Background())
+	return res, a.deps.scrubErr(err)
+}
+
+func (a *AgentService) ResolveSecretInput(sessionID, requestID string, payload agent.ResolveSecretInputPayload) (agent.SecretPromptState, error) {
+	defer func() {
+		payload.Secret = ""
+		payload.Passphrase = ""
+	}()
+	res, err := a.deps.Agent.ResolveSecretInput(context.Background(), sessionID, requestID, payload)
 	return res, a.deps.scrubErr(err)
 }
 

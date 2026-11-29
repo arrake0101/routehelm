@@ -142,17 +142,6 @@ export interface HostRunState {
   error?: string;
   pendingHitlId?: string;
   pendingNodeId?: string;
-  refundEvidence?: {
-    hostId: string;
-    hostName: string;
-    locale: string;
-    zeroWrite: boolean;
-    mutatingOps: number;
-    header: string;
-    summary: string;
-    plainText: string;
-    isPureAscii: boolean;
-  };
   startedAt?: string;
   finishedAt?: string;
 }
@@ -172,7 +161,6 @@ export interface RunDetail {
   definitionSnapshot: WorkflowDefinition;
   hostStates: Record<string, HostRunState>;
   steps: StepLogDTO[];
-  refundEvidence?: Record<string, HostRunState['refundEvidence']>;
   summary: string;
   zeroTokens: boolean;
   startedAt: string;

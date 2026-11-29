@@ -88,7 +88,7 @@ describe('Wave 4 Workflow Hub, Canvas, 27 Blocks, Inspector, Replay & Cross-Feat
     // Zoom controls work cleanly
     fireEvent.click(screen.getByTestId('wf-zoom-in-btn'));
     expect(screen.getByTestId('wf-zoom-label').textContent).toBe('125%');
-    fireEvent.click(screen.getByTestId('wf-fit-canvas-btn'));
+    fireEvent.click(screen.getByTestId('wf-canvas-fit-btn'));
     expect(screen.getByTestId('wf-zoom-label').textContent).toBe('100%');
 
     assertNoCjkInMonoElements(container);

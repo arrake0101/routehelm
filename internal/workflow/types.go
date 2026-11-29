@@ -1,10 +1,6 @@
 package workflow
 
-import (
-	"errors"
-
-	"routehelm/internal/probe"
-)
+import "errors"
 
 var (
 	ErrDAGCycle          = errors.New("workflow DAG contains a cycle")
@@ -127,11 +123,10 @@ type HostRunState struct {
 	DurationMs     int64                 `json:"durationMs"`
 	Summary        string                `json:"summary,omitempty"`
 	Error          string                `json:"error,omitempty"`
-	PendingHITLID  string                `json:"pendingHitlId,omitempty"`
-	PendingNodeID  string                `json:"pendingNodeId,omitempty"`
-	RefundEvidence *probe.RefundEvidence `json:"refundEvidence,omitempty"`
-	StartedAt      string                `json:"startedAt,omitempty"`
-	FinishedAt     string                `json:"finishedAt,omitempty"`
+	PendingHITLID string `json:"pendingHitlId,omitempty"`
+	PendingNodeID string `json:"pendingNodeId,omitempty"`
+	StartedAt     string `json:"startedAt,omitempty"`
+	FinishedAt    string `json:"finishedAt,omitempty"`
 }
 
 type RunDetail struct {
@@ -149,7 +144,6 @@ type RunDetail struct {
 	DefinitionSnapshot Definition              `json:"definitionSnapshot"`
 	HostStates         map[string]HostRunState `json:"hostStates"`
 	Steps              []StepLogDTO            `json:"steps"`
-	RefundEvidence     map[string]probe.RefundEvidence `json:"refundEvidence,omitempty"`
 	Summary            string                  `json:"summary"`
 	ZeroTokens         bool                    `json:"zeroTokens"`
 	StartedAt          string                  `json:"startedAt"`

@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"routehelm/internal/config"
-	"routehelm/internal/i18n"
 	"routehelm/internal/probe"
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
@@ -60,7 +59,110 @@ func TestEmailParserValidationAndExtraction(t *testing.T) {
 	}
 }
 
-func TestZeroWriteProbeCachedStaleAndBilingualRefundEvidence(t *testing.T) {
+func TestEmailParserTwoLinePanelTabAndPartialBackfill(t *testing.T) {
+	// 1. Exact real user VPS control-panel copy-paste (two-line label/value, blank lines, timestamp expireDate, ssh command)
+	userSample := strings.Join([]string{
+		"带宽",
+		"1000 Mbps",
+		"流量",
+		"9999 GB /月",
+		"续费价格",
+		"$ 0.35 /月",
+		"到期时间",
+		"2026-12-10 13:49:51",
+		"用户名",
+		"root",
+		"",
+		"密码",
+		"U465465476",
+		"",
+		"",
+		"SSH",
+		"ssh root@45.207.153.189 -p 51350",
+	}, "\n")
+
+	p1 := probe.ParseMerchantEmail(userSample)
+	if !p1.Valid ||
+		p1.Host != "45.207.153.189" ||
+		p1.Port != 51350 ||
+		p1.Username != "root" ||
+		p1.Password != "U465465476" ||
+		p1.MonthlyBwGB != 9999 ||
+		p1.ExpireDate != "2026-12-10" {
+		t.Fatalf("unexpected parse of real user two-line panel sample: %+v", p1)
+	}
+
+	// 2. Tab-separated table paste & provider key aliases (including slash date and ssh -p before user@host)
+	tabSample := strings.Join([]string{
+		"Main IP\t203.0.113.42",
+		"SSH Port\t22022",
+		"登录账号\tubuntu",
+		"Initial Password\tTab#Pass:2026=ok",
+		"Next Due Date\t2026/08/05 00:00:00",
+		"Monthly Traffic\t2 TB",
+		"Region\tTokyo",
+	}, "\n")
+	p2 := probe.ParseMerchantEmail(tabSample)
+	if !p2.Valid ||
+		p2.Host != "203.0.113.42" ||
+		p2.Port != 22022 ||
+		p2.Username != "ubuntu" ||
+		p2.Password != "Tab#Pass:2026=ok" ||
+		p2.ExpireDate != "2026-08-05" ||
+		p2.MonthlyBwGB != 2000 ||
+		p2.Region != "Tokyo" {
+		t.Fatalf("unexpected parse of tab-separated aliases sample: %+v", p2)
+	}
+
+	// 3. SSH command with -p before user@host & Chinese aliases + special pipe in password
+	aliasSample := strings.Join([]string{
+		"IPv4 Address: 198.51.100.88",
+		"SSH 登录密码",
+		"Pipe|Colon:Eq=99!",
+		"到期日期: 2027/1/9",
+		"SSH: ssh -p 44321 admin@198.51.100.88",
+	}, "\n")
+	p3 := probe.ParseMerchantEmail(aliasSample)
+	if !p3.Valid ||
+		p3.Host != "198.51.100.88" ||
+		p3.Port != 44321 ||
+		p3.Username != "admin" ||
+		p3.Password != "Pipe|Colon:Eq=99!" ||
+		p3.ExpireDate != "2027-01-09" {
+		t.Fatalf("unexpected parse of alias/ssh -p sample: %+v", p3)
+	}
+
+	// 4. Partial input (missing password, blank label followed by another label must NOT swallow next label as password)
+	partialSample := strings.Join([]string{
+		"流量",
+		"5000 GB /月",
+		"到期时间",
+		"2026-12-10 13:49:51",
+		"用户名",
+		"root",
+		"密码",
+		"",
+		"SSH",
+		"ssh root@45.207.153.189 -p 51350",
+	}, "\n")
+	p4 := probe.ParseMerchantEmail(partialSample)
+	if p4.Valid {
+		t.Fatalf("expected Valid=false when password missing, got %+v", p4)
+	}
+	if p4.Host != "45.207.153.189" ||
+		p4.Port != 51350 ||
+		p4.Username != "root" ||
+		p4.Password != "" ||
+		p4.MonthlyBwGB != 5000 ||
+		p4.ExpireDate != "2026-12-10" {
+		t.Fatalf("expected all extracted fields preserved on partial match without swallowing 'SSH' as password: %+v", p4)
+	}
+	if len(p4.Missing) != 1 || p4.Missing[0] != "credential" {
+		t.Fatalf("expected Missing=[credential], got %v", p4.Missing)
+	}
+}
+
+func TestZeroWriteProbeAndCachedStalePreservation(t *testing.T) {
 	ctx := context.Background()
 	srv, err := sshserver.NewServer(t.TempDir())
 	if err != nil {
@@ -83,10 +185,6 @@ func TestZeroWriteProbeCachedStaleAndBilingualRefundEvidence(t *testing.T) {
 		t.Fatalf("OpenWithKey: %v", err)
 	}
 	cfgMgr, _ := config.NewManager(filepath.Join(dir, "settings.json"))
-	eng, err := i18n.NewEngine(filepath.Join(dir, "locales"), nil)
-	if err != nil {
-		t.Fatalf("i18n.NewEngine: %v", err)
-	}
 
 	pwMeta, _ := v.Store(ctx, vault.ScopeSSH, "Shared Test Pass", vault.KindSSHPassword, vault.SecretPayload{
 		Secret: sshserver.DefaultTestPassword,
@@ -134,26 +232,6 @@ func TestZeroWriteProbeCachedStaleAndBilingualRefundEvidence(t *testing.T) {
 	staleSnap, err := probe.RunHostProbe(ctx, mgr, st, "jp-tokyo-01")
 	if err == nil || !staleSnap.Stale || staleSnap.Facts.Virt != "kvm" {
 		t.Fatalf("expected stale snapshot preserving kvm facts, got snap=%+v err=%v", staleSnap, err)
-	}
-
-	// 4. Refund evidence: zero-write vs mutated + en-US pure ASCII
-	badHost, _ := st.GetHost(ctx, "bad-vps-04")
-	evClean := probe.BuildRefundEvidence(badHost, false, "en-US", "High fraud score", eng, v)
-	if !evClean.ZeroWrite || !evClean.IsPureASCII || !strings.Contains(evClean.PlainText, "Disk Writes: 0 bytes") {
-		t.Fatalf("unexpected clean en-US refund evidence: %+v", evClean)
-	}
-
-	_ = st.MarkHostMutated(ctx, "bad-vps-04")
-	badHostMut, _ := st.GetHost(ctx, "bad-vps-04")
-	evMut := probe.BuildRefundEvidence(badHostMut, true, "en-US", "High fraud score", eng, v)
-	if evMut.ZeroWrite || strings.Contains(evMut.PlainText, "0 bytes") || !evMut.IsPureASCII {
-		t.Fatalf("mutated host MUST NOT emit '0 bytes': %+v", evMut)
-	}
-
-	// zh-CN refund evidence
-	evZh := probe.BuildRefundEvidence(badHost, false, "zh-CN", "IP质量不达标", eng, v)
-	if !strings.Contains(evZh.PlainText, "磁盘写入: 0 bytes") {
-		t.Fatalf("expected zh-CN refund text, got: %s", evZh.PlainText)
 	}
 }
 

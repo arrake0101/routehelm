@@ -372,46 +372,12 @@ func TestI18nOpaqueE2E(t *testing.T) {
 		t.Fatalf("expected agent.replyLanguage=follow-ui")
 	}
 
-	// T1-F05-05 & T1-F08-03/04: export.refundTicketLocale = en-US under zh-CN UI
+	// T2-F05-05: Unknown locale and legacy export.refundTicketLocale in pre-seeded settings.json both boot cleanly
 	rig.rpc("I18nService.SetUILocale", map[string]string{"locale": "zh-CN"}, nil)
-	rig.rpc("I18nService.SetRefundTicketLocale", map[string]string{"locale": "en-US"}, nil)
-	rig.addDefaultHost("bad-vps-04", "password", false)
-
-	var enEv struct {
-		Locale      string `json:"locale"`
-		PlainText   string `json:"plainText"`
-		ZeroWrite   bool   `json:"zeroWrite"`
-		IsPureASCII bool   `json:"isPureAscii"`
-	}
-	rig.rpc("HostService.BuildRefundEvidence", map[string]any{
-		"hostId": "bad-vps-04",
-		"reason": "Fraud threshold exceeded",
-	}, &enEv)
-	if enEv.Locale != "en-US" || !enEv.ZeroWrite || !enEv.IsPureASCII || !strings.Contains(enEv.PlainText, "Fraud") || !strings.Contains(enEv.PlainText, "0 bytes") {
-		t.Fatalf("expected English zero-write refund ticket under zh-CN UI, got: %+v", enEv)
-	}
-	if containsCJK(enEv.PlainText) {
-		t.Fatalf("expected pure ASCII/English refund ticket for en-US, got CJK in: %s", enEv.PlainText)
-	}
-
-	// Switch refundTicketLocale to zh-CN and re-export
-	rig.rpc("I18nService.SetRefundTicketLocale", map[string]string{"locale": "zh-CN"}, nil)
-	var zhEv struct {
-		Locale    string `json:"locale"`
-		PlainText string `json:"plainText"`
-	}
-	rig.rpc("HostService.BuildRefundEvidence", map[string]any{
-		"hostId": "bad-vps-04",
-		"reason": "欺诈分超标",
-	}, &zhEv)
-	if zhEv.Locale != "zh-CN" || !containsCJK(zhEv.PlainText) {
-		t.Fatalf("expected zh-CN refund ticket, got: %+v", zhEv)
-	}
-
-	// T2-F05-05: Unknown locale in pre-seeded settings.json boots cleanly
 	var baseSettings map[string]any
 	rig.rpc("SettingsService.GetSettings", nil, &baseSettings)
 	baseSettings["ui"].(map[string]any)["locale"] = "xx-MISSING"
+	baseSettings["export"] = map[string]any{"refundTicketLocale": "en-US"}
 	rawSeed, _ := json.MarshalIndent(baseSettings, "", "  ")
 	rigMissing := startRig(t, rigOptions{PreSeedSettingsJSON: string(rawSeed)})
 	var catMissing map[string]string
@@ -619,13 +585,4 @@ func assertNoPlaintextInDir(t *testing.T, root string, secrets []string) {
 	if err != nil {
 		t.Fatalf("walk %s: %v", root, err)
 	}
-}
-
-func containsCJK(s string) bool {
-	for _, r := range s {
-		if (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0x3400 && r <= 0x4DBF) {
-			return true
-		}
-	}
-	return false
 }

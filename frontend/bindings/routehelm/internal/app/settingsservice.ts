@@ -9,12 +9,20 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // @ts-ignore: Unused imports
 import * as config$0 from "../config/models.js";
 
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as $models from "./models.js";
+
 export function ApprovePatch(token: string): $CancellablePromise<config$0.Settings> {
     return $Call.ByID(360760347, token);
 }
 
 export function AuditThemeWCAG(tokens: { [_ in string]?: string } | null): $CancellablePromise<config$0.WCAGReport> {
     return $Call.ByID(4186203780, tokens);
+}
+
+export function DeleteConnector(id: string): $CancellablePromise<void> {
+    return $Call.ByID(4234364604, id);
 }
 
 export function ExportThemeSlice(): $CancellablePromise<config$0.ThemeSlice> {
@@ -37,6 +45,10 @@ export function ImportThemeSlice(rawJSON: string): $CancellablePromise<config$0.
     return $Call.ByID(671657510, rawJSON);
 }
 
+export function ListConnectors(): $CancellablePromise<config$0.ConnectorConfig[] | null> {
+    return $Call.ByID(2527171042);
+}
+
 export function Patch(req: config$0.PatchRequest): $CancellablePromise<config$0.PatchOutcome> {
     return $Call.ByID(1333685860, req);
 }
@@ -49,6 +61,14 @@ export function SaveRawJSON(raw: string, caller: string, approvalToken: string):
     return $Call.ByID(2172585465, raw, caller, approvalToken);
 }
 
+export function SetConnectorEnabled(id: string, enabled: boolean): $CancellablePromise<config$0.ConnectorConfig> {
+    return $Call.ByID(723334290, id, enabled);
+}
+
 export function UndoLast(): $CancellablePromise<config$0.Settings> {
     return $Call.ByID(256504428);
+}
+
+export function UpsertConnector($in: $models.UpsertConnectorInput): $CancellablePromise<config$0.ConnectorConfig> {
+    return $Call.ByID(3416620460, $in);
 }

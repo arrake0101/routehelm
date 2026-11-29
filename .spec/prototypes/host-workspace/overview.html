@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>RouteHelm — Host Overview, HostFacts &amp; Refund Evidence</title>
+  <title>RouteHelm — Host Overview &amp; HostFacts</title>
   <link rel="stylesheet" href="../../tokens.css" />
   <link rel="stylesheet" href="../proto-base.css" />
 </head>
@@ -11,7 +11,7 @@
   <div class="rh-app">
     <header class="rh-titlebar">
       <div class="rh-titlebar-left">
-        <span class="rh-titlebar-crumb">主机 / JP-Tokyo-01 · 概览与画像 + 零写入退款取证</span>
+        <span class="rh-titlebar-crumb">主机 / JP-Tokyo-01 · 概览与画像</span>
       </div>
       <div class="rh-titlebar-drag" aria-hidden="true"></div>
       <div class="rh-titlebar-actions">
@@ -62,6 +62,7 @@
                 <span class="rh-badge mono">vault://ssh-jp-01</span>
               </div>
               <div class="rh-row-wrap">
+                <a class="rh-btn rh-btn-sm" href="../host-add-modal/default.html">编辑</a>
                 <a class="rh-btn rh-btn-sm rh-btn-primary" href="../workflow-hub/default.html">启动验货流程</a>
               </div>
             </div>
@@ -126,27 +127,11 @@
                   </div>
                 </div>
               </div>
-
-              <div class="rh-hitl-card">
-                <div class="rh-row" style="justify-content: space-between;">
-                  <strong>零写入无痕验货 · 退款工单取证导出</strong>
-                  <span class="rh-badge rh-badge-primary mono">export.refundTicketLocale: en-US</span>
-                </div>
-                <div class="rh-term" style="padding: 8px 10px;">
-                  <pre class="mono">[RouteHelm Zero-Write Qualification Evidence]
-Host: 203.0.113.42 | Virt: KVM | Disk Writes: 0 bytes
-Direct ICMP RTT: 38.2ms (0.0% loss) | Scamalytics: 18/100</pre>
-                </div>
-                <div class="rh-row" style="justify-content: flex-end;">
-                  <button class="rh-btn rh-btn-sm" type="button">复制中文证据</button>
-                  <button class="rh-btn rh-btn-sm rh-btn-primary" type="button">一键复制英文退款工单</button>
-                </div>
-              </div>
             </div>
           </section>
         </main>
         <footer class="rh-logbar">
-          <span class="mono rh-muted" style="font-size: 11.5px;">[20:10:00] host.facts.cached jp-tokyo-01 zero_write=true</span>
+          <span class="mono rh-muted" style="font-size: 11.5px;">[20:10:00] host.facts.cached jp-tokyo-01 rtt=38ms</span>
           <span class="rh-badge">Live Logs</span>
         </footer>
       </div>

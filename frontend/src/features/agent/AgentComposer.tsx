@@ -95,7 +95,9 @@ export function AgentComposer({
 
   useEffect(() => () => cancelMentionBlurTimer(), []);
 
-  const activeCaps = Object.values(settings.agent.capabilities).filter(Boolean).length;
+  const capabilityEntries = Object.values(settings.agent.capabilities);
+  const totalCaps = capabilityEntries.length;
+  const activeCaps = capabilityEntries.filter(Boolean).length;
 
   // Auto-focus composer when drawer opens or New Chat clicked
   useEffect(() => {
@@ -489,14 +491,14 @@ export function AgentComposer({
             <Button
               size="xs"
               variant="ghost"
-              aria-label={`${t('core.agent.composer.capabilitiesBadge')} ${activeCaps}/8`}
+              aria-label={`${t('core.agent.composer.capabilitiesBadge')} ${activeCaps}/${totalCaps}`}
               data-testid="agent-composer-caps-btn"
               onClick={onOpenCapabilitiesModal}
               className="h-6 rounded-full bg-[var(--rh-agent-soft)] px-2 text-[11px] font-medium text-[var(--rh-agent-text)] hover:brightness-95"
             >
               <ShieldCheckIcon className="h-3 w-3 shrink-0" />
               <span>
-                {t('core.agent.composer.capabilitiesBadge')} {activeCaps}/8
+                {t('core.agent.composer.capabilitiesBadge')} {activeCaps}/{totalCaps}
               </span>
             </Button>
           </div>

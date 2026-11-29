@@ -1,4 +1,4 @@
-import { BotIcon, CopyIcon, ExternalLinkIcon } from 'lucide-react';
+import { BotIcon, ExternalLinkIcon } from 'lucide-react';
 import type * as React from 'react';
 import { useEffect, useState } from 'react';
 import {
@@ -26,7 +26,6 @@ import { stripCjkInMono, translate } from '@/lib/i18n';
 export interface HostFlowsLogsTabProps {
   host: HostRecord;
   locale: string;
-  refundTicketLocale: string;
   onAskAgent: (payload: { hostIds: string[]; prompt: string }) => void;
   onOpenWorkflowRun?: (workflowId: string, runId: string, hostId: string) => void;
 }
@@ -34,7 +33,6 @@ export interface HostFlowsLogsTabProps {
 export function HostFlowsLogsTab({
   host,
   locale,
-  refundTicketLocale,
   onAskAgent,
   onOpenWorkflowRun,
 }: HostFlowsLogsTabProps): React.ReactElement {
@@ -56,15 +54,6 @@ export function HostFlowsLogsTab({
     };
   }, [host.id, host.updatedAt]);
 
-  const handleCopyRefund = async () => {
-    const ev = await HostsApi.refundEvidence(host.id, refundTicketLocale || 'en-US', '');
-    try {
-      await navigator.clipboard?.writeText(ev.plainText);
-    } catch {
-      // ignore headless clipboard errors
-    }
-  };
-
   return (
     <div className="flex flex-col gap-3 p-3.5" data-testid="host-logs-tab">
       <Card>
@@ -85,7 +74,6 @@ export function HostFlowsLogsTab({
                 <TableRow>
                   <TableHead>{t('host.logs.colWorkflow')}</TableHead>
                   <TableHead>{t('host.logs.colStatus')}</TableHead>
-                  <TableHead>{t('host.logs.colZeroWrite')}</TableHead>
                   <TableHead>{t('host.logs.colSummary')}</TableHead>
                   <TableHead>{t('host.logs.colActions')}</TableHead>
                 </TableRow>
@@ -97,11 +85,6 @@ export function HostFlowsLogsTab({
                     <TableCell>
                       <Badge variant={run.status === 'passed' ? 'success' : 'danger'}>
                         {run.status}
-                      </Badge>
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant={run.zeroWrite ? 'success' : 'warning'}>
-                        {run.zeroWrite ? t('host.overview.zeroWriteClean') : t('host.overview.zeroWriteMutated')}
                       </Badge>
                     </TableCell>
                     <TableCell className="text-[11.5px] text-[var(--rh-text-secondary)]">
@@ -122,14 +105,6 @@ export function HostFlowsLogsTab({
                             <ExternalLinkIcon className="h-3 w-3" />
                           </Button>
                         )}
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          aria-label={t('host.overview.copyEn')}
-                          onClick={() => void handleCopyRefund()}
-                        >
-                          <CopyIcon className="h-3 w-3" />
-                        </Button>
                       </div>
                     </TableCell>
                   </TableRow>

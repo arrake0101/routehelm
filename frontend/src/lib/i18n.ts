@@ -60,14 +60,6 @@ export function translate(
   return val;
 }
 
-export function renderRefundTicketHeader(
-  exportLocale: string,
-  host: string,
-  reason: string,
-): string {
-  return translate(exportLocale || 'en-US', 'export.refund.header', { host, reason });
-}
-
 export function hasCjk(text: string): boolean {
   return CJK_RE.test(text);
 }

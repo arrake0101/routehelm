@@ -10,7 +10,9 @@ declare module "@wailsio/runtime" {
         interface CustomEvents {
             "agent:hitl": any;
             "agent:providers": any;
+            "agent:secret_prompt": any;
             "agent:session": any;
+            "agent:session_updated": any;
             "agent:stream": any;
             "i18n:updated": any;
             "logs:entry": any;

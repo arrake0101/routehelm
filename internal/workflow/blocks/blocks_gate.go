@@ -2,12 +2,9 @@ package blocks
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
-
-	"routehelm/internal/probe"
 )
 
 func (r *Registry) registerGate() {
@@ -80,8 +77,8 @@ func (gateCircuitBreakerBlock) Meta() BlockMeta {
 		RiskBadge: "gate",
 		TitleZH:   "硬熔断红线门控",
 		TitleEN:   "Hard Circuit-Breaker Gate",
-		SummaryZH: "欺诈分/丢包/延迟或解锁不达标时零写入终止并生成双语退款证据",
-		SummaryEN: "Zero-write abort + bilingual refund ticket when thresholds fail",
+		SummaryZH: "欺诈分/丢包/延迟或解锁不达标时立即硬熔断终止后续配置",
+		SummaryEN: "Hard circuit-breaker abort before mutation when thresholds fail",
 		Ports:     []string{"pass", "fail"},
 		ZeroWrite: true,
 		DefaultParams: map[string]any{
@@ -177,64 +174,20 @@ func (gateCircuitBreakerBlock) Execute(ctx context.Context, ec ExecContext, deps
 		}, nil
 	}
 
-	// Hard circuit-breaker tripped! Verify zero-write and generate bilingual refund evidence.
+	// Hard circuit-breaker tripped! Stop host execution prior to configuration mutation.
 	mutated, _ := deps.Store().HasHostMutated(ctx, ec.Host.ID)
-	hostForEvidence := ec.Host
-	// Enrich snapshot with live run outputs so ticket includes exact observed metrics
-	var snap probe.ProbeSnapshot
-	_ = json.Unmarshal([]byte(hostForEvidence.ProbeJSON), &snap)
-	if fMap, ok := ec.Vars["画像"].(map[string]any); ok {
-		if fObj, ok2 := fMap["facts"].(probe.HostFacts); ok2 {
-			snap.Facts = fObj
-		}
-	}
-	if avgRTT > 0 {
-		snap.Network.AvgRTTMs = avgRTT
-		snap.Network.LossPct = lossPct
-		snap.Network.Samples = 8
-		snap.Network.Reachable = true
-	}
-	if fraudScore >= 0 {
-		snap.Fraud.Score = fraudScore
-		if fraudScore > 70 {
-			snap.Fraud.RiskLevel = "high"
-		} else if fraudScore >= 30 {
-			snap.Fraud.RiskLevel = "medium"
-		} else {
-			snap.Fraud.RiskLevel = "low"
-		}
-	}
-	if len(unlockMap) > 0 {
-		snap.Unlock = nil
-		for svc, val := range unlockMap {
-			parts := strings.SplitN(val, ":", 2)
-			u := probe.UnlockStatus{Service: svc, Status: parts[0]}
-			if len(parts) == 2 {
-				u.Region = parts[1]
-			}
-			snap.Unlock = append(snap.Unlock, u)
-		}
-	}
-	if b, err := json.Marshal(snap); err == nil {
-		hostForEvidence.ProbeJSON = string(b)
-	}
-
-	exportLocale := deps.Config().Get().Export.RefundTicketLocale
 	reasonText := strings.Join(reasons, "; ")
-	ev := probe.BuildRefundEvidence(hostForEvidence, mutated, exportLocale, reasonText, deps.I18n(), deps.Vault())
 
 	return StepOutput{
-		Status:         "circuit_broken",
-		OutPort:        "fail",
-		ZeroWrite:      !mutated,
-		RefundEvidence: &ev,
+		Status:    "circuit_broken",
+		OutPort:   "fail",
+		ZeroWrite: !mutated,
 		Output: map[string]any{
-			"tripped":        true,
-			"reasons":        reasons,
-			"zeroWrite":      !mutated,
-			"refundEvidence": ev,
+			"tripped":   true,
+			"reasons":   reasons,
+			"zeroWrite": !mutated,
 		},
-		Logs: scrub(deps, fmt.Sprintf("gate.circuit_breaker TRIPPED host=%s zeroWrite=%v locale=%s reasons=%s", ec.Host.ID, !mutated, ev.Locale, reasonText)),
+		Logs: scrub(deps, fmt.Sprintf("gate.circuit_breaker TRIPPED host=%s zeroWrite=%v reasons=%s", ec.Host.ID, !mutated, reasonText)),
 	}, nil
 }
 

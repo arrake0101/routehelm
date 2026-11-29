@@ -244,18 +244,6 @@ func (e *Engine) ResolveAgentReplyLocale(replyPolicy, uiLocale, promptText strin
 	}
 }
 
-// RenderRefundTicketHeader renders export.refund.header obeying exportLocale independently of ui.locale.
-func (e *Engine) RenderRefundTicketHeader(exportLocale, hostName, reason string) string {
-	loc := strings.TrimSpace(exportLocale)
-	if loc == "" {
-		loc = "en-US"
-	}
-	return e.T(loc, "export.refund.header", map[string]any{
-		"host":   hostName,
-		"reason": reason,
-	})
-}
-
 // IsPureASCII verifies every rune is <= 0x7F (used for protocol names, vault:// handles, diff headers, mono zones).
 func IsPureASCII(s string) bool {
 	for _, r := range s {

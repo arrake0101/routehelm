@@ -35,18 +35,21 @@ describe('Desktop Shell Frame, Palette & Live Log Bar', () => {
     document.documentElement.setAttribute('data-theme', defaults.appearance.mode);
   });
 
-  it('toggles 52px/172px rail, opens Command Palette, expands Live Log Bar, and sets aria-labels', async () => {
+  it('toggles 52px/172px rail, omits duplicate rail theme button, opens Command Palette, expands Live Log Bar, and sets aria-labels', async () => {
     render(<App />);
 
     const rail = await screen.findByTestId('nav-rail');
     expect(rail.className).toBe('rh-rail');
+    expect(screen.queryByTestId('rail-theme')).not.toBeInTheDocument();
+    expect(screen.getByTestId('titlebar-theme')).toBeInTheDocument();
 
-    // Expand rail
+    // Expand rail and confirm duplicate theme toggle stays absent
     const toggleRailBtn = screen.getByRole('button', { name: /navigation rail/i });
     fireEvent.click(toggleRailBtn);
     await waitFor(() => {
       expect(screen.getByTestId('nav-rail').className).toContain('is-expanded');
     });
+    expect(screen.queryByTestId('rail-theme')).not.toBeInTheDocument();
 
     // Open Command Palette via rail button and navigate to Workflows
     fireEvent.click(screen.getByTestId('rail-palette'));
@@ -190,6 +193,57 @@ describe('Desktop Shell Frame, Palette & Live Log Bar', () => {
     });
   });
 
+  it('switches UI locale via Titlebar dropdown menu, shows disabled ja-JP next-version preview, and keeps .mono ASCII-only', async () => {
+    render(<App />);
+    const localeBtn = await screen.findByTestId('titlebar-locale-trigger');
+    expect(localeBtn.textContent).toContain('zh-CN');
+
+    fireEvent.click(localeBtn);
+    const menu = await screen.findByTestId('titlebar-locale-menu');
+    expect(within(menu).getByTestId('titlebar-locale-option-zh-CN')).toHaveAttribute('data-active', 'true');
+    const jaPreview = within(menu).getByTestId('titlebar-locale-option-ja-JP-preview');
+    expect(jaPreview).toHaveAttribute('aria-disabled', 'true');
+    expect(jaPreview.textContent).toContain('日本語');
+    expect(jaPreview.textContent).toContain('ja-JP');
+    expect(jaPreview.textContent).toContain('下一版');
+
+    // Verify strict ASCII-only inside every .mono span within the open locale dropdown
+    for (const monoEl of Array.from(menu.querySelectorAll('.mono'))) {
+      expect(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]/.test(monoEl.textContent ?? '')).toBe(false);
+    }
+
+    fireEvent.click(within(menu).getByTestId('titlebar-locale-option-en-US'));
+    await waitFor(() => {
+      expect(localeBtn.textContent).toContain('en-US');
+      expect(document.documentElement.lang).toBe('en-US');
+    });
+
+    // Reopen in en-US and verify Japanese preview badge localizes to "Soon"
+    fireEvent.click(localeBtn);
+    const menuEn = await screen.findByTestId('titlebar-locale-menu');
+    expect(within(menuEn).getByTestId('titlebar-locale-option-en-US')).toHaveAttribute('data-active', 'true');
+    expect(within(menuEn).getByTestId('titlebar-locale-option-ja-JP-preview').textContent).toContain('Soon');
+  });
+
+  it('promotes installed external ja-JP pack to selectable option and hides disabled preview row', async () => {
+    vi.spyOn(I18nApi, 'listLocales').mockResolvedValue([
+      { code: 'zh-CN', name: '简体中文', builtIn: true, coverage: 100, valid: true },
+      { code: 'en-US', name: 'English', builtIn: true, coverage: 100, valid: true },
+      { code: 'ja-JP', name: '日本語', builtIn: false, coverage: 92, valid: true },
+    ]);
+    vi.spyOn(I18nApi, 'getPack').mockResolvedValue({});
+
+    render(<App />);
+    const localeBtn = await screen.findByTestId('titlebar-locale-trigger');
+    fireEvent.click(localeBtn);
+    const menu = await screen.findByTestId('titlebar-locale-menu');
+
+    await waitFor(() => {
+      expect(within(menu).getByTestId('titlebar-locale-option-ja-JP')).toBeInTheDocument();
+    });
+    expect(within(menu).queryByTestId('titlebar-locale-option-ja-JP-preview')).not.toBeInTheDocument();
+  });
+
   it('preserves final theme and alternating locale under rapid thrashing with out-of-order RPC latencies', async () => {
     let state: Settings = defaultSettings();
     let toggleCallIdx = 0;
@@ -234,16 +288,19 @@ describe('Desktop Shell Frame, Palette & Live Log Bar', () => {
 
     try {
       render(<App />);
-      const themeBtn = await screen.findByTestId('rail-theme');
+      const themeBtn = await screen.findByTestId('titlebar-theme');
       const localeBtn = screen.getByRole('button', { name: 'Quick switch interface language' });
       await waitFor(() => {
         expect(document.documentElement.getAttribute('data-theme')).toBe('light');
         expect(localeBtn.textContent).toContain('zh-CN');
       });
 
-      for (let i = 0; i < 5; i++) {
+      const sequence = ['en-US', 'zh-CN', 'en-US', 'zh-CN', 'en-US'];
+      for (const nextLoc of sequence) {
         fireEvent.click(themeBtn);
         fireEvent.click(localeBtn);
+        const opt = await screen.findByTestId(`titlebar-locale-option-${nextLoc}`);
+        fireEvent.click(opt);
       }
 
       await waitFor(
@@ -271,8 +328,9 @@ describe('Desktop Shell Frame, Palette & Live Log Bar', () => {
     render(<App />);
     fireEvent.click(screen.getByRole('button', { name: /navigation rail/i }));
     fireEvent.click(screen.getByTestId('logbar-toggle'));
-    fireEvent.click(screen.getByTestId('rail-theme'));
-    fireEvent.click(screen.getByRole('button', { name: 'Quick switch interface language' }));
+    fireEvent.click(screen.getByTestId('titlebar-theme'));
+    fireEvent.click(screen.getByTestId('titlebar-locale-trigger'));
+    fireEvent.click(await screen.findByTestId('titlebar-locale-option-en-US'));
 
     await waitFor(
       () => {

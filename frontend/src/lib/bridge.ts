@@ -11,6 +11,8 @@ import type {
   MultiHostExecMode,
   MultiHostFailPolicy,
   MultiHostHostStatus,
+  ResolveSecretInputPayload,
+  SecretPromptState,
   SendMessageAck,
   SendMessageInput,
   UIMessage,
@@ -24,6 +26,7 @@ import {
   diffSettings,
   validatePatchPath,
   validateSettingsClient,
+  type ConnectorConfig,
   type HITLApprovalCard,
   type PatchOutcome,
   type PatchRequest,
@@ -209,6 +212,7 @@ export interface ParsedHostEmail {
   tags: string[];
   provider: string;
   region: string;
+  expireDate?: string;
   monthlyBwGb: number;
   networkMode: string;
   portRange: string;
@@ -245,16 +249,33 @@ export interface AddHostResult {
   probeError?: string;
 }
 
-export interface RefundEvidence {
-  hostId: string;
-  hostName: string;
-  locale: string;
-  zeroWrite: boolean;
-  mutatingOps: number;
-  header: string;
-  summary: string;
-  plainText: string;
-  isPureAscii: boolean;
+export interface UpdateHostInput {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  role?: string;
+  tags?: string[];
+  provider?: string;
+  region?: string;
+  expireDate?: string;
+  monthlyBwGb?: number;
+  networkMode?: string;
+  portRange?: string;
+  internalIp?: string;
+  notes?: string;
+  credMode?: 'keep' | 'ssh_password' | 'ssh_private_key' | 'existing';
+  secret?: string;
+  passphrase?: string;
+  credRef?: string;
+}
+
+export interface AgentSessionUpdatedPayload {
+  sessionId: string;
+  title: string;
+  updatedAt?: string;
+  source?: 'user' | 'agent' | string;
 }
 
 export interface HostLogRecord {
@@ -525,6 +546,7 @@ interface StandaloneState {
   agentSessions: AgentSession[];
   agentMessages: Map<string, UIMessage[]>;
   agentHitl: Map<string, AgentHITLState>;
+  agentSecretPrompts: Map<string, SecretPromptState>;
   agentCatalog: ModelsDevCatalog;
   magpieStatus: MagpieStatus;
   workflows: WorkflowDefinition[];
@@ -851,7 +873,7 @@ const standalone: StandaloneState = {
       networkMode: 'public_ip',
       portRange: '',
       internalIp: '',
-      notes: 'High fraud score candidate for zero-write refund',
+      notes: 'High fraud score candidate for circuit-breaker audit',
       createdAt: '2026-11-27T12:30:00Z',
       updatedAt: '2026-11-27T21:00:00Z',
     },
@@ -1007,6 +1029,7 @@ const standalone: StandaloneState = {
     ],
   ]),
   agentHitl: new Map(),
+  agentSecretPrompts: new Map(),
   agentCatalog: {
     source: 'seed',
     syncedAt: '2026-11-27T21:00:00Z',
@@ -1078,7 +1101,7 @@ const standalone: StandaloneState = {
   },
   magpieStatus: {
     detected: true,
-    endpoint: 'http://127.0.0.1:4190/v1',
+    endpoint: 'http://127.0.0.1:3425/v1',
     models: ['magpie/qwen3-32b', 'magpie/llama3.3-8b'],
     latencyMs: 12,
   },
@@ -1247,7 +1270,7 @@ export const ShellApi = {
           { id: 'nav-settings-appearance', group: 'settings', title: '设置：外观与主题', subtitle: '预设主题、密度、圆角与 WCAG 审计', action: 'settings:appearance' },
           { id: 'nav-settings-agent', group: 'settings', title: '设置：模型与 Agent', subtitle: '服务商配置、能力开关与模型路由', action: 'settings:agent' },
           { id: 'nav-settings-vault', group: 'settings', title: '设置：凭据保险箱', subtitle: '管理 vault:// 加密隔离凭据', action: 'settings:vault' },
-          { id: 'nav-settings-general', group: 'settings', title: '设置：通用与语言', subtitle: '界面语言、退款工单语言与更新策略', action: 'settings:general' },
+          { id: 'nav-settings-general', group: 'settings', title: '设置：通用与语言', subtitle: '界面语言、Agent 回复语言与更新策略', action: 'settings:general' },
           { id: 'act-theme-toggle', group: 'action', title: '切换浅色 / 暗色主题', subtitle: '在 航舵晨光 与 obsidian-charcoal-v2 之间切换', action: 'action:toggle-theme' },
           { id: 'act-locale-en-us', group: 'settings', title: '切换界面语言：English (en-US)', subtitle: '将界面语言切换为 English (en-US)', action: 'locale:set:en-US' },
           { id: 'act-locale-zh-cn', group: 'settings', title: '切换界面语言：简体中文 (zh-CN)', subtitle: '将界面语言切换为 简体中文 (zh-CN)', action: 'locale:set:zh-CN' },
@@ -1263,7 +1286,7 @@ export const ShellApi = {
           { id: 'nav-settings-appearance', group: 'settings', title: 'Settings: Appearance & Theme', subtitle: 'Presets, density, radius, WCAG audit', action: 'settings:appearance' },
           { id: 'nav-settings-agent', group: 'settings', title: 'Settings: Models & Agent', subtitle: 'Providers, capabilities & routing', action: 'settings:agent' },
           { id: 'nav-settings-vault', group: 'settings', title: 'Settings: Credential Vault', subtitle: 'Manage vault:// encrypted credentials', action: 'settings:vault' },
-          { id: 'nav-settings-general', group: 'settings', title: 'Settings: General & Language', subtitle: 'ui.locale, refundTicketLocale & updater', action: 'settings:general' },
+          { id: 'nav-settings-general', group: 'settings', title: 'Settings: General & Language', subtitle: 'ui.locale, agent.replyLanguage & updater', action: 'settings:general' },
           { id: 'act-theme-toggle', group: 'action', title: 'Toggle Light / Dark Theme', subtitle: 'Switch between RouteHelm Daylight and obsidian-charcoal-v2', action: 'action:toggle-theme' },
           { id: 'act-locale-en-us', group: 'settings', title: 'Switch UI Language: English (en-US)', subtitle: 'Set interface language to English (en-US)', action: 'locale:set:en-US' },
           { id: 'act-locale-zh-cn', group: 'settings', title: 'Switch UI Language: Simplified Chinese (zh-CN)', subtitle: 'Set interface language to Simplified Chinese (zh-CN)', action: 'locale:set:zh-CN' },
@@ -1299,7 +1322,7 @@ export const ShellApi = {
           id: `host-${h.id}-overview`,
           group: 'host',
           title: isZh ? `${h.name} · 概览与画像` : `${h.name} · Overview & Profile`,
-          subtitle: isZh ? `查看 HostFacts 画像与退款证据 (${h.host}:${h.port})` : `Inspect HostFacts & refund evidence (${h.host}:${h.port})`,
+          subtitle: isZh ? `查看 HostFacts 画像与解锁矩阵 (${h.host}:${h.port})` : `Inspect HostFacts & unlock matrix (${h.host}:${h.port})`,
           action: `host:${h.id}:overview`,
         },
         {
@@ -1482,6 +1505,139 @@ export const SettingsApi = {
       );
     }
     return auditThemeWcag(standalone.settings.appearance);
+  },
+};
+
+export interface UpsertConnectorInput {
+  id?: string;
+  name: string;
+  baseUrl: string;
+  allowedHosts: string[];
+  authType?: string;
+  authDescription?: string;
+  defaultHeaders?: Record<string, string>;
+  secretMode?: 'keep' | 'new' | 'existing' | 'none';
+  secret?: string;
+  secretRef?: string;
+  secretPaths?: string[];
+  enabled: boolean;
+  notes?: string;
+}
+
+export const ConnectorsApi = {
+  async list(): Promise<ConnectorConfig[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return (
+        (await callBackend<ConnectorConfig[] | null>('SettingsService.ListConnectors', {}, [])) ?? []
+      );
+    }
+    return JSON.parse(JSON.stringify(standalone.settings.connectors ?? [])) as ConnectorConfig[];
+  },
+
+  async upsert(input: UpsertConnectorInput): Promise<ConnectorConfig> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<ConnectorConfig>('SettingsService.UpsertConnector', input, [input]);
+    }
+    const cleanName = input.name.trim();
+    const cleanBaseUrl = input.baseUrl.trim();
+    if (!cleanName) throw new Error('Connector name is required');
+    if (!/^https?:\/\/.+/.test(cleanBaseUrl)) throw new Error('Connector baseUrl must be http:// or https://');
+    const hosts = (input.allowedHosts ?? []).map((h) => h.trim().toLowerCase()).filter(Boolean);
+    if (hosts.length === 0) throw new Error('At least one allowedHost is required');
+
+    const list = standalone.settings.connectors ?? [];
+    const slug =
+      (input.id || cleanName)
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-|-$/g, '') || `conn-${Date.now().toString(36)}`;
+    const existingIdx = list.findIndex((c) => c.id === slug);
+    const existing = existingIdx >= 0 ? list[existingIdx] : null;
+
+    let nextSecretRef = existing?.secretRef ?? '';
+    let vaultMutated = false;
+    if (input.secret && input.secret.trim()) {
+      const meta = await VaultApi.create({
+        scope: 'connector',
+        label: `${cleanName} API Key`,
+        kind: 'api_key',
+        secret: input.secret.trim(),
+      });
+      nextSecretRef = meta.ref;
+      vaultMutated = true;
+    } else if (input.secretMode === 'existing' && input.secretRef?.trim()) {
+      nextSecretRef = input.secretRef.trim();
+    } else if (input.secretMode === 'none') {
+      nextSecretRef = '';
+    }
+
+    const now = new Date().toISOString();
+    const saved: ConnectorConfig = {
+      id: slug,
+      name: cleanName,
+      baseUrl: cleanBaseUrl,
+      allowedHosts: hosts,
+      authType: input.authType || 'bearer',
+      authDescription: input.authDescription?.trim() || undefined,
+      defaultHeaders: input.defaultHeaders,
+      secretRef: nextSecretRef || undefined,
+      secretPaths: input.secretPaths?.length ? input.secretPaths : undefined,
+      enabled: input.enabled,
+      notes: input.notes?.trim() || undefined,
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+
+    const nextList = [...list];
+    if (existingIdx >= 0) nextList[existingIdx] = saved;
+    else nextList.push(saved);
+    standalone.settings = { ...standalone.settings, connectors: nextList };
+    if (vaultMutated) {
+      emitStandalone('vault:updated', { connectorId: saved.id, secretRef: saved.secretRef });
+    }
+    emitStandalone('settings:updated', JSON.parse(JSON.stringify(standalone.settings)));
+    return JSON.parse(JSON.stringify(saved)) as ConnectorConfig;
+  },
+
+  async setEnabled(id: string, enabled: boolean): Promise<ConnectorConfig> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<ConnectorConfig>(
+        'SettingsService.SetConnectorEnabled',
+        { id, enabled },
+        [id, enabled],
+      );
+    }
+    const list = standalone.settings.connectors ?? [];
+    const idx = list.findIndex((c) => c.id === id);
+    if (idx < 0) throw new Error(`Connector not found: ${id}`);
+    const next: ConnectorConfig = {
+      ...list[idx],
+      enabled,
+      updatedAt: new Date().toISOString(),
+    };
+    const nextList = [...list];
+    nextList[idx] = next;
+    standalone.settings = { ...standalone.settings, connectors: nextList };
+    emitStandalone('settings:updated', JSON.parse(JSON.stringify(standalone.settings)));
+    return JSON.parse(JSON.stringify(next)) as ConnectorConfig;
+  },
+
+  async delete(id: string): Promise<void> {
+    if (detectRuntimeMode() !== 'standalone') {
+      await callBackend<void>('SettingsService.DeleteConnector', { id }, [id]);
+      return;
+    }
+    const list = standalone.settings.connectors ?? [];
+    const target = list.find((c) => c.id === id);
+    standalone.settings = {
+      ...standalone.settings,
+      connectors: list.filter((c) => c.id !== id),
+    };
+    if (target?.secretRef) {
+      standalone.credentials = standalone.credentials.filter((c) => c.ref !== target.secretRef);
+      emitStandalone('vault:updated', { deletedConnector: id });
+    }
+    emitStandalone('settings:updated', JSON.parse(JSON.stringify(standalone.settings)));
   },
 };
 
@@ -1751,7 +1907,9 @@ export const LogsApi = {
       'probe:updated',
       'agent:stream',
       'agent:session',
+      'agent:session_updated',
       'agent:hitl',
+      'agent:secret_prompt',
       'agent:providers',
       'workflow:event',
       'workflow:run_updated',
@@ -1849,6 +2007,534 @@ export const LogsApi = {
   },
 };
 
+const STANDALONE_KNOWN_EMAIL_KEYS = new Set([
+  'ip',
+  'ip address',
+  'server ip',
+  'main ip',
+  'ipv4',
+  'ipv4 address',
+  'public ip',
+  'host',
+  'hostname',
+  'address',
+  '主机',
+  '主机地址',
+  '地址',
+  'ip地址',
+  '服务器ip',
+  '公网ip',
+  'port',
+  'ssh port',
+  '端口',
+  'ssh端口',
+  '连接端口',
+  'user',
+  'username',
+  'login',
+  'ssh user',
+  'ssh username',
+  'account',
+  '用户',
+  '用户名',
+  '登录用户',
+  '登录账号',
+  '账号',
+  'pass',
+  'password',
+  'passwd',
+  'root password',
+  'ssh password',
+  'initial password',
+  'login password',
+  '密码',
+  '口令',
+  'root密码',
+  'root 密码',
+  'ssh密码',
+  'ssh 密码',
+  'ssh登录密码',
+  'ssh 登录密码',
+  '初始密码',
+  '登录密码',
+  'passphrase',
+  'key passphrase',
+  '私钥密码',
+  '密钥密码',
+  'name',
+  'alias',
+  'node',
+  'label',
+  '节点',
+  '别名',
+  '主机名',
+  '节点别名',
+  'plan',
+  'package',
+  'product',
+  'provider',
+  'vendor',
+  '套餐',
+  '商家',
+  '服务商',
+  'region',
+  'location',
+  'datacenter',
+  'dc',
+  '地区',
+  '机房',
+  '区域',
+  'bandwidth',
+  'traffic',
+  'quota',
+  'monthly traffic',
+  'monthly bandwidth',
+  '月流量',
+  '流量',
+  '配额',
+  '流量配额',
+  'expire',
+  'expires',
+  'expiration',
+  'expire date',
+  'expiry',
+  'expiry date',
+  'expiration date',
+  'due date',
+  'next due date',
+  'renewal date',
+  '到期',
+  '到期时间',
+  '到期日期',
+  '过期时间',
+  '有效期',
+  'tag',
+  'tags',
+  'role',
+  'group',
+  '标签',
+  '分组',
+  '用途',
+  'port range',
+  'nat port',
+  'nat_port_range',
+  '端口范围',
+  'nat端口',
+  'nat 端口范围',
+  'internal ip',
+  'private ip',
+  'lan ip',
+  '内网ip',
+  '内网地址',
+  'ssh',
+  'ssh command',
+  'ssh连接',
+  'ssh 连接',
+  '带宽',
+  '续费价格',
+  '价格',
+  'price',
+  'renewal price',
+  'status',
+  '状态',
+  'os',
+  '系统',
+  '操作系统',
+  'cpu',
+  '内存',
+  'ram',
+  '硬盘',
+  'disk',
+]);
+
+const STANDALONE_MAIL_HEADER_KEYS = new Set([
+  'from',
+  'to',
+  'cc',
+  'bcc',
+  'reply-to',
+  'return-path',
+  'sender',
+  'support',
+  'email',
+  'e-mail',
+  'mail',
+  'contact',
+  'billing',
+  '发件人',
+  '收件人',
+  '邮箱',
+  '客服',
+  '客服邮箱',
+  '联系邮箱',
+]);
+
+function normalizeEmailKeyLabel(rawKey: string): string {
+  return rawKey
+    .trim()
+    .replace(/[:：=]+$/, '')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+function splitEmailKeyVal(line: string): [string, string] | null {
+  const trimmed = line.trim();
+  if (!trimmed) return null;
+  const tabIdx = trimmed.indexOf('\t');
+  if (tabIdx > 0) {
+    const k = trimmed.slice(0, tabIdx).trim();
+    const v = trimmed.slice(tabIdx + 1).trim();
+    if (k && v && k.length <= 32) return [k, v];
+  }
+  let bestIdx = -1;
+  for (const sep of [':', '：', '=']) {
+    const idx = trimmed.indexOf(sep);
+    if (idx > 0 && (bestIdx < 0 || idx < bestIdx)) {
+      bestIdx = idx;
+    }
+  }
+  if (bestIdx > 0) {
+    const k = trimmed.slice(0, bestIdx).trim();
+    const v = trimmed.slice(bestIdx + 1).trim();
+    // Do not split bare timestamps (e.g. "2026-12-10 13:49:51") or URLs ("https://...") as key-value
+    if (
+      k &&
+      v &&
+      k.length <= 32 &&
+      !/^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\s+\d{1,2}$/.test(k) &&
+      !/^https?$/i.test(k)
+    ) {
+      return [k, v];
+    }
+  }
+  return null;
+}
+
+function normalizeDateYmd(value: string): string {
+  const m = value.match(/(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+  if (!m) return '';
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return '';
+  return `${m[1]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function splitLooseHostPort(value: string): [string, number] {
+  const first = value.trim().split(/\s+/)[0] || '';
+  const m = first.match(/^(\[[^\]]+\]|[^:]+):(\d{1,5})$/);
+  if (m) {
+    const p = Number(m[2]);
+    return [m[1].replace(/^\[|\]$/g, ''), Number.isInteger(p) && p > 0 ? p : 0];
+  }
+  return [first, 0];
+}
+
+function extractSshCliFromText(text: string): { username?: string; host?: string; port?: number } | null {
+  const m = text.match(
+    /\bssh\s+((?:-[^\s]+\s+(?:[^\s-][^\s]*\s+)?)*)([a-zA-Z0-9._-]+)@([a-zA-Z0-9._:-]+)(?:\s+-p\s+(\d+))?/i,
+  );
+  if (!m) return null;
+  const beforeFlags = m[1] || '';
+  const prePortMatch = beforeFlags.match(/-p\s+(\d+)/i);
+  const portRaw = m[4] || prePortMatch?.[1];
+  const port = portRaw ? Number(portRaw) : undefined;
+  return {
+    username: m[2].trim(),
+    host: m[3].trim(),
+    port: port && port > 0 ? port : undefined,
+  };
+}
+
+function parseStandaloneMerchantEmail(raw: string): ParsedHostEmail {
+  const out: ParsedHostEmail = {
+    name: '',
+    host: '',
+    port: 22,
+    username: '',
+    role: 'direct',
+    tags: [],
+    provider: '',
+    region: '',
+    monthlyBwGb: 0,
+    networkMode: 'public_ip',
+    portRange: '',
+    internalIp: '',
+    valid: false,
+  };
+  const text = raw.replaceAll('\r\n', '\n');
+
+  const sshHit = extractSshCliFromText(text);
+  if (sshHit) {
+    if (sshHit.username) out.username = sshHit.username;
+    if (sshHit.host) out.host = sshHit.host;
+    if (sshHit.port) out.port = sshHit.port;
+  }
+
+  const pemMatch = text.match(/-----BEGIN [^-]+PRIVATE KEY-----[\s\S]*?-----END [^-]+PRIVATE KEY-----/);
+  if (pemMatch) {
+    out.privateKey = pemMatch[0].trim();
+  }
+
+  const textNoPem = pemMatch ? text.replace(pemMatch[0], '\n') : text;
+  const rawLines = textNoPem.split('\n');
+  const pairs: Array<[string, string]> = [];
+  const allSegments: string[] = [];
+
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const trimmed = rawLines[i].trim();
+    if (!trimmed) continue;
+
+    // Handle pipe-delimited single-line segments first when present
+    if (trimmed.includes('|')) {
+      for (const part of trimmed.split('|')) {
+        const seg = part.trim();
+        if (!seg) continue;
+        allSegments.push(seg);
+        const kv = splitEmailKeyVal(seg);
+        if (kv) pairs.push(kv);
+      }
+      continue;
+    }
+
+    allSegments.push(trimmed);
+    const kv = splitEmailKeyVal(trimmed);
+    if (kv) {
+      pairs.push(kv);
+      continue;
+    }
+
+    // Two-line key/value layout: standalone known label followed by next non-empty value line
+    const normLabel = normalizeEmailKeyLabel(trimmed);
+    if (STANDALONE_KNOWN_EMAIL_KEYS.has(normLabel)) {
+      let j = i + 1;
+      while (j < rawLines.length && !rawLines[j].trim()) {
+        j += 1;
+      }
+      if (j < rawLines.length) {
+        const cand = rawLines[j].trim();
+        const candNorm = normalizeEmailKeyLabel(cand);
+        const candKv = splitEmailKeyVal(cand);
+        const candIsKnownKv =
+          candKv !== null && STANDALONE_KNOWN_EMAIL_KEYS.has(normalizeEmailKeyLabel(candKv[0]));
+        if (cand && !STANDALONE_KNOWN_EMAIL_KEYS.has(candNorm) && !candIsKnownKv) {
+          pairs.push([normLabel, cand]);
+          allSegments.push(cand);
+          i = j;
+        }
+      }
+    }
+  }
+
+  const matches = (k: string, list: string[]) => list.includes(k);
+  const reBw = /(\d+(?:\.\d+)?)\s*(TB|TiB|GB|GiB)\b/i;
+  const rePortRange = /\b(\d{2,5}\s*[-~:]\s*\d{2,5})\b/;
+
+  for (const [rawK, rawV] of pairs) {
+    const kl = normalizeEmailKeyLabel(rawK);
+    const v = rawV.trim();
+    if (!v) continue;
+
+    if (
+      matches(kl, [
+        'ip',
+        'ip address',
+        'server ip',
+        'main ip',
+        'ipv4',
+        'ipv4 address',
+        'public ip',
+        'host',
+        'hostname',
+        'address',
+        '主机',
+        '主机地址',
+        '地址',
+        'ip地址',
+        '服务器ip',
+        '公网ip',
+      ])
+    ) {
+      if (!out.host) {
+        const [h, p] = splitLooseHostPort(v);
+        out.host = h;
+        if (p > 0) out.port = p;
+      }
+    } else if (matches(kl, ['port', 'ssh port', '端口', 'ssh端口', '连接端口'])) {
+      const p = Number(v.split(/\s+/)[0]);
+      if (Number.isInteger(p) && p > 0) out.port = p;
+    } else if (
+      matches(kl, [
+        'user',
+        'username',
+        'login',
+        'ssh user',
+        'ssh username',
+        'account',
+        '用户',
+        '用户名',
+        '登录用户',
+        '登录账号',
+        '账号',
+      ])
+    ) {
+      out.username = v.split(/\s+/)[0] || '';
+    } else if (
+      matches(kl, [
+        'pass',
+        'password',
+        'passwd',
+        'root password',
+        'ssh password',
+        'initial password',
+        'login password',
+        '密码',
+        '口令',
+        'root密码',
+        'root 密码',
+        'ssh密码',
+        'ssh 密码',
+        'ssh登录密码',
+        'ssh 登录密码',
+        '初始密码',
+        '登录密码',
+      ])
+    ) {
+      out.password = v;
+    } else if (matches(kl, ['passphrase', 'key passphrase', '私钥密码', '密钥密码'])) {
+      out.passphrase = v;
+    } else if (matches(kl, ['name', 'alias', 'node', 'label', '节点', '别名', '主机名', '节点别名'])) {
+      out.name = v;
+    } else if (matches(kl, ['plan', 'package', 'product', 'provider', 'vendor', '套餐', '商家', '服务商'])) {
+      if (!out.provider) out.provider = v;
+      if (!out.name && !kl.includes('provider') && !kl.includes('vendor')) out.name = v;
+    } else if (matches(kl, ['region', 'location', 'datacenter', 'dc', '地区', '机房', '区域'])) {
+      out.region = v;
+    } else if (
+      matches(kl, [
+        'bandwidth',
+        'traffic',
+        'quota',
+        'monthly traffic',
+        'monthly bandwidth',
+        '月流量',
+        '流量',
+        '配额',
+        '流量配额',
+      ])
+    ) {
+      const bm = v.match(reBw);
+      if (bm) {
+        const val = Number(bm[1]);
+        if (Number.isFinite(val)) {
+          out.monthlyBwGb = bm[2].toUpperCase().startsWith('T') ? val * 1000 : val;
+        }
+      }
+    } else if (
+      matches(kl, [
+        'expire',
+        'expires',
+        'expiration',
+        'expire date',
+        'expiry',
+        'expiry date',
+        'expiration date',
+        'due date',
+        'next due date',
+        'renewal date',
+        '到期',
+        '到期时间',
+        '到期日期',
+        '过期时间',
+        '有效期',
+      ])
+    ) {
+      const ymd = normalizeDateYmd(v);
+      if (ymd) out.expireDate = ymd;
+    } else if (matches(kl, ['tag', 'tags', 'role', 'group', '标签', '分组', '用途'])) {
+      const parsedTags = v
+        .split(/[,，/]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      out.tags.push(...parsedTags);
+      const joined = `${out.tags.join(' ')} ${v}`.toLowerCase();
+      if (/中转|relay|entry/.test(joined)) out.role = 'relay';
+      else if (/落地|landing|exit/.test(joined)) out.role = 'landing';
+      else if (/直连|direct/.test(joined)) out.role = 'direct';
+      else if (/通用|general|nat/.test(joined)) out.role = 'general';
+    } else if (matches(kl, ['port range', 'nat port', 'nat_port_range', '端口范围', 'nat端口', 'nat 端口范围'])) {
+      const pm = v.match(rePortRange);
+      if (pm) {
+        out.portRange = pm[1].replace(/\s+/g, '');
+        out.networkMode = 'nat';
+      }
+    } else if (matches(kl, ['internal ip', 'private ip', 'lan ip', '内网ip', '内网地址'])) {
+      out.internalIp = v;
+    } else if (matches(kl, ['ssh', 'ssh command', 'ssh连接', 'ssh 连接'])) {
+      const hit = extractSshCliFromText(v);
+      if (hit) {
+        if (!out.username && hit.username) out.username = hit.username;
+        if (!out.host && hit.host) out.host = hit.host;
+        if (hit.port && out.port === 22) out.port = hit.port;
+      }
+    }
+  }
+
+  if (!out.host) {
+    const ipMatch = textNoPem.match(
+      /\b((?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3})\b/,
+    );
+    if (ipMatch) out.host = ipMatch[1];
+  }
+  if (!out.host) {
+    for (const seg of allSegments) {
+      const kv = splitEmailKeyVal(seg);
+      if (kv && STANDALONE_MAIL_HEADER_KEYS.has(normalizeEmailKeyLabel(kv[0]))) continue;
+      const m = seg.match(
+        /\b([a-zA-Z0-9._-]+)@(\d{1,3}(?:\.\d{1,3}){3}|[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})(?::(\d+))?\b/,
+      );
+      if (m) {
+        if (!out.username) out.username = m[1].trim();
+        out.host = m[2].trim();
+        if (m[3]) {
+          const p = Number(m[3]);
+          if (Number.isInteger(p) && p > 0) out.port = p;
+        }
+        break;
+      }
+    }
+  }
+  if (out.monthlyBwGb === 0) {
+    const bm = textNoPem.match(reBw);
+    if (bm) {
+      const val = Number(bm[1]);
+      if (Number.isFinite(val)) {
+        out.monthlyBwGb = bm[2].toUpperCase().startsWith('T') ? val * 1000 : val;
+      }
+    }
+  }
+  if (!out.name && out.host) {
+    out.name = out.host;
+  }
+
+  const missing: string[] = [];
+  if (!out.host) {
+    missing.push('host');
+  } else if (/[\s/\\@]/.test(out.host) || out.port < 1 || out.port > 65535) {
+    missing.push('host_or_port');
+  }
+  if (!out.username) {
+    missing.push('username');
+  }
+  if (!out.password && !out.privateKey) {
+    missing.push('credential');
+  }
+  if (missing.length > 0) {
+    out.missing = missing;
+  }
+  out.valid = missing.length === 0;
+  return out;
+}
+
 export const HostsApi = {
   async list(): Promise<HostRecord[]> {
     if (detectRuntimeMode() !== 'standalone') {
@@ -1870,47 +2556,7 @@ export const HostsApi = {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<ParsedHostEmail>('HostService.ParseMerchantEmail', { raw }, [raw]);
     }
-    const ipMatch = raw.match(/\b((?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3})\b/);
-    const portMatch = raw.match(/(?:port|端口)\s*[:：=]\s*(\d+)/i) || raw.match(/-p\s+(\d+)/);
-    const userMatch = raw.match(/(?:username|user|用户名)\s*[:：=]\s*([^\s|]+)/i);
-    const passMatch = raw.match(/(?:password|pass|passwd|密码)\s*[:：=]\s*([^\s|\n]+)/i);
-    const bwMatch = raw.match(/(\d+(?:\.\d+)?)\s*(TB|GB)/i);
-    const tagMatch = raw.match(/(?:tag|标签)\s*[:：=]\s*([^\n|]+)/i);
-    const planMatch = raw.match(/(?:plan|alias|name|节点|套餐)\s*[:：=]\s*([^\n|]+)/i);
-    const host = ipMatch?.[1] ?? '';
-    const port = portMatch ? Number(portMatch[1]) : 22;
-    const username = userMatch?.[1] ?? '';
-    const password = passMatch?.[1] ?? '';
-    const bw = bwMatch ? Number(bwMatch[1]) * (bwMatch[2].toUpperCase() === 'TB' ? 1000 : 1) : 0;
-    const tags = tagMatch ? tagMatch[1].split(/[,，/]/).map((s) => s.trim()).filter(Boolean) : [];
-    const role = tags.some((t) => /relay|中转/i.test(t))
-      ? 'relay'
-      : tags.some((t) => /landing|落地/i.test(t))
-        ? 'landing'
-        : tags.some((t) => /general|通用/i.test(t))
-          ? 'general'
-          : 'direct';
-    const missing: string[] = [];
-    if (!host || port < 1 || port > 65535) missing.push('host');
-    if (!username) missing.push('username');
-    if (!password) missing.push('credential');
-    return {
-      name: planMatch?.[1]?.trim() || host,
-      host,
-      port,
-      username,
-      password,
-      role,
-      tags,
-      provider: planMatch?.[1]?.trim() || '',
-      region: '',
-      monthlyBwGb: bw,
-      networkMode: 'public_ip',
-      portRange: '',
-      internalIp: '',
-      missing,
-      valid: missing.length === 0,
-    };
+    return parseStandaloneMerchantEmail(raw);
   },
 
   async create(input: AddHostInput): Promise<AddHostResult> {
@@ -1996,6 +2642,83 @@ export const HostsApi = {
     return { host: { ...rec } };
   },
 
+  async update(input: UpdateHostInput): Promise<HostRecord> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<HostRecord>('HostService.UpdateHost', input, [input]);
+    }
+    const idx = standalone.hosts.findIndex((h) => h.id === input.id);
+    if (idx < 0) throw new Error(`Host not found: ${input.id}`);
+    const cur = standalone.hosts[idx];
+    const hostAddr = input.host.trim();
+    if (!hostAddr || /[\s/\\@]/.test(hostAddr)) throw new Error('Invalid host address');
+    if (input.port < 1 || input.port > 65535) throw new Error('Port out of range (1-65535)');
+    const name = (input.name || hostAddr).trim();
+    if (
+      standalone.hosts.some(
+        (h) =>
+          h.id !== input.id &&
+          (h.name.toLowerCase() === name.toLowerCase() || (h.host === hostAddr && h.port === input.port)),
+      )
+    ) {
+      throw new Error('Duplicate host alias or target');
+    }
+
+    let nextCredRef = cur.credRef;
+    let credChanged = false;
+    const mode = input.credMode || 'keep';
+    if (mode === 'ssh_password' || mode === 'ssh_private_key') {
+      if (!input.secret?.trim()) throw new Error('Credential secret is required');
+      const created = await VaultApi.create({
+        scope: 'ssh',
+        label: `${name} SSH`,
+        kind: mode,
+        secret: input.secret,
+        passphrase: mode === 'ssh_private_key' ? input.passphrase : undefined,
+        username: input.username || cur.username,
+      });
+      nextCredRef = created.ref;
+      credChanged = true;
+    } else if (mode === 'existing') {
+      if (!input.credRef?.trim()) throw new Error('Existing Vault handle is required');
+      nextCredRef = input.credRef.trim();
+      credChanged = nextCredRef !== cur.credRef;
+    }
+
+    if (credChanged) {
+      const oldCred = standalone.credentials.find((c) => c.ref === cur.credRef);
+      if (oldCred && oldCred.refCount > 0) oldCred.refCount -= 1;
+      const newCred = standalone.credentials.find((c) => c.ref === nextCredRef);
+      if (newCred) newCred.refCount += 1;
+    }
+
+    const now = new Date().toISOString();
+    const updated: HostRecord = {
+      ...cur,
+      name,
+      host: hostAddr,
+      port: input.port,
+      username: input.username.trim() || cur.username,
+      credRef: nextCredRef,
+      role: input.role ?? cur.role,
+      tagsJson: input.tags !== undefined ? JSON.stringify(input.tags) : cur.tagsJson,
+      provider: input.provider ?? cur.provider,
+      region: input.region ?? cur.region,
+      expireDate: input.expireDate ?? cur.expireDate,
+      monthlyBwGb: input.monthlyBwGb !== undefined ? input.monthlyBwGb : cur.monthlyBwGb,
+      networkMode: input.networkMode ?? cur.networkMode,
+      portRange: input.portRange ?? cur.portRange,
+      internalIp: input.internalIp ?? cur.internalIp,
+      notes: input.notes ?? cur.notes,
+      updatedAt: now,
+    };
+    standalone.hosts[idx] = updated;
+    emitStandalone('vps:updated', updated);
+    if (credChanged) {
+      emitStandalone('vault:updated', { hostId: updated.id, credRef: nextCredRef });
+    }
+    return { ...updated };
+  },
+
   async delete(id: string): Promise<void> {
     if (detectRuntimeMode() !== 'standalone') {
       await callBackend('HostService.DeleteHost', { id }, [id]);
@@ -2025,68 +2748,6 @@ export const HostsApi = {
     emitStandalone('probe:updated', snap);
     emitStandalone('vps:updated', host);
     return snap;
-  },
-
-  async refundEvidence(hostId: string, localeOverride = '', reason = ''): Promise<RefundEvidence> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<RefundEvidence>(
-        'HostService.BuildRefundEvidence',
-        { hostId, localeOverride, reason },
-        [hostId, localeOverride, reason],
-      );
-    }
-    const host = standalone.hosts.find((h) => h.id === hostId);
-    if (!host) throw new Error(`Host not found: ${hostId}`);
-    const loc = localeOverride || standalone.settings.export.refundTicketLocale || 'en-US';
-    const snap = JSON.parse(host.probeJson || '{}') as Partial<ProbeSnapshot>;
-    const zeroWrite = host.zeroWrite && host.mutatingOps === 0;
-    const isZh = loc.toLowerCase().startsWith('zh');
-    const r = reason || 'Network / IP Quality Inspection';
-    const header = isZh
-      ? `退款证据工单 — 主机: ${host.name} | 原因: ${r}`
-      : `REFUND EVIDENCE TICKET - Host: ${host.name} | Reason: ${r}`;
-    const summary = zeroWrite
-      ? isZh
-        ? '在配置写入发生前已触发硬熔断保护，零写入退出。'
-        : 'Zero-write circuit breaker triggered prior to configuration mutation.'
-      : isZh
-        ? '主机已发生过远端磁盘写入操作，零写入状态已失效。'
-        : 'Host has recorded mutating disk writes; zero-write guarantee is no longer active.';
-    const unlockParts = (snap.unlock ?? []).map(
-      (u) => `${u.service}=${u.status}${u.region ? `:${u.region}` : ''}`,
-    );
-    const unlockLine = unlockParts.length > 0 ? unlockParts.join(', ') : 'N/A';
-    const generatedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
-    const plainText = isZh
-      ? [
-          header,
-          `主机: ${host.name} (${host.host}:${host.port}) | 虚拟化: ${(snap.facts?.virt ?? 'kvm').toUpperCase()} | 系统: ${snap.facts?.os ?? 'Linux'}`,
-          `网络直连 RTT/丢包: ${host.lastRttMs}ms / ${(snap.network?.lossPct ?? 0).toFixed(1)}% | IP 欺诈分 (Scamalytics): ${snap.fraud?.score ?? 0}/100 (${snap.fraud?.riskLevel ?? 'low'})`,
-          `流媒体与 AI 解锁: ${unlockLine}`,
-          zeroWrite ? '磁盘写入: 0 bytes (零写入无痕验收)' : `磁盘写入: 已写入 (${host.mutatingOps} 次远端变更操作)`,
-          `结论: ${summary}`,
-          `生成时间 (UTC): ${generatedAt}`,
-        ].join('\n')
-      : [
-          header,
-          `Host: ${host.name} (${host.host}:${host.port}) | Virt: ${(snap.facts?.virt ?? 'kvm').toUpperCase()} | OS: ${snap.facts?.os ?? 'Linux'}`,
-          `RTT/Loss: ${host.lastRttMs}ms / ${(snap.network?.lossPct ?? 0).toFixed(1)}% | Scamalytics: ${snap.fraud?.score ?? 0}/100 (${snap.fraud?.riskLevel ?? 'low'})`,
-          `Unlock Matrix: ${unlockLine}`,
-          zeroWrite ? 'Disk Writes: 0 bytes (Zero-Write Verified)' : `Disk Writes: MUTATED (${host.mutatingOps} mutating operations recorded)`,
-          `Summary: ${summary}`,
-          `GeneratedAt: ${generatedAt}`,
-        ].join('\n');
-    return {
-      hostId: host.id,
-      hostName: host.name,
-      locale: loc,
-      zeroWrite,
-      mutatingOps: host.mutatingOps,
-      header,
-      summary,
-      plainText,
-      isPureAscii: !/[^\x00-\x7f]/.test(plainText),
-    };
   },
 
   async listLogs(hostId: string, limit = 100): Promise<HostLogRecord[]> {
@@ -2427,6 +3088,22 @@ function syncStandaloneApprovalPart(sessionId: string, state: AgentHITLState) {
   }
 }
 
+function syncStandaloneSecretPromptPart(sessionId: string, state: SecretPromptState) {
+  const msgs = standalone.agentMessages.get(sessionId);
+  if (!msgs) return;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const parts = msgs[i].parts;
+    let changed = false;
+    for (const p of parts) {
+      if (p.type === 'secret-input-request' && p.secretPrompt?.requestId === state.requestId) {
+        p.secretPrompt = { ...state };
+        changed = true;
+      }
+    }
+    if (changed) break;
+  }
+}
+
 export const AgentApi = {
   async probeMagpie(): Promise<MagpieStatus> {
     if (detectRuntimeMode() !== 'standalone') {
@@ -2489,11 +3166,14 @@ export const AgentApi = {
       { key: 'uiNav', toolNames: ['ui_nav'], enabled: c.uiNav, riskTier: 'low', manualOnly: true },
       { key: 'settingsPatch', toolNames: ['settings_patch'], enabled: c.settingsPatch, riskTier: 'tiered', manualOnly: true },
       { key: 'vpsRead', toolNames: ['vps_facts_read', 'probe_doh'], enabled: c.vpsRead, riskTier: 'read-only', manualOnly: true },
+      { key: 'vpsManage', toolNames: ['vps_create_host', 'vps_update_host', 'vps_rotate_credential'], enabled: c.vpsManage, riskTier: 'medium', manualOnly: true },
+      { key: 'vaultInput', toolNames: ['vault_request_secret'], enabled: c.vaultInput, riskTier: 'zero-trust', manualOnly: true },
       { key: 'logSearch', toolNames: ['logs_search'], enabled: c.logSearch, riskTier: 'read-only', manualOnly: true },
       { key: 'workflowEdit', toolNames: ['workflow_draft'], enabled: c.workflowEdit, riskTier: 'medium', manualOnly: true },
       { key: 'workflowDispatch', toolNames: ['workflow_run', 'multihost_exec'], enabled: c.workflowDispatch, riskTier: 'high', manualOnly: true },
       { key: 'sshExec', toolNames: ['ssh_exec'], enabled: c.sshExec, riskTier: 'high', manualOnly: true },
       { key: 'sftpTransfer', toolNames: ['sftp_read', 'sftp_write'], enabled: c.sftpTransfer, riskTier: 'high', manualOnly: true },
+      { key: 'apiConnectors', toolNames: ['doc_fetch', 'connector_register', 'connector_http_call', 'connector_save_skill'], enabled: c.apiConnectors, riskTier: 'manual-only', manualOnly: true },
     ];
   },
 
@@ -2588,6 +3268,41 @@ export const AgentApi = {
       updatedAt: new Date().toISOString(),
     };
     standalone.agentSessions[idx] = next;
+    emitStandalone('agent:session', { action: 'updated', session: next });
+    return next;
+  },
+
+  async renameSession(sessionId: string, title: string): Promise<AgentSession> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<AgentSession>(
+        'AgentService.RenameSession',
+        { sessionId, title },
+        [sessionId, title],
+      );
+    }
+    const cleaned = title
+      .replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned) {
+      throw new Error('Session title cannot be empty');
+    }
+    const clamped = Array.from(cleaned).slice(0, 80).join('');
+    const idx = standalone.agentSessions.findIndex((s) => s.id === sessionId);
+    if (idx < 0) throw new Error(`Session not found: ${sessionId}`);
+    const cur = standalone.agentSessions[idx];
+    const next: AgentSession = {
+      ...cur,
+      title: scrubStandalone(clamped),
+      updatedAt: new Date().toISOString(),
+    };
+    standalone.agentSessions[idx] = next;
+    emitStandalone('agent:session_updated', {
+      sessionId: next.id,
+      title: next.title,
+      updatedAt: next.updatedAt,
+      source: 'user',
+    } satisfies AgentSessionUpdatedPayload);
     emitStandalone('agent:session', { action: 'updated', session: next });
     return next;
   },
@@ -2957,6 +3672,147 @@ export const AgentApi = {
     syncStandaloneApprovalPart(cur.sessionId, next);
     emitStandalone('agent:hitl', next);
     return next;
+  },
+
+  async listPendingSecretPrompts(): Promise<SecretPromptState[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return (
+        (await callBackend<SecretPromptState[] | null>('AgentService.ListPendingSecretPrompts', {}, [])) ?? []
+      );
+    }
+    return Array.from(standalone.agentSecretPrompts.values()).filter(
+      (p) => p.status === 'awaiting_secret_input',
+    );
+  },
+
+  async resolveSecretInput(
+    sessionId: string,
+    requestId: string,
+    payload: ResolveSecretInputPayload,
+  ): Promise<SecretPromptState> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<SecretPromptState>(
+        'AgentService.ResolveSecretInput',
+        { sessionId, requestId, payload },
+        [sessionId, requestId, payload],
+      );
+    }
+    const cur = standalone.agentSecretPrompts.get(requestId);
+    const base: SecretPromptState = cur ?? {
+      requestId,
+      runId: `run-${Date.now().toString(36)}`,
+      sessionId,
+      kind: 'generic_secret',
+      status: 'awaiting_secret_input',
+      label: payload.label || 'Secret',
+      vaultPrefix: 'vault://secret/',
+      allowExisting: true,
+    };
+
+    if (payload.action === 'cancel') {
+      const cancelled: SecretPromptState = { ...base, status: 'cancelled' };
+      standalone.agentSecretPrompts.set(requestId, cancelled);
+      syncStandaloneSecretPromptPart(base.sessionId, cancelled);
+      emitStandalone('agent:secret_prompt', cancelled);
+      return cancelled;
+    }
+
+    let vaultRef = payload.existingRef?.trim() || '';
+    let hostId = base.hostId || base.hostDraft?.hostId;
+
+    if (base.kind === 'host_create') {
+      const draft = { ...(base.hostDraft ?? {}), ...(payload.hostDraft ?? {}) };
+      const res = await HostsApi.create({
+        name: draft.name || draft.host || 'New VPS',
+        host: draft.host || '',
+        port: draft.port || 22,
+        username: draft.username || 'root',
+        authKind: payload.credMode === 'existing' ? undefined : payload.credMode || 'ssh_password',
+        secret: payload.credMode === 'existing' ? undefined : payload.secret,
+        passphrase: payload.credMode === 'ssh_private_key' ? payload.passphrase : undefined,
+        credRef: payload.credMode === 'existing' ? vaultRef : undefined,
+        role: draft.role || 'direct',
+        tags: draft.tags,
+        provider: draft.provider,
+        region: draft.region,
+        expireDate: draft.expireDate,
+        monthlyBwGb: draft.monthlyBwGb,
+        networkMode: draft.networkMode,
+        portRange: draft.portRange,
+        internalIp: draft.internalIp,
+        notes: draft.notes,
+      });
+      vaultRef = res.host.credRef;
+      hostId = res.host.id;
+    } else if (base.kind === 'host_credential_update' && hostId) {
+      const existing = standalone.hosts.find((h) => h.id === hostId);
+      if (!existing) throw new Error(`Host not found: ${hostId}`);
+      const updated = await HostsApi.update({
+        id: existing.id,
+        name: existing.name,
+        host: existing.host,
+        port: existing.port,
+        username: existing.username,
+        credMode:
+          payload.credMode === 'existing'
+            ? 'existing'
+            : payload.credMode === 'ssh_private_key'
+              ? 'ssh_private_key'
+              : 'ssh_password',
+        secret: payload.secret,
+        passphrase: payload.passphrase,
+        credRef: vaultRef || undefined,
+      });
+      vaultRef = updated.credRef;
+    } else if (base.kind === 'connector_secret') {
+      const cd = base.connectorDraft;
+      if (!vaultRef) {
+        const meta = await VaultApi.create({
+          scope: 'connector',
+          label: `${cd?.name || base.label || 'API Connector'} Key`,
+          kind: 'api_key',
+          secret: payload.secret || '',
+        });
+        vaultRef = meta.ref;
+      }
+      if (cd?.name && cd?.baseUrl && cd.allowedHosts?.length) {
+        await ConnectorsApi.upsert({
+          id: cd.connectorId,
+          name: cd.name,
+          baseUrl: cd.baseUrl,
+          allowedHosts: cd.allowedHosts,
+          authType: cd.authType || 'bearer',
+          authDescription: cd.authDescription,
+          defaultHeaders: cd.defaultHeaders,
+          secretMode: 'existing',
+          secretRef: vaultRef,
+          secretPaths: cd.secretPaths,
+          enabled: true,
+          notes: cd.notes,
+        });
+      }
+    } else if (!vaultRef) {
+      const scope = base.vaultPrefix.replace(/^vault:\/\//, '').replace(/\/$/, '') || 'secret';
+      const meta = await VaultApi.create({
+        scope,
+        label: payload.label || base.label || 'Agent Secret',
+        kind: base.kind === 'api_key' ? 'llm_api_key' : base.kind,
+        secret: payload.secret || '',
+        passphrase: payload.passphrase,
+      });
+      vaultRef = meta.ref;
+    }
+
+    const completed: SecretPromptState = {
+      ...base,
+      status: 'completed',
+      vaultRef,
+      hostId,
+    };
+    standalone.agentSecretPrompts.set(requestId, completed);
+    syncStandaloneSecretPromptPart(base.sessionId, completed);
+    emitStandalone('agent:secret_prompt', completed);
+    return completed;
   },
 };
 

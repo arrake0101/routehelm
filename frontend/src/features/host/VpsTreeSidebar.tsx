@@ -1,11 +1,12 @@
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
+  PencilIcon,
   PlusIcon,
+  RefreshCwIcon,
   SearchIcon,
   TerminalIcon,
   Trash2Icon,
-  RefreshCwIcon,
 } from 'lucide-react';
 import type * as React from 'react';
 import {
@@ -41,6 +42,7 @@ export interface VpsTreeSidebarProps {
   onSearchChange: (q: string) => void;
   onTagFilterChange: (tag: TagFilter) => void;
   onOpenAddModal: () => void;
+  onEditHost: (host: HostRecord) => void;
   onProbeHost: (hostId: string) => void;
   onOpenSsh: (hostId: string) => void;
   onDeleteHost: (hostId: string) => void;
@@ -82,6 +84,7 @@ export function VpsTreeSidebar({
   onSearchChange,
   onTagFilterChange,
   onOpenAddModal,
+  onEditHost,
   onProbeHost,
   onOpenSsh,
   onDeleteHost,
@@ -245,7 +248,7 @@ export function VpsTreeSidebar({
                       <TreeItem
                         selected={selected}
                         data-testid={`vps-item-${h.id}`}
-                        className="items-start py-2"
+                        className="group items-start py-2"
                         onClick={() => onSelectHost(h.id)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
@@ -277,15 +280,30 @@ export function VpsTreeSidebar({
                                 {h.name}
                               </span>
                             </div>
-                            {activePty && (
-                              <Badge
-                                variant="success"
-                                className="mono shrink-0 px-1.5 py-0 text-[10px]"
-                                data-testid={`vps-pty-badge-${h.id}`}
+                            <div className="flex shrink-0 items-center gap-1">
+                              {activePty && (
+                                <Badge
+                                  variant="success"
+                                  className="mono shrink-0 px-1.5 py-0 text-[10px]"
+                                  data-testid={`vps-pty-badge-${h.id}`}
+                                >
+                                  &gt;_
+                                </Badge>
+                              )}
+                              <button
+                                type="button"
+                                aria-label={`${t('host.tree.context.editHost')} ${h.name}`}
+                                data-testid={`host-tree-edit-${h.id}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onEditHost(h);
+                                }}
+                                onKeyDown={(e) => e.stopPropagation()}
+                                className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-[var(--rh-radius-sm)] text-[var(--rh-text-muted)] opacity-0 transition-opacity hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)] group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
                               >
-                                &gt;_
-                              </Badge>
-                            )}
+                                <PencilIcon className="h-3 w-3" />
+                              </button>
+                            </div>
                           </div>
                           <div className="flex items-center justify-between gap-1.5 pl-3 text-[11px] text-[var(--rh-text-muted)]">
                             <span className="truncate">{subMeta}</span>
@@ -300,6 +318,13 @@ export function VpsTreeSidebar({
                     }
                   />
                   <ContextMenuPopup>
+                    <ContextMenuItem
+                      data-testid={`host-tree-ctx-edit-${h.id}`}
+                      onClick={() => onEditHost(h)}
+                    >
+                      <PencilIcon className="h-3.5 w-3.5" />
+                      <span>{t('host.tree.context.editHost')}</span>
+                    </ContextMenuItem>
                     <ContextMenuItem onClick={() => onOpenSsh(h.id)}>
                       <TerminalIcon className="h-3.5 w-3.5" />
                       <span>{t('host.tab.ssh')}</span>

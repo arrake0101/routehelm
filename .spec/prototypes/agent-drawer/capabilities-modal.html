@@ -183,7 +183,7 @@
       <div class="cap-dialog">
         <div class="cap-head">
           <div>
-            <h1 class="cap-title" id="capModalTitle">Agent 能力授权管理（7/8 已开启）</h1>
+            <h1 class="cap-title" id="capModalTitle">Agent 能力授权管理（9/11 已开启）</h1>
             <p class="cap-sub">在当前工作台原地调整授权，不离开主机或流程上下文；高风险开关变更自动触发 HITL 确认。</p>
           </div>
           <button class="rh-btn rh-btn-sm" type="button" id="btnThemeModal">切换主题</button>
@@ -208,7 +208,7 @@
 
           <div class="cap-card">
             <div class="cap-card-meta">
-              <div class="cap-name">VPS 只读体检 <span class="risk-pill risk-low">零写入</span></div>
+              <div class="cap-name">VPS 只读体检 <span class="risk-pill risk-low">只读</span></div>
               <div class="cap-desc">采集硬件内核、延迟丢包与流媒体解锁快照。</div>
             </div>
             <button class="cap-switch" type="button" role="switch" aria-checked="true" aria-label="VPS 只读体检"></button>
@@ -248,10 +248,34 @@
 
           <div class="cap-card">
             <div class="cap-card-meta">
+              <div class="cap-name">创建与管理 VPS 主机 <span class="risk-pill risk-high">凭据隔离</span></div>
+              <div class="cap-desc">创建或更新 VPS 主机档案与元信息，凭据走对话内本地安全框。</div>
+            </div>
+            <button class="cap-switch" type="button" role="switch" aria-checked="true" aria-label="创建与管理 VPS 主机"></button>
+          </div>
+
+          <div class="cap-card">
+            <div class="cap-card-meta">
+              <div class="cap-name">零信任凭据录入 <span class="risk-pill risk-mid">零信任</span></div>
+              <div class="cap-desc">发起对话内本地 Vault 安全录入框，明文永不暴露给模型。</div>
+            </div>
+            <button class="cap-switch" type="button" role="switch" aria-checked="true" aria-label="零信任凭据录入"></button>
+          </div>
+
+          <div class="cap-card">
+            <div class="cap-card-meta">
               <div class="cap-name">SFTP 文件传输 <span class="risk-pill risk-high">按需开启</span></div>
               <div class="cap-desc">默认关闭；开启后写入远端配置自动留存 .bak 备份。</div>
             </div>
             <button class="cap-switch" type="button" role="switch" aria-checked="false" aria-label="SFTP 文件传输"></button>
+          </div>
+
+          <div class="cap-card">
+            <div class="cap-card-meta">
+              <div class="cap-name">外部厂商 API 连接器 <span class="risk-pill risk-high">手动开启</span></div>
+              <div class="cap-desc">默认关闭；开启后可拉取外部 API 文档、注册域名锁定连接器并调用。</div>
+            </div>
+            <button class="cap-switch" type="button" role="switch" aria-checked="false" aria-label="外部厂商 API 连接器"></button>
           </div>
         </div>
 

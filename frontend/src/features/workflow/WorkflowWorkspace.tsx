@@ -20,8 +20,9 @@ import type {
   WorkflowSeed,
 } from '@/lib/workflow-types';
 import { BlockPaletteDrawer } from './BlockPaletteDrawer';
+import type { Point2D } from './canvasLayout';
 import { NodeInspector } from './NodeInspector';
-import { WorkflowCanvas } from './WorkflowCanvas';
+import { WorkflowCanvas, type WorkflowCanvasHandle } from './WorkflowCanvas';
 import { WorkflowHub } from './WorkflowHub';
 
 export interface WorkflowWorkspaceProps {
@@ -69,9 +70,9 @@ export function WorkflowWorkspace({
   const [selectedHostIds, setSelectedHostIds] = useState<string[]>([]);
   const [selectedRun, setSelectedRun] = useState<RunDetail | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(true);
-  const [zoomPct, setZoomPct] = useState(100);
   const [validationIssues, setValidationIssues] = useState<ValidationIssue[]>([]);
   const [errorMsg, setErrorMsg] = useState('');
+  const canvasHandleRef = useRef<WorkflowCanvasHandle | null>(null);
 
   const selectedHostIdsRef = useRef(selectedHostIds);
   selectedHostIdsRef.current = selectedHostIds;
@@ -322,7 +323,11 @@ export function WorkflowWorkspace({
     }
   };
 
-  const handleAddBlockToCanvas = (block: BlockMeta) => {
+  const handleAddBlockToCanvas = (
+    block: BlockMeta,
+    worldPos?: Point2D,
+    materializedPositions?: Record<string, Point2D>,
+  ) => {
     if (!currentWorkflow) return;
     const baseId = block.type.replace('.', '_');
     let idx = currentWorkflow.nodes.length + 1;
@@ -332,16 +337,32 @@ export function WorkflowWorkspace({
       idx++;
       nodeId = `${baseId}_${idx}`;
     }
+    const resolvedExisting =
+      materializedPositions ?? canvasHandleRef.current?.getMaterializedPositions();
+    const updatedExistingNodes = resolvedExisting
+      ? currentWorkflow.nodes.map((n) => {
+          const p = resolvedExisting[n.id];
+          return p ? { ...n, posX: p.x, posY: p.y } : n;
+        })
+      : currentWorkflow.nodes;
+
+    const targetPos =
+      worldPos ??
+      canvasHandleRef.current?.getVisibleInsertPosition() ?? {
+        x: 80 + currentWorkflow.nodes.length * 294,
+        y: 120,
+      };
+
     const newNode: WorkflowNode = {
       id: nodeId,
       blockType: block.type,
       title: isZh ? block.titleZh : block.titleEn,
-      posX: 80 + currentWorkflow.nodes.length * 220,
-      posY: 140,
+      posX: Math.round(targetPos.x),
+      posY: Math.round(targetPos.y),
       ruleSummary: isZh ? block.summaryZh : block.summaryEn,
       params: { ...(block.defaultParams ?? {}) },
     };
-    const prevNode = currentWorkflow.nodes[currentWorkflow.nodes.length - 1];
+    const prevNode = updatedExistingNodes[updatedExistingNodes.length - 1];
     const nextEdges = [...currentWorkflow.edges];
     if (prevNode) {
       nextEdges.push({
@@ -353,13 +374,25 @@ export function WorkflowWorkspace({
     }
     const nextWf = {
       ...currentWorkflow,
-      nodes: [...currentWorkflow.nodes, newNode],
+      nodes: [...updatedExistingNodes, newNode],
       edges: nextEdges,
     };
     setActiveWorkflow(nextWf);
     setSelectedNodeId(nodeId);
     setValidationIssues(validateWorkflowClient(nextWf).issues ?? []);
     if (subView === 'hub') setSubView('canvas');
+  };
+
+  const handleCommitNodePositions = (positions: Record<string, Point2D>) => {
+    if (!currentWorkflow) return;
+    const nextWf: WorkflowDefinition = {
+      ...currentWorkflow,
+      nodes: currentWorkflow.nodes.map((n) => {
+        const p = positions[n.id];
+        return p ? { ...n, posX: p.x, posY: p.y } : n;
+      }),
+    };
+    setActiveWorkflow(nextWf);
   };
 
   const handleAddEdge = (fromNodeId: string, fromPort: string, toNodeId: string) => {
@@ -606,22 +639,21 @@ export function WorkflowWorkspace({
                 selectedHostIds={selectedHostIds}
                 selectedNodeId={selectedNode?.id ?? ''}
                 selectedRun={selectedRun}
-                zoomPct={zoomPct}
                 validationIssues={validationIssues}
+                canvasHandleRef={canvasHandleRef}
                 onSelectNode={(nid) => setSelectedNodeId(nid)}
                 onToggleTargetHost={(hid) =>
                   setSelectedHostIds((prev) =>
                     prev.includes(hid) ? prev.filter((x) => x !== hid) : [...prev, hid],
                   )
                 }
-                onDropBlock={(blockType) => {
+                onDropBlock={(blockType, worldPos, materializedPositions) => {
                   const blk = blocks.find((b) => b.type === blockType);
-                  if (blk) handleAddBlockToCanvas(blk);
+                  if (blk) handleAddBlockToCanvas(blk, worldPos, materializedPositions);
                 }}
+                onCommitNodePositions={handleCommitNodePositions}
+                onAddEdge={handleAddEdge}
                 onTogglePalette={() => setPaletteOpen((v) => !v)}
-                onZoomIn={() => setZoomPct((z) => Math.min(125, z + 25))}
-                onZoomOut={() => setZoomPct((z) => Math.max(75, z - 25))}
-                onFitCanvas={() => setZoomPct(100)}
                 onRetryRunHost={(runId, hostId) => {
                   void WorkflowApi.retryRunHost(runId, hostId)
                     .then((r) => setSelectedRun(normalizeRun(r)))
@@ -634,13 +666,6 @@ export function WorkflowWorkspace({
                     workflowId: run.workflowId,
                     nodeId,
                   });
-                }}
-                onCopyRefund={(text) => {
-                  try {
-                    void navigator.clipboard?.writeText(text);
-                  } catch {
-                    // ignore headless clipboard errors
-                  }
                 }}
               />
             )}

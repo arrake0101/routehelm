@@ -349,29 +349,13 @@ describe('Wave 2 Remediation Regression Tests', () => {
     unsub4();
   });
 
-  it('scrubs PEM private key on email extraction and infers ssh_private_key on direct submit in AddHostModal', async () => {
+  it('infers ssh_private_key when pasting a PEM key in AddHostModal and wipes secret immediately after save', async () => {
     const pemKey = [
       '-----BEGIN OPENSSH PRIVATE KEY-----',
       'b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW',
       '-----END OPENSSH PRIVATE KEY-----',
     ].join('\n');
 
-    vi.spyOn(HostsApi, 'parseMerchantEmail').mockResolvedValue({
-      name: 'SG-Key-Node',
-      host: '198.51.100.88',
-      port: 2222,
-      username: 'ubuntu',
-      privateKey: pemKey,
-      role: 'direct',
-      tags: ['direct'],
-      provider: 'TestCloud',
-      region: 'SG',
-      monthlyBwGb: 2000,
-      networkMode: 'public_ip',
-      portRange: '',
-      internalIp: '',
-      valid: true,
-    });
     const createSpy = vi.spyOn(HostsApi, 'create').mockResolvedValue({
       host: {
         id: 'sg-key-node',
@@ -404,10 +388,7 @@ describe('Wave 2 Remediation Regression Tests', () => {
       },
     });
 
-    const rawMail = `Host: 198.51.100.88\nPort: 2222\nUser: ubuntu\n${pemKey}`;
-
-    // 1. Extract scrubs PEM private key from textarea & DOM
-    const { rerender } = render(
+    render(
       <AddHostModal
         open={true}
         locale="zh-CN"
@@ -417,34 +398,24 @@ describe('Wave 2 Remediation Regression Tests', () => {
       />,
     );
 
-    const textarea = screen.getByTestId('add-host-email-textarea') as HTMLTextAreaElement;
-    fireEvent.change(textarea, { target: { value: rawMail } });
-    fireEvent.click(screen.getByTestId('add-host-parse-btn'));
-    await screen.findByTestId('add-host-preview-card');
-    expect(textarea.value).not.toContain('BEGIN OPENSSH PRIVATE KEY');
-    expect(document.body.textContent).not.toContain('b3BlbnNzaC1rZXktdjE');
+    // No legacy regex parse tab exists
+    expect(screen.queryByTestId('add-host-tab-parse')).not.toBeInTheDocument();
 
-    // 2. Direct submit from parse tab infers authKind: 'ssh_private_key'
-    rerender(
-      <AddHostModal
-        open={false}
-        locale="zh-CN"
-        credentials={[]}
-        onOpenChange={vi.fn()}
-        onHostAdded={vi.fn()}
-      />,
-    );
-    rerender(
-      <AddHostModal
-        open={true}
-        locale="zh-CN"
-        credentials={[]}
-        onOpenChange={vi.fn()}
-        onHostAdded={vi.fn()}
-      />,
-    );
-    const freshTextarea = screen.getByTestId('add-host-email-textarea') as HTMLTextAreaElement;
-    fireEvent.change(freshTextarea, { target: { value: rawMail } });
+    fireEvent.change(screen.getByTestId('add-host-name-input'), { target: { value: 'SG-Key-Node' } });
+    fireEvent.change(screen.getByTestId('add-host-ip-input'), { target: { value: '198.51.100.88' } });
+    fireEvent.change(screen.getByTestId('add-host-port-input'), { target: { value: '2222' } });
+    fireEvent.change(screen.getByTestId('add-host-user-input'), { target: { value: 'ubuntu' } });
+
+    // Switch credential mode to SSH Private Key PEM (multiline textarea)
+    fireEvent.click(screen.getByTestId('add-host-cred-mode'));
+    const pemOpt = await screen.findByRole('option', { name: /私钥|Private Key/i });
+    fireEvent.pointerDown(pemOpt);
+    fireEvent.mouseDown(pemOpt);
+    fireEvent.pointerUp(pemOpt);
+    fireEvent.mouseUp(pemOpt);
+    fireEvent.click(pemOpt);
+
+    fireEvent.change(await screen.findByTestId('add-host-secret-input'), { target: { value: pemKey } });
     fireEvent.click(screen.getByTestId('add-host-submit-btn'));
 
     await waitFor(() => {
@@ -452,6 +423,7 @@ describe('Wave 2 Remediation Regression Tests', () => {
     });
     expect(createSpy.mock.calls[0][0].authKind).toBe('ssh_private_key');
     expect(createSpy.mock.calls[0][0].secret).toBe(pemKey);
+    expect((screen.getByTestId('add-host-secret-input') as HTMLInputElement).value).toBe('');
   });
 
   it('prevents CJK characters in monospace zones (AgentDrawerShell promptSeed & Chinese host names)', async () => {
@@ -1182,7 +1154,6 @@ describe('Wave 2 Remediation Regression Tests', () => {
       <HostOverviewTab
         host={highHost}
         locale="en-US"
-        refundTicketLocale="en-US"
         probing={false}
         onProbe={vi.fn()}
         onManageVault={vi.fn()}

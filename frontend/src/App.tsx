@@ -411,17 +411,6 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     [applyCommittedSettings, enqueueSettingsMutation],
   );
 
-  const handleToggleLocale = useCallback(() => {
-    userCommittedSettingsRef.current = true;
-    userDirtyPreviewRef.current = false;
-    return enqueueSettingsMutation(async () => {
-      const curLoc = resolveEffectiveLocale(savedSettingsRef.current.ui.locale);
-      const nextLoc = curLoc === 'zh-CN' ? 'en-US' : 'zh-CN';
-      const next = await I18nApi.setLocale(nextLoc);
-      applyCommittedSettings(next);
-    });
-  }, [applyCommittedSettings, enqueueSettingsMutation]);
-
   const handleToggleRail = useCallback(() => {
     const nextExp = !railExpandedRef.current;
     railExpandedRef.current = nextExp;
@@ -721,10 +710,11 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           breadcrumb={breadcrumb}
           effectiveMode={effectiveMode}
           locale={effectiveLocale}
+          locales={locales}
           railExpanded={railExpanded}
           onToggleRail={() => void handleToggleRail()}
           onToggleTheme={() => void handleToggleTheme()}
-          onToggleLocale={() => void handleToggleLocale()}
+          onSelectLocale={(code) => void handleSetLocale(code)}
           onRequestClose={() => void handleRequestClose()}
         />
 
@@ -733,7 +723,6 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
             expanded={railExpanded}
             activeRoute={activeRoute}
             agentDrawerOpen={agentOpen}
-            effectiveMode={effectiveMode}
             locale={effectiveLocale}
             hasAgentUnread={unreadCronCount > 0}
             hasUpdateNotice={Boolean(updaterStatus.updateAvailable && !updaterStatus.skipped)}
@@ -764,7 +753,6 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
             }}
             onOpenPalette={() => setPaletteOpen(true)}
             onToggleAgentDrawer={() => setAgentOpen((v) => !v)}
-            onToggleTheme={() => void handleToggleTheme()}
           />
 
           <div className="rh-main-col">
@@ -823,12 +811,14 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                     });
                     setActiveRoute('workflows');
                   }}
-                  onAskAgent={({ hostIds, prompt }) => {
+                  onAskAgent={({ hostIds, prompt, startNewChat, suppressSeedCard }) => {
                     setAgentSeed({
                       nonce: Date.now(),
                       hostIds,
                       contextRefs: [],
                       prompt,
+                      startNewChat,
+                      suppressSeedCard,
                     });
                     setAgentOpen(true);
                   }}
@@ -910,6 +900,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                 open={agentOpen}
                 settings={settings}
                 locale={effectiveLocale}
+                credentials={credentials}
                 focusedHostId={activeRoute === 'hosts' ? selectedHostId : ''}
                 contextSeed={agentSeed}
                 onClose={() => setAgentOpen(false)}

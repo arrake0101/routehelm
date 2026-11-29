@@ -175,16 +175,42 @@ describe('LogsApi.subscribe HTTP SSE multiplexing and rev split', () => {
     globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
 
     const healthyEvents: unknown[] = [];
+    const secretPrompts: unknown[] = [];
+    const sessionUpdates: unknown[] = [];
     const unsubBad = LogsApi.subscribe(() => {
       throw new Error('subscriber crash');
     });
     const unsubGood = LogsApi.subscribe((ev, data) => {
       if (ev === 'logs:entry') healthyEvents.push(data);
+      if (ev === 'agent:secret_prompt') secretPrompts.push(data);
+      if (ev === 'agent:session_updated') sessionUpdates.push(data);
     });
 
     const es = MockEventSource.instances[0];
     expect(() => es.emit('logs:entry', { message: 'still delivered' })).not.toThrow();
     expect(healthyEvents).toEqual([{ message: 'still delivered' }]);
+    expect(() =>
+      es.emit('agent:secret_prompt', {
+        requestId: 'req-sse-1',
+        sessionId: 'sess-1',
+        kind: 'host_create',
+        status: 'awaiting_secret_input',
+        vaultPrefix: 'vault://ssh/',
+      }),
+    ).not.toThrow();
+    expect(secretPrompts).toEqual([
+      {
+        requestId: 'req-sse-1',
+        sessionId: 'sess-1',
+        kind: 'host_create',
+        status: 'awaiting_secret_input',
+        vaultPrefix: 'vault://ssh/',
+      },
+    ]);
+    expect(() =>
+      es.emit('agent:session_updated', { sessionId: 'sess-1', title: 'Renamed Chat', source: 'agent' }),
+    ).not.toThrow();
+    expect(sessionUpdates).toEqual([{ sessionId: 'sess-1', title: 'Renamed Chat', source: 'agent' }]);
     unsubBad();
     unsubGood();
     delete (window as unknown as { __ROUTEHELM_HTTP_API__?: string }).__ROUTEHELM_HTTP_API__;

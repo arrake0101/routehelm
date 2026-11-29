@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"net/http"
 	"os"
@@ -106,8 +107,30 @@ func TestHostAddParseAndOverview(t *testing.T) {
 	if !addRes.Host.ZeroWrite || rig.sshSrv.MutatingCount("tokyo-mail-01") != 0 {
 		t.Fatalf("expected zero-write initial probe, mutating=%d", rig.sshSrv.MutatingCount("tokyo-mail-01"))
 	}
+	// AddHost returns immediately and runs zero-write probe asynchronously in background
+	probeDeadline := time.Now().Add(10 * time.Second)
+	var probedHost struct {
+		Status    string `json:"status"`
+		ProbeJSON string `json:"probeJson"`
+	}
+	for time.Now().Before(probeDeadline) {
+		rig.rpc("HostService.GetHost", map[string]string{"id": "tokyo-mail-01"}, &probedHost)
+		if probedHost.Status == "online" && probedHost.ProbeJSON != "" && probedHost.ProbeJSON != "{}" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if probedHost.Status != "online" {
+		t.Fatalf("expected async probe to mark tokyo-mail-01 online, got %+v", probedHost)
+	}
+	if err := json.Unmarshal([]byte(probedHost.ProbeJSON), &addRes.Probe); err != nil {
+		t.Fatalf("unmarshal async probeJson: %v", err)
+	}
 	if addRes.Probe.Fraud.Score != 16 || len(addRes.Probe.Unlock) != 6 {
 		t.Fatalf("unexpected probe fraud/unlock: %+v", addRes.Probe)
+	}
+	if rig.sshSrv.MutatingCount("tokyo-mail-01") != 0 {
+		t.Fatalf("expected zero-write async probe, mutating=%d", rig.sshSrv.MutatingCount("tokyo-mail-01"))
 	}
 	assertNoPlaintextInDir(t, rig.homeDir, []string{sshserver.DefaultTestPassword})
 
@@ -125,19 +148,34 @@ func TestHostAddParseAndOverview(t *testing.T) {
 		t.Fatalf("expected 409 duplicate_host, got status=%d err=%+v", stDup, errDup)
 	}
 
-	// T2-F07-06: Unreachable port saves host with offline/probeError cleanly
+	// T2-F07-06: Unreachable port saves host immediately and async probe marks it offline cleanly
 	var unreachRes struct {
 		Host struct {
 			ID      string `json:"id"`
 			CredRef string `json:"credRef"`
+			Status  string `json:"status"`
 		} `json:"host"`
-		ProbeError string `json:"probeError"`
 	}
 	rig.rpc("HostService.AddHost", map[string]any{
 		"id": "dead-host", "name": "Dead-Host", "host": "127.0.0.1", "port": 1, "username": "root", "secret": "DeadPass123",
 	}, &unreachRes)
-	if unreachRes.Host.CredRef == "" || unreachRes.ProbeError == "" {
-		t.Fatalf("expected persisted credRef and probeError on unreachable host: %+v", unreachRes)
+	if unreachRes.Host.CredRef == "" {
+		t.Fatalf("expected persisted credRef on unreachable host: %+v", unreachRes)
+	}
+	deadDeadline := time.Now().Add(10 * time.Second)
+	var deadHost struct {
+		Status    string `json:"status"`
+		ProbeJSON string `json:"probeJson"`
+	}
+	for time.Now().Before(deadDeadline) {
+		rig.rpc("HostService.GetHost", map[string]string{"id": "dead-host"}, &deadHost)
+		if deadHost.Status == "offline" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if deadHost.Status != "offline" {
+		t.Fatalf("expected async probe to mark dead-host offline, got %+v", deadHost)
 	}
 
 	// T1-F08-01 & T1-F08-02 & T2-F08-01: ProbeHost on jp-tokyo-01 -> stale snapshot preserved when banner drops
@@ -194,25 +232,20 @@ func TestHostAddParseAndOverview(t *testing.T) {
 		t.Fatalf("unexpected lxc-nat-05 HostFacts: %+v", lxcSnap.Facts)
 	}
 
-	// T2-F08-04: Mutated host must NOT claim ZeroWrite: true / Disk Writes: 0 bytes
+	// Mutating SFTP upload on bad-vps-04 clears ZeroWrite flag on host record
 	rig.addDefaultHost("bad-vps-04", "password", false)
-	// Trigger a mutating SFTP upload on bad-vps-04
 	rig.rpc("SFTPService.UploadBase64", map[string]string{
 		"hostId":     "bad-vps-04",
 		"remotePath": "/tmp/mutated.txt",
 		"base64Data": base64.StdEncoding.EncodeToString([]byte("mutated")),
 	}, nil)
-	var badRefund struct {
-		ZeroWrite bool   `json:"zeroWrite"`
-		PlainText string `json:"plainText"`
+	var badHost struct {
+		ZeroWrite   bool `json:"zeroWrite"`
+		MutatingOps int  `json:"mutatingOps"`
 	}
-	rig.rpc("HostService.BuildRefundEvidence", map[string]any{
-		"hostId":         "bad-vps-04",
-		"localeOverride": "en-US",
-		"reason":         "Check mutated flag",
-	}, &badRefund)
-	if badRefund.ZeroWrite || strings.Contains(badRefund.PlainText, "Disk Writes: 0 bytes") {
-		t.Fatalf("mutated host falsely claimed zero-write: %+v", badRefund)
+	rig.rpc("HostService.GetHost", map[string]string{"id": "bad-vps-04"}, &badHost)
+	if badHost.ZeroWrite || badHost.MutatingOps == 0 {
+		t.Fatalf("mutated host should not remain zeroWrite=true: %+v", badHost)
 	}
 
 	// End-of-test full-directory scan verifying zero plaintext SSH secrets persisted to SQLite/logs

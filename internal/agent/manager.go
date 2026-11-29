@@ -41,6 +41,7 @@ type Manager struct {
 	syncer         *ModelsDevSyncer
 	llm            *LLMClient
 	caps           *CapabilityRegistry
+	connectors     *ConnectorRuntime
 	skills         []SkillSOP
 
 	mu                  sync.Mutex
@@ -79,6 +80,14 @@ func (m *Manager) SetUpdaterPort(p UpdaterPort) {
 	m.mu.Unlock()
 }
 
+func (m *Manager) SetHostCreatorPort(p HostCreatorPort) {
+	m.mu.Lock()
+	if m.caps != nil {
+		m.caps.hostCreator = p
+	}
+	m.mu.Unlock()
+}
+
 func (m *Manager) SetWorkflowHITLCallback(cb WorkflowHITLCallback) {
 	m.mu.Lock()
 	m.workflowHITLCb = cb
@@ -96,6 +105,10 @@ func NewManager(
 	emitFn func(event string, data any),
 	logFn func(category, level, source, message string, meta map[string]any),
 ) *Manager {
+	connRt := NewConnectorRuntime()
+	caps := NewCapabilityRegistry(st, v, cfg, sshPort, listLogs, emitFn)
+	caps.homeDir = homeDir
+	caps.connectors = connRt
 	m := &Manager{
 		homeDir:    homeDir,
 		store:      st,
@@ -107,10 +120,12 @@ func NewManager(
 		logFn:      logFn,
 		syncer:     NewModelsDevSyncer(homeDir),
 		llm:        NewLLMClient(v),
-		caps:       NewCapabilityRegistry(st, v, cfg, sshPort, listLogs, emitFn),
-		skills:     LoadSkillsReadOnly(),
+		caps:       caps,
+		connectors: connRt,
+		skills:     LoadSkillsWithUserDir(homeDir),
 		activeRuns: make(map[string]*activeRun),
 	}
+	m.caps.renameSessionFn = m.renameSessionWithSource
 	return m
 }
 
@@ -180,7 +195,9 @@ func (m *Manager) logEvent(level, source, msg string, meta map[string]any) {
 }
 
 func (m *Manager) ProbeMagpie(ctx context.Context) MagpieStatus {
-	st := ProbeMagpie(ctx, m.cfg.Get())
+	st := probeMagpieWithVault(ctx, m.cfg.Get(), m.vault)
+	st.Error = m.scrubText(st.Error)
+	m.llm.UpdateDetectedMagpie(st)
 	m.emit("agent:providers", map[string]any{"magpie": st})
 	return st
 }
@@ -208,8 +225,23 @@ func (m *Manager) ListCapabilities() []CapabilityMeta {
 	return m.caps.ListCapabilities(m.cfg.Get())
 }
 
+func (m *Manager) ValidateConnectorNetworkPolicy(baseURL string, allowedHosts []string) error {
+	if m == nil || m.connectors == nil {
+		return NewConnectorRuntime().ValidateConnectorNetworkPolicy(baseURL, allowedHosts)
+	}
+	return m.connectors.ValidateConnectorNetworkPolicy(baseURL, allowedHosts)
+}
+
+func (m *Manager) reloadSkills() []SkillSOP {
+	loaded := LoadSkillsWithUserDir(m.homeDir)
+	m.mu.Lock()
+	m.skills = loaded
+	m.mu.Unlock()
+	return loaded
+}
+
 func (m *Manager) ListSkills() []SkillSOP {
-	return append([]SkillSOP(nil), m.skills...)
+	return append([]SkillSOP(nil), m.reloadSkills()...)
 }
 
 func (m *Manager) ActiveRunsCount() int {
@@ -242,6 +274,709 @@ func (m *Manager) ListPendingHITL(ctx context.Context) ([]HITLState, error) {
 		out = append(out, hitlRecordToState(r))
 	}
 	return out, nil
+}
+
+func (m *Manager) ListPendingSecretPrompts(ctx context.Context) ([]SecretPromptState, error) {
+	rows, err := m.store.ListPendingSecretPrompts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SecretPromptState, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, secretPromptRecordToState(r))
+	}
+	return out, nil
+}
+
+func (m *Manager) ResolveSecretInput(
+	ctx context.Context,
+	sessionID, requestID string,
+	payload ResolveSecretInputPayload,
+) (SecretPromptState, error) {
+	// Zero-trust defense in depth: always wipe in-memory secret copies before returning.
+	defer func() {
+		payload.Secret = ""
+		payload.Passphrase = ""
+	}()
+
+	reqID := strings.TrimSpace(requestID)
+	if reqID == "" {
+		return SecretPromptState{}, fmt.Errorf("%w: requestId is required", ErrInvalidInput)
+	}
+	rec, err := m.store.GetSecretPrompt(ctx, reqID)
+	if err != nil {
+		return SecretPromptState{}, fmt.Errorf("%w: %s", ErrSecretPromptNotFound, reqID)
+	}
+	if sid := strings.TrimSpace(sessionID); sid != "" && rec.SessionID != "" && sid != rec.SessionID {
+		return SecretPromptState{}, fmt.Errorf("%w: %s", ErrSecretPromptNotFound, reqID)
+	}
+	if rec.Status == "completed" || rec.Status == "cancelled" {
+		return secretPromptRecordToState(rec), nil
+	}
+
+	action := strings.ToLower(strings.TrimSpace(payload.Action))
+	if action == "" {
+		action = "submit"
+	}
+
+	if action == "cancel" {
+		resObj := map[string]any{
+			"status":    "cancelled",
+			"requestId": rec.ID,
+			"kind":      rec.Kind,
+		}
+		resJSON, _ := json.Marshal(resObj)
+		rec, err = m.store.ResolveSecretPrompt(ctx, m.vault, rec.ID, "cancelled", string(resJSON))
+		if err != nil {
+			return SecretPromptState{}, err
+		}
+		if rec.RunID != "" {
+			_ = m.store.UpdateAgentRunStatus(ctx, m.vault, rec.RunID, "cancelled", "")
+		}
+		st := secretPromptRecordToState(rec)
+		m.emit("agent:secret_prompt", st)
+		m.updateSecretPromptPartInSession(ctx, rec.SessionID, st)
+		m.startPostSecretContinuation(rec, st, resObj)
+		return st, nil
+	}
+	if action != "submit" {
+		return SecretPromptState{}, fmt.Errorf("%w: unsupported action %q", ErrInvalidInput, payload.Action)
+	}
+
+	var storedPayload struct {
+		HostDraft      *SecretPromptHostDraft      `json:"hostDraft,omitempty"`
+		ConnectorDraft *SecretPromptConnectorDraft `json:"connectorDraft,omitempty"`
+	}
+	_ = json.Unmarshal([]byte(rec.PayloadJSON), &storedPayload)
+
+	credMode := strings.ToLower(strings.TrimSpace(payload.CredMode))
+	existingRef := strings.TrimSpace(payload.ExistingRef)
+	secretVal := payload.Secret
+	passphraseVal := strings.TrimSpace(payload.Passphrase)
+	useExisting := credMode == "existing" || (existingRef != "" && strings.TrimSpace(secretVal) == "")
+
+	var resObj map[string]any
+	switch rec.Kind {
+	case "host_create":
+		draft := SecretPromptHostDraft{
+			Port:        22,
+			Username:    "root",
+			Role:        "general",
+			NetworkMode: "public_ip",
+		}
+		if storedPayload.HostDraft != nil {
+			draft = *storedPayload.HostDraft
+		}
+		if payload.HostDraft != nil {
+			d := payload.HostDraft
+			if strings.TrimSpace(d.Name) != "" {
+				draft.Name = strings.TrimSpace(d.Name)
+			}
+			if strings.TrimSpace(d.Host) != "" {
+				draft.Host = strings.TrimSpace(d.Host)
+			}
+			if d.Port > 0 {
+				draft.Port = d.Port
+			}
+			if strings.TrimSpace(d.Username) != "" {
+				draft.Username = strings.TrimSpace(d.Username)
+			}
+			if strings.TrimSpace(d.Role) != "" {
+				draft.Role = strings.TrimSpace(d.Role)
+			}
+			if d.Tags != nil {
+				draft.Tags = append([]string(nil), d.Tags...)
+			}
+			if strings.TrimSpace(d.Provider) != "" {
+				draft.Provider = strings.TrimSpace(d.Provider)
+			}
+			if strings.TrimSpace(d.Region) != "" {
+				draft.Region = strings.TrimSpace(d.Region)
+			}
+			if strings.TrimSpace(d.ExpireDate) != "" {
+				draft.ExpireDate = strings.TrimSpace(d.ExpireDate)
+			}
+			if d.MonthlyBwGB > 0 {
+				draft.MonthlyBwGB = d.MonthlyBwGB
+			}
+			if strings.TrimSpace(d.NetworkMode) != "" {
+				draft.NetworkMode = strings.TrimSpace(d.NetworkMode)
+			}
+			if strings.TrimSpace(d.PortRange) != "" {
+				draft.PortRange = strings.TrimSpace(d.PortRange)
+			}
+			if strings.TrimSpace(d.InternalIP) != "" {
+				draft.InternalIP = strings.TrimSpace(d.InternalIP)
+			}
+			if d.Notes != "" {
+				draft.Notes = d.Notes
+			}
+		}
+		if !useExisting && strings.TrimSpace(secretVal) == "" {
+			return SecretPromptState{}, fmt.Errorf("%w: credential secret or existingRef is required", ErrInvalidInput)
+		}
+		createIn := CreateHostInput{
+			Name:        draft.Name,
+			Host:        draft.Host,
+			Port:        draft.Port,
+			Username:    draft.Username,
+			Role:        draft.Role,
+			Tags:        draft.Tags,
+			Provider:    draft.Provider,
+			Region:      draft.Region,
+			ExpireDate:  draft.ExpireDate,
+			MonthlyBwGB: draft.MonthlyBwGB,
+			NetworkMode: draft.NetworkMode,
+			PortRange:   draft.PortRange,
+			InternalIP:  draft.InternalIP,
+			Notes:       draft.Notes,
+			SkipProbe:   false, // HostService.AddHost returns immediately and runs probe asynchronously!
+		}
+		if useExisting {
+			createIn.CredRef = existingRef
+		} else {
+			createIn.Secret = secretVal
+			createIn.Passphrase = passphraseVal
+			if credMode == "ssh_private_key" || strings.Contains(secretVal, "-----BEGIN ") {
+				createIn.AuthKind = vault.KindSSHPrivateKey
+			} else {
+				createIn.AuthKind = vault.KindSSHPassword
+			}
+		}
+		created, cerr := m.caps.createHostDirect(ctx, createIn)
+		createIn.Secret = ""
+		createIn.Passphrase = ""
+		if cerr != nil {
+			return SecretPromptState{}, errors.New(m.scrubText(cerr.Error()))
+		}
+		resObj = map[string]any{
+			"status":      "created",
+			"hostId":      created.HostID,
+			"name":        created.Name,
+			"host":        created.Host,
+			"port":        created.Port,
+			"username":    created.Username,
+			"credRef":     created.CredRef,
+			"vaultRef":    created.CredRef,
+			"vaultStored": true,
+		}
+
+	case "host_credential_update":
+		if storedPayload.HostDraft == nil || strings.TrimSpace(storedPayload.HostDraft.HostID) == "" {
+			return SecretPromptState{}, fmt.Errorf("%w: missing target hostId on secret prompt", ErrInvalidInput)
+		}
+		if !useExisting && strings.TrimSpace(secretVal) == "" {
+			return SecretPromptState{}, fmt.Errorf("%w: new credential secret or existingRef is required", ErrInvalidInput)
+		}
+		updateIn := UpdateHostPortInput{
+			ID: storedPayload.HostDraft.HostID,
+		}
+		if useExisting {
+			updateIn.CredMode = "existing"
+			updateIn.CredRef = existingRef
+		} else {
+			if credMode == "ssh_private_key" || strings.Contains(secretVal, "-----BEGIN ") {
+				updateIn.CredMode = "ssh_private_key"
+			} else {
+				updateIn.CredMode = "ssh_password"
+			}
+			updateIn.Secret = secretVal
+			updateIn.Passphrase = passphraseVal
+		}
+		updated, uerr := m.caps.updateHostDirect(ctx, updateIn)
+		updateIn.Secret = ""
+		updateIn.Passphrase = ""
+		if uerr != nil {
+			return SecretPromptState{}, errors.New(m.scrubText(uerr.Error()))
+		}
+		resObj = map[string]any{
+			"status":      "updated",
+			"hostId":      updated.HostID,
+			"name":        updated.Name,
+			"credRef":     updated.CredRef,
+			"vaultRef":    updated.CredRef,
+			"vaultStored": true,
+		}
+
+	case "connector_secret":
+		if storedPayload.ConnectorDraft == nil || strings.TrimSpace(storedPayload.ConnectorDraft.ConnectorID) == "" {
+			return SecretPromptState{}, fmt.Errorf("%w: missing connector draft on secret prompt", ErrInvalidInput)
+		}
+		draft := *storedPayload.ConnectorDraft
+		var vaultRef string
+		if useExisting {
+			if existingRef == "" || !strings.HasPrefix(existingRef, "vault://connector/") {
+				return SecretPromptState{}, fmt.Errorf("%w: existingRef must be a valid vault://connector/<id> handle", ErrInvalidInput)
+			}
+			if _, _, rerr := m.vault.Resolve(ctx, existingRef); rerr != nil {
+				return SecretPromptState{}, fmt.Errorf("invalid vault ref %s: %w", existingRef, rerr)
+			}
+			vaultRef = existingRef
+		} else {
+			if strings.TrimSpace(secretVal) == "" {
+				return SecretPromptState{}, fmt.Errorf("%w: connector API key / secret is required", ErrInvalidInput)
+			}
+			targetRef := "vault://connector/" + strings.ToLower(strings.TrimSpace(draft.ConnectorID))
+			label := strings.TrimSpace(payload.Label)
+			if label == "" {
+				label = draft.Name + " API Key"
+			}
+			meta, serr := m.vault.StoreWithRef(ctx, targetRef, label, vault.KindConnectorSecret, "", vault.SecretPayload{
+				Secret: secretVal,
+			})
+			secretVal = ""
+			passphraseVal = ""
+			if serr != nil {
+				return SecretPromptState{}, errors.New(m.scrubText(serr.Error()))
+			}
+			vaultRef = meta.Ref
+			m.emit("vault:updated", map[string]string{"credRef": vaultRef, "connectorId": draft.ConnectorID})
+		}
+		nextSettings, savedConn, _, uerr := m.cfg.UpsertConnectorWithRev(config.ConnectorConfig{
+			ID:              draft.ConnectorID,
+			Name:            draft.Name,
+			BaseURL:         draft.BaseURL,
+			AllowedHosts:    draft.AllowedHosts,
+			AuthType:        draft.AuthType,
+			AuthDescription: draft.AuthDescription,
+			DefaultHeaders:  draft.DefaultHeaders,
+			SecretRef:       vaultRef,
+			SecretPaths:     draft.SecretPaths,
+			Enabled:         true,
+			Notes:           draft.Notes,
+		})
+		if uerr != nil {
+			return SecretPromptState{}, errors.New(m.scrubText(uerr.Error()))
+		}
+		m.emit("settings:updated", nextSettings)
+		resObj = map[string]any{
+			"status":       "registered",
+			"connectorId":  savedConn.ID,
+			"name":         savedConn.Name,
+			"baseUrl":      savedConn.BaseURL,
+			"allowedHosts": savedConn.AllowedHosts,
+			"secretRef":    savedConn.SecretRef,
+			"vaultRef":     savedConn.SecretRef,
+			"vaultStored":  true,
+		}
+
+	default:
+		// Generic Vault secret capture: api_key | ssh_password | ssh_private_key | proxy_secret | generic_secret
+		label := strings.TrimSpace(payload.Label)
+		if label == "" {
+			label = rec.Label
+		}
+		var vaultRef string
+		if useExisting {
+			if existingRef == "" {
+				return SecretPromptState{}, fmt.Errorf("%w: existingRef is required", ErrInvalidInput)
+			}
+			if _, _, rerr := m.vault.Resolve(ctx, existingRef); rerr != nil {
+				return SecretPromptState{}, fmt.Errorf("invalid vault ref %s: %w", existingRef, rerr)
+			}
+			vaultRef = existingRef
+		} else {
+			if strings.TrimSpace(secretVal) == "" {
+				return SecretPromptState{}, fmt.Errorf("%w: secret value is required", ErrInvalidInput)
+			}
+			scope, kind := vaultScopeAndKindForPrompt(rec.Kind, credMode, secretVal)
+			meta, serr := m.vault.Store(ctx, scope, label, kind, vault.SecretPayload{
+				Secret:     secretVal,
+				Passphrase: passphraseVal,
+			})
+			if serr != nil {
+				return SecretPromptState{}, errors.New(m.scrubText(serr.Error()))
+			}
+			vaultRef = meta.Ref
+			m.emit("vault:updated", map[string]string{"credRef": vaultRef})
+		}
+		resObj = map[string]any{
+			"status":      "stored",
+			"vaultRef":    vaultRef,
+			"kind":        rec.Kind,
+			"label":       label,
+			"vaultStored": true,
+		}
+	}
+
+	secretVal = ""
+	passphraseVal = ""
+	resJSON, _ := json.Marshal(m.scrubAny(resObj))
+	rec, err = m.store.ResolveSecretPrompt(ctx, m.vault, rec.ID, "completed", string(resJSON))
+	if err != nil {
+		return SecretPromptState{}, err
+	}
+	if rec.RunID != "" {
+		_ = m.store.UpdateAgentRunStatus(ctx, m.vault, rec.RunID, "completed", "")
+	}
+	st := secretPromptRecordToState(rec)
+	m.emit("agent:secret_prompt", st)
+	m.updateSecretPromptPartInSession(ctx, rec.SessionID, st)
+	m.startPostSecretContinuation(rec, st, resObj)
+	return st, nil
+}
+
+func vaultScopeAndKindForPrompt(promptKind, credMode, secretVal string) (string, string) {
+	switch strings.ToLower(strings.TrimSpace(promptKind)) {
+	case "api_key":
+		return vault.ScopeAPI, vault.KindAPIKey
+	case "ssh_password":
+		if strings.EqualFold(credMode, "ssh_private_key") || strings.Contains(secretVal, "-----BEGIN ") {
+			return vault.ScopeSSH, vault.KindSSHPrivateKey
+		}
+		return vault.ScopeSSH, vault.KindSSHPassword
+	case "ssh_private_key":
+		return vault.ScopeSSH, vault.KindSSHPrivateKey
+	case "proxy_secret":
+		return vault.ScopeProxy, vault.KindProxySecret
+	default:
+		return vault.ScopeSecret, vault.KindGenericSecret
+	}
+}
+
+func secretPromptRecordToState(r store.AgentSecretPromptRecord) SecretPromptState {
+	st := SecretPromptState{
+		RequestID:     r.ID,
+		RunID:         r.RunID,
+		SessionID:     r.SessionID,
+		ToolCallID:    r.ToolCallID,
+		ToolName:      r.ToolName,
+		Kind:          r.Kind,
+		Status:        r.Status,
+		Label:         r.Label,
+		Description:   r.Description,
+		VaultPrefix:   r.VaultPrefix,
+		AllowExisting: r.AllowExisting,
+	}
+	var rawPayload struct {
+		HostDraft      *SecretPromptHostDraft      `json:"hostDraft,omitempty"`
+		ConnectorDraft *SecretPromptConnectorDraft `json:"connectorDraft,omitempty"`
+	}
+	if json.Unmarshal([]byte(r.PayloadJSON), &rawPayload) == nil {
+		if rawPayload.HostDraft != nil {
+			st.HostDraft = rawPayload.HostDraft
+		}
+		if rawPayload.ConnectorDraft != nil {
+			st.ConnectorDraft = rawPayload.ConnectorDraft
+		}
+	}
+	var rawResult map[string]any
+	if json.Unmarshal([]byte(r.ResultJSON), &rawResult) == nil && rawResult != nil {
+		if v, ok := rawResult["vaultRef"].(string); ok && v != "" {
+			st.VaultRef = v
+		} else if v, ok := rawResult["credRef"].(string); ok && v != "" {
+			st.VaultRef = v
+		}
+		if v, ok := rawResult["hostId"].(string); ok && v != "" {
+			st.HostID = v
+		}
+		if v, ok := rawResult["error"].(string); ok && v != "" {
+			st.Error = v
+		}
+	}
+	return st
+}
+
+func (m *Manager) updateSecretPromptPartInSession(ctx context.Context, sessionID string, st SecretPromptState) {
+	if strings.TrimSpace(sessionID) == "" || m.store == nil {
+		return
+	}
+	msgs, err := m.store.ListChatMessages(ctx, sessionID, true)
+	if err != nil {
+		return
+	}
+	for i := len(msgs) - 1; i >= 0; i-- {
+		msg := msgs[i]
+		var parts []UIMessagePart
+		if err := json.Unmarshal([]byte(msg.PartsJSON), &parts); err != nil {
+			continue
+		}
+		updated := false
+		for j := range parts {
+			if parts[j].Type == "secret-input-request" && parts[j].SecretPrompt != nil && parts[j].SecretPrompt.RequestID == st.RequestID {
+				cp := st
+				parts[j].SecretPrompt = &cp
+				updated = true
+			}
+		}
+		if updated {
+			b, _ := json.Marshal(m.scrubAny(parts))
+			msg.PartsJSON = string(b)
+			_ = m.store.UpdateChatMessage(ctx, m.vault, msg)
+			return
+		}
+	}
+}
+
+func (m *Manager) startPostSecretContinuation(rec store.AgentSecretPromptRecord, st SecretPromptState, outcomeObj map[string]any) {
+	if strings.TrimSpace(rec.SessionID) == "" || strings.TrimSpace(rec.RunID) == "" {
+		return
+	}
+	contID := "cont_sec_" + uuid.NewString()[:12]
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	timeout := m.continuationTimeout
+	if timeout <= 0 {
+		timeout = 20 * time.Second
+	}
+	runCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	ar := &activeRun{
+		id:             contID,
+		sessionID:      rec.SessionID,
+		isContinuation: true,
+		cancel:         cancel,
+		done:           make(chan struct{}),
+	}
+	m.activeRuns[contID] = ar
+	m.mu.Unlock()
+
+	go m.executePostSecretContinuation(runCtx, ar, rec, st, outcomeObj)
+}
+
+func (m *Manager) executePostSecretContinuation(
+	ctx context.Context,
+	ar *activeRun,
+	rec store.AgentSecretPromptRecord,
+	st SecretPromptState,
+	outcomeObj map[string]any,
+) {
+	defer func() {
+		ar.cancel()
+		m.mu.Lock()
+		delete(m.activeRuns, ar.id)
+		m.mu.Unlock()
+		close(ar.done)
+	}()
+
+	start := time.Now()
+	if m.isClosed() {
+		return
+	}
+
+	cfg := m.cfg.Get()
+	sessionID := rec.SessionID
+	var providerID, modelID string
+	var lastUserPrompt string
+	if sess, err := m.store.GetChatSession(ctx, sessionID); err == nil {
+		providerID = sess.ProviderID
+		modelID = sess.ModelID
+	}
+	if msgs, err := m.store.ListChatMessages(ctx, sessionID, false); err == nil {
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if msgs[i].Role == "user" && strings.TrimSpace(msgs[i].PlainText) != "" {
+				lastUserPrompt = msgs[i].PlainText
+				break
+			}
+		}
+	}
+
+	replyLocale := "en-US"
+	if m.i18nEng != nil {
+		replyLocale = m.i18nEng.ResolveAgentReplyLocale(cfg.Agent.ReplyLanguage, cfg.UI.Locale, lastUserPrompt)
+	}
+
+	assistantMsg, err := m.store.AppendChatMessage(ctx, m.vault, store.ChatMessageRecord{
+		SessionID:  sessionID,
+		Role:       "assistant",
+		PartsJSON:  "[]",
+		PlainText:  "",
+		ProviderID: providerID,
+		ModelID:    modelID,
+	})
+	if err != nil {
+		return
+	}
+
+	m.emit("agent:stream", StreamEvent{
+		SessionID: sessionID,
+		RunID:     ar.id,
+		MessageID: assistantMsg.ID,
+		EventType: "start",
+	})
+
+	llmMsgs := m.buildLLMMessages(ctx, sessionID, replyLocale, nil)
+	toolCallID := strings.TrimSpace(rec.ToolCallID)
+	if toolCallID == "" {
+		toolCallID = "sec_" + st.RequestID
+	}
+	toolName := strings.TrimSpace(rec.ToolName)
+	if toolName == "" {
+		switch rec.Kind {
+		case "host_create":
+			toolName = "vps_create_host"
+		case "host_credential_update":
+			toolName = "vps_rotate_credential"
+		case "connector_secret":
+			toolName = "connector_register"
+		default:
+			toolName = "vault_request_secret"
+		}
+	}
+	toolArgs := m.scrubText(strings.TrimSpace(rec.PayloadJSON))
+	if toolArgs == "" {
+		toolArgs = "{}"
+	}
+	outcomeBytes, _ := json.Marshal(m.scrubAny(outcomeObj))
+
+	llmMsgs = append(llmMsgs,
+		LLMMessage{
+			Role: "assistant",
+			ToolCalls: []LLMToolCall{{
+				ID:        toolCallID,
+				Name:      toolName,
+				Arguments: toolArgs,
+			}},
+		},
+		LLMMessage{
+			Role:       "tool",
+			ToolCallID: toolCallID,
+			Content:    m.scrubText(string(outcomeBytes)),
+		},
+	)
+
+	var textAccum strings.Builder
+	var parts []UIMessagePart
+	var textPartIdx = -1
+	finalProvider, finalModel := providerID, modelID
+
+	turnRes, llmErr := m.llm.StreamWithFailover(
+		ctx,
+		cfg,
+		providerID,
+		modelID,
+		"chat",
+		llmMsgs,
+		nil,
+		func(kind, delta string) {
+			if kind != "text" || delta == "" {
+				return
+			}
+			cleanDelta := m.scrubText(delta)
+			textAccum.WriteString(cleanDelta)
+			if textPartIdx < 0 {
+				parts = append(parts, UIMessagePart{Type: "text", Text: cleanDelta})
+				textPartIdx = len(parts) - 1
+			} else {
+				parts[textPartIdx].Text += cleanDelta
+			}
+			m.emit("agent:stream", StreamEvent{
+				SessionID: sessionID,
+				RunID:     ar.id,
+				MessageID: assistantMsg.ID,
+				EventType: "part",
+				Part:      &UIMessagePart{Type: "text", Text: cleanDelta},
+			})
+		},
+		nil,
+	)
+	if turnRes.ProviderID != "" {
+		finalProvider = turnRes.ProviderID
+		finalModel = turnRes.ModelID
+	}
+
+	if m.isClosed() {
+		if strings.TrimSpace(textAccum.String()) == "" {
+			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = m.store.DeleteChatMessage(cleanCtx, assistantMsg.ID)
+			cleanCancel()
+		}
+		return
+	}
+
+	if errors.Is(ctx.Err(), context.Canceled) {
+		persistCtx, persistCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer persistCancel()
+		if strings.TrimSpace(textAccum.String()) == "" {
+			_ = m.store.DeleteChatMessage(persistCtx, assistantMsg.ID)
+		} else {
+			b, _ := json.Marshal(m.scrubAny(parts))
+			assistantMsg.PartsJSON = string(b)
+			assistantMsg.PlainText = m.scrubText(textAccum.String())
+			assistantMsg.ProviderID = finalProvider
+			assistantMsg.ModelID = finalModel
+			assistantMsg.LatencyMs = time.Since(start).Milliseconds()
+			_ = m.store.UpdateChatMessage(persistCtx, m.vault, assistantMsg)
+		}
+		m.emit("agent:stream", StreamEvent{
+			SessionID:  sessionID,
+			RunID:      ar.id,
+			MessageID:  assistantMsg.ID,
+			EventType:  "aborted",
+			ProviderID: finalProvider,
+			ModelID:    finalModel,
+			LatencyMs:  time.Since(start).Milliseconds(),
+		})
+		return
+	}
+
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || llmErr != nil || strings.TrimSpace(textAccum.String()) == "" {
+		fallback := m.buildPostSecretFallbackSummary(replyLocale, st)
+		textAccum.Reset()
+		textAccum.WriteString(fallback)
+		parts = []UIMessagePart{{Type: "text", Text: fallback}}
+		m.emit("agent:stream", StreamEvent{
+			SessionID: sessionID,
+			RunID:     ar.id,
+			MessageID: assistantMsg.ID,
+			EventType: "part",
+			Part:      &UIMessagePart{Type: "text", Text: fallback},
+		})
+	}
+
+	persistCtx, persistCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer persistCancel()
+	b, _ := json.Marshal(m.scrubAny(parts))
+	assistantMsg.PartsJSON = string(b)
+	assistantMsg.PlainText = m.scrubText(textAccum.String())
+	assistantMsg.ProviderID = finalProvider
+	assistantMsg.ModelID = finalModel
+	assistantMsg.LatencyMs = time.Since(start).Milliseconds()
+	_ = m.store.UpdateChatMessage(persistCtx, m.vault, assistantMsg)
+
+	m.emit("agent:stream", StreamEvent{
+		SessionID:  sessionID,
+		RunID:      ar.id,
+		MessageID:  assistantMsg.ID,
+		EventType:  "finish",
+		ProviderID: finalProvider,
+		ModelID:    finalModel,
+		LatencyMs:  assistantMsg.LatencyMs,
+	})
+}
+
+func (m *Manager) buildPostSecretFallbackSummary(replyLocale string, st SecretPromptState) string {
+	isZh := strings.HasPrefix(strings.ToLower(strings.TrimSpace(replyLocale)), "zh")
+	if st.Status == "cancelled" {
+		if isZh {
+			return "已取消本地凭据录入，未写入任何敏感信息。"
+		}
+		return "Credential input was cancelled; no secrets were stored."
+	}
+	switch st.Kind {
+	case "host_create":
+		if isZh {
+			return fmt.Sprintf("主机已创建，凭据已本地加密存入凭据保险箱（%s）。", st.VaultRef)
+		}
+		return fmt.Sprintf("Host created and credential encrypted into Vault (%s).", st.VaultRef)
+	case "host_credential_update":
+		if isZh {
+			return fmt.Sprintf("主机 SSH 凭据已更新并加密存入凭据保险箱（%s）。", st.VaultRef)
+		}
+		return fmt.Sprintf("Host SSH credential rotated and stored in Vault (%s).", st.VaultRef)
+	case "connector_secret":
+		if isZh {
+			return fmt.Sprintf("外部 API 连接器已注册并绑定本地保险箱密钥（%s）。", st.VaultRef)
+		}
+		return fmt.Sprintf("External API connector registered and bound to Vault (%s).", st.VaultRef)
+	default:
+		if isZh {
+			return fmt.Sprintf("敏感凭据已本地加密存入凭据保险箱（%s）。", st.VaultRef)
+		}
+		return fmt.Sprintf("Secret encrypted into Vault (%s).", st.VaultRef)
+	}
 }
 
 // --- Sessions ---
@@ -306,9 +1041,72 @@ func (m *Manager) GetSession(ctx context.Context, sessionID string) (SessionDeta
 	}, nil
 }
 
+const maxSessionTitleRunes = 80
+
+func sanitizeSessionTitle(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			b.WriteByte(' ')
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	clean := strings.Join(strings.Fields(b.String()), " ")
+	runes := []rune(clean)
+	if len(runes) > maxSessionTitleRunes {
+		clean = strings.TrimSpace(string(runes[:maxSessionTitleRunes]))
+	}
+	return clean
+}
+
+func (m *Manager) RenameSession(ctx context.Context, sessionID, title string) (SessionDTO, error) {
+	return m.renameSessionWithSource(ctx, sessionID, title, "user")
+}
+
+func (m *Manager) renameSessionWithSource(ctx context.Context, sessionID, title, source string) (SessionDTO, error) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return SessionDTO{}, fmt.Errorf("%w: sessionId cannot be empty", ErrInvalidInput)
+	}
+	cleanTitle := sanitizeSessionTitle(m.scrubText(title))
+	if cleanTitle == "" {
+		return SessionDTO{}, fmt.Errorf("%w: session title cannot be empty", ErrInvalidInput)
+	}
+	if source != "agent" {
+		source = "user"
+	}
+	rec, err := m.store.UpdateChatSessionMeta(ctx, m.vault, sid, store.UpdateChatSessionMetaInput{
+		Title: &cleanTitle,
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrSessionNotFound) {
+			return SessionDTO{}, fmt.Errorf("%w: %s", ErrSessionNotFound, sid)
+		}
+		return SessionDTO{}, err
+	}
+	dto := sessionRecordToDTO(rec)
+	m.emit("agent:session_updated", SessionUpdatedEvent{
+		SessionID: dto.ID,
+		Title:     dto.Title,
+		UpdatedAt: dto.UpdatedAt,
+		Source:    source,
+	})
+	m.emit("agent:session", map[string]any{"action": "updated", "session": dto})
+	return dto, nil
+}
+
 func (m *Manager) UpdateSession(ctx context.Context, in UpdateSessionInput) (SessionDTO, error) {
+	var sanitizedTitle *string
+	if in.Title != nil {
+		clean := sanitizeSessionTitle(m.scrubText(*in.Title))
+		if clean != "" {
+			sanitizedTitle = &clean
+		}
+	}
 	rec, err := m.store.UpdateChatSessionMeta(ctx, m.vault, in.SessionID, store.UpdateChatSessionMetaInput{
-		Title:    in.Title,
+		Title:    sanitizedTitle,
 		Pinned:   in.Pinned,
 		Archived: in.Archived,
 		Unread:   in.Unread,
@@ -320,6 +1118,14 @@ func (m *Manager) UpdateSession(ctx context.Context, in UpdateSessionInput) (Ses
 		return SessionDTO{}, err
 	}
 	dto := sessionRecordToDTO(rec)
+	if sanitizedTitle != nil {
+		m.emit("agent:session_updated", SessionUpdatedEvent{
+			SessionID: dto.ID,
+			Title:     dto.Title,
+			UpdatedAt: dto.UpdatedAt,
+			Source:    "user",
+		})
+	}
 	m.emit("agent:session", map[string]any{"action": "updated", "session": dto})
 	return dto, nil
 }
@@ -471,11 +1277,12 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (SendMes
 	}
 
 	cleanPrompt := m.scrubText(prompt)
+	persistPrompt := redactRawHostText(m.vault, cleanPrompt)
 	cleanRefs := m.scrubContextRefs(in.ContextRefs)
 
 	sessionID := strings.TrimSpace(in.SessionID)
 	if sessionID == "" {
-		title := truncateRunes(cleanPrompt, 42)
+		title := truncateRunes(persistPrompt, 42)
 		sess, err := m.CreateSession(ctx, CreateSessionInput{
 			Title:      title,
 			Category:   category,
@@ -523,7 +1330,7 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (SendMes
 	}
 
 	if retryAssistant == nil {
-		userParts := []UIMessagePart{{Type: "text", Text: cleanPrompt}}
+		userParts := []UIMessagePart{{Type: "text", Text: persistPrompt}}
 		userPartsJSON, _ := json.Marshal(m.scrubAny(userParts))
 		refsJSON, _ := json.Marshal(cleanRefs)
 
@@ -531,7 +1338,7 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (SendMes
 			SessionID:       sessionID,
 			Role:            "user",
 			PartsJSON:       string(userPartsJSON),
-			PlainText:       cleanPrompt,
+			PlainText:       persistPrompt,
 			ContextRefsJSON: string(refsJSON),
 			ProviderID:      in.ProviderID,
 			ModelID:         in.ModelID,
@@ -567,7 +1374,7 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (SendMes
 	cleanInput := in
 	cleanInput.Prompt = cleanPrompt
 	cleanInput.ContextRefs = cleanRefs
-	go m.executeRun(runCtx, ar, sessionID, hostIDs, cleanInput, retryAssistant)
+	go m.executeRun(runCtx, ar, sessionID, userMsgID, hostIDs, cleanInput, retryAssistant)
 
 	return SendMessageAck{
 		SessionID: sessionID,
@@ -603,7 +1410,7 @@ func (m *Manager) StopRun(runID string) error {
 	return nil
 }
 
-func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID string, hostIDs []string, in SendMessageInput, existingAssistant *store.ChatMessageRecord) {
+func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID, userMsgID string, hostIDs []string, in SendMessageInput, existingAssistant *store.ChatMessageRecord) {
 	defer func() {
 		m.mu.Lock()
 		delete(m.activeRuns, ar.id)
@@ -650,6 +1457,16 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID strin
 	})
 
 	llmMsgs := m.buildLLMMessages(ctx, sessionID, replyLocale, in.ContextRefs)
+	if in.Prompt != "" && len(llmMsgs) > 0 && llmMsgs[len(llmMsgs)-1].Role == "user" && !strings.Contains(llmMsgs[len(llmMsgs)-1].Content, in.Prompt) {
+		// Preserve current-turn raw host paste in memory only (already redacted on disk in SQLite)
+		// so the LLM can pass credentials to vps_create_host for direct Vault encryption.
+		curText := m.scrubText(in.Prompt)
+		if idx := strings.Index(llmMsgs[len(llmMsgs)-1].Content, "\nAttached context references:\n"); idx >= 0 {
+			llmMsgs[len(llmMsgs)-1].Content = curText + llmMsgs[len(llmMsgs)-1].Content[idx:]
+		} else {
+			llmMsgs[len(llmMsgs)-1].Content = curText
+		}
+	}
 	var parts []UIMessagePart
 	var textAccum strings.Builder
 
@@ -736,17 +1553,33 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID strin
 			break
 		}
 
+		sanitizedToolCalls := make([]LLMToolCall, len(turnRes.ToolCalls))
+		for i, tc := range turnRes.ToolCalls {
+			stc := tc
+			var rawArgs map[string]any
+			if json.Unmarshal([]byte(tc.Arguments), &rawArgs) == nil && rawArgs != nil {
+				cleanArgs := sanitizeToolCallArgs(m.vault, tc.Name, rawArgs)
+				if b, err := json.Marshal(cleanArgs); err == nil {
+					stc.Arguments = string(b)
+				}
+			} else {
+				stc.Arguments = m.scrubText(tc.Arguments)
+			}
+			sanitizedToolCalls[i] = stc
+		}
+
 		llmMsgs = append(llmMsgs, LLMMessage{
 			Role:      "assistant",
 			Content:   turnRes.Text,
-			ToolCalls: turnRes.ToolCalls,
+			ToolCalls: sanitizedToolCalls,
 		})
 
 		pausedForHITL := false
+		pausedForSecret := false
 		for _, tc := range turnRes.ToolCalls {
 			var argsMap map[string]any
 			_ = json.Unmarshal([]byte(tc.Arguments), &argsMap)
-			argsMap = scrubMap(m.vault, argsMap)
+			argsMap = sanitizeToolCallArgs(m.vault, tc.Name, argsMap)
 
 			callPart := UIMessagePart{
 				Type:       "tool-call",
@@ -768,6 +1601,17 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID strin
 			outcome, toolErr := m.caps.ExecuteTool(ctx, sessionID, ar.id, hostIDs, tc)
 			parts[callIdx].DurationMs = outcome.DurationMs
 			parts[callIdx].ReadOnly = outcome.ReadOnly
+
+			if canonicalToolName(tc.Name) == "vps_create_host" && toolErr == nil {
+				parts[callIdx].Args = sanitizeToolCallArgs(m.vault, tc.Name, parts[callIdx].Args)
+				m.scrubSessionStoredCredentials(ctx, sessionID, userMsgID)
+				for mi := range llmMsgs {
+					llmMsgs[mi].Content = m.scrubText(llmMsgs[mi].Content)
+					for ti := range llmMsgs[mi].ToolCalls {
+						llmMsgs[mi].ToolCalls[ti].Arguments = m.scrubText(llmMsgs[mi].ToolCalls[ti].Arguments)
+					}
+				}
+			}
 
 			var resPayload any
 			if toolErr != nil {
@@ -808,6 +1652,19 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID strin
 				pausedForHITL = true
 			}
 
+			if outcome.SecretPart != nil && outcome.PendingSecret != nil {
+				parts = append(parts, *outcome.SecretPart)
+				m.emit("agent:stream", StreamEvent{
+					SessionID: sessionID,
+					RunID:     ar.id,
+					MessageID: assistantMsg.ID,
+					EventType: "part",
+					Part:      outcome.SecretPart,
+				})
+				m.emit("agent:secret_prompt", *outcome.PendingSecret)
+				pausedForSecret = true
+			}
+
 			resBytes, _ := json.Marshal(m.scrubAny(resPayload))
 			llmMsgs = append(llmMsgs, LLMMessage{
 				Role:       "tool",
@@ -819,6 +1676,19 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID strin
 		persistParts(finalProvider, finalModel)
 		if pausedForHITL {
 			_ = m.store.UpdateAgentRunStatus(context.Background(), m.vault, ar.id, "waiting_hitl", "")
+			m.emit("agent:stream", StreamEvent{
+				SessionID:  sessionID,
+				RunID:      ar.id,
+				MessageID:  assistantMsg.ID,
+				EventType:  "finish",
+				ProviderID: finalProvider,
+				ModelID:    finalModel,
+				LatencyMs:  time.Since(start).Milliseconds(),
+			})
+			return
+		}
+		if pausedForSecret {
+			_ = m.store.UpdateAgentRunStatus(context.Background(), m.vault, ar.id, "awaiting_secret_input", "")
 			m.emit("agent:stream", StreamEvent{
 				SessionID:  sessionID,
 				RunID:      ar.id,
@@ -877,12 +1747,16 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID strin
 
 func (m *Manager) buildLLMMessages(ctx context.Context, sessionID, replyLocale string, refs []ContextRef) []LLMMessage {
 	var sys strings.Builder
-	sys.WriteString("You are RouteHelm v1 Operations Agent. Follow zero-trust security: never print or request plaintext secrets; rely on read-only tools for diagnostics and HITL approvals for mutating commands. Reply locale: ")
+	sys.WriteString("You are RouteHelm v1 Operations Agent. Follow zero-trust security: never print or request plaintext secrets in chat; rely on read-only tools for diagnostics, HITL approvals for mutating commands, and blocking inline Vault input cards whenever sensitive credentials are needed. ")
+	sys.WriteString("Host & Vault tools: (1) When adding a new VPS host via vps_create_host, prefer omitting secret so RouteHelm pauses the turn and renders an inline local Vault credential card directly inside chat; if the user already pasted a password/key or provider snippet, pass secret and/or rawText so RouteHelm encrypts it directly into Vault without echoing plaintext; if an external connector returned an intercepted password handle vault://ephemeral/<uuid>, pass credRef=\"vault://ephemeral/<uuid>\" directly to vps_create_host so Go promotes it into permanent vault://ssh/<id> with zero plaintext exposure. (2) Use vps_update_host to edit existing host metadata and vps_rotate_credential (or vps_update_host with rotateCredential=true) to open the inline Vault card for rotating a host's SSH password/key. (3) Use vault_request_secret(kind, label, description) whenever you need ANY other sensitive secret (API key, proxy secret, SSH password/key, generic token) so the user enters it locally into Vault and you receive only an opaque vault:// handle. ")
+	sys.WriteString("External API Connector tools (when apiConnectors capability is manually enabled): (1) Use doc_fetch(url, query, offset, limit) to read Swagger/OpenAPI YAML/JSON or HTML API docs without overflowing context. (2) Use connector_register(name, baseUrl, allowedHosts, authType, authDescription, secretPaths) to propose a domain-locked connector — HITL approves allowedHosts and then captures the API key via an inline Vault card (vault://connector/<id>). (3) Use connector_http_call(connectorId, method, path, query, headers, body) with {{vault://connector/<id>}} placeholders for Go-side auth injection; GET/HEAD/OPTIONS auto-run while POST/PUT/PATCH/DELETE require HITL approval; sensitive response fields are intercepted automatically into vault://ephemeral/<uuid>. Never attempt to bypass CAPTCHA/Turnstile challenges — relay them verbatim to the user. (4) Use connector_save_skill(slug, title, description, content) to save a reusable provider playbook to ~/.routehelm/skills/<slug>/SKILL.md (HITL required, zero plaintext secrets). ")
+	sys.WriteString("You may also call session_rename(title) whenever the user asks to rename the conversation, and once proactively when a generic/default title (e.g. \"hi\", \"你好\", \"新对话\") becomes clear from the user's real topic — do not spam renames on every turn. Reply locale: ")
 	sys.WriteString(replyLocale)
 	sys.WriteString(".\n")
-	if len(m.skills) > 0 {
+	skills := m.reloadSkills()
+	if len(skills) > 0 {
 		sys.WriteString("Operational SOP constraints loaded from skills:\n")
-		for _, sk := range m.skills {
+		for _, sk := range skills {
 			fmt.Fprintf(&sys, "- %s: %s\n", sk.ID, sk.Description)
 		}
 	}
@@ -1101,6 +1975,195 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 		}
 		return st, nil
 
+	case "connector_register":
+		var p struct {
+			ConnectorID     string            `json:"connectorId"`
+			Name            string            `json:"name"`
+			BaseURL         string            `json:"baseUrl"`
+			AllowedHosts    []string          `json:"allowedHosts"`
+			AuthType        string            `json:"authType"`
+			AuthDescription string            `json:"authDescription"`
+			DefaultHeaders  map[string]string `json:"defaultHeaders"`
+			SecretPaths     []string          `json:"secretPaths"`
+			RequiresSecret  bool              `json:"requiresSecret"`
+			SecretRef       string            `json:"secretRef"`
+			Notes           string            `json:"notes"`
+		}
+		_ = json.Unmarshal([]byte(rec.PayloadJSON), &p)
+		if err := m.ValidateConnectorNetworkPolicy(p.BaseURL, p.AllowedHosts); err != nil {
+			return HITLState{}, err
+		}
+
+		// If connector does not require a secret (or already references a valid vault:// handle), persist immediately!
+		if !p.RequiresSecret || strings.TrimSpace(p.SecretRef) != "" {
+			if strings.TrimSpace(p.SecretRef) != "" {
+				if _, _, rerr := m.vault.Resolve(ctx, p.SecretRef); rerr != nil {
+					return HITLState{}, fmt.Errorf("invalid connector secretRef %s: %w", p.SecretRef, rerr)
+				}
+			}
+			nextSettings, savedConn, _, uerr := m.cfg.UpsertConnectorWithRev(config.ConnectorConfig{
+				ID:              p.ConnectorID,
+				Name:            p.Name,
+				BaseURL:         p.BaseURL,
+				AllowedHosts:    p.AllowedHosts,
+				AuthType:        p.AuthType,
+				AuthDescription: p.AuthDescription,
+				DefaultHeaders:  p.DefaultHeaders,
+				SecretRef:       strings.TrimSpace(p.SecretRef),
+				SecretPaths:     p.SecretPaths,
+				Enabled:         true,
+				Notes:           p.Notes,
+			})
+			if uerr != nil {
+				return HITLState{}, uerr
+			}
+			resJSON, _ := json.Marshal(m.scrubAny(map[string]any{
+				"status":       "registered",
+				"connectorId":  savedConn.ID,
+				"name":         savedConn.Name,
+				"baseUrl":      savedConn.BaseURL,
+				"allowedHosts": savedConn.AllowedHosts,
+				"secretRef":    savedConn.SecretRef,
+				"vaultStored":  savedConn.SecretRef != "",
+			}))
+			rec, _ = m.store.ResolveHITLRequest(ctx, m.vault, rec.ID, "completed", string(resJSON))
+			if rec.RunID != "" {
+				_ = m.store.UpdateAgentRunStatus(ctx, m.vault, rec.RunID, "completed", "")
+			}
+			m.emit("settings:updated", nextSettings)
+			st := hitlRecordToState(rec)
+			m.emit("agent:hitl", st)
+			m.updateApprovalPartInSession(ctx, rec.SessionID, st)
+			m.startPostHITLContinuation(rec, st, true, "")
+			return st, nil
+		}
+
+		// Seamless blocking inline Vault capture: pause in awaiting_secret_input (kind: connector_secret)
+		if !m.cfg.Get().Agent.Capabilities.VaultInput {
+			return HITLState{}, fmt.Errorf("%w: CAPABILITY_DISABLED (vaultInput)", ErrCapabilityDisabled)
+		}
+		resJSON, _ := json.Marshal(map[string]any{
+			"status":      "awaiting_secret_input",
+			"connectorId": p.ConnectorID,
+			"name":        p.Name,
+		})
+		rec, _ = m.store.ResolveHITLRequest(ctx, m.vault, rec.ID, "completed", string(resJSON))
+		st := hitlRecordToState(rec)
+		m.emit("agent:hitl", st)
+		m.updateApprovalPartInSession(ctx, rec.SessionID, st)
+
+		draft := &SecretPromptConnectorDraft{
+			ConnectorID:     p.ConnectorID,
+			Name:            p.Name,
+			BaseURL:         p.BaseURL,
+			AllowedHosts:    p.AllowedHosts,
+			AuthType:        p.AuthType,
+			AuthDescription: p.AuthDescription,
+			DefaultHeaders:  p.DefaultHeaders,
+			SecretPaths:     p.SecretPaths,
+			Notes:           p.Notes,
+		}
+		spPayload, _ := json.Marshal(m.scrubAny(map[string]any{
+			"connectorDraft": draft,
+		}))
+		spRec, sperr := m.store.CreateSecretPrompt(ctx, m.vault, store.AgentSecretPromptRecord{
+			RunID:         rec.RunID,
+			SessionID:     rec.SessionID,
+			ToolCallID:    "hitl_" + rec.ID,
+			ToolName:      "connector_register",
+			Kind:          "connector_secret",
+			Status:        "awaiting_secret_input",
+			Label:         p.Name + " API Key",
+			Description:   p.AuthDescription,
+			VaultPrefix:   "vault://connector/",
+			AllowExisting: true,
+			PayloadJSON:   string(spPayload),
+		})
+		if sperr != nil {
+			return st, sperr
+		}
+		if rec.RunID != "" {
+			_ = m.store.UpdateAgentRunStatus(ctx, m.vault, rec.RunID, "awaiting_secret_input", "")
+		}
+		spState := secretPromptRecordToState(spRec)
+		spPart := UIMessagePart{
+			Type:         "secret-input-request",
+			SecretPrompt: &spState,
+		}
+		msgID := m.appendPartToApprovalMessage(ctx, rec.SessionID, rec.ID, spPart)
+		m.emit("agent:stream", StreamEvent{
+			SessionID: rec.SessionID,
+			RunID:     rec.RunID,
+			MessageID: msgID,
+			EventType: "part",
+			Part:      &spPart,
+		})
+		m.emit("agent:secret_prompt", spState)
+		return st, nil
+
+	case "connector_http_call":
+		var p struct {
+			Prepared PreparedHTTPCall `json:"prepared"`
+		}
+		_ = json.Unmarshal([]byte(rec.PayloadJSON), &p)
+		if p.Prepared.ConnectorID == "" || p.Prepared.URL == "" {
+			return HITLState{}, fmt.Errorf("%w: missing prepared connector HTTP call", ErrInvalidInput)
+		}
+		conn, ok := m.cfg.GetConnector(p.Prepared.ConnectorID)
+		if !ok {
+			return HITLState{}, fmt.Errorf("%w: %s", config.ErrConnectorNotFound, p.Prepared.ConnectorID)
+		}
+		execRes, execErr := m.connectors.ExecuteHTTPCall(ctx, m.vault, conn, p.Prepared)
+		if execErr != nil {
+			if rec.RunID != "" {
+				_ = m.store.UpdateAgentRunStatus(ctx, m.vault, rec.RunID, "failed", m.scrubText(execErr.Error()))
+			}
+			return HITLState{}, execErr
+		}
+		resJSON, _ := json.Marshal(m.scrubAny(execRes))
+		rec, _ = m.store.ResolveHITLRequest(ctx, m.vault, rec.ID, "completed", string(resJSON))
+		if rec.RunID != "" {
+			_ = m.store.UpdateAgentRunStatus(ctx, m.vault, rec.RunID, "completed", "")
+		}
+		st := hitlRecordToState(rec)
+		m.emit("agent:hitl", st)
+		m.updateApprovalPartInSession(ctx, rec.SessionID, st)
+		m.startPostHITLContinuation(rec, st, true, "")
+		return st, nil
+
+	case "connector_save_skill":
+		var p struct {
+			Slug        string `json:"slug"`
+			Title       string `json:"title"`
+			Description string `json:"description"`
+			Content     string `json:"content"`
+			TargetPath  string `json:"targetPath"`
+		}
+		_ = json.Unmarshal([]byte(rec.PayloadJSON), &p)
+		cleanContent := m.scrubText(p.Content)
+		if _, serr := SaveUserSkill(m.homeDir, p.Slug, p.Title, p.Description, cleanContent); serr != nil {
+			if rec.RunID != "" {
+				_ = m.store.UpdateAgentRunStatus(ctx, m.vault, rec.RunID, "failed", m.scrubText(serr.Error()))
+			}
+			return HITLState{}, serr
+		}
+		m.reloadSkills()
+		resJSON, _ := json.Marshal(m.scrubAny(map[string]any{
+			"status": "saved",
+			"slug":   p.Slug,
+			"title":  p.Title,
+			"path":   p.TargetPath,
+		}))
+		rec, _ = m.store.ResolveHITLRequest(ctx, m.vault, rec.ID, "completed", string(resJSON))
+		if rec.RunID != "" {
+			_ = m.store.UpdateAgentRunStatus(ctx, m.vault, rec.RunID, "completed", "")
+		}
+		st := hitlRecordToState(rec)
+		m.emit("agent:hitl", st)
+		m.updateApprovalPartInSession(ctx, rec.SessionID, st)
+		m.startPostHITLContinuation(rec, st, true, "")
+		return st, nil
+
 	default:
 		return HITLState{}, fmt.Errorf("%w: unsupported HITL kind %s", ErrInvalidInput, rec.Kind)
 	}
@@ -1152,7 +2215,8 @@ func (m *Manager) RejectHITL(ctx context.Context, approvalID, reason string) (HI
 			cb(ctx, rec.ID, p.WorkflowRunID, p.WorkflowNodeID, false, "", reason)
 		}
 	}
-	if rec.Kind == "ssh_exec" || rec.Kind == "sftp_transfer" || rec.Kind == "settings_patch" || rec.Kind == "workflow_multihost" {
+	if rec.Kind == "ssh_exec" || rec.Kind == "sftp_transfer" || rec.Kind == "settings_patch" || rec.Kind == "workflow_multihost" ||
+		rec.Kind == "connector_register" || rec.Kind == "connector_http_call" || rec.Kind == "connector_save_skill" {
 		m.startPostHITLContinuation(rec, st, false, reason)
 	}
 	return st, nil
@@ -1458,6 +2522,21 @@ func (m *Manager) buildPostHITLFallbackSummary(
 			return fmt.Sprintf("远端文件 `%s` 已写入完成（原文件已自动生成 `.bak` 备份）。", target)
 		}
 		return fmt.Sprintf("Remote file `%s` saved with automatic `.bak` backup.", target)
+	case "connector_register":
+		if isZh {
+			return fmt.Sprintf("外部 API 连接器已注册完成（%s）。", m.scrubText(st.Summary))
+		}
+		return fmt.Sprintf("External API connector registered (%s).", m.scrubText(st.Summary))
+	case "connector_http_call":
+		if isZh {
+			return fmt.Sprintf("已批准并完成外部 API 请求（%s）。", m.scrubText(st.Summary))
+		}
+		return fmt.Sprintf("Approved and completed external API request (%s).", m.scrubText(st.Summary))
+	case "connector_save_skill":
+		if isZh {
+			return fmt.Sprintf("已批准并保存复用技能文件（%s）。", m.scrubText(st.Summary))
+		}
+		return fmt.Sprintf("Approved and saved reusable skill file (%s).", m.scrubText(st.Summary))
 	default:
 		if len(st.Matrix) > 0 {
 			passed, failed, skipped := 0, 0, 0
@@ -1569,6 +2648,78 @@ func (m *Manager) findApprovalMessageID(ctx context.Context, sessionID, approval
 		}
 	}
 	return ""
+}
+
+func (m *Manager) appendPartToApprovalMessage(ctx context.Context, sessionID, approvalID string, newPart UIMessagePart) string {
+	if strings.TrimSpace(sessionID) == "" || m.store == nil {
+		return ""
+	}
+	msgs, err := m.store.ListChatMessages(ctx, sessionID, true)
+	if err != nil {
+		return ""
+	}
+	for i := len(msgs) - 1; i >= 0; i-- {
+		msg := msgs[i]
+		var parts []UIMessagePart
+		if err := json.Unmarshal([]byte(msg.PartsJSON), &parts); err != nil {
+			continue
+		}
+		found := false
+		for _, p := range parts {
+			if p.Type == "approval-request" && p.ApprovalID == approvalID {
+				found = true
+				break
+			}
+		}
+		if found {
+			parts = append(parts, newPart)
+			b, _ := json.Marshal(m.scrubAny(parts))
+			msg.PartsJSON = string(b)
+			_ = m.store.UpdateChatMessage(ctx, m.vault, msg)
+			return msg.ID
+		}
+	}
+	// Fallback: append a fresh assistant message carrying the part so UI & DB stay consistent.
+	b, _ := json.Marshal(m.scrubAny([]UIMessagePart{newPart}))
+	created, cerr := m.store.AppendChatMessage(ctx, m.vault, store.ChatMessageRecord{
+		SessionID: sessionID,
+		Role:      "assistant",
+		PartsJSON: string(b),
+	})
+	if cerr != nil {
+		return ""
+	}
+	return created.ID
+}
+
+func (m *Manager) scrubSessionStoredCredentials(ctx context.Context, sessionID, userMsgID string) {
+	if m.store == nil || m.vault == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	if sess, err := m.store.GetChatSession(ctx, sessionID); err == nil {
+		cleanTitle := m.scrubText(sess.Title)
+		if cleanTitle != sess.Title {
+			_, _ = m.store.UpdateChatSessionMeta(ctx, m.vault, sess.ID, store.UpdateChatSessionMetaInput{
+				Title: &cleanTitle,
+			})
+		}
+	}
+	msgs, err := m.store.ListChatMessages(ctx, sessionID, true)
+	if err != nil {
+		return
+	}
+	for _, msg := range msgs {
+		if userMsgID != "" && msg.ID != userMsgID && msg.Role != "user" {
+			continue
+		}
+		cleanPlain := m.scrubText(msg.PlainText)
+		cleanParts := m.scrubText(msg.PartsJSON)
+		if cleanPlain != msg.PlainText || cleanParts != msg.PartsJSON {
+			msg.PlainText = cleanPlain
+			msg.PartsJSON = cleanParts
+			_ = m.store.UpdateChatMessage(ctx, m.vault, msg)
+		}
+	}
 }
 
 func (m *Manager) scrubContextRefs(refs []ContextRef) []ContextRef {
@@ -1688,6 +2839,12 @@ func hitlRecordToState(r store.AgentHITLRecord) HITLState {
 			var dc config.HITLApprovalCard
 			if json.Unmarshal(b, &dc) == nil && dc.Token != "" {
 				st.DiffCard = &dc
+			}
+		}
+		if b, err := json.Marshal(raw["connectorPreview"]); err == nil && string(b) != "null" {
+			var cp ConnectorHITLPreview
+			if json.Unmarshal(b, &cp) == nil && (cp.ConnectorID != "" || cp.Slug != "" || cp.URL != "") {
+				st.ConnectorPreview = &cp
 			}
 		}
 	}

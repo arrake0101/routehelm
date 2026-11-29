@@ -3,7 +3,6 @@ import {
   assertAsciiOnly,
   hasCjk,
   registerExternalLocale,
-  renderRefundTicketHeader,
   resolveEffectiveLocale,
   stripCjkInMono,
   translate,
@@ -20,12 +19,6 @@ describe('i18n Multi-Locale Engine & ASCII Mono Guard', () => {
     });
     expect(translate('ja-JP', 'core.shell.nav.hosts')).toBe('ホスト');
     expect(translate('ja-JP', 'core.settings.title')).toBe('Settings');
-  });
-
-  it('renders refund ticket header using export.refundTicketLocale independently of ui.locale', () => {
-    const header = renderRefundTicketHeader('en-US', 'jp-tokyo-01', 'packet loss > 35%');
-    expect(header).toContain('REFUND EVIDENCE TICKET');
-    expect(header).toContain('jp-tokyo-01');
   });
 
   it('detects CJK in monospace zones via hasCjk and assertAsciiOnly', () => {

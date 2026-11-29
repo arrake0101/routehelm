@@ -10,6 +10,7 @@ export type {
     AgentRouting,
     AgentSettings,
     AppearanceSettings,
+    ConnectorConfig,
     DiffEntry,
     ExportSettings,
     HITLApprovalCard,

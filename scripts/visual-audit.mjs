@@ -670,7 +670,7 @@ async function main() {
     await snap('09-light-settings-agent.png', { expect100vh: true, expectComposer: true });
 
     // Switch to Dark Theme (obsidian-charcoal-v2)
-    await page.getByTestId('rail-theme').click();
+    await page.getByTestId('titlebar-theme').click();
     await page.waitForFunction(() => document.documentElement.getAttribute('data-theme') === 'dark');
 
     // 10: Dark Hosts + Agent

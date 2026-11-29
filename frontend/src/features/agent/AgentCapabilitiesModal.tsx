@@ -30,6 +30,7 @@ interface CapDescriptor {
   descKey: string;
   risk: string;
   riskTone: 'success' | 'primary' | 'warning' | 'danger';
+  manualOptIn?: boolean;
 }
 
 const READONLY_CAPS: CapDescriptor[] = [
@@ -65,6 +66,20 @@ const READONLY_CAPS: CapDescriptor[] = [
 
 const MUTATING_CAPS: CapDescriptor[] = [
   {
+    key: 'vpsManage',
+    labelKey: 'core.agent.cap.vpsManage',
+    descKey: 'core.agent.cap.desc.vpsManage',
+    risk: 'vault-gated',
+    riskTone: 'warning',
+  },
+  {
+    key: 'vaultInput',
+    labelKey: 'core.agent.cap.vaultInput',
+    descKey: 'core.agent.cap.desc.vaultInput',
+    risk: 'zero-trust',
+    riskTone: 'primary',
+  },
+  {
     key: 'settingsPatch',
     labelKey: 'core.agent.cap.settingsPatch',
     descKey: 'core.agent.cap.desc.settingsPatch',
@@ -92,6 +107,14 @@ const MUTATING_CAPS: CapDescriptor[] = [
     risk: 'high-risk',
     riskTone: 'danger',
   },
+  {
+    key: 'apiConnectors',
+    labelKey: 'core.agent.cap.apiConnectors',
+    descKey: 'core.agent.cap.desc.apiConnectors',
+    risk: 'manual-only',
+    riskTone: 'danger',
+    manualOptIn: true,
+  },
 ];
 
 export function AgentCapabilitiesModal({
@@ -103,7 +126,9 @@ export function AgentCapabilitiesModal({
   onOpenFullSettings,
 }: AgentCapabilitiesModalProps): React.ReactElement {
   const t = (k: string) => translate(locale, k);
-  const activeCount = Object.values(settings.agent.capabilities).filter(Boolean).length;
+  const allCaps = [...READONLY_CAPS, ...MUTATING_CAPS];
+  const totalCount = allCaps.length;
+  const activeCount = allCaps.filter((item) => Boolean(settings.agent.capabilities[item.key])).length;
 
   const renderGroup = (
     title: string,
@@ -132,6 +157,15 @@ export function AgentCapabilitiesModal({
                   <Badge variant={item.riskTone} className="mono px-1.5 py-0 text-[9.5px]">
                     {item.risk}
                   </Badge>
+                  {item.manualOptIn && (
+                    <Badge
+                      variant="warning"
+                      className="px-1.5 py-0 text-[9.5px]"
+                      data-testid={`agent-caps-manual-optin-${item.key}`}
+                    >
+                      {t('core.agent.cap.manualOptInBadge')}
+                    </Badge>
+                  )}
                 </div>
                 <p className="m-0 mt-1 text-[11px] leading-snug text-[var(--rh-text-muted)]">
                   {t(item.descKey)}
@@ -165,7 +199,7 @@ export function AgentCapabilitiesModal({
             <ShieldCheckIcon className="h-4 w-4 text-[var(--rh-agent-text)]" />
             <DialogTitle>{t('core.agent.capsModal.title')}</DialogTitle>
             <Badge variant="agent" className="mono" data-testid="agent-caps-modal-count">
-              {activeCount}/8
+              {activeCount}/{totalCount}
             </Badge>
           </div>
           <DialogDescription>{t('core.agent.capsModal.desc')}</DialogDescription>

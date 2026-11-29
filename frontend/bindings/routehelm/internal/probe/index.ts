@@ -7,6 +7,5 @@ export type {
     NetworkMetrics,
     ParsedHostEmail,
     ProbeSnapshot,
-    RefundEvidence,
     UnlockStatus
 } from "./models.js";

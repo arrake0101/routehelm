@@ -7,7 +7,6 @@ import (
 	"routehelm/internal/agent"
 	"routehelm/internal/config"
 	"routehelm/internal/i18n"
-	"routehelm/internal/probe"
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
 	"routehelm/internal/vault"
@@ -65,9 +64,8 @@ type StepOutput struct {
 	Logs           string                `json:"logs"`
 	Error          string                `json:"error,omitempty"`
 	ZeroWrite      bool                  `json:"zeroWrite"`
-	ZeroTokens     bool                  `json:"zeroTokens,omitempty"`
-	PendingHITLID  string                `json:"pendingHitlId,omitempty"`
-	RefundEvidence *probe.RefundEvidence `json:"refundEvidence,omitempty"`
+	ZeroTokens    bool           `json:"zeroTokens,omitempty"`
+	PendingHITLID string         `json:"pendingHitlId,omitempty"`
 }
 
 type RuntimeDeps interface {

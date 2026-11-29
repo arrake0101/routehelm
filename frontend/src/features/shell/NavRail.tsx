@@ -1,12 +1,10 @@
 import {
   BotIcon,
   CommandIcon,
-  MoonIcon,
   SearchIcon,
   ServerIcon,
   SettingsIcon,
-  SunIcon,
-  WorkflowIcon,
+  WaypointsIcon,
 } from 'lucide-react';
 import type * as React from 'react';
 import { Tooltip, TooltipPopup, TooltipTrigger } from '@/components/ui';
@@ -25,7 +23,6 @@ export interface NavRailProps {
   expanded: boolean;
   activeRoute: ActiveRoute;
   agentDrawerOpen: boolean;
-  effectiveMode: 'light' | 'dark';
   locale: string;
   hasUpdateNotice?: boolean;
   hasAgentUnread?: boolean;
@@ -34,7 +31,6 @@ export interface NavRailProps {
   onSelectSession?: (session: ActiveSessionItem) => void;
   onOpenPalette: () => void;
   onToggleAgentDrawer: () => void;
-  onToggleTheme: () => void;
 }
 
 interface RailIconButtonProps {
@@ -94,7 +90,6 @@ export function NavRail({
   expanded,
   activeRoute,
   agentDrawerOpen,
-  effectiveMode,
   locale,
   hasUpdateNotice = false,
   hasAgentUnread = false,
@@ -103,7 +98,6 @@ export function NavRail({
   onSelectSession,
   onOpenPalette,
   onToggleAgentDrawer,
-  onToggleTheme,
 }: NavRailProps): React.ReactElement {
   const t = (k: string) => translate(locale, k);
 
@@ -142,7 +136,7 @@ export function NavRail({
           label={t('core.shell.nav.workflows')}
           active={activeRoute === 'workflows'}
           onClick={() => onSelectRoute('workflows')}
-          icon={<WorkflowIcon className="h-4 w-4 shrink-0" />}
+          icon={<WaypointsIcon className="h-4 w-4 shrink-0" />}
           testId="rail-workflows"
         />
 
@@ -202,19 +196,6 @@ export function NavRail({
           onClick={onToggleAgentDrawer}
           icon={<BotIcon className="h-4 w-4 shrink-0" />}
           testId="rail-agent"
-        />
-        <RailItem
-          expanded={expanded}
-          label={t('core.shell.nav.theme')}
-          onClick={onToggleTheme}
-          icon={
-            effectiveMode === 'dark' ? (
-              <SunIcon className="h-4 w-4 shrink-0" />
-            ) : (
-              <MoonIcon className="h-4 w-4 shrink-0" />
-            )
-          }
-          testId="rail-theme"
         />
         <RailItem
           expanded={expanded}

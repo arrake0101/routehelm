@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
 import { AgentDrawer } from '@/features/agent/AgentDrawer';
 import { HitlApprovalCard } from '@/features/agent/HitlApprovalCard';
+import { InlineVaultInputCard } from '@/features/agent/InlineVaultInputCard';
+import { ToolTraceCollapsible } from '@/features/agent/ToolTraceCollapsible';
 import { AgentApi, HostsApi, LogsApi, SettingsApi } from '@/lib/bridge';
 import { hasCjk } from '@/lib/i18n';
 import { defaultSettings } from '@/lib/settings-schema';
@@ -837,10 +839,16 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
     await screen.findByTestId('agent-drawer');
     await screen.findByTestId('agent-quick-prompts');
 
-    // Capabilities button opens in-place modal WITHOUT navigating away from host-workbench
+    // Capabilities button shows dynamic 9/11 and opens in-place modal WITHOUT navigating away from host-workbench
+    expect(screen.getByTestId('agent-composer-caps-btn').textContent).toContain('9/11');
     fireEvent.click(screen.getByTestId('agent-composer-caps-btn'));
     const capsModal = await screen.findByTestId('agent-capabilities-modal');
     expect(capsModal).toBeInTheDocument();
+    expect(screen.getByTestId('agent-caps-modal-count').textContent).toBe('9/11');
+    expect(screen.getByTestId('agent-caps-modal-switch-vpsManage')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-caps-modal-switch-vaultInput')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-caps-modal-switch-apiConnectors')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-caps-manual-optin-apiConnectors')).toBeInTheDocument();
     expect(screen.getByTestId('host-workbench')).toBeInTheDocument();
 
     // Toggling sftpTransfer inside modal closes caps modal cleanly (single backdrop) & triggers HITL Diff modal
@@ -875,6 +883,544 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
     // Zero CJK in monospace elements across drawer
     const monoNodes = container.querySelectorAll('.mono, .rh-term, code, pre');
     for (const el of monoNodes) {
+      expect(hasCjk(el.textContent || '')).toBe(false);
+    }
+  });
+
+  it('renders InlineVaultInputCard inside blocked Agent turn, submits/wipes secret, handles cancel, and resumes streamed reply', async () => {
+    const subscribers: Array<(ev: string, data: unknown) => void> = [];
+    const realSubscribe = LogsApi.subscribe.bind(LogsApi);
+    vi.spyOn(LogsApi, 'subscribe').mockImplementation((handler) => {
+      subscribers.push(handler);
+      return realSubscribe(handler);
+    });
+    vi.spyOn(AgentApi, 'sendMessage').mockResolvedValue({
+      sessionId: 'sess-vault-1',
+      runId: 'run-vault-1',
+      messageId: 'msg-u-vault-1',
+    });
+    const resolveSpy = vi.spyOn(AgentApi, 'resolveSecretInput').mockImplementation(async (sid, reqId, payload) => {
+      if (payload.action === 'cancel') {
+        return {
+          requestId: reqId,
+          runId: 'run-vault-1',
+          sessionId: sid,
+          kind: 'host_credential_update',
+          status: 'cancelled',
+          label: 'Rotate SSH Password',
+          vaultPrefix: 'vault://ssh/',
+          allowExisting: true,
+        };
+      }
+      return {
+        requestId: reqId,
+        runId: 'run-vault-1',
+        sessionId: sid,
+        kind: 'host_create',
+        status: 'completed',
+        label: 'HK-New-01',
+        vaultPrefix: 'vault://ssh/',
+        allowExisting: true,
+        vaultRef: 'vault://ssh/hk-new-01',
+        hostId: 'hk-new-01',
+      };
+    });
+
+    const { container } = render(
+      <AgentDrawer
+        open={true}
+        settings={defaultSettings()}
+        locale="zh-CN"
+        credentials={[
+          {
+            ref: 'vault://ssh/demo_jp01',
+            label: 'JP-Tokyo-01 SSH Key',
+            kind: 'ssh_private_key',
+            hint: 'PEM:OPENSSH',
+            keyVersion: 1,
+            refCount: 1,
+            createdAt: '2026-11-27T12:00:00Z',
+            updatedAt: '2026-11-27T12:00:00Z',
+          },
+        ]}
+        onClose={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+      />,
+    );
+
+    const textarea = await screen.findByTestId('agent-composer-textarea');
+    fireEvent.change(textarea, { target: { value: '帮我添加主机 45.207.153.189:51350' } });
+    fireEvent.click(screen.getByTestId('agent-composer-send-btn'));
+    await waitFor(() => expect(AgentApi.sendMessage).toHaveBeenCalledTimes(1));
+
+    // Agent blocks and streams an inline secret-input-request part
+    await act(async () => {
+      for (const h of subscribers) {
+        h('agent:stream', {
+          sessionId: 'sess-vault-1',
+          runId: 'run-vault-1',
+          messageId: 'msg-a-vault-1',
+          eventType: 'start',
+        });
+        h('agent:stream', {
+          sessionId: 'sess-vault-1',
+          runId: 'run-vault-1',
+          messageId: 'msg-a-vault-1',
+          eventType: 'part',
+          part: {
+            type: 'secret-input-request',
+            secretPrompt: {
+              requestId: 'sec-req-1',
+              runId: 'run-vault-1',
+              sessionId: 'sess-vault-1',
+              kind: 'host_create',
+              status: 'awaiting_secret_input',
+              label: 'HK-New-01',
+              vaultPrefix: 'vault://ssh/',
+              allowExisting: true,
+              hostDraft: {
+                name: 'HK-New-01',
+                host: '45.207.153.189',
+                port: 51350,
+                username: 'root',
+                expireDate: '2026-12-10',
+                monthlyBwGb: 9999,
+              },
+            },
+          },
+        });
+      }
+    });
+
+    const card = await screen.findByTestId('inline-vault-card-sec-req-1');
+    expect(screen.getByTestId('inline-vault-shield-sec-req-1').textContent).toContain('Agent 永远不可见明文');
+    expect(screen.getByTestId('inline-vault-mode-sec-req-1').textContent).toContain('SSH 密码');
+    expect(screen.getByTestId('inline-vault-mode-sec-req-1').textContent).not.toContain('ssh_password');
+    expect(screen.getByTestId('agent-awaiting-secret-banner')).toBeInTheDocument();
+
+    // Strict ASCII in .mono elements inside inline card
+    for (const el of card.querySelectorAll('.mono')) {
+      expect(hasCjk(el.textContent || '')).toBe(false);
+    }
+
+    const secretPw = 'InlineVault#Pass!2026';
+    fireEvent.change(screen.getByTestId('inline-vault-secret-sec-req-1'), {
+      target: { value: secretPw },
+    });
+    fireEvent.click(screen.getByTestId('inline-vault-submit-sec-req-1'));
+
+    await waitFor(() => {
+      expect(resolveSpy).toHaveBeenCalledWith(
+        'sess-vault-1',
+        'sec-req-1',
+        expect.objectContaining({
+          action: 'submit',
+          credMode: 'ssh_password',
+          secret: secretPw,
+          hostDraft: expect.objectContaining({
+            name: 'HK-New-01',
+            host: '45.207.153.189',
+            port: 51350,
+          }),
+        }),
+      );
+    });
+
+    // Card collapses to compact locked strip & plaintext secret is wiped from DOM
+    const doneStrip = await screen.findByTestId('inline-vault-completed-sec-req-1');
+    expect(doneStrip.textContent).toContain('vault://ssh/hk-new-01');
+    expect(container.textContent).not.toContain(secretPw);
+
+    // Resumed streamed reply renders smoothly right after the card
+    await act(async () => {
+      for (const h of subscribers) {
+        h('agent:stream', {
+          sessionId: 'sess-vault-1',
+          runId: 'run-vault-1',
+          messageId: 'msg-a-vault-1',
+          eventType: 'part',
+          part: { type: 'text', text: '已安全创建主机 HK-New-01 并触发后台探测。' },
+        });
+      }
+    });
+    expect(await screen.findByText(/已安全创建主机 HK-New-01/)).toBeInTheDocument();
+
+    // Also test a generic/rotate card cancel path via agent:secret_prompt event
+    await act(async () => {
+      for (const h of subscribers) {
+        h('agent:secret_prompt', {
+          requestId: 'sec-req-cancel',
+          runId: 'run-vault-1',
+          sessionId: 'sess-vault-1',
+          kind: 'host_credential_update',
+          status: 'awaiting_secret_input',
+          label: 'Rotate SSH Password',
+          vaultPrefix: 'vault://ssh/',
+          allowExisting: true,
+          hostDraft: { hostId: 'jp-tokyo-01', hostName: 'JP-Tokyo-01', host: '203.0.113.42', port: 22, username: 'root' },
+        });
+      }
+    });
+    await screen.findByTestId('inline-vault-card-sec-req-cancel');
+    fireEvent.click(screen.getByTestId('inline-vault-cancel-sec-req-cancel'));
+    await screen.findByTestId('inline-vault-cancelled-sec-req-cancel');
+    expect(resolveSpy).toHaveBeenCalledWith('sess-vault-1', 'sec-req-cancel', { action: 'cancel' });
+
+    // ToolTraceCollapsible renders Vault stored badge cleanly for created/stored tool results
+    const trace = render(
+      <ToolTraceCollapsible
+        locale="zh-CN"
+        isOlderTurn={false}
+        toolCalls={[
+          { type: 'tool-call', toolCallId: 'tc-cred-2', toolName: 'vps_create_host', status: 'ok', durationMs: 240 },
+        ]}
+        toolResults={[
+          {
+            type: 'tool-result',
+            toolCallId: 'tc-cred-2',
+            toolName: 'vps_create_host',
+            result: {
+              status: 'created',
+              hostId: 'hk-new-02',
+              name: 'HK-New-02',
+              credRef: 'vault://ssh/hk-new-02',
+              vaultStored: true,
+            },
+          },
+        ]}
+      />,
+    );
+    expect(trace.getByTestId('agent-trace-vault-created-row').textContent).toContain('vault://ssh/hk-new-02');
+    for (const el of trace.container.querySelectorAll('.mono')) {
+      expect(hasCjk(el.textContent || '')).toBe(false);
+    }
+  });
+
+  it('replaces header compact button with inline Edit Conversation Title, handles Enter/Escape/Save, and live-syncs agent:session_updated', async () => {
+    const subscribers: Array<(ev: string, data: unknown) => void> = [];
+    const realSubscribe = LogsApi.subscribe.bind(LogsApi);
+    vi.spyOn(LogsApi, 'subscribe').mockImplementation((handler) => {
+      subscribers.push(handler);
+      return realSubscribe(handler);
+    });
+    const renameSpy = vi.spyOn(AgentApi, 'renameSession');
+
+    const { container } = render(
+      <AgentDrawer
+        open={true}
+        settings={defaultSettings()}
+        locale="zh-CN"
+        onClose={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+      />,
+    );
+
+    // 1. Old compact header button is removed; rename button is disabled before a session is active
+    expect(screen.queryByTestId('agent-chat-compact-btn')).not.toBeInTheDocument();
+    const renameBtn = await screen.findByTestId('agent-rename-session-btn');
+    expect(renameBtn).toBeDisabled();
+
+    // Open History and select an existing seeded session
+    fireEvent.click(screen.getByTestId('agent-history-toggle-btn'));
+    const openBtns = await screen.findAllByRole('button', { name: /打开会话|Open session/i });
+    fireEvent.click(openBtns[0]);
+    await waitFor(() => {
+      expect(screen.getByTestId('agent-rename-session-btn')).not.toBeDisabled();
+    });
+
+    // 2. Click Edit Title -> Escape cancels cleanly without RPC
+    fireEvent.click(screen.getByTestId('agent-rename-session-btn'));
+    const inputEsc = (await screen.findByTestId('agent-session-title-input')) as HTMLInputElement;
+    fireEvent.change(inputEsc, { target: { value: 'Unsaved Draft Title' } });
+    fireEvent.keyDown(inputEsc, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('agent-session-title-input')).not.toBeInTheDocument();
+    });
+    expect(renameSpy).not.toHaveBeenCalled();
+
+    // 3. Click Edit Title -> Enter saves via AgentApi.renameSession and updates header + History
+    fireEvent.click(screen.getByTestId('agent-rename-session-btn'));
+    const inputEnter = (await screen.findByTestId('agent-session-title-input')) as HTMLInputElement;
+    fireEvent.change(inputEnter, { target: { value: '  东京节点延迟排查  ' } });
+    fireEvent.keyDown(inputEnter, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(renameSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('agent-drawer-title').textContent).toBe('东京节点延迟排查');
+    });
+    const activeSid = renameSpy.mock.calls[0][0];
+
+    // 4. Double-click title + click Save button (zero blur-vs-click race)
+    fireEvent.doubleClick(screen.getByTestId('agent-drawer-title'));
+    const inputDbl = (await screen.findByTestId('agent-session-title-input')) as HTMLInputElement;
+    fireEvent.change(inputDbl, { target: { value: 'Tokyo Latency Audit' } });
+    const saveBtn = screen.getByTestId('agent-rename-save-btn');
+    fireEvent.mouseDown(saveBtn);
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => {
+      expect(renameSpy).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId('agent-drawer-title').textContent).toBe('Tokyo Latency Audit');
+    });
+
+    // 5. Live agent:session_updated from model session_rename updates header immediately
+    await act(async () => {
+      for (const h of subscribers) {
+        h('agent:session_updated', {
+          sessionId: activeSid,
+          title: '新加坡 sing-box 巡检',
+          updatedAt: new Date().toISOString(),
+          source: 'agent',
+        });
+      }
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('agent-drawer-title').textContent).toBe('新加坡 sing-box 巡检');
+    });
+
+    // Zero CJK in .mono elements across drawer
+    for (const el of container.querySelectorAll('.mono')) {
+      expect(hasCjk(el.textContent || '')).toBe(false);
+    }
+
+    // 6. ToolTraceCollapsible renders session_rename cleanly without putting CJK in .mono
+    const trace = render(
+      <ToolTraceCollapsible
+        locale="zh-CN"
+        isOlderTurn={false}
+        toolCalls={[
+          { type: 'tool-call', toolCallId: 'tc-ren-1', toolName: 'session_rename', status: 'ok', durationMs: 40 },
+        ]}
+        toolResults={[
+          {
+            type: 'tool-result',
+            toolCallId: 'tc-ren-1',
+            toolName: 'session_rename',
+            result: { status: 'renamed', sessionId: activeSid, title: '新加坡 sing-box 巡检' },
+          },
+        ]}
+      />,
+    );
+    expect(trace.getByTestId('agent-trace-session-renamed-row').textContent).toContain('新加坡 sing-box 巡检');
+    for (const el of trace.container.querySelectorAll('.mono')) {
+      expect(hasCjk(el.textContent || '')).toBe(false);
+    }
+  });
+
+  it('renders Batch 8 connector_secret InlineVaultInputCard, structured connector HITL cards, and connector/ephemeral ToolTrace rows with zero CJK in .mono', async () => {
+    const onResolve = vi.fn().mockResolvedValue(undefined);
+    const { container: cardContainer } = render(
+      <>
+        <InlineVaultInputCard
+          locale="zh-CN"
+          credentials={[]}
+          prompt={{
+            requestId: 'conn-sec-1',
+            runId: 'run-conn-1',
+            sessionId: 'sess-conn-1',
+            kind: 'connector_secret',
+            status: 'awaiting_secret_input',
+            label: '独角鲸云 Narwhal',
+            vaultPrefix: 'vault://connector/',
+            allowExisting: true,
+            connectorDraft: {
+              connectorId: 'narwhal',
+              name: '独角鲸云 Narwhal',
+              baseUrl: 'https://api.narwhal.test/v2',
+              allowedHosts: ['api.narwhal.test'],
+              authType: 'bearer',
+              authDescription: '使用 X-API-Key Header 传入密钥',
+            },
+          }}
+          onResolve={onResolve}
+        />
+
+        <HitlApprovalCard
+          locale="zh-CN"
+          part={{
+            type: 'approval-request',
+            approvalId: 'hitl-conn-reg',
+            approvalKind: 'connector_register',
+            approvalStatus: 'pending',
+            summary: '注册外部 API 连接器：独角鲸云',
+            connectorPreview: {
+              connectorId: 'narwhal',
+              name: '独角鲸云',
+              baseUrl: 'https://api.narwhal.test/v2',
+              allowedHosts: ['api.narwhal.test'],
+              authType: 'bearer',
+              authDescription: 'Authorization: Bearer {{vault://connector/narwhal}}',
+              secretPaths: ['credentials.password'],
+              requiresSecret: true,
+            },
+          }}
+          onApprove={vi.fn().mockResolvedValue(undefined)}
+          onReject={vi.fn().mockResolvedValue(undefined)}
+          onRetryHost={vi.fn().mockResolvedValue(undefined)}
+        />
+
+        <HitlApprovalCard
+          locale="zh-CN"
+          part={{
+            type: 'approval-request',
+            approvalId: 'hitl-conn-http',
+            approvalKind: 'connector_http_call',
+            approvalStatus: 'pending',
+            summary: '创建虚拟机实例',
+            connectorPreview: {
+              connectorId: 'narwhal',
+              name: '独角鲸云',
+              method: 'POST',
+              url: 'https://api.narwhal.test/v2/vms',
+              headers: { Authorization: 'Bearer {{vault://connector/narwhal}}' },
+              bodyPreview: '{"name":"日本测试节点","plan":"kvm-2c2g"}',
+            },
+          }}
+          onApprove={vi.fn().mockResolvedValue(undefined)}
+          onReject={vi.fn().mockResolvedValue(undefined)}
+          onRetryHost={vi.fn().mockResolvedValue(undefined)}
+        />
+
+        <HitlApprovalCard
+          locale="zh-CN"
+          part={{
+            type: 'approval-request',
+            approvalId: 'hitl-conn-skill',
+            approvalKind: 'connector_save_skill',
+            approvalStatus: 'pending',
+            summary: '保存独角鲸云操作指南',
+            connectorPreview: {
+              slug: 'narwhal-cloud',
+              targetPath: '~/.routehelm/skills/narwhal-cloud/SKILL.md',
+              title: '独角鲸云 API 运维手册',
+              description: '查询机器、获取端口映射并安全纳管到主机列表',
+              contentPreview: '# 独角鲸云技能\n1. 先调用 GET /vms 获取实例列表\n2. 密码自动拦截为 vault://ephemeral/...',
+            },
+          }}
+          onApprove={vi.fn().mockResolvedValue(undefined)}
+          onReject={vi.fn().mockResolvedValue(undefined)}
+          onRetryHost={vi.fn().mockResolvedValue(undefined)}
+        />
+
+        <ToolTraceCollapsible
+          locale="zh-CN"
+          isOlderTurn={false}
+          toolCalls={[
+            { type: 'tool-call', toolCallId: 'tc-doc', toolName: 'doc_fetch', status: 'ok', durationMs: 110 },
+            { type: 'tool-call', toolCallId: 'tc-reg', toolName: 'connector_register', status: 'ok', durationMs: 90 },
+            { type: 'tool-call', toolCallId: 'tc-http', toolName: 'connector_http_call', status: 'ok', durationMs: 140 },
+            { type: 'tool-call', toolCallId: 'tc-promo', toolName: 'vps_create_host', status: 'ok', durationMs: 65 },
+            { type: 'tool-call', toolCallId: 'tc-skill', toolName: 'connector_save_skill', status: 'ok', durationMs: 40 },
+          ]}
+          toolResults={[
+            {
+              type: 'tool-result',
+              toolCallId: 'tc-doc',
+              toolName: 'doc_fetch',
+              result: {
+                url: 'https://petstore.swagger.io/?url=https://api.narwhal.test/openapi.yaml',
+                resolvedUrl: 'https://api.narwhal.test/openapi.yaml',
+                totalChars: 24000,
+                matchCount: 4,
+              },
+            },
+            {
+              type: 'tool-result',
+              toolCallId: 'tc-reg',
+              toolName: 'connector_register',
+              result: {
+                status: 'registered',
+                connectorId: 'narwhal',
+                name: '独角鲸云',
+                secretRef: 'vault://connector/narwhal',
+                vaultStored: true,
+              },
+            },
+            {
+              type: 'tool-result',
+              toolCallId: 'tc-http',
+              toolName: 'connector_http_call',
+              result: {
+                statusCode: 200,
+                ok: true,
+                connectorId: 'narwhal',
+                method: 'GET',
+                url: 'https://api.narwhal.test/v2/vms/42',
+                interceptedCount: 2,
+                interceptedSecrets: {
+                  'credentials.password': 'vault://ephemeral/ep-1',
+                  'credentials.token': 'vault://ephemeral/ep-2',
+                },
+              },
+            },
+            {
+              type: 'tool-result',
+              toolCallId: 'tc-promo',
+              toolName: 'vps_create_host',
+              result: {
+                status: 'created',
+                hostId: 'narwhal-jp-1',
+                credRef: 'vault://ssh/narwhal-jp-1',
+                vaultStored: true,
+                promotedFromEphemeral: true,
+                sourceRef: 'vault://ephemeral/ep-1',
+              },
+            },
+            {
+              type: 'tool-result',
+              toolCallId: 'tc-skill',
+              toolName: 'connector_save_skill',
+              result: {
+                status: 'saved',
+                slug: 'narwhal-cloud',
+                title: '独角鲸云 API 运维手册',
+                path: '~/.routehelm/skills/narwhal-cloud/SKILL.md',
+              },
+            },
+          ]}
+        />
+      </>,
+    );
+
+    // 1. InlineVaultInputCard connector_secret summary + submit wipes input
+    expect(screen.getByTestId('inline-vault-connector-summary-conn-sec-1').textContent).toContain('api.narwhal.test');
+    const apiKeySecret = 'narwhal-inline-key-7788';
+    const keyInput = screen.getByTestId('inline-vault-secret-conn-sec-1') as HTMLInputElement;
+    fireEvent.change(keyInput, { target: { value: apiKeySecret } });
+    fireEvent.click(screen.getByTestId('inline-vault-submit-conn-sec-1'));
+    await waitFor(() => {
+      expect(onResolve).toHaveBeenCalledWith('sess-conn-1', 'conn-sec-1', {
+        action: 'submit',
+        credMode: 'secret',
+        secret: apiKeySecret,
+        passphrase: undefined,
+        existingRef: undefined,
+        hostDraft: undefined,
+      });
+    });
+    expect(keyInput.value).toBe('');
+
+    // 2. Structured HITL cards render cleanly & constrain width for 376px drawer
+    expect(screen.getByTestId('agent-hitl-card-hitl-conn-reg').className).toContain('max-w-full');
+    expect(screen.getByTestId('agent-hitl-card-hitl-conn-reg').className).toContain('overflow-hidden');
+    expect(screen.getByTestId('inline-vault-card-conn-sec-1').className).toContain('max-w-full');
+    expect(screen.getByTestId('inline-vault-card-conn-sec-1').className).toContain('overflow-hidden');
+    expect(screen.getByTestId('agent-hitl-allowed-hosts-hitl-conn-reg').textContent).toContain('api.narwhal.test');
+    expect(screen.getByTestId('agent-hitl-http-method-hitl-conn-http').textContent).toBe('POST');
+    expect(screen.getByTestId('agent-hitl-http-body-hitl-conn-http').textContent).toContain('日本测试节点');
+    expect(screen.getByTestId('agent-hitl-skill-path-hitl-conn-skill').textContent).toContain('narwhal-cloud/SKILL.md');
+    expect(screen.getByTestId('agent-hitl-skill-preview-hitl-conn-skill').textContent).toContain('独角鲸云技能');
+
+    // 3. ToolTraceCollapsible rows render cleanly
+    expect(screen.getByTestId('agent-trace-doc-fetch-row').textContent).toContain('openapi.yaml');
+    expect(screen.getByTestId('agent-trace-connector-reg-row').textContent).toContain('vault://connector/narwhal');
+    expect(screen.getByTestId('agent-trace-http-call-row').textContent).toContain('GET 200');
+    expect(screen.getByTestId('agent-trace-ephemeral-badge').textContent).toContain('2');
+    expect(screen.getByTestId('agent-trace-ephemeral-promoted-row').textContent).toContain('vault://ssh/narwhal-jp-1');
+    expect(screen.getByTestId('agent-trace-skill-saved-row').textContent).toContain('skills/narwhal-cloud/SKILL.md');
+
+    // 4. Zero CJK in any .mono, code, pre, or kbd element
+    for (const el of cardContainer.querySelectorAll('.mono, code, pre, kbd')) {
       expect(hasCjk(el.textContent || '')).toBe(false);
     }
   });

@@ -115,7 +115,7 @@ export function HitlCard({
     <div
       data-slot="hitl-card"
       className={cn(
-        'rh-hitl-card',
+        'rh-hitl-card min-w-0 w-full max-w-full overflow-hidden',
         tone === 'agent' && 'border-l-[var(--rh-agent)]',
         className,
       )}

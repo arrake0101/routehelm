@@ -73,20 +73,34 @@ func TestBuiltinParityAndExternalFallback(t *testing.T) {
 	}
 }
 
-func TestIndependentRefundLocaleAndASCIIInvariant(t *testing.T) {
+func TestASCIIInvariantAndBuiltinLocaleParity(t *testing.T) {
 	eng, err := NewEngine(t.TempDir(), nil)
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
 
-	// Even when ui.locale is zh-CN, export.refundTicketLocale="en-US" renders English header.
 	uiLocale := eng.ResolveEffectiveUILocale("zh-CN", "zh-CN")
 	if uiLocale != "zh-CN" {
 		t.Fatalf("expected zh-CN uiLocale, got %q", uiLocale)
 	}
-	header := eng.RenderRefundTicketHeader("en-US", "jp-tokyo-01", "packet loss > 35%")
-	if !strings.Contains(header, "REFUND EVIDENCE TICKET") || !strings.Contains(header, "jp-tokyo-01") {
-		t.Fatalf("expected English refund header, got %q", header)
+
+	zhCat := eng.builtin["zh-CN"]
+	enCat := eng.builtin["en-US"]
+	if len(zhCat) != len(enCat) {
+		t.Fatalf("zh-CN (%d) and en-US (%d) key count mismatch", len(zhCat), len(enCat))
+	}
+	for k := range zhCat {
+		if _, ok := enCat[k]; !ok {
+			t.Fatalf("key %q present in zh-CN but missing in en-US", k)
+		}
+	}
+	for _, dropped := range []string{"export.refund.header", "host.overview.refundTitle", "core.i18n.refundLocale"} {
+		if _, ok := zhCat[dropped]; ok {
+			t.Fatalf("dropped refund key %q still present in zh-CN", dropped)
+		}
+		if _, ok := enCat[dropped]; ok {
+			t.Fatalf("dropped refund key %q still present in en-US", dropped)
+		}
 	}
 
 	if !IsPureASCII("vault://ssh/abc12345\n--- settings.json\n+++ settings.json") {

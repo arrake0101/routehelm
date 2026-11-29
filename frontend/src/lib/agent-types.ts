@@ -15,8 +15,117 @@ export interface MultiHostHostStatus {
   error?: string;
 }
 
+export type SecretPromptKind =
+  | 'host_create'
+  | 'host_credential_update'
+  | 'connector_secret'
+  | 'api_key'
+  | 'ssh_password'
+  | 'ssh_private_key'
+  | 'proxy_secret'
+  | 'generic_secret';
+
+export interface ConnectorSecretDraft {
+  connectorId?: string;
+  name?: string;
+  baseUrl?: string;
+  allowedHosts?: string[];
+  authType?: string;
+  authDescription?: string;
+  defaultHeaders?: Record<string, string>;
+  secretPaths?: string[];
+  notes?: string;
+}
+
+export interface ConnectorHITLPreview {
+  connectorId?: string;
+  name?: string;
+  baseUrl?: string;
+  allowedHosts?: string[];
+  authType?: string;
+  authDescription?: string;
+  secretPaths?: string[];
+  requiresSecret?: boolean;
+  method?: string;
+  url?: string;
+  path?: string;
+  headers?: Record<string, string>;
+  query?: Record<string, string>;
+  bodyPreview?: string;
+  slug?: string;
+  targetPath?: string;
+  title?: string;
+  description?: string;
+  contentPreview?: string;
+}
+
+export interface SecretPromptHostDraft {
+  hostId?: string;
+  hostName?: string;
+  name?: string;
+  host?: string;
+  port?: number;
+  username?: string;
+  role?: string;
+  tags?: string[];
+  provider?: string;
+  region?: string;
+  expireDate?: string;
+  monthlyBwGb?: number;
+  networkMode?: string;
+  portRange?: string;
+  internalIp?: string;
+  notes?: string;
+}
+
+export interface SecretPromptState {
+  requestId: string;
+  runId: string;
+  sessionId: string;
+  toolCallId?: string;
+  toolName?: string;
+  kind: SecretPromptKind;
+  status: 'awaiting_secret_input' | 'completed' | 'cancelled';
+  label: string;
+  description?: string;
+  vaultPrefix: string;
+  allowExisting: boolean;
+  hostDraft?: SecretPromptHostDraft;
+  connectorDraft?: ConnectorSecretDraft;
+  vaultRef?: string;
+  hostId?: string;
+  error?: string;
+}
+
+export interface ResolveSecretInputPayload {
+  action: 'submit' | 'cancel';
+  credMode?: 'ssh_password' | 'ssh_private_key' | 'existing' | 'secret';
+  secret?: string;
+  passphrase?: string;
+  existingRef?: string;
+  label?: string;
+  hostDraft?: SecretPromptHostDraft;
+}
+
+export type ApprovalKind =
+  | 'settings_patch'
+  | 'ssh_exec'
+  | 'sftp_transfer'
+  | 'workflow_multihost'
+  | 'workflow_rescue'
+  | 'connector_register'
+  | 'connector_http_call'
+  | 'connector_save_skill';
+
 export interface UIMessagePart {
-  type: 'text' | 'reasoning' | 'tool-call' | 'tool-result' | 'approval-request' | 'data-progress';
+  type:
+    | 'text'
+    | 'reasoning'
+    | 'tool-call'
+    | 'tool-result'
+    | 'approval-request'
+    | 'secret-input-request'
+    | 'data-progress';
   text?: string;
   toolCallId?: string;
   toolName?: string;
@@ -27,7 +136,7 @@ export interface UIMessagePart {
   readOnly?: boolean;
 
   approvalId?: string;
-  approvalKind?: 'settings_patch' | 'ssh_exec' | 'sftp_transfer' | 'workflow_multihost' | 'workflow_rescue';
+  approvalKind?: ApprovalKind;
   summary?: string;
   risk?: 'high';
   approvalStatus?: 'pending' | 'approved' | 'rejected' | 'completed';
@@ -39,6 +148,9 @@ export interface UIMessagePart {
   failPolicy?: MultiHostFailPolicy;
   diffCard?: HITLApprovalCard;
   matrix?: MultiHostHostStatus[];
+  connectorPreview?: ConnectorHITLPreview;
+
+  secretPrompt?: SecretPromptState;
 
   label?: string;
   completed?: number;
@@ -181,7 +293,7 @@ export interface AgentHITLState {
   approvalId: string;
   runId: string;
   sessionId: string;
-  kind: 'settings_patch' | 'ssh_exec' | 'sftp_transfer' | 'workflow_multihost' | 'workflow_rescue';
+  kind: ApprovalKind;
   status: 'pending' | 'approved' | 'rejected' | 'completed';
   summary: string;
   command?: string;
@@ -192,6 +304,7 @@ export interface AgentHITLState {
   failPolicy?: MultiHostFailPolicy;
   diffCard?: HITLApprovalCard;
   matrix?: MultiHostHostStatus[];
+  connectorPreview?: ConnectorHITLPreview;
   canaryPending?: boolean;
   error?: string;
 }
@@ -201,6 +314,8 @@ export interface AgentContextSeed {
   hostIds: string[];
   contextRefs: AgentContextRef[];
   prompt: string;
+  startNewChat?: boolean;
+  suppressSeedCard?: boolean;
 }
 
 export interface ChatTransport {
@@ -214,4 +329,9 @@ export interface ChatTransport {
   ): Promise<AgentHITLState>;
   rejectHitl(approvalId: string, reason?: string): Promise<AgentHITLState>;
   retryHost(approvalId: string, hostId: string): Promise<AgentHITLState>;
+  resolveSecretInput(
+    sessionId: string,
+    requestId: string,
+    payload: ResolveSecretInputPayload,
+  ): Promise<SecretPromptState>;
 }

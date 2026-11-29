@@ -38,5 +38,6 @@ export type {
     PaletteItem,
     QuitGuardStatus,
     StoreCredentialInput,
-    UpdateHostInput
+    UpdateHostInput,
+    UpsertConnectorInput
 } from "./models.js";

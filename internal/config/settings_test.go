@@ -270,3 +270,92 @@ func TestManagerToggleThemeAndLocaleConcurrentRace(t *testing.T) {
 		t.Fatalf("settings.json invalid after concurrent stress: %v", err)
 	}
 }
+
+func TestLegacyExportRefundTicketLocaleCompat(t *testing.T) {
+	// 1. Fresh default settings omit export and validate cleanly.
+	paths, err := ResolveHomePathsAt(t.TempDir())
+	if err != nil {
+		t.Fatalf("ResolveHomePathsAt: %v", err)
+	}
+	mgr, err := NewManager(paths.SettingsPath)
+	if err != nil {
+		t.Fatalf("NewManager default: %v", err)
+	}
+	rawDefault, err := mgr.GetRawJSON()
+	if err != nil {
+		t.Fatalf("GetRawJSON: %v", err)
+	}
+	if strings.Contains(rawDefault, "refundTicketLocale") {
+		t.Fatalf("expected fresh settings.json to omit legacy refundTicketLocale, got: %s", rawDefault)
+	}
+	if _, err := ParseAndValidateJSON([]byte(rawDefault)); err != nil {
+		t.Fatalf("ParseAndValidateJSON without export failed: %v", err)
+	}
+
+	// 2. Legacy settings.json containing "export": {"refundTicketLocale": "en-US"} still loads & validates cleanly.
+	legacyJSON := strings.Replace(rawDefault, `"ui": {`, `"export": {"refundTicketLocale": "en-US"}, "ui": {`, 1)
+	legacyPath := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(legacyPath, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatalf("write legacy settings: %v", err)
+	}
+	legacyMgr, err := NewManager(legacyPath)
+	if err != nil {
+		t.Fatalf("NewManager failed on legacy settings with export.refundTicketLocale: %v", err)
+	}
+	if legacyMgr.Get().Export == nil || legacyMgr.Get().Export.RefundTicketLocale != "en-US" {
+		t.Fatalf("expected legacy export.refundTicketLocale tolerated, got %+v", legacyMgr.Get().Export)
+	}
+
+	// 3. Empty export object also validates cleanly.
+	emptyExportJSON := strings.Replace(rawDefault, `"ui": {`, `"export": {}, "ui": {`, 1)
+	if _, err := ParseAndValidateJSON([]byte(emptyExportJSON)); err != nil {
+		t.Fatalf("ParseAndValidateJSON with empty export failed: %v", err)
+	}
+}
+
+func TestLegacySettingsDefaultVPSManageAndVaultInputTrue(t *testing.T) {
+	paths, err := ResolveHomePathsAt(t.TempDir())
+	if err != nil {
+		t.Fatalf("ResolveHomePathsAt: %v", err)
+	}
+	mgr, err := NewManager(paths.SettingsPath)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	if !mgr.Get().Agent.Capabilities.VPSManage || !mgr.Get().Agent.Capabilities.VaultInput {
+		t.Fatalf("expected default vpsManage=true and vaultInput=true, got %+v", mgr.Get().Agent.Capabilities)
+	}
+
+	rawDefault, err := mgr.GetRawJSON()
+	if err != nil {
+		t.Fatalf("GetRawJSON: %v", err)
+	}
+
+	// Simulate legacy 8-cap settings.json lacking vpsManage & vaultInput keys
+	legacyLines := make([]string, 0)
+	for _, line := range strings.Split(rawDefault, "\n") {
+		if strings.Contains(line, `"vpsManage"`) || strings.Contains(line, `"vaultInput"`) {
+			continue
+		}
+		legacyLines = append(legacyLines, line)
+	}
+	legacyRaw := strings.Join(legacyLines, "\n")
+	parsed, err := ParseAndValidateJSON([]byte(legacyRaw))
+	if err != nil {
+		t.Fatalf("ParseAndValidateJSON on legacy 8-cap settings failed: %v", err)
+	}
+	if !parsed.Agent.Capabilities.VPSManage || !parsed.Agent.Capabilities.VaultInput {
+		t.Fatalf("expected missing legacy vpsManage/vaultInput to default true, got %+v", parsed.Agent.Capabilities)
+	}
+
+	// Explicit false must be respected
+	explicitFalseRaw := strings.Replace(rawDefault, `"vpsManage": true`, `"vpsManage": false`, 1)
+	explicitFalseRaw = strings.Replace(explicitFalseRaw, `"vaultInput": true`, `"vaultInput": false`, 1)
+	parsedFalse, err := ParseAndValidateJSON([]byte(explicitFalseRaw))
+	if err != nil {
+		t.Fatalf("ParseAndValidateJSON explicit false failed: %v", err)
+	}
+	if parsedFalse.Agent.Capabilities.VPSManage || parsedFalse.Agent.Capabilities.VaultInput {
+		t.Fatalf("expected explicit false respected for vpsManage/vaultInput, got %+v", parsedFalse.Agent.Capabilities)
+	}
+}

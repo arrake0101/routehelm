@@ -19,6 +19,7 @@ import (
 	"routehelm/internal/config"
 	"routehelm/internal/ssh"
 	"routehelm/internal/testfixtures/sshserver"
+	"routehelm/internal/vault"
 )
 
 func newTestAppDeps(t *testing.T) (*Deps, *sshserver.Server) {
@@ -50,7 +51,8 @@ func TestHostLifecycleVaultBindQuitGuardPaletteAndWebSocketSFTP(t *testing.T) {
 	defer httpProbeSrv.Close()
 	t.Setenv("ROUTEHELM_SCAMALYTICS_URL", httpProbeSrv.URL+"/ip/{ip}")
 
-	// 1. AddHost stores secret in Vault, binds ref, runs zero-write probe, wipes plaintext
+	// 1. AddHost stores secret in Vault, binds ref, returns immediately (<500ms), and probes asynchronously in background
+	addStart := time.Now()
 	res, err := deps.HostSvc.AddHost(AddHostInput{
 		ID:          "jp-tokyo-01",
 		Name:        "JP-Tokyo-01",
@@ -62,14 +64,30 @@ func TestHostLifecycleVaultBindQuitGuardPaletteAndWebSocketSFTP(t *testing.T) {
 		Tags:        []string{"直连", "日本"},
 		MonthlyBwGB: 1000,
 	})
+	addElapsed := time.Since(addStart)
 	if err != nil {
 		t.Fatalf("AddHost: %v", err)
+	}
+	if addElapsed > 1500*time.Millisecond {
+		t.Fatalf("expected AddHost to return immediately without blocking on probe, took %v", addElapsed)
 	}
 	if !strings.HasPrefix(res.Host.CredRef, "vault://ssh/") {
 		t.Fatalf("expected vault://ssh/ handle, got %q", res.Host.CredRef)
 	}
-	if res.Host.Status != "online" || !res.Host.ZeroWrite {
-		t.Fatalf("expected online zero-write host, got %+v", res.Host)
+	if res.Host.Status != "unknown" || !res.Host.ZeroWrite {
+		t.Fatalf("expected immediate status=unknown zero-write host before async probe completes, got %+v", res.Host)
+	}
+	// Wait for background async probe to transition host to online
+	probeDeadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(probeDeadline) {
+		latest, gerr := deps.HostSvc.GetHost("jp-tokyo-01")
+		if gerr == nil && latest.Status == "online" {
+			break
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	if latest, gerr := deps.HostSvc.GetHost("jp-tokyo-01"); gerr != nil || latest.Status != "online" {
+		t.Fatalf("expected async probe to mark jp-tokyo-01 online, got %+v (%v)", latest, gerr)
 	}
 	if srv.MutatingCount("jp-tokyo-01") != 0 {
 		t.Fatalf("initial probe mutated remote disk")
@@ -85,7 +103,8 @@ func TestHostLifecycleVaultBindQuitGuardPaletteAndWebSocketSFTP(t *testing.T) {
 		t.Fatalf("expected ErrDuplicateHost, got %v", err)
 	}
 
-	// Unreachable host still persists cleanly with offline status
+	// Unreachable host returns immediately (<500ms) and async probe transitions it to offline cleanly
+	offStart := time.Now()
 	offRes, err := deps.HostSvc.AddHost(AddHostInput{
 		Name:     "Offline-Node",
 		Host:     "127.0.0.1",
@@ -93,11 +112,26 @@ func TestHostLifecycleVaultBindQuitGuardPaletteAndWebSocketSFTP(t *testing.T) {
 		Username: "root",
 		Secret:   "dummy-pass-123",
 	})
+	offElapsed := time.Since(offStart)
 	if err != nil {
 		t.Fatalf("AddHost unreachable should persist cleanly, got err=%v", err)
 	}
-	if offRes.Host.Status != "offline" {
-		t.Fatalf("expected offline status for unreachable port, got %q", offRes.Host.Status)
+	if offElapsed > 1500*time.Millisecond {
+		t.Fatalf("expected AddHost unreachable to return immediately without blocking on probe, took %v", offElapsed)
+	}
+	if offRes.Host.Status != "unknown" {
+		t.Fatalf("expected immediate unknown status before async probe, got %q", offRes.Host.Status)
+	}
+	offDeadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(offDeadline) {
+		latest, gerr := deps.HostSvc.GetHost(offRes.Host.ID)
+		if gerr == nil && latest.Status == "offline" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if latest, gerr := deps.HostSvc.GetHost(offRes.Host.ID); gerr != nil || latest.Status != "offline" {
+		t.Fatalf("expected async probe to mark unreachable port offline, got %+v (%v)", latest, gerr)
 	}
 
 	// 2. Command Palette includes persisted hosts
@@ -300,5 +334,174 @@ func TestAddHost_DuplicateExplicitIDRejectedAndUploadBase64InvalidInput(t *testi
 	// 2. SFTPService.UploadBase64 invalid base64 wraps ssh.ErrInvalidInput
 	if err := deps.SFTPSvc.UploadBase64("explicit-id-1", "/tmp/bad.txt", "!not-base64!"); !errors.Is(err, ssh.ErrInvalidInput) {
 		t.Fatalf("expected ssh.ErrInvalidInput for invalid base64, got %v", err)
+	}
+}
+
+func TestUpdateHostMetadataAndCredentialRotation(t *testing.T) {
+	ctx := context.Background()
+	deps, srv := newTestAppDeps(t)
+
+	evCh, unsub := deps.SubscribeEvents()
+	defer unsub()
+
+	h1, err := deps.HostSvc.AddHost(AddHostInput{
+		ID:        "edit-h1",
+		Name:      "Edit-Host-1",
+		Host:      "127.0.0.1",
+		Port:      srv.Port("jp-tokyo-01"),
+		Username:  "root",
+		Secret:    "InitialPass#01",
+		Role:      "direct",
+		Tags:      []string{"jp"},
+		Provider:  "Vultr",
+		Region:    "Tokyo",
+		Notes:     "v1",
+		SkipProbe: true,
+	})
+	if err != nil {
+		t.Fatalf("AddHost h1: %v", err)
+	}
+	h2, err := deps.HostSvc.AddHost(AddHostInput{
+		ID:        "edit-h2",
+		Name:      "Edit-Host-2",
+		Host:      "127.0.0.1",
+		Port:      srv.Port("sg-bgp-02"),
+		Username:  "root",
+		Secret:    "InitialPass#02",
+		SkipProbe: true,
+	})
+	if err != nil {
+		t.Fatalf("AddHost h2: %v", err)
+	}
+
+	// 1. Metadata update with credMode="keep" preserves credRef
+	upd1, err := deps.HostSvc.UpdateHost(UpdateHostInput{
+		ID:          "edit-h1",
+		Name:        "Edit-Host-1-Renamed",
+		Host:        "127.0.0.1",
+		Port:        srv.Port("jp-tokyo-01"),
+		Username:    "ubuntu",
+		CredMode:    "keep",
+		Role:        "relay",
+		Tags:        []string{"jp", "relay"},
+		Provider:    "Bandwagon",
+		Region:      "Osaka",
+		ExpireDate:  "2027-03-01",
+		MonthlyBwGB: 2500,
+		PortRange:   "10000-10100",
+		Notes:       "v2 metadata",
+	})
+	if err != nil {
+		t.Fatalf("UpdateHost keep: %v", err)
+	}
+	if upd1.CredRef != h1.Host.CredRef || upd1.Name != "Edit-Host-1-Renamed" || upd1.Username != "ubuntu" ||
+		upd1.Role != "relay" || upd1.Provider != "Bandwagon" || upd1.Region != "Osaka" ||
+		upd1.ExpireDate != "2027-03-01" || upd1.MonthlyBwGB != 2500 || upd1.PortRange != "10000-10100" || upd1.Notes != "v2 metadata" {
+		t.Fatalf("unexpected UpdateHost keep result: %+v", upd1)
+	}
+
+	// 2. Duplicate alias or host:port against h2 rejected without stranding Vault credentials
+	credsBeforeDup, _ := deps.VaultSvc.ListCredentials("")
+	if _, err := deps.HostSvc.UpdateHost(UpdateHostInput{
+		ID:       "edit-h1",
+		Name:     h2.Host.Name,
+		Host:     "127.0.0.1",
+		Port:     srv.Port("jp-tokyo-01"),
+		CredMode: vault.KindSSHPassword,
+		Secret:   "ShouldNotStore#99",
+	}); !errors.Is(err, ErrDuplicateHost) {
+		t.Fatalf("expected ErrDuplicateHost on duplicate alias, got %v", err)
+	}
+	if _, err := deps.HostSvc.UpdateHost(UpdateHostInput{
+		ID:       "edit-h1",
+		Name:     "Edit-Host-1-Renamed",
+		Host:     h2.Host.Host,
+		Port:     h2.Host.Port,
+		CredMode: vault.KindSSHPassword,
+		Secret:   "ShouldNotStore#99",
+	}); !errors.Is(err, ErrDuplicateHost) {
+		t.Fatalf("expected ErrDuplicateHost on duplicate target, got %v", err)
+	}
+	credsAfterDup, _ := deps.VaultSvc.ListCredentials("")
+	if len(credsAfterDup) != len(credsBeforeDup) {
+		t.Fatalf("duplicate UpdateHost stranded Vault credentials: before=%d after=%d", len(credsBeforeDup), len(credsAfterDup))
+	}
+
+	// 3. Rotate SSH password -> stores new Vault credential, rebinds, unbinds old ref, wipes plaintext
+	const newPass = "RotatedPassword#2027!"
+	updPass, err := deps.HostSvc.UpdateHost(UpdateHostInput{
+		ID:       "edit-h1",
+		Name:     "Edit-Host-1-Renamed",
+		Host:     "127.0.0.1",
+		Port:     srv.Port("jp-tokyo-01"),
+		Username: "ubuntu",
+		CredMode: vault.KindSSHPassword,
+		Secret:   newPass,
+		Notes:    "v3 password rotated",
+	})
+	if err != nil {
+		t.Fatalf("UpdateHost rotate password: %v", err)
+	}
+	if updPass.CredRef == h1.Host.CredRef || !strings.HasPrefix(updPass.CredRef, "vault://ssh/") {
+		t.Fatalf("expected new vault://ssh/ handle on rotation, old=%s new=%s", h1.Host.CredRef, updPass.CredRef)
+	}
+	decPass, _, err := deps.Vault.Resolve(ctx, updPass.CredRef)
+	if err != nil || decPass.Secret != newPass {
+		t.Fatalf("expected Vault decrypted newPass %q, got %q (%v)", newPass, decPass.Secret, err)
+	}
+	if oldRefs, _ := deps.VaultSvc.ListReferences(h1.Host.CredRef); len(oldRefs) != 0 {
+		t.Fatalf("expected old credRef unbound after rotation, got %+v", oldRefs)
+	}
+
+	// 4. Rotate SSH private key -> stores key + passphrase in Vault
+	const fakePEM = "-----BEGIN OPENSSH PRIVATE KEY-----\nTESTKEYMATERIAL\n-----END OPENSSH PRIVATE KEY-----"
+	const fakePassphrase = "key-passphrase-2027"
+	updKey, err := deps.HostSvc.UpdateHost(UpdateHostInput{
+		ID:         "edit-h1",
+		Name:       "Edit-Host-1-Renamed",
+		Host:       "127.0.0.1",
+		Port:       srv.Port("jp-tokyo-01"),
+		Username:   "ubuntu",
+		CredMode:   vault.KindSSHPrivateKey,
+		Secret:     fakePEM,
+		Passphrase: fakePassphrase,
+		Notes:      "v4 key rotated",
+	})
+	if err != nil {
+		t.Fatalf("UpdateHost rotate key: %v", err)
+	}
+	decKey, _, err := deps.Vault.Resolve(ctx, updKey.CredRef)
+	if err != nil || decKey.Secret != fakePEM || decKey.Passphrase != fakePassphrase {
+		t.Fatalf("expected Vault decrypted key+passphrase, got %+v (%v)", decKey, err)
+	}
+
+	// 5. Switch back to existing Vault ref (h1 original)
+	updExist, err := deps.HostSvc.UpdateHost(UpdateHostInput{
+		ID:       "edit-h1",
+		Name:     "Edit-Host-1-Renamed",
+		Host:     "127.0.0.1",
+		Port:     srv.Port("jp-tokyo-01"),
+		Username: "ubuntu",
+		CredMode: "existing",
+		CredRef:  h1.Host.CredRef,
+		Notes:    "v5 rebound existing",
+	})
+	if err != nil || updExist.CredRef != h1.Host.CredRef {
+		t.Fatalf("UpdateHost existing ref failed: %+v (%v)", updExist, err)
+	}
+
+	// Zero plaintext secrets in any emitted event!
+	for {
+		select {
+		case ev := <-evCh:
+			b, _ := json.Marshal(ev.Data)
+			for _, sec := range []string{newPass, fakePEM, fakePassphrase, "ShouldNotStore#99"} {
+				if strings.Contains(string(b), sec) {
+					t.Fatalf("UpdateHost leaked secret %q in event %s: %s", sec, ev.Event, string(b))
+				}
+			}
+		default:
+			return
+		}
 	}
 }

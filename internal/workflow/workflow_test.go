@@ -372,7 +372,7 @@ func TestTemplates01To04CircuitBreakerCanaryAndRescueHITL(t *testing.T) {
 	h := newWFHarness(t)
 	ctx := context.Background()
 
-	// 1. Template 01 on bad-vps-04 -> hard circuit-breaker zero-write + en-US refund evidence (T1-F15-03, T1-F18-04)
+	// 1. Template 01 on bad-vps-04 -> hard circuit-breaker stops before mutation (T1-F15-03)
 	runT01, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
 		WorkflowID: "tpl-01-new-vps-audit",
 		HostIDs:    []string{"bad-vps-04"},
@@ -386,9 +386,8 @@ func TestTemplates01To04CircuitBreakerCanaryAndRescueHITL(t *testing.T) {
 	if h.sshSrv.MutatingCount("bad-vps-04") != 0 {
 		t.Fatalf("expected 0 mutating commands on bad-vps-04, got %d", h.sshSrv.MutatingCount("bad-vps-04"))
 	}
-	ev, ok := runT01.RefundEvidence["bad-vps-04"]
-	if !ok || !ev.ZeroWrite || !ev.IsPureASCII {
-		t.Fatalf("expected pure-ASCII ZeroWrite refund evidence, got %+v", ev)
+	if hsBad := runT01.HostStates["bad-vps-04"]; hsBad.Status != "circuit_broken" || !hsBad.ZeroWrite {
+		t.Fatalf("expected bad-vps-04 circuit_broken with ZeroWrite=true, got %+v", hsBad)
 	}
 
 	// 2. Template 03 on us-lax-03 -> skips direct RTT (142ms) and passes! (T1-F15-03)
@@ -771,9 +770,6 @@ func TestParallelMultiHostRaceAndDualPauseResume(t *testing.T) {
 			triFinal.HostStates["sg-bgp-02"].Status != "pass" ||
 			triFinal.HostStates["bad-vps-04"].Status != "circuit_broken" {
 			t.Fatalf("3-host mixed: unexpected final run %+v (%v)", triFinal, err)
-		}
-		if _, ok := triFinal.RefundEvidence["bad-vps-04"]; !ok {
-			t.Fatalf("3-host mixed: expected bad-vps-04 RefundEvidence preserved")
 		}
 	})
 }

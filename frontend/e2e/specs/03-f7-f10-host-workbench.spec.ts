@@ -54,22 +54,13 @@ test.describe('F7: Compact 232px VPS Tree & Modal-Add-Host', () => {
     await page.goto(appPageUrl(app.appUrl));
     await page.getByTestId('add-host-btn').click();
     await expect(page.getByTestId('add-host-modal')).toBeVisible();
+    await expect(page.getByTestId('add-host-agent-import-btn')).toBeVisible();
 
-    await page.getByTestId('add-host-tab-parse').click();
-    await page.getByTestId('add-host-email-textarea').fill(
-      [
-        'Label: Tokyo-Email-01',
-        'IP: 127.0.0.1',
-        `SSH Port: ${newPort}`,
-        'Username: root',
-        'Password: Tr0ub4dor&3!TestPass',
-        'Plan: Tokyo KVM 2C2G | Bandwidth: 1000GB/mo',
-        'Tag: 直连',
-      ].join('\n'),
-    );
-    await page.getByTestId('add-host-parse-btn').click();
-    await expect(page.getByTestId('add-host-preview-card')).toContainText(`127.0.0.1:${newPort}`);
-    await expect(page.getByTestId('add-host-preview-card')).toContainText('vault://');
+    await page.getByTestId('add-host-name-input').fill('Tokyo-Email-01');
+    await page.getByTestId('add-host-ip-input').fill('127.0.0.1');
+    await page.getByTestId('add-host-port-input').fill(String(newPort));
+    await page.getByTestId('add-host-user-input').fill('root');
+    await page.getByTestId('add-host-secret-input').fill('Tr0ub4dor&3!TestPass');
 
     await page.getByTestId('add-host-submit-btn').click();
     await expect(page.getByTestId('add-host-modal')).toBeHidden();
@@ -101,7 +92,6 @@ test.describe('F7: Compact 232px VPS Tree & Modal-Add-Host', () => {
 
     await page.goto(appPageUrl(app.appUrl));
     await page.getByTestId('add-host-btn').click();
-    await page.getByTestId('add-host-tab-manual').click();
 
     await page.getByTestId('add-host-name-input').fill('SG-Manual-01');
     await selectCossOption(page, 'add-host-role-select', /中转|Relay/);
@@ -216,14 +206,11 @@ test.describe('F7: Compact 232px VPS Tree & Modal-Add-Host', () => {
     await page.goto(appPageUrl(app.appUrl));
     await page.getByTestId('add-host-btn').click();
 
-    // Gibberish email
-    await page.getByTestId('add-host-email-textarea').fill('Thank you for your order #9912');
-    await page.getByTestId('add-host-parse-btn').click();
+    // Empty submit triggers validation error
     await page.getByTestId('add-host-submit-btn').click();
     await expect(page.getByTestId('add-host-error')).toBeVisible();
 
     // Manual invalid host & port
-    await page.getByTestId('add-host-tab-manual').click();
     await page.getByTestId('add-host-name-input').fill('BadNode');
     await page.getByTestId('add-host-ip-input').fill('not a valid host!!');
     await page.getByTestId('add-host-port-input').fill('65536');
@@ -236,7 +223,7 @@ test.describe('F7: Compact 232px VPS Tree & Modal-Add-Host', () => {
     await checkInvariants('f7-validation-errors');
   });
 
-  test('T2-F07-03: Raw password wiped from modal/DOM/logs/disk after email import', async ({
+  test('T2-F07-03: Raw password wiped from modal/DOM/logs/disk after instant save', async ({
     page,
     app,
     ctrl,
@@ -251,10 +238,11 @@ test.describe('F7: Compact 232px VPS Tree & Modal-Add-Host', () => {
     const rawPass = 'P@ss!Secret#2026_RAW';
     await page.goto(appPageUrl(app.appUrl));
     await page.getByTestId('add-host-btn').click();
-    await page.getByTestId('add-host-email-textarea').fill(
-      `Alias: WipeHost\nIP: 127.0.0.1\nPort: ${reg.port}\nUsername: root\nPassword: ${rawPass}`,
-    );
-    await page.getByTestId('add-host-parse-btn').click();
+    await page.getByTestId('add-host-name-input').fill('WipeHost');
+    await page.getByTestId('add-host-ip-input').fill('127.0.0.1');
+    await page.getByTestId('add-host-port-input').fill(String(reg.port));
+    await page.getByTestId('add-host-user-input').fill('root');
+    await page.getByTestId('add-host-secret-input').fill(rawPass);
     await page.getByTestId('add-host-submit-btn').click();
     await expect(page.getByTestId('add-host-modal')).toBeHidden();
 
@@ -272,7 +260,6 @@ test.describe('F7: Compact 232px VPS Tree & Modal-Add-Host', () => {
     const hosts = await seedStandardVpsFleet(app.appUrl, env, ['jp-tokyo-01']);
     await page.goto(appPageUrl(app.appUrl));
     await page.getByTestId('add-host-btn').click();
-    await page.getByTestId('add-host-tab-manual').click();
     await page.getByTestId('add-host-name-input').fill('JP-Tokyo-01');
     await page.getByTestId('add-host-ip-input').fill('127.0.0.1');
     await page.getByTestId('add-host-port-input').fill(String(hosts['jp-tokyo-01'].port));
@@ -311,7 +298,6 @@ test.describe('F7: Compact 232px VPS Tree & Modal-Add-Host', () => {
   }) => {
     await page.goto(appPageUrl(app.appUrl));
     await page.getByTestId('add-host-btn').click();
-    await page.getByTestId('add-host-tab-manual').click();
     await page.getByTestId('add-host-name-input').fill('Dead-Host');
     await page.getByTestId('add-host-ip-input').fill('127.0.0.1');
     await page.getByTestId('add-host-port-input').fill('1');
@@ -351,7 +337,7 @@ test.describe('F8: Host Overview & Profile Tab', () => {
     await checkInvariants('f8-overview-unlock');
   });
 
-  test('T1-F08-03 & T1-F08-04: EN refund evidence under ZH UI + ZH prose card preserving cjkInMonoCount == 0', async ({
+  test('T1-F08-03 & T1-F08-04: Overview renders fraud score, HostFacts & unlock matrix without removed refund export card', async ({
     page,
     app,
     env,
@@ -361,16 +347,13 @@ test.describe('F8: Host Overview & Profile Tab', () => {
     await page.goto(appPageUrl(app.appUrl));
     await page.getByTestId('host-probe-btn').click();
 
-    await page.getByTestId('copy-en-refund-btn').click();
-    const enPre = page.getByTestId('refund-evidence-pre');
-    await expect(enPre).toBeVisible();
-    await expect(enPre).toContainText('88/100');
-    await expect(enPre).toContainText(/Disk Writes: 0 bytes|Zero-Write/i);
-    await checkInvariants('f8-en-refund-under-zh');
-
-    await page.getByTestId('copy-zh-refund-btn').click();
-    await expect(page.getByTestId('refund-evidence-prose')).toBeVisible();
-    await checkInvariants('f8-zh-refund-prose');
+    const overview = page.getByTestId('host-overview-tab');
+    await expect(overview).toBeVisible();
+    await expect(overview).toContainText('88 / 100');
+    await expect(overview).toContainText('ChatGPT');
+    await expect(page.getByTestId('refund-evidence-card')).toHaveCount(0);
+    await expect(page.getByTestId('copy-en-refund-btn')).toHaveCount(0);
+    await checkInvariants('f8-overview-without-refund-card');
   });
 
   test('T1-F08-05: Start Audit Flow quick-action button in Host header', async ({
@@ -435,7 +418,7 @@ test.describe('F8: Host Overview & Profile Tab', () => {
     await checkInvariants('f8-lxc-alpine');
   });
 
-  test('T2-F08-04: Non-zero-write host MUST NOT falsely claim zero-write clean', async ({
+  test('T2-F08-04: Overview remains clean after SFTP write with zero-write refund badge removed', async ({
     page,
     app,
     env,
@@ -451,8 +434,10 @@ test.describe('F8: Host Overview & Profile Tab', () => {
     });
 
     await page.goto(appPageUrl(app.appUrl));
-    await expect(page.getByTestId('zero-write-status-badge')).toContainText(/已写入|Mutated|Non-Zero/i);
-    await checkInvariants('f8-non-zero-write');
+    await expect(page.getByTestId('host-overview-tab')).toBeVisible();
+    await expect(page.getByTestId('zero-write-status-badge')).toHaveCount(0);
+    await expect(page.getByTestId('refund-evidence-card')).toHaveCount(0);
+    await checkInvariants('f8-post-sftp-overview');
   });
 
   test('T2-F08-05: Overview Light/Dark + en-US 1280x800 invariants', async ({
@@ -465,7 +450,7 @@ test.describe('F8: Host Overview & Profile Tab', () => {
     await rpc(app.appUrl, 'I18nService.SetUILocale', { locale: 'en-US' });
     await gotoApp(page, app.appUrl);
     await checkInvariants('f8-light-en');
-    await page.getByTestId('rail-theme').click();
+    await page.getByTestId('titlebar-theme').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await checkInvariants('f8-dark-en');
   });

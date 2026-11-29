@@ -19,9 +19,19 @@ export const AgentHitl = "agent:hitl";
 export const AgentProviders = "agent:providers";
 
 /**
+ * Name of the custom event "agent:secret_prompt".
+ */
+export const AgentSecretPrompt = "agent:secret_prompt";
+
+/**
  * Name of the custom event "agent:session".
  */
 export const AgentSession = "agent:session";
+
+/**
+ * Name of the custom event "agent:session_updated".
+ */
+export const AgentSessionUpdated = "agent:session_updated";
 
 /**
  * Name of the custom event "agent:stream".

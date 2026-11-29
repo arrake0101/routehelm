@@ -1,4 +1,16 @@
-import { ChevronDownIcon, ChevronRightIcon, CheckCircle2Icon, AlertCircleIcon, Loader2Icon } from 'lucide-react';
+import {
+  AlertCircleIcon,
+  BookOpenIcon,
+  CheckCircle2Icon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  FileTextIcon,
+  GlobeIcon,
+  Loader2Icon,
+  PencilIcon,
+  PlugIcon,
+  ShieldCheckIcon,
+} from 'lucide-react';
 import type * as React from 'react';
 import { useEffect, useState } from 'react';
 import {
@@ -16,6 +28,10 @@ export interface ToolTraceCollapsibleProps {
   toolResults: UIMessagePart[];
   locale: string;
   isOlderTurn: boolean;
+}
+
+function asRecord(val: unknown): Record<string, unknown> | null {
+  return val && typeof val === 'object' && !Array.isArray(val) ? (val as Record<string, unknown>) : null;
 }
 
 export function ToolTraceCollapsible({
@@ -42,7 +58,7 @@ export function ToolTraceCollapsible({
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
       <div
-        className="rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/75"
+        className="min-w-0 w-full max-w-full overflow-hidden rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/75"
         data-testid="agent-tool-trace"
       >
         <CollapsibleTrigger
@@ -70,6 +86,57 @@ export function ToolTraceCollapsible({
               const hasPayload = Boolean(payloadJson && payloadJson !== '{}');
               const rowKey = call.toolCallId || `tool-${idx}`;
               const payloadOpen = Boolean(expandedToolIds[rowKey]);
+              const resRec = asRecord(res?.result);
+              const rawVaultHandle =
+                (typeof resRec?.credRef === 'string' && resRec.credRef.trim()) ||
+                (typeof resRec?.vaultRef === 'string' && resRec.vaultRef.trim()) ||
+                '';
+              const promotedFromEphemeral = Boolean(resRec?.promotedFromEphemeral && rawVaultHandle);
+              const sourceEphemeralRef =
+                typeof resRec?.sourceRef === 'string' && resRec.sourceRef.trim()
+                  ? resRec.sourceRef.trim()
+                  : 'vault://ephemeral/...';
+              const createdCredRef =
+                !promotedFromEphemeral &&
+                rawVaultHandle &&
+                (resRec?.status === 'created' ||
+                  resRec?.status === 'updated' ||
+                  resRec?.status === 'stored' ||
+                  resRec?.vaultStored === true)
+                  ? rawVaultHandle
+                  : '';
+              const renamedTitle =
+                resRec?.status === 'renamed' && typeof resRec.title === 'string' && resRec.title.trim()
+                  ? resRec.title.trim()
+                  : '';
+              const docFetchedUrl =
+                (call.toolName === 'doc_fetch' || typeof resRec?.resolvedUrl === 'string') &&
+                typeof (resRec?.resolvedUrl || resRec?.url) === 'string'
+                  ? String(resRec?.resolvedUrl || resRec?.url).trim()
+                  : '';
+              const docMatchCount = typeof resRec?.matchCount === 'number' ? resRec.matchCount : 0;
+              const registeredConnName =
+                resRec?.status === 'registered' && typeof resRec?.name === 'string'
+                  ? resRec.name.trim()
+                  : '';
+              const registeredConnRef =
+                resRec?.status === 'registered' && typeof resRec?.secretRef === 'string'
+                  ? resRec.secretRef.trim()
+                  : '';
+              const httpStatusCode =
+                typeof resRec?.statusCode === 'number' ? resRec.statusCode : null;
+              const httpMethodStr =
+                typeof resRec?.method === 'string' ? resRec.method.toUpperCase() : '';
+              const interceptedCount =
+                typeof resRec?.interceptedCount === 'number'
+                  ? resRec.interceptedCount
+                  : resRec?.interceptedSecrets && typeof resRec.interceptedSecrets === 'object'
+                    ? Object.keys(resRec.interceptedSecrets as Record<string, unknown>).length
+                    : 0;
+              const savedSkillSlug =
+                resRec?.status === 'saved' && typeof resRec?.slug === 'string'
+                  ? resRec.slug.trim()
+                  : '';
 
               return (
                 <div
@@ -118,6 +185,131 @@ export function ToolTraceCollapsible({
                       )}
                     </span>
                   </button>
+                  {promotedFromEphemeral && (
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--rh-border-subtle)]/70 px-2 py-1"
+                      data-testid="agent-trace-ephemeral-promoted-row"
+                    >
+                      <Badge variant="success" className="gap-1 text-[10px]">
+                        <ShieldCheckIcon className="h-3 w-3" />
+                        <span>{t('core.agent.trace.ephemeralPromoted')}</span>
+                      </Badge>
+                      <span className="mono truncate text-[10.5px] text-[var(--rh-text-secondary)]">
+                        {stripCjkInMono(`${sourceEphemeralRef} -> ${rawVaultHandle}`)}
+                      </span>
+                    </div>
+                  )}
+                  {createdCredRef && (
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--rh-border-subtle)]/70 px-2 py-1"
+                      data-testid="agent-trace-vault-created-row"
+                    >
+                      <Badge variant="success" className="gap-1 text-[10px]">
+                        <ShieldCheckIcon className="h-3 w-3" />
+                        <span>{t('host.credPrompt.vaultStoredBadge')}</span>
+                      </Badge>
+                      <span className="mono truncate text-[10.5px] text-[var(--rh-text-secondary)]">
+                        {stripCjkInMono(createdCredRef)}
+                      </span>
+                    </div>
+                  )}
+                  {docFetchedUrl && (
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--rh-border-subtle)]/70 px-2 py-1"
+                      data-testid="agent-trace-doc-fetch-row"
+                    >
+                      <Badge variant="primary" className="gap-1 text-[10px]">
+                        <FileTextIcon className="h-3 w-3" />
+                        <span>{t('core.agent.trace.docFetched')}</span>
+                      </Badge>
+                      <span className="mono truncate text-[10.5px] text-[var(--rh-text-secondary)]">
+                        {stripCjkInMono(
+                          docMatchCount > 0 ? `${docFetchedUrl} (${docMatchCount})` : docFetchedUrl,
+                        )}
+                      </span>
+                    </div>
+                  )}
+                  {registeredConnName && (
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--rh-border-subtle)]/70 px-2 py-1"
+                      data-testid="agent-trace-connector-reg-row"
+                    >
+                      <Badge variant="success" className="gap-1 text-[10px]">
+                        <PlugIcon className="h-3 w-3" />
+                        <span>{t('core.agent.trace.connectorRegistered')}</span>
+                      </Badge>
+                      <span className="min-w-0 truncate text-[11px] font-medium text-[var(--rh-text-primary)]">
+                        {registeredConnName}
+                      </span>
+                      {registeredConnRef && (
+                        <span className="mono shrink-0 text-[10px] text-[var(--rh-text-muted)]">
+                          {stripCjkInMono(registeredConnRef)}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {httpStatusCode !== null && (
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--rh-border-subtle)]/70 px-2 py-1"
+                      data-testid="agent-trace-http-call-row"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <Badge
+                          variant={httpStatusCode >= 200 && httpStatusCode < 300 ? 'success' : 'warning'}
+                          className="mono gap-1 text-[10px]"
+                        >
+                          <GlobeIcon className="h-3 w-3" />
+                          <span>
+                            {stripCjkInMono(
+                              httpMethodStr ? `${httpMethodStr} ${httpStatusCode}` : `HTTP ${httpStatusCode}`,
+                            )}
+                          </span>
+                        </Badge>
+                      </div>
+                      {interceptedCount > 0 && (
+                        <Badge
+                          variant="agent"
+                          className="gap-1 text-[10px]"
+                          data-testid="agent-trace-ephemeral-badge"
+                        >
+                          <ShieldCheckIcon className="h-3 w-3" />
+                          <span>
+                            {translate(locale, 'core.agent.trace.ephemeralIntercepted', {
+                              count: interceptedCount,
+                            })}
+                          </span>
+                        </Badge>
+                      )}
+                    </div>
+                  )}
+                  {savedSkillSlug && (
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--rh-border-subtle)]/70 px-2 py-1"
+                      data-testid="agent-trace-skill-saved-row"
+                    >
+                      <Badge variant="primary" className="gap-1 text-[10px]">
+                        <BookOpenIcon className="h-3 w-3" />
+                        <span>{t('core.agent.trace.skillSaved')}</span>
+                      </Badge>
+                      <span className="mono truncate text-[10.5px] text-[var(--rh-text-secondary)]">
+                        {stripCjkInMono(`skills/${savedSkillSlug}/SKILL.md`)}
+                      </span>
+                    </div>
+                  )}
+                  {renamedTitle && (
+                    <div
+                      className="flex flex-wrap items-center gap-1.5 border-t border-[var(--rh-border-subtle)]/70 px-2 py-1"
+                      data-testid="agent-trace-session-renamed-row"
+                    >
+                      <Badge variant="primary" className="gap-1 text-[10px]">
+                        <PencilIcon className="h-3 w-3" />
+                        <span>{t('core.agent.trace.renamedTitle')}</span>
+                      </Badge>
+                      <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-[var(--rh-text-primary)]">
+                        {renamedTitle}
+                      </span>
+                    </div>
+                  )}
                   {hasPayload && payloadOpen && (
                     <div className="px-2 pb-1.5">
                       <CodeBlock code={payloadJson} className="max-h-[128px] overflow-y-auto p-1.5 text-[10.5px]" />

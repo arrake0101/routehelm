@@ -115,6 +115,13 @@ export interface UpdateHostInput {
     "host": string;
     "port": number;
     "username": string;
+
+    /**
+     * keep | ssh_password | ssh_private_key | existing
+     */
+    "credMode"?: string;
+    "secret"?: string;
+    "passphrase"?: string;
     "credRef"?: string;
     "role"?: string;
     "tags"?: string[] | null;
@@ -125,5 +132,25 @@ export interface UpdateHostInput {
     "networkMode"?: string;
     "portRange"?: string;
     "internalIp"?: string;
+    "notes"?: string;
+}
+
+export interface UpsertConnectorInput {
+    "id"?: string;
+    "name": string;
+    "baseUrl": string;
+    "allowedHosts": string[] | null;
+    "authType"?: string;
+    "authDescription"?: string;
+    "defaultHeaders"?: { [_ in string]?: string } | null;
+
+    /**
+     * "keep" | "new" | "existing" | "none"
+     */
+    "secretMode"?: string;
+    "secret"?: string;
+    "secretRef"?: string;
+    "secretPaths"?: string[] | null;
+    "enabled": boolean;
     "notes"?: string;
 }

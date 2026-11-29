@@ -501,6 +501,28 @@ CREATE INDEX IF NOT EXISTS idx_wf_step_logs_run_host ON workflow_step_logs(run_i
 ALTER TABLE host_workflow_runs ADD COLUMN workflow_run_id TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_host_wf_runs_wf_run_id ON host_workflow_runs(workflow_run_id);`,
 	},
+	{
+		version: 6,
+		sql: `
+CREATE TABLE IF NOT EXISTS agent_secret_prompts (
+	id TEXT PRIMARY KEY,
+	run_id TEXT NOT NULL DEFAULT '',
+	session_id TEXT NOT NULL DEFAULT '',
+	tool_call_id TEXT NOT NULL DEFAULT '',
+	tool_name TEXT NOT NULL DEFAULT '',
+	kind TEXT NOT NULL,
+	status TEXT NOT NULL,
+	label TEXT NOT NULL DEFAULT '',
+	description TEXT NOT NULL DEFAULT '',
+	vault_prefix TEXT NOT NULL DEFAULT 'vault://secret/',
+	allow_existing INTEGER NOT NULL DEFAULT 1,
+	payload_json TEXT NOT NULL DEFAULT '{}',
+	result_json TEXT NOT NULL DEFAULT '{}',
+	created_at TEXT NOT NULL,
+	resolved_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_agent_secret_prompts_status ON agent_secret_prompts(status, created_at DESC);`,
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

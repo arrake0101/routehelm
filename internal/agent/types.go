@@ -8,13 +8,14 @@ import (
 )
 
 var (
-	ErrSessionNotFound    = errors.New("agent session not found")
-	ErrApprovalNotFound   = errors.New("agent hitl approval not found")
-	ErrCapabilityDisabled = errors.New("agent capability is disabled")
-	ErrManualOnlySetting  = errors.New("agent capabilities can only be modified manually by user")
-	ErrInvalidProvider    = errors.New("invalid agent provider configuration")
-	ErrInvalidInput       = errors.New("invalid agent input")
-	ErrRunNotFound        = errors.New("agent run not found")
+	ErrSessionNotFound      = errors.New("agent session not found")
+	ErrApprovalNotFound     = errors.New("agent hitl approval not found")
+	ErrSecretPromptNotFound = errors.New("agent secret input request not found")
+	ErrCapabilityDisabled   = errors.New("agent capability is disabled")
+	ErrManualOnlySetting    = errors.New("agent capabilities can only be modified manually by user")
+	ErrInvalidProvider      = errors.New("invalid agent provider configuration")
+	ErrInvalidInput         = errors.New("invalid agent input")
+	ErrRunNotFound          = errors.New("agent run not found")
 )
 
 type MultiHostHostStatus struct {
@@ -28,7 +29,7 @@ type MultiHostHostStatus struct {
 }
 
 type UIMessagePart struct {
-	Type string `json:"type"` // "text" | "reasoning" | "tool-call" | "tool-result" | "approval-request" | "data-progress"
+	Type string `json:"type"` // "text" | "reasoning" | "tool-call" | "tool-result" | "approval-request" | "secret-input-request" | "data-progress"
 
 	// text / reasoning
 	Text string `json:"text,omitempty"`
@@ -43,22 +44,26 @@ type UIMessagePart struct {
 	ReadOnly   bool           `json:"readOnly,omitempty"`
 
 	// approval-request (HITL)
-	ApprovalID     string                   `json:"approvalId,omitempty"`
-	ApprovalKind   string                   `json:"approvalKind,omitempty"` // "settings_patch" | "ssh_exec" | "sftp_transfer" | "workflow_multihost" | "workflow_rescue"
-	Summary        string                   `json:"summary,omitempty"`
-	Risk           string                   `json:"risk,omitempty"`           // "high"
-	ApprovalStatus string                   `json:"approvalStatus,omitempty"` // "pending" | "approved" | "rejected" | "completed"
-	Command        string                   `json:"command,omitempty"`
-	EditedCommand  string                   `json:"editedCommand,omitempty"`
-	RemotePath     string                   `json:"remotePath,omitempty"`
-	HostIDs        []string                 `json:"hostIds,omitempty"`
-	WorkflowID     string                   `json:"workflowId,omitempty"`
-	WorkflowRunID  string                   `json:"workflowRunId,omitempty"`
-	WorkflowNodeID string                   `json:"workflowNodeId,omitempty"`
-	Mode           string                   `json:"mode,omitempty"`       // "parallel" | "serial" | "canary"
-	FailPolicy     string                   `json:"failPolicy,omitempty"` // "stop_on_error" | "continue_on_error"
-	DiffCard       *config.HITLApprovalCard `json:"diffCard,omitempty"`
-	Matrix         []MultiHostHostStatus    `json:"matrix,omitempty"`
+	ApprovalID       string                   `json:"approvalId,omitempty"`
+	ApprovalKind     string                   `json:"approvalKind,omitempty"` // "settings_patch" | "ssh_exec" | "sftp_transfer" | "workflow_multihost" | "workflow_rescue" | "connector_register" | "connector_http_call" | "connector_save_skill"
+	Summary          string                   `json:"summary,omitempty"`
+	Risk             string                   `json:"risk,omitempty"`           // "high"
+	ApprovalStatus   string                   `json:"approvalStatus,omitempty"` // "pending" | "approved" | "rejected" | "completed"
+	Command          string                   `json:"command,omitempty"`
+	EditedCommand    string                   `json:"editedCommand,omitempty"`
+	RemotePath       string                   `json:"remotePath,omitempty"`
+	HostIDs          []string                 `json:"hostIds,omitempty"`
+	WorkflowID       string                   `json:"workflowId,omitempty"`
+	WorkflowRunID    string                   `json:"workflowRunId,omitempty"`
+	WorkflowNodeID   string                   `json:"workflowNodeId,omitempty"`
+	Mode             string                   `json:"mode,omitempty"`       // "parallel" | "serial" | "canary"
+	FailPolicy       string                   `json:"failPolicy,omitempty"` // "stop_on_error" | "continue_on_error"
+	DiffCard         *config.HITLApprovalCard `json:"diffCard,omitempty"`
+	Matrix           []MultiHostHostStatus    `json:"matrix,omitempty"`
+	ConnectorPreview *ConnectorHITLPreview    `json:"connectorPreview,omitempty"`
+
+	// secret-input-request (zero-trust blocking inline Vault capture)
+	SecretPrompt *SecretPromptState `json:"secretPrompt,omitempty"`
 
 	// data-progress
 	Label      string               `json:"label,omitempty"`
@@ -115,6 +120,13 @@ type MessageDTO struct {
 type SessionDetail struct {
 	Session  SessionDTO   `json:"session"`
 	Messages []MessageDTO `json:"messages"`
+}
+
+type SessionUpdatedEvent struct {
+	SessionID string `json:"sessionId"`
+	Title     string `json:"title"`
+	UpdatedAt string `json:"updatedAt"`
+	Source    string `json:"source"` // "user" | "agent"
 }
 
 type CreateSessionInput struct {
@@ -242,15 +254,162 @@ type HITLState struct {
 	WorkflowNodeID string                   `json:"workflowNodeId,omitempty"`
 	Mode           string                   `json:"mode,omitempty"`
 	FailPolicy     string                   `json:"failPolicy,omitempty"`
-	DiffCard       *config.HITLApprovalCard `json:"diffCard,omitempty"`
-	Matrix         []MultiHostHostStatus    `json:"matrix,omitempty"`
-	CanaryPending  bool                     `json:"canaryPending,omitempty"`
-	Error          string                   `json:"error,omitempty"`
+	DiffCard         *config.HITLApprovalCard `json:"diffCard,omitempty"`
+	Matrix           []MultiHostHostStatus    `json:"matrix,omitempty"`
+	ConnectorPreview *ConnectorHITLPreview    `json:"connectorPreview,omitempty"`
+	CanaryPending    bool                     `json:"canaryPending,omitempty"`
+	Error            string                   `json:"error,omitempty"`
+}
+
+type ConnectorHITLPreview struct {
+	// connector_register / shared
+	ConnectorID     string   `json:"connectorId,omitempty"`
+	Name            string   `json:"name,omitempty"`
+	BaseURL         string   `json:"baseUrl,omitempty"`
+	AllowedHosts    []string `json:"allowedHosts,omitempty"`
+	AuthType        string   `json:"authType,omitempty"`
+	AuthDescription string   `json:"authDescription,omitempty"`
+	SecretPaths     []string `json:"secretPaths,omitempty"`
+	RequiresSecret  bool     `json:"requiresSecret,omitempty"`
+
+	// connector_http_call
+	Method      string            `json:"method,omitempty"`
+	URL         string            `json:"url,omitempty"`
+	Path        string            `json:"path,omitempty"`
+	Headers     map[string]string `json:"headers,omitempty"`
+	Query       map[string]string `json:"query,omitempty"`
+	BodyPreview string            `json:"bodyPreview,omitempty"`
+
+	// connector_save_skill
+	Slug           string `json:"slug,omitempty"`
+	TargetPath     string `json:"targetPath,omitempty"`
+	Title          string `json:"title,omitempty"`
+	Description    string `json:"description,omitempty"`
+	ContentPreview string `json:"contentPreview,omitempty"`
+}
+
+type SecretPromptConnectorDraft struct {
+	ConnectorID     string            `json:"connectorId"`
+	Name            string            `json:"name"`
+	BaseURL         string            `json:"baseUrl"`
+	AllowedHosts    []string          `json:"allowedHosts"`
+	AuthType        string            `json:"authType,omitempty"`
+	AuthDescription string            `json:"authDescription,omitempty"`
+	DefaultHeaders  map[string]string `json:"defaultHeaders,omitempty"`
+	SecretPaths     []string          `json:"secretPaths,omitempty"`
+	Notes           string            `json:"notes,omitempty"`
 }
 
 type WorkflowPort interface {
 	ValidateDraft(draft map[string]any) (bool, []string, error)
 	RunApprovedWorkflow(ctx context.Context, workflowID string, hostIDs []string, mode, failPolicy string) (map[string]any, error)
+}
+
+type CreateHostInput struct {
+	Name        string   `json:"name"`
+	Host        string   `json:"host"`
+	Port        int      `json:"port"`
+	Username    string   `json:"username"`
+	AuthKind    string   `json:"authKind,omitempty"`
+	Secret      string   `json:"secret,omitempty"`
+	Passphrase  string   `json:"passphrase,omitempty"`
+	CredRef     string   `json:"credRef,omitempty"`
+	Role        string   `json:"role,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+	Provider    string   `json:"provider,omitempty"`
+	Region      string   `json:"region,omitempty"`
+	ExpireDate  string   `json:"expireDate,omitempty"`
+	MonthlyBwGB float64  `json:"monthlyBwGb,omitempty"`
+	NetworkMode string   `json:"networkMode,omitempty"`
+	PortRange   string   `json:"portRange,omitempty"`
+	InternalIP  string   `json:"internalIp,omitempty"`
+	Notes       string   `json:"notes,omitempty"`
+	SkipProbe   bool     `json:"skipProbe,omitempty"`
+}
+
+type CreateHostOutput struct {
+	HostID   string `json:"hostId"`
+	Name     string `json:"name"`
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	Username string `json:"username"`
+	CredRef  string `json:"credRef"`
+}
+
+type UpdateHostPortInput struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name,omitempty"`
+	Host        string   `json:"host,omitempty"`
+	Port        int      `json:"port,omitempty"`
+	Username    string   `json:"username,omitempty"`
+	CredMode    string   `json:"credMode,omitempty"` // "keep" | "ssh_password" | "ssh_private_key" | "existing"
+	Secret      string   `json:"secret,omitempty"`
+	Passphrase  string   `json:"passphrase,omitempty"`
+	CredRef     string   `json:"credRef,omitempty"`
+	Role        string   `json:"role,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+	Provider    string   `json:"provider,omitempty"`
+	Region      string   `json:"region,omitempty"`
+	ExpireDate  string   `json:"expireDate,omitempty"`
+	MonthlyBwGB float64  `json:"monthlyBwGb,omitempty"`
+	NetworkMode string   `json:"networkMode,omitempty"`
+	PortRange   string   `json:"portRange,omitempty"`
+	InternalIP  string   `json:"internalIp,omitempty"`
+	Notes       string   `json:"notes,omitempty"`
+	HasNotes    bool     `json:"-"`
+}
+
+type HostCreatorPort interface {
+	CreateHost(ctx context.Context, in CreateHostInput) (CreateHostOutput, error)
+	UpdateHost(ctx context.Context, in UpdateHostPortInput) (CreateHostOutput, error)
+}
+
+type SecretPromptHostDraft struct {
+	HostID      string   `json:"hostId,omitempty"`
+	HostName    string   `json:"hostName,omitempty"`
+	Name        string   `json:"name,omitempty"`
+	Host        string   `json:"host,omitempty"`
+	Port        int      `json:"port,omitempty"`
+	Username    string   `json:"username,omitempty"`
+	Role        string   `json:"role,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+	Provider    string   `json:"provider,omitempty"`
+	Region      string   `json:"region,omitempty"`
+	ExpireDate  string   `json:"expireDate,omitempty"`
+	MonthlyBwGB float64  `json:"monthlyBwGb,omitempty"`
+	NetworkMode string   `json:"networkMode,omitempty"`
+	PortRange   string   `json:"portRange,omitempty"`
+	InternalIP  string   `json:"internalIp,omitempty"`
+	Notes       string   `json:"notes,omitempty"`
+}
+
+type SecretPromptState struct {
+	RequestID     string                 `json:"requestId"`
+	RunID         string                 `json:"runId"`
+	SessionID     string                 `json:"sessionId"`
+	ToolCallID    string                 `json:"toolCallId,omitempty"`
+	ToolName      string                 `json:"toolName,omitempty"`
+	Kind          string                 `json:"kind"`   // "host_create" | "host_credential_update" | "api_key" | "ssh_password" | "ssh_private_key" | "proxy_secret" | "generic_secret"
+	Status        string                 `json:"status"` // "awaiting_secret_input" | "completed" | "cancelled"
+	Label         string                 `json:"label"`
+	Description   string                 `json:"description,omitempty"`
+	VaultPrefix   string                 `json:"vaultPrefix"` // "vault://ssh/" | "vault://api/" | "vault://proxy/" | "vault://secret/"
+	AllowExisting  bool                        `json:"allowExisting"`
+	HostDraft      *SecretPromptHostDraft      `json:"hostDraft,omitempty"`
+	ConnectorDraft *SecretPromptConnectorDraft `json:"connectorDraft,omitempty"`
+	VaultRef       string                      `json:"vaultRef,omitempty"`
+	HostID         string                      `json:"hostId,omitempty"`
+	Error          string                      `json:"error,omitempty"`
+}
+
+type ResolveSecretInputPayload struct {
+	Action      string                 `json:"action"` // "submit" | "cancel"
+	CredMode    string                 `json:"credMode,omitempty"`
+	Secret      string                 `json:"secret,omitempty"`
+	Passphrase  string                 `json:"passphrase,omitempty"`
+	ExistingRef string                 `json:"existingRef,omitempty"`
+	Label       string                 `json:"label,omitempty"`
+	HostDraft   *SecretPromptHostDraft `json:"hostDraft,omitempty"`
 }
 
 type WorkflowRescueRequest struct {
@@ -276,4 +435,5 @@ type SkillSOP struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	Content     string `json:"content"`
+	Source      string `json:"source,omitempty"` // "builtin" | "user"
 }

@@ -28,10 +28,6 @@ export function SetAgentReplyLanguage(policy: string): $CancellablePromise<confi
     return $Call.ByID(3200243124, policy);
 }
 
-export function SetRefundTicketLocale(locale: string): $CancellablePromise<config$0.Settings> {
-    return $Call.ByID(2305417085, locale);
-}
-
 export function SetUILocale(locale: string): $CancellablePromise<config$0.Settings> {
     return $Call.ByID(333918497, locale);
 }
