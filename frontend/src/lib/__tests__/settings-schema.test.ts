@@ -108,17 +108,16 @@ describe('Settings Schema Validation, Diffing & Prototype Pollution Guard', () =
     expect(rebuilt.updater.mirrorUrl).toBe('https://mirror.example.com/releases');
   });
 
-  it('accepts both legacy settings.json with export.refundTicketLocale and new settings.json without export', () => {
-    const withoutExport = defaultSettings();
-    delete withoutExport.export;
-    expect(validateSettingsClient(withoutExport).valid).toBe(true);
+  it('accepts settings.json without removed export field and rejects unknown top-level export key', () => {
+    const clean = defaultSettings();
+    expect(validateSettingsClient(clean).valid).toBe(true);
 
     const legacyWithExport = {
       ...defaultSettings(),
       export: { refundTicketLocale: 'en-US' },
     };
     const res = validateSettingsClient(legacyWithExport);
-    expect(res.valid).toBe(true);
-    expect(res.settings?.export?.refundTicketLocale).toBe('en-US');
+    expect(res.valid).toBe(false);
+    expect(res.errors.join(' ')).toContain('export');
   });
 });

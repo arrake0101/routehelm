@@ -4,6 +4,7 @@ import '@xterm/xterm/css/xterm.css';
 import './styles/app.css';
 import './styles/shell.css';
 import { App } from './App';
+import { stripCjkInMono } from './lib/i18n';
 
 interface ErrorBoundaryState {
   error: Error | null;
@@ -22,7 +23,16 @@ class RootErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundary
 
   render(): ReactNode {
     if (!this.state.error) return this.props.children;
-    const message = this.state.error.stack || this.state.error.message || 'Unknown render error';
+    const rawLang =
+      (typeof document !== 'undefined' ? document.documentElement.lang : '') ||
+      (typeof navigator !== 'undefined' ? navigator.language : '') ||
+      'en-US';
+    const isZh = rawLang.toLowerCase().startsWith('zh');
+    const title = isZh ? 'RouteHelm 渲染异常' : 'RouteHelm Render Error';
+    const reloadLabel = isZh ? '重新加载界面' : 'Reload Interface';
+    const message = stripCjkInMono(
+      this.state.error.stack || this.state.error.message || 'Unknown render error',
+    );
     return (
       <div
         role="alert"
@@ -37,7 +47,7 @@ class RootErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundary
           fontFamily: 'var(--rh-font-sans, sans-serif)',
         }}
       >
-        <div style={{ fontSize: '15px', fontWeight: 600 }}>RouteHelm 渲染异常</div>
+        <div style={{ fontSize: '15px', fontWeight: 600 }}>{title}</div>
         <pre
           style={{
             margin: 0,
@@ -68,7 +78,7 @@ class RootErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundary
               cursor: 'pointer',
             }}
           >
-            重新加载界面
+            {reloadLabel}
           </button>
         </div>
       </div>

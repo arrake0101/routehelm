@@ -62,7 +62,7 @@ func TestAgentServiceHTTPBridgeAndCanQuitHITLGuard(t *testing.T) {
 		t.Fatalf("UpsertHost: %v", err)
 	}
 
-	handler := NewHTTPHandler(deps, nil)
+	handler := newAuthTestHandler(deps, nil)
 
 	// 1. ProbeMagpie & SyncModelsDev via HTTP RPC
 	req := httptest.NewRequest(http.MethodPost, "/api/rpc/AgentService.ProbeMagpie", bytes.NewReader([]byte(`{}`)))
@@ -119,8 +119,19 @@ func TestAgentServiceHTTPBridgeAndCanQuitHITLGuard(t *testing.T) {
 		t.Fatalf("RejectHITL HTTP %d: %s", rejRec.Code, rejRec.Body.String())
 	}
 
-	if q2 := deps.Shell.CanQuit(); !q2.Allowed {
-		t.Fatalf("expected CanQuit=true after rejecting HITL, got %+v", q2)
+	if q2 := waitCanQuitAllowed(deps.Shell, 5*time.Second); !q2.Allowed {
+		t.Fatalf("expected CanQuit=true after rejecting HITL and continuation finishes, got %+v", q2)
+	}
+}
+
+func waitCanQuitAllowed(sh *ShellService, maxWait time.Duration) QuitGuardStatus {
+	deadline := time.Now().Add(maxWait)
+	for {
+		st := sh.CanQuit()
+		if st.Allowed || time.Now().After(deadline) {
+			return st
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
 }
 
@@ -155,7 +166,7 @@ func TestAgentServiceSettingsPatchHITLApproveRejectAndCanQuit(t *testing.T) {
 		t.Fatalf("StoreCredential: %v", err)
 	}
 
-	handler := NewHTTPHandler(deps, nil)
+	handler := newAuthTestHandler(deps, nil)
 	hasToolFalse := false
 	args1, _ := json.Marshal(map[string]any{
 		"ops": []map[string]any{
@@ -180,8 +191,8 @@ func TestAgentServiceSettingsPatchHITLApproveRejectAndCanQuit(t *testing.T) {
 	}
 	_ = deps.Agent.WaitRun(ctx, ack1.RunID)
 
-	if q := deps.Shell.CanQuit(); q.Allowed {
-		t.Fatalf("expected CanQuit=false during pending settings_patch HITL, got %+v", q)
+	if q := deps.Shell.CanQuit(); q.Allowed || q.Counts.PendingHITL != 1 {
+		t.Fatalf("expected CanQuit=false with deduplicated PendingHITL=1 during pending settings_patch HITL, got %+v", q)
 	}
 
 	pending, err := deps.AgentSvc.ListPendingHITL()
@@ -192,7 +203,7 @@ func TestAgentServiceSettingsPatchHITLApproveRejectAndCanQuit(t *testing.T) {
 		t.Fatalf("expected scrubbed UnifiedDiff, got %q", pending[0].DiffCard.UnifiedDiff)
 	}
 
-	// Approve via HTTP RPC -> settings updated & CanQuit unblocked
+	// Approve via HTTP RPC -> settings updated & CanQuit unblocked once continuation finishes
 	appBody, _ := json.Marshal(map[string]string{"approvalId": pending[0].ApprovalID})
 	appReq := httptest.NewRequest(http.MethodPost, "/api/rpc/AgentService.ApproveHITL", bytes.NewReader(appBody))
 	appRec := httptest.NewRecorder()
@@ -203,7 +214,7 @@ func TestAgentServiceSettingsPatchHITLApproveRejectAndCanQuit(t *testing.T) {
 	if got := deps.Config.Get().Updater.Channel; got != "beta" {
 		t.Fatalf("expected Updater.Channel == beta, got %q", got)
 	}
-	if q := deps.Shell.CanQuit(); !q.Allowed {
+	if q := waitCanQuitAllowed(deps.Shell, 5*time.Second); !q.Allowed {
 		t.Fatalf("expected CanQuit=true after approving settings_patch HITL, got %+v", q)
 	}
 
@@ -259,7 +270,7 @@ func TestAgentServiceSettingsPatchHITLApproveRejectAndCanQuit(t *testing.T) {
 	if got := deps.Config.Get().Updater.Channel; got != "beta" {
 		t.Fatalf("expected Updater.Channel unchanged (beta), got %q", got)
 	}
-	if q := deps.Shell.CanQuit(); !q.Allowed {
+	if q := waitCanQuitAllowed(deps.Shell, 5*time.Second); !q.Allowed {
 		t.Fatalf("expected CanQuit=true after rejecting settings_patch HITL, got %+v", q)
 	}
 	if _, err := deps.Config.ApprovePatch(origToken); !errors.Is(err, config.ErrInvalidToken) {
@@ -291,17 +302,34 @@ func TestSettingsServicePatchHITLRequiredEventPreservesTokenAndScrubsSecrets(t *
 	evCh, unsub := deps.SubscribeEvents()
 	defer unsub()
 
-	handler := NewHTTPHandler(deps, nil)
+	handler := newAuthTestHandler(deps, nil)
+	// Verify embedded credentials in URLs are strictly rejected AND error.details scrubs mirrorSecret!
+	badCredBody, _ := json.Marshal(config.PatchRequest{
+		Caller: "user",
+		Ops: []config.PatchOp{
+			{Path: "updater.mirrorUrl", Value: "https://bot:" + mirrorSecret + "@mirror.example.com/v1"},
+		},
+	})
+	badCredReq := httptest.NewRequest(http.MethodPost, "/api/rpc/SettingsService.Patch", bytes.NewReader(badCredBody))
+	badCredRec := httptest.NewRecorder()
+	handler.ServeHTTP(badCredRec, badCredReq)
+	if badCredRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for embedded URL credentials, got %d: %s", badCredRec.Code, badCredRec.Body.String())
+	}
+	if strings.Contains(badCredRec.Body.String(), mirrorSecret) {
+		t.Fatalf("RPC validation error leaked Vault secret: %s", badCredRec.Body.String())
+	}
+
 	patchReqBody, _ := json.Marshal(config.PatchRequest{
 		Caller: "user",
 		Ops: []config.PatchOp{
 			{Path: "updater.channel", Value: "beta"},
-			{Path: "updater.mirrorUrl", Value: "https://bot:" + mirrorSecret + "@mirror.example.com/v1"},
+			{Path: "updater.mirrorUrl", Value: "https://mirror.example.com/v1/" + mirrorSecret},
 			{
 				Path: "agent.providers.custom-" + mirrorSecret,
 				Value: config.ProviderConfig{
 					Kind:     "openai-compat",
-					Endpoint: "https://bot:" + mirrorSecret + "@llm.example.com/v1",
+					Endpoint: "https://llm.example.com/v1/" + mirrorSecret,
 					Enabled:  false,
 					Priority: 3,
 				},
@@ -467,7 +495,7 @@ func TestAgentVPSCreateHostBridgeAndCredentialPromptEvent(t *testing.T) {
 	// resolves via HTTP RPC AgentService.ResolveSecretInput, creates host & rotates credential via HostService.UpdateHost!
 	const inlinePass = "InlineBridgePass#2026!"
 	const rotatedBridgePass = "RotatedBridgePass#2027!"
-	handler := NewHTTPHandler(deps, nil)
+	handler := newAuthTestHandler(deps, nil)
 
 	httpSrv.SetLLMRules([]agenthttp.LLMRule{
 		{
@@ -634,7 +662,7 @@ func TestAgentSessionRenameHTTPBridgeRoutes(t *testing.T) {
 	}
 	defer deps.Close()
 
-	handler := NewHTTPHandler(deps, nil)
+	handler := newAuthTestHandler(deps, nil)
 	evCh, unsub := deps.SubscribeEvents()
 	defer unsub()
 
@@ -720,7 +748,7 @@ func TestSettingsServiceConnectorsCRUDHTTPBridge(t *testing.T) {
 	}
 	defer deps.Close()
 
-	handler := NewHTTPHandler(deps, nil)
+	handler := newAuthTestHandler(deps, nil)
 	const connAPIKey = "conn_live_secret_88776655"
 
 	// 1. SSRF guard rejects private IP connector creation via HTTP RPC (403)

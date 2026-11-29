@@ -133,6 +133,7 @@ export interface UpdateHostInput {
     "portRange"?: string;
     "internalIp"?: string;
     "notes"?: string;
+    "replaceOptional"?: boolean;
 }
 
 export interface UpsertConnectorInput {

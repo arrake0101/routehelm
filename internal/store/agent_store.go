@@ -15,10 +15,12 @@ import (
 )
 
 var (
-	ErrSessionNotFound      = errors.New("chat session not found")
-	ErrMessageNotFound      = errors.New("chat message not found")
-	ErrHITLNotFound         = errors.New("agent hitl request not found")
-	ErrSecretPromptNotFound = errors.New("agent secret prompt not found")
+	ErrSessionNotFound            = errors.New("chat session not found")
+	ErrMessageNotFound            = errors.New("chat message not found")
+	ErrHITLNotFound               = errors.New("agent hitl request not found")
+	ErrHITLAlreadyClaimed         = errors.New("agent hitl request already processed or expired")
+	ErrSecretPromptNotFound       = errors.New("agent secret prompt not found")
+	ErrSecretPromptAlreadyClaimed = errors.New("agent secret prompt already processed or expired")
 )
 
 const (
@@ -427,6 +429,7 @@ func (s *Store) DeleteChatSession(ctx context.Context, id string) error {
 		return err
 	}
 	_, _ = tx.ExecContext(ctx, `DELETE FROM chat_messages_fts WHERE session_id = ?`, sid)
+	_, _ = tx.ExecContext(ctx, `DELETE FROM agent_secret_prompts WHERE session_id = ?`, sid)
 	res, err := tx.ExecContext(ctx, `DELETE FROM chat_sessions WHERE id = ?`, sid)
 	if err != nil {
 		_ = tx.Rollback()
@@ -497,9 +500,11 @@ func (s *Store) AppendChatMessage(ctx context.Context, v *vault.Vault, msg ChatM
 		msg.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 
+	origParts, origPlain, origCtx := msg.PartsJSON, msg.PlainText, msg.ContextRefsJSON
 	msg.PartsJSON = scrubStr(v, msg.PartsJSON)
 	msg.PlainText = scrubStr(v, msg.PlainText)
 	msg.ContextRefsJSON = scrubStr(v, msg.ContextRefsJSON)
+	wasScrubbed := msg.PartsJSON != origParts || msg.PlainText != origPlain || msg.ContextRefsJSON != origCtx
 
 	if s == nil {
 		return ChatMessageRecord{}, errStoreClosed
@@ -560,12 +565,17 @@ INSERT INTO chat_messages (
 	if err := tx.Commit(); err != nil {
 		return ChatMessageRecord{}, err
 	}
+	if wasScrubbed {
+		_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE);`)
+	}
 	return msg, nil
 }
 
 func (s *Store) UpdateChatMessage(ctx context.Context, v *vault.Vault, msg ChatMessageRecord) error {
+	origParts, origPlain := msg.PartsJSON, msg.PlainText
 	msg.PartsJSON = scrubStr(v, msg.PartsJSON)
 	msg.PlainText = scrubStr(v, msg.PlainText)
+	wasScrubbed := msg.PartsJSON != origParts || msg.PlainText != origPlain
 	if s == nil {
 		return errStoreClosed
 	}
@@ -595,7 +605,13 @@ WHERE id = ?`,
 	}
 	_, _ = tx.ExecContext(ctx, `UPDATE chat_messages_fts SET plain_text = ? WHERE message_id = ?`, msg.PlainText, msg.ID)
 	_, _ = tx.ExecContext(ctx, `UPDATE chat_sessions SET updated_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339Nano), msg.SessionID)
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if wasScrubbed {
+		_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE);`)
+	}
+	return nil
 }
 
 func (s *Store) DeleteChatMessage(ctx context.Context, messageID string) error {
@@ -661,6 +677,99 @@ WHERE session_id = ?`
 	return out, rows.Err()
 }
 
+func (s *Store) UpdateChatSessionRuntimeMeta(ctx context.Context, sessionID, providerID, modelID string, hostIDs []string) error {
+	if s == nil {
+		return errStoreClosed
+	}
+	cur, err := s.GetChatSession(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	nextProvider := cur.ProviderID
+	if p := strings.TrimSpace(providerID); p != "" {
+		nextProvider = p
+	}
+	nextModel := cur.ModelID
+	if m := strings.TrimSpace(modelID); m != "" {
+		nextModel = m
+	}
+	nextHostIDsJSON := cur.HostIDsJSON
+	if len(hostIDs) > 0 {
+		var existing []string
+		_ = json.Unmarshal([]byte(cur.HostIDsJSON), &existing)
+		seen := make(map[string]bool, len(existing)+len(hostIDs))
+		merged := make([]string, 0, len(existing)+len(hostIDs))
+		for _, id := range existing {
+			if id != "" && !seen[id] {
+				seen[id] = true
+				merged = append(merged, id)
+			}
+		}
+		for _, id := range hostIDs {
+			if id != "" && !seen[id] {
+				seen[id] = true
+				merged = append(merged, id)
+			}
+		}
+		nextHostIDsJSON = MarshalStringListJSON(merged)
+	}
+	if nextProvider == cur.ProviderID && nextModel == cur.ModelID && nextHostIDsJSON == cur.HostIDsJSON {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err = s.db.ExecContext(ctx, `
+UPDATE chat_sessions
+SET provider_id = ?, model_id = ?, host_ids_json = ?, updated_at = ?
+WHERE id = ?`, nextProvider, nextModel, nextHostIDsJSON, now, strings.TrimSpace(sessionID))
+	return err
+}
+
+func freezePendingForkParts(partsJSON string) string {
+	trimmed := strings.TrimSpace(partsJSON)
+	if trimmed == "" || trimmed == "[]" {
+		return partsJSON
+	}
+	var parts []map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &parts); err != nil {
+		return partsJSON
+	}
+	changed := false
+	for i := range parts {
+		tp, _ := parts[i]["type"].(string)
+		switch tp {
+		case "approval-request":
+			st, _ := parts[i]["approvalStatus"].(string)
+			if st == "" || st == "pending" || st == "executing" {
+				parts[i]["approvalStatus"] = "forked_inactive"
+				delete(parts[i], "approvalId")
+				changed = true
+			}
+		case "secret-input-request":
+			if sp, ok := parts[i]["secretPrompt"].(map[string]any); ok {
+				st, _ := sp["status"].(string)
+				if st == "" || st == "awaiting_secret_input" || st == "pending" || st == "executing" {
+					sp["status"] = "forked_inactive"
+					delete(sp, "requestId")
+					changed = true
+				}
+			}
+		}
+	}
+	if !changed {
+		return partsJSON
+	}
+	b, err := json.Marshal(parts)
+	if err != nil {
+		return partsJSON
+	}
+	return string(b)
+}
+
 func (s *Store) ForkChatSession(ctx context.Context, v *vault.Vault, sourceSessionID, upToMessageID, newTitle string) (ChatSessionRecord, error) {
 	src, err := s.GetChatSession(ctx, sourceSessionID)
 	if err != nil {
@@ -670,7 +779,10 @@ func (s *Store) ForkChatSession(ctx context.Context, v *vault.Vault, sourceSessi
 	if err != nil {
 		return ChatSessionRecord{}, err
 	}
-	cutoffSeq := len(msgs)
+	cutoffSeq := 0
+	if len(msgs) > 0 {
+		cutoffSeq = msgs[len(msgs)-1].Seq
+	}
 	if strings.TrimSpace(upToMessageID) != "" {
 		found := false
 		for _, m := range msgs {
@@ -706,6 +818,21 @@ func (s *Store) ForkChatSession(ctx context.Context, v *vault.Vault, sourceSessi
 		return ChatSessionRecord{}, err
 	}
 
+	// Preserve compacted summary & cutoff watermark on forked session so compacted history is not erased.
+	if src.CompactedSummary != "" || src.CompactedBeforeSeq > 0 {
+		compactedBefore := src.CompactedBeforeSeq
+		if cutoffSeq > 0 && compactedBefore > cutoffSeq {
+			compactedBefore = cutoffSeq
+		}
+		s.mu.RLock()
+		if s.db != nil {
+			_, _ = s.db.ExecContext(ctx, `
+UPDATE chat_sessions SET compacted_summary = ?, compacted_before_seq = ? WHERE id = ?`,
+				scrubStr(v, src.CompactedSummary), compactedBefore, forked.ID)
+		}
+		s.mu.RUnlock()
+	}
+
 	for _, m := range msgs {
 		if m.Seq > cutoffSeq {
 			continue
@@ -713,6 +840,7 @@ func (s *Store) ForkChatSession(ctx context.Context, v *vault.Vault, sourceSessi
 		cp := m
 		cp.ID = "msg_" + uuid.NewString()[:12]
 		cp.SessionID = forked.ID
+		cp.PartsJSON = freezePendingForkParts(cp.PartsJSON)
 		if _, err := s.AppendChatMessage(ctx, v, cp); err != nil {
 			return ChatSessionRecord{}, err
 		}
@@ -957,6 +1085,69 @@ FROM agent_hitl_requests WHERE id = ?`, strings.TrimSpace(id)).Scan(
 	return r, err
 }
 
+// ClaimHITLRequest atomically transitions a pending, unexpired HITL approval to 'executing'
+// so concurrent double-clicks cannot execute mutating actions twice.
+func (s *Store) ClaimHITLRequest(ctx context.Context, id string, now time.Time) (AgentHITLRecord, error) {
+	if s == nil {
+		return AgentHITLRecord{}, errStoreClosed
+	}
+	cleanID := strings.TrimSpace(id)
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := now.UTC().Format(time.RFC3339Nano)
+
+	s.mu.RLock()
+	if s.db == nil {
+		s.mu.RUnlock()
+		return AgentHITLRecord{}, errStoreClosed
+	}
+	res, err := s.db.ExecContext(ctx, `
+UPDATE agent_hitl_requests
+SET status = 'executing'
+WHERE id = ? AND status = 'pending' AND (expires_at = '' OR julianday(expires_at) > julianday(?))`,
+		cleanID, nowStr)
+	s.mu.RUnlock()
+	if err != nil {
+		return AgentHITLRecord{}, err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		cur, gerr := s.GetHITLRequest(ctx, cleanID)
+		if gerr != nil {
+			return AgentHITLRecord{}, gerr
+		}
+		if cur.Status == "pending" && isTimestampExpired(cur.ExpiresAt, now) {
+			_, _ = s.ResolveHITLRequest(ctx, nil, cleanID, "expired", `{"error":"approval expired"}`)
+			return AgentHITLRecord{}, fmt.Errorf("%w: approval %s expired", ErrHITLAlreadyClaimed, cleanID)
+		}
+		return AgentHITLRecord{}, fmt.Errorf("%w: approval %s is %s", ErrHITLAlreadyClaimed, cleanID, cur.Status)
+	}
+	rec, err := s.GetHITLRequest(ctx, cleanID)
+	if err != nil {
+		return AgentHITLRecord{}, err
+	}
+	if isTimestampExpired(rec.ExpiresAt, now) {
+		_, _ = s.ResolveHITLRequest(ctx, nil, cleanID, "expired", `{"error":"approval expired"}`)
+		return AgentHITLRecord{}, fmt.Errorf("%w: approval %s expired", ErrHITLAlreadyClaimed, cleanID)
+	}
+	return rec, nil
+}
+
+// RevertHITLClaim restores an 'executing' HITL request back to 'pending' (used if a pre-flight validation fails before execution).
+func (s *Store) RevertHITLClaim(ctx context.Context, id string) error {
+	if s == nil {
+		return errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE agent_hitl_requests SET status = 'pending' WHERE id = ? AND status = 'executing'`, strings.TrimSpace(id))
+	return err
+}
+
 func (s *Store) ResolveHITLRequest(ctx context.Context, v *vault.Vault, id, status, resultJSON string) (AgentHITLRecord, error) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if strings.TrimSpace(resultJSON) == "" {
@@ -994,8 +1185,46 @@ func (s *Store) CountPendingHITLRequests(ctx context.Context) (int, error) {
 	if s.db == nil {
 		return 0, errStoreClosed
 	}
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
 	var count int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_hitl_requests WHERE status = 'pending'`).Scan(&count)
+	err := s.db.QueryRowContext(ctx, `
+SELECT COUNT(*) FROM agent_hitl_requests
+WHERE status = 'pending' AND (expires_at = '' OR julianday(expires_at) > julianday(?))`, nowStr).Scan(&count)
+	return count, err
+}
+
+func (s *Store) CountPendingHITLRequestsExcludingKind(ctx context.Context, excludeKind string) (int, error) {
+	if s == nil {
+		return 0, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return 0, errStoreClosed
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	var count int
+	err := s.db.QueryRowContext(ctx, `
+SELECT COUNT(*) FROM agent_hitl_requests
+WHERE status = 'pending' AND kind != ? AND (expires_at = '' OR julianday(expires_at) > julianday(?))`,
+		strings.TrimSpace(excludeKind), nowStr).Scan(&count)
+	return count, err
+}
+
+func (s *Store) CountPendingSecretPrompts(ctx context.Context) (int, error) {
+	if s == nil {
+		return 0, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return 0, errStoreClosed
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	var count int
+	err := s.db.QueryRowContext(ctx, `
+SELECT COUNT(*) FROM agent_secret_prompts
+WHERE status IN ('awaiting_secret_input', 'executing') AND (expires_at = '' OR julianday(expires_at) > julianday(?))`, nowStr).Scan(&count)
 	return count, err
 }
 
@@ -1008,11 +1237,12 @@ func (s *Store) ListPendingHITLRequests(ctx context.Context) ([]AgentHITLRecord,
 	if s.db == nil {
 		return nil, errStoreClosed
 	}
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, run_id, session_id, kind, status, summary, payload_json, result_json, expires_at, created_at, resolved_at
 FROM agent_hitl_requests
-WHERE status = 'pending'
-ORDER BY created_at DESC`)
+WHERE status = 'pending' AND (expires_at = '' OR julianday(expires_at) > julianday(?))
+ORDER BY created_at DESC`, nowStr)
 	if err != nil {
 		return nil, err
 	}
@@ -1038,13 +1268,14 @@ type AgentSecretPromptRecord struct {
 	ToolCallID    string `json:"toolCallId"`
 	ToolName      string `json:"toolName"`
 	Kind          string `json:"kind"`
-	Status        string `json:"status"` // "awaiting_secret_input" | "completed" | "cancelled"
+	Status        string `json:"status"` // "awaiting_secret_input" | "executing" | "completed" | "cancelled" | "expired"
 	Label         string `json:"label"`
 	Description   string `json:"description"`
 	VaultPrefix   string `json:"vaultPrefix"`
 	AllowExisting bool   `json:"allowExisting"`
 	PayloadJSON   string `json:"payloadJson"`
 	ResultJSON    string `json:"resultJson"`
+	ExpiresAt     string `json:"expiresAt,omitempty"`
 	CreatedAt     string `json:"createdAt"`
 	ResolvedAt    string `json:"resolvedAt"`
 }
@@ -1072,7 +1303,11 @@ func (s *Store) CreateSecretPrompt(ctx context.Context, v *vault.Vault, rec Agen
 	rec.Description = scrubStr(v, rec.Description)
 	rec.PayloadJSON = scrubStr(v, rec.PayloadJSON)
 	rec.ResultJSON = scrubStr(v, rec.ResultJSON)
-	rec.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	now := time.Now().UTC()
+	rec.CreatedAt = now.Format(time.RFC3339Nano)
+	if strings.TrimSpace(rec.ExpiresAt) == "" {
+		rec.ExpiresAt = now.Add(15 * time.Minute).Format(time.RFC3339Nano)
+	}
 
 	s.mu.RLock()
 	if s.db == nil {
@@ -1082,11 +1317,11 @@ func (s *Store) CreateSecretPrompt(ctx context.Context, v *vault.Vault, rec Agen
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO agent_secret_prompts (
 	id, run_id, session_id, tool_call_id, tool_name, kind, status, label, description,
-	vault_prefix, allow_existing, payload_json, result_json, created_at, resolved_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')`,
+	vault_prefix, allow_existing, payload_json, result_json, expires_at, created_at, resolved_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')`,
 		rec.ID, rec.RunID, rec.SessionID, rec.ToolCallID, rec.ToolName, rec.Kind, rec.Status,
 		rec.Label, rec.Description, rec.VaultPrefix, boolToInt(rec.AllowExisting),
-		rec.PayloadJSON, rec.ResultJSON, rec.CreatedAt,
+		rec.PayloadJSON, rec.ResultJSON, rec.ExpiresAt, rec.CreatedAt,
 	)
 	s.mu.RUnlock()
 	if err != nil {
@@ -1108,11 +1343,11 @@ func (s *Store) GetSecretPrompt(ctx context.Context, id string) (AgentSecretProm
 	var allowInt int
 	err := s.db.QueryRowContext(ctx, `
 SELECT id, run_id, session_id, tool_call_id, tool_name, kind, status, label, description,
-       vault_prefix, allow_existing, payload_json, result_json, created_at, resolved_at
+       vault_prefix, allow_existing, payload_json, result_json, expires_at, created_at, resolved_at
 FROM agent_secret_prompts WHERE id = ?`, strings.TrimSpace(id)).Scan(
 		&r.ID, &r.RunID, &r.SessionID, &r.ToolCallID, &r.ToolName, &r.Kind, &r.Status,
 		&r.Label, &r.Description, &r.VaultPrefix, &allowInt, &r.PayloadJSON, &r.ResultJSON,
-		&r.CreatedAt, &r.ResolvedAt,
+		&r.ExpiresAt, &r.CreatedAt, &r.ResolvedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AgentSecretPromptRecord{}, fmt.Errorf("%w: %s", ErrSecretPromptNotFound, id)
@@ -1122,6 +1357,69 @@ FROM agent_secret_prompts WHERE id = ?`, strings.TrimSpace(id)).Scan(
 	}
 	r.AllowExisting = allowInt != 0
 	return r, nil
+}
+
+// ClaimSecretPrompt atomically transitions an awaiting, unexpired secret prompt to 'executing'
+// so concurrent submissions cannot create duplicate credentials or duplicate hosts/connectors.
+func (s *Store) ClaimSecretPrompt(ctx context.Context, id string, now time.Time) (AgentSecretPromptRecord, error) {
+	if s == nil {
+		return AgentSecretPromptRecord{}, errStoreClosed
+	}
+	cleanID := strings.TrimSpace(id)
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := now.UTC().Format(time.RFC3339Nano)
+
+	s.mu.RLock()
+	if s.db == nil {
+		s.mu.RUnlock()
+		return AgentSecretPromptRecord{}, errStoreClosed
+	}
+	res, err := s.db.ExecContext(ctx, `
+UPDATE agent_secret_prompts
+SET status = 'executing'
+WHERE id = ? AND status = 'awaiting_secret_input' AND (expires_at = '' OR julianday(expires_at) > julianday(?))`,
+		cleanID, nowStr)
+	s.mu.RUnlock()
+	if err != nil {
+		return AgentSecretPromptRecord{}, err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		cur, gerr := s.GetSecretPrompt(ctx, cleanID)
+		if gerr != nil {
+			return AgentSecretPromptRecord{}, gerr
+		}
+		if cur.Status == "awaiting_secret_input" && isTimestampExpired(cur.ExpiresAt, now) {
+			_, _ = s.ResolveSecretPrompt(ctx, nil, cleanID, "expired", `{"error":"secret prompt expired"}`)
+			return AgentSecretPromptRecord{}, fmt.Errorf("%w: secret prompt %s expired", ErrSecretPromptAlreadyClaimed, cleanID)
+		}
+		return AgentSecretPromptRecord{}, fmt.Errorf("%w: secret prompt %s is %s", ErrSecretPromptAlreadyClaimed, cleanID, cur.Status)
+	}
+	rec, err := s.GetSecretPrompt(ctx, cleanID)
+	if err != nil {
+		return AgentSecretPromptRecord{}, err
+	}
+	if isTimestampExpired(rec.ExpiresAt, now) {
+		_, _ = s.ResolveSecretPrompt(ctx, nil, cleanID, "expired", `{"error":"secret prompt expired"}`)
+		return AgentSecretPromptRecord{}, fmt.Errorf("%w: secret prompt %s expired", ErrSecretPromptAlreadyClaimed, cleanID)
+	}
+	return rec, nil
+}
+
+// RevertSecretPromptClaim restores an 'executing' prompt back to 'awaiting_secret_input' on validation error.
+func (s *Store) RevertSecretPromptClaim(ctx context.Context, id string) error {
+	if s == nil {
+		return errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE agent_secret_prompts SET status = 'awaiting_secret_input' WHERE id = ? AND status = 'executing'`, strings.TrimSpace(id))
+	return err
 }
 
 func (s *Store) ResolveSecretPrompt(ctx context.Context, v *vault.Vault, id, status, resultJSON string) (AgentSecretPromptRecord, error) {
@@ -1162,12 +1460,13 @@ func (s *Store) ListPendingSecretPrompts(ctx context.Context) ([]AgentSecretProm
 	if s.db == nil {
 		return nil, errStoreClosed
 	}
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, run_id, session_id, tool_call_id, tool_name, kind, status, label, description,
-       vault_prefix, allow_existing, payload_json, result_json, created_at, resolved_at
+       vault_prefix, allow_existing, payload_json, result_json, expires_at, created_at, resolved_at
 FROM agent_secret_prompts
-WHERE status = 'awaiting_secret_input'
-ORDER BY created_at DESC`)
+WHERE status = 'awaiting_secret_input' AND (expires_at = '' OR julianday(expires_at) > julianday(?))
+ORDER BY created_at DESC`, nowStr)
 	if err != nil {
 		return nil, err
 	}
@@ -1179,7 +1478,7 @@ ORDER BY created_at DESC`)
 		if err := rows.Scan(
 			&r.ID, &r.RunID, &r.SessionID, &r.ToolCallID, &r.ToolName, &r.Kind, &r.Status,
 			&r.Label, &r.Description, &r.VaultPrefix, &allowInt, &r.PayloadJSON, &r.ResultJSON,
-			&r.CreatedAt, &r.ResolvedAt,
+			&r.ExpiresAt, &r.CreatedAt, &r.ResolvedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1187,6 +1486,97 @@ ORDER BY created_at DESC`)
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// ReconcileOrphanedAgentState cleans up in-flight runs, expired prompts, and unresumable
+// in-memory HITL cards left behind by a prior crash or restart so guards never wedge.
+func (s *Store) ReconcileOrphanedAgentState(ctx context.Context) (int, error) {
+	if s == nil {
+		return 0, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return 0, errStoreClosed
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	total := 0
+
+	// 1. In-flight executing HITL requests crashed mid-action -> interrupted
+	if res, err := s.db.ExecContext(ctx, `
+UPDATE agent_hitl_requests
+SET status = 'interrupted', resolved_at = ?
+WHERE status = 'executing'`, nowStr); err == nil {
+		if n, _ := res.RowsAffected(); n > 0 {
+			total += int(n)
+		}
+	}
+	// 2. Expired HITL requests OR HITL kinds whose in-memory state does not survive restart -> expired
+	if res, err := s.db.ExecContext(ctx, `
+UPDATE agent_hitl_requests
+SET status = 'expired', resolved_at = ?
+WHERE status = 'pending' AND (
+	kind IN ('settings_patch', 'workflow_rescue')
+	OR (expires_at != '' AND julianday(expires_at) <= julianday(?))
+)`, nowStr, nowStr); err == nil {
+		if n, _ := res.RowsAffected(); n > 0 {
+			total += int(n)
+		}
+	}
+	// 3. In-flight executing secret prompts -> interrupted
+	if res, err := s.db.ExecContext(ctx, `
+UPDATE agent_secret_prompts
+SET status = 'interrupted', resolved_at = ?
+WHERE status = 'executing'`, nowStr); err == nil {
+		if n, _ := res.RowsAffected(); n > 0 {
+			total += int(n)
+		}
+	}
+	// 4. Expired secret prompts -> expired
+	if res, err := s.db.ExecContext(ctx, `
+UPDATE agent_secret_prompts
+SET status = 'expired', resolved_at = ?
+WHERE status = 'awaiting_secret_input' AND expires_at != '' AND julianday(expires_at) <= julianday(?)`, nowStr, nowStr); err == nil {
+		if n, _ := res.RowsAffected(); n > 0 {
+			total += int(n)
+		}
+	}
+	// 5. Running agent runs have no live goroutine after restart -> interrupted
+	if res, err := s.db.ExecContext(ctx, `
+UPDATE agent_runs
+SET status = 'interrupted', error_text = COALESCE(NULLIF(error_text, ''), 'Interrupted by application restart'), finished_at = ?
+WHERE status IN ('running', 'executing')`, nowStr); err == nil {
+		if n, _ := res.RowsAffected(); n > 0 {
+			total += int(n)
+		}
+	}
+	// 6. waiting_hitl / awaiting_secret_input runs with no active pending HITL or secret prompt -> interrupted
+	if res, err := s.db.ExecContext(ctx, `
+UPDATE agent_runs
+SET status = 'interrupted', error_text = COALESCE(NULLIF(error_text, ''), 'Interrupted by application restart'), finished_at = ?
+WHERE status IN ('waiting_hitl', 'awaiting_secret_input')
+  AND NOT EXISTS (SELECT 1 FROM agent_hitl_requests h WHERE h.run_id = agent_runs.id AND h.status = 'pending')
+  AND NOT EXISTS (SELECT 1 FROM agent_secret_prompts sp WHERE sp.run_id = agent_runs.id AND sp.status = 'awaiting_secret_input')`, nowStr); err == nil {
+		if n, _ := res.RowsAffected(); n > 0 {
+			total += int(n)
+		}
+	}
+	return total, nil
+}
+
+func isTimestampExpired(raw string, now time.Time) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339Nano, trimmed)
+	if err != nil {
+		t, err = time.Parse(time.RFC3339, trimmed)
+		if err != nil {
+			return false
+		}
+	}
+	return !now.Before(t)
 }
 
 func boolToInt(b bool) int {

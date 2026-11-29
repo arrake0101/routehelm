@@ -59,6 +59,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const [pendingHitlCard, setPendingHitlCard] = useState<HITLApprovalCard | null>(null);
   const pendingHitlCardRef = useRef<HITLApprovalCard | null>(null);
   pendingHitlCardRef.current = pendingHitlCard;
+  const hitlRejectCleanupRef = useRef<Map<string, () => Promise<void>>>(new Map());
   const [hitlError, setHitlError] = useState('');
   const [activeRoute, setActiveRoute] = useState<ActiveRoute>(initialRoute);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('appearance');
@@ -71,6 +72,8 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const [railExpanded, setRailExpanded] = useState(false);
   const railExpandedRef = useRef(false);
   const [logExpanded, setLogExpanded] = useState(false);
+  const logExpandedRef = useRef(false);
+  const [systemThemeTick, setSystemThemeTick] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
   const [agentSeed, setAgentSeed] = useState<AgentContextSeed | null>(null);
@@ -108,6 +111,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   }));
   const [snapshots, setSnapshots] = useState<BackupSnapshotInfo[]>([]);
   const [updaterBusy, setUpdaterBusy] = useState(false);
+  const [updaterError, setUpdaterError] = useState('');
   const [guardModalOpen, setGuardModalOpen] = useState(false);
   const [guardStatus, setGuardStatus] = useState<QuitGuardStatus | null>(null);
   const [guardError, setGuardError] = useState('');
@@ -115,10 +119,28 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
 
   // catalogVersion is read via state re-render after external pack registration
   const effectiveLocale = catalogVersion >= 0 ? resolveEffectiveLocale(settings.ui.locale) : 'en-US';
-  const effectiveMode = useMemo(
-    () => resolveEffectiveMode(settings.appearance.mode),
-    [settings.appearance.mode],
-  );
+  const effectiveMode = useMemo(() => {
+    void systemThemeTick;
+    return resolveEffectiveMode(settings.appearance.mode);
+  }, [settings.appearance.mode, systemThemeTick]);
+
+  useEffect(() => {
+    if (
+      settings.appearance.mode !== 'auto' ||
+      typeof window === 'undefined' ||
+      typeof window.matchMedia !== 'function'
+    ) {
+      return;
+    }
+    const mql = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => setSystemThemeTick((v) => v + 1);
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', onChange);
+      return () => mql.removeEventListener('change', onChange);
+    }
+    mql.addListener(onChange);
+    return () => mql.removeListener(onChange);
+  }, [settings.appearance.mode]);
 
   useEffect(() => {
     applyThemeState(settings.appearance);
@@ -249,6 +271,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           setRailExpanded(s.ui.railExpanded);
         }
         if (!userToggledLogRef.current) {
+          logExpandedRef.current = s.ui.logBarExpanded;
           setLogExpanded(s.ui.logBarExpanded);
         }
         setLocales(locs);
@@ -276,6 +299,45 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         applyCommittedSettings(next);
         setHitlError('');
         setPendingHitlCard(null);
+      } else if (ev === 'settings:preview' && data && typeof data === 'object') {
+        const next = data as Settings;
+        userDirtyPreviewRef.current = true;
+        settingsRef.current = next;
+        dirtyPreviewRef.current = true;
+        setSettings(next);
+        setDirtyPreview(true);
+      } else if (ev === 'agent:ui_nav' && data && typeof data === 'object') {
+        const nav = data as { route?: string; hostId?: string; tab?: string; workflowId?: string };
+        if (nav.hostId) {
+          setSelectedHostId(nav.hostId);
+        }
+        if (nav.route === 'hosts') {
+          setActiveRoute('hosts');
+          if (nav.tab === 'overview' || nav.tab === 'ssh' || nav.tab === 'sftp' || nav.tab === 'logs') {
+            setHostTab(nav.tab);
+          }
+        } else if (nav.route === 'workflows') {
+          if (nav.workflowId) {
+            setWorkflowSeed({ nonce: Date.now(), workflowId: nav.workflowId, subView: 'canvas' });
+          }
+          setActiveRoute('workflows');
+        } else if (nav.route === 'settings') {
+          setActiveRoute('settings');
+          if (
+            nav.tab === 'appearance' ||
+            nav.tab === 'agent' ||
+            nav.tab === 'connectors' ||
+            nav.tab === 'vault' ||
+            nav.tab === 'general'
+          ) {
+            setSettingsTab(nav.tab);
+          }
+        } else if (nav.hostId) {
+          setActiveRoute('hosts');
+          if (nav.tab === 'overview' || nav.tab === 'ssh' || nav.tab === 'sftp' || nav.tab === 'logs') {
+            setHostTab(nav.tab);
+          }
+        }
       } else if (ev === 'settings:hitl_required' && data) {
         const incoming = data as HITLApprovalCard;
         const incomingTokenValid = Boolean(incoming.token && incoming.token !== '[REDACTED_SECRET]');
@@ -427,14 +489,40 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     });
   }, [applyCommittedSettings, enqueueSettingsMutation]);
 
+  const handleToggleLogBar = useCallback(() => {
+    const nextExp = !logExpandedRef.current;
+    logExpandedRef.current = nextExp;
+    userToggledLogRef.current = true;
+    userCommittedSettingsRef.current = true;
+    setLogExpanded(nextExp);
+    return enqueueSettingsMutation(async () => {
+      try {
+        const out = await SettingsApi.patch({
+          caller: 'user',
+          ops: [{ path: 'ui.logBarExpanded', value: nextExp }],
+        });
+        if (out.applied && out.settings) {
+          applyCommittedSettings(out.settings);
+        }
+      } catch {
+        // keep local UI state
+      }
+    });
+  }, [applyCommittedSettings, enqueueSettingsMutation]);
+
   const handleCheckUpdates = useCallback(async () => {
     setUpdaterBusy(true);
+    setUpdaterError('');
     try {
       const next = await UpdaterApi.checkNow();
       setUpdaterStatus(next);
-    } catch {
+    } catch (e) {
       const latest = await UpdaterApi.getStatus().catch(() => null);
-      if (latest) setUpdaterStatus(latest);
+      if (latest) {
+        setUpdaterStatus(latest);
+      } else {
+        setUpdaterError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
       setUpdaterBusy(false);
     }
@@ -442,28 +530,35 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
 
   const handleDownloadUpdate = useCallback(async () => {
     setUpdaterBusy(true);
+    setUpdaterError('');
     try {
       const next = await UpdaterApi.startDownload();
       setUpdaterStatus(next);
-    } catch {
+    } catch (e) {
       const latest = await UpdaterApi.getStatus().catch(() => null);
-      if (latest) setUpdaterStatus(latest);
+      if (latest) {
+        setUpdaterStatus(latest);
+      } else {
+        setUpdaterError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
       setUpdaterBusy(false);
     }
   }, []);
 
   const handleCancelDownload = useCallback(async () => {
+    setUpdaterError('');
     try {
       const next = await UpdaterApi.cancelDownload();
       setUpdaterStatus(next);
     } catch (e) {
-      setGuardError(e instanceof Error ? e.message : String(e));
+      setUpdaterError(e instanceof Error ? e.message : String(e));
     }
   }, []);
 
   const handleSkipVersion = useCallback(async (version?: string) => {
     setUpdaterBusy(true);
+    setUpdaterError('');
     try {
       await enqueueSettingsMutation(async () => {
         const next = await UpdaterApi.skipVersion(version);
@@ -474,7 +569,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         applyCommittedSettings(freshSettings);
       });
     } catch (e) {
-      setGuardError(e instanceof Error ? e.message : String(e));
+      setUpdaterError(e instanceof Error ? e.message : String(e));
     } finally {
       setUpdaterBusy(false);
     }
@@ -482,6 +577,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
 
   const handleToggleInstallOnQuit = useCallback(async (enabled: boolean) => {
     setUpdaterBusy(true);
+    setUpdaterError('');
     try {
       await enqueueSettingsMutation(async () => {
         const next = await UpdaterApi.setInstallOnQuit(enabled);
@@ -492,7 +588,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         applyCommittedSettings(freshSettings);
       });
     } catch (e) {
-      setGuardError(e instanceof Error ? e.message : String(e));
+      setUpdaterError(e instanceof Error ? e.message : String(e));
     } finally {
       setUpdaterBusy(false);
     }
@@ -501,6 +597,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const handleRestartAndUpdate = useCallback(async () => {
     setUpdaterBusy(true);
     setGuardError('');
+    setUpdaterError('');
     try {
       const guard = await UpdaterApi.checkRestartGuard();
       if (!guard.allowed) {
@@ -513,12 +610,19 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       const snaps = await UpdaterApi.listSnapshots().catch(() => []);
       setSnapshots(snaps);
     } catch (e) {
+      const typedErr = e as Error & { code?: string; details?: UpdaterStatus };
+      if (typedErr.code === 'guard_blocked' && typedErr.details?.guardStatus) {
+        setUpdaterStatus(typedErr.details);
+        setGuardStatus(typedErr.details.guardStatus);
+        setGuardModalOpen(true);
+        return;
+      }
       const guard = await UpdaterApi.checkRestartGuard().catch(() => null);
       if (guard && !guard.allowed) {
         setGuardStatus(guard);
         setGuardModalOpen(true);
       } else {
-        setGuardError(e instanceof Error ? e.message : String(e));
+        setUpdaterError(e instanceof Error ? e.message : String(e));
       }
     } finally {
       setUpdaterBusy(false);
@@ -593,12 +697,13 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
 
   const handleCreateSnapshot = useCallback(async () => {
     setUpdaterBusy(true);
+    setUpdaterError('');
     try {
       await UpdaterApi.createSnapshot('manual');
       const list = await UpdaterApi.listSnapshots();
       setSnapshots(list);
     } catch (e) {
-      setGuardError(e instanceof Error ? e.message : String(e));
+      setUpdaterError(e instanceof Error ? e.message : String(e));
     } finally {
       setUpdaterBusy(false);
     }
@@ -606,6 +711,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
 
   const handleRollbackSnapshot = useCallback(async (snapshotId: string) => {
     setUpdaterBusy(true);
+    setUpdaterError('');
     try {
       await enqueueSettingsMutation(async () => {
         await UpdaterApi.rollbackSnapshot(snapshotId);
@@ -620,7 +726,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         setHostsRefreshTick((v) => v + 1);
       });
     } catch (e) {
-      setGuardError(e instanceof Error ? e.message : String(e));
+      setUpdaterError(e instanceof Error ? e.message : String(e));
     } finally {
       setUpdaterBusy(false);
     }
@@ -671,9 +777,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         nonce: Date.now(),
         hostIds: Array.from(checkedHostIds),
         contextRefs: [],
-        prompt: effectiveLocale.startsWith('zh')
-          ? '请帮我生成一条巡检与部署工作流草稿'
-          : 'Draft a route audit and deploy workflow for my VPS hosts',
+        prompt: translate(effectiveLocale, 'core.palette.workflowGeneratePrompt'),
       });
       setAgentOpen(true);
     } else if (action.startsWith('settings:')) {
@@ -691,8 +795,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     } else if (action === 'action:toggle-agent') {
       setAgentOpen((v) => !v);
     } else if (action === 'action:toggle-logs') {
-      userToggledLogRef.current = true;
-      setLogExpanded((v) => !v);
+      void handleToggleLogBar();
     }
   };
 
@@ -766,6 +869,22 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                     aria-label={translate(effectiveLocale, 'core.agent.drawer.close')}
                     data-testid="app-hitl-error-dismiss"
                     onClick={() => setHitlError('')}
+                  >
+                    <XIcon className="h-3.5 w-3.5" />
+                  </Button>
+                </Alert>
+              </div>
+            )}
+            {updaterError && !(activeRoute === 'settings' && settingsTab === 'general') && (
+              <div className="px-3 pt-2">
+                <Alert variant="danger" data-testid="app-updater-error">
+                  <span>{updaterError}</span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label={translate(effectiveLocale, 'core.agent.drawer.close')}
+                    data-testid="app-updater-error-dismiss"
+                    onClick={() => setUpdaterError('')}
                   >
                     <XIcon className="h-3.5 w-3.5" />
                   </Button>
@@ -859,6 +978,8 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                   updaterStatus={updaterStatus}
                   snapshots={snapshots}
                   updaterBusy={updaterBusy}
+                  updaterError={updaterError}
+                  onClearUpdaterError={() => setUpdaterError('')}
                   onChangeTab={setSettingsTab}
                   runCommittedSettingsMutation={enqueueSettingsMutation}
                   onSettingsUpdated={(next, previewOnly) => {
@@ -874,8 +995,11 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                       applyCommittedSettings(next);
                     }
                   }}
-                  onRequestHitlCard={(card) => {
+                  onRequestHitlCard={(card, onRejectCleanup) => {
                     setHitlError('');
+                    if (onRejectCleanup) {
+                      hitlRejectCleanupRef.current.set(card.token, onRejectCleanup);
+                    }
                     setPendingHitlCard(card);
                   }}
                   onClearExternalHitlCard={() => {
@@ -892,7 +1016,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                   onRestartAndUpdate={() => void handleRestartAndUpdate()}
                   onCancelWait={() => void handleCancelWait()}
                   onCreateSnapshot={() => void handleCreateSnapshot()}
-                  onRollbackSnapshot={(id) => void handleRollbackSnapshot(id)}
+                  onRollbackSnapshot={(id) => handleRollbackSnapshot(id)}
                 />
               )}
 
@@ -918,7 +1042,12 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                   setSelectedHostId(hostId);
                   return true;
                 }}
-                onJumpToWorkflow={(workflowId, nodeId) => {
+                onJumpToWorkflow={async (workflowId, nodeId) => {
+                  try {
+                    await WorkflowApi.getWorkflow(workflowId);
+                  } catch {
+                    return false;
+                  }
                   setWorkflowSeed({
                     nonce: Date.now(),
                     workflowId,
@@ -935,10 +1064,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
               expanded={logExpanded}
               logs={logs}
               locale={effectiveLocale}
-              onToggleExpanded={() => {
-                userToggledLogRef.current = true;
-                setLogExpanded((v) => !v);
-              }}
+              onToggleExpanded={() => void handleToggleLogBar()}
               onAskAgent={(summary) => {
                 setAgentSeed({
                   nonce: Date.now(),
@@ -971,18 +1097,25 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           locale={effectiveLocale}
           error={hitlError}
           onForceClose={() => {
+            if (pendingHitlCard) {
+              const cleanup = hitlRejectCleanupRef.current.get(pendingHitlCard.token);
+              hitlRejectCleanupRef.current.delete(pendingHitlCard.token);
+              if (cleanup) void cleanup();
+            }
             setPendingHitlCard(null);
             setHitlError('');
           }}
           onApprove={(token) => {
             setHitlError('');
-            void enqueueSettingsMutation(async () => {
+            return enqueueSettingsMutation(async () => {
               try {
                 const next = await SettingsApi.approvePatch(token);
+                hitlRejectCleanupRef.current.delete(token);
                 setPendingHitlCard(null);
                 userCommittedSettingsRef.current = true;
                 userDirtyPreviewRef.current = false;
                 applyCommittedSettings(next);
+                void refreshVault();
               } catch (e: unknown) {
                 setHitlError(e instanceof Error ? e.message : String(e));
               }
@@ -990,15 +1123,19 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           }}
           onReject={(token) => {
             setHitlError('');
-            void enqueueSettingsMutation(async () => {
+            return enqueueSettingsMutation(async () => {
+              const cleanup = hitlRejectCleanupRef.current.get(token);
+              hitlRejectCleanupRef.current.delete(token);
               try {
                 await SettingsApi.rejectPatch(token);
+                if (cleanup) await cleanup();
                 setPendingHitlCard(null);
                 const saved = await SettingsApi.get();
                 userCommittedSettingsRef.current = true;
                 userDirtyPreviewRef.current = false;
                 applyCommittedSettings(saved);
               } catch (e: unknown) {
+                if (cleanup) await cleanup();
                 setPendingHitlCard(null);
                 setHitlError(e instanceof Error ? e.message : String(e));
               }

@@ -202,11 +202,11 @@ export function AgentMessageList({
               return (
                 <div
                   key={msg.id}
-                  className="flex flex-col gap-1.5 rounded-[10px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-3 py-2.5 text-[12.5px] text-[var(--rh-text-primary)]"
+                  className="flex min-w-0 max-w-full flex-col gap-1.5 rounded-[10px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-3 py-2.5 text-[12.5px] text-[var(--rh-text-primary)]"
                   style={{ fontFamily: 'var(--rh-font-sans)' }}
                   data-testid={`agent-msg-user-${msg.id}`}
                 >
-                  <div className="whitespace-pre-wrap break-words leading-[1.55]">
+                  <div className="min-w-0 whitespace-pre-wrap break-words leading-[1.55] [overflow-wrap:anywhere]">
                     {msg.plainText}
                   </div>
                   {msg.contextRefs && msg.contextRefs.length > 0 && (
@@ -215,7 +215,7 @@ export function AgentMessageList({
                         <Badge
                           key={ref.id}
                           variant="primary"
-                          className="text-[10.5px]"
+                          className="max-w-full whitespace-normal break-all text-[10.5px]"
                           style={{ fontFamily: 'var(--rh-font-sans)' }}
                         >
                           @{ref.label}
@@ -252,7 +252,7 @@ export function AgentMessageList({
                 {reasoningParts.length > 0 && (() => {
                   const isCollapsed = collapsedReasoning[msg.id] ?? isOlderTurn;
                   return (
-                    <div className="rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/65">
+                    <div className="min-w-0 max-w-full rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/65">
                       <button
                         type="button"
                         aria-expanded={!isCollapsed}
@@ -290,11 +290,11 @@ export function AgentMessageList({
                 )}
 
                 {lastProgress && (
-                  <div className="flex items-center justify-between rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2.5 py-1 text-[11px]">
-                    <span className="mono text-[var(--rh-text-secondary)]">
+                  <div className="flex min-w-0 max-w-full items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2.5 py-1 text-[11px]">
+                    <span className="mono min-w-0 flex-1 truncate text-[var(--rh-text-secondary)]">
                       {stripCjkInMono(lastProgress.label || 'progress')}
                     </span>
-                    <Badge variant="primary" className="mono">
+                    <Badge variant="primary" className="mono shrink-0">
                       {lastProgress.completed ?? 0}/{lastProgress.total ?? 0}
                     </Badge>
                   </div>

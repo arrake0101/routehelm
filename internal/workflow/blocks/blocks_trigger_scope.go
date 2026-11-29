@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"routehelm/internal/probe"
+	"routehelm/internal/store"
 )
 
 func (r *Registry) registerTriggerAndScope() {
@@ -260,14 +261,62 @@ func (targetHostFilterBlock) Meta() BlockMeta {
 			{Key: "tag", LabelZH: "标签过滤", LabelEN: "Tag Filter", Kind: "text", Placeholder: "直连"},
 			{Key: "role", LabelZH: "角色过滤", LabelEN: "Role Filter", Kind: "select", Options: []string{"", "direct", "relay", "landing", "general", "fixed_host"}},
 			{Key: "networkMode", LabelZH: "网络模式", LabelEN: "Network Mode", Kind: "select", Options: []string{"", "public_ip", "nat", "ipv6_only"}},
+			{Key: "status", LabelZH: "在线状态", LabelEN: "Host Status", Kind: "select", Options: []string{"", "online", "offline", "error", "unknown"}},
+			{Key: "provider", LabelZH: "服务商过滤", LabelEN: "Provider Filter", Kind: "text", Placeholder: "Bandwagon"},
+			{Key: "region", LabelZH: "地区过滤", LabelEN: "Region Filter", Kind: "text", Placeholder: "Tokyo"},
 		},
 	}
 }
 func (targetHostFilterBlock) Validate(_ map[string]any) error { return nil }
+
+// MatchesHostFilter evaluates target.host_filter criteria (tag, role, networkMode, status, provider, region).
+func MatchesHostFilter(h store.HostRecord, params map[string]any) bool {
+	tagFilter := strings.TrimSpace(strParam(params, "tag", ""))
+	roleFilter := strings.TrimSpace(strParam(params, "role", ""))
+	netFilter := strings.TrimSpace(strParam(params, "networkMode", ""))
+	statusFilter := strings.TrimSpace(strParam(params, "status", ""))
+	providerFilter := strings.TrimSpace(strParam(params, "provider", ""))
+	regionFilter := strings.TrimSpace(strParam(params, "region", ""))
+
+	if roleFilter != "" && !strings.EqualFold(strings.TrimSpace(h.Role), roleFilter) {
+		return false
+	}
+	if netFilter != "" && !strings.EqualFold(strings.TrimSpace(h.NetworkMode), netFilter) {
+		return false
+	}
+	if statusFilter != "" && !strings.EqualFold(strings.TrimSpace(h.Status), statusFilter) {
+		return false
+	}
+	if providerFilter != "" && !strings.Contains(strings.ToLower(strings.TrimSpace(h.Provider)), strings.ToLower(providerFilter)) {
+		return false
+	}
+	if regionFilter != "" && !strings.Contains(strings.ToLower(strings.TrimSpace(h.Region)), strings.ToLower(regionFilter)) {
+		return false
+	}
+	if tagFilter != "" {
+		var tags []string
+		_ = json.Unmarshal([]byte(h.TagsJSON), &tags)
+		foundTag := false
+		for _, tg := range tags {
+			if strings.EqualFold(strings.TrimSpace(tg), tagFilter) {
+				foundTag = true
+				break
+			}
+		}
+		if !foundTag {
+			return false
+		}
+	}
+	return true
+}
+
 func (targetHostFilterBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeDeps) (StepOutput, error) {
 	tagFilter := strings.TrimSpace(strParam(ec.Params, "tag", ""))
 	roleFilter := strings.TrimSpace(strParam(ec.Params, "role", ""))
 	netFilter := strings.TrimSpace(strParam(ec.Params, "networkMode", ""))
+	statusFilter := strings.TrimSpace(strParam(ec.Params, "status", ""))
+	providerFilter := strings.TrimSpace(strParam(ec.Params, "provider", ""))
+	regionFilter := strings.TrimSpace(strParam(ec.Params, "region", ""))
 
 	hosts, err := deps.Store().ListHosts(ctx)
 	if err != nil {
@@ -276,30 +325,35 @@ func (targetHostFilterBlock) Execute(ctx context.Context, ec ExecContext, deps R
 	var matched []string
 	currentMatched := false
 	for _, h := range hosts {
-		if roleFilter != "" && !strings.EqualFold(h.Role, roleFilter) {
+		if !MatchesHostFilter(h, ec.Params) {
 			continue
-		}
-		if netFilter != "" && !strings.EqualFold(h.NetworkMode, netFilter) {
-			continue
-		}
-		if tagFilter != "" {
-			var tags []string
-			_ = json.Unmarshal([]byte(h.TagsJSON), &tags)
-			foundTag := false
-			for _, tg := range tags {
-				if strings.EqualFold(strings.TrimSpace(tg), tagFilter) {
-					foundTag = true
-					break
-				}
-			}
-			if !foundTag {
-				continue
-			}
 		}
 		matched = append(matched, h.ID)
 		if h.ID == ec.Host.ID {
 			currentMatched = true
 		}
+	}
+	// If current host does NOT match filter criteria, do NOT route to "pass" so downstream blocks never execute on excluded hosts!
+	if !currentMatched && ec.Host.ID != "" {
+		return StepOutput{
+			Status:    "skipped",
+			OutPort:   "excluded",
+			ZeroWrite: true,
+			Output: map[string]any{
+				"hostIds":        matched,
+				"count":          len(matched),
+				"currentMatched": false,
+				"excluded":       true,
+				"tag":            tagFilter,
+				"role":           roleFilter,
+				"networkMode":    netFilter,
+				"status":         statusFilter,
+				"provider":       providerFilter,
+				"region":         regionFilter,
+			},
+			Logs: fmt.Sprintf("target.host_filter EXCLUDED host=%s (matched=%d tag=%q role=%q status=%q provider=%q region=%q)",
+				ec.Host.ID, len(matched), tagFilter, roleFilter, statusFilter, providerFilter, regionFilter),
+		}, nil
 	}
 	return StepOutput{
 		Status:    "pass",
@@ -311,8 +365,12 @@ func (targetHostFilterBlock) Execute(ctx context.Context, ec ExecContext, deps R
 			"currentMatched": currentMatched,
 			"tag":            tagFilter,
 			"role":           roleFilter,
+			"networkMode":    netFilter,
+			"status":         statusFilter,
+			"provider":       providerFilter,
+			"region":         regionFilter,
 		},
-		Logs: fmt.Sprintf("target.host_filter matched=%d tag=%q role=%q current=%v", len(matched), tagFilter, roleFilter, currentMatched),
+		Logs: fmt.Sprintf("target.host_filter matched=%d tag=%q role=%q status=%q current=%v", len(matched), tagFilter, roleFilter, statusFilter, currentMatched),
 	}, nil
 }
 

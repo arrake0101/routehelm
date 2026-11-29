@@ -1,7 +1,5 @@
 import {
   CheckCircle2Icon,
-  EyeIcon,
-  EyeOffIcon,
   KeyRoundIcon,
   LockIcon,
   ShieldCheckIcon,
@@ -16,6 +14,7 @@ import {
   Button,
   HitlCard,
   Input,
+  SecretInput,
   Select,
   SelectItem,
   SelectPopup,
@@ -25,6 +24,7 @@ import {
 } from '@/components/ui';
 import type { ResolveSecretInputPayload, SecretPromptState } from '@/lib/agent-types';
 import type { CredentialMeta } from '@/lib/bridge';
+import { formatHostAddress, formatUserHostPort } from '@/lib/host-format';
 import { stripCjkInMono, translate } from '@/lib/i18n';
 
 export interface InlineVaultInputCardProps {
@@ -91,7 +91,9 @@ export function InlineVaultInputCard({
 
   useEffect(() => {
     return () => {
-      // Ensure transient secret state does not linger if unmounted
+      setSecret('');
+      setPassphrase('');
+      setShowSecret(false);
     };
   }, []);
 
@@ -101,12 +103,16 @@ export function InlineVaultInputCard({
         (c) => c.kind === 'ssh_password' || c.kind === 'ssh_private_key' || c.ref.startsWith('vault://ssh/'),
       );
     }
-    if (prompt.vaultPrefix) {
-      const scoped = credentials.filter((c) => c.ref.startsWith(prompt.vaultPrefix));
-      if (scoped.length > 0) return scoped;
+    if (isConnectorSecret || prompt.vaultPrefix === 'vault://connector/') {
+      return credentials.filter(
+        (c) => c.ref.startsWith('vault://connector/') || c.kind === 'connector_secret',
+      );
     }
-    return credentials;
-  }, [credentials, isSshCard, kind, prompt.vaultPrefix]);
+    if (prompt.vaultPrefix) {
+      return credentials.filter((c) => c.ref.startsWith(prompt.vaultPrefix));
+    }
+    return credentials.filter((c) => !c.ref.startsWith('vault://ssh/'));
+  }, [credentials, isSshCard, isConnectorSecret, kind, prompt.vaultPrefix]);
 
   if (status === 'completed') {
     const safeRef = stripCjkInMono(prompt.vaultRef || prompt.vaultPrefix || 'vault://');
@@ -125,7 +131,7 @@ export function InlineVaultInputCard({
         </div>
         <Badge
           variant="success"
-          className="mono max-w-full shrink-0 break-all text-[10px]"
+          className="mono max-w-full whitespace-normal break-all text-[10px]"
           data-testid={`inline-vault-ref-${requestId}`}
         >
           {safeRef}
@@ -201,8 +207,9 @@ export function InlineVaultInputCard({
 
   const handleSubmit = async () => {
     setErrorMsg('');
+    const cleanHost = formatHostAddress(host);
     if (isHostCreate) {
-      const targetHost = host.trim();
+      const targetHost = cleanHost;
       const targetPort = Number(port);
       const targetUser = username.trim();
       if (!targetHost || /[\s/\\@]/.test(targetHost)) {
@@ -243,8 +250,8 @@ export function InlineVaultInputCard({
       hostDraft: isHostCreate
         ? {
             ...(hostDraft ?? {}),
-            name: name.trim() || host.trim(),
-            host: host.trim(),
+            name: name.trim() || cleanHost,
+            host: cleanHost,
             port: Number(port) || 22,
             username: username.trim() || 'root',
           }
@@ -297,16 +304,16 @@ export function InlineVaultInputCard({
         </span>
       </div>
 
-      {/* Card Header */}
-      <div className="flex min-w-0 flex-wrap items-start justify-between gap-1.5">
-        <div className="flex min-w-0 flex-1 items-start gap-1.5">
+      {/* Card Header: full-width title above wrapping vault/status meta badges */}
+      <div className="flex min-w-0 max-w-full flex-col gap-1.5">
+        <div className="flex min-w-0 items-start gap-1.5">
           <KeyRoundIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--rh-primary)]" />
           <span className="min-w-0 flex-1 break-words font-semibold leading-snug text-[var(--rh-text-primary)] [overflow-wrap:anywhere]">
             {cardTitle}
           </span>
         </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-1">
-          <Badge variant="primary" className="mono max-w-full break-all text-[10px]">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
+          <Badge variant="primary" className="mono max-w-full whitespace-normal break-all text-[10px]">
             {targetPrefix}
           </Badge>
           <Badge variant="warning" className="text-[10px]">
@@ -333,8 +340,12 @@ export function InlineVaultInputCard({
               {connectorDraft?.name || prompt.label}
             </span>
             {connectorDraft?.authType && (
-              <Badge variant="neutral" className="mono shrink-0 text-[10px]">
-                {stripCjkInMono(connectorDraft.authType)}
+              <Badge variant="neutral" className="shrink-0 text-[10px]">
+                {(() => {
+                  const k = `core.connectors.authType.${connectorDraft.authType}`;
+                  const v = t(k);
+                  return v === k ? connectorDraft.authType : v;
+                })()}
               </Badge>
             )}
           </div>
@@ -441,7 +452,9 @@ export function InlineVaultInputCard({
           </span>
           {hostDraft.host && (
             <span className="mono shrink-0 text-[11px] text-[var(--rh-text-muted)]">
-              {stripCjkInMono(`${hostDraft.username || 'root'}@${hostDraft.host}:${hostDraft.port || 22}`)}
+              {stripCjkInMono(
+                formatUserHostPort(hostDraft.username || 'root', hostDraft.host, hostDraft.port || 22),
+              )}
             </span>
           )}
         </div>
@@ -456,6 +469,7 @@ export function InlineVaultInputCard({
             disabled={busy}
             onValueChange={(v) => {
               if (!v) return;
+              wipeSecrets();
               setCredMode(v as 'ssh_password' | 'ssh_private_key' | 'existing' | 'secret');
               setErrorMsg('');
             }}
@@ -479,7 +493,15 @@ export function InlineVaultInputCard({
                 </>
               ) : (
                 <>
-                  <SelectItem value={isPemDefault ? 'ssh_private_key' : 'secret'}>
+                  <SelectItem
+                    value={
+                      isPemDefault
+                        ? 'ssh_private_key'
+                        : kind === 'ssh_password'
+                          ? 'ssh_password'
+                          : 'secret'
+                    }
+                  >
                     {t('core.agent.secret.enterNewSecret')}
                   </SelectItem>
                   <SelectItem value="existing">{t('core.agent.secret.useExistingToggle')}</SelectItem>
@@ -494,23 +516,29 @@ export function InlineVaultInputCard({
       {credMode === 'existing' ? (
         <div className="flex flex-col gap-1 text-[11px]">
           <span className="text-[var(--rh-text-secondary)]">{t('host.add.credExisting')}</span>
-          <Select value={existingRef} disabled={busy} onValueChange={(v) => v && setExistingRef(v)}>
-            <SelectTrigger
-              disabled={busy}
-              aria-label={t('host.add.credExisting')}
-              data-testid={`inline-vault-existing-${requestId}`}
-              className="h-7 text-[11.5px]"
-            >
-              <SelectValue>{existingLabel}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup>
-              {filteredCreds.map((c) => (
-                <SelectItem key={c.ref} value={c.ref}>
-                  {c.label} ({c.ref})
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
+          {filteredCreds.length === 0 ? (
+            <div className="rounded-[var(--rh-radius-sm)] border border-dashed border-[var(--rh-border-default)] bg-[var(--rh-bg-subtle)] px-2.5 py-1.5 text-[11px] text-[var(--rh-text-muted)]">
+              {t('host.add.noExistingCreds')}
+            </div>
+          ) : (
+            <Select value={existingRef} disabled={busy} onValueChange={(v) => v && setExistingRef(v)}>
+              <SelectTrigger
+                disabled={busy}
+                aria-label={t('host.add.credExisting')}
+                data-testid={`inline-vault-existing-${requestId}`}
+                className="h-7 text-[11.5px]"
+              >
+                <SelectValue>{existingLabel}</SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                {filteredCreds.map((c) => (
+                  <SelectItem key={c.ref} value={c.ref}>
+                    {c.label} ({c.ref})
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          )}
         </div>
       ) : showPemBox ? (
         <div className="flex flex-col gap-1.5">
@@ -529,10 +557,11 @@ export function InlineVaultInputCard({
           </label>
           <label className="flex flex-col gap-0.5 text-[11px]">
             <span className="text-[var(--rh-text-secondary)]">{t('host.add.credPassphrase')}</span>
-            <Input
-              type="password"
+            <SecretInput
               disabled={busy}
               aria-label={t('host.add.credPassphrase')}
+              showLabel={t('core.agent.secret.showSecret')}
+              hideLabel={t('core.agent.secret.hideSecret')}
               value={passphrase}
               onChange={(e) => setPassphrase(e.target.value)}
               className="h-7 text-[11.5px]"
@@ -549,41 +578,32 @@ export function InlineVaultInputCard({
                 ? t('core.agent.secret.connectorKeyLabel')
                 : t('core.agent.secret.secretLabel')}
           </span>
-          <div className="relative flex items-center">
-            <Input
-              ref={secretInputRef}
-              type={showSecret ? 'text' : 'password'}
-              disabled={busy}
-              autoComplete="off"
-              aria-label={
-                isSshCard
-                  ? t('host.add.credSecret')
-                  : isConnectorSecret
-                    ? t('core.agent.secret.connectorKeyLabel')
-                    : t('core.agent.secret.secretLabel')
+          <SecretInput
+            ref={secretInputRef}
+            revealed={showSecret}
+            onRevealedChange={setShowSecret}
+            disabled={busy}
+            showLabel={t('core.agent.secret.showSecret')}
+            hideLabel={t('core.agent.secret.hideSecret')}
+            toggleTestId={`inline-vault-toggle-vis-${requestId}`}
+            aria-label={
+              isSshCard
+                ? t('host.add.credSecret')
+                : isConnectorSecret
+                  ? t('core.agent.secret.connectorKeyLabel')
+                  : t('core.agent.secret.secretLabel')
+            }
+            value={secret}
+            onChange={(e) => setSecret(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void handleSubmit();
               }
-              value={secret}
-              onChange={(e) => setSecret(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  void handleSubmit();
-                }
-              }}
-              className="h-7 pr-8 text-[11.5px]"
-              data-testid={`inline-vault-secret-${requestId}`}
-            />
-            <button
-              type="button"
-              disabled={busy}
-              aria-label={showSecret ? t('core.agent.secret.hideSecret') : t('core.agent.secret.showSecret')}
-              data-testid={`inline-vault-toggle-vis-${requestId}`}
-              onClick={() => setShowSecret((v) => !v)}
-              className="absolute right-1.5 inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]"
-            >
-              {showSecret ? <EyeOffIcon className="h-3.5 w-3.5" /> : <EyeIcon className="h-3.5 w-3.5" />}
-            </button>
-          </div>
+            }}
+            className="h-7 text-[11.5px]"
+            data-testid={`inline-vault-secret-${requestId}`}
+          />
         </label>
       )}
 

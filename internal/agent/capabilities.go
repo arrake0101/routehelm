@@ -238,18 +238,20 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 					"required": []string{"hostId"},
 				},
 			},
-			LLMToolDef{
-				Name:        "vps_rotate_credential",
-				Description: "Rotate or update the SSH password/private key of an existing VPS host via a blocking inline zero-trust Vault input card (model never sees plaintext credentials).",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"hostId": map[string]any{"type": "string"},
-					},
-					"required": []string{"hostId"},
-				},
-			},
 		)
+	}
+	if caps.VPSManage && caps.VaultInput {
+		defs = append(defs, LLMToolDef{
+			Name:        "vps_rotate_credential",
+			Description: "Rotate or update the SSH password/private key of an existing VPS host via a blocking inline zero-trust Vault input card (model never sees plaintext credentials).",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"hostId": map[string]any{"type": "string"},
+				},
+				"required": []string{"hostId"},
+			},
+		})
 	}
 	if caps.VaultInput {
 		defs = append(defs, LLMToolDef{
@@ -312,21 +314,25 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 					"required": []string{"workflowId"},
 				},
 			},
-			LLMToolDef{
-				Name:        "multihost_exec",
-				Description: "Propose a multi-host execution plan (parallel/serial/canary) gated by HITL approval",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"hostIds":    map[string]any{"type": "array"},
-						"command":    map[string]any{"type": "string"},
-						"strategy":   map[string]any{"type": "string"},
-						"failPolicy": map[string]any{"type": "string"},
-					},
-					"required": []string{"hostIds", "command"},
-				},
-			},
 		)
+		if caps.SSHExec {
+			defs = append(defs,
+				LLMToolDef{
+					Name:        "multihost_exec",
+					Description: "Propose a multi-host execution plan (parallel/serial/canary) gated by HITL approval",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"hostIds":    map[string]any{"type": "array"},
+							"command":    map[string]any{"type": "string"},
+							"strategy":   map[string]any{"type": "string"},
+							"failPolicy": map[string]any{"type": "string"},
+						},
+						"required": []string{"hostIds", "command"},
+					},
+				},
+			)
+		}
 	}
 	if caps.SSHExec {
 		defs = append(defs, LLMToolDef{
@@ -447,6 +453,19 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 	}
 
 	defs = append(defs,
+		LLMToolDef{
+			Name:        "read_skill",
+			Description: "Read the full Markdown playbook (SKILL.md) of a built-in or user-saved operational skill by slug (read-only, always enabled).",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"slug": map[string]any{
+						"type":        "string",
+						"description": "Skill slug identifier (e.g. from the available skills index in the system prompt). Omit or pass empty to list available skill slugs.",
+					},
+				},
+			},
+		},
 		LLMToolDef{
 			Name:        "updater_check",
 			Description: "Read-only check for RouteHelm updates, release channel, version, and changelog (never downloads or restarts)",
@@ -704,7 +723,7 @@ func (r *CapabilityRegistry) ExecuteTool(
 				"diffCard":   cleanCard,
 				"patchToken": out.HITLCard.Token,
 			})
-			_, _ = r.store.UpsertHITLRequest(ctx, r.vault, store.AgentHITLRecord{
+			if _, herr := r.store.UpsertHITLRequest(ctx, r.vault, store.AgentHITLRecord{
 				ID:          approvalID,
 				RunID:       runID,
 				SessionID:   sessionID,
@@ -713,7 +732,9 @@ func (r *CapabilityRegistry) ExecuteTool(
 				Summary:     cleanCard.Summary,
 				PayloadJSON: string(payloadJSON),
 				ExpiresAt:   cleanCard.ExpiresAt,
-			})
+			}); herr != nil {
+				return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, fmt.Errorf("persist settings_patch HITL request: %w", herr)
+			}
 			state := &HITLState{
 				ApprovalID: approvalID,
 				RunID:      runID,
@@ -761,6 +782,9 @@ func (r *CapabilityRegistry) ExecuteTool(
 		}
 		workflowID := stringArg(args, "workflowId")
 		command := r.scrubText(stringArg(args, "command"))
+		if (name == "multihost_exec" || (name == "workflow_run" && workflowID == "" && command != "")) && !caps.SSHExec {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (sshExec)", ErrCapabilityDisabled)
+		}
 		if name == "workflow_run" && workflowID == "" && command == "" {
 			return toolExecOutcome{}, errors.New("INVALID_ARGS: workflow_run requires workflowId or command")
 		}
@@ -823,13 +847,14 @@ func (r *CapabilityRegistry) ExecuteTool(
 		payloadObj := map[string]any{
 			"command":    command,
 			"workflowId": workflowID,
+			"sourceTool": name,
 			"hostIds":    hostIDs,
 			"mode":       mode,
 			"failPolicy": failPolicy,
 			"matrix":     matrix,
 		}
 		payloadJSON, _ := json.Marshal(r.scrubAny(payloadObj))
-		_, _ = r.store.UpsertHITLRequest(ctx, r.vault, store.AgentHITLRecord{
+		if _, herr := r.store.UpsertHITLRequest(ctx, r.vault, store.AgentHITLRecord{
 			ID:          approvalID,
 			RunID:       runID,
 			SessionID:   sessionID,
@@ -838,7 +863,9 @@ func (r *CapabilityRegistry) ExecuteTool(
 			Summary:     summary,
 			PayloadJSON: string(payloadJSON),
 			ExpiresAt:   time.Now().UTC().Add(30 * time.Minute).Format(time.RFC3339),
-		})
+		}); herr != nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, fmt.Errorf("persist %s HITL request: %w", kind, herr)
+		}
 
 		state := &HITLState{
 			ApprovalID: approvalID,
@@ -917,7 +944,7 @@ func (r *CapabilityRegistry) ExecuteTool(
 			"remotePath": remotePath,
 			"content":    content,
 		})
-		_, _ = r.store.UpsertHITLRequest(ctx, r.vault, store.AgentHITLRecord{
+		if _, herr := r.store.UpsertHITLRequest(ctx, r.vault, store.AgentHITLRecord{
 			ID:          approvalID,
 			RunID:       runID,
 			SessionID:   sessionID,
@@ -926,7 +953,9 @@ func (r *CapabilityRegistry) ExecuteTool(
 			Summary:     summary,
 			PayloadJSON: string(payloadJSON),
 			ExpiresAt:   time.Now().UTC().Add(30 * time.Minute).Format(time.RFC3339),
-		})
+		}); herr != nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, fmt.Errorf("persist sftp_transfer HITL request: %w", herr)
+		}
 		state := &HITLState{
 			ApprovalID: approvalID,
 			RunID:      runID,
@@ -977,6 +1006,43 @@ func (r *CapabilityRegistry) ExecuteTool(
 			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (apiConnectors)", ErrCapabilityDisabled)
 		}
 		return r.execConnectorSaveSkill(ctx, sessionID, runID, args, start)
+
+	case "read_skill":
+		slug := strings.ToLower(strings.TrimSpace(stringArg(args, "slug")))
+		skills := LoadSkillsWithUserDir(r.homeDir)
+		if slug == "" {
+			list := make([]map[string]any, 0, len(skills))
+			for _, sk := range skills {
+				list = append(list, map[string]any{
+					"id":          sk.ID,
+					"name":        sk.Name,
+					"description": sk.Description,
+					"source":      sk.Source,
+				})
+			}
+			return toolExecOutcome{
+				Result:     r.scrubAny(map[string]any{"skills": list, "count": len(list)}),
+				ReadOnly:   true,
+				DurationMs: time.Since(start).Milliseconds(),
+			}, nil
+		}
+		for _, sk := range skills {
+			if strings.EqualFold(sk.ID, slug) || strings.EqualFold(sk.Name, slug) {
+				return toolExecOutcome{
+					Result: r.scrubAny(map[string]any{
+						"id":          sk.ID,
+						"name":        sk.Name,
+						"description": sk.Description,
+						"source":      sk.Source,
+						"content":     r.scrubText(sk.Content),
+					}),
+					ReadOnly:   true,
+					DurationMs: time.Since(start).Milliseconds(),
+				}, nil
+			}
+		}
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			fmt.Errorf("%w: skill %q not found", ErrInvalidInput, slug)
 
 	case "updater_check":
 		if r.updaterPort != nil {
@@ -1394,7 +1460,7 @@ func (r *CapabilityRegistry) execVPSCreateHost(
 				errors.New("vault unavailable for ephemeral credential promotion")
 		}
 		sourceEphemeralRef = strings.TrimSpace(in.CredRef)
-		meta, perr := r.vault.PromoteEphemeralToSSH(ctx, sourceEphemeralRef, in.Name+" SSH", in.Username)
+		meta, perr := r.vault.PromoteEphemeralToSSHForSession(ctx, sessionID, sourceEphemeralRef, in.Name+" SSH", in.Username)
 		if perr != nil {
 			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
 				fmt.Errorf("promote ephemeral credential failed: %w", perr)
@@ -1677,7 +1743,7 @@ func (r *CapabilityRegistry) createPendingSecretPrompt(
 			"allowExisting": st.AllowExisting,
 			"hostDraft":     st.HostDraft,
 		}),
-		ReadOnly:      true,
+		ReadOnly:      false,
 		PendingSecret: &st,
 		SecretPart:    part,
 		DurationMs:    time.Since(start).Milliseconds(),
@@ -1726,13 +1792,45 @@ func (r *CapabilityRegistry) updateHostFallback(ctx context.Context, in UpdateHo
 	}
 	origCur := cur
 	oldCredRef := cur.CredRef
-	newCredRef := oldCredRef
 
+	// Validate host target fields BEFORE mutating Vault so invalid updates never leave orphan Vault entries.
+	if strings.TrimSpace(in.Name) != "" {
+		cur.Name = strings.TrimSpace(in.Name)
+	}
+	if strings.TrimSpace(in.Host) != "" {
+		cur.Host = probe.CanonicalizeHost(in.Host)
+	}
+	if in.Port > 0 {
+		cur.Port = in.Port
+	}
+	if err := probe.ValidateHostTarget(cur.Host, cur.Port); err != nil {
+		return CreateHostOutput{}, err
+	}
+	checkExpire := cur.ExpireDate
+	if in.ExpireDate != "" {
+		checkExpire = strings.TrimSpace(in.ExpireDate)
+	}
+	checkBw := cur.MonthlyBwGB
+	if in.MonthlyBwGB != 0 {
+		checkBw = in.MonthlyBwGB
+	}
+	if err := probe.ValidateHostOptionalFields(checkExpire, checkBw); err != nil {
+		return CreateHostOutput{}, err
+	}
+	if strings.TrimSpace(in.Username) != "" {
+		cur.Username = strings.TrimSpace(in.Username)
+	}
+
+	newCredRef := oldCredRef
+	createdNewVaultEntry := false
 	mode := strings.ToLower(strings.TrimSpace(in.CredMode))
 	switch mode {
 	case "", "keep":
 		if strings.TrimSpace(in.CredRef) != "" && strings.TrimSpace(in.CredRef) != oldCredRef {
 			newCredRef = strings.TrimSpace(in.CredRef)
+			if !vault.HasScopePrefix(newCredRef, vault.ScopeSSH) {
+				return CreateHostOutput{}, fmt.Errorf("invalid vault credRef %s: must be under vault://ssh/", newCredRef)
+			}
 			if _, _, rerr := r.vault.Resolve(ctx, newCredRef); rerr != nil {
 				return CreateHostOutput{}, fmt.Errorf("invalid vault credRef %s: %w", newCredRef, rerr)
 			}
@@ -1741,6 +1839,9 @@ func (r *CapabilityRegistry) updateHostFallback(ctx context.Context, in UpdateHo
 		newCredRef = strings.TrimSpace(in.CredRef)
 		if newCredRef == "" {
 			return CreateHostOutput{}, errors.New("credRef is required when credMode=existing")
+		}
+		if !vault.HasScopePrefix(newCredRef, vault.ScopeSSH) {
+			return CreateHostOutput{}, fmt.Errorf("invalid vault credRef %s: must be under vault://ssh/", newCredRef)
 		}
 		if _, _, rerr := r.vault.Resolve(ctx, newCredRef); rerr != nil {
 			return CreateHostOutput{}, fmt.Errorf("invalid vault credRef %s: %w", newCredRef, rerr)
@@ -1753,18 +1854,10 @@ func (r *CapabilityRegistry) updateHostFallback(ctx context.Context, in UpdateHo
 		if mode == "ssh_private_key" || strings.Contains(in.Secret, "-----BEGIN ") {
 			kind = vault.KindSSHPrivateKey
 		}
-		targetName := cur.Name
-		if strings.TrimSpace(in.Name) != "" {
-			targetName = strings.TrimSpace(in.Name)
-		}
-		targetUser := cur.Username
-		if strings.TrimSpace(in.Username) != "" {
-			targetUser = strings.TrimSpace(in.Username)
-		}
-		meta, verr := r.vault.Store(ctx, vault.ScopeSSH, targetName+" SSH", kind, vault.SecretPayload{
+		meta, verr := r.vault.Store(ctx, vault.ScopeSSH, cur.Name+" SSH", kind, vault.SecretPayload{
 			Secret:     in.Secret,
 			Passphrase: in.Passphrase,
-			Username:   targetUser,
+			Username:   cur.Username,
 		})
 		in.Secret = ""
 		in.Passphrase = ""
@@ -1772,25 +1865,11 @@ func (r *CapabilityRegistry) updateHostFallback(ctx context.Context, in UpdateHo
 			return CreateHostOutput{}, verr
 		}
 		newCredRef = meta.Ref
+		createdNewVaultEntry = true
 	default:
 		return CreateHostOutput{}, fmt.Errorf("unsupported credMode %q", in.CredMode)
 	}
 
-	if strings.TrimSpace(in.Name) != "" {
-		cur.Name = strings.TrimSpace(in.Name)
-	}
-	if strings.TrimSpace(in.Host) != "" {
-		cur.Host = strings.TrimSpace(in.Host)
-	}
-	if in.Port > 0 {
-		cur.Port = in.Port
-	}
-	if err := probe.ValidateHostTarget(cur.Host, cur.Port); err != nil {
-		return CreateHostOutput{}, err
-	}
-	if strings.TrimSpace(in.Username) != "" {
-		cur.Username = strings.TrimSpace(in.Username)
-	}
 	if in.Tags != nil {
 		tb, _ := json.Marshal(in.Tags)
 		cur.TagsJSON = string(tb)
@@ -1825,15 +1904,32 @@ func (r *CapabilityRegistry) updateHostFallback(ctx context.Context, in UpdateHo
 	cur.CredRef = newCredRef
 
 	if err := r.store.UpsertHost(ctx, cur); err != nil {
+		if createdNewVaultEntry {
+			_ = r.vault.Delete(ctx, newCredRef)
+		}
 		return CreateHostOutput{}, err
 	}
 	if newCredRef != oldCredRef {
 		if berr := r.vault.BindReference(ctx, newCredRef, "host", cur.ID, "credRef"); berr != nil {
 			_ = r.store.UpsertHost(ctx, origCur)
+			if createdNewVaultEntry {
+				_ = r.vault.Delete(ctx, newCredRef)
+			}
 			return CreateHostOutput{}, berr
 		}
 		if oldCredRef != "" {
 			_ = r.vault.UnbindReference(ctx, oldCredRef, "host", cur.ID, "credRef")
+		}
+	}
+	targetChanged := !strings.EqualFold(probe.CanonicalizeHost(origCur.Host), probe.CanonicalizeHost(cur.Host)) || origCur.Port != cur.Port
+	authChanged := origCur.Username != cur.Username || newCredRef != oldCredRef
+	if targetChanged || authChanged {
+		_ = r.store.ResetHostProbeState(ctx, cur.ID, targetChanged)
+		if closer, ok := r.sshPort.(interface{ CloseHostClient(string) }); ok {
+			closer.CloseHostClient(cur.ID)
+		}
+		if refreshed, gerr := r.store.GetHost(ctx, cur.ID); gerr == nil {
+			cur = refreshed
 		}
 	}
 	if r.emitFn != nil {
@@ -1858,6 +1954,13 @@ func (r *CapabilityRegistry) createHostFallback(ctx context.Context, in CreateHo
 	if r.store == nil || r.vault == nil {
 		return CreateHostOutput{}, errors.New("host store or vault unavailable")
 	}
+	if err := probe.ValidateHostTarget(in.Host, in.Port); err != nil {
+		return CreateHostOutput{}, err
+	}
+	if err := probe.ValidateHostOptionalFields(in.ExpireDate, in.MonthlyBwGB); err != nil {
+		return CreateHostOutput{}, err
+	}
+	in.Host = probe.CanonicalizeHost(in.Host)
 	existing, err := r.store.ListHosts(ctx)
 	if err != nil {
 		return CreateHostOutput{}, err
@@ -1866,7 +1969,7 @@ func (r *CapabilityRegistry) createHostFallback(ctx context.Context, in CreateHo
 		if strings.EqualFold(ex.Name, in.Name) {
 			return CreateHostOutput{}, fmt.Errorf("duplicate host alias %q already exists", in.Name)
 		}
-		if strings.EqualFold(ex.Host, in.Host) && ex.Port == in.Port {
+		if strings.EqualFold(probe.CanonicalizeHost(ex.Host), in.Host) && ex.Port == in.Port {
 			return CreateHostOutput{}, fmt.Errorf("duplicate host target %s:%d already exists", in.Host, in.Port)
 		}
 	}
@@ -1886,6 +1989,7 @@ func (r *CapabilityRegistry) createHostFallback(ctx context.Context, in CreateHo
 	}
 
 	credRef := strings.TrimSpace(in.CredRef)
+	createdNewVaultEntry := false
 	if credRef == "" {
 		meta, verr := r.vault.Store(ctx, vault.ScopeSSH, in.Name+" SSH", in.AuthKind, vault.SecretPayload{
 			Secret:     in.Secret,
@@ -1896,7 +2000,11 @@ func (r *CapabilityRegistry) createHostFallback(ctx context.Context, in CreateHo
 			return CreateHostOutput{}, verr
 		}
 		credRef = meta.Ref
+		createdNewVaultEntry = true
 	} else {
+		if !vault.HasScopePrefix(credRef, vault.ScopeSSH) {
+			return CreateHostOutput{}, fmt.Errorf("invalid vault credRef %s: must be under vault://ssh/", credRef)
+		}
 		if _, _, rerr := r.vault.Resolve(ctx, credRef); rerr != nil {
 			return CreateHostOutput{}, fmt.Errorf("invalid vault credRef %s: %w", credRef, rerr)
 		}
@@ -1927,10 +2035,16 @@ func (r *CapabilityRegistry) createHostFallback(ctx context.Context, in CreateHo
 		Notes:       in.Notes,
 	}
 	if err := r.store.UpsertHost(ctx, rec); err != nil {
+		if createdNewVaultEntry {
+			_ = r.vault.Delete(ctx, credRef)
+		}
 		return CreateHostOutput{}, err
 	}
 	if err := r.vault.BindReference(ctx, credRef, "host", rec.ID, "credRef"); err != nil {
 		_ = r.store.DeleteHost(ctx, rec.ID)
+		if createdNewVaultEntry {
+			_ = r.vault.Delete(ctx, credRef)
+		}
 		return CreateHostOutput{}, err
 	}
 	if r.emitFn != nil {
@@ -2088,9 +2202,9 @@ func (r *CapabilityRegistry) execConnectorRegister(ctx context.Context, sessionI
 	defaultHeaders := stringMapArg(args, "defaultHeaders")
 	secretPaths := stringSliceArg(args, "secretPaths")
 	secretRef := strings.TrimSpace(stringArg(args, "secretRef"))
-	if secretRef != "" && !vault.IsValidVaultRef(secretRef) {
+	if secretRef != "" && (!vault.IsValidVaultRef(secretRef) || !vault.HasScopePrefix(secretRef, vault.ScopeConnector)) {
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
-			errors.New("INVALID_ARGS: secretRef must be an opaque vault:// handle; plaintext secrets are forbidden")
+			errors.New("INVALID_ARGS: secretRef must be an opaque vault://connector/<id> handle; plaintext secrets and cross-scope handles are forbidden")
 	}
 	notes := strings.TrimSpace(stringArg(args, "notes"))
 
@@ -2099,6 +2213,10 @@ func (r *CapabilityRegistry) execConnectorRegister(ctx context.Context, sessionI
 		if b, ok := rawReq.(bool); ok {
 			requiresSecret = b && secretRef == ""
 		}
+	}
+	if requiresSecret && !r.cfg.Get().Agent.Capabilities.VaultInput {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			fmt.Errorf("%w: CAPABILITY_DISABLED (vaultInput required to collect connector secret)", ErrCapabilityDisabled)
 	}
 
 	preview := &ConnectorHITLPreview{
@@ -2136,6 +2254,7 @@ func (r *CapabilityRegistry) execConnectorRegister(ctx context.Context, sessionI
 		Status:      "pending",
 		Summary:     summary,
 		PayloadJSON: string(payloadBytes),
+		ExpiresAt:   time.Now().UTC().Add(30 * time.Minute).Format(time.RFC3339),
 	}); err != nil {
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, err
 	}
@@ -2193,7 +2312,7 @@ func (r *CapabilityRegistry) execConnectorHTTPCall(ctx context.Context, sessionI
 	headers := stringMapArg(args, "headers")
 	body := args["body"]
 
-	prep, err := r.connectors.PrepareHTTPCall(r.vault, conn, method, reqPath, query, headers, body)
+	prep, err := r.connectors.PrepareHTTPCall(r.vault, sessionID, conn, method, reqPath, query, headers, body)
 	if err != nil {
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, err
 	}
@@ -2228,6 +2347,7 @@ func (r *CapabilityRegistry) execConnectorHTTPCall(ctx context.Context, sessionI
 		Status:      "pending",
 		Summary:     summary,
 		PayloadJSON: string(payloadBytes),
+		ExpiresAt:   time.Now().UTC().Add(30 * time.Minute).Format(time.RFC3339),
 	}); err != nil {
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, err
 	}
@@ -2283,6 +2403,10 @@ func (r *CapabilityRegistry) execConnectorSaveSkill(ctx context.Context, session
 
 	scrubbedContent := r.scrubText(content)
 	rendered := FormatSkillMarkdown(slug, r.scrubText(title), r.scrubText(desc), scrubbedContent)
+	if len(rendered)+1 > MaxSkillFileBytes {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			fmt.Errorf("INVALID_ARGS: skill content exceeds max size (%d bytes)", MaxSkillFileBytes)
+	}
 	contentPreview := rendered
 	if len(contentPreview) > 4000 {
 		contentPreview = contentPreview[:4000] + "\n... [truncated]"
@@ -2314,6 +2438,7 @@ func (r *CapabilityRegistry) execConnectorSaveSkill(ctx context.Context, session
 		Status:      "pending",
 		Summary:     summary,
 		PayloadJSON: string(payloadBytes),
+		ExpiresAt:   time.Now().UTC().Add(30 * time.Minute).Format(time.RFC3339),
 	}); err != nil {
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, err
 	}

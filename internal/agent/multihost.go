@@ -250,10 +250,35 @@ func (m *Manager) executeMultiHostHITL(
 }
 
 func (m *Manager) RetryHost(ctx context.Context, approvalID, hostID string) (HITLState, error) {
-	rec, err := m.store.GetHITLRequest(ctx, approvalID)
+	cleanID := strings.TrimSpace(approvalID)
+	if cleanID == "" {
+		return HITLState{}, fmt.Errorf("%w: approvalId is required", ErrInvalidInput)
+	}
+	unlock := m.lockApprovalRetry(cleanID)
+	defer unlock()
+
+	rec, err := m.store.GetHITLRequest(ctx, cleanID)
 	if err != nil {
 		return HITLState{}, fmt.Errorf("%w: %s", ErrApprovalNotFound, approvalID)
 	}
+	// Strictly block HITL bypass: RetryHost is only permitted on previously approved/completed SSH/multihost/rescue records.
+	switch rec.Kind {
+	case "ssh_exec", "workflow_multihost", "workflow_rescue":
+	default:
+		return HITLState{}, fmt.Errorf("%w: approval %s of kind %q does not support host retry", ErrInvalidInput, cleanID, rec.Kind)
+	}
+	if rec.Status != "approved" && rec.Status != "completed" {
+		return HITLState{}, fmt.Errorf("%w: approval %s has status %q (must be approved/completed before retry)", ErrInvalidInput, cleanID, rec.Status)
+	}
+	if isTimestampExpired(rec.ExpiresAt, time.Now().UTC()) {
+		return HITLState{}, fmt.Errorf("%w: approval %s has expired", ErrInvalidInput, cleanID)
+	}
+	// Re-verify live capability toggles at retry execution time.
+	caps := m.cfg.Get().Agent.Capabilities
+	if !caps.SSHExec {
+		return HITLState{}, fmt.Errorf("%w: CAPABILITY_DISABLED (sshExec)", ErrCapabilityDisabled)
+	}
+
 	var p multiHostPayload
 	if err := json.Unmarshal([]byte(rec.PayloadJSON), &p); err != nil {
 		return HITLState{}, err
@@ -261,6 +286,9 @@ func (m *Manager) RetryHost(ctx context.Context, approvalID, hostID string) (HIT
 	execCmd := p.Command
 	if p.EditedCommand != "" {
 		execCmd = p.EditedCommand
+	}
+	if strings.TrimSpace(execCmd) == "" {
+		return HITLState{}, fmt.Errorf("%w: command cannot be empty", ErrInvalidInput)
 	}
 
 	idx := -1
@@ -303,10 +331,9 @@ func (m *Manager) RetryHost(ctx context.Context, approvalID, hostID string) (HIT
 	resJSON, _ := json.Marshal(map[string]any{"matrix": cleanPayload.Matrix})
 	rec.PayloadJSON = string(payloadJSON)
 	rec.ResultJSON = string(resJSON)
-	if rec.Status == "" {
-		rec.Status = "completed"
+	if _, err := m.store.UpsertHITLRequest(ctx, m.vault, rec); err != nil {
+		return HITLState{}, err
 	}
-	_, _ = m.store.UpsertHITLRequest(ctx, m.vault, rec)
 
 	if rec.RunID != "" && rec.Status == "completed" {
 		runStatus, runErrText := deriveMatrixRunStatus(cleanPayload.Matrix)

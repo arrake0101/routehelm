@@ -40,6 +40,7 @@ const (
 	ScopeProxy     = "proxy"
 	ScopeSecret    = "secret"
 	ScopeConnector = "connector"
+	ScopeProbe     = "probe"
 	ScopeEphemeral = "ephemeral"
 )
 
@@ -52,7 +53,7 @@ var (
 )
 
 var (
-	reValidVaultRef     = regexp.MustCompile(`^vault://(ssh|providers|scripts|generic|api|proxy|secret|connector)/([a-zA-Z0-9._-]+)$`)
+	reValidVaultRef     = regexp.MustCompile(`^vault://(ssh|providers|scripts|generic|api|proxy|secret|connector|probe)/([a-zA-Z0-9._-]+)$`)
 	reEphemeralVaultRef = regexp.MustCompile(`^vault://ephemeral/([a-zA-Z0-9._-]+)$`)
 	rePEMBoundary       = regexp.MustCompile(`-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----([\s\S]+?)-----END ([A-Z0-9 ]*PRIVATE KEY)-----`)
 )
@@ -92,16 +93,18 @@ type SettingsRefScanner func(ctx context.Context) (map[string][]CredentialRefUsa
 
 // Vault provides DPAPI/Argon2id + AES-256-GCM encrypted credential storage backed by SQLite.
 type Vault struct {
-	db            *sql.DB
-	masterKey     []byte
-	keyVersion    int
-	activeSecrets map[string]struct{}
-	refScanner    SettingsRefScanner
-	mu            sync.RWMutex
+	db               *sql.DB
+	masterKey        []byte
+	keyVersion       int
+	activeSecrets    map[string]struct{}
+	refScanner       SettingsRefScanner
+	extraRefScanners []SettingsRefScanner
+	mu               sync.RWMutex
 
 	ephemeralMu    sync.Mutex
 	ephemeralKey   []byte
 	ephemeralSlots map[string]ephemeralSlot
+	ephemeralScrub map[string]ephemeralScrubEntry
 }
 
 // EnsureSchema creates credentials and credential_refs tables if opened standalone.
@@ -134,6 +137,8 @@ CREATE TABLE IF NOT EXISTS credential_refs (
 }
 
 // Open initializes or loads the wrapped 32-byte master key at masterKeyPath and opens the Vault.
+// If a previous RotateMasterKey crashed after committing SQLite but before replacing masterKeyPath,
+// Open automatically recovers from masterKeyPath + ".pending".
 func Open(db *sql.DB, masterKeyPath string) (*Vault, error) {
 	if db == nil {
 		return nil, errors.New("vault db cannot be nil")
@@ -145,36 +150,106 @@ func Open(db *sql.DB, masterKeyPath string) (*Vault, error) {
 		return nil, fmt.Errorf("ensure vault schema: %w", err)
 	}
 
-	var masterKey []byte
+	masterKey, err := loadOrRecoverMasterKey(db, masterKeyPath)
+	if err != nil {
+		return nil, err
+	}
+	defer zeroBytes(masterKey)
+	return OpenWithKey(db, masterKey)
+}
+
+func loadOrRecoverMasterKey(db *sql.DB, masterKeyPath string) ([]byte, error) {
+	pendingPath := masterKeyPath + ".pending"
+	var (
+		mainKey    []byte
+		mainErr    error
+		pendingKey []byte
+		pendingRaw []byte
+		hasPending bool
+	)
+
+	if raw, err := os.ReadFile(pendingPath); err == nil {
+		if pk, uerr := unprotectMasterKey(raw, masterKeyPath); uerr == nil && len(pk) == 32 {
+			pendingKey = pk
+			pendingRaw = raw
+			hasPending = true
+		} else {
+			_ = os.Remove(pendingPath)
+		}
+	}
+
 	protected, err := os.ReadFile(masterKeyPath)
 	if err == nil {
-		masterKey, err = unprotectMasterKey(protected, masterKeyPath)
-		if err != nil {
-			return nil, fmt.Errorf("unwrap master key %s: %w", masterKeyPath, err)
+		mainKey, mainErr = unprotectMasterKey(protected, masterKeyPath)
+		if mainErr == nil && len(mainKey) != 32 {
+			mainErr = fmt.Errorf("invalid master key length %d", len(mainKey))
+			zeroBytes(mainKey)
+			mainKey = nil
 		}
-		if len(masterKey) != 32 {
-			return nil, fmt.Errorf("invalid master key length %d", len(masterKey))
+	} else {
+		mainErr = err
+	}
+
+	if hasPending {
+		// Determine whether the DB was already committed with pendingKey or still uses mainKey.
+		if mainErr != nil || (dbCanDecryptWithKey(db, pendingKey) && !dbCanDecryptWithKey(db, mainKey)) {
+			if rerr := replaceFileAtomic(pendingPath, masterKeyPath, pendingRaw, 0o600); rerr != nil {
+				// Even if rename fails right now, pendingPath persists for next startup and pendingKey decrypts DB.
+				_ = rerr
+			}
+			zeroBytes(mainKey)
+			_ = os.Remove(masterKeyPath + ".prev")
+			return pendingKey, nil
 		}
-	} else if errors.Is(err, os.ErrNotExist) {
-		masterKey = make([]byte, 32)
+		// Crash happened before SQLite commit; discard stale staged key.
+		zeroBytes(pendingKey)
+		_ = os.Remove(pendingPath)
+	}
+
+	if mainErr == nil {
+		_ = os.Remove(masterKeyPath + ".prev")
+		return mainKey, nil
+	}
+	if errors.Is(mainErr, os.ErrNotExist) {
+		masterKey := make([]byte, 32)
 		if _, rerr := io.ReadFull(rand.Reader, masterKey); rerr != nil {
 			return nil, fmt.Errorf("generate master key: %w", rerr)
 		}
 		blob, perr := protectMasterKey(masterKey, masterKeyPath)
 		if perr != nil {
+			zeroBytes(masterKey)
 			return nil, fmt.Errorf("protect master key: %w", perr)
 		}
 		if merr := os.MkdirAll(filepath.Dir(masterKeyPath), 0o700); merr != nil {
+			zeroBytes(masterKey)
 			return nil, fmt.Errorf("mkdir master key dir: %w", merr)
 		}
 		if werr := writeFileAtomic(masterKeyPath, blob, 0o600); werr != nil {
+			zeroBytes(masterKey)
 			return nil, fmt.Errorf("write master key: %w", werr)
 		}
-	} else {
-		return nil, fmt.Errorf("read master key %s: %w", masterKeyPath, err)
+		return masterKey, nil
 	}
+	return nil, fmt.Errorf("unwrap master key %s: %w", masterKeyPath, mainErr)
+}
 
-	return OpenWithKey(db, masterKey)
+func dbCanDecryptWithKey(db *sql.DB, key []byte) bool {
+	if db == nil || len(key) != 32 {
+		return false
+	}
+	var ref, kind string
+	var ver int
+	var ct []byte
+	err := db.QueryRow(`SELECT ref, kind, key_version, ciphertext FROM credentials ORDER BY key_version DESC LIMIT 1`).
+		Scan(&ref, &kind, &ver, &ct)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	_, decErr := decryptPayload(key, ref, kind, ver, ct)
+	return decErr == nil
 }
 
 // OpenWithKey creates a Vault using an explicit 32-byte AES-256 master key.
@@ -214,6 +289,17 @@ func (v *Vault) SetSettingsRefScanner(fn SettingsRefScanner) {
 	v.refScanner = fn
 }
 
+// AddRefScanner registers an additional external reference scanner (e.g. workflow DAG params)
+// so Delete and CleanupOrphans never destroy credentials referenced outside credential_refs.
+func (v *Vault) AddRefScanner(fn SettingsRefScanner) {
+	if v == nil || fn == nil {
+		return
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.extraRefScanners = append(v.extraRefScanners, fn)
+}
+
 // SetDB updates the underlying *sql.DB handle (e.g. after live snapshot rollback) and refreshes active secret cache.
 func (v *Vault) SetDB(db *sql.DB) {
 	if v == nil || db == nil {
@@ -247,9 +333,84 @@ func (v *Vault) EndDBSwap(db *sql.DB) {
 	if db != nil {
 		_ = EnsureSchema(db)
 		v.db = db
+		v.refreshKeyVersionLocked()
 		v.activeSecrets = make(map[string]struct{})
 		v.warmupActiveSecrets(context.Background())
 	}
+}
+
+// EndDBSwapWithKey installs the replacement *sql.DB handle and optionally reloads the master key
+// from masterKeyPath (used during snapshot rollback when vault.key is restored alongside routehelm.db).
+// Always releases the write lock acquired by BeginDBSwap.
+func (v *Vault) EndDBSwapWithKey(db *sql.DB, masterKeyPath string) error {
+	if v == nil {
+		return nil
+	}
+	defer v.mu.Unlock()
+	if db == nil {
+		return nil
+	}
+	_ = EnsureSchema(db)
+	if strings.TrimSpace(masterKeyPath) != "" {
+		newKey, err := loadOrRecoverMasterKey(db, masterKeyPath)
+		if err != nil {
+			return fmt.Errorf("reload vault master key: %w", err)
+		}
+		if !dbCanDecryptWithKey(db, newKey) {
+			zeroBytes(newKey)
+			return errors.New("restored vault key cannot decrypt restored credentials")
+		}
+		zeroBytes(v.masterKey)
+		v.masterKey = newKey
+	} else if !dbCanDecryptWithKey(db, v.masterKey) {
+		return errors.New("active vault master key cannot decrypt restored credentials (snapshot missing matching vault.key)")
+	}
+	v.db = db
+	v.refreshKeyVersionLocked()
+	v.activeSecrets = make(map[string]struct{})
+	v.warmupActiveSecrets(context.Background())
+	return nil
+}
+
+func (v *Vault) refreshKeyVersionLocked() {
+	if v.db == nil {
+		return
+	}
+	var dbMax sql.NullInt64
+	if err := v.db.QueryRow(`SELECT MAX(key_version) FROM credentials`).Scan(&dbMax); err == nil && dbMax.Valid && dbMax.Int64 > 0 {
+		v.keyVersion = int(dbMax.Int64)
+	}
+}
+
+// ScopeOfRef returns the vault scope segment (e.g. "ssh", "connector", "providers", "ephemeral")
+// or empty string if ref is not a valid vault:// handle.
+func ScopeOfRef(ref string) string {
+	clean := strings.TrimSpace(ref)
+	if IsEphemeralVaultRef(clean) {
+		return ScopeEphemeral
+	}
+	if !IsValidVaultRef(clean) {
+		return ""
+	}
+	m := reValidVaultRef.FindStringSubmatch(clean)
+	if len(m) < 2 {
+		return ""
+	}
+	return m[1]
+}
+
+// HasScopePrefix returns true if ref is a valid persistent vault:// handle whose scope is in allowedScopes.
+func HasScopePrefix(ref string, allowedScopes ...string) bool {
+	if !IsValidVaultRef(strings.TrimSpace(ref)) {
+		return false
+	}
+	scope := ScopeOfRef(ref)
+	for _, allowed := range allowedScopes {
+		if scope == strings.ToLower(strings.TrimSpace(allowed)) {
+			return true
+		}
+	}
+	return false
 }
 
 // IsValidVaultRef returns true if ref matches a persistent vault://<scope>/<id> with no traversal segments.
@@ -616,20 +777,31 @@ func (v *Vault) RotateMasterKey(ctx context.Context, masterKeyPath string) error
 		zeroBytes(newKey)
 		return err
 	}
-	stagingPath := masterKeyPath + ".tmp"
-	if err := os.WriteFile(stagingPath, blob, 0o600); err != nil {
+	// Stage & fsync the rotated key BEFORE committing SQLite so crashes or Windows rename locks
+	// can always recover cleanly via loadOrRecoverMasterKey on next startup.
+	pendingPath := masterKeyPath + ".pending"
+	if err := writeFileSync(pendingPath, blob, 0o600); err != nil {
 		zeroBytes(newKey)
 		return fmt.Errorf("stage rotated master key: %w", err)
 	}
+	if prevRaw, rerr := os.ReadFile(masterKeyPath); rerr == nil {
+		_ = writeFileSync(masterKeyPath+".prev", prevRaw, 0o600)
+	}
 	if err := tx.Commit(); err != nil {
-		_ = os.Remove(stagingPath)
+		_ = os.Remove(pendingPath)
+		_ = os.Remove(masterKeyPath + ".prev")
 		zeroBytes(newKey)
 		return err
 	}
-	if err := os.Rename(stagingPath, masterKeyPath); err != nil {
-		zeroBytes(newKey)
-		return fmt.Errorf("activate rotated master key: %w", err)
+	if err := replaceFileAtomic(pendingPath, masterKeyPath, blob, 0o600); err != nil {
+		// SQLite already committed with newKey AND pendingPath holds the fsynced key for recovery;
+		// update in-memory key immediately so active process stays consistent with SQLite!
+		zeroBytes(v.masterKey)
+		v.masterKey = newKey
+		v.keyVersion = newVersion
+		return fmt.Errorf("activate rotated master key (staged at %s for recovery): %w", pendingPath, err)
 	}
+	_ = os.Remove(masterKeyPath + ".prev")
 
 	zeroBytes(v.masterKey)
 	v.masterKey = newKey
@@ -699,6 +871,14 @@ FROM credential_refs WHERE cred_ref = ? ORDER BY owner_type, owner_id, field
 	}
 	if v.refScanner != nil {
 		if ext, err := v.refScanner(ctx); err == nil {
+			out = append(out, ext[ref]...)
+		}
+	}
+	for _, fn := range v.extraRefScanners {
+		if fn == nil {
+			continue
+		}
+		if ext, err := fn(ctx); err == nil {
 			out = append(out, ext[ref]...)
 		}
 	}
@@ -933,16 +1113,31 @@ func DecryptLegacyCiphertext(legacyMasterKey []byte, legacyRef, kind string, blo
 
 func (v *Vault) scanSettingsRefs(ctx context.Context) map[string][]CredentialRefUsage {
 	v.mu.RLock()
-	fn := v.refScanner
+	primary := v.refScanner
+	extras := append([]SettingsRefScanner(nil), v.extraRefScanners...)
 	v.mu.RUnlock()
-	if fn == nil {
+
+	merged := make(map[string][]CredentialRefUsage)
+	addFrom := func(fn SettingsRefScanner) {
+		if fn == nil {
+			return
+		}
+		res, err := fn(ctx)
+		if err != nil || len(res) == 0 {
+			return
+		}
+		for k, list := range res {
+			merged[k] = append(merged[k], list...)
+		}
+	}
+	addFrom(primary)
+	for _, fn := range extras {
+		addFrom(fn)
+	}
+	if len(merged) == 0 {
 		return nil
 	}
-	res, err := fn(ctx)
-	if err != nil {
-		return nil
-	}
-	return res
+	return merged
 }
 
 func (v *Vault) warmupActiveSecrets(ctx context.Context) {
@@ -1095,10 +1290,68 @@ func randomHex(nBytes int) (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, perm); err != nil {
+func writeFileSync(path string, data []byte, perm os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+func replaceFileAtomic(srcPath, dstPath string, fallbackData []byte, perm os.FileMode) error {
+	var lastErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		if err := os.Rename(srcPath, dstPath); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+		time.Sleep(time.Duration(attempt+1) * 15 * time.Millisecond)
+	}
+	// Windows fallback: if destination is momentarily locked against rename-over,
+	// overwrite in place + fsync and remove staging file on success.
+	if len(fallbackData) > 0 {
+		if err := writeFileSync(dstPath, fallbackData, perm); err == nil {
+			_ = os.Remove(srcPath)
+			return nil
+		}
+	}
+	return lastErr
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	_ = os.Chmod(tmp, perm)
+	if err := replaceFileAtomic(tmp, path, data, perm); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }

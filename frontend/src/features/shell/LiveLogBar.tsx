@@ -51,7 +51,19 @@ export function LiveLogBar({
   const latest = logs[logs.length - 1];
   const latestLine = latest
     ? stripCjkInMono(`[${latest.timestamp.slice(11, 19)}] ${latest.source}: ${latest.message}`)
-    : '[00:00:00] system: RouteHelm v1 ready';
+    : '[00:00:00] system: RouteHelm ready';
+
+  const filteredSummary = useMemo(() => {
+    if (filtered.length === 0) return latestLine;
+    return filtered
+      .slice(-10)
+      .map((entry) =>
+        stripCjkInMono(
+          `[${entry.timestamp.slice(11, 19)}] [${entry.category}/${entry.level}] ${entry.source}: ${entry.message}`,
+        ),
+      )
+      .join('\n');
+  }, [filtered, latestLine]);
 
   if (!expanded) {
     return (
@@ -100,17 +112,19 @@ export function LiveLogBar({
 
         <div className="flex flex-wrap items-center gap-1.5">
           <Input
-            aria-label="Search live logs"
-            placeholder="filter source / vault://"
+            aria-label={t('core.shell.logbar.searchAria')}
+            placeholder={t('core.shell.logbar.searchPlaceholder')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             className="h-6 w-[160px] text-[11.5px]"
+            data-testid="logbar-search"
           />
           <Button
             size="xs"
             variant="agent"
             aria-label={t('core.shell.logbar.askAgent')}
-            onClick={() => onAskAgent(latestLine)}
+            onClick={() => onAskAgent(filteredSummary)}
+            data-testid="logbar-ask-agent"
           >
             <BotIcon className="h-3 w-3" />
             <span>{t('core.shell.logbar.askAgent')}</span>
@@ -128,15 +142,30 @@ export function LiveLogBar({
         </div>
       </div>
 
-      <div className="rh-logbar-stream" role="log" aria-label="Global live log stream">
-        {filtered.map((entry) => (
-          <div key={entry.id} className="whitespace-pre-wrap">
-            {stripCjkInMono(
-              `[${entry.timestamp.slice(11, 19)}] [${entry.category}/${entry.level}] ${entry.source}: ${entry.message}`,
-            )}
-          </div>
-        ))}
-      </div>
+      {filtered.length === 0 ? (
+        <div
+          role="log"
+          aria-label={t('core.shell.logbar.streamAria')}
+          data-testid="logbar-empty"
+          className="flex min-h-0 flex-1 items-center justify-center bg-[var(--rh-bg-terminal)] px-3 py-4 text-[12px] text-[var(--rh-term-fg)]/70"
+        >
+          {t('core.shell.logbar.empty')}
+        </div>
+      ) : (
+        <div
+          className="rh-logbar-stream"
+          role="log"
+          aria-label={t('core.shell.logbar.streamAria')}
+        >
+          {filtered.map((entry) => (
+            <div key={entry.id} className="whitespace-pre-wrap">
+              {stripCjkInMono(
+                `[${entry.timestamp.slice(11, 19)}] [${entry.category}/${entry.level}] ${entry.source}: ${entry.message}`,
+              )}
+            </div>
+          ))}
+        </div>
+      )}
     </footer>
   );
 }

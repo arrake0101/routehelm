@@ -122,10 +122,21 @@ func (s *ModelsDevSyncer) Sync(ctx context.Context) (ModelsDevCatalog, error) {
 	if s.cachePath != "" {
 		cf := cachedModelsFile{SyncedAt: syncedAt, Providers: rawMap}
 		if b, merr := json.MarshalIndent(cf, "", "  "); merr == nil {
-			_ = os.MkdirAll(filepath.Dir(s.cachePath), 0o700)
-			tmp := s.cachePath + ".tmp"
-			if werr := os.WriteFile(tmp, b, 0o600); werr == nil {
-				_ = os.Rename(tmp, s.cachePath)
+			dir := filepath.Dir(s.cachePath)
+			_ = os.MkdirAll(dir, 0o700)
+			if tf, cerr := os.CreateTemp(dir, "models_dev_cache.*.tmp"); cerr == nil {
+				tmpPath := tf.Name()
+				_, werr := tf.Write(b)
+				serr := tf.Sync()
+				clerr := tf.Close()
+				_ = os.Chmod(tmpPath, 0o600)
+				if werr == nil && serr == nil && clerr == nil {
+					if rerr := os.Rename(tmpPath, s.cachePath); rerr != nil {
+						_ = os.Remove(tmpPath)
+					}
+				} else {
+					_ = os.Remove(tmpPath)
+				}
 			}
 		}
 	}

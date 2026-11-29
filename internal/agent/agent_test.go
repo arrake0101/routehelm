@@ -1058,12 +1058,26 @@ func TestSettingsPatchHITLApproveRejectScrubAndTokenInvalidation(t *testing.T) {
 			t.Fatalf("expected completed agent run, got %+v (%v)", runRec, err)
 		}
 
-		// Also verify CapabilityRegistry.ExecuteTool directly scrubs raw secrets in HITLApprovalCard
-		// even when LLM SSE pre-scrubbing is not in the path (using URL userinfo secret).
+		// Verify embedded credentials in updater.mirrorUrl are strictly rejected by schema validation.
 		reg := agent.NewCapabilityRegistry(h.st, h.v, h.cfg, nil, nil, nil)
-		directArgs, _ := json.Marshal(map[string]any{
+		badCredArgs, _ := json.Marshal(map[string]any{
 			"ops": []map[string]any{
 				{"path": "updater.mirrorUrl", "value": "https://bot:" + patchSecret + "@direct.example.com/v1"},
+			},
+		})
+		if _, err := reg.ExecuteTool(ctx, ack.SessionID, "run_direct_sp_bad", nil, agent.LLMToolCall{
+			ID:        "c_sp_bad_url",
+			Name:      "settings_patch",
+			Arguments: string(badCredArgs),
+		}); err == nil {
+			t.Fatalf("expected embedded credentials in updater.mirrorUrl to be rejected")
+		}
+
+		// Also verify CapabilityRegistry.ExecuteTool directly scrubs raw Vault secrets in HITLApprovalCard
+		// even when LLM SSE pre-scrubbing is not in the path.
+		directArgs, _ := json.Marshal(map[string]any{
+			"ops": []map[string]any{
+				{"path": "updater.mirrorUrl", "value": "https://direct.example.com/v1/" + patchSecret},
 			},
 		})
 		directOut, err := reg.ExecuteTool(ctx, ack.SessionID, "run_direct_sp", nil, agent.LLMToolCall{

@@ -126,7 +126,7 @@ func OfficialTemplates() []OfficialTemplateMeta {
 			NameZH:    "04 · 通用 Linux 服务器初始化与加固",
 			NameEN:    "04 · General Linux Init & Hardening",
 			DescZH:    "系统更新 + BBR（LXC 自动安全跳过）+ 防火墙加固 + 探针部署 + 多机聚合报告",
-			DescEN:    "OS update + BBR (LXC safe patch_blocked_lxc) + Firewall + Probe deploy + Aggregator",
+			DescEN:    "OS update + BBR (LXC safe skip) + Firewall + Probe deploy + Aggregator",
 			BadgeZH:   "金丝雀支持",
 			BadgeEN:   "Canary Ready",
 			BadgeTone: "neutral",

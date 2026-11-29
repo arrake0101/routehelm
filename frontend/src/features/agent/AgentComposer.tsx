@@ -33,6 +33,7 @@ export interface AgentComposerProps {
   selectedProviderId: string;
   selectedModelId: string;
   streaming: boolean;
+  sending?: boolean;
   focusTick?: number;
   onDraftChange: (val: string) => void;
   onAddContextRef: (ref: AgentContextRef) => void;
@@ -66,6 +67,7 @@ export function AgentComposer({
   selectedProviderId,
   selectedModelId,
   streaming,
+  sending = false,
   focusTick = 0,
   onDraftChange,
   onAddContextRef,
@@ -176,7 +178,8 @@ export function AgentComposer({
     if (mentionRange) {
       const prefix = draft.slice(0, mentionRange.start);
       const suffix = draft.slice(mentionRange.end);
-      const nextDraft = `${prefix}${suffix}`.replace(/\s{2,}/g, ' ');
+      // Collapse duplicate horizontal spaces only — preserve paragraph newlines (\n / \n\n)
+      const nextDraft = `${prefix}${suffix}`.replace(/[^\S\r\n]{2,}/g, ' ');
       onDraftChange(nextDraft);
     }
     setMentionQuery(null);
@@ -439,7 +442,7 @@ export function AgentComposer({
               }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
-                if (!streaming && draft.trim()) {
+                if (!streaming && !sending && draft.trim()) {
                   onSend();
                 }
               }
@@ -449,9 +452,9 @@ export function AgentComposer({
           />
         </div>
 
-        {/* Layer 3: Compact Pill Controls + Circular Send / Stop */}
+        {/* Layer 3: Compact Pill Controls + Circular Send / Stop (guaranteed single row in 376px drawer) */}
         <div className="flex items-center justify-between gap-1 px-2 pt-1 pb-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-1">
+          <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1">
             <ModelPickerPopover
               settings={settings}
               magpie={magpie}
@@ -473,13 +476,18 @@ export function AgentComposer({
             >
               <SelectTrigger
                 aria-label={t('core.agent.autonomy')}
+                title={
+                  settings.agent.autonomy === 'hot-preview'
+                    ? t('core.agent.composer.autonomyHotPreview')
+                    : t('core.agent.composer.autonomyControlled')
+                }
                 data-testid="agent-composer-autonomy-select"
-                className="h-6 w-auto max-w-[104px] rounded-full border-transparent bg-[var(--rh-bg-subtle)] px-2 text-[11px] text-[var(--rh-text-secondary)] hover:border-transparent hover:bg-[var(--rh-bg-muted)]"
+                className="h-6 w-auto shrink-0 rounded-full border-transparent bg-[var(--rh-bg-subtle)] px-2 text-[11px] text-[var(--rh-text-secondary)] hover:border-transparent hover:bg-[var(--rh-bg-muted)]"
               >
                 <SelectValue>
                   {settings.agent.autonomy === 'hot-preview'
-                    ? t('core.agent.composer.autonomyHotPreview')
-                    : t('core.agent.composer.autonomyControlled')}
+                    ? t('core.agent.composer.autonomyHotPreviewShort')
+                    : t('core.agent.composer.autonomyControlledShort')}
                 </SelectValue>
               </SelectTrigger>
               <SelectPopup>
@@ -494,7 +502,7 @@ export function AgentComposer({
               aria-label={`${t('core.agent.composer.capabilitiesBadge')} ${activeCaps}/${totalCaps}`}
               data-testid="agent-composer-caps-btn"
               onClick={onOpenCapabilitiesModal}
-              className="h-6 rounded-full bg-[var(--rh-agent-soft)] px-2 text-[11px] font-medium text-[var(--rh-agent-text)] hover:brightness-95"
+              className="h-6 shrink-0 rounded-full bg-[var(--rh-agent-soft)] px-2 text-[11px] font-medium text-[var(--rh-agent-text)] hover:brightness-95"
             >
               <ShieldCheckIcon className="h-3 w-3 shrink-0" />
               <span>
@@ -518,7 +526,7 @@ export function AgentComposer({
             <Button
               size="icon"
               variant="primary"
-              disabled={!draft.trim()}
+              disabled={sending || !draft.trim()}
               aria-label={t('core.agent.composer.send')}
               data-testid="agent-composer-send-btn"
               onClick={onSend}

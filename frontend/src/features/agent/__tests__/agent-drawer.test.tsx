@@ -388,16 +388,16 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
       expect(screen.getByTestId('agent-model-picker-trigger').textContent).toContain('glm-5');
     });
 
-    // Send prompt -> uses synced opencode-go / glm-5
+    // Send prompt without manual model override -> omits providerId so backend fallbackRoute & failover remain active
     fireEvent.change(screen.getByTestId('agent-composer-textarea'), {
       target: { value: 'Check route' },
     });
     fireEvent.click(screen.getByTestId('agent-composer-send-btn'));
     await waitFor(() => {
-      expect(sendSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ providerId: 'opencode-go', modelId: 'glm-5' }),
-      );
+      expect(sendSpy).toHaveBeenCalledTimes(1);
     });
+    expect(sendSpy.mock.calls[0][0].providerId).toBeUndefined();
+    expect(sendSpy.mock.calls[0][0].modelId).toBeUndefined();
 
     // Wait for assistant bubble then retry -> MUST NOT duplicate user prompt bubble
     const retryBtns = await screen.findAllByRole('button', { name: /重试|Retry/i });

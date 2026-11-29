@@ -1,5 +1,6 @@
+import { Loader2 } from 'lucide-react';
 import type * as React from 'react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   AlertDescription,
@@ -52,11 +53,11 @@ export interface AppearanceTabProps {
   importWarning: string;
   importError?: string;
   onPreviewPatch: (ops: Array<{ path: string; value: unknown }>) => void;
-  onSavePreview: () => void;
-  onUndo: () => void;
-  onUndoSaved?: () => void;
-  onExportSlice: () => void;
-  onImportSlice: (rawJson: string) => void;
+  onSavePreview: () => void | Promise<void>;
+  onUndo: () => void | Promise<void>;
+  onUndoSaved?: () => void | Promise<void>;
+  onExportSlice: () => void | Promise<void>;
+  onImportSlice: (rawJson: string) => void | Promise<void>;
 }
 
 export function AppearanceTab({
@@ -73,9 +74,32 @@ export function AppearanceTab({
   onExportSlice,
   onImportSlice,
 }: AppearanceTabProps): React.ReactElement {
-  const [importDraft, setImportDraft] = useState('');
-  const t = (k: string) => translate(locale, k);
+  const [importDraft, setImportDraft] = useState(exportedSliceJson);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
   const audit = useMemo(() => auditThemeWcag(settings.appearance), [settings.appearance]);
+
+  useEffect(() => {
+    if (exportedSliceJson) {
+      setImportDraft(exportedSliceJson);
+    }
+  }, [exportedSliceJson]);
+
+  const presetLabel = (presetId: string, fallbackName: string): string => {
+    if (presetId === 'routehelm-daylight') return t('core.settings.appearance.presetDaylight');
+    if (presetId === 'obsidian-charcoal-v2') return t('core.settings.appearance.presetObsidian');
+    return fallbackName;
+  };
+
+  const runBusy = async (key: string, fn: () => void | Promise<void>) => {
+    if (busyAction) return;
+    setBusyAction(key);
+    try {
+      await fn();
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   return (
     <div className="flex flex-col gap-3 p-4" data-testid="appearance-tab">
@@ -88,19 +112,23 @@ export function AppearanceTab({
             <Button
               size="xs"
               variant="outline"
+              disabled={busyAction !== null}
               aria-label={t('core.settings.preview.undo')}
-              onClick={onUndo}
+              onClick={() => void runBusy('undo', onUndo)}
               data-testid="preview-undo-btn"
             >
+              {busyAction === 'undo' && <Loader2 className="h-3 w-3 animate-spin" />}
               {t('core.settings.preview.undo')}
             </Button>
             <Button
               size="xs"
               variant="primary"
+              disabled={busyAction !== null}
               aria-label={t('core.settings.preview.save')}
-              onClick={onSavePreview}
+              onClick={() => void runBusy('save', onSavePreview)}
               data-testid="preview-save-btn"
             >
+              {busyAction === 'save' && <Loader2 className="h-3 w-3 animate-spin" />}
               {t('core.settings.preview.save')}
             </Button>
           </div>
@@ -116,10 +144,12 @@ export function AppearanceTab({
                 <Button
                   size="xs"
                   variant="ghost"
+                  disabled={busyAction !== null}
                   aria-label={t('core.settings.preview.undoSaved')}
-                  onClick={onUndoSaved}
+                  onClick={() => void runBusy('undoSaved', onUndoSaved)}
                   data-testid="undo-saved-btn"
                 >
+                  {busyAction === 'undoSaved' && <Loader2 className="h-3 w-3 animate-spin" />}
                   {t('core.settings.preview.undoSaved')}
                 </Button>
               )}
@@ -134,13 +164,14 @@ export function AppearanceTab({
                 const active = settings.appearance.theme === preset.id;
                 const swatchBg = preset.tokens['--rh-bg-canvas'];
                 const swatchAccent = preset.tokens['--rh-primary'];
+                const displayName = presetLabel(preset.id, preset.name);
                 return (
                   <Button
                     key={preset.id}
                     size="sm"
                     variant={active ? 'primary' : 'default'}
                     data-risk-tier="low"
-                    aria-label={`Select theme preset ${preset.id}`}
+                    aria-label={t('core.settings.appearance.selectPresetAria', { name: displayName })}
                     onClick={() => {
                       const ops: Array<{ path: string; value: unknown }> = [
                         { path: 'appearance.mode', value: preset.mode },
@@ -168,7 +199,7 @@ export function AppearanceTab({
                         style={{ background: swatchAccent }}
                       />
                     </span>
-                    <span>{preset.name}</span>
+                    <span>{displayName}</span>
                   </Button>
                 );
               })}
@@ -176,7 +207,7 @@ export function AppearanceTab({
                 size="sm"
                 variant="default"
                 data-risk-tier="low"
-                aria-label="Apply Teal accent token"
+                aria-label={t('core.settings.appearance.tealAccent')}
                 onClick={() => {
                   const effectiveMode = resolveEffectiveMode(settings.appearance.mode);
                   onPreviewPatch([
@@ -246,7 +277,7 @@ export function AppearanceTab({
                         }}
                       >
                         <SelectTrigger
-                          aria-label="Appearance mode"
+                          aria-label={t('core.settings.appearance.mode')}
                           data-testid="appearance-mode-select"
                           className="w-full min-w-0"
                         >
@@ -275,7 +306,7 @@ export function AppearanceTab({
                         }
                       >
                         <SelectTrigger
-                          aria-label="Appearance density"
+                          aria-label={t('core.settings.appearance.density')}
                           data-testid="appearance-density-select"
                           className="w-full min-w-0"
                         >
@@ -304,7 +335,7 @@ export function AppearanceTab({
                         }
                       >
                         <SelectTrigger
-                          aria-label="Corner radius"
+                          aria-label={t('core.settings.appearance.radius')}
                           data-testid="appearance-radius-select"
                           className="w-full min-w-0"
                         >
@@ -334,20 +365,23 @@ export function AppearanceTab({
               <Button
                 size="sm"
                 variant="outline"
+                disabled={busyAction !== null}
                 aria-label={t('core.settings.theme.exportSlice')}
-                onClick={onExportSlice}
+                onClick={() => void runBusy('export', onExportSlice)}
                 data-testid="export-theme-slice-btn"
               >
+                {busyAction === 'export' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {t('core.settings.theme.exportSlice')}
               </Button>
               <Button
                 size="sm"
                 variant="primary"
-                disabled={!importDraft.trim()}
+                disabled={busyAction !== null || !importDraft.trim()}
                 aria-label={t('core.settings.theme.importSlice')}
-                onClick={() => onImportSlice(importDraft)}
+                onClick={() => void runBusy('import', () => onImportSlice(importDraft))}
                 data-testid="import-theme-slice-btn"
               >
+                {busyAction === 'import' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {t('core.settings.theme.importSlice')}
               </Button>
             </div>
@@ -371,10 +405,10 @@ export function AppearanceTab({
             )}
 
             <Textarea
-              aria-label="Theme slice JSON input or output"
+              aria-label={t('core.settings.appearance.sliceTextareaAria')}
               rows={5}
               placeholder='{"schemaVersion":2,"name":"custom","mode":"dark",...}'
-              value={importDraft || exportedSliceJson}
+              value={importDraft}
               onChange={(e) => setImportDraft(e.target.value)}
               className="mono text-[11.5px]"
               data-testid="theme-slice-textarea"
@@ -413,7 +447,7 @@ export function AppearanceTab({
                   <TableCell className="mono">{p.ratio.toFixed(2)}:1</TableCell>
                   <TableCell>
                     <Badge variant={p.passAA ? 'success' : 'danger'}>
-                      {p.passAA ? 'PASS' : 'FAIL'}
+                      {p.passAA ? t('core.settings.appearance.passLabel') : t('core.settings.appearance.failLabel')}
                     </Badge>
                   </TableCell>
                 </TableRow>

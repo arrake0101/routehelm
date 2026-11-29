@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"routehelm/internal/config"
+	"routehelm/internal/netsec"
 	"routehelm/internal/vault"
 )
 
@@ -140,7 +141,8 @@ func (r *ConnectorRuntime) DocFetch(ctx context.Context, rawURL, query, section 
 	}
 
 	if !fromCache {
-		client := r.newSafeHTTPClient(nil)
+		client := r.newSafeHTTPClient(nil, nil)
+		defer client.CloseIdleConnections()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, resolvedURL, nil)
 		if err != nil {
 			return nil, fmt.Errorf("build doc_fetch request: %w", err)
@@ -243,21 +245,23 @@ func (r *ConnectorRuntime) DocFetch(ctx context.Context, rawURL, query, section 
 
 // PreparedHTTPCall holds a validated, domain-locked, placeholder-checked connector HTTP call.
 type PreparedHTTPCall struct {
-	ConnectorID   string            `json:"connectorId"`
-	ConnectorName string            `json:"connectorName"`
-	Method        string            `json:"method"`
-	URL           string            `json:"url"`
-	Path          string            `json:"path"`
-	Headers       map[string]string `json:"headers,omitempty"`
-	Query         map[string]string `json:"query,omitempty"`
-	BodyRaw       string            `json:"bodyRaw,omitempty"`
-	BodyIsJSON    bool              `json:"bodyIsJson,omitempty"`
-	ReadOnly      bool              `json:"readOnly"`
+	SessionID     string               `json:"sessionId,omitempty"`
+	ConnectorID   string               `json:"connectorId"`
+	ConnectorName string               `json:"connectorName"`
+	Method        string               `json:"method"`
+	URL           string               `json:"url"`
+	Path          string               `json:"path"`
+	Headers       map[string]string    `json:"headers,omitempty"`
+	Query         map[string]string    `json:"query,omitempty"`
+	BodyRaw       string               `json:"bodyRaw,omitempty"`
+	BodyIsJSON    bool                 `json:"bodyIsJson,omitempty"`
+	ReadOnly      bool                 `json:"readOnly"`
 	Preview       ConnectorHITLPreview `json:"preview"`
 }
 
 func (r *ConnectorRuntime) PrepareHTTPCall(
 	v *vault.Vault,
+	sessionID string,
 	conn config.ConnectorConfig,
 	method string,
 	rawPath string,
@@ -269,6 +273,7 @@ func (r *ConnectorRuntime) PrepareHTTPCall(
 		return PreparedHTTPCall{}, fmt.Errorf("%w: connector %q is disabled", ErrConnectorDisabled, conn.ID)
 	}
 	allowLoopback := r != nil && r.allowLoopbackForTest
+	cleanSessionID := strings.TrimSpace(sessionID)
 
 	normMethod := strings.ToUpper(strings.TrimSpace(method))
 	if normMethod == "" {
@@ -279,6 +284,16 @@ func (r *ConnectorRuntime) PrepareHTTPCall(
 		http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 	default:
 		return PreparedHTTPCall{}, fmt.Errorf("%w: unsupported HTTP method %q", ErrInvalidInput, method)
+	}
+
+	// Validate placeholders BEFORE q.Encode() so URL-encoded placeholders can never bypass scope checks.
+	if err := validateScopedPlaceholders(v, cleanSessionID, rawPath, conn); err != nil {
+		return PreparedHTTPCall{}, err
+	}
+	for _, val := range query {
+		if err := validateScopedPlaceholders(v, cleanSessionID, val, conn); err != nil {
+			return PreparedHTTPCall{}, err
+		}
 	}
 
 	targetURL, displayPath, err := resolveConnectorRequestURL(conn.BaseURL, rawPath, query)
@@ -327,21 +342,23 @@ func (r *ConnectorRuntime) PrepareHTTPCall(
 		}
 	}
 
-	// Strict cross-scope Vault placeholder validation across URL, query, headers, and body!
-	if err := validateScopedPlaceholders(targetURL.String(), conn); err != nil {
+	// Strict cross-scope Vault placeholder validation across URL, decoded query values, headers, and body!
+	if err := validateScopedPlaceholders(v, cleanSessionID, targetURL.String(), conn); err != nil {
 		return PreparedHTTPCall{}, err
 	}
-	for _, val := range query {
-		if err := validateScopedPlaceholders(val, conn); err != nil {
-			return PreparedHTTPCall{}, err
+	for _, vals := range targetURL.Query() {
+		for _, val := range vals {
+			if err := validateScopedPlaceholders(v, cleanSessionID, val, conn); err != nil {
+				return PreparedHTTPCall{}, err
+			}
 		}
 	}
 	for _, val := range mergedHeaders {
-		if err := validateScopedPlaceholders(val, conn); err != nil {
+		if err := validateScopedPlaceholders(v, cleanSessionID, val, conn); err != nil {
 			return PreparedHTTPCall{}, err
 		}
 	}
-	if err := validateScopedPlaceholders(bodyRaw, conn); err != nil {
+	if err := validateScopedPlaceholders(v, cleanSessionID, bodyRaw, conn); err != nil {
 		return PreparedHTTPCall{}, err
 	}
 
@@ -381,6 +398,7 @@ func (r *ConnectorRuntime) PrepareHTTPCall(
 
 	isReadOnly := normMethod == http.MethodGet || normMethod == http.MethodHead || normMethod == http.MethodOptions
 	return PreparedHTTPCall{
+		SessionID:     cleanSessionID,
 		ConnectorID:   conn.ID,
 		ConnectorName: conn.Name,
 		Method:        normMethod,
@@ -417,6 +435,7 @@ func (r *ConnectorRuntime) ExecuteHTTPCall(
 		return nil, fmt.Errorf("%w: connector %q is disabled", ErrConnectorDisabled, conn.ID)
 	}
 	allowLoopback := r != nil && r.allowLoopbackForTest
+	cleanSessionID := strings.TrimSpace(prep.SessionID)
 
 	// Re-validate target URL and allowedHosts right before dispatch
 	u, err := validateSafeURL(prep.URL, allowLoopback)
@@ -427,16 +446,22 @@ func (r *ConnectorRuntime) ExecuteHTTPCall(
 		return nil, fmt.Errorf("%w: %q is outside allowedHosts %v", ErrHostNotAllowed, u.Host, conn.AllowedHosts)
 	}
 
-	// Resolve placeholders strictly in memory
+	// Resolve placeholders strictly in memory with strict session + connector scope enforcement
 	var injectedSecrets []string
-	resolvePlaceholders := func(input string) (string, error) {
+	resolvePlaceholders := func(input string) (string, bool, error) {
 		if !strings.Contains(input, "{{vault://") {
-			return input, nil
+			if unescaped, uerr := url.QueryUnescape(input); uerr == nil && strings.Contains(unescaped, "{{vault://") {
+				if err := validateScopedPlaceholders(v, cleanSessionID, unescaped, conn); err != nil {
+					return "", false, err
+				}
+			}
+			return input, false, nil
 		}
-		if err := validateScopedPlaceholders(input, conn); err != nil {
-			return "", err
+		if err := validateScopedPlaceholders(v, cleanSessionID, input, conn); err != nil {
+			return "", false, err
 		}
 		var replaceErr error
+		injected := false
 		out := reVaultPlaceholder.ReplaceAllStringFunc(input, func(match string) string {
 			if replaceErr != nil {
 				return match
@@ -451,11 +476,16 @@ func (r *ConnectorRuntime) ExecuteHTTPCall(
 					replaceErr = errors.New("vault not configured")
 					return match
 				}
-				sec, _, rerr := v.ResolveEphemeral(ref)
+				sec, _, rerr := v.ResolveEphemeralScoped(ref, cleanSessionID, conn.ID, true)
 				if rerr != nil {
-					replaceErr = fmt.Errorf("resolve ephemeral ref %s: %w", ref, rerr)
+					if errors.Is(rerr, vault.ErrEphemeralScopeForbidden) {
+						replaceErr = fmt.Errorf("%w: %v", ErrCrossScopeVaultForbidden, rerr)
+					} else {
+						replaceErr = fmt.Errorf("resolve ephemeral ref %s: %w", ref, rerr)
+					}
 					return match
 				}
+				injected = true
 				injectedSecrets = append(injectedSecrets, sec)
 				return sec
 			}
@@ -472,35 +502,46 @@ func (r *ConnectorRuntime) ExecuteHTTPCall(
 				replaceErr = fmt.Errorf("resolve connector secret %s: %w", ref, rerr)
 				return match
 			}
+			injected = true
 			injectedSecrets = append(injectedSecrets, payload.Secret)
 			return payload.Secret
 		})
-		return out, replaceErr
+		return out, injected, replaceErr
 	}
 
-	// Inject query params if any placeholder lived in query values
+	// Inject URL path AND query placeholders if any {{vault://...}} lived in URL path or query values
 	dispatchURL := prep.URL
-	if strings.Contains(dispatchURL, "{{vault://") || strings.Contains(dispatchURL, "%7B%7Bvault") {
+	if strings.Contains(dispatchURL, "{{vault://") || strings.Contains(strings.ToLower(dispatchURL), "%7b%7bvault") {
 		parsedU, _ := url.Parse(prep.URL)
-		q := parsedU.Query()
-		for k, vals := range q {
-			for i, val := range vals {
-				rep, rerr := resolvePlaceholders(val)
+		if parsedU != nil {
+			if strings.Contains(parsedU.Path, "{{vault://") {
+				repPath, _, rerr := resolvePlaceholders(parsedU.Path)
 				if rerr != nil {
 					return nil, rerr
 				}
-				vals[i] = rep
+				parsedU.Path = repPath
+				parsedU.RawPath = ""
 			}
-			q[k] = vals
+			q := parsedU.Query()
+			for k, vals := range q {
+				for i, val := range vals {
+					rep, _, rerr := resolvePlaceholders(val)
+					if rerr != nil {
+						return nil, rerr
+					}
+					vals[i] = rep
+				}
+				q[k] = vals
+			}
+			parsedU.RawQuery = q.Encode()
+			dispatchURL = parsedU.String()
 		}
-		parsedU.RawQuery = q.Encode()
-		dispatchURL = parsedU.String()
 	}
 
 	dispatchBody := prep.BodyRaw
 	if dispatchBody != "" {
 		var rerr error
-		dispatchBody, rerr = resolvePlaceholders(dispatchBody)
+		dispatchBody, _, rerr = resolvePlaceholders(dispatchBody)
 		if rerr != nil {
 			return nil, rerr
 		}
@@ -515,10 +556,14 @@ func (r *ConnectorRuntime) ExecuteHTTPCall(
 		return nil, fmt.Errorf("build connector HTTP request: %w", err)
 	}
 	hasContentType := false
+	var injectedHeaders []string
 	for k, val := range prep.Headers {
-		resolvedVal, rerr := resolvePlaceholders(val)
+		resolvedVal, wasInjected, rerr := resolvePlaceholders(val)
 		if rerr != nil {
 			return nil, rerr
+		}
+		if wasInjected {
+			injectedHeaders = append(injectedHeaders, k)
 		}
 		if strings.EqualFold(k, "Content-Type") {
 			hasContentType = true
@@ -532,7 +577,8 @@ func (r *ConnectorRuntime) ExecuteHTTPCall(
 		req.Header.Set("User-Agent", "RouteHelm-Connector/1.0")
 	}
 
-	client := r.newSafeHTTPClient(conn.AllowedHosts)
+	client := r.newSafeHTTPClient(conn.AllowedHosts, injectedHeaders)
+	defer client.CloseIdleConnections()
 	resp, err := client.Do(req)
 	// Wipe in-memory copies of dispatched body right after client.Do
 	dispatchBody = ""
@@ -547,7 +593,11 @@ func (r *ConnectorRuntime) ExecuteHTTPCall(
 
 	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, connectorHTTPMaxRespBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("read connector HTTP response: %w", err)
+		errMsg := err.Error()
+		if v != nil {
+			errMsg = v.ScrubText(errMsg, injectedSecrets...)
+		}
+		return nil, fmt.Errorf("read connector HTTP response: %s", errMsg)
 	}
 	truncated := len(rawResp) > connectorHTTPMaxRespBytes
 	if truncated {
@@ -555,7 +605,50 @@ func (r *ConnectorRuntime) ExecuteHTTPCall(
 	}
 
 	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	if v != nil {
+		contentType = v.ScrubText(contentType, injectedSecrets...)
+	}
 	intercepted := make(map[string]string)
+
+	// Intercept sensitive auth response headers (Set-Cookie, Authorization, X-Auth-Token, etc.)
+	// into ephemeral Vault slots so multi-step cookie/token login flows work zero-trust!
+	authRespHeaders := []string{
+		"Set-Cookie",
+		"Authorization",
+		"X-Auth-Token",
+		"X-Access-Token",
+		"X-Refresh-Token",
+		"X-Session-Token",
+		"X-Api-Key",
+		"X-Csrf-Token",
+	}
+	safeRespHeaders := make(map[string]string)
+	for _, hName := range authRespHeaders {
+		vals := resp.Header.Values(hName)
+		if len(vals) == 0 {
+			continue
+		}
+		joined := strings.TrimSpace(strings.Join(vals, "; "))
+		if joined == "" {
+			continue
+		}
+		if v != nil && !strings.HasPrefix(joined, "vault://") {
+			if ref, serr := v.StoreEphemeral(joined, 0, vault.EphemeralMeta{
+				SessionID:   cleanSessionID,
+				ConnectorID: conn.ID,
+				FieldPath:   "header." + strings.ToLower(hName),
+			}); serr == nil {
+				intercepted["header."+strings.ToLower(hName)] = ref
+				safeRespHeaders[hName] = ref
+				continue
+			}
+		}
+		if v != nil {
+			safeRespHeaders[hName] = v.ScrubText(joined, injectedSecrets...)
+		} else {
+			safeRespHeaders[hName] = vault.RedactedPlaceholder
+		}
+	}
 
 	var bodyOut any
 	trimmedResp := bytes.TrimSpace(rawResp)
@@ -565,7 +658,7 @@ func (r *ConnectorRuntime) ExecuteHTTPCall(
 	if isJSON && len(trimmedResp) > 0 {
 		var parsed any
 		if uerr := json.Unmarshal(trimmedResp, &parsed); uerr == nil {
-			sanitized := interceptAndScrubJSON(v, conn, parsed, "", intercepted, injectedSecrets)
+			sanitized := interceptAndScrubJSON(v, cleanSessionID, conn, parsed, "", intercepted, injectedSecrets)
 			bodyOut = sanitized
 		}
 	}
@@ -599,20 +692,24 @@ func (r *ConnectorRuntime) ExecuteHTTPCall(
 	if len(intercepted) > 0 {
 		res["interceptedSecrets"] = intercepted
 	}
+	if len(safeRespHeaders) > 0 {
+		res["responseHeaders"] = safeRespHeaders
+	}
 	if truncated {
 		res["truncated"] = true
 	}
 	return res, nil
 }
 
-func (r *ConnectorRuntime) newSafeHTTPClient(allowedHosts []string) *http.Client {
+func (r *ConnectorRuntime) newSafeHTTPClient(allowedHosts []string, extraStripHeaders []string) *http.Client {
 	allowLoopback := r != nil && r.allowLoopbackForTest
 	dialer := &net.Dialer{
 		Timeout:   10 * time.Second,
 		KeepAlive: 30 * time.Second,
 	}
 	tr := &http.Transport{
-		Proxy: nil, // Never leak SSRF-checked requests through an unintended local proxy
+		Proxy:             nil, // Never leak SSRF-checked requests through an unintended local proxy
+		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil {
@@ -627,7 +724,7 @@ func (r *ConnectorRuntime) newSafeHTTPClient(allowedHosts []string) *http.Client
 			}
 			var chosen net.IP
 			for _, ipAddr := range ips {
-				if !allowLoopback && isDisallowedIP(ipAddr.IP) {
+				if !allowLoopback && netsec.IsDisallowedIP(ipAddr.IP) {
 					return nil, fmt.Errorf("%w: resolved IP %s for %q is private/loopback/link-local", ErrSSRFBlocked, ipAddr.IP.String(), host)
 				}
 				if chosen == nil {
@@ -653,12 +750,8 @@ func (r *ConnectorRuntime) newSafeHTTPClient(allowedHosts []string) *http.Client
 			if len(allowedHosts) > 0 && !config.HostMatchesAllowed(req.URL.Host, allowedHosts) {
 				return fmt.Errorf("redirect blocked: %w: %q not in allowedHosts", ErrHostNotAllowed, req.URL.Host)
 			}
-			// Strip sensitive headers if host changed across redirect
-			if len(via) > 0 && !strings.EqualFold(via[len(via)-1].URL.Host, req.URL.Host) {
-				req.Header.Del("Authorization")
-				req.Header.Del("X-API-Key")
-				req.Header.Del("Cookie")
-			}
+			// Strip default auth headers AND ALL Vault-injected headers on cross-host redirects or https->http downgrades!
+			netsec.StripSensitiveHeadersOnRedirect(req, via, extraStripHeaders)
 			return nil
 		},
 	}
@@ -700,49 +793,10 @@ func validateAllowedHostSSRF(entry string, allowLoopback bool) error {
 }
 
 func validateHostnameSSRF(host string, allowLoopback bool) error {
-	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	if h == "" {
-		return fmt.Errorf("%w: empty hostname", ErrSSRFBlocked)
-	}
-	if !allowLoopback {
-		if h == "localhost" || strings.HasSuffix(h, ".localhost") ||
-			strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".internal") ||
-			h == "metadata.google.internal" || h == "metadata" {
-			return fmt.Errorf("%w: local/internal hostname %q is forbidden", ErrSSRFBlocked, host)
-		}
-	}
-	if ip := net.ParseIP(h); ip != nil {
-		if !allowLoopback && isDisallowedIP(ip) {
-			return fmt.Errorf("%w: IP %s is loopback, private, link-local, or non-routable", ErrSSRFBlocked, ip.String())
-		}
+	if err := netsec.ValidatePublicHost(host, allowLoopback); err != nil {
+		return fmt.Errorf("%w: %v", ErrSSRFBlocked, err)
 	}
 	return nil
-}
-
-var (
-	_, cgnatNet, _     = net.ParseCIDR("100.64.0.0/10")
-	_, benchmarkNet, _ = net.ParseCIDR("198.18.0.0/15")
-	_, ietfNet, _      = net.ParseCIDR("192.0.0.0/24")
-)
-
-func isDisallowedIP(ip net.IP) bool {
-	if ip == nil {
-		return true
-	}
-	if ip4 := ip.To4(); ip4 != nil {
-		ip = ip4
-		if ip4[0] == 0 || ip4[0] == 127 || ip4[0] == 255 {
-			return true
-		}
-		if cgnatNet.Contains(ip4) || benchmarkNet.Contains(ip4) || ietfNet.Contains(ip4) {
-			return true
-		}
-	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() || !ip.IsGlobalUnicast() {
-		return true
-	}
-	return false
 }
 
 func resolveConnectorRequestURL(baseRaw, pathRaw string, query map[string]string) (*url.URL, string, error) {
@@ -810,32 +864,45 @@ func resolveConnectorRequestURL(baseRaw, pathRaw string, query map[string]string
 	return target, displayPath, nil
 }
 
-func validateScopedPlaceholders(text string, conn config.ConnectorConfig) error {
-	if !strings.Contains(text, "{{vault://") {
-		return nil
+func validateScopedPlaceholders(v *vault.Vault, sessionID, text string, conn config.ConnectorConfig) error {
+	candidates := []string{text}
+	if unescaped, err := url.QueryUnescape(text); err == nil && unescaped != text {
+		candidates = append(candidates, unescaped)
 	}
-	matches := reVaultPlaceholder.FindAllStringSubmatch(text, -1)
-	for _, m := range matches {
-		if len(m) != 2 {
+	for _, cand := range candidates {
+		if !strings.Contains(cand, "{{vault://") {
 			continue
 		}
-		ref := m[1]
-		if vault.IsEphemeralVaultRef(ref) {
-			continue
-		}
-		if strings.HasPrefix(ref, "vault://connector/") {
-			if conn.SecretRef == "" || ref != conn.SecretRef {
-				return fmt.Errorf("%w: placeholder %q is not bound to connector %q (bound=%q)", ErrCrossScopeVaultForbidden, ref, conn.ID, conn.SecretRef)
+		matches := reVaultPlaceholder.FindAllStringSubmatch(cand, -1)
+		for _, m := range matches {
+			if len(m) != 2 {
+				continue
 			}
-			continue
+			ref := m[1]
+			if vault.IsEphemeralVaultRef(ref) {
+				if v == nil {
+					return fmt.Errorf("%w: vault unavailable for ephemeral placeholder %q", ErrCrossScopeVaultForbidden, ref)
+				}
+				if _, err := v.CheckEphemeralScope(ref, sessionID, conn.ID, true); err != nil {
+					return fmt.Errorf("%w: %v", ErrCrossScopeVaultForbidden, err)
+				}
+				continue
+			}
+			if strings.HasPrefix(ref, "vault://connector/") {
+				if conn.SecretRef == "" || ref != conn.SecretRef {
+					return fmt.Errorf("%w: placeholder %q is not bound to connector %q (bound=%q)", ErrCrossScopeVaultForbidden, ref, conn.ID, conn.SecretRef)
+				}
+				continue
+			}
+			return fmt.Errorf("%w: scope in %q cannot be injected into external API connectors", ErrCrossScopeVaultForbidden, ref)
 		}
-		return fmt.Errorf("%w: scope in %q cannot be injected into external API connectors", ErrCrossScopeVaultForbidden, ref)
 	}
 	return nil
 }
 
 func interceptAndScrubJSON(
 	v *vault.Vault,
+	sessionID string,
 	conn config.ConnectorConfig,
 	node any,
 	dotPath string,
@@ -860,6 +927,7 @@ func interceptAndScrubJSON(
 				if shouldInterceptSecretField(k, nextPath, strVal, conn.SecretPaths) {
 					if v != nil {
 						if ephRef, err := v.StoreEphemeral(strVal, vault.DefaultEphemeralTTL, vault.EphemeralMeta{
+							SessionID:   sessionID,
 							ConnectorID: conn.ID,
 							FieldPath:   nextPath,
 						}); err == nil {
@@ -878,7 +946,36 @@ func interceptAndScrubJSON(
 				}
 				continue
 			}
-			out[k] = interceptAndScrubJSON(v, conn, val, nextPath, intercepted, extraSecrets)
+			if arrVal, ok := val.([]any); ok && shouldInterceptSecretArrayKey(k, nextPath, conn.SecretPaths) {
+				outArr := make([]any, len(arrVal))
+				for i, item := range arrVal {
+					elemPath := fmt.Sprintf("%s[%d]", nextPath, i)
+					if s, ok := item.(string); ok {
+						trimmed := strings.TrimSpace(s)
+						if trimmed != "" && !vault.IsAnyVaultRef(trimmed) && !strings.HasPrefix(trimmed, "[REDACTED") {
+							if v != nil {
+								if ephRef, err := v.StoreEphemeral(s, vault.DefaultEphemeralTTL, vault.EphemeralMeta{
+									SessionID:   sessionID,
+									ConnectorID: conn.ID,
+									FieldPath:   elemPath,
+								}); err == nil {
+									intercepted[elemPath] = ephRef
+									outArr[i] = ephRef
+									continue
+								}
+							}
+							outArr[i] = vault.RedactedPlaceholder
+							continue
+						}
+						outArr[i] = s
+						continue
+					}
+					outArr[i] = interceptAndScrubJSON(v, sessionID, conn, item, elemPath, intercepted, extraSecrets)
+				}
+				out[k] = outArr
+				continue
+			}
+			out[k] = interceptAndScrubJSON(v, sessionID, conn, val, nextPath, intercepted, extraSecrets)
 		}
 		return out
 	case []any:
@@ -888,7 +985,22 @@ func interceptAndScrubJSON(
 			if dotPath != "" {
 				nextPath = fmt.Sprintf("%s[%d]", dotPath, i)
 			}
-			out[i] = interceptAndScrubJSON(v, conn, item, nextPath, intercepted, extraSecrets)
+			if s, ok := item.(string); ok && strings.Contains(s, "-----BEGIN ") && strings.Contains(s, "PRIVATE KEY-----") {
+				if v != nil {
+					if ephRef, err := v.StoreEphemeral(s, vault.DefaultEphemeralTTL, vault.EphemeralMeta{
+						SessionID:   sessionID,
+						ConnectorID: conn.ID,
+						FieldPath:   nextPath,
+					}); err == nil {
+						intercepted[nextPath] = ephRef
+						out[i] = ephRef
+						continue
+					}
+				}
+				out[i] = vault.RedactedPlaceholder
+				continue
+			}
+			out[i] = interceptAndScrubJSON(v, sessionID, conn, item, nextPath, intercepted, extraSecrets)
 		}
 		return out
 	case string:
@@ -899,6 +1011,35 @@ func interceptAndScrubJSON(
 	default:
 		return node
 	}
+}
+
+func shouldInterceptSecretArrayKey(key, dotPath string, customPaths []string) bool {
+	normPath := normalizeDotPathForMatch(dotPath)
+	for _, cp := range customPaths {
+		ncp := normalizeDotPathForMatch(cp)
+		if ncp == "" {
+			continue
+		}
+		if strings.EqualFold(normPath, ncp) || strings.HasSuffix(strings.ToLower(normPath), "."+strings.ToLower(ncp)) {
+			return true
+		}
+	}
+	k := strings.ToLower(strings.TrimSpace(key))
+	if k == "" {
+		return false
+	}
+	if vault.IsSensitiveFieldName(k) {
+		return true
+	}
+	singular := strings.TrimSuffix(k, "s")
+	if singular != k && vault.IsSensitiveFieldName(singular) {
+		return true
+	}
+	switch k {
+	case "passwords", "root_passwords", "secrets", "tokens", "api_keys", "apikeys", "private_keys", "ssh_keys", "cookies", "credentials":
+		return true
+	}
+	return false
 }
 
 func shouldInterceptSecretField(key, dotPath, val string, customPaths []string) bool {
@@ -920,7 +1061,7 @@ func shouldInterceptSecretField(key, dotPath, val string, customPaths []string) 
 	k := strings.ToLower(strings.TrimSpace(key))
 	// Exclude non-secret metadata fields
 	switch k {
-	case "token_type", "tokentype", "password_set", "has_password", "token_expires_at", "token_expiry", "secret_ref", "secretref", "auth_type", "authtype", "turnstile_token_required":
+	case "token_type", "tokentype", "password_set", "has_password", "token_expires_at", "token_expiry", "secret_ref", "secretref", "auth_type", "authtype", "turnstile_token_required", "cookie_policy":
 		return false
 	}
 	switch k {
@@ -928,7 +1069,10 @@ func shouldInterceptSecretField(key, dotPath, val string, customPaths []string) 
 		"secret", "client_secret", "clientsecret", "api_secret", "apisecret",
 		"private_key", "privatekey", "ssh_key", "sshkey", "ssh_private_key",
 		"token", "access_token", "accesstoken", "refresh_token", "refreshtoken", "auth_token", "authtoken",
-		"api_key", "apikey", "passphrase":
+		"api_key", "apikey", "passphrase", "cookie", "set_cookie", "set-cookie":
+		return true
+	}
+	if vault.IsSensitiveFieldName(k) {
 		return true
 	}
 	return strings.Contains(trimmed, "-----BEGIN ") && strings.Contains(trimmed, "PRIVATE KEY-----")

@@ -9,9 +9,18 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 
+	"routehelm/internal/netsec"
 	"routehelm/internal/vault"
 )
+
+var allowLoopbackConnectors atomic.Bool
+
+// SetAllowLoopbackConnectorsForTest enables loopback connector targets strictly for unit tests.
+func SetAllowLoopbackConnectorsForTest(allow bool) {
+	allowLoopbackConnectors.Store(allow)
+}
 
 type ValidationError struct {
 	Path    string `json:"path"`
@@ -137,15 +146,25 @@ func ValidateSettings(s Settings) error {
 				return &ValidationError{Path: "agent.providers." + id + ".endpoint", Code: "invalid_url", Message: err.Error()}
 			}
 		}
-		if strings.TrimSpace(p.SecretRef) != "" && !vault.IsValidVaultRef(p.SecretRef) {
-			return &ValidationError{
-				Path:    "agent.providers." + id + ".secretRef",
-				Code:    "plaintext_secret_forbidden",
-				Message: "secretRef must be an opaque vault://<scope>/<id> handle; plaintext keys are forbidden",
+		if strings.TrimSpace(p.SecretRef) != "" {
+			if !vault.IsValidVaultRef(p.SecretRef) {
+				return &ValidationError{
+					Path:    "agent.providers." + id + ".secretRef",
+					Code:    "plaintext_secret_forbidden",
+					Message: "secretRef must be an opaque vault://<scope>/<id> handle; plaintext keys are forbidden",
+				}
+			}
+			if !vault.HasScopePrefix(p.SecretRef, vault.ScopeProviders, vault.ScopeAPI, vault.ScopeSecret, vault.ScopeGeneric) {
+				return &ValidationError{
+					Path:    "agent.providers." + id + ".secretRef",
+					Code:    "invalid_vault_scope",
+					Message: "provider secretRef must use vault://providers/, vault://api/, vault://secret/, or vault://generic/ scope",
+				}
 			}
 		}
 	}
 
+	allowLoop := allowLoopbackConnectors.Load()
 	seenConn := make(map[string]struct{}, len(s.Connectors))
 	for i, c := range s.Connectors {
 		prefix := fmt.Sprintf("connectors[%d]", i)
@@ -164,12 +183,22 @@ func ValidateSettings(s Settings) error {
 		if uerr != nil {
 			return &ValidationError{Path: prefix + ".baseUrl", Code: "invalid_url", Message: uerr.Error()}
 		}
+		if err := netsec.ValidatePublicHost(baseU.Hostname(), allowLoop); err != nil {
+			return &ValidationError{Path: prefix + ".baseUrl", Code: "ssrf_blocked", Message: err.Error()}
+		}
 		if len(c.AllowedHosts) == 0 {
 			return &ValidationError{Path: prefix + ".allowedHosts", Code: "required", Message: "allowedHosts cannot be empty"}
 		}
 		for j, ah := range c.AllowedHosts {
 			if err := ValidateConnectorAllowedHost(ah); err != nil {
 				return &ValidationError{Path: fmt.Sprintf("%s.allowedHosts[%d]", prefix, j), Code: "invalid_host", Message: err.Error()}
+			}
+			ahHost := strings.TrimSpace(ah)
+			if h, _, serr := net.SplitHostPort(ahHost); serr == nil {
+				ahHost = h
+			}
+			if err := netsec.ValidatePublicHost(ahHost, allowLoop); err != nil {
+				return &ValidationError{Path: fmt.Sprintf("%s.allowedHosts[%d]", prefix, j), Code: "ssrf_blocked", Message: err.Error()}
 			}
 		}
 		if !HostMatchesAllowed(baseU.Host, c.AllowedHosts) {
@@ -180,11 +209,40 @@ func ValidateSettings(s Settings) error {
 		default:
 			return &ValidationError{Path: prefix + ".authType", Code: "invalid_enum", Message: "unsupported connector authType"}
 		}
-		if strings.TrimSpace(c.SecretRef) != "" && !vault.IsValidVaultRef(c.SecretRef) {
-			return &ValidationError{
-				Path:    prefix + ".secretRef",
-				Code:    "plaintext_secret_forbidden",
-				Message: "connector secretRef must be an opaque vault://<scope>/<id> handle; plaintext keys are forbidden",
+		if strings.TrimSpace(c.SecretRef) != "" {
+			if !vault.IsValidVaultRef(c.SecretRef) {
+				return &ValidationError{
+					Path:    prefix + ".secretRef",
+					Code:    "plaintext_secret_forbidden",
+					Message: "connector secretRef must be an opaque vault://<scope>/<id> handle; plaintext keys are forbidden",
+				}
+			}
+			if !vault.HasScopePrefix(c.SecretRef, vault.ScopeConnector) {
+				return &ValidationError{
+					Path:    prefix + ".secretRef",
+					Code:    "invalid_vault_scope",
+					Message: "connector secretRef must use vault://connector/<id> scope",
+				}
+			}
+		}
+		for hk, hv := range c.DefaultHeaders {
+			val := strings.TrimSpace(hv)
+			if val == "" || strings.Contains(val, "{{vault://") || vault.IsValidVaultRef(val) {
+				continue
+			}
+			if vault.IsSensitiveFieldName(hk) {
+				return &ValidationError{
+					Path:    prefix + ".defaultHeaders." + hk,
+					Code:    "plaintext_secret_forbidden",
+					Message: "sensitive connector default header must use {{vault://connector/<id>}} placeholder; plaintext secrets are forbidden",
+				}
+			}
+			if (&vault.Vault{}).ScrubText(val) != val {
+				return &ValidationError{
+					Path:    prefix + ".defaultHeaders." + hk,
+					Code:    "plaintext_secret_forbidden",
+					Message: "connector default header appears to contain a plaintext secret",
+				}
 			}
 		}
 	}
@@ -276,6 +334,9 @@ func validateHTTPURL(raw string) error {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return errors.New("URL scheme must be http or https")
 	}
+	if u.User != nil {
+		return errors.New("URL cannot contain embedded credentials; store credentials in Vault")
+	}
 	if u.Host == "" {
 		return errors.New("URL host cannot be empty")
 	}
@@ -291,6 +352,9 @@ func validateProxyURL(raw string) error {
 	case "http", "https", "socks5", "socks5h":
 	default:
 		return errors.New("proxy URL scheme must be http, https, socks5, or socks5h")
+	}
+	if u.User != nil {
+		return errors.New("proxy URL cannot contain embedded credentials; store credentials in Vault")
 	}
 	if strings.TrimSpace(u.Host) == "" {
 		return errors.New("proxy URL host cannot be empty")

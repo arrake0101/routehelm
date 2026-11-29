@@ -171,11 +171,21 @@ func (inspectFraudUnlockBlock) Execute(ctx context.Context, ec ExecContext, deps
 	if err != nil {
 		return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: true}, nil
 	}
-	pubIP := ec.Host.Host
-	var prevFacts probe.HostFacts
-	_ = json.Unmarshal([]byte(ec.Host.FactsJSON), &prevFacts)
-	if prevFacts.PublicIP != "" {
-		pubIP = prevFacts.PublicIP
+	pubIP := ""
+	if fMap, ok := ec.Vars["画像"].(map[string]any); ok {
+		if fresh := strings.TrimSpace(strParam(fMap, "publicIp", "")); fresh != "" {
+			pubIP = fresh
+		}
+	}
+	if pubIP == "" {
+		var prevFacts probe.HostFacts
+		_ = json.Unmarshal([]byte(ec.Host.FactsJSON), &prevFacts)
+		if prevFacts.PublicIP != "" {
+			pubIP = prevFacts.PublicIP
+		}
+	}
+	if pubIP == "" {
+		pubIP = probe.CanonicalizeHost(ec.Host.Host)
 	}
 	fraud := probe.ProbeFraudScore(ctx, client, pubIP)
 	unlocks := probe.ProbeUnlockMatrix(ctx, client)
@@ -262,6 +272,29 @@ func isValidHTTPURL(raw string) bool {
 	return (scheme == "http" || scheme == "https") && u.Host != ""
 }
 
+func classifyBackboneFromTrace(carrier, traceText string) string {
+	// Classify common China Telecom (CT), China Unicom (CU), and China Mobile (CM) backbone prefixes/ASNs.
+	switch {
+	case strings.Contains(traceText, "59.43.") || strings.Contains(traceText, "AS4809"):
+		return "CN2-GIA (AS4809)"
+	case strings.Contains(traceText, "202.97.") || strings.Contains(traceText, "AS4134"):
+		return "China163 (AS4134)"
+	case strings.Contains(traceText, "210.51.") || strings.Contains(traceText, "218.105.") || strings.Contains(traceText, "AS9929"):
+		return "CUII/9929 (AS9929)"
+	case strings.Contains(traceText, "219.158.") || strings.Contains(traceText, "AS4837"):
+		return "CU169 (AS4837)"
+	case strings.Contains(traceText, "221.176.") || strings.Contains(traceText, "AS58807"):
+		return "CMIN2 (AS58807)"
+	case strings.Contains(traceText, "223.120.") || strings.Contains(traceText, "221.183.") || strings.Contains(traceText, "AS9808"):
+		return "CMI (AS9808)"
+	default:
+		if strings.TrimSpace(traceText) != "" {
+			return carrier + " (Direct/Other)"
+		}
+		return ""
+	}
+}
+
 func (inspectReturnRouteBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeDeps) (StepOutput, error) {
 	interp, err := deps.InterpolateParams(ec.Params, ec.Vars)
 	if err != nil {
@@ -271,9 +304,23 @@ func (inspectReturnRouteBlock) Execute(ctx context.Context, ec ExecContext, deps
 	if !isSafeTargetHostOrIP(targetIP) {
 		return StepOutput{Status: "error", OutPort: "error", Error: "invalid targetIp", ZeroWrite: true}, nil
 	}
-	cmd := fmt.Sprintf("traceroute -n %s 2>/dev/null || mtr -r -c 1 %s 2>/dev/null", targetIP, targetIP)
+	cuTarget := strings.TrimSpace(strParam(interp, "cuTargetIp", "219.158.3.1"))
+	if !isSafeTargetHostOrIP(cuTarget) {
+		cuTarget = "219.158.3.1"
+	}
+	cmTarget := strings.TrimSpace(strParam(interp, "cmTargetIp", "221.183.55.22"))
+	if !isSafeTargetHostOrIP(cmTarget) {
+		cmTarget = "221.183.55.22"
+	}
+	// Probe CT, CU, and CM targets using traceroute or mtr while keeping ROUTE| parsing compatible with mock fixtures.
+	cmd := fmt.Sprintf(
+		`sh -c 'trace_one() { printf "__CARRIER__|%%s\n" "$1"; traceroute -n -w 2 -q 1 -m 18 "$2" 2>/dev/null || mtr -n -r -c 1 "$2" 2>/dev/null; }; `+
+			`if ! command -v traceroute >/dev/null 2>&1 && ! command -v mtr >/dev/null 2>&1; then echo "traceroute/mtr not found" >&2; exit 127; fi; `+
+			`trace_one CT %s; trace_one CU %s; trace_one CM %s'`,
+		ssh.ShellQuote(targetIP), ssh.ShellQuote(cuTarget), ssh.ShellQuote(cmTarget),
+	)
 	res, err := deps.SSH().ExecCommand(ctx, ec.Host.ID, cmd, ssh.ExecOptions{
-		Timeout:  15 * time.Second,
+		Timeout:  25 * time.Second,
 		Mutating: false,
 	})
 	if err != nil {
@@ -293,12 +340,39 @@ func (inspectReturnRouteBlock) Execute(ctx context.Context, ec ExecContext, deps
 		}, nil
 	}
 	routes := map[string]string{}
+	sections := map[string]*strings.Builder{}
+	curCarrier := "CT"
 	for _, line := range strings.Split(strings.ReplaceAll(res.Stdout, "\r\n", "\n"), "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "ROUTE|") {
 			parts := strings.Split(line, "|")
 			if len(parts) >= 5 {
 				routes[parts[1]] = fmt.Sprintf("%s (%s, %s)", parts[3], parts[2], parts[4])
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "__CARRIER__|") {
+			curCarrier = strings.TrimSpace(strings.TrimPrefix(line, "__CARRIER__|"))
+			if _, ok := sections[curCarrier]; !ok {
+				sections[curCarrier] = &strings.Builder{}
+			}
+			continue
+		}
+		if line != "" {
+			if _, ok := sections[curCarrier]; !ok {
+				sections[curCarrier] = &strings.Builder{}
+			}
+			sections[curCarrier].WriteString(line)
+			sections[curCarrier].WriteByte('\n')
+		}
+	}
+	for _, carrier := range []string{"CT", "CU", "CM"} {
+		if routes[carrier] != "" {
+			continue
+		}
+		if sb, ok := sections[carrier]; ok {
+			if classified := classifyBackboneFromTrace(carrier, sb.String()); classified != "" {
+				routes[carrier] = classified
 			}
 		}
 	}
@@ -376,7 +450,7 @@ func (inspectSpeedtestCappedBlock) Execute(ctx context.Context, ec ExecContext, 
 
 	maxBytes := int64(maxMB) * 1024 * 1024
 	envURL := strings.TrimSpace(os.Getenv("ROUTEHELM_SPEEDTEST_URL"))
-	if envURL != "" && deps.HTTPClient() != nil {
+	if envURL != "" {
 		if !isValidHTTPURL(envURL) {
 			return StepOutput{Status: "error", OutPort: "error", Error: "invalid ROUTEHELM_SPEEDTEST_URL", ZeroWrite: true}, nil
 		}
@@ -385,7 +459,14 @@ func (inspectSpeedtestCappedBlock) Execute(ctx context.Context, ec ExecContext, 
 			return StepOutput{Status: "error", OutPort: "error", Error: err.Error(), ZeroWrite: true}, nil
 		}
 		start := time.Now()
-		resp, err := deps.HTTPClient().Do(req)
+		// ROUTEHELM_SPEEDTEST_URL is an explicit local process env override (e.g. test fixtures);
+		// use a bounded client with DisableKeepAlives while keeping DAG-supplied URLs strictly SSRF-gated.
+		envClient := &http.Client{
+			Timeout:   20 * time.Second,
+			Transport: &http.Transport{DisableKeepAlives: true, ResponseHeaderTimeout: 10 * time.Second},
+		}
+		defer envClient.CloseIdleConnections()
+		resp, err := envClient.Do(req)
 		if err != nil {
 			return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: true}, nil
 		}

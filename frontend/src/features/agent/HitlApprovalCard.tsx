@@ -1,6 +1,8 @@
 import {
   BookOpenIcon,
   CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   Edit3Icon,
   GlobeIcon,
   PlugIcon,
@@ -288,8 +290,12 @@ export function HitlApprovalCard({
               {cp.name || cp.connectorId}
             </span>
             {cp.authType && (
-              <Badge variant="neutral" className="mono shrink-0 text-[10px]">
-                {stripCjkInMono(cp.authType)}
+              <Badge variant="neutral" className="shrink-0 text-[10px]">
+                {(() => {
+                  const k = `core.connectors.authType.${cp.authType}`;
+                  const v = t(k);
+                  return v === k ? cp.authType : v;
+                })()}
               </Badge>
             )}
           </div>
@@ -328,7 +334,7 @@ export function HitlApprovalCard({
                 {t('core.agent.hitl.secretPaths')}:
               </span>
               {cp.secretPaths.map((sp) => (
-                <Badge key={sp} variant="neutral" className="mono max-w-full break-all text-[10px]">
+                <Badge key={sp} variant="neutral" className="mono max-w-full whitespace-normal break-all text-[10px]">
                   {stripCjkInMono(sp)}
                 </Badge>
               ))}
@@ -467,8 +473,9 @@ export function HitlApprovalCard({
                 <div className="flex items-center justify-between gap-2">
                   <button
                     type="button"
+                    aria-expanded={isExp}
                     aria-label={`${t('core.agent.hitl.toggleHostLog')} ${row.hostName}`}
-                    className="min-w-0 truncate text-left text-[11.5px] font-medium text-[var(--rh-text-primary)]"
+                    className="flex min-w-0 cursor-pointer items-center gap-1 truncate text-left text-[11.5px] font-medium text-[var(--rh-text-primary)]"
                     onClick={() => {
                       setExpandedHosts((prev) => {
                         const next = new Set(prev);
@@ -478,7 +485,14 @@ export function HitlApprovalCard({
                       });
                     }}
                   >
-                    {idx + 1}. {row.hostName}
+                    {isExp ? (
+                      <ChevronDownIcon className="h-3 w-3 shrink-0 text-[var(--rh-text-muted)]" />
+                    ) : (
+                      <ChevronRightIcon className="h-3 w-3 shrink-0 text-[var(--rh-text-muted)]" />
+                    )}
+                    <span className="truncate">
+                      {idx + 1}. {row.hostName}
+                    </span>
                   </button>
                   <div className="flex shrink-0 items-center gap-1.5">
                     <Badge

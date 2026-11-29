@@ -34,6 +34,30 @@ function asRecord(val: unknown): Record<string, unknown> | null {
   return val && typeof val === 'object' && !Array.isArray(val) ? (val as Record<string, unknown>) : null;
 }
 
+const READ_ONLY_TOOL_NAMES = new Set([
+  'vps.facts.read',
+  'vps_facts_read',
+  'probe_doh',
+  'logs_search',
+  'doc_fetch',
+  'sftp_read',
+  'read_skill',
+  'skills_list',
+]);
+
+function isReadOnlyToolCall(call: UIMessagePart, res?: UIMessagePart): boolean {
+  if (typeof call.readOnly === 'boolean') return call.readOnly;
+  if (typeof res?.readOnly === 'boolean') return res.readOnly;
+  const name = (call.toolName || '').trim();
+  if (READ_ONLY_TOOL_NAMES.has(name)) return true;
+  if (name === 'connector_http_call') {
+    const resRec = asRecord(res?.result);
+    const method = String(resRec?.method ?? call.args?.method ?? '').toUpperCase();
+    return method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
+  }
+  return false;
+}
+
 export function ToolTraceCollapsible({
   toolCalls,
   toolResults,
@@ -51,9 +75,31 @@ export function ToolTraceCollapsible({
 
   if (toolCalls.length === 0) return <></>;
 
-  const t = (k: string) => translate(locale, k);
+  const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
   const totalMs = toolCalls.reduce((acc, p) => acc + (p.durationMs ?? 0), 0);
   const totalSec = (totalMs / 1000).toFixed(1);
+
+  let readOnlyCount = 0;
+  let actionCount = 0;
+  for (const call of toolCalls) {
+    const res = toolResults.find((r) => r.toolCallId === call.toolCallId);
+    if (isReadOnlyToolCall(call, res)) {
+      readOnlyCount += 1;
+    } else {
+      actionCount += 1;
+    }
+  }
+
+  const summaryLabel =
+    actionCount === 0
+      ? `${t('core.agent.trace.summaryPrefix')} ${readOnlyCount} ${t('core.agent.trace.summarySuffix')}`
+      : readOnlyCount === 0
+        ? t('core.agent.trace.summaryActions', { count: actionCount })
+        : t('core.agent.trace.summaryMixed', {
+            total: toolCalls.length,
+            readOnly: readOnlyCount,
+            actions: actionCount,
+          });
 
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
@@ -62,15 +108,13 @@ export function ToolTraceCollapsible({
         data-testid="agent-tool-trace"
       >
         <CollapsibleTrigger
-          aria-label={`${t('core.agent.trace.summaryPrefix')} ${toolCalls.length} ${t('core.agent.trace.summarySuffix')}`}
+          aria-label={summaryLabel}
           className="flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11.5px] text-[var(--rh-text-secondary)] hover:text-[var(--rh-text-primary)]"
           data-testid="agent-tool-trace-trigger"
         >
           <span className="flex min-w-0 items-center gap-1.5 truncate font-medium">
             {open ? <ChevronDownIcon className="h-3.5 w-3.5 shrink-0" /> : <ChevronRightIcon className="h-3.5 w-3.5 shrink-0" />}
-            <span className="truncate">
-              {t('core.agent.trace.summaryPrefix')} {toolCalls.length} {t('core.agent.trace.summarySuffix')}
-            </span>
+            <span className="truncate">{summaryLabel}</span>
           </span>
           <span className="mono shrink-0 text-[10.5px] text-[var(--rh-text-muted)]">{totalSec}s</span>
         </CollapsibleTrigger>
@@ -136,6 +180,10 @@ export function ToolTraceCollapsible({
               const savedSkillSlug =
                 resRec?.status === 'saved' && typeof resRec?.slug === 'string'
                   ? resRec.slug.trim()
+                  : '';
+              const readSkillSlug =
+                call.toolName === 'read_skill'
+                  ? String(resRec?.slug ?? call.args?.slug ?? '').trim()
                   : '';
 
               return (
@@ -206,7 +254,7 @@ export function ToolTraceCollapsible({
                     >
                       <Badge variant="success" className="gap-1 text-[10px]">
                         <ShieldCheckIcon className="h-3 w-3" />
-                        <span>{t('host.credPrompt.vaultStoredBadge')}</span>
+                        <span>{t('core.agent.secret.badgeStored')}</span>
                       </Badge>
                       <span className="mono truncate text-[10.5px] text-[var(--rh-text-secondary)]">
                         {stripCjkInMono(createdCredRef)}
@@ -293,6 +341,20 @@ export function ToolTraceCollapsible({
                       </Badge>
                       <span className="mono truncate text-[10.5px] text-[var(--rh-text-secondary)]">
                         {stripCjkInMono(`skills/${savedSkillSlug}/SKILL.md`)}
+                      </span>
+                    </div>
+                  )}
+                  {readSkillSlug && !savedSkillSlug && (
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--rh-border-subtle)]/70 px-2 py-1"
+                      data-testid="agent-trace-skill-read-row"
+                    >
+                      <Badge variant="neutral" className="gap-1 text-[10px]">
+                        <BookOpenIcon className="h-3 w-3" />
+                        <span>{t('core.agent.trace.skillRead')}</span>
+                      </Badge>
+                      <span className="mono truncate text-[10.5px] text-[var(--rh-text-secondary)]">
+                        {stripCjkInMono(`skills/${readSkillSlug}/SKILL.md`)}
                       </span>
                     </div>
                   )}

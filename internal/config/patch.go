@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -21,9 +22,10 @@ const (
 )
 
 var (
-	ErrHITLRequired = errors.New("HITL confirmation required for high-risk settings patch")
-	ErrInvalidToken = errors.New("invalid or expired HITL approval token")
-	ErrNothingUndo  = errors.New("no previous settings snapshot available for undo")
+	ErrHITLRequired      = errors.New("HITL confirmation required for high-risk settings patch")
+	ErrInvalidToken      = errors.New("invalid or expired HITL approval token")
+	ErrNothingUndo       = errors.New("no previous settings snapshot available for undo")
+	ErrDanglingSecretRef = errors.New("cannot undo: referenced Vault secret no longer exists")
 )
 
 type PatchOp struct {
@@ -188,7 +190,7 @@ func (m *Manager) patchLocked(req PatchRequest) (PatchOutcome, uint64, error) {
 		}, m.rev, nil
 	}
 
-	m.undoStack = append(m.undoStack, cloneSettings(m.current))
+	m.pushUndoLocked(cloneSettings(m.current))
 	if err := m.persistLocked(candidate); err != nil {
 		m.undoStack = m.undoStack[:len(m.undoStack)-1]
 		return PatchOutcome{}, m.rev, err
@@ -272,7 +274,7 @@ func (m *Manager) ApprovePatchWithRev(token string) (Settings, uint64, error) {
 		return cloneSettings(m.current), m.rev, err
 	}
 
-	m.undoStack = append(m.undoStack, cloneSettings(m.current))
+	m.pushUndoLocked(cloneSettings(m.current))
 	if err := m.persistLocked(next); err != nil {
 		m.undoStack = m.undoStack[:len(m.undoStack)-1]
 		return cloneSettings(m.current), m.rev, err
@@ -282,7 +284,17 @@ func (m *Manager) ApprovePatchWithRev(token string) (Settings, uint64, error) {
 	return cloneSettings(m.current), m.rev, nil
 }
 
-const maxPendingHITL = 64
+const (
+	maxPendingHITL = 64
+	maxUndoStack   = 50
+)
+
+func (m *Manager) pushUndoLocked(prev Settings) {
+	m.undoStack = append(m.undoStack, prev)
+	if len(m.undoStack) > maxUndoStack {
+		m.undoStack = append([]Settings(nil), m.undoStack[len(m.undoStack)-maxUndoStack:]...)
+	}
+}
 
 func (m *Manager) prunePendingHITLLocked(now time.Time) {
 	for tok, p := range m.pendingHITL {
@@ -334,6 +346,44 @@ func (m *Manager) UndoLastWithRev() (Settings, uint64, error) {
 		return cloneSettings(m.current), m.rev, ErrNothingUndo
 	}
 	prev := m.undoStack[len(m.undoStack)-1]
+
+	// Guard against silently reverting high-risk settings (bypassing HITL) via one-click UndoLast.
+	curMap, err := structToMap(m.current)
+	if err != nil {
+		return cloneSettings(m.current), m.rev, err
+	}
+	prevMap, err := structToMap(prev)
+	if err != nil {
+		return cloneSettings(m.current), m.rev, err
+	}
+	ops := diffMaps("", curMap, prevMap)
+	var highPaths []string
+	for _, op := range ops {
+		if ClassifyPath(op.Path) == RiskHigh {
+			highPaths = append(highPaths, op.Path)
+		}
+	}
+	if len(highPaths) > 0 {
+		return cloneSettings(m.current), m.rev, fmt.Errorf("%w: undo would revert high-risk path(s): %s", ErrHITLRequired, strings.Join(highPaths, ", "))
+	}
+
+	// Guard against resurrecting dangling vault:// secretRefs deleted after the snapshot was pushed.
+	if m.secretExistsFn != nil {
+		ctx := context.Background()
+		for _, p := range prev.Agent.Providers {
+			ref := strings.TrimSpace(p.SecretRef)
+			if strings.HasPrefix(ref, "vault://") && !m.secretExistsFn(ctx, ref) {
+				return cloneSettings(m.current), m.rev, fmt.Errorf("%w: %s", ErrDanglingSecretRef, ref)
+			}
+		}
+		for _, c := range prev.Connectors {
+			ref := strings.TrimSpace(c.SecretRef)
+			if strings.HasPrefix(ref, "vault://") && !m.secretExistsFn(ctx, ref) {
+				return cloneSettings(m.current), m.rev, fmt.Errorf("%w: %s", ErrDanglingSecretRef, ref)
+			}
+		}
+	}
+
 	if err := m.persistLocked(prev); err != nil {
 		return cloneSettings(m.current), m.rev, err
 	}

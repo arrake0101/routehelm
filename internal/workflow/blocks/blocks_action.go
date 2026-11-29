@@ -15,11 +15,57 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
+	"github.com/google/uuid"
+
+	"routehelm/internal/netsec"
 	"routehelm/internal/ssh"
+	"routehelm/internal/vault"
 )
+
+var allowLoopbackHTTP atomic.Bool
+
+// SetAllowLoopbackHTTPForTest toggles loopback HTTP access strictly for unit tests using httptest.NewServer.
+func SetAllowLoopbackHTTPForTest(allow bool) {
+	allowLoopbackHTTP.Store(allow)
+}
+
+func doSafeWorkflowHTTP(deps RuntimeDeps, req *http.Request, extraSensitiveHeaders []string) (*http.Response, error) {
+	allowLoop := allowLoopbackHTTP.Load()
+	if req == nil || req.URL == nil {
+		return nil, fmt.Errorf("request URL cannot be empty")
+	}
+	if _, err := netsec.ValidatePublicURL(req.URL.String(), allowLoop); err != nil {
+		return nil, err
+	}
+	if allowLoop && deps.HTTPClient() != nil {
+		base := deps.HTTPClient()
+		cloned := *base
+		prevCheck := base.CheckRedirect
+		cloned.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("stopped after 5 redirects")
+			}
+			if r.URL != nil {
+				if _, err := netsec.ValidatePublicURL(r.URL.String(), true); err != nil {
+					return err
+				}
+			}
+			netsec.StripSensitiveHeadersOnRedirect(r, via, extraSensitiveHeaders)
+			if prevCheck != nil {
+				return prevCheck(r, via)
+			}
+			return nil
+		}
+		return cloned.Do(req)
+	}
+	client := netsec.NewSafeHTTPClient(30*time.Second, allowLoop, extraSensitiveHeaders, nil)
+	defer client.CloseIdleConnections()
+	return client.Do(req)
+}
 
 func (r *Registry) registerAction() {
 	r.register(actionSSHExecBlock{})
@@ -187,8 +233,8 @@ func (actionLinuxInitBlock) Meta() BlockMeta {
 		RiskBadge: "remote-write",
 		TitleZH:   "Linux 基础初始化（依赖/BBR/防火墙）",
 		TitleEN:   "Linux Init & Hardening (Deps/BBR/Firewall)",
-		SummaryZH: "自动适配 Debian/Alpine 与 KVM/LXC（只读跳过 patch_blocked_lxc）",
-		SummaryEN: "Adapt apt/apk, sudo/doas & BBR (safe patch_blocked_lxc on LXC)",
+		SummaryZH: "自动适配 Debian/Alpine 与 KVM/LXC（LXC 自动安全跳过内核参数写入）",
+		SummaryEN: "Adapt apt/apk, sudo/doas & BBR (safe LXC skip when sysctl is read-only)",
 		Ports:     []string{"pass", "error"},
 		ZeroWrite: false,
 		DefaultParams: map[string]any{
@@ -248,7 +294,7 @@ func validateConfigPath(raw string) (string, error) {
 }
 
 func posixShellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
+	return ssh.ShellQuote(s)
 }
 
 func (actionLinuxInitBlock) Validate(params map[string]any) error {
@@ -262,6 +308,50 @@ func (actionLinuxInitBlock) Validate(params map[string]any) error {
 	_, err := validateAllowPorts(raw)
 	return err
 }
+func resolvePrivilegePrefix(ec ExecContext) string {
+	priv := ""
+	if fMap, ok := ec.Vars["画像"].(map[string]any); ok {
+		priv = strings.ToLower(strings.TrimSpace(strParam(fMap, "privilegeCmd", "")))
+	}
+	if priv == "" && strings.TrimSpace(ec.Host.FactsJSON) != "" {
+		var f struct {
+			PrivilegeCmd string `json:"privilegeCmd"`
+		}
+		if json.Unmarshal([]byte(ec.Host.FactsJSON), &f) == nil {
+			priv = strings.ToLower(strings.TrimSpace(f.PrivilegeCmd))
+		}
+	}
+	if priv == "sudo" || priv == "doas" {
+		return priv + " "
+	}
+	return ""
+}
+
+func splitPortProto(tok string) (portSpec, proto string) {
+	t := strings.TrimSpace(tok)
+	if strings.HasSuffix(t, "/udp") {
+		return strings.TrimSuffix(t, "/udp"), "udp"
+	}
+	if strings.HasSuffix(t, "/tcp") {
+		return strings.TrimSuffix(t, "/tcp"), "tcp"
+	}
+	return t, "tcp"
+}
+
+func ensureSSHPortAllowed(ports []string, sshPort int) []string {
+	if sshPort <= 0 || sshPort > 65535 {
+		return ports
+	}
+	sshPortStr := strconv.Itoa(sshPort)
+	for _, p := range ports {
+		spec, proto := splitPortProto(p)
+		if proto == "tcp" && spec == sshPortStr {
+			return ports
+		}
+	}
+	return append([]string{sshPortStr + "/tcp"}, ports...)
+}
+
 func (actionLinuxInitBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeDeps) (StepOutput, error) {
 	interp, err := deps.InterpolateParams(ec.Params, ec.Vars)
 	if err != nil {
@@ -277,6 +367,8 @@ func (actionLinuxInitBlock) Execute(ctx context.Context, ec ExecContext, deps Ru
 		if err != nil {
 			return StepOutput{Status: "error", OutPort: "error", Error: err.Error(), ZeroWrite: true}, err
 		}
+		// Always ensure the active SSH port is allowed so custom/NAT SSH ports are NEVER locked out!
+		validatedPorts = ensureSSHPortAllowed(validatedPorts, ec.Host.Port)
 	}
 
 	virt := "kvm"
@@ -293,21 +385,42 @@ func (actionLinuxInitBlock) Execute(ctx context.Context, ec ExecContext, deps Ru
 			priv = p
 		}
 	}
-	prefix := ""
-	if priv == "sudo" || priv == "doas" {
+	prefix := resolvePrivilegePrefix(ec)
+	if prefix == "" && (priv == "sudo" || priv == "doas") {
 		prefix = priv + " "
 	}
 
 	var logs []string
-	// Detect curl vs wget and Alpine vs Debian
-	isAlpine := strings.Contains(strings.ToLower(osName), "alpine") || virt == "lxc"
-	if _, err := deps.SSH().ExecCommand(ctx, ec.Host.ID, "command -v curl", ssh.ExecOptions{Timeout: 10 * time.Second, Mutating: false}); err != nil {
-		isAlpine = true
+	osLow := strings.ToLower(osName)
+	// Detect Alpine reliably via OS string, /etc/alpine-release, or apk (NEVER missing curl!)
+	isAlpine := strings.Contains(osLow, "alpine")
+	if !isAlpine {
+		if res, err := deps.SSH().ExecCommand(ctx, ec.Host.ID, "test -f /etc/alpine-release || command -v apk", ssh.ExecOptions{Timeout: 10 * time.Second, Mutating: false}); err == nil && res.ExitCode == 0 {
+			isAlpine = true
+		}
+	}
+	isRHEL := !isAlpine && (strings.Contains(osLow, "centos") || strings.Contains(osLow, "rocky") ||
+		strings.Contains(osLow, "alma") || strings.Contains(osLow, "fedora") ||
+		strings.Contains(osLow, "rhel") || strings.Contains(osLow, "red hat") || strings.Contains(osLow, "oracle"))
+	pkgMgr := "apt"
+	if isAlpine {
+		pkgMgr = "apk"
+	} else if isRHEL {
+		if res, err := deps.SSH().ExecCommand(ctx, ec.Host.ID, "command -v dnf", ssh.ExecOptions{Timeout: 10 * time.Second, Mutating: false}); err == nil && res.ExitCode == 0 {
+			pkgMgr = "dnf"
+		} else {
+			pkgMgr = "yum"
+		}
 	}
 
 	pkgCmd := prefix + "apt-get update -y"
-	if isAlpine {
+	switch pkgMgr {
+	case "apk":
 		pkgCmd = prefix + "apk update"
+	case "dnf":
+		pkgCmd = prefix + "dnf makecache -y"
+	case "yum":
+		pkgCmd = prefix + "yum makecache -y"
 	}
 	pkgRes, err := deps.SSH().ExecCommand(ctx, ec.Host.ID, pkgCmd, ssh.ExecOptions{Timeout: 30 * time.Second, Mutating: true})
 	if err != nil || pkgRes.ExitCode != 0 {
@@ -318,14 +431,19 @@ func (actionLinuxInitBlock) Execute(ctx context.Context, ec ExecContext, deps Ru
 	patchBlockedLXC := false
 	bbrResult := "skipped"
 	if enableBBR {
-		wrRes, wrErr := deps.SSH().ExecCommand(ctx, ec.Host.ID, "test -w /proc/sys/net/ipv4/tcp_congestion_control", ssh.ExecOptions{Timeout: 10 * time.Second, Mutating: false})
+		// Use privilege prefix so non-root KVM hosts with sudo/doas are NOT falsely flagged as patch_blocked_lxc!
+		wrRes, wrErr := deps.SSH().ExecCommand(ctx, ec.Host.ID, prefix+"test -w /proc/sys/net/ipv4/tcp_congestion_control", ssh.ExecOptions{Timeout: 10 * time.Second, Mutating: false})
 		if wrErr != nil || wrRes.ExitCode != 0 || virt == "lxc" || virt == "openvz" {
 			// Per nat-lxc-bbr SOP: record patch_blocked_lxc and do NOT crash subsequent steps!
 			patchBlockedLXC = true
 			bbrResult = "patch_blocked_lxc"
 			logs = append(logs, "patch_blocked_lxc: /proc/sys/net/ipv4/tcp_congestion_control read-only in "+virt)
 		} else {
-			bbrRes, bbrErr := deps.SSH().ExecCommand(ctx, ec.Host.ID, prefix+"sysctl -w net.ipv4.tcp_congestion_control=bbr", ssh.ExecOptions{Timeout: 10 * time.Second, Mutating: true})
+			bbrCmd := fmt.Sprintf(
+				"%ssysctl -w net.core.default_qdisc=fq && %ssysctl -w net.ipv4.tcp_congestion_control=bbr && printf 'net.core.default_qdisc=fq\\nnet.ipv4.tcp_congestion_control=bbr\\n' | %stee /etc/sysctl.d/99-routehelm-bbr.conf >/dev/null",
+				prefix, prefix, prefix,
+			)
+			bbrRes, bbrErr := deps.SSH().ExecCommand(ctx, ec.Host.ID, bbrCmd, ssh.ExecOptions{Timeout: 10 * time.Second, Mutating: true})
 			if bbrErr != nil || bbrRes.ExitCode != 0 {
 				if virt == "lxc" || virt == "openvz" {
 					patchBlockedLXC = true
@@ -336,16 +454,37 @@ func (actionLinuxInitBlock) Execute(ctx context.Context, ec ExecContext, deps Ru
 				}
 			} else {
 				bbrResult = "bbr+fq"
-				logs = append(logs, "bbr=enabled")
+				logs = append(logs, "bbr=enabled (persisted /etc/sysctl.d/99-routehelm-bbr.conf)")
 			}
 		}
 	}
 
 	if enableFW {
-		fwCmd := fmt.Sprintf("%sufw allow %s", prefix, strings.Join(validatedPorts, " "))
-		if isAlpine {
-			fwCmd = fmt.Sprintf("%siptables -A INPUT -p tcp -m multiport --dports %s -j ACCEPT", prefix, strings.Join(validatedPorts, ","))
+		var fwCmds []string
+		switch {
+		case isAlpine:
+			// Idempotent iptables rules per port/protocol (parse /tcp and /udp explicitly, check -C before -A)
+			for _, p := range validatedPorts {
+				spec, proto := splitPortProto(p)
+				fwCmds = append(fwCmds, fmt.Sprintf(
+					"(%siptables -C INPUT -p %s --dport %s -j ACCEPT 2>/dev/null || %siptables -A INPUT -p %s --dport %s -j ACCEPT)",
+					prefix, proto, spec, prefix, proto, spec,
+				))
+			}
+		case isRHEL:
+			for _, p := range validatedPorts {
+				spec, proto := splitPortProto(p)
+				fwSpec := strings.ReplaceAll(spec, ":", "-")
+				fwCmds = append(fwCmds, fmt.Sprintf("%sfirewall-cmd --permanent --add-port=%s/%s", prefix, fwSpec, proto))
+			}
+			fwCmds = append(fwCmds, prefix+"firewall-cmd --reload")
+		default:
+			// UFW accepts strictly ONE port argument per `ufw allow` invocation!
+			for _, p := range validatedPorts {
+				fwCmds = append(fwCmds, fmt.Sprintf("%sufw allow %s", prefix, p))
+			}
 		}
+		fwCmd := strings.Join(fwCmds, " && ")
 		fwRes, fwErr := deps.SSH().ExecCommand(ctx, ec.Host.ID, fwCmd, ssh.ExecOptions{Timeout: 15 * time.Second, Mutating: true})
 		if fwErr != nil || fwRes.ExitCode != 0 {
 			return StepOutput{Status: "error", OutPort: "error", Error: "firewall failed: " + fwRes.Stderr, Logs: strings.Join(logs, "\n")}, nil
@@ -362,6 +501,8 @@ func (actionLinuxInitBlock) Execute(ctx context.Context, ec ExecContext, deps Ru
 			"virt":              virt,
 			"privilegeCmd":      priv,
 			"isAlpine":          isAlpine,
+			"pkgManager":        pkgMgr,
+			"allowedPorts":      validatedPorts,
 			"bbrResult":         bbrResult,
 			"patch_blocked_lxc": patchBlockedLXC,
 			"firewallApplied":   enableFW,
@@ -455,19 +596,35 @@ func (actionProbeDeployBlock) Execute(ctx context.Context, ec ExecContext, deps 
 	if err != nil {
 		return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: true}, err
 	}
-	secretRef := strParam(interp, "secretRef", "")
+	secretRef := strings.TrimSpace(strParam(interp, "secretRef", ""))
 	token := strParam(interp, "token", "")
-	if token == "" && secretRef != "" && deps.Vault() != nil {
-		if payload, _, err := deps.Vault().Resolve(ctx, secretRef); err == nil && payload.Secret != "" {
-			token = payload.Secret
+	if token == "" && secretRef != "" {
+		if !vault.HasScopePrefix(secretRef, vault.ScopeProbe, vault.ScopeScripts, vault.ScopeGeneric, vault.ScopeSecret, vault.ScopeAPI, vault.ScopeConnector) {
+			return StepOutput{
+				Status:    "error",
+				OutPort:   "error",
+				Error:     fmt.Sprintf("probe_deploy secretRef %q has disallowed vault scope", secretRef),
+				ZeroWrite: true,
+			}, nil
 		}
-	}
-	if token == "" {
-		token = "probe-token"
+		if deps.Vault() == nil {
+			return StepOutput{Status: "error", OutPort: "error", Error: "vault is not initialized", ZeroWrite: true}, nil
+		}
+		payload, _, rerr := deps.Vault().Resolve(ctx, secretRef)
+		if rerr != nil || strings.TrimSpace(payload.Secret) == "" {
+			return StepOutput{
+				Status:    "error",
+				OutPort:   "error",
+				Error:     scrub(deps, fmt.Sprintf("resolve probe secretRef %s failed: %v", secretRef, rerr)),
+				ZeroWrite: true,
+			}, nil
+		}
+		token = payload.Secret
 	}
 	if err := validateProbeToken(token); err != nil {
 		return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: true}, err
 	}
+	privPrefix := resolvePrivilegePrefix(ec)
 
 	// Detect Alpine/OpenRC vs systemd per komari-probe / cfsm-probe SOPs
 	hasSystemctl := true
@@ -484,23 +641,33 @@ func (actionProbeDeployBlock) Execute(ctx context.Context, ec ExecContext, deps 
 	if driver == "cfsm" {
 		fetchTool := "curl -sSL"
 		if !hasCurl {
-			fetchTool = "wget -4 -qO-"
+			fetchTool = "wget -qO-"
 		}
-		installCmd = fmt.Sprintf("CFSM_SECRET=%s %s https://raw.githubusercontent.com/huilang-me/cfsm-agent/main/install.sh | sh -s -- install -secret=%s -url=%s -name=%s",
-			posixShellQuote(token), fetchTool, posixShellQuote(token), posixShellQuote(endpoint), posixShellQuote(ec.Host.Name))
+		envPrefix := ""
+		if token != "" {
+			envPrefix = "CFSM_SECRET=" + posixShellQuote(token) + " "
+		}
+		// Pass secret via environment variable (not CLI argv) so it is not exposed in remote `ps`.
+		installCmd = fmt.Sprintf("%s%s https://raw.githubusercontent.com/huilang-me/cfsm-agent/main/install.sh | %ssh -s -- install -url=%s -name=%s",
+			envPrefix, fetchTool, privPrefix, posixShellQuote(endpoint), posixShellQuote(ec.Host.Name))
 		if hasSystemctl {
-			verifyCmd = "systemctl is-active cfsm-agent"
+			verifyCmd = privPrefix + "systemctl is-active cfsm-agent"
 		} else {
-			verifyCmd = "rc-service cfsm-agent status"
+			verifyCmd = privPrefix + "rc-service cfsm-agent status"
 		}
 	} else {
-		// komari-probe SOP: mandatory --disable-web-ssh
+		// komari-probe SOP: mandatory --disable-web-ssh; pass token via KOMARI_TOKEN env (not CLI argv),
+		// and daemonize via nohup with closed FDs so SSH never hangs 30s waiting on a foreground agent!
+		tokenEnv := ""
+		if token != "" {
+			tokenEnv = "KOMARI_TOKEN=" + posixShellQuote(token) + " "
+		}
 		if !hasSystemctl {
-			installCmd = fmt.Sprintf("rc_ulimit='-n 65535' komari-agent -e %s -t %s --disable-web-ssh", posixShellQuote(endpoint), posixShellQuote(token))
-			verifyCmd = "rc-service komari-agent status"
+			installCmd = fmt.Sprintf("rc_ulimit='-n 65535' %snohup %skomari-agent -e %s --disable-web-ssh >/var/log/komari-agent.log 2>&1 </dev/null &", tokenEnv, privPrefix, posixShellQuote(endpoint))
+			verifyCmd = privPrefix + "rc-service komari-agent status"
 		} else {
-			installCmd = fmt.Sprintf("komari-agent -e %s -t %s --disable-web-ssh", posixShellQuote(endpoint), posixShellQuote(token))
-			verifyCmd = "systemctl is-active komari-agent"
+			installCmd = fmt.Sprintf("%snohup %skomari-agent -e %s --disable-web-ssh >/var/log/komari-agent.log 2>&1 </dev/null &", tokenEnv, privPrefix, posixShellQuote(endpoint))
+			verifyCmd = privPrefix + "systemctl is-active komari-agent"
 		}
 	}
 
@@ -523,10 +690,10 @@ func (actionProbeDeployBlock) Execute(ctx context.Context, ec ExecContext, deps 
 		}, nil
 	}
 
-	// Explicitly redact -t <TOKEN> and -secret=<SECRET> in addition to Vault.ScrubText (T2-F17-05)
+	// Explicitly redact token in addition to Vault.ScrubText (T2-F17-05)
 	logLine := fmt.Sprintf("action.probe_deploy driver=%s endpoint=%s disable_web_ssh=%v openrc=%v verify=%s",
 		driver, endpoint, driver != "cfsm", !hasSystemctl, strings.TrimSpace(verRes.Stdout))
-	if token != "" && token != "probe-token" {
+	if token != "" {
 		logLine = strings.ReplaceAll(logLine, token, "[REDACTED]")
 	}
 	return StepOutput{
@@ -607,16 +774,18 @@ func (actionProtocolDeployBlock) Execute(ctx context.Context, ec ExecContext, de
 		}
 	}
 
+	hasCustomConfig := rawConfig != ""
 	if rawConfig == "" {
+		vlessUUID := uuid.NewString()
 		rawConfig = fmt.Sprintf(`{
   "log": {"level": "info"},
-  "inbounds": [{"type": "vless", "tag": "in-%s", "listen": "0.0.0.0", "listen_port": %d}],
+  "inbounds": [{"type": "vless", "tag": "in-%s", "listen": "0.0.0.0", "listen_port": %d, "users": [{"uuid": "%s"}]}],
   "outbounds": [{"type": "direct", "tag": "direct"}]
-}`, mode, listenPort)
+}`, mode, listenPort, vlessUUID)
 	}
 
 	// Enforce singbox-shunt-webshare & nat-lxc-bbr SOPs BEFORE touching remote config (T2-F17-01)
-	if err := validateSingBoxSOP(rawConfig, listenPort, netMode, portRange); err != nil {
+	if err := validateSingBoxSOP(rawConfig, listenPort, hasCustomConfig, netMode, portRange); err != nil {
 		return StepOutput{
 			Status:    "error",
 			OutPort:   "error",
@@ -626,6 +795,7 @@ func (actionProtocolDeployBlock) Execute(ctx context.Context, ec ExecContext, de
 			Logs:      "SOP guard rejected config before remote write: " + err.Error(),
 		}, nil
 	}
+	privPrefix := resolvePrivilegePrefix(ec)
 
 	// Backup current config to .prev (T2-F18-03)
 	prevPath := configPath + ".prev"
@@ -641,12 +811,12 @@ func (actionProtocolDeployBlock) Execute(ctx context.Context, ec ExecContext, de
 	}
 
 	// Run sing-box check before restart
-	checkRes, checkErr := deps.SSH().ExecCommand(ctx, ec.Host.ID, "sing-box check -c "+posixShellQuote(configPath), ssh.ExecOptions{
+	checkRes, checkErr := deps.SSH().ExecCommand(ctx, ec.Host.ID, privPrefix+"sing-box check -c "+posixShellQuote(configPath), ssh.ExecOptions{
 		Timeout:  15 * time.Second,
 		Mutating: false,
 	})
 	if checkErr != nil || checkRes.ExitCode != 0 {
-		_ = restorePrevConfig(ctx, deps, ec.Host.ID, configPath, prevPath)
+		_ = restorePrevConfig(ctx, deps, ec.Host.ID, configPath, prevPath, privPrefix)
 		return StepOutput{
 			Status:  "error",
 			OutPort: "error",
@@ -657,9 +827,9 @@ func (actionProtocolDeployBlock) Execute(ctx context.Context, ec ExecContext, de
 	}
 
 	// Restart service (systemd vs OpenRC)
-	restartCmd := "systemctl restart sing-box"
+	restartCmd := privPrefix + "systemctl restart sing-box"
 	if res, err := deps.SSH().ExecCommand(ctx, ec.Host.ID, "command -v systemctl", ssh.ExecOptions{Timeout: 10 * time.Second, Mutating: false}); err != nil || res.ExitCode != 0 {
-		restartCmd = "rc-service sing-box restart"
+		restartCmd = privPrefix + "rc-service sing-box restart"
 	}
 	res, err := deps.SSH().ExecCommand(ctx, ec.Host.ID, restartCmd, ssh.ExecOptions{Timeout: 20 * time.Second, Mutating: true})
 	if err != nil || res.ExitCode != 0 {
@@ -668,9 +838,9 @@ func (actionProtocolDeployBlock) Execute(ctx context.Context, ec ExecContext, de
 			OutPort: "error",
 			Error:   scrub(deps, fmt.Sprintf("service restart failed: %v %s", err, res.Stderr)),
 			Output: map[string]any{
-				"configPath":      configPath,
-				"prevPath":        prevPath,
-				"proposedFixCmd":  restartCmd,
+				"configPath":     configPath,
+				"prevPath":       prevPath,
+				"proposedFixCmd": restartCmd,
 			},
 			Logs: scrub(deps, res.Stdout+"\n"+res.Stderr),
 		}, nil
@@ -691,14 +861,18 @@ func (actionProtocolDeployBlock) Execute(ctx context.Context, ec ExecContext, de
 	}, nil
 }
 
-func validateSingBoxSOP(rawJSON string, listenPort int, netMode, portRange string) error {
+func validateSingBoxSOP(rawJSON string, listenPort int, hasCustomConfig bool, netMode, portRange string) error {
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(rawJSON), &doc); err != nil {
 		return fmt.Errorf("invalid sing-box JSON: %w", err)
 	}
-	// Check NAT port range
+	// Check NAT port range: when custom configJson is provided, validate ONLY inbounds[].listen_port
+	// so default listenPort=443 does not falsely reject valid custom NAT configs.
 	if netMode == "nat" || portRange != "" {
-		ports := []int{listenPort}
+		var ports []int
+		if !hasCustomConfig && listenPort > 0 {
+			ports = append(ports, listenPort)
+		}
 		if inbounds, ok := doc["inbounds"].([]any); ok {
 			for _, ib := range inbounds {
 				if m, ok := ib.(map[string]any); ok {
@@ -707,6 +881,9 @@ func validateSingBoxSOP(rawJSON string, listenPort int, netMode, portRange strin
 					}
 				}
 			}
+		}
+		if len(ports) == 0 && listenPort > 0 {
+			ports = append(ports, listenPort)
 		}
 		if minP, maxP, ok := parsePortRange(portRange); ok {
 			for _, p := range ports {
@@ -758,13 +935,21 @@ func parsePortRange(r string) (int, int, bool) {
 	return a, b, true
 }
 
-func restorePrevConfig(ctx context.Context, deps RuntimeDeps, hostID, configPath, prevPath string) bool {
+func restorePrevConfig(ctx context.Context, deps RuntimeDeps, hostID, configPath, prevPath, privPrefix string) bool {
 	prev, err := deps.SSH().ReadTextPreview(ctx, hostID, prevPath, 256*1024)
 	if err != nil || prev.Content == "" {
 		return false
 	}
-	_, werr := deps.SSH().SaveTextFile(ctx, hostID, configPath, prev.Content, false)
-	return werr == nil
+	if _, werr := deps.SSH().SaveTextFile(ctx, hostID, configPath, prev.Content, false); werr != nil {
+		return false
+	}
+	// Restart sing-box after restoring .prev so the rolled-back configuration is actually active!
+	restartCmd := privPrefix + "systemctl restart sing-box"
+	if res, rerr := deps.SSH().ExecCommand(ctx, hostID, "command -v systemctl", ssh.ExecOptions{Timeout: 10 * time.Second, Mutating: false}); rerr != nil || res.ExitCode != 0 {
+		restartCmd = privPrefix + "rc-service sing-box restart"
+	}
+	_, _ = deps.SSH().ExecCommand(ctx, hostID, restartCmd, ssh.ExecOptions{Timeout: 15 * time.Second, Mutating: true})
+	return true
 }
 
 // A6 (+2 sub-variant): action.e2e_verify
@@ -817,9 +1002,9 @@ func (actionE2EVerifyBlock) Execute(ctx context.Context, ec ExecContext, deps Ru
 	if failReason == "" && e2eURL != "" && deps.HTTPClient() != nil {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, e2eURL, nil)
 		if err != nil {
-			failReason = err.Error()
-		} else if resp, derr := deps.HTTPClient().Do(req); derr != nil {
-			failReason = derr.Error()
+			failReason = scrub(deps, err.Error())
+		} else if resp, derr := doSafeWorkflowHTTP(deps, req, nil); derr != nil {
+			failReason = scrub(deps, derr.Error())
 		} else {
 			_ = resp.Body.Close()
 			if resp.StatusCode >= 400 {
@@ -829,7 +1014,8 @@ func (actionE2EVerifyBlock) Execute(ctx context.Context, ec ExecContext, deps Ru
 	}
 
 	if failReason != "" {
-		rolledBack := restorePrevConfig(ctx, deps, ec.Host.ID, configPath, prevPath)
+		failReason = scrub(deps, failReason)
+		rolledBack := restorePrevConfig(ctx, deps, ec.Host.ID, configPath, prevPath, resolvePrivilegePrefix(ec))
 		return StepOutput{
 			Status:    "error",
 			OutPort:   "error",
@@ -841,7 +1027,7 @@ func (actionE2EVerifyBlock) Execute(ctx context.Context, ec ExecContext, deps Ru
 				"status":     "ROLLED_BACK",
 				"reason":     failReason,
 			},
-			Logs: fmt.Sprintf("action.e2e_verify FAILED (%s); rolledBack=%v -> ROLLED_BACK", failReason, rolledBack),
+			Logs: scrub(deps, fmt.Sprintf("action.e2e_verify FAILED (%s); rolledBack=%v -> ROLLED_BACK", failReason, rolledBack)),
 		}, nil
 	}
 
@@ -904,22 +1090,51 @@ func (actionNotifyExportBlock) Execute(ctx context.Context, ec ExecContext, deps
 	r2SecretRef := strings.TrimSpace(strParam(interp, "r2SecretRef", ""))
 	msg := strParam(interp, "message", fmt.Sprintf("Workflow %s completed on %s", ec.WorkflowName, ec.Host.Name))
 
-	// Build subscription artifact honoring singbox-shunt-webshare Desktop vs Mobile rule
-	ruleSets := make([]string, 0, 12)
-	for i := 1; i <= 12; i++ {
-		ruleSets = append(ruleSets, fmt.Sprintf("ruleset-%02d", i))
+	// Build real subscription & audit artifact from actual upstream deploy/audit/probe outputs
+	// while enforcing singbox-shunt-webshare Desktop vs Mobile constraints (mobile <= 10 rule-sets, no process matching).
+	ruleSets := []string{"geosite-cn", "geoip-cn", "geosite-openai", "geosite-anthropic", "geosite-google", "geosite-netflix", "geosite-youtube", "geosite-disney", "geosite-geolocation-!cn", "geosite-private"}
+	if clientType != "mobile" {
+		ruleSets = append(ruleSets, "geosite-category-ads-all", "geosite-github")
+	}
+	upstreamSummary := map[string]any{}
+	for _, key := range []string{"画像", "延迟", "欺诈", "解锁", "路由", "测速"} {
+		if m, ok := ec.Vars[key]; ok {
+			upstreamSummary[key] = m
+		}
+	}
+	if len(ec.UpstreamOutputs) > 0 {
+		stepsOut := make(map[string]any, len(ec.UpstreamOutputs))
+		for nodeID, outMap := range ec.UpstreamOutputs {
+			stepsOut[nodeID] = outMap
+		}
+		upstreamSummary["steps"] = stepsOut
+	}
+	if deps.Vault() != nil {
+		if scrubbed, ok := deps.Vault().ScrubAny(upstreamSummary).(map[string]any); ok {
+			upstreamSummary = scrubbed
+		}
 	}
 	artifact := map[string]any{
+		"workflowId":        ec.WorkflowID,
+		"workflowName":      ec.WorkflowName,
+		"hostId":            ec.Host.ID,
 		"host":              ec.Host.Name,
+		"hostAddress":       ec.Host.Host,
+		"hostPort":          ec.Host.Port,
+		"networkMode":       ec.Host.NetworkMode,
 		"client":            clientType,
+		"generatedAt":       time.Now().UTC().Format(time.RFC3339),
+		"message":           scrub(deps, msg),
 		"find-process-mode": "strict",
-		"process_name":      []string{"chrome.exe"},
 		"rule_set":          ruleSets,
+		"upstream":          upstreamSummary,
 	}
 	if clientType == "mobile" {
 		delete(artifact, "find-process-mode")
 		delete(artifact, "process_name")
-		artifact["rule_set"] = ruleSets[:10] // <= 10 rule-sets for mobile
+		if len(ruleSets) > 10 {
+			artifact["rule_set"] = ruleSets[:10]
+		}
 	}
 	artBytes, _ := json.MarshalIndent(artifact, "", "  ")
 	sum := sha256.Sum256(artBytes)
@@ -943,6 +1158,14 @@ func (actionNotifyExportBlock) Execute(ctx context.Context, ec ExecContext, deps
 				Status:    "error",
 				OutPort:   "error",
 				Error:     "cloudflare_r2 requires r2Endpoint and r2SecretRef",
+				ZeroWrite: true,
+			}, nil
+		}
+		if !vault.HasScopePrefix(r2SecretRef, vault.ScopeGeneric, vault.ScopeSecret, vault.ScopeAPI, vault.ScopeConnector, vault.ScopeScripts) {
+			return StepOutput{
+				Status:    "error",
+				OutPort:   "error",
+				Error:     fmt.Sprintf("r2SecretRef %q has disallowed vault scope (ssh/providers/ephemeral forbidden)", r2SecretRef),
 				ZeroWrite: true,
 			}, nil
 		}
@@ -1006,7 +1229,7 @@ func (actionNotifyExportBlock) Execute(ctx context.Context, ec ExecContext, deps
 				ZeroWrite: true,
 			}, nil
 		}
-		resp, err := deps.HTTPClient().Do(req)
+		resp, err := doSafeWorkflowHTTP(deps, req, []string{"Authorization", "X-Amz-Date", "X-Amz-Content-Sha256"})
 		if err != nil {
 			return StepOutput{
 				Status:    "error",
@@ -1040,9 +1263,9 @@ func (actionNotifyExportBlock) Execute(ctx context.Context, ec ExecContext, deps
 	if publishURL != "" && deps.HTTPClient() != nil {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, publishURL, nil)
 		if err != nil {
-			return StepOutput{Status: "error", OutPort: "error", Error: err.Error(), ZeroWrite: zeroWrite}, nil
+			return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: zeroWrite}, nil
 		}
-		resp, err := deps.HTTPClient().Do(req)
+		resp, err := doSafeWorkflowHTTP(deps, req, nil)
 		if err != nil {
 			return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: zeroWrite}, nil
 		}

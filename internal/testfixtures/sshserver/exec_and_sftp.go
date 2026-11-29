@@ -156,9 +156,17 @@ func (s *Server) handleExec(rt *profileRuntime, cmd string, ch gossh.Channel, ca
 	}
 
 	// 7. Alpine / LXC environment capability checks (read-only)
-	if strings.Contains(low, "command -v ") {
+	if strings.Contains(low, "/etc/alpine-release") || strings.Contains(low, "command -v ") {
 		rt.recordAudit("exec:command_v", trimmed, false)
-		isAlpineOrLXC := rt.profile.Virt == "lxc" || strings.Contains(strings.ToLower(rt.profile.OS), "alpine")
+		isAlpine := strings.Contains(strings.ToLower(rt.profile.OS), "alpine")
+		isAlpineOrLXC := rt.profile.Virt == "lxc" || isAlpine
+		if strings.Contains(low, "/etc/alpine-release") || strings.Contains(low, "command -v apk") {
+			if isAlpine {
+				_, _ = io.WriteString(ch, "/sbin/apk\n")
+				return 0
+			}
+			return 1
+		}
 		if isAlpineOrLXC {
 			if strings.Contains(low, "command -v curl") || strings.Contains(low, "command -v systemctl") || strings.Contains(low, "command -v sudo") {
 				return 1

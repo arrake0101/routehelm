@@ -12,15 +12,18 @@ import (
 	"strings"
 )
 
-// Default embedded release public key (overridden in tests via ROUTEHELM_UPDATER_PUBKEY).
+// Default embedded release public key (overridable via -ldflags in release builds;
+// env override ROUTEHELM_UPDATER_PUBKEY is compiled out when building with -tags release).
 const defaultPubKeyHex = "6f6d4d2c9c53b5a7d2c1b0e4f8a9c6d3e1b2a4c5d6e7f8091a2b3c4d5e6f7081"
 
-// ResolvePublicKey reads ROUTEHELM_UPDATER_PUBKEY (hex or base64) dynamically,
-// falling back to the embedded release verification key.
+var ReleasePubKeyHex = defaultPubKeyHex
+
+// ResolvePublicKey returns the Ed25519 release verification key.
+// In non-release/test builds, ROUTEHELM_UPDATER_PUBKEY may override the embedded key.
 func ResolvePublicKey() (ed25519.PublicKey, error) {
-	raw := strings.TrimSpace(os.Getenv("ROUTEHELM_UPDATER_PUBKEY"))
+	raw := overridePubKeyEnv()
 	if raw == "" {
-		raw = defaultPubKeyHex
+		raw = strings.TrimSpace(ReleasePubKeyHex)
 	}
 	if key, err := decodeKeyOrSig(raw, ed25519.PublicKeySize); err == nil {
 		return ed25519.PublicKey(key), nil

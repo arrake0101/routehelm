@@ -32,10 +32,6 @@ export interface UISettings {
   logBarExpanded: boolean;
 }
 
-export interface ExportSettings {
-  refundTicketLocale?: string;
-}
-
 export interface AgentCapabilities {
   uiNav: boolean;
   settingsPatch: boolean;
@@ -112,7 +108,6 @@ export interface Settings {
   appearance: AppearanceSettings;
   terminal: TerminalSettings;
   ui: UISettings;
-  export?: ExportSettings;
   agent: AgentSettings;
   workflow: WorkflowSettings;
   updater: UpdaterSettings;
@@ -280,9 +275,7 @@ export function classifyPath(path: string): RiskTier {
     p.startsWith('terminal.') ||
     p === 'ui' ||
     p.startsWith('ui.') ||
-    p === 'agent.replyLanguage' ||
-    p === 'export' ||
-    p.startsWith('export.')
+    p === 'agent.replyLanguage'
   ) {
     return 'low';
   }
@@ -298,7 +291,6 @@ const TOP_LEVEL_KEYS = new Set([
   'appearance',
   'terminal',
   'ui',
-  'export',
   'agent',
   'workflow',
   'updater',

@@ -54,7 +54,7 @@ export interface AgentDrawerProps {
   onClose: () => void;
   onOpenAgentSettings: () => void;
   onJumpToHost?: (hostId: string) => boolean | void;
-  onJumpToWorkflow?: (workflowId: string, nodeId?: string) => boolean | void;
+  onJumpToWorkflow?: (workflowId: string, nodeId?: string) => boolean | void | Promise<boolean | void>;
   onUnreadCronChange?: (count: number) => void;
   onSettingsHitlRequired?: (card: HITLApprovalCard) => void;
 }
@@ -101,6 +101,9 @@ export function AgentDrawer({
   const [selectedModelId, setSelectedModelId] = useState(initialModel);
   const [hasManualModelOverride, setHasManualModelOverride] = useState(false);
   const [streamingRunId, setStreamingRunId] = useState<string>('');
+  const [sending, setSending] = useState(false);
+  const [compacting, setCompacting] = useState(false);
+  const [busyHistorySessionId, setBusyHistorySessionId] = useState('');
   const [streamError, setStreamError] = useState<string>('');
   const [exportBanner, setExportBanner] = useState<string>('');
   const [unreadCron, setUnreadCron] = useState(0);
@@ -120,6 +123,9 @@ export function AgentDrawer({
   const titleInputRef = useRef<HTMLInputElement>(null);
   const streamingRunIdRef = useRef(streamingRunId);
   streamingRunIdRef.current = streamingRunId;
+  const sendingRef = useRef(false);
+  const forkingRef = useRef(false);
+  const compactingRef = useRef(false);
   const pendingNewChatSendRef = useRef(false);
   const sendEpochRef = useRef(0);
   const finishedRunsRef = useRef<Set<string>>(new Set());
@@ -551,8 +557,11 @@ export function AgentDrawer({
     overridePrompt?: string,
     opts?: { skipUserBubble?: boolean; retryFromMessageId?: string; contextRefsOverride?: AgentContextRef[] },
   ) => {
+    if (sendingRef.current) return;
     const text = (overridePrompt ?? draft).trim();
     if (!text) return;
+    sendingRef.current = true;
+    setSending(true);
     setStreamError('');
     setPendingSeedCard('');
     if (!overridePrompt) setDraft('');
@@ -601,8 +610,8 @@ export function AgentDrawer({
         prompt: text,
         contextRefs: effectiveRefs,
         hostIds,
-        providerId: selectedProviderId,
-        modelId: selectedModelId,
+        providerId: hasManualModelOverride ? selectedProviderId : undefined,
+        modelId: hasManualModelOverride ? selectedModelId : undefined,
         retryFromMessageId: opts?.retryFromMessageId,
       });
       if (epoch !== sendEpochRef.current) {
@@ -647,6 +656,9 @@ export function AgentDrawer({
       streamingRunIdRef.current = '';
       setStreamingRunId('');
       setStreamError(e instanceof Error ? e.message : String(e));
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
     }
   };
 
@@ -686,7 +698,8 @@ export function AgentDrawer({
   };
 
   const handleFork = async (messageId: string) => {
-    if (!activeSessionId) return;
+    if (!activeSessionId || forkingRef.current) return;
+    forkingRef.current = true;
     try {
       const forked = await AgentApi.forkSession(activeSessionId, messageId);
       activeSessionIdRef.current = forked.session.id;
@@ -695,17 +708,25 @@ export function AgentDrawer({
       await refreshSessions();
     } catch (e) {
       setStreamError(e instanceof Error ? e.message : String(e));
+    } finally {
+      forkingRef.current = false;
     }
   };
 
   const handleCompactActive = () => {
-    if (!activeSessionId) return;
+    if (!activeSessionId || compactingRef.current) return;
+    compactingRef.current = true;
+    setCompacting(true);
     void AgentApi.compactSession(activeSessionId)
       .then((detail) => {
         setMessages(detail.messages);
         void refreshSessions();
       })
-      .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)));
+      .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)))
+      .finally(() => {
+        compactingRef.current = false;
+        setCompacting(false);
+      });
   };
 
   const handleProposeHighRiskSettingsPatch = async (
@@ -972,11 +993,14 @@ export function AgentDrawer({
       {view === 'history' ? (
         <AgentHistoryView
           sessions={sessions}
+          hosts={hosts}
           activeSessionId={activeSessionId}
           unreadCronCount={unreadCron}
           categoryFilter={historyCategory}
           searchQuery={historyQuery}
           showArchived={historyShowArchived}
+          compacting={compacting}
+          busySessionId={busyHistorySessionId}
           locale={locale}
           onSelectSession={(sid) => {
             void loadSession(sid);
@@ -987,21 +1011,32 @@ export function AgentDrawer({
           onShowArchivedChange={setHistoryShowArchived}
           onCompactActive={handleCompactActive}
           onPinToggle={(s) => {
+            if (busyHistorySessionId) return;
+            setBusyHistorySessionId(s.id);
             void AgentApi.updateSession({ sessionId: s.id, pinned: !s.pinned })
               .then(() => refreshSessions())
-              .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)));
+              .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)))
+              .finally(() => setBusyHistorySessionId(''));
           }}
           onRename={(sid, title) => {
+            if (busyHistorySessionId) return;
+            setBusyHistorySessionId(sid);
             void AgentApi.renameSession(sid, title)
               .then(() => refreshSessions())
-              .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)));
+              .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)))
+              .finally(() => setBusyHistorySessionId(''));
           }}
           onArchiveToggle={(s) => {
+            if (busyHistorySessionId) return;
+            setBusyHistorySessionId(s.id);
             void AgentApi.updateSession({ sessionId: s.id, archived: !s.archived })
               .then(() => refreshSessions())
-              .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)));
+              .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)))
+              .finally(() => setBusyHistorySessionId(''));
           }}
           onDelete={(sid) => {
+            if (busyHistorySessionId) return;
+            setBusyHistorySessionId(sid);
             if (sid === activeSessionIdRef.current) {
               sendEpochRef.current += 1;
               pendingNewChatSendRef.current = false;
@@ -1017,9 +1052,12 @@ export function AgentDrawer({
                 }
                 void refreshSessions();
               })
-              .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)));
+              .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)))
+              .finally(() => setBusyHistorySessionId(''));
           }}
           onExport={async (sid, fmt) => {
+            if (busyHistorySessionId) return;
+            setBusyHistorySessionId(sid);
             try {
               const res = await AgentApi.exportSession(sid, fmt);
               if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -1034,11 +1072,13 @@ export function AgentDrawer({
               setTimeout(() => setExportBanner(''), 3000);
             } catch (e) {
               setStreamError(e instanceof Error ? e.message : String(e));
+            } finally {
+              setBusyHistorySessionId('');
             }
           }}
-          onJumpBack={(s) => {
+          onJumpBack={async (s) => {
             if (s.workflowId && onJumpToWorkflow) {
-              const ok = onJumpToWorkflow(s.workflowId, s.workflowNodeId);
+              const ok = await onJumpToWorkflow(s.workflowId, s.workflowNodeId);
               if (ok === false) return t('core.agent.history.orphanWarn');
               return;
             }
@@ -1109,6 +1149,7 @@ export function AgentDrawer({
                 );
               } catch (e) {
                 setStreamError(e instanceof Error ? e.message : String(e));
+                throw e;
               }
             }}
             onRejectHitl={async (aid) => {
@@ -1126,6 +1167,7 @@ export function AgentDrawer({
                 );
               } catch (e) {
                 setStreamError(e instanceof Error ? e.message : String(e));
+                throw e;
               }
             }}
             onRetryHost={async (aid, hid) => {
@@ -1143,6 +1185,7 @@ export function AgentDrawer({
                 );
               } catch (e) {
                 setStreamError(e instanceof Error ? e.message : String(e));
+                throw e;
               }
             }}
           />
@@ -1160,6 +1203,7 @@ export function AgentDrawer({
             selectedProviderId={selectedProviderId}
             selectedModelId={selectedModelId}
             streaming={Boolean(streamingRunId)}
+            sending={sending}
             focusTick={composerFocusTick}
             onDraftChange={setDraft}
             onAddContextRef={(ref) =>

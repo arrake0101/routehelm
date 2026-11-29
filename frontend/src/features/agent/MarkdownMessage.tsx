@@ -1,6 +1,6 @@
 import { CheckIcon, CopyIcon } from 'lucide-react';
 import type * as React from 'react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui';
 import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
 
@@ -217,7 +217,7 @@ function CopyableFenceBlock({
 
   return (
     <div
-      className="overflow-hidden rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-terminal)] text-[var(--rh-term-fg)]"
+      className="min-w-0 max-w-full overflow-hidden rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-terminal)] text-[var(--rh-term-fg)]"
       data-testid="agent-md-code-block"
     >
       <div className="flex items-center justify-between border-b border-white/10 bg-white/[0.04] px-2.5 py-1">
@@ -253,12 +253,99 @@ function CopyableFenceBlock({
   );
 }
 
+function ScrollableMarkdownTable({
+  headers,
+  rows,
+  locale,
+}: {
+  headers: string[];
+  rows: string[][];
+  locale: string;
+}): React.ReactElement {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+
+  const updateScrollCue = () => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    setCanScrollLeft(el.scrollLeft > 2);
+    setCanScrollRight(maxScroll > 2 && el.scrollLeft < maxScroll - 2);
+  };
+
+  useEffect(() => {
+    updateScrollCue();
+    const el = wrapRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => updateScrollCue());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [headers, rows]);
+
+  return (
+    <div
+      className="relative min-w-0 max-w-full overflow-hidden rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]"
+      data-testid="agent-md-table-container"
+    >
+      <div
+        ref={wrapRef}
+        onScroll={updateScrollCue}
+        className="min-w-0 max-w-full overflow-x-auto [scrollbar-width:thin]"
+      >
+        <table className="w-full border-collapse text-left text-[11.5px]">
+          <thead>
+            <tr className="border-b border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]">
+              {headers.map((h, hi) => (
+                <th key={hi} className="whitespace-nowrap px-2 py-1 font-medium text-[var(--rh-text-secondary)]">
+                  {renderInline(h)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r, ri) => (
+              <tr key={ri} className="border-t border-[var(--rh-border-subtle)]">
+                {r.map((c, ci) => (
+                  <td key={ci} className="px-2 py-1 text-[var(--rh-text-primary)]">
+                    {renderInline(c)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {canScrollLeft && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 left-0 w-4 bg-gradient-to-r from-[var(--rh-bg-surface)] to-transparent"
+        />
+      )}
+      {canScrollRight && (
+        <>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-[var(--rh-bg-surface)] to-transparent"
+          />
+          <div
+            data-testid="agent-md-table-scroll-hint"
+            className="border-t border-[var(--rh-border-subtle)]/70 bg-[var(--rh-bg-subtle)]/80 px-2 py-0.5 text-right text-[10px] text-[var(--rh-text-muted)]"
+          >
+            {translate(locale, 'core.agent.markdown.scrollTableHint')}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function MarkdownMessage({ text, locale }: MarkdownMessageProps): React.ReactElement {
   const blocks = parseMarkdownBlocks(text);
 
   return (
     <div
-      className="flex flex-col gap-2 text-[12.5px] leading-[1.6] text-[var(--rh-text-primary)] break-words"
+      className="flex min-w-0 max-w-full flex-col gap-2 break-words text-[12.5px] leading-[1.6] text-[var(--rh-text-primary)] [overflow-wrap:anywhere]"
       style={{ fontFamily: 'var(--rh-font-sans)' }}
       data-testid="agent-markdown-body"
     >
@@ -322,33 +409,12 @@ export function MarkdownMessage({ text, locale }: MarkdownMessageProps): React.R
             );
           case 'table':
             return (
-              <div
+              <ScrollableMarkdownTable
                 key={idx}
-                className="overflow-x-auto rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]"
-              >
-                <table className="w-full border-collapse text-left text-[11.5px]">
-                  <thead>
-                    <tr className="border-b border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]">
-                      {block.headers.map((h, hi) => (
-                        <th key={hi} className="px-2 py-1 font-medium text-[var(--rh-text-secondary)]">
-                          {renderInline(h)}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {block.rows.map((r, ri) => (
-                      <tr key={ri} className="border-t border-[var(--rh-border-subtle)]">
-                        {r.map((c, ci) => (
-                          <td key={ci} className="px-2 py-1 text-[var(--rh-text-primary)]">
-                            {renderInline(c)}
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                headers={block.headers}
+                rows={block.rows}
+                locale={locale}
+              />
             );
           default:
             return (

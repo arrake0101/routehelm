@@ -233,7 +233,8 @@ export function ModelPickerPopover({
           <Button
             size="xs"
             variant="ghost"
-            className={`h-6 max-w-[144px] rounded-full px-2 text-[11px] font-medium ${
+            title={activeLabel}
+            className={`h-6 min-w-0 max-w-[122px] shrink rounded-full px-2 text-[11px] font-medium ${
               showWarningState
                 ? 'bg-[var(--rh-warning-soft)] text-[var(--rh-warning)] hover:bg-[var(--rh-warning-soft)]'
                 : 'bg-[var(--rh-bg-subtle)] text-[var(--rh-text-primary)] hover:bg-[var(--rh-bg-muted)]'
@@ -288,6 +289,15 @@ export function ModelPickerPopover({
                     {t('core.agent.model.groupCatalog')}
                   </div>
                   {catalogRows.map(renderRow)}
+                </div>
+              )}
+
+              {readyRows.length === 0 && catalogRows.length === 0 && (
+                <div
+                  className="rounded-[var(--rh-radius-sm)] border border-dashed border-[var(--rh-border-subtle)] px-3 py-4 text-center text-[11.5px] text-[var(--rh-text-muted)]"
+                  data-testid="agent-model-empty-search"
+                >
+                  {t('core.agent.model.noResults')}
                 </div>
               )}
             </div>

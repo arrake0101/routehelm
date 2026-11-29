@@ -9,10 +9,16 @@ describe('VaultTab Lifecycle & Reference Guard', () => {
     fireEvent.click(screen.getByTestId('settings-nav-vault'));
     await screen.findByTestId('vault-tab');
 
-    // Referenced credential (refCount=1) cannot be deleted
+    // Referenced credential (refCount=1) prompts ConfirmDialog and cannot be deleted
     fireEvent.click(screen.getByTestId('vault-delete-vault://ssh/demo_jp01'));
-    const errAlert = await screen.findByTestId('vault-error-alert');
+    await screen.findByTestId('vault-delete-confirm');
+    fireEvent.click(screen.getByTestId('vault-delete-confirm-confirm'));
+    const errAlert = await screen.findByTestId('vault-delete-confirm-error');
     expect(errAlert.textContent).toContain('active references');
+    fireEvent.click(screen.getByTestId('vault-delete-confirm-cancel'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('vault-delete-confirm')).not.toBeInTheDocument();
+    });
 
     // Store new credential -> secret text never appears in DOM
     const secretVal = 'SuperSecretTestVaultPW_999!';

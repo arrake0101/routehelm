@@ -569,7 +569,12 @@ func TestNarwhalCloudEndToEndConnectorWorkflowZeroTrust(t *testing.T) {
 		t.Fatalf("step3 checks failed: me=%v eph=%q pf22=%v exfil=%v redir=%v", sawMeOK, ephemeralPassRef, sawPF22, sawExfilBlocked, sawRedirBlocked)
 	}
 
-	// --- Step 4: vps_create_host promotes vault://ephemeral/... -> permanent vault://ssh/... ---
+	// --- Step 4a: Cross-session ephemeral promotion MUST be blocked ---
+	if _, err := v.PromoteEphemeralToSSHForSession(ctx, "sess_other_attacker", ephemeralPassRef, "Stolen", "root"); err == nil {
+		t.Fatalf("expected cross-session ephemeral promotion to be blocked")
+	}
+
+	// --- Step 4b: Same-session vps_create_host promotes vault://ephemeral/... -> permanent vault://ssh/... ---
 	createArgs, _ := json.Marshal(map[string]any{
 		"name":        "Narwhal-HK-NAT-01",
 		"host":        "45.207.153.189",
@@ -600,7 +605,10 @@ func TestNarwhalCloudEndToEndConnectorWorkflowZeroTrust(t *testing.T) {
 			Script:             []agenthttp.ScriptStep{{Kind: "text", Text: "Promoted ephemeral secret and created Narwhal-HK-NAT-01."}},
 		},
 	})
-	ack4, err := mgr.SendMessage(ctx, agent.SendMessageInput{Prompt: "step4-promote-host Add Narwhal-HK-NAT-01"})
+	ack4, err := mgr.SendMessage(ctx, agent.SendMessageInput{
+		SessionID: ack3.SessionID,
+		Prompt:    "step4-promote-host Add Narwhal-HK-NAT-01",
+	})
 	if err != nil {
 		t.Fatalf("SendMessage step4: %v", err)
 	}

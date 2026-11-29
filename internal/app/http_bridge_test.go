@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -31,6 +32,60 @@ import (
 	"routehelm/internal/workflow"
 )
 
+var (
+	testServerTokensMu sync.RWMutex
+	testServerTokens   = make(map[string]string)
+)
+
+func newTestBridgeServer(t *testing.T, deps *Deps, assets fs.FS) (*httptest.Server, string) {
+	t.Helper()
+	h := NewHTTPHandler(deps, assets)
+	tok := BridgeTokenOf(h)
+	srv := httptest.NewServer(h)
+	testServerTokensMu.Lock()
+	testServerTokens[srv.URL] = tok
+	testServerTokensMu.Unlock()
+	t.Cleanup(func() {
+		srv.Close()
+		testServerTokensMu.Lock()
+		delete(testServerTokens, srv.URL)
+		testServerTokensMu.Unlock()
+	})
+	return srv, tok
+}
+
+func tokenForTestServer(baseURL string) string {
+	testServerTokensMu.RLock()
+	defer testServerTokensMu.RUnlock()
+	return testServerTokens[baseURL]
+}
+
+func newAuthTestHandler(deps *Deps, assets fs.FS) http.Handler {
+	h := NewHTTPHandler(deps, assets)
+	tok := BridgeTokenOf(h)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" && tok != "" {
+			r.Header.Set("Authorization", "Bearer "+tok)
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+func doAuthPost(client *http.Client, baseURL, path string, body []byte) (*http.Response, error) {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	req, err := http.NewRequest(http.MethodPost, baseURL+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if tok := tokenForTestServer(baseURL); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	return client.Do(req)
+}
+
 func TestHTTPBridgeEndToEndFlow(t *testing.T) {
 	paths, err := config.ResolveHomePathsAt(t.TempDir())
 	if err != nil {
@@ -42,8 +97,7 @@ func TestHTTPBridgeEndToEndFlow(t *testing.T) {
 	}
 	defer deps.Close()
 
-	srv := httptest.NewServer(NewHTTPHandler(deps, nil))
-	defer srv.Close()
+	srv, _ := newTestBridgeServer(t, deps, nil)
 
 	// 1. Health check & /wails/custom.js 200
 	resp, err := http.Get(srv.URL + "/api/health")
@@ -146,35 +200,35 @@ func TestHTTPBridgeEndToEndFlow(t *testing.T) {
 		t.Fatalf("theme slice leaked sensitive data: %s", string(sliceBytes))
 	}
 
-	// 7. Verify index.html injection in headless asset serving
+	// 7. Verify index.html injection in headless asset serving (both API base & bridge token meta)
 	mockFS := fstest.MapFS{
 		"frontend/dist/index.html": &fstest.MapFile{
 			Data: []byte("<html><head><title>Test</title></head><body></body></html>"),
 		},
 	}
-	assetSrv := httptest.NewServer(NewHTTPHandler(deps, mockFS))
-	defer assetSrv.Close()
+	assetSrv, assetTok := newTestBridgeServer(t, deps, mockFS)
 	idxResp, err := http.Get(assetSrv.URL + "/")
 	if err != nil || idxResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET / failed: %v %+v", err, idxResp)
 	}
 	idxBytes, _ := io.ReadAll(idxResp.Body)
 	_ = idxResp.Body.Close()
-	if !strings.Contains(string(idxBytes), "__ROUTEHELM_HTTP_API__") {
-		t.Fatalf("expected headless bridge script injection in index.html, got: %s", string(idxBytes))
+	if !strings.Contains(string(idxBytes), "__ROUTEHELM_HTTP_API__") || !strings.Contains(string(idxBytes), `<meta name="rh-bridge-token" content="`+assetTok+`"`) {
+		t.Fatalf("expected headless bridge script + rh-bridge-token meta injection in index.html, got: %s", string(idxBytes))
 	}
 }
 
 func callRPC(t *testing.T, baseURL, method string, body any, wantStatus int) map[string]any {
 	t.Helper()
 	b, _ := json.Marshal(body)
-	resp, err := http.Post(baseURL+"/api/rpc/"+method, "application/json", bytes.NewReader(b))
+	resp, err := doAuthPost(http.DefaultClient, baseURL, "/api/rpc/"+method, b)
 	if err != nil {
 		t.Fatalf("POST %s: %v", method, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != wantStatus {
-		t.Fatalf("POST %s status=%d, want %d", method, resp.StatusCode, wantStatus)
+		raw, _ := io.ReadAll(resp.Body)
+		t.Fatalf("POST %s status=%d, want %d (body=%s)", method, resp.StatusCode, wantStatus, string(raw))
 	}
 	var out map[string]any
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
@@ -197,8 +251,7 @@ func TestHTTPBridgeSSEDisconnectChurnRace(t *testing.T) {
 		}
 		defer deps.Close()
 
-		srv := httptest.NewServer(NewHTTPHandler(deps, nil))
-		defer srv.Close()
+		srv, tok := newTestBridgeServer(t, deps, nil)
 
 		stopCtx, stopCancel := context.WithCancel(context.Background())
 		defer stopCancel()
@@ -234,6 +287,7 @@ func TestHTTPBridgeSSEDisconnectChurnRace(t *testing.T) {
 						cancel()
 						continue
 					}
+					req.Header.Set("Authorization", "Bearer "+tok)
 					resp, err := client.Do(req)
 					if err == nil && resp != nil {
 						buf := make([]byte, 64)
@@ -278,7 +332,7 @@ func TestHTTPBridgeSSEDisconnectChurnRace(t *testing.T) {
 						"source":   fmt.Sprintf("churn.worker.%d", workerID),
 						"message":  fmt.Sprintf("sse disconnect churn event %d", i),
 					})
-					resp, err := client.Post(srv.URL+"/api/rpc/LogService.PublishClientAudit", "application/json", bytes.NewReader(body))
+					resp, err := doAuthPost(client, srv.URL, "/api/rpc/LogService.PublishClientAudit", body)
 					if err != nil {
 						recordErr(fmt.Sprintf("PublishClientAudit w=%d i=%d err=%v", workerID, i, err))
 						return
@@ -371,8 +425,7 @@ func TestHTTPBridgeSSEDisconnectChurnRace(t *testing.T) {
 			}
 		}
 
-		srv := httptest.NewServer(NewHTTPHandler(deps, nil))
-		defer srv.Close()
+		srv, tok := newTestBridgeServer(t, deps, nil)
 
 		cloneRes := callRPC(t, srv.URL, "WorkflowService.CloneTemplate", map[string]any{
 			"templateId":    "tpl-02-direct-proxy",
@@ -429,6 +482,7 @@ func TestHTTPBridgeSSEDisconnectChurnRace(t *testing.T) {
 						cancel()
 						return
 					}
+					req.Header.Set("Authorization", "Bearer "+tok)
 					resp, err := sseClient.Do(req)
 					if err == nil && resp != nil {
 						buf := make([]byte, 128)
@@ -484,8 +538,7 @@ func TestHTTPBridgeConcurrentThemeAndLocaleOrdering(t *testing.T) {
 	}
 	defer deps.Close()
 
-	srv := httptest.NewServer(NewHTTPHandler(deps, nil))
-	defer srv.Close()
+	srv, tok := newTestBridgeServer(t, deps, nil)
 
 	sseCtx, sseCancel := context.WithCancel(context.Background())
 	defer sseCancel()
@@ -493,6 +546,7 @@ func TestHTTPBridgeConcurrentThemeAndLocaleOrdering(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRequest SSE: %v", err)
 	}
+	sseReq.Header.Set("Authorization", "Bearer "+tok)
 	sseResp, err := http.DefaultClient.Do(sseReq)
 	if err != nil {
 		t.Fatalf("GET /api/events: %v", err)
@@ -550,7 +604,7 @@ func TestHTTPBridgeConcurrentThemeAndLocaleOrdering(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := 0; i < 8; i++ {
-			resp, rerr := http.Post(srv.URL+"/api/rpc/ShellService.ToggleThemeMode", "application/json", bytes.NewReader([]byte(`{}`)))
+			resp, rerr := doAuthPost(http.DefaultClient, srv.URL, "/api/rpc/ShellService.ToggleThemeMode", []byte(`{}`))
 			if rerr != nil {
 				errCh <- rerr
 				return
@@ -574,7 +628,7 @@ func TestHTTPBridgeConcurrentThemeAndLocaleOrdering(t *testing.T) {
 				loc = "zh-CN"
 			}
 			b, _ := json.Marshal(map[string]string{"locale": loc})
-			resp, rerr := http.Post(srv.URL+"/api/rpc/I18nService.SetUILocale", "application/json", bytes.NewReader(b))
+			resp, rerr := doAuthPost(http.DefaultClient, srv.URL, "/api/rpc/I18nService.SetUILocale", b)
 			if rerr != nil {
 				errCh <- rerr
 				return
@@ -661,8 +715,7 @@ func TestHTTPBridgeSSHResizeAndDropErrors(t *testing.T) {
 		CredRef:  pwMeta.Ref,
 	})
 
-	srv := httptest.NewServer(NewHTTPHandler(deps, nil))
-	defer srv.Close()
+	srv, tok := newTestBridgeServer(t, deps, nil)
 
 	// 1. Unknown sessionId -> 404 (not 500)
 	_ = callRPC(t, srv.URL, "SSHService.ResizePTY", map[string]any{
@@ -688,7 +741,7 @@ func TestHTTPBridgeSSHResizeAndDropErrors(t *testing.T) {
 		snap := openRes["result"].(map[string]any)
 		sessionID := snap["sessionId"].(string)
 
-		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/ws/ssh/" + sessionID + "?scrollback=1"
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/ws/ssh/" + sessionID + "?scrollback=1&token=" + tok
 		wsCtx, wsCancel := context.WithTimeout(ctx, 5*time.Second)
 		wsConn, _, werr := websocket.Dial(wsCtx, wsURL, nil)
 		if werr != nil {
@@ -727,7 +780,7 @@ func TestHTTPBridgeSSHResizeAndDropErrors(t *testing.T) {
 						payload = map[string]any{"sessionId": sessionID, "data": "echo hi\n"}
 					}
 					b, _ := json.Marshal(payload)
-					resp, perr := http.Post(srv.URL+"/api/rpc/"+method, "application/json", bytes.NewReader(b))
+					resp, perr := doAuthPost(http.DefaultClient, srv.URL, "/api/rpc/"+method, b)
 					if perr != nil {
 						continue
 					}
@@ -804,8 +857,7 @@ func TestHTTPBridgeSFTPDropActiveConnectionsNo500AndRecovers(t *testing.T) {
 		t.Fatalf("seed UploadBytes: %v", err)
 	}
 
-	srv := httptest.NewServer(NewHTTPHandler(deps, nil))
-	defer srv.Close()
+	srv, tok := newTestBridgeServer(t, deps, nil)
 
 	client := &http.Client{Timeout: 10 * time.Second}
 	uploadPayload := bytes.Repeat([]byte("U"), 1024*1024)
@@ -827,6 +879,7 @@ func TestHTTPBridgeSFTPDropActiveConnectionsNo500AndRecovers(t *testing.T) {
 				switch gid {
 				case 0:
 					req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/sftp/upload?hostId=jp-tokyo-01&path=/tmp/drop-http-up-0.bin", bytes.NewReader(uploadPayload))
+					req.Header.Set("Authorization", "Bearer "+tok)
 					resp, perr := client.Do(req)
 					if perr == nil {
 						body, _ := io.ReadAll(resp.Body)
@@ -836,7 +889,7 @@ func TestHTTPBridgeSFTPDropActiveConnectionsNo500AndRecovers(t *testing.T) {
 						}
 					}
 				case 1:
-					resp, gerr := client.Get(srv.URL + "/api/sftp/download?hostId=jp-tokyo-01&path=/tmp/drop-seed-ro.bin")
+					resp, gerr := client.Get(srv.URL + "/api/sftp/download?hostId=jp-tokyo-01&path=/tmp/drop-seed-ro.bin&token=" + tok)
 					if gerr == nil {
 						body, _ := io.ReadAll(resp.Body)
 						_ = resp.Body.Close()
@@ -846,7 +899,7 @@ func TestHTTPBridgeSFTPDropActiveConnectionsNo500AndRecovers(t *testing.T) {
 					}
 				case 2:
 					b, _ := json.Marshal(map[string]any{"hostId": "jp-tokyo-01", "remoteDir": "/tmp"})
-					resp, perr := client.Post(srv.URL+"/api/rpc/SFTPService.ListDir", "application/json", bytes.NewReader(b))
+					resp, perr := doAuthPost(client, srv.URL, "/api/rpc/SFTPService.ListDir", b)
 					if perr == nil {
 						body, _ := io.ReadAll(resp.Body)
 						_ = resp.Body.Close()
@@ -856,7 +909,7 @@ func TestHTTPBridgeSFTPDropActiveConnectionsNo500AndRecovers(t *testing.T) {
 					}
 				case 3:
 					b, _ := json.Marshal(map[string]any{"hostId": "jp-tokyo-01", "remotePath": fmt.Sprintf("/tmp/drop-save-%d.txt", round), "content": "hello", "createBackup": false})
-					resp, perr := client.Post(srv.URL+"/api/rpc/SFTPService.SaveTextFile", "application/json", bytes.NewReader(b))
+					resp, perr := doAuthPost(client, srv.URL, "/api/rpc/SFTPService.SaveTextFile", b)
 					if perr == nil {
 						body, _ := io.ReadAll(resp.Body)
 						_ = resp.Body.Close()
@@ -866,7 +919,7 @@ func TestHTTPBridgeSFTPDropActiveConnectionsNo500AndRecovers(t *testing.T) {
 					}
 				case 4:
 					b, _ := json.Marshal(map[string]any{"hostId": "jp-tokyo-01", "remotePath": fmt.Sprintf("/tmp/drop-b64-%d.bin", round), "base64Data": b64Payload})
-					resp, perr := client.Post(srv.URL+"/api/rpc/SFTPService.UploadBase64", "application/json", bytes.NewReader(b))
+					resp, perr := doAuthPost(client, srv.URL, "/api/rpc/SFTPService.UploadBase64", b)
 					if perr == nil {
 						body, _ := io.ReadAll(resp.Body)
 						_ = resp.Body.Close()
@@ -876,7 +929,7 @@ func TestHTTPBridgeSFTPDropActiveConnectionsNo500AndRecovers(t *testing.T) {
 					}
 				case 5:
 					b, _ := json.Marshal(map[string]any{"hostId": "jp-tokyo-01", "remotePath": "/tmp/drop-seed-ro.bin"})
-					resp, perr := client.Post(srv.URL+"/api/rpc/SFTPService.DownloadBase64", "application/json", bytes.NewReader(b))
+					resp, perr := doAuthPost(client, srv.URL, "/api/rpc/SFTPService.DownloadBase64", b)
 					if perr == nil {
 						body, _ := io.ReadAll(resp.Body)
 						_ = resp.Body.Close()
@@ -904,7 +957,7 @@ func TestHTTPBridgeSFTPDropActiveConnectionsNo500AndRecovers(t *testing.T) {
 
 	// Verify immediate clean recovery (200 OK)
 	_ = callRPC(t, srv.URL, "SFTPService.ListDir", map[string]any{"hostId": "jp-tokyo-01", "remoteDir": "/tmp"}, http.StatusOK)
-	dlResp, err := client.Get(srv.URL + "/api/sftp/download?hostId=jp-tokyo-01&path=/tmp/drop-seed-ro.bin")
+	dlResp, err := client.Get(srv.URL + "/api/sftp/download?hostId=jp-tokyo-01&path=/tmp/drop-seed-ro.bin&token=" + tok)
 	if err != nil {
 		t.Fatalf("recovery /api/sftp/download: %v", err)
 	}
@@ -981,8 +1034,7 @@ func TestHTTPBridge_DomainErrorsMapTo4xx(t *testing.T) {
 	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
 	dropPort, _ := strconv.Atoi(portStr)
 
-	srv := httptest.NewServer(NewHTTPHandler(deps, nil))
-	defer srv.Close()
+	srv, _ := newTestBridgeServer(t, deps, nil)
 
 	_ = callRPC(t, srv.URL, "HostService.AddHost", AddHostInput{
 		ID:        "h-dup-1",

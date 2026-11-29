@@ -94,10 +94,15 @@ describe('S_SETTINGS_GENERAL Auto-Updater, HITL Policy & Anti-Kill Guard', () =>
       expect(s.updater.installOnQuit).toBe(true);
     });
 
-    // 5. Create & Rollback snapshot
+    // 5. Create & Rollback snapshot (with ConfirmDialog)
     fireEvent.click(screen.getByTestId('updater-create-snapshot-btn'));
     const rollbackBtn = await screen.findByText(/回滚快照|Rollback/);
     fireEvent.click(rollbackBtn);
+    await screen.findByTestId('snapshot-rollback-confirm');
+    fireEvent.click(screen.getByTestId('snapshot-rollback-confirm-confirm'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('snapshot-rollback-confirm')).not.toBeInTheDocument();
+    });
     assertZeroCjkInMono(container);
     await UpdaterApi.cancelDownload();
   });
@@ -203,7 +208,7 @@ describe('S_SETTINGS_GENERAL Auto-Updater, HITL Policy & Anti-Kill Guard', () =>
       expect(screen.queryByTestId('anti-kill-guard-modal')).not.toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Close window' }));
+    fireEvent.click(screen.getByRole('button', { name: /关闭窗口|Close window/i }));
     await screen.findByTestId('anti-kill-guard-modal');
   });
 
@@ -254,7 +259,7 @@ describe('S_SETTINGS_GENERAL Auto-Updater, HITL Policy & Anti-Kill Guard', () =>
     const canQuitSpy = vi.spyOn(ShellApi, 'canQuit').mockResolvedValue(busyGuard);
 
     render(<App initialRoute="hosts" />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Close window' }));
+    fireEvent.click(await screen.findByRole('button', { name: /关闭窗口|Close window/i }));
 
     const guardModal = await screen.findByTestId('anti-kill-guard-modal');
     expect(guardModal).toHaveAttribute('role', 'dialog');
@@ -272,7 +277,7 @@ describe('S_SETTINGS_GENERAL Auto-Updater, HITL Policy & Anti-Kill Guard', () =>
     });
 
     // Re-open close guard, choose wait_completion, then clear blockers -> auto-closes modal
-    fireEvent.click(screen.getByRole('button', { name: 'Close window' }));
+    fireEvent.click(screen.getByRole('button', { name: /关闭窗口|Close window/i }));
     await screen.findByTestId('anti-kill-guard-modal');
     fireEvent.click(screen.getByTestId('guard-wait-btn'));
     await screen.findByTestId('guard-waiting-alert');
@@ -328,7 +333,7 @@ describe('S_SETTINGS_GENERAL Auto-Updater, HITL Policy & Anti-Kill Guard', () =>
 
     const channelSelect = await screen.findByTestId('updater-channel-select');
     fireEvent.click(channelSelect);
-    const betaOption = await screen.findByRole('option', { name: 'beta' });
+    const betaOption = await screen.findByRole('option', { name: /测试版 \(beta\)|Beta/i });
     fireEvent.pointerDown(betaOption);
     fireEvent.mouseDown(betaOption);
     fireEvent.pointerUp(betaOption);

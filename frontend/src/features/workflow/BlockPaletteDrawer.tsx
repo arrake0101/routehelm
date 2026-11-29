@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { Badge, Button, Input, ScrollArea } from '@/components/ui';
 import { translate } from '@/lib/i18n';
 import type { BlockMeta, WorkflowCategory } from '@/lib/workflow-types';
+import { isZhLocale, sanitizeInternalIdentifiers } from './workflowLocalization';
 
 export interface BlockPaletteDrawerProps {
   locale: string;
@@ -26,21 +27,23 @@ export function BlockPaletteDrawer({
   onAddBlock,
 }: BlockPaletteDrawerProps): React.ReactElement {
   const t = (k: string) => translate(locale, k);
-  const isZh = locale.toLowerCase().startsWith('zh');
+  const isZh = isZhLocale(locale);
   const [query, setQuery] = useState('');
 
-  const filteredByCat = useMemo(() => {
+  const { filteredByCat, totalMatches } = useMemo(() => {
     const q = query.trim().toLowerCase();
     const map = new Map<WorkflowCategory, BlockMeta[]>();
     for (const c of CATEGORY_ORDER) map.set(c, []);
+    let count = 0;
     for (const b of blocks) {
       if (q) {
         const hay = `${b.type} ${b.code} ${b.titleZh} ${b.titleEn} ${b.summaryZh} ${b.summaryEn}`.toLowerCase();
         if (!hay.includes(q)) continue;
       }
       map.get(b.category)?.push(b);
+      count++;
     }
-    return map;
+    return { filteredByCat: map, totalMatches: count };
   }, [blocks, query]);
 
   const catLabel = (c: WorkflowCategory): string => {
@@ -119,63 +122,86 @@ export function BlockPaletteDrawer({
       </div>
 
       <ScrollArea className="flex-1 p-2">
-        <div className="flex flex-col gap-2.5">
-          {CATEGORY_ORDER.map((cat) => {
-            const list = filteredByCat.get(cat) ?? [];
-            if (list.length === 0) return null;
-            return (
-              <div key={cat} className="flex flex-col gap-1" data-testid={`palette-cat-${cat}`}>
-                <div className="px-1 text-[11px] font-semibold text-[var(--rh-text-muted)]">
-                  {catLabel(cat)}
-                </div>
-                {list.map((block) => {
-                  const title = isZh ? block.titleZh : block.titleEn;
-                  return (
-                    <div
-                      key={block.type}
-                      draggable
-                      onDragStart={(e) => {
-                        e.dataTransfer?.setData('application/x-routehelm-block', block.type);
-                      }}
-                      className="flex items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2 py-1.5 hover:border-[var(--rh-primary)]"
-                      data-testid={`palette-block-${block.type}`}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1">
-                          <span className="mono text-[10px] font-semibold text-[var(--rh-text-muted)]">
-                            {block.code}
-                          </span>
-                          <span className="truncate text-[11.5px] font-medium text-[var(--rh-text-primary)]">
-                            {title}
-                          </span>
-                        </div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-1">
-                          <Badge variant={riskBadgeVariant(block.riskBadge)} className="text-[10px]">
-                            {riskLabel(block.riskBadge)}
-                          </Badge>
-                          {block.isSubVariant && (
-                            <Badge variant="neutral" className="text-[10px]">
-                              {t('workflow.palette.subVariant')}
-                            </Badge>
-                          )}
-                        </div>
-                      </div>
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        aria-label={`${t('workflow.palette.addLabel')} ${title}`}
-                        data-testid={`palette-add-${block.type}`}
-                        onClick={() => onAddBlock(block)}
+        {totalMatches === 0 ? (
+          <div
+            data-testid="palette-empty-state"
+            className="flex flex-col items-center justify-center gap-2 px-2 py-8 text-center text-[11.5px] text-[var(--rh-text-muted)]"
+          >
+            <span>{t('workflow.palette.noResults')}</span>
+            {query.trim() && (
+              <Button
+                size="xs"
+                variant="outline"
+                data-testid="palette-clear-search-btn"
+                aria-label={t('workflow.palette.clearSearch')}
+                onClick={() => setQuery('')}
+              >
+                {t('workflow.palette.clearSearch')}
+              </Button>
+            )}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-2.5">
+            {CATEGORY_ORDER.map((cat) => {
+              const list = filteredByCat.get(cat) ?? [];
+              if (list.length === 0) return null;
+              return (
+                <div key={cat} className="flex flex-col gap-1" data-testid={`palette-cat-${cat}`}>
+                  <div className="px-1 text-[11px] font-semibold text-[var(--rh-text-muted)]">
+                    {catLabel(cat)}
+                  </div>
+                  {list.map((block) => {
+                    const title = sanitizeInternalIdentifiers(
+                      isZh ? block.titleZh : block.titleEn,
+                      locale,
+                    );
+                    return (
+                      <div
+                        key={block.type}
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer?.setData('application/x-routehelm-block', block.type);
+                        }}
+                        className="flex items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2 py-1.5 hover:border-[var(--rh-primary)]"
+                        data-testid={`palette-block-${block.type}`}
                       >
-                        <PlusIcon className="h-3 w-3" />
-                      </Button>
-                    </div>
-                  );
-                })}
-              </div>
-            );
-          })}
-        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1">
+                            <span className="mono text-[10px] font-semibold text-[var(--rh-text-muted)]">
+                              {block.code}
+                            </span>
+                            <span className="truncate text-[11.5px] font-medium text-[var(--rh-text-primary)]">
+                              {title}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1">
+                            <Badge variant={riskBadgeVariant(block.riskBadge)} className="text-[10px]">
+                              {riskLabel(block.riskBadge)}
+                            </Badge>
+                            {block.isSubVariant && (
+                              <Badge variant="neutral" className="text-[10px]">
+                                {t('workflow.palette.subVariant')}
+                              </Badge>
+                            )}
+                          </div>
+                        </div>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          aria-label={`${t('workflow.palette.addLabel')} ${title}`}
+                          data-testid={`palette-add-${block.type}`}
+                          onClick={() => onAddBlock(block)}
+                        >
+                          <PlusIcon className="h-3 w-3" />
+                        </Button>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </ScrollArea>
     </aside>
   );

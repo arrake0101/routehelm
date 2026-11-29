@@ -95,8 +95,10 @@ describe('Batch 8 Settings API Connectors Tab (CRUD & Zero-Trust Vault)', () => 
       expect(toggleSpy).toHaveBeenCalledWith('narwhal', false);
     });
 
-    // Delete connector
+    // Delete connector via ConfirmDialog
     fireEvent.click(screen.getByTestId('connector-delete-narwhal'));
+    await screen.findByTestId('connector-delete-confirm');
+    fireEvent.click(screen.getByTestId('connector-delete-confirm-confirm'));
     await waitFor(() => {
       expect(deleteSpy).toHaveBeenCalledWith('narwhal');
       expect(screen.getByTestId('connectors-empty-state')).toBeInTheDocument();

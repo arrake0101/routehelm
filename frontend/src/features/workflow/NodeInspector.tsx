@@ -1,6 +1,6 @@
 import { BotIcon, Link2Icon, Trash2Icon } from 'lucide-react';
 import type * as React from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Badge,
@@ -28,11 +28,108 @@ import type {
   WorkflowDefinition,
   WorkflowNode,
 } from '@/lib/workflow-types';
+import {
+  isZhLocale,
+  localizeBlockOption,
+  localizeNodeSummary,
+  localizeNodeTitle,
+  localizePortLabel,
+  localizeWorkflowName,
+  sanitizeInternalIdentifiers,
+} from './workflowLocalization';
+
+const ANY_OPTION_SENTINEL = '__routehelm_any__';
+
+interface NumericDraftInputProps {
+  nodeId: string;
+  value: number | undefined;
+  fallback: number;
+  min?: number;
+  ariaLabel: string;
+  placeholder?: string;
+  testId?: string;
+  onCommit: (next: number) => void;
+}
+
+function NumericDraftInput({
+  nodeId,
+  value,
+  fallback,
+  min,
+  ariaLabel,
+  placeholder,
+  testId,
+  onCommit,
+}: NumericDraftInputProps): React.ReactElement {
+  const initialStr = value === undefined || value === null || Number.isNaN(value) ? '' : String(value);
+  const [draft, setDraft] = useState(initialStr);
+  const focusedRef = useRef(false);
+  const prevNodeIdRef = useRef(nodeId);
+
+  useEffect(() => {
+    const nextStr = value === undefined || value === null || Number.isNaN(value) ? '' : String(value);
+    if (prevNodeIdRef.current !== nodeId) {
+      prevNodeIdRef.current = nodeId;
+      focusedRef.current = false;
+      setDraft(nextStr);
+      return;
+    }
+    if (!focusedRef.current) {
+      setDraft(nextStr);
+    }
+  }, [nodeId, value]);
+
+  return (
+    <Input
+      type="number"
+      aria-label={ariaLabel}
+      data-testid={testId}
+      className="mono"
+      placeholder={placeholder}
+      value={draft}
+      onFocus={() => {
+        focusedRef.current = true;
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        if (raw.trim() === '' || raw === '-' || raw === '.' || raw === '-.') {
+          return;
+        }
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed)) {
+          onCommit(min !== undefined ? Math.max(min, parsed) : parsed);
+        }
+      }}
+      onBlur={() => {
+        focusedRef.current = false;
+        const trimmed = draft.trim();
+        if (trimmed === '') {
+          const safe = min !== undefined ? Math.max(min, fallback) : fallback;
+          setDraft(String(safe));
+          onCommit(safe);
+          return;
+        }
+        const parsed = Number(trimmed);
+        if (!Number.isFinite(parsed)) {
+          const safe = min !== undefined ? Math.max(min, fallback) : fallback;
+          setDraft(String(safe));
+          onCommit(safe);
+          return;
+        }
+        const clamped = min !== undefined ? Math.max(min, parsed) : parsed;
+        setDraft(String(clamped));
+        onCommit(clamped);
+      }}
+    />
+  );
+}
 
 export interface NodeInspectorProps {
   locale: string;
   mode: 'authoring' | 'replay';
   workflow: WorkflowDefinition;
+  blocks?: BlockMeta[];
   selectedNode: WorkflowNode | null;
   blockMeta: BlockMeta | null;
   selectedRun: RunDetail | null;
@@ -49,6 +146,7 @@ export function NodeInspector({
   locale,
   mode,
   workflow,
+  blocks,
   selectedNode,
   blockMeta,
   selectedRun,
@@ -61,13 +159,28 @@ export function NodeInspector({
   onOpenAgentRescue,
 }: NodeInspectorProps): React.ReactElement {
   const t = (k: string) => translate(locale, k);
-  const isZh = locale.toLowerCase().startsWith('zh');
+  const isZh = isZhLocale(locale);
+  const isTemplateDerived = Boolean(
+    workflow.templateId || workflow.isOfficial || selectedRun?.definitionSnapshot?.templateId,
+  );
+
+  const blockByType = useMemo(
+    () => new Map((blocks ?? []).map((b) => [b.type, b])),
+    [blocks],
+  );
 
   const [authTab, setAuthTab] = useState<'params' | 'policy' | 'output'>('params');
   const [replayTab, setReplayTab] = useState<'input' | 'output' | 'logs'>('output');
   const [selectedHostId, setSelectedHostId] = useState('');
   const [edgePort, setEdgePort] = useState('pass');
   const [edgeTarget, setEdgeTarget] = useState('');
+
+  // Local JSON draft + inline validation state for blocks without explicit schema fields
+  const [jsonDraft, setJsonDraft] = useState('{}');
+  const [jsonError, setJsonError] = useState('');
+  const lastJsonNodeIdRef = useRef<string | null>(null);
+  const lastCommittedJsonRef = useRef<string>('{}');
+
   const workflowNodesRef = useRef(workflow.nodes);
   workflowNodesRef.current = workflow.nodes;
 
@@ -78,12 +191,48 @@ export function NodeInspector({
     }
   }, [selectedRun, selectedHostId]);
 
+  // Reset edge port & target when selected node changes; keep valid target across param edits
+  const prevEdgeNodeIdRef = useRef<string | undefined>(undefined);
   useEffect(() => {
-    const firstPort = blockMeta?.ports?.[0] ?? 'pass';
-    setEdgePort(firstPort);
-    const other = workflowNodesRef.current.find((n) => n.id !== selectedNode?.id)?.id ?? '';
-    setEdgeTarget(other);
-  }, [selectedNode?.id, blockMeta]);
+    const curId = selectedNode?.id;
+    const ports = blockMeta?.ports?.length ? blockMeta.ports : ['pass', 'fail', 'error'];
+    const candidates = workflowNodesRef.current.filter((n) => n.id !== curId);
+
+    if (prevEdgeNodeIdRef.current !== curId) {
+      prevEdgeNodeIdRef.current = curId;
+      setEdgePort(ports[0] ?? 'pass');
+      setEdgeTarget(candidates[0]?.id ?? '');
+      return;
+    }
+
+    setEdgePort((prev) => (ports.includes(prev) ? prev : (ports[0] ?? 'pass')));
+    setEdgeTarget((prev) =>
+      prev && prev !== curId && candidates.some((n) => n.id === prev)
+        ? prev
+        : (candidates[0]?.id ?? ''),
+    );
+  }, [selectedNode?.id, blockMeta, workflow.nodes]);
+
+  // Sync JSON textarea draft on node change or external params mutation (never snap back invalid edits)
+  const serializedNodeParams = useMemo(
+    () => JSON.stringify(selectedNode?.params ?? {}, null, 2),
+    [selectedNode?.params],
+  );
+  useEffect(() => {
+    const curId = selectedNode?.id ?? null;
+    if (lastJsonNodeIdRef.current !== curId) {
+      lastJsonNodeIdRef.current = curId;
+      lastCommittedJsonRef.current = serializedNodeParams;
+      setJsonDraft(serializedNodeParams);
+      setJsonError('');
+      return;
+    }
+    if (serializedNodeParams !== lastCommittedJsonRef.current) {
+      lastCommittedJsonRef.current = serializedNodeParams;
+      setJsonDraft(serializedNodeParams);
+      setJsonError('');
+    }
+  }, [selectedNode?.id, serializedNodeParams]);
 
   const nodeIssues = validationIssues.filter((iss) => iss.nodeId === selectedNode?.id);
 
@@ -95,6 +244,9 @@ export function NodeInspector({
     : undefined;
   const activeStep =
     exactStep ?? (!nodeHasAnyStep ? steps.find((s) => s.hostId === selectedHostId) : undefined);
+
+  const getNodeDisplayTitle = (node: WorkflowNode): string =>
+    localizeNodeTitle(node, locale, blockByType.get(node.blockType) ?? null, isTemplateDerived);
 
   if (mode === 'replay') {
     const displayNodeId =
@@ -110,8 +262,22 @@ export function NodeInspector({
       const seen = new Set(base.map((n) => n.id));
       const extras = steps
         .filter((s) => !seen.has(s.nodeId) && (seen.add(s.nodeId), true))
-        .map((s) => ({ id: s.nodeId, title: s.blockType || s.nodeId }));
-      return [...base.map((n) => ({ id: n.id, title: n.title })), ...extras];
+        .map((s) => ({
+          id: s.nodeId,
+          title: localizeNodeTitle(
+            { title: s.blockType || s.nodeId, blockType: s.blockType },
+            locale,
+            blockByType.get(s.blockType) ?? null,
+            isTemplateDerived,
+          ),
+        }));
+      return [
+        ...base.map((n) => ({
+          id: n.id,
+          title: getNodeDisplayTitle(n),
+        })),
+        ...extras,
+      ];
     })();
     const selectedReplayNodeValue = selectedNode?.id ?? replayNodes[0]?.id ?? '';
     const jsonPayload =
@@ -146,7 +312,7 @@ export function NodeInspector({
                   key={hid}
                   size="xs"
                   variant={selectedHostId === hid ? 'primary' : 'outline'}
-                  aria-label={`Replay host ${label}`}
+                  aria-label={`${t('workflow.replay.hostLabel')} ${label}`}
                   data-testid={`replay-host-pill-${hid}`}
                   onClick={() => setSelectedHostId(hid)}
                 >
@@ -229,6 +395,84 @@ export function NodeInspector({
     );
   }
 
+  const displaySelectedTitle = selectedNode
+    ? localizeNodeTitle(selectedNode, locale, blockMeta, isTemplateDerived)
+    : localizeWorkflowName(workflow, locale);
+  const displaySelectedSummary = selectedNode?.ruleSummary
+    ? localizeNodeSummary(selectedNode, locale, blockMeta, isTemplateDerived)
+    : '';
+  const summaryPlaceholder = selectedNode
+    ? localizeNodeSummary({ ruleSummary: '', blockType: selectedNode.blockType }, locale, blockMeta, isTemplateDerived)
+    : '';
+
+  const edgeTargetCandidates = selectedNode
+    ? workflow.nodes.filter((n) => n.id !== selectedNode.id)
+    : [];
+  const selectedTargetNode = edgeTargetCandidates.find((n) => n.id === edgeTarget) ?? null;
+  const availablePorts = blockMeta?.ports?.length ? blockMeta.ports : ['pass', 'fail', 'error'];
+  const isDuplicateOutgoingEdge = Boolean(
+    selectedNode &&
+      edgeTarget &&
+      workflow.edges.some(
+        (e) =>
+          e.fromNodeId === selectedNode.id &&
+          e.fromPort === edgePort &&
+          e.toNodeId === edgeTarget,
+      ),
+  );
+
+  const handleJsonChange = (raw: string) => {
+    setJsonDraft(raw);
+    if (!selectedNode) return;
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setJsonError(t('workflow.inspector.invalidJson'));
+      return;
+    }
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        setJsonError(t('workflow.inspector.invalidJson'));
+        return;
+      }
+      const nextParams = parsed as Record<string, unknown>;
+      lastCommittedJsonRef.current = JSON.stringify(nextParams, null, 2);
+      setJsonError('');
+      onUpdateNode({ ...selectedNode, params: nextParams });
+    } catch {
+      setJsonError(t('workflow.inspector.invalidJson'));
+    }
+  };
+
+  const handleJsonBlur = () => {
+    if (!selectedNode) return;
+    const trimmed = jsonDraft.trim();
+    if (!trimmed) {
+      const emptyObj: Record<string, unknown> = {};
+      const formatted = JSON.stringify(emptyObj, null, 2);
+      lastCommittedJsonRef.current = formatted;
+      setJsonDraft(formatted);
+      setJsonError('');
+      onUpdateNode({ ...selectedNode, params: emptyObj });
+      return;
+    }
+    try {
+      const parsed: unknown = JSON.parse(jsonDraft);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        setJsonError(t('workflow.inspector.invalidJson'));
+        return;
+      }
+      const nextParams = parsed as Record<string, unknown>;
+      const formatted = JSON.stringify(nextParams, null, 2);
+      lastCommittedJsonRef.current = formatted;
+      setJsonDraft(formatted);
+      setJsonError('');
+      onUpdateNode({ ...selectedNode, params: nextParams });
+    } catch {
+      setJsonError(t('workflow.inspector.invalidJson'));
+    }
+  };
+
   return (
     <aside
       className="rh-inspector"
@@ -238,7 +482,7 @@ export function NodeInspector({
       <div className="rh-pane-header">
         <div className="min-w-0">
           <strong className="block truncate text-[12.5px] text-[var(--rh-text-primary)]">
-            {selectedNode ? selectedNode.title : workflow.name}
+            {displaySelectedTitle}
           </strong>
           <div className="mono truncate text-[11px] text-[var(--rh-text-muted)]">
             {selectedNode
@@ -278,7 +522,8 @@ export function NodeInspector({
                   <span>{t('workflow.inspector.nodeTitle')}</span>
                   <Input
                     aria-label={t('workflow.inspector.nodeTitle')}
-                    value={selectedNode.title}
+                    data-testid="inspector-node-title-input"
+                    value={displaySelectedTitle}
                     onChange={(e) =>
                       onUpdateNode({ ...selectedNode, title: e.target.value })
                     }
@@ -289,7 +534,9 @@ export function NodeInspector({
                   <span>{t('workflow.inspector.ruleSummary')}</span>
                   <Input
                     aria-label={t('workflow.inspector.ruleSummary')}
-                    value={selectedNode.ruleSummary ?? ''}
+                    data-testid="inspector-rule-summary-input"
+                    placeholder={summaryPlaceholder}
+                    value={displaySelectedSummary}
                     onChange={(e) =>
                       onUpdateNode({ ...selectedNode, ruleSummary: e.target.value })
                     }
@@ -298,8 +545,8 @@ export function NodeInspector({
 
                 {/* Block-specific schema fields */}
                 {(blockMeta?.fields ?? []).map((f) => {
-                  const val = selectedNode.params?.[f.key] ?? '';
-                  const label = isZh ? f.labelZh : f.labelEn;
+                  const val = selectedNode.params?.[f.key];
+                  const label = sanitizeInternalIdentifiers(isZh ? f.labelZh : f.labelEn, locale);
                   const setParam = (nextVal: unknown) =>
                     onUpdateNode({
                       ...selectedNode,
@@ -319,17 +566,30 @@ export function NodeInspector({
                     );
                   }
                   if (f.kind === 'select' && f.options) {
+                    const rawStr = val === undefined || val === null ? '' : String(val);
+                    const effectiveOpt = f.options.includes(rawStr) ? rawStr : (f.options[0] ?? '');
+                    const selectVal = effectiveOpt === '' ? ANY_OPTION_SENTINEL : effectiveOpt;
                     return (
                       <label key={f.key} className="flex flex-col gap-1 text-[11.5px] text-[var(--rh-text-secondary)]">
                         <span>{label}</span>
-                        <Select value={String(val)} onValueChange={(v) => v !== null && setParam(v)}>
-                          <SelectTrigger aria-label={label}>
-                            <SelectValue>{String(val || f.options[0] || '')}</SelectValue>
+                        <Select
+                          value={selectVal}
+                          onValueChange={(v) => {
+                            if (v !== null) {
+                              setParam(v === ANY_OPTION_SENTINEL ? '' : v);
+                            }
+                          }}
+                        >
+                          <SelectTrigger aria-label={label} data-testid={`inspector-param-${f.key}`}>
+                            <SelectValue>{localizeBlockOption(locale, f.key, effectiveOpt)}</SelectValue>
                           </SelectTrigger>
                           <SelectPopup>
                             {f.options.map((opt) => (
-                              <SelectItem key={opt} value={opt}>
-                                {opt || '(any)'}
+                              <SelectItem
+                                key={opt || ANY_OPTION_SENTINEL}
+                                value={opt || ANY_OPTION_SENTINEL}
+                              >
+                                {localizeBlockOption(locale, f.key, opt)}
                               </SelectItem>
                             ))}
                           </SelectPopup>
@@ -343,9 +603,36 @@ export function NodeInspector({
                         <span>{label}</span>
                         <Textarea
                           aria-label={label}
+                          data-testid={`inspector-param-${f.key}`}
                           className="min-h-[64px] text-[11.5px]"
-                          value={String(val)}
+                          value={val === undefined || val === null ? '' : String(val)}
                           onChange={(e) => setParam(e.target.value)}
+                        />
+                      </label>
+                    );
+                  }
+                  if (f.kind === 'number') {
+                    const numVal =
+                      typeof val === 'number'
+                        ? val
+                        : val !== undefined && val !== null && String(val).trim() !== '' && Number.isFinite(Number(val))
+                          ? Number(val)
+                          : undefined;
+                    const defaultNum =
+                      typeof blockMeta?.defaultParams?.[f.key] === 'number'
+                        ? (blockMeta.defaultParams[f.key] as number)
+                        : 0;
+                    return (
+                      <label key={f.key} className="flex flex-col gap-1 text-[11.5px] text-[var(--rh-text-secondary)]">
+                        <span>{label}</span>
+                        <NumericDraftInput
+                          nodeId={selectedNode.id}
+                          value={numVal}
+                          fallback={defaultNum}
+                          ariaLabel={label}
+                          placeholder={f.placeholder}
+                          testId={`inspector-param-${f.key}`}
+                          onCommit={(next) => setParam(next)}
                         />
                       </label>
                     );
@@ -356,35 +643,44 @@ export function NodeInspector({
                       <Input
                         aria-label={label}
                         data-testid={`inspector-param-${f.key}`}
-                        className={f.kind === 'number' ? 'mono' : ''}
-                        type={f.kind === 'number' ? 'number' : 'text'}
                         placeholder={f.placeholder}
-                        value={Array.isArray(val) ? val.join(',') : String(val)}
-                        onChange={(e) =>
-                          setParam(f.kind === 'number' ? Number(e.target.value) : e.target.value)
+                        value={
+                          Array.isArray(val)
+                            ? val.join(',')
+                            : val === undefined || val === null
+                              ? ''
+                              : String(val)
                         }
+                        onChange={(e) => setParam(e.target.value)}
                       />
                     </label>
                   );
                 })}
 
-                {/* Fallback generic expression field when block has no explicit fields or is gate */}
+                {/* Fallback generic JSON editor when block has no explicit schema fields */}
                 {(blockMeta?.fields?.length ?? 0) === 0 && (
                   <label className="flex flex-col gap-1 text-[11.5px] text-[var(--rh-text-secondary)]">
-                    <span>{t('workflow.inspector.tabParams')} (JSON)</span>
+                    <span>{t('workflow.inspector.paramsJson')}</span>
                     <Textarea
-                      aria-label={`${selectedNode.id} params json`}
-                      className="min-h-[70px] text-[11px]"
-                      value={JSON.stringify(selectedNode.params ?? {}, null, 2)}
-                      onChange={(e) => {
-                        try {
-                          const parsed = JSON.parse(e.target.value) as Record<string, unknown>;
-                          onUpdateNode({ ...selectedNode, params: parsed });
-                        } catch {
-                          // ignore mid-typing invalid JSON
-                        }
-                      }}
+                      aria-label={t('workflow.inspector.paramsJson')}
+                      aria-invalid={Boolean(jsonError)}
+                      data-testid="inspector-params-json"
+                      className={`min-h-[84px] text-[11.5px] ${
+                        jsonError ? 'border-[var(--rh-danger)] focus-visible:border-[var(--rh-danger)]' : ''
+                      }`}
+                      value={jsonDraft}
+                      onChange={(e) => handleJsonChange(e.target.value)}
+                      onBlur={handleJsonBlur}
                     />
+                    {jsonError && (
+                      <span
+                        role="alert"
+                        data-testid="inspector-params-json-error"
+                        className="text-[11px] text-[var(--rh-danger)]"
+                      >
+                        {jsonError}
+                      </span>
+                    )}
                   </label>
                 )}
 
@@ -396,46 +692,72 @@ export function NodeInspector({
                   <div className="flex flex-col gap-1">
                     {workflow.edges
                       .filter((e) => e.fromNodeId === selectedNode.id)
-                      .map((e) => (
-                        <div
-                          key={e.id}
-                          className="flex items-center justify-between gap-1 rounded-[var(--rh-radius-sm)] bg-[var(--rh-bg-subtle)] px-2 py-1 text-[11px]"
-                        >
-                          <span className="mono truncate">
-                            {stripCjkInMono(`${e.fromPort} -> ${e.toNodeId}`)}
-                          </span>
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            aria-label={`${t('workflow.inspector.removeEdge')} ${e.id}`}
-                            onClick={() => onRemoveEdge(e.id)}
+                      .map((e) => {
+                        const targetNode = workflow.nodes.find((n) => n.id === e.toNodeId);
+                        const targetLabel = targetNode ? getNodeDisplayTitle(targetNode) : e.toNodeId;
+                        return (
+                          <div
+                            key={e.id}
+                            data-testid={`inspector-edge-row-${e.id}`}
+                            className="flex items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] bg-[var(--rh-bg-subtle)] px-2 py-1 text-[11px]"
                           >
-                            <Trash2Icon className="h-3 w-3" />
-                          </Button>
-                        </div>
-                      ))}
+                            <span className="min-w-0 truncate text-[var(--rh-text-primary)]">
+                              <span className="font-medium text-[var(--rh-text-secondary)]">
+                                {localizePortLabel(locale, e.fromPort)}
+                              </span>
+                              <span className="mx-1 text-[var(--rh-text-muted)]">-&gt;</span>
+                              <span>{targetLabel}</span>
+                            </span>
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              aria-label={`${t('workflow.inspector.removeEdge')} ${e.id}`}
+                              data-testid={`inspector-remove-edge-${e.id}`}
+                              onClick={() => onRemoveEdge(e.id)}
+                            >
+                              <Trash2Icon className="h-3 w-3" />
+                            </Button>
+                          </div>
+                        );
+                      })}
                   </div>
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
                     <Select value={edgePort} onValueChange={(v) => v && setEdgePort(v)}>
-                      <SelectTrigger aria-label={t('workflow.inspector.portLabel')} className="h-7 w-[92px] text-[11px]">
-                        <SelectValue>{edgePort}</SelectValue>
+                      <SelectTrigger
+                        aria-label={t('workflow.inspector.portLabel')}
+                        data-testid="inspector-edge-port-select"
+                        className="h-7 w-[104px] text-[11px]"
+                      >
+                        <SelectValue>{localizePortLabel(locale, edgePort)}</SelectValue>
                       </SelectTrigger>
                       <SelectPopup>
-                        {(blockMeta?.ports ?? ['pass', 'fail', 'error']).map((p) => (
+                        {availablePorts.map((p) => (
                           <SelectItem key={p} value={p}>
-                            {p}
+                            {localizePortLabel(locale, p)}
                           </SelectItem>
                         ))}
                       </SelectPopup>
                     </Select>
-                    <Select value={edgeTarget} onValueChange={(v) => v && setEdgeTarget(v)}>
-                      <SelectTrigger aria-label={t('workflow.inspector.targetNodeLabel')} className="h-7 flex-1 text-[11px]">
-                        <SelectValue>{edgeTarget || '-'}</SelectValue>
+                    <Select
+                      value={edgeTarget}
+                      disabled={edgeTargetCandidates.length === 0}
+                      onValueChange={(v) => v && setEdgeTarget(v)}
+                    >
+                      <SelectTrigger
+                        aria-label={t('workflow.inspector.targetNodeLabel')}
+                        data-testid="inspector-edge-target-select"
+                        className="h-7 flex-1 text-[11px]"
+                      >
+                        <SelectValue>
+                          {selectedTargetNode
+                            ? getNodeDisplayTitle(selectedTargetNode)
+                            : t('workflow.inspector.noTargetNodes')}
+                        </SelectValue>
                       </SelectTrigger>
                       <SelectPopup>
-                        {workflow.nodes.map((n) => (
+                        {edgeTargetCandidates.map((n) => (
                           <SelectItem key={n.id} value={n.id}>
-                            {n.id}
+                            {getNodeDisplayTitle(n)}
                           </SelectItem>
                         ))}
                       </SelectPopup>
@@ -445,8 +767,15 @@ export function NodeInspector({
                       variant="outline"
                       aria-label={t('workflow.inspector.addEdge')}
                       data-testid="inspector-add-edge-btn"
+                      disabled={
+                        !edgeTarget ||
+                        edgeTarget === selectedNode.id ||
+                        isDuplicateOutgoingEdge
+                      }
                       onClick={() => {
-                        if (edgeTarget) onAddEdge(selectedNode.id, edgePort, edgeTarget);
+                        if (edgeTarget && edgeTarget !== selectedNode.id) {
+                          onAddEdge(selectedNode.id, edgePort, edgeTarget);
+                        }
                       }}
                     >
                       <Link2Icon className="h-3 w-3" />
@@ -472,16 +801,17 @@ export function NodeInspector({
               <div className="flex flex-col gap-2.5">
                 <label className="flex flex-col gap-1 text-[11.5px] text-[var(--rh-text-secondary)]">
                   <span>{t('workflow.policy.timeout')}</span>
-                  <Input
-                    type="number"
-                    aria-label={t('workflow.policy.timeout')}
-                    data-testid="policy-timeout-input"
-                    className="mono"
-                    value={String(selectedNode.policy?.timeoutSec ?? 30)}
-                    onChange={(e) => {
+                  <NumericDraftInput
+                    nodeId={selectedNode.id}
+                    value={selectedNode.policy?.timeoutSec ?? 30}
+                    fallback={30}
+                    min={0}
+                    ariaLabel={t('workflow.policy.timeout')}
+                    testId="policy-timeout-input"
+                    onCommit={(timeoutSec) => {
                       const policy: ExecPolicy = {
                         ...(selectedNode.policy ?? {}),
-                        timeoutSec: Number(e.target.value) || 0,
+                        timeoutSec,
                       };
                       onUpdateNode({ ...selectedNode, policy });
                     }}
@@ -489,16 +819,17 @@ export function NodeInspector({
                 </label>
                 <label className="flex flex-col gap-1 text-[11.5px] text-[var(--rh-text-secondary)]">
                   <span>{t('workflow.policy.retries')}</span>
-                  <Input
-                    type="number"
-                    aria-label={t('workflow.policy.retries')}
-                    data-testid="policy-retries-input"
-                    className="mono"
-                    value={String(selectedNode.policy?.retries ?? 0)}
-                    onChange={(e) => {
+                  <NumericDraftInput
+                    nodeId={selectedNode.id}
+                    value={selectedNode.policy?.retries ?? 0}
+                    fallback={0}
+                    min={0}
+                    ariaLabel={t('workflow.policy.retries')}
+                    testId="policy-retries-input"
+                    onCommit={(retries) => {
                       const policy: ExecPolicy = {
                         ...(selectedNode.policy ?? {}),
-                        retries: Math.max(0, Number(e.target.value) || 0),
+                        retries,
                       };
                       onUpdateNode({ ...selectedNode, policy });
                     }}

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,8 +41,7 @@ func TestUpdaterServiceBridgeAndQuitGuardCounts(t *testing.T) {
 	}
 	defer deps.Close()
 
-	srv := httptest.NewServer(NewHTTPHandler(deps, nil))
-	defer srv.Close()
+	srv, _ := newTestBridgeServer(t, deps, nil)
 
 	// 1. SearchCommandPalette includes action:check-updates in both zh-CN and en-US
 	items := deps.Shell.SearchCommandPalette("更新")
@@ -83,7 +81,7 @@ func TestUpdaterServiceBridgeAndQuitGuardCounts(t *testing.T) {
 	}
 
 	// 5. ShellService.CanQuit & RequestQuit structured Counts (including Settings HITL)
-	_, _ = deps.Settings.Patch(config.PatchRequest{
+	patchOut, _ := deps.Settings.Patch(config.PatchRequest{
 		Caller: "user",
 		Ops:    []config.PatchOp{{Path: "updater.channel", Value: "beta"}},
 	})
@@ -95,7 +93,13 @@ func TestUpdaterServiceBridgeAndQuitGuardCounts(t *testing.T) {
 	// PrepareInstall should return 409 guard_blocked while HITL pending
 	_ = callRPC(t, srv.URL, "UpdaterService.PrepareInstall", map[string]string{"choice": ""}, http.StatusConflict)
 
-	// Reject settings HITL -> CanQuit clears
+	// Reject settings HITL -> CanQuit clears & RollbackSnapshot is allowed
+	if patchOut.HITLCard != nil {
+		_ = deps.Settings.RejectPatch(patchOut.HITLCard.Token)
+	}
+	if qgAfter := deps.Shell.CanQuit(); !qgAfter.Allowed {
+		t.Fatalf("expected CanQuit allowed after rejecting settings HITL, got %+v", qgAfter)
+	}
 	st := deps.Settings.GetSettings()
 	if st.Updater.Channel != "stable" {
 		t.Fatalf("expected channel still stable")
@@ -139,7 +143,15 @@ func postRPCConcurrent(client *http.Client, baseURL, method string, body any) (i
 	if err != nil {
 		return 0, "", err
 	}
-	resp, err := client.Post(baseURL+"/api/rpc/"+method, "application/json", bytes.NewReader(b))
+	req, err := http.NewRequest(http.MethodPost, baseURL+"/api/rpc/"+method, bytes.NewReader(b))
+	if err != nil {
+		return 0, "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if tok := tokenForTestServer(baseURL); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, "", err
 	}
@@ -159,8 +171,7 @@ func TestUpdaterServiceConcurrentRollbackAndShellWritesHTTPRPC(t *testing.T) {
 	}
 	defer deps.Close()
 
-	srv := httptest.NewServer(NewHTTPHandler(deps, nil))
-	defer srv.Close()
+	srv, _ := newTestBridgeServer(t, deps, nil)
 
 	snapRes := callRPC(t, srv.URL, "UpdaterService.CreateSnapshot", map[string]string{"reason": "http_race_stress"}, http.StatusOK)
 	snapObj := snapRes["result"].(map[string]any)

@@ -12,15 +12,19 @@ import type * as React from 'react';
 import { useMemo, useState } from 'react';
 import { Alert, Badge, Button, Input, ScrollArea, Separator } from '@/components/ui';
 import type { AgentSession, AgentSessionCategory } from '@/lib/agent-types';
+import type { HostRecord } from '@/lib/bridge';
 import { translate } from '@/lib/i18n';
 
 export interface AgentHistoryViewProps {
   sessions: AgentSession[];
+  hosts?: HostRecord[];
   activeSessionId: string;
   unreadCronCount: number;
   categoryFilter: 'all' | AgentSessionCategory;
   searchQuery: string;
   showArchived?: boolean;
+  compacting?: boolean;
+  busySessionId?: string;
   locale: string;
   onSelectSession: (sessionId: string) => void;
   onCategoryChange: (cat: 'all' | AgentSessionCategory) => void;
@@ -32,16 +36,26 @@ export interface AgentHistoryViewProps {
   onArchiveToggle: (session: AgentSession) => void;
   onDelete: (sessionId: string) => void;
   onExport: (sessionId: string, format: 'md' | 'json') => Promise<void>;
-  onJumpBack: (session: AgentSession) => string | void;
+  onJumpBack: (session: AgentSession) => string | void | Promise<string | void>;
+}
+
+function toLocalYmd(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 export function AgentHistoryView({
   sessions,
+  hosts = [],
   activeSessionId,
   unreadCronCount,
   categoryFilter,
   searchQuery,
   showArchived = false,
+  compacting = false,
+  busySessionId = '',
   locale,
   onSelectSession,
   onCategoryChange,
@@ -77,12 +91,26 @@ export function AgentHistoryView({
     { id: 'multihost', label: t('core.agent.history.catMultihost') },
   ];
 
+  const hostNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const h of hosts) {
+      map.set(h.id, h.name || h.host || h.id);
+    }
+    return map;
+  }, [hosts]);
+
   const grouped = useMemo(() => {
-    const todayPrefix = new Date().toISOString().slice(0, 10);
+    const todayLocal = toLocalYmd(new Date());
     const today: AgentSession[] = [];
     const earlier: AgentSession[] = [];
     for (const s of sessions) {
-      if ((s.updatedAt || s.createdAt).startsWith(todayPrefix)) {
+      const ts = s.updatedAt || s.createdAt;
+      const parsed = ts ? new Date(ts) : null;
+      const isToday =
+        parsed && !Number.isNaN(parsed.getTime())
+          ? toLocalYmd(parsed) === todayLocal
+          : ts.startsWith(todayLocal);
+      if (isToday) {
         today.push(s);
       } else {
         earlier.push(s);
@@ -110,6 +138,7 @@ export function AgentHistoryView({
     const isConfirmingDelete = confirmDeleteId === s.id;
     const showActions = isSel || isConfirmingDelete || isRenaming;
 
+    const isBusy = busySessionId === s.id;
     return (
       <div
         key={s.id}
@@ -185,7 +214,7 @@ export function AgentHistoryView({
           </span>
           {s.hostIds.length > 0 && (
             <span className="truncate" style={{ fontFamily: 'var(--rh-font-sans)' }}>
-              @{s.hostIds.join(', @')}
+              @{s.hostIds.map((hid) => hostNameById.get(hid) ?? hid).join(', @')}
             </span>
           )}
         </div>
@@ -206,8 +235,9 @@ export function AgentHistoryView({
                 aria-label={`${t('core.agent.history.jumpBack')} ${s.id}`}
                 data-testid={`agent-history-jump-${s.id}`}
                 onClick={() => {
-                  const warn = onJumpBack(s);
-                  if (warn) setNotice(warn);
+                  void Promise.resolve(onJumpBack(s)).then((warn) => {
+                    if (warn) setNotice(warn);
+                  });
                 }}
                 className="h-5 px-1.5 text-[10.5px]"
               >
@@ -218,6 +248,7 @@ export function AgentHistoryView({
             <Button
               size="xs"
               variant="ghost"
+              disabled={isBusy}
               aria-label={`${s.pinned ? t('core.agent.history.unpin') : t('core.agent.history.pin')} ${s.id}`}
               data-testid={`agent-history-pin-${s.id}`}
               onClick={() => onPinToggle(s)}
@@ -229,6 +260,7 @@ export function AgentHistoryView({
             <Button
               size="xs"
               variant="ghost"
+              disabled={isBusy}
               aria-label={`${t('core.agent.history.rename')} ${s.id}`}
               data-testid={`agent-history-rename-btn-${s.id}`}
               onClick={() => {
@@ -243,6 +275,7 @@ export function AgentHistoryView({
             <Button
               size="xs"
               variant="ghost"
+              disabled={isBusy}
               aria-label={`${s.archived ? t('core.agent.history.unarchive') : t('core.agent.history.archive')} ${s.id}`}
               data-testid={`agent-history-archive-${s.id}`}
               onClick={() => onArchiveToggle(s)}
@@ -259,6 +292,7 @@ export function AgentHistoryView({
                 <Button
                   size="xs"
                   variant="danger"
+                  disabled={isBusy}
                   aria-label={`${t('core.agent.history.confirmDelete')} ${s.id}`}
                   data-testid={`agent-history-delete-confirm-${s.id}`}
                   onClick={() => {
@@ -339,7 +373,7 @@ export function AgentHistoryView({
           <Button
             size="xs"
             variant="outline"
-            disabled={!activeSessionId}
+            disabled={!activeSessionId || compacting}
             aria-label={t('core.agent.drawer.compact')}
             data-testid="agent-history-compact-btn"
             onClick={onCompactActive}
@@ -357,6 +391,8 @@ export function AgentHistoryView({
               <button
                 key={c.id}
                 type="button"
+                role="tab"
+                aria-selected={active}
                 aria-label={c.label}
                 data-testid={`agent-history-cat-${c.id}`}
                 onClick={() => {
@@ -381,6 +417,8 @@ export function AgentHistoryView({
           {onShowArchivedChange && (
             <button
               type="button"
+              role="tab"
+              aria-selected={showArchived}
               aria-label={t('core.agent.history.archivedFilter')}
               data-testid="agent-history-cat-archived"
               onClick={() => onShowArchivedChange(!showArchived)}

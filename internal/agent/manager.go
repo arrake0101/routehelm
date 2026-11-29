@@ -48,6 +48,101 @@ type Manager struct {
 	closed              bool
 	continuationTimeout time.Duration
 	activeRuns          map[string]*activeRun
+	sessionSendLocks    map[string]*sync.Mutex
+	sessionRunSems      map[string]chan struct{}
+	retryLocks          map[string]*sync.Mutex
+}
+
+func (m *Manager) lockSessionSend(sessionID string) func() {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return func() {}
+	}
+	m.mu.Lock()
+	if m.sessionSendLocks == nil {
+		m.sessionSendLocks = make(map[string]*sync.Mutex)
+	}
+	l, ok := m.sessionSendLocks[sid]
+	if !ok {
+		l = &sync.Mutex{}
+		m.sessionSendLocks[sid] = l
+	}
+	m.mu.Unlock()
+	l.Lock()
+	return l.Unlock
+}
+
+func (m *Manager) acquireSessionRunSem(ctx context.Context, sessionID string) (func(), error) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return func() {}, nil
+	}
+	m.mu.Lock()
+	if m.sessionRunSems == nil {
+		m.sessionRunSems = make(map[string]chan struct{})
+	}
+	sem, ok := m.sessionRunSems[sid]
+	if !ok {
+		sem = make(chan struct{}, 1)
+		m.sessionRunSems[sid] = sem
+	}
+	m.mu.Unlock()
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, nil
+	case <-ctx.Done():
+		return func() {}, ctx.Err()
+	}
+}
+
+func (m *Manager) lockApprovalRetry(approvalID string) func() {
+	id := strings.TrimSpace(approvalID)
+	if id == "" {
+		return func() {}
+	}
+	m.mu.Lock()
+	if m.retryLocks == nil {
+		m.retryLocks = make(map[string]*sync.Mutex)
+	}
+	l, ok := m.retryLocks[id]
+	if !ok {
+		l = &sync.Mutex{}
+		m.retryLocks[id] = l
+	}
+	m.mu.Unlock()
+	l.Lock()
+	return l.Unlock
+}
+
+func isTimestampExpired(raw string, now time.Time) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	exp, err := time.Parse(time.RFC3339, trimmed)
+	if err != nil {
+		exp, err = time.Parse(time.RFC3339Nano, trimmed)
+		if err != nil {
+			return false
+		}
+	}
+	return now.After(exp)
+}
+
+// FormatConnectorSecretLabel builds a clean Vault credential label without duplicating "API".
+func FormatConnectorSecretLabel(name string) string {
+	clean := strings.TrimSpace(name)
+	if clean == "" {
+		return "Connector API Key"
+	}
+	lower := strings.ToLower(clean)
+	if strings.HasSuffix(lower, " api key") {
+		return clean
+	}
+	if strings.HasSuffix(lower, " api") {
+		return clean + " Key"
+	}
+	return clean + " API Key"
 }
 
 func (m *Manager) SetContinuationTimeout(d time.Duration) {
@@ -110,22 +205,29 @@ func NewManager(
 	caps.homeDir = homeDir
 	caps.connectors = connRt
 	m := &Manager{
-		homeDir:    homeDir,
-		store:      st,
-		vault:      v,
-		cfg:        cfg,
-		i18nEng:    i18nEng,
-		sshPort:    sshPort,
-		emitFn:     emitFn,
-		logFn:      logFn,
-		syncer:     NewModelsDevSyncer(homeDir),
-		llm:        NewLLMClient(v),
-		caps:       caps,
-		connectors: connRt,
-		skills:     LoadSkillsWithUserDir(homeDir),
-		activeRuns: make(map[string]*activeRun),
+		homeDir:          homeDir,
+		store:            st,
+		vault:            v,
+		cfg:              cfg,
+		i18nEng:          i18nEng,
+		sshPort:          sshPort,
+		emitFn:           emitFn,
+		logFn:            logFn,
+		syncer:           NewModelsDevSyncer(homeDir),
+		llm:              NewLLMClient(v),
+		caps:             caps,
+		connectors:       connRt,
+		skills:           LoadSkillsWithUserDir(homeDir),
+		activeRuns:       make(map[string]*activeRun),
+		sessionSendLocks: make(map[string]*sync.Mutex),
+		sessionRunSems:   make(map[string]chan struct{}),
+		retryLocks:       make(map[string]*sync.Mutex),
 	}
 	m.caps.renameSessionFn = m.renameSessionWithSource
+	if st != nil {
+		// Reconcile orphaned running/waiting_hitl/awaiting_secret_input runs & expired prompts from prior crashes.
+		_, _ = st.ReconcileOrphanedAgentState(context.Background())
+	}
 	return m
 }
 
@@ -247,17 +349,27 @@ func (m *Manager) ListSkills() []SkillSOP {
 func (m *Manager) ActiveRunsCount() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	count := 0
-	for _, r := range m.activeRuns {
-		if !r.isContinuation {
-			count++
-		}
-	}
-	return count
+	return len(m.activeRuns)
 }
 
 func (m *Manager) PendingHITLCount(ctx context.Context) int {
 	n, err := m.store.CountPendingHITLRequests(ctx)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+func (m *Manager) PendingNonSettingsHITLCount(ctx context.Context) int {
+	n, err := m.store.CountPendingHITLRequestsExcludingKind(ctx, "settings_patch")
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+func (m *Manager) PendingSecretPromptsCount(ctx context.Context) int {
+	n, err := m.store.CountPendingSecretPrompts(ctx)
 	if err != nil {
 		return 0
 	}
@@ -286,6 +398,64 @@ func (m *Manager) ListPendingSecretPrompts(ctx context.Context) ([]SecretPromptS
 		out = append(out, secretPromptRecordToState(r))
 	}
 	return out, nil
+}
+
+func (m *Manager) checkCapabilityForSecretPrompt(kind string) error {
+	caps := m.cfg.Get().Agent.Capabilities
+	if !caps.VaultInput {
+		return fmt.Errorf("%w: CAPABILITY_DISABLED (vaultInput)", ErrCapabilityDisabled)
+	}
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "host_create", "host_credential_update":
+		if !caps.VPSManage {
+			return fmt.Errorf("%w: CAPABILITY_DISABLED (vpsManage)", ErrCapabilityDisabled)
+		}
+	case "connector_secret":
+		if !caps.APIConnectors {
+			return fmt.Errorf("%w: CAPABILITY_DISABLED (apiConnectors)", ErrCapabilityDisabled)
+		}
+	}
+	return nil
+}
+
+func (m *Manager) checkCapabilityForHITL(kind, sourceTool string, hasWorkflowID, hasExecCmd bool) error {
+	caps := m.cfg.Get().Agent.Capabilities
+	switch kind {
+	case "settings_patch":
+		if !caps.SettingsPatch {
+			return fmt.Errorf("%w: CAPABILITY_DISABLED (settingsPatch)", ErrCapabilityDisabled)
+		}
+	case "sftp_transfer":
+		if !caps.SFTPTransfer {
+			return fmt.Errorf("%w: CAPABILITY_DISABLED (sftpTransfer)", ErrCapabilityDisabled)
+		}
+	case "ssh_exec":
+		if !caps.SSHExec {
+			return fmt.Errorf("%w: CAPABILITY_DISABLED (sshExec)", ErrCapabilityDisabled)
+		}
+	case "workflow_multihost":
+		if hasWorkflowID || sourceTool == "workflow_run" {
+			if !caps.WorkflowDispatch {
+				return fmt.Errorf("%w: CAPABILITY_DISABLED (workflowDispatch)", ErrCapabilityDisabled)
+			}
+		} else {
+			if !caps.SSHExec {
+				return fmt.Errorf("%w: CAPABILITY_DISABLED (sshExec)", ErrCapabilityDisabled)
+			}
+			if sourceTool == "multihost_exec" && !caps.WorkflowDispatch {
+				return fmt.Errorf("%w: CAPABILITY_DISABLED (workflowDispatch)", ErrCapabilityDisabled)
+			}
+		}
+	case "workflow_rescue":
+		if hasExecCmd && !caps.SSHExec {
+			return fmt.Errorf("%w: CAPABILITY_DISABLED (sshExec)", ErrCapabilityDisabled)
+		}
+	case "connector_register", "connector_http_call", "connector_save_skill":
+		if !caps.APIConnectors {
+			return fmt.Errorf("%w: CAPABILITY_DISABLED (apiConnectors)", ErrCapabilityDisabled)
+		}
+	}
+	return nil
 }
 
 func (m *Manager) ResolveSecretInput(
@@ -318,6 +488,31 @@ func (m *Manager) ResolveSecretInput(
 	if action == "" {
 		action = "submit"
 	}
+	if action != "cancel" && action != "submit" {
+		return SecretPromptState{}, fmt.Errorf("%w: unsupported action %q", ErrInvalidInput, payload.Action)
+	}
+	if action == "submit" {
+		if err := m.checkCapabilityForSecretPrompt(rec.Kind); err != nil {
+			return SecretPromptState{}, err
+		}
+	}
+
+	// Atomically claim the prompt so concurrent double-clicks can never double-create hosts/secrets.
+	claimTime := time.Now().UTC()
+	if action == "cancel" {
+		claimTime = time.Time{} // Allow cancelling even an expired prompt
+	}
+	claimed, claimErr := m.store.ClaimSecretPrompt(ctx, rec.ID, claimTime)
+	if claimErr != nil {
+		if errors.Is(claimErr, store.ErrSecretPromptAlreadyClaimed) {
+			if cur, gerr := m.store.GetSecretPrompt(ctx, rec.ID); gerr == nil && (cur.Status == "completed" || cur.Status == "cancelled") {
+				return secretPromptRecordToState(cur), nil
+			}
+			return SecretPromptState{}, fmt.Errorf("%w: %s", store.ErrSecretPromptAlreadyClaimed, rec.ID)
+		}
+		return SecretPromptState{}, claimErr
+	}
+	rec = claimed
 
 	if action == "cancel" {
 		resObj := map[string]any{
@@ -328,6 +523,7 @@ func (m *Manager) ResolveSecretInput(
 		resJSON, _ := json.Marshal(resObj)
 		rec, err = m.store.ResolveSecretPrompt(ctx, m.vault, rec.ID, "cancelled", string(resJSON))
 		if err != nil {
+			_ = m.store.RevertSecretPromptClaim(ctx, rec.ID)
 			return SecretPromptState{}, err
 		}
 		if rec.RunID != "" {
@@ -339,9 +535,14 @@ func (m *Manager) ResolveSecretInput(
 		m.startPostSecretContinuation(rec, st, resObj)
 		return st, nil
 	}
-	if action != "submit" {
-		return SecretPromptState{}, fmt.Errorf("%w: unsupported action %q", ErrInvalidInput, payload.Action)
-	}
+
+	// Revert claim if validation or side-effect fails before terminal resolution.
+	resolved := false
+	defer func() {
+		if !resolved {
+			_ = m.store.RevertSecretPromptClaim(context.Background(), rec.ID)
+		}
+	}()
 
 	var storedPayload struct {
 		HostDraft      *SecretPromptHostDraft      `json:"hostDraft,omitempty"`
@@ -412,7 +613,11 @@ func (m *Manager) ResolveSecretInput(
 				draft.Notes = d.Notes
 			}
 		}
-		if !useExisting && strings.TrimSpace(secretVal) == "" {
+		if useExisting {
+			if !vault.HasScopePrefix(existingRef, vault.ScopeSSH) {
+				return SecretPromptState{}, fmt.Errorf("%w: existingRef must be under vault://ssh/", ErrInvalidInput)
+			}
+		} else if strings.TrimSpace(secretVal) == "" {
 			return SecretPromptState{}, fmt.Errorf("%w: credential secret or existingRef is required", ErrInvalidInput)
 		}
 		createIn := CreateHostInput{
@@ -465,7 +670,11 @@ func (m *Manager) ResolveSecretInput(
 		if storedPayload.HostDraft == nil || strings.TrimSpace(storedPayload.HostDraft.HostID) == "" {
 			return SecretPromptState{}, fmt.Errorf("%w: missing target hostId on secret prompt", ErrInvalidInput)
 		}
-		if !useExisting && strings.TrimSpace(secretVal) == "" {
+		if useExisting {
+			if !vault.HasScopePrefix(existingRef, vault.ScopeSSH) {
+				return SecretPromptState{}, fmt.Errorf("%w: existingRef must be under vault://ssh/", ErrInvalidInput)
+			}
+		} else if strings.TrimSpace(secretVal) == "" {
 			return SecretPromptState{}, fmt.Errorf("%w: new credential secret or existingRef is required", ErrInvalidInput)
 		}
 		updateIn := UpdateHostPortInput{
@@ -503,9 +712,13 @@ func (m *Manager) ResolveSecretInput(
 			return SecretPromptState{}, fmt.Errorf("%w: missing connector draft on secret prompt", ErrInvalidInput)
 		}
 		draft := *storedPayload.ConnectorDraft
+		if err := m.ValidateConnectorNetworkPolicy(draft.BaseURL, draft.AllowedHosts); err != nil {
+			return SecretPromptState{}, err
+		}
 		var vaultRef string
+		createdNewSecret := false
 		if useExisting {
-			if existingRef == "" || !strings.HasPrefix(existingRef, "vault://connector/") {
+			if !vault.HasScopePrefix(existingRef, vault.ScopeConnector) {
 				return SecretPromptState{}, fmt.Errorf("%w: existingRef must be a valid vault://connector/<id> handle", ErrInvalidInput)
 			}
 			if _, _, rerr := m.vault.Resolve(ctx, existingRef); rerr != nil {
@@ -517,9 +730,11 @@ func (m *Manager) ResolveSecretInput(
 				return SecretPromptState{}, fmt.Errorf("%w: connector API key / secret is required", ErrInvalidInput)
 			}
 			targetRef := "vault://connector/" + strings.ToLower(strings.TrimSpace(draft.ConnectorID))
+			_, _, existedErr := m.vault.Resolve(ctx, targetRef)
+			existedBefore := existedErr == nil
 			label := strings.TrimSpace(payload.Label)
 			if label == "" {
-				label = draft.Name + " API Key"
+				label = FormatConnectorSecretLabel(draft.Name)
 			}
 			meta, serr := m.vault.StoreWithRef(ctx, targetRef, label, vault.KindConnectorSecret, "", vault.SecretPayload{
 				Secret: secretVal,
@@ -530,7 +745,7 @@ func (m *Manager) ResolveSecretInput(
 				return SecretPromptState{}, errors.New(m.scrubText(serr.Error()))
 			}
 			vaultRef = meta.Ref
-			m.emit("vault:updated", map[string]string{"credRef": vaultRef, "connectorId": draft.ConnectorID})
+			createdNewSecret = !existedBefore
 		}
 		nextSettings, savedConn, _, uerr := m.cfg.UpsertConnectorWithRev(config.ConnectorConfig{
 			ID:              draft.ConnectorID,
@@ -546,7 +761,13 @@ func (m *Manager) ResolveSecretInput(
 			Notes:           draft.Notes,
 		})
 		if uerr != nil {
+			if createdNewSecret && vaultRef != "" {
+				_ = m.vault.Delete(ctx, vaultRef)
+			}
 			return SecretPromptState{}, errors.New(m.scrubText(uerr.Error()))
+		}
+		if !useExisting {
+			m.emit("vault:updated", map[string]string{"credRef": vaultRef, "connectorId": draft.ConnectorID})
 		}
 		m.emit("settings:updated", nextSettings)
 		resObj = map[string]any{
@@ -568,8 +789,11 @@ func (m *Manager) ResolveSecretInput(
 		}
 		var vaultRef string
 		if useExisting {
-			if existingRef == "" {
-				return SecretPromptState{}, fmt.Errorf("%w: existingRef is required", ErrInvalidInput)
+			if existingRef == "" || !vault.IsValidVaultRef(existingRef) || vault.IsEphemeralVaultRef(existingRef) {
+				return SecretPromptState{}, fmt.Errorf("%w: existingRef must be a valid permanent vault:// handle", ErrInvalidInput)
+			}
+			if prefix := strings.TrimSpace(rec.VaultPrefix); prefix != "" && !strings.HasPrefix(existingRef, prefix) {
+				return SecretPromptState{}, fmt.Errorf("%w: existingRef %q must match required scope %q", ErrInvalidInput, existingRef, prefix)
 			}
 			if _, _, rerr := m.vault.Resolve(ctx, existingRef); rerr != nil {
 				return SecretPromptState{}, fmt.Errorf("invalid vault ref %s: %w", existingRef, rerr)
@@ -606,6 +830,7 @@ func (m *Manager) ResolveSecretInput(
 	if err != nil {
 		return SecretPromptState{}, err
 	}
+	resolved = true
 	if rec.RunID != "" {
 		_ = m.store.UpdateAgentRunStatus(ctx, m.vault, rec.RunID, "completed", "")
 	}
@@ -759,10 +984,12 @@ func (m *Manager) executePostSecretContinuation(
 	cfg := m.cfg.Get()
 	sessionID := rec.SessionID
 	var providerID, modelID string
+	var sessionHostIDs []string
 	var lastUserPrompt string
 	if sess, err := m.store.GetChatSession(ctx, sessionID); err == nil {
 		providerID = sess.ProviderID
 		modelID = sess.ModelID
+		_ = json.Unmarshal([]byte(sess.HostIDsJSON), &sessionHostIDs)
 	}
 	if msgs, err := m.store.ListChatMessages(ctx, sessionID, false); err == nil {
 		for i := len(msgs) - 1; i >= 0; i-- {
@@ -837,48 +1064,234 @@ func (m *Manager) executePostSecretContinuation(
 		},
 	)
 
-	var textAccum strings.Builder
-	var parts []UIMessagePart
-	var textPartIdx = -1
-	finalProvider, finalModel := providerID, modelID
-
-	turnRes, llmErr := m.llm.StreamWithFailover(
+	m.runContinuationToolLoop(
 		ctx,
-		cfg,
+		ar,
+		sessionID,
 		providerID,
 		modelID,
-		"chat",
+		sessionHostIDs,
+		assistantMsg,
 		llmMsgs,
-		nil,
-		func(kind, delta string) {
-			if kind != "text" || delta == "" {
-				return
-			}
-			cleanDelta := m.scrubText(delta)
-			textAccum.WriteString(cleanDelta)
-			if textPartIdx < 0 {
-				parts = append(parts, UIMessagePart{Type: "text", Text: cleanDelta})
-				textPartIdx = len(parts) - 1
+		start,
+		func() string { return m.buildPostSecretFallbackSummary(replyLocale, st) },
+	)
+}
+
+func (m *Manager) runContinuationToolLoop(
+	ctx context.Context,
+	ar *activeRun,
+	sessionID, providerID, modelID string,
+	sessionHostIDs []string,
+	assistantMsg store.ChatMessageRecord,
+	llmMsgs []LLMMessage,
+	start time.Time,
+	fallbackFn func() string,
+) {
+	var textAccum strings.Builder
+	var parts []UIMessagePart
+	finalProvider, finalModel := providerID, modelID
+	var llmErr error
+	pausedForHITL := false
+	pausedForSecret := false
+
+	persistMsg := func(persistCtx context.Context) {
+		b, _ := json.Marshal(m.scrubAny(parts))
+		assistantMsg.PartsJSON = string(b)
+		assistantMsg.PlainText = m.scrubText(textAccum.String())
+		assistantMsg.ProviderID = finalProvider
+		assistantMsg.ModelID = finalModel
+		assistantMsg.LatencyMs = time.Since(start).Milliseconds()
+		_ = m.store.UpdateChatMessage(persistCtx, m.vault, assistantMsg)
+	}
+
+	const maxContinuationRounds = 6
+	for round := 0; round < maxContinuationRounds; round++ {
+		if ctx.Err() != nil {
+			llmErr = ctx.Err()
+			break
+		}
+		curCfg := m.cfg.Get()
+		tools := m.caps.ToolDefinitions(curCfg)
+		textPartIdx := -1
+		reasoningPartIdx := -1
+
+		turnRes, err := m.llm.StreamWithFailover(
+			ctx,
+			curCfg,
+			providerID,
+			modelID,
+			"chat",
+			llmMsgs,
+			tools,
+			func(kind, delta string) {
+				if delta == "" {
+					return
+				}
+				cleanDelta := m.scrubText(delta)
+				if kind == "reasoning" {
+					if reasoningPartIdx < 0 {
+						parts = append(parts, UIMessagePart{Type: "reasoning", Text: cleanDelta})
+						reasoningPartIdx = len(parts) - 1
+					} else {
+						parts[reasoningPartIdx].Text += cleanDelta
+					}
+					m.emit("agent:stream", StreamEvent{
+						SessionID: sessionID,
+						RunID:     ar.id,
+						MessageID: assistantMsg.ID,
+						EventType: "part",
+						Part:      &UIMessagePart{Type: "reasoning", Text: cleanDelta},
+					})
+					return
+				}
+				if kind != "text" {
+					return
+				}
+				textAccum.WriteString(cleanDelta)
+				if textPartIdx < 0 {
+					parts = append(parts, UIMessagePart{Type: "text", Text: cleanDelta})
+					textPartIdx = len(parts) - 1
+				} else {
+					parts[textPartIdx].Text += cleanDelta
+				}
+				m.emit("agent:stream", StreamEvent{
+					SessionID: sessionID,
+					RunID:     ar.id,
+					MessageID: assistantMsg.ID,
+					EventType: "part",
+					Part:      &UIMessagePart{Type: "text", Text: cleanDelta},
+				})
+			},
+			nil,
+		)
+		if turnRes.ProviderID != "" {
+			finalProvider = turnRes.ProviderID
+			finalModel = turnRes.ModelID
+		}
+		if err != nil {
+			llmErr = err
+			break
+		}
+		if len(turnRes.ToolCalls) == 0 {
+			break
+		}
+
+		sanitizedToolCalls := make([]LLMToolCall, len(turnRes.ToolCalls))
+		for i, tc := range turnRes.ToolCalls {
+			stc := tc
+			var rawArgs map[string]any
+			if json.Unmarshal([]byte(tc.Arguments), &rawArgs) == nil && rawArgs != nil {
+				cleanArgs := sanitizeToolCallArgs(m.vault, tc.Name, rawArgs)
+				if b, merr := json.Marshal(cleanArgs); merr == nil {
+					stc.Arguments = string(b)
+				}
 			} else {
-				parts[textPartIdx].Text += cleanDelta
+				stc.Arguments = m.scrubText(tc.Arguments)
 			}
+			sanitizedToolCalls[i] = stc
+		}
+		llmMsgs = append(llmMsgs, LLMMessage{
+			Role:      "assistant",
+			Content:   turnRes.Text,
+			ToolCalls: sanitizedToolCalls,
+		})
+
+		for _, tc := range turnRes.ToolCalls {
+			var argsMap map[string]any
+			_ = json.Unmarshal([]byte(tc.Arguments), &argsMap)
+			argsMap = sanitizeToolCallArgs(m.vault, tc.Name, argsMap)
+
+			callPart := UIMessagePart{
+				Type:       "tool-call",
+				ToolCallID: tc.ID,
+				ToolName:   tc.Name,
+				Args:       argsMap,
+				Status:     "running",
+			}
+			parts = append(parts, callPart)
+			callIdx := len(parts) - 1
 			m.emit("agent:stream", StreamEvent{
 				SessionID: sessionID,
 				RunID:     ar.id,
 				MessageID: assistantMsg.ID,
 				EventType: "part",
-				Part:      &UIMessagePart{Type: "text", Text: cleanDelta},
+				Part:      &callPart,
 			})
-		},
-		nil,
-	)
-	if turnRes.ProviderID != "" {
-		finalProvider = turnRes.ProviderID
-		finalModel = turnRes.ModelID
+
+			outcome, toolErr := m.caps.ExecuteTool(ctx, sessionID, ar.id, sessionHostIDs, tc)
+			parts[callIdx].DurationMs = outcome.DurationMs
+			parts[callIdx].ReadOnly = outcome.ReadOnly
+
+			var resPayload any
+			if toolErr != nil {
+				parts[callIdx].Status = "error"
+				resPayload = map[string]any{"error": m.scrubText(toolErr.Error())}
+			} else {
+				parts[callIdx].Status = "ok"
+				resPayload = outcome.Result
+			}
+
+			resPart := UIMessagePart{
+				Type:       "tool-result",
+				ToolCallID: tc.ID,
+				ToolName:   tc.Name,
+				Result:     resPayload,
+				DurationMs: outcome.DurationMs,
+				ReadOnly:   outcome.ReadOnly,
+			}
+			parts = append(parts, resPart)
+			m.emit("agent:stream", StreamEvent{
+				SessionID: sessionID,
+				RunID:     ar.id,
+				MessageID: assistantMsg.ID,
+				EventType: "part",
+				Part:      &resPart,
+			})
+
+			if outcome.ApprovalPart != nil && outcome.PendingHITL != nil {
+				parts = append(parts, *outcome.ApprovalPart)
+				m.emit("agent:stream", StreamEvent{
+					SessionID: sessionID,
+					RunID:     ar.id,
+					MessageID: assistantMsg.ID,
+					EventType: "part",
+					Part:      outcome.ApprovalPart,
+				})
+				m.emit("agent:hitl", *outcome.PendingHITL)
+				pausedForHITL = true
+			}
+			if outcome.SecretPart != nil && outcome.PendingSecret != nil {
+				parts = append(parts, *outcome.SecretPart)
+				m.emit("agent:stream", StreamEvent{
+					SessionID: sessionID,
+					RunID:     ar.id,
+					MessageID: assistantMsg.ID,
+					EventType: "part",
+					Part:      outcome.SecretPart,
+				})
+				m.emit("agent:secret_prompt", *outcome.PendingSecret)
+				pausedForSecret = true
+			}
+
+			resBytes, _ := json.Marshal(m.scrubAny(resPayload))
+			llmMsgs = append(llmMsgs, LLMMessage{
+				Role:       "tool",
+				ToolCallID: tc.ID,
+				Content:    m.scrubText(string(resBytes)),
+			})
+		}
+
+		persistCtx, persistCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		persistMsg(persistCtx)
+		persistCancel()
+		if pausedForHITL || pausedForSecret {
+			break
+		}
 	}
 
 	if m.isClosed() {
-		if strings.TrimSpace(textAccum.String()) == "" {
+		if strings.TrimSpace(textAccum.String()) == "" && len(parts) == 0 {
 			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = m.store.DeleteChatMessage(cleanCtx, assistantMsg.ID)
 			cleanCancel()
@@ -889,16 +1302,10 @@ func (m *Manager) executePostSecretContinuation(
 	if errors.Is(ctx.Err(), context.Canceled) {
 		persistCtx, persistCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer persistCancel()
-		if strings.TrimSpace(textAccum.String()) == "" {
+		if strings.TrimSpace(textAccum.String()) == "" && len(parts) == 0 {
 			_ = m.store.DeleteChatMessage(persistCtx, assistantMsg.ID)
 		} else {
-			b, _ := json.Marshal(m.scrubAny(parts))
-			assistantMsg.PartsJSON = string(b)
-			assistantMsg.PlainText = m.scrubText(textAccum.String())
-			assistantMsg.ProviderID = finalProvider
-			assistantMsg.ModelID = finalModel
-			assistantMsg.LatencyMs = time.Since(start).Milliseconds()
-			_ = m.store.UpdateChatMessage(persistCtx, m.vault, assistantMsg)
+			persistMsg(persistCtx)
 		}
 		m.emit("agent:stream", StreamEvent{
 			SessionID:  sessionID,
@@ -912,8 +1319,8 @@ func (m *Manager) executePostSecretContinuation(
 		return
 	}
 
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) || llmErr != nil || strings.TrimSpace(textAccum.String()) == "" {
-		fallback := m.buildPostSecretFallbackSummary(replyLocale, st)
+	if !pausedForHITL && !pausedForSecret && (errors.Is(ctx.Err(), context.DeadlineExceeded) || (llmErr != nil && len(parts) == 0) || (strings.TrimSpace(textAccum.String()) == "" && len(parts) == 0)) {
+		fallback := fallbackFn()
 		textAccum.Reset()
 		textAccum.WriteString(fallback)
 		parts = []UIMessagePart{{Type: "text", Text: fallback}}
@@ -928,13 +1335,7 @@ func (m *Manager) executePostSecretContinuation(
 
 	persistCtx, persistCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer persistCancel()
-	b, _ := json.Marshal(m.scrubAny(parts))
-	assistantMsg.PartsJSON = string(b)
-	assistantMsg.PlainText = m.scrubText(textAccum.String())
-	assistantMsg.ProviderID = finalProvider
-	assistantMsg.ModelID = finalModel
-	assistantMsg.LatencyMs = time.Since(start).Milliseconds()
-	_ = m.store.UpdateChatMessage(persistCtx, m.vault, assistantMsg)
+	persistMsg(persistCtx)
 
 	m.emit("agent:stream", StreamEvent{
 		SessionID:  sessionID,
@@ -1131,12 +1532,40 @@ func (m *Manager) UpdateSession(ctx context.Context, in UpdateSessionInput) (Ses
 }
 
 func (m *Manager) DeleteSession(ctx context.Context, sessionID string) error {
+	sid := strings.TrimSpace(sessionID)
+	// Cancel any active runs or continuations tied to this session before removing it from SQLite.
+	m.mu.Lock()
+	var toCancel []*activeRun
+	for _, ar := range m.activeRuns {
+		if ar.sessionID == sid {
+			toCancel = append(toCancel, ar)
+		}
+	}
+	m.mu.Unlock()
+	for _, ar := range toCancel {
+		ar.cancel()
+	}
+	if len(toCancel) > 0 {
+		deadline := time.NewTimer(2 * time.Second)
+		for _, ar := range toCancel {
+			select {
+			case <-ar.done:
+			case <-deadline.C:
+			}
+		}
+		deadline.Stop()
+	}
+
 	if err := m.store.DeleteChatSession(ctx, sessionID); err != nil {
 		if errors.Is(err, store.ErrSessionNotFound) {
 			return fmt.Errorf("%w: %s", ErrSessionNotFound, sessionID)
 		}
 		return err
 	}
+	m.mu.Lock()
+	delete(m.sessionSendLocks, sid)
+	delete(m.sessionRunSems, sid)
+	m.mu.Unlock()
 	m.emit("agent:session", map[string]any{"action": "deleted", "sessionId": sessionID})
 	return nil
 }
@@ -1154,6 +1583,13 @@ func (m *Manager) ForkSession(ctx context.Context, sessionID, messageID, newTitl
 }
 
 func (m *Manager) CompactSession(ctx context.Context, sessionID string) (SessionDetail, error) {
+	sess, err := m.store.GetChatSession(ctx, sessionID)
+	if err != nil {
+		if errors.Is(err, store.ErrSessionNotFound) {
+			return SessionDetail{}, fmt.Errorf("%w: %s", ErrSessionNotFound, sessionID)
+		}
+		return SessionDetail{}, err
+	}
 	msgs, err := m.store.ListChatMessages(ctx, sessionID, false)
 	if err != nil {
 		if errors.Is(err, store.ErrSessionNotFound) {
@@ -1161,15 +1597,24 @@ func (m *Manager) CompactSession(ctx context.Context, sessionID string) (Session
 		}
 		return SessionDetail{}, err
 	}
+	const keepRecent = 4
+	toCompact := msgs
+	if len(msgs) > keepRecent {
+		toCompact = msgs[:len(msgs)-keepRecent]
+	}
 	var lines []string
-	for _, msg := range msgs {
+	if prior := strings.TrimSpace(sess.CompactedSummary); prior != "" {
+		prior = strings.TrimPrefix(prior, "Compacted conversation context:\n")
+		lines = append(lines, truncateRunes(m.scrubText(prior), 600))
+	}
+	for _, msg := range toCompact {
 		if msg.PlainText != "" {
-			snippet := truncateRunes(msg.PlainText, 160)
+			snippet := truncateRunes(m.scrubText(msg.PlainText), 160)
 			lines = append(lines, fmt.Sprintf("[%s] %s", msg.Role, snippet))
 		}
 	}
-	summary := truncateRunes("Compacted conversation context:\n"+strings.Join(lines, "\n"), 1200)
-	if _, err := m.store.CompactChatSession(ctx, m.vault, sessionID, summary, 4); err != nil {
+	summary := truncateRunes("Compacted conversation context:\n"+strings.Join(lines, "\n"), 1600)
+	if _, err := m.store.CompactChatSession(ctx, m.vault, sessionID, summary, keepRecent); err != nil {
 		if errors.Is(err, store.ErrSessionNotFound) {
 			return SessionDetail{}, fmt.Errorf("%w: %s", ErrSessionNotFound, sessionID)
 		}
@@ -1254,6 +1699,9 @@ func (m *Manager) UnreadCronCount(ctx context.Context) int {
 // --- Chat & Runs ---
 
 func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (SendMessageAck, error) {
+	if m.isClosed() {
+		return SendMessageAck{}, errors.New("agent manager is closed")
+	}
 	prompt := strings.TrimSpace(in.Prompt)
 	if prompt == "" {
 		return SendMessageAck{}, fmt.Errorf("%w: prompt cannot be empty", ErrInvalidInput)
@@ -1295,11 +1743,21 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (SendMes
 			return SendMessageAck{}, err
 		}
 		sessionID = sess.ID
-	} else {
-		if _, err := m.store.GetChatSession(ctx, sessionID); err != nil {
-			return SendMessageAck{}, fmt.Errorf("%w: %s", ErrSessionNotFound, sessionID)
-		}
 	}
+
+	// Serialize per-session SendMessage mutations so concurrent sends never interleave DB messages or race with DeleteSession.
+	unlockSession := m.lockSessionSend(sessionID)
+	defer unlockSession()
+
+	if m.isClosed() {
+		return SendMessageAck{}, errors.New("agent manager is closed")
+	}
+	if _, err := m.store.GetChatSession(ctx, sessionID); err != nil {
+		return SendMessageAck{}, fmt.Errorf("%w: %s", ErrSessionNotFound, sessionID)
+	}
+	// Persist mid-session model switch & newly attached hostIds onto chat_sessions so post-HITL
+	// and post-Secret continuations keep the user's selected model and host scope.
+	_ = m.store.UpdateChatSessionRuntimeMeta(ctx, sessionID, in.ProviderID, in.ModelID, hostIDs)
 
 	var userMsgID string
 	var retryAssistant *store.ChatMessageRecord
@@ -1368,6 +1826,12 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (SendMes
 		done:      make(chan struct{}),
 	}
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		cancel()
+		close(ar.done)
+		return SendMessageAck{}, errors.New("agent manager is closed")
+	}
 	m.activeRuns[runID] = ar
 	m.mu.Unlock()
 
@@ -1406,17 +1870,35 @@ func (m *Manager) StopRun(runID string) error {
 		return fmt.Errorf("%w: %s", ErrRunNotFound, runID)
 	}
 	ar.cancel()
-	<-ar.done
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-ar.done:
+	case <-timer.C:
+	}
 	return nil
 }
 
 func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID, userMsgID string, hostIDs []string, in SendMessageInput, existingAssistant *store.ChatMessageRecord) {
 	defer func() {
+		ar.cancel()
 		m.mu.Lock()
 		delete(m.activeRuns, ar.id)
 		m.mu.Unlock()
 		close(ar.done)
 	}()
+
+	// Serialize execution per session so concurrent SendMessage calls never interleave streaming turns.
+	releaseSem, semErr := m.acquireSessionRunSem(ctx, sessionID)
+	if semErr != nil {
+		_ = m.store.UpdateAgentRunStatus(context.Background(), m.vault, ar.id, "aborted", "")
+		return
+	}
+	defer releaseSem()
+	if m.isClosed() {
+		_ = m.store.UpdateAgentRunStatus(context.Background(), m.vault, ar.id, "aborted", "")
+		return
+	}
 
 	start := time.Now()
 	cfg := m.cfg.Get()
@@ -1755,9 +2237,13 @@ func (m *Manager) buildLLMMessages(ctx context.Context, sessionID, replyLocale s
 	sys.WriteString(".\n")
 	skills := m.reloadSkills()
 	if len(skills) > 0 {
-		sys.WriteString("Operational SOP constraints loaded from skills:\n")
+		sys.WriteString("Available operational skills (call read_skill(slug) on demand to load full Markdown playbook SOP instructions before executing provider-specific flows):\n")
 		for _, sk := range skills {
-			fmt.Fprintf(&sys, "- %s: %s\n", sk.ID, sk.Description)
+			if sk.Name != "" && !strings.EqualFold(sk.Name, sk.ID) {
+				fmt.Fprintf(&sys, "- %s (%s): %s\n", sk.ID, sk.Name, sk.Description)
+			} else {
+				fmt.Fprintf(&sys, "- %s: %s\n", sk.ID, sk.Description)
+			}
 		}
 	}
 
@@ -1771,38 +2257,230 @@ func (m *Manager) buildLLMMessages(ctx context.Context, sessionID, replyLocale s
 	}
 
 	msgs, err := m.store.ListChatMessages(ctx, sessionID, false)
+	var collectedRefs []ContextRef
+	refSeen := make(map[string]bool)
+	addRef := func(ref ContextRef) {
+		key := strings.ToLower(strings.TrimSpace(ref.Type)) + "|" + strings.TrimSpace(ref.HostID) + "|" + strings.TrimSpace(ref.Path) + "|" + strings.TrimSpace(ref.Label)
+		if key == "|||" || refSeen[key] {
+			return
+		}
+		refSeen[key] = true
+		collectedRefs = append(collectedRefs, ref)
+	}
 	if err == nil {
 		for _, msg := range msgs {
 			if msg.Role != "user" && msg.Role != "assistant" {
 				continue
 			}
+			if msg.Role == "user" && strings.TrimSpace(msg.ContextRefsJSON) != "" && strings.TrimSpace(msg.ContextRefsJSON) != "[]" {
+				var priorRefs []ContextRef
+				if json.Unmarshal([]byte(msg.ContextRefsJSON), &priorRefs) == nil {
+					for _, pr := range priorRefs {
+						addRef(pr)
+					}
+				}
+			}
 			txt := m.scrubText(msg.PlainText)
+			if msg.Role == "assistant" {
+				// Preserve scrubbed summaries of tool outcomes & opaque vault:// handles across turns
+				// so ephemeral tokens/passwords and created host/connector IDs are never forgotten!
+				if partNote := m.summarizeAssistantPartsForLLM(msg.PartsJSON); partNote != "" {
+					if txt != "" {
+						txt = txt + "\n\n" + partNote
+					} else {
+						txt = partNote
+					}
+				}
+			}
 			if txt == "" {
 				continue
 			}
 			out = append(out, LLMMessage{Role: msg.Role, Content: txt})
 		}
 	}
+	for _, ref := range refs {
+		addRef(ref)
+	}
+	if len(collectedRefs) > 12 {
+		collectedRefs = collectedRefs[len(collectedRefs)-12:]
+	}
 
-	if len(refs) > 0 && len(out) > 0 {
-		var ctxNote strings.Builder
-		ctxNote.WriteString("\nAttached context references:\n")
-		for _, ref := range refs {
-			fmt.Fprintf(&ctxNote, "- [%s] %s", ref.Type, ref.Label)
-			if ref.Path != "" {
-				fmt.Fprintf(&ctxNote, " (path: %s)", ref.Path)
+	if len(collectedRefs) > 0 && len(out) > 0 {
+		hydrated := m.hydrateContextRefsForLLM(ctx, collectedRefs)
+		if hydrated != "" {
+			lastIdx := len(out) - 1
+			if out[lastIdx].Role == "user" {
+				out[lastIdx].Content += hydrated
+			} else {
+				out = append(out, LLMMessage{Role: "system", Content: strings.TrimSpace(hydrated)})
 			}
-			if ref.Excerpt != "" {
-				fmt.Fprintf(&ctxNote, "\n```\n%s\n```", m.scrubText(ref.Excerpt))
-			}
-			ctxNote.WriteByte('\n')
-		}
-		lastIdx := len(out) - 1
-		if out[lastIdx].Role == "user" {
-			out[lastIdx].Content += ctxNote.String()
 		}
 	}
 	return out
+}
+
+func (m *Manager) summarizeAssistantPartsForLLM(partsJSON string) string {
+	trimmed := strings.TrimSpace(partsJSON)
+	if trimmed == "" || trimmed == "[]" {
+		return ""
+	}
+	var parts []UIMessagePart
+	if err := json.Unmarshal([]byte(trimmed), &parts); err != nil {
+		return ""
+	}
+	var lines []string
+	for _, p := range parts {
+		switch p.Type {
+		case "tool-result":
+			if p.Result == nil {
+				continue
+			}
+			b, err := json.Marshal(m.scrubAny(p.Result))
+			if err != nil {
+				continue
+			}
+			resStr := m.scrubText(string(b))
+			// Always include opaque vault:// handles and compact tool outcome summaries
+			if len(resStr) > 900 {
+				resStr = truncateRunes(resStr, 900) + "...[truncated]"
+			}
+			lines = append(lines, fmt.Sprintf("[tool_result %s] %s", p.ToolName, resStr))
+		case "secret-input-request":
+			if p.SecretPrompt != nil && (p.SecretPrompt.VaultRef != "" || p.SecretPrompt.Status != "") {
+				lines = append(lines, fmt.Sprintf("[secret_card kind=%s status=%s vaultRef=%s label=%q]",
+					p.SecretPrompt.Kind, p.SecretPrompt.Status, p.SecretPrompt.VaultRef, m.scrubText(p.SecretPrompt.Label)))
+			}
+		case "approval-request":
+			if p.ApprovalStatus != "" && p.ApprovalStatus != "pending" {
+				lines = append(lines, fmt.Sprintf("[hitl kind=%s status=%s summary=%q]",
+					p.ApprovalKind, p.ApprovalStatus, m.scrubText(p.Summary)))
+			}
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "Recorded tool & vault state from this turn:\n" + strings.Join(lines, "\n")
+}
+
+func (m *Manager) hydrateContextRefsForLLM(ctx context.Context, refs []ContextRef) string {
+	var ctxNote strings.Builder
+	ctxNote.WriteString("\nAttached context references:\n")
+	for _, ref := range refs {
+		fmt.Fprintf(&ctxNote, "- [%s] %s", ref.Type, ref.Label)
+		if ref.HostID != "" {
+			fmt.Fprintf(&ctxNote, " (hostId: %s)", ref.HostID)
+		}
+		if ref.Path != "" {
+			fmt.Fprintf(&ctxNote, " (path: %s)", ref.Path)
+		}
+		if ref.Excerpt != "" {
+			fmt.Fprintf(&ctxNote, "\n```\n%s\n```", m.scrubText(ref.Excerpt))
+		}
+		refType := strings.ToLower(strings.TrimSpace(ref.Type))
+		switch {
+		case refType == "host" || ref.HostID != "":
+			if m.store != nil {
+				var hostRec store.HostRecord
+				var herr error
+				if ref.HostID != "" {
+					hostRec, herr = m.store.GetHost(ctx, ref.HostID)
+				} else if allHosts, lerr := m.store.ListHosts(ctx); lerr == nil {
+					for _, cand := range allHosts {
+						if strings.EqualFold(cand.Name, ref.Label) || strings.EqualFold(cand.ID, ref.Label) {
+							hostRec = cand
+							herr = nil
+							break
+						}
+					}
+					if hostRec.ID == "" {
+						herr = store.ErrHostNotFound
+					}
+				}
+				if herr == nil && hostRec.ID != "" {
+					var facts map[string]any
+					_ = json.Unmarshal([]byte(hostRec.FactsJSON), &facts)
+					summaryObj := map[string]any{
+						"hostId":      hostRec.ID,
+						"name":        hostRec.Name,
+						"host":        hostRec.Host,
+						"port":        hostRec.Port,
+						"username":    hostRec.Username,
+						"role":        hostRec.Role,
+						"networkMode": hostRec.NetworkMode,
+						"portRange":   hostRec.PortRange,
+						"status":      hostRec.Status,
+						"lastRttMs":   hostRec.LastRTTMs,
+						"provider":    hostRec.Provider,
+						"region":      hostRec.Region,
+						"expireDate":  hostRec.ExpireDate,
+						"monthlyBwGb": hostRec.MonthlyBwGB,
+						"usedBwGb":    hostRec.UsedBwGB,
+					}
+					if len(facts) > 0 {
+						summaryObj["facts"] = facts
+					}
+					if b, merr := json.Marshal(m.scrubAny(summaryObj)); merr == nil {
+						fmt.Fprintf(&ctxNote, "\n```json\n%s\n```", truncateRunes(m.scrubText(string(b)), 1800))
+					}
+				}
+			}
+		case refType == "settings" || strings.Contains(strings.ToLower(ref.Label), "settings.json") || strings.HasSuffix(strings.ToLower(ref.Path), "settings.json"):
+			if m.cfg != nil {
+				curCfg := m.cfg.Get()
+				if b, merr := json.MarshalIndent(m.scrubAny(curCfg), "", "  "); merr == nil {
+					fmt.Fprintf(&ctxNote, "\n```json\n%s\n```", truncateRunes(m.scrubText(string(b)), 3600))
+				}
+			}
+		case refType == "workflow":
+			if m.store != nil {
+				var wfRec store.WorkflowRecord
+				var werr error
+				candID := strings.TrimSpace(ref.Path)
+				if candID != "" {
+					wfRec, werr = m.store.GetWorkflow(ctx, candID)
+				}
+				if werr != nil || wfRec.ID == "" {
+					if allWFs, lerr := m.store.ListWorkflows(ctx); lerr == nil {
+						for _, w := range allWFs {
+							if strings.EqualFold(w.ID, ref.Label) || strings.EqualFold(w.Name, ref.Label) {
+								wfRec = w
+								werr = nil
+								break
+							}
+						}
+					}
+				}
+				if werr == nil && wfRec.ID != "" {
+					var defObj map[string]any
+					_ = json.Unmarshal([]byte(wfRec.DefinitionJSON), &defObj)
+					var nodeTypes []string
+					if nodes, ok := defObj["nodes"].([]any); ok {
+						for _, rawN := range nodes {
+							if nm, ok2 := rawN.(map[string]any); ok2 {
+								nodeTypes = append(nodeTypes, fmt.Sprintf("%v:%v", nm["id"], nm["blockType"]))
+							}
+						}
+					}
+					wfSummary := map[string]any{
+						"workflowId":        wfRec.ID,
+						"name":              wfRec.Name,
+						"description":       wfRec.Description,
+						"cronExpr":          wfRec.CronExpr,
+						"cronEnabled":       wfRec.CronEnabled,
+						"defaultMode":       wfRec.DefaultMode,
+						"defaultFailPolicy": wfRec.DefaultFailPolicy,
+						"nodes":             nodeTypes,
+					}
+					if b, merr := json.Marshal(m.scrubAny(wfSummary)); merr == nil {
+						fmt.Fprintf(&ctxNote, "\n```json\n%s\n```", truncateRunes(m.scrubText(string(b)), 1600))
+					}
+				}
+			}
+		}
+		ctxNote.WriteByte('\n')
+	}
+	return ctxNote.String()
 }
 
 // --- HITL Approval / Rejection ---
@@ -1815,6 +2493,39 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 	if rec.Status == "rejected" || rec.Status == "completed" {
 		return hitlRecordToState(rec), nil
 	}
+
+	// Pre-check current capability toggles before claiming so revoked capabilities fail fast without mutating state.
+	var metaProbe struct {
+		Command    string `json:"command"`
+		WorkflowID string `json:"workflowId"`
+		SourceTool string `json:"sourceTool"`
+	}
+	_ = json.Unmarshal([]byte(rec.PayloadJSON), &metaProbe)
+	hasExecCmd := strings.TrimSpace(editedCommand) != "" || strings.TrimSpace(metaProbe.Command) != ""
+	if err := m.checkCapabilityForHITL(rec.Kind, metaProbe.SourceTool, metaProbe.WorkflowID != "", hasExecCmd); err != nil {
+		return HITLState{}, err
+	}
+
+	// Atomically claim the pending HITL record (enforcing ExpiresAt) so concurrent clicks can never double-execute.
+	claimed, claimErr := m.store.ClaimHITLRequest(ctx, rec.ID, time.Now().UTC())
+	if claimErr != nil {
+		if errors.Is(claimErr, store.ErrHITLAlreadyClaimed) {
+			if cur, gerr := m.store.GetHITLRequest(ctx, rec.ID); gerr == nil && (cur.Status == "completed" || cur.Status == "rejected") {
+				return hitlRecordToState(cur), nil
+			}
+			return HITLState{}, fmt.Errorf("%w: approval %s is already executing or expired", store.ErrHITLAlreadyClaimed, rec.ID)
+		}
+		return HITLState{}, claimErr
+	}
+	rec = claimed
+
+	// Revert the claim if pre-flight validation fails before any irreversible execution occurs.
+	revertClaim := true
+	defer func() {
+		if revertClaim {
+			_ = m.store.RevertHITLClaim(context.Background(), rec.ID)
+		}
+	}()
 
 	switch rec.Kind {
 	case "settings_patch":
@@ -1834,6 +2545,7 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 		if err != nil {
 			return HITLState{}, err
 		}
+		revertClaim = false
 		resJSON, _ := json.Marshal(map[string]any{"applied": true})
 		rec, _ = m.store.ResolveHITLRequest(ctx, m.vault, rec.ID, "completed", string(resJSON))
 		if rec.RunID != "" {
@@ -1863,6 +2575,7 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 			}
 			return HITLState{}, err
 		}
+		revertClaim = false
 		resJSON, _ := json.Marshal(m.scrubAny(saveRes))
 		rec, _ = m.store.ResolveHITLRequest(ctx, m.vault, rec.ID, "completed", string(resJSON))
 		if rec.RunID != "" {
@@ -1902,6 +2615,7 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 				}
 				return HITLState{}, werr
 			}
+			revertClaim = false
 			resJSON, _ := json.Marshal(m.scrubAny(wfRes))
 			rec, _ = m.store.ResolveHITLRequest(ctx, m.vault, rec.ID, "completed", string(resJSON))
 			if rec.RunID != "" {
@@ -1920,11 +2634,14 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 			return HITLState{}, fmt.Errorf("%w: command cannot be empty", ErrInvalidInput)
 		}
 		st, execErr := m.executeMultiHostHITL(ctx, rec, editedCommand, mode, failPolicy)
-		if execErr == nil && !st.CanaryPending {
-			if updatedRec, gerr := m.store.GetHITLRequest(ctx, rec.ID); gerr == nil {
-				m.startPostHITLContinuation(updatedRec, st, true, "")
-			} else {
-				m.startPostHITLContinuation(rec, st, true, "")
+		if execErr == nil {
+			revertClaim = false
+			if !st.CanaryPending {
+				if updatedRec, gerr := m.store.GetHITLRequest(ctx, rec.ID); gerr == nil {
+					m.startPostHITLContinuation(updatedRec, st, true, "")
+				} else {
+					m.startPostHITLContinuation(rec, st, true, "")
+				}
 			}
 		}
 		return st, execErr
@@ -1959,6 +2676,7 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 			m.emit("agent:hitl", st)
 			m.updateApprovalPartInSession(ctx, rec.SessionID, st)
 		}
+		revertClaim = false
 		m.mu.Lock()
 		cb := m.workflowHITLCb
 		m.mu.Unlock()
@@ -1994,11 +2712,15 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 			return HITLState{}, err
 		}
 
-		// If connector does not require a secret (or already references a valid vault:// handle), persist immediately!
+		// If connector does not require a secret (or already references a valid vault://connector/ handle), persist immediately!
 		if !p.RequiresSecret || strings.TrimSpace(p.SecretRef) != "" {
-			if strings.TrimSpace(p.SecretRef) != "" {
-				if _, _, rerr := m.vault.Resolve(ctx, p.SecretRef); rerr != nil {
-					return HITLState{}, fmt.Errorf("invalid connector secretRef %s: %w", p.SecretRef, rerr)
+			cleanRef := strings.TrimSpace(p.SecretRef)
+			if cleanRef != "" {
+				if !vault.HasScopePrefix(cleanRef, vault.ScopeConnector) {
+					return HITLState{}, fmt.Errorf("%w: connector secretRef %q must be under vault://connector/", ErrInvalidInput, cleanRef)
+				}
+				if _, _, rerr := m.vault.Resolve(ctx, cleanRef); rerr != nil {
+					return HITLState{}, fmt.Errorf("invalid connector secretRef %s: %w", cleanRef, rerr)
 				}
 			}
 			nextSettings, savedConn, _, uerr := m.cfg.UpsertConnectorWithRev(config.ConnectorConfig{
@@ -2009,7 +2731,7 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 				AuthType:        p.AuthType,
 				AuthDescription: p.AuthDescription,
 				DefaultHeaders:  p.DefaultHeaders,
-				SecretRef:       strings.TrimSpace(p.SecretRef),
+				SecretRef:       cleanRef,
 				SecretPaths:     p.SecretPaths,
 				Enabled:         true,
 				Notes:           p.Notes,
@@ -2017,6 +2739,7 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 			if uerr != nil {
 				return HITLState{}, uerr
 			}
+			revertClaim = false
 			resJSON, _ := json.Marshal(m.scrubAny(map[string]any{
 				"status":       "registered",
 				"connectorId":  savedConn.ID,
@@ -2042,6 +2765,7 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 		if !m.cfg.Get().Agent.Capabilities.VaultInput {
 			return HITLState{}, fmt.Errorf("%w: CAPABILITY_DISABLED (vaultInput)", ErrCapabilityDisabled)
 		}
+		revertClaim = false
 		resJSON, _ := json.Marshal(map[string]any{
 			"status":      "awaiting_secret_input",
 			"connectorId": p.ConnectorID,
@@ -2073,11 +2797,12 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 			ToolName:      "connector_register",
 			Kind:          "connector_secret",
 			Status:        "awaiting_secret_input",
-			Label:         p.Name + " API Key",
+			Label:         FormatConnectorSecretLabel(p.Name),
 			Description:   p.AuthDescription,
 			VaultPrefix:   "vault://connector/",
 			AllowExisting: true,
 			PayloadJSON:   string(spPayload),
+			ExpiresAt:     time.Now().UTC().Add(15 * time.Minute).Format(time.RFC3339),
 		})
 		if sperr != nil {
 			return st, sperr
@@ -2109,17 +2834,25 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 		if p.Prepared.ConnectorID == "" || p.Prepared.URL == "" {
 			return HITLState{}, fmt.Errorf("%w: missing prepared connector HTTP call", ErrInvalidInput)
 		}
+		if strings.TrimSpace(p.Prepared.SessionID) == "" {
+			p.Prepared.SessionID = rec.SessionID
+		}
 		conn, ok := m.cfg.GetConnector(p.Prepared.ConnectorID)
 		if !ok {
 			return HITLState{}, fmt.Errorf("%w: %s", config.ErrConnectorNotFound, p.Prepared.ConnectorID)
 		}
 		execRes, execErr := m.connectors.ExecuteHTTPCall(ctx, m.vault, conn, p.Prepared)
 		if execErr != nil {
+			// Mark failed rather than reverting to pending so mutating POST/DELETE requests are never blindly double-sent.
+			revertClaim = false
+			failJSON, _ := json.Marshal(map[string]any{"error": m.scrubText(execErr.Error())})
+			_, _ = m.store.ResolveHITLRequest(ctx, m.vault, rec.ID, "failed", string(failJSON))
 			if rec.RunID != "" {
 				_ = m.store.UpdateAgentRunStatus(ctx, m.vault, rec.RunID, "failed", m.scrubText(execErr.Error()))
 			}
 			return HITLState{}, execErr
 		}
+		revertClaim = false
 		resJSON, _ := json.Marshal(m.scrubAny(execRes))
 		rec, _ = m.store.ResolveHITLRequest(ctx, m.vault, rec.ID, "completed", string(resJSON))
 		if rec.RunID != "" {
@@ -2147,6 +2880,7 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 			}
 			return HITLState{}, serr
 		}
+		revertClaim = false
 		m.reloadSkills()
 		resJSON, _ := json.Marshal(m.scrubAny(map[string]any{
 			"status": "saved",
@@ -2177,6 +2911,18 @@ func (m *Manager) RejectHITL(ctx context.Context, approvalID, reason string) (HI
 	if rec.Status == "rejected" || rec.Status == "completed" {
 		return hitlRecordToState(rec), nil
 	}
+	// Atomically claim (ignoring expiry so users can dismiss expired approvals too) to prevent concurrent approve/reject races.
+	claimed, claimErr := m.store.ClaimHITLRequest(ctx, rec.ID, time.Time{})
+	if claimErr != nil {
+		if errors.Is(claimErr, store.ErrHITLAlreadyClaimed) {
+			if cur, gerr := m.store.GetHITLRequest(ctx, rec.ID); gerr == nil && (cur.Status == "completed" || cur.Status == "rejected") {
+				return hitlRecordToState(cur), nil
+			}
+			return HITLState{}, fmt.Errorf("%w: approval %s is already executing", store.ErrHITLAlreadyClaimed, rec.ID)
+		}
+		return HITLState{}, claimErr
+	}
+	rec = claimed
 	if rec.Kind == "settings_patch" {
 		var payload struct {
 			PatchToken string                   `json:"patchToken"`
@@ -2194,6 +2940,7 @@ func (m *Manager) RejectHITL(ctx context.Context, approvalID, reason string) (HI
 	resJSON, _ := json.Marshal(map[string]any{"rejected": true, "reason": m.scrubText(reason)})
 	rec, err = m.store.ResolveHITLRequest(ctx, m.vault, rec.ID, "rejected", string(resJSON))
 	if err != nil {
+		_ = m.store.RevertHITLClaim(context.Background(), rec.ID)
 		return HITLState{}, err
 	}
 	if rec.RunID != "" {
@@ -2274,10 +3021,12 @@ func (m *Manager) executePostHITLContinuation(
 	cfg := m.cfg.Get()
 	sessionID := rec.SessionID
 	var providerID, modelID string
+	var sessionHostIDs []string
 	var lastUserPrompt string
 	if sess, err := m.store.GetChatSession(ctx, sessionID); err == nil {
 		providerID = sess.ProviderID
 		modelID = sess.ModelID
+		_ = json.Unmarshal([]byte(sess.HostIDsJSON), &sessionHostIDs)
 	}
 	if msgs, err := m.store.ListChatMessages(ctx, sessionID, false); err == nil {
 		for i := len(msgs) - 1; i >= 0; i-- {
@@ -2377,116 +3126,18 @@ func (m *Manager) executePostHITLContinuation(
 		},
 	)
 
-	var textAccum strings.Builder
-	var parts []UIMessagePart
-	var textPartIdx = -1
-	finalProvider, finalModel := providerID, modelID
-
-	turnRes, llmErr := m.llm.StreamWithFailover(
+	m.runContinuationToolLoop(
 		ctx,
-		cfg,
+		ar,
+		sessionID,
 		providerID,
 		modelID,
-		"chat",
+		sessionHostIDs,
+		assistantMsg,
 		llmMsgs,
-		nil,
-		func(kind, delta string) {
-			if kind != "text" || delta == "" {
-				return
-			}
-			cleanDelta := m.scrubText(delta)
-			textAccum.WriteString(cleanDelta)
-			if textPartIdx < 0 {
-				parts = append(parts, UIMessagePart{Type: "text", Text: cleanDelta})
-				textPartIdx = len(parts) - 1
-			} else {
-				parts[textPartIdx].Text += cleanDelta
-			}
-			m.emit("agent:stream", StreamEvent{
-				SessionID: sessionID,
-				RunID:     ar.id,
-				MessageID: assistantMsg.ID,
-				EventType: "part",
-				Part:      &UIMessagePart{Type: "text", Text: cleanDelta},
-			})
-		},
-		nil,
+		start,
+		func() string { return m.buildPostHITLFallbackSummary(replyLocale, rec, st, approved, rejectReason) },
 	)
-	if turnRes.ProviderID != "" {
-		finalProvider = turnRes.ProviderID
-		finalModel = turnRes.ModelID
-	}
-
-	if m.isClosed() {
-		if strings.TrimSpace(textAccum.String()) == "" {
-			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_ = m.store.DeleteChatMessage(cleanCtx, assistantMsg.ID)
-			cleanCancel()
-		}
-		return
-	}
-
-	// User or caller explicitly canceled continuation -> persist partial text or remove blank row and emit aborted
-	if errors.Is(ctx.Err(), context.Canceled) {
-		persistCtx, persistCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer persistCancel()
-		if strings.TrimSpace(textAccum.String()) == "" {
-			_ = m.store.DeleteChatMessage(persistCtx, assistantMsg.ID)
-		} else {
-			b, _ := json.Marshal(m.scrubAny(parts))
-			assistantMsg.PartsJSON = string(b)
-			assistantMsg.PlainText = m.scrubText(textAccum.String())
-			assistantMsg.ProviderID = finalProvider
-			assistantMsg.ModelID = finalModel
-			assistantMsg.LatencyMs = time.Since(start).Milliseconds()
-			_ = m.store.UpdateChatMessage(persistCtx, m.vault, assistantMsg)
-		}
-		m.emit("agent:stream", StreamEvent{
-			SessionID:  sessionID,
-			RunID:      ar.id,
-			MessageID:  assistantMsg.ID,
-			EventType:  "aborted",
-			ProviderID: finalProvider,
-			ModelID:    finalModel,
-			LatencyMs:  time.Since(start).Milliseconds(),
-		})
-		return
-	}
-
-	// Deadline exceeded or upstream error or blank reply -> emit deterministic fallback summary and finish cleanly
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) || llmErr != nil || strings.TrimSpace(textAccum.String()) == "" {
-		fallback := m.buildPostHITLFallbackSummary(replyLocale, rec, st, approved, rejectReason)
-		textAccum.Reset()
-		textAccum.WriteString(fallback)
-		parts = []UIMessagePart{{Type: "text", Text: fallback}}
-		m.emit("agent:stream", StreamEvent{
-			SessionID: sessionID,
-			RunID:     ar.id,
-			MessageID: assistantMsg.ID,
-			EventType: "part",
-			Part:      &UIMessagePart{Type: "text", Text: fallback},
-		})
-	}
-
-	persistCtx, persistCancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer persistCancel()
-	b, _ := json.Marshal(m.scrubAny(parts))
-	assistantMsg.PartsJSON = string(b)
-	assistantMsg.PlainText = m.scrubText(textAccum.String())
-	assistantMsg.ProviderID = finalProvider
-	assistantMsg.ModelID = finalModel
-	assistantMsg.LatencyMs = time.Since(start).Milliseconds()
-	_ = m.store.UpdateChatMessage(persistCtx, m.vault, assistantMsg)
-
-	m.emit("agent:stream", StreamEvent{
-		SessionID:  sessionID,
-		RunID:      ar.id,
-		MessageID:  assistantMsg.ID,
-		EventType:  "finish",
-		ProviderID: finalProvider,
-		ModelID:    finalModel,
-		LatencyMs:  assistantMsg.LatencyMs,
-	})
 }
 
 func (m *Manager) buildPostHITLFallbackSummary(
@@ -2973,7 +3624,7 @@ func (m *Manager) ExtractStructuredJSON(
 		},
 	}
 
-	turnRes, err := m.llm.StreamWithFailover(ctx, curCfg, providerID, modelID, "chat", msgs, nil, nil, nil)
+	turnRes, err := m.llm.StreamWithFailover(ctx, curCfg, providerID, modelID, "patrol", msgs, nil, nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("agent structured extract failed: %s", m.scrubText(err.Error()))
 	}

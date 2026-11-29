@@ -1,11 +1,13 @@
 import {
   BotIcon,
+  CheckIcon,
+  Loader2,
   PlayIcon,
   SaveIcon,
   Undo2Icon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Badge, Button } from '@/components/ui';
 import { HostsApi, LogsApi, WorkflowApi, type HostRecord } from '@/lib/bridge';
 import { stripCjkInMono, translate } from '@/lib/i18n';
@@ -24,6 +26,13 @@ import type { Point2D } from './canvasLayout';
 import { NodeInspector } from './NodeInspector';
 import { WorkflowCanvas, type WorkflowCanvasHandle } from './WorkflowCanvas';
 import { WorkflowHub } from './WorkflowHub';
+import {
+  formatWorkflowText,
+  isZhLocale,
+  localizeClonedWorkflow,
+  localizeWorkflowName,
+  sanitizeInternalIdentifiers,
+} from './workflowLocalization';
 
 export interface WorkflowWorkspaceProps {
   locale: string;
@@ -44,6 +53,24 @@ function normalizeRun(run: RunDetail): RunDetail {
   };
 }
 
+function workflowSignature(wf: WorkflowDefinition | null): string {
+  if (!wf) return '';
+  return JSON.stringify({
+    name: wf.name,
+    description: wf.description ?? '',
+    defaultMode: wf.defaultMode,
+    defaultFailPolicy: wf.defaultFailPolicy,
+    cronExpr: wf.cronExpr ?? '',
+    cronEnabled: Boolean(wf.cronEnabled),
+    nodes: wf.nodes,
+    edges: wf.edges,
+  });
+}
+
+function makeEdgeId(): string {
+  return `e_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
 export function WorkflowWorkspace({
   locale,
   seed,
@@ -53,8 +80,9 @@ export function WorkflowWorkspace({
   onAskAgent,
   onCronSessionsChanged,
 }: WorkflowWorkspaceProps): React.ReactElement {
-  const t = (k: string) => translate(locale, k);
-  const isZh = locale.toLowerCase().startsWith('zh');
+  const t = (k: string, vars?: Record<string, string | number>) =>
+    vars ? formatWorkflowText(translate(locale, k, vars), vars) : translate(locale, k);
+  const isZh = isZhLocale(locale);
 
   const [subView, setSubView] = useState<'hub' | 'canvas' | 'replay'>('hub');
   const [blocks, setBlocks] = useState<BlockMeta[]>([]);
@@ -64,6 +92,8 @@ export function WorkflowWorkspace({
   const [runs, setRuns] = useState<RunDetail[]>([]);
 
   const [activeWorkflow, setActiveWorkflow] = useState<WorkflowDefinition | null>(null);
+  const [savedBaseline, setSavedBaseline] = useState<{ id: string; sig: string } | null>(null);
+  const [justSaved, setJustSaved] = useState(false);
   const [draftBackup, setDraftBackup] = useState<WorkflowDefinition | null>(null);
   const [draftBannerText, setDraftBannerText] = useState('');
   const [selectedNodeId, setSelectedNodeId] = useState('');
@@ -72,8 +102,28 @@ export function WorkflowWorkspace({
   const [paletteOpen, setPaletteOpen] = useState(true);
   const [validationIssues, setValidationIssues] = useState<ValidationIssue[]>([]);
   const [errorMsg, setErrorMsg] = useState('');
-  const canvasHandleRef = useRef<WorkflowCanvasHandle | null>(null);
 
+  // In-flight busy guards
+  const [saving, setSaving] = useState(false);
+  const [runningCanary, setRunningCanary] = useState(false);
+  const [cloningTemplateId, setCloningTemplateId] = useState<string | null>(null);
+  const [busyCronWorkflowId, setBusyCronWorkflowId] = useState<string | null>(null);
+  const [deletingWorkflowId, setDeletingWorkflowId] = useState<string | null>(null);
+  const [retryingHostKey, setRetryingHostKey] = useState<string | null>(null);
+
+  const canvasHandleRef = useRef<WorkflowCanvasHandle | null>(null);
+  const savedBadgeTimerRef = useRef<number | null>(null);
+  const savingLockRef = useRef(false);
+  const runningLockRef = useRef(false);
+  const cloningLockRef = useRef(false);
+  const cronLockRef = useRef<string | null>(null);
+  const deleteLockRef = useRef<string | null>(null);
+  const retryLockRef = useRef<string | null>(null);
+
+  const blocksRef = useRef(blocks);
+  blocksRef.current = blocks;
+  const templatesRef = useRef(templates);
+  templatesRef.current = templates;
   const selectedHostIdsRef = useRef(selectedHostIds);
   selectedHostIdsRef.current = selectedHostIds;
   const onClearSeedRef = useRef(onClearSeed);
@@ -86,6 +136,62 @@ export function WorkflowWorkspace({
   localeRef.current = locale;
   const lastAppliedSeedNonceRef = useRef<number | null>(null);
   const lastAppliedDraftNonceRef = useRef<number | null>(null);
+
+  const clearSavedBadgeTimer = useCallback(() => {
+    if (savedBadgeTimerRef.current !== null) {
+      window.clearTimeout(savedBadgeTimerRef.current);
+      savedBadgeTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearSavedBadgeTimer, [clearSavedBadgeTimer]);
+
+  const markCleanWorkflow = useCallback(
+    (wf: WorkflowDefinition | null, showSavedToast = false) => {
+      setSavedBaseline(wf ? { id: wf.id, sig: workflowSignature(wf) } : null);
+      clearSavedBadgeTimer();
+      if (showSavedToast) {
+        setJustSaved(true);
+        savedBadgeTimerRef.current = window.setTimeout(() => {
+          setJustSaved(false);
+          savedBadgeTimerRef.current = null;
+        }, 2500);
+      } else {
+        setJustSaved(false);
+      }
+    },
+    [clearSavedBadgeTimer],
+  );
+
+  const updateActiveDraft = useCallback(
+    (nextWf: WorkflowDefinition) => {
+      clearSavedBadgeTimer();
+      setJustSaved(false);
+      setActiveWorkflow(nextWf);
+    },
+    [clearSavedBadgeTimer],
+  );
+
+  const localizeAndPersistClone = useCallback(
+    async (cloned: WorkflowDefinition): Promise<WorkflowDefinition> => {
+      const loc = localeRef.current;
+      const localized = localizeClonedWorkflow(
+        cloned,
+        loc,
+        blocksRef.current,
+        templatesRef.current,
+      );
+      if (workflowSignature(localized) !== workflowSignature(cloned)) {
+        try {
+          return await WorkflowApi.saveWorkflow(localized);
+        } catch {
+          return localized;
+        }
+      }
+      return localized;
+    },
+    [],
+  );
 
   const reloadAll = useCallback(async () => {
     try {
@@ -111,7 +217,14 @@ export function WorkflowWorkspace({
           .catch(() => normalizedRuns[0]);
         setSelectedRun((prev) => prev ?? detail);
       }
-      setActiveWorkflow((prev) => prev ?? wfs[0] ?? tpls[0]?.definition ?? null);
+      setActiveWorkflow((prev) => {
+        if (prev) return prev;
+        const initial = wfs[0] ?? tpls[0]?.definition ?? null;
+        if (initial) {
+          setSavedBaseline({ id: initial.id, sig: workflowSignature(initial) });
+        }
+        return initial;
+      });
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : String(e));
     }
@@ -143,13 +256,23 @@ export function WorkflowWorkspace({
       }
       if (seed.templateId) {
         try {
-          const cloned = await WorkflowApi.cloneTemplate(
+          const tpl = templatesRef.current.find(
+            (item) => item.id === seed.templateId || item.code === seed.templateId,
+          );
+          const customName = tpl
+            ? isZhLocale(localeRef.current)
+              ? tpl.nameZh
+              : tpl.nameEn
+            : '';
+          const rawCloned = await WorkflowApi.cloneTemplate(
             seed.templateId,
-            '',
+            customName,
             seed.hostIds ?? selectedHostIdsRef.current,
           );
+          const cloned = await localizeAndPersistClone(rawCloned);
           setWorkflows((prev) => [cloned, ...prev.filter((w) => w.id !== cloned.id)]);
           setActiveWorkflow(cloned);
+          markCleanWorkflow(cloned);
           setSelectedNodeId(cloned.nodes[0]?.id ?? '');
           setSubView('canvas');
         } catch {
@@ -162,6 +285,7 @@ export function WorkflowWorkspace({
           setSelectedRun(run);
           if (run.definitionSnapshot && run.definitionSnapshot.nodes?.length > 0) {
             setActiveWorkflow(run.definitionSnapshot);
+            markCleanWorkflow(run.definitionSnapshot);
             setSelectedNodeId(seed.nodeId || run.definitionSnapshot.nodes[0]?.id || '');
           }
           setSubView(seed.subView ?? 'replay');
@@ -173,6 +297,7 @@ export function WorkflowWorkspace({
           try {
             const wf = await WorkflowApi.getWorkflow(seed.workflowId);
             setActiveWorkflow(wf);
+            markCleanWorkflow(wf);
             setSelectedNodeId(seed.nodeId || wf.nodes[0]?.id || '');
             const wfRuns = await WorkflowApi.listRuns(wf.id, 1).catch(() => []);
             setSelectedRun(wfRuns[0] ? normalizeRun(wfRuns[0]) : null);
@@ -185,6 +310,7 @@ export function WorkflowWorkspace({
         try {
           const wf = await WorkflowApi.getWorkflow(seed.workflowId);
           setActiveWorkflow(wf);
+          markCleanWorkflow(wf);
           setSelectedNodeId(seed.nodeId || wf.nodes[0]?.id || '');
           if (seed.subView === 'replay') {
             const wfRuns = await WorkflowApi.listRuns(wf.id, 1).catch(() => []);
@@ -199,7 +325,7 @@ export function WorkflowWorkspace({
       }
       onClearSeedRef.current();
     })();
-  }, [seed]);
+  }, [seed, localizeAndPersistClone, markCleanWorkflow]);
 
   // Apply Agent hot-preview draft event (T1-F16-04)
   useEffect(() => {
@@ -220,44 +346,58 @@ export function WorkflowWorkspace({
       const nextEdges = Array.isArray(payload.edges)
         ? (payload.edges as WorkflowDefinition['edges'])
         : cur.edges;
-      setActiveWorkflow({
+      updateActiveDraft({
         ...cur,
         nodes: nextNodes,
         edges: nextEdges,
       });
     } else {
-      // Annotate selected or gate node with draft preview change
       const updated = cur.nodes.map((n) =>
         n.blockType.startsWith('gate.')
           ? { ...n, ruleSummary: `${summaryText.slice(0, 42)}` }
           : n,
       );
-      setActiveWorkflow({ ...cur, nodes: updated });
+      updateActiveDraft({ ...cur, nodes: updated });
     }
     setSubView('canvas');
     onClearDraftPreviewRef.current?.();
-  }, [draftPreviewEvent, activeWorkflow]);
+  }, [draftPreviewEvent, activeWorkflow, updateActiveDraft]);
 
   const currentWorkflow = activeWorkflow ?? templates[0]?.definition ?? null;
 
+  const isDirty = useMemo(() => {
+    if (!currentWorkflow || !savedBaseline) return false;
+    if (savedBaseline.id !== currentWorkflow.id) return false;
+    return workflowSignature(currentWorkflow) !== savedBaseline.sig;
+  }, [currentWorkflow, savedBaseline]);
+
   const handleCloneTemplate = async (tpl: OfficialTemplateMeta) => {
+    if (cloningLockRef.current) return;
+    cloningLockRef.current = true;
+    setCloningTemplateId(tpl.id);
     setErrorMsg('');
     try {
-      const cloned = await WorkflowApi.cloneTemplate(tpl.id, '', selectedHostIds);
+      const customName = isZh ? tpl.nameZh : tpl.nameEn;
+      const rawCloned = await WorkflowApi.cloneTemplate(tpl.id, customName, selectedHostIds);
+      const cloned = await localizeAndPersistClone(rawCloned);
       setWorkflows((prev) => [cloned, ...prev.filter((w) => w.id !== cloned.id)]);
       setActiveWorkflow(cloned);
+      markCleanWorkflow(cloned);
       setSelectedNodeId(cloned.nodes[0]?.id ?? '');
       setValidationIssues([]);
       setSubView('canvas');
       onCronSessionsChanged?.();
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      cloningLockRef.current = false;
+      setCloningTemplateId(null);
     }
   };
 
   const handleSaveWorkflow = async (wfToSave?: WorkflowDefinition) => {
     const target = wfToSave ?? currentWorkflow;
-    if (!target) return;
+    if (!target || savingLockRef.current) return;
     setErrorMsg('');
     const rep = validateWorkflowClient(target);
     setValidationIssues(rep.issues ?? []);
@@ -265,27 +405,44 @@ export function WorkflowWorkspace({
       setErrorMsg(rep.issues?.[0]?.message || t('workflow.err.cycleDetected'));
       return;
     }
+    savingLockRef.current = true;
+    setSaving(true);
     try {
       let saved: WorkflowDefinition;
       if (target.isOfficial) {
-        saved = await WorkflowApi.cloneTemplate(target.id, `${target.name} (Custom)`, selectedHostIds);
-        saved = await WorkflowApi.saveWorkflow({ ...target, id: saved.id, isOfficial: false, name: saved.name });
+        const localizedTitle = localizeWorkflowName(target, locale, templates);
+        saved = await WorkflowApi.cloneTemplate(
+          target.id,
+          `${localizedTitle} (Custom)`,
+          selectedHostIds,
+        );
+        saved = await WorkflowApi.saveWorkflow({
+          ...target,
+          id: saved.id,
+          isOfficial: false,
+          name: saved.name,
+        });
       } else {
         saved = await WorkflowApi.saveWorkflow(target);
       }
       setWorkflows((prev) => [saved, ...prev.filter((w) => w.id !== saved.id)]);
       setActiveWorkflow(saved);
+      markCleanWorkflow(saved, true);
       setDraftBackup(null);
       setDraftBannerText('');
       onCronSessionsChanged?.();
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      savingLockRef.current = false;
+      setSaving(false);
     }
   };
 
   const handleUndoDraft = () => {
     if (draftBackup) {
       setActiveWorkflow(draftBackup);
+      markCleanWorkflow(draftBackup);
       setDraftBackup(null);
       setDraftBannerText('');
       setValidationIssues([]);
@@ -293,7 +450,7 @@ export function WorkflowWorkspace({
   };
 
   const handleRunCanary = async () => {
-    if (!currentWorkflow) return;
+    if (!currentWorkflow || runningLockRef.current) return;
     setErrorMsg('');
     if (selectedHostIds.length === 0) {
       setErrorMsg(t('workflow.err.noHostsSelected'));
@@ -305,6 +462,8 @@ export function WorkflowWorkspace({
       setErrorMsg(rep.issues?.[0]?.message || t('workflow.err.cycleDetected'));
       return;
     }
+    runningLockRef.current = true;
+    setRunningCanary(true);
     try {
       const run = normalizeRun(
         await WorkflowApi.runWorkflow({
@@ -320,6 +479,99 @@ export function WorkflowWorkspace({
       setSubView('replay');
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      runningLockRef.current = false;
+      setRunningCanary(false);
+    }
+  };
+
+  const handleToggleCron = async (
+    wf: WorkflowDefinition,
+    enabled: boolean,
+    expr?: string,
+  ) => {
+    if (cronLockRef.current === wf.id) return;
+    cronLockRef.current = wf.id;
+    setBusyCronWorkflowId(wf.id);
+    setErrorMsg('');
+    try {
+      const updated = await WorkflowApi.setCronEnabled(
+        wf.id,
+        expr ?? wf.cronExpr ?? '0 * * * *',
+        enabled,
+      );
+      setWorkflows((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+      setActiveWorkflow((cur) => (cur?.id === updated.id ? { ...cur, cronEnabled: updated.cronEnabled, cronExpr: updated.cronExpr } : cur));
+      onCronSessionsChanged?.();
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      cronLockRef.current = null;
+      setBusyCronWorkflowId(null);
+    }
+  };
+
+  const handleTriggerCronNow = async (wf: WorkflowDefinition) => {
+    if (cronLockRef.current === wf.id) return;
+    cronLockRef.current = wf.id;
+    setBusyCronWorkflowId(wf.id);
+    setErrorMsg('');
+    try {
+      const rawRun = await WorkflowApi.triggerCronNow(wf.id);
+      const run = normalizeRun(rawRun);
+      setSelectedRun(run);
+      setRuns((prev) => [run, ...prev.filter((r) => r.id !== run.id)]);
+      setSubView('replay');
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      cronLockRef.current = null;
+      setBusyCronWorkflowId(null);
+    }
+  };
+
+  const handleDeleteWorkflow = async (wf: WorkflowDefinition) => {
+    if (deleteLockRef.current === wf.id) return;
+    deleteLockRef.current = wf.id;
+    setDeletingWorkflowId(wf.id);
+    setErrorMsg('');
+    try {
+      await WorkflowApi.deleteWorkflow(wf.id);
+      setWorkflows((prev) => {
+        const remaining = prev.filter((w) => w.id !== wf.id);
+        setActiveWorkflow((cur) => {
+          if (cur?.id !== wf.id) return cur;
+          const next = remaining[0] ?? null;
+          markCleanWorkflow(next);
+          return next;
+        });
+        return remaining;
+      });
+      onCronSessionsChanged?.();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setErrorMsg(msg);
+      throw e;
+    } finally {
+      deleteLockRef.current = null;
+      setDeletingWorkflowId(null);
+    }
+  };
+
+  const handleRetryRunHost = async (runId: string, hostId: string) => {
+    const key = `${runId}:${hostId}`;
+    if (retryLockRef.current === key) return;
+    retryLockRef.current = key;
+    setRetryingHostKey(key);
+    setErrorMsg('');
+    try {
+      const r = await WorkflowApi.retryRunHost(runId, hostId);
+      setSelectedRun(normalizeRun(r));
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      retryLockRef.current = null;
+      setRetryingHostKey(null);
     }
   };
 
@@ -356,28 +608,39 @@ export function WorkflowWorkspace({
     const newNode: WorkflowNode = {
       id: nodeId,
       blockType: block.type,
-      title: isZh ? block.titleZh : block.titleEn,
+      title: sanitizeInternalIdentifiers(isZh ? block.titleZh : block.titleEn, locale),
       posX: Math.round(targetPos.x),
       posY: Math.round(targetPos.y),
-      ruleSummary: isZh ? block.summaryZh : block.summaryEn,
+      ruleSummary: sanitizeInternalIdentifiers(isZh ? block.summaryZh : block.summaryEn, locale),
       params: { ...(block.defaultParams ?? {}) },
     };
+
+    const isTriggerBlock = block.category === 'trigger' || block.type.startsWith('trigger.');
     const prevNode = updatedExistingNodes[updatedExistingNodes.length - 1];
     const nextEdges = [...currentWorkflow.edges];
-    if (prevNode) {
-      nextEdges.push({
-        id: `e_${Date.now().toString(36)}`,
-        fromNodeId: prevNode.id,
-        fromPort: 'pass',
-        toNodeId: nodeId,
-      });
+    // Never auto-wire an incoming pass edge into a trigger.* entry node
+    if (prevNode && !isTriggerBlock) {
+      const alreadyWired = nextEdges.some(
+        (e) =>
+          e.fromNodeId === prevNode.id &&
+          e.fromPort === 'pass' &&
+          e.toNodeId === nodeId,
+      );
+      if (!alreadyWired) {
+        nextEdges.push({
+          id: makeEdgeId(),
+          fromNodeId: prevNode.id,
+          fromPort: 'pass',
+          toNodeId: nodeId,
+        });
+      }
     }
     const nextWf = {
       ...currentWorkflow,
       nodes: [...updatedExistingNodes, newNode],
       edges: nextEdges,
     };
-    setActiveWorkflow(nextWf);
+    updateActiveDraft(nextWf);
     setSelectedNodeId(nodeId);
     setValidationIssues(validateWorkflowClient(nextWf).issues ?? []);
     if (subView === 'hub') setSubView('canvas');
@@ -392,16 +655,30 @@ export function WorkflowWorkspace({
         return p ? { ...n, posX: p.x, posY: p.y } : n;
       }),
     };
-    setActiveWorkflow(nextWf);
+    updateActiveDraft(nextWf);
   };
 
   const handleAddEdge = (fromNodeId: string, fromPort: string, toNodeId: string) => {
     if (!currentWorkflow) return;
+    if (fromNodeId === toNodeId) {
+      setErrorMsg(t('workflow.err.cycleDetected'));
+      return;
+    }
+    // Deduplicate identical (fromNodeId, fromPort, toNodeId) edges
+    const duplicate = currentWorkflow.edges.some(
+      (e) =>
+        e.fromNodeId === fromNodeId &&
+        e.fromPort === fromPort &&
+        e.toNodeId === toNodeId,
+    );
+    if (duplicate) {
+      return;
+    }
     const candidate: WorkflowDefinition = {
       ...currentWorkflow,
       edges: [
         ...currentWorkflow.edges,
-        { id: `e_${Date.now().toString(36)}`, fromNodeId, fromPort, toNodeId },
+        { id: makeEdgeId(), fromNodeId, fromPort, toNodeId },
       ],
     };
     const rep = validateWorkflowClient(candidate);
@@ -411,7 +688,34 @@ export function WorkflowWorkspace({
       return;
     }
     setErrorMsg('');
-    setActiveWorkflow(candidate);
+    updateActiveDraft(candidate);
+  };
+
+  const handleRemoveEdge = (edgeId: string) => {
+    if (!currentWorkflow) return;
+    const nextWf: WorkflowDefinition = {
+      ...currentWorkflow,
+      edges: currentWorkflow.edges.filter((e) => e.id !== edgeId),
+    };
+    updateActiveDraft(nextWf);
+    setValidationIssues(validateWorkflowClient(nextWf).issues ?? []);
+  };
+
+  const openAgentRescue = (run: RunDetail, nodeId: string) => {
+    const localizedName = localizeWorkflowName(
+      { name: run.workflowName, templateId: run.definitionSnapshot?.templateId },
+      locale,
+      templates,
+    );
+    onAskAgent({
+      hostIds: run.hostIds,
+      prompt: t('workflow.prompt.agentRescue', {
+        workflow: localizedName,
+        node: nodeId,
+      }),
+      workflowId: run.workflowId,
+      nodeId,
+    });
   };
 
   const replayOrActiveNodes =
@@ -463,25 +767,58 @@ export function WorkflowWorkspace({
         <div className="flex flex-wrap items-center gap-1.5">
           {subView !== 'hub' && (
             <>
+              {isDirty ? (
+                <Badge
+                  variant="warning"
+                  data-testid="wf-dirty-badge"
+                  className="gap-1"
+                >
+                  <span
+                    className="h-1.5 w-1.5 rounded-full bg-current"
+                    aria-hidden="true"
+                  />
+                  {t('workflow.status.unsaved')}
+                </Badge>
+              ) : justSaved ? (
+                <Badge
+                  variant="success"
+                  data-testid="wf-saved-badge"
+                  className="gap-1"
+                >
+                  <CheckIcon className="h-3 w-3" />
+                  {t('workflow.status.saved')}
+                </Badge>
+              ) : null}
+
               <Button
                 size="xs"
                 variant="outline"
+                disabled={saving || !currentWorkflow}
                 aria-label={t('workflow.action.saveWorkflow')}
                 data-testid="wf-save-btn"
                 onClick={() => void handleSaveWorkflow()}
               >
-                <SaveIcon className="h-3 w-3" />
-                {t('workflow.action.saveWorkflow')}
+                {saving ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <SaveIcon className="h-3 w-3" />
+                )}
+                {saving ? t('workflow.status.saving') : t('workflow.action.saveWorkflow')}
               </Button>
               <Button
                 size="xs"
                 variant="primary"
+                disabled={runningCanary || !currentWorkflow}
                 aria-label={t('workflow.action.runCanary')}
                 data-testid="wf-run-canary-btn"
                 onClick={() => void handleRunCanary()}
               >
-                <PlayIcon className="h-3 w-3" />
-                {t('workflow.action.runCanary')}
+                {runningCanary ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <PlayIcon className="h-3 w-3" />
+                )}
+                {runningCanary ? t('workflow.status.running') : t('workflow.action.runCanary')}
               </Button>
             </>
           )}
@@ -493,9 +830,7 @@ export function WorkflowWorkspace({
             onClick={() =>
               onAskAgent({
                 hostIds: selectedHostIds,
-                prompt: isZh
-                  ? '为日本直连节点创建体检与 BBR 加固流程'
-                  : 'Create a zero-write health audit and BBR hardening workflow for the JP direct host',
+                prompt: t('workflow.prompt.askAgentGenerate'),
                 workflowId: currentWorkflow?.id,
               })
             }
@@ -519,6 +854,7 @@ export function WorkflowWorkspace({
             <Button
               size="xs"
               variant="outline"
+              disabled={saving}
               aria-label={t('workflow.preview.undo')}
               data-testid="wf-draft-undo-btn"
               onClick={handleUndoDraft}
@@ -529,11 +865,16 @@ export function WorkflowWorkspace({
             <Button
               size="xs"
               variant="primary"
+              disabled={saving}
               aria-label={t('workflow.preview.saveDraft')}
               data-testid="wf-draft-save-btn"
               onClick={() => void handleSaveWorkflow()}
             >
-              <SaveIcon className="h-3 w-3" />
+              {saving ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <SaveIcon className="h-3 w-3" />
+              )}
               {t('workflow.preview.saveDraft')}
             </Button>
           </div>
@@ -561,62 +902,39 @@ export function WorkflowWorkspace({
         {subView === 'hub' ? (
           <div className="rh-center">
             <div className="rh-scroll-pane">
-            <WorkflowHub
-              locale={locale}
-              workflows={workflows}
-              templates={templates}
-              runs={runs}
-              onCloneTemplate={(tpl) => void handleCloneTemplate(tpl)}
-              onEditWorkflow={(wf) => {
-                setActiveWorkflow(wf);
-                setSelectedNodeId(wf.nodes[0]?.id ?? '');
-                setValidationIssues([]);
-                setSubView('canvas');
-              }}
-              onViewReplay={(wf, run) => {
-                setActiveWorkflow(wf);
-                setSelectedNodeId(wf.nodes[0]?.id ?? '');
-                if (run) {
-                  void WorkflowApi.getRunDetail(run.id)
-                    .then((d) => setSelectedRun(normalizeRun(d)))
-                    .catch(() => setSelectedRun(normalizeRun(run)));
-                } else {
-                  setSelectedRun(null);
-                }
-                setSubView('replay');
-              }}
-              onToggleCron={(wf, enabled, expr) => {
-                setErrorMsg('');
-                void WorkflowApi.setCronEnabled(wf.id, expr ?? wf.cronExpr ?? '0 * * * *', enabled)
-                  .then((updated) => {
-                    setWorkflows((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
-                    onCronSessionsChanged?.();
-                  })
-                  .catch((e: unknown) => setErrorMsg(e instanceof Error ? e.message : String(e)));
-              }}
-              onTriggerCronNow={(wf) => {
-                void WorkflowApi.triggerCronNow(wf.id)
-                  .then((rawRun) => {
-                    const run = normalizeRun(rawRun);
-                    setSelectedRun(run);
-                    setRuns((prev) => [run, ...prev.filter((r) => r.id !== run.id)]);
-                    setSubView('replay');
-                  })
-                  .catch((e: unknown) => setErrorMsg(e instanceof Error ? e.message : String(e)));
-              }}
-              onDeleteWorkflow={(wf) => {
-                void WorkflowApi.deleteWorkflow(wf.id)
-                  .then(() => {
-                    setWorkflows((prev) => {
-                      const remaining = prev.filter((w) => w.id !== wf.id);
-                      setActiveWorkflow((cur) => (cur?.id === wf.id ? (remaining[0] ?? null) : cur));
-                      return remaining;
-                    });
-                    onCronSessionsChanged?.();
-                  })
-                  .catch((e: unknown) => setErrorMsg(e instanceof Error ? e.message : String(e)));
-              }}
-            />
+              <WorkflowHub
+                locale={locale}
+                workflows={workflows}
+                templates={templates}
+                runs={runs}
+                cloningTemplateId={cloningTemplateId}
+                busyCronWorkflowId={busyCronWorkflowId}
+                deletingWorkflowId={deletingWorkflowId}
+                onCloneTemplate={handleCloneTemplate}
+                onEditWorkflow={(wf) => {
+                  setActiveWorkflow(wf);
+                  markCleanWorkflow(wf);
+                  setSelectedNodeId(wf.nodes[0]?.id ?? '');
+                  setValidationIssues([]);
+                  setSubView('canvas');
+                }}
+                onViewReplay={(wf, run) => {
+                  setActiveWorkflow(wf);
+                  markCleanWorkflow(wf);
+                  setSelectedNodeId(wf.nodes[0]?.id ?? '');
+                  if (run) {
+                    void WorkflowApi.getRunDetail(run.id)
+                      .then((d) => setSelectedRun(normalizeRun(d)))
+                      .catch(() => setSelectedRun(normalizeRun(run)));
+                  } else {
+                    setSelectedRun(null);
+                  }
+                  setSubView('replay');
+                }}
+                onToggleCron={handleToggleCron}
+                onTriggerCronNow={handleTriggerCronNow}
+                onDeleteWorkflow={handleDeleteWorkflow}
+              />
             </div>
           </div>
         ) : (
@@ -640,6 +958,7 @@ export function WorkflowWorkspace({
                 selectedNodeId={selectedNode?.id ?? ''}
                 selectedRun={selectedRun}
                 validationIssues={validationIssues}
+                retryingHostKey={retryingHostKey}
                 canvasHandleRef={canvasHandleRef}
                 onSelectNode={(nid) => setSelectedNodeId(nid)}
                 onToggleTargetHost={(hid) =>
@@ -653,20 +972,10 @@ export function WorkflowWorkspace({
                 }}
                 onCommitNodePositions={handleCommitNodePositions}
                 onAddEdge={handleAddEdge}
+                onRemoveEdge={handleRemoveEdge}
                 onTogglePalette={() => setPaletteOpen((v) => !v)}
-                onRetryRunHost={(runId, hostId) => {
-                  void WorkflowApi.retryRunHost(runId, hostId)
-                    .then((r) => setSelectedRun(normalizeRun(r)))
-                    .catch((e: unknown) => setErrorMsg(e instanceof Error ? e.message : String(e)));
-                }}
-                onOpenAgentRescue={(run, nodeId) => {
-                  onAskAgent({
-                    hostIds: run.hostIds,
-                    prompt: `Inspect HITL rescue breakpoint for workflow ${run.workflowName} node ${nodeId}`,
-                    workflowId: run.workflowId,
-                    nodeId,
-                  });
-                }}
+                onRetryRunHost={(runId, hostId) => void handleRetryRunHost(runId, hostId)}
+                onOpenAgentRescue={openAgentRescue}
               />
             )}
 
@@ -675,6 +984,7 @@ export function WorkflowWorkspace({
                 locale={locale}
                 mode={subView === 'replay' ? 'replay' : 'authoring'}
                 workflow={currentWorkflow}
+                blocks={blocks}
                 selectedNode={selectedNode}
                 blockMeta={selectedBlockMeta}
                 selectedRun={selectedRun}
@@ -687,18 +997,11 @@ export function WorkflowWorkspace({
                       n.id === nextNode.id ? nextNode : n,
                     ),
                   };
-                  setActiveWorkflow(nextWf);
+                  updateActiveDraft(nextWf);
                   setValidationIssues(validateWorkflowClient(nextWf).issues ?? []);
                 }}
                 onAddEdge={handleAddEdge}
-                onRemoveEdge={(edgeId) => {
-                  const nextWf = {
-                    ...currentWorkflow,
-                    edges: currentWorkflow.edges.filter((e) => e.id !== edgeId),
-                  };
-                  setActiveWorkflow(nextWf);
-                  setValidationIssues(validateWorkflowClient(nextWf).issues ?? []);
-                }}
+                onRemoveEdge={handleRemoveEdge}
                 onDeleteNode={(nodeId) => {
                   const nextWf = {
                     ...currentWorkflow,
@@ -707,18 +1010,11 @@ export function WorkflowWorkspace({
                       (e) => e.fromNodeId !== nodeId && e.toNodeId !== nodeId,
                     ),
                   };
-                  setActiveWorkflow(nextWf);
+                  updateActiveDraft(nextWf);
                   setSelectedNodeId(nextWf.nodes[0]?.id ?? '');
                   setValidationIssues(validateWorkflowClient(nextWf).issues ?? []);
                 }}
-                onOpenAgentRescue={(run, nodeId) => {
-                  onAskAgent({
-                    hostIds: run.hostIds,
-                    prompt: `Open HITL rescue for workflow ${run.workflowName} node ${nodeId}`,
-                    workflowId: run.workflowId,
-                    nodeId,
-                  });
-                }}
+                onOpenAgentRescue={openAgentRescue}
               />
             )}
           </div>

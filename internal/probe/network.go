@@ -8,12 +8,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
+	"unicode"
 
 	gossh "golang.org/x/crypto/ssh"
 
@@ -57,16 +58,17 @@ type ProbeSnapshot struct {
 	Error    string         `json:"error,omitempty"`
 }
 
-// MeasureDirectRTT performs N parallel TCP + SSH-2.0 banner probes against host:port
-// to measure genuine RTT and connection/banner drop loss without shelling out.
+// MeasureDirectRTT performs N paced sequential TCP + SSH-2.0 banner probes against host:port
+// to measure genuine RTT and connection/banner drop loss without triggering ufw limit / fail2ban bursts.
 func MeasureDirectRTT(ctx context.Context, host string, port int, samples int) NetworkMetrics {
 	if samples <= 0 {
-		samples = 8
+		samples = 4
 	}
 	if port <= 0 {
 		port = 22
 	}
-	addr := net.JoinHostPort(strings.TrimSpace(host), strconv.Itoa(port))
+	canonical := CanonicalizeHost(host)
+	addr := net.JoinHostPort(canonical, strconv.Itoa(port))
 
 	type sampleRes struct {
 		rttMs int
@@ -74,43 +76,47 @@ func MeasureDirectRTT(ctx context.Context, host string, port int, samples int) N
 		err   string
 	}
 	results := make([]sampleRes, samples)
-	var wg sync.WaitGroup
 	for i := 0; i < samples; i++ {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			timeout := 3 * time.Second
-			if dl, ok := ctx.Deadline(); ok {
-				if rem := time.Until(dl); rem > 0 && rem < timeout {
-					timeout = rem
-				}
+		if i > 0 {
+			timer := time.NewTimer(40 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				results[i] = sampleRes{ok: false, err: ctx.Err().Error()}
+				continue
+			case <-timer.C:
 			}
-			start := time.Now()
-			dialer := &net.Dialer{Timeout: timeout}
-			conn, err := dialer.DialContext(ctx, "tcp", addr)
-			if err != nil {
-				results[idx] = sampleRes{ok: false, err: err.Error()}
-				return
+		}
+		timeout := 3 * time.Second
+		if dl, ok := ctx.Deadline(); ok {
+			if rem := time.Until(dl); rem > 0 && rem < timeout {
+				timeout = rem
 			}
-			defer conn.Close()
-			_ = conn.SetReadDeadline(time.Now().Add(timeout))
-			line, rerr := bufio.NewReader(conn).ReadString('\n')
-			if rerr != nil || !strings.HasPrefix(line, "SSH-") {
-				errStr := "banner timeout"
-				if rerr != nil {
-					errStr = rerr.Error()
-				}
-				results[idx] = sampleRes{ok: false, err: errStr}
-				return
+		}
+		start := time.Now()
+		dialer := &net.Dialer{Timeout: timeout}
+		conn, err := dialer.DialContext(ctx, "tcp", addr)
+		if err != nil {
+			results[i] = sampleRes{ok: false, err: err.Error()}
+			continue
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(timeout))
+		line, rerr := bufio.NewReader(conn).ReadString('\n')
+		_ = conn.Close()
+		if rerr != nil || !strings.HasPrefix(line, "SSH-") {
+			errStr := "banner timeout"
+			if rerr != nil {
+				errStr = rerr.Error()
 			}
-			ms := int(time.Since(start).Milliseconds())
-			if ms < 1 {
-				ms = 1
-			}
-			results[idx] = sampleRes{rttMs: ms, ok: true}
-		}(i)
+			results[i] = sampleRes{ok: false, err: errStr}
+			continue
+		}
+		ms := int(time.Since(start).Milliseconds())
+		if ms < 1 {
+			ms = 1
+		}
+		results[i] = sampleRes{rttMs: ms, ok: true}
 	}
-	wg.Wait()
 
 	var okCount, sum, minRTT, maxRTT int
 	var lastErr string
@@ -165,7 +171,49 @@ var defaultUnlockTargets = []unlockTarget{
 	{Service: "Disney+", URL: "https://www.disneyplus.com/"},
 }
 
-// ProbeUnlockMatrix runs real read-only HTTP checks from inside the remote VPS via curl/wget -4.
+// IsNonPublicIP reports whether ip is RFC1918, CGNAT (100.64.0.0/10), loopback, link-local,
+// multicast, or unspecified — i.e., not a publicly routable address suitable for Scamalytics.
+func IsNonPublicIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		// Carrier-Grade NAT 100.64.0.0/10 (RFC 6598)
+		if ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+			return true
+		}
+	}
+	return false
+}
+
+func validateProbeURL(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", fmt.Errorf("probe URL cannot be empty")
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return "", fmt.Errorf("probe URL contains invalid whitespace or control characters")
+		}
+	}
+	if strings.ContainsAny(s, "$`;|&<>\\\"'") {
+		return "", fmt.Errorf("probe URL contains disallowed shell metacharacters")
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return "", fmt.Errorf("invalid probe URL: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || u.Hostname() == "" {
+		return "", fmt.Errorf("probe URL must use http:// or https:// with a valid host")
+	}
+	return s, nil
+}
+
+// ProbeUnlockMatrix runs real read-only HTTP checks from inside the remote VPS via curl/wget (IPv4/IPv6 dual-stack).
 func ProbeUnlockMatrix(ctx context.Context, client *gossh.Client) []UnlockStatus {
 	targets := loadUnlockTargets()
 	out := make([]UnlockStatus, 0, len(targets))
@@ -178,13 +226,31 @@ func ProbeUnlockMatrix(ctx context.Context, client *gossh.Client) []UnlockStatus
 
 	var scriptLines []string
 	for _, t := range targets {
-		safeURL := strings.ReplaceAll(t.URL, `'`, "")
+		validURL, uerr := validateProbeURL(t.URL)
+		if uerr != nil {
+			continue
+		}
+		quotedURL := ssh.ShellQuote(validURL)
+		quotedSvc := ssh.ShellQuote(t.Service)
+		// Emit HTTP_CODE BEFORE body via awk so large HTML pages NEVER truncate the HTTP status code,
+		// and omit -4 so IPv6-only hosts work natively on both curl and BusyBox wget.
 		scriptLines = append(scriptLines, fmt.Sprintf(
-			`RES=$(curl -4 -sSL -m 5 -w "\nHTTP_CODE=%%{http_code}" '%s' 2>/dev/null || wget -4 -qO- -T 5 '%s' 2>/dev/null || true); echo "UNLOCK|%s|$(echo "$RES" | tr '\n' ' ' | head -c 240)"`,
-			safeURL, safeURL, t.Service,
+			`if command -v curl >/dev/null 2>&1; then `+
+				`RES=$(curl -sSL -m 6 -w '\n__RH_CODE__=%%{http_code}' %s 2>/dev/null | awk '/^__RH_CODE__=/{c=substr($0,13); next} {if(n<400){b=b $0 " "; n+=length($0)+1}} END{printf "HTTP_CODE=%%s %%s", (c!=""?c:"000"), b}'); `+
+				`elif command -v wget >/dev/null 2>&1; then `+
+				`RES=$(wget -S -qO- -T 6 %s 2>&1 | awk '/^[[:space:]]*HTTP\/[0-9.]+[[:space:]]+[0-9]{3}/{c=$2; next} {if(n<400){b=b $0 " "; n+=length($0)+1}} END{printf "HTTP_CODE=%%s %%s", (c!=""?c:"000"), b}'); `+
+				`else RES=""; fi; `+
+				`printf 'UNLOCK|%%s|%%s\n' %s "$(printf '%%s' "$RES" | tr '\r\n' '  ' | head -c 512)"`,
+			quotedURL, quotedURL, quotedSvc,
 		))
 	}
-	cmd := "sh -c '" + strings.Join(scriptLines, "; ") + "'"
+	if len(scriptLines) == 0 {
+		for _, t := range targets {
+			out = append(out, UnlockStatus{Service: t.Service, Status: "Unknown", Detail: "no valid unlock probe targets"})
+		}
+		return out
+	}
+	cmd := "sh -c " + ssh.ShellQuote(strings.Join(scriptLines, "; "))
 
 	sess, err := client.NewSession()
 	if err != nil {
@@ -238,7 +304,15 @@ func loadUnlockTargets() []unlockTarget {
 	return out
 }
 
-var reRegionCode = regexp.MustCompile(`(?i)(?:loc=|region[=:]\s*|country[=:]\s*|UNLOCKED[:\s]+)([A-Z]{2,4})\b`)
+var (
+	reRegionCode  = regexp.MustCompile(`(?i)(?:^|[\s|;])(?:loc=|region[=:]\s*|country[=:]\s*|unlocked[:\s]+)([A-Z]{2,4})\b`)
+	reHTTPCode    = regexp.MustCompile(`(?i)\bHTTP_CODE=(\d{3})\b`)
+	reTraceLoc    = regexp.MustCompile(`(?i)\bloc=([A-Z]{2})\b`)
+	chatGPTBlockedCountries = map[string]bool{
+		"CN": true, "HK": true, "MO": true, "RU": true, "BY": true,
+		"IR": true, "KP": true, "SY": true, "CU": true, "VE": true, "AF": true,
+	}
+)
 
 func parseUnlockLines(raw string, targets []unlockTarget) []UnlockStatus {
 	byService := make(map[string]UnlockStatus, len(targets))
@@ -254,17 +328,77 @@ func parseUnlockLines(raw string, targets []unlockTarget) []UnlockStatus {
 		svc, body := strings.TrimSpace(parts[1]), strings.TrimSpace(parts[2])
 		st := UnlockStatus{Service: svc, Status: "Unknown", Detail: body}
 		low := strings.ToLower(body)
-		switch {
-		case strings.Contains(low, "blocked") || strings.Contains(low, "unsupported") || strings.Contains(low, "http_code=403") || strings.Contains(low, "http_code=451"):
+		svcLow := strings.ToLower(svc)
+
+		// 1. Structured fixture / explicit token format (e.g. "Unlocked:JP", "Unlocked:Full", "Unlocked:CDN", "Blocked")
+		if strings.HasPrefix(low, "blocked") {
 			st.Status = "Blocked"
-		case strings.Contains(low, "full") || strings.Contains(low, "unlocked") || strings.Contains(low, "http_code=200") || strings.Contains(low, "loc="):
+			byService[svc] = st
+			continue
+		}
+		if strings.HasPrefix(low, "unlocked") {
 			st.Status = "Unlocked"
-			if strings.Contains(low, "full") {
+			if strings.HasPrefix(low, "unlocked:full") {
 				st.Region = "Full"
-			} else if strings.Contains(low, "cdn") {
+			} else if strings.HasPrefix(low, "unlocked:cdn") {
 				st.Region = "CDN"
 			} else if m := reRegionCode.FindStringSubmatch(body); len(m) >= 2 {
 				st.Region = strings.ToUpper(m[1])
+			}
+			byService[svc] = st
+			continue
+		}
+
+		// 2. Real HTTP probe format: "HTTP_CODE=<3-digit> <body snippet>"
+		httpCode := 0
+		if m := reHTTPCode.FindStringSubmatch(body); len(m) >= 2 {
+			httpCode, _ = strconv.Atoi(m[1])
+		}
+		if httpCode == 0 {
+			// Connection failed / timeout / empty output -> Unknown
+			byService[svc] = st
+			continue
+		}
+
+		switch svcLow {
+		case "chatgpt":
+			loc := ""
+			if m := reTraceLoc.FindStringSubmatch(body); len(m) >= 2 {
+				loc = strings.ToUpper(m[1])
+				st.Region = loc
+			}
+			if httpCode == 403 || httpCode == 451 ||
+				strings.Contains(low, "unsupported_country") ||
+				strings.Contains(low, "access denied") ||
+				strings.Contains(low, "not available in your country") ||
+				(loc != "" && chatGPTBlockedCountries[loc]) {
+				st.Status = "Blocked"
+			} else if httpCode >= 200 && httpCode < 400 && loc != "" {
+				st.Status = "Unlocked"
+			}
+		case "netflix":
+			// Non-original title (/title/80018499): 404/403/451 means blocked or originals-only -> Blocked.
+			if httpCode == 404 || httpCode == 403 || httpCode == 451 ||
+				strings.Contains(low, "not available") ||
+				strings.Contains(low, "blocked") {
+				st.Status = "Blocked"
+			} else if httpCode >= 200 && httpCode < 300 {
+				st.Status = "Unlocked"
+				st.Region = "Full"
+			}
+		default:
+			if httpCode == 403 || httpCode == 451 || httpCode == 404 ||
+				strings.Contains(low, "unsupported_country") ||
+				strings.Contains(low, "not available in your country") ||
+				strings.Contains(low, "app unavailable") ||
+				strings.Contains(low, "unsupported region") ||
+				strings.Contains(low, "access denied") {
+				st.Status = "Blocked"
+			} else if httpCode >= 200 && httpCode < 400 {
+				st.Status = "Unlocked"
+				if m := reTraceLoc.FindStringSubmatch(body); len(m) >= 2 {
+					st.Region = strings.ToUpper(m[1])
+				}
 			}
 		}
 		byService[svc] = st
@@ -285,44 +419,78 @@ var reFraudScore = regexp.MustCompile(`(?i)Fraud\s*Score\s*[:=]\s*(\d{1,3})`)
 
 // ProbeFraudScore queries Scamalytics (or ROUTEHELM_SCAMALYTICS_URL) for IP risk score.
 func ProbeFraudScore(ctx context.Context, client *gossh.Client, publicIP string) FraudReport {
+	cleanIP := CanonicalizeHost(publicIP)
 	rep := FraudReport{
 		Score:     -1,
 		RiskLevel: "unknown",
 		Provider:  "Scamalytics",
-		PublicIP:  strings.TrimSpace(publicIP),
+		PublicIP:  cleanIP,
 	}
 
 	baseURL := strings.TrimSpace(os.Getenv("ROUTEHELM_SCAMALYTICS_URL"))
-	if baseURL != "" {
-		targetURL := strings.ReplaceAll(baseURL, "{ip}", rep.PublicIP)
-		if !strings.Contains(baseURL, "{ip}") && rep.PublicIP != "" {
-			targetURL = strings.TrimRight(baseURL, "/") + "/ip/" + rep.PublicIP
+
+	// Strictly validate IP before interpolating into any URL or remote command.
+	if cleanIP != "" {
+		parsedIP := net.ParseIP(cleanIP)
+		if parsedIP == nil {
+			rep.Error = "invalid public IP address"
+			return rep
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
-		if err == nil {
-			httpClient := &http.Client{Timeout: 5 * time.Second}
-			resp, derr := httpClient.Do(req)
-			if derr == nil {
-				defer resp.Body.Close()
-				body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-				if parsed, ok := parseFraudBody(string(body), rep.PublicIP); ok {
-					return parsed
+		cleanIP = parsedIP.String()
+		rep.PublicIP = cleanIP
+		if baseURL == "" && IsNonPublicIP(parsedIP) {
+			rep.Error = "non-public IP address cannot be queried on Scamalytics"
+			return rep
+		}
+	}
+
+	if baseURL != "" {
+		targetURL := strings.ReplaceAll(baseURL, "{ip}", url.PathEscape(cleanIP))
+		if !strings.Contains(baseURL, "{ip}") && cleanIP != "" {
+			targetURL = strings.TrimRight(baseURL, "/") + "/ip/" + url.PathEscape(cleanIP)
+		}
+		if validURL, verr := validateProbeURL(targetURL); verr == nil {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, validURL, nil)
+			if err == nil {
+				httpClient := &http.Client{Timeout: 5 * time.Second}
+				resp, derr := httpClient.Do(req)
+				if derr == nil {
+					defer resp.Body.Close()
+					body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+					if parsed, ok := parseFraudBody(string(body), rep.PublicIP); ok {
+						return parsed
+					}
+				} else {
+					rep.Error = derr.Error()
 				}
-			} else {
-				rep.Error = derr.Error()
 			}
+		} else {
+			rep.Error = verr.Error()
 		}
 	}
 
 	if client != nil {
-		target := "https://scamalytics.com/ip/" + rep.PublicIP
+		if cleanIP == "" && baseURL == "" {
+			rep.Error = "no public IP available for Scamalytics"
+			return rep
+		}
+		target := "https://scamalytics.com/ip/" + url.PathEscape(cleanIP)
 		if baseURL != "" {
-			target = strings.ReplaceAll(baseURL, "{ip}", rep.PublicIP)
+			target = strings.ReplaceAll(baseURL, "{ip}", url.PathEscape(cleanIP))
+		}
+		validTarget, verr := validateProbeURL(target)
+		if verr != nil {
+			if rep.Error == "" {
+				rep.Error = verr.Error()
+			}
+			return rep
 		}
 		sess, err := client.NewSession()
 		if err == nil {
 			defer sess.Close()
-			cmd := fmt.Sprintf(`sh -c "curl -4 -sSL -m 5 '%s' 2>/dev/null || wget -4 -qO- -T 5 '%s' 2>/dev/null || true"`, target, target)
+			// Pass URL strictly as positional arg "$1" so untrusted strings never enter shell syntax,
+			// and omit -4 so IPv6-only hosts can query dual-stack endpoints natively.
+			cmd := `sh -c 'curl -sSL -m 5 "$1" 2>/dev/null || wget -qO- -T 5 "$1" 2>/dev/null || true' _ ` + ssh.ShellQuote(validTarget)
 			type cmdRes struct {
 				out []byte
 				err error
@@ -411,8 +579,14 @@ func RunHostProbe(ctx context.Context, sshMgr *ssh.Manager, st *store.Store, hos
 		return ProbeSnapshot{}, err
 	}
 
-	var prev ProbeSnapshot
+	prev := ProbeSnapshot{
+		Fraud: FraudReport{Score: -1, RiskLevel: "unknown"},
+	}
 	_ = json.Unmarshal([]byte(host.ProbeJSON), &prev)
+	if prev.Fraud.Score == 0 && strings.TrimSpace(prev.Fraud.Provider) == "" && strings.TrimSpace(prev.Fraud.RiskLevel) == "" {
+		prev.Fraud.Score = -1
+		prev.Fraud.RiskLevel = "unknown"
+	}
 	var prevFacts HostFacts
 	_ = json.Unmarshal([]byte(host.FactsJSON), &prevFacts)
 	if prev.Facts.OS == "" {
@@ -424,7 +598,7 @@ func RunHostProbe(ctx context.Context, sshMgr *ssh.Manager, st *store.Store, hos
 		prevFactsJSON = "{}"
 	}
 
-	netMetrics := MeasureDirectRTT(ctx, host.Host, host.Port, 8)
+	netMetrics := MeasureDirectRTT(ctx, host.Host, host.Port, 4)
 	if !netMetrics.Reachable {
 		prev.HostID = host.ID
 		prev.Network = netMetrics
@@ -441,7 +615,7 @@ func RunHostProbe(ctx context.Context, sshMgr *ssh.Manager, st *store.Store, hos
 	var (
 		facts    HostFacts
 		unlock   []UnlockStatus
-		fraud    FraudReport
+		fraud    = FraudReport{Score: -1, RiskLevel: "unknown"}
 		factsErr error
 		stale    bool
 		errMsg   string
@@ -470,10 +644,7 @@ func RunHostProbe(ctx context.Context, sshMgr *ssh.Manager, st *store.Store, hos
 			errMsg = ferr.Error()
 		}
 		unlock = ProbeUnlockMatrix(ctx, client)
-		pubIP := facts.PublicIP
-		if pubIP == "" {
-			pubIP = host.Host
-		}
+		pubIP := resolvePublicIPForFraud(ctx, facts.PublicIP, host.Host)
 		fraud = ProbeFraudScore(ctx, client, pubIP)
 	}
 
@@ -485,7 +656,19 @@ func RunHostProbe(ctx context.Context, sshMgr *ssh.Manager, st *store.Store, hos
 	}
 	if facts.PortRange == "" && host.PortRange != "" {
 		facts.PortRange = host.PortRange
-		facts.NetworkMode = host.NetworkMode
+	}
+	// Preserve explicit user-configured networkMode (e.g. "nat" or "ipv6_only") rather than
+	// overwriting it with default "public_ip" when portRange is empty.
+	if hostMode := strings.TrimSpace(host.NetworkMode); hostMode != "" && hostMode != "public_ip" {
+		facts.NetworkMode = hostMode
+	} else if facts.NetworkMode == "" {
+		if hostMode != "" {
+			facts.NetworkMode = hostMode
+		} else if facts.PortRange != "" {
+			facts.NetworkMode = "nat"
+		} else {
+			facts.NetworkMode = "public_ip"
+		}
 	}
 
 	snap := ProbeSnapshot{
@@ -503,4 +686,36 @@ func RunHostProbe(ctx context.Context, sshMgr *ssh.Manager, st *store.Store, hos
 
 	_ = st.UpdateHostProbe(ctx, host.ID, "online", netMetrics.AvgRTTMs, string(factsBytes), string(probeBytes), facts.UsedBwGB)
 	return snap, factsErr
+}
+
+// resolvePublicIPForFraud chooses a publicly routable IP for Scamalytics:
+// 1) facts.PublicIP if it parses as a public IP;
+// 2) canonical host.Host if it parses as a public IP;
+// 3) DNS lookup of host.Host if it is a domain name (picking the first public IP);
+// 4) fallback to raw host.Host only when ROUTEHELM_SCAMALYTICS_URL is explicitly overridden (local tests).
+func resolvePublicIPForFraud(ctx context.Context, factsIP, hostTarget string) string {
+	if cand := CanonicalizeHost(factsIP); cand != "" {
+		if ip := net.ParseIP(cand); ip != nil && !IsNonPublicIP(ip) {
+			return ip.String()
+		}
+	}
+	canonicalHost := CanonicalizeHost(hostTarget)
+	if ip := net.ParseIP(canonicalHost); ip != nil {
+		if !IsNonPublicIP(ip) || strings.TrimSpace(os.Getenv("ROUTEHELM_SCAMALYTICS_URL")) != "" {
+			return ip.String()
+		}
+		return ""
+	}
+	if canonicalHost != "" {
+		lookupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if addrs, err := net.DefaultResolver.LookupIPAddr(lookupCtx, canonicalHost); err == nil {
+			for _, a := range addrs {
+				if a.IP != nil && !IsNonPublicIP(a.IP) {
+					return a.IP.String()
+				}
+			}
+		}
+	}
+	return ""
 }

@@ -78,11 +78,18 @@ func BuildHTTPClient(cfg config.UpdaterSettings, timeout time.Duration) (*http.C
 		return nil, fmt.Errorf("%w: unknown proxyMode %q", ErrInvalidProxyConfig, cfg.ProxyMode)
 	}
 
+	headerTimeout := 30 * time.Second
+	if timeout > 0 && timeout < headerTimeout {
+		headerTimeout = timeout
+	}
 	tr := &http.Transport{
 		Proxy:                 proxyFn,
 		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		ForceAttemptHTTP2:     false,
+		DisableKeepAlives:     true,
+		IdleConnTimeout:       15 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: headerTimeout,
 		ExpectContinueTimeout: 1 * time.Second,
 	}
 	return &http.Client{

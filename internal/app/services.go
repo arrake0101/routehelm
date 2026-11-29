@@ -56,6 +56,7 @@ type Deps struct {
 	mu                  sync.RWMutex
 	emitFns             []func(event string, data any)
 	sseSubs             map[uint64]chan SSEEvent
+	sseClosed           bool
 	nextSub             uint64
 	settingsEmitMu      sync.Mutex
 	lastSettingsEmitRev uint64
@@ -86,6 +87,10 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 		return nil, fmt.Errorf("init config manager: %w", err)
 	}
 	v.SetSettingsRefScanner(cfgMgr.VaultRefScanner())
+	cfgMgr.SetSecretExistsChecker(func(ctx context.Context, ref string) bool {
+		_, _, err := v.Resolve(ctx, ref)
+		return err == nil
+	})
 
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	d := &Deps{
@@ -194,6 +199,14 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 			}
 			return nil
 		},
+		OnRollback: func(ctx context.Context) {
+			if d.SSH != nil {
+				_ = d.SSH.CloseAll()
+			}
+			if d.Workflow != nil {
+				d.Workflow.ReloadCronFromStore(ctx)
+			}
+		},
 	})
 	d.UpdaterSvc = NewUpdaterService(d)
 	d.Agent.SetUpdaterPort(agentUpdaterBridge{deps: d})
@@ -228,6 +241,15 @@ func (d *Deps) Close() error {
 	if d == nil {
 		return nil
 	}
+	// Close all SSE subscribers immediately so headless HTTP Shutdown does not hang waiting on open SSE streams.
+	d.mu.Lock()
+	d.sseClosed = true
+	for id, ch := range d.sseSubs {
+		delete(d.sseSubs, id)
+		close(ch)
+	}
+	d.mu.Unlock()
+
 	d.bgMu.Lock()
 	d.bgClosed = true
 	cancel := d.bgCancel
@@ -268,6 +290,11 @@ func (d *Deps) AddEmitter(fn func(event string, data any)) {
 func (d *Deps) SubscribeEvents() (<-chan SSEEvent, func()) {
 	ch := make(chan SSEEvent, 64)
 	d.mu.Lock()
+	if d.sseClosed {
+		d.mu.Unlock()
+		close(ch)
+		return ch, func() {}
+	}
 	id := d.nextSub
 	d.nextSub++
 	d.sseSubs[id] = ch
@@ -358,6 +385,11 @@ func (d *Deps) emitInternal(event string, data any, evID string) {
 
 	for _, fn := range fns {
 		fn(event, scrubbed)
+	}
+	// In HTTP headless mode, PTY bytes stream over dedicated /api/ws/ssh/* WebSockets;
+	// do not flood the 64-slot SSE bus with ssh:data and starve agent:stream / hitl / settings events!
+	if event == "ssh:data" {
+		return
 	}
 	ev := SSEEvent{Event: event, Data: scrubbed, ID: evID}
 	d.mu.RLock()
@@ -452,7 +484,7 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 	if isZh {
 		items = []PaletteItem{
 			{ID: "nav-hosts", Group: "navigation", Title: "VPS 资产与运维工作台", Subtitle: "切换至 VPS 资产树、SSH 终端与 SFTP 工作区", Action: "route:hosts"},
-			{ID: "act-add-host", Group: "action", Title: "添加 VPS 主机", Subtitle: "打开商家邮件解析器或手动主机表单", Action: "action:add-host"},
+			{ID: "act-add-host", Group: "action", Title: "添加 VPS 主机", Subtitle: "添加新 VPS 主机并在保险箱中绑定 SSH 凭据", Action: "action:add-host"},
 			{ID: "nav-workflows", Group: "navigation", Title: "可视化流程中心", Subtitle: "打开官方流程模板与 n8n 编排画布", Action: "route:workflows"},
 			{ID: "act-workflow-generate", Group: "workflow", Title: "让 Agent 生成流程草案", Subtitle: "打开 Agent 抽屉并注入 n8n 编排上下文", Action: "workflow:generate"},
 			{ID: "nav-settings-appearance", Group: "settings", Title: "设置：外观与主题", Subtitle: "主题预设、密度、圆角与 WCAG 对比度审计", Action: "settings:appearance"},
@@ -469,7 +501,7 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 	} else {
 		items = []PaletteItem{
 			{ID: "nav-hosts", Group: "navigation", Title: "VPS Hosts Workbench", Subtitle: "Switch to VPS asset tree & SSH workspace", Action: "route:hosts"},
-			{ID: "act-add-host", Group: "action", Title: "Add VPS Host", Subtitle: "Open merchant email parser or manual VPS form", Action: "action:add-host"},
+			{ID: "act-add-host", Group: "action", Title: "Add VPS Host", Subtitle: "Add a new VPS host and bind SSH credentials in Vault", Action: "action:add-host"},
 			{ID: "nav-workflows", Group: "navigation", Title: "Visual Workflow Hub", Subtitle: "Open workflow templates & n8n canvas", Action: "route:workflows"},
 			{ID: "act-workflow-generate", Group: "workflow", Title: "Let Agent Generate Workflow", Subtitle: "Open Agent Drawer with n8n workflow authoring context", Action: "workflow:generate"},
 			{ID: "nav-settings-appearance", Group: "settings", Title: "Settings: Appearance & Theme", Subtitle: "Theme presets, density, radius, WCAG audit", Action: "settings:appearance"},
@@ -664,12 +696,33 @@ func (d *Deps) inspectActiveTasks(ctx context.Context, includeUpdater bool) upda
 			counts.AgentRuns = n
 			reasons = append(reasons, fmt.Sprintf("%d active Agent run(s)", n))
 		}
-		if n := d.Agent.PendingHITLCount(ctx); n > 0 {
-			counts.PendingHITL += n
-			reasons = append(reasons, fmt.Sprintf("%d pending Agent HITL approval(s)", n))
+		nonSettingsHITL := d.Agent.PendingNonSettingsHITLCount(ctx)
+		if nonSettingsHITL > 0 {
+			counts.PendingHITL += nonSettingsHITL
+			reasons = append(reasons, fmt.Sprintf("%d pending Agent HITL approval(s)", nonSettingsHITL))
 		}
-	}
-	if d != nil && d.Config != nil {
+		if sp := d.Agent.PendingSecretPromptsCount(ctx); sp > 0 {
+			counts.PendingHITL += sp
+			reasons = append(reasons, fmt.Sprintf("%d pending Vault secret input(s)", sp))
+		}
+		// Deduplicate Agent-created settings_patch HITL against Config.PendingHITLCount().
+		agentSettingsHITL := d.Agent.PendingHITLCount(ctx) - nonSettingsHITL
+		if agentSettingsHITL < 0 {
+			agentSettingsHITL = 0
+		}
+		cfgPending := 0
+		if d.Config != nil {
+			cfgPending = d.Config.PendingHITLCount()
+		}
+		settingsHITL := cfgPending
+		if agentSettingsHITL > settingsHITL {
+			settingsHITL = agentSettingsHITL
+		}
+		if settingsHITL > 0 {
+			counts.PendingHITL += settingsHITL
+			reasons = append(reasons, fmt.Sprintf("%d pending Settings HITL approval(s)", settingsHITL))
+		}
+	} else if d != nil && d.Config != nil {
 		if n := d.Config.PendingHITLCount(); n > 0 {
 			counts.PendingHITL += n
 			reasons = append(reasons, fmt.Sprintf("%d pending Settings HITL approval(s)", n))
@@ -747,7 +800,7 @@ func (s *SettingsService) saveRawJSONWithRev(raw, caller, approvalToken string) 
 		return out, rev, nil
 	}
 	if err != nil {
-		return out, rev, err
+		return out, rev, s.deps.scrubErr(err)
 	}
 	if out.Applied {
 		if s.deps.Updater != nil {
@@ -776,7 +829,7 @@ func (s *SettingsService) patchWithRev(req config.PatchRequest) (config.PatchOut
 		return out, rev, nil
 	}
 	if err != nil {
-		return out, rev, err
+		return out, rev, s.deps.scrubErr(err)
 	}
 	if out.Applied {
 		if s.deps.Updater != nil {
@@ -799,7 +852,7 @@ func (s *SettingsService) ApprovePatch(token string) (config.Settings, error) {
 func (s *SettingsService) approvePatchWithRev(token string) (config.Settings, uint64, error) {
 	next, rev, err := s.deps.Config.ApprovePatchWithRev(token)
 	if err != nil {
-		return next, rev, err
+		return next, rev, s.deps.scrubErr(err)
 	}
 	if s.deps.Updater != nil {
 		s.deps.Updater.OnSettingsUpdated()
@@ -811,7 +864,7 @@ func (s *SettingsService) approvePatchWithRev(token string) (config.Settings, ui
 
 func (s *SettingsService) RejectPatch(token string) error {
 	if err := s.deps.Config.RejectPatch(token); err != nil {
-		return err
+		return s.deps.scrubErr(err)
 	}
 	s.deps.Logs.Publish(CategoryConfig, "info", "settings.hitl", "Rejected pending HITL settings patch", nil)
 	return nil
@@ -825,7 +878,7 @@ func (s *SettingsService) UndoLast() (config.Settings, error) {
 func (s *SettingsService) undoLastWithRev() (config.Settings, uint64, error) {
 	prev, rev, err := s.deps.Config.UndoLastWithRev()
 	if err != nil {
-		return prev, rev, err
+		return prev, rev, s.deps.scrubErr(err)
 	}
 	if s.deps.Updater != nil {
 		s.deps.Updater.OnSettingsUpdated()
@@ -851,7 +904,7 @@ func (s *SettingsService) ImportThemeSlice(rawJSON string) (config.ThemeImportRe
 func (s *SettingsService) importThemeSliceWithRev(rawJSON string) (config.ThemeImportResult, uint64, error) {
 	res, err := config.ImportThemeSlice([]byte(rawJSON))
 	if err != nil {
-		return res, 0, err
+		return res, 0, s.deps.scrubErr(err)
 	}
 	ops := []config.PatchOp{
 		{Path: "appearance", Value: res.Slice.Appearance},
@@ -859,7 +912,7 @@ func (s *SettingsService) importThemeSliceWithRev(rawJSON string) (config.ThemeI
 	}
 	out, rev, perr := s.deps.Config.PatchWithRev(config.PatchRequest{Caller: "user", Ops: ops})
 	if perr != nil {
-		return res, rev, perr
+		return res, rev, s.deps.scrubErr(perr)
 	}
 	s.deps.emitSettingsUpdated(rev, out.Settings)
 	s.deps.Logs.Publish(CategoryConfig, "info", "settings.theme", "Imported sanitized theme slice", map[string]any{
@@ -920,7 +973,7 @@ func (s *SettingsService) upsertConnectorWithRev(in UpsertConnectorInput) (confi
 	allowedHosts := config.NormalizeAllowedHosts(in.AllowedHosts)
 	if s.deps.Agent != nil {
 		if err := s.deps.Agent.ValidateConnectorNetworkPolicy(in.BaseURL, allowedHosts); err != nil {
-			return config.ConnectorConfig{}, 0, err
+			return config.ConnectorConfig{}, 0, s.deps.scrubErr(err)
 		}
 	}
 
@@ -941,7 +994,23 @@ func (s *SettingsService) upsertConnectorWithRev(in UpsertConnectorInput) (confi
 		}
 	}
 
+	// Validate authType and preview candidate connector config BEFORE mutating Vault!
+	authType := strings.ToLower(strings.TrimSpace(in.AuthType))
+	if authType == "" {
+		if mode == "none" || (mode == "keep" && secretRef == "") {
+			authType = "none"
+		} else {
+			authType = "bearer"
+		}
+	}
+	switch authType {
+	case "bearer", "header", "query", "basic", "custom", "none":
+	default:
+		return config.ConnectorConfig{}, 0, fmt.Errorf("%w: unsupported authType %q", ErrInvalidInput, in.AuthType)
+	}
+
 	vaultChanged := false
+	createdNewSecret := false
 	switch mode {
 	case "keep":
 		// keep existing secretRef
@@ -952,8 +1021,11 @@ func (s *SettingsService) upsertConnectorWithRev(in UpsertConnectorInput) (confi
 		if ref == "" {
 			return config.ConnectorConfig{}, 0, fmt.Errorf("%w: existing secretRef is required", ErrInvalidInput)
 		}
+		if !vault.HasScopePrefix(ref, vault.ScopeConnector) {
+			return config.ConnectorConfig{}, 0, fmt.Errorf("%w: connector secretRef %q must be under vault://connector/", ErrInvalidInput, ref)
+		}
 		if _, _, err := s.deps.Vault.Resolve(ctx, ref); err != nil {
-			return config.ConnectorConfig{}, 0, fmt.Errorf("invalid vault secretRef %s: %w", ref, err)
+			return config.ConnectorConfig{}, 0, s.deps.scrubErr(fmt.Errorf("invalid vault secretRef %s: %w", ref, err))
 		}
 		secretRef = ref
 	case "new":
@@ -961,7 +1033,41 @@ func (s *SettingsService) upsertConnectorWithRev(in UpsertConnectorInput) (confi
 			return config.ConnectorConfig{}, 0, fmt.Errorf("%w: secret is required when secretMode=new", ErrInvalidInput)
 		}
 		targetRef := "vault://connector/" + connID
-		meta, verr := s.deps.Vault.StoreWithRef(ctx, targetRef, name+" API Key", vault.KindConnectorSecret, "", vault.SecretPayload{
+		// Pre-validate candidate settings (including defaultHeaders secret scanning) before touching Vault!
+		preCandidate := s.deps.Config.Get()
+		candConn := config.ConnectorConfig{
+			ID:              connID,
+			Name:            name,
+			BaseURL:         strings.TrimSpace(in.BaseURL),
+			AllowedHosts:    allowedHosts,
+			AuthType:        authType,
+			AuthDescription: strings.TrimSpace(in.AuthDescription),
+			DefaultHeaders:  in.DefaultHeaders,
+			SecretRef:       targetRef,
+			SecretPaths:     in.SecretPaths,
+			Enabled:         in.Enabled,
+			Notes:           strings.TrimSpace(in.Notes),
+		}
+		replaced := false
+		nextConns := make([]config.ConnectorConfig, 0, len(preCandidate.Connectors)+1)
+		for _, c := range preCandidate.Connectors {
+			if c.ID == connID {
+				nextConns = append(nextConns, candConn)
+				replaced = true
+			} else {
+				nextConns = append(nextConns, c)
+			}
+		}
+		if !replaced {
+			nextConns = append(nextConns, candConn)
+		}
+		preCandidate.Connectors = nextConns
+		if verr := config.ValidateSettings(preCandidate); verr != nil {
+			return config.ConnectorConfig{}, 0, s.deps.scrubErr(verr)
+		}
+		_, _, existedErr := s.deps.Vault.Resolve(ctx, targetRef)
+		existedBefore := existedErr == nil
+		meta, verr := s.deps.Vault.StoreWithRef(ctx, targetRef, agent.FormatConnectorSecretLabel(name), vault.KindConnectorSecret, "", vault.SecretPayload{
 			Secret: in.Secret,
 		})
 		in.Secret = ""
@@ -970,17 +1076,9 @@ func (s *SettingsService) upsertConnectorWithRev(in UpsertConnectorInput) (confi
 		}
 		secretRef = meta.Ref
 		vaultChanged = true
+		createdNewSecret = !existedBefore
 	default:
 		return config.ConnectorConfig{}, 0, fmt.Errorf("%w: unsupported secretMode %q", ErrInvalidInput, in.SecretMode)
-	}
-
-	authType := strings.ToLower(strings.TrimSpace(in.AuthType))
-	if authType == "" {
-		if secretRef == "" && mode == "none" {
-			authType = "none"
-		} else {
-			authType = "bearer"
-		}
 	}
 
 	nextSettings, saved, rev, err := s.deps.Config.UpsertConnectorWithRev(config.ConnectorConfig{
@@ -997,6 +1095,9 @@ func (s *SettingsService) upsertConnectorWithRev(in UpsertConnectorInput) (confi
 		Notes:           strings.TrimSpace(in.Notes),
 	})
 	if err != nil {
+		if createdNewSecret && secretRef != "" {
+			_ = s.deps.Vault.Delete(ctx, secretRef)
+		}
 		return config.ConnectorConfig{}, rev, s.deps.scrubErr(err)
 	}
 	if vaultChanged {
@@ -1018,7 +1119,7 @@ func (s *SettingsService) SetConnectorEnabled(id string, enabled bool) (config.C
 func (s *SettingsService) setConnectorEnabledWithRev(id string, enabled bool) (config.ConnectorConfig, uint64, error) {
 	nextSettings, saved, rev, err := s.deps.Config.SetConnectorEnabledWithRev(id, enabled)
 	if err != nil {
-		return config.ConnectorConfig{}, rev, err
+		return config.ConnectorConfig{}, rev, s.deps.scrubErr(err)
 	}
 	s.deps.emitSettingsUpdated(rev, nextSettings)
 	s.deps.Logs.Publish(CategoryConfig, "info", "settings.connector", fmt.Sprintf("Set connector %s enabled=%v", saved.ID, saved.Enabled), map[string]any{
@@ -1036,7 +1137,7 @@ func (s *SettingsService) DeleteConnector(id string) error {
 func (s *SettingsService) deleteConnectorWithRev(id string) (uint64, error) {
 	nextSettings, removed, rev, err := s.deps.Config.DeleteConnectorWithRev(id)
 	if err != nil {
-		return rev, err
+		return rev, s.deps.scrubErr(err)
 	}
 	s.deps.emitSettingsUpdated(rev, nextSettings)
 	if strings.HasPrefix(removed.SecretRef, "vault://connector/") {
@@ -1066,17 +1167,22 @@ type StoreCredentialInput struct {
 }
 
 func (v *VaultService) ListCredentials(kindFilter string) ([]vault.CredentialMeta, error) {
-	return v.deps.Vault.ListMeta(context.Background(), kindFilter)
+	res, err := v.deps.Vault.ListMeta(context.Background(), kindFilter)
+	return res, v.deps.scrubErr(err)
 }
 
 func (v *VaultService) StoreCredential(input StoreCredentialInput) (vault.CredentialMeta, error) {
+	defer func() {
+		input.Secret = ""
+		input.Passphrase = ""
+	}()
 	meta, err := v.deps.Vault.Store(context.Background(), input.Scope, input.Label, input.Kind, vault.SecretPayload{
 		Secret:     input.Secret,
 		Passphrase: input.Passphrase,
 		Username:   input.Username,
 	})
 	if err != nil {
-		return vault.CredentialMeta{}, err
+		return vault.CredentialMeta{}, v.deps.scrubErr(err)
 	}
 	v.deps.Emit("vault:updated", meta)
 	v.deps.Logs.Publish(CategoryVault, "info", "vault.store", "Stored encrypted credential "+meta.Ref, map[string]any{
@@ -1087,13 +1193,28 @@ func (v *VaultService) StoreCredential(input StoreCredentialInput) (vault.Creden
 }
 
 func (v *VaultService) RotateCredential(ref string, input StoreCredentialInput) (vault.CredentialMeta, error) {
-	meta, err := v.deps.Vault.RotateCredential(context.Background(), ref, vault.SecretPayload{
+	defer func() {
+		input.Secret = ""
+		input.Passphrase = ""
+	}()
+	ctx := context.Background()
+	meta, err := v.deps.Vault.RotateCredential(ctx, ref, vault.SecretPayload{
 		Secret:     input.Secret,
 		Passphrase: input.Passphrase,
 		Username:   input.Username,
 	})
 	if err != nil {
-		return vault.CredentialMeta{}, err
+		return vault.CredentialMeta{}, v.deps.scrubErr(err)
+	}
+	// Evict pooled SSH clients bound to this credential so rotated auth takes effect immediately.
+	if v.deps.SSH != nil {
+		if refs, rerr := v.deps.Vault.ListReferences(ctx, ref); rerr == nil {
+			for _, usage := range refs {
+				if usage.OwnerType == "host" && usage.OwnerID != "" {
+					v.deps.SSH.CloseHostClient(usage.OwnerID)
+				}
+			}
+		}
 	}
 	v.deps.Emit("vault:updated", meta)
 	v.deps.Logs.Publish(CategoryVault, "info", "vault.rotate", "Rotated credential "+ref, nil)
@@ -1102,7 +1223,7 @@ func (v *VaultService) RotateCredential(ref string, input StoreCredentialInput) 
 
 func (v *VaultService) DeleteCredential(ref string) error {
 	if err := v.deps.Vault.Delete(context.Background(), ref); err != nil {
-		return err
+		return v.deps.scrubErr(err)
 	}
 	v.deps.Emit("vault:updated", map[string]string{"deleted": ref})
 	v.deps.Logs.Publish(CategoryVault, "info", "vault.delete", "Deleted unreferenced credential "+ref, nil)
@@ -1110,13 +1231,14 @@ func (v *VaultService) DeleteCredential(ref string) error {
 }
 
 func (v *VaultService) ListReferences(ref string) ([]vault.CredentialRefUsage, error) {
-	return v.deps.Vault.ListReferences(context.Background(), ref)
+	res, err := v.deps.Vault.ListReferences(context.Background(), ref)
+	return res, v.deps.scrubErr(err)
 }
 
 func (v *VaultService) CleanupOrphans() ([]string, error) {
 	deleted, err := v.deps.Vault.CleanupOrphans(context.Background())
 	if err != nil {
-		return nil, err
+		return nil, v.deps.scrubErr(err)
 	}
 	v.deps.Emit("vault:updated", map[string]any{"cleaned": deleted})
 	v.deps.Logs.Publish(CategoryVault, "info", "vault.cleanup", fmt.Sprintf("Cleaned up %d orphan credentials", len(deleted)), nil)
@@ -1124,13 +1246,14 @@ func (v *VaultService) CleanupOrphans() ([]string, error) {
 }
 
 func (v *VaultService) ExportEncryptedBackup(passphrase string) (string, error) {
-	return v.deps.Vault.ExportEncryptedBackupBase64(context.Background(), passphrase)
+	res, err := v.deps.Vault.ExportEncryptedBackupBase64(context.Background(), passphrase)
+	return res, v.deps.scrubErr(err)
 }
 
 func (v *VaultService) ImportEncryptedBackup(base64Blob, passphrase string) (int, error) {
 	n, err := v.deps.Vault.ImportEncryptedBackupBase64(context.Background(), base64Blob, passphrase)
 	if err != nil {
-		return 0, err
+		return 0, v.deps.scrubErr(err)
 	}
 	v.deps.Emit("vault:updated", map[string]int{"restored": n})
 	v.deps.Logs.Publish(CategoryVault, "info", "vault.backup_import", fmt.Sprintf("Restored %d credentials from encrypted backup", n), nil)
@@ -1152,7 +1275,7 @@ func (v *VaultService) ImportLegacyFromDataDir(dataDir string) (store.LegacyImpo
 	}
 	rep, err := store.ImportLegacyReadOnly(context.Background(), dbPath, dpapiPath, v.deps.Store, v.deps.Vault)
 	if err != nil {
-		return rep, err
+		return rep, v.deps.scrubErr(err)
 	}
 	v.deps.Emit("vault:updated", rep)
 	v.deps.Logs.Publish(CategoryVault, "info", "vault.legacy_import", "Completed read-only legacy import", map[string]any{
@@ -1248,6 +1371,25 @@ func marshalJSON(v any) string {
 
 // --- UpdaterService & Agent Bridge ---
 
+// GuardBlockedError carries structured StatusDTO details in its JSON Error() string for Wails v3 JS parity
+// while still unwrapping to updater.ErrGuardBlocked for Go/HTTP callers.
+type GuardBlockedError struct {
+	Message string            `json:"message"`
+	Details updater.StatusDTO `json:"details"`
+	cause   error
+}
+
+func (e *GuardBlockedError) Error() string {
+	b, _ := json.Marshal(map[string]any{
+		"code":    "guard_blocked",
+		"message": e.Message,
+		"details": e.Details,
+	})
+	return string(b)
+}
+
+func (e *GuardBlockedError) Unwrap() error { return e.cause }
+
 type UpdaterService struct{ deps *Deps }
 
 func NewUpdaterService(deps *Deps) *UpdaterService { return &UpdaterService{deps: deps} }
@@ -1257,11 +1399,13 @@ func (u *UpdaterService) GetStatus() updater.StatusDTO {
 }
 
 func (u *UpdaterService) CheckNow() (updater.StatusDTO, error) {
-	return u.deps.Updater.CheckNow(context.Background())
+	st, err := u.deps.Updater.CheckNow(context.Background())
+	return st, u.deps.scrubErr(err)
 }
 
 func (u *UpdaterService) StartDownload() (updater.StatusDTO, error) {
-	return u.deps.Updater.StartDownload(context.Background())
+	st, err := u.deps.Updater.StartDownload(context.Background())
+	return st, u.deps.scrubErr(err)
 }
 
 func (u *UpdaterService) CancelDownload() updater.StatusDTO {
@@ -1274,7 +1418,7 @@ func (u *UpdaterService) SkipVersion(version string) (updater.StatusDTO, error) 
 		cur, rev := u.deps.Config.GetWithRev()
 		u.deps.emitSettingsUpdated(rev, cur)
 	}
-	return st, err
+	return st, u.deps.scrubErr(err)
 }
 
 func (u *UpdaterService) SetInstallOnQuit(enabled bool) (updater.StatusDTO, error) {
@@ -1283,7 +1427,7 @@ func (u *UpdaterService) SetInstallOnQuit(enabled bool) (updater.StatusDTO, erro
 		cur, rev := u.deps.Config.GetWithRev()
 		u.deps.emitSettingsUpdated(rev, cur)
 	}
-	return st, err
+	return st, u.deps.scrubErr(err)
 }
 
 func (u *UpdaterService) CheckRestartGuard() updater.RestartGuardStatus {
@@ -1291,7 +1435,19 @@ func (u *UpdaterService) CheckRestartGuard() updater.RestartGuardStatus {
 }
 
 func (u *UpdaterService) PrepareInstall(choice string) (updater.StatusDTO, error) {
-	return u.deps.Updater.PrepareInstall(context.Background(), updater.GuardChoice(strings.TrimSpace(choice)))
+	st, err := u.deps.Updater.PrepareInstall(context.Background(), updater.GuardChoice(strings.TrimSpace(choice)))
+	if errors.Is(err, updater.ErrGuardBlocked) {
+		msg := err.Error()
+		if u.deps != nil && u.deps.Vault != nil {
+			msg = u.deps.Vault.ScrubText(msg)
+		}
+		return st, &GuardBlockedError{
+			Message: msg,
+			Details: st,
+			cause:   err,
+		}
+	}
+	return st, u.deps.scrubErr(err)
 }
 
 func (u *UpdaterService) CancelWait() updater.StatusDTO {
@@ -1302,15 +1458,18 @@ func (u *UpdaterService) CreateSnapshot(reason string) (updater.SnapshotInfo, er
 	if strings.TrimSpace(reason) == "" {
 		reason = "manual"
 	}
-	return u.deps.Updater.CreateSnapshot(context.Background(), updater.CurrentAppVersion(), reason)
+	info, err := u.deps.Updater.CreateSnapshot(context.Background(), updater.CurrentAppVersion(), reason)
+	return info, u.deps.scrubErr(err)
 }
 
 func (u *UpdaterService) ListSnapshots() ([]updater.SnapshotInfo, error) {
-	return u.deps.Updater.ListSnapshots()
+	res, err := u.deps.Updater.ListSnapshots()
+	return res, u.deps.scrubErr(err)
 }
 
 func (u *UpdaterService) RollbackSnapshot(snapshotID string) (updater.SnapshotInfo, error) {
-	return u.deps.Updater.RollbackSnapshot(context.Background(), snapshotID)
+	info, err := u.deps.Updater.RollbackSnapshot(context.Background(), snapshotID)
+	return info, u.deps.scrubErr(err)
 }
 
 type agentUpdaterBridge struct{ deps *Deps }

@@ -1,9 +1,19 @@
-import { BotIcon, GlobeIcon, KeyRoundIcon, PaletteIcon, PlugIcon } from 'lucide-react';
+import { BotIcon, GlobeIcon, KeyRoundIcon, PaletteIcon, PlugIcon, XIcon } from 'lucide-react';
 import type * as React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, AlertDescription, AlertTitle, Badge, Tabs, TabsList, TabsTab } from '@/components/ui';
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Tabs,
+  TabsList,
+  TabsTab,
+} from '@/components/ui';
 import {
   SettingsApi,
+  VaultApi,
   type BackupSnapshotInfo,
   type CredentialMeta,
   type UpdaterStatus,
@@ -16,7 +26,7 @@ import {
   type HITLApprovalCard,
   type Settings,
 } from '@/lib/settings-schema';
-import { AgentSettingsTab } from './AgentSettingsTab';
+import { AgentSettingsTab, type HighRiskPatchOptions } from './AgentSettingsTab';
 import { AppearanceTab } from './AppearanceTab';
 import { ConnectorsTab } from './ConnectorsTab';
 import { GeneralI18nTab } from './GeneralI18nTab';
@@ -39,10 +49,12 @@ export interface SettingsWorkspaceProps {
   updaterStatus?: UpdaterStatus;
   snapshots?: BackupSnapshotInfo[];
   updaterBusy?: boolean;
+  updaterError?: string;
+  onClearUpdaterError?: () => void;
   onChangeTab: (tab: SettingsTabId) => void;
   onSettingsUpdated: (next: Settings, previewOnly?: boolean) => void;
   runCommittedSettingsMutation?: (task: () => Promise<void>) => Promise<void>;
-  onRequestHitlCard?: (card: HITLApprovalCard) => void;
+  onRequestHitlCard?: (card: HITLApprovalCard, onRejectCleanup?: () => Promise<void>) => void;
   onClearExternalHitlCard?: () => void;
   onRefreshVault: () => void;
   onLocalesReloaded: (locales: LocaleInfo[]) => void;
@@ -54,7 +66,7 @@ export interface SettingsWorkspaceProps {
   onRestartAndUpdate?: () => void;
   onCancelWait?: () => void;
   onCreateSnapshot?: () => void;
-  onRollbackSnapshot?: (snapshotId: string) => void;
+  onRollbackSnapshot?: (snapshotId: string) => void | Promise<void>;
 }
 
 export function SettingsWorkspace({
@@ -70,6 +82,8 @@ export function SettingsWorkspace({
   updaterStatus,
   snapshots,
   updaterBusy,
+  updaterError,
+  onClearUpdaterError,
   onChangeTab,
   onSettingsUpdated,
   runCommittedSettingsMutation,
@@ -97,11 +111,13 @@ export function SettingsWorkspace({
   const [importWarning, setImportWarning] = useState('');
   const [importError, setImportError] = useState('');
   const [workspaceError, setWorkspaceError] = useState('');
-  const t = (k: string) => translate(effectiveLocale, k);
+  const [savingRaw, setSavingRaw] = useState(false);
+  const t = (k: string, vars?: Record<string, string | number>) => translate(effectiveLocale, k, vars);
 
   const previewSeqRef = useRef(0);
   const latestPreviewSettingsRef = useRef(settings);
   latestPreviewSettingsRef.current = settings;
+  const hitlRejectCleanupRef = useRef<Map<string, () => Promise<void>>>(new Map());
 
   const runSerializedCommitted = (task: () => Promise<void>): Promise<void> =>
     runCommittedSettingsMutation ? runCommittedSettingsMutation(task) : task();
@@ -109,11 +125,15 @@ export function SettingsWorkspace({
   const committedSettings = savedSettings ?? localSaved;
   const dirtyPreview = dirtyPreviewProp ?? localDirty;
   const activeHitlCard = hitlCard ?? externalHitlCard ?? null;
-  const presentHitlCard = (card: HITLApprovalCard) => {
+
+  const presentHitlCard = (card: HITLApprovalCard, onRejectCleanup?: () => Promise<void>) => {
     setHitlModalError('');
     if (hitlManagedByParent && onRequestHitlCard) {
-      onRequestHitlCard(card);
+      onRequestHitlCard(card, onRejectCleanup);
     } else {
+      if (onRejectCleanup) {
+        hitlRejectCleanupRef.current.set(card.token, onRejectCleanup);
+      }
       setHitlCard(card);
     }
   };
@@ -127,11 +147,31 @@ export function SettingsWorkspace({
     onSettingsUpdated(next, previewOnly);
   };
 
+  const committedJson = useMemo(() => JSON.stringify(committedSettings, null, 2), [committedSettings]);
+  const lastCommittedJsonRef = useRef(committedJson);
+  const prevExternalHitlRef = useRef(externalHitlCard);
+
   useEffect(() => {
     if (viewMode !== 'json') {
       setRawJson(JSON.stringify(settings, null, 2));
+      lastCommittedJsonRef.current = committedJson;
+      return;
     }
-  }, [settings, viewMode]);
+    if (committedJson !== lastCommittedJsonRef.current) {
+      lastCommittedJsonRef.current = committedJson;
+      setRawJson(committedJson);
+    }
+  }, [settings, committedJson, viewMode]);
+
+  // Also re-sync rawJson when parent-managed HITL card closes (e.g. user rejected high-risk JSON edit)
+  useEffect(() => {
+    const hadExternal = Boolean(prevExternalHitlRef.current);
+    prevExternalHitlRef.current = externalHitlCard;
+    if (hadExternal && !externalHitlCard && viewMode === 'json') {
+      setRawJson(committedJson);
+      lastCommittedJsonRef.current = committedJson;
+    }
+  }, [externalHitlCard, committedJson, viewMode]);
 
   const jsonCheck = useMemo(() => {
     try {
@@ -239,21 +279,36 @@ export function SettingsWorkspace({
     });
   };
 
-  const handleProposeHighRisk = async (ops: Array<{ path: string; value: unknown }>) => {
+  const handleProposeHighRisk = async (
+    ops: Array<{ path: string; value: unknown }>,
+    options?: HighRiskPatchOptions,
+  ) => {
     setWorkspaceError('');
+    const orphanRef = options?.orphanSecretRefOnReject;
+    const makeCleanup = orphanRef
+      ? async () => {
+          await VaultApi.delete(orphanRef).catch(() => {});
+          onRefreshVault();
+        }
+      : undefined;
+
     await runSerializedCommitted(async () => {
       try {
         const out = await SettingsApi.patch({ caller: 'user', ops });
         if (out?.hitlCard) {
-          presentHitlCard(out.hitlCard);
+          presentHitlCard(out.hitlCard, makeCleanup);
           return;
         }
         emitSettingsUpdate(out.settings, false);
+        if (orphanRef) onRefreshVault();
       } catch (e) {
         const err = e as Error & { details?: { hitlCard?: HITLApprovalCard } };
         if (err.details?.hitlCard) {
-          presentHitlCard(err.details.hitlCard);
+          presentHitlCard(err.details.hitlCard, makeCleanup);
           return;
+        }
+        if (makeCleanup) {
+          await makeCleanup();
         }
         setWorkspaceError(e instanceof Error ? e.message : String(e));
       }
@@ -261,26 +316,32 @@ export function SettingsWorkspace({
   };
 
   const handleSaveRawJson = async () => {
+    if (savingRaw) return;
     setWorkspaceError('');
     previewSeqRef.current += 1;
-    await runSerializedCommitted(async () => {
-      try {
-        const res = await SettingsApi.saveRawJson(rawJson, 'user');
-        if (res?.hitlCard) {
-          presentHitlCard(res.hitlCard);
-          return;
+    setSavingRaw(true);
+    try {
+      await runSerializedCommitted(async () => {
+        try {
+          const res = await SettingsApi.saveRawJson(rawJson, 'user');
+          if (res?.hitlCard) {
+            presentHitlCard(res.hitlCard);
+            return;
+          }
+          setRawJson(JSON.stringify(res.settings, null, 2));
+          emitSettingsUpdate(res.settings, false);
+        } catch (e) {
+          const err = e as Error & { details?: { hitlCard?: HITLApprovalCard } };
+          if (err.details?.hitlCard) {
+            presentHitlCard(err.details.hitlCard);
+            return;
+          }
+          setWorkspaceError(e instanceof Error ? e.message : String(e));
         }
-        setRawJson(JSON.stringify(res.settings, null, 2));
-        emitSettingsUpdate(res.settings, false);
-      } catch (e) {
-        const err = e as Error & { details?: { hitlCard?: HITLApprovalCard } };
-        if (err.details?.hitlCard) {
-          presentHitlCard(err.details.hitlCard);
-          return;
-        }
-        setWorkspaceError(e instanceof Error ? e.message : String(e));
-      }
-    });
+      });
+    } finally {
+      setSavingRaw(false);
+    }
   };
 
   const handleApproveHitl = async (token: string) => {
@@ -290,10 +351,12 @@ export function SettingsWorkspace({
     await runSerializedCommitted(async () => {
       try {
         const next = await SettingsApi.approvePatch(token);
+        hitlRejectCleanupRef.current.delete(token);
         setHitlCard(null);
         onClearExternalHitlCard?.();
         setRawJson(JSON.stringify(next, null, 2));
         emitSettingsUpdate(next, false);
+        onRefreshVault();
       } catch (e) {
         setHitlModalError(e instanceof Error ? e.message : String(e));
       }
@@ -305,14 +368,18 @@ export function SettingsWorkspace({
     setHitlModalError('');
     previewSeqRef.current += 1;
     await runSerializedCommitted(async () => {
+      const cleanup = hitlRejectCleanupRef.current.get(token);
+      hitlRejectCleanupRef.current.delete(token);
       try {
         await SettingsApi.rejectPatch(token);
+        if (cleanup) await cleanup();
         setHitlCard(null);
         onClearExternalHitlCard?.();
         const saved = await SettingsApi.get();
         setRawJson(JSON.stringify(saved, null, 2));
         emitSettingsUpdate(saved, false);
       } catch (e) {
+        if (cleanup) await cleanup();
         setHitlCard(null);
         onClearExternalHitlCard?.();
         setWorkspaceError(e instanceof Error ? e.message : String(e));
@@ -330,7 +397,7 @@ export function SettingsWorkspace({
 
   return (
     <div className="rh-workspace" data-testid="settings-workspace">
-      <nav className="rh-settings-nav" aria-label="Settings sections">
+      <nav className="rh-settings-nav" aria-label={t('core.settings.navAria')}>
         <div className="flex flex-col gap-1">
           <div className="px-2 pb-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--rh-text-muted)]">
             {t('core.settings.title')}
@@ -342,6 +409,7 @@ export function SettingsWorkspace({
                 key={item.id}
                 type="button"
                 aria-label={t(item.labelKey)}
+                aria-current={active ? 'page' : undefined}
                 onClick={() => onChangeTab(item.id)}
                 data-testid={`settings-nav-${item.id}`}
                 className={[
@@ -361,13 +429,13 @@ export function SettingsWorkspace({
         <div className="flex flex-col gap-1.5 border-t border-[var(--rh-border-subtle)] pt-3">
           {updaterStatus?.verified && updaterStatus?.latestVersion ? (
             <Badge variant="success" data-testid="settings-footer-update-badge">
-              {translate(effectiveLocale, 'core.updater.footerReady', {
+              {t('core.updater.footerReady', {
                 version: updaterStatus.latestVersion,
               })}
             </Badge>
           ) : updaterStatus?.updateAvailable && !updaterStatus?.skipped && updaterStatus?.latestVersion ? (
             <Badge variant="warning" data-testid="settings-footer-update-badge">
-              {translate(effectiveLocale, 'core.updater.footerNewVersion', {
+              {t('core.updater.footerNewVersion', {
                 version: updaterStatus.latestVersion,
               })}
             </Badge>
@@ -396,7 +464,7 @@ export function SettingsWorkspace({
             value={viewMode}
             onValueChange={(val) => setViewMode(val as 'form' | 'json')}
           >
-            <TabsList variant="segmented" aria-label="Settings editor view mode">
+            <TabsList variant="segmented" aria-label={t('core.settings.viewModeAria')}>
               <TabsTab value="form" variant="segmented" data-testid="view-mode-form">
                 {t('core.settings.view.form')}
               </TabsTab>
@@ -408,150 +476,163 @@ export function SettingsWorkspace({
         </div>
 
         <div className="rh-scroll-pane">
-        {workspaceError && (
-          <div className="px-4 pt-3">
-            <Alert variant="danger" data-testid="settings-error-alert">
-              <div>
-                <AlertTitle>{t('core.settings.schema.invalid')}</AlertTitle>
-                <AlertDescription>{workspaceError}</AlertDescription>
-              </div>
-            </Alert>
-          </div>
-        )}
+          {workspaceError && (
+            <div className="px-4 pt-3">
+              <Alert variant="danger" data-testid="settings-error-alert">
+                <div className="min-w-0 flex-1">
+                  <AlertTitle>{t('core.settings.errorTitle')}</AlertTitle>
+                  <AlertDescription>{workspaceError}</AlertDescription>
+                </div>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  aria-label={t('core.agent.drawer.close')}
+                  data-testid="settings-error-dismiss"
+                  onClick={() => setWorkspaceError('')}
+                >
+                  <XIcon className="h-3.5 w-3.5" />
+                </Button>
+              </Alert>
+            </div>
+          )}
 
-        {viewMode === 'json' ? (
-          <SettingsJsonEditor
-            rawJson={rawJson}
-            schemaValid={jsonCheck.valid}
-            schemaErrors={jsonCheck.errors}
-            locale={effectiveLocale}
-            onChangeRaw={(nextRaw) => {
-              setRawJson(nextRaw);
-              setWorkspaceError('');
-              try {
-                const parsed = JSON.parse(nextRaw);
-                const res = validateSettingsClient(parsed);
-                if (res.valid && res.settings) {
-                  const lowRiskPreview: Settings = {
-                    ...committedSettings,
-                    appearance: res.settings.appearance,
-                    terminal: res.settings.terminal,
-                    ui: res.settings.ui,
-                    ...(res.settings.export !== undefined ? { export: res.settings.export } : {}),
-                    agent: {
-                      ...committedSettings.agent,
-                      replyLanguage: res.settings.agent.replyLanguage,
-                    },
-                  };
-                  const { ops: lowRiskDiffs } = diffSettings(committedSettings, lowRiskPreview);
-                  emitSettingsUpdate(lowRiskPreview, lowRiskDiffs.length > 0);
-                }
-              } catch {
-                // ignore invalid intermediate typing
-              }
-            }}
-            onSaveRaw={() => void handleSaveRawJson()}
-            onFormat={() => {
-              try {
-                setRawJson(JSON.stringify(JSON.parse(rawJson), null, 2));
-              } catch {
-                // ignore syntax error
-              }
-            }}
-          />
-        ) : (
-          <>
-            {activeTab === 'appearance' && (
-              <AppearanceTab
-                settings={settings}
-                dirtyPreview={dirtyPreview}
-                locale={effectiveLocale}
-                exportedSliceJson={exportedSliceJson}
-                importWarning={importWarning}
-                importError={importError}
-                onPreviewPatch={(ops) => void handleLowRiskPreview(ops)}
-                onSavePreview={() => void handleSavePreview()}
-                onUndo={() => void handleDiscardPreview()}
-                onUndoSaved={() => void handleUndoSaved()}
-                onExportSlice={async () => {
-                  setWorkspaceError('');
-                  try {
-                    const slice = await SettingsApi.exportThemeSlice();
-                    setExportedSliceJson(JSON.stringify(slice, null, 2));
-                  } catch (e) {
-                    setWorkspaceError(e instanceof Error ? e.message : String(e));
+          {viewMode === 'json' ? (
+            <SettingsJsonEditor
+              rawJson={rawJson}
+              schemaValid={jsonCheck.valid}
+              schemaErrors={jsonCheck.errors}
+              locale={effectiveLocale}
+              saving={savingRaw}
+              onChangeRaw={(nextRaw) => {
+                setRawJson(nextRaw);
+                setWorkspaceError('');
+                try {
+                  const parsed = JSON.parse(nextRaw);
+                  const res = validateSettingsClient(parsed);
+                  if (res.valid && res.settings) {
+                    const lowRiskPreview: Settings = {
+                      ...committedSettings,
+                      appearance: res.settings.appearance,
+                      terminal: res.settings.terminal,
+                      ui: res.settings.ui,
+                      agent: {
+                        ...committedSettings.agent,
+                        replyLanguage: res.settings.agent.replyLanguage,
+                      },
+                    };
+                    const { ops: lowRiskDiffs } = diffSettings(committedSettings, lowRiskPreview);
+                    emitSettingsUpdate(lowRiskPreview, lowRiskDiffs.length > 0);
                   }
-                }}
-                onImportSlice={async (raw) => {
-                  setImportError('');
-                  setImportWarning('');
-                  previewSeqRef.current += 1;
-                  await runSerializedCommitted(async () => {
+                } catch {
+                  // ignore invalid intermediate typing
+                }
+              }}
+              onSaveRaw={() => void handleSaveRawJson()}
+              onFormat={() => {
+                try {
+                  setRawJson(JSON.stringify(JSON.parse(rawJson), null, 2));
+                } catch {
+                  // ignore syntax error
+                }
+              }}
+            />
+          ) : (
+            <>
+              {activeTab === 'appearance' && (
+                <AppearanceTab
+                  settings={settings}
+                  dirtyPreview={dirtyPreview}
+                  locale={effectiveLocale}
+                  exportedSliceJson={exportedSliceJson}
+                  importWarning={importWarning}
+                  importError={importError}
+                  onPreviewPatch={(ops) => void handleLowRiskPreview(ops)}
+                  onSavePreview={() => handleSavePreview()}
+                  onUndo={() => handleDiscardPreview()}
+                  onUndoSaved={() => handleUndoSaved()}
+                  onExportSlice={async () => {
+                    setWorkspaceError('');
                     try {
-                      const res = await SettingsApi.importThemeSlice(raw);
-                      setImportWarning(
-                        res.strippedKeys && res.strippedKeys.length > 0
-                          ? `Stripped forbidden keys: ${res.strippedKeys.join(', ')}`
-                          : '',
-                      );
-                      const fresh = await SettingsApi.get();
-                      emitSettingsUpdate(fresh, false);
+                      const slice = await SettingsApi.exportThemeSlice();
+                      setExportedSliceJson(JSON.stringify(slice, null, 2));
                     } catch (e) {
-                      setImportError(e instanceof Error ? e.message : String(e));
+                      setWorkspaceError(e instanceof Error ? e.message : String(e));
                     }
-                  });
-                }}
-              />
-            )}
-            {activeTab === 'agent' && (
-              <AgentSettingsTab
-                settings={settings}
-                locale={effectiveLocale}
-                onProposeHighRiskPatch={(ops) => void handleProposeHighRisk(ops)}
-              />
-            )}
-            {activeTab === 'connectors' && (
-              <ConnectorsTab
-                settings={settings}
-                locale={effectiveLocale}
-                onConnectorsMutated={async () => {
-                  const fresh = await SettingsApi.get();
-                  emitSettingsUpdate(fresh, false);
-                  onRefreshVault();
-                }}
-              />
-            )}
-            {activeTab === 'vault' && (
-              <VaultTab
-                credentials={credentials}
-                locale={effectiveLocale}
-                onRefresh={onRefreshVault}
-              />
-            )}
-            {activeTab === 'general' && (
-              <GeneralI18nTab
-                settings={settings}
-                locales={locales}
-                effectiveLocale={effectiveLocale}
-                updaterStatus={updaterStatus}
-                snapshots={snapshots}
-                updaterBusy={updaterBusy}
-                onLowRiskPatch={(ops) => void handleLowRiskImmediate(ops)}
-                onHighRiskPatch={(ops) => void handleProposeHighRisk(ops)}
-                onLocalesReloaded={onLocalesReloaded}
-                onCheckUpdates={onCheckUpdates}
-                onDownloadUpdate={onDownloadUpdate}
-                onCancelDownload={onCancelDownload}
-                onSkipVersion={onSkipVersion}
-                onToggleInstallOnQuit={onToggleInstallOnQuit}
-                onRestartAndUpdate={onRestartAndUpdate}
-                onCancelWait={onCancelWait}
-                onCreateSnapshot={onCreateSnapshot}
-                onRollbackSnapshot={onRollbackSnapshot}
-              />
-            )}
-          </>
-        )}
+                  }}
+                  onImportSlice={async (raw) => {
+                    setImportError('');
+                    setImportWarning('');
+                    previewSeqRef.current += 1;
+                    await runSerializedCommitted(async () => {
+                      try {
+                        const res = await SettingsApi.importThemeSlice(raw);
+                        setImportWarning(
+                          res.strippedKeys && res.strippedKeys.length > 0
+                            ? t('core.settings.appearance.strippedKeys', {
+                                keys: res.strippedKeys.join(', '),
+                              })
+                            : '',
+                        );
+                        const fresh = await SettingsApi.get();
+                        emitSettingsUpdate(fresh, false);
+                      } catch (e) {
+                        setImportError(e instanceof Error ? e.message : String(e));
+                      }
+                    });
+                  }}
+                />
+              )}
+              {activeTab === 'agent' && (
+                <AgentSettingsTab
+                  settings={settings}
+                  locale={effectiveLocale}
+                  onProposeHighRiskPatch={(ops, options) => handleProposeHighRisk(ops, options)}
+                />
+              )}
+              {activeTab === 'connectors' && (
+                <ConnectorsTab
+                  settings={settings}
+                  locale={effectiveLocale}
+                  onConnectorsMutated={async () => {
+                    const fresh = await SettingsApi.get();
+                    emitSettingsUpdate(fresh, false);
+                    onRefreshVault();
+                  }}
+                />
+              )}
+              {activeTab === 'vault' && (
+                <VaultTab
+                  credentials={credentials}
+                  locale={effectiveLocale}
+                  onRefresh={onRefreshVault}
+                />
+              )}
+              {activeTab === 'general' && (
+                <GeneralI18nTab
+                  settings={settings}
+                  locales={locales}
+                  effectiveLocale={effectiveLocale}
+                  updaterStatus={updaterStatus}
+                  snapshots={snapshots}
+                  updaterBusy={updaterBusy}
+                  updaterError={updaterError}
+                  onClearUpdaterError={onClearUpdaterError}
+                  onLowRiskPatch={(ops) => void handleLowRiskImmediate(ops)}
+                  onHighRiskPatch={(ops) => void handleProposeHighRisk(ops)}
+                  onLocalesReloaded={onLocalesReloaded}
+                  onCheckUpdates={onCheckUpdates}
+                  onDownloadUpdate={onDownloadUpdate}
+                  onCancelDownload={onCancelDownload}
+                  onSkipVersion={onSkipVersion}
+                  onToggleInstallOnQuit={onToggleInstallOnQuit}
+                  onRestartAndUpdate={onRestartAndUpdate}
+                  onCancelWait={onCancelWait}
+                  onCreateSnapshot={onCreateSnapshot}
+                  onRollbackSnapshot={onRollbackSnapshot}
+                />
+              )}
+            </>
+          )}
         </div>
       </div>
 
@@ -561,12 +642,17 @@ export function SettingsWorkspace({
           locale={effectiveLocale}
           error={hitlModalError}
           onForceClose={() => {
+            if (activeHitlCard) {
+              const cleanup = hitlRejectCleanupRef.current.get(activeHitlCard.token);
+              hitlRejectCleanupRef.current.delete(activeHitlCard.token);
+              if (cleanup) void cleanup();
+            }
             setHitlCard(null);
             onClearExternalHitlCard?.();
             setHitlModalError('');
           }}
-          onApprove={(token) => void handleApproveHitl(token)}
-          onReject={(token) => void handleRejectHitl(token)}
+          onApprove={(token) => handleApproveHitl(token)}
+          onReject={(token) => handleRejectHitl(token)}
         />
       )}
     </div>

@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import type * as React from 'react';
 import { Tooltip, TooltipPopup, TooltipTrigger } from '@/components/ui';
-import { translate } from '@/lib/i18n';
+import { stripCjkInMono, translate } from '@/lib/i18n';
 
 export type ActiveRoute = 'hosts' | 'workflows' | 'settings';
 
@@ -36,8 +36,11 @@ export interface NavRailProps {
 interface RailIconButtonProps {
   expanded: boolean;
   label: string;
+  shortcut?: string;
   active?: boolean;
   agentActive?: boolean;
+  ariaCurrent?: React.AriaAttributes['aria-current'];
+  ariaExpanded?: boolean;
   badgeDot?: boolean;
   onClick: () => void;
   icon: React.ReactNode;
@@ -47,8 +50,11 @@ interface RailIconButtonProps {
 function RailItem({
   expanded,
   label,
+  shortcut,
   active,
   agentActive,
+  ariaCurrent,
+  ariaExpanded,
   badgeDot,
   onClick,
   icon,
@@ -62,16 +68,30 @@ function RailItem({
     .filter(Boolean)
     .join(' ');
 
+  const fullLabel = shortcut ? `${label} (${shortcut})` : label;
+
   const btn = (
     <button
       type="button"
       className={cls}
-      aria-label={label}
+      aria-label={fullLabel}
+      aria-current={ariaCurrent}
+      aria-expanded={ariaExpanded}
+      title={expanded ? fullLabel : undefined}
       data-testid={testId}
       onClick={onClick}
     >
       {icon}
-      {expanded && <span className="truncate">{label}</span>}
+      {expanded && (
+        <span className="flex min-w-0 flex-1 items-center justify-between gap-1">
+          <span className="min-w-0 truncate">{label}</span>
+          {shortcut && (
+            <span className="mono shrink-0 text-[10px] text-[var(--rh-text-muted)]">
+              {stripCjkInMono(shortcut)}
+            </span>
+          )}
+        </span>
+      )}
       {badgeDot && <span className="rh-rail-badge-dot" aria-hidden="true" />}
     </button>
   );
@@ -81,7 +101,7 @@ function RailItem({
   return (
     <Tooltip>
       <TooltipTrigger render={btn} />
-      <TooltipPopup side="right">{label}</TooltipPopup>
+      <TooltipPopup side="right">{fullLabel}</TooltipPopup>
     </Tooltip>
   );
 }
@@ -99,11 +119,11 @@ export function NavRail({
   onOpenPalette,
   onToggleAgentDrawer,
 }: NavRailProps): React.ReactElement {
-  const t = (k: string) => translate(locale, k);
+  const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
 
   return (
     <aside
-      aria-label="Primary navigation"
+      aria-label={t('core.shell.rail.primaryNavAria')}
       data-testid="nav-rail"
       className={expanded ? 'rh-rail is-expanded' : 'rh-rail'}
     >
@@ -115,11 +135,11 @@ export function NavRail({
             aria-label={t('core.shell.nav.palette')}
             onClick={onOpenPalette}
           >
-            <span className="inline-flex items-center gap-1.5">
-              <SearchIcon className="h-3 w-3" />
-              <span>{t('core.shell.rail.search')}</span>
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <SearchIcon className="h-3 w-3 shrink-0" />
+              <span className="truncate">{t('core.shell.rail.search')}</span>
             </span>
-            <span className="mono text-[10.5px]">Ctrl+K</span>
+            <span className="mono shrink-0 text-[10.5px]">Ctrl+K</span>
           </button>
         )}
 
@@ -127,6 +147,7 @@ export function NavRail({
           expanded={expanded}
           label={t('core.shell.nav.hosts')}
           active={activeRoute === 'hosts'}
+          ariaCurrent={activeRoute === 'hosts' ? 'page' : undefined}
           onClick={() => onSelectRoute('hosts')}
           icon={<ServerIcon className="h-4 w-4 shrink-0" />}
           testId="rail-hosts"
@@ -135,6 +156,7 @@ export function NavRail({
           expanded={expanded}
           label={t('core.shell.nav.workflows')}
           active={activeRoute === 'workflows'}
+          ariaCurrent={activeRoute === 'workflows' ? 'page' : undefined}
           onClick={() => onSelectRoute('workflows')}
           icon={<WaypointsIcon className="h-4 w-4 shrink-0" />}
           testId="rail-workflows"
@@ -149,7 +171,10 @@ export function NavRail({
                   key={sess.sessionId}
                   type="button"
                   className="rh-rail-session"
-                  aria-label={`Session ${sess.hostName} ${sess.kind}`}
+                  aria-label={t('core.shell.rail.sessionAria', {
+                    host: sess.hostName,
+                    kind: sess.kind,
+                  })}
                   data-testid={
                     sess.kind === 'SSH' || sess.kind === 'SFTP'
                       ? `rail-session-${sess.hostId}`
@@ -165,13 +190,13 @@ export function NavRail({
                 >
                   <span className="truncate">{sess.hostName}</span>
                   <span
-                    className={`mono text-[10.5px] ${
+                    className={`mono shrink-0 text-[10.5px] ${
                       sess.kind === 'CRON'
                         ? 'text-[var(--rh-brand-text)]'
                         : 'text-[var(--rh-success)]'
                     }`}
                   >
-                    {sess.kind}
+                    {stripCjkInMono(sess.kind)}
                   </span>
                 </button>
               ))}
@@ -183,15 +208,18 @@ export function NavRail({
       <div className="rh-rail-group">
         <RailItem
           expanded={expanded}
-          label={`${t('core.shell.nav.palette')} (Ctrl+K)`}
+          label={t('core.shell.nav.palette')}
+          shortcut="Ctrl+K"
           onClick={onOpenPalette}
           icon={<CommandIcon className="h-4 w-4 shrink-0" />}
           testId="rail-palette"
         />
         <RailItem
           expanded={expanded}
-          label={`${t('core.shell.nav.agent')} (Ctrl+J)`}
+          label={t('core.shell.nav.agent')}
+          shortcut="Ctrl+J"
           agentActive={agentDrawerOpen}
+          ariaExpanded={agentDrawerOpen}
           badgeDot={hasAgentUnread}
           onClick={onToggleAgentDrawer}
           icon={<BotIcon className="h-4 w-4 shrink-0" />}
@@ -201,6 +229,7 @@ export function NavRail({
           expanded={expanded}
           label={t('core.shell.nav.settings')}
           active={activeRoute === 'settings'}
+          ariaCurrent={activeRoute === 'settings' ? 'page' : undefined}
           badgeDot={hasUpdateNotice}
           onClick={() => onSelectRoute('settings')}
           icon={<SettingsIcon className="h-4 w-4 shrink-0" />}

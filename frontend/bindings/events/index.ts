@@ -39,6 +39,11 @@ export const AgentSessionUpdated = "agent:session_updated";
 export const AgentStream = "agent:stream";
 
 /**
+ * Name of the custom event "agent:ui_nav".
+ */
+export const AgentUiNav = "agent:ui_nav";
+
+/**
  * Name of the custom event "i18n:updated".
  */
 export const I18nUpdated = "i18n:updated";
@@ -57,6 +62,11 @@ export const ProbeUpdated = "probe:updated";
  * Name of the custom event "settings:hitl_required".
  */
 export const SettingsHitlRequired = "settings:hitl_required";
+
+/**
+ * Name of the custom event "settings:preview".
+ */
+export const SettingsPreview = "settings:preview";
 
 /**
  * Name of the custom event "settings:updated".

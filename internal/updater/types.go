@@ -99,6 +99,7 @@ type SnapshotInfo struct {
 	Dir            string   `json:"dir"`
 	SettingsSHA256 string   `json:"settingsSha256"`
 	DBSHA256       string   `json:"dbSha256"`
+	VaultKeySHA256 string   `json:"vaultKeySha256,omitempty"`
 	Files          []string `json:"files"`
 }
 
@@ -111,6 +112,7 @@ type ManagerConfig struct {
 	Log               func(category, level, source, msg string, meta map[string]any)
 	InspectGuard      func(ctx context.Context) RestartGuardStatus
 	TerminateTasks    func(ctx context.Context) error
+	OnRollback        func(ctx context.Context)
 	ApplyHook         func(ctx context.Context, stagedPath string, manifest Manifest) error
 	HTTPTimeout       time.Duration
 	GuardPollInterval time.Duration

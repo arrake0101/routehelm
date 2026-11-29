@@ -24,6 +24,10 @@ type runtimeStateRecord struct {
 	StagedVersion    string `json:"stagedVersion,omitempty"`
 	StagedPath       string `json:"stagedPath,omitempty"`
 	StagedChannel    string `json:"stagedChannel,omitempty"`
+	StagedPlatform   string `json:"stagedPlatform,omitempty"`
+	StagedSize       int64  `json:"stagedSize,omitempty"`
+	StagedSHA256     string `json:"stagedSha256,omitempty"`
+	StagedEd25519Sig string `json:"stagedEd25519Sig,omitempty"`
 	Verified         bool   `json:"verified,omitempty"`
 }
 
@@ -36,6 +40,9 @@ type Manager struct {
 	wg             sync.WaitGroup
 	status         StatusDTO
 	latestManifest *Manifest
+	stagedAsset    *ManifestAsset
+	stagedPlatform string
+	stagedChannel  string
 	cancelDownload context.CancelFunc
 	cancelWait     context.CancelFunc
 	waitGen        uint64
@@ -113,17 +120,34 @@ func (m *Manager) hydrateRuntimeStateLocked(ctx context.Context) {
 	}
 	m.status.LastCheckedAt = rec.LastCheckedAt
 	m.status.ActiveSnapshotID = rec.ActiveSnapshotID
-	if rec.Verified && rec.StagedPath != "" {
+	if rec.Verified && rec.StagedPath != "" && strings.TrimSpace(rec.StagedSHA256) != "" && strings.TrimSpace(rec.StagedEd25519Sig) != "" {
+		plat := strings.TrimSpace(rec.StagedPlatform)
+		if plat == "" {
+			plat = runtime.GOOS + "/" + runtime.GOARCH
+		}
+		ch := normalizeChannel(rec.StagedChannel)
+		asset := ManifestAsset{
+			Size:       rec.StagedSize,
+			SHA256:     rec.StagedSHA256,
+			Ed25519Sig: rec.StagedEd25519Sig,
+		}
 		if st, err := os.Stat(rec.StagedPath); err == nil && st.Size() > 0 {
-			m.status.Verified = true
-			m.status.VerifyStatus = "pass"
-			m.status.StagedPath = rec.StagedPath
-			m.status.LatestVersion = rec.StagedVersion
-			m.status.AssetSize = st.Size()
-			m.status.TotalBytes = st.Size()
-			m.status.DownloadedBytes = st.Size()
-			m.status.ProgressPercent = 100
-			m.status.State = "staged"
+			if pubKey, pkErr := ResolvePublicKey(); pkErr == nil {
+				if verr := VerifyFile(rec.StagedPath, asset, ch, rec.StagedVersion, plat, pubKey); verr == nil {
+					m.stagedAsset = &asset
+					m.stagedPlatform = plat
+					m.stagedChannel = ch
+					m.status.Verified = true
+					m.status.VerifyStatus = "pass"
+					m.status.StagedPath = rec.StagedPath
+					m.status.LatestVersion = rec.StagedVersion
+					m.status.AssetSize = st.Size()
+					m.status.TotalBytes = st.Size()
+					m.status.DownloadedBytes = st.Size()
+					m.status.ProgressPercent = 100
+					m.status.State = "staged"
+				}
+			}
 		}
 	}
 }
@@ -138,8 +162,17 @@ func (m *Manager) persistRuntimeState(ctx context.Context) {
 		ActiveSnapshotID: m.status.ActiveSnapshotID,
 		StagedVersion:    m.status.LatestVersion,
 		StagedPath:       m.status.StagedPath,
-		StagedChannel:    m.status.Channel,
+		StagedChannel:    m.stagedChannel,
+		StagedPlatform:   m.stagedPlatform,
 		Verified:         m.status.Verified,
+	}
+	if rec.StagedChannel == "" {
+		rec.StagedChannel = m.status.Channel
+	}
+	if m.stagedAsset != nil {
+		rec.StagedSize = m.stagedAsset.Size
+		rec.StagedSHA256 = m.stagedAsset.SHA256
+		rec.StagedEd25519Sig = m.stagedAsset.Ed25519Sig
 	}
 	m.mu.Unlock()
 	b, err := json.Marshal(rec)
@@ -208,7 +241,7 @@ func (m *Manager) StartScheduleLoop() {
 			defer m.wg.Done()
 			cctx, ccancel := context.WithTimeout(ctx, m.cfg.HTTPTimeout)
 			defer ccancel()
-			_, _ = m.CheckNow(cctx)
+			_, _ = m.checkNow(cctx, true, true)
 		}()
 	}
 
@@ -239,7 +272,7 @@ func (m *Manager) StartScheduleLoop() {
 					m.mu.Unlock()
 					if elapsedSince(lc, threshold) {
 						cctx, ccancel := context.WithTimeout(ctx, m.cfg.HTTPTimeout)
-						_, _ = m.CheckNow(cctx)
+						_, _ = m.checkNow(cctx, true, true)
 						ccancel()
 					}
 				}
@@ -264,12 +297,12 @@ func elapsedSince(rfc3339 string, threshold time.Duration) bool {
 }
 
 func (m *Manager) CheckNow(ctx context.Context) (StatusDTO, error) {
-	return m.checkNow(ctx, true)
+	return m.checkNow(ctx, true, false)
 }
 
 // CheckManifestOnly fetches and verifies manifest metadata without triggering auto-download.
 func (m *Manager) CheckManifestOnly(ctx context.Context) (StatusDTO, error) {
-	return m.checkNow(ctx, false)
+	return m.checkNow(ctx, false, false)
 }
 
 func (m *Manager) IsDownloading() bool {
@@ -278,7 +311,17 @@ func (m *Manager) IsDownloading() bool {
 	return m.downloading
 }
 
-func (m *Manager) checkNow(ctx context.Context, allowAutoDownload bool) (StatusDTO, error) {
+func (m *Manager) scrubText(s string) string {
+	if s == "" {
+		return s
+	}
+	if m.cfg.Vault != nil {
+		return m.cfg.Vault.ScrubText(s)
+	}
+	return s
+}
+
+func (m *Manager) checkNow(ctx context.Context, allowAutoDownload, background bool) (StatusDTO, error) {
 	if m.closed.Load() {
 		return m.GetStatus(), errors.New("updater manager is closed")
 	}
@@ -296,6 +339,7 @@ func (m *Manager) checkNow(ctx context.Context, allowAutoDownload bool) (StatusD
 
 	m.mu.Lock()
 	m.syncConfigFieldsLocked()
+	prevState := m.status.State
 	m.status.State = "checking"
 	m.status.LastError = ""
 	m.mu.Unlock()
@@ -305,8 +349,23 @@ func (m *Manager) checkNow(ctx context.Context, allowAutoDownload bool) (StatusD
 	if err != nil {
 		return m.failCheck(err)
 	}
+	defer client.CloseIdleConnections()
 	manifest, err := FetchManifest(ctx, client, u)
 	if err != nil {
+		var httpErr *ManifestHTTPError
+		unconfiguredDefault := strings.TrimSpace(u.MirrorURL) == "" && strings.TrimSpace(os.Getenv("ROUTEHELM_UPDATER_URL")) == ""
+		if background && unconfiguredDefault && errors.As(err, &httpErr) && httpErr.StatusCode == 404 {
+			m.mu.Lock()
+			if prevState == "staged" || prevState == "up_to_date" {
+				m.status.State = prevState
+			} else {
+				m.status.State = "idle"
+			}
+			m.status.LastError = ""
+			m.mu.Unlock()
+			m.emitStatus()
+			return m.GetStatus(), nil
+		}
 		return m.failCheck(err)
 	}
 
@@ -431,13 +490,14 @@ func safeAssetFilename(assetURL string) string {
 }
 
 func (m *Manager) failCheck(err error) (StatusDTO, error) {
+	msg := m.scrubText(err.Error())
 	m.mu.Lock()
 	m.status.State = "error"
 	m.status.UpdateAvailable = false
-	m.status.LastError = err.Error()
+	m.status.LastError = msg
 	m.mu.Unlock()
-	m.logf("alert", "warn", "updater.check", "Update check failed: "+err.Error(), map[string]any{
-		"error": err.Error(),
+	m.logf("alert", "warn", "updater.check", "Update check failed: "+msg, map[string]any{
+		"error": msg,
 	})
 	m.emitStatus()
 	return m.GetStatus(), err
@@ -526,19 +586,19 @@ func (m *Manager) StartDownload(ctx context.Context) (StatusDTO, error) {
 	m.mu.Unlock()
 	m.emitStatus()
 
-	dlTimeout := m.cfg.HTTPTimeout
-	if dlTimeout < 60*time.Second {
-		dlTimeout = 60 * time.Second
-	}
-	client, err := BuildHTTPClient(u, dlTimeout)
+	// Use timeout=0 for asset streaming so large/slow downloads are not killed mid-stream;
+	// Transport.ResponseHeaderTimeout still bounds hung connections.
+	client, err := BuildHTTPClient(u, 0)
 	if err != nil {
+		msg := m.scrubText(err.Error())
 		m.mu.Lock()
 		m.status.State = "error"
-		m.status.LastError = err.Error()
+		m.status.LastError = msg
 		m.mu.Unlock()
 		m.emitStatus()
 		return m.GetStatus(), err
 	}
+	defer client.CloseIdleConnections()
 
 	err = DownloadResumable(dlCtx, client, assetURL, partPath, asset.Size, func(downloaded, total int64) {
 		m.mu.Lock()
@@ -568,13 +628,14 @@ func (m *Manager) StartDownload(ctx context.Context) (StatusDTO, error) {
 			return m.GetStatus(), ErrDownloadCanceled
 		}
 		// Network drop: preserve .part for Range resume on retry!
+		msg := m.scrubText(err.Error())
 		m.mu.Lock()
 		m.status.State = "error"
 		m.status.Verified = false
 		m.status.StagedPath = ""
-		m.status.LastError = err.Error()
+		m.status.LastError = msg
 		m.mu.Unlock()
-		m.logf("alert", "warn", "updater.download", "Update download interrupted: "+err.Error(), map[string]any{"error": err.Error()})
+		m.logf("alert", "warn", "updater.download", "Update download interrupted: "+msg, map[string]any{"error": msg})
 		m.emitStatus()
 		return m.GetStatus(), err
 	}
@@ -628,7 +689,11 @@ func (m *Manager) StartDownload(ctx context.Context) (StatusDTO, error) {
 		return m.failCheck(err)
 	}
 
+	assetCopy := asset
 	m.mu.Lock()
+	m.stagedAsset = &assetCopy
+	m.stagedPlatform = plat
+	m.stagedChannel = normalizeChannel(u.Channel)
 	m.status.State = "staged"
 	m.status.VerifyStatus = "pass"
 	m.status.Verified = true
@@ -899,10 +964,55 @@ func (m *Manager) applyStagedArtifact(ctx context.Context, stagedPath string, ma
 		m.mu.Unlock()
 		return m.GetStatus(), ctx.Err()
 	}
+	var expectedAsset ManifestAsset
+	hasExpected := false
+	plat := m.stagedPlatform
+	if plat == "" {
+		plat = runtime.GOOS + "/" + runtime.GOARCH
+	}
+	ch := normalizeChannel(m.stagedChannel)
+	if m.stagedChannel == "" {
+		ch = normalizeChannel(manifest.Channel)
+	}
+	if m.stagedAsset != nil {
+		expectedAsset = *m.stagedAsset
+		hasExpected = true
+	} else if a, ok := manifest.Assets[plat]; ok {
+		expectedAsset = a
+		hasExpected = true
+	}
+	ver := strings.TrimSpace(manifest.Version)
+	if ver == "" {
+		ver = strings.TrimSpace(m.status.LatestVersion)
+	}
+	snapID := m.status.ActiveSnapshotID
+	m.mu.Unlock()
+
+	// Re-verify SHA-256 + Ed25519 signature immediately before ApplyHook to prevent
+	// post-restart or on-disk TOCTOU tampering of the staged artifact.
+	if !hasExpected || strings.TrimSpace(expectedAsset.SHA256) == "" || strings.TrimSpace(expectedAsset.Ed25519Sig) == "" {
+		err := fmt.Errorf("%w: missing persisted cryptographic metadata for staged artifact", ErrMissingSignature)
+		m.invalidateStagedArtifact(ctx, stagedPath, err)
+		return m.GetStatus(), err
+	}
+	pubKey, pkErr := ResolvePublicKey()
+	if pkErr != nil {
+		m.invalidateStagedArtifact(ctx, stagedPath, pkErr)
+		return m.GetStatus(), pkErr
+	}
+	if verr := VerifyFile(stagedPath, expectedAsset, ch, ver, plat, pubKey); verr != nil {
+		m.invalidateStagedArtifact(ctx, stagedPath, verr)
+		return m.GetStatus(), verr
+	}
+
+	m.mu.Lock()
+	if ctx.Err() != nil {
+		m.mu.Unlock()
+		return m.GetStatus(), ctx.Err()
+	}
 	m.status.State = "ready_to_restart"
 	m.status.GuardStatus = nil
 	m.status.RestartPending = true
-	snapID := m.status.ActiveSnapshotID
 	m.mu.Unlock()
 	m.emitStatus()
 
@@ -921,19 +1031,20 @@ func (m *Manager) applyStagedArtifact(ctx context.Context, stagedPath string, ma
 	}
 
 	if err := m.cfg.ApplyHook(ctx, stagedPath, manifest); err != nil {
-		m.logf("alert", "error", "updater.apply", "Update apply failed: "+err.Error(), map[string]any{
+		msg := m.scrubText(err.Error())
+		m.logf("alert", "error", "updater.apply", "Update apply failed: "+msg, map[string]any{
 			"snapshotId": snapID,
-			"error":      err.Error(),
+			"error":      msg,
 		})
 		if snapID != "" {
 			rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer rbCancel()
-			_, _ = m.RollbackSnapshot(rbCtx, snapID)
+			_, _ = m.rollbackSnapshot(rbCtx, snapID, true)
 		}
 		m.mu.Lock()
 		m.status.State = "error"
 		m.status.RestartPending = false
-		m.status.LastError = err.Error()
+		m.status.LastError = msg
 		m.mu.Unlock()
 		m.emitStatus()
 		return m.GetStatus(), err
@@ -950,6 +1061,29 @@ func (m *Manager) applyStagedArtifact(ctx context.Context, stagedPath string, ma
 	})
 	m.emitStatus()
 	return m.GetStatus(), nil
+}
+
+func (m *Manager) invalidateStagedArtifact(ctx context.Context, stagedPath string, err error) {
+	if strings.TrimSpace(stagedPath) != "" {
+		_ = os.Remove(stagedPath)
+	}
+	msg := m.scrubText(err.Error())
+	m.mu.Lock()
+	m.stagedAsset = nil
+	m.stagedPlatform = ""
+	m.stagedChannel = ""
+	m.status.Verified = false
+	m.status.VerifyStatus = "fail"
+	m.status.StagedPath = ""
+	m.status.RestartPending = false
+	m.status.State = "error"
+	m.status.LastError = msg
+	m.mu.Unlock()
+	m.persistRuntimeState(ctx)
+	m.logf("alert", "error", "updater.verify", "Pre-apply re-verification failed; staged artifact discarded: "+msg, map[string]any{
+		"error": msg,
+	})
+	m.emitStatus()
 }
 
 // ApplyStagedOnQuit executes queued install-on-quit updates during clean application shutdown.

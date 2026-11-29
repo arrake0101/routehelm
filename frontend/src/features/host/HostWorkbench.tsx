@@ -7,6 +7,7 @@ import {
   ServerIcon,
   TerminalIcon,
   Trash2Icon,
+  XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -14,6 +15,7 @@ import {
   Alert,
   Badge,
   Button,
+  ConfirmDialog,
   Tabs,
   TabsList,
   TabsPanel,
@@ -26,7 +28,8 @@ import {
   type CredentialMeta,
   type HostRecord,
 } from '@/lib/bridge';
-import { translate } from '@/lib/i18n';
+import { formatHostPort, formatUserHostPort } from '@/lib/host-format';
+import { stripCjkInMono, translate } from '@/lib/i18n';
 import type { Settings } from '@/lib/settings-schema';
 import { AddHostModal } from './AddHostModal';
 import { EditHostModal } from './EditHostModal';
@@ -85,7 +88,7 @@ export function HostWorkbench({
   onOpenWorkflowRun,
   onAskAgent,
 }: HostWorkbenchProps): React.ReactElement {
-  const t = (k: string) => translate(locale, k);
+  const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
   const [hosts, setHosts] = useState<HostRecord[]>([]);
   const [activeSessions, setActiveSessions] = useState<ActiveSessionInfo[]>([]);
   const [uncontrolledCheckedHostIds, setUncontrolledCheckedHostIds] = useState<Set<string>>(() => new Set());
@@ -106,6 +109,8 @@ export function HostWorkbench({
   const [treeCollapsed, setTreeCollapsed] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [editingHost, setEditingHost] = useState<HostRecord | null>(null);
+  const [deleteTargetHost, setDeleteTargetHost] = useState<HostRecord | null>(null);
+  const [deletingHost, setDeletingHost] = useState(false);
   const [probing, setProbing] = useState(false);
   const [workbenchError, setWorkbenchError] = useState('');
 
@@ -119,7 +124,11 @@ export function HostWorkbench({
       setActiveSessions(sList);
       onActiveSessionsChange(sList);
       const curSelected = selectedHostIdRef.current;
-      if (hList.length > 0 && (!curSelected || !hList.some((h) => h.id === curSelected))) {
+      if (hList.length === 0) {
+        if (curSelected) {
+          onSelectHost('');
+        }
+      } else if (!curSelected || !hList.some((h) => h.id === curSelected)) {
         onSelectHost(hList[0].id);
       }
     } catch {
@@ -167,10 +176,14 @@ export function HostWorkbench({
   };
 
   const handleProbe = async (hostId: string) => {
+    if (probing) return;
     setProbing(true);
     setWorkbenchError('');
     try {
-      await HostsApi.probe(hostId);
+      const snap = await HostsApi.probe(hostId);
+      if (snap?.stale && snap?.error) {
+        setWorkbenchError(snap.error);
+      }
       await refreshHostsAndSessions();
     } catch (e) {
       setWorkbenchError(e instanceof Error ? e.message : String(e));
@@ -179,8 +192,18 @@ export function HostWorkbench({
     }
   };
 
-  const handleDelete = async (hostId: string) => {
+  const requestDeleteHost = (hostId: string) => {
+    const target = hosts.find((h) => h.id === hostId) ?? null;
+    if (target) {
+      setDeleteTargetHost(target);
+    }
+  };
+
+  const handleConfirmDeleteHost = async () => {
+    if (!deleteTargetHost || deletingHost) return;
+    const hostId = deleteTargetHost.id;
     setWorkbenchError('');
+    setDeletingHost(true);
     try {
       await HostsApi.delete(hostId);
       resetHostTerminal(hostId);
@@ -189,10 +212,14 @@ export function HostWorkbench({
         next.delete(hostId);
         return next;
       });
+      setDeleteTargetHost(null);
       onRefreshVault();
       await refreshHostsAndSessions();
     } catch (e) {
       setWorkbenchError(e instanceof Error ? e.message : String(e));
+      setDeleteTargetHost(null);
+    } finally {
+      setDeletingHost(false);
     }
   };
 
@@ -220,7 +247,7 @@ export function HostWorkbench({
           onSelectHost(id);
           onChangeTab('ssh');
         }}
-        onDeleteHost={(id) => void handleDelete(id)}
+        onDeleteHost={requestDeleteHost}
         onBatchWorkflow={(ids) => onRunWorkflow(ids)}
         onBatchAgent={(ids) => {
           const names = ids
@@ -256,7 +283,16 @@ export function HostWorkbench({
             {workbenchError && (
               <div className="px-3.5 pt-2.5">
                 <Alert variant="danger" data-testid="host-workbench-error">
-                  {workbenchError}
+                  <span className="min-w-0 flex-1">{workbenchError}</span>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    aria-label={t('core.agent.drawer.close')}
+                    data-testid="host-workbench-error-dismiss"
+                    onClick={() => setWorkbenchError('')}
+                  >
+                    <XIcon className="h-3.5 w-3.5" />
+                  </Button>
                 </Alert>
               </div>
             )}
@@ -265,13 +301,20 @@ export function HostWorkbench({
                 <span className="text-[13.5px] font-semibold text-[var(--rh-text-primary)]">
                   {selectedHost.name}
                 </span>
-                <span className="mono text-[12px] text-[var(--rh-text-muted)]">
-                  {selectedHost.host}:{selectedHost.port}
+                <span className="mono text-[12px] text-[var(--rh-text-muted)]" data-testid="host-header-target">
+                  {stripCjkInMono(formatHostPort(selectedHost.host, selectedHost.port))}
                 </span>
-                <Badge variant="neutral" className="mono gap-1">
-                  <KeyRoundIcon className="h-3 w-3" />
-                  <span>{selectedHost.credRef || 'unbound'}</span>
-                </Badge>
+                {selectedHost.credRef ? (
+                  <Badge variant="neutral" className="mono gap-1">
+                    <KeyRoundIcon className="h-3 w-3" />
+                    <span>{stripCjkInMono(selectedHost.credRef)}</span>
+                  </Badge>
+                ) : (
+                  <Badge variant="neutral" className="gap-1">
+                    <KeyRoundIcon className="h-3 w-3" />
+                    <span>{t('host.overview.unbound')}</span>
+                  </Badge>
+                )}
                 {activeSshHostIds.has(selectedHost.id) && (
                   <Badge variant="success" className="gap-1">
                     <TerminalIcon className="h-3 w-3" />
@@ -317,7 +360,7 @@ export function HostWorkbench({
                   variant="ghost"
                   aria-label={t('host.header.deleteHost')}
                   data-testid="host-delete-btn"
-                  onClick={() => void handleDelete(selectedHost.id)}
+                  onClick={() => setDeleteTargetHost(selectedHost)}
                 >
                   <Trash2Icon className="h-3.5 w-3.5 text-[var(--rh-danger)]" />
                 </Button>
@@ -419,6 +462,38 @@ export function HostWorkbench({
           setHosts((prev) => prev.map((h) => (h.id === updated.id ? updated : h)));
           void refreshHostsAndSessions();
         }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteTargetHost)}
+        onOpenChange={(open) => {
+          if (!open && !deletingHost) setDeleteTargetHost(null);
+        }}
+        title={t('host.delete.confirmTitle')}
+        description={
+          deleteTargetHost
+            ? t('host.delete.confirmDesc', { name: deleteTargetHost.name })
+            : ''
+        }
+        detail={
+          deleteTargetHost ? (
+            <div className="mono rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2.5 py-1.5 text-[11.5px]">
+              {stripCjkInMono(
+                formatUserHostPort(
+                  deleteTargetHost.username,
+                  deleteTargetHost.host,
+                  deleteTargetHost.port,
+                ),
+              )}
+            </div>
+          ) : null
+        }
+        confirmLabel={t('host.header.deleteHost')}
+        cancelLabel={t('host.add.cancel')}
+        confirmVariant="danger"
+        busy={deletingHost}
+        onConfirm={handleConfirmDeleteHost}
+        testId="host-delete-confirm"
       />
     </div>
   );

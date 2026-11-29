@@ -122,6 +122,7 @@ func TestAgentProvidersSessionsCapabilitiesHITL(t *testing.T) {
 	}
 
 	// T1-F11-04 & T2-F11-03: Primary 503 failover to Magpie, then exhausted 429/503 bounded failure
+	// Omit explicit providerId so agent.routing.primary (opencode-go) fails over to agent.routing.fallback (magpie-local).
 	rig.agentSrv.SetLLMRules([]agenthttp.LLMRule{
 		{Target: "oai", Action: "http_error", StatusCode: 503},
 	})
@@ -129,10 +130,10 @@ func TestAgentProvidersSessionsCapabilitiesHITL(t *testing.T) {
 		ID string `json:"id"`
 	}
 	rig.rpc("AgentService.CreateSession", map[string]any{
-		"title": "Failover Test", "category": "manual", "providerId": "opencode-go", "modelId": "claude-sonnet-4",
+		"title": "Failover Test", "category": "manual",
 	}, &sessFailover)
 	rig.rpc("AgentService.SendMessage", map[string]any{
-		"sessionId": sessFailover.ID, "prompt": "Check status failover", "providerId": "opencode-go", "modelId": "claude-sonnet-4",
+		"sessionId": sessFailover.ID, "prompt": "Check status failover",
 	}, nil)
 	if _, ok := sse.waitFor("agent:stream", func(data string) bool {
 		return strings.Contains(data, `"sessionId":"`+sessFailover.ID+`"`) && strings.Contains(data, `"eventType":"finish"`)
@@ -147,7 +148,7 @@ func TestAgentProvidersSessionsCapabilitiesHITL(t *testing.T) {
 		{Target: "anthropic", Action: "http_error", StatusCode: 503},
 	})
 	rig.rpc("AgentService.SendMessage", map[string]any{
-		"sessionId": sessFailover.ID, "prompt": "Diagnose exhausted", "providerId": "opencode-go", "modelId": "claude-sonnet-4",
+		"sessionId": sessFailover.ID, "prompt": "Diagnose exhausted",
 	}, nil)
 	if _, ok := sse.waitFor("agent:stream", func(data string) bool {
 		return strings.Contains(data, `"sessionId":"`+sessFailover.ID+`"`) && strings.Contains(data, `"eventType":"error"`)

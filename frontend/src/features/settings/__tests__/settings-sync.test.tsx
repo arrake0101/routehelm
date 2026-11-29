@@ -68,7 +68,7 @@ describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
 
     // Preview C: change radius via JSON or Appearance preview -> simulate sequential preview via radius/teal
-    const tealBtn = screen.getByRole('button', { name: /Apply Teal accent token/i });
+    const tealBtn = screen.getByRole('button', { name: /青色强调|Teal Accent/i });
     fireEvent.click(tealBtn);
     await waitFor(() => {
       expect(document.documentElement.style.getPropertyValue('--rh-primary')).toBe('#0f766e');
@@ -211,7 +211,7 @@ describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
 
     render(<App initialRoute="settings" />);
     const darkPreset = await screen.findByTestId('preset-obsidian-charcoal-v2');
-    const tealBtn = screen.getByRole('button', { name: /Apply Teal accent token/i });
+    const tealBtn = screen.getByRole('button', { name: /青色强调|Teal Accent/i });
 
     fireEvent.click(darkPreset);
     fireEvent.click(tealBtn);
@@ -264,12 +264,21 @@ describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
     await waitFor(() => expect(importSpy).toHaveBeenCalledWith('data'));
     await screen.findByTestId('vault-status-alert');
 
-    const refButtons = screen.getAllByRole('button', { name: /Inspect references for /i });
+    const refButtons = screen.getAllByRole('button', {
+      name: /查看 .* 的引用关系|Inspect references for /i,
+    });
     fireEvent.click(refButtons[0]);
     await waitFor(() => expect(getRefsSpy).toHaveBeenCalled());
 
-    const rotateButtons = screen.getAllByRole('button', { name: /Rotate /i });
+    const rotateButtons = screen.getAllByRole('button', {
+      name: /轮换 .* 的密钥|Rotate secret for /i,
+    });
     fireEvent.click(rotateButtons[0]);
+    await screen.findByTestId('vault-rotate-dialog');
+    fireEvent.change(screen.getByTestId('vault-rotate-secret-input'), {
+      target: { value: 'NewRotatedSecret_42!' },
+    });
+    fireEvent.click(screen.getByTestId('vault-rotate-confirm-btn'));
     await waitFor(() => expect(rotateSpy).toHaveBeenCalled());
 
     fireEvent.click(screen.getByTestId('settings-nav-general'));
@@ -278,7 +287,7 @@ describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
     await waitFor(() => expect(reloadSpy).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByTestId('updater-proxy-mode-select'));
-    const customOpt = await screen.findByRole('option', { name: 'custom' });
+    const customOpt = await screen.findByRole('option', { name: /自定义代理地址|Custom Proxy/i });
     fireEvent.pointerDown(customOpt);
     fireEvent.mouseDown(customOpt);
     fireEvent.pointerUp(customOpt);

@@ -220,7 +220,11 @@ func (m *Manager) dialHost(ctx context.Context, host store.HostRecord) (*gossh.C
 		},
 	}
 
-	addr := net.JoinHostPort(strings.TrimSpace(host.Host), strconv.Itoa(port))
+	dialHost := strings.TrimSpace(host.Host)
+	if ip := net.ParseIP(strings.Trim(dialHost, "[]")); ip != nil {
+		dialHost = ip.String()
+	}
+	addr := net.JoinHostPort(dialHost, strconv.Itoa(port))
 	dialer := &net.Dialer{Timeout: timeout}
 	rawConn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
@@ -232,12 +236,36 @@ func (m *Manager) dialHost(ctx context.Context, host store.HostRecord) (*gossh.C
 		return nil, host, fmt.Errorf("%w: dial ssh %s: %s", ErrConnectionLost, addr, msg)
 	}
 
+	// Enforce hard handshake deadline + ctx.Done() closer so stalled sshd banners
+	// cannot wedge gossh.NewClientConn or deadlock Deps.Close().
+	handshakeDeadline := time.Now().Add(timeout)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(handshakeDeadline) {
+		handshakeDeadline = dl
+	}
+	_ = rawConn.SetDeadline(handshakeDeadline)
+
+	hsDone := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = rawConn.Close()
+		case <-hsDone:
+		}
+	}()
 	c, chans, reqs, err := gossh.NewClientConn(rawConn, addr, cfg)
+	close(hsDone)
+	if err == nil {
+		_ = rawConn.SetDeadline(time.Time{})
+	}
 	if err != nil {
 		_ = rawConn.Close()
 		if hostKeyErr != nil {
 			m.logEvent(ctx, host.ID, "alert", "error", "ssh.dialer", hostKeyErr.Error(), nil)
 			return nil, host, hostKeyErr
+		}
+		if ctx.Err() != nil {
+			m.logEvent(ctx, host.ID, "alert", "error", "ssh.dialer", fmt.Sprintf("SSH handshake canceled for %s: %v", host.Name, ctx.Err()), nil)
+			return nil, host, fmt.Errorf("%w: ssh handshake %s: %w", ErrConnectionLost, addr, ctx.Err())
 		}
 		errMsg := m.scrub(err.Error())
 		if isAuthError(errMsg) {
@@ -294,10 +322,34 @@ func (m *Manager) watchClient(ctx context.Context, pc *pooledClient) {
 			if pc.closed.Load() {
 				return
 			}
-			_, _, err := pc.client.SendRequest("keepalive@openssh.com", true, nil)
-			if err != nil {
+			kaTimeout := 10 * time.Second
+			if interval > 0 && interval < kaTimeout {
+				kaTimeout = interval
+			}
+			if kaTimeout < 2*time.Second {
+				kaTimeout = 2 * time.Second
+			}
+			kaCh := make(chan error, 1)
+			go func() {
+				_, _, err := pc.client.SendRequest("keepalive@openssh.com", true, nil)
+				kaCh <- err
+			}()
+			timer := time.NewTimer(kaTimeout)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
 				_ = pc.client.Close()
-				m.handleClientDrop(pc, err)
+				return
+			case err := <-kaCh:
+				timer.Stop()
+				if err != nil {
+					_ = pc.client.Close()
+					m.handleClientDrop(pc, err)
+					return
+				}
+			case <-timer.C:
+				_ = pc.client.Close()
+				m.handleClientDrop(pc, fmt.Errorf("ssh keepalive timeout after %s", kaTimeout))
 				return
 			}
 		}

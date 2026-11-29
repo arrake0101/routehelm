@@ -14,10 +14,12 @@ declare module "@wailsio/runtime" {
             "agent:session": any;
             "agent:session_updated": any;
             "agent:stream": any;
+            "agent:ui_nav": any;
             "i18n:updated": any;
             "logs:entry": any;
             "probe:updated": any;
             "settings:hitl_required": any;
+            "settings:preview": any;
             "settings:updated": any;
             "sftp:progress": any;
             "shell:quit_blocked": any;

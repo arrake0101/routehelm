@@ -18,6 +18,7 @@ import type {
   UIMessage,
   UIMessagePart,
 } from './agent-types';
+import { formatHostAddress, formatHostPort } from './host-format';
 import { registerExternalLocale, resolveEffectiveLocale, type LocaleInfo } from './i18n';
 import {
   applyOpsToSettings,
@@ -200,27 +201,6 @@ export interface ProbeSnapshot {
   error?: string;
 }
 
-export interface ParsedHostEmail {
-  name: string;
-  host: string;
-  port: number;
-  username: string;
-  password?: string;
-  privateKey?: string;
-  passphrase?: string;
-  role: string;
-  tags: string[];
-  provider: string;
-  region: string;
-  expireDate?: string;
-  monthlyBwGb: number;
-  networkMode: string;
-  portRange: string;
-  internalIp: string;
-  missing?: string[];
-  valid: boolean;
-}
-
 export interface AddHostInput {
   id?: string;
   name: string;
@@ -265,6 +245,7 @@ export interface UpdateHostInput {
   portRange?: string;
   internalIp?: string;
   notes?: string;
+  replaceOptional?: boolean;
   credMode?: 'keep' | 'ssh_password' | 'ssh_private_key' | 'existing';
   secret?: string;
   passphrase?: string;
@@ -469,10 +450,28 @@ function getHttpApiBase(): string {
   return meta ? meta.replace(/\/$/, '') : '';
 }
 
+export function getHttpBridgeToken(): string {
+  if (typeof window === 'undefined') return '';
+  const w = window as unknown as { __ROUTEHELM_BRIDGE_TOKEN__?: string };
+  if (w.__ROUTEHELM_BRIDGE_TOKEN__) return w.__ROUTEHELM_BRIDGE_TOKEN__.trim();
+  const meta = document.querySelector('meta[name="rh-bridge-token"]')?.getAttribute('content');
+  return meta ? meta.trim() : '';
+}
+
+export function getHttpAuthHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra ?? {}) };
+  const token = getHttpBridgeToken();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
 const latestHttpRpcSettingsRevByBase = new Map<string, number>();
 
 interface HttpSseHub {
   base: string;
+  token: string;
   es: EventSource;
   lastSseRev: number;
   handlers: Set<(event: string, data: unknown) => void>;
@@ -496,13 +495,36 @@ async function callBackend<T>(
     if (!svc || typeof svc[methodName] !== 'function') {
       throw new Error(`Wails binding not found: ${serviceMethod}`);
     }
-    return svc[methodName](...wailsArgs);
+    try {
+      return await svc[methodName](...wailsArgs);
+    } catch (rawErr: unknown) {
+      const msg = rawErr instanceof Error ? rawErr.message : String(rawErr);
+      if (msg.trim().startsWith('{')) {
+        try {
+          const parsed = JSON.parse(msg) as { code?: string; message?: string; details?: unknown };
+          if (parsed && (parsed.code || parsed.message || parsed.details !== undefined)) {
+            const err = new Error(parsed.message || msg) as Error & {
+              code?: string;
+              details?: unknown;
+            };
+            err.code = parsed.code;
+            err.details = parsed.details;
+            throw err;
+          }
+        } catch (parseOrRethrow) {
+          if (parseOrRethrow instanceof Error && 'code' in parseOrRethrow) {
+            throw parseOrRethrow;
+          }
+        }
+      }
+      throw rawErr;
+    }
   }
   if (mode === 'http') {
     const base = getHttpApiBase();
     const res = await fetch(`${base}/api/rpc/${serviceMethod}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getHttpAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(httpPayload ?? {}),
     });
     const revHeader = Number(res.headers?.get?.('X-RouteHelm-Settings-Rev') || '0');
@@ -661,7 +683,7 @@ const standalone: StandaloneState = {
       category: 'system',
       level: 'info',
       source: 'app.bootstrap',
-      message: 'RouteHelm v1 initialized using vault://ssh/demo_jp01 [REDACTED_SECRET]',
+      message: 'RouteHelm initialized using vault://ssh/demo_jp01 [REDACTED_SECRET]',
     },
     {
       id: 'log-2',
@@ -1264,7 +1286,7 @@ export const ShellApi = {
     const baseItems: PaletteItem[] = isZh
       ? [
           { id: 'nav-hosts', group: 'navigation', title: 'VPS 资产与运维工作台', subtitle: '切换至 VPS 资产树、SSH 终端与 SFTP 工作区', action: 'route:hosts' },
-          { id: 'act-add-host', group: 'action', title: '添加 VPS 主机', subtitle: '打开商家邮件解析器或手动主机表单', action: 'action:add-host' },
+          { id: 'act-add-host', group: 'action', title: '添加 VPS 主机', subtitle: '打开表单手动添加或连接新的 VPS 主机', action: 'action:add-host' },
           { id: 'nav-workflows', group: 'navigation', title: '可视化流程中心', subtitle: '打开官方流程模板与 n8n 编排画布', action: 'route:workflows' },
           { id: 'act-workflow-generate', group: 'workflow', title: '让 Agent 生成流程草案', subtitle: '打开 Agent 抽屉并注入流程编排上下文', action: 'workflow:generate' },
           { id: 'nav-settings-appearance', group: 'settings', title: '设置：外观与主题', subtitle: '预设主题、密度、圆角与 WCAG 审计', action: 'settings:appearance' },
@@ -1280,7 +1302,7 @@ export const ShellApi = {
         ]
       : [
           { id: 'nav-hosts', group: 'navigation', title: 'VPS Hosts Workbench', subtitle: 'Switch to VPS workspace', action: 'route:hosts' },
-          { id: 'act-add-host', group: 'action', title: 'Add VPS Host', subtitle: 'Open merchant email parser or manual VPS form', action: 'action:add-host' },
+          { id: 'act-add-host', group: 'action', title: 'Add VPS Host', subtitle: 'Open form to add and connect a new VPS host', action: 'action:add-host' },
           { id: 'nav-workflows', group: 'navigation', title: 'Visual Workflow Hub', subtitle: 'Open workflow templates & canvas', action: 'route:workflows' },
           { id: 'act-workflow-generate', group: 'workflow', title: 'Let Agent Generate Workflow', subtitle: 'Open Agent Drawer with workflow authoring context', action: 'workflow:generate' },
           { id: 'nav-settings-appearance', group: 'settings', title: 'Settings: Appearance & Theme', subtitle: 'Presets, density, radius, WCAG audit', action: 'settings:appearance' },
@@ -1310,29 +1332,34 @@ export const ShellApi = {
         subtitle: wf.cronEnabled && wf.cronExpr ? `Cron: ${wf.cronExpr}` : wf.description || (isZh ? '自定义流程' : 'User workflow'),
         action: `workflow:open:${wf.id}`,
       })),
-      ...standalone.hosts.flatMap((h) => [
-        {
-          id: `host-${h.id}-ssh`,
-          group: 'host',
-          title: isZh ? `${h.name} · SSH 终端` : `${h.name} · SSH Terminal`,
-          subtitle: isZh ? `打开 ${h.host}:${h.port} 交互式 PTY 终端` : `Open interactive PTY on ${h.host}:${h.port}`,
-          action: `host:${h.id}:ssh`,
-        },
-        {
-          id: `host-${h.id}-overview`,
-          group: 'host',
-          title: isZh ? `${h.name} · 概览与画像` : `${h.name} · Overview & Profile`,
-          subtitle: isZh ? `查看 HostFacts 画像与解锁矩阵 (${h.host}:${h.port})` : `Inspect HostFacts & unlock matrix (${h.host}:${h.port})`,
-          action: `host:${h.id}:overview`,
-        },
-        {
-          id: `host-${h.id}-sftp`,
-          group: 'host',
-          title: isZh ? `${h.name} · SFTP 文件` : `${h.name} · SFTP Files`,
-          subtitle: isZh ? `浏览 ${h.host}:${h.port} 远端文件` : `Browse remote files on ${h.host}:${h.port}`,
-          action: `host:${h.id}:sftp`,
-        },
-      ]),
+      ...standalone.hosts.flatMap((h) => {
+        const target = formatHostPort(h.host, h.port);
+        return [
+          {
+            id: `host-${h.id}-ssh`,
+            group: 'host',
+            title: isZh ? `${h.name} · SSH 终端` : `${h.name} · SSH Terminal`,
+            subtitle: isZh ? `打开 ${target} 交互式 PTY 终端` : `Open interactive PTY on ${target}`,
+            action: `host:${h.id}:ssh`,
+          },
+          {
+            id: `host-${h.id}-overview`,
+            group: 'host',
+            title: isZh ? `${h.name} · 概览与画像` : `${h.name} · Overview & Profile`,
+            subtitle: isZh
+              ? `查看 HostFacts 画像与解锁矩阵 (${target})`
+              : `Inspect HostFacts & unlock matrix (${target})`,
+            action: `host:${h.id}:overview`,
+          },
+          {
+            id: `host-${h.id}-sftp`,
+            group: 'host',
+            title: isZh ? `${h.name} · SFTP 文件` : `${h.name} · SFTP Files`,
+            subtitle: isZh ? `浏览 ${target} 远端文件` : `Browse remote files on ${target}`,
+            action: `host:${h.id}:sftp`,
+          },
+        ];
+      }),
     ];
     const q = query.trim().toLowerCase();
     if (!q) return items;
@@ -1557,10 +1584,11 @@ export const ConnectorsApi = {
     let nextSecretRef = existing?.secretRef ?? '';
     let vaultMutated = false;
     if (input.secret && input.secret.trim()) {
+      const keySuffix = /\bapi$/i.test(cleanName) ? 'Key' : 'API Key';
       const meta = await VaultApi.create({
         scope: 'connector',
-        label: `${cleanName} API Key`,
-        kind: 'api_key',
+        label: `${cleanName} ${keySuffix}`,
+        kind: 'connector_secret',
         secret: input.secret.trim(),
       });
       nextSecretRef = meta.ref;
@@ -1896,6 +1924,7 @@ export const LogsApi = {
     const events = [
       'logs:entry',
       'settings:updated',
+      'settings:preview',
       'settings:hitl_required',
       'vault:updated',
       'i18n:updated',
@@ -1911,6 +1940,7 @@ export const LogsApi = {
       'agent:hitl',
       'agent:secret_prompt',
       'agent:providers',
+      'agent:ui_nav',
       'workflow:event',
       'workflow:run_updated',
       'workflow:draft_preview',
@@ -1920,14 +1950,19 @@ export const LogsApi = {
     ];
     if (mode === 'http') {
       const base = getHttpApiBase();
-      if (activeHttpSse && activeHttpSse.base !== base) {
+      const token = getHttpBridgeToken();
+      if (activeHttpSse && (activeHttpSse.base !== base || activeHttpSse.token !== token)) {
         activeHttpSse.es.close();
         activeHttpSse = null;
       }
       if (!activeHttpSse) {
+        const eventsUrl = token
+          ? `${base}/api/events?token=${encodeURIComponent(token)}`
+          : `${base}/api/events`;
         const hub: HttpSseHub = {
           base,
-          es: new EventSource(`${base}/api/events`),
+          token,
+          es: new EventSource(eventsUrl),
           lastSseRev: 0,
           handlers: new Set(),
         };
@@ -2007,534 +2042,6 @@ export const LogsApi = {
   },
 };
 
-const STANDALONE_KNOWN_EMAIL_KEYS = new Set([
-  'ip',
-  'ip address',
-  'server ip',
-  'main ip',
-  'ipv4',
-  'ipv4 address',
-  'public ip',
-  'host',
-  'hostname',
-  'address',
-  '主机',
-  '主机地址',
-  '地址',
-  'ip地址',
-  '服务器ip',
-  '公网ip',
-  'port',
-  'ssh port',
-  '端口',
-  'ssh端口',
-  '连接端口',
-  'user',
-  'username',
-  'login',
-  'ssh user',
-  'ssh username',
-  'account',
-  '用户',
-  '用户名',
-  '登录用户',
-  '登录账号',
-  '账号',
-  'pass',
-  'password',
-  'passwd',
-  'root password',
-  'ssh password',
-  'initial password',
-  'login password',
-  '密码',
-  '口令',
-  'root密码',
-  'root 密码',
-  'ssh密码',
-  'ssh 密码',
-  'ssh登录密码',
-  'ssh 登录密码',
-  '初始密码',
-  '登录密码',
-  'passphrase',
-  'key passphrase',
-  '私钥密码',
-  '密钥密码',
-  'name',
-  'alias',
-  'node',
-  'label',
-  '节点',
-  '别名',
-  '主机名',
-  '节点别名',
-  'plan',
-  'package',
-  'product',
-  'provider',
-  'vendor',
-  '套餐',
-  '商家',
-  '服务商',
-  'region',
-  'location',
-  'datacenter',
-  'dc',
-  '地区',
-  '机房',
-  '区域',
-  'bandwidth',
-  'traffic',
-  'quota',
-  'monthly traffic',
-  'monthly bandwidth',
-  '月流量',
-  '流量',
-  '配额',
-  '流量配额',
-  'expire',
-  'expires',
-  'expiration',
-  'expire date',
-  'expiry',
-  'expiry date',
-  'expiration date',
-  'due date',
-  'next due date',
-  'renewal date',
-  '到期',
-  '到期时间',
-  '到期日期',
-  '过期时间',
-  '有效期',
-  'tag',
-  'tags',
-  'role',
-  'group',
-  '标签',
-  '分组',
-  '用途',
-  'port range',
-  'nat port',
-  'nat_port_range',
-  '端口范围',
-  'nat端口',
-  'nat 端口范围',
-  'internal ip',
-  'private ip',
-  'lan ip',
-  '内网ip',
-  '内网地址',
-  'ssh',
-  'ssh command',
-  'ssh连接',
-  'ssh 连接',
-  '带宽',
-  '续费价格',
-  '价格',
-  'price',
-  'renewal price',
-  'status',
-  '状态',
-  'os',
-  '系统',
-  '操作系统',
-  'cpu',
-  '内存',
-  'ram',
-  '硬盘',
-  'disk',
-]);
-
-const STANDALONE_MAIL_HEADER_KEYS = new Set([
-  'from',
-  'to',
-  'cc',
-  'bcc',
-  'reply-to',
-  'return-path',
-  'sender',
-  'support',
-  'email',
-  'e-mail',
-  'mail',
-  'contact',
-  'billing',
-  '发件人',
-  '收件人',
-  '邮箱',
-  '客服',
-  '客服邮箱',
-  '联系邮箱',
-]);
-
-function normalizeEmailKeyLabel(rawKey: string): string {
-  return rawKey
-    .trim()
-    .replace(/[:：=]+$/, '')
-    .replace(/\s+/g, ' ')
-    .toLowerCase();
-}
-
-function splitEmailKeyVal(line: string): [string, string] | null {
-  const trimmed = line.trim();
-  if (!trimmed) return null;
-  const tabIdx = trimmed.indexOf('\t');
-  if (tabIdx > 0) {
-    const k = trimmed.slice(0, tabIdx).trim();
-    const v = trimmed.slice(tabIdx + 1).trim();
-    if (k && v && k.length <= 32) return [k, v];
-  }
-  let bestIdx = -1;
-  for (const sep of [':', '：', '=']) {
-    const idx = trimmed.indexOf(sep);
-    if (idx > 0 && (bestIdx < 0 || idx < bestIdx)) {
-      bestIdx = idx;
-    }
-  }
-  if (bestIdx > 0) {
-    const k = trimmed.slice(0, bestIdx).trim();
-    const v = trimmed.slice(bestIdx + 1).trim();
-    // Do not split bare timestamps (e.g. "2026-12-10 13:49:51") or URLs ("https://...") as key-value
-    if (
-      k &&
-      v &&
-      k.length <= 32 &&
-      !/^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\s+\d{1,2}$/.test(k) &&
-      !/^https?$/i.test(k)
-    ) {
-      return [k, v];
-    }
-  }
-  return null;
-}
-
-function normalizeDateYmd(value: string): string {
-  const m = value.match(/(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
-  if (!m) return '';
-  const month = Number(m[2]);
-  const day = Number(m[3]);
-  if (month < 1 || month > 12 || day < 1 || day > 31) return '';
-  return `${m[1]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-}
-
-function splitLooseHostPort(value: string): [string, number] {
-  const first = value.trim().split(/\s+/)[0] || '';
-  const m = first.match(/^(\[[^\]]+\]|[^:]+):(\d{1,5})$/);
-  if (m) {
-    const p = Number(m[2]);
-    return [m[1].replace(/^\[|\]$/g, ''), Number.isInteger(p) && p > 0 ? p : 0];
-  }
-  return [first, 0];
-}
-
-function extractSshCliFromText(text: string): { username?: string; host?: string; port?: number } | null {
-  const m = text.match(
-    /\bssh\s+((?:-[^\s]+\s+(?:[^\s-][^\s]*\s+)?)*)([a-zA-Z0-9._-]+)@([a-zA-Z0-9._:-]+)(?:\s+-p\s+(\d+))?/i,
-  );
-  if (!m) return null;
-  const beforeFlags = m[1] || '';
-  const prePortMatch = beforeFlags.match(/-p\s+(\d+)/i);
-  const portRaw = m[4] || prePortMatch?.[1];
-  const port = portRaw ? Number(portRaw) : undefined;
-  return {
-    username: m[2].trim(),
-    host: m[3].trim(),
-    port: port && port > 0 ? port : undefined,
-  };
-}
-
-function parseStandaloneMerchantEmail(raw: string): ParsedHostEmail {
-  const out: ParsedHostEmail = {
-    name: '',
-    host: '',
-    port: 22,
-    username: '',
-    role: 'direct',
-    tags: [],
-    provider: '',
-    region: '',
-    monthlyBwGb: 0,
-    networkMode: 'public_ip',
-    portRange: '',
-    internalIp: '',
-    valid: false,
-  };
-  const text = raw.replaceAll('\r\n', '\n');
-
-  const sshHit = extractSshCliFromText(text);
-  if (sshHit) {
-    if (sshHit.username) out.username = sshHit.username;
-    if (sshHit.host) out.host = sshHit.host;
-    if (sshHit.port) out.port = sshHit.port;
-  }
-
-  const pemMatch = text.match(/-----BEGIN [^-]+PRIVATE KEY-----[\s\S]*?-----END [^-]+PRIVATE KEY-----/);
-  if (pemMatch) {
-    out.privateKey = pemMatch[0].trim();
-  }
-
-  const textNoPem = pemMatch ? text.replace(pemMatch[0], '\n') : text;
-  const rawLines = textNoPem.split('\n');
-  const pairs: Array<[string, string]> = [];
-  const allSegments: string[] = [];
-
-  for (let i = 0; i < rawLines.length; i += 1) {
-    const trimmed = rawLines[i].trim();
-    if (!trimmed) continue;
-
-    // Handle pipe-delimited single-line segments first when present
-    if (trimmed.includes('|')) {
-      for (const part of trimmed.split('|')) {
-        const seg = part.trim();
-        if (!seg) continue;
-        allSegments.push(seg);
-        const kv = splitEmailKeyVal(seg);
-        if (kv) pairs.push(kv);
-      }
-      continue;
-    }
-
-    allSegments.push(trimmed);
-    const kv = splitEmailKeyVal(trimmed);
-    if (kv) {
-      pairs.push(kv);
-      continue;
-    }
-
-    // Two-line key/value layout: standalone known label followed by next non-empty value line
-    const normLabel = normalizeEmailKeyLabel(trimmed);
-    if (STANDALONE_KNOWN_EMAIL_KEYS.has(normLabel)) {
-      let j = i + 1;
-      while (j < rawLines.length && !rawLines[j].trim()) {
-        j += 1;
-      }
-      if (j < rawLines.length) {
-        const cand = rawLines[j].trim();
-        const candNorm = normalizeEmailKeyLabel(cand);
-        const candKv = splitEmailKeyVal(cand);
-        const candIsKnownKv =
-          candKv !== null && STANDALONE_KNOWN_EMAIL_KEYS.has(normalizeEmailKeyLabel(candKv[0]));
-        if (cand && !STANDALONE_KNOWN_EMAIL_KEYS.has(candNorm) && !candIsKnownKv) {
-          pairs.push([normLabel, cand]);
-          allSegments.push(cand);
-          i = j;
-        }
-      }
-    }
-  }
-
-  const matches = (k: string, list: string[]) => list.includes(k);
-  const reBw = /(\d+(?:\.\d+)?)\s*(TB|TiB|GB|GiB)\b/i;
-  const rePortRange = /\b(\d{2,5}\s*[-~:]\s*\d{2,5})\b/;
-
-  for (const [rawK, rawV] of pairs) {
-    const kl = normalizeEmailKeyLabel(rawK);
-    const v = rawV.trim();
-    if (!v) continue;
-
-    if (
-      matches(kl, [
-        'ip',
-        'ip address',
-        'server ip',
-        'main ip',
-        'ipv4',
-        'ipv4 address',
-        'public ip',
-        'host',
-        'hostname',
-        'address',
-        '主机',
-        '主机地址',
-        '地址',
-        'ip地址',
-        '服务器ip',
-        '公网ip',
-      ])
-    ) {
-      if (!out.host) {
-        const [h, p] = splitLooseHostPort(v);
-        out.host = h;
-        if (p > 0) out.port = p;
-      }
-    } else if (matches(kl, ['port', 'ssh port', '端口', 'ssh端口', '连接端口'])) {
-      const p = Number(v.split(/\s+/)[0]);
-      if (Number.isInteger(p) && p > 0) out.port = p;
-    } else if (
-      matches(kl, [
-        'user',
-        'username',
-        'login',
-        'ssh user',
-        'ssh username',
-        'account',
-        '用户',
-        '用户名',
-        '登录用户',
-        '登录账号',
-        '账号',
-      ])
-    ) {
-      out.username = v.split(/\s+/)[0] || '';
-    } else if (
-      matches(kl, [
-        'pass',
-        'password',
-        'passwd',
-        'root password',
-        'ssh password',
-        'initial password',
-        'login password',
-        '密码',
-        '口令',
-        'root密码',
-        'root 密码',
-        'ssh密码',
-        'ssh 密码',
-        'ssh登录密码',
-        'ssh 登录密码',
-        '初始密码',
-        '登录密码',
-      ])
-    ) {
-      out.password = v;
-    } else if (matches(kl, ['passphrase', 'key passphrase', '私钥密码', '密钥密码'])) {
-      out.passphrase = v;
-    } else if (matches(kl, ['name', 'alias', 'node', 'label', '节点', '别名', '主机名', '节点别名'])) {
-      out.name = v;
-    } else if (matches(kl, ['plan', 'package', 'product', 'provider', 'vendor', '套餐', '商家', '服务商'])) {
-      if (!out.provider) out.provider = v;
-      if (!out.name && !kl.includes('provider') && !kl.includes('vendor')) out.name = v;
-    } else if (matches(kl, ['region', 'location', 'datacenter', 'dc', '地区', '机房', '区域'])) {
-      out.region = v;
-    } else if (
-      matches(kl, [
-        'bandwidth',
-        'traffic',
-        'quota',
-        'monthly traffic',
-        'monthly bandwidth',
-        '月流量',
-        '流量',
-        '配额',
-        '流量配额',
-      ])
-    ) {
-      const bm = v.match(reBw);
-      if (bm) {
-        const val = Number(bm[1]);
-        if (Number.isFinite(val)) {
-          out.monthlyBwGb = bm[2].toUpperCase().startsWith('T') ? val * 1000 : val;
-        }
-      }
-    } else if (
-      matches(kl, [
-        'expire',
-        'expires',
-        'expiration',
-        'expire date',
-        'expiry',
-        'expiry date',
-        'expiration date',
-        'due date',
-        'next due date',
-        'renewal date',
-        '到期',
-        '到期时间',
-        '到期日期',
-        '过期时间',
-        '有效期',
-      ])
-    ) {
-      const ymd = normalizeDateYmd(v);
-      if (ymd) out.expireDate = ymd;
-    } else if (matches(kl, ['tag', 'tags', 'role', 'group', '标签', '分组', '用途'])) {
-      const parsedTags = v
-        .split(/[,，/]/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      out.tags.push(...parsedTags);
-      const joined = `${out.tags.join(' ')} ${v}`.toLowerCase();
-      if (/中转|relay|entry/.test(joined)) out.role = 'relay';
-      else if (/落地|landing|exit/.test(joined)) out.role = 'landing';
-      else if (/直连|direct/.test(joined)) out.role = 'direct';
-      else if (/通用|general|nat/.test(joined)) out.role = 'general';
-    } else if (matches(kl, ['port range', 'nat port', 'nat_port_range', '端口范围', 'nat端口', 'nat 端口范围'])) {
-      const pm = v.match(rePortRange);
-      if (pm) {
-        out.portRange = pm[1].replace(/\s+/g, '');
-        out.networkMode = 'nat';
-      }
-    } else if (matches(kl, ['internal ip', 'private ip', 'lan ip', '内网ip', '内网地址'])) {
-      out.internalIp = v;
-    } else if (matches(kl, ['ssh', 'ssh command', 'ssh连接', 'ssh 连接'])) {
-      const hit = extractSshCliFromText(v);
-      if (hit) {
-        if (!out.username && hit.username) out.username = hit.username;
-        if (!out.host && hit.host) out.host = hit.host;
-        if (hit.port && out.port === 22) out.port = hit.port;
-      }
-    }
-  }
-
-  if (!out.host) {
-    const ipMatch = textNoPem.match(
-      /\b((?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3})\b/,
-    );
-    if (ipMatch) out.host = ipMatch[1];
-  }
-  if (!out.host) {
-    for (const seg of allSegments) {
-      const kv = splitEmailKeyVal(seg);
-      if (kv && STANDALONE_MAIL_HEADER_KEYS.has(normalizeEmailKeyLabel(kv[0]))) continue;
-      const m = seg.match(
-        /\b([a-zA-Z0-9._-]+)@(\d{1,3}(?:\.\d{1,3}){3}|[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})(?::(\d+))?\b/,
-      );
-      if (m) {
-        if (!out.username) out.username = m[1].trim();
-        out.host = m[2].trim();
-        if (m[3]) {
-          const p = Number(m[3]);
-          if (Number.isInteger(p) && p > 0) out.port = p;
-        }
-        break;
-      }
-    }
-  }
-  if (out.monthlyBwGb === 0) {
-    const bm = textNoPem.match(reBw);
-    if (bm) {
-      const val = Number(bm[1]);
-      if (Number.isFinite(val)) {
-        out.monthlyBwGb = bm[2].toUpperCase().startsWith('T') ? val * 1000 : val;
-      }
-    }
-  }
-  if (!out.name && out.host) {
-    out.name = out.host;
-  }
-
-  const missing: string[] = [];
-  if (!out.host) {
-    missing.push('host');
-  } else if (/[\s/\\@]/.test(out.host) || out.port < 1 || out.port > 65535) {
-    missing.push('host_or_port');
-  }
-  if (!out.username) {
-    missing.push('username');
-  }
-  if (!out.password && !out.privateKey) {
-    missing.push('credential');
-  }
-  if (missing.length > 0) {
-    out.missing = missing;
-  }
-  out.valid = missing.length === 0;
-  return out;
-}
-
 export const HostsApi = {
   async list(): Promise<HostRecord[]> {
     if (detectRuntimeMode() !== 'standalone') {
@@ -2552,22 +2059,21 @@ export const HostsApi = {
     return { ...found };
   },
 
-  async parseMerchantEmail(raw: string): Promise<ParsedHostEmail> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<ParsedHostEmail>('HostService.ParseMerchantEmail', { raw }, [raw]);
-    }
-    return parseStandaloneMerchantEmail(raw);
-  },
-
   async create(input: AddHostInput): Promise<AddHostResult> {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<AddHostResult>('HostService.AddHost', input, [input]);
     }
-    const hostAddr = input.host.trim();
+    const hostAddr = formatHostAddress(input.host);
     if (!hostAddr || /[\s/\\@]/.test(hostAddr)) throw new Error('Invalid host address');
     if (input.port < 1 || input.port > 65535) throw new Error('Port out of range (1-65535)');
     const name = (input.name || hostAddr).trim();
-    if (standalone.hosts.some((h) => h.name.toLowerCase() === name.toLowerCase() || (h.host === hostAddr && h.port === input.port))) {
+    if (
+      standalone.hosts.some(
+        (h) =>
+          h.name.toLowerCase() === name.toLowerCase() ||
+          (formatHostAddress(h.host).toLowerCase() === hostAddr.toLowerCase() && h.port === input.port),
+      )
+    ) {
       throw new Error('Duplicate host alias or target');
     }
     let credRef = input.credRef ?? '';
@@ -2649,7 +2155,7 @@ export const HostsApi = {
     const idx = standalone.hosts.findIndex((h) => h.id === input.id);
     if (idx < 0) throw new Error(`Host not found: ${input.id}`);
     const cur = standalone.hosts[idx];
-    const hostAddr = input.host.trim();
+    const hostAddr = formatHostAddress(input.host);
     if (!hostAddr || /[\s/\\@]/.test(hostAddr)) throw new Error('Invalid host address');
     if (input.port < 1 || input.port > 65535) throw new Error('Port out of range (1-65535)');
     const name = (input.name || hostAddr).trim();
@@ -2657,7 +2163,8 @@ export const HostsApi = {
       standalone.hosts.some(
         (h) =>
           h.id !== input.id &&
-          (h.name.toLowerCase() === name.toLowerCase() || (h.host === hostAddr && h.port === input.port)),
+          (h.name.toLowerCase() === name.toLowerCase() ||
+            (formatHostAddress(h.host).toLowerCase() === hostAddr.toLowerCase() && h.port === input.port)),
       )
     ) {
       throw new Error('Duplicate host alias or target');
@@ -2692,23 +2199,41 @@ export const HostsApi = {
     }
 
     const now = new Date().toISOString();
+    const targetUsername = input.username.trim() || cur.username;
+    const targetEndpointChanged =
+      formatHostAddress(cur.host).toLowerCase() !== hostAddr.toLowerCase() || cur.port !== input.port;
+    const authOrTargetChanged =
+      targetEndpointChanged || cur.username !== targetUsername || credChanged;
+    const replaceOpt = Boolean(input.replaceOptional);
     const updated: HostRecord = {
       ...cur,
       name,
       host: hostAddr,
       port: input.port,
-      username: input.username.trim() || cur.username,
+      username: targetUsername,
       credRef: nextCredRef,
+      hostKeyFp: targetEndpointChanged ? '' : cur.hostKeyFp,
+      status: authOrTargetChanged ? 'unknown' : cur.status,
+      lastRttMs: authOrTargetChanged ? -1 : cur.lastRttMs,
+      factsJson: authOrTargetChanged ? '{}' : cur.factsJson,
+      probeJson: authOrTargetChanged ? '{}' : cur.probeJson,
+      usedBwGb: authOrTargetChanged ? 0 : cur.usedBwGb,
       role: input.role ?? cur.role,
-      tagsJson: input.tags !== undefined ? JSON.stringify(input.tags) : cur.tagsJson,
-      provider: input.provider ?? cur.provider,
-      region: input.region ?? cur.region,
-      expireDate: input.expireDate ?? cur.expireDate,
-      monthlyBwGb: input.monthlyBwGb !== undefined ? input.monthlyBwGb : cur.monthlyBwGb,
+      tagsJson:
+        replaceOpt || input.tags !== undefined ? JSON.stringify(input.tags ?? []) : cur.tagsJson,
+      provider: replaceOpt ? (input.provider ?? '') : (input.provider ?? cur.provider),
+      region: replaceOpt ? (input.region ?? '') : (input.region ?? cur.region),
+      expireDate: replaceOpt ? (input.expireDate ?? '') : (input.expireDate ?? cur.expireDate),
+      monthlyBwGb:
+        replaceOpt
+          ? (input.monthlyBwGb ?? 0)
+          : input.monthlyBwGb !== undefined
+            ? input.monthlyBwGb
+            : cur.monthlyBwGb,
       networkMode: input.networkMode ?? cur.networkMode,
-      portRange: input.portRange ?? cur.portRange,
-      internalIp: input.internalIp ?? cur.internalIp,
-      notes: input.notes ?? cur.notes,
+      portRange: replaceOpt ? (input.portRange ?? '') : (input.portRange ?? cur.portRange),
+      internalIp: replaceOpt ? (input.internalIp ?? '') : (input.internalIp ?? cur.internalIp),
+      notes: replaceOpt ? (input.notes ?? '') : (input.notes ?? cur.notes),
       updatedAt: now,
     };
     standalone.hosts[idx] = updated;
@@ -2884,7 +2409,9 @@ export const SshApi = {
   openWebSocket(sessionId: string): WebSocket | null {
     if (detectRuntimeMode() !== 'http' || typeof WebSocket === 'undefined') return null;
     const base = getHttpApiBase() || window.location.origin;
-    const wsUrl = `${base.replace(/^http/i, 'ws')}/api/ws/ssh/${encodeURIComponent(sessionId)}?scrollback=1`;
+    const token = getHttpBridgeToken();
+    const qs = token ? `scrollback=1&token=${encodeURIComponent(token)}` : 'scrollback=1';
+    const wsUrl = `${base.replace(/^http/i, 'ws')}/api/ws/ssh/${encodeURIComponent(sessionId)}?${qs}`;
     return new WebSocket(wsUrl);
   },
 };
@@ -2978,7 +2505,7 @@ export const SftpApi = {
       fd.append('file', file);
       const res = await fetch(
         `${base}/api/sftp/upload?hostId=${encodeURIComponent(hostId)}&path=${encodeURIComponent(remotePath)}`,
-        { method: 'POST', body: fd },
+        { method: 'POST', headers: getHttpAuthHeaders(), body: fd },
       );
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
@@ -3009,6 +2536,7 @@ export const SftpApi = {
       const base = getHttpApiBase();
       const res = await fetch(
         `${base}/api/sftp/download?hostId=${encodeURIComponent(hostId)}&path=${encodeURIComponent(remotePath)}`,
+        { headers: getHttpAuthHeaders() },
       );
       if (!res.ok) throw new Error(`Download HTTP ${res.status}`);
       return res.blob();

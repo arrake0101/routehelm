@@ -12,7 +12,7 @@ import { defaultSettings } from './settings-schema';
 export const BUILTIN_PRESETS: ThemePreset[] = [
   {
     id: 'routehelm-daylight',
-    name: '航舵晨光 (Daylight)',
+    name: 'RouteHelm Daylight',
     mode: 'light',
     description: 'WCAG AA verified daylight workbench theme',
     tokens: {

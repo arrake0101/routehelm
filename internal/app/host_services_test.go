@@ -147,8 +147,7 @@ func TestHostLifecycleVaultBindQuitGuardPaletteAndWebSocketSFTP(t *testing.T) {
 	}
 
 	// 3. HTTP bridge + WebSocket PTY + Quit Guard + HTTP SFTP upload/download
-	ts := httptest.NewServer(NewHTTPHandler(deps, nil))
-	defer ts.Close()
+	ts, tok := newTestBridgeServer(t, deps, nil)
 
 	snap, err := deps.SSHSvc.OpenOrAttachPTY("jp-tokyo-01", 80, 24)
 	if err != nil {
@@ -158,7 +157,7 @@ func TestHostLifecycleVaultBindQuitGuardPaletteAndWebSocketSFTP(t *testing.T) {
 		t.Fatalf("expected CanQuit Allowed=false while SSH PTY active, got %+v", q)
 	}
 
-	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/ws/ssh/" + snap.SessionID
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/ws/ssh/" + snap.SessionID + "?token=" + tok
 	wsConn, _, err := websocket.Dial(ctx, wsURL, nil)
 	if err != nil {
 		t.Fatalf("websocket.Dial: %v", err)
@@ -203,13 +202,14 @@ func TestHostLifecycleVaultBindQuitGuardPaletteAndWebSocketSFTP(t *testing.T) {
 	// HTTP SFTP upload & download streaming endpoints
 	payload := []byte("hello-sftp-http-bridge\n")
 	upReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/sftp/upload?hostId=jp-tokyo-01&path=/tmp/ws-test.txt", bytes.NewReader(payload))
+	upReq.Header.Set("Authorization", "Bearer "+tok)
 	upResp, err := http.DefaultClient.Do(upReq)
 	if err != nil || upResp.StatusCode != http.StatusOK {
 		t.Fatalf("SFTP HTTP upload failed: resp=%v err=%v", upResp, err)
 	}
 	_ = upResp.Body.Close()
 
-	dlResp, err := http.Get(ts.URL + "/api/sftp/download?hostId=jp-tokyo-01&path=/tmp/ws-test.txt")
+	dlResp, err := http.Get(ts.URL + "/api/sftp/download?hostId=jp-tokyo-01&path=/tmp/ws-test.txt&token=" + tok)
 	if err != nil || dlResp.StatusCode != http.StatusOK {
 		t.Fatalf("SFTP HTTP download failed: resp=%v err=%v", dlResp, err)
 	}

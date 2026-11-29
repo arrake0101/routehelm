@@ -167,8 +167,50 @@ func (s *Store) BackupTo(ctx context.Context, destPath string) error {
 	return nil
 }
 
-// RestoreFromFile closes the active DB, clears WAL/SHM sidecars, atomically replaces routehelm.db,
-// and re-opens the store cleanly, returning the new *sql.DB handle.
+// CheckpointWAL truncates the SQLite WAL file so pre-scrub or stale pages do not linger on disk.
+func (s *Store) CheckpointWAL(ctx context.Context) error {
+	if s == nil {
+		return errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
+	_, err := s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE);`)
+	return err
+}
+
+func openAndVerifySQLite(ctx context.Context, path string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	for _, p := range []string{
+		`PRAGMA busy_timeout = 5000;`,
+		`PRAGMA foreign_keys = ON;`,
+	} {
+		if _, err := db.ExecContext(ctx, p); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("exec %q: %w", p, err)
+		}
+	}
+	var check string
+	if err := db.QueryRowContext(ctx, `PRAGMA integrity_check;`).Scan(&check); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("sqlite integrity_check failed: %w", err)
+	}
+	if !strings.EqualFold(strings.TrimSpace(check), "ok") {
+		_ = db.Close()
+		return nil, fmt.Errorf("sqlite integrity_check reported: %s", check)
+	}
+	return db, nil
+}
+
+// RestoreFromFile validates the candidate backup DB with PRAGMA integrity_check BEFORE swapping,
+// preserves and re-opens the previous DB on any error (never leaving s.db == nil), and returns
+// the newly opened *sql.DB handle.
 func (s *Store) RestoreFromFile(ctx context.Context, srcPath string) (*sql.DB, error) {
 	cleanSrc := strings.TrimSpace(srcPath)
 	if cleanSrc == "" {
@@ -183,62 +225,118 @@ func (s *Store) RestoreFromFile(ctx context.Context, srcPath string) (*sql.DB, e
 	}
 	defer srcFile.Close()
 
+	// Stage and verify candidate DB completely BEFORE locking or closing the live DB.
+	tmpFile, err := os.CreateTemp(filepath.Dir(s.dbPath), filepath.Base(s.dbPath)+".restore.*.tmp")
+	if err != nil {
+		return nil, fmt.Errorf("create restore temp db: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+			_ = os.Remove(tmpPath + "-wal")
+			_ = os.Remove(tmpPath + "-shm")
+		}
+	}()
+	if _, err := io.Copy(tmpFile, srcFile); err != nil {
+		_ = tmpFile.Close()
+		return nil, fmt.Errorf("copy backup db: %w", err)
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return nil, fmt.Errorf("sync restore temp db: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return nil, fmt.Errorf("close restore temp db: %w", err)
+	}
+	_ = os.Chmod(tmpPath, 0o600)
+
+	verifyDB, err := openAndVerifySQLite(ctx, tmpPath)
+	if err != nil {
+		return nil, fmt.Errorf("verify candidate restore db: %w", err)
+	}
+	verifyStore := &Store{db: verifyDB, dbPath: tmpPath}
+	if err := verifyStore.migrate(ctx); err != nil {
+		_ = verifyDB.Close()
+		return nil, fmt.Errorf("validate candidate restore db schema: %w", err)
+	}
+	_, _ = verifyDB.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE);`)
+	if err := verifyDB.Close(); err != nil {
+		return nil, fmt.Errorf("close verified temp db: %w", err)
+	}
+	_ = os.Remove(tmpPath + "-wal")
+	_ = os.Remove(tmpPath + "-shm")
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	reopenExisting := func() {
+		if db, oerr := sql.Open("sqlite", s.dbPath); oerr == nil {
+			db.SetMaxOpenConns(1)
+			_, _ = db.ExecContext(ctx, `PRAGMA journal_mode = WAL;`)
+			_, _ = db.ExecContext(ctx, `PRAGMA busy_timeout = 5000;`)
+			_, _ = db.ExecContext(ctx, `PRAGMA foreign_keys = ON;`)
+			s.db = db
+		}
+	}
+
 	if s.db != nil {
+		_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE);`)
 		if err := s.db.Close(); err != nil {
 			return nil, fmt.Errorf("close active db before restore: %w", err)
 		}
 		s.db = nil
 	}
+
+	backupOld := s.dbPath + ".pre_restore.bak"
+	_ = os.Remove(backupOld)
+	hasBackupOld := false
+	if _, serr := os.Stat(s.dbPath); serr == nil {
+		if rerr := os.Rename(s.dbPath, backupOld); rerr != nil {
+			reopenExisting()
+			return nil, fmt.Errorf("stage existing db backup: %w", rerr)
+		}
+		hasBackupOld = true
+	}
 	_ = os.Remove(s.dbPath + "-wal")
 	_ = os.Remove(s.dbPath + "-shm")
 
-	tmpPath := s.dbPath + ".restore.tmp"
-	dstFile, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("create restore temp db: %w", err)
-	}
-	if _, err := io.Copy(dstFile, srcFile); err != nil {
-		_ = dstFile.Close()
-		_ = os.Remove(tmpPath)
-		return nil, fmt.Errorf("copy backup db: %w", err)
-	}
-	if err := dstFile.Sync(); err != nil {
-		_ = dstFile.Close()
-		_ = os.Remove(tmpPath)
-		return nil, fmt.Errorf("sync restore temp db: %w", err)
-	}
-	if err := dstFile.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return nil, fmt.Errorf("close restore temp db: %w", err)
-	}
-	if err := os.Rename(tmpPath, s.dbPath); err != nil {
-		_ = os.Remove(tmpPath)
-		return nil, fmt.Errorf("replace db %s: %w", s.dbPath, err)
+	restorePrevious := func() {
+		_ = os.Remove(s.dbPath)
+		_ = os.Remove(s.dbPath + "-wal")
+		_ = os.Remove(s.dbPath + "-shm")
+		if hasBackupOld {
+			_ = os.Rename(backupOld, s.dbPath)
+		}
+		reopenExisting()
 	}
 
-	db, err := sql.Open("sqlite", s.dbPath)
+	if err := os.Rename(tmpPath, s.dbPath); err != nil {
+		restorePrevious()
+		return nil, fmt.Errorf("replace db %s: %w", s.dbPath, err)
+	}
+	cleanupTmp = false
+
+	db, err := openAndVerifySQLite(ctx, s.dbPath)
 	if err != nil {
+		restorePrevious()
 		return nil, fmt.Errorf("re-open restored sqlite %s: %w", s.dbPath, err)
 	}
-	db.SetMaxOpenConns(1)
-	for _, p := range []string{
-		`PRAGMA journal_mode = WAL;`,
-		`PRAGMA busy_timeout = 5000;`,
-		`PRAGMA foreign_keys = ON;`,
-	} {
-		if _, err := db.ExecContext(ctx, p); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("re-open pragma %q: %w", p, err)
-		}
+	if _, err := db.ExecContext(ctx, `PRAGMA journal_mode = WAL;`); err != nil {
+		_ = db.Close()
+		restorePrevious()
+		return nil, fmt.Errorf("re-open WAL pragma: %w", err)
 	}
 	s.db = db
 	if err := s.migrate(ctx); err != nil {
 		_ = db.Close()
 		s.db = nil
+		restorePrevious()
 		return nil, fmt.Errorf("migrate restored db: %w", err)
+	}
+	if hasBackupOld {
+		_ = os.Remove(backupOld)
 	}
 	return s.db, nil
 }
@@ -523,6 +621,41 @@ CREATE TABLE IF NOT EXISTS agent_secret_prompts (
 );
 CREATE INDEX IF NOT EXISTS idx_agent_secret_prompts_status ON agent_secret_prompts(status, created_at DESC);`,
 	},
+	{
+		version: 7,
+		sql: `
+CREATE TABLE IF NOT EXISTS agent_secret_prompts_v2 (
+	id TEXT PRIMARY KEY,
+	run_id TEXT NOT NULL DEFAULT '',
+	session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+	tool_call_id TEXT NOT NULL DEFAULT '',
+	tool_name TEXT NOT NULL DEFAULT '',
+	kind TEXT NOT NULL,
+	status TEXT NOT NULL,
+	label TEXT NOT NULL DEFAULT '',
+	description TEXT NOT NULL DEFAULT '',
+	vault_prefix TEXT NOT NULL DEFAULT 'vault://secret/',
+	allow_existing INTEGER NOT NULL DEFAULT 1,
+	payload_json TEXT NOT NULL DEFAULT '{}',
+	result_json TEXT NOT NULL DEFAULT '{}',
+	expires_at TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	resolved_at TEXT NOT NULL DEFAULT ''
+);
+INSERT INTO agent_secret_prompts_v2 (
+	id, run_id, session_id, tool_call_id, tool_name, kind, status, label, description,
+	vault_prefix, allow_existing, payload_json, result_json, expires_at, created_at, resolved_at
+)
+SELECT
+	id, run_id, session_id, tool_call_id, tool_name, kind, status, label, description,
+	vault_prefix, allow_existing, payload_json, result_json, '', created_at, resolved_at
+FROM agent_secret_prompts
+WHERE session_id IN (SELECT id FROM chat_sessions);
+DROP TABLE agent_secret_prompts;
+ALTER TABLE agent_secret_prompts_v2 RENAME TO agent_secret_prompts;
+CREATE INDEX IF NOT EXISTS idx_agent_secret_prompts_status ON agent_secret_prompts(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_secret_prompts_session ON agent_secret_prompts(session_id, status);`,
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -609,6 +742,9 @@ func (s *Store) RecordAuditLog(ctx context.Context, id, category, action, summar
 	if strings.TrimSpace(metaJSON) == "" {
 		metaJSON = "{}"
 	}
+	var nilVault *vault.Vault
+	summary = nilVault.ScrubText(summary)
+	metaJSON = nilVault.ScrubText(metaJSON)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO audit_logs (id, category, action, summary, meta_json, created_at)
@@ -801,6 +937,42 @@ func (s *Store) UpdateHostKeyFP(ctx context.Context, id, fp string) error {
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	res, err := s.db.ExecContext(ctx, `UPDATE hosts SET host_key_fp = ?, updated_at = ? WHERE id = ?`, fp, now, strings.TrimSpace(id))
+	if err != nil {
+		return err
+	}
+	if affected, _ := res.RowsAffected(); affected == 0 {
+		return fmt.Errorf("%w: %s", ErrHostNotFound, id)
+	}
+	return nil
+}
+
+// ResetHostProbeState explicitly clears stale TOFU fingerprint (when resetHostKey is true)
+// and cached probe/facts/bandwidth state when a host's target endpoint or credentials change.
+func (s *Store) ResetHostProbeState(ctx context.Context, id string, resetHostKey bool) error {
+	if s == nil {
+		return errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	var (
+		res sql.Result
+		err error
+	)
+	if resetHostKey {
+		res, err = s.db.ExecContext(ctx, `
+UPDATE hosts
+SET host_key_fp = '', status = 'unknown', last_rtt_ms = -1, facts_json = '{}', probe_json = '{}', used_bw_gb = 0, updated_at = ?
+WHERE id = ?`, now, strings.TrimSpace(id))
+	} else {
+		res, err = s.db.ExecContext(ctx, `
+UPDATE hosts
+SET status = 'unknown', last_rtt_ms = -1, facts_json = '{}', probe_json = '{}', used_bw_gb = 0, updated_at = ?
+WHERE id = ?`, now, strings.TrimSpace(id))
+	}
 	if err != nil {
 		return err
 	}

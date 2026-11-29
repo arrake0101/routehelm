@@ -3,6 +3,7 @@ package probe
 import (
 	"context"
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -35,18 +36,39 @@ const hostFactsProbeScript = `sh -c '
 echo "UNAME=$(uname -srm)"
 if [ -f /etc/os-release ]; then . /etc/os-release 2>/dev/null; echo "OS=${PRETTY_NAME:-$NAME $VERSION_ID}"; fi
 VIRT=$(systemd-detect-virt 2>/dev/null || true)
-if [ -z "$VIRT" ] && grep -qa lxc /proc/1/environ 2>/dev/null; then VIRT=lxc; fi
-if [ -z "$VIRT" ] && [ -f /proc/user_beancounters ]; then VIRT=openvz; fi
+if [ -z "$VIRT" ] || [ "$VIRT" = "none" ]; then
+  if grep -qaE "lxc|lxd" /proc/1/cgroup 2>/dev/null || grep -qa lxc /proc/1/environ 2>/dev/null; then VIRT=lxc;
+  elif [ -f /.dockerenv ] || grep -qaE "docker|containerd|kubepods" /proc/1/cgroup 2>/dev/null; then VIRT=docker;
+  elif [ -f /proc/user_beancounters ]; then VIRT=openvz;
+  elif [ -r /sys/class/dmi/id/product_name ]; then
+    PROD=$(tr "[:upper:]" "[:lower:]" < /sys/class/dmi/id/product_name 2>/dev/null || true)
+    case "$PROD" in *kvm*|*qemu*) VIRT=kvm ;; *vmware*) VIRT=vmware ;; *virtualbox*) VIRT=oracle ;; *hyper-v*|*microsoft*) VIRT=microsoft ;; *xen*) VIRT=xen ;; esac
+  fi
+fi
 echo "VIRT=${VIRT:-kvm}"
 if [ "$(id -u)" = "0" ]; then PRIV=root; elif command -v doas >/dev/null 2>&1; then PRIV=doas; elif command -v sudo >/dev/null 2>&1; then PRIV=sudo; else PRIV=user; fi
 echo "PRIV=$PRIV"
 echo "CPU=$(nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo 2>/dev/null || echo 1)"
-echo "MEM=$(free -m 2>/dev/null | awk "/^Mem:/{print \$3\"/\"\$2}" || true)"
-echo "DISK=$(df -k / 2>/dev/null | tail -n 1 | awk "{print \$3\"/\"\$2}" || true)"
+if [ -r /proc/stat ]; then
+  CPU1=$(awk "/^cpu /{print \$2+\$3+\$4+\$5+\$6+\$7+\$8, \$5+\$6}" /proc/stat 2>/dev/null)
+  sleep 0.2 2>/dev/null || sleep 1
+  CPU2=$(awk "/^cpu /{print \$2+\$3+\$4+\$5+\$6+\$7+\$8, \$5+\$6}" /proc/stat 2>/dev/null)
+  echo "CPU_PCT=$(printf "%s %s\n" "$CPU1" "$CPU2" | awk "{dt=\$3-\$1; di=\$4-\$2; if(dt>0) printf \"%.1f\", (dt-di)*100/dt; else print \"0.0\"}")"
+fi
+if [ -r /proc/meminfo ]; then
+  echo "MEM=$(awk "/^MemTotal:/{t=\$2} /^MemAvailable:/{a=\$2; ha=1} /^MemFree:/{f=\$2} /^Buffers:/{b=\$2} /^Cached:/{c=\$2} END{if(t>0){avail=(ha?a:(f+b+c)); used=t-avail; if(used<0)used=0; printf \"%d/%d\", int(used/1024), int(t/1024)}}" /proc/meminfo 2>/dev/null)"
+else
+  echo "MEM=$(free -m 2>/dev/null | awk "/^Mem:/{print \$3\"/\"\$2}" || true)"
+fi
+echo "DISK=$(df -kP / 2>/dev/null | awk "NR==2{print \$3\"/\"\$2}" || true)"
 echo "CC=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || echo unavailable)"
 echo "QDISC=$(cat /proc/sys/net/core/default_qdisc 2>/dev/null || echo unavailable)"
-echo "IP=$(ip -o -4 addr show scope global 2>/dev/null | head -n 1 | awk "{print \$4}" | cut -d/ -f1 || true)"
-echo "NETDEV=$(awk "NR>2{rx+=\$2;tx+=\$10}END{printf \"%.2f\", (rx+tx)/1073741824}" /proc/net/dev 2>/dev/null || echo 0)"
+PUBIP=$(ip -o -4 addr show scope global 2>/dev/null | awk "{split(\$4,a,\"/\"); ip=a[1]; if(ip !~ /^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|100\.(6[4-9]|[7-9][0-9]|1[0-1][0-9]|12[0-7])\.)/){print ip; exit}}" || true)
+if [ -z "$PUBIP" ]; then
+  PUBIP=$(ip -o -6 addr show scope global 2>/dev/null | awk "{split(\$4,a,\"/\"); ip=a[1]; if(tolower(ip) !~ /^(fe80:|fc|fd|::1$)/){print ip; exit}}" || true)
+fi
+echo "IP=$PUBIP"
+echo "NETDEV=$(awk -F "[: ]+" "NR>2{iface=\$1; if(iface==\"\") iface=\$2; if(iface !~ /^(lo|docker.*|veth.*|br-.*|virbr.*|cni.*|flannel.*|cali.*|podman.*|tun.*|wg.*)$/){if(\$1==\"\"){rx+=\$3;tx+=\$11}else{rx+=\$2;tx+=\$10}}}END{printf \"%.2f\", (rx+tx)/1073741824}" /proc/net/dev 2>/dev/null || echo 0)"
 echo "NAT=$(cat /etc/routehelm-nat-range 2>/dev/null || true)"
 '`
 
@@ -145,7 +167,10 @@ func ParseHostFactsOutput(raw string) HostFacts {
 		case "QDISC":
 			qdisc = strings.TrimSpace(v)
 		case "IP":
-			facts.PublicIP = strings.TrimSpace(v)
+			cand := CanonicalizeHost(v)
+			if ip := net.ParseIP(cand); ip != nil && !IsNonPublicIP(ip) {
+				facts.PublicIP = ip.String()
+			}
 		case "NETDEV":
 			if f, err := strconv.ParseFloat(v, 64); err == nil {
 				facts.UsedBwGB = f

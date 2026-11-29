@@ -219,12 +219,24 @@ func DefaultSettings() Settings {
 }
 
 type Manager struct {
-	mu           sync.RWMutex
-	settingsPath string
-	current      Settings
-	rev          uint64
-	undoStack    []Settings
-	pendingHITL  map[string]pendingApproval
+	mu             sync.RWMutex
+	settingsPath   string
+	current        Settings
+	rev            uint64
+	undoStack      []Settings
+	pendingHITL    map[string]pendingApproval
+	secretExistsFn func(ctx context.Context, ref string) bool
+}
+
+// SetSecretExistsChecker registers a callback used by UndoLast to reject resurrecting
+// dangling vault:// secretRefs whose credentials were deleted from Vault.
+func (m *Manager) SetSecretExistsChecker(fn func(ctx context.Context, ref string) bool) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.secretExistsFn = fn
 }
 
 func NewManager(settingsPath string) (*Manager, error) {
@@ -288,6 +300,7 @@ func (m *Manager) ReloadFromDisk() error {
 	m.current = parsed
 	m.rev++
 	m.undoStack = nil
+	m.pendingHITL = make(map[string]pendingApproval)
 	return nil
 }
 
@@ -310,6 +323,7 @@ func (m *Manager) RestoreFromFile(srcPath string) error {
 	m.current = parsed
 	m.rev++
 	m.undoStack = nil
+	m.pendingHITL = make(map[string]pendingApproval)
 	return nil
 }
 

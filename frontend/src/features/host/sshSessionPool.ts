@@ -80,6 +80,29 @@ function createTerminalVisual(entry: HostTerminalEntry, fontSize: number, scroll
     term.loadAddon(fitAddon);
     term.open(entry.innerEl);
     fitAddon.fit();
+    term.attachCustomKeyEventHandler((ev) => {
+      if (ev.type !== 'keydown') return true;
+      const mod = ev.ctrlKey || ev.metaKey;
+      if (mod && ev.shiftKey && ev.key.toLowerCase() === 'c') {
+        const sel = term.getSelection();
+        if (sel && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText(sel).catch(() => {});
+        }
+        return false;
+      }
+      if (mod && ev.shiftKey && ev.key.toLowerCase() === 'v') {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+          void navigator.clipboard
+            .readText()
+            .then((txt) => {
+              if (txt) sendRawInput(entry.hostId, txt);
+            })
+            .catch(() => {});
+        }
+        return false;
+      }
+      return true;
+    });
     term.onData((data) => {
       sendRawInput(entry.hostId, data);
     });
@@ -488,12 +511,43 @@ export function getSelectionOrTail(hostId: string, maxLines = 30): { text: strin
   return { text: tail, lineCount: Math.min(lines.length, maxLines) };
 }
 
+function syncTerminalSize(entry: HostTerminalEntry): void {
+  if (!entry.fitAddon || !entry.term) return;
+  try {
+    entry.fitAddon.fit();
+    const nextCols = entry.term.cols;
+    const nextRows = entry.term.rows;
+    if (
+      entry.sessionId &&
+      entry.state === 'connected' &&
+      nextCols > 0 &&
+      nextRows > 0 &&
+      (nextCols !== entry.lastCols || nextRows !== entry.lastRows)
+    ) {
+      entry.lastCols = nextCols;
+      entry.lastRows = nextRows;
+      if (entry.ws && entry.ws.readyState === WebSocket.OPEN) {
+        entry.ws.send(JSON.stringify({ type: 'resize', cols: nextCols, rows: nextRows }));
+      } else {
+        void SshApi.resize(entry.sessionId, nextCols, nextRows).catch(() => {});
+      }
+    }
+  } catch {
+    // ignore hidden container fit errors
+  }
+}
+
 export function updateAllTerminalsTheme(mode: 'light' | 'dark', fontSize: number): void {
   const bg = mode === 'dark' ? '#080a0d' : '#0b1220';
+  const nextFontSize = fontSize || 12;
   for (const entry of pool.values()) {
     if (entry.term) {
-      entry.term.options.fontSize = fontSize || 12;
+      const sizeChanged = entry.term.options.fontSize !== nextFontSize;
+      entry.term.options.fontSize = nextFontSize;
       entry.term.options.theme = { background: bg, foreground: '#e2e8f0', cursor: '#38bdf8' };
+      if (sizeChanged) {
+        syncTerminalSize(entry);
+      }
     }
   }
 }

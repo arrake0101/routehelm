@@ -1,5 +1,17 @@
+import { Loader2 } from 'lucide-react';
 import type * as React from 'react';
-import { Alert, AlertDescription, AlertTitle, Badge, Button, Card, CardContent, CardHeader, CardTitle, Textarea } from '@/components/ui';
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  Textarea,
+} from '@/components/ui';
 import { translate } from '@/lib/i18n';
 
 export interface SettingsJsonEditorProps {
@@ -7,6 +19,7 @@ export interface SettingsJsonEditorProps {
   schemaValid: boolean;
   schemaErrors: string[];
   locale: string;
+  saving?: boolean;
   onChangeRaw: (nextRaw: string) => void;
   onSaveRaw: () => void;
   onFormat: () => void;
@@ -17,6 +30,7 @@ export function SettingsJsonEditor({
   schemaValid,
   schemaErrors,
   locale,
+  saving = false,
   onChangeRaw,
   onSaveRaw,
   onFormat,
@@ -32,20 +46,27 @@ export function SettingsJsonEditor({
             <Badge variant={schemaValid ? 'success' : 'danger'}>
               {schemaValid ? t('core.settings.schema.valid') : t('core.settings.schema.invalid')}
             </Badge>
-            <Badge variant="warning">[LOCKED: HITL REQUIRED] agent / workflow / updater</Badge>
+            <Badge variant="warning">{t('core.settings.json.hitlLockedBadge')}</Badge>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            <Button size="sm" variant="outline" aria-label="Format settings JSON" onClick={onFormat}>
-              Format
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={saving}
+              aria-label={t('core.settings.json.formatAria')}
+              onClick={onFormat}
+            >
+              {t('core.settings.json.format')}
             </Button>
             <Button
               size="sm"
               variant="primary"
-              disabled={!schemaValid}
+              disabled={!schemaValid || saving}
               aria-label={t('core.settings.preview.save')}
               onClick={onSaveRaw}
               data-testid="save-raw-json-btn"
             >
+              {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {t('core.settings.preview.save')}
             </Button>
           </div>
@@ -61,7 +82,7 @@ export function SettingsJsonEditor({
             </Alert>
           )}
           <Textarea
-            aria-label="Raw settings.json editor"
+            aria-label={t('core.settings.json.editorAria')}
             rows={20}
             value={rawJson}
             onChange={(e) => onChangeRaw(e.target.value)}

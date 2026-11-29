@@ -3,6 +3,7 @@ package probe
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"regexp"
 	"strconv"
@@ -46,6 +47,40 @@ type kvPair struct {
 	val string
 }
 
+// CanonicalizeHost trims whitespace and normalizes IPv4/IPv6 addresses (stripping enclosing brackets
+// from IPv6 literals and collapsing to net.IP.String() canonical form). Hostnames are returned trimmed.
+func CanonicalizeHost(raw string) string {
+	h := strings.TrimSpace(raw)
+	if h == "" {
+		return ""
+	}
+	candidate := h
+	if strings.HasPrefix(candidate, "[") && strings.HasSuffix(candidate, "]") && len(candidate) > 2 {
+		candidate = candidate[1 : len(candidate)-1]
+	}
+	if ip := net.ParseIP(candidate); ip != nil {
+		return ip.String()
+	}
+	return h
+}
+
+// ValidateHostOptionalFields validates optional host metadata fields on backend ingress.
+func ValidateHostOptionalFields(expireDate string, monthlyBwGB float64) error {
+	cleanExpire := strings.TrimSpace(expireDate)
+	if cleanExpire != "" {
+		if len(cleanExpire) != 10 {
+			return fmt.Errorf("invalid expireDate %q: expected YYYY-MM-DD", expireDate)
+		}
+		if _, err := time.Parse("2006-01-02", cleanExpire); err != nil {
+			return fmt.Errorf("invalid expireDate %q: expected valid calendar date YYYY-MM-DD", expireDate)
+		}
+	}
+	if math.IsNaN(monthlyBwGB) || math.IsInf(monthlyBwGB, 0) || monthlyBwGB < 0 {
+		return fmt.Errorf("invalid monthlyBwGb %v: must be >= 0", monthlyBwGB)
+	}
+	return nil
+}
+
 func ValidateHostTarget(host string, port int) error {
 	h := strings.TrimSpace(host)
 	if h == "" {
@@ -54,7 +89,17 @@ func ValidateHostTarget(host string, port int) error {
 	if strings.ContainsAny(h, " \t\r\n/\\@") {
 		return fmt.Errorf("invalid host address %q", host)
 	}
-	if ip := net.ParseIP(strings.Trim(h, "[]")); ip == nil {
+	// Reject malformed/unbalanced brackets before parsing IPv6 literals.
+	hasOpen := strings.Contains(h, "[")
+	hasClose := strings.Contains(h, "]")
+	if hasOpen || hasClose {
+		if !(strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") && strings.Count(h, "[") == 1 && strings.Count(h, "]") == 1) {
+			return fmt.Errorf("invalid host address %q", host)
+		}
+		if ip := net.ParseIP(h[1 : len(h)-1]); ip == nil {
+			return fmt.Errorf("invalid IPv6 host %q", host)
+		}
+	} else if ip := net.ParseIP(h); ip == nil {
 		if !reHostnameStr.MatchString(h) {
 			return fmt.Errorf("invalid hostname or IP %q", host)
 		}
@@ -229,8 +274,11 @@ func ParseMerchantEmail(raw string) ParsedHostEmail {
 
 	if out.Host == "" {
 		out.Missing = append(out.Missing, "host")
-	} else if err := ValidateHostTarget(out.Host, out.Port); err != nil {
-		out.Missing = append(out.Missing, "host_or_port")
+	} else {
+		out.Host = CanonicalizeHost(out.Host)
+		if err := ValidateHostTarget(out.Host, out.Port); err != nil {
+			out.Missing = append(out.Missing, "host_or_port")
+		}
 	}
 	if out.Username == "" {
 		out.Missing = append(out.Missing, "username")

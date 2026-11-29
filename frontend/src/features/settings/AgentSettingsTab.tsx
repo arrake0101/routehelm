@@ -1,4 +1,14 @@
-import { CpuIcon, KeyRoundIcon, PlusIcon, RefreshCwIcon, TerminalSquareIcon } from 'lucide-react';
+import {
+  CpuIcon,
+  KeyRoundIcon,
+  Loader2,
+  PencilIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  TerminalSquareIcon,
+  Trash2Icon,
+  XIcon,
+} from 'lucide-react';
 import type * as React from 'react';
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -9,7 +19,9 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
+  ConfirmDialog,
   Input,
+  SecretInput,
   Select,
   SelectItem,
   SelectPopup,
@@ -28,11 +40,28 @@ import { AgentApi, VaultApi } from '@/lib/bridge';
 import { stripCjkInMono, translate } from '@/lib/i18n';
 import type { AgentCapabilities, ProviderConfig, Settings } from '@/lib/settings-schema';
 
+export interface HighRiskPatchOptions {
+  orphanSecretRefOnReject?: string;
+}
+
 export interface AgentSettingsTabProps {
   settings: Settings;
   locale: string;
-  onProposeHighRiskPatch: (ops: Array<{ path: string; value: unknown }>) => void;
+  onProposeHighRiskPatch: (
+    ops: Array<{ path: string; value: unknown }>,
+    options?: HighRiskPatchOptions,
+  ) => void | Promise<void>;
 }
+
+const ROUTE_NONE = '__none__';
+
+const PROVIDER_KINDS: ProviderConfig['kind'][] = [
+  'opencode-go',
+  'ollama-cloud',
+  'openai-compat',
+  'anthropic-compat',
+  'magpie',
+];
 
 const CAPABILITY_ITEMS: Array<{
   key: keyof AgentCapabilities;
@@ -58,21 +87,28 @@ export function AgentSettingsTab({
   locale,
   onProposeHighRiskPatch,
 }: AgentSettingsTabProps): React.ReactElement {
-  const t = (k: string) => translate(locale, k);
+  const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
 
   const [magpie, setMagpie] = useState<MagpieStatus | null>(null);
   const [catalog, setCatalog] = useState<ModelsDevCatalog | null>(null);
+  const [probingMagpie, setProbingMagpie] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [savingProvider, setSavingProvider] = useState(false);
+  const [savingRouting, setSavingRouting] = useState(false);
   const [catalogSearch, setCatalogSearch] = useState('');
 
   // Provider editor state
   const [showAddProvider, setShowAddProvider] = useState(false);
+  const [editingProviderId, setEditingProviderId] = useState<string | null>(null);
   const [provId, setProvId] = useState('custom-anth');
   const [provKind, setProvKind] = useState<ProviderConfig['kind']>('anthropic-compat');
   const [provEndpoint, setProvEndpoint] = useState('https://api.anthropic.com/v1');
   const [provModels, setProvModels] = useState('claude-sonnet-4');
   const [provApiKey, setProvApiKey] = useState('');
   const [provError, setProvError] = useState('');
+
+  // Delete provider confirm state
+  const [deleteProviderId, setDeleteProviderId] = useState<string | null>(null);
 
   // Routing editor state
   const [primaryRoute, setPrimaryRoute] = useState(settings.agent.routing.primary);
@@ -84,6 +120,13 @@ export function AgentSettingsTab({
     setFallbackRoute(settings.agent.routing.fallback || '');
     setPatrolRoute(settings.agent.routing.patrolModel || '');
   }, [settings.agent.routing]);
+
+  // Wipe transient API key on unmount
+  useEffect(() => {
+    return () => {
+      setProvApiKey('');
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -104,6 +147,17 @@ export function AgentSettingsTab({
       active = false;
     };
   }, []);
+
+  const providerKindLabel = (kind: string): string => {
+    const key = `core.agent.settings.kind.${kind}`;
+    const resolved = t(key);
+    return resolved === key ? kind : resolved;
+  };
+
+  const routeLabel = (val: string): string => {
+    if (!val) return t('core.agent.settings.routeNone');
+    return val;
+  };
 
   const totalCapCount = CAPABILITY_ITEMS.length;
   const activeCapCount = CAPABILITY_ITEMS.filter((item) => Boolean(settings.agent.capabilities[item.key])).length;
@@ -131,17 +185,79 @@ export function AgentSettingsTab({
     );
   }, [catalog, catalogSearch]);
 
-  const handleProbeMagpie = async () => {
+  const closeProviderForm = () => {
+    setShowAddProvider(false);
+    setEditingProviderId(null);
+    setProvApiKey('');
+  };
+
+  const openEditProvider = (id: string, p: ProviderConfig) => {
+    setEditingProviderId(id);
+    setProvId(id);
+    setProvKind(p.kind);
+    setProvEndpoint(p.endpoint);
+    setProvModels((p.models ?? []).join(', '));
+    setProvApiKey('');
     setProvError('');
+    setShowAddProvider(true);
+  };
+
+  const handleToggleProviderEnabled = async (id: string, nextEnabled: boolean) => {
+    const target = settings.agent.providers[id];
+    if (!target) return;
+    const nextProviders: Record<string, ProviderConfig> = {
+      ...settings.agent.providers,
+      [id]: { ...target, enabled: nextEnabled },
+    };
+    await onProposeHighRiskPatch([{ path: 'agent.providers', value: nextProviders }]);
+  };
+
+  const handleConfirmDeleteProvider = async () => {
+    if (!deleteProviderId) return;
+    const id = deleteProviderId;
+    const nextProviders: Record<string, ProviderConfig> = { ...settings.agent.providers };
+    delete nextProviders[id];
+    const ops: Array<{ path: string; value: unknown }> = [
+      { path: 'agent.providers', value: nextProviders },
+    ];
+    const remainingIds = Object.keys(nextProviders);
+    const nextRouting = { ...settings.agent.routing };
+    let routingChanged = false;
+    if (nextRouting.primary === id) {
+      nextRouting.primary = remainingIds[0] || '';
+      routingChanged = true;
+    }
+    if (nextRouting.fallback === id) {
+      nextRouting.fallback = '';
+      routingChanged = true;
+    }
+    if (nextRouting.patrolModel === id) {
+      nextRouting.patrolModel = '';
+      routingChanged = true;
+    }
+    if (routingChanged) {
+      ops.push({ path: 'agent.routing', value: nextRouting });
+    }
+    setDeleteProviderId(null);
+    await onProposeHighRiskPatch(ops);
+  };
+
+  const handleProbeMagpie = async () => {
+    if (probingMagpie) return;
+    setProvError('');
+    setProbingMagpie(true);
     try {
       const res = await AgentApi.probeMagpie();
       setMagpie(res);
     } catch (e) {
       setProvError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setProbingMagpie(false);
     }
   };
 
   const handleSyncModelsDev = async () => {
+    if (syncing) return;
     setSyncing(true);
     setProvError('');
     try {
@@ -155,8 +271,9 @@ export function AgentSettingsTab({
   };
 
   const handleProposeProvider = async () => {
+    if (savingProvider) return;
     setProvError('');
-    const id = provId.trim();
+    const id = (editingProviderId ?? provId).trim();
     const ep = provEndpoint.trim();
     if (!id) {
       setProvError(t('core.agent.settings.errProviderIdRequired'));
@@ -167,9 +284,11 @@ export function AgentSettingsTab({
       return;
     }
 
-    let secretRef = settings.agent.providers[id]?.secretRef || '';
-    if (provApiKey.trim()) {
-      try {
+    setSavingProvider(true);
+    let newlyCreatedRef = '';
+    try {
+      let secretRef = settings.agent.providers[id]?.secretRef || '';
+      if (provApiKey.trim()) {
         const meta = await VaultApi.create({
           scope: 'providers',
           label: `API Key: ${id}`,
@@ -177,31 +296,59 @@ export function AgentSettingsTab({
           secret: provApiKey.trim(),
         });
         secretRef = meta.ref;
+        newlyCreatedRef = meta.ref;
         setProvApiKey('');
-      } catch (e) {
-        setProvError(e instanceof Error ? e.message : String(e));
-        return;
       }
+
+      const models = provModels
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      const existing = settings.agent.providers[id];
+      const nextProviders: Record<string, ProviderConfig> = {
+        ...settings.agent.providers,
+        [id]: {
+          kind: provKind,
+          endpoint: ep,
+          ...(secretRef ? { secretRef } : {}),
+          enabled: existing ? existing.enabled : true,
+          priority: existing?.priority ?? Object.keys(settings.agent.providers).length + 1,
+          models: models.length > 0 ? models : ['default'],
+        },
+      };
+      await onProposeHighRiskPatch(
+        [{ path: 'agent.providers', value: nextProviders }],
+        newlyCreatedRef ? { orphanSecretRefOnReject: newlyCreatedRef } : undefined,
+      );
+      closeProviderForm();
+    } catch (e) {
+      if (newlyCreatedRef) {
+        await VaultApi.delete(newlyCreatedRef).catch(() => {});
+      }
+      setProvError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingProvider(false);
     }
+  };
 
-    const models = provModels
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-
-    const nextProviders: Record<string, ProviderConfig> = {
-      ...settings.agent.providers,
-      [id]: {
-        kind: provKind,
-        endpoint: ep,
-        ...(secretRef ? { secretRef } : {}),
-        enabled: true,
-        priority: settings.agent.providers[id]?.priority ?? Object.keys(settings.agent.providers).length + 1,
-        models: models.length > 0 ? models : ['default'],
-      },
-    };
-    onProposeHighRiskPatch([{ path: 'agent.providers', value: nextProviders }]);
-    setShowAddProvider(false);
+  const handleSaveRouting = async () => {
+    if (savingRouting) return;
+    setSavingRouting(true);
+    try {
+      await onProposeHighRiskPatch([
+        {
+          path: 'agent.routing',
+          value: {
+            primary: primaryRoute,
+            fallback: fallbackRoute,
+            patrolModel: patrolRoute,
+          },
+        },
+      ]);
+    } finally {
+      setSavingRouting(false);
+    }
   };
 
   const providerIds = Object.keys(settings.agent.providers);
@@ -228,10 +375,12 @@ export function AgentSettingsTab({
             <Button
               size="xs"
               variant="outline"
+              disabled={probingMagpie}
               aria-label={t('core.agent.settings.probeMagpie')}
               data-testid="agent-probe-magpie-btn"
               onClick={() => void handleProbeMagpie()}
             >
+              {probingMagpie && <Loader2 className="h-3 w-3 animate-spin" />}
               {t('core.agent.settings.probeMagpie')}
             </Button>
             <Button
@@ -250,6 +399,20 @@ export function AgentSettingsTab({
         </CardHeader>
 
         <CardContent className="flex flex-col gap-3">
+          {provError && (
+            <Alert variant="danger" data-testid="agent-provider-form-error">
+              <span className="min-w-0 flex-1">{provError}</span>
+              <Button
+                size="xs"
+                variant="ghost"
+                aria-label={t('core.agent.drawer.close')}
+                onClick={() => setProvError('')}
+              >
+                <XIcon className="h-3.5 w-3.5" />
+              </Button>
+            </Alert>
+          )}
+
           {catalog?.syncWarning && (
             <Alert variant="warning" data-testid="agent-modelsdev-sync-warning">
               {t('core.agent.settings.syncWarn')}: <span className="mono">{stripCjkInMono(catalog.syncWarning)}</span>
@@ -265,6 +428,7 @@ export function AgentSettingsTab({
                 <TableHead>{t('core.agent.colEndpoint')}</TableHead>
                 <TableHead>{t('core.agent.colSecretRef')}</TableHead>
                 <TableHead>{t('core.agent.colStatus')}</TableHead>
+                <TableHead>{t('core.vault.colActions')}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -278,7 +442,7 @@ export function AgentSettingsTab({
                       </Badge>
                     )}
                   </TableCell>
-                  <TableCell className="mono whitespace-nowrap">{stripCjkInMono(p.kind)}</TableCell>
+                  <TableCell className="whitespace-nowrap">{providerKindLabel(p.kind)}</TableCell>
                   <TableCell className="mono">
                     {stripCjkInMono(
                       p.kind === 'magpie' && magpie?.detected && magpie.endpoint
@@ -296,9 +460,40 @@ export function AgentSettingsTab({
                     )}
                   </TableCell>
                   <TableCell>
-                    <Badge variant={p.enabled ? 'success' : 'neutral'}>
-                      {p.enabled ? t('core.agent.enabled') : t('core.agent.disabled')}
-                    </Badge>
+                    <div className="flex items-center gap-2">
+                      <Switch
+                        checked={p.enabled}
+                        data-risk-tier="high"
+                        aria-label={t('core.agent.settings.toggleProviderAria', { id })}
+                        data-testid={`agent-provider-toggle-${id}`}
+                        onCheckedChange={(next) => void handleToggleProviderEnabled(id, next)}
+                      />
+                      <Badge variant={p.enabled ? 'success' : 'neutral'}>
+                        {p.enabled ? t('core.agent.enabled') : t('core.agent.disabled')}
+                      </Badge>
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        aria-label={t('core.agent.settings.editProviderAria', { id })}
+                        data-testid={`agent-provider-edit-${id}`}
+                        onClick={() => openEditProvider(id, p)}
+                      >
+                        <PencilIcon className="h-3 w-3" />
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        aria-label={t('core.agent.settings.deleteProviderAria', { id })}
+                        data-testid={`agent-provider-delete-${id}`}
+                        onClick={() => setDeleteProviderId(id)}
+                      >
+                        <Trash2Icon className="h-3.5 w-3.5 text-[var(--rh-danger)]" />
+                      </Button>
+                    </div>
                   </TableCell>
                 </TableRow>
               ))}
@@ -316,7 +511,20 @@ export function AgentSettingsTab({
               variant="outline"
               aria-label={t('core.agent.settings.addProvider')}
               data-testid="agent-add-provider-toggle-btn"
-              onClick={() => setShowAddProvider((v) => !v)}
+              onClick={() => {
+                if (showAddProvider) {
+                  closeProviderForm();
+                } else {
+                  setEditingProviderId(null);
+                  setProvId('custom-anth');
+                  setProvKind('anthropic-compat');
+                  setProvEndpoint('https://api.anthropic.com/v1');
+                  setProvModels('claude-sonnet-4');
+                  setProvApiKey('');
+                  setProvError('');
+                  setShowAddProvider(true);
+                }
+              }}
             >
               <PlusIcon className="h-3 w-3" />
               {t('core.agent.settings.addProvider')}
@@ -332,20 +540,21 @@ export function AgentSettingsTab({
                 <Input
                   aria-label={t('core.agent.settings.providerIdLabel')}
                   data-testid="agent-provider-id-input"
+                  disabled={Boolean(editingProviderId)}
                   placeholder="e.g. custom-anth or opencode-go"
                   value={provId}
                   onChange={(e) => setProvId(e.target.value)}
                 />
                 <Select value={provKind} onValueChange={(v) => v && setProvKind(v as ProviderConfig['kind'])}>
                   <SelectTrigger aria-label={t('core.agent.settings.providerKindLabel')} data-testid="agent-provider-kind-select">
-                    <SelectValue />
+                    <SelectValue>{providerKindLabel(provKind)}</SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
-                    <SelectItem value="opencode-go">opencode-go</SelectItem>
-                    <SelectItem value="ollama-cloud">ollama-cloud</SelectItem>
-                    <SelectItem value="openai-compat">openai-compat</SelectItem>
-                    <SelectItem value="anthropic-compat">anthropic-compat</SelectItem>
-                    <SelectItem value="magpie">magpie</SelectItem>
+                    {PROVIDER_KINDS.map((k) => (
+                      <SelectItem key={k} value={k}>
+                        {providerKindLabel(k)}
+                      </SelectItem>
+                    ))}
                   </SelectPopup>
                 </Select>
               </div>
@@ -366,30 +575,36 @@ export function AgentSettingsTab({
                 />
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <Input
-                  type="password"
+                <SecretInput
                   aria-label={t('core.agent.settings.providerApiKeyLabel')}
                   data-testid="agent-provider-apikey-input"
                   placeholder={t('core.agent.settings.providerApiKeyPlaceholder')}
+                  showLabel={t('core.agent.secret.showSecret')}
+                  hideLabel={t('core.agent.secret.hideSecret')}
                   value={provApiKey}
                   onChange={(e) => setProvApiKey(e.target.value)}
-                  className="flex-1"
+                  wrapperClassName="min-w-[200px] flex-1"
                 />
                 <Button
                   size="sm"
+                  variant="outline"
+                  disabled={savingProvider}
+                  onClick={closeProviderForm}
+                >
+                  {t('host.add.cancel')}
+                </Button>
+                <Button
+                  size="sm"
                   variant="primary"
+                  disabled={savingProvider}
                   aria-label={t('core.agent.settings.saveProviderAria')}
                   data-testid="agent-provider-save-btn"
                   onClick={() => void handleProposeProvider()}
                 >
+                  {savingProvider && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   {t('core.agent.settings.saveProviderHitl')}
                 </Button>
               </div>
-              {provError && (
-                <Alert variant="danger" data-testid="agent-provider-form-error">
-                  {provError}
-                </Alert>
-              )}
             </div>
           )}
 
@@ -406,7 +621,7 @@ export function AgentSettingsTab({
                     data-testid="agent-routing-primary-select"
                     className="w-full min-w-0"
                   >
-                    <SelectValue />
+                    <SelectValue>{routeLabel(primaryRoute)}</SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
                     {providerIds.map((pid) => (
@@ -419,15 +634,19 @@ export function AgentSettingsTab({
                 <span className="truncate text-[11.5px] font-medium text-[var(--rh-text-secondary)]">
                   {t('core.agent.settings.fallbackRoute')}
                 </span>
-                <Select value={fallbackRoute} onValueChange={(v) => setFallbackRoute(v ?? '')}>
+                <Select
+                  value={fallbackRoute || ROUTE_NONE}
+                  onValueChange={(v) => setFallbackRoute(!v || v === ROUTE_NONE ? '' : v)}
+                >
                   <SelectTrigger
                     aria-label={t('core.agent.settings.fallbackRoute')}
                     data-testid="agent-routing-fallback-select"
                     className="w-full min-w-0"
                   >
-                    <SelectValue />
+                    <SelectValue>{routeLabel(fallbackRoute)}</SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
+                    <SelectItem value={ROUTE_NONE}>{t('core.agent.settings.routeNone')}</SelectItem>
                     {providerIds.map((pid) => (
                       <SelectItem key={pid} value={pid}>{pid}</SelectItem>
                     ))}
@@ -438,15 +657,19 @@ export function AgentSettingsTab({
                 <span className="truncate text-[11.5px] font-medium text-[var(--rh-text-secondary)]">
                   {t('core.agent.settings.patrolRoute')}
                 </span>
-                <Select value={patrolRoute} onValueChange={(v) => setPatrolRoute(v ?? '')}>
+                <Select
+                  value={patrolRoute || ROUTE_NONE}
+                  onValueChange={(v) => setPatrolRoute(!v || v === ROUTE_NONE ? '' : v)}
+                >
                   <SelectTrigger
                     aria-label={t('core.agent.settings.patrolRoute')}
                     data-testid="agent-routing-patrol-select"
                     className="w-full min-w-0"
                   >
-                    <SelectValue />
+                    <SelectValue>{routeLabel(patrolRoute)}</SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
+                    <SelectItem value={ROUTE_NONE}>{t('core.agent.settings.routeNone')}</SelectItem>
                     {providerIds.map((pid) => (
                       <SelectItem key={pid} value={pid}>{pid}</SelectItem>
                     ))}
@@ -458,21 +681,12 @@ export function AgentSettingsTab({
               <Button
                 size="sm"
                 variant="outline"
+                disabled={savingRouting}
                 aria-label={t('core.agent.settings.saveRouting')}
                 data-testid="agent-routing-save-btn"
-                onClick={() =>
-                  onProposeHighRiskPatch([
-                    {
-                      path: 'agent.routing',
-                      value: {
-                        primary: primaryRoute,
-                        fallback: fallbackRoute,
-                        patrolModel: patrolRoute,
-                      },
-                    },
-                  ])
-                }
+                onClick={() => void handleSaveRouting()}
               >
+                {savingRouting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {t('core.agent.settings.saveRouting')}
               </Button>
             </div>
@@ -483,7 +697,7 @@ export function AgentSettingsTab({
             <div className="flex flex-col gap-2 border-t border-[var(--rh-border-subtle)] pt-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11.5px] font-medium text-[var(--rh-text-secondary)]">
-                  {translate(locale, 'core.agent.settings.catalogSummary', {
+                  {t('core.agent.settings.catalogSummary', {
                     source: catalog.source,
                     providers: catalog.providerCount,
                     models: catalog.modelCount,
@@ -507,6 +721,7 @@ export function AgentSettingsTab({
                     data-testid={`agent-catalog-provider-${cp.id}`}
                     className="flex items-center gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2 py-1 text-[11px] hover:border-[var(--rh-primary-border)]"
                     onClick={() => {
+                      setEditingProviderId(null);
                       setProvId(cp.id);
                       setProvKind(
                         cp.id === 'opencode-go' || cp.id === 'ollama-cloud'
@@ -517,10 +732,11 @@ export function AgentSettingsTab({
                       );
                       setProvEndpoint(cp.api || 'https://api.openai.com/v1');
                       setProvModels(cp.models.map((m) => m.id).join(', '));
+                      setProvApiKey('');
                       setShowAddProvider(true);
                     }}
                   >
-                    <span className="mono font-medium text-[var(--rh-text-primary)]">{cp.id}</span>
+                    <span className="mono font-medium text-[var(--rh-text-primary)]">{stripCjkInMono(cp.id)}</span>
                     <Badge variant="neutral" className="mono text-[10px]">
                       {cp.models.length}
                     </Badge>
@@ -546,7 +762,7 @@ export function AgentSettingsTab({
             <Select
               value={settings.agent.autonomy}
               onValueChange={(val) =>
-                val && onProposeHighRiskPatch([{ path: 'agent.autonomy', value: val }])
+                val && void onProposeHighRiskPatch([{ path: 'agent.autonomy', value: val }])
               }
             >
               <SelectTrigger aria-label={t('core.agent.autonomy')} data-testid="agent-autonomy-select">
@@ -615,7 +831,7 @@ export function AgentSettingsTab({
                   data-risk-tier="high"
                   aria-label={`${t('core.agent.settings.toggleCapability')} ${t(item.labelKey)}`}
                   onCheckedChange={(next) =>
-                    onProposeHighRiskPatch([{ path: `agent.capabilities.${item.key}`, value: next }])
+                    void onProposeHighRiskPatch([{ path: `agent.capabilities.${item.key}`, value: next }])
                   }
                   data-testid={`cap-switch-${item.key}`}
                 />
@@ -640,6 +856,24 @@ export function AgentSettingsTab({
           </p>
         </CardContent>
       </Card>
+
+      <ConfirmDialog
+        open={Boolean(deleteProviderId)}
+        onOpenChange={(open) => {
+          if (!open) setDeleteProviderId(null);
+        }}
+        title={t('core.agent.settings.deleteProviderTitle')}
+        description={
+          deleteProviderId
+            ? t('core.agent.settings.deleteProviderDesc', { id: deleteProviderId })
+            : ''
+        }
+        confirmLabel={t('core.vault.delete')}
+        cancelLabel={t('host.add.cancel')}
+        confirmVariant="danger"
+        onConfirm={handleConfirmDeleteProvider}
+        testId="agent-provider-delete-confirm"
+      />
     </div>
   );
 }

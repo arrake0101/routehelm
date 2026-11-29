@@ -144,8 +144,10 @@ func resolveMagpieProbeBearer(ctx context.Context, cfg config.Settings, v *vault
 			continue
 		}
 		ep := normalizeOpenAIBase(p.cfg.Endpoint)
-		// Send the configured Vault secret only to its exact endpoint or to a discovered local loopback Magpie.
-		if ep == candidate || (isLoopbackURL(candidate) && isDefaultOrLegacyMagpieEndpoint(p.cfg.Endpoint)) {
+		envEP := normalizeOpenAIBase(strings.TrimSpace(os.Getenv("ROUTEHELM_MAGPIE_URL")))
+		// Send the configured Vault secret ONLY to its exact configured endpoint (or explicit env override),
+		// never blindly to arbitrary discovered local loopback ports.
+		if ep == candidate || (envEP != "" && envEP == candidate) {
 			payload, _, err := v.Resolve(ctx, ref)
 			if err == nil && payload.Secret != "" {
 				return payload.Secret

@@ -381,6 +381,7 @@ func TestRealSFTPOperations(t *testing.T) {
 	} {
 		remotePath := "/etc/sing-box/" + tc.name
 		upReq, _ := http.NewRequest(http.MethodPost, rig.appURL+"/api/sftp/upload?hostId=jp-tokyo-01&path="+remotePath, bytes.NewReader(tc.data))
+		upReq.Header.Set("Authorization", "Bearer "+rig.bridgeToken)
 		upResp, err := http.DefaultClient.Do(upReq)
 		if err != nil || upResp.StatusCode != http.StatusOK {
 			t.Fatalf("upload %s failed: err=%v resp=%+v", tc.name, err, upResp)
@@ -398,7 +399,7 @@ func TestRealSFTPOperations(t *testing.T) {
 		}
 
 		// Download back via HTTP /api/sftp/download
-		dlResp, err := http.Get(rig.appURL + "/api/sftp/download?hostId=jp-tokyo-01&path=" + remotePath)
+		dlResp, err := http.Get(rig.appURL + "/api/sftp/download?hostId=jp-tokyo-01&path=" + remotePath + "&token=" + rig.bridgeToken)
 		if err != nil || dlResp.StatusCode != http.StatusOK {
 			t.Fatalf("download %s failed: err=%v resp=%+v", tc.name, err, dlResp)
 		}

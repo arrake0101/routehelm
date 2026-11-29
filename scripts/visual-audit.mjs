@@ -240,10 +240,26 @@ async function waitForHealth(baseUrl, timeoutMs = 20_000) {
   throw new Error(`Timed out waiting for RouteHelm headless server at ${baseUrl}`);
 }
 
+const bridgeTokenCache = new Map();
+
+async function getBridgeToken(baseUrl) {
+  if (bridgeTokenCache.has(baseUrl)) return bridgeTokenCache.get(baseUrl);
+  const res = await fetch(`${baseUrl}/`);
+  if (!res.ok) return '';
+  const html = await res.text();
+  const match = html.match(/<meta\s+name="rh-bridge-token"\s+content="([^"]+)"/i);
+  const tok = match ? match[1] : '';
+  if (tok) bridgeTokenCache.set(baseUrl, tok);
+  return tok;
+}
+
 async function rpc(baseUrl, method, payload = {}) {
+  const token = await getBridgeToken(baseUrl);
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetch(`${baseUrl}/api/rpc/${method}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(payload),
   });
   const json = await res.json();

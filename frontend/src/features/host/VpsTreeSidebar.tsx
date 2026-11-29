@@ -16,12 +16,14 @@ import {
   ContextMenu,
   ContextMenuItem,
   ContextMenuPopup,
+  ContextMenuSeparator,
   ContextMenuTrigger,
   Input,
   Tree,
   TreeItem,
 } from '@/components/ui';
 import type { HostRecord } from '@/lib/bridge';
+import { formatHostPort } from '@/lib/host-format';
 import { translate } from '@/lib/i18n';
 
 export type TagFilter = 'all' | 'direct' | 'relay' | 'landing' | 'general';
@@ -172,6 +174,7 @@ export function VpsTreeSidebar({
               <button
                 key={chip.id}
                 type="button"
+                aria-pressed={active}
                 aria-label={t(chip.key)}
                 data-testid={`vps-tag-${chip.id}`}
                 onClick={() => onTagFilterChange(chip.id)}
@@ -245,23 +248,15 @@ export function VpsTreeSidebar({
                 <ContextMenu key={h.id}>
                   <ContextMenuTrigger
                     render={
-                      <TreeItem
-                        selected={selected}
-                        data-testid={`vps-item-${h.id}`}
-                        className="group items-start py-2"
-                        onClick={() => onSelectHost(h.id)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            onSelectHost(h.id);
-                          }
-                        }}
+                      <div
+                        data-selected={selected ? 'true' : undefined}
+                        className={`group flex items-start gap-1.5 rounded-[var(--rh-radius-md)] border border-transparent px-2 py-2 text-[12px] transition-colors ${
+                          selected
+                            ? 'bg-[var(--rh-primary-soft)] text-[var(--rh-brand-text)]'
+                            : 'text-[var(--rh-text-secondary)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)]'
+                        }`}
                       >
-                        <div
-                          onClick={(e) => e.stopPropagation()}
-                          onKeyDown={(e) => e.stopPropagation()}
-                          className="mt-0.5 flex shrink-0 items-center"
-                        >
+                        <div className="mt-0.5 flex shrink-0 items-center">
                           <Checkbox
                             aria-label={t('host.tree.selectHost', { name: h.name })}
                             checked={checked}
@@ -269,7 +264,19 @@ export function VpsTreeSidebar({
                             onCheckedChange={() => onToggleCheck(h.id)}
                           />
                         </div>
-                        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <TreeItem
+                          selected={selected}
+                          title={formatHostPort(h.host, h.port)}
+                          data-testid={`vps-item-${h.id}`}
+                          className="min-w-0 flex-1 flex-col items-stretch gap-0.5 border-0 bg-transparent p-0 hover:bg-transparent"
+                          onClick={() => onSelectHost(h.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              onSelectHost(h.id);
+                            }
+                          }}
+                        >
                           <div className="flex items-center justify-between gap-1.5">
                             <div className="flex min-w-0 items-center gap-1.5">
                               <span
@@ -280,30 +287,15 @@ export function VpsTreeSidebar({
                                 {h.name}
                               </span>
                             </div>
-                            <div className="flex shrink-0 items-center gap-1">
-                              {activePty && (
-                                <Badge
-                                  variant="success"
-                                  className="mono shrink-0 px-1.5 py-0 text-[10px]"
-                                  data-testid={`vps-pty-badge-${h.id}`}
-                                >
-                                  &gt;_
-                                </Badge>
-                              )}
-                              <button
-                                type="button"
-                                aria-label={`${t('host.tree.context.editHost')} ${h.name}`}
-                                data-testid={`host-tree-edit-${h.id}`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onEditHost(h);
-                                }}
-                                onKeyDown={(e) => e.stopPropagation()}
-                                className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-[var(--rh-radius-sm)] text-[var(--rh-text-muted)] opacity-0 transition-opacity hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)] group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
+                            {activePty && (
+                              <Badge
+                                variant="success"
+                                className="mono shrink-0 px-1.5 py-0 text-[10px]"
+                                data-testid={`vps-pty-badge-${h.id}`}
                               >
-                                <PencilIcon className="h-3 w-3" />
-                              </button>
-                            </div>
+                                &gt;_
+                              </Badge>
+                            )}
                           </div>
                           <div className="flex items-center justify-between gap-1.5 pl-3 text-[11px] text-[var(--rh-text-muted)]">
                             <span className="truncate">{subMeta}</span>
@@ -313,8 +305,17 @@ export function VpsTreeSidebar({
                               </span>
                             )}
                           </div>
-                        </div>
-                      </TreeItem>
+                        </TreeItem>
+                        <button
+                          type="button"
+                          aria-label={`${t('host.tree.context.editHost')} ${h.name}`}
+                          data-testid={`host-tree-edit-${h.id}`}
+                          onClick={() => onEditHost(h)}
+                          className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-[var(--rh-radius-sm)] text-[var(--rh-text-muted)] opacity-0 transition-opacity hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)] group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
+                        >
+                          <PencilIcon className="h-3 w-3" />
+                        </button>
+                      </div>
                     }
                   />
                   <ContextMenuPopup>
@@ -333,6 +334,7 @@ export function VpsTreeSidebar({
                       <RefreshCwIcon className="h-3.5 w-3.5" />
                       <span>{t('host.header.refreshProbe')}</span>
                     </ContextMenuItem>
+                    <ContextMenuSeparator />
                     <ContextMenuItem variant="danger" onClick={() => onDeleteHost(h.id)}>
                       <Trash2Icon className="h-3.5 w-3.5" />
                       <span>{t('host.header.deleteHost')}</span>

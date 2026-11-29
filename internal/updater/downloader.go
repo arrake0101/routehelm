@@ -17,7 +17,19 @@ import (
 	"routehelm/internal/config"
 )
 
-const defaultOfficialReleasesBase = "https://github.com/routehelm/routehelm/releases/latest/download"
+const (
+	defaultOfficialReleasesBase = "https://github.com/routehelm/routehelm/releases/latest/download"
+	MaxDownloadBytes      int64 = 512 << 20 // 512 MiB hard safety cap against disk exhaustion
+)
+
+type ManifestHTTPError struct {
+	StatusCode int
+	URL        string
+}
+
+func (e *ManifestHTTPError) Error() string {
+	return fmt.Sprintf("manifest request returned HTTP %d", e.StatusCode)
+}
 
 func normalizeChannel(ch string) string {
 	switch strings.ToLower(strings.TrimSpace(ch)) {
@@ -83,7 +95,7 @@ func FetchManifest(ctx context.Context, client *http.Client, cfg config.UpdaterS
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return Manifest{}, fmt.Errorf("manifest request returned HTTP %d", resp.StatusCode)
+		return Manifest{}, &ManifestHTTPError{StatusCode: resp.StatusCode, URL: manifestURL}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
 	if err != nil {
@@ -111,6 +123,14 @@ func DownloadResumable(
 	expectedSize int64,
 	onProgress func(downloaded, total int64),
 ) error {
+	if expectedSize > MaxDownloadBytes {
+		return fmt.Errorf("%w: manifest asset size %d exceeds max limit %d", ErrInvalidManifest, expectedSize, MaxDownloadBytes)
+	}
+	maxBytes := MaxDownloadBytes
+	if expectedSize > 0 {
+		maxBytes = expectedSize
+	}
+
 	if err := os.MkdirAll(filepath.Dir(partPath), 0o700); err != nil {
 		return err
 	}
@@ -181,6 +201,9 @@ func DownloadResumable(
 	}
 	defer f.Close()
 
+	if total > maxBytes {
+		return fmt.Errorf("%w: asset size %d exceeds limit %d", ErrDigestMismatch, total, maxBytes)
+	}
 	downloaded := offset
 	if onProgress != nil {
 		onProgress(downloaded, total)
@@ -197,6 +220,11 @@ func DownloadResumable(
 		}
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
+			if downloaded+int64(n) > maxBytes {
+				_ = f.Close()
+				_ = os.Remove(partPath)
+				return fmt.Errorf("%w: download exceeded maximum allowed size (%d bytes)", ErrDigestMismatch, maxBytes)
+			}
 			wn, werr := f.Write(buf[:n])
 			if werr != nil {
 				return werr

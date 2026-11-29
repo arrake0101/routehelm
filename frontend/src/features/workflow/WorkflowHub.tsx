@@ -1,33 +1,106 @@
-import { CopyIcon, PlayIcon, Trash2Icon } from 'lucide-react';
+import { CopyIcon, Loader2, PlayIcon, Trash2Icon } from 'lucide-react';
 import type * as React from 'react';
+import { useEffect, useState } from 'react';
 import {
+  Alert,
   Badge,
   Button,
   Card,
   CardContent,
   CardHeader,
   CardTitle,
+  ConfirmDialog,
   Input,
   Switch,
 } from '@/components/ui';
-import { translate } from '@/lib/i18n';
+import { stripCjkInMono, translate } from '@/lib/i18n';
 import type {
   OfficialTemplateMeta,
   RunDetail,
   WorkflowDefinition,
 } from '@/lib/workflow-types';
+import {
+  formatWorkflowText,
+  localizeExecMode,
+  localizeRunStatus,
+  localizeTemplateMeta,
+  localizeWorkflowDescription,
+  localizeWorkflowName,
+  runStatusBadgeVariant,
+} from './workflowLocalization';
+
+interface CronExprInputProps {
+  workflowId: string;
+  workflowName: string;
+  value: string;
+  placeholder: string;
+  disabled?: boolean;
+  onCommit: (nextExpr: string) => void;
+}
+
+function CronExprInput({
+  workflowId,
+  workflowName,
+  value,
+  placeholder,
+  disabled,
+  onCommit,
+}: CronExprInputProps): React.ReactElement {
+  const normalized = value || '0 * * * *';
+  const [draft, setDraft] = useState(normalized);
+
+  useEffect(() => {
+    setDraft(normalized);
+  }, [normalized]);
+
+  const commit = () => {
+    const next = draft.trim();
+    if (!next) {
+      setDraft(normalized);
+      return;
+    }
+    if (next !== value) {
+      onCommit(next);
+    }
+  };
+
+  return (
+    <Input
+      aria-label={`${workflowName} Cron`}
+      data-testid={`wf-cron-input-${workflowId}`}
+      className="mono h-6 w-[112px] px-1.5 text-[10.5px]"
+      placeholder={placeholder}
+      disabled={disabled}
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commit();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          setDraft(normalized);
+        }
+      }}
+    />
+  );
+}
 
 export interface WorkflowHubProps {
   locale: string;
   workflows: WorkflowDefinition[];
   templates: OfficialTemplateMeta[];
   runs: RunDetail[];
-  onCloneTemplate: (tpl: OfficialTemplateMeta) => void;
+  cloningTemplateId?: string | null;
+  busyCronWorkflowId?: string | null;
+  deletingWorkflowId?: string | null;
+  onCloneTemplate: (tpl: OfficialTemplateMeta) => void | Promise<void>;
   onEditWorkflow: (wf: WorkflowDefinition) => void;
   onViewReplay: (wf: WorkflowDefinition, run?: RunDetail) => void;
-  onToggleCron: (wf: WorkflowDefinition, enabled: boolean, expr?: string) => void;
-  onTriggerCronNow: (wf: WorkflowDefinition) => void;
-  onDeleteWorkflow: (wf: WorkflowDefinition) => void;
+  onToggleCron: (wf: WorkflowDefinition, enabled: boolean, expr?: string) => void | Promise<void>;
+  onTriggerCronNow: (wf: WorkflowDefinition) => void | Promise<void>;
+  onDeleteWorkflow: (wf: WorkflowDefinition) => void | Promise<void>;
 }
 
 export function WorkflowHub({
@@ -35,6 +108,9 @@ export function WorkflowHub({
   workflows,
   templates,
   runs,
+  cloningTemplateId,
+  busyCronWorkflowId,
+  deletingWorkflowId,
   onCloneTemplate,
   onEditWorkflow,
   onViewReplay,
@@ -42,11 +118,21 @@ export function WorkflowHub({
   onTriggerCronNow,
   onDeleteWorkflow,
 }: WorkflowHubProps): React.ReactElement {
-  const t = (k: string) => translate(locale, k);
-  const isZh = locale.toLowerCase().startsWith('zh');
+  const t = (k: string, vars?: Record<string, string | number>) =>
+    vars ? formatWorkflowText(translate(locale, k, vars), vars) : translate(locale, k);
+
+  const [pendingDelete, setPendingDelete] = useState<WorkflowDefinition | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const latestRunFor = (wfId: string): RunDetail | undefined =>
     runs.find((r) => r.workflowId === wfId);
+
+  const pendingDeleteName = pendingDelete
+    ? localizeWorkflowName(pendingDelete, locale, templates)
+    : '';
+  const isDeletingPending = Boolean(
+    pendingDelete && deletingWorkflowId === pendingDelete.id,
+  );
 
   return (
     <div className="flex flex-col gap-3.5 p-3.5" data-testid="workflow-hub">
@@ -67,9 +153,15 @@ export function WorkflowHub({
             <div className="rh-grid-3">
               {workflows.map((wf) => {
                 const lastRun = latestRunFor(wf.id);
+                const wfDisplayName = localizeWorkflowName(wf, locale, templates);
+                const wfDisplayDesc =
+                  localizeWorkflowDescription(wf, locale, templates) ||
+                  t('workflow.cron.zeroTokenPrefilter');
                 const tplBadge = wf.templateId
                   ? `${t('workflow.hub.derivedFrom')} ${wf.templateId.replace('tpl-', '').slice(0, 2)}`
                   : t('workflow.hub.manualTrigger');
+                const isCronBusy = busyCronWorkflowId === wf.id;
+                const isDeleting = deletingWorkflowId === wf.id;
                 return (
                   <Card
                     key={wf.id}
@@ -79,11 +171,11 @@ export function WorkflowHub({
                     <div className="flex flex-col gap-2">
                       <div className="flex items-start justify-between gap-2">
                         <strong className="min-w-0 truncate text-[12.5px] text-[var(--rh-text-primary)]">
-                          {wf.name}
+                          {wfDisplayName}
                         </strong>
                         {wf.cronExpr ? (
                           <Badge variant="primary" className="mono shrink-0">
-                            {wf.cronExpr}
+                            {stripCjkInMono(wf.cronExpr)}
                           </Badge>
                         ) : (
                           <Badge variant="neutral" className="shrink-0">
@@ -93,7 +185,7 @@ export function WorkflowHub({
                       </div>
 
                       <div className="line-clamp-2 text-[11.5px] text-[var(--rh-text-secondary)]">
-                        {wf.description || t('workflow.cron.zeroTokenPrefilter')}
+                        {wfDisplayDesc}
                       </div>
 
                       {wf.cronExpr !== undefined && (wf.cronExpr || wf.templateId === 'tpl-05-cron-log-agent') && (
@@ -101,25 +193,26 @@ export function WorkflowHub({
                           <div className="flex items-center gap-1.5">
                             <Switch
                               checked={wf.cronEnabled}
-                              aria-label={`${wf.name} ${t('workflow.cron.enabled')}`}
+                              disabled={isCronBusy || isDeleting}
+                              aria-label={`${wfDisplayName} ${t('workflow.cron.enabled')}`}
                               data-testid={`wf-cron-toggle-${wf.id}`}
-                              onCheckedChange={(checked) => onToggleCron(wf, checked, wf.cronExpr || '0 * * * *')}
+                              onCheckedChange={(checked) =>
+                                void onToggleCron(wf, checked, wf.cronExpr || '0 * * * *')
+                              }
                             />
                             <span className="text-[11px] text-[var(--rh-text-secondary)]">
                               {wf.cronEnabled ? t('workflow.cron.enabled') : t('workflow.cron.disabled')}
                             </span>
                           </div>
-                          <Input
-                            aria-label={`${wf.name} Cron`}
-                            data-testid={`wf-cron-input-${wf.id}`}
-                            className="mono h-6 w-[108px] px-1.5 text-[10.5px]"
-                            defaultValue={wf.cronExpr || '0 * * * *'}
-                            onBlur={(e) => {
-                              const next = e.target.value.trim();
-                              if (next && next !== wf.cronExpr) {
-                                onToggleCron(wf, wf.cronEnabled, next);
-                              }
-                            }}
+                          <CronExprInput
+                            workflowId={wf.id}
+                            workflowName={wfDisplayName}
+                            value={wf.cronExpr || '0 * * * *'}
+                            placeholder={t('workflow.cron.exprPlaceholder')}
+                            disabled={isCronBusy || isDeleting}
+                            onCommit={(nextExpr) =>
+                              void onToggleCron(wf, wf.cronEnabled, nextExpr)
+                            }
                           />
                         </div>
                       )}
@@ -128,12 +221,16 @@ export function WorkflowHub({
                     <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--rh-border-subtle)] pt-2">
                       <div className="flex items-center gap-1">
                         {lastRun ? (
-                          <Badge variant={lastRun.status === 'passed' ? 'success' : 'warning'} className="mono">
-                            {lastRun.status.toUpperCase()}
+                          <Badge
+                            variant={runStatusBadgeVariant(lastRun.status)}
+                            data-testid={`wf-run-status-${wf.id}`}
+                            data-variant={runStatusBadgeVariant(lastRun.status)}
+                          >
+                            {localizeRunStatus(locale, lastRun.status)}
                           </Badge>
                         ) : (
                           <Badge variant="neutral">
-                            {wf.defaultMode === 'canary' ? 'Canary' : wf.defaultMode}
+                            {localizeExecMode(locale, wf.defaultMode)}
                           </Badge>
                         )}
                       </div>
@@ -142,18 +239,24 @@ export function WorkflowHub({
                           <Button
                             size="xs"
                             variant="outline"
-                            aria-label={`${t('workflow.cron.triggerNow')} ${wf.name}`}
+                            disabled={isCronBusy || isDeleting}
+                            aria-label={`${t('workflow.cron.triggerNow')} ${wfDisplayName}`}
                             data-testid={`wf-cron-run-${wf.id}`}
-                            onClick={() => onTriggerCronNow(wf)}
+                            onClick={() => void onTriggerCronNow(wf)}
                           >
-                            <PlayIcon className="h-3 w-3" />
+                            {isCronBusy ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <PlayIcon className="h-3 w-3" />
+                            )}
                             {t('workflow.cron.triggerNow')}
                           </Button>
                         )}
                         <Button
                           size="xs"
                           variant="outline"
-                          aria-label={`${t('workflow.hub.viewReplay')} ${wf.name}`}
+                          disabled={isDeleting}
+                          aria-label={`${t('workflow.hub.viewReplay')} ${wfDisplayName}`}
                           data-testid={`wf-replay-btn-${wf.id}`}
                           onClick={() => onViewReplay(wf, lastRun)}
                         >
@@ -162,7 +265,8 @@ export function WorkflowHub({
                         <Button
                           size="xs"
                           variant="primary"
-                          aria-label={`${t('workflow.hub.editCanvas')} ${wf.name}`}
+                          disabled={isDeleting}
+                          aria-label={`${t('workflow.hub.editCanvas')} ${wfDisplayName}`}
                           data-testid={`wf-edit-btn-${wf.id}`}
                           onClick={() => onEditWorkflow(wf)}
                         >
@@ -171,11 +275,19 @@ export function WorkflowHub({
                         <Button
                           size="xs"
                           variant="ghost"
-                          aria-label={`${t('workflow.action.deleteFlow')} ${wf.name}`}
+                          disabled={isDeleting}
+                          aria-label={`${t('workflow.action.deleteFlow')} ${wfDisplayName}`}
                           data-testid={`wf-delete-btn-${wf.id}`}
-                          onClick={() => onDeleteWorkflow(wf)}
+                          onClick={() => {
+                            setDeleteError(null);
+                            setPendingDelete(wf);
+                          }}
                         >
-                          <Trash2Icon className="h-3 w-3" />
+                          {isDeleting ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Trash2Icon className="h-3 w-3" />
+                          )}
                         </Button>
                       </div>
                     </div>
@@ -196,9 +308,9 @@ export function WorkflowHub({
         <CardContent>
           <div className="rh-grid-2">
             {templates.map((tpl) => {
-              const title = isZh ? tpl.nameZh : tpl.nameEn;
-              const desc = isZh ? tpl.descZh : tpl.descEn;
-              const badge = isZh ? tpl.badgeZh : tpl.badgeEn;
+              const { title, desc, badge } = localizeTemplateMeta(tpl, locale);
+              const isCloningThis = cloningTemplateId === tpl.id;
+              const isCloningAny = Boolean(cloningTemplateId);
               const variant =
                 tpl.badgeTone === 'success'
                   ? 'success'
@@ -230,11 +342,16 @@ export function WorkflowHub({
                     <Button
                       size="xs"
                       variant="primary"
+                      disabled={isCloningAny}
                       aria-label={`${t('workflow.hub.cloneBtn')} ${title}`}
                       data-testid={`wf-clone-btn-${tpl.id}`}
-                      onClick={() => onCloneTemplate(tpl)}
+                      onClick={() => void onCloneTemplate(tpl)}
                     >
-                      <CopyIcon className="h-3 w-3" />
+                      {isCloningThis ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <CopyIcon className="h-3 w-3" />
+                      )}
                       {t('workflow.hub.cloneBtn')}
                     </Button>
                   </div>
@@ -261,6 +378,49 @@ export function WorkflowHub({
           </div>
         </div>
       </Card>
+
+      {/* Destructive Delete Workflow Confirmation Dialog */}
+      <ConfirmDialog
+        open={Boolean(pendingDelete)}
+        onOpenChange={(open) => {
+          if (!open && !isDeletingPending) {
+            setPendingDelete(null);
+            setDeleteError(null);
+          }
+        }}
+        title={t('workflow.delete.confirmTitle')}
+        description={
+          pendingDelete
+            ? t('workflow.delete.confirmDesc', { name: pendingDeleteName })
+            : undefined
+        }
+        detail={
+          pendingDelete?.cronEnabled ? (
+            <Alert variant="warning" data-testid="wf-delete-cron-warning">
+              {t('workflow.delete.confirmCronWarning', {
+                expr: pendingDelete.cronExpr || '0 * * * *',
+              })}
+            </Alert>
+          ) : undefined
+        }
+        confirmLabel={t('workflow.delete.confirmBtn')}
+        cancelLabel={t('workflow.delete.cancelBtn')}
+        closeLabel={t('workflow.delete.cancelBtn')}
+        confirmVariant="danger"
+        busy={isDeletingPending}
+        error={deleteError}
+        testId="wf-delete-confirm-dialog"
+        onConfirm={async () => {
+          if (!pendingDelete) return;
+          setDeleteError(null);
+          try {
+            await onDeleteWorkflow(pendingDelete);
+            setPendingDelete(null);
+          } catch (e) {
+            setDeleteError(e instanceof Error ? e.message : String(e));
+          }
+        }}
+      />
     </div>
   );
 }

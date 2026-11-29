@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +12,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"strconv"
@@ -19,6 +23,7 @@ import (
 
 	"routehelm/internal/agent"
 	"routehelm/internal/config"
+	"routehelm/internal/netsec"
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
 	"routehelm/internal/updater"
@@ -37,8 +42,108 @@ type rpcResponse struct {
 	Error  *rpcError `json:"error,omitempty"`
 }
 
+type authenticatedHTTPHandler struct {
+	handler http.Handler
+	token   string
+}
+
+func (a *authenticatedHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.handler.ServeHTTP(w, r)
+}
+
+func (a *authenticatedHTTPHandler) BridgeToken() string {
+	return a.token
+}
+
+// BridgeTokenOf extracts the per-instance bearer token from a handler returned by NewHTTPHandler.
+func BridgeTokenOf(h http.Handler) string {
+	if b, ok := h.(interface{ BridgeToken() string }); ok {
+		return b.BridgeToken()
+	}
+	return ""
+}
+
+func generateBridgeToken() string {
+	var raw [32]byte
+	if _, err := io.ReadFull(rand.Reader, raw[:]); err != nil {
+		// crypto/rand should never fail on supported OSes; panic rather than running with a weak/empty auth token.
+		panic("generate headless bridge token: " + err.Error())
+	}
+	return hex.EncodeToString(raw[:])
+}
+
+func constantTimeTokenMatch(got, want string) bool {
+	if got == "" || want == "" || len(got) != len(want) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+}
+
+func checkBridgeAuth(r *http.Request, expectedToken string, allowQuery bool) bool {
+	if auth := strings.TrimSpace(r.Header.Get("Authorization")); auth != "" {
+		if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
+			tok := strings.TrimSpace(auth[7:])
+			if constantTimeTokenMatch(tok, expectedToken) {
+				return true
+			}
+		}
+	}
+	if allowQuery {
+		if tok := strings.TrimSpace(r.URL.Query().Get("token")); tok != "" {
+			if constantTimeTokenMatch(tok, expectedToken) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isAllowedBridgeOrigin(origin, reqHost string) bool {
+	trimmed := strings.TrimSpace(origin)
+	if trimmed == "" {
+		return true
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if scheme == "wails" {
+		return host == "" || host == "wails.localhost" || host == "localhost"
+	}
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	switch host {
+	case "localhost", "127.0.0.1", "::1", "wails.localhost":
+		return true
+	}
+	// Also allow exact same loopback host if served on an explicit local address
+	if reqHost != "" {
+		rh := reqHost
+		if h, _, err := net.SplitHostPort(reqHost); err == nil {
+			rh = h
+		}
+		rh = strings.ToLower(strings.Trim(rh, "[]"))
+		if rh == host && (rh == "127.0.0.1" || rh == "::1" || rh == "localhost") {
+			return true
+		}
+	}
+	return false
+}
+
 func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
+	bridgeToken := generateBridgeToken()
 	mux := http.NewServeMux()
+
+	requireAuth := func(w http.ResponseWriter, r *http.Request, allowQuery bool) bool {
+		if !checkBridgeAuth(r, bridgeToken, allowQuery) {
+			writeRPCError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid bridge bearer token", nil)
+			return false
+		}
+		return true
+	}
 
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -56,6 +161,9 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 	})
 
 	mux.HandleFunc("/api/events", func(w http.ResponseWriter, r *http.Request) {
+		if !requireAuth(w, r, true) {
+			return
+		}
 		flusher, ok := w.(http.Flusher)
 		if !ok {
 			http.Error(w, "streaming unsupported", http.StatusInternalServerError)
@@ -64,7 +172,6 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
-		w.Header().Set("Access-Control-Allow-Origin", "*")
 
 		ch, unsub := deps.SubscribeEvents()
 		defer unsub()
@@ -92,15 +199,11 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 	})
 
 	mux.HandleFunc("/api/rpc/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodOptions {
-			w.Header().Set("Access-Control-Allow-Origin", "*")
-			w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
 		if r.Method != http.MethodPost {
 			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST", nil)
+			return
+		}
+		if !requireAuth(w, r, false) {
 			return
 		}
 		methodName := strings.TrimPrefix(r.URL.Path, "/api/rpc/")
@@ -114,13 +217,24 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 			w.Header().Set("X-RouteHelm-Settings-Rev", strconv.FormatUint(settingsRev, 10))
 		}
 		if rErr != nil {
-			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
+			msg := rErr.Message
+			details := rErr.Details
+			if deps != nil && deps.Vault != nil {
+				msg = deps.Vault.ScrubText(msg)
+				if details != nil {
+					details = deps.Vault.ScrubAny(details)
+				}
+			}
+			writeRPCError(w, code, rErr.Code, msg, details)
 			return
 		}
 		writeJSON(w, http.StatusOK, rpcResponse{Result: res})
 	})
 
 	mux.HandleFunc("/api/ws/ssh/", func(w http.ResponseWriter, r *http.Request) {
+		if !requireAuth(w, r, true) {
+			return
+		}
 		sessionID := strings.TrimPrefix(r.URL.Path, "/api/ws/ssh/")
 		if sessionID == "" {
 			sessionID = r.URL.Query().Get("sessionId")
@@ -131,12 +245,19 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 		}
 		ch, unsub, err := deps.SSH.SubscribeSession(sessionID)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusNotFound)
+			http.Error(w, deps.scrubErr(err).Error(), http.StatusNotFound)
 			return
 		}
 		defer unsub()
 
-		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+			OriginPatterns: []string{
+				"localhost", "localhost:*",
+				"127.0.0.1", "127.0.0.1:*",
+				"[::1]", "[::1]:*",
+				"wails.localhost", "wails.localhost:*",
+			},
+		})
 		if err != nil {
 			return
 		}
@@ -200,15 +321,11 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 	})
 
 	mux.HandleFunc("/api/agent/sessions/rename", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodOptions {
-			w.Header().Set("Access-Control-Allow-Origin", "*")
-			w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
 		if r.Method != http.MethodPost {
 			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST", nil)
+			return
+		}
+		if !requireAuth(w, r, false) {
 			return
 		}
 		var in struct {
@@ -221,7 +338,7 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 		}
 		res, err := deps.AgentSvc.RenameSession(in.SessionID, in.Title)
 		if err != nil {
-			_, code, rErr := wrapRes(nil, err)
+			_, code, rErr := wrapRes(deps, nil, err)
 			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
 			return
 		}
@@ -231,6 +348,9 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 	mux.HandleFunc("/api/sftp/upload", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST", nil)
+			return
+		}
+		if !requireAuth(w, r, false) {
 			return
 		}
 		hostID := strings.TrimSpace(r.URL.Query().Get("hostId"))
@@ -258,7 +378,7 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 			size = hdr.Size
 		}
 		if err := deps.SSH.Upload(r.Context(), hostID, remotePath, reader, size, nil); err != nil {
-			_, code, rErr := wrapRes(nil, deps.scrubErr(err))
+			_, code, rErr := wrapRes(deps, nil, deps.scrubErr(err))
 			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
 			return
 		}
@@ -270,6 +390,9 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET", nil)
 			return
 		}
+		if !requireAuth(w, r, true) {
+			return
+		}
 		hostID := strings.TrimSpace(r.URL.Query().Get("hostId"))
 		remotePath := strings.TrimSpace(r.URL.Query().Get("path"))
 		if hostID == "" || remotePath == "" {
@@ -278,7 +401,7 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 		}
 		data, err := deps.SSH.DownloadBytes(r.Context(), hostID, remotePath)
 		if err != nil {
-			_, code, rErr := wrapRes(nil, deps.scrubErr(err))
+			_, code, rErr := wrapRes(deps, nil, deps.scrubErr(err))
 			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
 			return
 		}
@@ -306,13 +429,14 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 				return
 			}
 			html := string(raw)
-			snippet := `<script>window.__ROUTEHELM_HTTP_API__=window.location.origin;</script>`
+			snippet := fmt.Sprintf(`<meta name="rh-bridge-token" content="%s">`+"\n  "+`<script>window.__ROUTEHELM_HTTP_API__=window.location.origin;</script>`, bridgeToken)
 			if strings.Contains(html, "</head>") {
 				html = strings.Replace(html, "</head>", "  "+snippet+"\n  </head>", 1)
 			} else {
 				html = snippet + html
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(html))
 		}
@@ -334,7 +458,10 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 		})
 	}
 
-	return withCORS(mux)
+	return &authenticatedHTTPHandler{
+		handler: withStrictCORS(mux),
+		token:   bridgeToken,
+	}
 }
 
 func ServeHeadless(ctx context.Context, deps *Deps, assets fs.FS, addr string) error {
@@ -375,11 +502,11 @@ func dispatchRPCWithRev(deps *Deps, name string, raw []byte) (any, int, uint64, 
 	}
 
 	wrap := func(res any, err error) (any, int, uint64, *rpcError) {
-		r, c, re := wrapRes(res, err)
+		r, c, re := wrapRes(deps, res, err)
 		return r, c, 0, re
 	}
 	wrapWithRev := func(res any, rev uint64, err error) (any, int, uint64, *rpcError) {
-		r, c, re := wrapRes(res, err)
+		r, c, re := wrapRes(deps, res, err)
 		return r, c, rev, re
 	}
 
@@ -403,7 +530,9 @@ func dispatchRPCWithRev(deps *Deps, name string, raw []byte) (any, int, uint64, 
 		var in struct {
 			Query string `json:"query"`
 		}
-		_ = json.Unmarshal([]byte(trimmed), &in)
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
 		return deps.Shell.SearchCommandPalette(in.Query), http.StatusOK, 0, nil
 	case "ShellService.CanQuit":
 		return deps.Shell.CanQuit(), http.StatusOK, 0, nil
@@ -480,7 +609,9 @@ func dispatchRPCWithRev(deps *Deps, name string, raw []byte) (any, int, uint64, 
 		var in struct {
 			Tokens map[string]string `json:"tokens"`
 		}
-		_ = json.Unmarshal([]byte(trimmed), &in)
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
 		return deps.Settings.AuditThemeWCAG(in.Tokens), http.StatusOK, 0, nil
 	case "SettingsService.ListConnectors":
 		return deps.Settings.ListConnectors(), http.StatusOK, 0, nil
@@ -519,7 +650,9 @@ func dispatchRPCWithRev(deps *Deps, name string, raw []byte) (any, int, uint64, 
 		var in struct {
 			Locale string `json:"locale"`
 		}
-		_ = json.Unmarshal([]byte(trimmed), &in)
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
 		return deps.I18nSvc.GetCatalog(in.Locale), http.StatusOK, 0, nil
 	case "I18nService.ReloadExternalLocales":
 		res, err := deps.I18nSvc.ReloadExternalLocales()
@@ -550,13 +683,18 @@ func dispatchRPCWithRev(deps *Deps, name string, raw []byte) (any, int, uint64, 
 }
 
 func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
+	wrapRes := func(res any, err error) (any, int, *rpcError) {
+		return wrapRes(deps, res, err)
+	}
 	switch name {
 	// VaultService
 	case "VaultService.ListCredentials":
 		var in struct {
 			KindFilter string `json:"kindFilter"`
 		}
-		_ = json.Unmarshal([]byte(trimmed), &in)
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
 		res, err := deps.VaultSvc.ListCredentials(in.KindFilter)
 		return wrapRes(res, err)
 	case "VaultService.StoreCredential":
@@ -636,7 +774,9 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 			Query    string `json:"query"`
 			Limit    int    `json:"limit"`
 		}
-		_ = json.Unmarshal([]byte(trimmed), &in)
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
 		return deps.LogSvc.ListLogs(in.Category, in.Query, in.Limit), http.StatusOK, nil
 	case "LogService.ClearLogs":
 		err := deps.LogSvc.ClearLogs()
@@ -661,14 +801,18 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		var in struct {
 			ID string `json:"id"`
 		}
-		_ = json.Unmarshal([]byte(trimmed), &in)
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
 		res, err := deps.HostSvc.GetHost(in.ID)
 		return wrapRes(res, err)
 	case "HostService.ParseMerchantEmail":
 		var in struct {
 			Raw string `json:"raw"`
 		}
-		_ = json.Unmarshal([]byte(trimmed), &in)
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
 		return deps.HostSvc.ParseMerchantEmail(in.Raw), http.StatusOK, nil
 	case "HostService.AddHost":
 		var in AddHostInput
@@ -701,16 +845,15 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
 		}
 		res, err := deps.HostSvc.ProbeHost(in.ID)
-		if err != nil && res.HostID != "" && res.Stale {
-			return res, http.StatusOK, nil
-		}
 		return wrapRes(res, err)
 	case "HostService.ListHostLogs":
 		var in struct {
 			HostID string `json:"hostId"`
 			Limit  int    `json:"limit"`
 		}
-		_ = json.Unmarshal([]byte(trimmed), &in)
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
 		res, err := deps.HostSvc.ListHostLogs(in.HostID, in.Limit)
 		return wrapRes(res, err)
 	case "HostService.ListHostWorkflowRuns":
@@ -718,7 +861,9 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 			HostID string `json:"hostId"`
 			Limit  int    `json:"limit"`
 		}
-		_ = json.Unmarshal([]byte(trimmed), &in)
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
 		res, err := deps.HostSvc.ListHostWorkflowRuns(in.HostID, in.Limit)
 		return wrapRes(res, err)
 
@@ -771,7 +916,9 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 			HostID  string `json:"hostId"`
 			Excerpt string `json:"excerpt"`
 		}
-		_ = json.Unmarshal([]byte(trimmed), &in)
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
 		return deps.SSHSvc.PrepareAgentDiagnostic(in.HostID, in.Excerpt), http.StatusOK, nil
 
 	// SFTPService
@@ -882,7 +1029,9 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 			Query      string `json:"query"`
 			ProviderID string `json:"providerId"`
 		}
-		_ = json.Unmarshal([]byte(trimmed), &in)
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
 		return deps.AgentSvc.SearchModels(in.Query, in.ProviderID), http.StatusOK, nil
 	case "AgentService.ListCapabilities":
 		return deps.AgentSvc.ListCapabilities(), http.StatusOK, nil
@@ -890,7 +1039,9 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		return deps.AgentSvc.ListSkills(), http.StatusOK, nil
 	case "AgentService.ListSessions":
 		var in agent.SessionFilter
-		_ = json.Unmarshal([]byte(trimmed), &in)
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
 		res, err := deps.AgentSvc.ListSessions(in)
 		return wrapRes(res, err)
 	case "AgentService.CreateSession":
@@ -1172,7 +1323,9 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 			WorkflowID string `json:"workflowId"`
 			Limit      int    `json:"limit"`
 		}
-		_ = json.Unmarshal([]byte(trimmed), &in)
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
 		res, err := deps.WorkflowSvc.ListRuns(in.WorkflowID, in.Limit)
 		return wrapRes(res, err)
 	case "WorkflowService.GetRunDetail":
@@ -1214,7 +1367,9 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		var in struct {
 			Version string `json:"version"`
 		}
-		_ = json.Unmarshal([]byte(trimmed), &in)
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
 		res, err := deps.UpdaterSvc.SkipVersion(in.Version)
 		return wrapRes(res, err)
 	case "UpdaterService.SetInstallOnQuit":
@@ -1232,8 +1387,14 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		var in struct {
 			Choice string `json:"choice"`
 		}
-		_ = json.Unmarshal([]byte(trimmed), &in)
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
 		res, err := deps.UpdaterSvc.PrepareInstall(in.Choice)
+		var gbe *GuardBlockedError
+		if errors.As(err, &gbe) {
+			return res, http.StatusConflict, &rpcError{Code: "guard_blocked", Message: gbe.Message, Details: gbe.Details}
+		}
 		if errors.Is(err, updater.ErrGuardBlocked) {
 			return res, http.StatusConflict, &rpcError{Code: "guard_blocked", Message: err.Error(), Details: res}
 		}
@@ -1250,7 +1411,9 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		var in struct {
 			Reason string `json:"reason"`
 		}
-		_ = json.Unmarshal([]byte(trimmed), &in)
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
 		res, err := deps.UpdaterSvc.CreateSnapshot(in.Reason)
 		if err != nil {
 			if _, code, rpcErr := wrapRes(res, err); code < http.StatusInternalServerError {
@@ -1266,7 +1429,9 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		var in struct {
 			SnapshotID string `json:"snapshotId"`
 		}
-		_ = json.Unmarshal([]byte(trimmed), &in)
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
 		res, err := deps.UpdaterSvc.RollbackSnapshot(in.SnapshotID)
 		if err != nil {
 			if _, code, rpcErr := wrapRes(res, err); code < http.StatusInternalServerError {
@@ -1281,13 +1446,26 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 	}
 }
 
-func wrapRes(res any, err error) (any, int, *rpcError) {
+func wrapRes(deps *Deps, res any, err error) (any, int, *rpcError) {
 	if err == nil {
 		return res, http.StatusOK, nil
 	}
+	scrub := func(s string) string {
+		if deps != nil && deps.Vault != nil {
+			return deps.Vault.ScrubText(s)
+		}
+		return s
+	}
 	var ve *config.ValidationError
 	if errors.As(err, &ve) {
-		return nil, http.StatusBadRequest, &rpcError{Code: ve.Code, Message: ve.Error(), Details: ve}
+		status := http.StatusBadRequest
+		if ve.Code == "ssrf_blocked" {
+			status = http.StatusForbidden
+		}
+		return nil, status, &rpcError{Code: ve.Code, Message: scrub(ve.Error()), Details: ve}
+	}
+	if errors.Is(err, store.ErrHITLAlreadyClaimed) || errors.Is(err, store.ErrSecretPromptAlreadyClaimed) {
+		return nil, http.StatusConflict, &rpcError{Code: "already_claimed", Message: scrub(err.Error())}
 	}
 	if errors.Is(err, ErrInvalidHost) || errors.Is(err, ErrInvalidInput) || errors.Is(err, ssh.ErrInvalidPath) || errors.Is(err, ssh.ErrInvalidInput) || errors.Is(err, agent.ErrInvalidInput) || errors.Is(err, agent.ErrInvalidProvider) ||
 		errors.Is(err, vault.ErrInvalidRef) || errors.Is(err, vault.ErrInvalidSecret) || errors.Is(err, vault.ErrInvalidBackup) ||
@@ -1296,44 +1474,46 @@ func wrapRes(res any, err error) (any, int, *rpcError) {
 		errors.Is(err, updater.ErrInvalidManifest) || errors.Is(err, updater.ErrMissingSignature) ||
 		errors.Is(err, updater.ErrDigestMismatch) || errors.Is(err, updater.ErrSignatureInvalid) ||
 		errors.Is(err, updater.ErrInvalidProxyConfig) || errors.Is(err, updater.ErrNoStagedUpdate) {
-		return nil, http.StatusBadRequest, &rpcError{Code: "invalid_request", Message: err.Error()}
+		return nil, http.StatusBadRequest, &rpcError{Code: "invalid_request", Message: scrub(err.Error())}
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-		return nil, http.StatusRequestTimeout, &rpcError{Code: "request_timeout", Message: err.Error()}
+		return nil, http.StatusRequestTimeout, &rpcError{Code: "request_timeout", Message: scrub(err.Error())}
 	}
 	if errors.Is(err, updater.ErrGuardBlocked) || errors.Is(err, updater.ErrDownloadCanceled) {
-		return nil, http.StatusConflict, &rpcError{Code: "updater_conflict", Message: err.Error()}
+		return nil, http.StatusConflict, &rpcError{Code: "updater_conflict", Message: scrub(err.Error())}
 	}
 	if errors.Is(err, ErrDuplicateHost) {
-		return nil, http.StatusConflict, &rpcError{Code: "duplicate_host", Message: err.Error()}
+		return nil, http.StatusConflict, &rpcError{Code: "duplicate_host", Message: scrub(err.Error())}
 	}
 	if errors.Is(err, ssh.ErrConnectionLost) {
-		return nil, http.StatusConflict, &rpcError{Code: "ssh_connection_lost", Message: err.Error()}
+		return nil, http.StatusConflict, &rpcError{Code: "ssh_connection_lost", Message: scrub(err.Error())}
 	}
 	if errors.Is(err, ssh.ErrAuthFailed) {
-		return nil, http.StatusUnauthorized, &rpcError{Code: "ssh_auth_failed", Message: err.Error()}
+		return nil, http.StatusUnauthorized, &rpcError{Code: "ssh_auth_failed", Message: scrub(err.Error())}
 	}
 	if errors.Is(err, ssh.ErrHostKeyMismatch) {
-		return nil, http.StatusForbidden, &rpcError{Code: "host_key_mismatch", Message: err.Error()}
+		return nil, http.StatusForbidden, &rpcError{Code: "host_key_mismatch", Message: scrub(err.Error())}
 	}
 	if errors.Is(err, os.ErrPermission) || errors.Is(err, agent.ErrCapabilityDisabled) || errors.Is(err, agent.ErrManualOnlySetting) ||
-		errors.Is(err, agent.ErrSSRFBlocked) || errors.Is(err, agent.ErrCrossScopeVaultForbidden) || errors.Is(err, agent.ErrHostNotAllowed) || errors.Is(err, agent.ErrConnectorDisabled) ||
+		errors.Is(err, agent.ErrSSRFBlocked) || errors.Is(err, netsec.ErrSSRFBlocked) ||
+		errors.Is(err, agent.ErrCrossScopeVaultForbidden) || errors.Is(err, vault.ErrEphemeralScopeForbidden) ||
+		errors.Is(err, agent.ErrHostNotAllowed) || errors.Is(err, agent.ErrConnectorDisabled) ||
 		errors.Is(err, workflow.ErrOfficialImmutable) {
-		return nil, http.StatusForbidden, &rpcError{Code: "permission_denied", Message: err.Error()}
+		return nil, http.StatusForbidden, &rpcError{Code: "permission_denied", Message: scrub(err.Error())}
 	}
 	if errors.Is(err, config.ErrInvalidToken) {
-		return nil, http.StatusBadRequest, &rpcError{Code: "invalid_token", Message: err.Error()}
+		return nil, http.StatusBadRequest, &rpcError{Code: "invalid_token", Message: scrub(err.Error())}
 	}
 	if errors.Is(err, config.ErrNothingUndo) {
-		return nil, http.StatusBadRequest, &rpcError{Code: "nothing_to_undo", Message: err.Error()}
+		return nil, http.StatusBadRequest, &rpcError{Code: "nothing_to_undo", Message: scrub(err.Error())}
 	}
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, vault.ErrCredentialNotFound) || errors.Is(err, config.ErrConnectorNotFound) || errors.Is(err, store.ErrHostNotFound) || errors.Is(err, store.ErrSessionNotFound) || errors.Is(err, store.ErrMessageNotFound) || errors.Is(err, store.ErrSecretPromptNotFound) || errors.Is(err, ssh.ErrSessionNotFound) ||
 		errors.Is(err, agent.ErrSessionNotFound) || errors.Is(err, agent.ErrApprovalNotFound) || errors.Is(err, agent.ErrSecretPromptNotFound) || errors.Is(err, agent.ErrRunNotFound) ||
 		errors.Is(err, workflow.ErrWorkflowNotFound) || errors.Is(err, store.ErrWorkflowNotFound) || errors.Is(err, store.ErrWorkflowRunNotFound) ||
 		errors.Is(err, updater.ErrSnapshotNotFound) {
-		return nil, http.StatusNotFound, &rpcError{Code: "not_found", Message: err.Error()}
+		return nil, http.StatusNotFound, &rpcError{Code: "not_found", Message: scrub(err.Error())}
 	}
-	return nil, http.StatusInternalServerError, &rpcError{Code: "internal_error", Message: err.Error()}
+	return nil, http.StatusInternalServerError, &rpcError{Code: "internal_error", Message: scrub(err.Error())}
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -1352,11 +1532,23 @@ func writeRPCError(w http.ResponseWriter, status int, code, message string, deta
 	})
 }
 
-func withCORS(next http.Handler) http.Handler {
+func withStrictCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin != "" {
+			if !isAllowedBridgeOrigin(origin, r.Host) {
+				writeRPCError(w, http.StatusForbidden, "forbidden_origin", "origin not allowed", nil)
+				return
+			}
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		next.ServeHTTP(w, r)
 	})
 }

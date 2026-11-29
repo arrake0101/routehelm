@@ -2,12 +2,15 @@ package agent
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 )
+
+const MaxSkillFileBytes = 64 * 1024 // 64 KiB cap per SKILL.md to prevent OOM & prompt bloat
 
 var reSkillSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,48}$`)
 
@@ -69,6 +72,9 @@ func SaveUserSkill(homeDir, slug, title, description, content string) (string, e
 		return "", fmt.Errorf("%w: skill content cannot be empty", ErrInvalidInput)
 	}
 	rendered := FormatSkillMarkdown(cleanSlug, title, description, cleanContent)
+	if len(rendered)+1 > MaxSkillFileBytes {
+		return "", fmt.Errorf("%w: skill content exceeds max size (%d bytes)", ErrInvalidInput, MaxSkillFileBytes)
+	}
 
 	absBase, err := filepath.Abs(filepath.Join(cleanHome, "skills"))
 	if err != nil {
@@ -87,10 +93,26 @@ func SaveUserSkill(homeDir, slug, title, description, content string) (string, e
 		return "", fmt.Errorf("create skill dir: %w", err)
 	}
 	target := filepath.Join(absSkillDir, "SKILL.md")
-	tmp := target + ".tmp"
-	if err := os.WriteFile(tmp, []byte(rendered+"\n"), 0o600); err != nil {
+	tmpFile, err := os.CreateTemp(absSkillDir, "SKILL.*.tmp")
+	if err != nil {
+		return "", fmt.Errorf("create skill temp: %w", err)
+	}
+	tmp := tmpFile.Name()
+	if _, err := tmpFile.WriteString(rendered + "\n"); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmp)
 		return "", fmt.Errorf("write skill temp: %w", err)
 	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmp)
+		return "", fmt.Errorf("sync skill temp: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return "", fmt.Errorf("close skill temp: %w", err)
+	}
+	_ = os.Chmod(tmp, 0o600)
 	if err := os.Rename(tmp, target); err != nil {
 		_ = os.Remove(tmp)
 		return "", fmt.Errorf("commit skill file: %w", err)
@@ -136,8 +158,13 @@ func loadSkillsFromDir(skillsDir, source string) []SkillSOP {
 			continue
 		}
 		mdPath := filepath.Join(skillsDir, ent.Name(), "SKILL.md")
-		raw, err := os.ReadFile(mdPath)
+		f, err := os.Open(mdPath)
 		if err != nil {
+			continue
+		}
+		raw, err := io.ReadAll(io.LimitReader(f, MaxSkillFileBytes))
+		_ = f.Close()
+		if err != nil || len(raw) == 0 {
 			continue
 		}
 		name, desc, body := parseSkillMarkdown(ent.Name(), string(raw))
@@ -182,7 +209,9 @@ func parseSkillMarkdown(fallbackID, raw string) (name, desc, body string) {
 			for _, line := range strings.Split(fm, "\n") {
 				line = strings.TrimSpace(line)
 				if strings.HasPrefix(line, "name:") {
-					name = strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "name:")), `"'`)
+					if parsed := strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "name:")), `"'`); parsed != "" {
+						name = parsed
+					}
 				} else if strings.HasPrefix(line, "description:") {
 					desc = strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "description:")), `"'`)
 				}

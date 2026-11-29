@@ -243,15 +243,22 @@ func (m *Manager) SaveTextFile(ctx context.Context, hostID, remotePath, content 
 		createdNewBak bool
 	)
 	if createBackup {
+		const maxBackupBytes int64 = 16 << 20 // 16 MiB cap on text backup copy
 		if origInfo, statErr := sc.Stat(clean); statErr == nil && !origInfo.IsDir() {
+			if origInfo.Size() > maxBackupBytes {
+				return SaveFileResult{}, fmt.Errorf("%w: remote file %s (%d bytes) exceeds backup limit (%d bytes)", ErrInvalidInput, clean, origInfo.Size(), maxBackupBytes)
+			}
 			origFile, err := sc.Open(clean)
 			if err != nil {
 				return SaveFileResult{}, m.wrapSFTPError(hostID, client, "sftp read before backup", clean, err)
 			}
-			origBytes, rerr := io.ReadAll(origFile)
+			origBytes, rerr := io.ReadAll(io.LimitReader(origFile, maxBackupBytes+1))
 			_ = origFile.Close()
 			if rerr != nil {
 				return SaveFileResult{}, m.wrapSFTPError(hostID, client, "sftp read before backup", clean, rerr)
+			}
+			if int64(len(origBytes)) > maxBackupBytes {
+				return SaveFileResult{}, fmt.Errorf("%w: remote file %s exceeds backup limit (%d bytes)", ErrInvalidInput, clean, maxBackupBytes)
 			}
 
 			backupPath = clean + ".bak"
@@ -329,6 +336,7 @@ func (m *Manager) Upload(ctx context.Context, hostID, remotePath string, r io.Re
 
 	buf := make([]byte, 32*1024)
 	var written int64
+	var lastEmit time.Time
 	for {
 		if err := ctx.Err(); err != nil {
 			_ = dst.Close()
@@ -345,13 +353,16 @@ func (m *Manager) Upload(ctx context.Context, hostID, remotePath string, r io.Re
 			if onProgress != nil {
 				onProgress(written, total)
 			}
-			m.emit("sftp:progress", SFTPProgress{
-				HostID:     hostID,
-				Direction:  "upload",
-				RemotePath: clean,
-				Done:       written,
-				Total:      total,
-			})
+			if lastEmit.IsZero() || time.Since(lastEmit) >= 100*time.Millisecond {
+				lastEmit = time.Now()
+				m.emit("sftp:progress", SFTPProgress{
+					HostID:     hostID,
+					Direction:  "upload",
+					RemotePath: clean,
+					Done:       written,
+					Total:      total,
+				})
+			}
 		}
 		if rerr == io.EOF {
 			break
@@ -430,6 +441,7 @@ func (m *Manager) DownloadToFile(ctx context.Context, hostID, remotePath, localD
 
 	buf := make([]byte, 32*1024)
 	var copied int64
+	var lastEmit time.Time
 	for {
 		if err := ctx.Err(); err != nil {
 			return m.wrapSFTPError(hostID, client, "sftp download", clean, err)
@@ -444,13 +456,16 @@ func (m *Manager) DownloadToFile(ctx context.Context, hostID, remotePath, localD
 			if onProgress != nil {
 				onProgress(copied, total)
 			}
-			m.emit("sftp:progress", SFTPProgress{
-				HostID:     hostID,
-				Direction:  "download",
-				RemotePath: clean,
-				Done:       copied,
-				Total:      total,
-			})
+			if lastEmit.IsZero() || time.Since(lastEmit) >= 100*time.Millisecond {
+				lastEmit = time.Now()
+				m.emit("sftp:progress", SFTPProgress{
+					HostID:     hostID,
+					Direction:  "download",
+					RemotePath: clean,
+					Done:       copied,
+					Total:      total,
+				})
+			}
 		}
 		if rerr == io.EOF {
 			break
@@ -504,14 +519,22 @@ func (m *Manager) DownloadBytes(ctx context.Context, hostID, remotePath string) 
 		return nil, fmt.Errorf("%w: %s is a directory", ErrInvalidPath, clean)
 	}
 
+	const maxDownloadBytes int64 = 128 << 20 // 128 MiB cap on in-memory SFTP downloads
+	if info.Size() > maxDownloadBytes {
+		return nil, fmt.Errorf("%w: remote file %s (%d bytes) exceeds download limit (%d bytes)", ErrInvalidInput, clean, info.Size(), maxDownloadBytes)
+	}
+
 	src, err := sc.Open(clean)
 	if err != nil {
 		return nil, m.wrapSFTPError(hostID, client, "sftp download open", clean, err)
 	}
 	defer src.Close()
-	data, err := io.ReadAll(src)
+	data, err := io.ReadAll(io.LimitReader(src, maxDownloadBytes+1))
 	if err != nil {
 		return nil, m.wrapSFTPError(hostID, client, "sftp read", clean, err)
+	}
+	if int64(len(data)) > maxDownloadBytes {
+		return nil, fmt.Errorf("%w: remote file %s exceeds download limit (%d bytes)", ErrInvalidInput, clean, maxDownloadBytes)
 	}
 	if int64(len(data)) < info.Size() {
 		m.evictStaleClient(hostID, client, "sftp incomplete download")

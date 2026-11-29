@@ -627,9 +627,21 @@ describe('Wave 4 Workflow Hub, Canvas, 27 Blocks, Inspector, Replay & Cross-Feat
       chosenTarget,
     );
 
-    // Delete activeWorkflow wfA from Hub -> falls back cleanly to wfB
+    // Delete activeWorkflow wfA from Hub -> opens ConfirmDialog; Cancel keeps wfA; Confirm deletes & falls back cleanly to wfB
     fireEvent.click(screen.getByTestId('wf-tab-hub'));
     fireEvent.click(await screen.findByTestId(`wf-delete-btn-${wfA.id}`));
+    expect(await screen.findByTestId('wf-delete-confirm-dialog')).toBeInTheDocument();
+    expect(deleteSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('wf-delete-confirm-dialog-cancel'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('wf-delete-confirm-dialog')).not.toBeInTheDocument();
+    });
+    expect(deleteSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId(`wf-delete-btn-${wfA.id}`));
+    expect(await screen.findByTestId('wf-delete-confirm-dialog')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('wf-delete-confirm-dialog-confirm'));
     await waitFor(() => {
       expect(deleteSpy).toHaveBeenCalledWith(wfA.id);
       expect(screen.queryByTestId(`wf-delete-btn-${wfA.id}`)).not.toBeInTheDocument();

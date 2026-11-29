@@ -8,6 +8,7 @@ import {
   MousePointer2Icon,
   PlusIcon,
   RotateCcwIcon,
+  Trash2Icon,
 } from 'lucide-react';
 import type * as React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -49,6 +50,13 @@ import {
   type PositionedNode,
   type ViewportTransform,
 } from './canvasLayout';
+import {
+  localizeExecMode,
+  localizeNodeSummary,
+  localizeNodeTitle,
+  localizeRunStatus,
+  runStatusBadgeVariant,
+} from './workflowLocalization';
 
 export interface WorkflowCanvasHandle {
   getVisibleInsertPosition: () => Point2D;
@@ -65,6 +73,7 @@ export interface WorkflowCanvasProps {
   selectedNodeId: string;
   selectedRun: RunDetail | null;
   validationIssues: ValidationIssue[];
+  retryingHostKey?: string | null;
   onSelectNode: (nodeId: string) => void;
   onToggleTargetHost: (hostId: string) => void;
   onDropBlock: (
@@ -74,6 +83,7 @@ export interface WorkflowCanvasProps {
   ) => void;
   onCommitNodePositions?: (positions: Record<string, Point2D>) => void;
   onAddEdge?: (fromNodeId: string, fromPort: string, toNodeId: string) => void;
+  onRemoveEdge?: (edgeId: string) => void;
   onRetryRunHost: (runId: string, hostId: string) => void;
   onOpenAgentRescue: (run: RunDetail, nodeId: string) => void;
   onTogglePalette?: () => void;
@@ -121,13 +131,61 @@ type ActiveInteraction =
       startY: number;
     };
 
-function isEditableEventTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  const tag = target.tagName;
+const EDITABLE_OR_ASIDE_SELECTOR = [
+  'input',
+  'textarea',
+  'select',
+  '[contenteditable="true"]',
+  '[role="textbox"]',
+  '[role="dialog"]',
+  '[role="alertdialog"]',
+  'aside',
+  '[data-testid="agent-drawer"]',
+].join(', ');
+
+const SPACE_INTERACTIVE_SELECTOR = [
+  'button',
+  'a',
+  'summary',
+  '[role="button"]',
+  '[role="switch"]',
+  '[role="combobox"]',
+  '[role="tab"]',
+  '[role="checkbox"]',
+  '[role="menuitem"]',
+  '[role="menuitemcheckbox"]',
+  '[role="menuitemradio"]',
+  '[role="option"]',
+  '[role="radio"]',
+  '[role="listbox"]',
+  '[role="menu"]',
+].join(', ');
+
+function resolveKeyboardElement(target: EventTarget | null): HTMLElement | null {
+  if (target instanceof HTMLElement && target !== document.body && target !== document.documentElement) {
+    return target;
+  }
+  const active = typeof document !== 'undefined' ? document.activeElement : null;
+  if (active instanceof HTMLElement && active !== document.body && active !== document.documentElement) {
+    return active;
+  }
+  return target instanceof HTMLElement ? target : null;
+}
+
+function isEditableOrAsideTarget(target: EventTarget | null): boolean {
+  const el = resolveKeyboardElement(target);
+  if (!el) return false;
+  if (el.isContentEditable) return true;
+  const tag = el.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (target.closest('[contenteditable="true"], [role="textbox"], [role="dialog"]')) return true;
-  return false;
+  return Boolean(el.closest(EDITABLE_OR_ASIDE_SELECTOR));
+}
+
+function isSpaceReservedTarget(target: EventTarget | null): boolean {
+  if (isEditableOrAsideTarget(target)) return true;
+  const el = resolveKeyboardElement(target);
+  if (!el) return false;
+  return Boolean(el.closest(SPACE_INTERACTIVE_SELECTOR));
 }
 
 export function WorkflowCanvas({
@@ -140,25 +198,21 @@ export function WorkflowCanvas({
   selectedNodeId,
   selectedRun,
   validationIssues,
+  retryingHostKey,
   onSelectNode,
   onToggleTargetHost,
   onDropBlock,
   onCommitNodePositions,
   onAddEdge,
+  onRemoveEdge,
   onRetryRunHost,
   onOpenAgentRescue,
   onTogglePalette,
   canvasHandleRef,
 }: WorkflowCanvasProps): React.ReactElement {
   const t = useCallback((k: string) => translate(locale, k), [locale]);
-  const isZh = locale.toLowerCase().startsWith('zh');
-  const tl = useCallback(
-    (key: string, zhFallback: string, enFallback: string): string => {
-      const val = translate(locale, key);
-      if (val !== key) return val;
-      return isZh ? zhFallback : enFallback;
-    },
-    [locale, isZh],
+  const isTemplateDerived = Boolean(
+    workflow.templateId || workflow.isOfficial || selectedRun?.definitionSnapshot?.templateId,
   );
 
   const blockByType = useMemo(() => new Map(blocks.map((b) => [b.type, b])), [blocks]);
@@ -171,6 +225,7 @@ export function WorkflowCanvas({
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
   const [dragOverrides, setDragOverrides] = useState<Map<string, Point2D>>(() => new Map());
   const [connecting, setConnecting] = useState<ConnectingState | null>(null);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({
     width: 0,
     height: 0,
@@ -185,14 +240,49 @@ export function WorkflowCanvas({
   spacePressedRef.current = spacePressed;
   const dragOverridesRef = useRef(dragOverrides);
   dragOverridesRef.current = dragOverrides;
+  const selectedEdgeIdRef = useRef(selectedEdgeId);
+  selectedEdgeIdRef.current = selectedEdgeId;
   const interactionRef = useRef<ActiveInteraction | null>(null);
   const suppressNextClickRef = useRef(false);
+  const suppressClickTimerRef = useRef<number | null>(null);
   const onCommitNodePositionsRef = useRef(onCommitNodePositions);
   onCommitNodePositionsRef.current = onCommitNodePositions;
   const onAddEdgeRef = useRef(onAddEdge);
   onAddEdgeRef.current = onAddEdge;
+  const onRemoveEdgeRef = useRef(onRemoveEdge);
+  onRemoveEdgeRef.current = onRemoveEdge;
 
-  // Reset transient drag/pan state when switching to a different workflow
+  const armSuppressNextClick = useCallback(() => {
+    suppressNextClickRef.current = true;
+    if (suppressClickTimerRef.current !== null) {
+      window.clearTimeout(suppressClickTimerRef.current);
+    }
+    suppressClickTimerRef.current = window.setTimeout(() => {
+      suppressNextClickRef.current = false;
+      suppressClickTimerRef.current = null;
+    }, 0);
+  }, []);
+
+  const consumeSuppressedClick = useCallback((): boolean => {
+    if (!suppressNextClickRef.current) return false;
+    suppressNextClickRef.current = false;
+    if (suppressClickTimerRef.current !== null) {
+      window.clearTimeout(suppressClickTimerRef.current);
+      suppressClickTimerRef.current = null;
+    }
+    return true;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (suppressClickTimerRef.current !== null) {
+        window.clearTimeout(suppressClickTimerRef.current);
+        suppressClickTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Reset transient drag/pan/selection state when switching to a different workflow
   const prevWorkflowIdRef = useRef(workflow.id);
   useEffect(() => {
     if (prevWorkflowIdRef.current !== workflow.id) {
@@ -201,10 +291,18 @@ export function WorkflowCanvas({
       setDragOverrides(new Map());
       setDraggingNodeId(null);
       setConnecting(null);
+      setSelectedEdgeId(null);
       setIsPanning(false);
       interactionRef.current = null;
     }
   }, [workflow.id]);
+
+  // Clear selectedEdgeId if that edge was deleted externally (e.g. from NodeInspector)
+  useEffect(() => {
+    if (selectedEdgeId && !(workflow.edges ?? []).some((e) => e.id === selectedEdgeId)) {
+      setSelectedEdgeId(null);
+    }
+  }, [workflow.edges, selectedEdgeId]);
 
   // Observe viewport dimensions for responsive HUD & Fit-to-View math
   useEffect(() => {
@@ -275,7 +373,7 @@ export function WorkflowCanvas({
     };
   }, [canvasHandleRef, getVisibleInsertPosition, getMaterializedPositions]);
 
-  // Global keyboard shortcuts: Space hold-to-pan, V (Select), H (Pan), Escape (cancel connect)
+  // Global keyboard shortcuts: Space hold-to-pan, V (Select), H (Pan), Delete/Backspace (delete edge), Escape
   useEffect(() => {
     if (subView !== 'canvas') {
       spacePressedRef.current = false;
@@ -291,9 +389,8 @@ export function WorkflowCanvas({
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (isEditableEventTarget(e.target)) return;
-
       if ((e.code === 'Space' || e.key === ' ') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (isSpaceReservedTarget(e.target)) return;
         e.preventDefault();
         if (!spacePressedRef.current) {
           spacePressedRef.current = true;
@@ -302,7 +399,16 @@ export function WorkflowCanvas({
         return;
       }
 
+      if (isEditableOrAsideTarget(e.target)) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedEdgeIdRef.current) {
+        e.preventDefault();
+        const edgeId = selectedEdgeIdRef.current;
+        setSelectedEdgeId(null);
+        onRemoveEdgeRef.current?.(edgeId);
+        return;
+      }
 
       const lower = e.key.toLowerCase();
       if (lower === 'v') {
@@ -314,6 +420,7 @@ export function WorkflowCanvas({
           interactionRef.current = null;
         }
         setConnecting(null);
+        setSelectedEdgeId(null);
       }
     };
 
@@ -462,10 +569,7 @@ export function WorkflowCanvas({
       if (act.kind === 'pan') {
         setIsPanning(false);
         if (act.moved) {
-          suppressNextClickRef.current = true;
-          queueMicrotask(() => {
-            suppressNextClickRef.current = false;
-          });
+          armSuppressNextClick();
         }
         return;
       }
@@ -473,10 +577,7 @@ export function WorkflowCanvas({
       if (act.kind === 'node-drag') {
         setDraggingNodeId(null);
         if (act.moved) {
-          suppressNextClickRef.current = true;
-          queueMicrotask(() => {
-            suppressNextClickRef.current = false;
-          });
+          armSuppressNextClick();
           const commitFn = onCommitNodePositionsRef.current;
           if (commitFn) {
             const finalPos = dragOverridesRef.current.get(act.nodeId);
@@ -530,7 +631,7 @@ export function WorkflowCanvas({
       window.removeEventListener('pointerup', finishInteraction);
       window.removeEventListener('pointercancel', handlePointerCancel);
     };
-  }, [subView]);
+  }, [subView, armSuppressNextClick]);
 
   const startPan = useCallback((e: React.PointerEvent) => {
     e.preventDefault();
@@ -551,6 +652,10 @@ export function WorkflowCanvas({
     (e: React.PointerEvent<HTMLDivElement>) => {
       // Middle mouse OR left mouse on empty canvas (in either Select or Pan mode) always pans smoothly
       if (e.button === 1 || e.button === 0) {
+        viewportElRef.current?.focus({ preventScroll: true });
+        if (e.button === 0 && !spacePressedRef.current && toolModeRef.current !== 'pan') {
+          setSelectedEdgeId(null);
+        }
         startPan(e);
       }
     },
@@ -571,6 +676,7 @@ export function WorkflowCanvas({
 
       if (e.button !== 0) return;
       e.stopPropagation();
+      setSelectedEdgeId(null);
       onSelectNode(pos.node.id);
       interactionRef.current = {
         kind: 'node-drag',
@@ -599,6 +705,7 @@ export function WorkflowCanvas({
       if (e.button !== 0) return;
       e.stopPropagation();
       e.preventDefault();
+      setSelectedEdgeId(null);
       const startPt = getOutputPortWorldPoint(pos, port);
       interactionRef.current = {
         kind: 'connect',
@@ -750,6 +857,8 @@ export function WorkflowCanvas({
   const renderNodeCard = (pos: PositionedNode) => {
     const { node } = pos;
     const meta = blockByType.get(node.blockType);
+    const displayTitle = localizeNodeTitle(node, locale, meta ?? null, isTemplateDerived);
+    const displaySummary = localizeNodeSummary(node, locale, meta ?? null, isTemplateDerived);
     const isSelected = selectedNodeId === node.id;
     const isDragging = draggingNodeId === node.id;
     const isConnectTarget = connecting?.targetNodeId === node.id;
@@ -840,7 +949,7 @@ export function WorkflowCanvas({
         <span
           className="wf-port is-out"
           data-testid={`wf-port-out-${node.id}-pass`}
-          title={tl('workflow.canvas.connectPort', '拖拽连接到目标节点', 'Drag to connect to a target node')}
+          title={t('workflow.canvas.connectPort')}
           style={{
             borderColor: accent,
             pointerEvents: isPanActive ? 'none' : 'auto',
@@ -853,7 +962,7 @@ export function WorkflowCanvas({
           <span
             className="wf-port is-out-bottom"
             data-testid={`wf-port-out-${node.id}-${bottomPortKind}`}
-            title={tl('workflow.canvas.connectPort', '拖拽连接到目标节点', 'Drag to connect to a target node')}
+            title={t('workflow.canvas.connectPort')}
             style={{
               borderColor:
                 bottomPortKind === 'error' ? 'var(--rh-node-agent)' : 'var(--rh-node-gate)',
@@ -870,27 +979,25 @@ export function WorkflowCanvas({
             type="button"
             className="w-full text-left"
             style={{ cursor: nodeCursor }}
-            aria-label={`Select node ${node.title} (${node.id})`}
+            aria-label={`${t('workflow.canvas.selectNode')} ${displayTitle} (${node.id})`}
             onClick={(e) => {
-              if (suppressNextClickRef.current || spacePressedRef.current || toolModeRef.current === 'pan') {
+              if (consumeSuppressedClick() || spacePressedRef.current || toolModeRef.current === 'pan') {
                 e.preventDefault();
                 return;
               }
+              setSelectedEdgeId(null);
               onSelectNode(node.id);
             }}
           >
             <div className={headClass(meta?.category)}>
               <span className="min-w-0 truncate text-[12px] font-semibold text-[var(--rh-text-primary)]">
-                {node.title}
+                {displayTitle}
               </span>
               <Badge variant={riskBadgeVariant(meta?.riskBadge)} className="shrink-0 text-[10px]">
                 {riskLabel(meta?.riskBadge)}
               </Badge>
             </div>
-            <div className="wf-node-mid truncate">
-              {node.ruleSummary ||
-                ((isZh ? meta?.summaryZh : meta?.summaryEn) ?? meta?.summaryEn ?? node.blockType)}
-            </div>
+            <div className="wf-node-mid truncate">{displaySummary}</div>
             <div className="wf-node-foot">
               <span className="mono truncate text-[var(--rh-text-muted)]">
                 {stripCjkInMono(node.id) || node.id}
@@ -906,12 +1013,12 @@ export function WorkflowCanvas({
   };
 
   const legendItems = [
-    { label: 'Trigger', color: 'var(--rh-node-trigger)' },
-    { label: 'Scope', color: 'var(--rh-node-scope)' },
-    { label: 'Inspect', color: 'var(--rh-node-inspect)' },
-    { label: 'Gate', color: 'var(--rh-node-gate)' },
-    { label: 'Action', color: 'var(--rh-node-action)' },
-    { label: 'Agent', color: 'var(--rh-node-agent)' },
+    { key: 'trigger', label: t('workflow.legend.trigger'), color: 'var(--rh-node-trigger)' },
+    { key: 'scope', label: t('workflow.legend.scope'), color: 'var(--rh-node-scope)' },
+    { key: 'inspect', label: t('workflow.legend.inspect'), color: 'var(--rh-node-inspect)' },
+    { key: 'gate', label: t('workflow.legend.gate'), color: 'var(--rh-node-gate)' },
+    { key: 'action', label: t('workflow.legend.action'), color: 'var(--rh-node-action)' },
+    { key: 'agent', label: t('workflow.legend.agent'), color: 'var(--rh-node-agent)' },
   ];
 
   const edgeStroke = (kind: ComputedEdge['kind']): string => {
@@ -933,6 +1040,10 @@ export function WorkflowCanvas({
       : connecting?.fromPort === 'fail'
         ? 'var(--rh-node-gate)'
         : 'var(--rh-primary)';
+
+  const selectedComputedEdge = selectedEdgeId
+    ? computedEdges.find((ce) => ce.edge.id === selectedEdgeId) ?? null
+    : null;
 
   return (
     <section
@@ -956,21 +1067,31 @@ export function WorkflowCanvas({
           <span className="text-[11.5px] font-medium text-[var(--rh-text-secondary)]">
             {t('workflow.multihost.targets')}:
           </span>
-          {hosts.map((h) => {
-            const active = selectedHostIds.includes(h.id);
-            return (
-              <Button
-                key={h.id}
-                size="xs"
-                variant={active ? 'primary' : 'outline'}
-                aria-label={`Toggle target host ${h.name || h.id}`}
-                data-testid={`wf-target-host-${h.id}`}
-                onClick={() => onToggleTargetHost(h.id)}
-              >
-                {h.name || h.id}
-              </Button>
-            );
-          })}
+          {hosts.length === 0 ? (
+            <span
+              data-testid="wf-no-hosts-empty"
+              className="text-[11.5px] text-[var(--rh-text-muted)]"
+            >
+              {t('workflow.canvas.noHosts')}
+            </span>
+          ) : (
+            hosts.map((h) => {
+              const active = selectedHostIds.includes(h.id);
+              return (
+                <Button
+                  key={h.id}
+                  size="xs"
+                  variant={active ? 'primary' : 'outline'}
+                  aria-label={`${t('workflow.canvas.toggleTargetHost')} ${h.name || h.id}`}
+                  aria-pressed={active}
+                  data-testid={`wf-target-host-${h.id}`}
+                  onClick={() => onToggleTargetHost(h.id)}
+                >
+                  {h.name || h.id}
+                </Button>
+              );
+            })
+          )}
         </div>
       </div>
 
@@ -978,7 +1099,8 @@ export function WorkflowCanvas({
       {subView === 'canvas' && (
         <div
           ref={viewportElRef}
-          className="relative min-h-0 min-w-0 flex-1 overflow-hidden select-none"
+          tabIndex={-1}
+          className="relative min-h-0 min-w-0 flex-1 overflow-hidden outline-none select-none"
           data-testid="wf-canvas-viewport"
           data-tool-mode={toolMode}
           data-space-pan={spacePressed ? 'true' : 'false'}
@@ -1048,22 +1170,64 @@ export function WorkflowCanvas({
               width={svgBounds.width}
               height={svgBounds.height}
               style={{ overflow: 'visible' }}
-              aria-hidden="true"
               data-testid="workflow-bezier-edges"
             >
-              {computedEdges.map((ce) => (
-                <path
-                  key={ce.edge.id}
-                  d={ce.path}
-                  fill="none"
-                  stroke={edgeStroke(ce.kind)}
-                  strokeWidth={
-                    ce.kind === 'gate-pass' || ce.kind === 'error' || ce.kind === 'fail' ? 2 : 1.75
-                  }
-                  strokeDasharray={ce.kind === 'error' || ce.kind === 'fail' ? '6 4' : undefined}
-                  strokeLinecap="round"
-                />
-              ))}
+              {computedEdges.map((ce) => {
+                const isEdgeSelected = selectedEdgeId === ce.edge.id;
+                const baseStrokeWidth =
+                  ce.kind === 'gate-pass' || ce.kind === 'error' || ce.kind === 'fail' ? 2 : 1.75;
+                return (
+                  <g key={ce.edge.id}>
+                    <path
+                      data-testid={`wf-edge-${ce.edge.id}`}
+                      data-selected={isEdgeSelected ? 'true' : 'false'}
+                      d={ce.path}
+                      fill="none"
+                      stroke={isEdgeSelected ? 'var(--rh-primary)' : edgeStroke(ce.kind)}
+                      strokeWidth={isEdgeSelected ? 3.25 : baseStrokeWidth}
+                      strokeDasharray={
+                        ce.kind === 'error' || ce.kind === 'fail' ? '6 4' : undefined
+                      }
+                      strokeLinecap="round"
+                    />
+                    <path
+                      data-testid={`wf-edge-hit-${ce.edge.id}`}
+                      d={ce.path}
+                      fill="none"
+                      stroke="transparent"
+                      strokeWidth={14}
+                      strokeLinecap="round"
+                      style={{
+                        pointerEvents: isPanActive ? 'none' : 'stroke',
+                        cursor: isPanActive ? 'grab' : 'pointer',
+                      }}
+                      onPointerDown={(e) => {
+                        if (
+                          e.button === 1 ||
+                          (e.button === 0 && (spacePressedRef.current || toolModeRef.current === 'pan'))
+                        ) {
+                          return;
+                        }
+                        if (e.button === 0) {
+                          e.stopPropagation();
+                        }
+                      }}
+                      onClick={(e) => {
+                        if (
+                          consumeSuppressedClick() ||
+                          spacePressedRef.current ||
+                          toolModeRef.current === 'pan'
+                        ) {
+                          return;
+                        }
+                        e.stopPropagation();
+                        viewportElRef.current?.focus({ preventScroll: true });
+                        setSelectedEdgeId((prev) => (prev === ce.edge.id ? null : ce.edge.id));
+                      }}
+                    />
+                  </g>
+                );
+              })}
 
               {connecting && (
                 <path
@@ -1086,21 +1250,81 @@ export function WorkflowCanvas({
 
             {computedEdges
               .filter((ce) => Boolean(ce.pillText))
-              .map((ce) => (
-                <span
-                  key={`pill-${ce.edge.id}`}
-                  className={`wf-edge-pill ${
-                    ce.kind === 'error'
-                      ? 'is-error'
-                      : ce.kind === 'fail'
-                        ? 'is-fail'
-                        : 'is-pass'
-                  }`}
-                  style={{ left: `${ce.labelX}px`, top: `${ce.labelY}px` }}
+              .map((ce) => {
+                const isEdgeSelected = selectedEdgeId === ce.edge.id;
+                return (
+                  <span
+                    key={`pill-${ce.edge.id}`}
+                    className={`wf-edge-pill ${
+                      ce.kind === 'error'
+                        ? 'is-error'
+                        : ce.kind === 'fail'
+                          ? 'is-fail'
+                          : 'is-pass'
+                    }`}
+                    style={{
+                      left: `${ce.labelX}px`,
+                      top: `${ce.labelY}px`,
+                      pointerEvents: isPanActive ? 'none' : 'auto',
+                      cursor: isPanActive ? 'grab' : 'pointer',
+                      boxShadow: isEdgeSelected ? '0 0 0 2px var(--rh-primary)' : undefined,
+                    }}
+                    onPointerDown={(e) => {
+                      if (
+                        e.button === 0 &&
+                        !spacePressedRef.current &&
+                        toolModeRef.current !== 'pan'
+                      ) {
+                        e.stopPropagation();
+                      }
+                    }}
+                    onClick={(e) => {
+                      if (
+                        consumeSuppressedClick() ||
+                        spacePressedRef.current ||
+                        toolModeRef.current === 'pan'
+                      ) {
+                        return;
+                      }
+                      e.stopPropagation();
+                      viewportElRef.current?.focus({ preventScroll: true });
+                      setSelectedEdgeId((prev) => (prev === ce.edge.id ? null : ce.edge.id));
+                    }}
+                  >
+                    {ce.pillText}
+                  </span>
+                );
+              })}
+
+            {selectedComputedEdge && onRemoveEdge && (
+              <div
+                style={{
+                  position: 'absolute',
+                  left: `${selectedComputedEdge.labelX}px`,
+                  top: `${selectedComputedEdge.pillText ? selectedComputedEdge.labelY - 24 : selectedComputedEdge.labelY}px`,
+                  transform: 'translate(-50%, -50%)',
+                  zIndex: 14,
+                }}
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                <Button
+                  size="xs"
+                  variant="danger"
+                  aria-label={`${t('workflow.canvas.deleteEdge')} (${selectedComputedEdge.edge.id})`}
+                  title={t('workflow.canvas.deleteEdge')}
+                  data-testid={`wf-edge-delete-${selectedComputedEdge.edge.id}`}
+                  className="h-6 gap-1 px-1.5 shadow-sm"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const idToRemove = selectedComputedEdge.edge.id;
+                    setSelectedEdgeId(null);
+                    onRemoveEdge(idToRemove);
+                  }}
                 >
-                  {ce.pillText}
-                </span>
-              ))}
+                  <Trash2Icon className="h-3 w-3" />
+                </Button>
+              </div>
+            )}
 
             {positioned.map(renderNodeCard)}
           </div>
@@ -1129,6 +1353,12 @@ export function WorkflowCanvas({
                   {replayNodes.map((n) => {
                     const nodeSteps = steps.filter((s) => s.nodeId === n.id);
                     const active = (selectedNodeId || replayNodes[0]?.id) === n.id;
+                    const displayTitle = localizeNodeTitle(
+                      n,
+                      locale,
+                      blockByType.get(n.blockType) ?? null,
+                      isTemplateDerived,
+                    );
                     const statusTone = nodeSteps.some(
                       (s) => s.status === 'fail' || s.status === 'error' || s.status === 'circuit_broken',
                     )
@@ -1143,11 +1373,11 @@ export function WorkflowCanvas({
                         key={n.id}
                         size="xs"
                         variant={active ? 'primary' : 'outline'}
-                        aria-label={`${t('workflow.replay.selectNode')} ${n.title} (${n.id})`}
+                        aria-label={`${t('workflow.replay.selectNode')} ${displayTitle} (${n.id})`}
                         data-testid={`replay-node-btn-${n.id}`}
                         onClick={() => onSelectNode(n.id)}
                       >
-                        <span>{n.title}</span>
+                        <span>{displayTitle}</span>
                         {nodeSteps.length > 0 && (
                           <Badge variant={statusTone} className="mono text-[9.5px]">
                             {nodeSteps[0].status.toUpperCase()}
@@ -1172,16 +1402,12 @@ export function WorkflowCanvas({
                     <span className="mono">{stripCjkInMono(selectedRun.id)}</span>
                   </CardTitle>
                   <Badge
-                    variant={
-                      selectedRun.status === 'passed'
-                        ? 'success'
-                        : selectedRun.status === 'waiting_hitl'
-                          ? 'agent'
-                          : 'warning'
-                    }
-                    className="mono"
+                    variant={runStatusBadgeVariant(selectedRun.status)}
+                    data-testid="replay-run-status-badge"
+                    data-variant={runStatusBadgeVariant(selectedRun.status)}
                   >
-                    {selectedRun.mode.toUpperCase()} · {selectedRun.status.toUpperCase()}
+                    {localizeExecMode(locale, selectedRun.mode)} ·{' '}
+                    {localizeRunStatus(locale, selectedRun.status)}
                   </Badge>
                 </CardHeader>
                 <CardContent className="flex flex-col gap-2">
@@ -1195,13 +1421,16 @@ export function WorkflowCanvas({
                           ? t('workflow.replay.stageRollout')
                           : `#${idx + 1}`;
                     const borderColor =
-                      hs.status === 'pass'
+                      hs.status === 'pass' || hs.status === 'passed' || hs.status === 'succeeded'
                         ? 'var(--rh-success)'
-                        : hs.status === 'waiting_hitl'
+                        : hs.status === 'waiting_hitl' || hs.status === 'waiting_gate'
                           ? 'var(--rh-agent)'
-                          : hs.status === 'skipped'
-                            ? 'var(--rh-border-default)'
-                            : 'var(--rh-danger)';
+                          : hs.status === 'partial'
+                            ? 'var(--rh-warning)'
+                            : hs.status === 'skipped'
+                              ? 'var(--rh-border-default)'
+                              : 'var(--rh-danger)';
+                    const isRetryingHost = retryingHostKey === `${selectedRun.id}:${hid}`;
                     return (
                       <div
                         key={hid}
@@ -1216,28 +1445,39 @@ export function WorkflowCanvas({
                           <div className="flex items-center gap-1.5">
                             <Badge
                               variant={
-                                hs.status === 'pass'
+                                hs.status === 'pass' ||
+                                hs.status === 'passed' ||
+                                hs.status === 'succeeded'
                                   ? 'success'
-                                  : hs.status === 'waiting_hitl'
+                                  : hs.status === 'waiting_hitl' || hs.status === 'waiting_gate'
                                     ? 'agent'
-                                    : hs.status === 'skipped'
-                                      ? 'neutral'
-                                      : 'danger'
+                                    : hs.status === 'partial'
+                                      ? 'warning'
+                                      : hs.status === 'skipped'
+                                        ? 'neutral'
+                                        : 'danger'
                               }
                               className="mono"
                             >
                               {hs.status.toUpperCase()}
                               {hs.durationMs > 0 ? ` ${(hs.durationMs / 1000).toFixed(1)}s` : ''}
                             </Badge>
-                            {(hs.status === 'fail' || hs.status === 'rolled_back' || hs.status === 'aborted') && (
+                            {(hs.status === 'fail' ||
+                              hs.status === 'failed' ||
+                              hs.status === 'rolled_back' ||
+                              hs.status === 'aborted' ||
+                              hs.status === 'circuit_broken') && (
                               <Button
                                 size="xs"
                                 variant="outline"
+                                disabled={isRetryingHost}
                                 aria-label={`${t('workflow.replay.retryHost')} ${hs.hostName}`}
                                 data-testid={`replay-retry-host-${hid}`}
                                 onClick={() => onRetryRunHost(selectedRun.id, hid)}
                               >
-                                <RotateCcwIcon className="h-3 w-3" />
+                                <RotateCcwIcon
+                                  className={`h-3 w-3 ${isRetryingHost ? 'animate-spin' : ''}`}
+                                />
                                 {t('workflow.replay.retryHost')}
                               </Button>
                             )}
@@ -1284,10 +1524,10 @@ export function WorkflowCanvas({
               </Button>
             )}
             {showLegend && (
-              <div className="flex items-center gap-2.5 pl-1">
+              <div className="flex items-center gap-2.5 pl-1" data-testid="wf-canvas-legend">
                 {legendItems.map((item) => (
                   <span
-                    key={item.label}
+                    key={item.key}
                     className="inline-flex items-center gap-1 text-[11px] text-[var(--rh-text-secondary)]"
                   >
                     <span
@@ -1308,9 +1548,9 @@ export function WorkflowCanvas({
               <Button
                 size="xs"
                 variant={!isPanActive ? 'primary' : 'ghost'}
-                aria-label={tl('workflow.canvas.modeSelect', '选择模式 (V)', 'Select mode (V)')}
+                aria-label={t('workflow.canvas.modeSelect')}
                 aria-pressed={!isPanActive}
-                title={tl('workflow.canvas.modeSelect', '选择模式 (V)', 'Select mode (V)')}
+                title={t('workflow.canvas.modeSelect')}
                 data-testid="wf-canvas-mode-select"
                 onClick={() => setToolMode('select')}
                 className="h-6 w-6 p-0"
@@ -1320,17 +1560,9 @@ export function WorkflowCanvas({
               <Button
                 size="xs"
                 variant={isPanActive ? 'primary' : 'ghost'}
-                aria-label={tl(
-                  'workflow.canvas.modePan',
-                  '抓手拖动画布 (H / 按住 Space)',
-                  'Pan mode (H / Hold Space)',
-                )}
+                aria-label={t('workflow.canvas.modePan')}
                 aria-pressed={isPanActive}
-                title={tl(
-                  'workflow.canvas.modePan',
-                  '抓手拖动画布 (H / 按住 Space)',
-                  'Pan mode (H / Hold Space)',
-                )}
+                title={t('workflow.canvas.modePan')}
                 data-testid="wf-canvas-mode-pan"
                 onClick={() => setToolMode('pan')}
                 className="h-6 w-6 p-0"
@@ -1344,7 +1576,7 @@ export function WorkflowCanvas({
             {/* Space + Drag hint pill (strictly ASCII inside kbd) */}
             <span
               data-testid="wf-canvas-space-hint"
-              title={tl('workflow.canvas.spacePanHint', '按住空格拖动画布', 'Hold Space to pan')}
+              title={t('workflow.canvas.spacePanHint')}
               className={`hidden items-center gap-1 rounded-[6px] border px-1.5 py-0.5 text-[10.5px] transition-colors sm:inline-flex ${
                 spacePressed
                   ? 'border-[var(--rh-primary)] bg-[var(--rh-primary-soft)] text-[var(--rh-brand-text)]'
@@ -1354,7 +1586,7 @@ export function WorkflowCanvas({
               <kbd className="mono rounded border border-[var(--rh-border-default)] bg-[var(--rh-bg-subtle)] px-1 text-[10px] leading-4 text-[var(--rh-text-secondary)]">
                 Space
               </kbd>
-              <span>{tl('workflow.canvas.panActionShort', '拖动画布', 'Drag to pan')}</span>
+              <span>{t('workflow.canvas.panActionShort')}</span>
             </span>
 
             <span
@@ -1406,8 +1638,8 @@ export function WorkflowCanvas({
             <Button
               size="xs"
               variant="ghost"
-              aria-label={tl('workflow.canvas.autoLayout', '整理布局', 'Auto Layout')}
-              title={tl('workflow.canvas.autoLayout', '整理布局', 'Auto Layout')}
+              aria-label={t('workflow.canvas.autoLayout')}
+              title={t('workflow.canvas.autoLayout')}
               data-testid="wf-canvas-autolayout-btn"
               onClick={handleAutoLayout}
               className="h-6 w-6 p-0"

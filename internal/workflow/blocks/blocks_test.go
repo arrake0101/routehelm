@@ -44,6 +44,8 @@ type testHarness struct {
 
 func newBlocksHarness(t *testing.T) *testHarness {
 	t.Helper()
+	blocks.SetAllowLoopbackHTTPForTest(true)
+	t.Cleanup(func() { blocks.SetAllowLoopbackHTTPForTest(false) })
 	home := t.TempDir()
 	t.Setenv("ROUTEHELM_HOME", home)
 	paths, err := config.ResolveHomePaths()
@@ -784,16 +786,18 @@ func TestBlocks_RejectShellMetacharactersInPortsUnitAndConfigPath(t *testing.T) 
 		}
 	}
 	wantQuotedEndpoint := "'https://probe.local:8443'"
-	wantQuotedToken := `'tok; id $(whoami)'"'"'quote'`
+	wantQuotedToken := `'tok; id $(whoami)'\''quote'`
 	wantQuotedHost := `'Node; echo PWNED_NAME $(id)'`
-	if !strings.Contains(komariCmd, "-e "+wantQuotedEndpoint+" -t "+wantQuotedToken) {
-		t.Fatalf("expected komari command POSIX-quoted, got %q", komariCmd)
+	if !strings.Contains(komariCmd, "KOMARI_TOKEN="+wantQuotedToken) ||
+		!strings.Contains(komariCmd, "-e "+wantQuotedEndpoint) ||
+		strings.Contains(komariCmd, " -t ") {
+		t.Fatalf("expected komari command to pass POSIX-quoted KOMARI_TOKEN env (no -t CLI arg), got %q", komariCmd)
 	}
 	if !strings.Contains(cfsmCmd, "CFSM_SECRET="+wantQuotedToken) ||
-		!strings.Contains(cfsmCmd, "-secret="+wantQuotedToken) ||
+		strings.Contains(cfsmCmd, "-secret=") ||
 		!strings.Contains(cfsmCmd, "-url="+wantQuotedEndpoint) ||
 		!strings.Contains(cfsmCmd, "-name="+wantQuotedHost) {
-		t.Fatalf("expected cfsm command POSIX-quoted, got %q", cfsmCmd)
+		t.Fatalf("expected cfsm command to pass POSIX-quoted CFSM_SECRET env (no -secret= CLI arg), got %q", cfsmCmd)
 	}
 }
 

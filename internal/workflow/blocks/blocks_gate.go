@@ -99,6 +99,20 @@ func (gateCircuitBreakerBlock) Meta() BlockMeta {
 	}
 }
 func (gateCircuitBreakerBlock) Validate(_ map[string]any) error { return nil }
+func hasParamKey(m map[string]any, key string) bool {
+	if m == nil {
+		return false
+	}
+	v, ok := m[key]
+	if !ok || v == nil {
+		return false
+	}
+	if s, ok := v.(string); ok && strings.TrimSpace(s) == "" {
+		return false
+	}
+	return true
+}
+
 func (gateCircuitBreakerBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeDeps) (StepOutput, error) {
 	maxFraud := intParam(ec.Params, "maxFraudScore", 45)
 	maxLoss := floatParam(ec.Params, "maxLossPct", 2.0)
@@ -107,19 +121,50 @@ func (gateCircuitBreakerBlock) Execute(ctx context.Context, ec ExecContext, deps
 	reqUnlocks := strSliceParam(ec.Params, "requireUnlock")
 	extraExpr := strings.TrimSpace(strParam(ec.Params, "expression", ""))
 
+	// Determine which thresholds are active. If the node only supplies a custom expression
+	// without numeric thresholds, honor only the expression + any explicitly set thresholds.
+	expressionOnly := extraExpr != "" &&
+		!hasParamKey(ec.Params, "maxFraudScore") &&
+		!hasParamKey(ec.Params, "maxRttMs") &&
+		!hasParamKey(ec.Params, "maxLossPct") &&
+		len(reqUnlocks) == 0
+
+	checkFraud := hasParamKey(ec.Params, "maxFraudScore") || !expressionOnly
+	checkRTT := !skipDirectRTT && (hasParamKey(ec.Params, "maxRttMs") || (!expressionOnly && !hasParamKey(ec.Params, "skipDirectRtt")))
+	checkLoss := !skipDirectRTT && (hasParamKey(ec.Params, "maxLossPct") || (!expressionOnly && !hasParamKey(ec.Params, "skipDirectRtt")))
+
 	var reasons []string
 
-	// Pull latest metrics from upstream inspect blocks or host snapshot
+	// Pull latest metrics from upstream inspect blocks or host snapshot, tracking explicit availability.
 	fraudScore := -1
+	hasFraud := false
 	if fMap, ok := ec.Vars["欺诈"].(map[string]any); ok {
 		fraudScore = intParam(fMap, "fraudScore", -1)
+		if fraudScore >= 0 {
+			hasFraud = true
+		}
 	}
-	avgRTT := ec.Host.LastRTTMs
-	lossPct := 0.0
+
+	avgRTT := -1
+	lossPct := -1.0
+	hasRTT := false
+	hasLoss := false
+	reachable := true
 	if rttMap, ok := ec.Vars["延迟"].(map[string]any); ok {
-		avgRTT = intParam(rttMap, "avgRttMs", avgRTT)
-		lossPct = floatParam(rttMap, "lossPct", 0)
+		reachable = boolParam(rttMap, "reachable", true)
+		avgRTT = intParam(rttMap, "avgRttMs", -1)
+		lossPct = floatParam(rttMap, "lossPct", -1)
+		if reachable && avgRTT >= 0 {
+			hasRTT = true
+		}
+		if reachable && lossPct >= 0 {
+			hasLoss = true
+		}
+	} else if ec.Host.LastRTTMs >= 0 {
+		avgRTT = ec.Host.LastRTTMs
+		hasRTT = true
 	}
+
 	unlockMap := map[string]string{}
 	if uMap, ok := ec.Vars["解锁"].(map[string]any); ok {
 		if nested, ok2 := uMap["unlock"].(map[string]string); ok2 {
@@ -131,15 +176,32 @@ func (gateCircuitBreakerBlock) Execute(ctx context.Context, ec ExecContext, deps
 		}
 	}
 
-	if fraudScore >= 0 && maxFraud > 0 && fraudScore > maxFraud {
-		reasons = append(reasons, fmt.Sprintf("fraud_score=%d > %d", fraudScore, maxFraud))
+	// Fail-CLOSED: whenever a configured threshold (including strict 0) lacks a valid probed metric, TRIP!
+	if checkFraud {
+		if !hasFraud {
+			reasons = append(reasons, "fraud_score=unavailable (fail-closed)")
+		} else if maxFraud >= 0 && fraudScore > maxFraud {
+			reasons = append(reasons, fmt.Sprintf("fraud_score=%d > %d", fraudScore, maxFraud))
+		}
 	}
 	if !skipDirectRTT {
-		if avgRTT > 0 && maxRTT > 0 && avgRTT > maxRTT {
-			reasons = append(reasons, fmt.Sprintf("rtt=%dms > %dms", avgRTT, maxRTT))
-		}
-		if maxLoss >= 0 && lossPct > maxLoss {
-			reasons = append(reasons, fmt.Sprintf("loss=%.1f%% > %.1f%%", lossPct, maxLoss))
+		if !reachable {
+			reasons = append(reasons, "host_unreachable (fail-closed)")
+		} else {
+			if checkRTT {
+				if !hasRTT {
+					reasons = append(reasons, "rtt=unavailable (fail-closed)")
+				} else if maxRTT >= 0 && avgRTT > maxRTT {
+					reasons = append(reasons, fmt.Sprintf("rtt=%dms > %dms", avgRTT, maxRTT))
+				}
+			}
+			if checkLoss {
+				if !hasLoss {
+					reasons = append(reasons, "loss=unavailable (fail-closed)")
+				} else if maxLoss >= 0 && lossPct > maxLoss {
+					reasons = append(reasons, fmt.Sprintf("loss=%.1f%% > %.1f%%", lossPct, maxLoss))
+				}
+			}
 		}
 	}
 	for _, svc := range reqUnlocks {
@@ -166,8 +228,12 @@ func (gateCircuitBreakerBlock) Execute(ctx context.Context, ec ExecContext, deps
 			Output: map[string]any{
 				"tripped":       false,
 				"fraudScore":    fraudScore,
+				"hasFraud":      hasFraud,
 				"avgRttMs":      avgRTT,
+				"hasRtt":        hasRTT,
 				"lossPct":       lossPct,
+				"hasLoss":       hasLoss,
+				"reachable":     reachable,
 				"skipDirectRtt": skipDirectRTT,
 			},
 			Logs: fmt.Sprintf("gate.circuit_breaker PASS host=%s fraud=%d rtt=%dms loss=%.1f%%", ec.Host.ID, fraudScore, avgRTT, lossPct),

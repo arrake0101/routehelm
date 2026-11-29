@@ -940,6 +940,10 @@ test.describe('F3: Ctrl+K Command Palette & 32px/186px Global Live Log Bar', () 
   }) => {
     await gotoApp(page, app.appUrl);
     await page.evaluate(async (baseUrl) => {
+      const token =
+        document.querySelector('meta[name="rh-bridge-token"]')?.getAttribute('content')?.trim() ?? '';
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
       const total = 1050;
       const batchSize = 50;
       for (let start = 0; start < total; start += batchSize) {
@@ -948,7 +952,7 @@ test.describe('F3: Ctrl+K Command Palette & 32px/186px Global Live Log Bar', () 
           promises.push(
             fetch(`${baseUrl}/api/rpc/LogService.PublishClientAudit`, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers,
               body: JSON.stringify({
                 category: i % 10 === 0 ? 'alert' : 'workflow',
                 level: i % 10 === 0 ? 'warn' : 'info',

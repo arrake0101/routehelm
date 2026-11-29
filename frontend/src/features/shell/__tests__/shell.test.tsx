@@ -44,7 +44,7 @@ describe('Desktop Shell Frame, Palette & Live Log Bar', () => {
     expect(screen.getByTestId('titlebar-theme')).toBeInTheDocument();
 
     // Expand rail and confirm duplicate theme toggle stays absent
-    const toggleRailBtn = screen.getByRole('button', { name: /navigation rail/i });
+    const toggleRailBtn = screen.getByTestId('titlebar-rail-toggle');
     fireEvent.click(toggleRailBtn);
     await waitFor(() => {
       expect(screen.getByTestId('nav-rail').className).toContain('is-expanded');
@@ -161,7 +161,7 @@ describe('Desktop Shell Frame, Palette & Live Log Bar', () => {
 
   it('switches UI locale via Ctrl+K Command Palette and syncs documentElement.lang', async () => {
     render(<App />);
-    const localeBtn = await screen.findByRole('button', { name: 'Quick switch interface language' });
+    const localeBtn = await screen.findByTestId('titlebar-locale-trigger');
     expect(localeBtn.textContent).toContain('zh-CN');
     expect(document.documentElement.lang).toBe('zh-CN');
 
@@ -289,7 +289,7 @@ describe('Desktop Shell Frame, Palette & Live Log Bar', () => {
     try {
       render(<App />);
       const themeBtn = await screen.findByTestId('titlebar-theme');
-      const localeBtn = screen.getByRole('button', { name: 'Quick switch interface language' });
+      const localeBtn = screen.getByTestId('titlebar-locale-trigger');
       await waitFor(() => {
         expect(document.documentElement.getAttribute('data-theme')).toBe('light');
         expect(localeBtn.textContent).toContain('zh-CN');
@@ -326,7 +326,7 @@ describe('Desktop Shell Frame, Palette & Live Log Bar', () => {
     vi.spyOn(SettingsApi, 'get').mockReturnValueOnce(deferredBoot);
 
     render(<App />);
-    fireEvent.click(screen.getByRole('button', { name: /navigation rail/i }));
+    fireEvent.click(screen.getByTestId('titlebar-rail-toggle'));
     fireEvent.click(screen.getByTestId('logbar-toggle'));
     fireEvent.click(screen.getByTestId('titlebar-theme'));
     fireEvent.click(screen.getByTestId('titlebar-locale-trigger'));
@@ -337,9 +337,7 @@ describe('Desktop Shell Frame, Palette & Live Log Bar', () => {
         expect(screen.getByTestId('nav-rail').className).toContain('is-expanded');
         expect(screen.getByTestId('live-log-bar').className).toContain('is-expanded');
         expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
-        expect(screen.getByRole('button', { name: 'Quick switch interface language' }).textContent).toContain(
-          'en-US',
-        );
+        expect(screen.getByTestId('titlebar-locale-trigger').textContent).toContain('en-US');
       },
       { timeout: 5000 },
     );
@@ -358,9 +356,7 @@ describe('Desktop Shell Frame, Palette & Live Log Bar', () => {
     expect(screen.getByTestId('nav-rail').className).toContain('is-expanded');
     expect(screen.getByTestId('live-log-bar').className).toContain('is-expanded');
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
-    expect(screen.getByRole('button', { name: 'Quick switch interface language' }).textContent).toContain(
-      'en-US',
-    );
+    expect(screen.getByTestId('titlebar-locale-trigger').textContent).toContain('en-US');
   });
 
   it('hydrates rail and log bar on fresh mount when user has not interacted', async () => {

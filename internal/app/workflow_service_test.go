@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -58,8 +57,7 @@ func TestWorkflowServiceHTTPBridgeCanQuitAndPalette(t *testing.T) {
 		CredRef:  pwMeta.Ref,
 	})
 
-	ts := httptest.NewServer(NewHTTPHandler(deps, nil))
-	defer ts.Close()
+	ts, _ := newTestBridgeServer(t, deps, nil)
 
 	// 1. ListBlocks returns 27 blocks, ListTemplates returns 5 templates
 	blocksRes := callRPC(t, ts.URL, "WorkflowService.ListBlocks", map[string]any{}, http.StatusOK)

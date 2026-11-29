@@ -765,7 +765,7 @@ func TestParallelMultiHostRaceAndDualPauseResume(t *testing.T) {
 			t.Fatalf("3-host mixed: ApproveHITL sg-bgp-02: %v", err)
 		}
 		triFinal, err := wfMgr.GetRunDetail(ctx, triRun.ID)
-		if err != nil || triFinal.Status != "failed" ||
+		if err != nil || triFinal.Status != "partial" ||
 			triFinal.HostStates["jp-tokyo-01"].Status != "pass" ||
 			triFinal.HostStates["sg-bgp-02"].Status != "pass" ||
 			triFinal.HostStates["bad-vps-04"].Status != "circuit_broken" {

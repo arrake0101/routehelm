@@ -19,7 +19,7 @@ import {
   MenuTrigger,
 } from '@/components/ui';
 import { detectRuntimeMode } from '@/lib/bridge';
-import { translate, type LocaleInfo } from '@/lib/i18n';
+import { stripCjkInMono, translate, type LocaleInfo } from '@/lib/i18n';
 
 const FALLBACK_LOCALES: LocaleInfo[] = [
   { code: 'zh-CN', name: '简体中文', builtIn: true, coverage: 100, valid: true },
@@ -54,7 +54,8 @@ export function Titlebar({
   const hasInstalledJapanese = selectableLocales.some(
     (item) => item.code.toLowerCase() === 'ja-jp',
   );
-  const soonLabel = locale.toLowerCase().startsWith('zh') ? '下一版' : 'Soon';
+  const t = (k: string) => translate(locale, k);
+  const soonLabel = t('core.i18n.soon');
 
   const handleWinAction = async (action: 'min' | 'max' | 'close') => {
     if (action === 'close' && onRequestClose) {
@@ -79,8 +80,13 @@ export function Titlebar({
           variant="ghost"
           size="icon"
           className="rh-titlebar-toggle"
-          aria-label={railExpanded ? 'Collapse navigation rail' : 'Expand navigation rail'}
+          aria-label={
+            railExpanded
+              ? t('core.shell.titlebar.collapseRail')
+              : t('core.shell.titlebar.expandRail')
+          }
           aria-expanded={railExpanded}
+          data-testid="titlebar-rail-toggle"
           onClick={onToggleRail}
         >
           <PanelLeftIcon className="h-3.5 w-3.5" />
@@ -98,12 +104,12 @@ export function Titlebar({
               <Button
                 variant="ghost"
                 size="xs"
-                aria-label="Quick switch interface language"
+                aria-label={t('core.shell.titlebar.switchLocaleAria')}
                 data-testid="titlebar-locale-trigger"
                 className="h-[22px] gap-1 px-1.5 text-[11px]"
               >
                 <GlobeIcon className="h-3 w-3 shrink-0" />
-                <span className="rh-btn-text-hide mono">{locale}</span>
+                <span className="rh-btn-text-hide mono">{stripCjkInMono(locale)}</span>
                 <ChevronDownIcon className="h-3 w-3 shrink-0 text-[var(--rh-text-muted)]" />
               </Button>
             }
@@ -111,12 +117,12 @@ export function Titlebar({
           <MenuPopup
             align="end"
             sideOffset={6}
-            aria-label={translate(locale, 'core.i18n.uiLocale')}
+            aria-label={t('core.i18n.uiLocale')}
             data-testid="titlebar-locale-menu"
             className="min-w-[208px] max-w-[calc(100vw-16px)]"
           >
             <div className="px-2.5 py-1 text-[10.5px] font-medium text-[var(--rh-text-muted)] select-none">
-              {translate(locale, 'core.i18n.uiLocale')}
+              {t('core.i18n.uiLocale')}
             </div>
             {selectableLocales.map((item) => {
               const isActive = item.code.toLowerCase() === locale.toLowerCase();
@@ -145,7 +151,7 @@ export function Titlebar({
                     <span className="truncate">{label}</span>
                   </span>
                   <span className="mono shrink-0 text-[11px] font-normal text-[var(--rh-text-muted)]">
-                    {item.code}
+                    {stripCjkInMono(item.code)}
                   </span>
                 </MenuItem>
               );
@@ -176,7 +182,11 @@ export function Titlebar({
         <Button
           variant="ghost"
           size="icon"
-          aria-label={effectiveMode === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+          aria-label={
+            effectiveMode === 'dark'
+              ? t('core.shell.titlebar.switchLightAria')
+              : t('core.shell.titlebar.switchDarkAria')
+          }
           data-testid="titlebar-theme"
           onClick={onToggleTheme}
           className="h-[22px] w-[24px]"
@@ -191,7 +201,7 @@ export function Titlebar({
           <button
             type="button"
             className="rh-win-btn"
-            aria-label="Minimize window"
+            aria-label={t('core.shell.titlebar.minimizeAria')}
             onClick={() => void handleWinAction('min')}
           >
             <MinusIcon className="h-3 w-3" />
@@ -199,7 +209,7 @@ export function Titlebar({
           <button
             type="button"
             className="rh-win-btn"
-            aria-label="Maximize window"
+            aria-label={t('core.shell.titlebar.maximizeAria')}
             onClick={() => void handleWinAction('max')}
           >
             <Maximize2Icon className="h-3 w-3" />
@@ -207,7 +217,7 @@ export function Titlebar({
           <button
             type="button"
             className="rh-win-btn"
-            aria-label="Close window"
+            aria-label={t('core.shell.titlebar.closeAria')}
             onClick={() => void handleWinAction('close')}
           >
             <XIcon className="h-3 w-3" />

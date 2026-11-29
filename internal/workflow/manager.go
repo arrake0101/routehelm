@@ -16,11 +16,17 @@ import (
 	"routehelm/internal/agent"
 	"routehelm/internal/config"
 	"routehelm/internal/i18n"
+	"routehelm/internal/netsec"
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
 	"routehelm/internal/vault"
 	"routehelm/internal/workflow/blocks"
 )
+
+type runResumeLock struct {
+	mu   sync.Mutex
+	refs int
+}
 
 type Manager struct {
 	store      *store.Store
@@ -36,8 +42,9 @@ type Manager struct {
 
 	mu          sync.Mutex
 	activeRuns  map[string]context.CancelFunc
+	activeRunWF map[string]string
 	pausedRuns  map[string]*pausedRunCtx
-	runResumeMu map[string]*sync.Mutex
+	runResumeMu map[string]*runResumeLock
 	cronJobs    map[string]*cronEntry
 	cronStopCh  chan struct{}
 	cronStarted bool
@@ -118,7 +125,7 @@ func NewManager(
 	logFn func(category, level, source, message string, meta map[string]any),
 ) *Manager {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 30 * time.Second}
+		httpClient = netsec.NewSafeHTTPClient(30*time.Second, false, nil, nil)
 	}
 	cronCtx, cronCancel := context.WithCancel(context.Background())
 	m := &Manager{
@@ -133,28 +140,118 @@ func NewManager(
 		emitFn:      emitFn,
 		logFn:       logFn,
 		activeRuns:  make(map[string]context.CancelFunc),
+		activeRunWF: make(map[string]string),
 		pausedRuns:  make(map[string]*pausedRunCtx),
-		runResumeMu: make(map[string]*sync.Mutex),
+		runResumeMu: make(map[string]*runResumeLock),
 		cronJobs:    make(map[string]*cronEntry),
 		cronStopCh:  make(chan struct{}),
 		cronCtx:     cronCtx,
 		cronCancel:  cronCancel,
 		cronSem:     make(chan struct{}, 8),
 	}
+	if st != nil {
+		if n, err := st.ReconcileOrphanedWorkflowRuns(context.Background()); err == nil && n > 0 {
+			m.logEvent("workflow", "warn", "workflow.recovery", fmt.Sprintf("Reconciled %d orphaned workflow run(s) after restart", n), map[string]any{"count": n})
+		}
+	}
+	if v != nil && st != nil {
+		v.AddRefScanner(m.VaultRefScanner())
+	}
 	m.syncCronFromStore(context.Background())
 	return m
 }
 
+// VaultRefScanner inspects all persisted workflow definitions for vault:// credential references
+// (e.g. action.probe_deploy secretRef, action.notify_export r2SecretRef) so Vault Delete/CleanupOrphans
+// never destroys active workflow secrets.
+func (m *Manager) VaultRefScanner() vault.SettingsRefScanner {
+	return func(ctx context.Context) (map[string][]vault.CredentialRefUsage, error) {
+		out := make(map[string][]vault.CredentialRefUsage)
+		if m == nil || m.store == nil {
+			return out, nil
+		}
+		rows, err := m.store.ListWorkflows(ctx)
+		if err != nil {
+			return out, err
+		}
+		for _, r := range rows {
+			def := recordToDefinition(r)
+			for _, n := range def.Nodes {
+				collectWorkflowVaultRefs(out, def.ID, n.ID, "", n.Params, r.UpdatedAt)
+			}
+		}
+		return out, nil
+	}
+}
+
+func collectWorkflowVaultRefs(out map[string][]vault.CredentialRefUsage, wfID, nodeID, path string, val any, updatedAt string) {
+	switch tv := val.(type) {
+	case string:
+		s := strings.TrimSpace(tv)
+		if vault.IsValidVaultRef(s) {
+			field := nodeID
+			if path != "" {
+				field = nodeID + "." + path
+			}
+			out[s] = append(out[s], vault.CredentialRefUsage{
+				CredRef:   s,
+				OwnerType: "workflow",
+				OwnerID:   wfID,
+				Field:     field,
+				CreatedAt: updatedAt,
+			})
+		}
+	case map[string]any:
+		for k, v := range tv {
+			nextPath := k
+			if path != "" {
+				nextPath = path + "." + k
+			}
+			collectWorkflowVaultRefs(out, wfID, nodeID, nextPath, v, updatedAt)
+		}
+	case []any:
+		for i, v := range tv {
+			nextPath := fmt.Sprintf("%s[%d]", path, i)
+			collectWorkflowVaultRefs(out, wfID, nodeID, nextPath, v, updatedAt)
+		}
+	}
+}
+
+// ReloadCronFromStore clears stale in-memory cron registrations and reloads them from SQLite
+// (e.g. immediately after an updater snapshot rollback).
+func (m *Manager) ReloadCronFromStore(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.cronJobs = make(map[string]*cronEntry)
+	m.mu.Unlock()
+	m.syncCronFromStore(ctx)
+}
+
 func (m *Manager) lockRunResume(runID string) func() {
 	m.mu.Lock()
-	rm := m.runResumeMu[runID]
-	if rm == nil {
-		rm = &sync.Mutex{}
-		m.runResumeMu[runID] = rm
+	rl := m.runResumeMu[runID]
+	if rl == nil {
+		rl = &runResumeLock{}
+		m.runResumeMu[runID] = rl
 	}
+	rl.refs++
 	m.mu.Unlock()
-	rm.Lock()
-	return rm.Unlock
+	rl.mu.Lock()
+	return func() {
+		rl.mu.Unlock()
+		m.mu.Lock()
+		rl.refs--
+		if rl.refs <= 0 {
+			if _, isActive := m.activeRuns[runID]; !isActive {
+				if _, isPaused := m.pausedRuns[runID]; !isPaused {
+					delete(m.runResumeMu, runID)
+				}
+			}
+		}
+		m.mu.Unlock()
+	}
 }
 
 func copyStringSlice(in []string) []string {
@@ -239,7 +336,7 @@ func (m *Manager) StartCronLoop() {
 			case <-stopCh:
 				return
 			case now := <-ticker.C:
-				m.evaluateCronTick(now.UTC())
+				m.evaluateCronTick(now.In(time.Local))
 			}
 		}
 	}()
@@ -303,27 +400,30 @@ func (m *Manager) logEvent(cat, level, source, msg string, meta map[string]any) 
 
 func (m *Manager) ActiveRunsCount() int {
 	m.mu.Lock()
-	active := len(m.activeRuns)
-	paused := len(m.pausedRuns)
-	m.mu.Unlock()
-	if paused > 0 {
-		return active + paused
+	seen := make(map[string]struct{}, len(m.activeRuns)+len(m.pausedRuns))
+	for runID := range m.activeRuns {
+		seen[runID] = struct{}{}
 	}
+	for runID := range m.pausedRuns {
+		seen[runID] = struct{}{}
+	}
+	memCount := len(seen)
+	m.mu.Unlock()
 	if m.store != nil {
 		runs, err := m.store.ListWorkflowRuns(context.Background(), "", 50)
 		if err == nil {
-			dbPaused := 0
+			dbCount := 0
 			for _, r := range runs {
 				if r.Status == "running" || r.Status == "waiting_hitl" || r.Status == "waiting_gate" || r.Status == "canary_pending" {
-					dbPaused++
+					dbCount++
 				}
 			}
-			if dbPaused > active {
-				return dbPaused
+			if dbCount > memCount {
+				return dbCount
 			}
 		}
 	}
-	return active
+	return memCount
 }
 
 func (m *Manager) ListActiveCronSessions() []map[string]string {
@@ -421,6 +521,37 @@ func (m *Manager) SaveWorkflow(ctx context.Context, def Definition) (Definition,
 	if strings.TrimSpace(def.DefaultFailPolicy) == "" {
 		def.DefaultFailPolicy = "stop_on_error"
 	}
+	// Sync trigger.cron node params.cronExpr <-> top-level def.CronExpr so edits in NodeInspector take effect.
+	for i := range def.Nodes {
+		if def.Nodes[i].BlockType != "trigger.cron" || def.Nodes[i].Policy.Disabled {
+			continue
+		}
+		nodeExpr := strings.TrimSpace(strAnyParam(def.Nodes[i].Params, "cronExpr"))
+		if strings.TrimSpace(def.CronExpr) == "" && nodeExpr != "" {
+			def.CronExpr = nodeExpr
+		} else if nodeExpr != "" && nodeExpr != strings.TrimSpace(def.CronExpr) {
+			// If top-level CronExpr matches previous stored value, prefer the newly edited node param;
+			// otherwise propagate top-level CronExpr down to the trigger node.
+			prevStoredExpr := ""
+			if existing, gerr := m.store.GetWorkflow(ctx, def.ID); gerr == nil {
+				prevStoredExpr = strings.TrimSpace(existing.CronExpr)
+			}
+			if strings.TrimSpace(def.CronExpr) == prevStoredExpr {
+				def.CronExpr = nodeExpr
+			} else {
+				if def.Nodes[i].Params == nil {
+					def.Nodes[i].Params = map[string]any{}
+				}
+				def.Nodes[i].Params["cronExpr"] = strings.TrimSpace(def.CronExpr)
+			}
+		} else if strings.TrimSpace(def.CronExpr) != "" {
+			if def.Nodes[i].Params == nil {
+				def.Nodes[i].Params = map[string]any{}
+			}
+			def.Nodes[i].Params["cronExpr"] = strings.TrimSpace(def.CronExpr)
+		}
+	}
+
 	if strings.TrimSpace(def.CronExpr) != "" {
 		if _, err := ParseCron(def.CronExpr); err != nil {
 			return Definition{}, err
@@ -465,6 +596,24 @@ func (m *Manager) DeleteWorkflow(ctx context.Context, id string) error {
 		return ErrOfficialImmutable
 	}
 	m.unregisterCron(id)
+
+	// Cancel any active runs and drop paused states belonging to this workflow before deletion.
+	m.mu.Lock()
+	var cancels []context.CancelFunc
+	for runID, wfID := range m.activeRunWF {
+		if wfID == id {
+			if cancel, ok := m.activeRuns[runID]; ok {
+				cancels = append(cancels, cancel)
+			}
+			delete(m.pausedRuns, runID)
+			delete(m.runResumeMu, runID)
+		}
+	}
+	m.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+
 	if err := m.store.DeleteWorkflow(ctx, id); err != nil {
 		if errors.Is(err, store.ErrWorkflowNotFound) {
 			return fmt.Errorf("%w: %s", ErrWorkflowNotFound, id)
@@ -724,8 +873,11 @@ func (m *Manager) RunWorkflow(ctx context.Context, req RunRequest) (RunDetail, e
 		hostIDs = append([]string(nil), def.TargetHostIDs...)
 	}
 	if len(hostIDs) == 0 {
-		// Check trigger.manual or target.host_filter params
+		// Check enabled trigger.manual params
 		for _, n := range def.Nodes {
+			if n.Policy.Disabled {
+				continue
+			}
 			if n.BlockType == "trigger.manual" {
 				switch raw := n.Params["hostIds"].(type) {
 				case []string:
@@ -750,46 +902,27 @@ func (m *Manager) RunWorkflow(ctx context.Context, req RunRequest) (RunDetail, e
 			}
 		}
 	}
-	if len(hostIDs) == 0 && m.store != nil {
-		var filterNodes []Node
-		for _, n := range def.Nodes {
-			if n.BlockType == "target.host_filter" {
-				filterNodes = append(filterNodes, n)
-			}
+	var enabledFilterNodes []Node
+	for _, n := range def.Nodes {
+		if n.Policy.Disabled {
+			continue
 		}
-		if len(filterNodes) > 0 {
-			allHosts, lerr := m.store.ListHosts(ctx)
-			if lerr == nil {
-				seen := make(map[string]bool)
-				for _, fn := range filterNodes {
-					tagFilter := strings.TrimSpace(strAnyParam(fn.Params, "tag"))
-					roleFilter := strings.TrimSpace(strAnyParam(fn.Params, "role"))
-					netFilter := strings.TrimSpace(strAnyParam(fn.Params, "networkMode"))
-					for _, h := range allHosts {
-						if roleFilter != "" && !strings.EqualFold(h.Role, roleFilter) {
-							continue
-						}
-						if netFilter != "" && !strings.EqualFold(h.NetworkMode, netFilter) {
-							continue
-						}
-						if tagFilter != "" {
-							var tags []string
-							_ = json.Unmarshal([]byte(h.TagsJSON), &tags)
-							foundTag := false
-							for _, tg := range tags {
-								if strings.EqualFold(strings.TrimSpace(tg), tagFilter) {
-									foundTag = true
-									break
-								}
-							}
-							if !foundTag {
-								continue
-							}
-						}
-						if !seen[h.ID] {
-							seen[h.ID] = true
-							hostIDs = append(hostIDs, h.ID)
-						}
+		if n.BlockType == "target.host_filter" {
+			enabledFilterNodes = append(enabledFilterNodes, n)
+		}
+	}
+	if len(hostIDs) == 0 && len(enabledFilterNodes) > 0 && m.store != nil {
+		allHosts, lerr := m.store.ListHosts(ctx)
+		if lerr == nil {
+			seen := make(map[string]bool)
+			for _, fn := range enabledFilterNodes {
+				for _, h := range allHosts {
+					if !blocks.MatchesHostFilter(h, fn.Params) {
+						continue
+					}
+					if !seen[h.ID] {
+						seen[h.ID] = true
+						hostIDs = append(hostIDs, h.ID)
 					}
 				}
 			}
@@ -812,8 +945,11 @@ func (m *Manager) RunWorkflow(ctx context.Context, req RunRequest) (RunDetail, e
 	if mode == "" {
 		mode = strings.TrimSpace(def.DefaultMode)
 	}
-	// Check if a target.multihost_strategy node specifies mode/failPolicy
+	// Check if an enabled target.multihost_strategy node specifies mode/failPolicy
 	for _, n := range def.Nodes {
+		if n.Policy.Disabled {
+			continue
+		}
 		if n.BlockType == "target.multihost_strategy" {
 			if req.Mode == "" {
 				if sm, ok := n.Params["mode"].(string); ok && strings.TrimSpace(sm) != "" {
@@ -893,11 +1029,18 @@ func (m *Manager) RunWorkflow(ctx context.Context, req RunRequest) (RunDetail, e
 	runCtx, cancel := context.WithCancel(ctx)
 	m.mu.Lock()
 	m.activeRuns[runID] = cancel
+	m.activeRunWF[runID] = def.ID
 	m.mu.Unlock()
 	defer func() {
 		cancel()
 		m.mu.Lock()
 		delete(m.activeRuns, runID)
+		if _, stillPaused := m.pausedRuns[runID]; !stillPaused {
+			delete(m.activeRunWF, runID)
+			if rl := m.runResumeMu[runID]; rl != nil && rl.refs <= 0 {
+				delete(m.runResumeMu, runID)
+			}
+		}
 		m.mu.Unlock()
 	}()
 
@@ -1037,12 +1180,36 @@ func (m *Manager) RetryRunHost(ctx context.Context, runID, hostID string) (RunDe
 	if err != nil {
 		return RunDetail{}, err
 	}
+	inRun := false
+	for _, hid := range detail.HostIDs {
+		if hid == hostID {
+			inRun = true
+			break
+		}
+	}
+	if !inRun {
+		return RunDetail{}, fmt.Errorf("%w: host %s is not part of run %s", ErrMissingHost, hostID, runID)
+	}
 	runMeta := makeHostRunSyncMeta(detail)
 	dagCtx := makeDAGRunContext(detail)
 	h, err := m.store.GetHost(ctx, hostID)
 	if err != nil {
 		return RunDetail{}, fmt.Errorf("%w: %s", ErrMissingHost, hostID)
 	}
+
+	retryCtx, retryCancel := context.WithCancel(ctx)
+	m.mu.Lock()
+	m.activeRuns[runID] = retryCancel
+	m.activeRunWF[runID] = detail.WorkflowID
+	m.mu.Unlock()
+	defer func() {
+		retryCancel()
+		m.mu.Lock()
+		delete(m.activeRuns, runID)
+		delete(m.activeRunWF, runID)
+		m.mu.Unlock()
+	}()
+
 	hs := detail.HostStates[hostID]
 	stage := hs.Stage
 	hs.Status = "running"
@@ -1050,7 +1217,7 @@ func (m *Manager) RetryRunHost(ctx context.Context, runID, hostID string) (RunDe
 	hs.StartedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	detail.HostStates[hostID] = hs
 
-	resState, pausedNode, pausedVars, pausedUpstream, pausedPending, pausedExecuted := m.executeHostDAG(ctx, dagCtx, h, stage, nil, "")
+	resState, pausedNode, pausedVars, pausedUpstream, pausedPending, pausedExecuted := m.executeHostDAG(retryCtx, dagCtx, h, stage, nil, "")
 	resState.Stage = stage
 	detail.HostStates[hostID] = resState
 	if resState.Status == "waiting_hitl" || resState.Status == "waiting_gate" {
@@ -1547,7 +1714,7 @@ func (m *Manager) executeHostDAGInternal(
 			break
 		}
 
-		// Disabled node policy (T2-F16-04)
+		// Disabled node policy (T2-F16-04): disabled trigger.* short-circuits the DAG instead of firing downstream!
 		if node.Policy.Disabled {
 			nowStr := time.Now().UTC().Format(time.RFC3339Nano)
 			_, _ = m.store.UpsertWorkflowStepLog(context.Background(), m.vault, store.WorkflowStepLogRecord{
@@ -1564,6 +1731,11 @@ func (m *Manager) executeHostDAGInternal(
 				StartedAt:  nowStr,
 				FinishedAt: nowStr,
 			})
+			if strings.HasPrefix(node.BlockType, "trigger.") {
+				hs.Status = "skipped"
+				hs.Summary = fmt.Sprintf("Trigger %s disabled", node.ID)
+				break
+			}
 			for _, e := range outEdges[node.ID] {
 				if e.FromPort == "pass" {
 					enqueuePending(e.ToNodeID)
@@ -1586,6 +1758,10 @@ func (m *Manager) executeHostDAGInternal(
 			hs.ZeroTokens = false
 		}
 
+		// Centrally interpolate {{...}} across all block params (skipping boolean expression fields
+		// that gate blocks evaluate directly via EvalBool).
+		execParams, interpErr := interpolateNodeParams(node.Params, vars)
+
 		resumingThisNode := isResume && nid == startNodeID
 		maxAttempts := 1 + node.Policy.Retries
 		if maxAttempts < 1 {
@@ -1595,39 +1771,49 @@ func (m *Manager) executeHostDAGInternal(
 		var out blocks.StepOutput
 		var execErr error
 		stepStart := time.Now()
-		for attempt := 1; attempt <= maxAttempts; attempt++ {
-			stepCtx := ctx
-			var cancel context.CancelFunc
-			if node.Policy.TimeoutSec > 0 {
-				stepCtx, cancel = context.WithTimeout(ctx, time.Duration(node.Policy.TimeoutSec)*time.Second)
+		if interpErr != nil {
+			out = blocks.StepOutput{
+				Status:    "error",
+				OutPort:   "error",
+				Error:     interpErr.Error(),
+				ZeroWrite: true,
 			}
-			ec := blocks.ExecContext{
-				RunID:           dagCtx.runID,
-				WorkflowID:      dagCtx.workflowID,
-				WorkflowName:    dagCtx.workflowName,
-				NodeID:          node.ID,
-				Host:            host,
-				AllHostIDs:      dagCtx.hostIDs,
-				TriggerPayload:  triggerPayload,
-				UpstreamOutputs: upstreamOutputs,
-				Vars:            vars,
-				Params:          node.Params,
-				TimeoutSec:      node.Policy.TimeoutSec,
-				ProviderID:      node.Policy.ProviderID,
-				ModelID:         node.Policy.ModelID,
-				IsResumed:       resumingThisNode,
-				ManualOption:    manualOption,
-				RemediationCmd:  editedCmd,
-			}
-			out, execErr = ex.Execute(stepCtx, ec, depsAdapter)
-			if cancel != nil {
-				cancel()
-			}
-			if execErr == nil && out.Status != "error" {
-				break
-			}
-			if ctx.Err() != nil {
-				break
+			execErr = interpErr
+		} else {
+			for attempt := 1; attempt <= maxAttempts; attempt++ {
+				stepCtx := ctx
+				var cancel context.CancelFunc
+				if node.Policy.TimeoutSec > 0 {
+					stepCtx, cancel = context.WithTimeout(ctx, time.Duration(node.Policy.TimeoutSec)*time.Second)
+				}
+				ec := blocks.ExecContext{
+					RunID:           dagCtx.runID,
+					WorkflowID:      dagCtx.workflowID,
+					WorkflowName:    dagCtx.workflowName,
+					NodeID:          node.ID,
+					Host:            host,
+					AllHostIDs:      dagCtx.hostIDs,
+					TriggerPayload:  triggerPayload,
+					UpstreamOutputs: upstreamOutputs,
+					Vars:            vars,
+					Params:          execParams,
+					TimeoutSec:      node.Policy.TimeoutSec,
+					ProviderID:      node.Policy.ProviderID,
+					ModelID:         node.Policy.ModelID,
+					IsResumed:       resumingThisNode,
+					ManualOption:    manualOption,
+					RemediationCmd:  editedCmd,
+				}
+				out, execErr = ex.Execute(stepCtx, ec, depsAdapter)
+				if cancel != nil {
+					cancel()
+				}
+				if execErr == nil && out.Status != "error" {
+					break
+				}
+				if ctx.Err() != nil {
+					break
+				}
 			}
 		}
 		durMs := time.Since(stepStart).Milliseconds()
@@ -1713,6 +1899,14 @@ func (m *Manager) executeHostDAGInternal(
 			continue
 		}
 
+		if out.Status == "skipped" && out.OutPort == "excluded" {
+			hs.Status = "skipped"
+			hs.Summary = fmt.Sprintf("Excluded by %s", node.ID)
+			pending = pending[:0]
+			inPending = make(map[string]bool, len(nodeMap))
+			break
+		}
+
 		if out.Status == "error" {
 			// Check for error port edges (e.g. A5 error -> AI3 rescue_hitl)
 			var errTargets []string
@@ -1789,14 +1983,47 @@ func bindBlockAliases(blockType string, output map[string]any, vars map[string]a
 	}
 }
 
+func interpolateNodeParams(params map[string]any, vars map[string]any) (map[string]any, error) {
+	if len(params) == 0 {
+		return params, nil
+	}
+	toInterp := make(map[string]any, len(params))
+	skipped := make(map[string]any)
+	for k, v := range params {
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "expression", "expr", "condition":
+			skipped[k] = v
+		default:
+			toInterp[k] = v
+		}
+	}
+	out, err := InterpolateParams(toInterp, vars)
+	if err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = make(map[string]any, len(params))
+	}
+	for k, v := range skipped {
+		out[k] = v
+	}
+	return out, nil
+}
+
 func (m *Manager) syncHostWorkflowRunRecord(ctx context.Context, meta hostRunSyncMeta, hs HostRunState) {
 	if m.store == nil {
 		return
 	}
 	status := "passed"
 	switch hs.Status {
-	case "fail", "error", "rolled_back", "aborted":
+	case "fail", "error":
 		status = "failed"
+	case "rolled_back":
+		status = "rolled_back"
+	case "aborted":
+		status = "aborted"
+	case "skipped":
+		status = "skipped"
 	case "circuit_broken":
 		status = "circuit_broken"
 	}
@@ -1824,7 +2051,7 @@ func (m *Manager) syncHostWorkflowRunRecord(ctx context.Context, meta hostRunSyn
 }
 
 func finalizeRunStatus(detail *RunDetail) {
-	var passCount, failCount, cbCount, skipCount int
+	var passCount, failCount, cbCount, skipCount, abortCount int
 	allZeroTokens := true
 	for _, hid := range detail.HostIDs {
 		hs := detail.HostStates[hid]
@@ -1838,6 +2065,8 @@ func finalizeRunStatus(detail *RunDetail) {
 			cbCount++
 		case "skipped":
 			skipCount++
+		case "aborted":
+			abortCount++
 		case "waiting_hitl":
 			detail.Status = "waiting_hitl"
 			return
@@ -1851,15 +2080,23 @@ func finalizeRunStatus(detail *RunDetail) {
 	detail.ZeroTokens = allZeroTokens
 	detail.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	switch {
-	case cbCount > 0 && passCount == 0 && failCount == 0:
+	case abortCount > 0 && passCount == 0 && failCount == 0 && cbCount == 0:
+		detail.Status = "aborted"
+	case cbCount > 0 && passCount == 0 && failCount == 0 && abortCount == 0:
 		detail.Status = "circuit_broken"
+	case passCount > 0 && (failCount > 0 || cbCount > 0 || skipCount > 0 || abortCount > 0):
+		detail.Status = "partial"
+	case abortCount > 0:
+		detail.Status = "aborted"
 	case failCount > 0 || cbCount > 0:
 		detail.Status = "failed"
+	case skipCount > 0 && passCount == 0:
+		detail.Status = "skipped"
 	default:
 		detail.Status = "passed"
 	}
-	detail.Summary = fmt.Sprintf("%d/%d PASS, %d fail, %d circuit_broken, %d skipped",
-		passCount, len(detail.HostIDs), failCount, cbCount, skipCount)
+	detail.Summary = fmt.Sprintf("%d/%d PASS, %d fail, %d circuit_broken, %d skipped, %d aborted",
+		passCount, len(detail.HostIDs), failCount, cbCount, skipCount, abortCount)
 }
 
 func (m *Manager) emitAndGetRunDetail(ctx context.Context, runID string, fallback RunDetail) (RunDetail, error) {
@@ -1917,7 +2154,6 @@ func (m *Manager) persistRun(ctx context.Context, detail *RunDetail) {
 		PendingNodeID:          detail.PendingNodeID,
 		DefinitionSnapshotJSON: string(defJSON),
 		HostStatesJSON:         string(hsJSON),
-		RefundEvidenceJSON:     "{}",
 		Summary:                detail.Summary,
 		ZeroTokens:             detail.ZeroTokens,
 		StartedAt:              detail.StartedAt,

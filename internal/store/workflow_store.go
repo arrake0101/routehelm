@@ -49,7 +49,6 @@ type WorkflowRunRecord struct {
 	PendingNodeID          string `json:"pendingNodeId"`
 	DefinitionSnapshotJSON string `json:"definitionSnapshotJson"`
 	HostStatesJSON         string `json:"hostStatesJson"`
-	RefundEvidenceJSON     string `json:"refundEvidenceJson"`
 	Summary                string `json:"summary"`
 	ZeroTokens             bool   `json:"zeroTokens"`
 	StartedAt              string `json:"startedAt"`
@@ -298,14 +297,10 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, v *vault.Vault, rec Workf
 	if strings.TrimSpace(rec.HostStatesJSON) == "" {
 		rec.HostStatesJSON = "{}"
 	}
-	if strings.TrimSpace(rec.RefundEvidenceJSON) == "" {
-		rec.RefundEvidenceJSON = "{}"
-	}
 
 	rec.WorkflowName = scrubStr(v, rec.WorkflowName)
 	rec.DefinitionSnapshotJSON = scrubStr(v, rec.DefinitionSnapshotJSON)
 	rec.HostStatesJSON = scrubStr(v, rec.HostStatesJSON)
-	rec.RefundEvidenceJSON = scrubStr(v, rec.RefundEvidenceJSON)
 	rec.Summary = scrubStr(v, rec.Summary)
 
 	zt := 0
@@ -326,12 +321,12 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, v *vault.Vault, rec Workf
 INSERT INTO workflow_runs (
 	id, workflow_id, workflow_name, trigger_source, mode, fail_policy, status,
 	host_ids_json, canary_host_id, pending_hitl_id, pending_node_id,
-	definition_snapshot_json, host_states_json, refund_evidence_json,
+	definition_snapshot_json, host_states_json,
 	summary, zero_tokens, started_at, finished_at, created_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rec.ID, rec.WorkflowID, rec.WorkflowName, rec.TriggerSource, rec.Mode, rec.FailPolicy, rec.Status,
 		rec.HostIDsJSON, rec.CanaryHostID, rec.PendingHITLID, rec.PendingNodeID,
-		rec.DefinitionSnapshotJSON, rec.HostStatesJSON, rec.RefundEvidenceJSON,
+		rec.DefinitionSnapshotJSON, rec.HostStatesJSON,
 		rec.Summary, zt, rec.StartedAt, rec.FinishedAt, rec.CreatedAt)
 	if err != nil {
 		return WorkflowRunRecord{}, err
@@ -343,11 +338,7 @@ func (s *Store) UpdateWorkflowRun(ctx context.Context, v *vault.Vault, rec Workf
 	if strings.TrimSpace(rec.HostStatesJSON) == "" {
 		rec.HostStatesJSON = "{}"
 	}
-	if strings.TrimSpace(rec.RefundEvidenceJSON) == "" {
-		rec.RefundEvidenceJSON = "{}"
-	}
 	rec.HostStatesJSON = scrubStr(v, rec.HostStatesJSON)
-	rec.RefundEvidenceJSON = scrubStr(v, rec.RefundEvidenceJSON)
 	rec.Summary = scrubStr(v, rec.Summary)
 
 	zt := 0
@@ -371,13 +362,12 @@ SET status = ?,
     pending_hitl_id = ?,
     pending_node_id = ?,
     host_states_json = ?,
-    refund_evidence_json = ?,
     summary = ?,
     zero_tokens = ?,
     finished_at = ?
 WHERE id = ?`,
 		rec.Status, rec.CanaryHostID, rec.PendingHITLID, rec.PendingNodeID,
-		rec.HostStatesJSON, rec.RefundEvidenceJSON, rec.Summary, zt, rec.FinishedAt, rec.ID)
+		rec.HostStatesJSON, rec.Summary, zt, rec.FinishedAt, rec.ID)
 	if err != nil {
 		return WorkflowRunRecord{}, err
 	}
@@ -401,12 +391,12 @@ func (s *Store) GetWorkflowRun(ctx context.Context, id string) (WorkflowRunRecor
 	err := s.db.QueryRowContext(ctx, `
 SELECT id, workflow_id, workflow_name, trigger_source, mode, fail_policy, status,
        host_ids_json, canary_host_id, pending_hitl_id, pending_node_id,
-       definition_snapshot_json, host_states_json, refund_evidence_json,
+       definition_snapshot_json, host_states_json,
        summary, zero_tokens, started_at, finished_at, created_at
 FROM workflow_runs WHERE id = ?`, strings.TrimSpace(id)).Scan(
 		&rec.ID, &rec.WorkflowID, &rec.WorkflowName, &rec.TriggerSource, &rec.Mode, &rec.FailPolicy, &rec.Status,
 		&rec.HostIDsJSON, &rec.CanaryHostID, &rec.PendingHITLID, &rec.PendingNodeID,
-		&rec.DefinitionSnapshotJSON, &rec.HostStatesJSON, &rec.RefundEvidenceJSON,
+		&rec.DefinitionSnapshotJSON, &rec.HostStatesJSON,
 		&rec.Summary, &zt, &rec.StartedAt, &rec.FinishedAt, &rec.CreatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -437,7 +427,7 @@ func (s *Store) ListWorkflowRuns(ctx context.Context, workflowID string, limit i
 		rows, err = s.db.QueryContext(ctx, `
 SELECT id, workflow_id, workflow_name, trigger_source, mode, fail_policy, status,
        host_ids_json, canary_host_id, pending_hitl_id, pending_node_id,
-       definition_snapshot_json, host_states_json, refund_evidence_json,
+       definition_snapshot_json, host_states_json,
        summary, zero_tokens, started_at, finished_at, created_at
 FROM workflow_runs
 WHERE workflow_id = ?
@@ -447,7 +437,7 @@ LIMIT ?`, strings.TrimSpace(workflowID), limit)
 		rows, err = s.db.QueryContext(ctx, `
 SELECT id, workflow_id, workflow_name, trigger_source, mode, fail_policy, status,
        host_ids_json, canary_host_id, pending_hitl_id, pending_node_id,
-       definition_snapshot_json, host_states_json, refund_evidence_json,
+       definition_snapshot_json, host_states_json,
        summary, zero_tokens, started_at, finished_at, created_at
 FROM workflow_runs
 ORDER BY created_at DESC, id DESC
@@ -465,7 +455,7 @@ LIMIT ?`, limit)
 		if err := rows.Scan(
 			&rec.ID, &rec.WorkflowID, &rec.WorkflowName, &rec.TriggerSource, &rec.Mode, &rec.FailPolicy, &rec.Status,
 			&rec.HostIDsJSON, &rec.CanaryHostID, &rec.PendingHITLID, &rec.PendingNodeID,
-			&rec.DefinitionSnapshotJSON, &rec.HostStatesJSON, &rec.RefundEvidenceJSON,
+			&rec.DefinitionSnapshotJSON, &rec.HostStatesJSON,
 			&rec.Summary, &zt, &rec.StartedAt, &rec.FinishedAt, &rec.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -474,6 +464,31 @@ LIMIT ?`, limit)
 		out = append(out, rec)
 	}
 	return out, rows.Err()
+}
+
+// ReconcileOrphanedWorkflowRuns marks stale in-flight/paused workflow runs left behind by a prior
+// process restart as 'interrupted' so QuitGuard and Updater RestartGuard never wedge permanently.
+func (s *Store) ReconcileOrphanedWorkflowRuns(ctx context.Context) (int, error) {
+	if s == nil {
+		return 0, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return 0, errStoreClosed
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	res, err := s.db.ExecContext(ctx, `
+UPDATE workflow_runs
+SET status = 'interrupted',
+    finished_at = ?,
+    summary = COALESCE(NULLIF(summary, ''), 'Interrupted by application restart')
+WHERE status IN ('running', 'waiting_hitl', 'waiting_gate', 'paused')`, nowStr)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
 }
 
 func (s *Store) UpsertWorkflowStepLog(ctx context.Context, v *vault.Vault, rec WorkflowStepLogRecord) (WorkflowStepLogRecord, error) {

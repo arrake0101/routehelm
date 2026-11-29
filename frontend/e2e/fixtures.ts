@@ -352,17 +352,49 @@ export async function reloadApp(page: Page): Promise<void> {
   await waitForAppBoot(page, () => page.reload());
 }
 
+const bridgeTokenCache = new Map<string, string>();
+
+async function getBridgeToken(cleanBaseUrl: string, forceRefresh = false): Promise<string> {
+  if (!forceRefresh) {
+    const cached = bridgeTokenCache.get(cleanBaseUrl);
+    if (cached) return cached;
+  }
+  const resp = await fetch(`${cleanBaseUrl}/`);
+  if (!resp.ok) {
+    throw new Error(`Failed to fetch ${cleanBaseUrl}/ for bridge token (${resp.status})`);
+  }
+  const html = await resp.text();
+  const match = html.match(/<meta\s+name="rh-bridge-token"\s+content="([^"]+)"/i);
+  const tok = match ? match[1].trim() : '';
+  if (tok) {
+    bridgeTokenCache.set(cleanBaseUrl, tok);
+  }
+  return tok;
+}
+
 export async function rpcRaw<T = unknown>(
   appUrl: string,
   method: string,
   params: Record<string, unknown> = {},
 ): Promise<{ status: number; result?: T; error?: { code: string; message: string; details?: unknown } }> {
   const clean = appUrl.replace(/\/+$/, '');
-  const res = await fetch(`${clean}/api/rpc/${method}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
-  });
+  const send = async (tok: string) => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (tok) {
+      headers['Authorization'] = `Bearer ${tok}`;
+    }
+    return fetch(`${clean}/api/rpc/${method}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(params),
+    });
+  };
+  let tok = await getBridgeToken(clean, false);
+  let res = await send(tok);
+  if (res.status === 401) {
+    tok = await getBridgeToken(clean, true);
+    res = await send(tok);
+  }
   const data = (await res.json()) as {
     result?: T;
     error?: { code: string; message: string; details?: unknown };

@@ -2,10 +2,15 @@ package updater
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -922,12 +927,29 @@ func TestUpdaterPostUnlockCancelWaitClearsPendingChoice(t *testing.T) {
 	}
 
 	// 3. Post-unlock ctx cancellation in applyStagedArtifact restores staged & clears GuardWaitCompletion
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	t.Setenv("ROUTEHELM_UPDATER_PUBKEY", hex.EncodeToString(pub))
 	stagedPath := filepath.Join(env.paths.HomeDir, "updates", "staging", "v2.1.0", "update.bin")
 	if err := os.MkdirAll(filepath.Dir(stagedPath), 0o700); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
-	if err := os.WriteFile(stagedPath, []byte("payload"), 0o600); err != nil {
+	payloadBytes := []byte("payload")
+	if err := os.WriteFile(stagedPath, payloadBytes, 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
+	}
+	sum := sha256.Sum256(payloadBytes)
+	shaHex := hex.EncodeToString(sum[:])
+	plat := runtime.GOOS + "/" + runtime.GOARCH
+	sigHex := hex.EncodeToString(ed25519.Sign(priv, CanonicalAssetMessage("stable", "v2.1.0", plat, int64(len(payloadBytes)), shaHex)))
+	signedManifest := Manifest{
+		Version: "v2.1.0",
+		Channel: "stable",
+		Assets: map[string]ManifestAsset{
+			plat: {Size: int64(len(payloadBytes)), SHA256: shaHex, Ed25519Sig: sigHex},
+		},
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -958,7 +980,7 @@ func TestUpdaterPostUnlockCancelWaitClearsPendingChoice(t *testing.T) {
 	mgr.status.PendingChoice = string(GuardWaitCompletion)
 	mgr.mu.Unlock()
 
-	got, err := mgr.applyStagedArtifact(ctx, stagedPath, Manifest{Version: "v2.1.0", Channel: "stable"})
+	got, err := mgr.applyStagedArtifact(ctx, stagedPath, signedManifest)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
@@ -987,12 +1009,29 @@ func TestUpdaterApplyHookCanceledCtxRollsBackWithOpenStore(t *testing.T) {
 		t.Fatalf("expected RailExpanded=true before rollback")
 	}
 
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	t.Setenv("ROUTEHELM_UPDATER_PUBKEY", hex.EncodeToString(pub))
 	stagedPath := filepath.Join(env.paths.HomeDir, "updates", "staging", "v2.1.0", "update.bin")
 	if err := os.MkdirAll(filepath.Dir(stagedPath), 0o700); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
-	if err := os.WriteFile(stagedPath, []byte("payload"), 0o600); err != nil {
+	payloadBytes := []byte("payload")
+	if err := os.WriteFile(stagedPath, payloadBytes, 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
+	}
+	sum := sha256.Sum256(payloadBytes)
+	shaHex := hex.EncodeToString(sum[:])
+	plat := runtime.GOOS + "/" + runtime.GOARCH
+	sigHex := hex.EncodeToString(ed25519.Sign(priv, CanonicalAssetMessage("stable", "v2.1.0", plat, int64(len(payloadBytes)), shaHex)))
+	signedManifest := Manifest{
+		Version: "v2.1.0",
+		Channel: "stable",
+		Assets: map[string]ManifestAsset{
+			plat: {Size: int64(len(payloadBytes)), SHA256: shaHex, Ed25519Sig: sigHex},
+		},
 	}
 
 	mgr := NewManager(ManagerConfig{
@@ -1011,7 +1050,7 @@ func TestUpdaterApplyHookCanceledCtxRollsBackWithOpenStore(t *testing.T) {
 	mgr.status.ActiveSnapshotID = snap.ID
 	mgr.mu.Unlock()
 
-	got, err := mgr.applyStagedArtifact(ctx, stagedPath, Manifest{Version: "v2.1.0", Channel: "stable"})
+	got, err := mgr.applyStagedArtifact(ctx, stagedPath, signedManifest)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled from ApplyHook, got %v", err)
 	}
@@ -1029,5 +1068,49 @@ func TestUpdaterApplyHookCanceledCtxRollsBackWithOpenStore(t *testing.T) {
 	var one int
 	if err := db.QueryRowContext(context.Background(), "SELECT 1").Scan(&one); err != nil || one != 1 {
 		t.Fatalf("expected Store DB queryable after canceled-ctx rollback, got (%d, %v)", one, err)
+	}
+}
+
+func TestUpdaterPostRestartTamperedStagedArtifactBlocked(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	if _, err := env.mgr.CheckNow(ctx); err != nil {
+		t.Fatalf("CheckNow: %v", err)
+	}
+	st, err := env.mgr.StartDownload(ctx)
+	if err != nil {
+		t.Fatalf("StartDownload: %v", err)
+	}
+	if !st.Verified || st.StagedPath == "" {
+		t.Fatalf("expected verified staged artifact, got %+v", st)
+	}
+	// Tamper staged artifact on disk after staging
+	if err := os.WriteFile(st.StagedPath, []byte("evil-tampered-binary"), 0o600); err != nil {
+		t.Fatalf("tamper write: %v", err)
+	}
+	// Simulate app restart with fresh Manager hydrating from KV
+	var hookCalled atomic.Bool
+	restarted := NewManager(ManagerConfig{
+		Paths:  env.paths,
+		Store:  env.store,
+		Vault:  env.vault,
+		Config: env.cfg,
+		InspectGuard: func(_ context.Context) RestartGuardStatus {
+			return RestartGuardStatus{Allowed: true}
+		},
+		ApplyHook: func(_ context.Context, _ string, _ Manifest) error {
+			hookCalled.Store(true)
+			return nil
+		},
+	})
+	defer func() { _ = restarted.Close() }()
+	if restarted.GetStatus().Verified {
+		t.Fatalf("restarted manager must NOT trust tampered staged file as verified")
+	}
+	if _, err := restarted.PrepareInstall(ctx, ""); err == nil {
+		t.Fatalf("expected PrepareInstall to fail for tampered staged artifact")
+	}
+	if hookCalled.Load() {
+		t.Fatalf("ApplyHook must NEVER be invoked on tampered staged artifact")
 	}
 }

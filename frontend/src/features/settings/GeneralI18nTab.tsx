@@ -1,3 +1,4 @@
+import { Loader2, XIcon } from 'lucide-react';
 import type * as React from 'react';
 import { useEffect, useState } from 'react';
 import {
@@ -10,6 +11,7 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
+  ConfirmDialog,
   HitlCard,
   Input,
   Progress,
@@ -25,7 +27,7 @@ import {
   type BackupSnapshotInfo,
   type UpdaterStatus,
 } from '@/lib/bridge';
-import { translate, type LocaleInfo } from '@/lib/i18n';
+import { stripCjkInMono, translate, type LocaleInfo } from '@/lib/i18n';
 import type { Settings } from '@/lib/settings-schema';
 
 export interface GeneralI18nTabProps {
@@ -35,6 +37,8 @@ export interface GeneralI18nTabProps {
   updaterStatus?: UpdaterStatus;
   snapshots?: BackupSnapshotInfo[];
   updaterBusy?: boolean;
+  updaterError?: string;
+  onClearUpdaterError?: () => void;
   onLowRiskPatch: (ops: Array<{ path: string; value: unknown }>) => void;
   onHighRiskPatch: (ops: Array<{ path: string; value: unknown }>) => void;
   onLocalesReloaded: (locales: LocaleInfo[]) => void;
@@ -46,7 +50,7 @@ export interface GeneralI18nTabProps {
   onRestartAndUpdate?: () => void;
   onCancelWait?: () => void;
   onCreateSnapshot?: () => void;
-  onRollbackSnapshot?: (snapshotId: string) => void;
+  onRollbackSnapshot?: (snapshotId: string) => void | Promise<void>;
 }
 
 function formatBytesMB(bytes: number): string {
@@ -61,6 +65,8 @@ export function GeneralI18nTab({
   updaterStatus,
   snapshots = [],
   updaterBusy = false,
+  updaterError = '',
+  onClearUpdaterError,
   onLowRiskPatch,
   onHighRiskPatch,
   onLocalesReloaded,
@@ -74,9 +80,12 @@ export function GeneralI18nTab({
   onCreateSnapshot,
   onRollbackSnapshot,
 }: GeneralI18nTabProps): React.ReactElement {
-  const t = (k: string) => translate(effectiveLocale, k);
+  const t = (k: string, vars?: Record<string, string | number>) => translate(effectiveLocale, k, vars);
   const [mirrorDraft, setMirrorDraft] = useState(settings.updater.mirrorUrl ?? '');
   const [customProxyDraft, setCustomProxyDraft] = useState(settings.updater.customProxyUrl ?? '');
+  const [reloadingLocales, setReloadingLocales] = useState(false);
+  const [localeReloadError, setLocaleReloadError] = useState('');
+  const [rollbackTarget, setRollbackTarget] = useState<BackupSnapshotInfo | null>(null);
 
   useEffect(() => {
     setMirrorDraft(settings.updater.mirrorUrl ?? '');
@@ -94,6 +103,57 @@ export function GeneralI18nTab({
   const isStaged = Boolean(updaterStatus?.verified && updaterStatus?.stagedPath);
   const hasNewVersion = Boolean(updaterStatus?.updateAvailable && !updaterStatus?.skipped && latestVer);
   const isVerifyFail = updaterStatus?.verifyStatus === 'fail';
+
+  const uiLocaleLabel = (val: string): string => {
+    if (val === 'zh-CN') return '简体中文 (zh-CN)';
+    if (val === 'en-US') return 'English (en-US)';
+    if (val === 'auto') return t('core.i18n.localeAuto');
+    const ext = locales.find((l) => l.code === val);
+    return ext ? `${ext.name || ext.code} (${ext.coverage.toFixed(0)}%)` : val;
+  };
+
+  const replyLangLabel = (val: string): string => {
+    if (val === 'follow-prompt') return t('core.agent.replyLang.followPrompt');
+    if (val === 'follow-ui') return t('core.agent.replyLang.followUi');
+    if (val === 'zh-CN') return '简体中文 (zh-CN)';
+    if (val === 'en-US') return 'English (en-US)';
+    return val;
+  };
+
+  const intervalLabel = (val: string): string => {
+    const map: Record<string, string> = {
+      daily: t('core.updater.interval.daily'),
+      weekly: t('core.updater.interval.weekly'),
+      startup: t('core.updater.interval.startup'),
+      manual: t('core.updater.interval.manual'),
+    };
+    return map[val] ?? val;
+  };
+
+  const policyLabel = (val: string): string => {
+    const map: Record<string, string> = {
+      'notify-only': t('core.updater.policy.notifyOnly'),
+      'auto-download': t('core.updater.policy.autoDownload'),
+    };
+    return map[val] ?? val;
+  };
+
+  const channelLabel = (val: string): string => {
+    const map: Record<string, string> = {
+      stable: t('core.updater.channel.stable'),
+      beta: t('core.updater.channel.beta'),
+    };
+    return map[val] ?? val;
+  };
+
+  const proxyModeLabel = (val: string): string => {
+    const map: Record<string, string> = {
+      system: t('core.updater.proxy.system'),
+      direct: t('core.updater.proxy.direct'),
+      custom: t('core.updater.proxy.custom'),
+    };
+    return map[val] ?? val;
+  };
 
   const statusText = (() => {
     if (st === 'checking') return t('core.updater.checking');
@@ -130,8 +190,58 @@ export function GeneralI18nTab({
         ? t('core.updater.verifyBadgeFail')
         : t('core.updater.verifyBadgeIdle');
 
+  const handleReloadExternalLocales = async () => {
+    if (reloadingLocales) return;
+    setLocaleReloadError('');
+    setReloadingLocales(true);
+    try {
+      const next = await I18nApi.reloadExternal();
+      onLocalesReloaded(next);
+    } catch (e) {
+      setLocaleReloadError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setReloadingLocales(false);
+    }
+  };
+
   return (
     <div className="flex flex-col gap-3 p-4" data-testid="general-i18n-tab">
+      {updaterError && (
+        <Alert variant="danger" data-testid="updater-action-error-alert">
+          <div className="min-w-0 flex-1">
+            <AlertTitle>{t('core.updater.statusError')}</AlertTitle>
+            <AlertDescription>{updaterError}</AlertDescription>
+          </div>
+          {onClearUpdaterError && (
+            <Button
+              size="xs"
+              variant="ghost"
+              aria-label={t('core.agent.drawer.close')}
+              data-testid="updater-action-error-dismiss"
+              onClick={onClearUpdaterError}
+            >
+              <XIcon className="h-3.5 w-3.5" />
+            </Button>
+          )}
+        </Alert>
+      )}
+
+      {localeReloadError && (
+        <Alert variant="danger" data-testid="locale-reload-error-alert">
+          <div className="min-w-0 flex-1">
+            <AlertDescription>{localeReloadError}</AlertDescription>
+          </div>
+          <Button
+            size="xs"
+            variant="ghost"
+            aria-label={t('core.agent.drawer.close')}
+            onClick={() => setLocaleReloadError('')}
+          >
+            <XIcon className="h-3.5 w-3.5" />
+          </Button>
+        </Alert>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-col gap-0.5">
           <h2 className="m-0 text-[13.5px] font-semibold text-[var(--rh-text-primary)]">
@@ -139,9 +249,13 @@ export function GeneralI18nTab({
           </h2>
           <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--rh-text-muted)]">
             <span>{t('core.updater.lastChecked')}:</span>
-            <span className="mono" data-testid="updater-last-checked">
-              {updaterStatus?.lastCheckedAt ? updaterStatus.lastCheckedAt : 'never'}
-            </span>
+            {updaterStatus?.lastCheckedAt ? (
+              <span className="mono" data-testid="updater-last-checked">
+                {stripCjkInMono(updaterStatus.lastCheckedAt)}
+              </span>
+            ) : (
+              <span data-testid="updater-last-checked">{t('core.updater.neverChecked')}</span>
+            )}
           </div>
         </div>
 
@@ -153,6 +267,7 @@ export function GeneralI18nTab({
           data-testid="updater-check-now-btn"
           onClick={() => onCheckUpdates?.()}
         >
+          {(updaterBusy || isChecking) && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
           {isChecking ? t('core.updater.checking') : t('core.updater.checkNow')}
         </Button>
       </div>
@@ -163,12 +278,11 @@ export function GeneralI18nTab({
           <Button
             size="xs"
             variant="outline"
+            disabled={reloadingLocales}
             aria-label={t('core.i18n.reloadExternal')}
-            onClick={async () => {
-              const next = await I18nApi.reloadExternal();
-              onLocalesReloaded(next);
-            }}
+            onClick={() => void handleReloadExternalLocales()}
           >
+            {reloadingLocales && <Loader2 className="h-3 w-3 animate-spin" />}
             {t('core.i18n.reloadExternal')}
           </Button>
         </CardHeader>
@@ -180,17 +294,17 @@ export function GeneralI18nTab({
               onValueChange={(val) => val && onLowRiskPatch([{ path: 'ui.locale', value: val }])}
             >
               <SelectTrigger aria-label={t('core.i18n.uiLocale')} data-testid="ui-locale-select">
-                <SelectValue />
+                <SelectValue>{uiLocaleLabel(settings.ui.locale)}</SelectValue>
               </SelectTrigger>
               <SelectPopup>
-                <SelectItem value="zh-CN">zh-CN (简体中文)</SelectItem>
-                <SelectItem value="en-US">en-US (English)</SelectItem>
-                <SelectItem value="auto">auto</SelectItem>
+                <SelectItem value="zh-CN">简体中文 (zh-CN)</SelectItem>
+                <SelectItem value="en-US">English (en-US)</SelectItem>
+                <SelectItem value="auto">{t('core.i18n.localeAuto')}</SelectItem>
                 {locales
                   .filter((l) => !l.builtIn && l.valid)
                   .map((l) => (
                     <SelectItem key={l.code} value={l.code}>
-                      {l.code} ({l.coverage.toFixed(0)}%)
+                      {l.name || l.code} ({l.coverage.toFixed(0)}%)
                     </SelectItem>
                   ))}
               </SelectPopup>
@@ -205,14 +319,17 @@ export function GeneralI18nTab({
                 val && onLowRiskPatch([{ path: 'agent.replyLanguage', value: val }])
               }
             >
-              <SelectTrigger aria-label={t('core.agent.replyLanguage')}>
-                <SelectValue />
+              <SelectTrigger
+                aria-label={t('core.agent.replyLanguage')}
+                data-testid="agent-reply-language-select"
+              >
+                <SelectValue>{replyLangLabel(settings.agent.replyLanguage)}</SelectValue>
               </SelectTrigger>
               <SelectPopup>
-                <SelectItem value="follow-prompt">follow-prompt</SelectItem>
-                <SelectItem value="follow-ui">follow-ui</SelectItem>
-                <SelectItem value="zh-CN">zh-CN</SelectItem>
-                <SelectItem value="en-US">en-US</SelectItem>
+                <SelectItem value="follow-prompt">{t('core.agent.replyLang.followPrompt')}</SelectItem>
+                <SelectItem value="follow-ui">{t('core.agent.replyLang.followUi')}</SelectItem>
+                <SelectItem value="zh-CN">简体中文 (zh-CN)</SelectItem>
+                <SelectItem value="en-US">English (en-US)</SelectItem>
               </SelectPopup>
             </Select>
           </label>
@@ -228,7 +345,7 @@ export function GeneralI18nTab({
           <div className="flex flex-wrap items-center gap-1.5">
             {latestVer && (
               <Badge variant="neutral" className="mono" data-testid="updater-version-badge">
-                v{curVer.replace(/^v/i, '')} -&gt; {latestVer}
+                v{stripCjkInMono(curVer.replace(/^v/i, ''))} -&gt; {stripCjkInMono(latestVer)}
                 {updaterStatus?.assetSize ? ` (${formatBytesMB(updaterStatus.assetSize)})` : ''}
               </Badge>
             )}
@@ -248,13 +365,13 @@ export function GeneralI18nTab({
                 }
               >
                 <SelectTrigger aria-label={t('core.updater.checkInterval')} data-testid="updater-interval-select">
-                  <SelectValue />
+                  <SelectValue>{intervalLabel(settings.updater.checkInterval)}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
-                  <SelectItem value="daily">daily</SelectItem>
-                  <SelectItem value="weekly">weekly</SelectItem>
-                  <SelectItem value="startup">startup</SelectItem>
-                  <SelectItem value="manual">manual</SelectItem>
+                  <SelectItem value="daily">{intervalLabel('daily')}</SelectItem>
+                  <SelectItem value="weekly">{intervalLabel('weekly')}</SelectItem>
+                  <SelectItem value="startup">{intervalLabel('startup')}</SelectItem>
+                  <SelectItem value="manual">{intervalLabel('manual')}</SelectItem>
                 </SelectPopup>
               </Select>
             </label>
@@ -268,11 +385,11 @@ export function GeneralI18nTab({
                 }
               >
                 <SelectTrigger aria-label={t('core.updater.downloadPolicy')} data-testid="updater-policy-select">
-                  <SelectValue />
+                  <SelectValue>{policyLabel(settings.updater.downloadPolicy)}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
-                  <SelectItem value="notify-only">notify-only</SelectItem>
-                  <SelectItem value="auto-download">auto-download</SelectItem>
+                  <SelectItem value="notify-only">{policyLabel('notify-only')}</SelectItem>
+                  <SelectItem value="auto-download">{policyLabel('auto-download')}</SelectItem>
                 </SelectPopup>
               </Select>
             </label>
@@ -284,11 +401,11 @@ export function GeneralI18nTab({
                 onValueChange={(val) => val && onHighRiskPatch([{ path: 'updater.channel', value: val }])}
               >
                 <SelectTrigger aria-label={t('core.updater.channel')} data-testid="updater-channel-select">
-                  <SelectValue />
+                  <SelectValue>{channelLabel(settings.updater.channel)}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
-                  <SelectItem value="stable">stable</SelectItem>
-                  <SelectItem value="beta">beta</SelectItem>
+                  <SelectItem value="stable">{channelLabel('stable')}</SelectItem>
+                  <SelectItem value="beta">{channelLabel('beta')}</SelectItem>
                 </SelectPopup>
               </Select>
             </label>
@@ -304,12 +421,12 @@ export function GeneralI18nTab({
                 }
               >
                 <SelectTrigger aria-label={t('core.updater.proxyMode')} data-testid="updater-proxy-mode-select">
-                  <SelectValue />
+                  <SelectValue>{proxyModeLabel(settings.updater.proxyMode)}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
-                  <SelectItem value="system">system</SelectItem>
-                  <SelectItem value="direct">direct</SelectItem>
-                  <SelectItem value="custom">custom</SelectItem>
+                  <SelectItem value="system">{proxyModeLabel('system')}</SelectItem>
+                  <SelectItem value="direct">{proxyModeLabel('direct')}</SelectItem>
+                  <SelectItem value="custom">{proxyModeLabel('custom')}</SelectItem>
                 </SelectPopup>
               </Select>
             </label>
@@ -328,6 +445,7 @@ export function GeneralI18nTab({
                 <Button
                   size="xs"
                   variant="outline"
+                  disabled={updaterBusy}
                   aria-label={t('core.updater.applyMirror')}
                   data-testid="updater-apply-mirror-btn"
                   onClick={() =>
@@ -370,6 +488,7 @@ export function GeneralI18nTab({
                 <Button
                   size="xs"
                   variant="outline"
+                  disabled={updaterBusy}
                   aria-label={t('core.updater.applyCustomProxy')}
                   data-testid="updater-apply-custom-proxy-btn"
                   onClick={() =>
@@ -462,6 +581,7 @@ export function GeneralI18nTab({
                 <Button
                   size="sm"
                   variant="danger"
+                  disabled={updaterBusy}
                   aria-label={t('core.updater.cancelBtn')}
                   data-testid="updater-cancel-download-btn"
                   onClick={() => onCancelDownload?.()}
@@ -489,6 +609,7 @@ export function GeneralI18nTab({
                 <Button
                   size="sm"
                   variant="outline"
+                  disabled={updaterBusy}
                   aria-label={t('core.updater.guardCancelWaitBtn')}
                   data-testid="updater-cancel-wait-btn"
                   onClick={() => onCancelWait?.()}
@@ -523,6 +644,7 @@ export function GeneralI18nTab({
             data-testid="updater-create-snapshot-btn"
             onClick={() => onCreateSnapshot?.()}
           >
+            {updaterBusy && <Loader2 className="h-3 w-3 animate-spin" />}
             {t('core.updater.createSnapshotBtn')}
           </Button>
         </CardHeader>
@@ -540,10 +662,10 @@ export function GeneralI18nTab({
               >
                 <div className="flex flex-col gap-0.5">
                   <span className="mono text-[12px] font-medium text-[var(--rh-text-primary)]">
-                    {snap.id}
+                    {stripCjkInMono(snap.id)}
                   </span>
                   <span className="mono text-[11px] text-[var(--rh-text-muted)]">
-                    {snap.version} · {snap.createdAt}
+                    {stripCjkInMono(`${snap.version} · ${snap.createdAt}`)}
                   </span>
                 </div>
                 <Button
@@ -552,7 +674,7 @@ export function GeneralI18nTab({
                   disabled={updaterBusy}
                   aria-label={`${t('core.updater.rollbackBtn')} ${snap.id}`}
                   data-testid={`snapshot-rollback-${snap.id}`}
-                  onClick={() => onRollbackSnapshot?.(snap.id)}
+                  onClick={() => setRollbackTarget(snap)}
                 >
                   {t('core.updater.rollbackBtn')}
                 </Button>
@@ -561,6 +683,33 @@ export function GeneralI18nTab({
           )}
         </CardContent>
       </Card>
+
+      <ConfirmDialog
+        open={Boolean(rollbackTarget)}
+        onOpenChange={(open) => {
+          if (!open && !updaterBusy) setRollbackTarget(null);
+        }}
+        title={t('core.updater.rollbackConfirmTitle')}
+        description={t('core.updater.rollbackConfirmDesc')}
+        detail={
+          rollbackTarget ? (
+            <div className="mono rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2.5 py-1.5 text-[11.5px]">
+              {stripCjkInMono(`${rollbackTarget.id} (${rollbackTarget.version})`)}
+            </div>
+          ) : null
+        }
+        confirmLabel={t('core.updater.rollbackBtn')}
+        cancelLabel={t('host.add.cancel')}
+        confirmVariant="danger"
+        busy={updaterBusy}
+        onConfirm={async () => {
+          if (!rollbackTarget) return;
+          const targetId = rollbackTarget.id;
+          await onRollbackSnapshot?.(targetId);
+          setRollbackTarget(null);
+        }}
+        testId="snapshot-rollback-confirm"
+      />
     </div>
   );
 }

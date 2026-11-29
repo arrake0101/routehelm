@@ -3,6 +3,7 @@ import type * as React from 'react';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Badge, Button } from '@/components/ui';
 import { SshApi, type HostRecord } from '@/lib/bridge';
+import { formatHostPort } from '@/lib/host-format';
 import { translate } from '@/lib/i18n';
 import {
   attachHostTerminal,
@@ -44,6 +45,10 @@ export function SshTerminalTab({
   const mountRef = useRef<HTMLDivElement | null>(null);
   const onSessionStateChangedRef = useRef(onSessionStateChanged);
   onSessionStateChangedRef.current = onSessionStateChanged;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const fontSizeRef = useRef(fontSize);
+  fontSizeRef.current = fontSize;
   const lastReconnectRef = useRef<{ hostId: string; tick: number }>({
     hostId: host.id,
     tick: 0,
@@ -52,6 +57,7 @@ export function SshTerminalTab({
   const [ptyError, setPtyError] = useState<string | undefined>();
   const [reconnectTick, setReconnectTick] = useState(0);
 
+  // Decoupled from mode/fontSize so theme/font updates happen in-place via updateAllTerminalsTheme without DOM re-append
   useEffect(() => {
     const el = mountRef.current;
     if (!el) return;
@@ -62,9 +68,9 @@ export function SshTerminalTab({
     lastReconnectRef.current = { hostId: host.id, tick: reconnectTick };
 
     void attachHostTerminal(host.id, el, {
-      fontSize,
+      fontSize: fontSizeRef.current,
       scrollback,
-      mode,
+      mode: modeRef.current,
       forceReconnect: isExplicitReconnect,
       onState: (st, err) => {
         if (cancelled) return;
@@ -85,11 +91,24 @@ export function SshTerminalTab({
       cancelled = true;
       cleanup?.();
     };
-  }, [host.id, fontSize, scrollback, mode, reconnectTick]);
+  }, [host.id, scrollback, reconnectTick]);
+
+  const stateLabel = (st: PtyConnectionState): string => {
+    if (st === 'connected') return t('host.ssh.state.connected');
+    if (st === 'connecting') return t('host.ssh.connecting');
+    if (st === 'auth_failed') return t('host.ssh.state.authFailed');
+    if (st === 'disconnected') return t('host.header.disconnected');
+    return t('host.ssh.state.idle');
+  };
 
   const handleSendToAgent = async () => {
     const { text, lineCount } = getSelectionOrTail(host.id, 30);
-    const fallback = text || `Check SSH PTY status on ${host.name} (${host.host}:${host.port})`;
+    const fallback =
+      text ||
+      t('host.ssh.agentFallbackPrompt', {
+        name: host.name,
+        target: formatHostPort(host.host, host.port),
+      });
     let scrubbed = fallback;
     try {
       scrubbed = await SshApi.prepareAgentDiagnostic(host.id, fallback);
@@ -98,7 +117,7 @@ export function SshTerminalTab({
     }
     onAskAgent({
       hostIds: [host.id],
-      prompt: `@${host.name} · ${lineCount || 1} lines attached\n${scrubbed}`,
+      prompt: `${t('host.ssh.agentLinesHeader', { name: host.name, count: lineCount || 1 })}\n${scrubbed}`,
     });
   };
 
@@ -125,9 +144,19 @@ export function SshTerminalTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <Badge variant={ptyState === 'connected' ? 'success' : ptyState === 'auth_failed' ? 'danger' : 'warning'}>
+          <Badge
+            variant={
+              ptyState === 'connected'
+                ? 'success'
+                : ptyState === 'auth_failed'
+                  ? 'danger'
+                  : 'warning'
+            }
+            data-testid="ssh-pty-state-badge"
+            data-pty-state={ptyState}
+          >
             <TerminalIcon className="h-3 w-3" />
-            <span className="mono">{ptyState}</span>
+            <span>{stateLabel(ptyState)}</span>
           </Badge>
           <Button
             size="xs"
@@ -218,7 +247,7 @@ export function SshTerminalTab({
       <div
         ref={mountRef}
         className="rh-term-xterm"
-        aria-label={`SSH PTY terminal for ${host.name}`}
+        aria-label={t('host.ssh.terminalAria', { name: host.name })}
         data-testid={`ssh-xterm-${host.id}`}
       />
     </div>

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -72,12 +73,13 @@ type rigOptions struct {
 }
 
 type e2eRig struct {
-	t          *testing.T
-	repoRoot   string
-	binPath    string
-	tmpProfile string
-	homeDir    string
-	appURL     string
+	t           *testing.T
+	repoRoot    string
+	binPath     string
+	tmpProfile  string
+	homeDir     string
+	appURL      string
+	bridgeToken string
 
 	sshSrv     *sshserver.Server
 	probeTS    *httptest.Server
@@ -298,7 +300,23 @@ func (r *e2eRig) launch() {
 		r.t.Fatalf("routehelm health endpoint unreachable at %s", appURL)
 	}
 
+	var bridgeToken string
+	if idxResp, err := hc.Get(appURL + "/"); err == nil {
+		idxBody, _ := io.ReadAll(io.LimitReader(idxResp.Body, 512*1024))
+		_ = idxResp.Body.Close()
+		reTok := regexp.MustCompile(`<meta\s+name="rh-bridge-token"\s+content="([^"]+)"`)
+		if m := reTok.FindSubmatch(idxBody); len(m) == 2 {
+			bridgeToken = string(m[1])
+		}
+	}
+	if bridgeToken == "" {
+		cancel()
+		<-done
+		r.t.Fatalf("failed to extract rh-bridge-token meta tag from %s/", appURL)
+	}
+
 	r.appURL = appURL
+	r.bridgeToken = bridgeToken
 	r.cmd = cmd
 	r.cancel = cancel
 	r.done = done
@@ -350,7 +368,15 @@ func (r *e2eRig) rpcRaw(method string, payload any) (int, json.RawMessage, *rpcE
 	if err != nil {
 		r.t.Fatalf("marshal %s req: %v", method, err)
 	}
-	resp, err := http.Post(r.appURL+"/api/rpc/"+method, "application/json", bytes.NewReader(bodyBytes))
+	req, err := http.NewRequest(http.MethodPost, r.appURL+"/api/rpc/"+method, bytes.NewReader(bodyBytes))
+	if err != nil {
+		r.t.Fatalf("new req %s: %v", method, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if r.bridgeToken != "" {
+		req.Header.Set("Authorization", "Bearer "+r.bridgeToken)
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		r.t.Fatalf("POST /api/rpc/%s: %v", method, err)
 	}
@@ -475,6 +501,9 @@ func (r *e2eRig) openSSE() *sseCollector {
 		cancel()
 		r.t.Fatalf("sse request: %v", err)
 	}
+	if r.bridgeToken != "" {
+		req.Header.Set("Authorization", "Bearer "+r.bridgeToken)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		cancel()
@@ -553,7 +582,7 @@ type sshWSClient struct {
 
 func (r *e2eRig) openSSHWS(sessionID string) *sshWSClient {
 	r.t.Helper()
-	wsURL := strings.Replace(r.appURL, "http://", "ws://", 1) + "/api/ws/ssh/" + sessionID + "?scrollback=1"
+	wsURL := strings.Replace(r.appURL, "http://", "ws://", 1) + "/api/ws/ssh/" + sessionID + "?scrollback=1&token=" + r.bridgeToken
 	ctx, cancel := context.WithCancel(context.Background())
 	conn, _, err := websocket.Dial(ctx, wsURL, nil)
 	if err != nil {

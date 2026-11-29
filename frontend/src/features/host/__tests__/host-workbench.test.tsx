@@ -113,7 +113,7 @@ describe('Wave 2 Host Workbench, Email Import, SSH PTY & SFTP', () => {
     expect(screen.getByTestId('vps-pty-badge-jp-tokyo-01')).toBeInTheDocument();
 
     // Expand NavRail -> active session button appears for JP-Tokyo-01
-    const toggleRailBtn = screen.getByRole('button', { name: /navigation rail/i });
+    const toggleRailBtn = screen.getByTestId('titlebar-rail-toggle');
     fireEvent.click(toggleRailBtn);
     await screen.findByTestId('rail-session-jp-tokyo-01');
 
@@ -124,8 +124,9 @@ describe('Wave 2 Host Workbench, Email Import, SSH PTY & SFTP', () => {
       expect(screen.getByTestId('agent-drawer').textContent).toContain('@SG-BGP-02');
     });
 
-    // Switch to SFTP tab, open config.json, cancel .bak dialog, then confirm .bak save
+    // Switch to SFTP tab (starts safely at /), jump to /etc/sing-box bookmark, open config.json
     fireEvent.click(screen.getByTestId('host-tab-sftp'));
+    fireEvent.click(await screen.findByTestId('sftp-bookmark-singbox'));
     const cfgBtn = await screen.findByRole('button', { name: 'config.json' });
     fireEvent.click(cfgBtn);
 

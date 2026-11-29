@@ -15,7 +15,7 @@ import {
   resetHostTerminal,
   sendRawInput,
 } from '@/features/host/sshSessionPool';
-import { AgentDrawerShell } from '@/features/shell/ShellPlaceholders';
+import { MarkdownMessage } from '@/features/agent/MarkdownMessage';
 import { HostsApi, SftpApi, SshApi, type HostRecord, type RemoteFileEntry } from '@/lib/bridge';
 import { hasCjk } from '@/lib/i18n';
 import { defaultSettings } from '@/lib/settings-schema';
@@ -426,19 +426,17 @@ describe('Wave 2 Remediation Regression Tests', () => {
     expect((screen.getByTestId('add-host-secret-input') as HTMLInputElement).value).toBe('');
   });
 
-  it('prevents CJK characters in monospace zones (AgentDrawerShell promptSeed & Chinese host names)', async () => {
-    render(
-      <AgentDrawerShell
-        open={true}
-        settings={defaultSettings()}
-        promptSeed={'@香港节点 · 诊断日志\nTLS handshake timeout'}
-        onClose={vi.fn()}
+  it('prevents CJK characters in monospace zones (MarkdownMessage code & Chinese host names)', async () => {
+    const { container: mdContainer } = render(
+      <MarkdownMessage
+        locale="zh-CN"
+        text={'@香港节点 · 诊断日志\n\n```sh\n# 中文注释\necho "ok"\n```'}
       />,
     );
-    const seedCard = await screen.findByTestId('agent-prompt-seed-card');
-    expect(seedCard.textContent).toContain('@香港节点');
-    expect(seedCard.closest('.rh-term')).toBeNull();
-    expect(seedCard.className).not.toContain('mono');
+    expect(mdContainer.textContent).toContain('@香港节点');
+    for (const el of Array.from(mdContainer.querySelectorAll('.mono, pre, code'))) {
+      expect(hasCjk(el.textContent ?? '')).toBe(false);
+    }
 
     // Also verify preserving checkedHostIds across route switch in App
     render(<App />);
@@ -1106,9 +1104,12 @@ describe('Wave 2 Remediation Regression Tests', () => {
     await screen.findByTestId('sftp-binary-notice');
     expect(screen.getByTestId('sftp-save-btn')).toBeDisabled();
 
-    // New folder triggers SftpApi.mkdir
-    fireEvent.click(screen.getByRole('button', { name: /New Folder|新建文件夹/i }));
-    await waitFor(() => expect(mkdirSpy).toHaveBeenCalled());
+    // New folder opens modal, validates name, and triggers SftpApi.mkdir
+    fireEvent.click(screen.getByTestId('sftp-mkdir-btn'));
+    await screen.findByTestId('sftp-mkdir-dialog');
+    fireEvent.change(screen.getByTestId('sftp-mkdir-input'), { target: { value: 'backup-dir' } });
+    fireEvent.click(screen.getByTestId('sftp-mkdir-confirm-btn'));
+    await waitFor(() => expect(mkdirSpy).toHaveBeenCalledWith(hostB.id, '/backup-dir'));
   });
 
   it('surfaces HostWorkbench probe/delete errors cleanly, renders HostOverviewTab stale/fraud/bw states, and covers ws.onclose + getSelectionOrTail', async () => {

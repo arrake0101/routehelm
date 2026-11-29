@@ -19,3 +19,5 @@ build/bin/
 .specflow/*.db-wal
 .specflow/*.db-shm
 .visual-audit/
+frontend/e2e/test-results/
+frontend/e2e/playwright-report/
