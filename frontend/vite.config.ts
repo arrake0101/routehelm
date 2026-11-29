@@ -12,14 +12,31 @@ const useWailsPlugin =
   process.env.ROUTEHELM_DISABLE_WAILS_PLUGIN !== '1' &&
   fs.existsSync(path.join(bindingsDir, 'routehelm'));
 
+const vitePort = Number(process.env.WAILS_VITE_PORT) || 9245;
+
 export default defineConfig({
   server: {
     host: '127.0.0.1',
-    port: Number(process.env.WAILS_VITE_PORT) || 9245,
+    port: vitePort,
     strictPort: true,
+    hmr: {
+      host: '127.0.0.1',
+      port: vitePort,
+    },
     fs: {
       allow: [path.resolve(__dirname, '..')],
     },
+  },
+  optimizeDeps: {
+    entries: ['index.html'],
+    exclude: ['@wailsio/runtime'],
+    include: [
+      'react',
+      'react-dom',
+      'react-dom/client',
+      'react/jsx-runtime',
+      'react/jsx-dev-runtime',
+    ],
   },
   resolve: {
     alias: {

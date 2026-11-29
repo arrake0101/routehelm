@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
 func init() {
@@ -75,7 +76,7 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 			mainWin.Focus()
 			return
 		}
-		mainWin = wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
+		win := wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
 			Title:            "RouteHelm",
 			Width:            1280,
 			Height:           800,
@@ -85,6 +86,14 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 			BackgroundColour: application.NewRGB(247, 248, 250),
 			URL:              "/",
 		})
+		win.OnWindowEvent(events.Common.WindowClosing, func(_ *application.WindowEvent) {
+			winMu.Lock()
+			if mainWin == win {
+				mainWin = nil
+			}
+			winMu.Unlock()
+		})
+		mainWin = win
 	}
 	openMainWindow()
 

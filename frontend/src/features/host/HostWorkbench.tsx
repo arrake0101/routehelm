@@ -239,7 +239,7 @@ export function HostWorkbench({
               onClick={() => setAddModalOpen(true)}
             >
               <PlusIcon className="h-3.5 w-3.5" />
-              <span>{t('host.tree.add')}</span>
+              <span>{t('host.tree.add').replace(/^\+\s*/, '')}</span>
             </Button>
           </div>
         ) : (
