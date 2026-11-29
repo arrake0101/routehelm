@@ -90,3 +90,12 @@ func TestStripSensitiveHeadersOnRedirect(t *testing.T) {
 		t.Errorf("same-origin HTTPS redirect unexpectedly stripped Authorization")
 	}
 }
+
+func TestValidatePublicHostRejectsIPv6Zone(t *testing.T) {
+	if err := ValidatePublicHost("fe80::1%eth0", false); err == nil {
+		t.Fatalf("expected ValidatePublicHost to reject IPv6 link-local with zone ID")
+	}
+	if err := ValidatePublicHost("[fe80::1%25eth0]", false); err == nil {
+		t.Fatalf("expected ValidatePublicHost to reject bracketed IPv6 with percent-encoded zone ID")
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -1112,5 +1113,84 @@ func TestUpdaterPostRestartTamperedStagedArtifactBlocked(t *testing.T) {
 	}
 	if hookCalled.Load() {
 		t.Fatalf("ApplyHook must NEVER be invoked on tampered staged artifact")
+	}
+}
+
+func TestUpdaterRollbackIncompatibleSnapshotPreservesLiveDBAndVault(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	// Seed v1 credential & host, take snapshot
+	credV1, err := env.vault.Store(ctx, vault.ScopeSSH, "V1 Key", vault.KindSSHPassword, vault.SecretPayload{Secret: "V1Secret#2026"})
+	if err != nil {
+		t.Fatalf("Store v1: %v", err)
+	}
+	if err := env.store.UpsertHost(ctx, store.HostRecord{
+		ID:      "snap-host-1",
+		Name:    "Before-Rotate",
+		Host:    "203.0.113.10",
+		Port:    22,
+		CredRef: credV1.Ref,
+	}); err != nil {
+		t.Fatalf("UpsertHost: %v", err)
+	}
+	snap, err := env.mgr.CreateSnapshot(ctx, CurrentAppVersion(), "pre_rotate")
+	if err != nil {
+		t.Fatalf("CreateSnapshot: %v", err)
+	}
+
+	// Simulate a legacy pre-Wave-8 snapshot lacking vault.key (remove vault.key from snapshot & manifest metadata)
+	snapDir := filepath.Join(env.paths.BackupsDir, snap.ID)
+	_ = os.Remove(filepath.Join(snapDir, "vault.key"))
+	metaPath := filepath.Join(snapDir, "snapshot.json")
+	rawMeta, err := os.ReadFile(metaPath)
+	if err != nil {
+		t.Fatalf("read snapshot.json: %v", err)
+	}
+	var info SnapshotInfo
+	if err := json.Unmarshal(rawMeta, &info); err != nil {
+		t.Fatalf("unmarshal snapshot.json: %v", err)
+	}
+	info.VaultKeySHA256 = ""
+	updatedMeta, _ := json.MarshalIndent(info, "", "  ")
+	if err := os.WriteFile(metaPath, updatedMeta, 0o600); err != nil {
+		t.Fatalf("write legacy snapshot.json: %v", err)
+	}
+
+	// Rotate master key and mutate live DB + settings after snapshot
+	if err := env.vault.RotateMasterKey(ctx, env.paths.VaultKeyPath); err != nil {
+		t.Fatalf("RotateMasterKey: %v", err)
+	}
+	if _, err := env.cfg.Patch(config.PatchRequest{
+		Caller: "user",
+		Ops:    []config.PatchOp{{Path: "ui.locale", Value: "en-US"}},
+	}); err != nil {
+		t.Fatalf("Patch ui.locale: %v", err)
+	}
+	if err := env.store.UpsertHost(ctx, store.HostRecord{
+		ID:      "post-rotate-host",
+		Name:    "After-Rotate",
+		Host:    "203.0.113.20",
+		Port:    22,
+		CredRef: credV1.Ref,
+	}); err != nil {
+		t.Fatalf("UpsertHost post-rotate: %v", err)
+	}
+
+	// Rollback to legacy incompatible snapshot MUST fail cleanly in preflight
+	if _, err := env.mgr.RollbackSnapshot(ctx, snap.ID); err == nil {
+		t.Fatalf("expected RollbackSnapshot to fail on legacy snapshot missing vault.key after master key rotation")
+	}
+
+	// Live DB, live settings.json, and live Vault handle MUST all remain intact and usable!
+	if gotLoc := env.cfg.Get().UI.Locale; gotLoc != "en-US" {
+		t.Fatalf("expected live settings.json untouched on failed rollback, got %q", gotLoc)
+	}
+	if h, err := env.store.GetHost(ctx, "post-rotate-host"); err != nil || h.Name != "After-Rotate" {
+		t.Fatalf("expected live DB untouched after failed rollback, got (%+v, %v)", h, err)
+	}
+	resolved, _, err := env.vault.Resolve(ctx, credV1.Ref)
+	if err != nil || resolved.Secret != "V1Secret#2026" {
+		t.Fatalf("expected live Vault DB handle intact & decryptable after failed rollback, got (%q, %v)", resolved.Secret, err)
 	}
 }

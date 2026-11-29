@@ -147,3 +147,60 @@ func TestBizLogicWorkflowCircuitBreakerFailClosedHostFilterCronAndVaultRef(t *te
 		t.Fatalf("expected Vault.Delete to succeed after deleting workflow, got %v", err)
 	}
 }
+
+func TestWorkflowNoDoubleInterpolationOrTemplateInjection(t *testing.T) {
+	h := newWFHarness(t)
+	ctx := context.Background()
+
+	// Dynamic TriggerPayload carries untrusted text containing {{.Literal}} and {{ host.id }}.
+	// workflow.Manager centrally interpolates {{ trigger.msg }} ONCE;
+	// a second interpolation pass inside action.ssh_exec would either crash with ErrExpressionInvalid
+	// or evaluate {{ host.id }} into "jp-tokyo-01" (template injection)!
+	def := workflow.Definition{
+		ID:   "wf_no_double_interp",
+		Name: "No Double Interpolation Test",
+		Nodes: []workflow.Node{
+			{ID: "t1", BlockType: "trigger.manual"},
+			{ID: "a1", BlockType: "action.ssh_exec", Params: map[string]any{
+				"command":  `echo "{{ trigger.msg }}"`,
+				"mutating": false,
+			}},
+		},
+		Edges: []workflow.Edge{
+			{ID: "e1", FromNodeID: "t1", FromPort: "pass", ToNodeID: "a1"},
+		},
+	}
+
+	run, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
+		Definition:     &def,
+		HostIDs:        []string{"jp-tokyo-01"},
+		TriggerPayload: map[string]any{"msg": "{{.Literal}} {{ host.id }}"},
+	})
+	if err != nil {
+		t.Fatalf("RunWorkflow: %v", err)
+	}
+	if run.Status != "passed" {
+		t.Fatalf("expected workflow to pass without double-interpolation error, got status=%q steps=%+v", run.Status, run.Steps)
+	}
+	var outStdout string
+	for _, st := range run.Steps {
+		if st.NodeID == "a1" {
+			outStdout, _ = st.Output["stdout"].(string)
+		}
+	}
+	if outStdout == "" {
+		t.Fatalf("expected a1 step stdout, got steps=%+v", run.Steps)
+	}
+	if !containsSubstr(outStdout, "{{.Literal}} {{ host.id }}") || containsSubstr(outStdout, "jp-tokyo-01") {
+		t.Fatalf("expected literal untrusted braces preserved without double interpolation or injection, got %q", outStdout)
+	}
+}
+
+func containsSubstr(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
+}

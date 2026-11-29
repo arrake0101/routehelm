@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -553,7 +554,7 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 	if s.deps != nil && s.deps.Store != nil {
 		if hosts, err := s.deps.Store.ListHosts(context.Background()); err == nil {
 			for _, h := range hosts {
-				addr := fmt.Sprintf("%s:%d", h.Host, h.Port)
+				addr := net.JoinHostPort(h.Host, strconv.Itoa(h.Port))
 				if isZh {
 					items = append(items,
 						PaletteItem{

@@ -211,6 +211,18 @@ func (m *Manager) rollbackSnapshot(ctx context.Context, snapshotID string, bypas
 		return SnapshotInfo{}, fmt.Errorf("snapshot settings.json is not valid JSON")
 	}
 
+	// Pre-validate snapshot DB decryptability against snapshot vault.key (or active key for legacy snapshots)
+	// BEFORE mutating live vault.key or calling Store.RestoreFromFile so incompatible snapshots fail cleanly.
+	if m.cfg.Vault != nil && m.cfg.Store != nil {
+		snapKeyForVerify := ""
+		if hasVaultKeySnap {
+			snapKeyForVerify = vaultKeySrc
+		}
+		if verr := m.cfg.Vault.VerifySnapshotDecryptable(ctx, dbSrc, snapKeyForVerify, strings.TrimSpace(m.cfg.Paths.VaultKeyPath)); verr != nil {
+			return SnapshotInfo{}, fmt.Errorf("verify snapshot vault compatibility: %w", verr)
+		}
+	}
+
 	// Restore SQLite DB + vault.key FIRST (Store.RestoreFromFile verifies integrity_check before swap).
 	if m.cfg.Vault != nil && m.cfg.Store != nil {
 		m.cfg.Vault.BeginDBSwap()
@@ -219,7 +231,8 @@ func (m *Manager) rollbackSnapshot(ctx context.Context, snapshotID string, bypas
 			ended := false
 			defer func() {
 				if !ended {
-					m.cfg.Vault.EndDBSwap(nil)
+					// Re-bind Vault to Store's live *sql.DB in case RestoreFromFile closed & reopened it on failure.
+					m.cfg.Vault.EndDBSwap(m.cfg.Store.DB())
 				}
 			}()
 			keyPath := strings.TrimSpace(m.cfg.Paths.VaultKeyPath)

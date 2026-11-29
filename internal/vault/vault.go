@@ -339,6 +339,97 @@ func (v *Vault) EndDBSwap(db *sql.DB) {
 	}
 }
 
+// VerifySnapshotDecryptable pre-validates that a candidate backup SQLite DB can be decrypted
+// using snapKeyPath (when present) or the currently active master key, WITHOUT mutating the live
+// DB handle or live vault.key file.
+func (v *Vault) VerifySnapshotDecryptable(ctx context.Context, dbPath, snapKeyPath, liveKeyPath string) error {
+	if v == nil {
+		return nil
+	}
+	tmpDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		return fmt.Errorf("open candidate snapshot db: %w", err)
+	}
+	defer tmpDB.Close()
+
+	var tableName string
+	err = tmpDB.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name='credentials'`).Scan(&tableName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect candidate snapshot schema: %w", err)
+	}
+
+	rows, err := tmpDB.QueryContext(ctx, `SELECT ref, kind, key_version, ciphertext FROM credentials`)
+	if err != nil {
+		return fmt.Errorf("read candidate snapshot credentials: %w", err)
+	}
+	defer rows.Close()
+
+	type credRow struct {
+		ref, kind string
+		ver       int
+		ct        []byte
+	}
+	var creds []credRow
+	for rows.Next() {
+		var r credRow
+		if serr := rows.Scan(&r.ref, &r.kind, &r.ver, &r.ct); serr != nil {
+			return fmt.Errorf("scan candidate snapshot credential: %w", serr)
+		}
+		creds = append(creds, r)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate candidate snapshot credentials: %w", err)
+	}
+	if len(creds) == 0 {
+		return nil
+	}
+
+	var candidateKey []byte
+	if strings.TrimSpace(snapKeyPath) != "" {
+		raw, rerr := os.ReadFile(snapKeyPath)
+		if rerr != nil {
+			return fmt.Errorf("read snapshot vault.key: %w", rerr)
+		}
+		unwrapRefPath := strings.TrimSpace(liveKeyPath)
+		if unwrapRefPath == "" {
+			unwrapRefPath = snapKeyPath
+		}
+		key, uerr := unprotectMasterKey(raw, unwrapRefPath)
+		if uerr != nil || len(key) != 32 {
+			zeroBytes(key)
+			if uerr != nil {
+				return fmt.Errorf("unwrap snapshot vault.key: %w", uerr)
+			}
+			return fmt.Errorf("invalid snapshot vault.key length %d", len(key))
+		}
+		candidateKey = key
+	} else {
+		v.mu.RLock()
+		if len(v.masterKey) == 32 {
+			candidateKey = make([]byte, 32)
+			copy(candidateKey, v.masterKey)
+		}
+		v.mu.RUnlock()
+		if len(candidateKey) != 32 {
+			return errors.New("active vault master key unavailable for snapshot verification")
+		}
+	}
+	defer zeroBytes(candidateKey)
+
+	for _, c := range creds {
+		if _, derr := decryptPayload(candidateKey, c.ref, c.kind, c.ver, c.ct); derr != nil {
+			if strings.TrimSpace(snapKeyPath) == "" {
+				return errors.New("active vault master key cannot decrypt restored credentials (snapshot missing matching vault.key)")
+			}
+			return fmt.Errorf("snapshot vault.key cannot decrypt credential %s: %w", c.ref, derr)
+		}
+	}
+	return nil
+}
+
 // EndDBSwapWithKey installs the replacement *sql.DB handle and optionally reloads the master key
 // from masterKeyPath (used during snapshot rollback when vault.key is restored alongside routehelm.db).
 // Always releases the write lock acquired by BeginDBSwap.
@@ -1263,6 +1354,8 @@ func normalizeScope(scope, kind string) string {
 		return ScopeSecret
 	case ScopeConnector:
 		return ScopeConnector
+	case ScopeProbe:
+		return ScopeProbe
 	}
 	switch normalizeKind(kind) {
 	case KindSSHPassword, KindSSHPrivateKey:

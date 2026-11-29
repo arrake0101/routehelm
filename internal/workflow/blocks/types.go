@@ -47,9 +47,10 @@ type ExecContext struct {
 	AllHostIDs      []string
 	TriggerPayload  map[string]any
 	UpstreamOutputs map[string]map[string]any
-	Vars            map[string]any
-	Params          map[string]any
-	TimeoutSec      int
+	Vars               map[string]any
+	Params             map[string]any
+	ParamsInterpolated bool
+	TimeoutSec         int
 	ProviderID      string
 	ModelID         string
 	IsResumed       bool
@@ -86,4 +87,17 @@ type BlockExecutor interface {
 	Meta() BlockMeta
 	Validate(params map[string]any) error
 	Execute(ctx context.Context, ec ExecContext, deps RuntimeDeps) (StepOutput, error)
+}
+
+// resolveParams returns ec.Params directly when workflow.Manager has already performed
+// central {{...}} interpolation (preventing double-interpolation / template injection),
+// while preserving direct block unit-test execution where ParamsInterpolated is false.
+func resolveParams(ec ExecContext, deps RuntimeDeps) (map[string]any, error) {
+	if ec.ParamsInterpolated || deps == nil {
+		if ec.Params == nil {
+			return map[string]any{}, nil
+		}
+		return ec.Params, nil
+	}
+	return deps.InterpolateParams(ec.Params, ec.Vars)
 }

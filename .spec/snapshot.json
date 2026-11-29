@@ -258,13 +258,13 @@
       "id": "F_SHELL_FRAME",
       "parent_id": "M_SHELL",
       "title": "30px 无框可拖拽标题栏、52px↔172px 收缩导轨与无头本地桥接鉴权",
-      "rule": "构建跨平台桌面应用核心外壳与安全本地通信底座，包含 30px 无框可拖拽标题栏、52px↔172px 无障碍收缩导轨、顶层渲染错误边界、含统一确认/密钥输入原语的 Route A 封装层，以及无头模式逐次随机 Bearer 令牌鉴权与严格本地 Origin 防护。\n\n### 业务场景与交互流程\n- 启动后直接呈现 30px 极简标题栏，集成面包屑、居中拖拽区、唯一主题切换按钮（支持浅色/暗色及 `auto` 实时跟随系统配色变化）、多选项语言下拉选择器与窗口控制按钮；左侧导轨在 52px 纯图标态与 172px 展开态间平滑切换，补齐 `aria-current` 与 `aria-expanded` 语义且快捷键提示不被裁切。\n- 所有破坏性删除与回滚动作（删除主机、删除/放弃 SFTP 修改、删除 Vault 凭据、删除连接器、删除模型提供商、删除工作流、回滚快照）统一弹出应用内 `<ConfirmDialog>` 确认，所有密钥字段统一使用带显隐切换与关闭擦除能力的 `<SecretInput>`，彻底消除浏览器原生阻塞弹窗。\n\n### 核心设计机制\n- 无头 HTTP 桥接在每次进程启动时生成 32 字节密码学随机十六进制会话令牌，经首屏 HTML `<meta name=\"rh-bridge-token\">` 注入前端；全部 RPC、Agent、SFTP 与实时事件/WebSocket 端点强制校验 `Authorization: Bearer`（流式与下载端点兼容 `?token=`），仅健康检查保持免鉴权，CORS 响应头严格限制于本地回环与桌面协议白名单来源，阻断恶意网页跨站劫持本地控制面。\n- 桌面端与无头端事件总线保持完全一致：注册 `agent:ui_nav` 与 `settings:preview` 跨路由事件，并在无头模式关闭 SSE 通道上的重复 `ssh:data` 广播（统一由 WebSocket 承载终端字节流）；严格维护 Route A UI 封装边界并移除死代码占位组件。\n\n### 确定性验收规则与异常边界\n1. 无头模式下未携带有效随机令牌访问任意 RPC/Agent/SFTP 接口必须返回 `401`，携带非本地第三方 `Origin` 的跨站请求不得获得通配符放行头；页面正常加载后令牌自动生效且控制台零异常。\n2. 仅顶栏存在全局主题入口且 `auto` 主题随系统配色即时联动；UI 边界静态扫描 100% 通过，在 `1280x800`、`720x800` 与 `390x844` 视口下零横向溢出、零控件重叠。",
+      "rule": "构建跨平台桌面应用核心外壳与安全本地通信底座，包含 30px 无框可拖拽标题栏、52px↔172px 无障碍收缩导轨、顶层渲染错误边界、含统一确认/密钥输入原语的 Route A 封装层，以及无头模式逐次随机 Bearer 令牌鉴权与严格本地 Origin 防护。\n\n### 业务场景与交互流程\n- 启动后直接呈现 30px 极简标题栏，集成面包屑、居中拖拽区、唯一主题切换按钮（支持浅色/暗色及 `auto` 实时跟随系统配色变化）、多选项语言下拉选择器与窗口控制按钮；左侧导轨在 52px 纯图标态与 172px 展开态间平滑切换，补齐 `aria-current` 与 `aria-expanded` 语义且快捷键提示不被裁切。\n- 所有破坏性删除与回滚动作（删除主机、删除/放弃 SFTP 修改、删除 Vault 凭据、删除连接器、删除模型提供商、删除工作流、回滚快照）统一弹出应用内 `<ConfirmDialog>` 确认，所有密钥字段统一使用带显隐切换与关闭擦除能力的 `<SecretInput>`，彻底消除浏览器原生阻塞弹窗。\n\n### 核心设计机制\n- 无头 HTTP 桥接在每次进程启动时生成 32 字节密码学随机十六进制会话令牌，经首屏 HTML `<meta name=\"rh-bridge-token\">` 注入前端；全部 RPC、Agent、SFTP 与实时事件/WebSocket 端点强制校验 `Authorization: Bearer`（流式与下载端点兼容 `?token=`），仅健康检查保持免鉴权，CORS 响应头严格限制于本地回环与桌面协议白名单来源，并显式通过 `Access-Control-Expose-Headers` 暴露 `X-RouteHelm-Settings-Rev` 供前端读取配置版本，阻断恶意网页跨站劫持本地控制面。\n- 桌面端与无头端事件总线保持完全一致：注册 `agent:ui_nav` 与 `settings:preview` 跨路由事件，在无头模式关闭 SSE 通道上的重复 `ssh:data` 广播（统一由 WebSocket 承载终端字节流），并在后端命令面板索引中按标准 `[ipv6]:port` 规范拼接 IPv6 主机目标；严格维护 Route A UI 封装边界并移除死代码占位组件。\n\n### 确定性验收规则与异常边界\n1. 无头模式下未携带有效随机令牌访问任意 RPC/Agent/SFTP 接口必须返回 `401`，携带非本地第三方 `Origin` 的跨站请求不得获得通配符放行头；合法本地 Origin 预检正确暴露 `X-RouteHelm-Settings-Rev` 且页面加载控制台零异常。\n2. 仅顶栏存在全局主题入口且 `auto` 主题随系统配色即时联动；UI 边界静态扫描 100% 通过，在 `1280x800`、`720x800` 与 `390x844` 视口下零横向溢出、零控件重叠。",
       "deps": [],
       "plan": "active",
       "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
-      "feat_hash": "e9e445a12538c68d",
+      "feat_hash": "58e35dbe323901e6",
       "created_at": "2026-11-27T20:53:25.322Z",
-      "updated_at": "2026-11-29T20:46:01.457Z"
+      "updated_at": "2026-11-29T21:19:56.662Z"
     },
     {
       "id": "F_I18N_ENGINE",
@@ -296,13 +296,13 @@
       "id": "F_VAULT_STORE",
       "parent_id": "M_VAULT",
       "title": "DPAPI/Argon2id + AES-256-GCM 凭据保险箱与全链路脱敏",
-      "rule": "集中加密隔离各类敏感凭据并统一以 `vault://` 句柄流转，提供会话/连接器双维隔离的加密内存临时句柄、两阶段容错主密钥轮换、真实凭据轮换弹窗、含工作流在内的全链路引用保护及流式滚动脱敏与预写日志截断清洗。\n\n### 业务场景与交互流程\n- 用户在新增/编辑 VPS 浮层、对话内阻塞式零信任凭据卡（`InlineVaultInputCard`）、外部连接器设置、模型提供商配置或「设置 · 凭据保险箱」录入敏感凭据后，系统即刻加密转换为 `vault://ssh/...`、`vault://connector/...`、`vault://providers/...`、`vault://probe/...`、`vault://api/...`、`vault://proxy/...` 或 `vault://secret/...` 句柄并仅展示脱敏末位摘要。\n- 在 Vault 台账可查看每条凭据被主机、模型提供商、外部连接器或工作流节点引用的准确计数（全本地化作用域与类型列、单复数准确），点击「轮换」打开真实的「轮换 Vault 密钥」模态弹窗（支持密码或私钥+口令输入并在关闭/卸载时立即清空内存）原地更新密文，点击「删除」需先经统一 `<ConfirmDialog>` 确认且仅在零引用时放行。\n\n### 核心设计机制\n- 主密钥在 Windows 下由系统 DPAPI 保护、跨平台回退 Argon2id 派生，主密钥轮换采用两阶段容错提交并纳入备份快照；凭据载荷采用 AES-256-GCM 认证加密落库。全局脱敏器覆盖 Bearer/Basic 认证头、Cookie/Set-Cookie、常见密码/秘钥键值对、数据库连接串、双重转义 JSON 及词边界敏感字段，并配备跨分片 SSE 流式滚动脱敏器，在脱敏写库后主动截断数据库预写日志防止历史页残留明文。\n- 外部 API 响应敏感字段与响应鉴权头由后端加密暂存于 10 分钟 TTL、上限 128 槽的 LRU 内存区并严格按 `{SessionID, ConnectorID}` 双维作用域隔离，淘汰、消费或过期时原地清零敏感字节，同时维护 TTL 有界动态脱敏表；删除凭据前通过可扩展引用扫描器联检主机、配置与工作流定义（含探针与连接器句柄），阻断误删仍在使用的凭据。\n\n### 确定性验收规则与异常边界\n1. 经新增/编辑主机、真实轮换弹窗、内联凭据卡、连接器注册或临时句柄转正全链路写入/轮换凭据后，配置文件、会话库、预写日志、SSE 流与日志总线中明文字节泄露数严格为 `0`，跨会话或跨连接器读取 `vault://ephemeral/` 必须硬拒绝。\n2. 试图删除仍被主机、模型提供商、外部连接器或已保存工作流引用的凭据时返回明确引用冲突错误；两阶段主密钥轮换中断可安全恢复且不损毁既有密文。",
+      "rule": "集中加密隔离各类敏感凭据并统一以 `vault://` 句柄流转，提供会话/连接器双维隔离的加密内存临时句柄、两阶段容错主密钥轮换、真实凭据轮换弹窗、含探针与工作流在内的全作用域引用保护及流式滚动脱敏与预写日志截断清洗。\n\n### 业务场景与交互流程\n- 用户在新增/编辑 VPS 浮层、对话内阻塞式零信任凭据卡（`InlineVaultInputCard`）、外部连接器设置、模型提供商配置或「设置 · 凭据保险箱」录入敏感凭据后，系统即刻加密转换为 `vault://ssh/...`、`vault://connector/...`、`vault://providers/...`、`vault://probe/...`、`vault://api/...`、`vault://proxy/...` 或 `vault://secret/...` 句柄并仅展示脱敏末位摘要。\n- 在 Vault 台账可查看每条凭据被主机、模型提供商、外部连接器或工作流节点引用的准确计数（全本地化作用域与类型列、单复数准确），点击「轮换」打开真实的「轮换 Vault 密钥」模态弹窗（支持密码或私钥+口令输入并在关闭/卸载时立即清空内存）原地更新密文，点击「删除」需先经统一 `<ConfirmDialog>` 确认且仅在零引用时放行。\n\n### 核心设计机制\n- 主密钥在 Windows 下由系统 DPAPI 保护、跨平台回退 Argon2id 派生，主密钥轮换采用两阶段容错提交并纳入备份快照，同时在快照回滚前提供只读可解密性预检（`VerifySnapshotDecryptable`）防错配覆盖；凭据载荷采用 AES-256-GCM 认证加密落库。`probe` 作用域在存储规范化与脱敏句柄正则中显式保留，确保 `vault://probe/` 句柄既不被错误改写也不被脱敏器误抹。\n- 全局脱敏器覆盖 Bearer/Basic 认证头、Cookie/Set-Cookie、常见密码/秘钥键值对、数据库连接串、双重转义 JSON 及词边界敏感字段，并配备跨分片 SSE 流式滚动脱敏器，在脱敏写库后主动截断数据库预写日志防止历史页残留明文。外部 API 响应敏感字段与响应鉴权头加密暂存于 10 分钟 TTL、上限 128 槽的 LRU 内存区并按 `{SessionID, ConnectorID}` 双维作用域隔离，淘汰、消费或过期时原地清零敏感字节；删除凭据前通过可扩展引用扫描器联检主机、配置与工作流定义，阻断误删仍在使用的凭据。\n\n### 确定性验收规则与异常边界\n1. 经新增/编辑主机、真实轮换弹窗、内联凭据卡、连接器注册、探针凭据写入或临时句柄转正全链路写入/轮换凭据后，配置文件、会话库、预写日志、SSE 流与日志总线中明文字节泄露数严格为 `0`，`vault://probe/` 句柄完整保留且跨会话/跨连接器读取 `vault://ephemeral/` 硬拒绝。\n2. 试图删除仍被主机、模型提供商、外部连接器或已保存工作流引用的凭据时返回明确引用冲突错误；两阶段主密钥轮换中断可安全恢复且不损毁既有密文。",
       "deps": [],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "691df46eaba331f0",
+      "feat_hash": "db329063ed2088e4",
       "created_at": "2026-11-27T20:53:25.323Z",
-      "updated_at": "2026-11-29T20:46:01.459Z"
+      "updated_at": "2026-11-29T21:19:56.665Z"
     },
     {
       "id": "F_HOST_TREE_IMPORT",
@@ -409,15 +409,15 @@
       "id": "F_AGENT_SESSIONS",
       "parent_id": "M_AGENT",
       "title": "四类自动来源会话管理、标题重命名与上下文分叉压缩",
-      "rule": "按手动对话、定时日志报告、异常自动诊断与多机批量操作自动归类持久化会话，支持双通道实时重命名、真实 `@` 上下文水合、`vault://` 句柄跨轮保留、会话模型切换持久化及安全分叉与增量折叠压缩。\n\n### 业务场景与交互流程\n- 用户可在 Agent 抽屉顶栏点击编辑图标或双击标题直接内联修改会话名称，模型亦可在对话中调用 `session_rename` 自动归纳重命名；在会话中途切换模型后新模型绑定同步持久化于该会话。\n- 输入 `@host`、`@settings` 或 `@workflow` 挂载上下文胶囊发送后，后端实时水合对应主机画像、配置摘要或工作流结构供模型精准诊断；切换「会话历史」可按四类来源筛选、归档恢复、导出 Markdown/JSON、分叉对话与压缩长上下文。\n\n### 核心设计机制\n- 统一 `RenameSession` 服务对标题执行空白清理、控制字符折叠、Vault 脱敏、空值拒绝与 80 字符截断并同步更新全文索引及 `agent:session_updated` 事件；跨轮消息组装保留合法 `vault://` 句柄占位（不误抹为无法引用的乱码），同时经脱敏器过滤一切明文凭据。\n- `ForkChatSession` 在分叉历史节点时冻结未完结的挂起 HITL/凭据卡片（防止旧分支卡片被误批复）并完整继承既有压缩摘要；`CompactSession` 折叠历史摘要与新增消息生成增量摘要，避免重复堆叠旧摘要；后台定时与异常诊断会话与前台手动会话彻底隔离。\n\n### 确定性验收规则与异常边界\n1. 携带 `@host`/`@settings`/`@workflow` 引用发送消息后模型可读取水合后的结构化只读上下文且已引用的 `vault://` 句柄跨轮保留；中途切换模型后重载会话仍保持最新模型绑定。\n2. 从含挂起审批/凭据卡或既有压缩摘要的会话分叉时，新分支冻结历史挂起卡片并保留摘要；重复压缩长会话正确折叠前序摘要且不劫持前台空闲抽屉。",
+      "rule": "按手动对话、定时日志报告、异常自动诊断与多机批量操作自动归类持久化会话，支持双通道实时重命名、真实 `@` 上下文水合、`vault://` 句柄跨轮保留、会话模型切换持久化及安全分叉与严格边界约束的增量折叠压缩。\n\n### 业务场景与交互流程\n- 用户可在 Agent 抽屉顶栏点击编辑图标或双击标题直接内联修改当前会话名称，模型亦可在对话中调用 `session_rename` 自动归纳重命名；在会话中途切换模型后新模型绑定同步持久化于该会话。\n- 输入 `@host`、`@settings` 或 `@workflow` 挂载上下文胶囊发送后，后端实时水合对应主机画像、配置摘要或工作流结构供模型精准诊断；切换「会话历史」可按四类来源筛选、归档恢复、导出 Markdown/JSON、分叉对话与压缩长上下文。\n\n### 核心设计机制\n- 统一 `RenameSession` 服务对标题执行空白清理、控制字符折叠、Vault 脱敏、空值拒绝与 80 字符截断并同步更新全文索引及 `agent:session_updated` 事件；跨轮消息组装保留合法 `vault://` 句柄占位（不误抹为无法引用的乱码），同时经脱敏器过滤一切明文凭据。\n- `ForkChatSession` 在分叉历史节点时冻结未完结的挂起 HITL/凭据卡片（防止旧分支卡片被误批复）并完整继承既有压缩摘要；`CompactSession` 折叠历史摘要与新增消息生成增量摘要，并严格约束压缩边界游标不越过尚未纳入摘要的近期消息，杜绝消息静默丢失；后台定时与异常诊断会话与前台手动会话彻底隔离。\n\n### 确定性验收规则与异常边界\n1. 携带 `@host`/`@settings`/`@workflow` 引用发送消息后模型可读取水合后的结构化只读上下文且已引用的 `vault://` 句柄跨轮保留；中途切换模型后重载会话仍保持最新模型绑定。\n2. 从含挂起审批/凭据卡或既有压缩摘要的会话分叉时，新分支冻结历史挂起卡片并保留摘要；重复或短窗压缩会话时压缩边界绝不越过未压缩的近期消息且不劫持前台空闲抽屉。",
       "deps": [
         "F_AGENT_PROVIDERS"
       ],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "be19fa03591b102b",
+      "feat_hash": "bbf7fb7353649810",
       "created_at": "2026-11-27T20:53:25.326Z",
-      "updated_at": "2026-11-29T20:46:01.462Z"
+      "updated_at": "2026-11-29T21:19:56.665Z"
     },
     {
       "id": "F_HOST_SFTP_LOGS",
@@ -437,7 +437,7 @@
       "id": "F_AGENT_DRAWER_HITL",
       "parent_id": "M_AGENT",
       "title": "376px 现代 Agent 抽屉、内联零信任凭据卡与单/多机 HITL 审批卡",
-      "rule": "实现快捷键 `Ctrl/Cmd+J` 唤起的 376px 全局 Agent 抽屉，整合顶栏内联标题编辑、单行英文底栏输入区、准确区分写动作与只读检查的折叠工具轨迹、标题堆叠防挤压的内联零信任凭据卡、原子认领防并发的单/多机 HITL 审批卡及多步自动续跑闭环。\n\n### 业务场景与交互流程\n- 在任意视图按 `Ctrl/Cmd+J` 展开 376px 抽屉；当 Agent 调用 `vps_create_host`、`vps_rotate_credential`、`connector_register` 或 `vault_request_secret` 需要凭据时，工具轨迹明确标记为写操作步骤而非只读检查，对话流内联呈现标题独占一行、下方对齐展示命名空间与状态徽章的 `InlineVaultInputCard`（支持严格命名空间限定与全本地化 SSH 凭据类型下拉），提交或取消后立即擦除前端内存明文并继续后续多步工具与总结流。\n- 触发高风险写操作时内联呈现带风险色条的 HITL 审批卡，审批拒绝时自动清理孤立新建 Vault 凭据并在接口报错时内联回显错误；配置 Diff 审批弹窗采用可滚动内容区确保底部批准/拒绝按钮在 800px 视口内始终可见。\n\n### 核心设计机制\n- 后端在 `ApproveHITL`、`ResolveSecretInput` 与多机 `RetryHost` 路径实施 SQLite 原子认领守卫，验证待审批状态、超时有效期与当前能力开关，并统一归入应用退出防误杀守卫；审批通过或凭据录入完成后进入有界多步工具续跑循环，允许 Agent 连续完成后续工具调用并最终输出总结。\n- `InlineVaultInputCard`、长连接器 URL 审批卡、宽 7 列 Markdown 表格（带横向滚动容器与可见滚动提示）在 376px 窄栏内全部严格受控于 `scrollWidth <= clientWidth`，零水平裁切与挤压。\n\n### 确定性验收规则与异常边界\n1. 对接本地模拟 LLM 完整验证 `InlineVaultInputCard` 挂起→零信任提交→明文擦除→有界多步续跑闭环，且 `vps_create_host` 等写操作工具轨迹准确展示为操作步骤而非只读检查；并发重复点击批准/提交仅原子生效一次。\n2. 在 376px 英文/中文抽屉与 `1280x800` 视口下，输入卡底栏单行对齐、内联凭据卡与宽表格零抽屉溢出、`HitlDiffModal` 底部操作栏永不裁出视口，拒绝 HITL 后无孤立 Vault 凭据残留。",
+      "rule": "实现快捷键 `Ctrl/Cmd+J` 唤起的 376px 全局 Agent 抽屉，整合顶栏内联标题编辑、单行英文底栏输入区、准确区分写动作与只读检查的折叠工具轨迹、标题堆叠防挤压的内联零信任凭据卡、覆盖过期/失败终态的原子认领 HITL 审批卡及并发受控的多步自动续跑闭环。\n\n### 业务场景与交互流程\n- 在任意视图按 `Ctrl/Cmd+J` 展开 376px 抽屉；当 Agent 调用 `vps_create_host`、`vps_rotate_credential`、`connector_register` 或 `vault_request_secret` 需要凭据时，工具轨迹明确标记为写操作步骤而非只读检查，对话流内联呈现标题独占一行、下方对齐展示命名空间与状态徽章的 `InlineVaultInputCard`（支持严格命名空间限定与全本地化 SSH 凭据类型下拉），提交或取消后立即擦除前端内存明文并继续后续多步工具与总结流；已过期凭据卡可直接取消并渲染只读 `expired` 终态。\n- 触发高风险写操作时内联呈现带风险色条的 HITL 审批卡：审批过期或执行失败（如 `connector_http_call` 上游失败）时卡片即时持久化并转为只读 `expired` / `failed` 终态徽章并内联展示脱敏错误原因（移除批准/拒绝按钮，绝不卡死在 `pending` 态），过期卡片亦允许用户直接拒绝清理；工作流调度卡片隐藏单机 SSH 重试入口，审批拒绝自动清理孤立新建 Vault 凭据；配置 Diff 审批弹窗底部按钮在 800px 视口内始终可见。\n\n### 核心设计机制\n- 后端为拒绝与取消路径提供独立的原子认领守卫（支持清理已过期挂起卡片），在批准/提交检测到过期时主动落库并推送 `expired` 终态事件；当 `connector_http_call` 等不可重试调用失败时同步落库并广播 `failed` 终态（含错误明细），对可重试的 SFTP/工作流/技能调用回滚认领时准确保持 `waiting_hitl` 运行态；`RetryHost` 显式拒绝 `workflow_run` 卡片防止将工作流描述误发至 SSH。\n- 审批通过与凭据提交后的多步续跑循环均获取单会话并发信号量避免并发串流，默认续跑超时窗口提升至 `90s` 以容纳多轮工具调用，并在触发超时兜底时完整保留已执行的工具调用与结果分片；376px 抽屉内卡片与 7 列宽 Markdown 表格严格满足 `scrollWidth <= clientWidth`。\n\n### 确定性验收规则与异常边界\n1. 对接本地模拟 LLM 完整验证 `InlineVaultInputCard` 挂起→零信任提交→明文擦除→90s 并发受控多步续跑闭环；已过期 HITL/凭据卡点击拒绝/取消可干净收敛为只读 `expired`，失败的 `connector_http_call` 审批卡准确转为只读 `failed` 并展示脱敏错误，超时续跑兜底不丢失已执行工具分片。\n2. `RetryHost` 拒绝工作流调度类审批卡且界面不显示其 SSH 重试按钮；在 376px 中英文抽屉下底栏单行对齐、内联凭据卡与宽表格零溢出、`HitlDiffModal` 底部操作栏永不裁出视口，拒绝 HITL 后无孤立 Vault 凭据残留。",
       "deps": [
         "F_AGENT_CAPABILITIES",
         "F_AGENT_SESSIONS",
@@ -445,9 +445,9 @@
       ],
       "plan": "active",
       "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
-      "feat_hash": "6eae55680b7bf47b",
+      "feat_hash": "87120d9e329bcc76",
       "created_at": "2026-11-27T20:53:25.327Z",
-      "updated_at": "2026-11-29T20:46:01.463Z"
+      "updated_at": "2026-11-29T21:19:56.666Z"
     },
     {
       "id": "F_AGENT_VERCEL_SDK",
@@ -467,21 +467,21 @@
       "id": "F_WF_HUB_CRON",
       "parent_id": "M_WORKFLOW",
       "title": "流程中心、Cron 定时调度与 5 套官方模板",
-      "rule": "提供全双语「我的流程」与「5 套官方模板中心」双区管理界面，支持本地持久化流程、基于系统本地时区的 Cron 定时调度同步、统一确认删除保护、开机孤儿运行态收敛及一键克隆定制。\n\n### 业务场景与交互流程\n- 进入「流程与模板」中心后，顶部展示已保存流程卡片（含受控 Cron 表达式输入——回车与失焦自动保存、防重复点击忙态保护、全套双语运行状态徽章及带活跃 Cron 风险提示的 `<ConfirmDialog>` 删除确认），下方展示 5 套官方运维模板与 6 大类积木总览。\n- 在 `zh-CN` 与 `en-US` 下点击克隆任意官方模板（如直连代理部署模板）均生成 100% 匹配当前界面语言的流程名称、节点标题与参数摘要，亦可从顶栏一键唤起 Agent 生成流程草稿。\n\n### 核心设计机制\n- Cron 调度器严格同步流程中的 `trigger.cron` 节点表达式并按本机本地时区（`time.Local`）触发；停用触发器时立即短路跳过，应用启动时自动将上次异常退出遗留的孤立 `running` 记录收敛为 `interrupted`，快照回滚后自动从恢复后的数据库重载 Cron 任务。\n- 定时巡检继续保留确定性规则预过滤：全部指标正常时零 Token 静默结案，仅触发告警时调用低成本巡检模型生成定时报告。\n\n### 确定性验收规则与异常边界\n1. 全部 5 套官方模板在 `zh-CN` 与 `en-US` 下克隆保存均 100% 本地化且跨重启持久化；删除流程经 `<ConfirmDialog>` 确认（取消保留、确认移除）且激活 Cron 时给出清晰警示。\n2. 启用 Cron 后按本地时区同步 `trigger.cron` 触发，停用触发器后触发次数为 `0`；进程意外重启后无永久卡死的幽灵运行态记录。",
+      "rule": "提供全双语「我的流程」与「5 套官方模板中心」双区管理界面，支持本地持久化流程、与画布节点基线同步的本地时区 Cron 定时调度、统一确认删除保护、开机孤儿运行态收敛及一键克隆定制。\n\n### 业务场景与交互流程\n- 进入「流程与模板」中心后，顶部展示已保存流程卡片（含受控 Cron 表达式输入——回车与失焦自动保存、防重复点击忙态保护、全套双语运行状态徽章及带活跃 Cron 风险提示的 `<ConfirmDialog>` 删除确认），切换任意流程的 Cron 开关后直接打开画布保持干净已保存状态，不出现虚假未保存脏标。\n- 在 `zh-CN` 与 `en-US` 下点击克隆任意官方模板均生成 100% 匹配当前界面语言的流程名称、节点标题与参数摘要，亦可从顶栏一键唤起 Agent 生成流程草稿。\n\n### 核心设计机制\n- Cron 调度器严格同步流程中的 `trigger.cron` 节点参数与前端干净基线并按本机本地时区（`time.Local`）触发；停用触发器时立即短路跳过，应用启动时自动将上次异常退出遗留的孤立 `running` 记录收敛为 `interrupted`，快照回滚后自动从恢复后的数据库重载 Cron 任务。\n- 定时巡检继续保留确定性规则预过滤：全部指标正常时零 Token 静默结案，仅触发告警时调用低成本巡检模型生成定时报告。\n\n### 确定性验收规则与异常边界\n1. 全部 5 套官方模板在 `zh-CN` 与 `en-US` 下克隆保存均 100% 本地化且跨重启持久化；在流程中心切换 Cron 开关后打开画布零虚假脏标提示；删除流程经 `<ConfirmDialog>` 确认且激活 Cron 时给出警示。\n2. 启用 Cron 后按本地时区同步 `trigger.cron` 触发，停用触发器后触发次数为 `0`；进程意外重启后无永久卡死的幽灵运行态记录。",
       "deps": [
         "F_HOST_TREE_IMPORT"
       ],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "2cfe0c9a88e92cf7",
+      "feat_hash": "f8419bef9de6a482",
       "created_at": "2026-11-27T20:53:25.327Z",
-      "updated_at": "2026-11-29T20:46:01.464Z"
+      "updated_at": "2026-11-29T21:19:56.667Z"
     },
     {
       "id": "F_WF_BLOCKS_27",
       "parent_id": "M_WORKFLOW",
       "title": "6 大类 27 项原子积木库（含 5 项子变体合并展示）",
-      "rule": "在 6 大类 22 个核心步骤抽屉中通过 5 项子变体合并完整交付全部 27 项生产级运维与协议原子积木，具备故障闭环熔断、多发行版不丢 SSH 端口的系统初始化、集中模板插值、真实回程/通知执行及 Vault 引用保护。\n\n### 业务场景与交互流程\n- 在流程画布展开 236px 分类积木抽屉按 6 大语义色浏览搜索（零命中展示清晰空状态与清空搜索按钮）并插入任意原子积木；所有积木参数下拉项（含目标主机筛选状态/厂商/地区）与节点摘要均全双语本地化。\n- 覆盖触发调度、目标过滤（严格按状态/厂商/地区过滤排除不匹配主机）、系统/网络/双栈解锁/电信联通移动三网回程只读体检、红线条件与故障闭环硬熔断、安全初始化/探针/协议栈部署/真实上游通知导出写动作及 AI 诊断修复审批节点。\n\n### 核心设计机制\n- 关键运维积木全面加固：`gate.circuit_breaker` 严格故障闭环（缺失/异常指标默认阻断）并同步最新 `publicIp`；`action.linux_init` 自动保留当前 SSH 端口、逐端口放行 UFW、校验可写权限前缀、持久化 `fq+bbr` 内核参数并兼容 Debian/Ubuntu、RHEL（`dnf`/`firewall-cmd`）与幂等 Alpine `iptables`；`action.protocol_deploy` 自动生成默认 VLESS UUID、校验自定义 JSON 监听端口并在 `.prev` 回滚时自动重启 `sing-box`；探针积木使用独立 `vault://probe/` 作用域、非阻塞 `nohup` 启动并透传提权前缀。\n- 引擎集中执行 `{{...}}` 上游表达式插值，支持真实上游 `action.notify_export` 投递与 `inspect.return_route` 三网回程解析，并向 Vault 注册工作流引用扫描器保护所有被积木引用的敏感句柄。\n\n### 确定性验收规则与异常边界\n1. 全部 27 项积木均具备真实执行逻辑与回归单测：`target.host_filter` 严格排除不符合 `status`/`provider`/`region` 条件的主机；`gate.circuit_breaker` 在探针数据缺失或触发红线时均故障闭环阻断写步骤；只读积木对远端主机磁盘写入计数为 `0`。\n2. `action.linux_init` 变更防火墙规则绝不锁死现有 SSH 端口；`action.protocol_deploy` 验证失败回滚 `.prev` 后自动重启服务恢复可用性；被流程引用的 `vault://probe/` 等凭据不可被误删。",
+      "rule": "在 6 大类 22 个核心步骤抽屉中通过 5 项子变体合并完整交付全部 27 项生产级运维与协议原子积木，具备故障闭环熔断、多发行版不丢 SSH 端口的系统初始化、防二次注入的单次集中模板插值、双栈测速与真实回程/通知执行及 Vault 引用保护。\n\n### 业务场景与交互流程\n- 在流程画布展开 236px 分类积木抽屉按 6 大语义色浏览搜索（零命中展示清晰空状态与清空搜索按钮）并插入任意原子积木；所有积木参数下拉项（含目标主机筛选状态/厂商/地区）与节点摘要均全双语本地化。\n- 覆盖触发调度、目标过滤（严格按状态/厂商/地区过滤排除不匹配主机）、系统/网络/双栈限流测速与解锁/电信联通移动三网回程只读体检、红线条件与故障闭环硬熔断、安全初始化/探针/协议栈部署/真实上游通知导出写动作及 AI 诊断修复审批节点。\n\n### 核心设计机制\n- 关键运维积木全面加固：`gate.circuit_breaker` 严格故障闭环（缺失/异常指标默认阻断）并同步最新 `publicIp`；`action.linux_init` 自动保留当前 SSH 端口、逐端口放行 UFW、校验可写权限前缀、持久化 `fq+bbr` 内核参数并兼容 Debian/Ubuntu、RHEL（`dnf`/`firewall-cmd`）与幂等 Alpine `iptables`；`action.protocol_deploy` 自动生成默认 VLESS UUID、校验自定义 JSON 监听端口并在 `.prev` 回滚时自动重启 `sing-box`；探针积木使用独立 `vault://probe/` 作用域、非阻塞 `nohup` 启动并透传提权前缀；`inspect.speedtest_capped` 去除硬编码 IPv4 限制支持 IPv4/IPv6 双栈主机。\n- 引擎采用单次集中 `{{...}}` 上游表达式插值并向下游积木透传已插值标记，严禁积木内部对不可信触发载荷或上游步骤输出执行二次求值从而彻底消除模板注入风险；同时支持真实上游 `action.notify_export` 投递与 `inspect.return_route` 三网回程解析，并向 Vault 注册工作流引用扫描器保护所有被积木引用的敏感句柄。\n\n### 确定性验收规则与异常边界\n1. 全部 27 项积木均具备真实执行逻辑与回归单测：当上游步骤输出包含字面 `{{...}}` 占位符时引擎只执行单次集中插值绝不二次求值；`target.host_filter` 严格排除不匹配主机；`gate.circuit_breaker` 故障闭环阻断写步骤；`inspect.speedtest_capped` 兼容纯 IPv6 主机且只读积木磁盘写入为 `0`。\n2. `action.linux_init` 变更防火墙规则绝不锁死现有 SSH 端口；`action.protocol_deploy` 验证失败回滚 `.prev` 后自动重启服务恢复可用性；被流程引用的 `vault://probe/` 等凭据不可被误删。",
       "deps": [
         "F_HOST_SFTP_LOGS",
         "F_HOST_SSH_PTY",
@@ -489,9 +489,9 @@
       ],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "93df5fa7dab4ca7f",
+      "feat_hash": "82fc299eddbf2e21",
       "created_at": "2026-11-27T20:53:25.328Z",
-      "updated_at": "2026-11-29T20:46:01.466Z"
+      "updated_at": "2026-11-29T21:19:56.667Z"
     },
     {
       "id": "F_WF_CANVAS_INSPECTOR",
@@ -527,16 +527,16 @@
       "id": "F_UPDATER_VERIFY_GUARD",
       "parent_id": "M_UPDATER",
       "title": "代理镜像下载、SHA-256 + Ed25519 验签与防误杀重启保护",
-      "rule": "支持代理/镜像断点续传下载、发布构建公钥强约束下的 SHA-256 + Ed25519 双重验签与重启前复检、含主密钥的完整性快照回滚（受防误杀与确认弹窗保护），以及桌面/无头全一致的活跃任务退出与重启守卫。\n\n### 业务场景与交互流程\n- 用户手动触发下载并验签通过进入暂存就绪态后，点击「重启并更新」或触发窗口/托盘退出时，系统自动统计全部活跃任务（去重计数 SSH 终端、SFTP 传输、运行中工作流、Agent 续跑与挂起 HITL/凭据卡），存在任意活跃任务时弹出防误杀保护方案（「等待完成」「退出时安装」「强制快照并重启」）。\n- 在设置页执行历史备份快照回滚前须经共享 `<ConfirmDialog>` 确认；若当前存在活跃运维任务，后端防误杀守卫同步拒绝立即回滚，回滚成功后自动清理失效待审批项并重新加载定时任务。\n\n### 核心设计机制\n- 正式发布构建通过构建标签严格锁定生产 Ed25519 公钥（开发测试公钥仅限非发布构建），不仅在下载落盘时校验 SHA-256 与 Ed25519 签名，在重启交接安装前还对暂存安装包再次执行 `VerifyFile` 完整性复检防本地篡改。\n- 一致性快照完整打包 `settings.json`、SQLite 状态库与 `vault.key` 主密钥文件，恢复数据库前强制执行 SQLite 完整性校验；`PrepareInstall` 在桌面 Wails 与无头 HTTP 模式下统一返回结构化 `guard_blocked` 错误详情与 `StatusDTO`，保证双端防误杀弹窗行为 100% 一致。\n\n### 确定性验收规则与异常边界\n1. 被篡改哈希、伪造签名或暂存后被本地替换的安装包在下载校验与重启前复检阶段均强制拒载并删除暂存文件；正式发布构建标签下测试密钥不可通过验签。\n2. 存在活跃 SSH/SFTP/Workflow/Agent 续跑/挂起 HITL 或凭据输入时，立即更新与快照回滚均在桌面与无头双端被一致拦截并返回结构化阻断明细；快照回滚通过完整性校验、清空挂起审批并重载 Cron 调度。",
+      "rule": "支持代理/镜像断点续传下载、发布构建公钥强约束下的 SHA-256 + Ed25519 双重验签与重启前复检、带主密钥可解密预检与句柄安全回退的完整性快照回滚，以及桌面/无头全一致的活跃任务退出与重启守卫。\n\n### 业务场景与交互流程\n- 用户手动触发下载并验签通过进入暂存就绪态后，点击「重启并更新」或触发窗口/托盘退出时，系统自动统计全部活跃任务（去重计数 SSH 终端、SFTP 传输、运行中工作流、Agent 续跑与挂起 HITL/凭据卡），存在任意活跃任务时弹出防误杀保护方案（「等待完成」「退出时安装」「强制快照并重启」）。\n- 在设置页执行历史备份快照回滚前须经共享 `<ConfirmDialog>` 确认；若当前存在活跃运维任务，后端防误杀守卫同步拒绝立即回滚，回滚成功后自动清理失效待审批项并重新加载定时任务。\n\n### 核心设计机制\n- 正式发布构建通过构建标签严格锁定生产 Ed25519 公钥（开发测试公钥仅限非发布构建），不仅在下载落盘时校验 SHA-256 与 Ed25519 签名，在重启交接安装前还对暂存安装包再次执行 `VerifyFile` 完整性复检防本地篡改。\n- 一致性快照完整打包 `settings.json`、SQLite 状态库与 `vault.key` 主密钥文件；回滚前先执行只读 `VerifySnapshotDecryptable` 预检验证快照内 `vault.key` 与数据库密文严格匹配，再执行数据库完整性校验与切换，若中途任一步骤失败则保持线上文件零损坏并将 Vault 安全重新绑定至当前活跃数据库连接句柄（杜绝传入空句柄导致崩溃）；`PrepareInstall` 在桌面 Wails 与无头 HTTP 模式下统一返回结构化 `guard_blocked` 错误详情与 `StatusDTO`。\n\n### 确定性验收规则与异常边界\n1. 被篡改哈希、伪造签名或暂存后被本地替换的安装包在下载校验与重启前复检阶段均强制拒载并删除暂存文件；正式发布构建标签下测试密钥不可通过验签。\n2. 使用损坏或密钥不匹配的快照尝试回滚时，前置 `VerifySnapshotDecryptable` 校验立即拒绝且绝不覆盖线上数据库或破坏 Vault 活跃句柄；存在活跃任务时立即更新与快照回滚在桌面与无头双端均被一致拦截并返回结构化阻断明细。",
       "deps": [
         "F_SHELL_FRAME",
         "F_UPDATER_POLICY"
       ],
       "plan": "active",
       "verify_cmd": "go test ./internal/updater/... ./internal/testfixtures/releaseserver/... ./internal/app/... ./cmd/... && go build -tags production -o bin/routehelm-verify.tmp ./cmd/routehelm && node -e \"require('fs').rmSync('bin/routehelm-verify.tmp',{force:true})\"",
-      "feat_hash": "818494bb4a376557",
+      "feat_hash": "b4b10cfef4ae6e54",
       "created_at": "2026-11-27T20:53:25.329Z",
-      "updated_at": "2026-11-29T20:46:01.467Z"
+      "updated_at": "2026-11-29T21:19:56.668Z"
     },
     {
       "id": "F_WF_MULTIHOST_RESCUE",
@@ -603,7 +603,7 @@
       "id": "F_AGENT_API_CONNECTORS",
       "parent_id": "M_AGENT",
       "title": "Agent 原生通用外部 API 连接器、临时凭据中转与用户技能固化",
-      "rule": "提供默认关闭且仅限手动开启的 Agent 原生通用外部 API 连接器能力，整合共享 IPv4/IPv6 SSRF 防护、会话/连接器双维隔离加密内存临时句柄、URL 路径占位注入与响应认证头拦截、只读 `read_skill` 技能按需加载，以及设置页全本地化 CRUD 与确认删除管理。\n\n### 业务场景与交互流程\n- 用户手动开启 `apiConnectors` 后，Agent 可通过 `doc_fetch` 读取开放 API 文档、经 `connector_register` 锁定域名白名单并通过内联安全卡采集密钥写入 `vault://connector/<id>`；随后经 `connector_http_call` 执行受域控保护的只读 GET（自动放行）或变更写请求（强制 HITL 审批预览）。\n- 外部接口响应体与认证响应头（如 `Set-Cookie`/`X-Auth-Token`）中的敏感凭据在 Go 侧自动拦截为仅限当前会话与当前连接器使用的 10 分钟加密内存句柄 `vault://ephemeral/<uuid>`，支持在 URL 路径/请求头/载荷占位安全引用或由 `vps_create_host` 转正为永久主机凭据；经 HITL 保存至 `~/.routehelm/skills/<slug>/SKILL.md` 的用户技能在后续对话通过轻量索引发现并由只读 `read_skill` 按需加载。用户在「设置 · 外部连接器」可本地化管理全部连接器并经 `<ConfirmDialog>` 安全删除。\n\n### 核心设计机制\n- **共享零信任网络与 SSRF 边界**：`doc_fetch` 与 `connector_http_call` 共用 IPv4/IPv6 DNS 解析校验与重定向逐跳防穿透，阻断私网/回环/链路本地/云元数据地址，并在跨主机跳转或 HTTPS 降级 HTTP 时自动剥离 `Authorization`/`Cookie` 等敏感头；连接器配置禁止嵌入式 URL 凭据与非法请求头。\n- **双维隔离临时凭据与技能按需读取**：临时内存凭据按 `{SessionID, ConnectorID}` 隔离并受 128 槽 LRU 与字节清零保护，占位模板仅允许注入当前连接器或本会话同连接器的临时句柄（覆盖 URL 路径、查询、请求头与请求体），严禁跨连接器或读取 `vault://ssh/...`；人机验证响应原样透传绝不绕过；`read_skill` 施加 64 KiB 读取上限防上下文膨胀。\n\n### 确定性验收规则与异常边界\n1. 对接本地模拟云商 API 完整验证文档抓取→HITL 注册→内联 Vault 录入→URL 路径占位注入与响应认证头拦截为 `vault://ephemeral/`→转正 `vault://ssh/` 建机→HITL 保存技能并经 `read_skill` 按需加载全闭环，磁盘与预写日志明文泄露数为 `0`。\n2. 试图向 IPv4/IPv6 私网或元数据地址发起请求、跨主机/降级跳转透传认证头、跨会话/跨连接器复用临时句柄或注入 `vault://ssh/...` 均在 Go 侧硬拒绝；设置页连接器删除强制经 `<ConfirmDialog>` 确认并准确同步 Vault 引用计数。",
+      "rule": "提供默认关闭且仅限手动开启的 Agent 原生通用外部 API 连接器能力，整合共享 IPv4/IPv6（含拒绝 `%` 区域标识与多 IP 回退）SSRF 防护、会话/连接器双维隔离加密内存临时句柄、URL 路径占位注入与响应认证头拦截、失败审批终态收敛、只读 `read_skill` 技能按需加载，以及设置页全本地化 CRUD 与确认删除管理。\n\n### 业务场景与交互流程\n- 用户手动开启 `apiConnectors` 后，Agent 可通过 `doc_fetch` 读取开放 API 文档、经 `connector_register` 锁定域名白名单并通过内联安全卡采集密钥写入 `vault://connector/<id>`；随后经 `connector_http_call` 执行受域控保护的只读 GET（自动放行）或变更写请求（强制 HITL 审批预览，若上游网络/域名失败则立即将审批卡片转为只读 `failed` 终态并展示脱敏错误）。\n- 外部接口响应体与认证响应头（如 `Set-Cookie`/`X-Auth-Token`）中的敏感凭据在 Go 侧自动拦截为仅限当前会话与当前连接器使用的 10 分钟加密内存句柄 `vault://ephemeral/<uuid>`，支持在 URL 路径/请求头/载荷占位安全引用或由 `vps_create_host` 转正为永久主机凭据；经 HITL 保存至 `~/.routehelm/skills/<slug>/SKILL.md` 的用户技能在后续对话通过轻量索引发现并由只读 `read_skill` 按需加载。用户在「设置 · 外部连接器」可本地化管理全部连接器并经 `<ConfirmDialog>` 安全删除。\n\n### 核心设计机制\n- **共享零信任网络与 SSRF 边界**：`doc_fetch` 与 `connector_http_call` 统一委托共享安全拨号器执行 IPv4/IPv6 双栈多 IP 逐一解析与连接回退校验，即使在本地回环测试模式下仍严格拦截 RFC1918 私网/链路本地/云元数据地址，公网主机校验直接拒绝带 `%` 的 IPv6 Zone ID（如 `fe80::1%eth0`），并在跨主机跳转或 HTTPS 降级 HTTP 时自动剥离 `Authorization`/`Cookie` 等敏感头；连接器配置禁止嵌入式 URL 凭据与非法请求头。\n- **双维隔离临时凭据与技能按需读取**：临时内存凭据按 `{SessionID, ConnectorID}` 隔离并受 128 槽 LRU 与字节清零保护，占位模板仅允许注入当前连接器或本会话同连接器的临时句柄（覆盖 URL 路径、查询、请求头与请求体），严禁跨连接器或读取 `vault://ssh/...`；人机验证响应原样透传绝不绕过；`read_skill` 施加 64 KiB 读取上限防上下文膨胀。\n\n### 确定性验收规则与异常边界\n1. 对接本地模拟云商 API 完整验证文档抓取→HITL 注册→内联 Vault 录入→URL 路径占位注入与响应认证头拦截为 `vault://ephemeral/`→转正 `vault://ssh/` 建机→HITL 保存技能并经 `read_skill` 按需加载全闭环，且失败的 `connector_http_call` 审批卡干净收敛为只读 `failed` 终态，磁盘与预写日志明文泄露数为 `0`。\n2. 试图提交含 `%` 的 IPv6 Zone ID、IPv4/IPv6 私网或元数据地址、跨主机/降级跳转透传认证头、跨会话/跨连接器复用临时句柄或注入 `vault://ssh/...` 均在 Go 侧硬拒绝；设置页连接器删除强制经 `<ConfirmDialog>` 确认并准确同步 Vault 引用计数。",
       "deps": [
         "F_AGENT_CAPABILITIES",
         "F_AGENT_DRAWER_HITL",
@@ -612,9 +612,9 @@
       ],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "b3d828eb6838665e",
+      "feat_hash": "fd7d901bf5dc67a5",
       "created_at": "2026-11-29T17:20:24.701Z",
-      "updated_at": "2026-11-29T20:46:01.469Z"
+      "updated_at": "2026-11-29T21:19:56.669Z"
     }
   ],
   "flows": [

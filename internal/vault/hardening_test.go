@@ -218,3 +218,28 @@ func TestRotateMasterKeyCrashRecovery(t *testing.T) {
 		t.Fatalf("expected vault.key.pending cleaned up after recovery, stat err=%v", err)
 	}
 }
+
+func TestProbeScopePreservedByStoreAndScrub(t *testing.T) {
+	db, dir := openTestVaultDB(t)
+	v, err := Open(db, filepath.Join(dir, "vault.key"))
+	if err != nil {
+		t.Fatalf("vault.Open: %v", err)
+	}
+	meta, err := v.Store(context.Background(), ScopeProbe, "Komari Probe", KindProbeSecret, SecretPayload{
+		Secret: "komari_probe_secret_998877",
+	})
+	if err != nil {
+		t.Fatalf("Store ScopeProbe: %v", err)
+	}
+	if !strings.HasPrefix(meta.Ref, "vault://probe/") {
+		t.Fatalf("expected vault://probe/ ref for ScopeProbe, got %q", meta.Ref)
+	}
+	text := fmt.Sprintf("token=%s secretRef=%q raw=komari_probe_secret_998877", meta.Ref, meta.Ref)
+	scrubbed := v.ScrubText(text)
+	if strings.Contains(scrubbed, "komari_probe_secret_998877") {
+		t.Fatalf("ScrubText leaked probe secret: %q", scrubbed)
+	}
+	if !strings.Contains(scrubbed, meta.Ref) {
+		t.Fatalf("ScrubText redacted valid vault://probe/ handle %q: %q", meta.Ref, scrubbed)
+	}
+}

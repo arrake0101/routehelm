@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentComposer } from '@/features/agent/AgentComposer';
+import { HitlApprovalCard } from '@/features/agent/HitlApprovalCard';
 import { InlineVaultInputCard } from '@/features/agent/InlineVaultInputCard';
 import { MarkdownMessage } from '@/features/agent/MarkdownMessage';
 import { ToolTraceCollapsible } from '@/features/agent/ToolTraceCollapsible';
@@ -806,5 +807,72 @@ describe('P0/P1 UI Hardening Regressions', () => {
     );
     expect(await screen.findByText('Partial')).toBeInTheDocument();
     expect(screen.getByText('Aborted')).toBeInTheDocument();
+  });
+
+  it('renders terminal failed/expired HITL and expired Secret cards read-only and hides SSH Retry on workflow_run approvals', () => {
+    const noop = vi.fn().mockResolvedValue(undefined);
+
+    const { unmount: u1 } = render(
+      <HitlApprovalCard
+        part={{
+          type: 'approval-request',
+          approvalId: 'hitl_failed_conn',
+          approvalKind: 'connector_http_call',
+          approvalStatus: 'failed',
+          summary: 'POST /v1/deploy',
+        }}
+        locale="en-US"
+        onApprove={noop}
+        onReject={noop}
+        onRetryHost={noop}
+      />,
+    );
+    expect(screen.getByTestId('agent-hitl-card-hitl_failed_conn').getAttribute('data-hitl-status')).toBe('failed');
+    expect(screen.getByText('Failed')).toBeInTheDocument();
+    expect(screen.queryByTestId('agent-hitl-approve-btn-hitl_failed_conn')).not.toBeInTheDocument();
+    u1();
+
+    const { unmount: u2 } = render(
+      <HitlApprovalCard
+        part={{
+          type: 'approval-request',
+          approvalId: 'hitl_wf_no_ssh_retry',
+          approvalKind: 'workflow_multihost',
+          approvalStatus: 'completed',
+          workflowId: 'wf_demo',
+          command: 'workflow.run(wf_demo)',
+          summary: 'Dispatch workflow wf_demo',
+          matrix: [
+            { hostId: 'jp-tokyo-01', hostName: 'JP-Tokyo-01', status: 'fail', exitCode: 1, durationMs: 500 },
+          ],
+        }}
+        locale="en-US"
+        onApprove={noop}
+        onReject={noop}
+        onRetryHost={noop}
+      />,
+    );
+    expect(screen.queryByTestId('agent-hitl-retry-host-jp-tokyo-01')).not.toBeInTheDocument();
+    u2();
+
+    render(
+      <InlineVaultInputCard
+        prompt={{
+          requestId: 'sp_expired_1',
+          runId: 'run_1',
+          sessionId: 'sess_1',
+          kind: 'api_key',
+          status: 'expired',
+          label: 'Expired Key',
+          vaultPrefix: 'vault://api/',
+          allowExisting: false,
+        }}
+        locale="en-US"
+        credentials={[]}
+        onResolve={noop}
+      />,
+    );
+    expect(screen.getByTestId('inline-vault-cancelled-sp_expired_1').getAttribute('data-secret-status')).toBe('expired');
+    expect(screen.queryByTestId('inline-vault-submit-sp_expired_1')).not.toBeInTheDocument();
   });
 });

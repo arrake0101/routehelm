@@ -498,15 +498,24 @@ func (m *Manager) ResolveSecretInput(
 	}
 
 	// Atomically claim the prompt so concurrent double-clicks can never double-create hosts/secrets.
-	claimTime := time.Now().UTC()
+	var claimed store.AgentSecretPromptRecord
+	var claimErr error
 	if action == "cancel" {
-		claimTime = time.Time{} // Allow cancelling even an expired prompt
+		claimed, claimErr = m.store.ClaimSecretPromptForCancel(ctx, rec.ID)
+	} else {
+		claimed, claimErr = m.store.ClaimSecretPrompt(ctx, rec.ID, time.Now().UTC())
 	}
-	claimed, claimErr := m.store.ClaimSecretPrompt(ctx, rec.ID, claimTime)
 	if claimErr != nil {
 		if errors.Is(claimErr, store.ErrSecretPromptAlreadyClaimed) {
-			if cur, gerr := m.store.GetSecretPrompt(ctx, rec.ID); gerr == nil && (cur.Status == "completed" || cur.Status == "cancelled") {
-				return secretPromptRecordToState(cur), nil
+			if cur, gerr := m.store.GetSecretPrompt(ctx, rec.ID); gerr == nil {
+				if cur.Status == "completed" || cur.Status == "cancelled" {
+					return secretPromptRecordToState(cur), nil
+				}
+				if cur.Status == "expired" {
+					st := secretPromptRecordToState(cur)
+					m.emit("agent:secret_prompt", st)
+					m.updateSecretPromptPartInSession(ctx, cur.SessionID, st)
+				}
 			}
 			return SecretPromptState{}, fmt.Errorf("%w: %s", store.ErrSecretPromptAlreadyClaimed, rec.ID)
 		}
@@ -945,7 +954,7 @@ func (m *Manager) startPostSecretContinuation(rec store.AgentSecretPromptRecord,
 	}
 	timeout := m.continuationTimeout
 	if timeout <= 0 {
-		timeout = 20 * time.Second
+		timeout = 90 * time.Second
 	}
 	runCtx, cancel := context.WithTimeout(context.Background(), timeout)
 	ar := &activeRun{
@@ -977,6 +986,14 @@ func (m *Manager) executePostSecretContinuation(
 	}()
 
 	start := time.Now()
+	if m.isClosed() {
+		return
+	}
+	releaseSem, semErr := m.acquireSessionRunSem(ctx, rec.SessionID)
+	if semErr != nil {
+		return
+	}
+	defer releaseSem()
 	if m.isClosed() {
 		return
 	}
@@ -1321,9 +1338,18 @@ func (m *Manager) runContinuationToolLoop(
 
 	if !pausedForHITL && !pausedForSecret && (errors.Is(ctx.Err(), context.DeadlineExceeded) || (llmErr != nil && len(parts) == 0) || (strings.TrimSpace(textAccum.String()) == "" && len(parts) == 0)) {
 		fallback := fallbackFn()
-		textAccum.Reset()
-		textAccum.WriteString(fallback)
-		parts = []UIMessagePart{{Type: "text", Text: fallback}}
+		if len(parts) == 0 {
+			textAccum.Reset()
+			textAccum.WriteString(fallback)
+			parts = []UIMessagePart{{Type: "text", Text: fallback}}
+		} else {
+			// Preserve already-executed tool-call/tool-result parts and append a fallback summary.
+			if strings.TrimSpace(textAccum.String()) != "" {
+				textAccum.WriteString("\n\n")
+			}
+			textAccum.WriteString(fallback)
+			parts = append(parts, UIMessagePart{Type: "text", Text: fallback})
+		}
 		m.emit("agent:stream", StreamEvent{
 			SessionID: sessionID,
 			RunID:     ar.id,
@@ -2510,8 +2536,15 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 	claimed, claimErr := m.store.ClaimHITLRequest(ctx, rec.ID, time.Now().UTC())
 	if claimErr != nil {
 		if errors.Is(claimErr, store.ErrHITLAlreadyClaimed) {
-			if cur, gerr := m.store.GetHITLRequest(ctx, rec.ID); gerr == nil && (cur.Status == "completed" || cur.Status == "rejected") {
-				return hitlRecordToState(cur), nil
+			if cur, gerr := m.store.GetHITLRequest(ctx, rec.ID); gerr == nil {
+				if cur.Status == "completed" || cur.Status == "rejected" {
+					return hitlRecordToState(cur), nil
+				}
+				if cur.Status == "expired" {
+					st := hitlRecordToState(cur)
+					m.emit("agent:hitl", st)
+					m.updateApprovalPartInSession(ctx, cur.SessionID, st)
+				}
 			}
 			return HITLState{}, fmt.Errorf("%w: approval %s is already executing or expired", store.ErrHITLAlreadyClaimed, rec.ID)
 		}
@@ -2570,9 +2603,7 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 		}
 		saveRes, err := m.sshPort.SaveTextFile(ctx, payload.HostIDs[0], payload.RemotePath, payload.Content, true)
 		if err != nil {
-			if rec.RunID != "" {
-				_ = m.store.UpdateAgentRunStatus(ctx, m.vault, rec.RunID, "failed", m.scrubText(err.Error()))
-			}
+			// Claim reverts to pending so the user can retry after fixing connectivity; keep run waiting_hitl.
 			return HITLState{}, err
 		}
 		revertClaim = false
@@ -2610,9 +2641,7 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 			}
 			wfRes, werr := m.workflowPort.RunApprovedWorkflow(ctx, p.WorkflowID, p.HostIDs, effMode, effFP)
 			if werr != nil {
-				if rec.RunID != "" {
-					_ = m.store.UpdateAgentRunStatus(ctx, m.vault, rec.RunID, "failed", m.scrubText(werr.Error()))
-				}
+				// Claim reverts to pending so the user can retry; keep run waiting_hitl.
 				return HITLState{}, werr
 			}
 			revertClaim = false
@@ -2845,11 +2874,23 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 		if execErr != nil {
 			// Mark failed rather than reverting to pending so mutating POST/DELETE requests are never blindly double-sent.
 			revertClaim = false
-			failJSON, _ := json.Marshal(map[string]any{"error": m.scrubText(execErr.Error())})
-			_, _ = m.store.ResolveHITLRequest(ctx, m.vault, rec.ID, "failed", string(failJSON))
-			if rec.RunID != "" {
-				_ = m.store.UpdateAgentRunStatus(ctx, m.vault, rec.RunID, "failed", m.scrubText(execErr.Error()))
+			scrubbedErr := m.scrubText(execErr.Error())
+			failJSON, _ := json.Marshal(map[string]any{"error": scrubbedErr})
+			failedRec, rerr := m.store.ResolveHITLRequest(ctx, m.vault, rec.ID, "failed", string(failJSON))
+			if rerr == nil {
+				rec = failedRec
+			} else {
+				rec.Status = "failed"
+				rec.ResultJSON = string(failJSON)
 			}
+			if rec.RunID != "" {
+				_ = m.store.UpdateAgentRunStatus(ctx, m.vault, rec.RunID, "failed", scrubbedErr)
+			}
+			st := hitlRecordToState(rec)
+			st.Status = "failed"
+			st.Error = scrubbedErr
+			m.emit("agent:hitl", st)
+			m.updateApprovalPartInSession(ctx, rec.SessionID, st)
 			return HITLState{}, execErr
 		}
 		revertClaim = false
@@ -2875,9 +2916,7 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 		_ = json.Unmarshal([]byte(rec.PayloadJSON), &p)
 		cleanContent := m.scrubText(p.Content)
 		if _, serr := SaveUserSkill(m.homeDir, p.Slug, p.Title, p.Description, cleanContent); serr != nil {
-			if rec.RunID != "" {
-				_ = m.store.UpdateAgentRunStatus(ctx, m.vault, rec.RunID, "failed", m.scrubText(serr.Error()))
-			}
+			// Claim reverts to pending so the user can retry after fixing disk/permission error; keep run waiting_hitl.
 			return HITLState{}, serr
 		}
 		revertClaim = false
@@ -2911,8 +2950,8 @@ func (m *Manager) RejectHITL(ctx context.Context, approvalID, reason string) (HI
 	if rec.Status == "rejected" || rec.Status == "completed" {
 		return hitlRecordToState(rec), nil
 	}
-	// Atomically claim (ignoring expiry so users can dismiss expired approvals too) to prevent concurrent approve/reject races.
-	claimed, claimErr := m.store.ClaimHITLRequest(ctx, rec.ID, time.Time{})
+	// Atomically claim (including expired cards so users can dismiss stale approvals cleanly) to prevent concurrent approve/reject races.
+	claimed, claimErr := m.store.ClaimHITLRequestForReject(ctx, rec.ID)
 	if claimErr != nil {
 		if errors.Is(claimErr, store.ErrHITLAlreadyClaimed) {
 			if cur, gerr := m.store.GetHITLRequest(ctx, rec.ID); gerr == nil && (cur.Status == "completed" || cur.Status == "rejected") {
@@ -2981,7 +3020,7 @@ func (m *Manager) startPostHITLContinuation(rec store.AgentHITLRecord, st HITLSt
 	}
 	timeout := m.continuationTimeout
 	if timeout <= 0 {
-		timeout = 20 * time.Second
+		timeout = 90 * time.Second
 	}
 	runCtx, cancel := context.WithTimeout(context.Background(), timeout)
 	ar := &activeRun{
@@ -3014,6 +3053,14 @@ func (m *Manager) executePostHITLContinuation(
 	}()
 
 	start := time.Now()
+	if m.isClosed() {
+		return
+	}
+	releaseSem, semErr := m.acquireSessionRunSem(ctx, rec.SessionID)
+	if semErr != nil {
+		return
+	}
+	defer releaseSem()
 	if m.isClosed() {
 		return
 	}
@@ -3496,6 +3543,14 @@ func hitlRecordToState(r store.AgentHITLRecord) HITLState {
 			var cp ConnectorHITLPreview
 			if json.Unmarshal(b, &cp) == nil && (cp.ConnectorID != "" || cp.Slug != "" || cp.URL != "") {
 				st.ConnectorPreview = &cp
+			}
+		}
+	}
+	if strings.TrimSpace(r.ResultJSON) != "" {
+		var resMap map[string]any
+		if json.Unmarshal([]byte(r.ResultJSON), &resMap) == nil {
+			if errStr, ok := resMap["error"].(string); ok && strings.TrimSpace(errStr) != "" {
+				st.Error = strings.TrimSpace(errStr)
 			}
 		}
 	}

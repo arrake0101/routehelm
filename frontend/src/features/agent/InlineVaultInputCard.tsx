@@ -140,12 +140,12 @@ export function InlineVaultInputCard({
     );
   }
 
-  if (status === 'cancelled') {
+  if (status === 'cancelled' || status === 'expired') {
     return (
       <div
         className="flex min-w-0 max-w-full items-center justify-between gap-2 overflow-hidden rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2.5 py-1.5 text-[11.5px] text-[var(--rh-text-muted)]"
         data-testid={`inline-vault-cancelled-${requestId}`}
-        data-secret-status="cancelled"
+        data-secret-status={status}
       >
         <span className="flex min-w-0 flex-1 items-center gap-1.5">
           <XCircleIcon className="h-3.5 w-3.5 shrink-0" />

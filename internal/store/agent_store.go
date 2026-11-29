@@ -861,11 +861,9 @@ func (s *Store) CompactChatSession(ctx context.Context, v *vault.Vault, sessionI
 		return ChatSessionRecord{}, err
 	}
 	cleanSummary := scrubStr(v, summary)
-	cutoffSeq := 0
+	cutoffSeq := cur.CompactedBeforeSeq
 	if len(msgs) > keepRecent {
 		cutoffSeq = msgs[len(msgs)-keepRecent-1].Seq
-	} else if len(msgs) > 0 {
-		cutoffSeq = msgs[len(msgs)-1].Seq
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339Nano)
@@ -1132,6 +1130,37 @@ WHERE id = ? AND status = 'pending' AND (expires_at = '' OR julianday(expires_at
 		return AgentHITLRecord{}, fmt.Errorf("%w: approval %s expired", ErrHITLAlreadyClaimed, cleanID)
 	}
 	return rec, nil
+}
+
+// ClaimHITLRequestForReject atomically transitions a pending or expired HITL approval to 'executing'
+// so users can dismiss/reject stale or expired approval cards cleanly without racing ApproveHITL.
+func (s *Store) ClaimHITLRequestForReject(ctx context.Context, id string) (AgentHITLRecord, error) {
+	if s == nil {
+		return AgentHITLRecord{}, errStoreClosed
+	}
+	cleanID := strings.TrimSpace(id)
+	s.mu.RLock()
+	if s.db == nil {
+		s.mu.RUnlock()
+		return AgentHITLRecord{}, errStoreClosed
+	}
+	res, err := s.db.ExecContext(ctx, `
+UPDATE agent_hitl_requests
+SET status = 'executing'
+WHERE id = ? AND status IN ('pending', 'expired')`, cleanID)
+	s.mu.RUnlock()
+	if err != nil {
+		return AgentHITLRecord{}, err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		cur, gerr := s.GetHITLRequest(ctx, cleanID)
+		if gerr != nil {
+			return AgentHITLRecord{}, gerr
+		}
+		return AgentHITLRecord{}, fmt.Errorf("%w: approval %s is %s", ErrHITLAlreadyClaimed, cleanID, cur.Status)
+	}
+	return s.GetHITLRequest(ctx, cleanID)
 }
 
 // RevertHITLClaim restores an 'executing' HITL request back to 'pending' (used if a pre-flight validation fails before execution).
@@ -1406,6 +1435,37 @@ WHERE id = ? AND status = 'awaiting_secret_input' AND (expires_at = '' OR julian
 		return AgentSecretPromptRecord{}, fmt.Errorf("%w: secret prompt %s expired", ErrSecretPromptAlreadyClaimed, cleanID)
 	}
 	return rec, nil
+}
+
+// ClaimSecretPromptForCancel atomically transitions an awaiting or expired secret prompt to 'executing'
+// so users can cleanly cancel/dismiss stale or expired secret cards without racing submission.
+func (s *Store) ClaimSecretPromptForCancel(ctx context.Context, id string) (AgentSecretPromptRecord, error) {
+	if s == nil {
+		return AgentSecretPromptRecord{}, errStoreClosed
+	}
+	cleanID := strings.TrimSpace(id)
+	s.mu.RLock()
+	if s.db == nil {
+		s.mu.RUnlock()
+		return AgentSecretPromptRecord{}, errStoreClosed
+	}
+	res, err := s.db.ExecContext(ctx, `
+UPDATE agent_secret_prompts
+SET status = 'executing'
+WHERE id = ? AND status IN ('awaiting_secret_input', 'expired')`, cleanID)
+	s.mu.RUnlock()
+	if err != nil {
+		return AgentSecretPromptRecord{}, err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		cur, gerr := s.GetSecretPrompt(ctx, cleanID)
+		if gerr != nil {
+			return AgentSecretPromptRecord{}, gerr
+		}
+		return AgentSecretPromptRecord{}, fmt.Errorf("%w: secret prompt %s is %s", ErrSecretPromptAlreadyClaimed, cleanID, cur.Status)
+	}
+	return s.GetSecretPrompt(ctx, cleanID)
 }
 
 // RevertSecretPromptClaim restores an 'executing' prompt back to 'awaiting_secret_input' on validation error.

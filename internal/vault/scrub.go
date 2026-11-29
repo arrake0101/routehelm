@@ -13,7 +13,7 @@ import (
 const RedactedPlaceholder = "[REDACTED_SECRET]"
 
 var (
-	reVaultHandle     = regexp.MustCompile(`vault://(?:ssh|providers|scripts|generic|api|proxy|secret|connector|ephemeral)/[a-zA-Z0-9._-]+`)
+	reVaultHandle     = regexp.MustCompile(`vault://(?:ssh|providers|scripts|generic|api|proxy|secret|connector|probe|ephemeral)/[a-zA-Z0-9._-]+`)
 	reLegacyCred      = regexp.MustCompile(`cred_[a-z]+_[a-f0-9]+`)
 	rePEMBlock        = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
 	reTruncatedPEM    = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*`)

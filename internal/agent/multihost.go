@@ -14,6 +14,7 @@ import (
 type multiHostPayload struct {
 	Command       string                `json:"command"`
 	EditedCommand string                `json:"editedCommand,omitempty"`
+	WorkflowID    string                `json:"workflowId,omitempty"`
 	HostIDs       []string              `json:"hostIds"`
 	Mode          string                `json:"mode"`       // "parallel" | "serial" | "canary"
 	FailPolicy    string                `json:"failPolicy"` // "stop_on_error" | "continue_on_error"
@@ -282,6 +283,9 @@ func (m *Manager) RetryHost(ctx context.Context, approvalID, hostID string) (HIT
 	var p multiHostPayload
 	if err := json.Unmarshal([]byte(rec.PayloadJSON), &p); err != nil {
 		return HITLState{}, err
+	}
+	if strings.TrimSpace(p.WorkflowID) != "" {
+		return HITLState{}, fmt.Errorf("%w: workflow_run approval %s must be retried via workflow run host retry, not SSH exec", ErrInvalidInput, cleanID)
 	}
 	execCmd := p.Command
 	if p.EditedCommand != "" {

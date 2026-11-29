@@ -296,7 +296,7 @@ func classifyBackboneFromTrace(carrier, traceText string) string {
 }
 
 func (inspectReturnRouteBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeDeps) (StepOutput, error) {
-	interp, err := deps.InterpolateParams(ec.Params, ec.Vars)
+	interp, err := resolveParams(ec, deps)
 	if err != nil {
 		return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: true}, err
 	}
@@ -419,7 +419,7 @@ func (inspectSpeedtestCappedBlock) Meta() BlockMeta {
 }
 func (inspectSpeedtestCappedBlock) Validate(_ map[string]any) error { return nil }
 func (inspectSpeedtestCappedBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeDeps) (StepOutput, error) {
-	interp, err := deps.InterpolateParams(ec.Params, ec.Vars)
+	interp, err := resolveParams(ec, deps)
 	if err != nil {
 		return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: true}, err
 	}
@@ -513,8 +513,8 @@ func (inspectSpeedtestCappedBlock) Execute(ctx context.Context, ec ExecContext, 
 
 	cmd := fmt.Sprintf(
 		`sh -c 'CAP=%d; URL='\''%s'\''; T0=$(cut -d" " -f1 /proc/uptime 2>/dev/null || date +%%s); `+
-			`if command -v curl >/dev/null 2>&1; then BYTES=$(curl -4 -fsSL --max-time 15 "$URL" 2>/dev/null | head -c "$CAP" | wc -c); `+
-			`elif command -v wget >/dev/null 2>&1; then BYTES=$(wget -4 -qO- -T 15 "$URL" 2>/dev/null | head -c "$CAP" | wc -c); `+
+			`if command -v curl >/dev/null 2>&1; then BYTES=$(curl -fsSL --max-time 15 "$URL" 2>/dev/null | head -c "$CAP" | wc -c); `+
+			`elif command -v wget >/dev/null 2>&1; then BYTES=$(wget -qO- -T 15 "$URL" 2>/dev/null | head -c "$CAP" | wc -c); `+
 			`else echo "curl and wget unavailable" >&2; exit 127; fi; `+
 			`T1=$(cut -d" " -f1 /proc/uptime 2>/dev/null || date +%%s); `+
 			`BYTES=$(echo "$BYTES" | tr -dc "0-9"); `+
@@ -645,7 +645,7 @@ func (inspectLogsPullBlock) Validate(params map[string]any) error {
 	return err
 }
 func (inspectLogsPullBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeDeps) (StepOutput, error) {
-	interp, err := deps.InterpolateParams(ec.Params, ec.Vars)
+	interp, err := resolveParams(ec, deps)
 	if err != nil {
 		return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: true}, err
 	}

@@ -707,31 +707,19 @@ func (r *ConnectorRuntime) newSafeHTTPClient(allowedHosts []string, extraStripHe
 		Timeout:   10 * time.Second,
 		KeepAlive: 30 * time.Second,
 	}
+	safeDial := netsec.SafeDialContext(allowLoopback, dialer)
 	tr := &http.Transport{
 		Proxy:             nil, // Never leak SSRF-checked requests through an unintended local proxy
 		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(addr)
+			conn, err := safeDial(ctx, network, addr)
 			if err != nil {
-				return nil, fmt.Errorf("%w: invalid dial address %q", ErrSSRFBlocked, addr)
-			}
-			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-			if err != nil {
+				if errors.Is(err, netsec.ErrSSRFBlocked) {
+					return nil, fmt.Errorf("%w: %w", ErrSSRFBlocked, err)
+				}
 				return nil, err
 			}
-			if len(ips) == 0 {
-				return nil, fmt.Errorf("%w: host %q resolved to no IPs", ErrSSRFBlocked, host)
-			}
-			var chosen net.IP
-			for _, ipAddr := range ips {
-				if !allowLoopback && netsec.IsDisallowedIP(ipAddr.IP) {
-					return nil, fmt.Errorf("%w: resolved IP %s for %q is private/loopback/link-local", ErrSSRFBlocked, ipAddr.IP.String(), host)
-				}
-				if chosen == nil {
-					chosen = ipAddr.IP
-				}
-			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(chosen.String(), port))
+			return conn, nil
 		},
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 20 * time.Second,

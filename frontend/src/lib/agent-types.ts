@@ -85,7 +85,7 @@ export interface SecretPromptState {
   toolCallId?: string;
   toolName?: string;
   kind: SecretPromptKind;
-  status: 'awaiting_secret_input' | 'completed' | 'cancelled';
+  status: 'awaiting_secret_input' | 'completed' | 'cancelled' | 'expired';
   label: string;
   description?: string;
   vaultPrefix: string;
@@ -139,11 +139,12 @@ export interface UIMessagePart {
   approvalKind?: ApprovalKind;
   summary?: string;
   risk?: 'high';
-  approvalStatus?: 'pending' | 'approved' | 'rejected' | 'completed';
+  approvalStatus?: 'pending' | 'approved' | 'rejected' | 'completed' | 'failed' | 'expired';
   command?: string;
   editedCommand?: string;
   remotePath?: string;
   hostIds?: string[];
+  workflowId?: string;
   mode?: MultiHostExecMode;
   failPolicy?: MultiHostFailPolicy;
   diffCard?: HITLApprovalCard;
@@ -294,7 +295,7 @@ export interface AgentHITLState {
   runId: string;
   sessionId: string;
   kind: ApprovalKind;
-  status: 'pending' | 'approved' | 'rejected' | 'completed';
+  status: 'pending' | 'approved' | 'rejected' | 'completed' | 'failed' | 'expired';
   summary: string;
   command?: string;
   editedCommand?: string;

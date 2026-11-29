@@ -109,7 +109,7 @@ func (actionSSHExecBlock) Validate(params map[string]any) error {
 	return nil
 }
 func (actionSSHExecBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeDeps) (StepOutput, error) {
-	interp, err := deps.InterpolateParams(ec.Params, ec.Vars)
+	interp, err := resolveParams(ec, deps)
 	if err != nil {
 		return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: true}, nil
 	}
@@ -195,7 +195,7 @@ func (actionSFTPRenderBlock) Validate(params map[string]any) error {
 }
 func (actionSFTPRenderBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeDeps) (StepOutput, error) {
 	// Strict pre-write interpolation so missing {{ var }} leaves remote FS completely untouched (T2-F17-04)
-	interp, err := deps.InterpolateParams(ec.Params, ec.Vars)
+	interp, err := resolveParams(ec, deps)
 	if err != nil {
 		return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: true}, nil
 	}
@@ -353,7 +353,7 @@ func ensureSSHPortAllowed(ports []string, sshPort int) []string {
 }
 
 func (actionLinuxInitBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeDeps) (StepOutput, error) {
-	interp, err := deps.InterpolateParams(ec.Params, ec.Vars)
+	interp, err := resolveParams(ec, deps)
 	if err != nil {
 		return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: true}, err
 	}
@@ -587,7 +587,7 @@ func (actionProbeDeployBlock) Validate(params map[string]any) error {
 	return nil
 }
 func (actionProbeDeployBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeDeps) (StepOutput, error) {
-	interp, err := deps.InterpolateParams(ec.Params, ec.Vars)
+	interp, err := resolveParams(ec, deps)
 	if err != nil {
 		return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: true}, err
 	}
@@ -750,7 +750,7 @@ func (actionProtocolDeployBlock) Validate(params map[string]any) error {
 	return err
 }
 func (actionProtocolDeployBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeDeps) (StepOutput, error) {
-	interp, err := deps.InterpolateParams(ec.Params, ec.Vars)
+	interp, err := resolveParams(ec, deps)
 	if err != nil {
 		return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: true}, err
 	}
@@ -980,7 +980,7 @@ func (actionE2EVerifyBlock) Meta() BlockMeta {
 }
 func (actionE2EVerifyBlock) Validate(_ map[string]any) error { return nil }
 func (actionE2EVerifyBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeDeps) (StepOutput, error) {
-	interp, err := deps.InterpolateParams(ec.Params, ec.Vars)
+	interp, err := resolveParams(ec, deps)
 	if err != nil {
 		return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: true}, err
 	}
@@ -1078,7 +1078,7 @@ func (actionNotifyExportBlock) Meta() BlockMeta {
 }
 func (actionNotifyExportBlock) Validate(_ map[string]any) error { return nil }
 func (actionNotifyExportBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeDeps) (StepOutput, error) {
-	interp, err := deps.InterpolateParams(ec.Params, ec.Vars)
+	interp, err := resolveParams(ec, deps)
 	if err != nil {
 		return StepOutput{Status: "error", OutPort: "error", Error: scrub(deps, err.Error()), ZeroWrite: true}, err
 	}

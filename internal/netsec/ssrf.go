@@ -102,7 +102,7 @@ func ValidatePublicHost(rawHost string, allowLoopback bool) error {
 	if h == "" {
 		return fmt.Errorf("%w: host cannot be empty", ErrSSRFBlocked)
 	}
-	if strings.ContainsAny(h, "* \t\r\n/\\@?#") {
+	if strings.ContainsAny(h, "* \t\r\n/\\@?#%") {
 		return fmt.Errorf("%w: invalid host %q", ErrSSRFBlocked, rawHost)
 	}
 	if h == "localhost" || strings.HasSuffix(h, ".localhost") {

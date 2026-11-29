@@ -163,3 +163,80 @@ func TestAtomicHITLAndSecretPromptClaimAndStartupReconcile(t *testing.T) {
 		t.Fatalf("expected secret prompt deleted with session, got err=%v", err)
 	}
 }
+
+func TestClaimForRejectCancelExpiredAndCompactWatermark(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "routehelm.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+
+	sess, err := st.CreateChatSession(ctx, nil, ChatSessionRecord{Title: "Expired Dismiss & Compact"})
+	if err != nil {
+		t.Fatalf("CreateChatSession: %v", err)
+	}
+	run, err := st.CreateAgentRun(ctx, nil, AgentRunRecord{ID: "run_exp_1", SessionID: sess.ID, Status: "waiting_hitl"})
+	if err != nil {
+		t.Fatalf("CreateAgentRun: %v", err)
+	}
+
+	pastExp := time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339)
+	if _, err := st.UpsertHITLRequest(ctx, nil, AgentHITLRecord{
+		ID:        "hitl_exp_reject",
+		RunID:     run.ID,
+		SessionID: sess.ID,
+		Kind:      "ssh_exec",
+		Status:    "pending",
+		Summary:   "stale cmd",
+		ExpiresAt: pastExp,
+	}); err != nil {
+		t.Fatalf("UpsertHITLRequest: %v", err)
+	}
+	// Strict approve claim must reject expired HITL
+	if _, err := st.ClaimHITLRequest(ctx, "hitl_exp_reject", time.Now().UTC()); !errors.Is(err, ErrHITLAlreadyClaimed) {
+		t.Fatalf("expected ClaimHITLRequest to reject expired record, got %v", err)
+	}
+	// Reject claim MUST succeed on expired record so user can cleanly dismiss it
+	claimedHITL, err := st.ClaimHITLRequestForReject(ctx, "hitl_exp_reject")
+	if err != nil || claimedHITL.Status != "executing" {
+		t.Fatalf("expected ClaimHITLRequestForReject to succeed on expired HITL, got %+v (%v)", claimedHITL, err)
+	}
+
+	sp, err := st.CreateSecretPrompt(ctx, nil, AgentSecretPromptRecord{
+		RunID:       run.ID,
+		SessionID:   sess.ID,
+		Kind:        "api_key",
+		Status:      "awaiting_secret_input",
+		Label:       "Expired Secret",
+		VaultPrefix: "vault://api/",
+		ExpiresAt:   pastExp,
+	})
+	if err != nil {
+		t.Fatalf("CreateSecretPrompt: %v", err)
+	}
+	// Cancel claim MUST succeed on expired awaiting prompt too
+	claimedSP, err := st.ClaimSecretPromptForCancel(ctx, sp.ID)
+	if err != nil || claimedSP.Status != "executing" {
+		t.Fatalf("expected ClaimSecretPromptForCancel to succeed on expired prompt, got %+v (%v)", claimedSP, err)
+	}
+
+	// CompactChatSession when len(msgs) <= keepRecent must NOT advance CompactedBeforeSeq over uncompacted messages!
+	for i := 1; i <= 3; i++ {
+		if _, err := st.AppendChatMessage(ctx, nil, ChatMessageRecord{
+			SessionID: sess.ID,
+			Role:      "user",
+			PlainText: "recent msg",
+		}); err != nil {
+			t.Fatalf("AppendChatMessage: %v", err)
+		}
+	}
+	compacted, err := st.CompactChatSession(ctx, nil, sess.ID, "short summary", 4)
+	if err != nil {
+		t.Fatalf("CompactChatSession: %v", err)
+	}
+	if compacted.CompactedBeforeSeq != 0 {
+		t.Fatalf("expected CompactedBeforeSeq to stay 0 when len(msgs)<=keepRecent, got %d", compacted.CompactedBeforeSeq)
+	}
+}

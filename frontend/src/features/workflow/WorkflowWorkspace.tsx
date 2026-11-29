@@ -501,7 +501,26 @@ export function WorkflowWorkspace({
         enabled,
       );
       setWorkflows((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
-      setActiveWorkflow((cur) => (cur?.id === updated.id ? { ...cur, cronEnabled: updated.cronEnabled, cronExpr: updated.cronExpr } : cur));
+      if (activeWorkflow && activeWorkflow.id === updated.id) {
+        const wasClean =
+          savedBaseline !== null &&
+          savedBaseline.id === activeWorkflow.id &&
+          workflowSignature(activeWorkflow) === savedBaseline.sig;
+        const nextActive: WorkflowDefinition = {
+          ...activeWorkflow,
+          cronEnabled: updated.cronEnabled,
+          cronExpr: updated.cronExpr,
+          nodes: activeWorkflow.nodes.map((n) =>
+            n.blockType === 'trigger.cron'
+              ? { ...n, params: { ...(n.params ?? {}), cronExpr: updated.cronExpr || '' } }
+              : n,
+          ),
+        };
+        setActiveWorkflow(nextActive);
+        if (wasClean) {
+          markCleanWorkflow(nextActive);
+        }
+      }
       onCronSessionsChanged?.();
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : String(e));

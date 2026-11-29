@@ -173,23 +173,29 @@ export function HitlApprovalCard({
         </div>
         <Badge
           variant={
-            status === 'rejected'
+            status === 'rejected' || status === 'failed'
               ? 'danger'
-              : status === 'completed' || status === 'approved'
-                ? 'success'
-                : 'warning'
+              : status === 'expired'
+                ? 'neutral'
+                : status === 'completed' || status === 'approved'
+                  ? 'success'
+                  : 'warning'
           }
           className="shrink-0"
         >
           {status === 'rejected'
             ? t('core.agent.hitl.rejected')
-            : status === 'completed'
-              ? t('core.agent.hitl.completed')
-              : status === 'approved'
-                ? t('core.agent.hitl.approved')
-                : isConnectorKind
-                  ? t('core.agent.hitl.highTrustBadge')
-                  : t('core.agent.hitl.highRiskWrite')}
+            : status === 'failed'
+              ? t('workflow.status.failed')
+              : status === 'expired'
+                ? t('workflow.status.aborted')
+                : status === 'completed'
+                  ? t('core.agent.hitl.completed')
+                  : status === 'approved'
+                    ? t('core.agent.hitl.approved')
+                    : isConnectorKind
+                      ? t('core.agent.hitl.highTrustBadge')
+                      : t('core.agent.hitl.highRiskWrite')}
         </Badge>
       </div>
 
@@ -510,7 +516,7 @@ export function HitlApprovalCard({
                       {row.status.toUpperCase()}
                       {row.durationMs > 0 ? ` ${(row.durationMs / 1000).toFixed(1)}s` : ''}
                     </Badge>
-                    {row.status === 'fail' && (
+                    {row.status === 'fail' && !part.workflowId && !cmdDraft.startsWith('workflow.run(') && (
                       <Button
                         size="xs"
                         variant="outline"
