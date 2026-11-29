@@ -107,7 +107,7 @@ export function AppearanceTab({
         </div>
       )}
 
-      <div className="rh-grid-2">
+      <div className="grid grid-cols-1 gap-3 @[760px]:grid-cols-2">
         <Card>
           <CardHeader>
             <CardTitle>{t('core.settings.appearance.presets')}</CardTitle>
@@ -128,15 +128,17 @@ export function AppearanceTab({
               </Badge>
             </div>
           </CardHeader>
-          <CardContent className="flex flex-col gap-2.5">
+          <CardContent className="flex flex-col gap-3">
             <div className="flex flex-wrap gap-2">
               {BUILTIN_PRESETS.map((preset) => {
                 const active = settings.appearance.theme === preset.id;
+                const swatchBg = preset.tokens['--rh-bg-canvas'];
+                const swatchAccent = preset.tokens['--rh-primary'];
                 return (
                   <Button
                     key={preset.id}
                     size="sm"
-                    variant={active ? 'primary' : 'outline'}
+                    variant={active ? 'primary' : 'default'}
                     data-risk-tier="low"
                     aria-label={`Select theme preset ${preset.id}`}
                     onClick={() => {
@@ -154,14 +156,25 @@ export function AppearanceTab({
                       onPreviewPatch(ops);
                     }}
                     data-testid={`preset-${preset.id}`}
+                    className="gap-2"
                   >
-                    {preset.name}
+                    <span
+                      aria-hidden="true"
+                      className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full border border-black/15"
+                      style={{ background: swatchBg }}
+                    >
+                      <span
+                        className="h-1.5 w-1.5 rounded-full"
+                        style={{ background: swatchAccent }}
+                      />
+                    </span>
+                    <span>{preset.name}</span>
                   </Button>
                 );
               })}
               <Button
                 size="sm"
-                variant="outline"
+                variant="default"
                 data-risk-tier="low"
                 aria-label="Apply Teal accent token"
                 onClick={() => {
@@ -185,80 +198,128 @@ export function AppearanceTab({
                     },
                   ]);
                 }}
+                className="gap-2"
               >
-                {t('core.settings.appearance.tealAccent')}
+                <span
+                  aria-hidden="true"
+                  className="inline-block h-2.5 w-2.5 rounded-full"
+                  style={{ background: '#0f766e' }}
+                />
+                <span>{t('core.settings.appearance.tealAccent')}</span>
               </Button>
             </div>
 
-            <div className="rh-grid-3">
-              <label className="flex flex-col gap-1 text-[11.5px] text-[var(--rh-text-secondary)]">
-                <span>{t('core.settings.appearance.mode')}</span>
-                <Select
-                  value={settings.appearance.mode}
-                  onValueChange={(val) => {
-                    if (!val) return;
-                    const mode = val as ThemeMode;
-                    const ops: Array<{ path: string; value: unknown }> = [
-                      { path: 'appearance.mode', value: mode },
-                    ];
-                    const synced = syncTealOverridesForMode(
-                      settings.appearance.overrides,
-                      resolveEffectiveMode(mode),
-                    );
-                    if (synced) {
-                      ops.push({ path: 'appearance.overrides', value: synced });
-                    }
-                    onPreviewPatch(ops);
-                  }}
-                >
-                  <SelectTrigger aria-label="Appearance mode" data-testid="appearance-mode-select">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectPopup>
-                    <SelectItem value="light">light</SelectItem>
-                    <SelectItem value="dark">dark</SelectItem>
-                    <SelectItem value="auto">auto</SelectItem>
-                  </SelectPopup>
-                </Select>
-              </label>
+            <div className="grid grid-cols-1 gap-2.5 @[360px]:grid-cols-3">
+              {(() => {
+                const modeLabel = (m: ThemeMode) =>
+                  m === 'dark'
+                    ? t('core.settings.appearance.modeDark')
+                    : m === 'auto'
+                      ? t('core.settings.appearance.modeAuto')
+                      : t('core.settings.appearance.modeLight');
+                const densityLabel = (d: DensityMode) =>
+                  d === 'compact'
+                    ? t('core.settings.appearance.densityCompact')
+                    : d === 'comfortable'
+                      ? t('core.settings.appearance.densityComfortable')
+                      : t('core.settings.appearance.densityBalanced');
+                return (
+                  <>
+                    <label className="flex min-w-0 flex-col gap-1 text-[11.5px] text-[var(--rh-text-secondary)]">
+                      <span className="truncate font-medium">{t('core.settings.appearance.mode')}</span>
+                      <Select
+                        value={settings.appearance.mode}
+                        onValueChange={(val) => {
+                          if (!val) return;
+                          const mode = val as ThemeMode;
+                          const ops: Array<{ path: string; value: unknown }> = [
+                            { path: 'appearance.mode', value: mode },
+                          ];
+                          const synced = syncTealOverridesForMode(
+                            settings.appearance.overrides,
+                            resolveEffectiveMode(mode),
+                          );
+                          if (synced) {
+                            ops.push({ path: 'appearance.overrides', value: synced });
+                          }
+                          onPreviewPatch(ops);
+                        }}
+                      >
+                        <SelectTrigger
+                          aria-label="Appearance mode"
+                          data-testid="appearance-mode-select"
+                          className="w-full min-w-0"
+                        >
+                          <SelectValue>{modeLabel(settings.appearance.mode)}</SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          <SelectItem value="light" aria-label={`${modeLabel('light')} (light)`}>
+                            {modeLabel('light')}
+                          </SelectItem>
+                          <SelectItem value="dark" aria-label={`${modeLabel('dark')} (dark)`}>
+                            {modeLabel('dark')}
+                          </SelectItem>
+                          <SelectItem value="auto" aria-label={`${modeLabel('auto')} (auto)`}>
+                            {modeLabel('auto')}
+                          </SelectItem>
+                        </SelectPopup>
+                      </Select>
+                    </label>
 
-              <label className="flex flex-col gap-1 text-[11.5px] text-[var(--rh-text-secondary)]">
-                <span>{t('core.settings.appearance.density')}</span>
-                <Select
-                  value={settings.appearance.density}
-                  onValueChange={(val) =>
-                    val && onPreviewPatch([{ path: 'appearance.density', value: val as DensityMode }])
-                  }
-                >
-                  <SelectTrigger aria-label="Appearance density" data-testid="appearance-density-select">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectPopup>
-                    <SelectItem value="compact">compact</SelectItem>
-                    <SelectItem value="balanced">balanced</SelectItem>
-                    <SelectItem value="comfortable">comfortable</SelectItem>
-                  </SelectPopup>
-                </Select>
-              </label>
+                    <label className="flex min-w-0 flex-col gap-1 text-[11.5px] text-[var(--rh-text-secondary)]">
+                      <span className="truncate font-medium">{t('core.settings.appearance.density')}</span>
+                      <Select
+                        value={settings.appearance.density}
+                        onValueChange={(val) =>
+                          val && onPreviewPatch([{ path: 'appearance.density', value: val as DensityMode }])
+                        }
+                      >
+                        <SelectTrigger
+                          aria-label="Appearance density"
+                          data-testid="appearance-density-select"
+                          className="w-full min-w-0"
+                        >
+                          <SelectValue>{densityLabel(settings.appearance.density)}</SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          <SelectItem value="compact" aria-label={`${densityLabel('compact')} (compact)`}>
+                            {densityLabel('compact')}
+                          </SelectItem>
+                          <SelectItem value="balanced" aria-label={`${densityLabel('balanced')} (balanced)`}>
+                            {densityLabel('balanced')}
+                          </SelectItem>
+                          <SelectItem value="comfortable" aria-label={`${densityLabel('comfortable')} (comfortable)`}>
+                            {densityLabel('comfortable')}
+                          </SelectItem>
+                        </SelectPopup>
+                      </Select>
+                    </label>
 
-              <label className="flex flex-col gap-1 text-[11.5px] text-[var(--rh-text-secondary)]">
-                <span>{t('core.settings.appearance.radius')}</span>
-                <Select
-                  value={String(settings.appearance.radius)}
-                  onValueChange={(val) =>
-                    val && onPreviewPatch([{ path: 'appearance.radius', value: Number(val) }])
-                  }
-                >
-                  <SelectTrigger aria-label="Corner radius" data-testid="appearance-radius-select">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectPopup>
-                    <SelectItem value="6">6px</SelectItem>
-                    <SelectItem value="8">8px</SelectItem>
-                    <SelectItem value="12">12px</SelectItem>
-                  </SelectPopup>
-                </Select>
-              </label>
+                    <label className="flex min-w-0 flex-col gap-1 text-[11.5px] text-[var(--rh-text-secondary)]">
+                      <span className="truncate font-medium">{t('core.settings.appearance.radius')}</span>
+                      <Select
+                        value={String(settings.appearance.radius)}
+                        onValueChange={(val) =>
+                          val && onPreviewPatch([{ path: 'appearance.radius', value: Number(val) }])
+                        }
+                      >
+                        <SelectTrigger
+                          aria-label="Corner radius"
+                          data-testid="appearance-radius-select"
+                          className="w-full min-w-0"
+                        >
+                          <SelectValue>{`${settings.appearance.radius}px`}</SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          <SelectItem value="6">6px</SelectItem>
+                          <SelectItem value="8">8px</SelectItem>
+                          <SelectItem value="12">12px</SelectItem>
+                        </SelectPopup>
+                      </Select>
+                    </label>
+                  </>
+                );
+              })()}
             </div>
           </CardContent>
         </Card>

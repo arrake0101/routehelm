@@ -185,6 +185,29 @@ export function HitlApprovalCard({
               <Badge variant="neutral">{failPolicyLabel(failPolicy)}</Badge>
             )}
           </div>
+          {part.matrix && part.matrix.length > 0 && (() => {
+            const passed = part.matrix.filter((r) => r.status === 'pass').length;
+            const failed = part.matrix.some((r) => r.status === 'fail');
+            const total = part.matrix.length;
+            const activeMode = part.mode ?? mode;
+            const tone =
+              passed === total
+                ? 'success'
+                : failed
+                  ? 'danger'
+                  : status === 'pending'
+                    ? 'neutral'
+                    : 'warning';
+            return (
+              <Badge
+                variant={tone}
+                className="mono ml-auto"
+                data-testid={`agent-hitl-progress-${approvalId}`}
+              >
+                {activeMode} ({passed}/{total})
+              </Badge>
+            );
+          })()}
         </div>
       )}
 

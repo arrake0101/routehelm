@@ -540,10 +540,11 @@ test.describe('F12: Classified Agent Sessions Manager', () => {
     await expect(page.getByTestId('agent-export-alert')).toBeVisible();
     await page.getByTestId('agent-history-export-json').click();
 
-    // Delete S1
+    // Delete S1 (2-step inline confirm on card)
     await page.getByTestId(`agent-history-card-${s1.id}`).locator('button').first().click();
     await page.getByTestId('agent-history-toggle-btn').click();
     await page.getByTestId('agent-history-delete-btn').click();
+    await page.getByTestId(`agent-history-delete-confirm-${s1.id}`).click();
     await expect(page.getByTestId(`agent-history-card-${s1.id}`)).toHaveCount(0);
 
     await page.reload();
@@ -572,7 +573,7 @@ test.describe('F12: Classified Agent Sessions Manager', () => {
     await page.goto(appPageUrl(app.appUrl));
     await page.keyboard.press('Control+j');
     await page.getByTestId('agent-add-context-btn').click();
-    await page.getByRole('button', { name: /JP-Tokyo-01/ }).click();
+    await page.getByRole('button', { name: /(?:挂载主机|Attach host) JP-Tokyo-01/ }).click();
     await page.getByTestId('agent-composer-textarea').fill('Initial turn');
     await page.getByTestId('agent-composer-send-btn').click();
     await expect(page.getByTestId('agent-message-scroll')).toContainText('First answer turn.');
@@ -683,10 +684,11 @@ test.describe('F12: Classified Agent Sessions Manager', () => {
     await page.getByTestId(`agent-history-jump-${orphanSess.id}`).click();
     await expect(page.getByTestId('agent-history-notice')).toBeVisible();
 
-    // Delete active session & return cleanly
+    // Delete active session & return cleanly (2-step inline confirm)
     await page.getByTestId(`agent-history-card-${orphanSess.id}`).locator('button').first().click();
     await page.getByTestId('agent-history-toggle-btn').click();
     await page.getByTestId('agent-history-delete-btn').click();
+    await page.getByTestId(`agent-history-delete-confirm-${orphanSess.id}`).click();
     await page.getByTestId('agent-history-back-btn').click();
     await expect(page.getByTestId('agent-empty-state')).toBeVisible();
 
@@ -1227,6 +1229,9 @@ test.describe('F14: 376px Ctrl+J Agent Drawer & Inline HITL Cards', () => {
     await page.keyboard.press('Escape');
 
     await page.getByTestId('agent-composer-caps-btn').click();
+    await expect(page.getByTestId('agent-capabilities-modal')).toBeVisible();
+    await expect(page.getByTestId('host-workbench')).toBeVisible();
+    await page.getByTestId('agent-caps-open-settings-link').click();
     await expect(page.getByTestId('agent-settings-tab')).toBeVisible();
 
     // T1-F14-05: Multi-host canary matrix card

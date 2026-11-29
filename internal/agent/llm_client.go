@@ -512,6 +512,31 @@ func (c *LLMClient) callAnthropicStream(
 		})
 	}
 
+	appendAssistantBlocks := func(blocks []map[string]any) {
+		if len(blocks) == 0 {
+			return
+		}
+		if len(anthMsgs) > 0 && anthMsgs[len(anthMsgs)-1]["role"] == "assistant" {
+			switch existing := anthMsgs[len(anthMsgs)-1]["content"].(type) {
+			case []map[string]any:
+				anthMsgs[len(anthMsgs)-1]["content"] = append(existing, blocks...)
+				return
+			case string:
+				merged := make([]map[string]any, 0, len(blocks)+1)
+				if existing != "" {
+					merged = append(merged, map[string]any{"type": "text", "text": existing})
+				}
+				merged = append(merged, blocks...)
+				anthMsgs[len(anthMsgs)-1]["content"] = merged
+				return
+			}
+		}
+		anthMsgs = append(anthMsgs, map[string]any{
+			"role":    "assistant",
+			"content": blocks,
+		})
+	}
+
 	for _, m := range messages {
 		switch m.Role {
 		case "system":
@@ -544,10 +569,7 @@ func (c *LLMClient) callAnthropicStream(
 					"input": inp,
 				})
 			}
-			anthMsgs = append(anthMsgs, map[string]any{
-				"role":    "assistant",
-				"content": blocks,
-			})
+			appendAssistantBlocks(blocks)
 		case "tool":
 			appendUserBlock(map[string]any{
 				"type":        "tool_result",

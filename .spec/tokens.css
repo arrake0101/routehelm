@@ -77,7 +77,7 @@
   --rh-shadow-modal: 0 18px 44px rgba(15, 23, 42, 0.18);
 
   /* Shared Typography, Radii & Layout Dimensions */
-  --rh-font-sans: "Inter", "Noto Sans SC", "Noto Sans JP", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --rh-font-sans: "Inter", "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", system-ui, -apple-system, "Segoe UI", sans-serif;
   --rh-font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   --rh-radius-sm: 6px;

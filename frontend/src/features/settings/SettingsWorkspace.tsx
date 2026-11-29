@@ -343,10 +343,10 @@ export function SettingsWorkspace({
                 onClick={() => onChangeTab(item.id)}
                 data-testid={`settings-nav-${item.id}`}
                 className={[
-                  'flex w-full cursor-pointer items-center gap-2 rounded-[var(--rh-radius-sm)] border px-2.5 py-2 text-left text-[12.5px] font-medium transition-colors',
+                  'flex w-full cursor-pointer items-center gap-2 rounded-[var(--rh-radius-md)] border px-2.5 py-2 text-left text-[12.5px] font-medium transition-colors',
                   active
                     ? 'border-[var(--rh-primary-border)] bg-[var(--rh-primary-soft)] text-[var(--rh-brand-text)]'
-                    : 'border-transparent bg-transparent text-[var(--rh-text-secondary)] hover:bg-[var(--rh-bg-muted)] hover:text-[var(--rh-text-primary)]',
+                    : 'border-transparent bg-transparent text-[var(--rh-text-secondary)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)]',
                 ].join(' ')}
               >
                 {item.icon}
@@ -405,6 +405,7 @@ export function SettingsWorkspace({
           </Tabs>
         </div>
 
+        <div className="rh-scroll-pane">
         {workspaceError && (
           <div className="px-4 pt-3">
             <Alert variant="danger" data-testid="settings-error-alert">
@@ -538,6 +539,7 @@ export function SettingsWorkspace({
             )}
           </>
         )}
+        </div>
       </div>
 
       {!hitlManagedByParent && (

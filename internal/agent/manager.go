@@ -18,10 +18,11 @@ import (
 )
 
 type activeRun struct {
-	id        string
-	sessionID string
-	cancel    context.CancelFunc
-	done      chan struct{}
+	id             string
+	sessionID      string
+	isContinuation bool
+	cancel         context.CancelFunc
+	done           chan struct{}
 }
 
 type WorkflowHITLCallback func(ctx context.Context, approvalID, workflowRunID, workflowNodeID string, approved bool, editedCommand, reason string)
@@ -42,8 +43,23 @@ type Manager struct {
 	caps           *CapabilityRegistry
 	skills         []SkillSOP
 
-	mu         sync.Mutex
-	activeRuns map[string]*activeRun
+	mu                  sync.Mutex
+	closed              bool
+	continuationTimeout time.Duration
+	activeRuns          map[string]*activeRun
+}
+
+func (m *Manager) SetContinuationTimeout(d time.Duration) {
+	m.mu.Lock()
+	m.continuationTimeout = d
+	m.mu.Unlock()
+}
+
+func (m *Manager) isClosed() bool {
+	m.mu.Lock()
+	closed := m.closed
+	m.mu.Unlock()
+	return closed
 }
 
 func (m *Manager) SetWorkflowPort(p WorkflowPort) {
@@ -100,6 +116,7 @@ func NewManager(
 
 func (m *Manager) Close() error {
 	m.mu.Lock()
+	m.closed = true
 	runs := make([]*activeRun, 0, len(m.activeRuns))
 	for _, r := range m.activeRuns {
 		runs = append(runs, r)
@@ -198,7 +215,13 @@ func (m *Manager) ListSkills() []SkillSOP {
 func (m *Manager) ActiveRunsCount() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return len(m.activeRuns)
+	count := 0
+	for _, r := range m.activeRuns {
+		if !r.isContinuation {
+			count++
+		}
+	}
+	return count
 }
 
 func (m *Manager) PendingHITLCount(ctx context.Context) int {
@@ -946,6 +969,7 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 		st := hitlRecordToState(rec)
 		m.emit("agent:hitl", st)
 		m.updateApprovalPartInSession(ctx, rec.SessionID, st)
+		m.startPostHITLContinuation(rec, st, true, "")
 		return st, nil
 
 	case "sftp_transfer":
@@ -973,6 +997,7 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 		st := hitlRecordToState(rec)
 		m.emit("agent:hitl", st)
 		m.updateApprovalPartInSession(ctx, rec.SessionID, st)
+		m.startPostHITLContinuation(rec, st, true, "")
 		return st, nil
 
 	case "ssh_exec", "workflow_multihost":
@@ -1011,6 +1036,7 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 			st := hitlRecordToState(rec)
 			m.emit("agent:hitl", st)
 			m.updateApprovalPartInSession(ctx, rec.SessionID, st)
+			m.startPostHITLContinuation(rec, st, true, "")
 			return st, nil
 		}
 		if editedCommand != "" && strings.TrimSpace(editedCommand) == "" {
@@ -1019,7 +1045,15 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 		if strings.TrimSpace(editedCommand) == "" && strings.TrimSpace(p.Command) == "" {
 			return HITLState{}, fmt.Errorf("%w: command cannot be empty", ErrInvalidInput)
 		}
-		return m.executeMultiHostHITL(ctx, rec, editedCommand, mode, failPolicy)
+		st, execErr := m.executeMultiHostHITL(ctx, rec, editedCommand, mode, failPolicy)
+		if execErr == nil && !st.CanaryPending {
+			if updatedRec, gerr := m.store.GetHITLRequest(ctx, rec.ID); gerr == nil {
+				m.startPostHITLContinuation(updatedRec, st, true, "")
+			} else {
+				m.startPostHITLContinuation(rec, st, true, "")
+			}
+		}
+		return st, execErr
 
 	case "workflow_rescue":
 		var p struct {
@@ -1118,7 +1152,362 @@ func (m *Manager) RejectHITL(ctx context.Context, approvalID, reason string) (HI
 			cb(ctx, rec.ID, p.WorkflowRunID, p.WorkflowNodeID, false, "", reason)
 		}
 	}
+	if rec.Kind == "ssh_exec" || rec.Kind == "sftp_transfer" || rec.Kind == "settings_patch" || rec.Kind == "workflow_multihost" {
+		m.startPostHITLContinuation(rec, st, false, reason)
+	}
 	return st, nil
+}
+
+func (m *Manager) startPostHITLContinuation(rec store.AgentHITLRecord, st HITLState, approved bool, rejectReason string) {
+	if strings.TrimSpace(rec.SessionID) == "" || strings.TrimSpace(rec.RunID) == "" {
+		return
+	}
+	contID := "cont_" + uuid.NewString()[:12]
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	timeout := m.continuationTimeout
+	if timeout <= 0 {
+		timeout = 20 * time.Second
+	}
+	runCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	ar := &activeRun{
+		id:             contID,
+		sessionID:      rec.SessionID,
+		isContinuation: true,
+		cancel:         cancel,
+		done:           make(chan struct{}),
+	}
+	m.activeRuns[contID] = ar
+	m.mu.Unlock()
+
+	go m.executePostHITLContinuation(runCtx, ar, rec, st, approved, rejectReason)
+}
+
+func (m *Manager) executePostHITLContinuation(
+	ctx context.Context,
+	ar *activeRun,
+	rec store.AgentHITLRecord,
+	st HITLState,
+	approved bool,
+	rejectReason string,
+) {
+	defer func() {
+		ar.cancel()
+		m.mu.Lock()
+		delete(m.activeRuns, ar.id)
+		m.mu.Unlock()
+		close(ar.done)
+	}()
+
+	start := time.Now()
+	if m.isClosed() {
+		return
+	}
+
+	cfg := m.cfg.Get()
+	sessionID := rec.SessionID
+	var providerID, modelID string
+	var lastUserPrompt string
+	if sess, err := m.store.GetChatSession(ctx, sessionID); err == nil {
+		providerID = sess.ProviderID
+		modelID = sess.ModelID
+	}
+	if msgs, err := m.store.ListChatMessages(ctx, sessionID, false); err == nil {
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if msgs[i].Role == "user" && strings.TrimSpace(msgs[i].PlainText) != "" {
+				lastUserPrompt = msgs[i].PlainText
+				break
+			}
+		}
+	}
+
+	replyLocale := "en-US"
+	if m.i18nEng != nil {
+		replyLocale = m.i18nEng.ResolveAgentReplyLocale(cfg.Agent.ReplyLanguage, cfg.UI.Locale, lastUserPrompt)
+	}
+
+	assistantMsg, err := m.store.AppendChatMessage(ctx, m.vault, store.ChatMessageRecord{
+		SessionID:  sessionID,
+		Role:       "assistant",
+		PartsJSON:  "[]",
+		PlainText:  "",
+		ProviderID: providerID,
+		ModelID:    modelID,
+	})
+	if err != nil {
+		return
+	}
+
+	m.emit("agent:stream", StreamEvent{
+		SessionID: sessionID,
+		RunID:     ar.id,
+		MessageID: assistantMsg.ID,
+		EventType: "start",
+	})
+
+	llmMsgs := m.buildLLMMessages(ctx, sessionID, replyLocale, nil)
+	toolCallID := "hitl_" + st.ApprovalID
+	toolName := rec.Kind
+	if toolName == "workflow_multihost" {
+		toolName = "multihost_exec"
+	} else if toolName == "sftp_transfer" {
+		toolName = "sftp_write"
+	}
+	toolArgs := m.scrubText(strings.TrimSpace(rec.PayloadJSON))
+	if toolArgs == "" {
+		toolArgs = "{}"
+	}
+	var outcomeObj map[string]any
+	if approved {
+		outcomeObj = map[string]any{
+			"approvalId": st.ApprovalID,
+			"kind":       rec.Kind,
+			"status":     st.Status,
+			"summary":    m.scrubText(st.Summary),
+		}
+		if st.EditedCommand != "" {
+			outcomeObj["command"] = m.scrubText(st.EditedCommand)
+		} else if st.Command != "" {
+			outcomeObj["command"] = m.scrubText(st.Command)
+		}
+		if st.RemotePath != "" {
+			outcomeObj["remotePath"] = m.scrubText(st.RemotePath)
+		}
+		if len(st.Matrix) > 0 {
+			outcomeObj["matrix"] = m.scrubAny(st.Matrix)
+		}
+		if rec.ResultJSON != "" {
+			var parsed any
+			if json.Unmarshal([]byte(rec.ResultJSON), &parsed) == nil {
+				outcomeObj["result"] = m.scrubAny(parsed)
+			}
+		}
+	} else {
+		outcomeObj = map[string]any{
+			"approvalId": st.ApprovalID,
+			"kind":       rec.Kind,
+			"status":     "rejected",
+			"rejected":   true,
+			"reason":     m.scrubText(rejectReason),
+			"summary":    m.scrubText(st.Summary),
+		}
+	}
+	outcomeBytes, _ := json.Marshal(m.scrubAny(outcomeObj))
+
+	llmMsgs = append(llmMsgs,
+		LLMMessage{
+			Role: "assistant",
+			ToolCalls: []LLMToolCall{{
+				ID:        toolCallID,
+				Name:      toolName,
+				Arguments: toolArgs,
+			}},
+		},
+		LLMMessage{
+			Role:       "tool",
+			ToolCallID: toolCallID,
+			Content:    m.scrubText(string(outcomeBytes)),
+		},
+	)
+
+	var textAccum strings.Builder
+	var parts []UIMessagePart
+	var textPartIdx = -1
+	finalProvider, finalModel := providerID, modelID
+
+	turnRes, llmErr := m.llm.StreamWithFailover(
+		ctx,
+		cfg,
+		providerID,
+		modelID,
+		"chat",
+		llmMsgs,
+		nil,
+		func(kind, delta string) {
+			if kind != "text" || delta == "" {
+				return
+			}
+			cleanDelta := m.scrubText(delta)
+			textAccum.WriteString(cleanDelta)
+			if textPartIdx < 0 {
+				parts = append(parts, UIMessagePart{Type: "text", Text: cleanDelta})
+				textPartIdx = len(parts) - 1
+			} else {
+				parts[textPartIdx].Text += cleanDelta
+			}
+			m.emit("agent:stream", StreamEvent{
+				SessionID: sessionID,
+				RunID:     ar.id,
+				MessageID: assistantMsg.ID,
+				EventType: "part",
+				Part:      &UIMessagePart{Type: "text", Text: cleanDelta},
+			})
+		},
+		nil,
+	)
+	if turnRes.ProviderID != "" {
+		finalProvider = turnRes.ProviderID
+		finalModel = turnRes.ModelID
+	}
+
+	if m.isClosed() {
+		if strings.TrimSpace(textAccum.String()) == "" {
+			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = m.store.DeleteChatMessage(cleanCtx, assistantMsg.ID)
+			cleanCancel()
+		}
+		return
+	}
+
+	// User or caller explicitly canceled continuation -> persist partial text or remove blank row and emit aborted
+	if errors.Is(ctx.Err(), context.Canceled) {
+		persistCtx, persistCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer persistCancel()
+		if strings.TrimSpace(textAccum.String()) == "" {
+			_ = m.store.DeleteChatMessage(persistCtx, assistantMsg.ID)
+		} else {
+			b, _ := json.Marshal(m.scrubAny(parts))
+			assistantMsg.PartsJSON = string(b)
+			assistantMsg.PlainText = m.scrubText(textAccum.String())
+			assistantMsg.ProviderID = finalProvider
+			assistantMsg.ModelID = finalModel
+			assistantMsg.LatencyMs = time.Since(start).Milliseconds()
+			_ = m.store.UpdateChatMessage(persistCtx, m.vault, assistantMsg)
+		}
+		m.emit("agent:stream", StreamEvent{
+			SessionID:  sessionID,
+			RunID:      ar.id,
+			MessageID:  assistantMsg.ID,
+			EventType:  "aborted",
+			ProviderID: finalProvider,
+			ModelID:    finalModel,
+			LatencyMs:  time.Since(start).Milliseconds(),
+		})
+		return
+	}
+
+	// Deadline exceeded or upstream error or blank reply -> emit deterministic fallback summary and finish cleanly
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || llmErr != nil || strings.TrimSpace(textAccum.String()) == "" {
+		fallback := m.buildPostHITLFallbackSummary(replyLocale, rec, st, approved, rejectReason)
+		textAccum.Reset()
+		textAccum.WriteString(fallback)
+		parts = []UIMessagePart{{Type: "text", Text: fallback}}
+		m.emit("agent:stream", StreamEvent{
+			SessionID: sessionID,
+			RunID:     ar.id,
+			MessageID: assistantMsg.ID,
+			EventType: "part",
+			Part:      &UIMessagePart{Type: "text", Text: fallback},
+		})
+	}
+
+	persistCtx, persistCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer persistCancel()
+	b, _ := json.Marshal(m.scrubAny(parts))
+	assistantMsg.PartsJSON = string(b)
+	assistantMsg.PlainText = m.scrubText(textAccum.String())
+	assistantMsg.ProviderID = finalProvider
+	assistantMsg.ModelID = finalModel
+	assistantMsg.LatencyMs = time.Since(start).Milliseconds()
+	_ = m.store.UpdateChatMessage(persistCtx, m.vault, assistantMsg)
+
+	m.emit("agent:stream", StreamEvent{
+		SessionID:  sessionID,
+		RunID:      ar.id,
+		MessageID:  assistantMsg.ID,
+		EventType:  "finish",
+		ProviderID: finalProvider,
+		ModelID:    finalModel,
+		LatencyMs:  assistantMsg.LatencyMs,
+	})
+}
+
+func (m *Manager) buildPostHITLFallbackSummary(
+	replyLocale string,
+	rec store.AgentHITLRecord,
+	st HITLState,
+	approved bool,
+	rejectReason string,
+) string {
+	isZh := strings.HasPrefix(strings.ToLower(replyLocale), "zh")
+	if !approved {
+		if isZh {
+			if strings.TrimSpace(rejectReason) != "" {
+				return fmt.Sprintf("已拒绝此次操作（%s）。原因：%s。未对目标主机或配置做任何写入。", m.scrubText(st.Summary), m.scrubText(rejectReason))
+			}
+			return fmt.Sprintf("已拒绝此次操作（%s），未对目标主机或配置做任何写入。", m.scrubText(st.Summary))
+		}
+		if strings.TrimSpace(rejectReason) != "" {
+			return fmt.Sprintf("Rejected action (%s): %s. No changes were written.", m.scrubText(st.Summary), m.scrubText(rejectReason))
+		}
+		return fmt.Sprintf("Rejected action (%s). No changes were written.", m.scrubText(st.Summary))
+	}
+
+	switch rec.Kind {
+	case "settings_patch":
+		if isZh {
+			return "配置变更已批准并成功写入 `settings.json`。"
+		}
+		return "Configuration patch approved and saved to `settings.json`."
+	case "sftp_transfer":
+		target := m.scrubText(st.RemotePath)
+		if isZh {
+			return fmt.Sprintf("远端文件 `%s` 已写入完成（原文件已自动生成 `.bak` 备份）。", target)
+		}
+		return fmt.Sprintf("Remote file `%s` saved with automatic `.bak` backup.", target)
+	default:
+		if len(st.Matrix) > 0 {
+			passed, failed, skipped := 0, 0, 0
+			for _, row := range st.Matrix {
+				switch row.Status {
+				case "pass":
+					passed++
+				case "fail":
+					failed++
+				case "skipped":
+					skipped++
+				}
+			}
+			cmd := st.EditedCommand
+			if cmd == "" {
+				cmd = st.Command
+			}
+			cmd = m.scrubText(cmd)
+			if isZh {
+				return fmt.Sprintf("命令 `%s` 执行结束：通过 %d 台，失败 %d 台，跳过 %d 台。", cmd, passed, failed, skipped)
+			}
+			return fmt.Sprintf("Command `%s` finished: %d passed, %d failed, %d skipped.", cmd, passed, failed, skipped)
+		}
+		if isZh {
+			return fmt.Sprintf("已批准并完成执行：%s。", m.scrubText(st.Summary))
+		}
+		return fmt.Sprintf("Approved and completed: %s.", m.scrubText(st.Summary))
+	}
+}
+
+func (m *Manager) WaitAllContinuations(ctx context.Context) error {
+	for {
+		m.mu.Lock()
+		var ch chan struct{}
+		for _, r := range m.activeRuns {
+			if r.isContinuation {
+				ch = r.done
+				break
+			}
+		}
+		m.mu.Unlock()
+		if ch == nil {
+			return nil
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 func (m *Manager) updateApprovalPartInSession(ctx context.Context, sessionID string, st HITLState) {

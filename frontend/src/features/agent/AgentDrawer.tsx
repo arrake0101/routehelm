@@ -1,4 +1,11 @@
-import { HistoryIcon, PlusIcon, XIcon } from 'lucide-react';
+import {
+  ArrowLeftIcon,
+  HistoryIcon,
+  Minimize2Icon,
+  PlusIcon,
+  Settings2Icon,
+  XIcon,
+} from 'lucide-react';
 import type * as React from 'react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button } from '@/components/ui';
@@ -17,7 +24,8 @@ import type {
 } from '@/lib/agent-types';
 import { AgentApi, HostsApi, LogsApi, SettingsApi, WorkflowApi, type HostRecord } from '@/lib/bridge';
 import { translate } from '@/lib/i18n';
-import type { HITLApprovalCard, Settings } from '@/lib/settings-schema';
+import type { AgentCapabilities, HITLApprovalCard, Settings } from '@/lib/settings-schema';
+import { AgentCapabilitiesModal } from './AgentCapabilitiesModal';
 import { AgentComposer } from './AgentComposer';
 import { AgentHistoryView } from './AgentHistoryView';
 import { AgentMessageList } from './AgentMessageList';
@@ -26,6 +34,7 @@ export interface AgentDrawerProps {
   open: boolean;
   settings: Settings;
   locale: string;
+  focusedHostId?: string;
   contextSeed?: AgentContextSeed | null;
   legacyPromptSeed?: string;
   onClose: () => void;
@@ -40,6 +49,7 @@ export function AgentDrawer({
   open,
   settings,
   locale,
+  focusedHostId = '',
   contextSeed,
   legacyPromptSeed,
   onClose,
@@ -58,12 +68,15 @@ export function AgentDrawer({
     (initialPrimary === 'magpie-local' ? 'magpie-default' : '');
 
   const [view, setView] = useState<'chat' | 'history'>('chat');
+  const [capsModalOpen, setCapsModalOpen] = useState(false);
+  const [composerFocusTick, setComposerFocusTick] = useState(0);
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>('');
   const [messages, setMessages] = useState<UIMessage[]>([]);
   const [draft, setDraft] = useState('');
   const [pendingSeedCard, setPendingSeedCard] = useState(legacyPromptSeed || '');
   const [contextRefs, setContextRefs] = useState<AgentContextRef[]>([]);
+  const [dismissedFocusedHostIds, setDismissedFocusedHostIds] = useState<Set<string>>(() => new Set());
   const [hosts, setHosts] = useState<HostRecord[]>([]);
   const [workflows, setWorkflows] = useState<Array<{ id: string; name: string }>>([]);
   const [magpie, setMagpie] = useState<MagpieStatus | null>(null);
@@ -93,12 +106,27 @@ export function AgentDrawer({
   useEffect(() => {
     if (hasManualModelOverride) return;
     const pid = settings.agent.routing.primary || 'magpie-local';
+    const configuredFirst = settings.agent.providers[pid]?.models?.[0] || '';
     const mid =
-      settings.agent.providers[pid]?.models?.[0] ||
-      (pid === 'magpie-local' ? 'magpie-default' : '');
+      pid === 'magpie-local' && magpie?.detected && magpie.models.length > 0 && (!configuredFirst || configuredFirst === 'magpie-default')
+        ? magpie.models[0]
+        : configuredFirst || (pid === 'magpie-local' ? 'magpie-default' : '');
     setSelectedProviderId(pid);
     setSelectedModelId(mid);
-  }, [hasManualModelOverride, settings.agent.routing.primary, settings.agent.providers]);
+  }, [hasManualModelOverride, settings.agent.routing.primary, settings.agent.providers, magpie]);
+
+  // Auto-sync real discovered Magpie model once probeMagpie resolves
+  useEffect(() => {
+    if (hasManualModelOverride) return;
+    if (
+      magpie?.detected &&
+      magpie.models.length > 0 &&
+      selectedProviderId === 'magpie-local' &&
+      (!selectedModelId || selectedModelId === 'magpie-default')
+    ) {
+      setSelectedModelId(magpie.models[0]);
+    }
+  }, [hasManualModelOverride, magpie, selectedProviderId, selectedModelId]);
 
   const refreshUnread = useCallback(async () => {
     try {
@@ -163,6 +191,7 @@ export function AgentDrawer({
   // Discovery effect: decoupled from history filter/search state
   useEffect(() => {
     if (!open) return;
+    setComposerFocusTick((v) => v + 1);
     void (async () => {
       try {
         const [hostList, mp, cat, wfList] = await Promise.all([
@@ -192,6 +221,7 @@ export function AgentDrawer({
   useEffect(() => {
     if (!open) {
       setView('chat');
+      setCapsModalOpen(false);
     }
   }, [open]);
 
@@ -374,7 +404,20 @@ export function AgentDrawer({
   if (!open) return <></>;
 
   const activeSession = sessions.find((s) => s.id === activeSessionId);
-  const headerTitle = activeSession?.title || t('core.agent.drawer.title');
+  const headerTitle =
+    view === 'history'
+      ? t('core.agent.drawer.history')
+      : activeSession?.title || t('core.agent.drawer.title');
+
+  const focusedHostRecord =
+    focusedHostId && !dismissedFocusedHostIds.has(focusedHostId)
+      ? hosts.find((h) => h.id === focusedHostId) ?? null
+      : null;
+
+  const hasEnabledCloudProvider = Object.values(settings.agent.providers).some(
+    (p) => p.enabled && p.kind !== 'magpie',
+  );
+  const showOfflineModelBanner = Boolean(magpie && !magpie.detected && !hasEnabledCloudProvider);
 
   const handleSend = async (
     overridePrompt?: string,
@@ -386,7 +429,22 @@ export function AgentDrawer({
     setPendingSeedCard('');
     if (!overridePrompt) setDraft('');
 
-    const effectiveRefs = opts?.contextRefsOverride ?? contextRefs;
+    const baseRefs = opts?.contextRefsOverride ?? contextRefs;
+    const effectiveRefs = [...baseRefs];
+    if (
+      !opts?.contextRefsOverride &&
+      focusedHostRecord &&
+      !effectiveRefs.some(
+        (r) => r.hostId === focusedHostRecord.id || r.id === `host:${focusedHostRecord.id}`,
+      )
+    ) {
+      effectiveRefs.unshift({
+        type: 'host',
+        id: `host:${focusedHostRecord.id}`,
+        label: focusedHostRecord.name,
+        hostId: focusedHostRecord.id,
+      });
+    }
     const hostIds = effectiveRefs.map((r) => r.hostId).filter((v): v is string => Boolean(v));
     const tempUserId = `optimistic-user-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
     if (!opts?.skipUserBubble) {
@@ -512,11 +570,23 @@ export function AgentDrawer({
     }
   };
 
-  const handleChangeAutonomy = async (next: 'controlled' | 'hot-preview') => {
+  const handleCompactActive = () => {
+    if (!activeSessionId) return;
+    void AgentApi.compactSession(activeSessionId)
+      .then((detail) => {
+        setMessages(detail.messages);
+        void refreshSessions();
+      })
+      .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)));
+  };
+
+  const handleProposeHighRiskSettingsPatch = async (
+    ops: Array<{ path: string; value: unknown }>,
+  ) => {
     try {
       const out = await SettingsApi.patch({
         caller: 'user',
-        ops: [{ path: 'agent.autonomy', value: next }],
+        ops,
       });
       if (out?.hitlCard) {
         onSettingsHitlRequired?.(out.hitlCard);
@@ -531,42 +601,79 @@ export function AgentDrawer({
     }
   };
 
+  const handleChangeAutonomy = (next: 'controlled' | 'hot-preview') => {
+    void handleProposeHighRiskSettingsPatch([{ path: 'agent.autonomy', value: next }]);
+  };
+
+  const handleToggleCapability = (key: keyof AgentCapabilities, next: boolean) => {
+    setCapsModalOpen(false);
+    void handleProposeHighRiskSettingsPatch([{ path: `agent.capabilities.${key}`, value: next }]);
+  };
+
+  const startNewChat = () => {
+    setView('chat');
+    sendEpochRef.current += 1;
+    pendingNewChatSendRef.current = false;
+    activeSessionIdRef.current = '';
+    setActiveSessionId('');
+    streamingRunIdRef.current = '';
+    setStreamingRunId('');
+    setMessages([]);
+    setStreamError('');
+    setPendingSeedCard('');
+    setDismissedFocusedHostIds(new Set());
+    setComposerFocusTick((v) => v + 1);
+  };
+
   return (
     <aside
       className="rh-drawer"
       aria-label={t('core.agent.drawer.title')}
       data-testid="agent-drawer"
     >
-      {/* 40px Single-Line Header */}
+      {/* Unified 40px Single-Line Header (Chat & History) */}
       <div
         className="flex h-[40px] shrink-0 items-center justify-between gap-2 border-b border-[var(--rh-border-subtle)] px-3"
         data-testid="agent-drawer-header"
       >
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--rh-agent)]" />
-          <span className="truncate text-[12.5px] font-semibold text-[var(--rh-text-primary)]">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {view === 'history' ? (
+            <Button
+              size="icon"
+              variant="ghost"
+              aria-label={t('core.agent.drawer.back')}
+              data-testid="agent-history-back-btn"
+              onClick={() => setView('chat')}
+              className="h-6 w-6 shrink-0"
+            >
+              <ArrowLeftIcon className="h-3.5 w-3.5" />
+            </Button>
+          ) : (
+            <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--rh-agent)]" />
+          )}
+          <span className="truncate text-[13px] font-semibold text-[var(--rh-text-primary)]">
             {headerTitle}
           </span>
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
+          {view === 'chat' && activeSessionId && messages.length > 0 && (
+            <Button
+              size="icon"
+              variant="ghost"
+              aria-label={t('core.agent.drawer.compact')}
+              data-testid="agent-chat-compact-btn"
+              onClick={handleCompactActive}
+            >
+              <Minimize2Icon className="h-3.5 w-3.5" />
+            </Button>
+          )}
           <Button
             size="icon"
             variant="ghost"
             aria-label={t('core.agent.drawer.newChat')}
             data-testid="agent-new-chat-btn"
-            onClick={() => {
-              setView('chat');
-              sendEpochRef.current += 1;
-              pendingNewChatSendRef.current = false;
-              activeSessionIdRef.current = '';
-              setActiveSessionId('');
-              streamingRunIdRef.current = '';
-              setStreamingRunId('');
-              setMessages([]);
-              setStreamError('');
-              setPendingSeedCard('');
-            }}
+            onClick={startNewChat}
           >
             <PlusIcon className="h-3.5 w-3.5" />
           </Button>
@@ -600,10 +707,29 @@ export function AgentDrawer({
       </div>
 
       {exportBanner && (
-        <div className="px-2.5 pt-2">
+        <div className="shrink-0 px-2.5 pt-2">
           <Alert variant="success" className="py-1 text-[11px]" data-testid="agent-export-alert">
             {exportBanner}
           </Alert>
+        </div>
+      )}
+
+      {view === 'chat' && showOfflineModelBanner && (
+        <div className="shrink-0 px-2.5 pt-2" data-testid="agent-offline-model-banner">
+          <div className="flex items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-warning-border)] bg-[var(--rh-warning-soft)] px-2.5 py-1.5 text-[11px] text-[var(--rh-warning)]">
+            <span className="min-w-0 leading-snug">{t('core.agent.model.offlineBanner')}</span>
+            <Button
+              size="xs"
+              variant="default"
+              aria-label={t('core.agent.model.configureInSettings')}
+              data-testid="agent-offline-configure-btn"
+              onClick={onOpenAgentSettings}
+              className="shrink-0"
+            >
+              <Settings2Icon className="h-3 w-3" />
+              <span>{t('core.agent.model.setupAction')}</span>
+            </Button>
+          </div>
         </div>
       )}
 
@@ -616,7 +742,6 @@ export function AgentDrawer({
           searchQuery={historyQuery}
           showArchived={historyShowArchived}
           locale={locale}
-          onBack={() => setView('chat')}
           onSelectSession={(sid) => {
             void loadSession(sid);
             setView('chat');
@@ -624,16 +749,7 @@ export function AgentDrawer({
           onCategoryChange={setHistoryCategory}
           onSearchChange={setHistoryQuery}
           onShowArchivedChange={setHistoryShowArchived}
-          onCompactActive={() => {
-            if (activeSessionId) {
-              void AgentApi.compactSession(activeSessionId)
-                .then((detail) => {
-                  setMessages(detail.messages);
-                  void refreshSessions();
-                })
-                .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)));
-            }
-          }}
+          onCompactActive={handleCompactActive}
           onPinToggle={(s) => {
             void AgentApi.updateSession({ sessionId: s.id, pinned: !s.pinned })
               .then(() => refreshSessions())
@@ -703,6 +819,7 @@ export function AgentDrawer({
       ) : (
         <>
           <AgentMessageList
+            sessionId={activeSessionId}
             messages={messages}
             promptSeed={pendingSeedCard}
             streaming={Boolean(streamingRunId)}
@@ -715,6 +832,10 @@ export function AgentDrawer({
             }}
             onRetry={handleRetryMessage}
             onFork={(mid) => void handleFork(mid)}
+            onSelectQuickPrompt={(prompt) => {
+              setDraft(prompt);
+              setComposerFocusTick((v) => v + 1);
+            }}
             onApproveHitl={async (aid, cmd, md, fp) => {
               try {
                 const next = await transport.approveHitl(aid, cmd, md, fp);
@@ -780,6 +901,7 @@ export function AgentDrawer({
             locale={locale}
             draft={draft}
             contextRefs={contextRefs}
+            activeHost={focusedHostRecord}
             hosts={hosts}
             workflows={workflows}
             magpie={magpie}
@@ -787,6 +909,7 @@ export function AgentDrawer({
             selectedProviderId={selectedProviderId}
             selectedModelId={selectedModelId}
             streaming={Boolean(streamingRunId)}
+            focusTick={composerFocusTick}
             onDraftChange={setDraft}
             onAddContextRef={(ref) =>
               setContextRefs((prev) => (prev.some((x) => x.id === ref.id) ? prev : [...prev, ref]))
@@ -794,18 +917,35 @@ export function AgentDrawer({
             onRemoveContextRef={(id) =>
               setContextRefs((prev) => prev.filter((x) => x.id !== id))
             }
+            onDismissActiveHost={(hid) =>
+              setDismissedFocusedHostIds((prev) => {
+                const next = new Set(prev);
+                next.add(hid);
+                return next;
+              })
+            }
             onSelectModel={(pid, mid) => {
               setHasManualModelOverride(true);
               setSelectedProviderId(pid);
               setSelectedModelId(mid);
             }}
-            onChangeAutonomy={(next) => void handleChangeAutonomy(next)}
-            onOpenCapabilitiesSettings={onOpenAgentSettings}
+            onChangeAutonomy={handleChangeAutonomy}
+            onOpenCapabilitiesModal={() => setCapsModalOpen(true)}
+            onOpenAgentSettings={onOpenAgentSettings}
             onSend={() => void handleSend()}
             onStop={() => void handleStop()}
           />
         </>
       )}
+
+      <AgentCapabilitiesModal
+        open={capsModalOpen}
+        settings={settings}
+        locale={locale}
+        onOpenChange={setCapsModalOpen}
+        onToggleCapability={handleToggleCapability}
+        onOpenFullSettings={onOpenAgentSettings}
+      />
     </aside>
   );
 }

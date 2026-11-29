@@ -11,6 +11,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint src",
     "lint:ui-boundary": "node scripts/check-ui-boundary.mjs",
+    "visual:audit": "node ../scripts/visual-audit.mjs --verify",
     "test": "vitest run",
     "test:watch": "vitest"
   },

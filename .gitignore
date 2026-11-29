@@ -18,3 +18,4 @@ build/bin/
 .specflow/*.db
 .specflow/*.db-wal
 .specflow/*.db-shm
+.visual-audit/

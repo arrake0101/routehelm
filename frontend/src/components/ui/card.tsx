@@ -10,7 +10,7 @@ export function Card({
 }: useRender.ComponentProps<'div'>): React.ReactElement {
   const defaultProps = {
     className: cn(
-      'rounded-[var(--rh-radius-md)] border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] shadow-[var(--rh-shadow-card)]',
+      'rounded-[var(--rh-radius-lg)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] shadow-[var(--rh-shadow-card)]',
       className,
     ),
     'data-slot': 'card',

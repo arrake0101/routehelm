@@ -18,7 +18,7 @@ export function CodeBlock({
     <div
       data-slot="code-block"
       className={cn(
-        'rh-term mono text-[11px] leading-[1.5] whitespace-pre-wrap break-all',
+        'rh-term mono text-[11px] leading-[1.5] whitespace-pre-wrap break-words',
         className,
       )}
       {...props}
@@ -45,7 +45,7 @@ export function DiffBlock({
     <div
       data-slot="diff-block"
       className={cn(
-        'rh-term mono flex flex-col text-[11px] leading-[1.45] whitespace-pre-wrap break-all',
+        'rh-term mono flex flex-col text-[11px] leading-[1.45] whitespace-pre-wrap break-words',
         className,
       )}
       {...props}

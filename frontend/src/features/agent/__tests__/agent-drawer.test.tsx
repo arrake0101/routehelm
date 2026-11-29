@@ -87,8 +87,14 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
       />,
     );
 
-    // Click capabilities badge -> navigates to Agent Settings
+    // Click capabilities badge -> opens in-place AgentCapabilitiesModal WITHOUT navigating away
     fireEvent.click(screen.getByTestId('agent-composer-caps-btn'));
+    const capsModal = await screen.findByTestId('agent-capabilities-modal');
+    expect(capsModal).toBeInTheDocument();
+    expect(onOpenSettings).not.toHaveBeenCalled();
+
+    // Clicking secondary settings link navigates to Agent Settings & closes modal
+    fireEvent.click(screen.getByTestId('agent-caps-open-settings-link'));
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
 
     // Switch to History view
@@ -401,12 +407,13 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
     expect(sendSpy.mock.calls[1][0].retryFromMessageId).toBeTruthy();
     expect(screen.getAllByTestId(/^agent-msg-user-/).length).toBe(userCountBefore);
 
-    // Unconfigured models.dev model shows Setup Key / 待配置 badge & Settings action
+    // Unconfigured models.dev model stays open with Setup Key / 待配置 guidance & preserves active working model
     fireEvent.click(screen.getByTestId('agent-model-picker-trigger'));
     const deepseekOpt = await screen.findByTestId('agent-model-option-deepseek-deepseek-chat');
     expect(deepseekOpt.getAttribute('data-unconfigured')).toBe('true');
     fireEvent.click(deepseekOpt);
-    fireEvent.click(screen.getByTestId('agent-model-picker-trigger'));
+    await screen.findByTestId('agent-model-unconfigured-notice');
+    expect(screen.getByTestId('agent-model-picker-trigger').textContent).toContain('glm-5');
     const cfgBtn = await screen.findByTestId('agent-model-configure-settings-btn');
     fireEvent.click(cfgBtn);
     expect(onOpenSettings).toHaveBeenCalled();
@@ -818,5 +825,56 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
     await waitFor(() => {
       expect(screen.queryByText(/export failed safely/)).toBeInTheDocument();
     });
+  });
+
+  it('supports Wave 6 UX: in-place Capabilities modal on Hosts route, live @ mention autocomplete, IME composing Enter guard, quick prompts, and safe Markdown', async () => {
+    const sendSpy = vi.spyOn(AgentApi, 'sendMessage');
+    const { container } = render(<App initialRoute="hosts" />);
+    await screen.findByTestId('host-workbench');
+
+    // Open Agent drawer via Ctrl+J -> quick prompts & focused host capsule visible
+    fireEvent.keyDown(window, { key: 'j', ctrlKey: true });
+    await screen.findByTestId('agent-drawer');
+    await screen.findByTestId('agent-quick-prompts');
+
+    // Capabilities button opens in-place modal WITHOUT navigating away from host-workbench
+    fireEvent.click(screen.getByTestId('agent-composer-caps-btn'));
+    const capsModal = await screen.findByTestId('agent-capabilities-modal');
+    expect(capsModal).toBeInTheDocument();
+    expect(screen.getByTestId('host-workbench')).toBeInTheDocument();
+
+    // Toggling sftpTransfer inside modal closes caps modal cleanly (single backdrop) & triggers HITL Diff modal
+    fireEvent.click(screen.getByTestId('agent-caps-modal-switch-sftpTransfer'));
+    await screen.findByTestId('hitl-diff-modal');
+    expect(screen.queryByTestId('agent-capabilities-modal')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('hitl-reject-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('hitl-diff-modal')).not.toBeInTheDocument();
+    });
+
+    // Live @ mention autocomplete opens directly after CJK characters (e.g. "检查@settings") and attaches capsule cleanly
+    const textarea = screen.getByTestId('agent-composer-textarea') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: '检查@settings', selectionStart: 11 } });
+    const mentionPop = await screen.findByTestId('agent-mention-popover');
+    expect(mentionPop).toBeInTheDocument();
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    await screen.findByTestId('agent-context-capsule-settings.json');
+    expect(textarea.value.trim()).toBe('检查');
+
+    // IME composing Enter MUST NOT trigger send
+    const imeEv = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    Object.defineProperty(imeEv, 'isComposing', { value: true });
+    textarea.dispatchEvent(imeEv);
+    expect(sendSpy).not.toHaveBeenCalled();
+
+    // Quick prompt fills composer draft
+    fireEvent.click(screen.getByTestId('agent-quick-prompt-0'));
+    expect(textarea.value.length).toBeGreaterThan(4);
+
+    // Zero CJK in monospace elements across drawer
+    const monoNodes = container.querySelectorAll('.mono, .rh-term, code, pre');
+    for (const el of monoNodes) {
+      expect(hasCjk(el.textContent || '')).toBe(false);
+    }
   });
 });

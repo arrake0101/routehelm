@@ -78,8 +78,9 @@ type testHarness struct {
 	httpSrv *agenthttp.Server
 	mgr     *agent.Manager
 
-	mu     sync.Mutex
-	events []string
+	mu           sync.Mutex
+	events       []string
+	streamEvents []agent.StreamEvent
 }
 
 func newTestHarness(t *testing.T) *testHarness {
@@ -170,9 +171,14 @@ func newTestHarness(t *testing.T) *testHarness {
 		func(_, _ string, _ int) []agent.LogEntryView {
 			return []agent.LogEntryView{{ID: "l1", Category: "system", Level: "error", Source: "sing-box", Message: "TLS handshake timeout"}}
 		},
-		func(ev string, _ any) {
+		func(ev string, payload any) {
 			h.mu.Lock()
 			h.events = append(h.events, ev)
+			if ev == "agent:stream" {
+				if se, ok := payload.(agent.StreamEvent); ok {
+					h.streamEvents = append(h.streamEvents, se)
+				}
+			}
 			h.mu.Unlock()
 		},
 		nil,
@@ -1238,4 +1244,402 @@ func TestUpdaterCheckToolIsReadOnlyAndListed(t *testing.T) {
 	if err != nil || !out.ReadOnly {
 		t.Fatalf("expected read-only updater.check execution, got err=%v out=%+v", err, out)
 	}
+}
+
+func TestPostHITLContinuationApproveRejectAndOfflineFallback(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := context.Background()
+	if err := h.httpSrv.SetMagpieRunning(true); err != nil {
+		t.Fatalf("SetMagpieRunning: %v", err)
+	}
+
+	hasToolFalse := false
+	hasToolTrue := true
+	h.httpSrv.SetLLMRules([]agenthttp.LLMRule{
+		{
+			Target:             "magpie",
+			UserPromptContains: "Restart sing-box now",
+			HasToolResult:      &hasToolFalse,
+			Action:             "stream_script",
+			Script: []agenthttp.ScriptStep{
+				{
+					Kind:       "tool_call",
+					ToolCallID: "tc_cont_1",
+					ToolName:   "ssh_exec",
+					Arguments:  `{"hostId":"jp-tokyo-01","command":"systemctl restart sing-box"}`,
+				},
+			},
+		},
+		{
+			Target:             "magpie",
+			UserPromptContains: "Restart sing-box now",
+			HasToolResult:      &hasToolTrue,
+			Action:             "stream_script",
+			Script: []agenthttp.ScriptStep{
+				{Kind: "text", Text: "Post-HITL LLM summary: sing-box restarted cleanly."},
+			},
+		},
+		{
+			Target:             "magpie",
+			UserPromptContains: "Change updater beta",
+			HasToolResult:      &hasToolFalse,
+			Action:             "stream_script",
+			Script: []agenthttp.ScriptStep{
+				{
+					Kind:       "tool_call",
+					ToolCallID: "tc_cont_2",
+					ToolName:   "settings_patch",
+					Arguments:  `{"ops":[{"path":"updater.channel","value":"beta"}]}`,
+				},
+			},
+		},
+	})
+
+	// 1. ApproveHITL -> triggers LLM follow-up summary
+	ack1, err := h.mgr.SendMessage(ctx, agent.SendMessageInput{
+		Prompt:  "Restart sing-box now",
+		HostIDs: []string{"jp-tokyo-01"},
+	})
+	if err != nil {
+		t.Fatalf("SendMessage 1: %v", err)
+	}
+	if err := h.mgr.WaitRun(ctx, ack1.RunID); err != nil {
+		t.Fatalf("WaitRun 1: %v", err)
+	}
+	pending1, err := h.mgr.ListPendingHITL(ctx)
+	if err != nil || len(pending1) == 0 {
+		t.Fatalf("ListPendingHITL 1: %+v (%v)", pending1, err)
+	}
+	if _, err := h.mgr.ApproveHITL(ctx, pending1[0].ApprovalID, "", "", ""); err != nil {
+		t.Fatalf("ApproveHITL 1: %v", err)
+	}
+	if err := h.mgr.WaitAllContinuations(ctx); err != nil {
+		t.Fatalf("WaitAllContinuations 1: %v", err)
+	}
+	detail1, err := h.mgr.GetSession(ctx, ack1.SessionID)
+	if err != nil {
+		t.Fatalf("GetSession 1: %v", err)
+	}
+	last1 := detail1.Messages[len(detail1.Messages)-1]
+	if last1.Role != "assistant" || !strings.Contains(last1.PlainText, "Post-HITL LLM summary") {
+		t.Fatalf("expected post-HITL LLM continuation message, got %+v", last1)
+	}
+
+	// 2. RejectHITL while Magpie offline -> gracefully appends structured fallback summary
+	ack2, err := h.mgr.SendMessage(ctx, agent.SendMessageInput{
+		Prompt: "Change updater beta",
+	})
+	if err != nil {
+		t.Fatalf("SendMessage 2: %v", err)
+	}
+	if err := h.mgr.WaitRun(ctx, ack2.RunID); err != nil {
+		t.Fatalf("WaitRun 2: %v", err)
+	}
+	pending2, err := h.mgr.ListPendingHITL(ctx)
+	if err != nil || len(pending2) == 0 {
+		t.Fatalf("ListPendingHITL 2: %+v (%v)", pending2, err)
+	}
+	if err := h.httpSrv.SetMagpieRunning(false); err != nil {
+		t.Fatalf("SetMagpieRunning(false): %v", err)
+	}
+	if _, err := h.mgr.RejectHITL(ctx, pending2[0].ApprovalID, "keep stable"); err != nil {
+		t.Fatalf("RejectHITL 2: %v", err)
+	}
+	if err := h.mgr.WaitAllContinuations(ctx); err != nil {
+		t.Fatalf("WaitAllContinuations 2: %v", err)
+	}
+	detail2, err := h.mgr.GetSession(ctx, ack2.SessionID)
+	if err != nil {
+		t.Fatalf("GetSession 2: %v", err)
+	}
+	last2 := detail2.Messages[len(detail2.Messages)-1]
+	if last2.Role != "assistant" || (!strings.Contains(last2.PlainText, "Rejected") && !strings.Contains(last2.PlainText, "已拒绝")) {
+		t.Fatalf("expected structured fallback rejection summary, got %+v", last2)
+	}
+}
+
+func TestPostHITLContinuationTimeoutCancelAndAnthropicCoalescing(t *testing.T) {
+	t.Run("TimeoutFallsBackAndEmitsFinish", func(t *testing.T) {
+		h := newTestHarness(t)
+		ctx := context.Background()
+		if err := h.httpSrv.SetMagpieRunning(true); err != nil {
+			t.Fatalf("SetMagpieRunning: %v", err)
+		}
+		h.mgr.SetContinuationTimeout(120 * time.Millisecond)
+
+		hasToolFalse := false
+		hasToolTrue := true
+		h.httpSrv.SetLLMRules([]agenthttp.LLMRule{
+			{
+				Target:        "magpie",
+				HasToolResult: &hasToolFalse,
+				Action:        "stream_script",
+				Script: []agenthttp.ScriptStep{
+					{
+						Kind:       "tool_call",
+						ToolCallID: "tc_to_1",
+						ToolName:   "ssh_exec",
+						Arguments:  `{"hostId":"jp-tokyo-01","command":"systemctl restart sing-box"}`,
+					},
+				},
+			},
+			{
+				Target:        "magpie",
+				HasToolResult: &hasToolTrue,
+				Action:        "hang_ms",
+				HangMs:        3000,
+			},
+		})
+
+		ack, err := h.mgr.SendMessage(ctx, agent.SendMessageInput{
+			Prompt:  "Restart sing-box with slow continuation",
+			HostIDs: []string{"jp-tokyo-01"},
+		})
+		if err != nil {
+			t.Fatalf("SendMessage: %v", err)
+		}
+		if err := h.mgr.WaitRun(ctx, ack.RunID); err != nil {
+			t.Fatalf("WaitRun: %v", err)
+		}
+		pending, err := h.mgr.ListPendingHITL(ctx)
+		if err != nil || len(pending) == 0 {
+			t.Fatalf("ListPendingHITL: %+v (%v)", pending, err)
+		}
+		if _, err := h.mgr.ApproveHITL(ctx, pending[0].ApprovalID, "", "", ""); err != nil {
+			t.Fatalf("ApproveHITL: %v", err)
+		}
+		if err := h.mgr.WaitAllContinuations(ctx); err != nil {
+			t.Fatalf("WaitAllContinuations: %v", err)
+		}
+
+		detail, err := h.mgr.GetSession(ctx, ack.SessionID)
+		if err != nil {
+			t.Fatalf("GetSession: %v", err)
+		}
+		last := detail.Messages[len(detail.Messages)-1]
+		if last.Role != "assistant" || strings.TrimSpace(last.PlainText) == "" {
+			t.Fatalf("expected persisted fallback summary after timeout, got %+v", last)
+		}
+		h.mu.Lock()
+		sawContFinish := false
+		for _, se := range h.streamEvents {
+			if strings.HasPrefix(se.RunID, "cont_") && se.EventType == "finish" {
+				sawContFinish = true
+			}
+		}
+		h.mu.Unlock()
+		if !sawContFinish {
+			t.Fatalf("expected finish stream event after continuation timeout fallback")
+		}
+	})
+
+	t.Run("CancelCleansBlankRowAndEmitsAborted", func(t *testing.T) {
+		h := newTestHarness(t)
+		ctx := context.Background()
+		if err := h.httpSrv.SetMagpieRunning(true); err != nil {
+			t.Fatalf("SetMagpieRunning: %v", err)
+		}
+		h.mgr.SetContinuationTimeout(5 * time.Second)
+
+		hasToolFalse := false
+		hasToolTrue := true
+		h.httpSrv.SetLLMRules([]agenthttp.LLMRule{
+			{
+				Target:        "magpie",
+				HasToolResult: &hasToolFalse,
+				Action:        "stream_script",
+				Script: []agenthttp.ScriptStep{
+					{
+						Kind:       "tool_call",
+						ToolCallID: "tc_cancel_1",
+						ToolName:   "ssh_exec",
+						Arguments:  `{"hostId":"jp-tokyo-01","command":"systemctl status sing-box"}`,
+					},
+				},
+			},
+			{
+				Target:        "magpie",
+				HasToolResult: &hasToolTrue,
+				Action:        "hang_ms",
+				HangMs:        5000,
+			},
+		})
+
+		ack, err := h.mgr.SendMessage(ctx, agent.SendMessageInput{
+			Prompt:  "Cancelable continuation",
+			HostIDs: []string{"jp-tokyo-01"},
+		})
+		if err != nil {
+			t.Fatalf("SendMessage: %v", err)
+		}
+		if err := h.mgr.WaitRun(ctx, ack.RunID); err != nil {
+			t.Fatalf("WaitRun: %v", err)
+		}
+		beforeDetail, err := h.mgr.GetSession(ctx, ack.SessionID)
+		if err != nil {
+			t.Fatalf("GetSession before: %v", err)
+		}
+		beforeCount := len(beforeDetail.Messages)
+
+		pending, err := h.mgr.ListPendingHITL(ctx)
+		if err != nil || len(pending) == 0 {
+			t.Fatalf("ListPendingHITL: %+v (%v)", pending, err)
+		}
+		if _, err := h.mgr.ApproveHITL(ctx, pending[0].ApprovalID, "", "", ""); err != nil {
+			t.Fatalf("ApproveHITL: %v", err)
+		}
+
+		// Wait briefly for continuation "start" stream event, then cancel via StopRun
+		var contRunID string
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			h.mu.Lock()
+			for _, se := range h.streamEvents {
+				if strings.HasPrefix(se.RunID, "cont_") && se.EventType == "start" {
+					contRunID = se.RunID
+					break
+				}
+			}
+			h.mu.Unlock()
+			if contRunID != "" {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if contRunID == "" {
+			t.Fatalf("expected continuation start event with cont_ runID")
+		}
+		if err := h.mgr.StopRun(contRunID); err != nil {
+			t.Fatalf("StopRun(%s): %v", contRunID, err)
+		}
+		if err := h.mgr.WaitAllContinuations(ctx); err != nil {
+			t.Fatalf("WaitAllContinuations: %v", err)
+		}
+
+		afterDetail, err := h.mgr.GetSession(ctx, ack.SessionID)
+		if err != nil {
+			t.Fatalf("GetSession after: %v", err)
+		}
+		if len(afterDetail.Messages) != beforeCount {
+			t.Fatalf("expected blank canceled continuation message to be deleted (want %d msgs, got %d)", beforeCount, len(afterDetail.Messages))
+		}
+		h.mu.Lock()
+		sawAborted := false
+		for _, se := range h.streamEvents {
+			if se.RunID == contRunID && se.EventType == "aborted" {
+				sawAborted = true
+			}
+		}
+		h.mu.Unlock()
+		if !sawAborted {
+			t.Fatalf("expected aborted stream event for canceled continuation run %s", contRunID)
+		}
+	})
+
+	t.Run("AnthropicCoalescesConsecutiveAssistantTurnsOnPostHITL", func(t *testing.T) {
+		h := newTestHarness(t)
+		ctx := context.Background()
+		keyMeta, err := h.v.Store(ctx, vault.ScopeProviders, "AnthKeyCont", vault.KindLLMAPIKey, vault.SecretPayload{
+			Secret: "sk-anth-cont-test",
+		})
+		if err != nil {
+			t.Fatalf("Store key: %v", err)
+		}
+		patchOut, _ := h.cfg.Patch(config.PatchRequest{
+			Caller: "user",
+			Ops: []config.PatchOp{
+				{
+					Path: "agent.providers.anth-cont",
+					Value: map[string]any{
+						"kind":      "anthropic-compat",
+						"endpoint":  h.httpSrv.AnthropicURL(),
+						"secretRef": keyMeta.Ref,
+						"enabled":   true,
+						"priority":  1,
+						"models":    []string{"claude-sonnet-4"},
+					},
+				},
+				{Path: "agent.routing.primary", Value: "anth-cont"},
+				{Path: "agent.routing.fallback", Value: "anth-cont"},
+			},
+		})
+		if patchOut.HITLCard == nil {
+			t.Fatalf("expected HITLCard for anthropic provider patch, got %+v", patchOut)
+		}
+		if _, err := h.cfg.ApprovePatch(patchOut.HITLCard.Token); err != nil {
+			t.Fatalf("ApprovePatch: %v", err)
+		}
+
+		hasToolFalse := false
+		hasToolTrue := true
+		h.httpSrv.ClearRequests()
+		h.httpSrv.SetLLMRules([]agenthttp.LLMRule{
+			{
+				Target:        "anthropic",
+				HasToolResult: &hasToolFalse,
+				Action:        "stream_script",
+				Script: []agenthttp.ScriptStep{
+					{Kind: "text", Text: "I will request approval to restart sing-box."},
+					{
+						Kind:       "tool_call",
+						ToolCallID: "toolu_anth_hitl",
+						ToolName:   "ssh_exec",
+						Arguments:  `{"hostId":"jp-tokyo-01","command":"systemctl restart sing-box"}`,
+					},
+				},
+			},
+			{
+				Target:        "anthropic",
+				HasToolResult: &hasToolTrue,
+				Action:        "stream_script",
+				Script: []agenthttp.ScriptStep{
+					{Kind: "text", Text: "Anthropic post-HITL summary succeeded with coalesced assistant message."},
+				},
+			},
+		})
+
+		ack, err := h.mgr.SendMessage(ctx, agent.SendMessageInput{
+			Prompt:  "Restart sing-box via Anthropic",
+			HostIDs: []string{"jp-tokyo-01"},
+		})
+		if err != nil {
+			t.Fatalf("SendMessage: %v", err)
+		}
+		if err := h.mgr.WaitRun(ctx, ack.RunID); err != nil {
+			t.Fatalf("WaitRun: %v", err)
+		}
+		pending, err := h.mgr.ListPendingHITL(ctx)
+		if err != nil || len(pending) == 0 {
+			t.Fatalf("ListPendingHITL: %+v (%v)", pending, err)
+		}
+		if _, err := h.mgr.ApproveHITL(ctx, pending[0].ApprovalID, "", "", ""); err != nil {
+			t.Fatalf("ApproveHITL: %v", err)
+		}
+		if err := h.mgr.WaitAllContinuations(ctx); err != nil {
+			t.Fatalf("WaitAllContinuations: %v", err)
+		}
+
+		// Verify the 2nd Anthropic request had zero consecutive assistant messages
+		var secondBody map[string]any
+		anthCount := 0
+		for _, req := range h.httpSrv.Requests() {
+			if req.Target == "anthropic" {
+				anthCount++
+				if anthCount == 2 {
+					secondBody, _ = req.BodyJSON.(map[string]any)
+				}
+			}
+		}
+		if anthCount != 2 || secondBody == nil {
+			t.Fatalf("expected 2 Anthropic requests, got %d", anthCount)
+		}
+		msgsRaw, _ := secondBody["messages"].([]any)
+		for i := 1; i < len(msgsRaw); i++ {
+			prevM, _ := msgsRaw[i-1].(map[string]any)
+			curM, _ := msgsRaw[i].(map[string]any)
+			if prevM["role"] == curM["role"] {
+				t.Fatalf("consecutive %q messages found in Anthropic payload at index %d", curM["role"], i)
+			}
+		}
+	})
 }

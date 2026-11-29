@@ -539,6 +539,52 @@
       "feat_hash": "aeb39a4b607cc6cb",
       "created_at": "2026-11-27T20:53:25.329Z",
       "updated_at": "2026-11-28T01:45:14.254Z"
+    },
+    {
+      "id": "F_VISUAL_AUDIT_PIPELINE",
+      "parent_id": "M_SHELL",
+      "title": "自动化多屏视觉巡检脚本与回归流水线",
+      "rule": "提供仓库内可复用的自动化视觉巡检脚本，启动隔离态桌面后端并抓取浅/暗双主题核心界面截图与 DOM 几何指标。\n\n- **设计思路**：复用本地 Playwright Chromium 与隔离临时 ROUTEHELM_HOME，自动灌入真实感多主机、Agent 对话与工作流画布夹具，输出全套截图与 100vh 锁栏/溢出/重叠/截断 JSON 报告，支持 UI/UX 巡检 Agent 多轮闭环对比 Figma v2。\n- **验收规则**：\n  1. 运行脚本零人工干预自动启动并优雅关闭隔离服务，不触碰用户 data/ 目录\n  2. 输出全套浅/暗关键屏截图及零溢出、零元素碰撞、底部日志条可见的结构化验收报告",
+      "deps": [
+        "F_SHELL_FRAME"
+      ],
+      "plan": "active",
+      "verify_cmd": "node scripts/visual-audit.mjs --verify",
+      "feat_hash": "ad688b4437a77b09",
+      "created_at": "2026-11-29T08:55:21.335Z",
+      "updated_at": "2026-11-29T08:55:21.335Z"
+    },
+    {
+      "id": "F_UI_POLISH_V2",
+      "parent_id": "M_SHELL",
+      "title": "90+ 高保真桌面 UI 精修与 n8n 曲线画布升级",
+      "rule": "对齐 Figma v2 视觉精细度，修复桌面 100vh 锁栏、Windows 中文排版、控件挤压、过度边框噪音与工作流 SVG 曲线连线画布。\n\n- **设计思路**：桌面端（>1024px）锁定 100vh 分栏独立滚动使顶栏/底部日志条与 Agent 输入框常驻可见；优化 Windows CJK 字体回退与字重层级（正文 400、去粗重感）；收敛硬边框改用轻盈表面层次与柔和无框胶囊；修复 AppearanceTab 三下拉框碰撞与 HostOverviewTab 解锁矩阵间距，丰富 VPS 树分组与角色/延迟副标题；为 WorkflowCanvas 增加 SVG 贝塞尔连线、分支标签与底部悬浮工具条，且严格遵守路线 A UI 薄封装边界。\n- **验收规则**：\n  1. 1280x800 桌面视口下浅/暗双主题均锁定 100vh、底部日志条与 Agent 输入卡完整可见且零控件挤压重叠\n  2. WorkflowCanvas 渲染带分支语义标签的 SVG 曲线连线与底部悬浮工具条，视觉巡检独立评分 >= 90/100",
+      "deps": [
+        "F_SHELL_FRAME",
+        "F_WF_CANVAS_INSPECTOR"
+      ],
+      "plan": "active",
+      "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
+      "feat_hash": "b18def3418720b5c",
+      "created_at": "2026-11-29T08:55:39.355Z",
+      "updated_at": "2026-11-29T08:55:39.355Z"
+    },
+    {
+      "id": "F_AGENT_UX_REFINEMENT",
+      "parent_id": "M_AGENT",
+      "title": "Agent 交互体验全面打磨与能力就地弹窗",
+      "rule": "全面对齐日常现代 AI Agent 交互直觉：能力开关改为就地弹窗、支持 Markdown 渲染、IME 保护、@ 实时补全、分组模型选择与 HITL 执行后自动续跑总结。\n\n- **设计思路**：点击底部「能力 X/8」就地打开 AgentCapabilitiesModal 弹窗（不跳转设置页、保留高风险 HITL 确认保护，附次要设置外链）；助手消息接入安全 Markdown + 可复制代码块并移除 break-all；补齐 TTFT 思考态与自动滚底；修复 IME isComposing 回车误发、双加号与多行自增高；模型选择器按「可用 / 待配置」清晰分组且离线不假选 magpie-default；支持输入 @ 弹补全菜单及自动挂载当前聚焦主机胶囊；后端 ApproveHITL 执行完毕后自动续跑一轮 LLM 总结；精简历史视图单顶栏与卡片内安全导出/删除及空态快捷指令。\n- **验收规则**：\n  1. 点击「能力 X/8」弹出就地能力管理窗口且主工作区路由不发生跳转，高风险开关仍走 HITL 确认\n  2. Markdown/代码块正确渲染、中文 IME 回车不误发、输入 @ 弹候选、审批执行后 Agent 自动输出后续总结",
+      "deps": [
+        "F_AGENT_CAPABILITIES",
+        "F_AGENT_DRAWER_HITL",
+        "F_AGENT_PROVIDERS",
+        "F_AGENT_SESSIONS"
+      ],
+      "plan": "active",
+      "verify_cmd": "go test -race -count=1 ./internal/agent/... ./internal/app/... && npm --prefix frontend test",
+      "feat_hash": "f6a89d2c631383ee",
+      "created_at": "2026-11-29T08:55:39.658Z",
+      "updated_at": "2026-11-29T08:55:39.658Z"
     }
   ],
   "flows": [
@@ -1179,6 +1225,19 @@
       "answer": "用户已拍板确认：Wave 0 的 .spec/tokens.css 与 10 个正交原型（覆盖 Figma v2 全部 15 个桌面界面及双主题）对齐完成，解锁 Wave 1-5 编码与 E2E 测试；确认采用路线 A（v1 保持 Coss UI @base-ui/react 不动，严格经由 UI 基础封装层与语义 aria-label 调用，后续在适合局部渐进混用 Vercel ui-sdk）。",
       "created_at": "2026-11-27T20:53:25.333Z",
       "resolved_at": "2026-11-27T21:23:02.106Z"
+    },
+    {
+      "id": "Q4",
+      "ask": "Wave 6 精修范围与自动化视觉质检闭环：同时修复 5 项 UI 视觉短板 + 8 项 Agent 交互问题（含能力管理就地弹窗）+ 拉起专用 UI/UX 视觉巡检与打磨 Agent 自动迭代并固化视觉巡检脚本（推荐）",
+      "blocks": [
+        "M_AGENT",
+        "M_SHELL",
+        "M_WORKFLOW"
+      ],
+      "status": "resolved",
+      "answer": "用户已确认全量推进 Wave 6：修复 5 项 UI 视觉短板 + 8 项 Agent 交互问题（含能力就地弹窗）+ 单独拉起专用 UI/UX 视觉巡检与打磨 Agent 自动迭代，并将视觉巡检脚本固化到仓库复用于后续迭代",
+      "created_at": "2026-11-29T08:55:38.741Z",
+      "resolved_at": "2026-11-29T08:55:39.022Z"
     }
   ]
 }

@@ -18,7 +18,7 @@ export function SelectTrigger({
       data-slot="select-trigger"
       data-rh-control="select"
       className={cn(
-        'inline-flex h-8 w-full min-w-[120px] cursor-pointer items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-default)] bg-[var(--rh-bg-input)] px-2.5 text-[12.5px] text-[var(--rh-text-primary)] outline-none focus-visible:border-[var(--rh-primary)] focus-visible:ring-2 focus-visible:ring-[var(--rh-primary-border)] disabled:pointer-events-none disabled:opacity-55',
+        'inline-flex h-8 w-full min-w-0 cursor-pointer items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-default)] bg-[var(--rh-bg-input)] px-2.5 text-[12.5px] font-normal text-[var(--rh-text-primary)] transition-colors outline-none hover:border-[var(--rh-border-strong)] focus-visible:border-[var(--rh-primary)] focus-visible:ring-2 focus-visible:ring-[var(--rh-primary-border)] disabled:pointer-events-none disabled:opacity-55',
         className,
       )}
       {...props}

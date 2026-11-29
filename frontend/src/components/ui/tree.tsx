@@ -98,9 +98,9 @@ export function TreeItem({
       data-rh-control="tree-item"
       data-selected={selected ? 'true' : undefined}
       className={cn(
-        'flex cursor-pointer items-center gap-1.5 rounded-[var(--rh-radius-sm)] border border-transparent px-2 py-1.5 text-[12px] text-[var(--rh-text-secondary)] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[var(--rh-primary)] hover:bg-[var(--rh-bg-muted)] hover:text-[var(--rh-text-primary)]',
+        'flex cursor-pointer items-center gap-2 rounded-[var(--rh-radius-md)] border border-transparent px-2 py-1.5 text-[12px] text-[var(--rh-text-secondary)] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[var(--rh-primary)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)]',
         selected &&
-          'border-[var(--rh-primary-border)] bg-[var(--rh-primary-soft)] text-[var(--rh-brand-text)]',
+          'bg-[var(--rh-primary-soft)] text-[var(--rh-brand-text)]',
         className,
       )}
       {...props}

@@ -1,10 +1,6 @@
 import {
   BotIcon,
-  LayersIcon,
-  Maximize2Icon,
-  MinusIcon,
   PlayIcon,
-  PlusIcon,
   SaveIcon,
   Undo2Icon,
 } from 'lucide-react';
@@ -437,48 +433,6 @@ export function WorkflowWorkspace({
               <Button
                 size="xs"
                 variant="outline"
-                aria-label={t('workflow.action.addBlock')}
-                data-testid="wf-toggle-palette-btn"
-                onClick={() => setPaletteOpen((v) => !v)}
-              >
-                <LayersIcon className="h-3 w-3" />
-                {t('workflow.action.addBlock')}
-              </Button>
-              <div className="flex items-center gap-1 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] px-1.5 py-0.5">
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  aria-label={t('workflow.action.zoomOut')}
-                  data-testid="wf-zoom-out-btn"
-                  onClick={() => setZoomPct((z) => Math.max(75, z - 25))}
-                >
-                  <MinusIcon className="h-3 w-3" />
-                </Button>
-                <span className="mono text-[11px]" data-testid="wf-zoom-label">
-                  {zoomPct}%
-                </span>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  aria-label={t('workflow.action.zoomIn')}
-                  data-testid="wf-zoom-in-btn"
-                  onClick={() => setZoomPct((z) => Math.min(125, z + 25))}
-                >
-                  <PlusIcon className="h-3 w-3" />
-                </Button>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  aria-label={t('workflow.action.fitCanvas')}
-                  data-testid="wf-fit-canvas-btn"
-                  onClick={() => setZoomPct(100)}
-                >
-                  <Maximize2Icon className="h-3 w-3" />
-                </Button>
-              </div>
-              <Button
-                size="xs"
-                variant="outline"
                 aria-label={t('workflow.action.saveWorkflow')}
                 data-testid="wf-save-btn"
                 onClick={() => void handleSaveWorkflow()}
@@ -570,9 +524,10 @@ export function WorkflowWorkspace({
       )}
 
       {/* Body */}
-      <div className="flex min-h-0 min-w-0 flex-1">
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         {subView === 'hub' ? (
           <div className="rh-center">
+            <div className="rh-scroll-pane">
             <WorkflowHub
               locale={locale}
               workflows={workflows}
@@ -629,6 +584,7 @@ export function WorkflowWorkspace({
                   .catch((e: unknown) => setErrorMsg(e instanceof Error ? e.message : String(e)));
               }}
             />
+            </div>
           </div>
         ) : (
           <div className="rh-workspace">
@@ -662,6 +618,10 @@ export function WorkflowWorkspace({
                   const blk = blocks.find((b) => b.type === blockType);
                   if (blk) handleAddBlockToCanvas(blk);
                 }}
+                onTogglePalette={() => setPaletteOpen((v) => !v)}
+                onZoomIn={() => setZoomPct((z) => Math.min(125, z + 25))}
+                onZoomOut={() => setZoomPct((z) => Math.max(75, z - 25))}
+                onFitCanvas={() => setZoomPct(100)}
                 onRetryRunHost={(runId, hostId) => {
                   void WorkflowApi.retryRunHost(runId, hostId)
                     .then((r) => setSelectedRun(normalizeRun(r)))

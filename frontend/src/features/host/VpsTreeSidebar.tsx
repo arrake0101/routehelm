@@ -139,17 +139,18 @@ export function VpsTreeSidebar({
         </div>
         <Button
           size="xs"
-          variant="primary"
+          variant="default"
           aria-label={t('host.tree.add')}
           data-testid="add-host-btn"
           onClick={onOpenAddModal}
+          className="h-6 px-2 text-[11px]"
         >
           <PlusIcon className="h-3 w-3" />
           <span>{t('host.tree.add').replace(/^\+\s*/, '')}</span>
         </Button>
       </div>
 
-      <div className="flex flex-col gap-1.5 border-b border-[var(--rh-border-subtle)] p-2">
+      <div className="flex flex-col gap-2 border-b border-[var(--rh-border-subtle)] px-2.5 py-2">
         <div className="relative flex items-center">
           <SearchIcon className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-[var(--rh-text-muted)]" />
           <Input
@@ -157,27 +158,33 @@ export function VpsTreeSidebar({
             placeholder={t('host.tree.searchPlaceholder')}
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
-            className="h-7 pl-7 text-[11.5px]"
+            className="h-7 bg-[var(--rh-bg-subtle)]/70 pl-7 text-[11.5px] border-[var(--rh-border-subtle)]"
             data-testid="vps-search-input"
           />
         </div>
         <div className="flex flex-wrap items-center gap-1">
-          {TAG_CHIPS.map((chip) => (
-            <Button
-              key={chip.id}
-              size="xs"
-              variant={tagFilter === chip.id ? 'primary' : 'ghost'}
-              aria-label={t(chip.key)}
-              data-testid={`vps-tag-${chip.id}`}
-              onClick={() => onTagFilterChange(chip.id)}
-              className="h-5 px-1.5 text-[10.5px]"
-            >
-              {t(chip.key)}
-            </Button>
-          ))}
+          {TAG_CHIPS.map((chip) => {
+            const active = tagFilter === chip.id;
+            return (
+              <button
+                key={chip.id}
+                type="button"
+                aria-label={t(chip.key)}
+                data-testid={`vps-tag-${chip.id}`}
+                onClick={() => onTagFilterChange(chip.id)}
+                className={`cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                  active
+                    ? 'bg-[var(--rh-primary-soft)] text-[var(--rh-brand-text)]'
+                    : 'bg-transparent text-[var(--rh-text-muted)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)]'
+                }`}
+              >
+                {t(chip.key)}
+              </button>
+            );
+          })}
         </div>
         {visibleHosts.length > 0 && (
-          <div className="flex items-center gap-1.5 px-1 pt-0.5">
+          <div className="flex items-center gap-1.5 px-0.5 pt-0.5">
             <Checkbox
               aria-label={t('host.tree.selectAll')}
               checked={allVisibleChecked}
@@ -221,6 +228,15 @@ export function VpsTreeSidebar({
                   : h.status === 'offline' || h.status === 'auth_failed' || h.status === 'error'
                     ? 'bg-[var(--rh-danger)]'
                     : 'bg-[var(--rh-warning)]';
+              const roleLabel =
+                h.role === 'direct'
+                  ? t('host.tree.tag.direct')
+                  : h.role === 'relay'
+                    ? t('host.tree.tag.relay')
+                    : h.role === 'landing'
+                      ? t('host.tree.tag.landing')
+                      : t('host.tree.tag.general');
+              const subMeta = h.region ? `${roleLabel} · ${h.region}` : roleLabel;
 
               return (
                 <ContextMenu key={h.id}>
@@ -229,6 +245,7 @@ export function VpsTreeSidebar({
                       <TreeItem
                         selected={selected}
                         data-testid={`vps-item-${h.id}`}
+                        className="items-start py-2"
                         onClick={() => onSelectHost(h.id)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
@@ -240,7 +257,7 @@ export function VpsTreeSidebar({
                         <div
                           onClick={(e) => e.stopPropagation()}
                           onKeyDown={(e) => e.stopPropagation()}
-                          className="flex shrink-0 items-center"
+                          className="mt-0.5 flex shrink-0 items-center"
                         >
                           <Checkbox
                             aria-label={t('host.tree.selectHost', { name: h.name })}
@@ -249,28 +266,35 @@ export function VpsTreeSidebar({
                             onCheckedChange={() => onToggleCheck(h.id)}
                           />
                         </div>
-                        <span
-                          className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`}
-                          aria-hidden="true"
-                        />
-                        <span className="min-w-0 flex-1 truncate text-[12px] font-medium">
-                          {h.name}
-                        </span>
-                        <div className="flex shrink-0 items-center gap-1">
-                          {h.lastRttMs >= 0 && (
-                            <span className="mono text-[10.5px] text-[var(--rh-text-muted)]">
-                              {h.lastRttMs}ms
-                            </span>
-                          )}
-                          {activePty && (
-                            <Badge
-                              variant="success"
-                              className="mono px-1 py-0 text-[10px]"
-                              data-testid={`vps-pty-badge-${h.id}`}
-                            >
-                              &gt;_
-                            </Badge>
-                          )}
+                        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span
+                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`}
+                                aria-hidden="true"
+                              />
+                              <span className="truncate text-[12.5px] font-medium leading-tight">
+                                {h.name}
+                              </span>
+                            </div>
+                            {activePty && (
+                              <Badge
+                                variant="success"
+                                className="mono shrink-0 px-1.5 py-0 text-[10px]"
+                                data-testid={`vps-pty-badge-${h.id}`}
+                              >
+                                &gt;_
+                              </Badge>
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between gap-1.5 pl-3 text-[11px] text-[var(--rh-text-muted)]">
+                            <span className="truncate">{subMeta}</span>
+                            {h.lastRttMs >= 0 && (
+                              <span className="mono shrink-0 text-[10.5px]">
+                                {h.lastRttMs}ms
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </TreeItem>
                     }

@@ -269,15 +269,15 @@ export function AgentSettingsTab({
                       </Badge>
                     )}
                   </TableCell>
-                  <TableCell className="mono">{stripCjkInMono(p.kind)}</TableCell>
+                  <TableCell className="mono whitespace-nowrap">{stripCjkInMono(p.kind)}</TableCell>
                   <TableCell className="mono">{stripCjkInMono(p.endpoint)}</TableCell>
-                  <TableCell>
+                  <TableCell className="whitespace-nowrap">
                     {p.secretRef ? (
-                      <span className="mono">{stripCjkInMono(p.secretRef)}</span>
+                      <span className="mono whitespace-nowrap">{stripCjkInMono(p.secretRef)}</span>
                     ) : p.kind === 'magpie' ? (
-                      <span className="mono">local-none</span>
+                      <span className="mono whitespace-nowrap">local-none</span>
                     ) : (
-                      <span>{t('core.agent.settings.secretNone')}</span>
+                      <span className="whitespace-nowrap">{t('core.agent.settings.secretNone')}</span>
                     )}
                   </TableCell>
                   <TableCell>
@@ -379,72 +379,88 @@ export function AgentSettingsTab({
           )}
 
           {/* Primary / Fallback / Patrol Routing */}
-          <div className="flex flex-wrap items-end gap-2 border-t border-[var(--rh-border-subtle)] pt-3">
-            <div className="flex min-w-[160px] flex-1 flex-col gap-1">
-              <span className="text-[11px] font-medium text-[var(--rh-text-secondary)]">
-                {t('core.agent.settings.primaryRoute')}
-              </span>
-              <Select value={primaryRoute} onValueChange={(v) => v && setPrimaryRoute(v)}>
-                <SelectTrigger aria-label={t('core.agent.settings.primaryRoute')} data-testid="agent-routing-primary-select">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectPopup>
-                  {providerIds.map((pid) => (
-                    <SelectItem key={pid} value={pid}>{pid}</SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
+          <div className="flex flex-col gap-2.5 border-t border-[var(--rh-border-subtle)] pt-3">
+            <div className="grid grid-cols-1 gap-2.5 @[480px]:grid-cols-3">
+              <div className="flex min-w-0 flex-col gap-1">
+                <span className="truncate text-[11.5px] font-medium text-[var(--rh-text-secondary)]">
+                  {t('core.agent.settings.primaryRoute')}
+                </span>
+                <Select value={primaryRoute} onValueChange={(v) => v && setPrimaryRoute(v)}>
+                  <SelectTrigger
+                    aria-label={t('core.agent.settings.primaryRoute')}
+                    data-testid="agent-routing-primary-select"
+                    className="w-full min-w-0"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {providerIds.map((pid) => (
+                      <SelectItem key={pid} value={pid}>{pid}</SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+              <div className="flex min-w-0 flex-col gap-1">
+                <span className="truncate text-[11.5px] font-medium text-[var(--rh-text-secondary)]">
+                  {t('core.agent.settings.fallbackRoute')}
+                </span>
+                <Select value={fallbackRoute} onValueChange={(v) => setFallbackRoute(v ?? '')}>
+                  <SelectTrigger
+                    aria-label={t('core.agent.settings.fallbackRoute')}
+                    data-testid="agent-routing-fallback-select"
+                    className="w-full min-w-0"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {providerIds.map((pid) => (
+                      <SelectItem key={pid} value={pid}>{pid}</SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+              <div className="flex min-w-0 flex-col gap-1">
+                <span className="truncate text-[11.5px] font-medium text-[var(--rh-text-secondary)]">
+                  {t('core.agent.settings.patrolRoute')}
+                </span>
+                <Select value={patrolRoute} onValueChange={(v) => setPatrolRoute(v ?? '')}>
+                  <SelectTrigger
+                    aria-label={t('core.agent.settings.patrolRoute')}
+                    data-testid="agent-routing-patrol-select"
+                    className="w-full min-w-0"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {providerIds.map((pid) => (
+                      <SelectItem key={pid} value={pid}>{pid}</SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
             </div>
-            <div className="flex min-w-[160px] flex-1 flex-col gap-1">
-              <span className="text-[11px] font-medium text-[var(--rh-text-secondary)]">
-                {t('core.agent.settings.fallbackRoute')}
-              </span>
-              <Select value={fallbackRoute} onValueChange={(v) => setFallbackRoute(v ?? '')}>
-                <SelectTrigger aria-label={t('core.agent.settings.fallbackRoute')} data-testid="agent-routing-fallback-select">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectPopup>
-                  {providerIds.map((pid) => (
-                    <SelectItem key={pid} value={pid}>{pid}</SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            </div>
-            <div className="flex min-w-[160px] flex-1 flex-col gap-1">
-              <span className="text-[11px] font-medium text-[var(--rh-text-secondary)]">
-                {t('core.agent.settings.patrolRoute')}
-              </span>
-              <Select value={patrolRoute} onValueChange={(v) => setPatrolRoute(v ?? '')}>
-                <SelectTrigger aria-label={t('core.agent.settings.patrolRoute')} data-testid="agent-routing-patrol-select">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectPopup>
-                  {providerIds.map((pid) => (
-                    <SelectItem key={pid} value={pid}>{pid}</SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            </div>
-            <Button
-              size="sm"
-              variant="outline"
-              aria-label={t('core.agent.settings.saveRouting')}
-              data-testid="agent-routing-save-btn"
-              onClick={() =>
-                onProposeHighRiskPatch([
-                  {
-                    path: 'agent.routing',
-                    value: {
-                      primary: primaryRoute,
-                      fallback: fallbackRoute,
-                      patrolModel: patrolRoute,
+            <div className="flex justify-end">
+              <Button
+                size="sm"
+                variant="outline"
+                aria-label={t('core.agent.settings.saveRouting')}
+                data-testid="agent-routing-save-btn"
+                onClick={() =>
+                  onProposeHighRiskPatch([
+                    {
+                      path: 'agent.routing',
+                      value: {
+                        primary: primaryRoute,
+                        fallback: fallbackRoute,
+                        patrolModel: patrolRoute,
+                      },
                     },
-                  },
-                ])
-              }
-            >
-              {t('core.agent.settings.saveRouting')}
-            </Button>
+                  ])
+                }
+              >
+                {t('core.agent.settings.saveRouting')}
+              </Button>
+            </div>
           </div>
 
           {/* Searchable models.dev Catalog Preview */}
@@ -461,10 +477,10 @@ export function AgentSettingsTab({
                 <Input
                   aria-label={t('core.agent.settings.filterCatalog')}
                   data-testid="agent-modelsdev-filter-input"
-                  placeholder="opencode-go, ollama-cloud, deepseek..."
+                  placeholder="opencode-go, deepseek..."
                   value={catalogSearch}
                   onChange={(e) => setCatalogSearch(e.target.value)}
-                  className="h-7 w-[220px] text-[11.5px]"
+                  className="h-7 w-full max-w-[240px] text-[11.5px]"
                 />
               </div>
               <div className="flex flex-wrap gap-1.5" data-testid="agent-modelsdev-provider-chips">
@@ -545,20 +561,33 @@ export function AgentSettingsTab({
           </div>
           <Badge variant="primary">{t('core.agent.manualGuard')}</Badge>
         </CardHeader>
-        <CardContent className="rh-grid-2">
+        <CardContent className="grid grid-cols-1 gap-2.5 @[560px]:grid-cols-2">
           {CAPABILITY_ITEMS.map((item) => {
             const checked = settings.agent.capabilities[item.key];
+            const riskTone =
+              item.risk === 'read-only' || item.risk === 'low-impact'
+                ? 'success'
+                : item.risk === 'preview'
+                  ? 'primary'
+                  : item.risk === 'high-risk'
+                    ? 'danger'
+                    : 'warning';
             return (
               <div
                 key={item.key}
-                className="flex items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] px-3 py-2"
+                className="flex items-center justify-between gap-3 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/50 px-3 py-2.5"
               >
-                <div className="min-w-0">
-                  <div className="truncate text-[12.5px] font-medium text-[var(--rh-text-primary)]">
-                    {t(item.labelKey)}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate text-[12.5px] font-medium text-[var(--rh-text-primary)]">
+                      {t(item.labelKey)}
+                    </span>
+                    <Badge variant={riskTone} className="mono shrink-0 text-[10px]">
+                      {item.risk}
+                    </Badge>
                   </div>
-                  <div className="mono text-[11px] text-[var(--rh-text-muted)]">
-                    agent.capabilities.{item.key} ({item.risk})
+                  <div className="mono mt-0.5 truncate text-[11px] text-[var(--rh-text-muted)]">
+                    agent.capabilities.{item.key}
                   </div>
                 </div>
                 <Switch

@@ -910,6 +910,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                 open={agentOpen}
                 settings={settings}
                 locale={effectiveLocale}
+                focusedHostId={activeRoute === 'hosts' ? selectedHostId : ''}
                 contextSeed={agentSeed}
                 onClose={() => setAgentOpen(false)}
                 onUnreadCronChange={setUnreadCronCount}

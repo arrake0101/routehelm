@@ -1,6 +1,5 @@
 import {
   ArchiveIcon,
-  ArrowLeftIcon,
   DownloadIcon,
   ExternalLinkIcon,
   Minimize2Icon,
@@ -23,7 +22,6 @@ export interface AgentHistoryViewProps {
   searchQuery: string;
   showArchived?: boolean;
   locale: string;
-  onBack: () => void;
   onSelectSession: (sessionId: string) => void;
   onCategoryChange: (cat: 'all' | AgentSessionCategory) => void;
   onSearchChange: (q: string) => void;
@@ -45,7 +43,6 @@ export function AgentHistoryView({
   searchQuery,
   showArchived = false,
   locale,
-  onBack,
   onSelectSession,
   onCategoryChange,
   onSearchChange,
@@ -62,11 +59,15 @@ export function AgentHistoryView({
   const [selectedId, setSelectedId] = useState(activeSessionId || sessions[0]?.id || '');
   const [renamingId, setRenamingId] = useState('');
   const [renameDraft, setRenameDraft] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState('');
   const [notice, setNotice] = useState('');
 
-  const targetSessionId = selectedId && sessions.some((s) => s.id === selectedId)
-    ? selectedId
-    : sessions[0]?.id || '';
+  const targetSessionId =
+    selectedId && sessions.some((s) => s.id === selectedId)
+      ? selectedId
+      : activeSessionId && sessions.some((s) => s.id === activeSessionId)
+        ? activeSessionId
+        : sessions[0]?.id || '';
 
   const categories: Array<{ id: 'all' | AgentSessionCategory; label: string; count?: number }> = [
     { id: 'all', label: t('core.agent.history.catAll') },
@@ -106,15 +107,17 @@ export function AgentHistoryView({
   const renderCard = (s: AgentSession) => {
     const isSel = s.id === targetSessionId;
     const isRenaming = renamingId === s.id;
+    const isConfirmingDelete = confirmDeleteId === s.id;
+    const showActions = isSel || isConfirmingDelete || isRenaming;
 
     return (
       <div
         key={s.id}
         data-testid={`agent-history-card-${s.id}`}
-        className={`flex flex-col gap-1.5 rounded-[var(--rh-radius-md)] border p-2 text-[12px] ${
+        className={`group flex flex-col gap-1.5 rounded-[var(--rh-radius-md)] border p-2.5 text-[12px] transition-colors ${
           isSel
-            ? 'border-[var(--rh-agent-border)] bg-[var(--rh-agent-soft)]'
-            : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]'
+            ? 'border-[var(--rh-agent-border)] bg-[var(--rh-agent-soft)]/70'
+            : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/65 hover:border-[var(--rh-border-default)]'
         }`}
       >
         <div className="flex items-start justify-between gap-1.5">
@@ -159,7 +162,7 @@ export function AgentHistoryView({
             <button
               type="button"
               aria-label={`${t('core.agent.history.openSession')} ${s.title}`}
-              className="min-w-0 flex-1 text-left font-medium text-[var(--rh-text-primary)] hover:underline"
+              className="min-w-0 flex-1 cursor-pointer text-left font-medium text-[var(--rh-text-primary)] hover:underline"
               onClick={() => {
                 setSelectedId(s.id);
                 onSelectSession(s.id);
@@ -187,141 +190,209 @@ export function AgentHistoryView({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 pt-0.5">
-          {(s.hostIds.length > 0 || s.workflowId) && (
+        {/* Per-Card Actions including Export MD/JSON & Inline 2-Step Delete Confirm (Hover-Reveal on unselected cards) */}
+        <div
+          className={`flex flex-wrap items-center justify-between gap-1 border-t border-[var(--rh-border-subtle)]/70 pt-1.5 transition-opacity ${
+            showActions
+              ? 'opacity-100'
+              : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100'
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-0.5">
+            {(s.hostIds.length > 0 || s.workflowId) && (
+              <Button
+                size="xs"
+                variant="ghost"
+                aria-label={`${t('core.agent.history.jumpBack')} ${s.id}`}
+                data-testid={`agent-history-jump-${s.id}`}
+                onClick={() => {
+                  const warn = onJumpBack(s);
+                  if (warn) setNotice(warn);
+                }}
+                className="h-5 px-1.5 text-[10.5px]"
+              >
+                <ExternalLinkIcon className="h-3 w-3" />
+                {t('core.agent.history.jumpBack')}
+              </Button>
+            )}
             <Button
               size="xs"
               variant="ghost"
-              aria-label={`${t('core.agent.history.jumpBack')} ${s.id}`}
-              data-testid={`agent-history-jump-${s.id}`}
+              aria-label={`${s.pinned ? t('core.agent.history.unpin') : t('core.agent.history.pin')} ${s.id}`}
+              data-testid={`agent-history-pin-${s.id}`}
+              onClick={() => onPinToggle(s)}
+              className="h-5 px-1.5 text-[10.5px]"
+            >
+              <PinIcon className="h-3 w-3" />
+              {s.pinned ? t('core.agent.history.unpin') : t('core.agent.history.pin')}
+            </Button>
+            <Button
+              size="xs"
+              variant="ghost"
+              aria-label={`${t('core.agent.history.rename')} ${s.id}`}
+              data-testid={`agent-history-rename-btn-${s.id}`}
               onClick={() => {
-                const warn = onJumpBack(s);
-                if (warn) setNotice(warn);
+                setRenamingId(s.id);
+                setRenameDraft(s.title);
               }}
               className="h-5 px-1.5 text-[10.5px]"
             >
-              <ExternalLinkIcon className="h-3 w-3" />
-              {t('core.agent.history.jumpBack')}
+              <PencilIcon className="h-3 w-3" />
+              {t('core.agent.history.rename')}
             </Button>
-          )}
-          <Button
-            size="xs"
-            variant="ghost"
-            aria-label={`${s.pinned ? t('core.agent.history.unpin') : t('core.agent.history.pin')} ${s.id}`}
-            data-testid={`agent-history-pin-${s.id}`}
-            onClick={() => onPinToggle(s)}
-            className="h-5 px-1.5 text-[10.5px]"
-          >
-            <PinIcon className="h-3 w-3" />
-            {s.pinned ? t('core.agent.history.unpin') : t('core.agent.history.pin')}
-          </Button>
-          <Button
-            size="xs"
-            variant="ghost"
-            aria-label={`${t('core.agent.history.rename')} ${s.id}`}
-            data-testid={`agent-history-rename-btn-${s.id}`}
-            onClick={() => {
-              setRenamingId(s.id);
-              setRenameDraft(s.title);
-            }}
-            className="h-5 px-1.5 text-[10.5px]"
-          >
-            <PencilIcon className="h-3 w-3" />
-            {t('core.agent.history.rename')}
-          </Button>
-          <Button
-            size="xs"
-            variant="ghost"
-            aria-label={`${s.archived ? t('core.agent.history.unarchive') : t('core.agent.history.archive')} ${s.id}`}
-            data-testid={`agent-history-archive-${s.id}`}
-            onClick={() => onArchiveToggle(s)}
-            className="h-5 px-1.5 text-[10.5px]"
-          >
-            <ArchiveIcon className="h-3 w-3" />
-            {s.archived ? t('core.agent.history.unarchive') : t('core.agent.history.archive')}
-          </Button>
+            <Button
+              size="xs"
+              variant="ghost"
+              aria-label={`${s.archived ? t('core.agent.history.unarchive') : t('core.agent.history.archive')} ${s.id}`}
+              data-testid={`agent-history-archive-${s.id}`}
+              onClick={() => onArchiveToggle(s)}
+              className="h-5 px-1.5 text-[10.5px]"
+            >
+              <ArchiveIcon className="h-3 w-3" />
+              {s.archived ? t('core.agent.history.unarchive') : t('core.agent.history.archive')}
+            </Button>
+          </div>
+
+          <div className="flex items-center gap-0.5">
+            {isConfirmingDelete ? (
+              <>
+                <Button
+                  size="xs"
+                  variant="danger"
+                  aria-label={`${t('core.agent.history.confirmDelete')} ${s.id}`}
+                  data-testid={`agent-history-delete-confirm-${s.id}`}
+                  onClick={() => {
+                    setConfirmDeleteId('');
+                    onDelete(s.id);
+                  }}
+                  className="h-5 px-1.5 text-[10.5px]"
+                >
+                  {t('core.agent.history.confirmDelete')}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  aria-label={`${t('core.agent.history.cancelDelete')} ${s.id}`}
+                  onClick={() => setConfirmDeleteId('')}
+                  className="h-5 px-1.5 text-[10.5px]"
+                >
+                  {t('core.agent.history.cancelDelete')}
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  aria-label={`${t('core.agent.history.exportMd')} ${s.id}`}
+                  data-testid={isSel ? 'agent-history-export-md' : `agent-history-export-md-${s.id}`}
+                  onClick={() => void onExport(s.id, 'md')}
+                  className="h-5 px-1.5 text-[10.5px]"
+                >
+                  <DownloadIcon className="h-3 w-3" />
+                  <span className="mono">{t('core.agent.history.exportMdShort')}</span>
+                </Button>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  aria-label={`${t('core.agent.history.exportJson')} ${s.id}`}
+                  data-testid={isSel ? 'agent-history-export-json' : `agent-history-export-json-${s.id}`}
+                  onClick={() => void onExport(s.id, 'json')}
+                  className="h-5 px-1.5 text-[10.5px]"
+                >
+                  <span className="mono">{t('core.agent.history.exportJsonShort')}</span>
+                </Button>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  aria-label={`${t('core.agent.history.delete')} ${s.id}`}
+                  data-testid={isSel ? 'agent-history-delete-btn' : `agent-history-delete-${s.id}`}
+                  onClick={() => setConfirmDeleteId(s.id)}
+                  className="h-5 px-1.5 text-[10.5px] text-[var(--rh-danger)] hover:bg-[var(--rh-danger-soft)]"
+                >
+                  <Trash2Icon className="h-3 w-3" />
+                </Button>
+              </>
+            )}
+          </div>
         </div>
       </div>
     );
   };
 
   return (
-    <div className="flex flex-1 min-h-0 flex-col" data-testid="agent-history-view">
-      {/* Top sub-header */}
-      <div className="flex h-[38px] shrink-0 items-center justify-between border-b border-[var(--rh-border-subtle)] px-2.5">
-        <Button
-          size="xs"
-          variant="ghost"
-          aria-label={t('core.agent.drawer.back')}
-          data-testid="agent-history-back-btn"
-          onClick={onBack}
-        >
-          <ArrowLeftIcon className="h-3.5 w-3.5" />
-          {t('core.agent.drawer.back')}
-        </Button>
-        <Button
-          size="xs"
-          variant="outline"
-          disabled={!activeSessionId}
-          aria-label={t('core.agent.drawer.compact')}
-          data-testid="agent-history-compact-btn"
-          onClick={onCompactActive}
-        >
-          <Minimize2Icon className="h-3 w-3" />
-          {t('core.agent.drawer.compact')}
-        </Button>
-      </div>
-
-      {/* Search & 5 category filter chips */}
+    <div className="flex min-h-0 flex-1 flex-col" data-testid="agent-history-view">
+      {/* Unified Search + Compact + Category Filter Chips (No Double Header) */}
       <div className="flex flex-col gap-2 border-b border-[var(--rh-border-subtle)] p-2.5">
-        <div className="relative flex items-center">
-          <SearchIcon className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-[var(--rh-text-muted)]" />
-          <Input
-            aria-label={t('core.agent.history.searchPlaceholder')}
-            data-testid="agent-history-search-input"
-            placeholder={t('core.agent.history.searchPlaceholder')}
-            value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
-            className="h-7 pl-7 text-[11.5px]"
-          />
+        <div className="flex items-center gap-1.5">
+          <div className="relative flex min-w-0 flex-1 items-center">
+            <SearchIcon className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-[var(--rh-text-muted)]" />
+            <Input
+              aria-label={t('core.agent.history.searchPlaceholder')}
+              data-testid="agent-history-search-input"
+              placeholder={t('core.agent.history.searchPlaceholder')}
+              value={searchQuery}
+              onChange={(e) => onSearchChange(e.target.value)}
+              className="h-7 pl-7 text-[11.5px]"
+            />
+          </div>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={!activeSessionId}
+            aria-label={t('core.agent.drawer.compact')}
+            data-testid="agent-history-compact-btn"
+            onClick={onCompactActive}
+            className="h-7 shrink-0 px-2 text-[11px]"
+          >
+            <Minimize2Icon className="h-3 w-3" />
+            <span>{t('core.agent.drawer.compact')}</span>
+          </Button>
         </div>
+
         <div className="flex flex-wrap gap-1" role="tablist" aria-label={t('core.agent.history.filterLabel')}>
           {categories.map((c) => {
             const active = categoryFilter === c.id && !showArchived;
             return (
-              <Button
+              <button
                 key={c.id}
-                size="xs"
-                variant={active ? 'agent' : 'outline'}
+                type="button"
                 aria-label={c.label}
                 data-testid={`agent-history-cat-${c.id}`}
                 onClick={() => {
                   onShowArchivedChange?.(false);
                   onCategoryChange(c.id);
                 }}
-                className="h-6 px-2 text-[11px]"
+                className={`inline-flex h-6 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[11px] font-medium transition-colors ${
+                  active
+                    ? 'bg-[var(--rh-agent-soft)] text-[var(--rh-agent-text)]'
+                    : 'bg-[var(--rh-bg-subtle)] text-[var(--rh-text-secondary)] hover:bg-[var(--rh-bg-muted)] hover:text-[var(--rh-text-primary)]'
+                }`}
               >
                 <span>{c.label}</span>
                 {typeof c.count === 'number' && c.count > 0 && (
-                  <Badge variant="warning" className="mono ml-0.5 px-1 text-[9.5px]">
+                  <Badge variant="warning" className="mono px-1 py-0 text-[9.5px]">
                     {c.count}
                   </Badge>
                 )}
-              </Button>
+              </button>
             );
           })}
           {onShowArchivedChange && (
-            <Button
-              size="xs"
-              variant={showArchived ? 'agent' : 'outline'}
+            <button
+              type="button"
               aria-label={t('core.agent.history.archivedFilter')}
               data-testid="agent-history-cat-archived"
               onClick={() => onShowArchivedChange(!showArchived)}
-              className="h-6 px-2 text-[11px]"
+              className={`inline-flex h-6 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[11px] font-medium transition-colors ${
+                showArchived
+                  ? 'bg-[var(--rh-agent-soft)] text-[var(--rh-agent-text)]'
+                  : 'bg-[var(--rh-bg-subtle)] text-[var(--rh-text-secondary)] hover:bg-[var(--rh-bg-muted)] hover:text-[var(--rh-text-primary)]'
+              }`}
             >
               <ArchiveIcon className="h-3 w-3" />
               <span>{t('core.agent.history.archivedFilter')}</span>
-            </Button>
+            </button>
           )}
         </div>
       </div>
@@ -347,7 +418,7 @@ export function AgentHistoryView({
             <>
               {grouped.today.length > 0 && (
                 <div className="flex flex-col gap-1.5">
-                  <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[var(--rh-text-muted)]">
+                  <div className="px-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-[var(--rh-text-muted)]">
                     {t('core.agent.history.today')}
                   </div>
                   {grouped.today.map(renderCard)}
@@ -356,7 +427,7 @@ export function AgentHistoryView({
               {grouped.earlier.length > 0 && (
                 <div className="flex flex-col gap-1.5">
                   {grouped.today.length > 0 && <Separator />}
-                  <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[var(--rh-text-muted)]">
+                  <div className="px-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-[var(--rh-text-muted)]">
                     {t('core.agent.history.earlier')}
                   </div>
                   {grouped.earlier.map(renderCard)}
@@ -366,44 +437,6 @@ export function AgentHistoryView({
           )}
         </div>
       </ScrollArea>
-
-      {/* Footer export & delete */}
-      <div className="flex shrink-0 items-center justify-between gap-1.5 border-t border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] p-2">
-        <div className="flex items-center gap-1">
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={!targetSessionId}
-            aria-label={t('core.agent.history.exportMd')}
-            data-testid="agent-history-export-md"
-            onClick={() => void onExport(targetSessionId, 'md')}
-          >
-            <DownloadIcon className="h-3 w-3" />
-            {t('core.agent.history.exportMd')}
-          </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={!targetSessionId}
-            aria-label={t('core.agent.history.exportJson')}
-            data-testid="agent-history-export-json"
-            onClick={() => void onExport(targetSessionId, 'json')}
-          >
-            {t('core.agent.history.exportJson')}
-          </Button>
-        </div>
-        <Button
-          size="xs"
-          variant="danger"
-          disabled={!targetSessionId}
-          aria-label={t('core.agent.history.delete')}
-          data-testid="agent-history-delete-btn"
-          onClick={() => onDelete(targetSessionId)}
-        >
-          <Trash2Icon className="h-3 w-3" />
-          {t('core.agent.history.delete')}
-        </Button>
-      </div>
     </div>
   );
 }

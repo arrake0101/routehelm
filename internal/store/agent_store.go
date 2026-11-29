@@ -597,6 +597,27 @@ WHERE id = ?`,
 	return tx.Commit()
 }
 
+func (s *Store) DeleteChatMessage(ctx context.Context, messageID string) error {
+	if s == nil {
+		return errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM chat_messages WHERE id = ?`, messageID); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	_, _ = tx.ExecContext(ctx, `DELETE FROM chat_messages_fts WHERE message_id = ?`, messageID)
+	return tx.Commit()
+}
+
 func (s *Store) ListChatMessages(ctx context.Context, sessionID string, includeCompacted bool) ([]ChatMessageRecord, error) {
 	query := `
 SELECT id, session_id, seq, role, parts_json, plain_text, context_refs_json,

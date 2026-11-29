@@ -122,46 +122,52 @@ export function HostOverviewTab({
 
       <div className="rh-grid-3">
         <Card>
-          <CardHeader>
-            <CardTitle>{t('host.overview.fraudScore')}</CardTitle>
+          <CardHeader className="border-b-0 pb-1">
+            <CardTitle className="text-[12px] font-medium text-[var(--rh-text-secondary)]">
+              {t('host.overview.fraudScore')}
+            </CardTitle>
             <Badge variant={fraudBadge.variant}>{fraudBadge.label}</Badge>
           </CardHeader>
-          <CardContent className="flex items-baseline justify-between gap-2">
-            <span className="mono text-[20px] font-bold text-[var(--rh-text-primary)]">
+          <CardContent className="flex items-baseline justify-between gap-2 pt-1">
+            <span className="mono whitespace-nowrap text-[18px] font-semibold tracking-tight text-[var(--rh-text-primary)]">
               {fraudScore >= 0 ? `${fraudScore} / 100` : '-- / 100'}
             </span>
-            <span className="mono text-[11px] text-[var(--rh-text-muted)]">Scamalytics</span>
+            <span className="mono truncate text-[11px] text-[var(--rh-text-muted)]">Scamalytics</span>
           </CardContent>
         </Card>
 
         <Card>
-          <CardHeader>
-            <CardTitle>{t('host.overview.rttLoss')}</CardTitle>
+          <CardHeader className="border-b-0 pb-1">
+            <CardTitle className="text-[12px] font-medium text-[var(--rh-text-secondary)]">
+              {t('host.overview.rttLoss')}
+            </CardTitle>
             <Badge variant={statusBadge.variant}>{statusBadge.label}</Badge>
           </CardHeader>
-          <CardContent className="flex items-baseline justify-between gap-2">
-            <span className="mono text-[20px] font-bold text-[var(--rh-text-primary)]">
+          <CardContent className="flex items-baseline justify-between gap-2 pt-1">
+            <span className="mono whitespace-nowrap text-[18px] font-semibold tracking-tight text-[var(--rh-text-primary)]">
               {host.lastRttMs >= 0 ? `${host.lastRttMs}ms` : '--'}
             </span>
-            <span className="mono text-[12px] text-[var(--rh-text-secondary)]">
+            <span className="mono whitespace-nowrap text-[11.5px] text-[var(--rh-text-muted)]">
               {(snap.network?.lossPct ?? 0).toFixed(1)}% loss
             </span>
           </CardContent>
         </Card>
 
         <Card>
-          <CardHeader>
-            <CardTitle>{t('host.overview.bwLoad')}</CardTitle>
+          <CardHeader className="border-b-0 pb-1">
+            <CardTitle className="text-[12px] font-medium text-[var(--rh-text-secondary)]">
+              {t('host.overview.bwLoad')}
+            </CardTitle>
             <span className="mono text-[11px] text-[var(--rh-text-muted)]">
               CPU {Math.round(facts.cpuUsagePct ?? 0)}%
             </span>
           </CardHeader>
-          <CardContent className="flex flex-col gap-2">
-            <div className="flex items-center justify-between text-[11.5px]">
-              <span className="mono font-medium">
+          <CardContent className="flex flex-col gap-2 pt-1">
+            <div className="flex items-center justify-between text-[12px]">
+              <span className="mono font-medium text-[var(--rh-text-primary)]">
                 {bwUsed.toFixed(0)} / {bwTotal > 0 ? bwTotal.toFixed(0) : '--'} GB
               </span>
-              <span className="mono text-[var(--rh-text-muted)]">{bwPct}%</span>
+              <span className="mono text-[11px] text-[var(--rh-text-muted)]">{bwPct}%</span>
             </div>
             <Progress value={bwPct} variant={bwVariant} aria-label={t('host.overview.bwLoad')} />
           </CardContent>
@@ -184,38 +190,59 @@ export function HostOverviewTab({
             </Button>
           </CardHeader>
           <CardContent className="flex flex-col gap-2 text-[12px]">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="shrink-0 text-[var(--rh-text-muted)]">{t('host.overview.virtOs')}</span>
-              <span className="mono min-w-0 break-all text-right font-medium">
-                {(facts.virt || 'unknown').toUpperCase()} · {facts.os || 'Unknown Linux'}
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="shrink-0 text-[var(--rh-text-muted)]">{t('host.overview.cpuRam')}</span>
-              <span className="mono min-w-0 break-all text-right">
-                {facts.cpuCores || 1} vCPU · {facts.ramUsedMb || 0}/{facts.ramTotalMb || 0} MB
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="shrink-0 text-[var(--rh-text-muted)]">{t('host.overview.kernelBbr')}</span>
-              <span className="mono min-w-0 break-all text-right">
-                {facts.kernel || 'unknown'} · {facts.bbrStatus || 'unknown'} ({facts.privilegeCmd || 'root'})
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="shrink-0 text-[var(--rh-text-muted)]">{t('host.overview.expireVendor')}</span>
-              <span className="min-w-0 break-all text-right">
-                <span>{host.provider || 'VPS'}</span>
-                {' · '}
-                <span className="mono">
-                  {host.expireDate || '--'} · {host.portRange || host.networkMode}
-                </span>
-              </span>
-            </div>
-            <div className="mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--rh-border-subtle)] pt-2">
+            {(() => {
+              const virtOsText = `${(facts.virt || 'unknown').toUpperCase()} · ${facts.os || 'Unknown Linux'}`;
+              const cpuRamText = `${facts.cpuCores || 1} vCPU · ${facts.ramUsedMb || 0}/${facts.ramTotalMb || 0} MB`;
+              const kernelBbrText = `${facts.kernel || 'unknown'} · ${facts.bbrStatus || 'unknown'} (${facts.privilegeCmd || 'root'})`;
+              const vendorMetaText = `${host.expireDate || '--'} · ${host.portRange || host.networkMode}`;
+              const vendorFullTitle = `${host.provider || 'VPS'} · ${vendorMetaText}`;
+              return (
+                <>
+                  <div className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3">
+                    <span className="shrink-0 text-[var(--rh-text-muted)]">{t('host.overview.virtOs')}</span>
+                    <span
+                      title={virtOsText}
+                      className="mono truncate text-right font-medium text-[var(--rh-text-primary)]"
+                    >
+                      {virtOsText}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3">
+                    <span className="shrink-0 text-[var(--rh-text-muted)]">{t('host.overview.cpuRam')}</span>
+                    <span
+                      title={cpuRamText}
+                      className="mono truncate text-right text-[var(--rh-text-secondary)]"
+                    >
+                      {cpuRamText}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3">
+                    <span className="shrink-0 text-[var(--rh-text-muted)]">{t('host.overview.kernelBbr')}</span>
+                    <span
+                      title={kernelBbrText}
+                      className="mono truncate text-right text-[var(--rh-text-secondary)]"
+                    >
+                      {kernelBbrText}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3">
+                    <span className="shrink-0 text-[var(--rh-text-muted)]">{t('host.overview.expireVendor')}</span>
+                    <span
+                      title={vendorFullTitle}
+                      className="truncate text-right text-[var(--rh-text-secondary)]"
+                    >
+                      <span>{host.provider || 'VPS'}</span>
+                      {' · '}
+                      <span className="mono">{vendorMetaText}</span>
+                    </span>
+                  </div>
+                </>
+              );
+            })()}
+            <div className="mt-0.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--rh-border-subtle)] pt-2.5">
               <div className="flex min-w-0 items-center gap-1.5">
                 <KeyRoundIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-primary)]" />
-                <span className="mono truncate text-[11.5px]">{host.credRef || 'unbound'}</span>
+                <span className="mono truncate text-[11.5px] text-[var(--rh-text-secondary)]">{host.credRef || 'unbound'}</span>
               </div>
               <Button
                 size="xs"
@@ -236,7 +263,7 @@ export function HostOverviewTab({
               {t('host.overview.unlockTested', { count: unlockList.length })}
             </Badge>
           </CardHeader>
-          <CardContent className="rh-grid-2">
+          <CardContent className="grid grid-cols-2 gap-1.5">
             {['ChatGPT', 'Claude', 'Gemini', 'Netflix', 'YouTube', 'Disney+'].map((svc) => {
               const found = unlockList.find((u) => u.service === svc);
               const unlocked = found?.status === 'Unlocked';
@@ -244,10 +271,13 @@ export function HostOverviewTab({
               return (
                 <div
                   key={svc}
-                  className="flex items-center justify-between rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2.5 py-1.5"
+                  className="flex min-w-0 items-center justify-between gap-1 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/70 px-2 py-1.5"
                 >
-                  <span className="mono text-[12px] font-medium">{svc}</span>
-                  <Badge variant={unlocked ? 'success' : blocked ? 'danger' : 'neutral'}>
+                  <span className="shrink-0 text-[11.5px] font-medium text-[var(--rh-text-primary)]">{svc}</span>
+                  <Badge
+                    variant={unlocked ? 'success' : blocked ? 'danger' : 'neutral'}
+                    className="shrink-0 px-1.5 py-0 text-[10px]"
+                  >
                     {found ? `${found.status}${found.region ? `:${found.region}` : ''}` : 'Unknown'}
                   </Badge>
                 </div>
@@ -257,7 +287,14 @@ export function HostOverviewTab({
         </Card>
       </div>
 
-      <div className="rh-hitl-card" data-testid="refund-evidence-card">
+      <div
+        className={
+          zeroWrite
+            ? 'flex flex-col gap-2.5 rounded-[var(--rh-radius-lg)] border border-[var(--rh-border-subtle)] border-l-[3px] border-l-[var(--rh-success)] bg-[var(--rh-bg-surface)] p-3 shadow-[var(--rh-shadow-card)]'
+            : 'rh-hitl-card'
+        }
+        data-testid="refund-evidence-card"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <ShieldCheckIcon
