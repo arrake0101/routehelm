@@ -40,6 +40,53 @@ import {
 } from './settings-schema';
 import { adaptLegacyTheme, auditThemeWcag, BUILTIN_PRESETS, sanitizeThemeSlice } from './theme';
 import {
+  standaloneDeleteNode,
+  standaloneDeleteRoutingProfile,
+  standaloneDeleteSource,
+  standaloneDeleteSubscriptionProfile,
+  standaloneExportLocalSubscription,
+  standaloneImportNodesFromText,
+  standaloneInitPublishHost,
+  standaloneListNodes,
+  standaloneListPublishLogs,
+  standaloneListRoutingProfiles,
+  standaloneListSources,
+  standaloneListSubscriptionProfiles,
+  standalonePreviewCompile,
+  standalonePublishSubscription,
+  standaloneRevealPublishURL,
+  standaloneRevokeSubscription,
+  standaloneRotatePublishToken,
+  standaloneSaveNode,
+  standaloneSaveRoutingProfile,
+  standaloneSaveSource,
+  standaloneSaveSubscriptionProfile,
+  standaloneSetHostPrimaryNode,
+  standaloneSyncSource,
+  standaloneUpdateNodeTier,
+} from './subscription-standalone';
+import {
+  normalizeCompilePreview,
+  normalizeProxyNode,
+  normalizeRoutingProfile,
+  normalizeSubscriptionProfile,
+  type CompilePreviewResult,
+  type ImportNodesInput,
+  type ImportNodesResult,
+  type NodeTier,
+  type ProxyNode,
+  type PublishHostProbeResult,
+  type PublishLog,
+  type PublishResult,
+  type RevealedPublishURL,
+  type RoutingProfile,
+  type SaveSourceInput,
+  type SubscriptionNodeFilter,
+  type SubscriptionProfile,
+  type SubscriptionSource,
+  type SyncSourceResult,
+} from './subscription-types';
+import {
   STANDALONE_BLOCKS_12,
   STANDALONE_TEMPLATES_3,
   createStandaloneInitialWorkflows,
@@ -1522,6 +1569,7 @@ export const ShellApi = {
           { id: 'nav-hosts', group: 'navigation', title: '主机管理工作台', subtitle: '切换至主机列表、SSH 终端与 SFTP 文件区', action: 'route:hosts' },
           { id: 'act-add-host', group: 'action', title: '添加主机', subtitle: '打开表单手动添加或连接新主机', action: 'action:add-host' },
           { id: 'nav-workflows', group: 'navigation', title: '可视化流程中心', subtitle: '打开官方流程模板与可视化编排画布', action: 'route:workflows' },
+          { id: 'nav-subscriptions', group: 'navigation', title: '节点与订阅', subtitle: '管理代理节点池、外部订阅源、分级分流规则与静态发布交付', action: 'route:subscriptions' },
           { id: 'act-workflow-generate', group: 'workflow', title: 'AI 生成流程草案', subtitle: '打开 AI 助手并注入流程编排上下文', action: 'workflow:generate' },
           { id: 'nav-settings-appearance', group: 'settings', title: '设置：外观与主题', subtitle: '预设主题、界面密度、圆角与对比度检查', action: 'settings:appearance' },
           { id: 'nav-settings-agent', group: 'settings', title: '设置：模型与 AI 助手', subtitle: '模型服务商、AI 权限开关与模型路由', action: 'settings:agent' },
@@ -1538,6 +1586,7 @@ export const ShellApi = {
           { id: 'nav-hosts', group: 'navigation', title: 'Hosts Workbench', subtitle: 'Switch to hosts list, SSH terminal & SFTP workspace', action: 'route:hosts' },
           { id: 'act-add-host', group: 'action', title: 'Add Host', subtitle: 'Open form to add and connect a new host', action: 'action:add-host' },
           { id: 'nav-workflows', group: 'navigation', title: 'Visual Workflow Hub', subtitle: 'Open workflow templates & visual canvas', action: 'route:workflows' },
+          { id: 'nav-subscriptions', group: 'navigation', title: 'Nodes & Subscriptions', subtitle: 'Manage proxy node pool, external sources, tiered routing & static publishing', action: 'route:subscriptions' },
           { id: 'act-workflow-generate', group: 'workflow', title: 'Generate Workflow with AI', subtitle: 'Open AI Assistant with workflow authoring context', action: 'workflow:generate' },
           { id: 'nav-settings-appearance', group: 'settings', title: 'Settings: Appearance & Theme', subtitle: 'Presets, density, radius & contrast check', action: 'settings:appearance' },
           { id: 'nav-settings-agent', group: 'settings', title: 'Settings: Models & AI', subtitle: 'Providers, AI capabilities & model routing', action: 'settings:agent' },
@@ -2199,6 +2248,8 @@ export const LogsApi = {
       'workflow:draft_preview',
       'workflow:notification',
       'workflow:custom_node',
+      'subscription:updated',
+      'subscription:published',
       'updater:event',
       'shell:quit_blocked',
     ];
@@ -4692,5 +4743,318 @@ export const UpdaterApi = {
     standalone.updaterStatus = { ...standalone.updaterStatus, activeSnapshotId: found.id };
     emitStandalone('updater:event', standalone.updaterStatus);
     return found;
+  },
+};
+
+export const SubscriptionsApi = {
+  async listSources(): Promise<SubscriptionSource[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return (
+        (await callBackend<SubscriptionSource[] | null>('SubscriptionService.ListSources', {}, [])) ??
+        []
+      );
+    }
+    return standaloneListSources();
+  },
+
+  async saveSource(input: SaveSourceInput): Promise<SubscriptionSource> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<SubscriptionSource>('SubscriptionService.SaveSource', input, [input]);
+    }
+    const saved = standaloneSaveSource(input);
+    emitStandalone('subscription:updated', { entity: 'source', id: saved.id });
+    return saved;
+  },
+
+  async deleteSource(id: string): Promise<void> {
+    if (detectRuntimeMode() !== 'standalone') {
+      await callBackend<void>('SubscriptionService.DeleteSource', { id }, [id]);
+      return;
+    }
+    standaloneDeleteSource(id);
+    emitStandalone('subscription:updated', { entity: 'source', id });
+  },
+
+  async syncSource(id: string): Promise<SyncSourceResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<SyncSourceResult>('SubscriptionService.SyncSource', { id }, [id]);
+    }
+    const res = standaloneSyncSource(id);
+    emitStandalone('subscription:updated', { entity: 'sync', id });
+    return res;
+  },
+
+  async listNodes(filter?: SubscriptionNodeFilter): Promise<ProxyNode[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const f = filter ?? {};
+      const list =
+        (await callBackend<ProxyNode[] | null>('SubscriptionService.ListNodes', f, [f])) ?? [];
+      return list.map(normalizeProxyNode);
+    }
+    return standaloneListNodes(filter);
+  },
+
+  async saveNode(node: ProxyNode): Promise<ProxyNode> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeProxyNode(
+        await callBackend<ProxyNode>('SubscriptionService.SaveNode', node, [node]),
+      );
+    }
+    const saved = standaloneSaveNode(node);
+    emitStandalone('subscription:updated', { entity: 'node', id: saved.id });
+    return saved;
+  },
+
+  async updateNodeTier(
+    id: string,
+    tier: NodeTier,
+    confirmStrict = false,
+  ): Promise<ProxyNode> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeProxyNode(
+        await callBackend<ProxyNode>(
+          'SubscriptionService.UpdateNodeTier',
+          { id, tier, confirmStrict },
+          [id, tier, confirmStrict],
+        ),
+      );
+    }
+    const updated = standaloneUpdateNodeTier(id, tier, confirmStrict);
+    emitStandalone('subscription:updated', { entity: 'node', id });
+    return updated;
+  },
+
+  async setHostPrimaryNode(hostId: string, nodeId: string): Promise<ProxyNode[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const list =
+        (await callBackend<ProxyNode[] | null>(
+          'SubscriptionService.SetHostPrimaryNode',
+          { hostId, nodeId },
+          [hostId, nodeId],
+        )) ?? [];
+      return list.map(normalizeProxyNode);
+    }
+    const list = standaloneSetHostPrimaryNode(hostId, nodeId);
+    emitStandalone('subscription:updated', { entity: 'node', id: nodeId });
+    return list;
+  },
+
+  async deleteNode(id: string): Promise<void> {
+    if (detectRuntimeMode() !== 'standalone') {
+      await callBackend<void>('SubscriptionService.DeleteNode', { id }, [id]);
+      return;
+    }
+    standaloneDeleteNode(id);
+    emitStandalone('subscription:updated', { entity: 'node', id });
+  },
+
+  async importNodesFromText(input: ImportNodesInput): Promise<ImportNodesResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const res = await callBackend<ImportNodesResult>(
+        'SubscriptionService.ImportNodesFromText',
+        input,
+        [input],
+      );
+      return {
+        ...res,
+        nodes: Array.isArray(res.nodes) ? res.nodes.map(normalizeProxyNode) : [],
+      };
+    }
+    const res = standaloneImportNodesFromText(input);
+    emitStandalone('subscription:updated', { entity: 'import' });
+    return res;
+  },
+
+  async listRoutingProfiles(): Promise<RoutingProfile[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const list =
+        (await callBackend<RoutingProfile[] | null>(
+          'SubscriptionService.ListRoutingProfiles',
+          {},
+          [],
+        )) ?? [];
+      return list.map(normalizeRoutingProfile);
+    }
+    return standaloneListRoutingProfiles();
+  },
+
+  async saveRoutingProfile(profile: RoutingProfile): Promise<RoutingProfile> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeRoutingProfile(
+        await callBackend<RoutingProfile>(
+          'SubscriptionService.SaveRoutingProfile',
+          profile,
+          [profile],
+        ),
+      );
+    }
+    const saved = standaloneSaveRoutingProfile(profile);
+    emitStandalone('subscription:updated', { entity: 'routing', id: saved.id });
+    return saved;
+  },
+
+  async deleteRoutingProfile(id: string): Promise<void> {
+    if (detectRuntimeMode() !== 'standalone') {
+      await callBackend<void>('SubscriptionService.DeleteRoutingProfile', { id }, [id]);
+      return;
+    }
+    standaloneDeleteRoutingProfile(id);
+    emitStandalone('subscription:updated', { entity: 'routing', id });
+  },
+
+  async listSubscriptionProfiles(): Promise<SubscriptionProfile[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const list =
+        (await callBackend<SubscriptionProfile[] | null>(
+          'SubscriptionService.ListSubscriptionProfiles',
+          {},
+          [],
+        )) ?? [];
+      return list.map(normalizeSubscriptionProfile);
+    }
+    return standaloneListSubscriptionProfiles();
+  },
+
+  async saveSubscriptionProfile(profile: SubscriptionProfile): Promise<SubscriptionProfile> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeSubscriptionProfile(
+        await callBackend<SubscriptionProfile>(
+          'SubscriptionService.SaveSubscriptionProfile',
+          profile,
+          [profile],
+        ),
+      );
+    }
+    const saved = standaloneSaveSubscriptionProfile(profile);
+    emitStandalone('subscription:updated', { entity: 'profile', id: saved.id });
+    return saved;
+  },
+
+  async deleteSubscriptionProfile(id: string): Promise<void> {
+    if (detectRuntimeMode() !== 'standalone') {
+      await callBackend<void>('SubscriptionService.DeleteSubscriptionProfile', { id }, [id]);
+      return;
+    }
+    standaloneDeleteSubscriptionProfile(id);
+    emitStandalone('subscription:updated', { entity: 'profile', id });
+  },
+
+  async previewCompile(profileId: string): Promise<CompilePreviewResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeCompilePreview(
+        await callBackend<CompilePreviewResult>(
+          'SubscriptionService.PreviewCompile',
+          { profileId },
+          [profileId],
+        ),
+      );
+    }
+    return standalonePreviewCompile(profileId);
+  },
+
+  async publishSubscription(profileId: string): Promise<PublishResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const res = await callBackend<PublishResult>(
+        'SubscriptionService.PublishSubscription',
+        { profileId },
+        [profileId],
+      );
+      return {
+        ...res,
+        profile: normalizeSubscriptionProfile(res.profile),
+        ...(res.preview ? { preview: normalizeCompilePreview(res.preview) } : {}),
+      };
+    }
+    const res = standalonePublishSubscription(profileId);
+    emitStandalone('subscription:published', { profileId, log: res.log });
+    return res;
+  },
+
+  async initPublishHost(hostId: string, confirmed = false): Promise<PublishHostProbeResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<PublishHostProbeResult>(
+        'SubscriptionService.InitPublishHost',
+        { hostId, confirmed },
+        [hostId, confirmed],
+      );
+    }
+    return standaloneInitPublishHost(hostId, confirmed);
+  },
+
+  async rotatePublishToken(profileId: string): Promise<PublishResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const res = await callBackend<PublishResult>(
+        'SubscriptionService.RotatePublishToken',
+        { profileId },
+        [profileId],
+      );
+      return {
+        ...res,
+        profile: normalizeSubscriptionProfile(res.profile),
+        ...(res.preview ? { preview: normalizeCompilePreview(res.preview) } : {}),
+      };
+    }
+    const res = standaloneRotatePublishToken(profileId);
+    emitStandalone('subscription:published', { profileId, log: res.log });
+    return res;
+  },
+
+  async revokeSubscription(profileId: string): Promise<PublishResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const res = await callBackend<PublishResult>(
+        'SubscriptionService.RevokeSubscription',
+        { profileId },
+        [profileId],
+      );
+      return {
+        ...res,
+        profile: normalizeSubscriptionProfile(res.profile),
+      };
+    }
+    const res = standaloneRevokeSubscription(profileId);
+    emitStandalone('subscription:published', { profileId, log: res.log });
+    return res;
+  },
+
+  async exportLocalSubscription(profileId: string): Promise<PublishResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const res = await callBackend<PublishResult>(
+        'SubscriptionService.ExportLocalSubscription',
+        { profileId },
+        [profileId],
+      );
+      return {
+        ...res,
+        profile: normalizeSubscriptionProfile(res.profile),
+        ...(res.preview ? { preview: normalizeCompilePreview(res.preview) } : {}),
+      };
+    }
+    const res = standaloneExportLocalSubscription(profileId);
+    emitStandalone('subscription:published', { profileId, log: res.log });
+    return res;
+  },
+
+  async revealPublishURL(profileId: string): Promise<RevealedPublishURL> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<RevealedPublishURL>(
+        'SubscriptionService.RevealPublishURL',
+        { profileId },
+        [profileId],
+      );
+    }
+    return standaloneRevealPublishURL(profileId);
+  },
+
+  async listPublishLogs(profileId = '', limit = 30): Promise<PublishLog[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return (
+        (await callBackend<PublishLog[] | null>(
+          'SubscriptionService.ListPublishLogs',
+          { profileId, limit },
+          [profileId, limit],
+        )) ?? []
+      );
+    }
+    return standaloneListPublishLogs(profileId, limit);
   },
 };

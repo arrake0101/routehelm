@@ -4,13 +4,14 @@ import {
   SearchIcon,
   ServerIcon,
   SettingsIcon,
+  Share2Icon,
   WaypointsIcon,
 } from 'lucide-react';
 import type * as React from 'react';
 import { Tooltip, TooltipPopup, TooltipTrigger } from '@/components/ui';
-import { stripCjkInMono, translate } from '@/lib/i18n';
+import { resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
 
-export type ActiveRoute = 'hosts' | 'workflows' | 'settings';
+export type ActiveRoute = 'hosts' | 'workflows' | 'subscriptions' | 'settings';
 
 export interface ActiveSessionItem {
   sessionId: string;
@@ -120,6 +121,11 @@ export function NavRail({
   onToggleAgentDrawer,
 }: NavRailProps): React.ReactElement {
   const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
+  const tFallback = (k: string, fallbackZh: string, fallbackEn: string): string => {
+    const out = translate(locale, k);
+    if (out !== k) return out;
+    return resolveEffectiveLocale(locale).toLowerCase().startsWith('zh') ? fallbackZh : fallbackEn;
+  };
 
   return (
     <aside
@@ -160,6 +166,15 @@ export function NavRail({
           onClick={() => onSelectRoute('workflows')}
           icon={<WaypointsIcon className="h-4 w-4 shrink-0" />}
           testId="rail-workflows"
+        />
+        <RailItem
+          expanded={expanded}
+          label={tFallback('core.shell.nav.subscriptions', '节点与订阅', 'Subscriptions')}
+          active={activeRoute === 'subscriptions'}
+          ariaCurrent={activeRoute === 'subscriptions' ? 'page' : undefined}
+          onClick={() => onSelectRoute('subscriptions')}
+          icon={<Share2Icon className="h-4 w-4 shrink-0" />}
+          testId="nav-subscriptions"
         />
 
         {expanded && activeSessions.length > 0 && (

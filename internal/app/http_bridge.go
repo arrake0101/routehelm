@@ -27,6 +27,7 @@ import (
 	"routehelm/internal/probe"
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
+	"routehelm/internal/subscription"
 	"routehelm/internal/updater"
 	"routehelm/internal/vault"
 	"routehelm/internal/workflow"
@@ -1552,6 +1553,247 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		res, err := deps.WorkflowSvc.PickLocalScriptPath(in.Mode)
 		return wrapRes(res, err)
 
+	// SubscriptionService (Wave 20: Nodes & Subscriptions)
+	case "SubscriptionService.ListSources":
+		res, err := deps.SubscriptionSvc.ListSources()
+		return wrapRes(res, err)
+	case "SubscriptionService.SaveSource":
+		var in subscription.SaveSourceInput
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.SubscriptionSvc.SaveSource(in)
+		return wrapRes(res, err)
+	case "SubscriptionService.DeleteSource":
+		var in struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		err := deps.SubscriptionSvc.DeleteSource(in.ID)
+		return wrapRes(map[string]any{"deleted": true}, err)
+	case "SubscriptionService.SyncSource":
+		var in struct {
+			SourceID string `json:"sourceId"`
+			ID       string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		sid := strings.TrimSpace(in.SourceID)
+		if sid == "" {
+			sid = strings.TrimSpace(in.ID)
+		}
+		res, err := deps.SubscriptionSvc.SyncSource(sid)
+		return wrapRes(res, err)
+	case "SubscriptionService.ListNodes":
+		var filter subscription.SubscriptionNodeFilter
+		if trimmed != "" && trimmed != "{}" {
+			if err := json.Unmarshal([]byte(trimmed), &filter); err != nil {
+				return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+			}
+		}
+		res, err := deps.SubscriptionSvc.ListNodes(filter)
+		return wrapRes(res, err)
+	case "SubscriptionService.SaveNode":
+		var in subscription.ProxyNode
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.SubscriptionSvc.SaveNode(in)
+		return wrapRes(res, err)
+	case "SubscriptionService.UpdateNodeTier":
+		var in struct {
+			NodeID        string `json:"nodeId"`
+			ID            string `json:"id"`
+			Tier          string `json:"tier"`
+			ConfirmStrict bool   `json:"confirmStrict"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		nid := strings.TrimSpace(in.NodeID)
+		if nid == "" {
+			nid = strings.TrimSpace(in.ID)
+		}
+		res, err := deps.SubscriptionSvc.UpdateNodeTier(nid, in.Tier, in.ConfirmStrict)
+		return wrapRes(res, err)
+	case "SubscriptionService.SetHostPrimaryNode":
+		var in struct {
+			HostID string `json:"hostId"`
+			NodeID string `json:"nodeId"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.SubscriptionSvc.SetHostPrimaryNode(in.HostID, in.NodeID)
+		return wrapRes(res, err)
+	case "SubscriptionService.DeleteNode":
+		var in struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		err := deps.SubscriptionSvc.DeleteNode(in.ID)
+		return wrapRes(map[string]any{"deleted": true}, err)
+	case "SubscriptionService.ImportNodesFromText":
+		var in subscription.ImportNodesInput
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.SubscriptionSvc.ImportNodesFromText(in)
+		return wrapRes(res, err)
+	case "SubscriptionService.ListRoutingProfiles":
+		res, err := deps.SubscriptionSvc.ListRoutingProfiles()
+		return wrapRes(res, err)
+	case "SubscriptionService.SaveRoutingProfile":
+		var in subscription.RoutingProfile
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.SubscriptionSvc.SaveRoutingProfile(in)
+		return wrapRes(res, err)
+	case "SubscriptionService.DeleteRoutingProfile":
+		var in struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		err := deps.SubscriptionSvc.DeleteRoutingProfile(in.ID)
+		return wrapRes(map[string]any{"deleted": true}, err)
+	case "SubscriptionService.ListSubscriptionProfiles":
+		res, err := deps.SubscriptionSvc.ListSubscriptionProfiles()
+		return wrapRes(res, err)
+	case "SubscriptionService.SaveSubscriptionProfile":
+		var in subscription.SubscriptionProfile
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.SubscriptionSvc.SaveSubscriptionProfile(in)
+		return wrapRes(res, err)
+	case "SubscriptionService.DeleteSubscriptionProfile":
+		var in struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		err := deps.SubscriptionSvc.DeleteSubscriptionProfile(in.ID)
+		return wrapRes(map[string]any{"deleted": true}, err)
+	case "SubscriptionService.PreviewCompile":
+		var in struct {
+			ProfileID string `json:"profileId"`
+			ID        string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		pid := strings.TrimSpace(in.ProfileID)
+		if pid == "" {
+			pid = strings.TrimSpace(in.ID)
+		}
+		res, err := deps.SubscriptionSvc.PreviewCompile(pid)
+		return wrapRes(res, err)
+	case "SubscriptionService.PublishSubscription":
+		var in struct {
+			ProfileID string `json:"profileId"`
+			ID        string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		pid := strings.TrimSpace(in.ProfileID)
+		if pid == "" {
+			pid = strings.TrimSpace(in.ID)
+		}
+		res, err := deps.SubscriptionSvc.PublishSubscription(pid)
+		return wrapRes(res, err)
+	case "SubscriptionService.InitPublishHost":
+		var in struct {
+			HostID        string `json:"hostId"`
+			RemoteDir     string `json:"remoteDir"`
+			PublicBaseURL string `json:"publicBaseUrl"`
+			Confirmed     bool   `json:"confirmed"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		if strings.TrimSpace(in.RemoteDir) != "" || strings.TrimSpace(in.PublicBaseURL) != "" {
+			res, err := deps.Subscription.InitPublishHost(context.Background(), strings.TrimSpace(in.HostID), in.RemoteDir, in.PublicBaseURL, in.Confirmed)
+			return wrapRes(res, deps.scrubErr(err))
+		}
+		res, err := deps.SubscriptionSvc.InitPublishHost(in.HostID, in.Confirmed)
+		return wrapRes(res, err)
+	case "SubscriptionService.RotatePublishToken":
+		var in struct {
+			ProfileID string `json:"profileId"`
+			ID        string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		pid := strings.TrimSpace(in.ProfileID)
+		if pid == "" {
+			pid = strings.TrimSpace(in.ID)
+		}
+		res, err := deps.SubscriptionSvc.RotatePublishToken(pid)
+		return wrapRes(res, err)
+	case "SubscriptionService.RevokeSubscription":
+		var in struct {
+			ProfileID string `json:"profileId"`
+			ID        string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		pid := strings.TrimSpace(in.ProfileID)
+		if pid == "" {
+			pid = strings.TrimSpace(in.ID)
+		}
+		res, err := deps.SubscriptionSvc.RevokeSubscription(pid)
+		return wrapRes(res, err)
+	case "SubscriptionService.ExportLocalSubscription":
+		var in struct {
+			ProfileID string `json:"profileId"`
+			ID        string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		pid := strings.TrimSpace(in.ProfileID)
+		if pid == "" {
+			pid = strings.TrimSpace(in.ID)
+		}
+		res, err := deps.SubscriptionSvc.ExportLocalSubscription(pid)
+		return wrapRes(res, err)
+	case "SubscriptionService.RevealPublishURL":
+		var in struct {
+			ProfileID string `json:"profileId"`
+			ID        string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		pid := strings.TrimSpace(in.ProfileID)
+		if pid == "" {
+			pid = strings.TrimSpace(in.ID)
+		}
+		res, err := deps.SubscriptionSvc.RevealPublishURL(pid)
+		return wrapRes(res, err)
+	case "SubscriptionService.ListPublishLogs":
+		var in struct {
+			ProfileID string `json:"profileId"`
+			Limit     int    `json:"limit"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.SubscriptionSvc.ListPublishLogs(in.ProfileID, in.Limit)
+		return wrapRes(res, err)
+
 	// UpdaterService
 	case "UpdaterService.GetStatus":
 		return deps.UpdaterSvc.GetStatus(), http.StatusOK, nil
@@ -1687,6 +1929,10 @@ func wrapRes(deps *Deps, res any, err error) (any, int, *rpcError) {
 		errors.Is(err, workflow.ErrDAGCycle) || errors.Is(err, workflow.ErrDAGInvalid) || errors.Is(err, workflow.ErrInvalidCron) ||
 		errors.Is(err, workflow.ErrMissingHost) || errors.Is(err, workflow.ErrExpressionInvalid) ||
 		errors.Is(err, workflow.ErrCustomNodeInvalid) || errors.Is(err, workflow.ErrSubflowCycle) ||
+		errors.Is(err, subscription.ErrInvalidInput) || errors.Is(err, subscription.ErrStrictTierForbidden) ||
+		errors.Is(err, subscription.ErrStrictGuardBlocked) || errors.Is(err, subscription.ErrDetourCycle) ||
+		errors.Is(err, subscription.ErrConfirmRequired) || errors.Is(err, subscription.ErrHostNotBound) ||
+		errors.Is(err, subscription.ErrPublishVerifyFailed) ||
 		errors.Is(err, updater.ErrInvalidManifest) || errors.Is(err, updater.ErrMissingSignature) ||
 		errors.Is(err, updater.ErrDigestMismatch) || errors.Is(err, updater.ErrSignatureInvalid) ||
 		errors.Is(err, updater.ErrInvalidProxyConfig) || errors.Is(err, updater.ErrNoStagedUpdate) {
@@ -1714,7 +1960,7 @@ func wrapRes(deps *Deps, res any, err error) (any, int, *rpcError) {
 		errors.Is(err, agent.ErrSSRFBlocked) || errors.Is(err, netsec.ErrSSRFBlocked) ||
 		errors.Is(err, agent.ErrCrossScopeVaultForbidden) || errors.Is(err, vault.ErrEphemeralScopeForbidden) ||
 		errors.Is(err, agent.ErrHostNotAllowed) || errors.Is(err, agent.ErrConnectorDisabled) ||
-		errors.Is(err, workflow.ErrOfficialImmutable) {
+		errors.Is(err, workflow.ErrOfficialImmutable) || errors.Is(err, store.ErrBuiltinRoutingImmutable) {
 		return nil, http.StatusForbidden, &rpcError{Code: "permission_denied", Message: scrub(err.Error())}
 	}
 	if errors.Is(err, config.ErrInvalidToken) {
@@ -1726,6 +1972,7 @@ func wrapRes(deps *Deps, res any, err error) (any, int, *rpcError) {
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, vault.ErrCredentialNotFound) || errors.Is(err, config.ErrConnectorNotFound) || errors.Is(err, store.ErrHostNotFound) || errors.Is(err, store.ErrSessionNotFound) || errors.Is(err, store.ErrMessageNotFound) || errors.Is(err, store.ErrSecretPromptNotFound) || errors.Is(err, ssh.ErrSessionNotFound) ||
 		errors.Is(err, agent.ErrSessionNotFound) || errors.Is(err, agent.ErrMessageNotFound) || errors.Is(err, agent.ErrApprovalNotFound) || errors.Is(err, agent.ErrSecretPromptNotFound) || errors.Is(err, agent.ErrRunNotFound) ||
 		errors.Is(err, workflow.ErrWorkflowNotFound) || errors.Is(err, workflow.ErrApprovalNotFound) || errors.Is(err, workflow.ErrCheckpointMissing) || errors.Is(err, workflow.ErrCustomNodeNotFound) || errors.Is(err, store.ErrWorkflowNotFound) || errors.Is(err, store.ErrWorkflowRunNotFound) || errors.Is(err, store.ErrWorkflowCheckpointNotFound) ||
+		errors.Is(err, store.ErrSubscriptionSourceNotFound) || errors.Is(err, store.ErrProxyNodeNotFound) || errors.Is(err, store.ErrRoutingProfileNotFound) || errors.Is(err, store.ErrSubscriptionProfileNotFound) ||
 		errors.Is(err, updater.ErrSnapshotNotFound) {
 		return nil, http.StatusNotFound, &rpcError{Code: "not_found", Message: scrub(err.Error())}
 	}

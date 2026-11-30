@@ -138,9 +138,10 @@ var officialCustomNodeOrder = []string{
 	"official.probe.cfsm",
 	"official.protocol.singbox",
 	"official.speedtest.nic",
+	"official.sub.sync_and_publish",
 }
 
-// OfficialCustomNodes returns the 5 transparent, editable, source-swappable official preset nodes.
+// OfficialCustomNodes returns the 6 transparent, editable, source-swappable official preset nodes.
 func OfficialCustomNodes() []CustomNodeDef {
 	return []CustomNodeDef{
 		officialNodeHostFacts(),
@@ -148,6 +149,7 @@ func OfficialCustomNodes() []CustomNodeDef {
 		officialNodeProbeCFSM(),
 		officialNodeProtocolSingbox(),
 		officialNodeSpeedtestNIC(),
+		officialNodeSubSyncAndPublish(),
 	}
 }
 
@@ -483,6 +485,69 @@ func officialNodeSpeedtestNIC() CustomNodeDef {
 			{Key: "recommendedPrimary", Label: "推荐主力协议", LabelEN: "Recommended Primary", Type: "string", Extractor: "stdout_json", Path: "recommendedPrimary"},
 			{Key: "metricsTable", Label: "协议快测对比表", LabelEN: "Protocol Metrics Table", Type: "metrics_table", Extractor: "stdout_json", Path: "rows"},
 			{Key: "stdout", Label: "快测原始输出", LabelEN: "Raw Output", Type: "string", Extractor: "stdout"},
+		},
+	}
+}
+
+func officialNodeSubSyncAndPublish() CustomNodeDef {
+	return CustomNodeDef{
+		ID:                      "official.sub.sync_and_publish",
+		Version:                 1,
+		Name:                    "⑥ 入池并推送发布订阅",
+		NameEN:                  "6 · Sync Pool & Publish Subscription",
+		Description:             "将本流程自建节点与测速指标同步入池，编译 sing-box 分级订阅并通过三道安全门禁推送发布至绑定公网主机",
+		DescriptionEN:           "Sync provisioned nodes and speedtest metrics into the node pool, compile tiered sing-box subscription through 3 safety gates, and publish to the bound public host",
+		Category:                "output",
+		Origin:                  "official",
+		RiskLevel:               "write_confirm",
+		DefaultTarget:           "memory",
+		DefaultConcurrencyKey:   "subscription:{{inputs.subscriptionProfileId}}",
+		DefaultConcurrencyLimit: 1,
+		Inputs: []CustomNodeInputField{
+			{
+				Key:          "subscriptionProfileId",
+				Label:        "订阅发布方案",
+				LabelEN:      "Subscription Profile",
+				Type:         "text",
+				Required:     true,
+				DefaultValue: "sp_mobile_main",
+				Placeholder:  "输入订阅发布方案 ID（如 sp_mobile_main）",
+				EnvName:      "SUB_PROFILE_ID",
+			},
+			{
+				Key:          "syncExternalSources",
+				Label:        "同步外部订阅源",
+				LabelEN:      "Sync External Sources",
+				Type:         "boolean",
+				Required:     false,
+				DefaultValue: false,
+				EnvName:      "SUB_SYNC_SOURCES",
+			},
+			{
+				Key:          "targetHostId",
+				Label:        "关联自建主机",
+				LabelEN:      "Self-Hosted Node Host",
+				Type:         "host",
+				Required:     false,
+				DefaultValue: "{{inputs.targetHostId}}",
+				EnvName:      "TARGET_HOST_ID",
+			},
+		},
+		Runner: CustomNodeRunner{
+			Kind:       "script_local",
+			TimeoutSec: 90,
+			Source: &ScriptSource{
+				Kind:         "inline",
+				Interpreter:  "auto",
+				InlineScript: `echo {"published":true,"profileId":"sp_mobile_main","nodeCount":4,"sha256":"e3b0c44298fc1c149afbf4c8996fb924","verifyStatus":"verified","fileSlug":"mobile-main"}`,
+			},
+		},
+		Outputs: []CustomNodeOutputSpec{
+			{Key: "published", Label: "发布成功", LabelEN: "Published", Type: "boolean", Extractor: "stdout_json", Path: "published"},
+			{Key: "nodeCount", Label: "入池节点数", LabelEN: "Node Count", Type: "number", Extractor: "stdout_json", Path: "nodeCount"},
+			{Key: "sha256", Label: "产物校验值", LabelEN: "SHA-256 Digest", Type: "string", Extractor: "stdout_json", Path: "sha256"},
+			{Key: "verifyStatus", Label: "回源验真状态", LabelEN: "Origin Verify", Type: "string", Extractor: "stdout_json", Path: "verifyStatus"},
+			{Key: "fileSlug", Label: "订阅文件名", LabelEN: "File Slug", Type: "string", Extractor: "stdout_json", Path: "fileSlug"},
 		},
 	}
 }

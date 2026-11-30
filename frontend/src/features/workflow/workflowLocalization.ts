@@ -245,6 +245,26 @@ interface BilingualEntry {
  * into natural zh-CN / en-US copy while leaving user-edited custom text untouched.
  */
 const CANONICAL_WORKFLOW_TEXT: BilingualEntry[] = [
+  // Wave 20 6th Official Transparent Preset Custom Node (official.sub.sync_and_publish)
+  {
+    zh: '⑥ 入池并推送发布订阅',
+    en: '6 · Sync Pool & Publish Subscription',
+    aliases: ['⑥ 入池并发布订阅', '6 · Pool Sync & Publish Subscription'],
+  },
+  {
+    zh: '将本流程自建节点与测速指标同步入池，编译 sing-box 分级订阅并通过三道安全门禁推送发布至绑定公网主机',
+    en: 'Sync provisioned nodes and speedtest metrics into the node pool, compile tiered sing-box subscription through 3 safety gates, and publish to the bound public host',
+  },
+  { zh: '订阅发布方案', en: 'Subscription Profile' },
+  { zh: '输入订阅发布方案 ID（如 sp_mobile_main）', en: 'Enter subscription profile ID (e.g. sp_mobile_main)' },
+  { zh: '同步外部订阅源', en: 'Sync External Sources' },
+  { zh: '关联自建主机', en: 'Self-Hosted Node Host' },
+  { zh: '发布成功', en: 'Published' },
+  { zh: '编译节点数', en: 'Compiled Nodes' },
+  { zh: '配置摘要 (SHA-256)', en: 'Config SHA-256' },
+  { zh: '公网回源校验', en: 'Origin Verify Status' },
+  { zh: '发布文件标识', en: 'Publish File Slug' },
+
   // Wave 19 Official Transparent Preset Custom Nodes (5) — 1:1 parity with Go internal/workflow/custom_nodes.go
   {
     zh: '① 主机基本信息采集',

@@ -99,6 +99,16 @@ export const SshData = "ssh:data";
 export const SshState = "ssh:state";
 
 /**
+ * Name of the custom event "subscription:published".
+ */
+export const SubscriptionPublished = "subscription:published";
+
+/**
+ * Name of the custom event "subscription:updated".
+ */
+export const SubscriptionUpdated = "subscription:updated";
+
+/**
  * Name of the custom event "updater:event".
  */
 export const UpdaterEvent = "updater:event";

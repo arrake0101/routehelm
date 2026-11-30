@@ -18,8 +18,8 @@ export const STANDALONE_BLOCKS_12: BlockMeta[] = ATOMIC_BLOCKS;
 /** @deprecated Legacy alias preserved during Wave 16 test migration. */
 export const STANDALONE_BLOCKS_27: BlockMeta[] = ATOMIC_BLOCKS;
 
-/** Wave 19 Direction A: 5 Official Transparent Preset Custom Nodes (1:1 parity with Go internal/workflow/custom_nodes.go). */
-export const STANDALONE_CUSTOM_NODES_5: CustomNodeDef[] = [
+/** Wave 19/20 Direction A: 6 Official Transparent Preset Custom Nodes (1:1 parity with Go internal/workflow/custom_nodes.go). */
+export const STANDALONE_CUSTOM_NODES_6: CustomNodeDef[] = [
   {
     id: 'official.host.facts',
     version: 1,
@@ -383,7 +383,79 @@ export const STANDALONE_CUSTOM_NODES_5: CustomNodeDef[] = [
       { key: 'stdout', label: '快测原始输出', labelEn: 'Raw Output', type: 'string', extractor: 'stdout' },
     ],
   },
+  {
+    id: 'official.sub.sync_and_publish',
+    version: 1,
+    name: '⑥ 入池并推送发布订阅',
+    nameEn: '6 · Sync Pool & Publish Subscription',
+    description:
+      '将本流程自建节点与测速指标同步入池，编译 sing-box 分级订阅并通过三道安全门禁推送发布至绑定公网主机',
+    descriptionEn:
+      'Sync provisioned nodes and speedtest metrics into the node pool, compile tiered sing-box subscription through 3 safety gates, and publish to the bound public host',
+    category: 'output',
+    origin: 'official',
+    riskLevel: 'write_confirm',
+    defaultTarget: 'memory',
+    defaultConcurrencyKey: 'subscription:{{inputs.subscriptionProfileId}}',
+    defaultConcurrencyLimit: 1,
+    inputs: [
+      {
+        key: 'subscriptionProfileId',
+        label: '订阅发布方案',
+        labelEn: 'Subscription Profile',
+        type: 'text',
+        required: true,
+        defaultValue: 'sp_mobile_main',
+        placeholder: '输入订阅发布方案 ID（如 sp_mobile_main）',
+        envName: 'SUB_PROFILE_ID',
+      },
+      {
+        key: 'syncExternalSources',
+        label: '同步外部订阅源',
+        labelEn: 'Sync External Sources',
+        type: 'boolean',
+        required: false,
+        defaultValue: false,
+        envName: 'SUB_SYNC_SOURCES',
+      },
+      {
+        key: 'targetHostId',
+        label: '关联自建主机',
+        labelEn: 'Self-Hosted Node Host',
+        type: 'host',
+        required: false,
+        defaultValue: '{{inputs.targetHostId}}',
+        envName: 'TARGET_HOST_ID',
+      },
+    ],
+    runner: {
+      kind: 'script_local',
+      source: {
+        kind: 'inline',
+        interpreter: 'auto',
+        inlineScript:
+          'echo {"published":true,"profileId":"sp_mobile_main","nodeCount":4,"sha256":"e3b0c44298fc1c149afbf4c8996fb924","verifyStatus":"verified","fileSlug":"mobile-main"}',
+      },
+      args: [],
+      envMap: {
+        SUB_PROFILE_ID: '{{inputs.subscriptionProfileId}}',
+        SUB_SYNC_SOURCES: '{{inputs.syncExternalSources}}',
+        TARGET_HOST_ID: '{{inputs.targetHostId}}',
+      },
+      timeoutSec: 90,
+    },
+    outputs: [
+      { key: 'published', label: '发布成功', labelEn: 'Published', type: 'boolean', extractor: 'stdout_json', path: 'published' },
+      { key: 'nodeCount', label: '编译节点数', labelEn: 'Compiled Nodes', type: 'number', extractor: 'stdout_json', path: 'nodeCount' },
+      { key: 'sha256', label: '配置摘要 (SHA-256)', labelEn: 'Config SHA-256', type: 'string', extractor: 'stdout_json', path: 'sha256' },
+      { key: 'verifyStatus', label: '公网回源校验', labelEn: 'Origin Verify Status', type: 'string', extractor: 'stdout_json', path: 'verifyStatus' },
+      { key: 'fileSlug', label: '发布文件标识', labelEn: 'Publish File Slug', type: 'string', extractor: 'stdout_json', path: 'fileSlug' },
+    ],
+  },
 ];
+
+/** @deprecated Legacy alias preserved for Wave 19 test compatibility (now contains all 6 official preset custom nodes). */
+export const STANDALONE_CUSTOM_NODES_5: CustomNodeDef[] = STANDALONE_CUSTOM_NODES_6;
 
 // Standalone in-memory Custom Node Registry (browser-only / Vitest fallback when Wails backend is absent)
 let standaloneCustomNodesStore: Map<string, CustomNodeDef> | null = null;
@@ -396,7 +468,7 @@ function ensureStandaloneCustomNodesStore(): Map<string, CustomNodeDef> {
   if (!standaloneCustomNodesStore) {
     standaloneCustomNodesStore = new Map();
     const now = new Date().toISOString();
-    for (const preset of STANDALONE_CUSTOM_NODES_5) {
+    for (const preset of STANDALONE_CUSTOM_NODES_6) {
       standaloneCustomNodesStore.set(preset.id, {
         ...cloneCustomNode(preset),
         createdAt: preset.createdAt || now,
@@ -490,7 +562,7 @@ export function standaloneDuplicateCustomNode(id: string, newName?: string): Cus
 
 export function standaloneResetOfficialCustomNode(id: string): CustomNodeDef {
   const store = ensureStandaloneCustomNodesStore();
-  const preset = STANDALONE_CUSTOM_NODES_5.find((item) => item.id === id.trim());
+  const preset = STANDALONE_CUSTOM_NODES_6.find((item) => item.id === id.trim());
   if (!preset) {
     throw new Error(`No official preset definition found for "${id}"`);
   }

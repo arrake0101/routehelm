@@ -577,8 +577,8 @@ func TestWave19_Proof6_CustomNodesDiskCRUD_Reset_ImportExport_And_RemoteURLSHA25
 	reg := workflow.NewCustomNodeRegistry(nodesDir)
 
 	list := reg.List()
-	if len(list) != 5 {
-		t.Fatalf("expected 5 seeded official preset nodes, got %d", len(list))
+	if len(list) != 6 {
+		t.Fatalf("expected 6 seeded official preset nodes, got %d", len(list))
 	}
 	bannedZH := []string{"VPS", "HITL", "积木", "金丝雀", "硬熔断", "Schema", "物理网卡"}
 	for _, cn := range list {

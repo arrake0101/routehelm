@@ -35,13 +35,18 @@ type cronEntry struct {
 	lastMinute string
 }
 
+type SubscriptionSyncPort interface {
+	SyncAndPublishForWorkflow(ctx context.Context, profileID string, syncExternalSources bool) (map[string]any, error)
+}
+
 type Manager struct {
-	store      *store.Store
-	vault      *vault.Vault
-	cfg        *config.Manager
-	i18nEng    *i18n.Engine
-	sshMgr     *ssh.Manager
-	agentMgr   *agent.Manager
+	store       *store.Store
+	vault       *vault.Vault
+	cfg         *config.Manager
+	i18nEng     *i18n.Engine
+	sshMgr      *ssh.Manager
+	agentMgr    *agent.Manager
+	subPort     SubscriptionSyncPort
 	httpClient  *http.Client
 	reg         *blocks.Registry
 	customNodes *CustomNodeRegistry
@@ -166,6 +171,24 @@ func (m *Manager) CustomNodes() *CustomNodeRegistry {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.customNodes
+}
+
+func (m *Manager) SetSubscriptionPort(p SubscriptionSyncPort) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.subPort = p
+	m.mu.Unlock()
+}
+
+func (m *Manager) SubscriptionPort() SubscriptionSyncPort {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.subPort
 }
 
 func (m *Manager) ListCustomNodes() []CustomNodeDef {

@@ -17,6 +17,7 @@ import (
 	"routehelm/internal/i18n"
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
+	"routehelm/internal/subscription"
 	"routehelm/internal/updater"
 	"routehelm/internal/vault"
 	"routehelm/internal/workflow"
@@ -37,22 +38,24 @@ type Deps struct {
 	I18n   *i18n.Engine
 	Config *config.Manager
 	Logs   *LogBus
-	SSH      *ssh.Manager
-	Agent    *agent.Manager
-	Workflow *workflow.Manager
-	Updater  *updater.Manager
+	SSH          *ssh.Manager
+	Agent        *agent.Manager
+	Workflow     *workflow.Manager
+	Subscription *subscription.Manager
+	Updater      *updater.Manager
 
-	Shell       *ShellService
-	Settings    *SettingsService
-	VaultSvc    *VaultService
-	I18nSvc     *I18nService
-	LogSvc      *LogService
-	HostSvc     *HostService
-	SSHSvc      *SSHService
-	SFTPSvc     *SFTPService
-	AgentSvc    *AgentService
-	WorkflowSvc *WorkflowService
-	UpdaterSvc  *UpdaterService
+	Shell           *ShellService
+	Settings        *SettingsService
+	VaultSvc        *VaultService
+	I18nSvc         *I18nService
+	LogSvc          *LogService
+	HostSvc         *HostService
+	SSHSvc          *SSHService
+	SFTPSvc         *SFTPService
+	AgentSvc        *AgentService
+	WorkflowSvc     *WorkflowService
+	SubscriptionSvc *SubscriptionService
+	UpdaterSvc      *UpdaterService
 
 	mu                  sync.RWMutex
 	emitFns             []func(event string, data any)
@@ -166,6 +169,19 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 		_, _ = d.Workflow.ResumeFromHITLByApproval(ctx, workflowRunID, workflowNodeID, approvalID, approved, editedCommand, reason)
 	})
 
+	d.Subscription = subscription.NewManager(
+		paths.HomeDir,
+		st,
+		v,
+		d.SSH,
+		nil,
+		d.Emit,
+		func(cat, level, source, msg string, meta map[string]any) {
+			d.Logs.Publish(LogCategory(cat), level, source, msg, meta)
+		},
+	)
+	d.Workflow.SetSubscriptionPort(d.Subscription)
+
 	d.Shell = NewShellService(d)
 	d.Settings = NewSettingsService(d)
 	d.VaultSvc = NewVaultService(d)
@@ -177,6 +193,7 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	d.SFTPSvc = NewSFTPService(d)
 	d.AgentSvc = NewAgentService(d)
 	d.WorkflowSvc = NewWorkflowService(d)
+	d.SubscriptionSvc = NewSubscriptionService(d)
 
 	d.Updater = updater.NewManager(updater.ManagerConfig{
 		Paths:  paths,
@@ -506,6 +523,7 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 			{ID: "nav-hosts", Group: "navigation", Title: "主机与运维工作台", Subtitle: "切换至主机列表、SSH 终端与 SFTP 文件工作区", Action: "route:hosts"},
 			{ID: "act-add-host", Group: "action", Title: "添加主机", Subtitle: "添加新主机并在凭据保险箱中加密绑定 SSH 凭据", Action: "action:add-host"},
 			{ID: "nav-workflows", Group: "navigation", Title: "可视化流程中心", Subtitle: "打开内置流程模板与可视化编排画布", Action: "route:workflows"},
+			{ID: "nav-subscriptions", Group: "navigation", Title: "节点与订阅", Subtitle: "管理自建与外部节点池、分级路由与订阅发布", Action: "route:subscriptions"},
 			{ID: "act-workflow-generate", Group: "workflow", Title: "AI 生成流程草案", Subtitle: "打开 AI 助手面板并开始生成可视化流程", Action: "workflow:generate"},
 			{ID: "nav-settings-appearance", Group: "settings", Title: "设置：外观与主题", Subtitle: "主题风格、界面密度、圆角与对比度检查", Action: "settings:appearance"},
 			{ID: "nav-settings-agent", Group: "settings", Title: "设置：模型与 AI 助手", Subtitle: "模型服务商、权限开关与默认模型路由", Action: "settings:agent"},
@@ -523,6 +541,7 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 			{ID: "nav-hosts", Group: "navigation", Title: "Hosts Workbench", Subtitle: "Switch to hosts list, SSH terminal & SFTP workspace", Action: "route:hosts"},
 			{ID: "act-add-host", Group: "action", Title: "Add Host", Subtitle: "Add a new host and bind encrypted SSH credentials in Credential Vault", Action: "action:add-host"},
 			{ID: "nav-workflows", Group: "navigation", Title: "Workflow Center", Subtitle: "Open built-in templates & visual workflow canvas", Action: "route:workflows"},
+			{ID: "nav-subscriptions", Group: "navigation", Title: "Nodes & Subscriptions", Subtitle: "Manage proxy node pools, tiered routing & subscription publishing", Action: "route:subscriptions"},
 			{ID: "act-workflow-generate", Group: "workflow", Title: "Generate Workflow with AI", Subtitle: "Open AI Assistant drawer with workflow authoring context", Action: "workflow:generate"},
 			{ID: "nav-settings-appearance", Group: "settings", Title: "Settings: Appearance & Theme", Subtitle: "Theme presets, density, corner radius & contrast checks", Action: "settings:appearance"},
 			{ID: "nav-settings-agent", Group: "settings", Title: "Settings: Models & AI", Subtitle: "Model providers, permissions & default routing", Action: "settings:agent"},

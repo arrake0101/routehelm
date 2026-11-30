@@ -11,7 +11,7 @@ import {
   Input,
 } from '@/components/ui';
 import { ShellApi, type PaletteItem } from '@/lib/bridge';
-import { stripCjkInMono, translate } from '@/lib/i18n';
+import { resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
 
 export interface CommandPaletteProps {
   open: boolean;
@@ -24,9 +24,83 @@ const PALETTE_GROUP_KEYS: Record<string, string> = {
   navigation: 'core.shell.palette.group.navigation',
   action: 'core.shell.palette.group.action',
   workflow: 'core.shell.palette.group.workflow',
+  subscription: 'core.shell.palette.group.subscription',
   settings: 'core.shell.palette.group.settings',
   host: 'core.shell.palette.group.host',
 };
+
+function tPalette(locale: string, key: string, fallbackZh: string, fallbackEn: string): string {
+  const out = translate(locale, key);
+  if (out !== key) return out;
+  return resolveEffectiveLocale(locale).toLowerCase().startsWith('zh') ? fallbackZh : fallbackEn;
+}
+
+function mergeSubscriptionsNavItem(
+  items: PaletteItem[],
+  query: string,
+  locale: string,
+): PaletteItem[] {
+  if (items.some((item) => item.action === 'route:subscriptions')) {
+    return items;
+  }
+  const title = tPalette(
+    locale,
+    'core.shell.palette.subscriptionsTitle',
+    '节点与订阅工作台',
+    'Nodes & Subscriptions',
+  );
+  const subtitle = tPalette(
+    locale,
+    'core.shell.palette.subscriptionsSubtitle',
+    '多源节点池、分级分流规则与 sing-box 订阅发布',
+    'Manage proxy node pool, tiered routing & sing-box subscription publishing',
+  );
+  const trimmed = query.trim().toLowerCase();
+  if (trimmed) {
+    const keywords = [
+      title,
+      subtitle,
+      'subscriptions',
+      'subscription',
+      'nodes',
+      'proxy',
+      'routing',
+      'publish',
+      'sing-box',
+      'route:subscriptions',
+      '节点与订阅',
+      '节点池',
+      '订阅',
+      '分流',
+      '发布',
+    ]
+      .join(' ')
+      .toLowerCase();
+    if (!keywords.includes(trimmed)) {
+      return items;
+    }
+  }
+  const subItem: PaletteItem = {
+    id: 'nav-subscriptions',
+    group: 'navigation',
+    title,
+    subtitle,
+    action: 'route:subscriptions',
+  };
+  const wfIdx = items.findIndex((item) => item.action === 'route:workflows');
+  if (wfIdx >= 0) {
+    const next = [...items];
+    next.splice(wfIdx + 1, 0, subItem);
+    return next;
+  }
+  const hostIdx = items.findIndex((item) => item.action === 'route:hosts');
+  if (hostIdx >= 0) {
+    const next = [...items];
+    next.splice(hostIdx + 1, 0, subItem);
+    return next;
+  }
+  return [subItem, ...items];
+}
 
 export function CommandPalette({
   open,
@@ -42,7 +116,11 @@ export function CommandPalette({
   const t = (k: string) => translate(locale, k);
 
   const groupLabel = (group: string) => {
-    const key = PALETTE_GROUP_KEYS[group.toLowerCase()];
+    const lowered = group.toLowerCase();
+    if (lowered === 'subscription') {
+      return tPalette(locale, 'core.shell.palette.group.subscription', '订阅', 'Subscription');
+    }
+    const key = PALETTE_GROUP_KEYS[lowered];
     return key ? t(key) : group;
   };
 
@@ -62,20 +140,20 @@ export function CommandPalette({
     void ShellApi.searchCommandPalette(query)
       .then((res) => {
         if (!cancelled) {
-          setItems(res);
+          setItems(mergeSubscriptionsNavItem(res, query, locale));
           setActiveIndex(0);
         }
       })
       .catch(() => {
         if (!cancelled) {
-          setItems([]);
+          setItems(mergeSubscriptionsNavItem([], query, locale));
           setActiveIndex(0);
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [open, query]);
+  }, [open, query, locale]);
 
   useEffect(() => {
     const el = itemRefs.current[activeIndex];
@@ -170,6 +248,7 @@ export function CommandPalette({
                     <button
                       type="button"
                       aria-label={item.title}
+                      data-testid={`palette-item-${item.id}`}
                       data-active={isActive ? 'true' : undefined}
                       onMouseEnter={() => setActiveIndex(idx)}
                       onKeyDown={(e) => {

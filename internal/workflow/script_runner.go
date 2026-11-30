@@ -490,6 +490,50 @@ func (m *Manager) executeCustomNode(
 	prep customNodePrepared,
 	editedCmd string,
 ) (blocks.StepOutput, error) {
+	// Native Go integration for the 6th official preset node (official.sub.sync_and_publish)
+	// when running its built-in inline source; if the user swaps source to local_file/local_bundle/remote_url,
+	// it transparently runs their custom script instead.
+	if prep.Def.ID == "official.sub.sync_and_publish" && m.SubscriptionPort() != nil &&
+		(prep.Def.Runner.Source == nil || strings.TrimSpace(prep.Def.Runner.Source.Kind) == "inline") {
+		profileID := strings.TrimSpace(stringifyAnyValue(prep.InputValues["subscriptionProfileId"]))
+		syncExt := false
+		switch sv := prep.InputValues["syncExternalSources"].(type) {
+		case bool:
+			syncExt = sv
+		case string:
+			syncExt = strings.EqualFold(strings.TrimSpace(sv), "true") || strings.TrimSpace(sv) == "1"
+		}
+		m.emitStepLog(st.RunID, n.ID, "system", fmt.Sprintf("[subscription] syncing & publishing profile %q (syncExternalSources=%v)\n", profileID, syncExt), nil)
+		outMap, perr := m.SubscriptionPort().SyncAndPublishForWorkflow(ctx, profileID, syncExt)
+		if perr != nil {
+			errMsg := m.scrubStr(perr.Error())
+			m.emitStepLog(st.RunID, n.ID, "stderr", "[subscription] failed: "+errMsg+"\n", nil)
+			return blocks.StepOutput{
+				Status:     "error",
+				OutPort:    "error",
+				Error:      errMsg,
+				Logs:       "official.sub.sync_and_publish failed: " + errMsg,
+				ZeroTokens: true,
+			}, nil
+		}
+		if outMap == nil {
+			outMap = map[string]any{}
+		}
+		outMap["customNodeId"] = prep.Def.ID
+		outMap["exitCode"] = 0
+		outBytes, _ := json.Marshal(outMap)
+		stdout := m.scrubStr(string(outBytes)) + "\n"
+		outMap["stdout"] = stdout
+		m.emitStepLog(st.RunID, n.ID, "stdout", stdout, nil)
+		return blocks.StepOutput{
+			Status:     "pass",
+			OutPort:    "out",
+			Output:     m.scrubAnyMap(outMap),
+			Logs:       "official.sub.sync_and_publish completed: " + strings.TrimSpace(stdout),
+			ZeroTokens: true,
+		}, nil
+	}
+
 	runner := prep.Def.Runner
 	switch runner.Kind {
 	case "script_remote":

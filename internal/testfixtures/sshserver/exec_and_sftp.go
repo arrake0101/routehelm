@@ -120,16 +120,77 @@ func (s *Server) handleExec(rt *profileRuntime, cmd string, ch gossh.Channel, ca
 		return 0
 	}
 
-	// 0c. Wave 19 remote cleanup `rm -rf '/tmp/rh-...'`
-	if strings.HasPrefix(trimmed, "rm -rf ") && strings.Contains(trimmed, "/tmp/rh-") {
-		rt.recordAudit("exec:cleanup", trimmed, false)
+	// 0c. Wave 19 remote cleanup `rm -rf '/tmp/rh-...'` & Wave 20 remote subscription revoke/rotate `rm -rf '/srv/...'`
+	if strings.HasPrefix(trimmed, "rm -rf ") && (strings.Contains(trimmed, "/tmp/rh-") || strings.Contains(trimmed, "/srv/") || strings.Contains(trimmed, "/var/www/") || strings.Contains(trimmed, "/opt/")) {
+		rt.recordAudit("exec:cleanup", trimmed, true)
 		for _, sub := range reSingleQuot.FindAllStringSubmatch(trimmed, -1) {
-			if len(sub) == 2 && strings.HasPrefix(sub[1], "/tmp/rh-") {
+			if len(sub) == 2 && (strings.HasPrefix(sub[1], "/tmp/rh-") || strings.HasPrefix(sub[1], "/srv/") || strings.HasPrefix(sub[1], "/var/www/") || strings.HasPrefix(sub[1], "/opt/")) {
 				if disk, _, err := resolveJailedPath(rt.fsRoot, sub[1]); err == nil {
 					_ = os.RemoveAll(disk)
 				}
 			}
 		}
+		return 0
+	}
+
+	// 0d. Wave 20 remote publish directory preparation (`mkdir -p '<dir>' && chmod 755 ...`)
+	if strings.HasPrefix(trimmed, "mkdir -p ") && strings.Contains(trimmed, "chmod 755") {
+		rt.recordAudit("exec:publish_mkdir", trimmed, true)
+		quoted := reSingleQuot.FindAllStringSubmatch(trimmed, -1)
+		if len(quoted) > 0 {
+			if disk, _, err := resolveJailedPath(rt.fsRoot, quoted[0][1]); err == nil {
+				if merr := os.MkdirAll(disk, 0o755); merr != nil {
+					_, _ = fmt.Fprintf(ch.Stderr(), "mkdir failed: %v\n", merr)
+					return 1
+				}
+			}
+		}
+		return 0
+	}
+
+	// 0e. Wave 20 atomic subscription swap (`chmod 0644 '<tmp>' && ([ -f '<final>' ] && cp -f '<final>' '<bak>' || true) && mv -f '<tmp>' '<final>'`)
+	if strings.HasPrefix(trimmed, "chmod 0644 ") && strings.Contains(trimmed, "mv -f ") {
+		rt.recordAudit("exec:publish_swap", trimmed, true)
+		quoted := reSingleQuot.FindAllStringSubmatch(trimmed, -1)
+		if len(quoted) >= 6 {
+			tmpRemote := quoted[0][1]
+			finalRemote := quoted[1][1]
+			bakRemote := quoted[3][1]
+			tmpDisk, _, err1 := resolveJailedPath(rt.fsRoot, tmpRemote)
+			finalDisk, _, err2 := resolveJailedPath(rt.fsRoot, finalRemote)
+			bakDisk, _, err3 := resolveJailedPath(rt.fsRoot, bakRemote)
+			if err1 != nil || err2 != nil || err3 != nil {
+				_, _ = io.WriteString(ch.Stderr(), "invalid publish swap path\n")
+				return 1
+			}
+			if prevBytes, rerr := os.ReadFile(finalDisk); rerr == nil {
+				_ = os.WriteFile(bakDisk, prevBytes, 0o644)
+			}
+			if rerr := os.Rename(tmpDisk, finalDisk); rerr != nil {
+				_ = os.Remove(finalDisk)
+				if rerr2 := os.Rename(tmpDisk, finalDisk); rerr2 != nil {
+					_, _ = fmt.Fprintf(ch.Stderr(), "mv failed: %v\n", rerr2)
+					return 1
+				}
+			}
+			return 0
+		}
+		_, _ = io.WriteString(ch.Stderr(), "malformed publish swap command\n")
+		return 1
+	}
+
+	// 0f. Wave 20 Caddy/Nginx publish host probe & reload
+	if strings.Contains(trimmed, "CADDY=$C NGINX=$N") {
+		rt.recordAudit("exec:publish_probe", trimmed, false)
+		if strings.Contains(strings.ToLower(rt.profile.HostID), "bare") {
+			_, _ = io.WriteString(ch, "CADDY=0 NGINX=0\n")
+		} else {
+			_, _ = io.WriteString(ch, "CADDY=1 NGINX=0\n")
+		}
+		return 0
+	}
+	if strings.Contains(trimmed, "systemctl reload caddy") || strings.Contains(trimmed, "rc-service caddy") {
+		rt.recordAudit("exec:caddy_reload", trimmed, true)
 		return 0
 	}
 

@@ -209,6 +209,8 @@ func (s *Server) RegisterProfile(p Profile) (AssignedProfile, error) {
 func seedProfileFS(fsRoot string, p Profile) error {
 	dirs := []string{
 		filepath.Join(fsRoot, "etc", "sing-box"),
+		filepath.Join(fsRoot, "etc", "caddy"),
+		filepath.Join(fsRoot, "srv", "routehelm-sub", "s"),
 		filepath.Join(fsRoot, "readonly"),
 		filepath.Join(fsRoot, "root"),
 		filepath.Join(fsRoot, "home", "ubuntu"),

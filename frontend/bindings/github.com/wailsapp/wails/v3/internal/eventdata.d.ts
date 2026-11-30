@@ -26,6 +26,8 @@ declare module "@wailsio/runtime" {
             "shell:updated": any;
             "ssh:data": any;
             "ssh:state": any;
+            "subscription:published": any;
+            "subscription:updated": any;
             "updater:event": any;
             "vault:updated": any;
             "vps:updated": any;

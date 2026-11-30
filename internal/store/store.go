@@ -714,6 +714,107 @@ ALTER TABLE hosts ADD COLUMN ssh_bind_nic TEXT NOT NULL DEFAULT '';
 ALTER TABLE hosts ADD COLUMN console_url TEXT NOT NULL DEFAULT '';
 ALTER TABLE hosts ADD COLUMN console_note TEXT NOT NULL DEFAULT '';`,
 	},
+	{
+		version: 10,
+		sql: `
+CREATE TABLE IF NOT EXISTS subscription_sources (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	url_secret_ref TEXT NOT NULL DEFAULT '',
+	user_agent TEXT NOT NULL DEFAULT 'sing-box/1.14.3',
+	sync_cron TEXT NOT NULL DEFAULT '',
+	filter_include_regex TEXT NOT NULL DEFAULT '',
+	filter_exclude_regex TEXT NOT NULL DEFAULT '',
+	name_prefix TEXT NOT NULL DEFAULT '',
+	default_tier TEXT NOT NULL DEFAULT 'proxy' CHECK (default_tier IN ('proxy', 'download')),
+	upload_bytes INTEGER NOT NULL DEFAULT 0,
+	download_bytes INTEGER NOT NULL DEFAULT 0,
+	total_bytes INTEGER NOT NULL DEFAULT 0,
+	expire_at TEXT NOT NULL DEFAULT '',
+	last_synced_at TEXT NOT NULL DEFAULT '',
+	last_error TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS proxy_nodes (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	source_type TEXT NOT NULL DEFAULT 'manual',
+	host_id TEXT NOT NULL DEFAULT '',
+	subscription_id TEXT NOT NULL DEFAULT '',
+	stable_fingerprint TEXT NOT NULL DEFAULT '',
+	protocol TEXT NOT NULL,
+	server TEXT NOT NULL,
+	port INTEGER NOT NULL,
+	config_json TEXT NOT NULL DEFAULT '{}',
+	secret_ref TEXT NOT NULL DEFAULT '',
+	detour_node_id TEXT NOT NULL DEFAULT '',
+	tier TEXT NOT NULL DEFAULT 'proxy',
+	tier_locked INTEGER NOT NULL DEFAULT 0,
+	is_primary INTEGER NOT NULL DEFAULT 0,
+	region TEXT NOT NULL DEFAULT '',
+	tags_json TEXT NOT NULL DEFAULT '[]',
+	ip_quality_summary TEXT NOT NULL DEFAULT '',
+	rtt_ms INTEGER NOT NULL DEFAULT 0,
+	throughput_mbps REAL NOT NULL DEFAULT 0,
+	status TEXT NOT NULL DEFAULT 'active',
+	last_tested_at TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_proxy_nodes_sub_fp ON proxy_nodes(subscription_id, stable_fingerprint);
+CREATE INDEX IF NOT EXISTS idx_proxy_nodes_host_proto ON proxy_nodes(host_id, protocol);
+CREATE INDEX IF NOT EXISTS idx_proxy_nodes_tier_status ON proxy_nodes(tier, status);
+
+CREATE TABLE IF NOT EXISTS routing_profiles (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	is_builtin INTEGER NOT NULL DEFAULT 0,
+	description TEXT NOT NULL DEFAULT '',
+	l0_baseline_json TEXT NOT NULL DEFAULT '{}',
+	l1_custom_rules_json TEXT NOT NULL DEFAULT '[]',
+	l2_rule_sets_json TEXT NOT NULL DEFAULT '[]',
+	final_slot TEXT NOT NULL DEFAULT 'proxy',
+	custom_template_path TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS subscription_profiles (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	target_format TEXT NOT NULL DEFAULT 'singbox_mobile',
+	routing_profile_id TEXT NOT NULL DEFAULT 'rp_official_tiered',
+	node_filter_json TEXT NOT NULL DEFAULT '{}',
+	strict_guard INTEGER NOT NULL DEFAULT 1,
+	publish_mode TEXT NOT NULL DEFAULT 'sftp_static',
+	publish_host_id TEXT NOT NULL DEFAULT '',
+	public_base_url TEXT NOT NULL DEFAULT '',
+	remote_dir TEXT NOT NULL DEFAULT '/srv/routehelm-sub',
+	file_slug TEXT NOT NULL DEFAULT 'mobile',
+	token_secret_ref TEXT NOT NULL DEFAULT '',
+	last_published_at TEXT NOT NULL DEFAULT '',
+	last_sha256 TEXT NOT NULL DEFAULT '',
+	last_error TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS subscription_publish_logs (
+	id TEXT PRIMARY KEY,
+	profile_id TEXT NOT NULL REFERENCES subscription_profiles(id) ON DELETE CASCADE,
+	action TEXT NOT NULL,
+	status TEXT NOT NULL,
+	node_count INTEGER NOT NULL DEFAULT 0,
+	sha256 TEXT NOT NULL DEFAULT '',
+	verify_status TEXT NOT NULL DEFAULT '',
+	verify_message TEXT NOT NULL DEFAULT '',
+	error_text TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sub_publish_logs_profile ON subscription_publish_logs(profile_id, created_at DESC);`,
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -751,7 +852,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 			return err
 		}
 	}
-	return nil
+	return seedBuiltinRoutingProfileDB(ctx, s.db)
 }
 
 func (s *Store) SetKV(ctx context.Context, key, value string) error {

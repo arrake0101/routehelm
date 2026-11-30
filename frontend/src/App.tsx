@@ -5,6 +5,7 @@ import { Alert, Button, TooltipProvider } from '@/components/ui';
 import {
   AgentApi,
   detectRuntimeMode,
+  HostsApi,
   I18nApi,
   LogsApi,
   SettingsApi,
@@ -39,6 +40,7 @@ import { AntiKillGuardModal } from '@/features/shell/AntiKillGuardModal';
 import { LiveLogBar } from '@/features/shell/LiveLogBar';
 import { NavRail, type ActiveRoute } from '@/features/shell/NavRail';
 import { Titlebar } from '@/features/shell/Titlebar';
+import { SubscriptionWorkbench } from '@/features/subscription/SubscriptionWorkbench';
 import {
   WorkflowWorkspace,
   type WorkflowAskAgentPayload,
@@ -128,6 +130,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const [hostTab, setHostTab] = useState<HostTabId>('overview');
   const [addHostTick, setAddHostTick] = useState(0);
   const [hostsRefreshTick, setHostsRefreshTick] = useState(0);
+  const [subscriptionHosts, setSubscriptionHosts] = useState<HostRecord[]>([]);
   const [activeSessions, setActiveSessions] = useState<ActiveSessionInfo[]>([]);
   const [railExpanded, setRailExpanded] = useState(false);
   const railExpandedRef = useRef(false);
@@ -253,6 +256,19 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     settingsQueueRef.current = settled;
     return settled;
   }, []);
+
+  useEffect(() => {
+    if (activeRoute !== 'subscriptions') return;
+    let active = true;
+    void HostsApi.list()
+      .then((list) => {
+        if (active) setSubscriptionHosts(list);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [activeRoute, hostsRefreshTick]);
 
   useEffect(() => {
     const wanted = settings.ui.locale;
@@ -479,6 +495,8 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
             setWorkflowSeed({ nonce: Date.now(), workflowId: nav.workflowId, subView: 'canvas' });
           }
           setActiveRoute('workflows');
+        } else if (nav.route === 'subscriptions') {
+          setActiveRoute('subscriptions');
         } else if (nav.route === 'settings') {
           setActiveRoute('settings');
           if (
@@ -926,6 +944,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       }
       setActiveRoute('hosts');
     } else if (action === 'route:workflows') setActiveRoute('workflows');
+    else if (action === 'route:subscriptions') setActiveRoute('subscriptions');
     else if (action.startsWith('workflow:template:')) {
       const templateId = action.slice('workflow:template:'.length);
       setWorkflowSeed({ nonce: Date.now(), templateId, subView: 'canvas' });
@@ -967,7 +986,9 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.hosts')}`
       : activeRoute === 'workflows'
         ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.workflows')}`
-        : `RouteHelm / ${translate(effectiveLocale, 'core.settings.title')} / ${translate(effectiveLocale, `core.settings.tab.${settingsTab}`)}`;
+        : activeRoute === 'subscriptions'
+          ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.subscriptions')}`
+          : `RouteHelm / ${translate(effectiveLocale, 'core.settings.title')} / ${translate(effectiveLocale, `core.settings.tab.${settingsTab}`)}`;
 
   return (
     <TooltipProvider>
@@ -1118,6 +1139,13 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                   onClearDraftPreview={handleClearDraftPreview}
                   onAskAgent={handleWorkflowAskAgent}
                   onCronSessionsChanged={handleCronSessionsChanged}
+                />
+              )}
+              {activeRoute === 'subscriptions' && (
+                <SubscriptionWorkbench
+                  locale={effectiveLocale}
+                  hosts={subscriptionHosts}
+                  onJumpToHost={handleJumpToHost}
                 />
               )}
               {activeRoute === 'settings' && (

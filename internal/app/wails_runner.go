@@ -38,6 +38,8 @@ func init() {
 	application.RegisterEvent[any]("workflow:run_updated")
 	application.RegisterEvent[any]("workflow:draft_preview")
 	application.RegisterEvent[any]("workflow:notification")
+	application.RegisterEvent[any]("subscription:updated")
+	application.RegisterEvent[any]("subscription:published")
 	application.RegisterEvent[any]("updater:event")
 	application.RegisterEvent[any]("shell:quit_blocked")
 }
@@ -57,6 +59,7 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 			application.NewService(deps.SFTPSvc),
 			application.NewService(deps.AgentSvc),
 			application.NewService(deps.WorkflowSvc),
+			application.NewService(deps.SubscriptionSvc),
 			application.NewService(deps.UpdaterSvc),
 		},
 		Assets: application.AssetOptions{
