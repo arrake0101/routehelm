@@ -1,4 +1,6 @@
 import {
+  ChevronDownIcon,
+  ChevronUpIcon,
   CpuIcon,
   KeyRoundIcon,
   Loader2,
@@ -54,6 +56,7 @@ export interface AgentSettingsTabProps {
 }
 
 const ROUTE_NONE = '__none__';
+const CATALOG_COLLAPSED_LIMIT = 8;
 
 const PROVIDER_KINDS: ProviderConfig['kind'][] = [
   'opencode-go',
@@ -96,6 +99,7 @@ export function AgentSettingsTab({
   const [savingProvider, setSavingProvider] = useState(false);
   const [savingRouting, setSavingRouting] = useState(false);
   const [catalogSearch, setCatalogSearch] = useState('');
+  const [catalogExpanded, setCatalogExpanded] = useState(false);
 
   // Provider editor state
   const [showAddProvider, setShowAddProvider] = useState(false);
@@ -717,59 +721,125 @@ export function AgentSettingsTab({
             </div>
           </div>
 
-          {/* Searchable models.dev Catalog Preview */}
-          {catalog && (
-            <div className="flex flex-col gap-2 border-t border-[var(--rh-border-subtle)] pt-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11.5px] font-medium text-[var(--rh-text-secondary)]">
-                  {t('core.agent.settings.catalogSummary', {
-                    source: catalog.source,
-                    providers: catalog.providerCount,
-                    models: catalog.modelCount,
-                  })}
-                </span>
-                <Input
-                  aria-label={t('core.agent.settings.filterCatalog')}
-                  data-testid="agent-modelsdev-filter-input"
-                  placeholder="opencode-go, deepseek..."
-                  value={catalogSearch}
-                  onChange={(e) => setCatalogSearch(e.target.value)}
-                  className="h-7 w-full max-w-[240px] text-[11.5px]"
-                />
-              </div>
-              <div className="flex flex-wrap gap-1.5" data-testid="agent-modelsdev-provider-chips">
-                {filteredCatalogProviders.map((cp) => (
-                  <button
-                    key={cp.id}
-                    type="button"
-                    aria-label={`${t('core.agent.settings.useCatalogProvider')} ${cp.id}`}
-                    data-testid={`agent-catalog-provider-${cp.id}`}
-                    className="flex items-center gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2 py-1 text-[11px] hover:border-[var(--rh-primary-border)]"
-                    onClick={() => {
-                      setEditingProviderId(null);
-                      setProvId(cp.id);
-                      setProvKind(
-                        cp.id === 'opencode-go' || cp.id === 'ollama-cloud'
-                          ? cp.id
-                          : cp.id === 'anthropic'
-                            ? 'anthropic-compat'
-                            : 'openai-compat',
-                      );
-                      setProvEndpoint(cp.api || 'https://api.openai.com/v1');
-                      setProvModels(cp.models.map((m) => m.id).join(', '));
-                      setProvApiKey('');
-                      setShowAddProvider(true);
-                    }}
+          {/* Searchable, Collapsible models.dev Catalog Preview */}
+          {catalog && (() => {
+            const hasCatalogSearch = catalogSearch.trim().length > 0;
+            const totalFiltered = filteredCatalogProviders.length;
+            const canToggleCatalog = !hasCatalogSearch && totalFiltered > CATALOG_COLLAPSED_LIMIT;
+            const visibleCatalogProviders =
+              hasCatalogSearch || catalogExpanded
+                ? filteredCatalogProviders
+                : filteredCatalogProviders.slice(0, CATALOG_COLLAPSED_LIMIT);
+            const hiddenCatalogCount = Math.max(0, totalFiltered - CATALOG_COLLAPSED_LIMIT);
+            const useBoundedScrollBox =
+              (catalogExpanded && totalFiltered > CATALOG_COLLAPSED_LIMIT) ||
+              (hasCatalogSearch && totalFiltered > 0);
+            const catalogSourceKey = `core.agent.settings.catalogSource.${(catalog.source || '').trim().toLowerCase()}`;
+            const catalogSourceResolved = t(catalogSourceKey);
+            const catalogSourceText =
+              catalogSourceResolved === catalogSourceKey ? catalog.source : catalogSourceResolved;
+
+            return (
+              <div className="flex flex-col gap-2 border-t border-[var(--rh-border-subtle)] pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span
+                    className="text-[11.5px] font-medium text-[var(--rh-text-secondary)]"
+                    data-testid="agent-modelsdev-summary"
                   >
-                    <span className="mono font-medium text-[var(--rh-text-primary)]">{stripCjkInMono(cp.id)}</span>
-                    <Badge variant="neutral" className="mono text-[10px]">
-                      {cp.models.length}
-                    </Badge>
-                  </button>
-                ))}
+                    {t('core.agent.settings.catalogSummary', {
+                      source: catalogSourceText,
+                      providers: catalog.providerCount,
+                      models: catalog.modelCount,
+                    })}
+                  </span>
+                  <Input
+                    aria-label={t('core.agent.settings.filterCatalog')}
+                    data-testid="agent-modelsdev-filter-input"
+                    placeholder="opencode-go, deepseek..."
+                    value={catalogSearch}
+                    onChange={(e) => setCatalogSearch(e.target.value)}
+                    className="h-7 w-full max-w-[240px] text-[11.5px]"
+                  />
+                </div>
+
+                {visibleCatalogProviders.length === 0 ? (
+                  <div
+                    className="rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/40 px-3 py-3 text-center text-[11.5px] text-[var(--rh-text-muted)]"
+                    data-testid="agent-modelsdev-empty"
+                  >
+                    {t('core.agent.settings.catalogNoMatches')}
+                  </div>
+                ) : (
+                  <div
+                    className={
+                      useBoundedScrollBox
+                        ? 'flex max-h-[220px] flex-wrap content-start gap-1.5 overflow-y-auto rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/45 p-2'
+                        : 'flex flex-wrap gap-1.5'
+                    }
+                    data-testid="agent-modelsdev-provider-chips"
+                    data-expanded={catalogExpanded ? 'true' : 'false'}
+                  >
+                    {visibleCatalogProviders.map((cp) => (
+                      <button
+                        key={cp.id}
+                        type="button"
+                        aria-label={`${t('core.agent.settings.useCatalogProvider')} ${cp.id}`}
+                        data-testid={`agent-catalog-provider-${cp.id}`}
+                        className="flex cursor-pointer items-center gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2 py-1 text-[11px] transition-colors hover:border-[var(--rh-primary-border)] hover:bg-[var(--rh-bg-elevated)]"
+                        onClick={() => {
+                          setEditingProviderId(null);
+                          setProvId(cp.id);
+                          setProvKind(
+                            cp.id === 'opencode-go' || cp.id === 'ollama-cloud'
+                              ? cp.id
+                              : cp.id === 'anthropic'
+                                ? 'anthropic-compat'
+                                : 'openai-compat',
+                          );
+                          setProvEndpoint(cp.api || 'https://api.openai.com/v1');
+                          setProvModels(cp.models.map((m) => m.id).join(', '));
+                          setProvApiKey('');
+                          setShowAddProvider(true);
+                        }}
+                      >
+                        <span className="mono font-medium text-[var(--rh-text-primary)]">{stripCjkInMono(cp.id)}</span>
+                        <Badge variant="neutral" className="mono text-[10px]">
+                          {cp.models.length}
+                        </Badge>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {canToggleCatalog && (
+                  <div className="flex items-center justify-start">
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      aria-expanded={catalogExpanded}
+                      data-testid="agent-modelsdev-toggle-btn"
+                      onClick={() => setCatalogExpanded((v) => !v)}
+                      className="h-6 gap-1 px-2 text-[11px] text-[var(--rh-text-secondary)] hover:text-[var(--rh-text-primary)]"
+                    >
+                      {catalogExpanded ? (
+                        <>
+                          <ChevronUpIcon className="h-3.5 w-3.5 shrink-0" />
+                          <span>{t('core.agent.settings.catalogCollapse')}</span>
+                        </>
+                      ) : (
+                        <>
+                          <ChevronDownIcon className="h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            {t('core.agent.settings.catalogShowMore', { count: hiddenCatalogCount })}
+                          </span>
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                )}
               </div>
-            </div>
-          )}
+            );
+          })()}
         </CardContent>
       </Card>
 

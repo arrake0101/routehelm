@@ -1,11 +1,14 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentSettingsTab } from '@/features/settings/AgentSettingsTab';
 import { AgentApi, VaultApi } from '@/lib/bridge';
 import { hasCjk } from '@/lib/i18n';
 import { defaultSettings } from '@/lib/settings-schema';
 
 describe('Wave 3 S_SETTINGS_AGENT (Magpie, models.dev, Providers w/ Vault & 11 Capabilities)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
   it('probes Magpie, syncs 7 models.dev providers, binds API key via Vault handle, and proposes high-risk patches', async () => {
     const onPropose = vi.fn();
     const vaultSpy = vi.spyOn(VaultApi, 'create');
@@ -112,6 +115,92 @@ describe('Wave 3 S_SETTINGS_AGENT (Magpie, models.dev, Providers w/ Vault & 11 C
     });
     expect(screen.getByTestId('agent-magpie-source-badge').textContent).toBe('Discovered via local config');
     expect(screen.getByTestId('agent-magpie-version-badge').textContent).toBe('v0.1.5106');
+    for (const el of container.querySelectorAll('.mono')) {
+      expect(hasCjk(el.textContent || '')).toBe(false);
+    }
+  });
+
+  it('collapses large models.dev catalog to top 8 by default, expands into bounded scroll box, and searches across all 35 providers (#212)', async () => {
+    const manyProviders = Array.from({ length: 35 }, (_, idx) => ({
+      id: `provider-${String(idx + 1).padStart(2, '0')}`,
+      name: `Provider ${idx + 1}`,
+      api: `https://api.provider-${idx + 1}.example/v1`,
+      models: [
+        {
+          id: `model-${idx + 1}-pro`,
+          providerId: `provider-${String(idx + 1).padStart(2, '0')}`,
+          name: `Model ${idx + 1} Pro`,
+          contextLen: 128000,
+          outputLen: 8192,
+          toolCall: true,
+          reasoning: false,
+          inputCost: 1,
+          outputCost: 2,
+        },
+      ],
+    }));
+
+    vi.spyOn(AgentApi, 'listCatalogProviders').mockResolvedValue({
+      source: 'cache',
+      syncedAt: '2026-11-30T10:00:00Z',
+      providerCount: 35,
+      modelCount: 35,
+      providers: manyProviders,
+    });
+
+    const { container } = render(
+      <AgentSettingsTab
+        settings={defaultSettings()}
+        locale="zh-CN"
+        onProposeHighRiskPatch={vi.fn()}
+      />,
+    );
+
+    // 1. Default collapsed view renders only top 8 providers + localized cache source + toggle button
+    const summary = await screen.findByTestId('agent-modelsdev-summary');
+    expect(summary.textContent).toContain('本地缓存');
+    expect(summary.textContent).not.toContain('cache');
+
+    const chipsBox = screen.getByTestId('agent-modelsdev-provider-chips');
+    expect(chipsBox.querySelectorAll('button')).toHaveLength(8);
+    expect(screen.getByTestId('agent-catalog-provider-provider-01')).toBeInTheDocument();
+    expect(screen.queryByTestId('agent-catalog-provider-provider-30')).not.toBeInTheDocument();
+
+    const toggleBtn = screen.getByTestId('agent-modelsdev-toggle-btn');
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(toggleBtn.textContent).toContain('27');
+
+    // 2. Searching while collapsed searches across ALL 35 providers immediately
+    const filterInput = screen.getByTestId('agent-modelsdev-filter-input');
+    fireEvent.change(filterInput, { target: { value: 'provider-30' } });
+    expect(await screen.findByTestId('agent-catalog-provider-provider-30')).toBeInTheDocument();
+    expect(screen.queryByTestId('agent-modelsdev-toggle-btn')).not.toBeInTheDocument();
+
+    // Unmatched search shows localized empty state
+    fireEvent.change(filterInput, { target: { value: 'no-such-provider-xyz' } });
+    expect(await screen.findByTestId('agent-modelsdev-empty')).toBeInTheDocument();
+
+    // Clearing search restores compact collapsed 8-chip preview
+    fireEvent.change(filterInput, { target: { value: '' } });
+    expect(screen.getByTestId('agent-modelsdev-provider-chips').querySelectorAll('button')).toHaveLength(8);
+    expect(screen.getByTestId('agent-modelsdev-toggle-btn')).toHaveAttribute('aria-expanded', 'false');
+
+    // 3. Expanding shows all 35 chips inside bounded scrollable container + toggles to Collapse
+    fireEvent.click(screen.getByTestId('agent-modelsdev-toggle-btn'));
+    const expandedBox = screen.getByTestId('agent-modelsdev-provider-chips');
+    expect(expandedBox.querySelectorAll('button')).toHaveLength(35);
+    expect(expandedBox).toHaveAttribute('data-expanded', 'true');
+    expect(expandedBox.className).toContain('max-h-[220px]');
+    expect(expandedBox.className).toContain('overflow-y-auto');
+    expect(screen.getByTestId('agent-catalog-provider-provider-35')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-modelsdev-toggle-btn')).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('agent-modelsdev-toggle-btn').textContent).toContain('收起列表');
+
+    // Collapsing returns cleanly to 8 chips
+    fireEvent.click(screen.getByTestId('agent-modelsdev-toggle-btn'));
+    expect(screen.getByTestId('agent-modelsdev-provider-chips').querySelectorAll('button')).toHaveLength(8);
+
+    // Zero CJK in .mono elements
     for (const el of container.querySelectorAll('.mono')) {
       expect(hasCjk(el.textContent || '')).toBe(false);
     }
