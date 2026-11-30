@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"sync/atomic"
+	"unicode/utf8"
 
 	"routehelm/internal/netsec"
 	"routehelm/internal/vault"
@@ -38,7 +39,8 @@ var (
 	reWinDrivePath  = regexp.MustCompile(`(?i)(?:^|[\s"'=])[a-z]:[\\/]`)
 	reUNCPath       = regexp.MustCompile(`\\\\[a-zA-Z0-9_.-]+\\`)
 	reUnixHomePath  = regexp.MustCompile(`(?i)(?:^|[\s"'=])/(?:Users|home)/[^\s/]+`)
-	reConnectorID   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	reConnectorID        = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	reConnectorSkillSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,48}$`)
 )
 
 func ParseAndValidateJSON(raw []byte) (Settings, error) {
@@ -242,6 +244,62 @@ func ValidateSettings(s Settings) error {
 					Path:    prefix + ".defaultHeaders." + hk,
 					Code:    "plaintext_secret_forbidden",
 					Message: "connector default header appears to contain a plaintext secret",
+				}
+			}
+		}
+		if docRaw := strings.TrimSpace(c.DocURL); docRaw != "" {
+			docU, derr := parseConnectorBaseURL(docRaw)
+			if derr != nil {
+				return &ValidationError{Path: prefix + ".docUrl", Code: "invalid_url", Message: derr.Error()}
+			}
+			if err := netsec.ValidatePublicHost(docU.Hostname(), allowLoop); err != nil {
+				return &ValidationError{Path: prefix + ".docUrl", Code: "ssrf_blocked", Message: err.Error()}
+			}
+			if (&vault.Vault{}).ScrubText(docRaw) != docRaw || strings.Contains(docRaw, vault.RedactedPlaceholder) {
+				return &ValidationError{Path: prefix + ".docUrl", Code: "plaintext_secret_forbidden", Message: "connector docUrl must not contain plaintext secrets"}
+			}
+		}
+		if slug := strings.ToLower(strings.TrimSpace(c.PlaybookSkill)); slug != "" {
+			if !reConnectorSkillSlug.MatchString(slug) {
+				return &ValidationError{
+					Path:    prefix + ".playbookSkill",
+					Code:    "invalid_slug",
+					Message: "playbookSkill must match ^[a-z0-9][a-z0-9_-]{1,48}$",
+				}
+			}
+		}
+		if len(c.Endpoints) > MaxConnectorEndpoints {
+			return &ValidationError{
+				Path:    prefix + ".endpoints",
+				Code:    "too_many_items",
+				Message: fmt.Sprintf("connector endpoints cannot exceed %d entries", MaxConnectorEndpoints),
+			}
+		}
+		for j, ep := range c.Endpoints {
+			epPrefix := fmt.Sprintf("%s.endpoints[%d]", prefix, j)
+			method := strings.ToUpper(strings.TrimSpace(ep.Method))
+			switch method {
+			case "GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE":
+			default:
+				return &ValidationError{Path: epPrefix + ".method", Code: "invalid_enum", Message: "endpoint method must be GET, HEAD, OPTIONS, POST, PUT, PATCH, or DELETE"}
+			}
+			epPath := strings.TrimSpace(ep.Path)
+			if epPath == "" || len(epPath) > 256 || strings.ContainsAny(epPath, " \t\r\n\x00") || strings.Contains(epPath, "://") {
+				return &ValidationError{Path: epPrefix + ".path", Code: "invalid_path", Message: "endpoint path must be a non-empty relative path (<=256 chars, no whitespace or scheme)"}
+			}
+			for _, field := range []struct {
+				name string
+				val  string
+			}{
+				{"summary", ep.Summary},
+				{"paramsHint", ep.ParamsHint},
+				{"responseHint", ep.ResponseHint},
+			} {
+				if utf8.RuneCountInString(field.val) > 300 {
+					return &ValidationError{Path: epPrefix + "." + field.name, Code: "too_long", Message: field.name + " cannot exceed 300 characters"}
+				}
+				if field.val != "" && (&vault.Vault{}).ScrubText(field.val) != field.val {
+					return &ValidationError{Path: epPrefix + "." + field.name, Code: "plaintext_secret_forbidden", Message: field.name + " must not contain plaintext secrets"}
 				}
 			}
 		}

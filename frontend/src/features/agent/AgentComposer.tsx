@@ -1,12 +1,15 @@
 import { ArrowUpIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from 'lucide-react';
 import type * as React from 'react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Badge,
   Button,
   Popover,
   PopoverPopup,
   PopoverTrigger,
+  PromptInput,
+  PromptInputActions,
+  PromptInputTextarea,
   ScrollArea,
   Select,
   SelectItem,
@@ -16,14 +19,17 @@ import {
 } from '@/components/ui';
 import type { AgentContextRef, MagpieStatus, ModelsDevCatalog } from '@/lib/agent-types';
 import type { HostRecord } from '@/lib/bridge';
-import { translate } from '@/lib/i18n';
+import { stripCjkInMono, translate } from '@/lib/i18n';
 import type { Settings } from '@/lib/settings-schema';
 import { ModelPickerPopover } from './ModelPickerPopover';
 
 export interface AgentComposerProps {
   settings: Settings;
   locale: string;
-  draft: string;
+  /** Optional controlled draft (used by isolated unit tests); omit to isolate typing state locally */
+  draft?: string;
+  /** External prompt seed to prefill or clear local draft without lifting keystrokes into AgentDrawer */
+  draftSeed?: { nonce: number; text: string } | null;
   contextRefs: AgentContextRef[];
   activeHost?: HostRecord | null;
   hosts: HostRecord[];
@@ -35,7 +41,7 @@ export interface AgentComposerProps {
   streaming: boolean;
   sending?: boolean;
   focusTick?: number;
-  onDraftChange: (val: string) => void;
+  onDraftChange?: (val: string) => void;
   onAddContextRef: (ref: AgentContextRef) => void;
   onRemoveContextRef: (id: string) => void;
   onDismissActiveHost?: (hostId: string) => void;
@@ -43,7 +49,7 @@ export interface AgentComposerProps {
   onChangeAutonomy: (next: 'controlled' | 'hot-preview') => void;
   onOpenCapabilitiesModal: () => void;
   onOpenAgentSettings: () => void;
-  onSend: () => void;
+  onSend: (draftText?: string) => void;
   onStop: () => void;
 }
 
@@ -54,10 +60,11 @@ interface MentionCandidate {
   searchKey: string;
 }
 
-export function AgentComposer({
+function AgentComposerImpl({
   settings,
   locale,
-  draft,
+  draft: controlledDraft,
+  draftSeed = null,
   contextRefs,
   activeHost,
   hosts,
@@ -81,12 +88,26 @@ export function AgentComposer({
   onStop,
 }: AgentComposerProps): React.ReactElement {
   const t = (k: string) => translate(locale, k);
+  const isControlled = controlledDraft !== undefined;
+  const [localDraft, setLocalDraft] = useState<string>(() => draftSeed?.text ?? '');
+  const lastSeedNonceRef = useRef<number | null>(draftSeed?.nonce ?? null);
+  const draft = isControlled ? controlledDraft : localDraft;
+
   const [ctxOpen, setCtxOpen] = useState(false);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionRange, setMentionRange] = useState<{ start: number; end: number } | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const isComposingRef = useRef(false);
   const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Sync external draftSeed into local state when nonce advances
+  useEffect(() => {
+    if (isControlled || !draftSeed) return;
+    if (lastSeedNonceRef.current === draftSeed.nonce) return;
+    lastSeedNonceRef.current = draftSeed.nonce;
+    setLocalDraft(draftSeed.text);
+  }, [isControlled, draftSeed]);
 
   const cancelMentionBlurTimer = () => {
     if (blurTimerRef.current !== null) {
@@ -96,6 +117,13 @@ export function AgentComposer({
   };
 
   useEffect(() => () => cancelMentionBlurTimer(), []);
+
+  const updateDraft = (nextVal: string) => {
+    if (!isControlled) {
+      setLocalDraft(nextVal);
+    }
+    onDraftChange?.(nextVal);
+  };
 
   const capabilityEntries = Object.values(settings.agent.capabilities);
   const totalCaps = capabilityEntries.length;
@@ -108,23 +136,14 @@ export function AgentComposer({
     }
   }, [focusTick]);
 
-  // Auto-grow textarea height cleanly between 44px and 156px
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    const nextHeight = Math.max(44, Math.min(156, el.scrollHeight));
-    el.style.height = `${nextHeight}px`;
-  }, [draft]);
-
-  // Build mention autocomplete candidates (hosts, workflows, settings.json)
-  const mentionCandidates = useMemo<MentionCandidate[]>(() => {
+  // Pre-build mention index only when hosts/workflows change (not on keystrokes)
+  const baseMentionCandidates = useMemo<MentionCandidate[]>(() => {
     const items: MentionCandidate[] = [];
     for (const h of hosts) {
       items.push({
         ref: { type: 'host', id: `host:${h.id}`, label: h.name, hostId: h.id },
         display: `@${h.name}`,
-        meta: h.host,
+        meta: stripCjkInMono(h.host),
         searchKey: `${h.name} ${h.id} ${h.host} ${h.region}`.toLowerCase(),
       });
     }
@@ -147,18 +166,29 @@ export function AgentComposer({
       meta: 'config',
       searchKey: 'settings.json config settings',
     });
+    return items;
+  }, [hosts, workflows]);
 
+  const mentionCandidates = useMemo<MentionCandidate[]>(() => {
     if (mentionQuery === null) return [];
     const q = mentionQuery.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter((item) => item.searchKey.includes(q));
-  }, [hosts, workflows, mentionQuery]);
+    if (!q) return baseMentionCandidates;
+    return baseMentionCandidates.filter((item) => item.searchKey.includes(q));
+  }, [baseMentionCandidates, mentionQuery]);
 
   const clampedMentionIdx =
     mentionCandidates.length > 0 ? Math.min(mentionIndex, mentionCandidates.length - 1) : 0;
 
   const updateMentionFromText = (val: string, caret: number) => {
+    // Fast-path skip when no '@' exists before caret
     const before = val.slice(0, caret);
+    if (before.indexOf('@') < 0) {
+      if (mentionQuery !== null) {
+        setMentionQuery(null);
+        setMentionRange(null);
+      }
+      return;
+    }
     // Allow @ after start, whitespace, punctuation, or CJK characters (e.g. "检查@JP"),
     // while ignoring email addresses like "user@domain.com" (ASCII word char before @).
     const m = before.match(/(?:^|[^a-zA-Z0-9._-])@([^\s@]*)$/);
@@ -167,7 +197,7 @@ export function AgentComposer({
       setMentionQuery(m[1]);
       setMentionRange({ start: caret - tokenLen, end: caret });
       setMentionIndex(0);
-    } else {
+    } else if (mentionQuery !== null) {
       setMentionQuery(null);
       setMentionRange(null);
     }
@@ -180,13 +210,25 @@ export function AgentComposer({
       const suffix = draft.slice(mentionRange.end);
       // Collapse duplicate horizontal spaces only — preserve paragraph newlines (\n / \n\n)
       const nextDraft = `${prefix}${suffix}`.replace(/[^\S\r\n]{2,}/g, ' ');
-      onDraftChange(nextDraft);
+      updateDraft(nextDraft);
     }
     setMentionQuery(null);
     setMentionRange(null);
     requestAnimationFrame(() => {
       textareaRef.current?.focus();
     });
+  };
+
+  const triggerSend = () => {
+    if (streaming || sending) return;
+    const trimmed = draft.trim();
+    if (!trimmed) return;
+    if (!isControlled) {
+      setLocalDraft('');
+    }
+    setMentionQuery(null);
+    setMentionRange(null);
+    onSend(trimmed);
   };
 
   const showActiveHostPill = Boolean(
@@ -248,8 +290,8 @@ export function AgentComposer({
         </div>
       )}
 
-      {/* Unified AI Elements PromptInput Rounded Composer Surface */}
-      <div className="flex flex-col rounded-[14px] border border-[var(--rh-border-default)] bg-[var(--rh-bg-input)] shadow-[var(--rh-shadow-card)] transition-[border-color,box-shadow] duration-150 focus-within:border-[var(--rh-primary)] focus-within:ring-2 focus-within:ring-[var(--rh-primary-soft)] motion-reduce:transition-none">
+      {/* Composable prompt-kit PromptInput Surface */}
+      <PromptInput isLoading={streaming || sending} onSubmit={triggerSend}>
         {/* Layer 1: @ Context Capsules + + Context trigger */}
         <div
           className="flex flex-wrap items-center gap-1.5 px-2.5 pt-2 pb-1"
@@ -314,73 +356,80 @@ export function AgentComposer({
               }
             />
             <PopoverPopup side="top" align="start" sideOffset={6} className="w-[244px] p-1.5">
-              <ScrollArea className="max-h-[180px]">
-                <div className="flex flex-col gap-0.5">
-                  {hosts.map((h) => (
+              {ctxOpen && (
+                <ScrollArea className="max-h-[180px]">
+                  <div className="flex flex-col gap-0.5">
+                    {hosts.map((h) => (
+                      <button
+                        key={h.id}
+                        type="button"
+                        aria-label={`${t('core.agent.composer.attachHost')} ${h.name}`}
+                        className="flex cursor-pointer items-center justify-between rounded-[var(--rh-radius-sm)] px-2 py-1.5 text-left text-[11.5px] hover:bg-[var(--rh-bg-subtle)]"
+                        onClick={() => {
+                          onAddContextRef({
+                            type: 'host',
+                            id: `host:${h.id}`,
+                            label: h.name,
+                            hostId: h.id,
+                          });
+                          setCtxOpen(false);
+                        }}
+                      >
+                        <span className="truncate font-medium">@{h.name}</span>
+                        <span className="mono text-[10px] text-[var(--rh-text-muted)]">
+                          {stripCjkInMono(h.host)}
+                        </span>
+                      </button>
+                    ))}
+                    {workflows.map((wf) => (
+                      <button
+                        key={wf.id}
+                        type="button"
+                        aria-label={`${t('core.agent.composer.attachWorkflow')} ${wf.name}`}
+                        className="flex cursor-pointer items-center justify-between rounded-[var(--rh-radius-sm)] px-2 py-1.5 text-left text-[11.5px] hover:bg-[var(--rh-bg-subtle)]"
+                        onClick={() => {
+                          onAddContextRef({
+                            type: 'workflow',
+                            id: `workflow:${wf.id}`,
+                            label: wf.name,
+                          });
+                          setCtxOpen(false);
+                        }}
+                      >
+                        <span className="truncate font-medium">@wf:{wf.name}</span>
+                        <span className="mono text-[10px] text-[var(--rh-text-muted)]">
+                          {stripCjkInMono(wf.id)}
+                        </span>
+                      </button>
+                    ))}
                     <button
-                      key={h.id}
                       type="button"
-                      aria-label={`${t('core.agent.composer.attachHost')} ${h.name}`}
+                      aria-label={t('core.agent.composer.attachSettings')}
                       className="flex cursor-pointer items-center justify-between rounded-[var(--rh-radius-sm)] px-2 py-1.5 text-left text-[11.5px] hover:bg-[var(--rh-bg-subtle)]"
                       onClick={() => {
                         onAddContextRef({
-                          type: 'host',
-                          id: `host:${h.id}`,
-                          label: h.name,
-                          hostId: h.id,
+                          type: 'settings',
+                          id: 'settings.json',
+                          label: 'settings.json',
+                          path: '~/.routehelm/settings.json',
                         });
                         setCtxOpen(false);
                       }}
                     >
-                      <span className="truncate font-medium">@{h.name}</span>
-                      <span className="mono text-[10px] text-[var(--rh-text-muted)]">{h.host}</span>
+                      <span className="mono">@settings.json</span>
                     </button>
-                  ))}
-                  {workflows.map((wf) => (
-                    <button
-                      key={wf.id}
-                      type="button"
-                      aria-label={`${t('core.agent.composer.attachWorkflow')} ${wf.name}`}
-                      className="flex cursor-pointer items-center justify-between rounded-[var(--rh-radius-sm)] px-2 py-1.5 text-left text-[11.5px] hover:bg-[var(--rh-bg-subtle)]"
-                      onClick={() => {
-                        onAddContextRef({
-                          type: 'workflow',
-                          id: `workflow:${wf.id}`,
-                          label: wf.name,
-                        });
-                        setCtxOpen(false);
-                      }}
-                    >
-                      <span className="truncate font-medium">@wf:{wf.name}</span>
-                      <span className="mono text-[10px] text-[var(--rh-text-muted)]">{wf.id}</span>
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    aria-label={t('core.agent.composer.attachSettings')}
-                    className="flex cursor-pointer items-center justify-between rounded-[var(--rh-radius-sm)] px-2 py-1.5 text-left text-[11.5px] hover:bg-[var(--rh-bg-subtle)]"
-                    onClick={() => {
-                      onAddContextRef({
-                        type: 'settings',
-                        id: 'settings.json',
-                        label: 'settings.json',
-                        path: '~/.routehelm/settings.json',
-                      });
-                      setCtxOpen(false);
-                    }}
-                  >
-                    <span className="mono">@settings.json</span>
-                  </button>
-                </div>
-              </ScrollArea>
+                  </div>
+                </ScrollArea>
+              )}
             </PopoverPopup>
           </Popover>
         </div>
 
-        {/* Layer 2: Borderless Auto-Growing Textarea with IME Guard + @ Mentions */}
+        {/* Layer 2: Borderless Auto-Growing Textarea with IME Guard + rAF Resize + @ Mentions */}
         <div className="px-2.5 py-0.5">
-          <textarea
+          <PromptInputTextarea
             ref={textareaRef}
+            composingRef={isComposingRef}
             rows={2}
             aria-label={t('core.agent.composer.inputLabel')}
             data-testid="agent-composer-textarea"
@@ -392,11 +441,20 @@ export function AgentComposer({
             onChange={(e) => {
               cancelMentionBlurTimer();
               const val = e.target.value;
-              onDraftChange(val);
+              updateDraft(val);
+              // Skip @ mention regex scanning during active CJK/IME composition
+              if (isComposingRef.current || (e.nativeEvent as InputEvent).isComposing) {
+                return;
+              }
               updateMentionFromText(val, e.target.selectionStart ?? val.length);
+            }}
+            onCompositionEnd={(e) => {
+              const el = e.currentTarget;
+              updateMentionFromText(el.value, el.selectionStart ?? el.value.length);
             }}
             onClick={(e) => {
               cancelMentionBlurTimer();
+              if (isComposingRef.current) return;
               const el = e.currentTarget;
               updateMentionFromText(el.value, el.selectionStart ?? el.value.length);
             }}
@@ -410,7 +468,7 @@ export function AgentComposer({
               }, 120);
             }}
             onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) {
+              if (e.nativeEvent.isComposing || e.keyCode === 229 || isComposingRef.current) {
                 return;
               }
               if (mentionQuery !== null) {
@@ -440,20 +498,12 @@ export function AgentComposer({
                   }
                 }
               }
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                if (!streaming && !sending && draft.trim()) {
-                  onSend();
-                }
-              }
             }}
-            className="w-full resize-none border-0 bg-transparent py-1 text-[12.5px] leading-[1.5] text-[var(--rh-text-primary)] placeholder:text-[var(--rh-text-muted)] outline-none"
-            style={{ minHeight: '44px', maxHeight: '156px' }}
           />
         </div>
 
         {/* Layer 3: Compact Pill Controls + Circular Send / Stop (guaranteed single row in 376px drawer) */}
-        <div className="flex items-center justify-between gap-1 border-t border-[var(--rh-border-subtle)]/55 px-2 py-1.5">
+        <PromptInputActions className="justify-between border-t border-[var(--rh-border-subtle)]/55 px-2 py-1.5">
           <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1">
             <ModelPickerPopover
               settings={settings}
@@ -529,14 +579,16 @@ export function AgentComposer({
               disabled={sending || !draft.trim()}
               aria-label={t('core.agent.composer.send')}
               data-testid="agent-composer-send-btn"
-              onClick={onSend}
+              onClick={triggerSend}
               className="h-7 w-7 shrink-0 rounded-full shadow-[var(--rh-shadow-card)]"
             >
               <ArrowUpIcon className="h-3.5 w-3.5" />
             </Button>
           )}
-        </div>
-      </div>
+        </PromptInputActions>
+      </PromptInput>
     </div>
   );
 }
+
+export const AgentComposer = memo(AgentComposerImpl);

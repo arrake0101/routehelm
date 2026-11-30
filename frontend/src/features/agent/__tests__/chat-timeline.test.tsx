@@ -11,7 +11,15 @@ import { ThinkingBar } from '@/features/agent/ThinkingBar';
 import { ToolTraceCollapsible } from '@/features/agent/ToolTraceCollapsible';
 import { hasCjk } from '@/lib/i18n';
 
-describe('Wave 10 Track 2: TextShimmer, StepsTimeline, ThinkingBar & Vertical ToolTrace', () => {
+function assertStrictAsciiMono(container: HTMLElement): void {
+  for (const el of container.querySelectorAll('.mono, code, pre, kbd')) {
+    const text = el.textContent || '';
+    expect(hasCjk(text)).toBe(false);
+    expect(/[^\x00-\x7f]/.test(text)).toBe(false);
+  }
+}
+
+describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Collapsed ToolTrace', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -61,7 +69,7 @@ describe('Wave 10 Track 2: TextShimmer, StepsTimeline, ThinkingBar & Vertical To
     expect(connectors).toHaveLength(2);
   });
 
-  it('keeps ThinkingBar default-collapsed across streaming/settled/historical phases, shimmers while active, and tracks elapsed time (#166)', () => {
+  it('keeps ThinkingBar default-collapsed, shows pulsing active dot + 0.1s live timer while thinking, and settles quietly', () => {
     vi.useFakeTimers();
 
     const { container, rerender } = render(
@@ -78,16 +86,17 @@ describe('Wave 10 Track 2: TextShimmer, StepsTimeline, ThinkingBar & Vertical To
     expect(root).toHaveAttribute('data-streaming', 'true');
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByTestId('agent-reasoning-body-m-think-1')).not.toBeInTheDocument();
+    expect(screen.getByTestId('agent-reasoning-active-dot-m-think-1')).toBeInTheDocument();
     expect(toggle.textContent).toContain('正在思考...');
     expect(toggle.querySelector('[data-shimmer="active"]')).not.toBeNull();
 
-    // Advance live elapsed timer by 2s while streaming
+    // Advance live elapsed timer by 1.4s while streaming
     act(() => {
-      vi.advanceTimersByTime(2100);
+      vi.advanceTimersByTime(1400);
     });
-    expect(screen.getByTestId('agent-reasoning-elapsed-m-think-1').textContent).toBe('2s');
+    expect(screen.getByTestId('agent-reasoning-elapsed-m-think-1').textContent).toBe('1.4s');
 
-    // Settled after streaming stops -> remains collapsed, switches to settled label, drops shimmer
+    // Settled after streaming stops -> remains collapsed, removes pulsing dot & shimmer, switches to settled label
     rerender(
       <ThinkingBar
         messageId="m-think-1"
@@ -99,6 +108,7 @@ describe('Wave 10 Track 2: TextShimmer, StepsTimeline, ThinkingBar & Vertical To
     );
     expect(screen.getByTestId('agent-reasoning-toggle-m-think-1')).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByTestId('agent-reasoning-body-m-think-1')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('agent-reasoning-active-dot-m-think-1')).not.toBeInTheDocument();
     expect(screen.getByTestId('agent-reasoning-toggle-m-think-1').textContent).toContain('思考过程');
     expect(screen.getByTestId('agent-reasoning-toggle-m-think-1').querySelector('[data-shimmer="active"]')).toBeNull();
     expect(screen.getByTestId('agent-reasoning-elapsed-m-think-1').textContent).toBe('2.4s');
@@ -120,14 +130,12 @@ describe('Wave 10 Track 2: TextShimmer, StepsTimeline, ThinkingBar & Vertical To
     expect(screen.getByTestId('agent-reasoning-toggle-m-think-2')).toHaveAttribute('aria-expanded', 'false');
     expect(screen.getByTestId('agent-reasoning-toggle-m-think-2').textContent).toContain('Reasoning');
 
-    // Strict ASCII invariant across all .mono nodes
-    for (const el of container.querySelectorAll('.mono, code, pre, kbd')) {
-      expect(hasCjk(el.textContent || '')).toBe(false);
-      expect(/[^\x00-\x7f]/.test(el.textContent || '')).toBe(false);
-    }
+    assertStrictAsciiMono(container);
   });
 
-  it('renders ToolTraceCollapsible present-tense shimmer header while running (#180), vertical multi-step timeline, error strip, and strict ASCII .mono', () => {
+  it('starts ToolTraceCollapsible collapsed while running with exact active tool live row, settles cleanly, and preserves manual open (#227)', () => {
+    vi.useFakeTimers();
+
     const { container, rerender } = render(
       <ToolTraceCollapsible
         locale="zh-CN"
@@ -165,15 +173,27 @@ describe('Wave 10 Track 2: TextShimmer, StepsTimeline, ThinkingBar & Vertical To
       />,
     );
 
+    // 1. Default collapsed while running (zero layout jump; inner StepsTimeline lazy-unmounted)
     const trigger = screen.getByTestId('agent-tool-trace-trigger');
-    // Auto-expanded while running + present-tense shimmer header (never "已完成")
-    expect(trigger).toHaveAttribute('aria-expanded', 'true');
-    expect(trigger.textContent).toContain('正在执行 2 个步骤');
-    expect(trigger.textContent).not.toContain('已完成');
-    expect(trigger.textContent).toContain('1/2');
-    expect(trigger.querySelector('[data-shimmer="active"]')).not.toBeNull();
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('agent-tool-trace-steps')).not.toBeInTheDocument();
 
-    // Vertical StepsTimeline shows completed step 1 + running step 2 with shimmer tool name
+    // Live single-line pill displays active tool name, ratio, shimmer, and live elapsed timer
+    const liveRow = screen.getByTestId('agent-tool-live-row');
+    expect(liveRow.textContent).toContain('正在调用');
+    expect(liveRow.textContent).toContain('connector_http_call');
+    expect(liveRow.textContent).toContain('(2/2)');
+    expect(liveRow.querySelector('[data-shimmer="active"]')).not.toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(1200);
+    });
+    expect(screen.getByTestId('agent-tool-live-elapsed').textContent).toBe('1.2s');
+    assertStrictAsciiMono(container);
+
+    // 2. Manual click expands full vertical StepsTimeline while running
+    fireEvent.click(liveRow);
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
     const stepsList = screen.getByTestId('agent-tool-trace-steps');
     const stepItems = stepsList.querySelectorAll('[data-slot="steps-timeline-item"]');
     expect(stepItems).toHaveLength(2);
@@ -184,14 +204,9 @@ describe('Wave 10 Track 2: TextShimmer, StepsTimeline, ThinkingBar & Vertical To
       'data-shimmer',
       'active',
     );
+    assertStrictAsciiMono(container);
 
-    // Every .mono element MUST be strict ASCII (even header separator `·` stays outside .mono)
-    for (const el of container.querySelectorAll('.mono, code, pre, kbd')) {
-      expect(hasCjk(el.textContent || '')).toBe(false);
-      expect(/[^\x00-\x7f]/.test(el.textContent || '')).toBe(false);
-    }
-
-    // Transition step 2 to error -> auto-collapses & switches to settled past-tense header
+    // 3. Tool finishes with error -> settles header AND keeps panel open since user explicitly expanded it
     rerender(
       <ToolTraceCollapsible
         locale="zh-CN"
@@ -235,24 +250,28 @@ describe('Wave 10 Track 2: TextShimmer, StepsTimeline, ThinkingBar & Vertical To
       />,
     );
 
-    expect(trigger).toHaveAttribute('aria-expanded', 'false');
-    expect(trigger.textContent).toContain('已完成 2 个步骤');
-    expect(trigger.querySelector('[data-shimmer="active"]')).toBeNull();
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.queryByTestId('agent-tool-live-row')).not.toBeInTheDocument();
+    const settledRow = screen.getByTestId('agent-tool-settled-row');
+    expect(settledRow.textContent).toContain('已调用 2 个工具（1 项异常）');
+    expect(settledRow.textContent).toContain('doc_fetch, connector_http_call');
+    expect(settledRow.textContent).toContain('0.4s');
+    expect(settledRow.querySelector('[data-shimmer="active"]')).toBeNull();
 
-    // Manually expand to inspect error step & verify CJK error text is outside .mono
-    fireEvent.click(trigger);
+    // Error text stays in sans-serif (never inside .mono)
     const errRow = screen.getByTestId('agent-trace-error-tc-2');
     expect(errRow.textContent).toContain('连接超时：远端网关无响应');
     expect(errRow.className).not.toContain('mono');
+    assertStrictAsciiMono(container);
 
-    for (const el of container.querySelectorAll('.mono, code, pre, kbd')) {
-      expect(hasCjk(el.textContent || '')).toBe(false);
-      expect(/[^\x00-\x7f]/.test(el.textContent || '')).toBe(false);
-    }
+    // 4. User manually collapses it cleanly
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('agent-tool-trace-steps')).not.toBeInTheDocument();
   });
 
-  it('shows localized present-tense read-only & action running headers in en-US (#180)', () => {
-    const { rerender } = render(
+  it('stays collapsed from running -> settled when untouched and formats en-US multi-tool summary cleanly (#227)', () => {
+    const { container, rerender } = render(
       <ToolTraceCollapsible
         locale="en-US"
         isOlderTurn={false}
@@ -260,38 +279,47 @@ describe('Wave 10 Track 2: TextShimmer, StepsTimeline, ThinkingBar & Vertical To
         toolCalls={[
           {
             type: 'tool-call',
-            toolCallId: 'tc-ro-1',
-            toolName: 'vps_facts_read',
+            toolCallId: 'tc-en-1',
+            toolName: 'doc_fetch',
             status: 'running',
-            readOnly: true,
           },
         ]}
         toolResults={[]}
       />,
     );
-    expect(screen.getByTestId('agent-tool-trace-trigger').textContent).toContain(
-      'Running 1 read-only check(s)...',
-    );
 
+    const trigger = screen.getByTestId('agent-tool-trace-trigger');
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    const liveRow = screen.getByTestId('agent-tool-live-row');
+    expect(liveRow.textContent).toContain('Calling');
+    expect(liveRow.textContent).toContain('doc_fetch');
+    expect(liveRow.textContent).not.toContain('(1/1)');
+
+    // Finish 3 distinct tools without any user click -> remains collapsed with compact +1 overflow summary
     rerender(
       <ToolTraceCollapsible
         locale="en-US"
         isOlderTurn={false}
-        isStreaming={true}
+        isStreaming={false}
         toolCalls={[
-          {
-            type: 'tool-call',
-            toolCallId: 'tc-act-1',
-            toolName: 'vps_create_host',
-            status: 'running',
-            readOnly: false,
-          },
+          { type: 'tool-call', toolCallId: 'tc-en-1', toolName: 'doc_fetch', status: 'ok', durationMs: 400 },
+          { type: 'tool-call', toolCallId: 'tc-en-2', toolName: 'connector_register', status: 'ok', durationMs: 600 },
+          { type: 'tool-call', toolCallId: 'tc-en-3', toolName: 'vps_create_host', status: 'ok', durationMs: 1400 },
         ]}
-        toolResults={[]}
+        toolResults={[
+          { type: 'tool-result', toolCallId: 'tc-en-1', toolName: 'doc_fetch', status: 'ok', result: {} },
+          { type: 'tool-result', toolCallId: 'tc-en-2', toolName: 'connector_register', status: 'ok', result: {} },
+          { type: 'tool-result', toolCallId: 'tc-en-3', toolName: 'vps_create_host', status: 'ok', result: {} },
+        ]}
       />,
     );
-    expect(screen.getByTestId('agent-tool-trace-trigger').textContent).toContain(
-      'Running 1 action step(s)...',
-    );
+
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('agent-tool-live-row')).not.toBeInTheDocument();
+    const settledRow = screen.getByTestId('agent-tool-settled-row');
+    expect(settledRow.textContent).toContain('Called 3 tool(s)');
+    expect(settledRow.textContent).toContain('doc_fetch, connector_register +1');
+    expect(settledRow.textContent).toContain('2.4s');
+    assertStrictAsciiMono(container);
   });
 });

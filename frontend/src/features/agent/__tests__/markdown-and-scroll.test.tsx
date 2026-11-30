@@ -1,13 +1,20 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AgentMessageList } from '@/features/agent/AgentMessageList';
+import { AgentDrawer } from '@/features/agent/AgentDrawer';
+import {
+  AgentMessageList,
+  resolveAssistantTurnStatus,
+} from '@/features/agent/AgentMessageList';
 import {
   MarkdownMessage,
   resolveOpsShikiLang,
   sanitizeMarkdownUrl,
 } from '@/features/agent/MarkdownMessage';
 import type { UIMessage } from '@/lib/agent-types';
+import { AgentApi, LogsApi } from '@/lib/bridge';
+import * as i18nModule from '@/lib/i18n';
 import { hasCjk } from '@/lib/i18n';
+import { defaultSettings } from '@/lib/settings-schema';
 
 function makeAssistantMessage(id: string, text: string): UIMessage {
   return {
@@ -367,6 +374,406 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
     await waitFor(() => {
       expect(mockScrollTop).toBe(1000);
       expect(screen.queryByTestId('agent-scroll-to-bottom-btn')).not.toBeInTheDocument();
+    });
+  });
+
+  it('renders 5 unmistakable Agent turn phases (waiting -> thinking -> tool-calling -> streaming -> completed) with distinct visual chrome', () => {
+    const userMsg: UIMessage = {
+      id: 'msg-u-5state',
+      sessionId: 'sess-5state',
+      seq: 1,
+      role: 'user',
+      parts: [{ type: 'text', text: '查询独角鲸云实例状态' }],
+      plainText: '查询独角鲸云实例状态',
+      createdAt: '2026-11-30T10:00:00Z',
+    };
+
+    const sharedProps = {
+      sessionId: 'sess-5state',
+      locale: 'zh-CN',
+      onCopy: vi.fn(),
+      onRetry: vi.fn(),
+      onFork: vi.fn(),
+      onApproveHitl: vi.fn().mockResolvedValue(undefined),
+      onRejectHitl: vi.fn().mockResolvedValue(undefined),
+      onRetryHost: vi.fn().mockResolvedValue(undefined),
+    };
+
+    // Phase 1: Waiting for Model (TTFT — streaming started, only user message present)
+    const { rerender, container } = render(
+      <AgentMessageList {...sharedProps} messages={[userMsg]} streaming={true} />,
+    );
+    const waitingTurn = screen.getByTestId('agent-msg-waiting-turn');
+    expect(waitingTurn).toHaveAttribute('data-message-status', 'waiting');
+    const waitingBanner = screen.getByTestId('agent-waiting-indicator');
+    expect(waitingBanner.textContent).toContain('等待模型响应');
+    expect(waitingBanner.querySelector('[data-loader-variant="typing"]')).not.toBeNull();
+    expect(screen.getByTestId('agent-waiting-elapsed').textContent).toMatch(/^\d+\.\ds$/);
+    expect(screen.queryByTestId('agent-streaming-footer')).not.toBeInTheDocument();
+
+    // Phase 2: Thinking / Reasoning (collapsed ThinkingBar active with shimmer, NO action bar)
+    const thinkingMsg: UIMessage = {
+      id: 'msg-a-5state',
+      sessionId: 'sess-5state',
+      seq: 2,
+      role: 'assistant',
+      parts: [{ type: 'reasoning', text: '先检查已注册的外部服务连接器端点...' }],
+      plainText: '',
+      createdAt: '2026-11-30T10:00:01Z',
+    };
+    expect(resolveAssistantTurnStatus(thinkingMsg, true)).toBe('thinking');
+    rerender(
+      <AgentMessageList {...sharedProps} messages={[userMsg, thinkingMsg]} streaming={true} />,
+    );
+    const thinkingCard = screen.getByTestId('agent-msg-assistant-msg-a-5state');
+    expect(thinkingCard).toHaveAttribute('data-message-status', 'thinking');
+    expect(screen.getByTestId('agent-reasoning-toggle-msg-a-5state')).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    expect(screen.queryByTestId('agent-msg-actions-msg-a-5state')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('agent-waiting-indicator')).not.toBeInTheDocument();
+
+    // Phase 3: Calling Tools (default-collapsed compact live tool row, NO action bar)
+    const toolCallingMsg: UIMessage = {
+      ...thinkingMsg,
+      parts: [
+        ...thinkingMsg.parts,
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-live-1',
+          toolName: 'connector_http_call',
+          status: 'running',
+          args: { method: 'GET', path: '/vms' },
+        },
+      ],
+    };
+    expect(resolveAssistantTurnStatus(toolCallingMsg, true)).toBe('tool-calling');
+    rerender(
+      <AgentMessageList {...sharedProps} messages={[userMsg, toolCallingMsg]} streaming={true} />,
+    );
+    expect(screen.getByTestId('agent-msg-assistant-msg-a-5state')).toHaveAttribute(
+      'data-message-status',
+      'tool-calling',
+    );
+    expect(screen.getByTestId('agent-tool-trace-trigger')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByTestId('agent-tool-live-row').textContent).toContain('connector_http_call');
+    expect(screen.queryByTestId('agent-msg-actions-msg-a-5state')).not.toBeInTheDocument();
+
+    // Phase 4: Actively Streaming Final Answer (live cursor + streaming footer, action bar HIDDEN)
+    const streamingTextMsg: UIMessage = {
+      ...thinkingMsg,
+      parts: [
+        ...thinkingMsg.parts,
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-live-1',
+          toolName: 'connector_http_call',
+          status: 'ok',
+          durationMs: 320,
+        },
+        {
+          type: 'tool-result',
+          toolCallId: 'tc-live-1',
+          toolName: 'connector_http_call',
+          status: 'ok',
+          result: { statusCode: 200, method: 'GET' },
+        },
+        { type: 'text', text: '当前共有 **2 台** 实例正在运行中...' },
+      ],
+      plainText: '当前共有 **2 台** 实例正在运行中...',
+    };
+    expect(resolveAssistantTurnStatus(streamingTextMsg, true)).toBe('streaming');
+    rerender(
+      <AgentMessageList {...sharedProps} messages={[userMsg, streamingTextMsg]} streaming={true} />,
+    );
+    expect(screen.getByTestId('agent-msg-assistant-msg-a-5state')).toHaveAttribute(
+      'data-message-status',
+      'streaming',
+    );
+    expect(screen.getByTestId('agent-streaming-cursor')).toBeInTheDocument();
+    const streamingFooter = screen.getByTestId('agent-streaming-footer');
+    expect(streamingFooter.textContent).toContain('正在生成回复');
+    expect(streamingFooter.querySelector('[data-loader-variant="dots"]')).not.toBeNull();
+    expect(screen.queryByTestId('agent-msg-actions-msg-a-5state')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('agent-msg-copy-msg-a-5state')).not.toBeInTheDocument();
+
+    // Phase 5: Completed / Settled (loaders/cursor gone, quiet MessageActionBar visible)
+    const completedMsg: UIMessage = {
+      ...streamingTextMsg,
+      providerId: 'magpie-local',
+      modelId: 'magpie/qwen3-32b',
+      latencyMs: 1200,
+    };
+    expect(resolveAssistantTurnStatus(completedMsg, false)).toBe('completed');
+    rerender(
+      <AgentMessageList {...sharedProps} messages={[userMsg, completedMsg]} streaming={false} />,
+    );
+    expect(screen.getByTestId('agent-msg-assistant-msg-a-5state')).toHaveAttribute(
+      'data-message-status',
+      'completed',
+    );
+    expect(screen.queryByTestId('agent-streaming-cursor')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('agent-streaming-footer')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('agent-waiting-indicator')).not.toBeInTheDocument();
+    expect(screen.getByTestId('agent-msg-actions-msg-a-5state')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-msg-copy-msg-a-5state')).toBeInTheDocument();
+
+    // Zero CJK in .mono/code/pre across all states
+    for (const el of Array.from(container.querySelectorAll('.mono, code, pre, kbd'))) {
+      expect(hasCjk(el.textContent ?? '')).toBe(false);
+    }
+  });
+
+  it('never re-renders completed MessageItem, MarkdownMessage, or Shiki code blocks when streaming deltas arrive on the active turn', () => {
+    const completedMsg: UIMessage = {
+      ...makeAssistantMessage(
+        'msg-done-1',
+        '已完成诊断：\n\n```bash\necho completed-turn-sentinel\n```',
+      ),
+      modelId: 'completed-sentinel-model',
+    };
+    let streamingMsg = makeAssistantMessage('msg-stream-2', '第 1 段流式文本');
+
+    const stripSpy = vi.spyOn(i18nModule, 'stripCjkInMono');
+    const cjkSpy = vi.spyOn(i18nModule, 'hasCjk');
+
+    const { rerender } = render(
+      <AgentMessageList
+        sessionId="sess-memo-1"
+        messages={[completedMsg, streamingMsg]}
+        streaming={true}
+        locale="zh-CN"
+        onCopy={vi.fn()}
+        onRetry={vi.fn()}
+        onFork={vi.fn()}
+        onApproveHitl={vi.fn().mockResolvedValue(undefined)}
+        onRejectHitl={vi.fn().mockResolvedValue(undefined)}
+        onRetryHost={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    const modelCallsAfterMount = stripSpy.mock.calls.filter(
+      (c) => c[0] === 'completed-sentinel-model',
+    ).length;
+    const codeBlockCallsAfterMount = cjkSpy.mock.calls.filter(
+      (c) => typeof c[0] === 'string' && c[0].includes('completed-turn-sentinel'),
+    ).length;
+    expect(modelCallsAfterMount).toBeGreaterThanOrEqual(1);
+    expect(codeBlockCallsAfterMount).toBeGreaterThanOrEqual(1);
+
+    // Stream 5 consecutive deltas on the active turn (even with brand-new inline callbacks!)
+    for (let i = 2; i <= 6; i += 1) {
+      streamingMsg = makeAssistantMessage(
+        'msg-stream-2',
+        `${streamingMsg.plainText} + delta-${i}`,
+      );
+      rerender(
+        <AgentMessageList
+          sessionId="sess-memo-1"
+          messages={[completedMsg, streamingMsg]}
+          streaming={true}
+          locale="zh-CN"
+          onCopy={vi.fn()}
+          onRetry={vi.fn()}
+          onFork={vi.fn()}
+          onApproveHitl={vi.fn().mockResolvedValue(undefined)}
+          onRejectHitl={vi.fn().mockResolvedValue(undefined)}
+          onRetryHost={vi.fn().mockResolvedValue(undefined)}
+        />,
+      );
+    }
+
+    // Completed turn's MessageItem / MarkdownMessage / MessageActionBar MUST perform 0 additional renders!
+    expect(
+      stripSpy.mock.calls.filter((c) => c[0] === 'completed-sentinel-model').length,
+    ).toBe(modelCallsAfterMount);
+    expect(
+      cjkSpy.mock.calls.filter(
+        (c) => typeof c[0] === 'string' && c[0].includes('completed-turn-sentinel'),
+      ).length,
+    ).toBe(codeBlockCallsAfterMount);
+    expect(screen.getByTestId('agent-msg-assistant-msg-stream-2').textContent).toContain('delta-6');
+  });
+
+  it('batches rapid agent:stream deltas cleanly via rAF without dropping text and avoids redundant catalog fetches when credentials prop changes', async () => {
+    let streamHandler: ((ev: string, data: unknown) => void) | null = null;
+    vi.spyOn(LogsApi, 'subscribe').mockImplementation((cb) => {
+      streamHandler = cb;
+      return () => {};
+    });
+    const probeSpy = vi.spyOn(AgentApi, 'probeMagpie');
+    const catalogSpy = vi.spyOn(AgentApi, 'listCatalogProviders');
+    vi.spyOn(AgentApi, 'sendMessage').mockResolvedValue({
+      sessionId: 'sess-raf-1',
+      runId: 'run-raf-1',
+      messageId: 'msg-u-raf-1',
+    });
+
+    const settings = defaultSettings();
+    const onClose = vi.fn();
+    const onOpenSettings = vi.fn();
+
+    const { rerender } = render(
+      <AgentDrawer
+        open={true}
+        settings={settings}
+        locale="zh-CN"
+        credentials={[]}
+        onClose={onClose}
+        onOpenAgentSettings={onOpenSettings}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(probeSpy).toHaveBeenCalledTimes(1);
+    });
+    // Configured providers already specify models -> ZERO eager 10k-model catalog IPC (#236)
+    expect(catalogSpy).not.toHaveBeenCalled();
+
+    // Updating credentials prop reference must NOT re-trigger Magpie discovery or catalog fetch
+    rerender(
+      <AgentDrawer
+        open={true}
+        settings={settings}
+        locale="zh-CN"
+        credentials={[
+          {
+            ref: 'vault://ssh/demo-1',
+            label: 'Demo Key',
+            kind: 'ssh_password',
+            hint: '***',
+            keyVersion: 1,
+            refCount: 0,
+            createdAt: '2026-11-30T00:00:00Z',
+            updatedAt: '2026-11-30T00:00:00Z',
+          },
+        ]}
+        onClose={onClose}
+        onOpenAgentSettings={onOpenSettings}
+      />,
+    );
+
+    expect(catalogSpy).not.toHaveBeenCalled();
+    expect(probeSpy).toHaveBeenCalledTimes(1);
+
+    // When an enabled non-Magpie provider has an empty models array, catalog fetches lazily once
+    const settingsEmptyModels = defaultSettings();
+    settingsEmptyModels.agent.providers.deepseek = {
+      kind: 'openai-compat',
+      endpoint: 'https://api.deepseek.com/v1',
+      secretRef: 'vault://providers/deepseek',
+      enabled: true,
+      priority: 2,
+      models: [],
+    };
+    rerender(
+      <AgentDrawer
+        open={true}
+        settings={settingsEmptyModels}
+        locale="zh-CN"
+        credentials={[]}
+        onClose={onClose}
+        onOpenAgentSettings={onOpenSettings}
+      />,
+    );
+    await waitFor(() => {
+      expect(catalogSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(probeSpy).toHaveBeenCalledTimes(1);
+
+    // Send prompt and emit 8 rapid SSE text deltas within one tick
+    fireEvent.change(screen.getByTestId('agent-composer-textarea'), {
+      target: { value: 'Check batching' },
+    });
+    fireEvent.click(screen.getByTestId('agent-composer-send-btn'));
+    await waitFor(() => expect(AgentApi.sendMessage).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      streamHandler?.('agent:stream', {
+        sessionId: 'sess-raf-1',
+        runId: 'run-raf-1',
+        messageId: 'msg-a-raf-1',
+        eventType: 'start',
+      });
+      for (const chunk of ['Alpha ', 'Beta ', 'Gamma ', 'Delta ', 'Epsilon ', 'Zeta ', 'Eta ', 'Theta']) {
+        streamHandler?.('agent:stream', {
+          sessionId: 'sess-raf-1',
+          runId: 'run-raf-1',
+          messageId: 'msg-a-raf-1',
+          eventType: 'part',
+          part: { type: 'text', text: chunk },
+        });
+      }
+    });
+
+    const assistantNode = await screen.findByTestId('agent-msg-assistant-msg-a-raf-1');
+    await waitFor(() => {
+      expect(assistantNode.textContent).toContain(
+        'Alpha Beta Gamma Delta Epsilon Zeta Eta Theta',
+      );
+    });
+    // Still actively streaming -> streaming footer visible, action bar hidden
+    expect(screen.getByTestId('agent-streaming-footer')).toBeInTheDocument();
+    expect(screen.queryByTestId('agent-msg-actions-msg-a-raf-1')).not.toBeInTheDocument();
+  });
+
+  it('tracks multi-step Round-2 reasoning after tool-result and restores composer draft if sendMessage rejects', async () => {
+    // 1. Multi-step turn status: reasoning -> tool-call -> tool-result -> waiting -> Round-2 reasoning -> thinking
+    const postToolWaiting: UIMessage = {
+      id: 'msg-multi-1',
+      sessionId: 'sess-multi',
+      seq: 2,
+      role: 'assistant',
+      parts: [
+        { type: 'reasoning', text: 'Round 1 thought' },
+        { type: 'tool-call', toolCallId: 'tc-1', toolName: 'host_list', status: 'ok' },
+        { type: 'tool-result', toolCallId: 'tc-1', toolName: 'host_list', status: 'ok', result: {} },
+      ],
+      plainText: '',
+      createdAt: '2026-11-30T10:00:00Z',
+    };
+    expect(resolveAssistantTurnStatus(postToolWaiting, true)).toBe('waiting');
+
+    const round2Thinking: UIMessage = {
+      ...postToolWaiting,
+      parts: [...postToolWaiting.parts, { type: 'reasoning', text: 'Round 2 reasoning after tool' }],
+    };
+    expect(resolveAssistantTurnStatus(round2Thinking, true)).toBe('thinking');
+
+    const preamblePostToolWaiting: UIMessage = {
+      ...postToolWaiting,
+      parts: [
+        { type: 'text', text: 'Checking your hosts...' },
+        { type: 'tool-call', toolCallId: 'tc-2', toolName: 'host_list', status: 'ok' },
+        { type: 'tool-result', toolCallId: 'tc-2', toolName: 'host_list', status: 'ok', result: {} },
+      ],
+      plainText: 'Checking your hosts...',
+    };
+    expect(resolveAssistantTurnStatus(preamblePostToolWaiting, true)).toBe('waiting');
+
+    // 2. Failed sendMessage must restore the user's composed draft into the composer textarea
+    vi.spyOn(LogsApi, 'subscribe').mockImplementation(() => () => {});
+    vi.spyOn(AgentApi, 'sendMessage').mockRejectedValueOnce(new Error('Magpie offline'));
+
+    render(
+      <AgentDrawer
+        open={true}
+        settings={defaultSettings()}
+        locale="zh-CN"
+        credentials={[]}
+        onClose={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+      />,
+    );
+
+    const textarea = screen.getByTestId('agent-composer-textarea') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: '请帮我排查日本节点高延迟原因' } });
+    fireEvent.click(screen.getByTestId('agent-composer-send-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('agent-stream-error').textContent).toContain('Magpie offline');
+      expect(textarea.value).toBe('请帮我排查日本节点高延迟原因');
     });
   });
 });

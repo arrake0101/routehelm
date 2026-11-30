@@ -25,12 +25,12 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
     // Unread cron dot visible initially
     await screen.findByTestId('agent-cron-unread-dot');
 
-    // Open Model Picker popover and filter for claude
+    // Open Model Picker popover and filter configured local Magpie models
     fireEvent.click(screen.getByTestId('agent-model-picker-trigger'));
     const modelSearch = await screen.findByTestId('agent-model-search-input');
-    fireEvent.change(modelSearch, { target: { value: 'claude' } });
-    const claudeOpt = await screen.findByTestId('agent-model-option-opencode-go-claude-sonnet-4');
-    fireEvent.click(claudeOpt);
+    fireEvent.change(modelSearch, { target: { value: 'qwen' } });
+    const qwenOpt = await screen.findByTestId('agent-model-option-magpie-local-magpie/qwen3-32b');
+    fireEvent.click(qwenOpt);
 
     // Attach 2 hosts via + Context popover
     fireEvent.click(screen.getByTestId('agent-add-context-btn'));
@@ -409,12 +409,10 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
     expect(sendSpy.mock.calls[1][0].retryFromMessageId).toBeTruthy();
     expect(screen.getAllByTestId(/^agent-msg-user-/).length).toBe(userCountBefore);
 
-    // Unconfigured models.dev model stays open with Setup Key / 待配置 guidance & preserves active working model
+    // ModelPickerPopover shows ONLY configured/enabled providers (zero unconfigured models.dev dump) and footer links to Settings
     fireEvent.click(screen.getByTestId('agent-model-picker-trigger'));
-    const deepseekOpt = await screen.findByTestId('agent-model-option-deepseek-deepseek-chat');
-    expect(deepseekOpt.getAttribute('data-unconfigured')).toBe('true');
-    fireEvent.click(deepseekOpt);
-    await screen.findByTestId('agent-model-unconfigured-notice');
+    expect(await screen.findByTestId('agent-model-option-opencode-go-glm-5')).toBeInTheDocument();
+    expect(screen.queryByTestId('agent-model-option-deepseek-deepseek-chat')).not.toBeInTheDocument();
     expect(screen.getByTestId('agent-model-picker-trigger').textContent).toContain('glm-5');
     const cfgBtn = await screen.findByTestId('agent-model-configure-settings-btn');
     fireEvent.click(cfgBtn);

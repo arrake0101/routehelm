@@ -11,6 +11,7 @@ export type {
     AgentSettings,
     AppearanceSettings,
     ConnectorConfig,
+    ConnectorEndpoint,
     DiffEntry,
     ExportSettings,
     HITLApprovalCard,

@@ -1,6 +1,6 @@
 import { BrainCircuitIcon, ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import type * as React from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   Collapsible,
   CollapsiblePanel,
@@ -17,7 +17,7 @@ export interface ThinkingBarProps {
   reasoningText: string;
   /** Active UI locale */
   locale: string;
-  /** True while reasoning is actively streaming (renders restrained TextShimmer; ALWAYS defaults collapsed per #166) */
+  /** True while reasoning is actively streaming (renders pulsing accent dot + TextShimmer + 0.1s live timer; ALWAYS defaults collapsed) */
   isStreaming?: boolean;
   /** Optional explicit reasoning duration in milliseconds */
   durationMs?: number;
@@ -28,12 +28,13 @@ export interface ThinkingBarProps {
 /**
  * Collapsible Agent Reasoning bar (`思考过程` / `Reasoning`).
  *
- * Strictly obeys the #166 collapse contract:
+ * Wave 12 UX contract:
  * - ALWAYS defaults collapsed (`open = false`) during streaming, after completion, and on historical messages.
- * - Shows a restrained `TextShimmer` active label while streaming reasoning chunks.
- * - Respects manual user expand/collapse toggles cleanly.
+ * - Distinct active state while streaming: pulsing accent dot + `TextShimmer` (`正在思考... 1.4s`).
+ * - Quiet settled state once finished: muted static `思考过程` / `Reasoning` (no pulse, no shimmer).
+ * - Respects manual user expand/collapse toggles cleanly and lazy-mounts body only when open.
  */
-export function ThinkingBar({
+export const ThinkingBar = memo(function ThinkingBar({
   messageId,
   reasoningText,
   locale,
@@ -42,7 +43,7 @@ export function ThinkingBar({
   className,
 }: ThinkingBarProps): React.ReactElement | null {
   const [open, setOpen] = useState<boolean>(false);
-  const [liveElapsedSec, setLiveElapsedSec] = useState<number>(0);
+  const [liveElapsedMs, setLiveElapsedMs] = useState<number>(0);
   const startedAtRef = useRef<number | null>(null);
   const prevMessageIdRef = useRef<string>(messageId);
 
@@ -50,7 +51,7 @@ export function ThinkingBar({
     if (prevMessageIdRef.current !== messageId) {
       prevMessageIdRef.current = messageId;
       setOpen(false);
-      setLiveElapsedSec(0);
+      setLiveElapsedMs(0);
       startedAtRef.current = null;
     }
   }, [messageId]);
@@ -64,11 +65,11 @@ export function ThinkingBar({
     }
     const timer = window.setInterval(() => {
       if (startedAtRef.current === null) return;
-      const elapsed = Math.floor((Date.now() - startedAtRef.current) / 1000);
-      if (elapsed > 0) {
-        setLiveElapsedSec(elapsed);
+      const elapsed = Date.now() - startedAtRef.current;
+      if (elapsed >= 100) {
+        setLiveElapsedMs(elapsed);
       }
-    }, 1000);
+    }, 200);
     return () => {
       window.clearInterval(timer);
     };
@@ -86,18 +87,21 @@ export function ThinkingBar({
   const elapsedLabel =
     typeof durationMs === 'number' && durationMs > 0
       ? `${(durationMs / 1000).toFixed(1)}s`
-      : liveElapsedSec > 0
-        ? `${liveElapsedSec}s`
+      : liveElapsedMs >= 100
+        ? `${(liveElapsedMs / 1000).toFixed(1)}s`
         : '';
 
   return (
-    <Collapsible open={hasReasoningText ? open : false} onOpenChange={(next) => hasReasoningText && setOpen(next)}>
+    <Collapsible
+      open={hasReasoningText ? open : false}
+      onOpenChange={(next) => hasReasoningText && setOpen(next)}
+    >
       <div
         className={cn(
           'min-w-0 w-full max-w-full overflow-hidden rounded-[var(--rh-radius-md)] border transition-colors',
           isStreaming
-            ? 'border-[var(--rh-agent-border)]/75 bg-[var(--rh-bg-subtle)]/80'
-            : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/65',
+            ? 'border-[var(--rh-agent-border)]/85 bg-[var(--rh-agent-soft)]/35'
+            : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/55',
           className,
         )}
         data-testid={`agent-reasoning-${messageId}`}
@@ -108,11 +112,21 @@ export function ThinkingBar({
           disabled={!hasReasoningText}
           data-testid={`agent-reasoning-toggle-${messageId}`}
           className={cn(
-            'flex w-full min-w-0 items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11.5px] text-[var(--rh-text-secondary)] transition-colors',
+            'flex w-full min-w-0 items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11.5px] transition-colors',
+            isStreaming
+              ? 'text-[var(--rh-text-primary)]'
+              : 'text-[var(--rh-text-muted)]',
             hasReasoningText ? 'cursor-pointer hover:text-[var(--rh-text-primary)]' : 'cursor-default',
           )}
         >
           <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+            {isStreaming && (
+              <span
+                data-testid={`agent-reasoning-active-dot-${messageId}`}
+                className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--rh-agent)] animate-pulse motion-reduce:animate-none"
+                aria-hidden="true"
+              />
+            )}
             <BrainCircuitIcon
               className={cn(
                 'h-3.5 w-3.5 shrink-0',
@@ -125,7 +139,7 @@ export function ThinkingBar({
                 {label}
               </TextShimmer>
             ) : (
-              <span className="truncate font-medium">{label}</span>
+              <span className="truncate font-medium text-[var(--rh-text-muted)]">{label}</span>
             )}
           </span>
           <span className="flex shrink-0 items-center gap-1.5">
@@ -161,4 +175,4 @@ export function ThinkingBar({
       </div>
     </Collapsible>
   );
-}
+});

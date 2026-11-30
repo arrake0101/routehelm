@@ -1,4 +1,7 @@
 import {
+  BookOpenIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   KeyRoundIcon,
   Loader2,
   PencilIcon,
@@ -36,7 +39,7 @@ import {
 } from '@/components/ui';
 import { ConnectorsApi } from '@/lib/bridge';
 import { stripCjkInMono, translate } from '@/lib/i18n';
-import type { ConnectorConfig, Settings } from '@/lib/settings-schema';
+import type { ConnectorConfig, ConnectorEndpoint, Settings } from '@/lib/settings-schema';
 
 export interface ConnectorsTabProps {
   settings: Settings;
@@ -59,10 +62,14 @@ export function ConnectorsTab({
   const [busyConnectorId, setBusyConnectorId] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<ConnectorConfig | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [expandedEndpoints, setExpandedEndpoints] = useState<Record<string, boolean>>({});
 
   const [connId, setConnId] = useState('');
   const [name, setName] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
+  const [docUrl, setDocUrl] = useState('');
+  const [editingPlaybookSkill, setEditingPlaybookSkill] = useState('');
+  const [editingEndpoints, setEditingEndpoints] = useState<ConnectorEndpoint[] | null>(null);
   const [allowedHostsInput, setAllowedHostsInput] = useState('');
   const [authType, setAuthType] = useState('bearer');
   const [authDescription, setAuthDescription] = useState('');
@@ -109,6 +116,9 @@ export function ConnectorsTab({
     setConnId('');
     setName('');
     setBaseUrl('');
+    setDocUrl('');
+    setEditingPlaybookSkill('');
+    setEditingEndpoints(null);
     setAllowedHostsInput('');
     setAuthType('bearer');
     setAuthDescription('');
@@ -129,6 +139,9 @@ export function ConnectorsTab({
     setConnId(c.id);
     setName(c.name);
     setBaseUrl(c.baseUrl);
+    setDocUrl(c.docUrl || '');
+    setEditingPlaybookSkill(c.playbookSkill || '');
+    setEditingEndpoints(c.endpoints ? [...c.endpoints] : []);
     setAllowedHostsInput((c.allowedHosts ?? []).join(', '));
     setAuthType(c.authType || 'bearer');
     setAuthDescription(c.authDescription || '');
@@ -188,6 +201,9 @@ export function ConnectorsTab({
         secretMode,
         secret: hasNewSecret ? secret.trim() : undefined,
         secretPaths: secretPaths.length > 0 ? secretPaths : undefined,
+        docUrl: editingId ? docUrl.trim() : docUrl.trim() || undefined,
+        playbookSkill: editingId ? editingPlaybookSkill || undefined : undefined,
+        endpoints: editingId ? (editingEndpoints ?? []) : undefined,
         enabled,
         notes: notes.trim() || undefined,
       });
@@ -388,6 +404,105 @@ export function ConnectorsTab({
                         {conn.authDescription}
                       </div>
                     )}
+
+                    {/* Wave 12: Learned Endpoints & Linked Playbook Skill */}
+                    {(conn.playbookSkill || conn.docUrl || (conn.endpoints && conn.endpoints.length > 0)) && (() => {
+                      const endpoints = conn.endpoints ?? [];
+                      const isEpOpen = Boolean(expandedEndpoints[conn.id]);
+                      return (
+                        <div className="flex flex-col gap-1.5 border-t border-[var(--rh-border-subtle)]/75 pt-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {conn.playbookSkill && (
+                              <Badge
+                                variant="agent"
+                                className="gap-1 text-[10px]"
+                                data-testid={`connector-playbook-${conn.id}`}
+                              >
+                                <BookOpenIcon className="h-3 w-3 shrink-0" />
+                                <span>{t('core.connectors.linkedPlaybook')}:</span>
+                                <span className="mono">{stripCjkInMono(conn.playbookSkill)}</span>
+                              </Badge>
+                            )}
+                            {endpoints.length > 0 && (
+                              <button
+                                type="button"
+                                aria-expanded={isEpOpen}
+                                data-testid={`connector-endpoints-toggle-${conn.id}`}
+                                onClick={() =>
+                                  setExpandedEndpoints((prev) => ({
+                                    ...prev,
+                                    [conn.id]: !prev[conn.id],
+                                  }))
+                                }
+                                className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--rh-text-secondary)] transition-colors hover:border-[var(--rh-primary-border)] hover:text-[var(--rh-text-primary)]"
+                              >
+                                {isEpOpen ? (
+                                  <ChevronDownIcon className="h-3 w-3 shrink-0" />
+                                ) : (
+                                  <ChevronRightIcon className="h-3 w-3 shrink-0" />
+                                )}
+                                <span>
+                                  {t('core.connectors.learnedEndpoints', { count: endpoints.length })}
+                                </span>
+                              </button>
+                            )}
+                            {conn.docUrl && (
+                              <span
+                                className="mono min-w-0 max-w-full truncate text-[10.5px] text-[var(--rh-text-muted)]"
+                                title={conn.docUrl}
+                                data-testid={`connector-docurl-${conn.id}`}
+                              >
+                                {stripCjkInMono(conn.docUrl)}
+                              </span>
+                            )}
+                          </div>
+
+                          {endpoints.length === 0 && conn.docUrl && (
+                            <div className="text-[11px] text-[var(--rh-text-muted)]">
+                              {t('core.connectors.endpointsEmpty')}
+                            </div>
+                          )}
+
+                          {isEpOpen && endpoints.length > 0 && (
+                            <div
+                              className="flex max-h-[180px] flex-col gap-1 overflow-y-auto rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] p-1.5"
+                              data-testid={`connector-endpoints-list-${conn.id}`}
+                            >
+                              {endpoints.map((ep, idx) => {
+                                const method = (ep.method || 'GET').toUpperCase();
+                                const methodTone =
+                                  method === 'DELETE'
+                                    ? 'danger'
+                                    : method === 'GET' || method === 'HEAD' || method === 'OPTIONS'
+                                      ? 'primary'
+                                      : 'warning';
+                                return (
+                                  <div
+                                    key={`${method}:${ep.path}:${idx}`}
+                                    className="flex flex-wrap items-baseline gap-1.5 rounded px-1.5 py-1 text-[11px] odd:bg-[var(--rh-bg-subtle)]/45"
+                                  >
+                                    <Badge
+                                      variant={methodTone}
+                                      className="mono shrink-0 px-1.5 py-0 text-[9.5px] font-semibold"
+                                    >
+                                      {stripCjkInMono(method)}
+                                    </Badge>
+                                    <span className="mono break-all font-medium text-[var(--rh-text-primary)]">
+                                      {stripCjkInMono(ep.path)}
+                                    </span>
+                                    {ep.summary && (
+                                      <span className="min-w-0 flex-1 break-words text-[10.5px] text-[var(--rh-text-secondary)]">
+                                        {ep.summary}
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 );
               })}
@@ -498,6 +613,18 @@ export function ConnectorsTab({
                   placeholder="api.example.com"
                   className="mono"
                   data-testid="connector-hosts-input"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1 text-[11.5px]">
+                <span className="text-[var(--rh-text-secondary)]">{t('core.connectors.fieldDocUrl')}</span>
+                <Input
+                  aria-label={t('core.connectors.fieldDocUrl')}
+                  value={docUrl}
+                  onChange={(e) => setDocUrl(e.target.value)}
+                  placeholder="https://api.example.com/openapi.yaml"
+                  className="mono"
+                  data-testid="connector-docurl-input"
                 />
               </label>
 

@@ -121,7 +121,7 @@ func (r *CapabilityRegistry) ListCapabilities(cfg config.Settings) []CapabilityM
 		{Key: "workflowDispatch", ToolNames: []string{"workflow_run", "multihost_exec"}, Enabled: caps.WorkflowDispatch, RiskTier: "high", ManualOnly: true},
 		{Key: "sshExec", ToolNames: []string{"ssh_exec"}, Enabled: caps.SSHExec, RiskTier: "high", ManualOnly: true},
 		{Key: "sftpTransfer", ToolNames: []string{"sftp_read", "sftp_write"}, Enabled: caps.SFTPTransfer, RiskTier: "high", ManualOnly: true},
-		{Key: "apiConnectors", ToolNames: []string{"doc_fetch", "connector_register", "connector_http_call", "connector_save_skill"}, Enabled: caps.APIConnectors, RiskTier: "high", ManualOnly: true},
+		{Key: "apiConnectors", ToolNames: []string{"doc_fetch", "connector_register", "connector_http_call", "connector_save_skill", "connector_update_endpoints"}, Enabled: caps.APIConnectors, RiskTier: "high", ManualOnly: true},
 	}
 }
 
@@ -382,25 +382,37 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 	}
 
 	if caps.APIConnectors {
+		endpointItemSchema := map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"method":       map[string]any{"type": "string", "enum": []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"}},
+				"path":         map[string]any{"type": "string", "description": "Relative API path such as /v1/vms"},
+				"summary":      map[string]any{"type": "string", "description": "Concise 1-line summary"},
+				"paramsHint":   map[string]any{"type": "string", "description": "Key query/body parameters hint"},
+				"responseHint": map[string]any{"type": "string", "description": "Key response fields hint"},
+			},
+			"required": []string{"method", "path"},
+		}
 		defs = append(defs,
 			LLMToolDef{
 				Name:        "doc_fetch",
-				Description: "Read-only SSRF-safe external API documentation fetcher with Swagger ?url= unwrap, caching, keyword/section search, and offset/limit slicing.",
+				Description: "Read-only SSRF-safe external API documentation fetcher with Swagger ?url= unwrap, persistent 24h disk cache, keyword/section search, and offset/limit slicing. Do NOT call again for an already-registered connector whose endpoints/playbook are already provided in context unless forceRefresh=true is requested or an endpoint returned 404/schema mismatch.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"url":     map[string]any{"type": "string", "description": "HTTP(S) documentation or Swagger UI URL"},
-						"query":   map[string]any{"type": "string", "description": "Optional keyword/path/tag search query for large OpenAPI docs"},
-						"section": map[string]any{"type": "string", "description": "Optional section or path filter"},
-						"offset":  map[string]any{"type": "integer", "description": "Character offset for pagination"},
-						"limit":   map[string]any{"type": "integer", "description": "Max characters to return (default 12000, max 32000)"},
+						"url":          map[string]any{"type": "string", "description": "HTTP(S) documentation or Swagger UI URL"},
+						"query":        map[string]any{"type": "string", "description": "Optional keyword/path/tag search query for large OpenAPI docs"},
+						"section":      map[string]any{"type": "string", "description": "Optional section or path filter"},
+						"offset":       map[string]any{"type": "integer", "description": "Character offset for pagination"},
+						"limit":        map[string]any{"type": "integer", "description": "Max characters to return (default 12000, max 32000)"},
+						"forceRefresh": map[string]any{"type": "boolean", "description": "Bypass local disk/RAM cache and re-fetch from remote URL"},
 					},
 					"required": []string{"url"},
 				},
 			},
 			LLMToolDef{
 				Name:        "connector_register",
-				Description: "Register a domain-locked external API connector (requires mandatory HITL approval for allowedHosts whitelist, followed by inline local Vault capture for the API key).",
+				Description: "Register a domain-locked external API connector (Learn Once: pass docUrl, learned key endpoints, and optional concise playbook Markdown so future sessions reuse endpoints directly without re-fetching docs). Requires HITL approval for allowedHosts whitelist, followed by inline local Vault capture for the API key.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -412,6 +424,10 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 						"authDescription": map[string]any{"type": "string"},
 						"defaultHeaders":  map[string]any{"type": "object"},
 						"secretPaths":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"docUrl":          map[string]any{"type": "string", "description": "Source API documentation / OpenAPI URL"},
+						"playbookSkill":   map[string]any{"type": "string", "description": "Optional skill slug to bind (defaults to connector id when playbook is supplied)"},
+						"playbook":        map[string]any{"type": "string", "description": "Optional concise Markdown playbook saved & auto-linked on approval (zero plaintext secrets)"},
+						"endpoints":       map[string]any{"type": "array", "items": endpointItemSchema, "description": "Structured list of key API endpoints learned from the docs (max 64)"},
 						"requiresSecret":  map[string]any{"type": "boolean"},
 						"secretRef":       map[string]any{"type": "string"},
 						"notes":           map[string]any{"type": "string"},
@@ -437,7 +453,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 			},
 			LLMToolDef{
 				Name:        "connector_save_skill",
-				Description: "Save a reusable provider playbook Markdown skill to ~/.routehelm/skills/<slug>/SKILL.md (requires mandatory HITL approval; never include plaintext secrets).",
+				Description: "Save a reusable provider playbook Markdown skill to ~/.routehelm/skills/<slug>/SKILL.md (requires mandatory HITL approval; never include plaintext secrets). Pass optional connectorId to automatically link playbookSkill on the registered connector.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -445,8 +461,24 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 						"title":       map[string]any{"type": "string"},
 						"description": map[string]any{"type": "string"},
 						"content":     map[string]any{"type": "string"},
+						"connectorId": map[string]any{"type": "string", "description": "Optional registered connector id to bind playbookSkill automatically"},
 					},
 					"required": []string{"slug", "title", "description", "content"},
+				},
+			},
+			LLMToolDef{
+				Name:        "connector_update_endpoints",
+				Description: "Low-risk metadata update on an ALREADY-registered connector: incrementally record newly learned endpoints, docUrl, or playbookSkill without modifying allowedHosts or Vault secrets (no HITL required).",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"connectorId":   map[string]any{"type": "string", "description": "Existing registered connector id"},
+						"docUrl":        map[string]any{"type": "string", "description": "Optional source documentation URL"},
+						"playbookSkill": map[string]any{"type": "string", "description": "Optional skill slug to link"},
+						"replace":       map[string]any{"type": "boolean", "description": "Replace existing endpoints list when true; merge by METHOD+path when false/omitted"},
+						"endpoints":     map[string]any{"type": "array", "items": endpointItemSchema, "description": "Structured API endpoints to save (max 64 total)"},
+					},
+					"required": []string{"connectorId"},
 				},
 			},
 		)
@@ -1006,6 +1038,12 @@ func (r *CapabilityRegistry) ExecuteTool(
 			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (apiConnectors)", ErrCapabilityDisabled)
 		}
 		return r.execConnectorSaveSkill(ctx, sessionID, runID, args, start)
+
+	case "connector_update_endpoints":
+		if !caps.APIConnectors {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (apiConnectors)", ErrCapabilityDisabled)
+		}
+		return r.execConnectorUpdateEndpoints(ctx, args, start)
 
 	case "read_skill":
 		slug := strings.ToLower(strings.TrimSpace(stringArg(args, "slug")))
@@ -2141,7 +2179,7 @@ func stringMapArg(args map[string]any, key string) map[string]string {
 
 func (r *CapabilityRegistry) execDocFetch(ctx context.Context, args map[string]any, start time.Time) (toolExecOutcome, error) {
 	if r.connectors == nil {
-		r.connectors = NewConnectorRuntime()
+		r.connectors = NewConnectorRuntimeWithCacheDir(r.homeDir)
 	}
 	rawURL := stringArg(args, "url")
 	if rawURL == "" {
@@ -2152,8 +2190,14 @@ func (r *CapabilityRegistry) execDocFetch(ctx context.Context, args map[string]a
 	section := stringArg(args, "section")
 	offset := intArg(args, "offset", 0)
 	limit := intArg(args, "limit", docFetchDefaultLimit)
+	forceRefresh := boolArg(args, "forceRefresh")
 
-	res, err := r.connectors.DocFetch(ctx, rawURL, query, section, offset, limit)
+	var existingConns []config.ConnectorConfig
+	if r.cfg != nil {
+		existingConns = r.cfg.ListConnectors()
+	}
+
+	res, err := r.connectors.DocFetchWithOptions(ctx, rawURL, query, section, offset, limit, forceRefresh, existingConns)
 	if err != nil {
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
 			errors.New(r.scrubText(err.Error()))
@@ -2165,9 +2209,56 @@ func (r *CapabilityRegistry) execDocFetch(ctx context.Context, args map[string]a
 	}, nil
 }
 
+func connectorEndpointsArg(args map[string]any, key string, scrub func(string) string) ([]config.ConnectorEndpoint, error) {
+	raw, ok := args[key]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		return nil, fmt.Errorf("INVALID_ARGS: %s must be an array of endpoint objects", key)
+	}
+	if len(list) > config.MaxConnectorEndpoints {
+		return nil, fmt.Errorf("INVALID_ARGS: %s cannot exceed %d endpoints", key, config.MaxConnectorEndpoints)
+	}
+	out := make([]config.ConnectorEndpoint, 0, len(list))
+	for i, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("INVALID_ARGS: %s[%d] must be an object", key, i)
+		}
+		method := strings.ToUpper(strings.TrimSpace(stringArg(m, "method")))
+		switch method {
+		case "GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE":
+		default:
+			return nil, fmt.Errorf("INVALID_ARGS: %s[%d].method %q must be a valid HTTP method", key, i, method)
+		}
+		epPath := strings.TrimSpace(stringArg(m, "path"))
+		if epPath == "" || len(epPath) > 256 || strings.ContainsAny(epPath, " \t\r\n\x00") || strings.Contains(epPath, "://") {
+			return nil, fmt.Errorf("INVALID_ARGS: %s[%d].path %q must be a non-empty relative path", key, i, epPath)
+		}
+		summary := strings.TrimSpace(stringArg(m, "summary"))
+		paramsHint := strings.TrimSpace(stringArg(m, "paramsHint"))
+		responseHint := strings.TrimSpace(stringArg(m, "responseHint"))
+		if scrub != nil {
+			summary = scrub(summary)
+			paramsHint = scrub(paramsHint)
+			responseHint = scrub(responseHint)
+		}
+		out = append(out, config.ConnectorEndpoint{
+			Method:       method,
+			Path:         epPath,
+			Summary:      summary,
+			ParamsHint:   paramsHint,
+			ResponseHint: responseHint,
+		})
+	}
+	return config.NormalizeConnectorEndpoints(out), nil
+}
+
 func (r *CapabilityRegistry) execConnectorRegister(ctx context.Context, sessionID, runID string, args map[string]any, start time.Time) (toolExecOutcome, error) {
 	if r.connectors == nil {
-		r.connectors = NewConnectorRuntime()
+		r.connectors = NewConnectorRuntimeWithCacheDir(r.homeDir)
 	}
 	name := strings.TrimSpace(stringArg(args, "name"))
 	baseURL := strings.TrimSpace(stringArg(args, "baseUrl"))
@@ -2206,6 +2297,46 @@ func (r *CapabilityRegistry) execConnectorRegister(ctx context.Context, sessionI
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
 			errors.New("INVALID_ARGS: secretRef must be an opaque vault://connector/<id> handle; plaintext secrets and cross-scope handles are forbidden")
 	}
+	docURL := strings.TrimSpace(stringArg(args, "docUrl"))
+	if docURL != "" {
+		if err := r.connectors.ValidateSafeDocURL(docURL); err != nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+				fmt.Errorf("INVALID_ARGS: invalid docUrl: %w", err)
+		}
+		if r.scrubText(docURL) != docURL || strings.Contains(docURL, vault.RedactedPlaceholder) {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+				errors.New("INVALID_ARGS: docUrl must not contain plaintext secrets")
+		}
+	}
+	endpoints, epErr := connectorEndpointsArg(args, "endpoints", r.scrubText)
+	if epErr != nil {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, epErr
+	}
+	playbook := strings.TrimSpace(r.scrubText(stringArg(args, "playbook")))
+	playbookSkill := strings.ToLower(strings.TrimSpace(stringArg(args, "playbookSkill")))
+	if playbook != "" && playbookSkill == "" {
+		if IsValidSkillSlug(connID) {
+			playbookSkill = connID
+		} else {
+			playbookSkill = slugifyConnectorID(connID + "-playbook")
+		}
+	}
+	if playbookSkill != "" && !IsValidSkillSlug(playbookSkill) {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			fmt.Errorf("INVALID_ARGS: invalid playbookSkill slug %q (must match ^[a-z0-9][a-z0-9_-]{1,48}$)", playbookSkill)
+	}
+	playbookPreview := ""
+	if playbook != "" {
+		rendered := FormatSkillMarkdown(playbookSkill, r.scrubText(name)+" Playbook", "Reusable connector playbook for "+r.scrubText(name), playbook)
+		if len(rendered)+1 > MaxSkillFileBytes {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+				fmt.Errorf("INVALID_ARGS: playbook content exceeds max size (%d bytes)", MaxSkillFileBytes)
+		}
+		playbookPreview = rendered
+		if len(playbookPreview) > 2000 {
+			playbookPreview = truncateUTF8Bytes(playbookPreview, 2000) + "\n... [truncated]"
+		}
+	}
 	notes := strings.TrimSpace(stringArg(args, "notes"))
 
 	requiresSecret := authType != "none" && secretRef == ""
@@ -2227,6 +2358,10 @@ func (r *CapabilityRegistry) execConnectorRegister(ctx context.Context, sessionI
 		AuthType:        authType,
 		AuthDescription: authDesc,
 		SecretPaths:     secretPaths,
+		DocURL:          r.scrubText(docURL),
+		PlaybookSkill:   playbookSkill,
+		Endpoints:       endpoints,
+		PlaybookPreview: playbookPreview,
 		RequiresSecret:  requiresSecret,
 	}
 	approvalID := "hitl_" + uuid.NewString()[:12]
@@ -2240,6 +2375,10 @@ func (r *CapabilityRegistry) execConnectorRegister(ctx context.Context, sessionI
 		"authDescription":  authDesc,
 		"defaultHeaders":   defaultHeaders,
 		"secretPaths":      secretPaths,
+		"docUrl":           docURL,
+		"playbookSkill":    playbookSkill,
+		"playbook":         playbook,
+		"endpoints":        endpoints,
 		"requiresSecret":   requiresSecret,
 		"secretRef":        secretRef,
 		"notes":            notes,
@@ -2389,6 +2528,7 @@ func (r *CapabilityRegistry) execConnectorSaveSkill(ctx context.Context, session
 	title := strings.TrimSpace(stringArg(args, "title"))
 	desc := strings.TrimSpace(stringArg(args, "description"))
 	content := strings.TrimSpace(stringArg(args, "content"))
+	connectorID := strings.ToLower(strings.TrimSpace(stringArg(args, "connectorId")))
 	if !IsValidSkillSlug(slug) {
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
 			fmt.Errorf("INVALID_ARGS: invalid skill slug %q (must match ^[a-z0-9][a-z0-9_-]{1,48}$)", slug)
@@ -2399,6 +2539,12 @@ func (r *CapabilityRegistry) execConnectorSaveSkill(ctx context.Context, session
 	if content == "" {
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
 			errors.New("INVALID_ARGS: connector_save_skill requires non-empty content")
+	}
+	if connectorID != "" && r.cfg != nil {
+		if _, ok := r.cfg.GetConnector(connectorID); !ok {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+				fmt.Errorf("%w: %s", config.ErrConnectorNotFound, connectorID)
+		}
 	}
 
 	scrubbedContent := r.scrubText(content)
@@ -2413,6 +2559,7 @@ func (r *CapabilityRegistry) execConnectorSaveSkill(ctx context.Context, session
 	}
 	targetPath := fmt.Sprintf("~/.routehelm/skills/%s/SKILL.md", slug)
 	preview := &ConnectorHITLPreview{
+		ConnectorID:    connectorID,
 		Slug:           slug,
 		TargetPath:     targetPath,
 		Title:          r.scrubText(title),
@@ -2427,6 +2574,7 @@ func (r *CapabilityRegistry) execConnectorSaveSkill(ctx context.Context, session
 		"description":      r.scrubText(desc),
 		"content":          rendered,
 		"targetPath":       targetPath,
+		"connectorId":      connectorID,
 		"connectorPreview": preview,
 	}
 	payloadBytes, _ := json.Marshal(r.scrubAny(payloadObj))
@@ -2461,16 +2609,81 @@ func (r *CapabilityRegistry) execConnectorSaveSkill(ctx context.Context, session
 		ApprovalStatus:   "pending",
 		ConnectorPreview: preview,
 	}
+	resMap := map[string]any{
+		"status":     "awaiting_approval",
+		"approvalId": approvalID,
+		"slug":       slug,
+		"title":      preview.Title,
+		"path":       targetPath,
+	}
+	if connectorID != "" {
+		resMap["connectorId"] = connectorID
+	}
 	return toolExecOutcome{
-		Result: r.scrubAny(map[string]any{
-			"status":     "awaiting_approval",
-			"approvalId": approvalID,
-			"slug":       slug,
-			"title":      preview.Title,
-			"path":       targetPath,
-		}),
+		Result:       r.scrubAny(resMap),
 		PendingHITL:  state,
 		ApprovalPart: part,
 		DurationMs:   time.Since(start).Milliseconds(),
+	}, nil
+}
+
+func (r *CapabilityRegistry) execConnectorUpdateEndpoints(_ context.Context, args map[string]any, start time.Time) (toolExecOutcome, error) {
+	if r.connectors == nil {
+		r.connectors = NewConnectorRuntimeWithCacheDir(r.homeDir)
+	}
+	connectorID := strings.ToLower(strings.TrimSpace(stringArg(args, "connectorId")))
+	if connectorID == "" {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			errors.New("INVALID_ARGS: connector_update_endpoints requires connectorId")
+	}
+	if _, ok := r.cfg.GetConnector(connectorID); !ok {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			fmt.Errorf("%w: %s", config.ErrConnectorNotFound, connectorID)
+	}
+
+	docURL := strings.TrimSpace(stringArg(args, "docUrl"))
+	if docURL != "" {
+		if err := r.connectors.ValidateSafeDocURL(docURL); err != nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+				fmt.Errorf("INVALID_ARGS: invalid docUrl: %w", err)
+		}
+		if r.scrubText(docURL) != docURL || strings.Contains(docURL, vault.RedactedPlaceholder) {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+				errors.New("INVALID_ARGS: docUrl must not contain plaintext secrets")
+		}
+	}
+	playbookSkill := strings.ToLower(strings.TrimSpace(stringArg(args, "playbookSkill")))
+	if playbookSkill != "" && !IsValidSkillSlug(playbookSkill) {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			fmt.Errorf("INVALID_ARGS: invalid playbookSkill slug %q (must match ^[a-z0-9][a-z0-9_-]{1,48}$)", playbookSkill)
+	}
+	endpoints, epErr := connectorEndpointsArg(args, "endpoints", r.scrubText)
+	if epErr != nil {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, epErr
+	}
+	replace := boolArg(args, "replace")
+	if docURL == "" && playbookSkill == "" && len(endpoints) == 0 && !replace {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			errors.New("INVALID_ARGS: connector_update_endpoints requires endpoints, docUrl, or playbookSkill")
+	}
+
+	nextSettings, saved, _, uerr := r.cfg.UpdateConnectorMetadataWithRev(connectorID, docURL, playbookSkill, endpoints, replace)
+	if uerr != nil {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			errors.New(r.scrubText(uerr.Error()))
+	}
+	if r.emitFn != nil {
+		r.emitFn("settings:updated", nextSettings)
+	}
+	return toolExecOutcome{
+		Result: r.scrubAny(map[string]any{
+			"status":        "updated",
+			"connectorId":   saved.ID,
+			"docUrl":        saved.DocURL,
+			"playbookSkill": saved.PlaybookSkill,
+			"endpointCount": len(saved.Endpoints),
+		}),
+		ReadOnly:   false,
+		DurationMs: time.Since(start).Milliseconds(),
 	}, nil
 }

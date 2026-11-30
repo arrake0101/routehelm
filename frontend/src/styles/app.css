@@ -93,6 +93,53 @@
   }
 }
 
+/* Wave 12: prompt-kit Loader pure-CSS animations */
+@keyframes rh-loader-typing {
+  0%, 60%, 100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-2.5px);
+  }
+}
+
+@keyframes rh-loader-wave {
+  0%, 100% {
+    opacity: 0.4;
+    transform: scaleY(0.5);
+  }
+  50% {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+
+@keyframes rh-loader-dots {
+  0%, 80%, 100% {
+    opacity: 0.3;
+    transform: scale(0.8);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1.05);
+  }
+}
+
+.rh-loader-typing-dot {
+  animation: rh-loader-typing 1.1s infinite ease-in-out;
+}
+
+.rh-loader-wave-bar {
+  transform-origin: center;
+  animation: rh-loader-wave 1s infinite ease-in-out;
+}
+
+.rh-loader-dot {
+  animation: rh-loader-dots 1.15s infinite ease-in-out;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .rh-text-shimmer {
     animation: none;
@@ -101,7 +148,10 @@
     -webkit-text-fill-color: currentColor;
   }
 
-  .rh-thinking-dot {
+  .rh-thinking-dot,
+  .rh-loader-typing-dot,
+  .rh-loader-wave-bar,
+  .rh-loader-dot {
     animation: none;
     opacity: 0.75;
     transform: none;

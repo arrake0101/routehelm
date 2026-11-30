@@ -137,3 +137,76 @@ func TestBizLogicUpdateHostResetIPv6QuitGuardUndoAndRollbackGuard(t *testing.T) 
 	// so verify QuitGuard counts pending secret prompts cleanly too!
 	_ = vault.ScopeSSH
 }
+
+func TestUpsertConnectorPreservesPlaybookAndAllowsClearingDocURL(t *testing.T) {
+	paths, err := config.ResolveHomePathsAt(t.TempDir())
+	if err != nil {
+		t.Fatalf("ResolveHomePathsAt: %v", err)
+	}
+	deps, err := NewDeps(paths)
+	if err != nil {
+		t.Fatalf("NewDeps: %v", err)
+	}
+	defer func() { _ = deps.Close() }()
+
+	// Seed a learned connector with docUrl, playbookSkill, and endpoints
+	initial, err := deps.Settings.UpsertConnector(UpsertConnectorInput{
+		ID:            "acme-cloud",
+		Name:          "Acme Cloud",
+		BaseURL:       "https://api.example.com/v1",
+		AllowedHosts:  []string{"api.example.com"},
+		AuthType:      "none",
+		SecretMode:    "none",
+		DocURL:        "https://api.example.com/openapi.yaml",
+		PlaybookSkill: "acme-playbook",
+		Endpoints: []config.ConnectorEndpoint{
+			{Method: "GET", Path: "/v1/vms", Summary: "List VMs"},
+		},
+		Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("seed connector: %v", err)
+	}
+	if initial.PlaybookSkill != "acme-playbook" || len(initial.Endpoints) != 1 {
+		t.Fatalf("unexpected initial connector: %+v", initial)
+	}
+
+	// 1. UI-style partial edit updating docUrl/notes while omitting playbookSkill & endpoints MUST NOT wipe playbookSkill!
+	edited, err := deps.Settings.UpsertConnector(UpsertConnectorInput{
+		ID:           "acme-cloud",
+		Name:         "Acme Cloud V2",
+		BaseURL:      "https://api.example.com/v1",
+		AllowedHosts: []string{"api.example.com"},
+		AuthType:     "none",
+		SecretMode:   "none",
+		DocURL:       "https://api.example.com/openapi-v2.yaml",
+		Enabled:      true,
+		Notes:        "Updated notes",
+	})
+	if err != nil {
+		t.Fatalf("edit docUrl: %v", err)
+	}
+	if edited.PlaybookSkill != "acme-playbook" || len(edited.Endpoints) != 1 || edited.DocURL != "https://api.example.com/openapi-v2.yaml" {
+		t.Fatalf("expected playbookSkill and endpoints preserved on docUrl edit, got %+v", edited)
+	}
+
+	// 2. Explicit UI edit clearing docUrl while passing preserved endpoints MUST clear docUrl AND keep playbookSkill & endpoints!
+	cleared, err := deps.Settings.UpsertConnector(UpsertConnectorInput{
+		ID:            "acme-cloud",
+		Name:          "Acme Cloud V2",
+		BaseURL:       "https://api.example.com/v1",
+		AllowedHosts:  []string{"api.example.com"},
+		AuthType:      "none",
+		SecretMode:    "none",
+		DocURL:        "",
+		PlaybookSkill: "acme-playbook",
+		Endpoints:     edited.Endpoints,
+		Enabled:       true,
+	})
+	if err != nil {
+		t.Fatalf("clear docUrl: %v", err)
+	}
+	if cleared.DocURL != "" || cleared.PlaybookSkill != "acme-playbook" || len(cleared.Endpoints) != 1 {
+		t.Fatalf("expected docUrl cleared while preserving playbookSkill & endpoints, got %+v", cleared)
+	}
+}

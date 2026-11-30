@@ -52,6 +52,14 @@ export interface AgentCapabilities {
   apiConnectors: boolean;
 }
 
+export interface ConnectorEndpoint {
+  method: string;
+  path: string;
+  summary?: string;
+  paramsHint?: string;
+  responseHint?: string;
+}
+
 export interface ConnectorConfig {
   id: string;
   name: string;
@@ -62,6 +70,9 @@ export interface ConnectorConfig {
   defaultHeaders?: Record<string, string>;
   secretRef?: string;
   secretPaths?: string[];
+  docUrl?: string;
+  playbookSkill?: string;
+  endpoints?: ConnectorEndpoint[];
   enabled: boolean;
   notes?: string;
   createdAt?: string;
@@ -294,6 +305,9 @@ export function classifyPath(path: string): RiskTier {
 const PROVIDER_VAULT_REF_RE =
   /^vault:\/\/(providers|api|secret|generic)\/[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/;
 const CONNECTOR_VAULT_REF_RE = /^vault:\/\/connector\/[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/;
+const CONNECTOR_PLAYBOOK_SLUG_RE = /^[a-z0-9][a-z0-9_-]{1,48}$/;
+const CONNECTOR_HTTP_METHODS = new Set(['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE']);
+const MAX_CONNECTOR_ENDPOINTS = 64;
 const CONNECTOR_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const PROVIDER_KINDS = new Set([
   'magpie',
@@ -636,6 +650,52 @@ export function validateSettingsClient(raw: unknown): {
             errors.push(
               `connectors.${label}.secretRef must be a vault://connector/<id> handle (plaintext keys forbidden)`,
             );
+          }
+        }
+        if (conn.docUrl !== undefined && conn.docUrl !== null && conn.docUrl !== '') {
+          if (typeof conn.docUrl !== 'string') {
+            errors.push(`connectors.${label}.docUrl must be a string`);
+          } else if (conn.docUrl.trim() !== '') {
+            validateHttpUrlField(`connectors.${label}.docUrl`, conn.docUrl, errors);
+          }
+        }
+        if (conn.playbookSkill !== undefined && conn.playbookSkill !== null && conn.playbookSkill !== '') {
+          if (
+            typeof conn.playbookSkill !== 'string' ||
+            !CONNECTOR_PLAYBOOK_SLUG_RE.test(conn.playbookSkill.trim().toLowerCase())
+          ) {
+            errors.push(`connectors.${label}.playbookSkill must match ^[a-z0-9][a-z0-9_-]{1,48}$`);
+          }
+        }
+        if (conn.endpoints !== undefined && conn.endpoints !== null) {
+          if (!Array.isArray(conn.endpoints)) {
+            errors.push(`connectors.${label}.endpoints must be an array`);
+          } else if (conn.endpoints.length > MAX_CONNECTOR_ENDPOINTS) {
+            errors.push(
+              `connectors.${label}.endpoints exceeds max ${MAX_CONNECTOR_ENDPOINTS} endpoints`,
+            );
+          } else {
+            conn.endpoints.forEach((ep, epIdx) => {
+              const epPrefix = `connectors.${label}.endpoints[${epIdx}]`;
+              if (!isPlainObject(ep)) {
+                errors.push(`${epPrefix} must be an object`);
+                return;
+              }
+              const method = typeof ep.method === 'string' ? ep.method.trim().toUpperCase() : '';
+              if (!CONNECTOR_HTTP_METHODS.has(method)) {
+                errors.push(`${epPrefix}.method is unsupported`);
+              }
+              const epPath = typeof ep.path === 'string' ? ep.path.trim() : '';
+              if (!epPath || epPath.length > 256 || /\s/.test(epPath) || epPath.includes('://')) {
+                errors.push(`${epPrefix}.path must be a non-empty relative path (<= 256 chars)`);
+              }
+              for (const optKey of ['summary', 'paramsHint', 'responseHint'] as const) {
+                const v = ep[optKey];
+                if (v !== undefined && (typeof v !== 'string' || v.length > 300)) {
+                  errors.push(`${epPrefix}.${optKey} must be a string <= 300 chars`);
+                }
+              }
+            });
           }
         }
       });

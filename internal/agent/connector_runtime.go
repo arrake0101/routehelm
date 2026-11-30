@@ -3,6 +3,8 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,11 +13,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"routehelm/internal/config"
 	"routehelm/internal/netsec"
@@ -30,11 +35,13 @@ var (
 )
 
 const (
-	docFetchMaxBytes     = 5 * 1024 * 1024 // 5 MB
-	docFetchCacheTTL     = 15 * time.Minute
-	docFetchMaxCacheSize = 16
-	docFetchDefaultLimit = 12000
-	docFetchMaxLimit     = 32000
+	docFetchMaxBytes       = 5 * 1024 * 1024 // 5 MB
+	docFetchCacheTTL       = 24 * time.Hour
+	docFetchDiskCacheTTL   = 24 * time.Hour
+	docFetchMaxCacheSize   = 16
+	docFetchDiskMaxFiles   = 32
+	docFetchDefaultLimit   = 12000
+	docFetchMaxLimit       = 32000
 
 	connectorHTTPMaxRespBytes = 2 * 1024 * 1024 // 2 MB
 	connectorHTTPMaxRedirects = 5
@@ -58,11 +65,13 @@ type cachedDoc struct {
 	fetchedAt   time.Time
 }
 
-// ConnectorRuntime provides SSRF-hardened HTTP, doc caching/search, scoped Vault injection,
-// and zero-trust ephemeral response interception for Agent API connectors.
+// ConnectorRuntime provides SSRF-hardened HTTP, persistent disk + RAM doc caching/search,
+// scoped Vault injection, and zero-trust ephemeral response interception for Agent API connectors.
 type ConnectorRuntime struct {
 	mu                   sync.Mutex
+	diskMu               sync.Mutex
 	docCache             map[string]cachedDoc
+	cacheDir             string
 	allowLoopbackForTest bool // test-only unexported hook; NEVER exposed via config or RPC
 }
 
@@ -70,6 +79,21 @@ func NewConnectorRuntime() *ConnectorRuntime {
 	return &ConnectorRuntime{
 		docCache: make(map[string]cachedDoc),
 	}
+}
+
+func NewConnectorRuntimeWithCacheDir(homeDir string) *ConnectorRuntime {
+	rt := NewConnectorRuntime()
+	if trimmed := strings.TrimSpace(homeDir); trimmed != "" {
+		rt.cacheDir = filepath.Join(trimmed, "connectors", "_doc_cache")
+	}
+	return rt
+}
+
+// ValidateSafeDocURL verifies an optional connector docUrl complies with SSRF rules.
+func (r *ConnectorRuntime) ValidateSafeDocURL(rawURL string) error {
+	allowLoopback := r != nil && r.allowLoopbackForTest
+	_, err := validateSafeURL(rawURL, allowLoopback)
+	return err
 }
 
 // ValidateConnectorNetworkPolicy verifies baseUrl and allowedHosts comply with SSRF rules.
@@ -97,8 +121,276 @@ func (r *ConnectorRuntime) ValidateConnectorNetworkPolicy(baseURL string, allowe
 	return nil
 }
 
-// DocFetch fetches, caches, searches, and slices external API documentation (Swagger ?url= unwrap, OpenAPI YAML/JSON, Markdown, HTML).
+type diskDocCacheMeta struct {
+	URL         string `json:"url"`
+	ResolvedURL string `json:"resolvedUrl"`
+	ContentType string `json:"contentType"`
+	FetchedAt   string `json:"fetchedAt"`
+}
+
+func docCacheKeyHash(resolvedURL string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(resolvedURL)))
+	return hex.EncodeToString(sum[:])
+}
+
+func (r *ConnectorRuntime) loadDiskDocCache(resolvedURL string) (cachedDoc, bool) {
+	if r == nil || strings.TrimSpace(r.cacheDir) == "" {
+		return cachedDoc{}, false
+	}
+	r.diskMu.Lock()
+	defer r.diskMu.Unlock()
+
+	hash := docCacheKeyHash(resolvedURL)
+	metaPath := filepath.Join(r.cacheDir, hash+".meta.json")
+	dataPath := filepath.Join(r.cacheDir, hash+".cache")
+
+	metaBytes, err := os.ReadFile(metaPath)
+	if err != nil || len(metaBytes) == 0 || len(metaBytes) > 16*1024 {
+		return cachedDoc{}, false
+	}
+	var meta diskDocCacheMeta
+	if err := json.Unmarshal(metaBytes, &meta); err != nil {
+		return cachedDoc{}, false
+	}
+	fetchedAt, err := time.Parse(time.RFC3339, strings.TrimSpace(meta.FetchedAt))
+	if err != nil || time.Since(fetchedAt) >= docFetchDiskCacheTTL {
+		return cachedDoc{}, false
+	}
+	f, err := os.Open(dataPath)
+	if err != nil {
+		return cachedDoc{}, false
+	}
+	defer f.Close()
+	rawBytes, err := io.ReadAll(io.LimitReader(f, docFetchMaxBytes+1))
+	if err != nil || len(rawBytes) > docFetchMaxBytes {
+		return cachedDoc{}, false
+	}
+	// Refresh mtime for LRU eviction ordering on disk cache hits.
+	now := time.Now()
+	_ = os.Chtimes(metaPath, now, now)
+
+	resURL := strings.TrimSpace(meta.ResolvedURL)
+	if resURL == "" {
+		resURL = resolvedURL
+	}
+	return cachedDoc{
+		resolvedURL: resURL,
+		contentType: strings.TrimSpace(meta.ContentType),
+		text:        string(rawBytes),
+		fetchedAt:   fetchedAt,
+	}, true
+}
+
+func writeCacheFileAtomic(dstPath string, data []byte) error {
+	dir := filepath.Dir(dstPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, filepath.Base(dstPath)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	_ = os.Chmod(tmp, 0o600)
+	if err := os.Rename(tmp, dstPath); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
+}
+
+func (r *ConnectorRuntime) saveDiskDocCache(cacheKey, origURL string, doc cachedDoc) {
+	if r == nil || strings.TrimSpace(r.cacheDir) == "" {
+		return
+	}
+	r.diskMu.Lock()
+	defer r.diskMu.Unlock()
+
+	if len(doc.text) > docFetchMaxBytes {
+		doc.text = truncateUTF8Bytes(doc.text, docFetchMaxBytes)
+	}
+	hash := docCacheKeyHash(cacheKey)
+	metaPath := filepath.Join(r.cacheDir, hash+".meta.json")
+	dataPath := filepath.Join(r.cacheDir, hash+".cache")
+
+	if err := writeCacheFileAtomic(dataPath, []byte(doc.text)); err != nil {
+		return
+	}
+	scrubber := &vault.Vault{}
+	metaBytes, err := json.Marshal(diskDocCacheMeta{
+		URL:         scrubber.ScrubText(origURL),
+		ResolvedURL: scrubber.ScrubText(doc.resolvedURL),
+		ContentType: doc.contentType,
+		FetchedAt:   doc.fetchedAt.UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		return
+	}
+	_ = writeCacheFileAtomic(metaPath, metaBytes)
+	r.pruneDiskDocCache()
+}
+
+func (r *ConnectorRuntime) pruneDiskDocCache() {
+	if r == nil || strings.TrimSpace(r.cacheDir) == "" {
+		return
+	}
+	entries, err := os.ReadDir(r.cacheDir)
+	if err != nil {
+		return
+	}
+	type item struct {
+		hash    string
+		modTime time.Time
+	}
+	var metas []item
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".meta.json") {
+			continue
+		}
+		info, ierr := ent.Info()
+		if ierr != nil {
+			continue
+		}
+		metas = append(metas, item{
+			hash:    strings.TrimSuffix(ent.Name(), ".meta.json"),
+			modTime: info.ModTime(),
+		})
+	}
+	if len(metas) <= docFetchDiskMaxFiles {
+		return
+	}
+	sort.Slice(metas, func(i, j int) bool { return metas[i].modTime.Before(metas[j].modTime) })
+	for i := 0; i < len(metas)-docFetchDiskMaxFiles; i++ {
+		_ = os.Remove(filepath.Join(r.cacheDir, metas[i].hash+".meta.json"))
+		_ = os.Remove(filepath.Join(r.cacheDir, metas[i].hash+".cache"))
+	}
+}
+
+func normalizeDocMatchURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return strings.ToLower(strings.TrimRight(strings.TrimSpace(raw), "/"))
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	u.Host = strings.ToLower(u.Host)
+	u.Path = strings.TrimRight(u.Path, "/")
+	u.Fragment = ""
+	return u.String()
+}
+
+func unwrapSwaggerInnerURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	inner := strings.TrimSpace(u.Query().Get("url"))
+	low := strings.ToLower(inner)
+	if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
+		return inner
+	}
+	return ""
+}
+
+func findRegisteredConnectorForDocURL(origURL, resolvedURL string, connectors []config.ConnectorConfig) (config.ConnectorConfig, bool) {
+	if len(connectors) == 0 {
+		return config.ConnectorConfig{}, false
+	}
+	normOrig := normalizeDocMatchURL(origURL)
+	normResolved := normalizeDocMatchURL(resolvedURL)
+	resolvedU, _ := url.Parse(resolvedURL)
+
+	// Pass 1: exact docUrl match (direct or Swagger ?url= unwrapped).
+	for _, c := range connectors {
+		if !c.Enabled || strings.TrimSpace(c.DocURL) == "" {
+			continue
+		}
+		normConnDoc := normalizeDocMatchURL(c.DocURL)
+		if normConnDoc != "" && (normConnDoc == normOrig || normConnDoc == normResolved) {
+			return c, true
+		}
+		if inner := unwrapSwaggerInnerURL(c.DocURL); inner != "" {
+			normInner := normalizeDocMatchURL(inner)
+			if normInner != "" && (normInner == normOrig || normInner == normResolved) {
+				return c, true
+			}
+		}
+	}
+
+	// Pass 2: enabled connector already carrying learned endpoints or a playbook on the same host.
+	if resolvedU != nil && resolvedU.Host != "" {
+		for _, c := range connectors {
+			if !c.Enabled || (len(c.Endpoints) == 0 && strings.TrimSpace(c.PlaybookSkill) == "") {
+				continue
+			}
+			if config.HostMatchesAllowed(resolvedU.Host, c.AllowedHosts) {
+				return c, true
+			}
+		}
+	}
+	return config.ConnectorConfig{}, false
+}
+
+func formatAlreadyRegisteredDocHint(c config.ConnectorConfig) string {
+	epCount := len(c.Endpoints)
+	slug := strings.TrimSpace(c.PlaybookSkill)
+	switch {
+	case epCount > 0 && slug != "":
+		return fmt.Sprintf(
+			"Connector '%s' is already registered with %d endpoints and playbook '%s'; call connector_http_call directly or read_skill('%s') instead of re-fetching docs.",
+			c.ID, epCount, slug, slug,
+		)
+	case epCount > 0:
+		return fmt.Sprintf(
+			"Connector '%s' is already registered with %d endpoints; call connector_http_call directly instead of re-fetching docs.",
+			c.ID, epCount,
+		)
+	case slug != "":
+		return fmt.Sprintf(
+			"Connector '%s' is already registered with playbook '%s'; call read_skill('%s') or connector_http_call directly instead of re-fetching docs.",
+			c.ID, slug, slug,
+		)
+	default:
+		return fmt.Sprintf(
+			"Connector '%s' is already registered; call connector_http_call directly and save newly learned endpoints via connector_update_endpoints instead of re-fetching docs.",
+			c.ID,
+		)
+	}
+}
+
+// DocFetch fetches, caches (RAM + persistent disk), searches, and slices external API documentation
+// (Swagger ?url= unwrap, OpenAPI YAML/JSON, Markdown, HTML).
 func (r *ConnectorRuntime) DocFetch(ctx context.Context, rawURL, query, section string, offset, limit int) (map[string]any, error) {
+	return r.DocFetchWithOptions(ctx, rawURL, query, section, offset, limit, false, nil)
+}
+
+// DocFetchWithOptions extends DocFetch with forceRefresh and an already-registered connector guard.
+func (r *ConnectorRuntime) DocFetchWithOptions(
+	ctx context.Context,
+	rawURL, query, section string,
+	offset, limit int,
+	forceRefresh bool,
+	existingConnectors []config.ConnectorConfig,
+) (map[string]any, error) {
 	allowLoopback := r != nil && r.allowLoopbackForTest
 	origURL := strings.TrimSpace(rawURL)
 	u, err := validateSafeURL(origURL, allowLoopback)
@@ -131,16 +423,26 @@ func (r *ConnectorRuntime) DocFetch(ctx context.Context, rawURL, query, section 
 
 	var doc cachedDoc
 	var fromCache bool
-	if r != nil {
+	var fromDiskCache bool
+	if r != nil && !forceRefresh {
 		r.mu.Lock()
 		if c, ok := r.docCache[resolvedURL]; ok && time.Since(c.fetchedAt) < docFetchCacheTTL {
 			doc = c
 			fromCache = true
 		}
 		r.mu.Unlock()
+		if !fromCache {
+			if dc, ok := r.loadDiskDocCache(resolvedURL); ok {
+				doc = dc
+				fromDiskCache = true
+				r.mu.Lock()
+				r.docCache[resolvedURL] = dc
+				r.mu.Unlock()
+			}
+		}
 	}
 
-	if !fromCache {
+	if !fromCache && !fromDiskCache {
 		client := r.newSafeHTTPClient(nil, nil)
 		defer client.CloseIdleConnections()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, resolvedURL, nil)
@@ -197,6 +499,7 @@ func (r *ConnectorRuntime) DocFetch(ctx context.Context, rawURL, query, section 
 			}
 			r.docCache[resolvedURL] = doc
 			r.mu.Unlock()
+			r.saveDiskDocCache(resolvedURL, origURL, doc)
 		}
 	}
 
@@ -228,19 +531,34 @@ func (r *ConnectorRuntime) DocFetch(ctx context.Context, rawURL, query, section 
 		nextOffset = 0
 	}
 
-	return map[string]any{
-		"url":         origURL,
-		"resolvedUrl": doc.resolvedURL,
-		"contentType": doc.contentType,
-		"totalChars":  totalChars,
-		"offset":      offset,
-		"limit":       limit,
-		"hasMore":     hasMore,
-		"nextOffset":  nextOffset,
-		"cached":      fromCache,
-		"matchCount":  matchCount,
-		"content":     sliceText,
-	}, nil
+	res := map[string]any{
+		"url":           origURL,
+		"resolvedUrl":   doc.resolvedURL,
+		"contentType":   doc.contentType,
+		"totalChars":    totalChars,
+		"offset":        offset,
+		"limit":         limit,
+		"hasMore":       hasMore,
+		"nextOffset":    nextOffset,
+		"cached":        fromCache || fromDiskCache,
+		"fromDiskCache": fromDiskCache,
+		"matchCount":    matchCount,
+		"content":       sliceText,
+	}
+	if !forceRefresh {
+		if matchedConn, ok := findRegisteredConnectorForDocURL(origURL, resolvedURL, existingConnectors); ok {
+			hint := formatAlreadyRegisteredDocHint(matchedConn)
+			res["alreadyRegistered"] = true
+			res["registeredConnectorId"] = matchedConn.ID
+			res["endpointCount"] = len(matchedConn.Endpoints)
+			if matchedConn.PlaybookSkill != "" {
+				res["playbookSkill"] = matchedConn.PlaybookSkill
+			}
+			res["warning"] = hint
+			res["hint"] = hint
+		}
+	}
+	return res, nil
 }
 
 // PreparedHTTPCall holds a validated, domain-locked, placeholder-checked connector HTTP call.

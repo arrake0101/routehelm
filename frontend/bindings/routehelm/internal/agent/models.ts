@@ -47,6 +47,10 @@ export interface ConnectorHITLPreview {
     "authType"?: string;
     "authDescription"?: string;
     "secretPaths"?: string[] | null;
+    "docUrl"?: string;
+    "playbookSkill"?: string;
+    "endpoints"?: config$0.ConnectorEndpoint[] | null;
+    "playbookPreview"?: string;
     "requiresSecret"?: boolean;
 
     /**
@@ -209,6 +213,10 @@ export interface SecretPromptConnectorDraft {
     "authDescription"?: string;
     "defaultHeaders"?: { [_ in string]?: string } | null;
     "secretPaths"?: string[] | null;
+    "docUrl"?: string;
+    "playbookSkill"?: string;
+    "playbook"?: string;
+    "endpoints"?: config$0.ConnectorEndpoint[] | null;
     "notes"?: string;
 }
 

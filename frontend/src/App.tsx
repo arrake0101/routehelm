@@ -241,6 +241,42 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     void refreshCronSessions();
   }, [refreshCronSessions]);
 
+  const handleCloseAgent = useCallback(() => {
+    setAgentOpen(false);
+  }, []);
+
+  const handleAgentSettingsHitlRequired = useCallback((card: HITLApprovalCard) => {
+    setHitlError('');
+    setPendingHitlCard(card);
+  }, []);
+
+  const handleOpenAgentSettings = useCallback(() => {
+    setActiveRoute('settings');
+    setSettingsTab('agent');
+  }, []);
+
+  const handleJumpToHost = useCallback((hostId: string) => {
+    setActiveRoute('hosts');
+    setSelectedHostId(hostId);
+    return true;
+  }, []);
+
+  const handleJumpToWorkflow = useCallback(async (workflowId: string, nodeId?: string) => {
+    try {
+      await WorkflowApi.getWorkflow(workflowId);
+    } catch {
+      return false;
+    }
+    setWorkflowSeed({
+      nonce: Date.now(),
+      workflowId,
+      nodeId,
+      subView: 'canvas',
+    });
+    setActiveRoute('workflows');
+    return true;
+  }, []);
+
   useEffect(() => {
     let active = true;
     void (async () => {
@@ -286,9 +322,32 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       }
     })();
 
+    let pendingLogs: LogEntry[] = [];
+    let logsRafId: number | null = null;
+    const flushPendingLogs = () => {
+      logsRafId = null;
+      if (!active || pendingLogs.length === 0) return;
+      const batch = pendingLogs;
+      pendingLogs = [];
+      setLogs((prev) => {
+        const merged = prev.length + batch.length <= 200 ? [...prev, ...batch] : [...prev, ...batch].slice(-200);
+        return merged;
+      });
+    };
+
     const unsub = LogsApi.subscribe((ev, data) => {
       if (ev === 'logs:entry' && data) {
-        setLogs((prev) => [...prev.slice(-199), data as LogEntry]);
+        pendingLogs.push(data as LogEntry);
+        if (pendingLogs.length > 200) {
+          pendingLogs = pendingLogs.slice(-200);
+        }
+        if (typeof requestAnimationFrame === 'function') {
+          if (logsRafId === null) {
+            logsRafId = requestAnimationFrame(flushPendingLogs);
+          }
+        } else {
+          flushPendingLogs();
+        }
       } else if (ev === 'settings:updated' && data) {
         if (inFlightSettingsOpsRef.current > 0) {
           return;
@@ -392,6 +451,11 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
 
     return () => {
       active = false;
+      if (logsRafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(logsRafId);
+        logsRafId = null;
+      }
+      pendingLogs = [];
       unsub();
     };
   }, [refreshVault, refreshCronSessions, applyCommittedSettings]);
@@ -1027,36 +1091,12 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                 credentials={credentials}
                 focusedHostId={activeRoute === 'hosts' ? selectedHostId : ''}
                 contextSeed={agentSeed}
-                onClose={() => setAgentOpen(false)}
+                onClose={handleCloseAgent}
                 onUnreadCronChange={setUnreadCronCount}
-                onSettingsHitlRequired={(card) => {
-                  setHitlError('');
-                  setPendingHitlCard(card);
-                }}
-                onOpenAgentSettings={() => {
-                  setActiveRoute('settings');
-                  setSettingsTab('agent');
-                }}
-                onJumpToHost={(hostId) => {
-                  setActiveRoute('hosts');
-                  setSelectedHostId(hostId);
-                  return true;
-                }}
-                onJumpToWorkflow={async (workflowId, nodeId) => {
-                  try {
-                    await WorkflowApi.getWorkflow(workflowId);
-                  } catch {
-                    return false;
-                  }
-                  setWorkflowSeed({
-                    nonce: Date.now(),
-                    workflowId,
-                    nodeId,
-                    subView: 'canvas',
-                  });
-                  setActiveRoute('workflows');
-                  return true;
-                }}
+                onSettingsHitlRequired={handleAgentSettingsHitlRequired}
+                onOpenAgentSettings={handleOpenAgentSettings}
+                onJumpToHost={handleJumpToHost}
+                onJumpToWorkflow={handleJumpToWorkflow}
               />
             </div>
 

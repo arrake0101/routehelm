@@ -1,11 +1,15 @@
 import { BotIcon, SparklesIcon } from 'lucide-react';
 import type * as React from 'react';
-import { useEffect, useRef } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Badge,
   ChatContainerContent,
   ChatContainerRoot,
   ChatContainerScrollAnchor,
+  Loader,
+  Message,
+  MessageContent,
+  type MessageTurnStatus,
   PromptSuggestion,
   PromptSuggestionGroup,
   ScrollButton,
@@ -17,6 +21,7 @@ import type {
   MultiHostFailPolicy,
   ResolveSecretInputPayload,
   UIMessage,
+  UIMessagePart,
 } from '@/lib/agent-types';
 import type { CredentialMeta } from '@/lib/bridge';
 import { stripCjkInMono, translate } from '@/lib/i18n';
@@ -53,6 +58,384 @@ export interface AgentMessageListProps {
   onRejectHitl: (approvalId: string) => Promise<void>;
   onRetryHost: (approvalId: string, hostId: string) => Promise<void>;
 }
+
+const EMPTY_CREDENTIALS: CredentialMeta[] = [];
+
+function useLiveElapsedLabel(active: boolean): string {
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const startedAtRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!active) {
+      startedAtRef.current = null;
+      setElapsedMs(0);
+      return;
+    }
+    const start = Date.now();
+    startedAtRef.current = start;
+    setElapsedMs(0);
+    const id = window.setInterval(() => {
+      if (startedAtRef.current === null) return;
+      setElapsedMs(Math.max(0, Date.now() - startedAtRef.current));
+    }, 200);
+    return () => {
+      window.clearInterval(id);
+    };
+  }, [active]);
+
+  return `${(elapsedMs / 1000).toFixed(1)}s`;
+}
+
+function hasActiveRunningTool(parts: UIMessagePart[]): boolean {
+  const resultIds = new Set<string>();
+  for (const p of parts) {
+    if (p.type === 'tool-result' && p.toolCallId) {
+      resultIds.add(p.toolCallId);
+    }
+  }
+  return parts.some(
+    (p) =>
+      p.type === 'tool-call' &&
+      p.status !== 'ok' &&
+      p.status !== 'error' &&
+      !(p.toolCallId && resultIds.has(p.toolCallId)),
+  );
+}
+
+export function resolveAssistantTurnStatus(
+  msg: UIMessage,
+  isTurnStreaming: boolean,
+): MessageTurnStatus {
+  if (!isTurnStreaming) return 'completed';
+  if (hasActiveRunningTool(msg.parts)) return 'tool-calling';
+  for (let i = msg.parts.length - 1; i >= 0; i -= 1) {
+    const p = msg.parts[i];
+    if (p.type === 'text' && Boolean(p.text?.trim())) {
+      return 'streaming';
+    }
+    if (p.type === 'reasoning' && Boolean(p.text?.trim())) {
+      return 'thinking';
+    }
+    if (p.type === 'tool-result' || p.type === 'tool-call') {
+      return 'waiting';
+    }
+  }
+  return 'waiting';
+}
+
+const WaitingModelRow = memo(function WaitingModelRow({
+  locale,
+  standalone,
+}: {
+  locale: string;
+  standalone?: boolean;
+}): React.ReactElement {
+  const elapsed = useLiveElapsedLabel(true);
+  const label = translate(locale, 'core.agent.state.waiting');
+
+  const inner = (
+    <div
+      className="flex min-w-0 max-w-full items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-agent-border)]/70 bg-[var(--rh-agent-soft)]/35 px-3 py-2 text-[11.5px] text-[var(--rh-text-secondary)]"
+      data-testid="agent-waiting-indicator"
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        <Loader variant="typing" size="md" />
+        <TextShimmer active={true} className="truncate font-medium">
+          {label}
+        </TextShimmer>
+      </span>
+      <span
+        className="mono shrink-0 text-[10.5px] text-[var(--rh-text-muted)]"
+        data-testid="agent-waiting-elapsed"
+      >
+        {elapsed}
+      </span>
+    </div>
+  );
+
+  if (!standalone) return inner;
+
+  return (
+    <Message
+      role="assistant"
+      status="waiting"
+      data-testid="agent-msg-waiting-turn"
+    >
+      {inner}
+    </Message>
+  );
+});
+
+const StreamingAnswerFooter = memo(function StreamingAnswerFooter({
+  locale,
+}: {
+  locale: string;
+}): React.ReactElement {
+  const elapsed = useLiveElapsedLabel(true);
+  const label = translate(locale, 'core.agent.state.streaming');
+
+  return (
+    <div
+      className="flex min-w-0 max-w-full items-center justify-between gap-2 pt-0.5 text-[10.5px] text-[var(--rh-text-muted)]"
+      data-testid="agent-streaming-footer"
+    >
+      <span className="flex min-w-0 items-center gap-1.5">
+        <Loader variant="dots" size="sm" />
+        <TextShimmer active={true} className="truncate text-[11px] font-medium">
+          {label}
+        </TextShimmer>
+      </span>
+      <span
+        className="mono shrink-0 text-[10px] text-[var(--rh-text-muted)]"
+        data-testid="agent-streaming-elapsed"
+      >
+        {elapsed}
+      </span>
+    </div>
+  );
+});
+
+export interface MessageItemProps {
+  msg: UIMessage;
+  isOlderTurn: boolean;
+  isTurnStreaming: boolean;
+  isAnyStreaming: boolean;
+  locale: string;
+  credentials: CredentialMeta[];
+  hasSecretResolver: boolean;
+  onCopy: (text: string) => void;
+  onRetry: (message: UIMessage) => void;
+  onFork: (messageId: string) => void;
+  onResolveSecretInput: (
+    sessionId: string,
+    requestId: string,
+    payload: ResolveSecretInputPayload,
+  ) => Promise<void>;
+  onApproveHitl: (
+    approvalId: string,
+    editedCommand?: string,
+    mode?: MultiHostExecMode,
+    failPolicy?: MultiHostFailPolicy,
+  ) => Promise<void>;
+  onRejectHitl: (approvalId: string) => Promise<void>;
+  onRetryHost: (approvalId: string, hostId: string) => Promise<void>;
+}
+
+function MessageItemImpl({
+  msg,
+  isOlderTurn,
+  isTurnStreaming,
+  isAnyStreaming,
+  locale,
+  credentials,
+  hasSecretResolver,
+  onCopy,
+  onRetry,
+  onFork,
+  onResolveSecretInput,
+  onApproveHitl,
+  onRejectHitl,
+  onRetryHost,
+}: MessageItemProps): React.ReactElement {
+  const derived = useMemo(() => {
+    if (msg.role === 'user') return null;
+    const toolCalls: UIMessagePart[] = [];
+    const toolResults: UIMessagePart[] = [];
+    const reasoningChunks: string[] = [];
+    const textChunks: string[] = [];
+    const approvalParts: UIMessagePart[] = [];
+    const secretPromptParts: UIMessagePart[] = [];
+    let lastProgress: UIMessagePart | null = null;
+
+    for (const p of msg.parts) {
+      switch (p.type) {
+        case 'tool-call':
+          toolCalls.push(p);
+          break;
+        case 'tool-result':
+          toolResults.push(p);
+          break;
+        case 'reasoning':
+          if (p.text) reasoningChunks.push(p.text);
+          break;
+        case 'text':
+          if (p.text) textChunks.push(p.text);
+          break;
+        case 'approval-request':
+          approvalParts.push(p);
+          break;
+        case 'secret-input-request':
+          if (p.secretPrompt) secretPromptParts.push(p);
+          break;
+        case 'data-progress':
+          lastProgress = p;
+          break;
+        default:
+          break;
+      }
+    }
+
+    const hasPendingApproval = approvalParts.some((a) => a.approvalStatus === 'pending');
+    const hasAwaitingSecret = secretPromptParts.some(
+      (sp) => sp.secretPrompt?.status === 'awaiting_secret_input',
+    );
+
+    return {
+      toolCalls,
+      toolResults,
+      combinedReasoning: reasoningChunks.join(''),
+      combinedText: textChunks.join(''),
+      approvalParts,
+      secretPromptParts,
+      lastProgress,
+      hasPendingApproval,
+      hasAwaitingSecret,
+    };
+  }, [msg.role, msg.parts]);
+
+  if (msg.role === 'user' || !derived) {
+    return (
+      <Message
+        role="user"
+        status="completed"
+        style={{ fontFamily: 'var(--rh-font-sans)' }}
+        data-testid={`agent-msg-user-${msg.id}`}
+      >
+        <MessageContent className="whitespace-pre-wrap leading-[1.55]">
+          {msg.plainText}
+        </MessageContent>
+        {msg.contextRefs && msg.contextRefs.length > 0 && (
+          <div className="flex flex-wrap gap-1 pt-0.5">
+            {msg.contextRefs.map((ref) => (
+              <Badge
+                key={ref.id}
+                variant="primary"
+                className="max-w-full whitespace-normal break-all text-[10.5px]"
+                style={{ fontFamily: 'var(--rh-font-sans)' }}
+              >
+                @{ref.label}
+              </Badge>
+            ))}
+          </div>
+        )}
+      </Message>
+    );
+  }
+
+  const {
+    toolCalls,
+    toolResults,
+    combinedReasoning,
+    combinedText,
+    approvalParts,
+    secretPromptParts,
+    lastProgress,
+    hasPendingApproval,
+    hasAwaitingSecret,
+  } = derived;
+
+  const turnStatus = resolveAssistantTurnStatus(msg, isTurnStreaming);
+  const showInlineWaiting =
+    turnStatus === 'waiting' && !hasPendingApproval && !hasAwaitingSecret;
+
+  const activeTurnFrameClass =
+    turnStatus === 'tool-calling'
+      ? 'border-l-2 border-[var(--rh-primary-border)] pl-2.5'
+      : turnStatus === 'thinking' || turnStatus === 'streaming'
+        ? 'border-l-2 border-[var(--rh-agent-border)] pl-2.5'
+        : undefined;
+
+  return (
+    <Message
+      role="assistant"
+      status={turnStatus}
+      className={activeTurnFrameClass}
+      data-testid={`agent-msg-assistant-${msg.id}`}
+    >
+      {combinedReasoning && (
+        <ThinkingBar
+          messageId={msg.id}
+          reasoningText={combinedReasoning}
+          locale={locale}
+          isStreaming={turnStatus === 'thinking'}
+        />
+      )}
+
+      {toolCalls.length > 0 && (
+        <ToolTraceCollapsible
+          toolCalls={toolCalls}
+          toolResults={toolResults}
+          locale={locale}
+          isOlderTurn={isOlderTurn}
+          isStreaming={isTurnStreaming}
+        />
+      )}
+
+      {lastProgress && (
+        <div className="flex min-w-0 max-w-full items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2.5 py-1 text-[11px]">
+          <span className="mono min-w-0 flex-1 truncate text-[var(--rh-text-secondary)]">
+            {stripCjkInMono(lastProgress.label || 'progress')}
+          </span>
+          <Badge variant="primary" className="mono shrink-0">
+            {lastProgress.completed ?? 0}/{lastProgress.total ?? 0}
+          </Badge>
+        </div>
+      )}
+
+      {approvalParts.map((ap) => (
+        <HitlApprovalCard
+          key={ap.approvalId}
+          part={ap}
+          locale={locale}
+          onApprove={onApproveHitl}
+          onReject={onRejectHitl}
+          onRetryHost={onRetryHost}
+        />
+      ))}
+
+      {secretPromptParts.map((sp) =>
+        sp.secretPrompt && hasSecretResolver ? (
+          <InlineVaultInputCard
+            key={sp.secretPrompt.requestId}
+            prompt={sp.secretPrompt}
+            locale={locale}
+            credentials={credentials}
+            onResolve={onResolveSecretInput}
+          />
+        ) : null,
+      )}
+
+      {combinedText && (
+        <MessageContent>
+          <MarkdownMessage
+            text={combinedText}
+            locale={locale}
+            isStreaming={turnStatus === 'streaming'}
+          />
+        </MessageContent>
+      )}
+
+      {showInlineWaiting && <WaitingModelRow locale={locale} />}
+
+      {turnStatus === 'streaming' && <StreamingAnswerFooter locale={locale} />}
+
+      {turnStatus === 'completed' && (
+        <MessageActionBar
+          message={msg}
+          locale={locale}
+          streaming={isAnyStreaming}
+          isOlderTurn={isOlderTurn}
+          onCopy={onCopy}
+          onRetry={onRetry}
+          onFork={onFork}
+        />
+      )}
+    </Message>
+  );
+}
+
+export const MessageItem = memo(MessageItemImpl);
+MessageItem.displayName = 'MessageItem';
 
 function ChatScrollSynchronizer({
   sessionId,
@@ -104,10 +487,10 @@ function ChatScrollSynchronizer({
   return null;
 }
 
-export function AgentMessageList({
+function AgentMessageListImpl({
   sessionId,
   messages,
-  credentials = [],
+  credentials = EMPTY_CREDENTIALS,
   promptSeed,
   streaming,
   streamError,
@@ -123,6 +506,59 @@ export function AgentMessageList({
 }: AgentMessageListProps): React.ReactElement {
   const t = (k: string) => translate(locale, k);
 
+  // Ref-backed callback proxies guarantee completed MessageItems never re-render even if a parent passes inline functions
+  const callbacksRef = useRef({
+    onCopy,
+    onRetry,
+    onFork,
+    onResolveSecretInput,
+    onApproveHitl,
+    onRejectHitl,
+    onRetryHost,
+  });
+  callbacksRef.current = {
+    onCopy,
+    onRetry,
+    onFork,
+    onResolveSecretInput,
+    onApproveHitl,
+    onRejectHitl,
+    onRetryHost,
+  };
+
+  const stableOnCopy = useCallback((txt: string) => {
+    callbacksRef.current.onCopy(txt);
+  }, []);
+  const stableOnRetry = useCallback((message: UIMessage) => {
+    callbacksRef.current.onRetry(message);
+  }, []);
+  const stableOnFork = useCallback((messageId: string) => {
+    callbacksRef.current.onFork(messageId);
+  }, []);
+  const stableOnResolveSecretInput = useCallback(
+    async (sid: string, requestId: string, payload: ResolveSecretInputPayload) => {
+      await callbacksRef.current.onResolveSecretInput?.(sid, requestId, payload);
+    },
+    [],
+  );
+  const stableOnApproveHitl = useCallback(
+    async (
+      approvalId: string,
+      editedCommand?: string,
+      mode?: MultiHostExecMode,
+      failPolicy?: MultiHostFailPolicy,
+    ) => {
+      await callbacksRef.current.onApproveHitl(approvalId, editedCommand, mode, failPolicy);
+    },
+    [],
+  );
+  const stableOnRejectHitl = useCallback(async (approvalId: string) => {
+    await callbacksRef.current.onRejectHitl(approvalId);
+  }, []);
+  const stableOnRetryHost = useCallback(async (approvalId: string, hostId: string) => {
+    await callbacksRef.current.onRetryHost(approvalId, hostId);
+  }, []);
+
   const lastMsg = messages[messages.length - 1];
   const userMsgCount = messages.reduce((acc, m) => acc + (m.role === 'user' ? 1 : 0), 0);
   const lastSecretFingerprint = lastMsg
@@ -137,40 +573,26 @@ export function AgentMessageList({
 
   const hasAwaitingSecretInput = Boolean(
     lastMsg?.parts.some(
-      (p) => p.type === 'secret-input-request' && p.secretPrompt?.status === 'awaiting_secret_input',
+      (p) =>
+        p.type === 'secret-input-request' &&
+        p.secretPrompt?.status === 'awaiting_secret_input',
     ),
   );
 
-  const showThinking = (() => {
-    if (!streaming || hasAwaitingSecretInput) return false;
-    if (!lastMsg || lastMsg.role === 'user') return true;
-    const hasStreamedText = lastMsg.parts.some((p) => p.type === 'text' && Boolean(p.text?.trim()));
-    const hasApproval = lastMsg.parts.some((p) => p.type === 'approval-request');
-    const toolResultIds = new Set(
-      lastMsg.parts
-        .filter((p) => p.type === 'tool-result' && p.toolCallId)
-        .map((p) => p.toolCallId as string),
-    );
-    const hasRunningTool = lastMsg.parts.some(
-      (p) =>
-        p.type === 'tool-call' &&
-        p.status !== 'ok' &&
-        p.status !== 'error' &&
-        !(p.toolCallId && toolResultIds.has(p.toolCallId)),
-    );
-    const hasReasoning = lastMsg.parts.some(
-      (p) => p.type === 'reasoning' && Boolean(p.text?.trim()),
-    );
-    const hasToolCalls = lastMsg.parts.some((p) => p.type === 'tool-call');
-    const thinkingBarActive = hasReasoning && !hasStreamedText && !hasToolCalls;
-    return !hasStreamedText && !hasApproval && !hasRunningTool && !thinkingBarActive;
-  })();
+  // Phase 1 standalone Waiting-for-Model state (TTFT: streaming started before any assistant message arrived)
+  const showStandaloneWaiting =
+    streaming && !hasAwaitingSecretInput && (!lastMsg || lastMsg.role === 'user');
 
-  const quickPrompts = [
-    t('core.agent.drawer.quickPrompt1'),
-    t('core.agent.drawer.quickPrompt2'),
-    t('core.agent.drawer.quickPrompt3'),
-  ];
+  const quickPrompts = useMemo(
+    () => [
+      translate(locale, 'core.agent.drawer.quickPrompt1'),
+      translate(locale, 'core.agent.drawer.quickPrompt2'),
+      translate(locale, 'core.agent.drawer.quickPrompt3'),
+    ],
+    [locale],
+  );
+
+  const hasSecretResolver = Boolean(onResolveSecretInput);
 
   return (
     <ChatContainerRoot className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -182,10 +604,7 @@ export function AgentMessageList({
         streaming={streaming}
       />
 
-      <ChatContainerContent
-        viewportTestId="agent-message-scroll"
-        className="gap-3.5 p-3"
-      >
+      <ChatContainerContent viewportTestId="agent-message-scroll" className="gap-3.5 p-3">
         {messages.length === 0 && !promptSeed && (
           <div
             className="flex flex-col gap-3 rounded-[var(--rh-radius-lg)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/75 p-3.5"
@@ -232,128 +651,30 @@ export function AgentMessageList({
         )}
 
         {messages.map((msg, idx) => {
-          if (msg.role === 'user') {
-            return (
-              <div
-                key={msg.id}
-                className="flex min-w-0 max-w-full flex-col gap-1.5 rounded-[10px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-3 py-2.5 text-[12.5px] text-[var(--rh-text-primary)]"
-                style={{ fontFamily: 'var(--rh-font-sans)' }}
-                data-testid={`agent-msg-user-${msg.id}`}
-              >
-                <div className="min-w-0 whitespace-pre-wrap break-words leading-[1.55] [overflow-wrap:anywhere]">
-                  {msg.plainText}
-                </div>
-                {msg.contextRefs && msg.contextRefs.length > 0 && (
-                  <div className="flex flex-wrap gap-1 pt-0.5">
-                    {msg.contextRefs.map((ref) => (
-                      <Badge
-                        key={ref.id}
-                        variant="primary"
-                        className="max-w-full whitespace-normal break-all text-[10.5px]"
-                        style={{ fontFamily: 'var(--rh-font-sans)' }}
-                      >
-                        @{ref.label}
-                      </Badge>
-                    ))}
-                  </div>
-                )}
-              </div>
-            );
-          }
-
           const isOlderTurn = idx < messages.length - 1;
           const isTurnStreaming = streaming && !isOlderTurn;
-          const toolCalls = msg.parts.filter((p) => p.type === 'tool-call');
-          const toolResults = msg.parts.filter((p) => p.type === 'tool-result');
-          const reasoningParts = msg.parts.filter((p) => p.type === 'reasoning' && p.text);
-          const textParts = msg.parts.filter((p) => p.type === 'text' && p.text);
-          const approvalParts = msg.parts.filter((p) => p.type === 'approval-request');
-          const secretPromptParts = msg.parts.filter(
-            (p) => p.type === 'secret-input-request' && p.secretPrompt,
-          );
-          const progressParts = msg.parts.filter((p) => p.type === 'data-progress');
-          const lastProgress =
-            progressParts.length > 0 ? progressParts[progressParts.length - 1] : null;
-          const combinedText = textParts.map((tp) => tp.text ?? '').join('');
-          const combinedReasoning = reasoningParts.map((r) => r.text ?? '').join('');
+          const msgHasSecret =
+            msg.role === 'assistant' &&
+            msg.parts.some((p) => p.type === 'secret-input-request');
 
           return (
-            <div
+            <MessageItem
               key={msg.id}
-              className="group flex min-w-0 max-w-full flex-col gap-2"
-              data-testid={`agent-msg-assistant-${msg.id}`}
-            >
-              {combinedReasoning && (
-                <ThinkingBar
-                  messageId={msg.id}
-                  reasoningText={combinedReasoning}
-                  locale={locale}
-                  isStreaming={isTurnStreaming && !combinedText && toolCalls.length === 0}
-                />
-              )}
-
-              {toolCalls.length > 0 && (
-                <ToolTraceCollapsible
-                  toolCalls={toolCalls}
-                  toolResults={toolResults}
-                  locale={locale}
-                  isOlderTurn={isOlderTurn}
-                  isStreaming={isTurnStreaming}
-                />
-              )}
-
-              {lastProgress && (
-                <div className="flex min-w-0 max-w-full items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2.5 py-1 text-[11px]">
-                  <span className="mono min-w-0 flex-1 truncate text-[var(--rh-text-secondary)]">
-                    {stripCjkInMono(lastProgress.label || 'progress')}
-                  </span>
-                  <Badge variant="primary" className="mono shrink-0">
-                    {lastProgress.completed ?? 0}/{lastProgress.total ?? 0}
-                  </Badge>
-                </div>
-              )}
-
-              {approvalParts.map((ap) => (
-                <HitlApprovalCard
-                  key={ap.approvalId}
-                  part={ap}
-                  locale={locale}
-                  onApprove={onApproveHitl}
-                  onReject={onRejectHitl}
-                  onRetryHost={onRetryHost}
-                />
-              ))}
-
-              {secretPromptParts.map((sp) =>
-                sp.secretPrompt && onResolveSecretInput ? (
-                  <InlineVaultInputCard
-                    key={sp.secretPrompt.requestId}
-                    prompt={sp.secretPrompt}
-                    locale={locale}
-                    credentials={credentials}
-                    onResolve={onResolveSecretInput}
-                  />
-                ) : null,
-              )}
-
-              {combinedText && (
-                <MarkdownMessage
-                  text={combinedText}
-                  locale={locale}
-                  isStreaming={isTurnStreaming}
-                />
-              )}
-
-              <MessageActionBar
-                message={msg}
-                locale={locale}
-                streaming={streaming}
-                isOlderTurn={isOlderTurn}
-                onCopy={onCopy}
-                onRetry={onRetry}
-                onFork={onFork}
-              />
-            </div>
+              msg={msg}
+              isOlderTurn={isOlderTurn}
+              isTurnStreaming={isTurnStreaming}
+              isAnyStreaming={streaming}
+              locale={locale}
+              credentials={msgHasSecret ? credentials : EMPTY_CREDENTIALS}
+              hasSecretResolver={hasSecretResolver}
+              onCopy={stableOnCopy}
+              onRetry={stableOnRetry}
+              onFork={stableOnFork}
+              onResolveSecretInput={stableOnResolveSecretInput}
+              onApproveHitl={stableOnApproveHitl}
+              onRejectHitl={stableOnRejectHitl}
+              onRetryHost={stableOnRetryHost}
+            />
           );
         })}
 
@@ -366,21 +687,7 @@ export function AgentMessageList({
           </div>
         )}
 
-        {showThinking && (
-          <div
-            className="flex items-center gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/70 px-3 py-2 text-[11.5px] text-[var(--rh-text-secondary)]"
-            data-testid="agent-thinking-indicator"
-          >
-            <span className="inline-flex items-center gap-1" aria-hidden="true">
-              <span className="rh-thinking-dot" />
-              <span className="rh-thinking-dot" />
-              <span className="rh-thinking-dot" />
-            </span>
-            <TextShimmer active={true} className="font-medium">
-              {t('core.agent.drawer.thinking')}
-            </TextShimmer>
-          </div>
-        )}
+        {showStandaloneWaiting && <WaitingModelRow locale={locale} standalone={true} />}
 
         {streamError && (
           <div
@@ -403,3 +710,6 @@ export function AgentMessageList({
     </ChatContainerRoot>
   );
 }
+
+export const AgentMessageList = memo(AgentMessageListImpl);
+AgentMessageList.displayName = 'AgentMessageList';

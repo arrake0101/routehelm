@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"routehelm/internal/vault"
 )
@@ -34,20 +35,33 @@ type Settings struct {
 	Updater    UpdaterSettings    `json:"updater"`
 }
 
+const MaxConnectorEndpoints = 64
+
+type ConnectorEndpoint struct {
+	Method       string `json:"method"`
+	Path         string `json:"path"`
+	Summary      string `json:"summary,omitempty"`
+	ParamsHint   string `json:"paramsHint,omitempty"`
+	ResponseHint string `json:"responseHint,omitempty"`
+}
+
 type ConnectorConfig struct {
-	ID              string            `json:"id"`
-	Name            string            `json:"name"`
-	BaseURL         string            `json:"baseUrl"`
-	AllowedHosts    []string          `json:"allowedHosts"`
-	AuthType        string            `json:"authType"` // "bearer" | "header" | "query" | "basic" | "custom" | "none"
-	AuthDescription string            `json:"authDescription,omitempty"`
-	DefaultHeaders  map[string]string `json:"defaultHeaders,omitempty"`
-	SecretRef       string            `json:"secretRef,omitempty"`
-	SecretPaths     []string          `json:"secretPaths,omitempty"`
-	Enabled         bool              `json:"enabled"`
-	Notes           string            `json:"notes,omitempty"`
-	CreatedAt       string            `json:"createdAt,omitempty"`
-	UpdatedAt       string            `json:"updatedAt,omitempty"`
+	ID              string              `json:"id"`
+	Name            string              `json:"name"`
+	BaseURL         string              `json:"baseUrl"`
+	AllowedHosts    []string            `json:"allowedHosts"`
+	AuthType        string              `json:"authType"` // "bearer" | "header" | "query" | "basic" | "custom" | "none"
+	AuthDescription string              `json:"authDescription,omitempty"`
+	DefaultHeaders  map[string]string   `json:"defaultHeaders,omitempty"`
+	SecretRef       string              `json:"secretRef,omitempty"`
+	SecretPaths     []string            `json:"secretPaths,omitempty"`
+	DocURL          string              `json:"docUrl,omitempty"`
+	PlaybookSkill   string              `json:"playbookSkill,omitempty"`
+	Endpoints       []ConnectorEndpoint `json:"endpoints,omitempty"`
+	Enabled         bool                `json:"enabled"`
+	Notes           string              `json:"notes,omitempty"`
+	CreatedAt       string              `json:"createdAt,omitempty"`
+	UpdatedAt       string              `json:"updatedAt,omitempty"`
 }
 
 type AppearanceSettings struct {
@@ -489,8 +503,11 @@ func (m *Manager) UpsertConnectorWithRev(c ConnectorConfig) (Settings, Connector
 	c.AuthDescription = strings.TrimSpace(c.AuthDescription)
 	c.SecretRef = strings.TrimSpace(c.SecretRef)
 	c.Notes = strings.TrimSpace(c.Notes)
+	c.DocURL = strings.TrimSpace(c.DocURL)
+	c.PlaybookSkill = strings.ToLower(strings.TrimSpace(c.PlaybookSkill))
 	c.AllowedHosts = NormalizeAllowedHosts(c.AllowedHosts)
 	c.SecretPaths = normalizeStringList(c.SecretPaths)
+	c.Endpoints = NormalizeConnectorEndpoints(c.Endpoints)
 
 	idx := -1
 	for i, existing := range next.Connectors {
@@ -517,6 +534,126 @@ func (m *Manager) UpsertConnectorWithRev(c ConnectorConfig) (Settings, Connector
 	m.current = next
 	m.rev++
 	return cloneSettings(next), c, m.rev, nil
+}
+
+// UpdateConnectorMetadataWithRev updates ONLY low-risk documentation/catalog metadata
+// (docUrl, playbookSkill, endpoints) on an already-registered connector without touching
+// baseUrl, allowedHosts, authType, defaultHeaders, secretRef, secretPaths, or enabled.
+func (m *Manager) UpdateConnectorMetadataWithRev(
+	id, docURL, playbookSkill string,
+	endpoints []ConnectorEndpoint,
+	replaceEndpoints bool,
+) (Settings, ConnectorConfig, uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	cleanID := strings.ToLower(strings.TrimSpace(id))
+	next := cloneSettings(m.current)
+	idx := -1
+	for i, c := range next.Connectors {
+		if strings.EqualFold(c.ID, cleanID) {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return cloneSettings(m.current), ConnectorConfig{}, m.rev, fmt.Errorf("%w: %s", ErrConnectorNotFound, id)
+	}
+	cur := next.Connectors[idx]
+	if d := strings.TrimSpace(docURL); d != "" {
+		cur.DocURL = d
+	}
+	if sk := strings.ToLower(strings.TrimSpace(playbookSkill)); sk != "" {
+		cur.PlaybookSkill = sk
+	}
+	if replaceEndpoints {
+		cur.Endpoints = NormalizeConnectorEndpoints(endpoints)
+	} else if len(endpoints) > 0 {
+		merged := make([]ConnectorEndpoint, 0, len(cur.Endpoints)+len(endpoints))
+		merged = append(merged, cur.Endpoints...)
+		merged = append(merged, endpoints...)
+		cur.Endpoints = NormalizeConnectorEndpoints(merged)
+	}
+	cur.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	next.Connectors[idx] = cur
+	if err := m.persistLocked(next); err != nil {
+		return cloneSettings(m.current), ConnectorConfig{}, m.rev, err
+	}
+	m.current = next
+	m.rev++
+	return cloneSettings(next), cur, m.rev, nil
+}
+
+// NormalizeConnectorEndpoints trims, uppercases HTTP methods, deduplicates by METHOD+path
+// (keeping the latest metadata), and caps entries at MaxConnectorEndpoints.
+func NormalizeConnectorEndpoints(in []ConnectorEndpoint) []ConnectorEndpoint {
+	if len(in) == 0 {
+		return nil
+	}
+	trimMax := func(s string, maxLen int) string {
+		// Collapse newlines, tabs, and ASCII control chars so endpoint metadata stays single-line
+		// and cannot break out of bullet framing when injected into system prompts.
+		var sb strings.Builder
+		sb.Grow(len(s))
+		prevSpace := false
+		for _, r := range strings.TrimSpace(s) {
+			if r == '\r' || r == '\n' || r == '\t' || r < 0x20 || r == 0x7f {
+				if !prevSpace {
+					sb.WriteByte(' ')
+					prevSpace = true
+				}
+				continue
+			}
+			sb.WriteRune(r)
+			prevSpace = r == ' '
+		}
+		clean := strings.TrimSpace(sb.String())
+		if utf8.RuneCountInString(clean) <= maxLen {
+			return clean
+		}
+		runes := []rune(clean)
+		return strings.TrimSpace(string(runes[:maxLen]))
+	}
+	indexByKey := make(map[string]int, len(in))
+	out := make([]ConnectorEndpoint, 0, len(in))
+	for _, ep := range in {
+		method := strings.ToUpper(strings.TrimSpace(ep.Method))
+		path := strings.TrimSpace(ep.Path)
+		if method == "" || path == "" {
+			continue
+		}
+		clean := ConnectorEndpoint{
+			Method:       method,
+			Path:         path,
+			Summary:      trimMax(ep.Summary, 240),
+			ParamsHint:   trimMax(ep.ParamsHint, 240),
+			ResponseHint: trimMax(ep.ResponseHint, 240),
+		}
+		key := method + " " + path
+		if prevIdx, exists := indexByKey[key]; exists {
+			prev := out[prevIdx]
+			if clean.Summary == "" {
+				clean.Summary = prev.Summary
+			}
+			if clean.ParamsHint == "" {
+				clean.ParamsHint = prev.ParamsHint
+			}
+			if clean.ResponseHint == "" {
+				clean.ResponseHint = prev.ResponseHint
+			}
+			out[prevIdx] = clean
+			continue
+		}
+		if len(out) >= MaxConnectorEndpoints {
+			continue
+		}
+		indexByKey[key] = len(out)
+		out = append(out, clean)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func (m *Manager) SetConnectorEnabledWithRev(id string, enabled bool) (Settings, ConnectorConfig, uint64, error) {

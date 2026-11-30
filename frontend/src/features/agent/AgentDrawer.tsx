@@ -8,7 +8,7 @@ import {
   XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Input } from '@/components/ui';
 import { createRouteHelmChatTransport } from '@/lib/agent-transport';
 import type {
@@ -59,7 +59,7 @@ export interface AgentDrawerProps {
   onSettingsHitlRequired?: (card: HITLApprovalCard) => void;
 }
 
-export function AgentDrawer({
+function AgentDrawerImpl({
   open,
   settings,
   locale,
@@ -88,7 +88,14 @@ export function AgentDrawer({
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>('');
   const [messages, setMessages] = useState<UIMessage[]>([]);
-  const [draft, setDraft] = useState('');
+  const [draftSeed, setDraftSeed] = useState<{ nonce: number; text: string } | null>(() =>
+    legacyPromptSeed ? { nonce: 1, text: legacyPromptSeed } : null,
+  );
+  const draftSeedNonceRef = useRef(1);
+  const applyDraftSeed = useCallback((text: string) => {
+    draftSeedNonceRef.current += 1;
+    setDraftSeed({ nonce: draftSeedNonceRef.current, text });
+  }, []);
   const [pendingSeedCard, setPendingSeedCard] = useState(legacyPromptSeed || '');
   const [contextRefs, setContextRefs] = useState<AgentContextRef[]>([]);
   const [dismissedFocusedHostIds, setDismissedFocusedHostIds] = useState<Set<string>>(() => new Set());
@@ -132,6 +139,84 @@ export function AgentDrawer({
   const lastAppliedSeedNonceRef = useRef<number | null>(null);
   const localeRef = useRef(locale);
   localeRef.current = locale;
+  const pendingStreamDeltasRef = useRef<AgentStreamEvent[]>([]);
+  const streamRafIdRef = useRef<number | null>(null);
+
+  const applyStreamEventsBatch = useCallback((batch: AgentStreamEvent[]) => {
+    if (batch.length === 0) return;
+    setMessages((prev) => {
+      let next = prev;
+      let copied = false;
+      const ensureCopy = () => {
+        if (!copied) {
+          next = [...prev];
+          copied = true;
+        }
+      };
+
+      for (const se of batch) {
+        const part = se.part;
+        if (!part) continue;
+        if (!se.messageId) {
+          if (part.type === 'data-progress') {
+            for (let i = next.length - 1; i >= 0; i--) {
+              if (next[i].role === 'assistant') {
+                ensureCopy();
+                next[i] = { ...next[i], parts: mergeStreamPart(next[i].parts, part) };
+                break;
+              }
+            }
+          }
+          continue;
+        }
+
+        const idx = next.findIndex((m) => m.id === se.messageId);
+        if (idx < 0) {
+          ensureCopy();
+          const nextMsg: UIMessage = {
+            id: se.messageId,
+            sessionId: se.sessionId,
+            seq: next.length + 1,
+            role: 'assistant',
+            parts: [part],
+            plainText: part.type === 'text' ? part.text ?? '' : '',
+            providerId: se.providerId,
+            modelId: se.modelId,
+            createdAt: new Date().toISOString(),
+          };
+          next.push(nextMsg);
+        } else {
+          ensureCopy();
+          const cur = next[idx];
+          const nextParts = mergeStreamPart(cur.parts, part);
+          const nextText =
+            part.type === 'text' && part.text ? cur.plainText + part.text : cur.plainText;
+          next[idx] = { ...cur, parts: nextParts, plainText: nextText };
+        }
+      }
+
+      return next;
+    });
+  }, []);
+
+  const flushPendingStreamDeltas = useCallback(() => {
+    if (streamRafIdRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(streamRafIdRef.current);
+      streamRafIdRef.current = null;
+    }
+    if (pendingStreamDeltasRef.current.length === 0) return;
+    const batch = pendingStreamDeltasRef.current;
+    pendingStreamDeltasRef.current = [];
+    applyStreamEventsBatch(batch);
+  }, [applyStreamEventsBatch]);
+
+  const discardPendingStreamDeltas = useCallback(() => {
+    if (streamRafIdRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(streamRafIdRef.current);
+      streamRafIdRef.current = null;
+    }
+    pendingStreamDeltasRef.current = [];
+  }, []);
 
   useEffect(() => {
     if (hasManualModelOverride) return;
@@ -182,6 +267,7 @@ export function AgentDrawer({
   }, [historyCategory, historyQuery, historyShowArchived]);
 
   const loadSession = useCallback(async (sid: string) => {
+    discardPendingStreamDeltas();
     sendEpochRef.current += 1;
     pendingNewChatSendRef.current = false;
     streamingRunIdRef.current = '';
@@ -209,7 +295,7 @@ export function AgentDrawer({
       setActiveSessionId('');
       setMessages([]);
     }
-  }, [refreshUnread]);
+  }, [discardPendingStreamDeltas, refreshUnread]);
 
   const refreshUnreadRef = useRef(refreshUnread);
   refreshUnreadRef.current = refreshUnread;
@@ -218,32 +304,55 @@ export function AgentDrawer({
   const loadSessionRef = useRef(loadSession);
   loadSessionRef.current = loadSession;
 
-  // Discovery effect: decoupled from history filter/search state
+  const hasExternalCredentials = credentials !== undefined;
+  const needsCatalogFallback = useMemo(
+    () =>
+      Object.values(settings.agent.providers).some(
+        (p) => p.enabled && p.kind !== 'magpie' && (!p.models || p.models.length === 0),
+      ),
+    [settings.agent.providers],
+  );
+
+  // Discovery effect: decoupled from history filter/search state, external credentials churn, and 10k-model catalog IPC
   useEffect(() => {
     if (!open) return;
     setComposerFocusTick((v) => v + 1);
     void (async () => {
       try {
-        const [hostList, mp, cat, wfList, credList] = await Promise.all([
+        const [hostList, mp, wfList] = await Promise.all([
           HostsApi.list(),
           AgentApi.probeMagpie(),
-          AgentApi.listCatalogProviders(),
           WorkflowApi.listWorkflows().catch(() => []),
-          credentials === undefined ? VaultApi.list().catch(() => []) : Promise.resolve(credentials),
         ]);
         setHosts(hostList);
         setWorkflows(wfList.map((w) => ({ id: w.id, name: w.name })));
         setMagpie(mp);
-        setCatalog(cat);
-        if (credentials === undefined) {
-          setLocalCredentials(credList);
-        }
       } catch {
         // ignore transient discovery failure
       }
       await refreshUnreadRef.current();
     })();
-  }, [open, credentials]);
+  }, [open]);
+
+  // Lazily fetch models.dev catalog ONLY when an enabled configured non-Magpie provider has an empty models list (#236)
+  useEffect(() => {
+    if (!open || !needsCatalogFallback || catalog !== null) return;
+    let cancelled = false;
+    void AgentApi.listCatalogProviders()
+      .then((cat) => {
+        if (!cancelled) setCatalog(cat);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, needsCatalogFallback, catalog]);
+
+  // Fetch Vault credentials locally only when parent does not provide them
+  useEffect(() => {
+    if (!open || hasExternalCredentials) return;
+    void VaultApi.list().then(setLocalCredentials).catch(() => {});
+  }, [open, hasExternalCredentials]);
 
   // History list effect: runs when drawer opens or history filters change without touching hosts/view
   useEffect(() => {
@@ -263,9 +372,9 @@ export function AgentDrawer({
   useEffect(() => {
     if (legacyPromptSeed) {
       setPendingSeedCard(legacyPromptSeed);
-      setDraft(legacyPromptSeed);
+      applyDraftSeed(legacyPromptSeed);
     }
-  }, [legacyPromptSeed]);
+  }, [legacyPromptSeed, applyDraftSeed]);
 
   useLayoutEffect(() => {
     if (!contextSeed) return;
@@ -273,6 +382,7 @@ export function AgentDrawer({
     lastAppliedSeedNonceRef.current = contextSeed.nonce;
     setView('chat');
     if (contextSeed.startNewChat) {
+      discardPendingStreamDeltas();
       setEditingTitle(false);
       sendEpochRef.current += 1;
       pendingNewChatSendRef.current = false;
@@ -284,10 +394,13 @@ export function AgentDrawer({
       setStreamError('');
       setContextRefs([]);
       setDismissedFocusedHostIds(new Set());
+      if (!contextSeed.prompt) {
+        applyDraftSeed('');
+      }
     }
     if (contextSeed.prompt) {
       setPendingSeedCard(contextSeed.suppressSeedCard ? '' : contextSeed.prompt);
-      setDraft(contextSeed.prompt);
+      applyDraftSeed(contextSeed.prompt);
     }
     setComposerFocusTick((v) => v + 1);
     if (contextSeed.contextRefs.length > 0 || contextSeed.hostIds.length > 0) {
@@ -306,7 +419,7 @@ export function AgentDrawer({
         return Array.from(map.values());
       });
     }
-  }, [contextSeed, hosts]);
+  }, [contextSeed, hosts, applyDraftSeed, discardPendingStreamDeltas]);
 
   // Enrich existing host capsule labels asynchronously when hosts list resolves, without clobbering view/draft
   useEffect(() => {
@@ -341,6 +454,7 @@ export function AgentDrawer({
           return;
         }
         if (se.eventType === 'start') {
+          flushPendingStreamDeltas();
           setStreamError('');
           if (se.sessionId && curSid === '' && pendingNewChatSendRef.current) {
             pendingNewChatSendRef.current = false;
@@ -353,46 +467,26 @@ export function AgentDrawer({
           }
         } else if (se.eventType === 'part' && se.part) {
           const part = se.part;
-          if (!se.messageId) {
-            if (part.type === 'data-progress') {
-              setMessages((prev) => {
-                for (let i = prev.length - 1; i >= 0; i--) {
-                  if (prev[i].role === 'assistant') {
-                    const copy = [...prev];
-                    copy[i] = { ...prev[i], parts: mergeStreamPart(prev[i].parts, part) };
-                    return copy;
-                  }
-                }
-                return prev;
-              });
+          const isBatchableDelta =
+            Boolean(se.messageId) && (part.type === 'text' || part.type === 'reasoning');
+          if (isBatchableDelta) {
+            pendingStreamDeltasRef.current.push(se);
+            if (typeof requestAnimationFrame === 'function') {
+              if (streamRafIdRef.current === null) {
+                streamRafIdRef.current = requestAnimationFrame(() => {
+                  streamRafIdRef.current = null;
+                  flushPendingStreamDeltas();
+                });
+              }
+            } else {
+              flushPendingStreamDeltas();
             }
-            return;
+          } else {
+            flushPendingStreamDeltas();
+            applyStreamEventsBatch([se]);
           }
-          setMessages((prev) => {
-            const idx = prev.findIndex((m) => m.id === se.messageId);
-            if (idx < 0) {
-              const nextMsg: UIMessage = {
-                id: se.messageId,
-                sessionId: se.sessionId,
-                seq: prev.length + 1,
-                role: 'assistant',
-                parts: [part],
-                plainText: part.type === 'text' ? part.text ?? '' : '',
-                providerId: se.providerId,
-                modelId: se.modelId,
-                createdAt: new Date().toISOString(),
-              };
-              return [...prev, nextMsg];
-            }
-            const cur = prev[idx];
-            const nextParts = mergeStreamPart(cur.parts, part);
-            const nextText =
-              part.type === 'text' && part.text ? cur.plainText + part.text : cur.plainText;
-            const copy = [...prev];
-            copy[idx] = { ...cur, parts: nextParts, plainText: nextText };
-            return copy;
-          });
         } else if (se.eventType === 'finish' || se.eventType === 'aborted') {
+          flushPendingStreamDeltas();
           if (se.runId) {
             finishedRunsRef.current.add(se.runId);
           }
@@ -405,6 +499,7 @@ export function AgentDrawer({
           }
           void refreshSessionsRef.current();
         } else if (se.eventType === 'error') {
+          flushPendingStreamDeltas();
           if (se.runId) {
             finishedRunsRef.current.add(se.runId);
           }
@@ -419,26 +514,32 @@ export function AgentDrawer({
           void refreshSessionsRef.current();
         }
       } else if (ev === 'agent:hitl' && data) {
+        flushPendingStreamDeltas();
         const hs = data as AgentHITLState;
         setMessages((prev) =>
-          prev.map((m) => ({
-            ...m,
-            parts: m.parts.map((p) =>
-              p.type === 'approval-request' && p.approvalId === hs.approvalId
-                ? {
-                    ...p,
-                    approvalStatus: hs.status,
-                    editedCommand: hs.editedCommand ?? p.editedCommand,
-                    mode: hs.mode ?? p.mode,
-                    failPolicy: hs.failPolicy ?? p.failPolicy,
-                    matrix: hs.matrix ?? p.matrix,
-                    connectorPreview: hs.connectorPreview ?? p.connectorPreview,
-                  }
-                : p,
-            ),
-          })),
+          prev.map((m) =>
+            m.parts.some((p) => p.type === 'approval-request' && p.approvalId === hs.approvalId)
+              ? {
+                  ...m,
+                  parts: m.parts.map((p) =>
+                    p.type === 'approval-request' && p.approvalId === hs.approvalId
+                      ? {
+                          ...p,
+                          approvalStatus: hs.status,
+                          editedCommand: hs.editedCommand ?? p.editedCommand,
+                          mode: hs.mode ?? p.mode,
+                          failPolicy: hs.failPolicy ?? p.failPolicy,
+                          matrix: hs.matrix ?? p.matrix,
+                          connectorPreview: hs.connectorPreview ?? p.connectorPreview,
+                        }
+                      : p,
+                  ),
+                }
+              : m,
+          ),
         );
       } else if (ev === 'agent:secret_prompt' && data && typeof data === 'object') {
+        flushPendingStreamDeltas();
         const sp = data as SecretPromptState;
         if (!sp.requestId) return;
         const curSid = activeSessionIdRef.current;
@@ -520,8 +621,11 @@ export function AgentDrawer({
         if (payload.catalog) setCatalog(payload.catalog);
       }
     });
-    return unsub;
-  }, []);
+    return () => {
+      discardPendingStreamDeltas();
+      unsub();
+    };
+  }, [applyStreamEventsBatch, discardPendingStreamDeltas, flushPendingStreamDeltas]);
 
   useEffect(() => {
     if (!open || view !== 'chat' || !activeSessionId) {
@@ -534,6 +638,186 @@ export function AgentDrawer({
     titleInputRef.current?.focus();
     titleInputRef.current?.select();
   }, [editingTitle]);
+
+  const handleSendRef = useRef<((overridePrompt?: string) => Promise<void>) | null>(null);
+  const handleStopRef = useRef<(() => Promise<void>) | null>(null);
+  const handleChangeAutonomyRef = useRef<((next: 'controlled' | 'hot-preview') => void) | null>(null);
+  const handleRetryMessageRef = useRef<((msg: UIMessage) => void) | null>(null);
+  const handleForkRef = useRef<((messageId: string) => Promise<void>) | null>(null);
+
+  const handleCopyMessage = useCallback((txt: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(txt).catch(() => {});
+    }
+  }, []);
+
+  const handleStableRetry = useCallback((msg: UIMessage) => {
+    handleRetryMessageRef.current?.(msg);
+  }, []);
+
+  const handleStableFork = useCallback((mid: string) => {
+    void handleForkRef.current?.(mid);
+  }, []);
+
+  const handleResolveSecretInput = useCallback(
+    async (sid: string, reqId: string, payload: ResolveSecretInputPayload) => {
+      const targetSid = sid || activeSessionIdRef.current;
+      const next = await transport.resolveSecretInput(targetSid, reqId, payload);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.parts.some(
+            (p) => p.type === 'secret-input-request' && p.secretPrompt?.requestId === reqId,
+          )
+            ? {
+                ...m,
+                parts: m.parts.map((p) =>
+                  p.type === 'secret-input-request' && p.secretPrompt?.requestId === reqId
+                    ? { ...p, secretPrompt: { ...p.secretPrompt, ...next } }
+                    : p,
+                ),
+              }
+            : m,
+        ),
+      );
+    },
+    [transport],
+  );
+
+  const handleApproveHitl = useCallback(
+    async (
+      aid: string,
+      cmd?: string,
+      md?: 'canary' | 'serial' | 'parallel',
+      fp?: 'stop_on_error' | 'continue_on_error',
+    ) => {
+      try {
+        const next = await transport.approveHitl(aid, cmd, md, fp);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.parts.some((p) => p.type === 'approval-request' && p.approvalId === aid)
+              ? {
+                  ...m,
+                  parts: m.parts.map((p) =>
+                    p.type === 'approval-request' && p.approvalId === aid
+                      ? {
+                          ...p,
+                          approvalStatus: next.status,
+                          editedCommand: next.editedCommand ?? p.editedCommand,
+                          mode: next.mode ?? p.mode,
+                          failPolicy: next.failPolicy ?? p.failPolicy,
+                          matrix: next.matrix ?? p.matrix,
+                        }
+                      : p,
+                  ),
+                }
+              : m,
+          ),
+        );
+      } catch (e) {
+        setStreamError(e instanceof Error ? e.message : String(e));
+        throw e;
+      }
+    },
+    [transport],
+  );
+
+  const handleRejectHitl = useCallback(
+    async (aid: string) => {
+      try {
+        const next = await transport.rejectHitl(aid);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.parts.some((p) => p.type === 'approval-request' && p.approvalId === aid)
+              ? {
+                  ...m,
+                  parts: m.parts.map((p) =>
+                    p.type === 'approval-request' && p.approvalId === aid
+                      ? { ...p, approvalStatus: next.status }
+                      : p,
+                  ),
+                }
+              : m,
+          ),
+        );
+      } catch (e) {
+        setStreamError(e instanceof Error ? e.message : String(e));
+        throw e;
+      }
+    },
+    [transport],
+  );
+
+  const handleRetryHost = useCallback(
+    async (aid: string, hid: string) => {
+      try {
+        const next = await transport.retryHost(aid, hid);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.parts.some((p) => p.type === 'approval-request' && p.approvalId === aid)
+              ? {
+                  ...m,
+                  parts: m.parts.map((p) =>
+                    p.type === 'approval-request' && p.approvalId === aid
+                      ? { ...p, matrix: next.matrix ?? p.matrix }
+                      : p,
+                  ),
+                }
+              : m,
+          ),
+        );
+      } catch (e) {
+        setStreamError(e instanceof Error ? e.message : String(e));
+        throw e;
+      }
+    },
+    [transport],
+  );
+
+  const handleAddContextRef = useCallback((ref: AgentContextRef) => {
+    setContextRefs((prev) => (prev.some((x) => x.id === ref.id) ? prev : [...prev, ref]));
+  }, []);
+
+  const handleRemoveContextRef = useCallback((id: string) => {
+    setContextRefs((prev) => prev.filter((x) => x.id !== id));
+  }, []);
+
+  const handleDismissActiveHost = useCallback((hid: string) => {
+    setDismissedFocusedHostIds((prev) => {
+      const next = new Set(prev);
+      next.add(hid);
+      return next;
+    });
+  }, []);
+
+  const handleSelectModel = useCallback((pid: string, mid: string) => {
+    setHasManualModelOverride(true);
+    setSelectedProviderId(pid);
+    setSelectedModelId(mid);
+  }, []);
+
+  const handleOpenCapabilitiesModal = useCallback(() => {
+    setCapsModalOpen(true);
+  }, []);
+
+  const handleComposerSend = useCallback((draftText?: string) => {
+    void handleSendRef.current?.(draftText);
+  }, []);
+
+  const handleComposerStop = useCallback(() => {
+    void handleStopRef.current?.();
+  }, []);
+
+  const handleComposerAutonomyChange = useCallback((next: 'controlled' | 'hot-preview') => {
+    handleChangeAutonomyRef.current?.(next);
+  }, []);
+
+  const handleSelectQuickPrompt = useCallback(
+    (prompt: string) => {
+      applyDraftSeed(prompt);
+      setComposerFocusTick((v) => v + 1);
+    },
+    [applyDraftSeed],
+  );
 
   if (!open) return <></>;
 
@@ -558,13 +842,12 @@ export function AgentDrawer({
     opts?: { skipUserBubble?: boolean; retryFromMessageId?: string; contextRefsOverride?: AgentContextRef[] },
   ) => {
     if (sendingRef.current) return;
-    const text = (overridePrompt ?? draft).trim();
+    const text = (overridePrompt ?? '').trim();
     if (!text) return;
     sendingRef.current = true;
     setSending(true);
     setStreamError('');
     setPendingSeedCard('');
-    if (!overridePrompt) setDraft('');
 
     const baseRefs = opts?.contextRefsOverride ?? contextRefs;
     const effectiveRefs = [...baseRefs];
@@ -652,6 +935,7 @@ export function AgentDrawer({
       pendingNewChatSendRef.current = false;
       if (!opts?.skipUserBubble) {
         setMessages((prev) => prev.filter((m) => m.id !== tempUserId));
+        applyDraftSeed(text);
       }
       streamingRunIdRef.current = '';
       setStreamingRunId('');
@@ -701,6 +985,7 @@ export function AgentDrawer({
     if (!activeSessionId || forkingRef.current) return;
     forkingRef.current = true;
     try {
+      discardPendingStreamDeltas();
       const forked = await AgentApi.forkSession(activeSessionId, messageId);
       activeSessionIdRef.current = forked.session.id;
       setActiveSessionId(forked.session.id);
@@ -754,6 +1039,12 @@ export function AgentDrawer({
     void handleProposeHighRiskSettingsPatch([{ path: 'agent.autonomy', value: next }]);
   };
 
+  handleSendRef.current = handleSend;
+  handleStopRef.current = handleStop;
+  handleChangeAutonomyRef.current = handleChangeAutonomy;
+  handleRetryMessageRef.current = handleRetryMessage;
+  handleForkRef.current = handleFork;
+
   const handleToggleCapability = (key: keyof AgentCapabilities, next: boolean) => {
     setCapsModalOpen(false);
     void handleProposeHighRiskSettingsPatch([{ path: `agent.capabilities.${key}`, value: next }]);
@@ -802,6 +1093,7 @@ export function AgentDrawer({
   };
 
   const startNewChat = () => {
+    discardPendingStreamDeltas();
     setEditingTitle(false);
     setView('chat');
     sendEpochRef.current += 1;
@@ -1038,6 +1330,7 @@ export function AgentDrawer({
             if (busyHistorySessionId) return;
             setBusyHistorySessionId(sid);
             if (sid === activeSessionIdRef.current) {
+              discardPendingStreamDeltas();
               sendEpochRef.current += 1;
               pendingNewChatSendRef.current = false;
               streamingRunIdRef.current = '';
@@ -1102,98 +1395,20 @@ export function AgentDrawer({
             streaming={Boolean(streamingRunId)}
             streamError={streamError}
             locale={locale}
-            onCopy={(txt) => {
-              if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-                void navigator.clipboard.writeText(txt).catch(() => {});
-              }
-            }}
-            onRetry={handleRetryMessage}
-            onFork={(mid) => void handleFork(mid)}
-            onSelectQuickPrompt={(prompt) => {
-              setDraft(prompt);
-              setComposerFocusTick((v) => v + 1);
-            }}
-            onResolveSecretInput={async (sid, reqId, payload: ResolveSecretInputPayload) => {
-              const targetSid = sid || activeSessionIdRef.current;
-              const next = await transport.resolveSecretInput(targetSid, reqId, payload);
-              setMessages((prev) =>
-                prev.map((m) => ({
-                  ...m,
-                  parts: m.parts.map((p) =>
-                    p.type === 'secret-input-request' && p.secretPrompt?.requestId === reqId
-                      ? { ...p, secretPrompt: { ...p.secretPrompt, ...next } }
-                      : p,
-                  ),
-                })),
-              );
-            }}
-            onApproveHitl={async (aid, cmd, md, fp) => {
-              try {
-                const next = await transport.approveHitl(aid, cmd, md, fp);
-                setMessages((prev) =>
-                  prev.map((m) => ({
-                    ...m,
-                    parts: m.parts.map((p) =>
-                      p.type === 'approval-request' && p.approvalId === aid
-                        ? {
-                            ...p,
-                            approvalStatus: next.status,
-                            editedCommand: next.editedCommand ?? p.editedCommand,
-                            mode: next.mode ?? p.mode,
-                            failPolicy: next.failPolicy ?? p.failPolicy,
-                            matrix: next.matrix ?? p.matrix,
-                          }
-                        : p,
-                    ),
-                  })),
-                );
-              } catch (e) {
-                setStreamError(e instanceof Error ? e.message : String(e));
-                throw e;
-              }
-            }}
-            onRejectHitl={async (aid) => {
-              try {
-                const next = await transport.rejectHitl(aid);
-                setMessages((prev) =>
-                  prev.map((m) => ({
-                    ...m,
-                    parts: m.parts.map((p) =>
-                      p.type === 'approval-request' && p.approvalId === aid
-                        ? { ...p, approvalStatus: next.status }
-                        : p,
-                    ),
-                  })),
-                );
-              } catch (e) {
-                setStreamError(e instanceof Error ? e.message : String(e));
-                throw e;
-              }
-            }}
-            onRetryHost={async (aid, hid) => {
-              try {
-                const next = await transport.retryHost(aid, hid);
-                setMessages((prev) =>
-                  prev.map((m) => ({
-                    ...m,
-                    parts: m.parts.map((p) =>
-                      p.type === 'approval-request' && p.approvalId === aid
-                        ? { ...p, matrix: next.matrix ?? p.matrix }
-                        : p,
-                    ),
-                  })),
-                );
-              } catch (e) {
-                setStreamError(e instanceof Error ? e.message : String(e));
-                throw e;
-              }
-            }}
+            onCopy={handleCopyMessage}
+            onRetry={handleStableRetry}
+            onFork={handleStableFork}
+            onSelectQuickPrompt={handleSelectQuickPrompt}
+            onResolveSecretInput={handleResolveSecretInput}
+            onApproveHitl={handleApproveHitl}
+            onRejectHitl={handleRejectHitl}
+            onRetryHost={handleRetryHost}
           />
 
           <AgentComposer
             settings={settings}
             locale={locale}
-            draft={draft}
+            draftSeed={draftSeed}
             contextRefs={contextRefs}
             activeHost={focusedHostRecord}
             hosts={hosts}
@@ -1205,30 +1420,15 @@ export function AgentDrawer({
             streaming={Boolean(streamingRunId)}
             sending={sending}
             focusTick={composerFocusTick}
-            onDraftChange={setDraft}
-            onAddContextRef={(ref) =>
-              setContextRefs((prev) => (prev.some((x) => x.id === ref.id) ? prev : [...prev, ref]))
-            }
-            onRemoveContextRef={(id) =>
-              setContextRefs((prev) => prev.filter((x) => x.id !== id))
-            }
-            onDismissActiveHost={(hid) =>
-              setDismissedFocusedHostIds((prev) => {
-                const next = new Set(prev);
-                next.add(hid);
-                return next;
-              })
-            }
-            onSelectModel={(pid, mid) => {
-              setHasManualModelOverride(true);
-              setSelectedProviderId(pid);
-              setSelectedModelId(mid);
-            }}
-            onChangeAutonomy={handleChangeAutonomy}
-            onOpenCapabilitiesModal={() => setCapsModalOpen(true)}
+            onAddContextRef={handleAddContextRef}
+            onRemoveContextRef={handleRemoveContextRef}
+            onDismissActiveHost={handleDismissActiveHost}
+            onSelectModel={handleSelectModel}
+            onChangeAutonomy={handleComposerAutonomyChange}
+            onOpenCapabilitiesModal={handleOpenCapabilitiesModal}
             onOpenAgentSettings={onOpenAgentSettings}
-            onSend={() => void handleSend()}
-            onStop={() => void handleStop()}
+            onSend={handleComposerSend}
+            onStop={handleComposerStop}
           />
         </>
       )}
@@ -1244,6 +1444,9 @@ export function AgentDrawer({
     </aside>
   );
 }
+
+export const AgentDrawer = memo(AgentDrawerImpl);
+AgentDrawer.displayName = 'AgentDrawer';
 
 function mergeStreamPart(existing: UIMessagePart[], incoming: UIMessagePart): UIMessagePart[] {
   if ((incoming.type === 'text' || incoming.type === 'reasoning') && existing.length > 0) {

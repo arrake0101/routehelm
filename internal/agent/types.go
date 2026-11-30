@@ -266,14 +266,18 @@ type HITLState struct {
 
 type ConnectorHITLPreview struct {
 	// connector_register / shared
-	ConnectorID     string   `json:"connectorId,omitempty"`
-	Name            string   `json:"name,omitempty"`
-	BaseURL         string   `json:"baseUrl,omitempty"`
-	AllowedHosts    []string `json:"allowedHosts,omitempty"`
-	AuthType        string   `json:"authType,omitempty"`
-	AuthDescription string   `json:"authDescription,omitempty"`
-	SecretPaths     []string `json:"secretPaths,omitempty"`
-	RequiresSecret  bool     `json:"requiresSecret,omitempty"`
+	ConnectorID     string                     `json:"connectorId,omitempty"`
+	Name            string                     `json:"name,omitempty"`
+	BaseURL         string                     `json:"baseUrl,omitempty"`
+	AllowedHosts    []string                   `json:"allowedHosts,omitempty"`
+	AuthType        string                     `json:"authType,omitempty"`
+	AuthDescription string                     `json:"authDescription,omitempty"`
+	SecretPaths     []string                   `json:"secretPaths,omitempty"`
+	DocURL          string                     `json:"docUrl,omitempty"`
+	PlaybookSkill   string                     `json:"playbookSkill,omitempty"`
+	Endpoints       []config.ConnectorEndpoint `json:"endpoints,omitempty"`
+	PlaybookPreview string                     `json:"playbookPreview,omitempty"`
+	RequiresSecret  bool                       `json:"requiresSecret,omitempty"`
 
 	// connector_http_call
 	Method      string            `json:"method,omitempty"`
@@ -292,15 +296,19 @@ type ConnectorHITLPreview struct {
 }
 
 type SecretPromptConnectorDraft struct {
-	ConnectorID     string            `json:"connectorId"`
-	Name            string            `json:"name"`
-	BaseURL         string            `json:"baseUrl"`
-	AllowedHosts    []string          `json:"allowedHosts"`
-	AuthType        string            `json:"authType,omitempty"`
-	AuthDescription string            `json:"authDescription,omitempty"`
-	DefaultHeaders  map[string]string `json:"defaultHeaders,omitempty"`
-	SecretPaths     []string          `json:"secretPaths,omitempty"`
-	Notes           string            `json:"notes,omitempty"`
+	ConnectorID     string                     `json:"connectorId"`
+	Name            string                     `json:"name"`
+	BaseURL         string                     `json:"baseUrl"`
+	AllowedHosts    []string                   `json:"allowedHosts"`
+	AuthType        string                     `json:"authType,omitempty"`
+	AuthDescription string                     `json:"authDescription,omitempty"`
+	DefaultHeaders  map[string]string          `json:"defaultHeaders,omitempty"`
+	SecretPaths     []string                   `json:"secretPaths,omitempty"`
+	DocURL          string                     `json:"docUrl,omitempty"`
+	PlaybookSkill   string                     `json:"playbookSkill,omitempty"`
+	Playbook        string                     `json:"playbook,omitempty"`
+	Endpoints       []config.ConnectorEndpoint `json:"endpoints,omitempty"`
+	Notes           string                     `json:"notes,omitempty"`
 }
 
 type WorkflowPort interface {

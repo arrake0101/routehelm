@@ -14,7 +14,15 @@ import langYaml from '@shikijs/langs/yaml';
 import themeGithubDarkDefault from '@shikijs/themes/github-dark-default';
 import { CheckIcon, CopyIcon } from 'lucide-react';
 import type * as React from 'react';
-import { isValidElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  isValidElement,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   type Components,
   defaultRehypePlugins,
@@ -96,9 +104,20 @@ export function resolveOpsShikiLang(rawLang: string): string | null {
   return OPS_LANG_ALIASES[normalized] ?? null;
 }
 
+const SHIKI_CACHE_LIMIT = 64;
+const shikiTokenCache = new Map<string, ThemedToken[][]>();
+
 function highlightOpsCode(code: string, rawLang: string): ThemedToken[][] | null {
   const lang = resolveOpsShikiLang(rawLang);
   if (!lang || !code) return null;
+  const cacheKey = `${lang}\0${code}`;
+  const cached = shikiTokenCache.get(cacheKey);
+  if (cached) {
+    // Refresh LRU position
+    shikiTokenCache.delete(cacheKey);
+    shikiTokenCache.set(cacheKey, cached);
+    return cached;
+  }
   const hl = getOpsHighlighter();
   if (!hl) return null;
   try {
@@ -106,6 +125,13 @@ function highlightOpsCode(code: string, rawLang: string): ThemedToken[][] | null
       lang,
       theme: SHIKI_THEME_NAME,
     });
+    if (shikiTokenCache.size >= SHIKI_CACHE_LIMIT) {
+      const oldestKey = shikiTokenCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        shikiTokenCache.delete(oldestKey);
+      }
+    }
+    shikiTokenCache.set(cacheKey, result.tokens);
     return result.tokens;
   } catch {
     return null;
@@ -158,7 +184,7 @@ function extractNodeText(node: React.ReactNode): string {
   return '';
 }
 
-function CopyableShikiCodeBlock({
+const CopyableShikiCodeBlock = memo(function CopyableShikiCodeBlock({
   lang,
   code,
   locale,
@@ -279,9 +305,9 @@ function CopyableShikiCodeBlock({
       )}
     </div>
   );
-}
+});
 
-function ScrollableMarkdownTable({
+const ScrollableMarkdownTable = memo(function ScrollableMarkdownTable({
   children,
   locale,
 }: {
@@ -343,11 +369,12 @@ function ScrollableMarkdownTable({
       )}
     </div>
   );
-}
+});
 
 const SAFE_REHYPE_PLUGINS = [defaultRehypePlugins.sanitize];
+const LINK_SAFETY_DISABLED = { enabled: false } as const;
 
-export function MarkdownMessage({
+function MarkdownMessageImpl({
   text,
   locale,
   isStreaming = false,
@@ -491,14 +518,26 @@ export function MarkdownMessage({
         parseIncompleteMarkdown={true}
         isAnimating={false}
         controls={false}
-        linkSafety={{ enabled: false }}
+        linkSafety={LINK_SAFETY_DISABLED}
         rehypePlugins={SAFE_REHYPE_PLUGINS}
-        urlTransform={(url) => sanitizeMarkdownUrl(url)}
+        urlTransform={sanitizeMarkdownUrl}
         components={components}
         className="flex min-w-0 max-w-full flex-col gap-2"
       >
         {text}
       </Streamdown>
+      {isStreaming && (
+        <span
+          aria-hidden="true"
+          data-testid="agent-streaming-cursor"
+          className="inline-flex items-center gap-1 pt-0.5"
+        >
+          <span className="inline-block h-3.5 w-[2.5px] rounded-full bg-[var(--rh-agent-text)] animate-pulse motion-reduce:animate-none" />
+        </span>
+      )}
     </div>
   );
 }
+
+export const MarkdownMessage = memo(MarkdownMessageImpl);
+MarkdownMessage.displayName = 'MarkdownMessage';

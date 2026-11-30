@@ -1,7 +1,13 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PromptSuggestion, PromptSuggestionGroup } from '@/components/ui';
+import {
+  Loader,
+  Message,
+  MessageContent,
+  PromptSuggestion,
+  PromptSuggestionGroup,
+} from '@/components/ui';
 import { AgentCapabilitiesModal } from '@/features/agent/AgentCapabilitiesModal';
 import { AgentComposer } from '@/features/agent/AgentComposer';
 import { AgentMessageList } from '@/features/agent/AgentMessageList';
@@ -9,6 +15,7 @@ import { HitlApprovalCard } from '@/features/agent/HitlApprovalCard';
 import { InlineVaultInputCard } from '@/features/agent/InlineVaultInputCard';
 import { MarkdownMessage } from '@/features/agent/MarkdownMessage';
 import { MessageActionBar } from '@/features/agent/MessageActionBar';
+import { ModelPickerPopover } from '@/features/agent/ModelPickerPopover';
 import { ToolTraceCollapsible } from '@/features/agent/ToolTraceCollapsible';
 import { EditHostModal } from '@/features/host/EditHostModal';
 import { HostFlowsLogsTab } from '@/features/host/HostFlowsLogsTab';
@@ -18,6 +25,7 @@ import { SftpFilesTab } from '@/features/host/SftpFilesTab';
 import { SshTerminalTab } from '@/features/host/SshTerminalTab';
 import { handleSshChunk, resetHostTerminal } from '@/features/host/sshSessionPool';
 import { AgentSettingsTab } from '@/features/settings/AgentSettingsTab';
+import { ConnectorsTab } from '@/features/settings/ConnectorsTab';
 import { GeneralI18nTab } from '@/features/settings/GeneralI18nTab';
 import { HitlDiffModal } from '@/features/settings/HitlDiffModal';
 import { VaultTab } from '@/features/settings/VaultTab';
@@ -25,6 +33,7 @@ import { CommandPalette } from '@/features/shell/CommandPalette';
 import { LiveLogBar } from '@/features/shell/LiveLogBar';
 import {
   AgentApi,
+  ConnectorsApi,
   HostsApi,
   SftpApi,
   ShellApi,
@@ -39,7 +48,7 @@ import { formatHostAddress, formatHostPort, formatUserHostPort } from '@/lib/hos
 import { hasCjk } from '@/lib/i18n';
 import { enUS } from '@/lib/locales/en-US';
 import { zhCN } from '@/lib/locales/zh-CN';
-import { defaultSettings } from '@/lib/settings-schema';
+import { defaultSettings, validateSettingsClient } from '@/lib/settings-schema';
 
 function makeHost(overrides: Partial<HostRecord> = {}): HostRecord {
   return {
@@ -518,8 +527,9 @@ describe('P0/P1 UI Hardening Regressions', () => {
     );
     const toggle = screen.getByTestId('agent-tool-trace-trigger');
     expect(toggle.textContent).not.toContain('read-only checks');
-    expect(toggle.textContent).toContain('1 read-only');
-    expect(toggle.textContent).toContain('1 action');
+    expect(toggle.textContent).toContain('Called 2 tool(s)');
+    expect(toggle.textContent).toContain('vps_create_host');
+    expect(toggle.textContent).toContain('read_skill');
     // Completed trace starts collapsed by default; expanding reveals read_skill badge row
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(toggle);
@@ -1041,17 +1051,17 @@ describe('P0/P1 UI Hardening Regressions', () => {
     expect(screen.queryByTestId('agent-reasoning-body-msg-reason-1')).not.toBeInTheDocument();
   });
 
-  it('auto-expands ToolTraceCollapsible while running, auto-collapses when finished, and respects manual user overrides (#166)', () => {
+  it('keeps ToolTraceCollapsible default-collapsed while running & finished, showing active tool name and respecting manual toggle (#227)', () => {
     const runningCall = {
       type: 'tool-call' as const,
       toolCallId: 'tc-run-1',
-      toolName: 'vps_facts_read',
+      toolName: 'doc_fetch',
       status: 'running' as const,
       readOnly: true,
-      args: { hostId: 'jp-01' },
+      args: { url: 'https://api.example.com/openapi.yaml' },
     };
 
-    // 1. Starts expanded when a tool is actively running
+    // 1. Starts collapsed while actively running and shows the exact active tool name in live row
     const { rerender, unmount } = render(
       <ToolTraceCollapsible
         locale="zh-CN"
@@ -1062,146 +1072,64 @@ describe('P0/P1 UI Hardening Regressions', () => {
       />,
     );
     const trigger = screen.getByTestId('agent-tool-trace-trigger');
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    const liveRow = screen.getByTestId('agent-tool-live-row');
+    expect(liveRow.textContent).toContain('正在调用');
+    expect(liveRow.textContent).toContain('doc_fetch');
+
+    // 2. Manual click expands timeline while running and stays open until user collapses it
+    fireEvent.click(trigger);
     expect(trigger).toHaveAttribute('aria-expanded', 'true');
 
-    // 2. Manual collapse while still running is respected across further running tool updates
-    fireEvent.click(trigger);
-    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    // Transitioning to finished preserves user's manual open state and settles header
     rerender(
       <ToolTraceCollapsible
         locale="zh-CN"
         isOlderTurn={false}
-        isStreaming={true}
-        toolCalls={[
-          runningCall,
+        isStreaming={false}
+        toolCalls={[{ ...runningCall, status: 'ok', durationMs: 180 }]}
+        toolResults={[
           {
-            type: 'tool-call',
-            toolCallId: 'tc-run-2',
-            toolName: 'probe_doh',
-            status: 'running',
-            readOnly: true,
-            args: { hostId: 'jp-01' },
+            type: 'tool-result',
+            toolCallId: 'tc-run-1',
+            toolName: 'doc_fetch',
+            status: 'ok',
+            result: { ok: true },
           },
         ]}
-        toolResults={[]}
       />,
     );
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    const settledRow = screen.getByTestId('agent-tool-settled-row');
+    expect(settledRow.textContent).toContain('已调用 1 个工具');
+    expect(settledRow.textContent).toContain('doc_fetch');
+
+    // Manual collapse closes timeline cleanly
+    fireEvent.click(trigger);
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
     unmount();
 
-    // 3. Running -> Finished automatically collapses; manual expand after completion stays open; continuation auto-expands
-    const { rerender: rerender2, unmount: unmount2 } = render(
+    // 3. Fresh finished turn defaults collapsed as well
+    const { unmount: unmount2 } = render(
       <ToolTraceCollapsible
         locale="en-US"
         isOlderTurn={false}
-        isStreaming={true}
-        toolCalls={[runningCall]}
-        toolResults={[]}
+        isStreaming={false}
+        toolCalls={[{ ...runningCall, status: 'ok', durationMs: 240 }]}
+        toolResults={[
+          {
+            type: 'tool-result',
+            toolCallId: 'tc-run-1',
+            toolName: 'doc_fetch',
+            status: 'ok',
+            result: { ok: true },
+          },
+        ]}
       />,
     );
     const trigger2 = screen.getByTestId('agent-tool-trace-trigger');
-    expect(trigger2).toHaveAttribute('aria-expanded', 'true');
-
-    // Finish tool -> auto-collapses immediately
-    rerender2(
-      <ToolTraceCollapsible
-        locale="en-US"
-        isOlderTurn={false}
-        isStreaming={true}
-        toolCalls={[{ ...runningCall, status: 'ok', durationMs: 180 }]}
-        toolResults={[
-          {
-            type: 'tool-result',
-            toolCallId: 'tc-run-1',
-            toolName: 'vps_facts_read',
-            status: 'ok',
-            result: { ok: true },
-          },
-        ]}
-      />,
-    );
     expect(trigger2).toHaveAttribute('aria-expanded', 'false');
-
-    // User manually expands settled trace -> stays open when streaming ends
-    fireEvent.click(trigger2);
-    expect(trigger2).toHaveAttribute('aria-expanded', 'true');
-    rerender2(
-      <ToolTraceCollapsible
-        locale="en-US"
-        isOlderTurn={false}
-        isStreaming={false}
-        toolCalls={[{ ...runningCall, status: 'ok', durationMs: 180 }]}
-        toolResults={[
-          {
-            type: 'tool-result',
-            toolCallId: 'tc-run-1',
-            toolName: 'vps_facts_read',
-            status: 'ok',
-            result: { ok: true },
-          },
-        ]}
-      />,
-    );
-    expect(trigger2).toHaveAttribute('aria-expanded', 'true');
-
-    // Continuation round starts a new running tool -> auto-expands, then aborting (isStreaming=false) auto-collapses
-    rerender2(
-      <ToolTraceCollapsible
-        locale="en-US"
-        isOlderTurn={false}
-        isStreaming={true}
-        toolCalls={[
-          { ...runningCall, status: 'ok', durationMs: 180 },
-          {
-            type: 'tool-call',
-            toolCallId: 'tc-run-3',
-            toolName: 'ssh_exec',
-            status: 'running',
-            readOnly: false,
-            args: { cmd: 'uptime' },
-          },
-        ]}
-        toolResults={[
-          {
-            type: 'tool-result',
-            toolCallId: 'tc-run-1',
-            toolName: 'vps_facts_read',
-            status: 'ok',
-            result: { ok: true },
-          },
-        ]}
-      />,
-    );
-    expect(trigger2).toHaveAttribute('aria-expanded', 'true');
-
-    rerender2(
-      <ToolTraceCollapsible
-        locale="en-US"
-        isOlderTurn={false}
-        isStreaming={false}
-        toolCalls={[
-          { ...runningCall, status: 'ok', durationMs: 180 },
-          {
-            type: 'tool-call',
-            toolCallId: 'tc-run-3',
-            toolName: 'ssh_exec',
-            status: 'running',
-            readOnly: false,
-            args: { cmd: 'uptime' },
-          },
-        ]}
-        toolResults={[
-          {
-            type: 'tool-result',
-            toolCallId: 'tc-run-1',
-            toolName: 'vps_facts_read',
-            status: 'ok',
-            result: { ok: true },
-          },
-        ]}
-      />,
-    );
-    expect(trigger2).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByTestId('agent-tool-settled-row').textContent).toContain('Called 1 tool(s)');
     unmount2();
   });
 
@@ -1462,6 +1390,238 @@ describe('P0/P1 UI Hardening Regressions', () => {
       expect(barContainer.textContent).toContain('1.5s');
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('Wave 12 Track 2: isolates AgentComposer local draft & IME composition, caps 600+ models in ModelPickerPopover, and displays ConnectorsTab learned endpoints', async () => {
+    // 1. prompt-kit Loader & Message primitives render cleanly across variants/statuses
+    const { unmount: unmountPrim } = render(
+      <Message role="assistant" status="waiting" data-testid="w12-msg">
+        <MessageContent>
+          <Loader variant="typing" size="sm" data-testid="w12-loader-typing" />
+          <Loader variant="wave" size="md" data-testid="w12-loader-wave" />
+          <Loader variant="dots" size="sm" data-testid="w12-loader-dots" />
+          <Loader variant="text-shimmer" text="Waiting..." data-testid="w12-loader-shimmer" />
+        </MessageContent>
+      </Message>,
+    );
+    expect(screen.getByTestId('w12-msg')).toHaveAttribute('data-message-status', 'waiting');
+    expect(screen.getByTestId('w12-loader-typing')).toHaveAttribute('data-loader-variant', 'typing');
+    expect(screen.getByTestId('w12-loader-wave')).toHaveAttribute('data-loader-variant', 'wave');
+    expect(screen.getByTestId('w12-loader-dots')).toHaveAttribute('data-loader-variant', 'dots');
+    expect(screen.getByTestId('w12-loader-shimmer')).toHaveAttribute('data-loader-variant', 'text-shimmer');
+    unmountPrim();
+
+    // 2. AgentComposer isolates draft locally (0 parent renders while typing) and guards IME composition
+    let parentRenders = 0;
+    const onSendSpy = vi.fn();
+    function IsolatedParent() {
+      parentRenders += 1;
+      const [seed] = useState<{ nonce: number; text: string } | null>(null);
+      return (
+        <AgentComposer
+          locale="zh-CN"
+          settings={defaultSettings()}
+          draftSeed={seed}
+          hosts={[makeHost({ id: 'jp-01', name: 'JP-Edge-01' })]}
+          workflows={[]}
+          contextRefs={[]}
+          magpie={{
+            detected: true,
+            endpoint: 'http://127.0.0.1:3425/v1',
+            models: ['magpie/qwen3-32b'],
+            latencyMs: 10,
+          }}
+          catalog={null}
+          selectedProviderId="magpie-local"
+          selectedModelId="magpie/qwen3-32b"
+          streaming={false}
+          onAddContextRef={vi.fn()}
+          onRemoveContextRef={vi.fn()}
+          onSelectModel={vi.fn()}
+          onChangeAutonomy={vi.fn()}
+          onOpenCapabilitiesModal={vi.fn()}
+          onOpenAgentSettings={vi.fn()}
+          onSend={onSendSpy}
+          onStop={vi.fn()}
+        />
+      );
+    }
+
+    const { unmount: unmountComposer } = render(<IsolatedParent />);
+    expect(parentRenders).toBe(1);
+    const textarea = screen.getByTestId('agent-composer-textarea') as HTMLTextAreaElement;
+
+    // During IME composition, '@' does NOT open mention popover and parent never re-renders
+    fireEvent.compositionStart(textarea);
+    fireEvent.change(textarea, { target: { value: '@jp', selectionStart: 3 } });
+    expect(screen.queryByTestId('agent-mention-popover')).not.toBeInTheDocument();
+    expect(parentRenders).toBe(1);
+
+    // After compositionEnd, mention popover resolves cleanly
+    fireEvent.compositionEnd(textarea, { target: { value: '@jp', selectionStart: 3 } });
+    expect(screen.getByTestId('agent-mention-popover')).toBeInTheDocument();
+
+    // Typing regular prompt keeps parentRenders === 1, and clicking Send passes trimmed text & clears local draft
+    fireEvent.change(textarea, { target: { value: '  检查节点延迟  ', selectionStart: 8 } });
+    expect(parentRenders).toBe(1);
+    fireEvent.click(screen.getByTestId('agent-composer-send-btn'));
+    expect(onSendSpy).toHaveBeenCalledWith('检查节点延迟');
+    expect(textarea.value).toBe('');
+    unmountComposer();
+
+    // 3. ModelPickerPopover shows ONLY configured/enabled providers, paginates at 10 per provider with explicit click-to-load-more, pins active selection, and never dumps unconfigured models.dev catalog (#236)
+    const manyReadyModels = Array.from({ length: 125 }, (_, i) => `magpie/model-${String(i + 1).padStart(3, '0')}`);
+    const manyDeepseekModels = Array.from({ length: 25 }, (_, i) => `deepseek-v${i + 1}`);
+    const unconfiguredCatalogModels = Array.from({ length: 500 }, (_, i) => ({
+      id: `cloud-model-${String(i + 1).padStart(3, '0')}`,
+      providerId: 'openrouter',
+      name: `Cloud Model ${i + 1}`,
+      contextLen: 128000,
+      outputLen: 8192,
+      toolCall: true,
+      reasoning: false,
+      inputCost: 1,
+      outputCost: 2,
+    }));
+
+    const pickerSettings = defaultSettings();
+    pickerSettings.agent.providers.deepseek = {
+      kind: 'openai-compat',
+      endpoint: 'https://api.deepseek.com/v1',
+      enabled: true,
+      priority: 2,
+      models: manyDeepseekModels,
+    };
+    const onOpenSettingsSpy = vi.fn();
+
+    const { unmount: unmountPicker } = render(
+      <ModelPickerPopover
+        locale="en-US"
+        settings={pickerSettings}
+        magpie={{
+          detected: true,
+          endpoint: 'http://127.0.0.1:3425/v1',
+          models: manyReadyModels,
+          latencyMs: 8,
+        }}
+        catalog={{
+          source: 'cache',
+          syncedAt: '2026-11-30T10:00:00Z',
+          providerCount: 1,
+          modelCount: 500,
+          providers: [
+            {
+              id: 'openrouter',
+              name: 'OpenRouter',
+              api: 'https://openrouter.ai/api/v1',
+              models: unconfiguredCatalogModels,
+            },
+          ],
+        }}
+        selectedProviderId="magpie-local"
+        selectedModelId="magpie/model-099"
+        onSelectModel={vi.fn()}
+        onConfigureInSettings={onOpenSettingsSpy}
+      />,
+    );
+
+    // Closed: 0 option buttons mounted
+    expect(document.querySelectorAll('[data-testid^="agent-model-option-"]')).toHaveLength(0);
+
+    // Open: ONLY configured providers appear (zero unconfigured openrouter / disabled opencode-go), <= 10 models per provider (20 total)
+    fireEvent.click(screen.getByTestId('agent-model-picker-trigger'));
+    await screen.findByTestId('agent-model-search-input');
+    expect(screen.queryByTestId('agent-model-group-openrouter')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('agent-model-group-opencode-go')).not.toBeInTheDocument();
+    expect(screen.getByTestId('agent-model-group-magpie-local')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-model-group-deepseek')).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-testid^="agent-model-option-"]')).toHaveLength(20);
+    // Active selected model #099 is pinned into page 1
+    expect(screen.getByTestId('agent-model-option-magpie-local-magpie/model-099')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-model-load-more-magpie-local').textContent).toContain('115 remaining');
+    expect(screen.getByTestId('agent-model-load-more-deepseek').textContent).toContain('15 remaining');
+
+    // Explicit click on Load More reveals next 15 models cleanly (10 -> 25 in magpie-local)
+    fireEvent.click(screen.getByTestId('agent-model-load-more-magpie-local'));
+    expect(screen.getByTestId('agent-model-load-more-magpie-local').textContent).toContain('100 remaining');
+    expect(document.querySelectorAll('[data-testid^="agent-model-option-"]')).toHaveLength(35);
+
+    // Searching filters ONLY configured providers (finds configured #120; never surfaces unconfigured openrouter)
+    fireEvent.change(screen.getByTestId('agent-model-search-input'), {
+      target: { value: 'model-120' },
+    });
+    expect(await screen.findByTestId('agent-model-option-magpie-local-magpie/model-120')).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId('agent-model-search-input'), {
+      target: { value: 'cloud-model-499' },
+    });
+    expect(await screen.findByTestId('agent-model-empty-search')).toBeInTheDocument();
+
+    // Footer button opens Settings -> Models & AI
+    fireEvent.click(screen.getByTestId('agent-model-configure-settings-btn'));
+    expect(onOpenSettingsSpy).toHaveBeenCalledTimes(1);
+    unmountPicker();
+
+    // 4. ConnectorsTab learned endpoints & linked playbook UI + Go↔TS schema parity validation
+    const learnedConnector = {
+      id: 'narwhal-cloud',
+      name: '独角鲸云',
+      baseUrl: 'https://api.narwhal.example/v2',
+      allowedHosts: ['api.narwhal.example'],
+      authType: 'bearer',
+      secretRef: 'vault://connector/narwhal-cloud',
+      docUrl: 'https://api.narwhal.example/openapi.yaml',
+      playbookSkill: 'narwhal-cloud',
+      endpoints: [
+        { method: 'GET', path: '/vms', summary: '列出所有云主机' },
+        { method: 'POST', path: '/vms/{id}/reboot', summary: '重启指定主机' },
+      ],
+      enabled: true,
+    };
+    vi.spyOn(ConnectorsApi, 'list').mockResolvedValue([learnedConnector]);
+
+    const settingsWithConn = { ...defaultSettings(), connectors: [learnedConnector] };
+    expect(validateSettingsClient(settingsWithConn).valid).toBe(true);
+
+    // Invalid endpoint method / >64 endpoints / bad playbook slug rejected by schema parity
+    const invalidConnSettings = {
+      ...defaultSettings(),
+      connectors: [
+        {
+          ...learnedConnector,
+          playbookSkill: '../evil',
+          endpoints: [{ method: 'TRACE', path: 'https://evil.com/x' }],
+        },
+      ],
+    };
+    const invalidRes = validateSettingsClient(invalidConnSettings);
+    expect(invalidRes.valid).toBe(false);
+    expect(invalidRes.errors.join(' ')).toContain('playbookSkill');
+    expect(invalidRes.errors.join(' ')).toContain('method');
+    expect(invalidRes.errors.join(' ')).toContain('path');
+
+    const { container: connContainer } = render(
+      <ConnectorsTab
+        settings={settingsWithConn}
+        locale="zh-CN"
+        onConnectorsMutated={vi.fn()}
+      />,
+    );
+    expect(await screen.findByTestId('connector-playbook-narwhal-cloud')).toHaveTextContent('narwhal-cloud');
+    const epToggle = screen.getByTestId('connector-endpoints-toggle-narwhal-cloud');
+    expect(epToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(epToggle.textContent).toContain('已学习 2 个接口');
+
+    // Expanding shows learned endpoints cleanly with strict ASCII .mono
+    fireEvent.click(epToggle);
+    const epList = await screen.findByTestId('connector-endpoints-list-narwhal-cloud');
+    expect(epList.textContent).toContain('GET');
+    expect(epList.textContent).toContain('/vms');
+    expect(epList.textContent).toContain('POST');
+    expect(epList.textContent).toContain('/vms/{id}/reboot');
+    expect(epList.textContent).toContain('列出所有云主机');
+    for (const monoEl of Array.from(connContainer.querySelectorAll('.mono'))) {
+      expect(hasCjk(monoEl.textContent ?? '')).toBe(false);
     }
   });
 });

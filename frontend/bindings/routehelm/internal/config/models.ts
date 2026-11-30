@@ -51,10 +51,21 @@ export interface ConnectorConfig {
     "defaultHeaders"?: { [_ in string]?: string } | null;
     "secretRef"?: string;
     "secretPaths"?: string[] | null;
+    "docUrl"?: string;
+    "playbookSkill"?: string;
+    "endpoints"?: ConnectorEndpoint[] | null;
     "enabled": boolean;
     "notes"?: string;
     "createdAt"?: string;
     "updatedAt"?: string;
+}
+
+export interface ConnectorEndpoint {
+    "method": string;
+    "path": string;
+    "summary"?: string;
+    "paramsHint"?: string;
+    "responseHint"?: string;
 }
 
 export interface DiffEntry {

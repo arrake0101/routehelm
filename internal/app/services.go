@@ -931,19 +931,22 @@ func (s *SettingsService) AuditThemeWCAG(tokens map[string]string) config.WCAGRe
 }
 
 type UpsertConnectorInput struct {
-	ID              string            `json:"id,omitempty"`
-	Name            string            `json:"name"`
-	BaseURL         string            `json:"baseUrl"`
-	AllowedHosts    []string          `json:"allowedHosts"`
-	AuthType        string            `json:"authType,omitempty"`
-	AuthDescription string            `json:"authDescription,omitempty"`
-	DefaultHeaders  map[string]string `json:"defaultHeaders,omitempty"`
-	SecretMode      string            `json:"secretMode,omitempty"` // "keep" | "new" | "existing" | "none"
-	Secret          string            `json:"secret,omitempty"`
-	SecretRef       string            `json:"secretRef,omitempty"`
-	SecretPaths     []string          `json:"secretPaths,omitempty"`
-	Enabled         bool              `json:"enabled"`
-	Notes           string            `json:"notes,omitempty"`
+	ID              string                     `json:"id,omitempty"`
+	Name            string                     `json:"name"`
+	BaseURL         string                     `json:"baseUrl"`
+	AllowedHosts    []string                   `json:"allowedHosts"`
+	AuthType        string                     `json:"authType,omitempty"`
+	AuthDescription string                     `json:"authDescription,omitempty"`
+	DefaultHeaders  map[string]string          `json:"defaultHeaders,omitempty"`
+	SecretMode      string                     `json:"secretMode,omitempty"` // "keep" | "new" | "existing" | "none"
+	Secret          string                     `json:"secret,omitempty"`
+	SecretRef       string                     `json:"secretRef,omitempty"`
+	SecretPaths     []string                   `json:"secretPaths,omitempty"`
+	DocURL          string                     `json:"docUrl,omitempty"`
+	PlaybookSkill   string                     `json:"playbookSkill,omitempty"`
+	Endpoints       []config.ConnectorEndpoint `json:"endpoints,omitempty"`
+	Enabled         bool                       `json:"enabled"`
+	Notes           string                     `json:"notes,omitempty"`
 }
 
 func (s *SettingsService) ListConnectors() []config.ConnectorConfig {
@@ -1010,6 +1013,22 @@ func (s *SettingsService) upsertConnectorWithRev(in UpsertConnectorInput) (confi
 		return config.ConnectorConfig{}, 0, fmt.Errorf("%w: unsupported authType %q", ErrInvalidInput, in.AuthType)
 	}
 
+	docURL := strings.TrimSpace(in.DocURL)
+	playbookSkill := strings.ToLower(strings.TrimSpace(in.PlaybookSkill))
+	endpoints := in.Endpoints
+	if hasExisting {
+		// Preserve learned metadata/endpoints when partial UI edits omit them.
+		if endpoints == nil {
+			endpoints = existing.Endpoints
+		}
+		if playbookSkill == "" {
+			playbookSkill = existing.PlaybookSkill
+		}
+		if docURL == "" && in.PlaybookSkill == "" && in.Endpoints == nil {
+			docURL = existing.DocURL
+		}
+	}
+
 	vaultChanged := false
 	createdNewSecret := false
 	switch mode {
@@ -1046,6 +1065,9 @@ func (s *SettingsService) upsertConnectorWithRev(in UpsertConnectorInput) (confi
 			DefaultHeaders:  in.DefaultHeaders,
 			SecretRef:       targetRef,
 			SecretPaths:     in.SecretPaths,
+			DocURL:          docURL,
+			PlaybookSkill:   playbookSkill,
+			Endpoints:       endpoints,
 			Enabled:         in.Enabled,
 			Notes:           strings.TrimSpace(in.Notes),
 		}
@@ -1092,6 +1114,9 @@ func (s *SettingsService) upsertConnectorWithRev(in UpsertConnectorInput) (confi
 		DefaultHeaders:  in.DefaultHeaders,
 		SecretRef:       secretRef,
 		SecretPaths:     in.SecretPaths,
+		DocURL:          docURL,
+		PlaybookSkill:   playbookSkill,
+		Endpoints:       endpoints,
 		Enabled:         in.Enabled,
 		Notes:           strings.TrimSpace(in.Notes),
 	})

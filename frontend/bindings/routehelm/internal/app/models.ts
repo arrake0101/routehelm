@@ -152,6 +152,9 @@ export interface UpsertConnectorInput {
     "secret"?: string;
     "secretRef"?: string;
     "secretPaths"?: string[] | null;
+    "docUrl"?: string;
+    "playbookSkill"?: string;
+    "endpoints"?: config$0.ConnectorEndpoint[] | null;
     "enabled": boolean;
     "notes"?: string;
 }

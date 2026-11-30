@@ -28,6 +28,7 @@ import {
   validatePatchPath,
   validateSettingsClient,
   type ConnectorConfig,
+  type ConnectorEndpoint,
   type HITLApprovalCard,
   type PatchOutcome,
   type PatchRequest,
@@ -1553,6 +1554,9 @@ export interface UpsertConnectorInput {
   secret?: string;
   secretRef?: string;
   secretPaths?: string[];
+  docUrl?: string;
+  playbookSkill?: string;
+  endpoints?: ConnectorEndpoint[] | null;
   enabled: boolean;
   notes?: string;
 }
@@ -1616,6 +1620,17 @@ export const ConnectorsApi = {
       defaultHeaders: input.defaultHeaders,
       secretRef: nextSecretRef || undefined,
       secretPaths: input.secretPaths?.length ? input.secretPaths : undefined,
+      docUrl: input.docUrl !== undefined ? input.docUrl.trim() || undefined : existing?.docUrl,
+      playbookSkill:
+        input.playbookSkill !== undefined
+          ? input.playbookSkill.trim() || undefined
+          : existing?.playbookSkill,
+      endpoints:
+        input.endpoints !== undefined
+          ? input.endpoints && input.endpoints.length > 0
+            ? input.endpoints
+            : undefined
+          : existing?.endpoints,
       enabled: input.enabled,
       notes: input.notes?.trim() || undefined,
       createdAt: existing?.createdAt || now,

@@ -1,6 +1,6 @@
 import { ChevronDownIcon, SearchIcon, Settings2Icon } from 'lucide-react';
 import type * as React from 'react';
-import { useMemo, useState } from 'react';
+import { memo, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   Badge,
   Button,
@@ -11,7 +11,7 @@ import {
   ScrollArea,
 } from '@/components/ui';
 import type { MagpieStatus, ModelsDevCatalog } from '@/lib/agent-types';
-import { translate } from '@/lib/i18n';
+import { stripCjkInMono, translate } from '@/lib/i18n';
 import type { Settings } from '@/lib/settings-schema';
 
 export interface ModelPickerPopoverProps {
@@ -32,12 +32,20 @@ interface PickerRow {
   contextLabel: string;
   toolCall: boolean;
   isLocal: boolean;
-  configured: boolean;
-  enabled: boolean;
-  ready: boolean;
+  searchText: string;
 }
 
-export function ModelPickerPopover({
+interface ProviderGroup {
+  providerId: string;
+  providerLabel: string;
+  isLocal: boolean;
+  rows: PickerRow[];
+}
+
+const INITIAL_MODELS_PER_PROVIDER = 10;
+const LOAD_MORE_STEP = 15;
+
+function ModelPickerPopoverImpl({
   settings,
   magpie,
   catalog,
@@ -50,96 +58,145 @@ export function ModelPickerPopover({
   const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
-  const [clickedCatalogRow, setClickedCatalogRow] = useState<PickerRow | null>(null);
+  const deferredSearch = useDeferredValue(search);
+  const [providerLimits, setProviderLimits] = useState<Record<string, number>>({});
 
-  const { readyRows, catalogRows, totalReadyCount } = useMemo(() => {
-    const all: PickerRow[] = [];
-    const seen = new Set<string>();
+  // Reset per-provider page sizes when search query changes or popover closes
+  useEffect(() => {
+    setProviderLimits({});
+  }, [deferredSearch, open]);
 
-    // 1. Pin local Magpie first ONLY when actually detected online
+  // O(configured) readiness check when closed — zero catalog iteration!
+  const hasAnyReadyModel = useMemo(() => {
+    if (magpie?.detected) return true;
+    return Object.values(settings.agent.providers).some((p) => p.kind !== 'magpie' && p.enabled);
+  }, [magpie?.detected, settings.agent.providers]);
+
+  // Build ONLY configured & ready provider groups lazily when popover is open
+  const configuredGroups = useMemo<ProviderGroup[]>(() => {
+    if (!open) return [];
+
+    const groups: ProviderGroup[] = [];
+    const magpieLocalLabel = translate(locale, 'core.agent.model.magpieLocal');
+
+    // 1. Local Magpie pinned first ONLY when detected online
     if (magpie?.detected) {
-      const mModels = magpie.models.length > 0 ? magpie.models : ['magpie/qwen3-32b'];
-      for (const mid of mModels) {
-        const key = `magpie-local:${mid}`;
-        seen.add(key);
-        all.push({
+      const seen = new Set<string>();
+      const rawModels = magpie.models.length > 0 ? magpie.models : ['magpie/qwen3-32b'];
+      const rows: PickerRow[] = [];
+      for (const mid of rawModels) {
+        if (!mid || mid === 'magpie-default' || seen.has(mid)) continue;
+        seen.add(mid);
+        rows.push({
           providerId: 'magpie-local',
-          providerLabel: t('core.agent.model.magpieLocal'),
+          providerLabel: magpieLocalLabel,
           modelId: mid,
           contextLabel: 'LOCAL',
           toolCall: true,
           isLocal: true,
-          configured: true,
-          enabled: true,
-          ready: true,
+          searchText: `${mid}\0magpie-local\0${magpieLocalLabel}`.toLowerCase(),
+        });
+      }
+      if (rows.length > 0) {
+        groups.push({
+          providerId: 'magpie-local',
+          providerLabel: magpieLocalLabel,
+          isLocal: true,
+          rows,
         });
       }
     }
 
-    // 2. Configured providers (skip phantom 'magpie-default' placeholder for Magpie providers)
-    for (const [pid, p] of Object.entries(settings.agent.providers)) {
-      const isMagpie = p.kind === 'magpie';
-      const isReady = isMagpie ? Boolean(magpie?.detected) : Boolean(p.enabled);
-      for (const mid of p.models ?? []) {
-        if (isMagpie && mid === 'magpie-default') continue;
-        const key = `${pid}:${mid}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        all.push({
+    // 2. Configured & enabled non-Magpie providers (NEVER dump unconfigured models.dev providers!)
+    const sortedEntries = Object.entries(settings.agent.providers)
+      .filter(([, p]) => p.kind !== 'magpie' && p.enabled)
+      .sort(([idA, a], [idB, b]) => {
+        if (a.priority !== b.priority) return a.priority - b.priority;
+        return idA.localeCompare(idB);
+      });
+
+    for (const [pid, p] of sortedEntries) {
+      const seen = new Set<string>();
+      const rows: PickerRow[] = [];
+      const configuredModels = (p.models ?? []).filter((m) => Boolean(m && m.trim()));
+
+      // Only look up THIS single configured provider in catalog when p.models is empty
+      const matchedCatalogProv =
+        configuredModels.length === 0 && catalog?.providers
+          ? catalog.providers.find((cp) => cp.id === pid)
+          : undefined;
+
+      const providerLabel = matchedCatalogProv?.name || pid;
+      const provLower = `${pid}\0${providerLabel}`.toLowerCase();
+
+      if (configuredModels.length > 0) {
+        for (const mid of configuredModels) {
+          if (seen.has(mid)) continue;
+          seen.add(mid);
+          rows.push({
+            providerId: pid,
+            providerLabel,
+            modelId: mid,
+            contextLabel: '',
+            toolCall: true,
+            isLocal: false,
+            searchText: `${mid.toLowerCase()}\0${provLower}`,
+          });
+        }
+      } else if (matchedCatalogProv) {
+        for (const cm of matchedCatalogProv.models) {
+          if (!cm.id || seen.has(cm.id)) continue;
+          seen.add(cm.id);
+          const ctxK =
+            cm.contextLen >= 1000
+              ? `${Math.round(cm.contextLen / 1000)}K`
+              : String(cm.contextLen || '');
+          rows.push({
+            providerId: pid,
+            providerLabel,
+            modelId: cm.id,
+            contextLabel: ctxK,
+            toolCall: cm.toolCall,
+            isLocal: false,
+            searchText: `${cm.id.toLowerCase()}\0${provLower}`,
+          });
+        }
+      }
+
+      if (rows.length > 0) {
+        groups.push({
           providerId: pid,
-          providerLabel: isMagpie ? t('core.agent.model.magpieLocal') : pid,
-          modelId: mid,
-          contextLabel: isMagpie ? 'LOCAL' : p.enabled ? 'ON' : '',
-          toolCall: true,
-          isLocal: isMagpie,
-          configured: true,
-          enabled: isReady,
-          ready: isReady,
-        });
-      }
-    }
-
-    // 3. models.dev catalog models
-    for (const cp of catalog?.providers ?? []) {
-      const cfgProv = settings.agent.providers[cp.id];
-      const configured = Boolean(cfgProv);
-      const enabled = Boolean(cfgProv?.enabled);
-      for (const cm of cp.models) {
-        const key = `${cp.id}:${cm.id}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const ctxK = cm.contextLen >= 1000 ? `${Math.round(cm.contextLen / 1000)}K` : String(cm.contextLen || '');
-        all.push({
-          providerId: cp.id,
-          providerLabel: cp.name || cp.id,
-          modelId: cm.id,
-          contextLabel: ctxK,
-          toolCall: cm.toolCall,
+          providerLabel,
           isLocal: false,
-          configured,
-          enabled,
-          ready: enabled,
+          rows,
         });
       }
     }
 
-    const totalReady = all.filter((r) => r.ready).length;
-    const q = search.trim().toLowerCase();
-    const filtered = q
-      ? all.filter(
-          (r) =>
-            r.modelId.toLowerCase().includes(q) ||
-            r.providerId.toLowerCase().includes(q) ||
-            r.providerLabel.toLowerCase().includes(q),
-        )
-      : all;
+    return groups;
+  }, [open, magpie, settings.agent.providers, catalog, locale]);
 
-    return {
-      readyRows: filtered.filter((r) => r.ready),
-      catalogRows: filtered.filter((r) => !r.ready),
-      totalReadyCount: totalReady,
-    };
-  }, [magpie, settings.agent.providers, catalog, search, locale]);
+  // Filter across configured providers only; pin active selected model into page 1 when not searching
+  const filteredGroups = useMemo<ProviderGroup[]>(() => {
+    if (!open) return [];
+    const q = deferredSearch.trim().toLowerCase();
+    const out: ProviderGroup[] = [];
+
+    for (const group of configuredGroups) {
+      let rows = q ? group.rows.filter((r) => r.searchText.includes(q)) : group.rows;
+      if (rows.length === 0) continue;
+
+      if (!q && group.providerId === selectedProviderId && selectedModelId) {
+        const selIdx = rows.findIndex((r) => r.modelId === selectedModelId);
+        if (selIdx >= INITIAL_MODELS_PER_PROVIDER) {
+          rows = [rows[selIdx], ...rows.slice(0, selIdx), ...rows.slice(selIdx + 1)];
+        }
+      }
+
+      out.push({ ...group, rows });
+    }
+    return out;
+  }, [open, configuredGroups, deferredSearch, selectedProviderId, selectedModelId]);
 
   const selectedProvCfg = settings.agent.providers[selectedProviderId];
   const magpieKnownOffline = Boolean(magpie && !magpie.detected);
@@ -149,7 +206,7 @@ export function ModelPickerPopover({
     : Boolean(selectedProvCfg?.enabled);
 
   const showWarningState = !selectedIsReady;
-  const isOfflineZeroReady = magpieKnownOffline && !selectedIsReady && totalReadyCount === 0;
+  const isOfflineZeroReady = magpieKnownOffline && !selectedIsReady && !hasAnyReadyModel;
   const activeLabel = isOfflineZeroReady
     ? t('core.agent.model.offlineLabel')
     : selectedModelId || selectedProviderId || 'magpie-local';
@@ -163,49 +220,33 @@ export function ModelPickerPopover({
         type="button"
         aria-label={`${t('core.agent.model.selectOption')} ${r.providerId} ${r.modelId}`}
         data-testid={`agent-model-option-${r.providerId}-${r.modelId}`}
-        data-unconfigured={!r.ready ? 'true' : 'false'}
-        className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] px-2 py-1.5 text-left text-[11.5px] transition-colors ${
+        className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] px-2 py-1.5 text-left text-[11.5px] transition-colors motion-reduce:transition-none ${
           isSel
             ? 'bg-[var(--rh-agent-soft)] text-[var(--rh-text-primary)]'
             : 'text-[var(--rh-text-secondary)] hover:bg-[var(--rh-bg-subtle)]'
         }`}
         onClick={() => {
-          if (r.ready) {
-            onSelectModel(r.providerId, r.modelId);
-            setClickedCatalogRow(null);
-            setOpen(false);
-          } else {
-            // Keep active working model intact; surface inline setup guidance instead
-            setClickedCatalogRow(r);
-          }
+          onSelectModel(r.providerId, r.modelId);
+          setOpen(false);
         }}
       >
         <div className="min-w-0">
           <div className="mono truncate font-medium text-[var(--rh-text-primary)]">
-            {r.modelId}
+            {stripCjkInMono(r.modelId)}
           </div>
           <div className="truncate text-[10.5px] text-[var(--rh-text-muted)]">
             {r.providerLabel}
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          {r.isLocal && r.ready && (
+          {r.isLocal && (
             <Badge variant="agent" className="mono text-[10px]">
               {t('core.agent.model.localPin')}
             </Badge>
           )}
-          {!r.ready && (
-            <Badge
-              variant="warning"
-              className="text-[10px]"
-              data-testid={`agent-model-unconfigured-${r.providerId}-${r.modelId}`}
-            >
-              {t('core.agent.model.unconfiguredBadge')}
-            </Badge>
-          )}
           {!r.isLocal && r.contextLabel && (
             <Badge variant="neutral" className="mono text-[10px]">
-              {r.contextLabel}
+              {stripCjkInMono(r.contextLabel)}
             </Badge>
           )}
           {r.toolCall && (
@@ -218,12 +259,13 @@ export function ModelPickerPopover({
     );
   };
 
+  const hasSearchQuery = deferredSearch.trim().length > 0;
+
   return (
     <Popover
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
-        if (!next) setClickedCatalogRow(null);
       }}
     >
       <PopoverTrigger
@@ -247,7 +289,7 @@ export function ModelPickerPopover({
               aria-hidden="true"
             />
             <span className={showAsciiLabel ? 'mono truncate text-[11px]' : 'truncate text-[11px]'}>
-              {activeLabel}
+              {showAsciiLabel ? stripCjkInMono(activeLabel) : activeLabel}
             </span>
             <ChevronDownIcon className="h-3 w-3 shrink-0 opacity-70" />
           </Button>
@@ -260,82 +302,107 @@ export function ModelPickerPopover({
         className="w-[336px] p-2.5"
         data-testid="agent-model-picker-popover"
       >
-        <div className="flex flex-col gap-2">
-          <div className="relative flex items-center">
-            <SearchIcon className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-[var(--rh-text-muted)]" />
-            <Input
-              aria-label={t('core.agent.model.searchPlaceholder')}
-              data-testid="agent-model-search-input"
-              placeholder={t('core.agent.model.searchPlaceholder')}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="h-7 pl-7 text-[11.5px]"
-            />
-          </div>
-          <ScrollArea className="max-h-[240px]">
-            <div className="flex flex-col gap-2 pr-1">
-              {readyRows.length > 0 && (
-                <div className="flex flex-col gap-0.5" data-testid="agent-model-group-ready">
-                  <div className="px-2 py-0.5 text-[10.5px] font-semibold text-[var(--rh-success)]">
-                    {t('core.agent.model.groupReady')}
-                  </div>
-                  {readyRows.map(renderRow)}
-                </div>
-              )}
-
-              {catalogRows.length > 0 && (
-                <div className="flex flex-col gap-0.5" data-testid="agent-model-group-catalog">
-                  <div className="px-2 py-0.5 text-[10.5px] font-semibold text-[var(--rh-text-muted)]">
-                    {t('core.agent.model.groupCatalog')}
-                  </div>
-                  {catalogRows.map(renderRow)}
-                </div>
-              )}
-
-              {readyRows.length === 0 && catalogRows.length === 0 && (
-                <div
-                  className="rounded-[var(--rh-radius-sm)] border border-dashed border-[var(--rh-border-subtle)] px-3 py-4 text-center text-[11.5px] text-[var(--rh-text-muted)]"
-                  data-testid="agent-model-empty-search"
-                >
-                  {t('core.agent.model.noResults')}
-                </div>
-              )}
+        {open && (
+          <div className="flex flex-col gap-2">
+            <div className="relative flex items-center">
+              <SearchIcon className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-[var(--rh-text-muted)]" />
+              <Input
+                aria-label={t('core.agent.model.searchPlaceholder')}
+                data-testid="agent-model-search-input"
+                placeholder={t('core.agent.model.searchPlaceholder')}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="h-7 pl-7 text-[11.5px]"
+              />
             </div>
-          </ScrollArea>
 
-          {(clickedCatalogRow || !selectedIsReady) && onConfigureInSettings && (
-            <div
-              className="flex flex-col gap-1.5 rounded-[var(--rh-radius-md)] border border-[var(--rh-warning-border)] bg-[var(--rh-warning-soft)] p-2 text-[11px] text-[var(--rh-warning)]"
-              data-testid="agent-model-unconfigured-notice"
-            >
-              <span className="min-w-0 leading-snug">
-                {clickedCatalogRow
-                  ? t('core.agent.model.catalogSelectHint', {
-                      provider: clickedCatalogRow.providerLabel,
-                    })
-                  : selectedIsMagpie && magpieKnownOffline
-                    ? t('core.agent.model.magpieOfflineHint')
-                    : t('core.agent.model.unconfiguredHint')}
-              </span>
-              <div className="flex justify-end">
+            <ScrollArea className="max-h-[240px]">
+              <div className="flex flex-col gap-2 pr-1">
+                {filteredGroups.map((group) => {
+                  const limit = providerLimits[group.providerId] ?? INITIAL_MODELS_PER_PROVIDER;
+                  const visibleRows = group.rows.slice(0, limit);
+                  const remaining = Math.max(0, group.rows.length - visibleRows.length);
+                  return (
+                    <div
+                      key={group.providerId}
+                      className="flex flex-col gap-0.5"
+                      data-testid={`agent-model-group-${group.providerId}`}
+                    >
+                      <div className="flex items-center justify-between gap-2 px-2 py-0.5 text-[10.5px] font-semibold text-[var(--rh-text-secondary)]">
+                        <span className="truncate">{group.providerLabel}</span>
+                        <span className="mono shrink-0 text-[10px] font-normal text-[var(--rh-text-muted)]">
+                          {group.rows.length}
+                        </span>
+                      </div>
+                      {visibleRows.map(renderRow)}
+                      {remaining > 0 && (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          data-testid={`agent-model-load-more-${group.providerId}`}
+                          onClick={() =>
+                            setProviderLimits((prev) => ({
+                              ...prev,
+                              [group.providerId]:
+                                (prev[group.providerId] ?? INITIAL_MODELS_PER_PROVIDER) +
+                                LOAD_MORE_STEP,
+                            }))
+                          }
+                          className="mt-0.5 h-6 w-full justify-center text-[11px] text-[var(--rh-text-secondary)] hover:text-[var(--rh-text-primary)]"
+                        >
+                          {t('core.agent.model.loadMore', { count: remaining })}
+                        </Button>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {filteredGroups.length === 0 && (
+                  <div
+                    className="rounded-[var(--rh-radius-sm)] border border-dashed border-[var(--rh-border-subtle)] px-3 py-4 text-center text-[11.5px] text-[var(--rh-text-muted)]"
+                    data-testid={hasSearchQuery ? 'agent-model-empty-search' : 'agent-model-empty-configured'}
+                  >
+                    {hasSearchQuery
+                      ? t('core.agent.model.noResults')
+                      : t('core.agent.model.noConfiguredProviders')}
+                  </div>
+                )}
+              </div>
+            </ScrollArea>
+
+            {!selectedIsReady && (
+              <div
+                className="rounded-[var(--rh-radius-md)] border border-[var(--rh-warning-border)] bg-[var(--rh-warning-soft)] px-2.5 py-1.5 text-[11px] leading-snug text-[var(--rh-warning)]"
+                data-testid="agent-model-unconfigured-notice"
+              >
+                {selectedIsMagpie && magpieKnownOffline
+                  ? t('core.agent.model.magpieOfflineHint')
+                  : t('core.agent.model.unconfiguredHint')}
+              </div>
+            )}
+
+            {onConfigureInSettings && (
+              <div className="border-t border-[var(--rh-border-subtle)] pt-1.5">
                 <Button
                   size="xs"
-                  variant="default"
+                  variant="ghost"
                   data-testid="agent-model-configure-settings-btn"
+                  className="h-6 w-full justify-center gap-1.5 text-[11px] text-[var(--rh-text-secondary)] hover:text-[var(--rh-text-primary)]"
                   onClick={() => {
                     setOpen(false);
-                    setClickedCatalogRow(null);
                     onConfigureInSettings();
                   }}
                 >
-                  <Settings2Icon className="h-3 w-3" />
-                  <span>{t('core.agent.model.configureInSettings')}</span>
+                  <Settings2Icon className="h-3 w-3 shrink-0" />
+                  <span>{t('core.agent.model.configureMoreProviders')}</span>
                 </Button>
               </div>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
       </PopoverPopup>
     </Popover>
   );
 }
+
+export const ModelPickerPopover = memo(ModelPickerPopoverImpl);
