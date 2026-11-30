@@ -3,24 +3,24 @@
   "charter": {
     "goal": "交付面向实际使用的 RouteHelm v1 跨平台桌面主机运维工作台与可视化流程编排器",
     "form": "desktop",
-    "form_note": "Go 1.27.4 + Wails v3.1.0 + SQLite；React 19 + TS + Vite 7 + Tailwind v4 + Coss UI（Route A 统一封装层）+ xterm.js + .spec/tokens.css（Light 航舵晨光 + Dark obsidian-charcoal-v2，zh-CN/en-US，1280x800 锁栏零溢出，含 12 屏自动化视觉巡检）",
+    "form_note": "Go 1.27.4 + Wails v3.1.0 + modernc.org/sqlite v1.62（零CGO WAL/FTS5）+ x/{crypto,sys}/sftp/websocket + 无头 Bearer 桥接；React 19 + TS 5.8 + Vite 7 + Tailwind v4.3 + @base-ui/react 1.9 + MIT prompt-kit（34项 Route A）+ streamdown + 纯JS @shikijs/* + use-stick-to-bottom + @xterm/xterm 6 + 自研2D SVG画布 + 60令牌/891键/Vitest 5/ESLint 9/Playwright 12屏巡检",
     "non_goals": [
       "不做外部 Agent CLI 网关（Codex/AGY/Claude Code）",
       "不做独立代理链路拓扑与多端订阅分发",
       "不用假数据或桩实现替代真实协议客户端"
     ],
-    "updated_at": "2026-11-30T06:19:02.506Z"
+    "updated_at": "2026-11-30T13:43:08.208Z"
   },
   "modules": [
     {
       "id": "M_AGENT",
       "title": "通用 Agent 底座与能力总线",
       "kind": "module",
-      "responsibility": "五层端口无关智能本地 Magpie 发现、models.dev 目录同步与故障降级路由、四类来源会话管理（含上下文水合、原子撤回重发与后续历史截断、分叉冻结与摘要折叠压缩）、11 项能力开关及就地管理弹窗、原子化人工确认与凭据认领与多步续跑、全套原味 MIT prompt-kit 零卡顿五态对话体验、一次学习永久复用且兼容桌面 TUN Fake-IP/系统代理的外部服务连接器及只读用户技能按需读取闭环",
+      "responsibility": "五层端口无关本地 Magpie 发现、openai/anthropic 双协议 SSE 降级路由、SQLite FTS5 四类会话与原子撤回重发、11 项能力开关、原味 MIT prompt-kit + streamdown + 纯 JS @shikijs/* + use-stick-to-bottom 五态对话、一次学习连接器与 TUN Fake-IP/代理 SSRF 闭环",
       "layout": "",
       "prototype": "",
       "created_at": "2026-11-27T20:53:25.312Z",
-      "updated_at": "2026-11-30T12:35:39.774Z"
+      "updated_at": "2026-11-30T13:43:08.210Z"
     },
     {
       "id": "M_I18N",
@@ -36,41 +36,41 @@
       "id": "M_SETTINGS",
       "title": "统一声明式配置与主题引擎",
       "kind": "module",
-      "responsibility": "~/.routehelm/settings.json 配置校验（含连接器/凭据 URL 安全校验与高风险撤回门控）、表单与 JSON 源码双向同步、主题切片安全导入导出及高低风险分级 Patch 审批",
+      "responsibility": "~/.routehelm/settings.json 零 zod 前后端 100% 对齐配置校验（含旧版兼容、连接器安全校验与高风险撤回门控）、表单与 JSON 源码双向同步、.spec/tokens.css 60 项语义令牌主题切片导入导出与分级确认拦截",
       "layout": "",
       "prototype": "",
       "created_at": "2026-11-27T20:53:25.312Z",
-      "updated_at": "2026-11-30T06:19:02.510Z"
+      "updated_at": "2026-11-30T13:43:08.211Z"
     },
     {
       "id": "M_SHELL",
       "title": "桌面导航骨架与全局外壳",
       "kind": "module",
-      "responsibility": "30px 无框可拖拽标题栏、52px↔172px 收缩导轨、100vh 桌面锁栏、⌘K 命令面板、底部实时日志条、无头随机 Bearer 鉴权与严格本地 Origin 白名单、统一确认与密钥输入封装原语、顶层错误边界与多屏自动化视觉巡检",
+      "responsibility": "Wails v3.1.0（@wailsio/runtime 3.1.0）30px 无框标题栏与 52px↔172px 导轨、100vh 锁栏、⌘K 命令面板、底部日志条、无头随机 Bearer + coder/websocket 桥接、34 项 Route A 原语（@base-ui/react 1.9 / ESLint 9）与 Playwright 12 屏巡检",
       "layout": "",
       "prototype": "",
       "created_at": "2026-11-27T20:53:25.312Z",
-      "updated_at": "2026-11-30T06:19:02.510Z"
+      "updated_at": "2026-11-30T13:43:08.211Z"
     },
     {
       "id": "M_VAULT",
       "title": "凭据保险箱与全链路脱敏",
       "kind": "module",
-      "responsibility": "DPAPI/Argon2id + AES-256-GCM 隔离凭据、两阶段容错主密钥轮换、vault:// 句柄与真实轮换弹窗、会话/连接器双维隔离的 128 槽 LRU 加密内存临时句柄、含工作流在内的全局引用保护、流式滚动全链路脱敏与 WAL 截断清洗",
+      "responsibility": "modernc.org/sqlite（Pure-Go 零 CGO WAL）、golang.org/x/sys DPAPI 与 golang.org/x/crypto Argon2id RHK1 + AES-256-GCM 隔离凭据、两阶段主密钥轮换、双维隔离 128 槽 LRU 临时句柄、全作用域引用保护与流式滚动脱敏",
       "layout": "",
       "prototype": "",
       "created_at": "2026-11-27T20:53:25.312Z",
-      "updated_at": "2026-11-30T06:19:02.511Z"
+      "updated_at": "2026-11-30T13:43:08.211Z"
     },
     {
       "id": "M_WORKBENCH",
       "title": "主机资产与全能运维工作台",
       "kind": "module",
-      "responsibility": "232px 可收缩主机列表树（IPv6 规范化显示、搜索/分组/编辑与右键菜单/多选批量）、快速加密入库与 AI Agent 智能解析引导、支持可选字段清空与目标变更重置探针状态的主机编辑，以及四页签单机工作区（按需点击连接且切机保活 SSH PTY、限流限额 SFTP、双栈只读体检画像与单机流程日志）",
+      "responsibility": "232px 可收缩主机列表树（IPv6 规范化、编辑/右键菜单/多选批量）、快速加密入库与 AI 智能解析、主机编辑重置探针，以及四页签工作区（@xterm/xterm 6.0 按需连接 + x/crypto/ssh + coder/websocket、pkg/sftp、双栈只读体检与单机流程日志）",
       "layout": "",
       "prototype": "",
       "created_at": "2026-11-27T20:53:25.312Z",
-      "updated_at": "2026-11-30T08:50:33.535Z"
+      "updated_at": "2026-11-30T13:43:08.211Z"
     },
     {
       "id": "M_UPDATER",
@@ -86,18 +86,18 @@
       "id": "M_WORKFLOW",
       "title": "可视化流程画布与模板中心",
       "kind": "module",
-      "responsibility": "支持 Space+拖拽平滑平移与光标缩放的 2D 曲线 DAG 画布（含直接选边删边、可编辑 JSON/数字草稿检查器与交互控件防劫持）、27 项真实协议流程步骤（故障闭环熔断、多发行版安全初始化与集中模板插值）、全双语 5 套官方模板、本地时区 Cron 定时与支持 partial/aborted 语义的多机调度",
+      "responsibility": "自研轻量 2D 世界坐标 SVG+Pointer DAG 画布（零 @xyflow/react，Space 平移/光标缩放/选边删边与 JSON 草稿检查器）、27 项真实协议步骤（故障闭环风险阈值拦截、多发行版初始化与单次集中插值）、全双语 5 套模板、自研纯 Go 5 字段本地时区 Cron 与多机调度",
       "layout": "",
       "prototype": "",
       "created_at": "2026-11-27T20:53:25.313Z",
-      "updated_at": "2026-11-30T06:19:02.511Z"
+      "updated_at": "2026-11-30T13:43:08.211Z"
     }
   ],
   "screens": [
     {
       "id": "S_SHELL",
       "title": "全局桌面外壳、导航导轨与命令面板",
-      "responsibility": "承载 30px 无框可拖拽标题栏（唯一主题切换含跟随系统与多选项语言下拉）、52px↔172px 无障碍收缩导轨、桌面 100vh 分栏锁定、支持方向键导航与本地化分组标签的 ⌘K 命令面板、支持筛选送诊的底部实时日志条、无头随机令牌鉴权注入、统一确认/密钥输入原语及自动化多屏视觉回归基线",
+      "responsibility": "基于 Wails v3.1.0 与无头随机 Bearer/WebSocket 桥接，承载 30px 无框标题栏（唯一主题切换与语言下拉）、52px↔172px 无障碍导轨、100vh 锁栏、方向键 ⌘K 命令面板、筛选送诊日志条、34 项 Route A 原语及 Playwright 12 屏视觉回归基线",
       "layout": "桌面 >1024px 严格锁定 100vh：30px 顶栏 + 52px/172px 左导轨 + 独立滚动自适应主区 + 32px/186px 常驻底部实时日志条",
       "prototype": ".spec/prototypes/shell/",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
@@ -108,12 +108,12 @@
         "F_VISUAL_AUDIT_PIPELINE"
       ],
       "created_at": "2026-11-27T20:53:25.314Z",
-      "updated_at": "2026-11-30T06:19:02.512Z"
+      "updated_at": "2026-11-30T13:43:08.213Z"
     },
     {
       "id": "S_AGENT_DRAWER",
       "title": "全局可折叠 Agent 抽屉、能力就地弹窗与会话历史",
-      "responsibility": "承载 376px ⌘J 全局 Agent 对话流：全套原味 MIT prompt-kit 原语（34 项封装，浮动无内分割线 PromptInput、Reasoning 思考条、Tool 默认折叠单行工具行、防断裂嵌套围栏与安全折叠卡/任务清单/离线多语言高亮 Markdown）、五态生命周期、三键操作栏（复制/撤回重发清空后续/从此分叉）、已配置分页选模、内联确认与零信任凭据卡、11 项能力弹窗及四类会话历史",
+      "responsibility": "承载 376px ⌘J 对话流：全套 MIT prompt-kit 原语（34 项 Route A，浮动 PromptInput、Reasoning、Tool 默认折叠单行工具行）、streamdown + 纯 JS 离线 @shikijs/*（14 门语言）安全 Markdown、use-stick-to-bottom 贴底回底、五态生命周期、三键操作栏（复制/撤回重发/从此分叉）、已配置分页选模、内联确认与凭据卡及四类历史",
       "layout": "40px 单行顶栏（含内联标题编辑）+ 智能贴底五态防水平溢出对话/单头历史流（含快捷推荐卡、折叠 Reasoning 条、默认折叠实时单行 Tool 行、三键操作栏、内联确认与凭据卡、右下角回底悬浮按钮）+ 浮动无内分割线 PromptInput 输入卡（内置圆形 + 上下文按钮、已配置点击分页选模浮层与 2 列 11 项能力开关弹窗）",
       "prototype": ".spec/prototypes/agent-drawer/",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
@@ -127,12 +127,12 @@
         "F_AGENT_VERCEL_SDK"
       ],
       "created_at": "2026-11-27T20:53:25.315Z",
-      "updated_at": "2026-11-30T13:10:18.879Z"
+      "updated_at": "2026-11-30T13:43:08.214Z"
     },
     {
       "id": "S_HOST_WORKSPACE",
       "title": "主机列表树与单机四页签运维工作台",
-      "responsibility": "承载 232px 紧凑双行主机列表树（IPv6 规范化显示、悬停编辑图标、右键菜单与确认删机）、工作台顶栏编辑入口、中性未探测态/超额流量提示与双栈解锁矩阵概览、按需点击连接且切机不断连 SSH PTY 终端（未连接时呈现就绪连接面板不自动拨号，含剪贴板快捷键与字号自适应）、带新建目录与确认保护的真实 SFTP 文件管理及全状态单机流程日志",
+      "responsibility": "承载 232px 紧凑双行主机列表树（IPv6 规范化、编辑/右键菜单与确认删机）、工作台顶栏编辑入口、中性未探测态/超额流量与双栈解锁矩阵概览、@xterm/xterm 6.0 按需点击连接且切机保活 SSH PTY 终端（就绪面板不自动拨号）、真实 SFTP 文件管理及全状态单机流程日志",
       "layout": "232px 独立滚动左资产树 + 居中四页签单机工作区 + 可选 376px 右侧 Agent 抽屉",
       "prototype": ".spec/prototypes/host-workspace/",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
@@ -144,7 +144,7 @@
         "F_UI_POLISH_V2"
       ],
       "created_at": "2026-11-27T20:53:25.315Z",
-      "updated_at": "2026-11-30T08:50:33.538Z"
+      "updated_at": "2026-11-30T13:43:08.215Z"
     },
     {
       "id": "S_HOST_ADD_MODAL",
@@ -164,7 +164,7 @@
     {
       "id": "S_WORKFLOW_CANVAS",
       "title": "可视化编排画布、步骤库抽屉与检查器",
-      "responsibility": "支持 2D 平移/缩放画布（Space 避让交互控件与抽屉、中键/空白拖拽、V/H 模式、Ctrl+滚轮缩放与悬浮 HUD）、去重防自环 SVG 曲线连线与画布直接选边删边、可实时键入校验的 JSON/数字草稿检查器、全双语模板与图例、忙态防重提交及多机 partial/aborted 状态回放检查",
+      "responsibility": "基于自研轻量 2D 世界坐标 SVG+Pointer 引擎（零重型流程库），支持 Space 避让交互控件平移/光标缩放与悬浮 HUD、去重防自环曲线连线与直接选边删边、可实时校验的 JSON/数字草稿检查器、全双语模板与图例、忙态防重提交及多机 partial/aborted 回放检查",
       "layout": "44px 顶栏 + 可选 236px 步骤库抽屉 + 2D 平移缩放点阵 DAG 画布（含悬浮选择/抓手/缩放/适配 HUD 与 6 色图例）+ 334px/356px 右侧双态检查器",
       "prototype": ".spec/prototypes/workflow-canvas/",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
@@ -175,7 +175,7 @@
         "F_WF_MULTIHOST_RESCUE"
       ],
       "created_at": "2026-11-27T20:53:25.317Z",
-      "updated_at": "2026-11-30T06:19:02.514Z"
+      "updated_at": "2026-11-30T13:43:08.216Z"
     },
     {
       "id": "S_WORKFLOW_HUB",
@@ -258,13 +258,13 @@
       "id": "F_SHELL_FRAME",
       "parent_id": "M_SHELL",
       "title": "30px 无框可拖拽标题栏、52px↔172px 收缩导轨与无头本地桥接鉴权",
-      "rule": "构建跨平台桌面应用核心外壳与安全本地通信底座，包含 30px 无框可拖拽标题栏、52px↔172px 无障碍收缩导轨、顶层渲染错误边界、含统一确认/密钥输入原语的 Route A 封装层，以及无头模式逐次随机 Bearer 令牌鉴权与严格本地 Origin 防护。\n\n### 业务场景与交互流程\n- 启动后直接呈现 30px 极简标题栏，集成面包屑、居中拖拽区、唯一主题切换按钮（支持浅色/暗色及 `auto` 实时跟随系统配色变化）、多选项语言下拉选择器与窗口控制按钮；左侧导轨在 52px 纯图标态与 172px 展开态间平滑切换，补齐 `aria-current` 与 `aria-expanded` 语义且快捷键提示不被裁切。\n- 所有破坏性删除与回滚动作（删除主机、删除/放弃 SFTP 修改、删除保险箱凭据、删除连接器、删除模型提供商、删除工作流、回滚快照）统一弹出应用内 `<ConfirmDialog>` 确认，所有密钥字段统一使用带显隐切换与关闭擦除能力的 `<SecretInput>`，彻底消除浏览器原生阻塞弹窗。\n\n### 核心设计机制\n- 无头 HTTP 桥接在每次进程启动时生成 32 字节密码学随机十六进制会话令牌，经首屏 HTML `<meta name=\"rh-bridge-token\">` 注入前端；全部 RPC、Agent、SFTP 与实时事件/WebSocket 端点强制校验 `Authorization: Bearer`（流式与下载端点兼容 `?token=`），仅健康检查保持免鉴权，CORS 响应头严格限制于本地回环与桌面协议白名单来源，并显式通过 `Access-Control-Expose-Headers` 暴露 `X-RouteHelm-Settings-Rev` 供前端读取配置版本，阻断恶意网页跨站劫持本地控制面。\n- 桌面端与无头端事件总线保持完全一致：注册 `agent:ui_nav` 与 `settings:preview` 跨路由事件，在无头模式关闭 SSE 通道上的重复 `ssh:data` 广播（统一由 WebSocket 承载终端字节流），并在后端命令面板索引中按标准 `[ipv6]:port` 规范拼接 IPv6 主机目标；严格维护 Route A UI 封装边界并移除死代码占位组件。\n\n### 确定性验收规则与异常边界\n1. 无头模式下未携带有效随机令牌访问任意 RPC/Agent/SFTP 接口必须返回 `401`，携带非本地第三方 `Origin` 的跨站请求不得获得通配符放行头；合法本地 Origin 预检正确暴露 `X-RouteHelm-Settings-Rev` 且页面加载控制台零异常。\n2. 仅顶栏存在全局主题入口且 `auto` 主题随系统配色即时联动；UI 边界静态扫描 100% 通过，在 `1280x800`、`720x800` 与 `390x844` 视口下零横向溢出、零控件重叠。",
+      "rule": "构建跨平台桌面应用核心外壳与安全本地通信底座，包含 30px 无框可拖拽标题栏、52px↔172px 无障碍收缩导轨、顶层渲染错误边界、含统一确认/密钥输入原语的 Route A 封装层，以及无头模式逐次随机 Bearer 令牌鉴权与严格本地 Origin 防护。\n\n### 业务场景与交互流程\n- 启动后直接呈现 30px 极简标题栏，集成面包屑、居中拖拽区、唯一主题切换按钮（支持浅色/暗色及 `auto` 实时跟随系统配色变化）、多选项语言下拉选择器与窗口控制按钮；左侧导轨在 52px 纯图标态与 172px 展开态间平滑切换，补齐 `aria-current` 与 `aria-expanded` 语义且快捷键提示不被裁切。\n- 所有破坏性删除与回滚动作（删除主机、删除/放弃 SFTP 修改、删除保险箱凭据、删除连接器、删除模型提供商、删除工作流、回滚快照）统一弹出应用内 `<ConfirmDialog>` 确认，所有密钥字段统一使用带显隐切换与关闭擦除能力的 `<SecretInput>`，彻底消除浏览器原生阻塞弹窗。\n\n### 核心设计机制\n- 无头 HTTP 桥接（含 `coder/websocket` 终端升级）在每次进程启动时生成 32 字节密码学随机十六进制会话令牌，经首屏 HTML `<meta name=\"rh-bridge-token\">` 注入前端；全部 RPC、Agent、SFTP 与实时事件/WebSocket 端点强制校验 `Authorization: Bearer`（流式与下载端点兼容 `?token=`），仅健康检查保持免鉴权，CORS 响应头严格限制于本地回环与桌面协议白名单来源，并显式通过 `Access-Control-Expose-Headers` 暴露 `X-RouteHelm-Settings-Rev` 供前端读取配置版本，阻断恶意网页跨站劫持本地控制面。\n- 桌面端基于 `Wails v3.1.0`（`@wailsio/runtime 3.1.0`，暴露 11 个类型化后端服务与 25 项事件）运行，无头端通过 JSON-RPC + SSE + `github.com/coder/websocket v1.8.14` 保持 100% 契约一致（注册 `agent:ui_nav` 与 `settings:preview`，无头模式终端字节流专走鉴权 WebSocket，后端命令面板按 `[ipv6]:port` 规范拼接 IPv6 目标）。前端采用 `React 19`、`TypeScript 5.8`、`Vite 7`（配置 `vendor-shiki`/`vendor-markdown`/`vendor-xterm` 无环分包）、`Tailwind CSS v4.3`、`lucide-react` 与 `ESLint 9` 扁平规则（`no-restricted-imports` 严格守卫 Route A 封装边界）。\n\n### 确定性验收规则与异常边界\n1. 无头模式下未携带有效随机令牌访问任意 RPC/Agent/SFTP 接口必须返回 `401`，携带非本地第三方 `Origin` 的跨站请求不得获得通配符放行头；合法本地 Origin 预检正确暴露 `X-RouteHelm-Settings-Rev` 且页面加载控制台零异常。\n2. 仅顶栏存在全局主题入口且 `auto` 主题随系统配色即时联动；UI 边界静态扫描 100% 通过，在 `1280x800`、`720x800` 与 `390x844` 视口下零横向溢出、零控件重叠。",
       "deps": [],
       "plan": "active",
       "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
-      "feat_hash": "641c51ac3c6145b0",
+      "feat_hash": "6555ff55324a93bb",
       "created_at": "2026-11-27T20:53:25.322Z",
-      "updated_at": "2026-11-30T06:19:02.519Z"
+      "updated_at": "2026-11-30T13:43:08.223Z"
     },
     {
       "id": "F_I18N_ENGINE",
@@ -296,13 +296,13 @@
       "id": "F_VAULT_STORE",
       "parent_id": "M_VAULT",
       "title": "DPAPI/Argon2id + AES-256-GCM 凭据保险箱与全链路脱敏",
-      "rule": "集中加密隔离各类敏感凭据并统一以 `vault://` 句柄流转，提供会话/连接器双维隔离的加密内存临时句柄、两阶段容错主密钥轮换、真实凭据轮换弹窗、含探针与工作流在内的全作用域引用保护及流式滚动脱敏与预写日志截断清洗。\n\n### 业务场景与交互流程\n- 用户在新增/编辑主机浮层、对话内阻塞式零信任凭据卡（`InlineVaultInputCard`）、外部服务连接器设置、模型提供商配置或「设置 · 凭据保险箱」录入敏感凭据后，系统即刻加密转换为 `vault://ssh/...`、`vault://connector/...`、`vault://providers/...`、`vault://probe/...`、`vault://api/...`、`vault://proxy/...` 或 `vault://secret/...` 句柄并仅展示脱敏末位摘要。\n- 在凭据保险箱台账可查看每条凭据被主机、模型提供商、外部服务连接器或工作流节点引用的准确计数（全本地化作用域与类型列、单复数准确），点击「轮换」打开真实的「轮换保险箱凭据」模态弹窗（支持密码或私钥+口令输入并在关闭/卸载时立即清空内存）原地更新密文，点击「删除」需先经统一 `<ConfirmDialog>` 确认且仅在零引用时放行。\n\n### 核心设计机制\n- 主密钥在 Windows 下由系统 DPAPI 保护、跨平台回退 Argon2id 派生，主密钥轮换采用两阶段容错提交并纳入备份快照，同时在快照回滚前提供只读可解密性预检（`VerifySnapshotDecryptable`）防错配覆盖；凭据载荷采用 AES-256-GCM 认证加密落库。`probe` 作用域在存储规范化与脱敏句柄正则中显式保留，确保 `vault://probe/` 句柄既不被错误改写也不被脱敏器误抹。\n- 全局脱敏器覆盖 Bearer/Basic 认证头、Cookie/Set-Cookie、常见密码/秘钥键值对、数据库连接串、双重转义 JSON 及词边界敏感字段，并配备跨分片 SSE 流式滚动脱敏器，在脱敏写库后主动截断数据库预写日志防止历史页残留明文。外部 API 响应敏感字段与响应鉴权头加密暂存于 10 分钟 TTL、上限 128 槽的 LRU 内存区并按 `{SessionID, ConnectorID}` 双维作用域隔离，淘汰、消费或过期时原地清零敏感字节；删除凭据前通过可扩展引用扫描器联检主机、配置与工作流定义，阻断误删仍在使用的凭据。\n\n### 确定性验收规则与异常边界\n1. 经新增/编辑主机、真实轮换弹窗、内联凭据卡、连接器注册、探针凭据写入或临时句柄转正全链路写入/轮换凭据后，配置文件、会话库、预写日志、SSE 流与日志总线中明文字节泄露数严格为 `0`，`vault://probe/` 句柄完整保留且跨会话/跨连接器读取 `vault://ephemeral/` 硬拒绝。\n2. 试图删除仍被主机、模型提供商、外部服务连接器或已保存工作流引用的凭据时返回明确引用冲突错误；两阶段主密钥轮换中断可安全恢复且不损毁既有密文。",
+      "rule": "集中加密隔离各类敏感凭据并统一以 `vault://` 句柄流转，提供会话/连接器双维隔离的加密内存临时句柄、两阶段容错主密钥轮换、真实凭据轮换弹窗、含探针与工作流在内的全作用域引用保护及流式滚动脱敏与预写日志截断清洗。\n\n### 业务场景与交互流程\n- 用户在新增/编辑主机浮层、对话内阻塞式零信任凭据卡（`InlineVaultInputCard`）、外部服务连接器设置、模型提供商配置或「设置 · 凭据保险箱」录入敏感凭据后，系统即刻加密转换为 `vault://ssh/...`、`vault://connector/...`、`vault://providers/...`、`vault://probe/...`、`vault://api/...`、`vault://proxy/...` 或 `vault://secret/...` 句柄并仅展示脱敏末位摘要。\n- 在凭据保险箱台账可查看每条凭据被主机、模型提供商、外部服务连接器或工作流节点引用的准确计数（全本地化作用域与类型列、单复数准确），点击「轮换」打开真实的「轮换保险箱凭据」模态弹窗（支持密码或私钥+口令输入并在关闭/卸载时立即清空内存）原地更新密文，点击「删除」需先经统一 `<ConfirmDialog>` 确认且仅在零引用时放行。\n\n### 核心设计机制\n- 存储底座采用 `modernc.org/sqlite v1.62.0`（Pure-Go 零 CGO、WAL 并发模式、在线一致性快照导出与预写日志截断检查点）；主密钥在 Windows 下经 `golang.org/x/sys` 调用系统 DPAPI 保护、跨平台经 `golang.org/x/crypto` Argon2id（`RHK1` 格式）派生，主密钥轮换采用两阶段容错提交并纳入备份快照，回滚前执行只读可解密性预检（`VerifySnapshotDecryptable`）；凭据载荷采用 AES-256-GCM 认证加密落库。`probe` 作用域在存储规范化与脱敏句柄正则中显式保留，确保 `vault://probe/` 句柄既不被错误改写也不被脱敏器误抹。\n- 全局脱敏器覆盖 Bearer/Basic 认证头、Cookie/Set-Cookie、常见密码/秘钥键值对、数据库连接串、双重转义 JSON 及词边界敏感字段，并配备跨分片 SSE 流式滚动脱敏器，在脱敏写库后主动截断数据库预写日志防止历史页残留明文。外部 API 响应敏感字段与响应鉴权头加密暂存于 10 分钟 TTL、上限 128 槽的 LRU 内存区并按 `{SessionID, ConnectorID}` 双维作用域隔离，淘汰、消费或过期时原地清零敏感字节；删除凭据前通过可扩展引用扫描器联检主机、配置与工作流定义，阻断误删仍在使用的凭据。\n\n### 确定性验收规则与异常边界\n1. 经新增/编辑主机、真实轮换弹窗、内联凭据卡、连接器注册、探针凭据写入或临时句柄转正全链路写入/轮换凭据后，配置文件、会话库、预写日志、SSE 流与日志总线中明文字节泄露数严格为 `0`，`vault://probe/` 句柄完整保留且跨会话/跨连接器读取 `vault://ephemeral/` 硬拒绝。\n2. 试图删除仍被主机、模型提供商、外部服务连接器或已保存工作流引用的凭据时返回明确引用冲突错误；两阶段主密钥轮换中断可安全恢复且不损毁既有密文。",
       "deps": [],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "5fe73325bd8aba54",
+      "feat_hash": "13415e6ff4a94ae1",
       "created_at": "2026-11-27T20:53:25.323Z",
-      "updated_at": "2026-11-30T06:19:02.520Z"
+      "updated_at": "2026-11-30T13:43:08.219Z"
     },
     {
       "id": "F_HOST_TREE_IMPORT",
@@ -323,30 +323,30 @@
       "id": "F_SETTINGS_SCHEMA",
       "parent_id": "M_SETTINGS",
       "title": "统一声明式 settings.json 配置校验与分级变更拦截",
-      "rule": "以 `~/.routehelm/settings.json` 为全局配置单一真源，提供表单与 JSON 源码双向同步、前后端完全对齐的配置格式与安全校验（含外部连接器已学习接口与绑定技能元数据）、历史旧版配置向后兼容、可定位跳转的异常提示，以及高风险撤回门控与低/高风险配置项分级确认。\n\n### 业务场景与交互流程\n- 用户既可在各设置页（外观、模型与能力、外部服务连接器、凭据、通用与更新）通过表单控件修改配置，也可在「设置 · 凭据与源码」直接编辑 `settings.json` 原文并即时查看结构化校验结果与受保护字段标注；加载包含历史旧版 `export` 字段（如 `export.refundTicketLocale`）或缺失新增字段的既有用户配置时直接显示绿色「配置校验正常」，在 JSON 编辑器中清理移除旧 `export` 字段按低风险平滑保存，不触发多余确认弹窗。\n- 当配置存在语法错误或非法字段时，左侧状态徽章切换为「配置格式有误」并在悬浮提示与下方明细行直接显示首个出错字段路径与原因，表单视图同步展示醒目异常横幅与「前往 JSON 源码」按钮；点击侧栏错误徽章或横幅按钮均可一键跳转至 JSON 源码编辑器定位修复；修改高风险安全键仍弹出带可滚动 Diff 正文与固定底部按钮的变更确认弹窗。\n\n### 核心设计机制\n- 后端维护配置版本号与原子写入锁，Go 与前端客户端配置校验器保持全字段规则 100% 一致：兼容历史可选 `export` 顶层键（同时严格拦截其内部未知子键）、兼容 `connectors: null` 空切片与空 `terminal.palette.*` 配色项、防御 `agent.providers` 项为 `null` 的空指针风险，并对齐校验 `$schema`、`agent.replyLanguage`、`workflow.{defaultMode,defaultFailPolicy}`、`terminal.*` 整数边界、禁止明文凭据与嵌入式 `user:pass@` URL 凭据、连接器唯一 ID/请求头/SSRF 安全地址/`allowedHosts` 匹配及 `vault://` 作用域格式。\n- 针对一次学习连接器元数据前后端同步校验：`docUrl` 必须为合法 HTTP/HTTPS SSRF 安全地址且禁止嵌入式凭据、明文密钥或脱敏占位符；`playbookSkill` 遵循大小写无关规范化后的严格 slug 规则（`^[a-z0-9][a-z0-9_-]{1,48}$`，允许为空）；`endpoints` 上限 64 条、校验 HTTP 方法白名单、相对路径长度 `<= 256`、多字节 Unicode 安全的 300 字符（rune 计数）摘要/参数/响应提示上限与无破坏截断；路径风险分级器在前后端均将 `export` 及 `export.*` 归类为低风险，配置撤回（`UndoLast`）强制高风险审批与悬空 `secretRef` 防护，备份恢复前执行数据库完整性校验。\n\n### 确定性验收规则与异常边界\n1. 加载含历史 `export.refundTicketLocale`、缺失新增字段或含 `connectors: null` 与空终端调色板项的旧版 `settings.json` 时前后端均校验通过，移除 `export` 保存不触发多余高风险弹窗；提交语法错误、未知嵌套键、含明文密钥/非法地址的 `docUrl`、越界 `endpoints`（>64 条或超 300 字符）或非法 `playbookSkill` 时立即拒绝，含多字节中文的接口说明在前后端字符长度校验与截断下零 UTF-8 损坏，侧栏与表单视图明确给出错误路径及一键跳转入口。\n2. 未获人工批准或令牌失效时高风险配置严禁保存；试图通过一键撤回绕过高风险门控或留下悬空 `vault://` 引用时必须被后端拒绝。",
+      "rule": "以 `~/.routehelm/settings.json` 为全局配置单一真源，提供表单与 JSON 源码双向同步、前后端完全对齐的配置格式与安全校验（含外部连接器已学习接口与绑定技能元数据）、历史旧版配置向后兼容、可定位跳转的异常提示，以及高风险撤回门控与低/高风险配置项分级确认。\n\n### 业务场景与交互流程\n- 用户既可在各设置页（外观、模型与能力、外部服务连接器、凭据、通用与更新）通过表单控件修改配置，也可在「设置 · 凭据与源码」直接编辑 `settings.json` 原文并即时查看结构化校验结果与受保护字段标注；加载包含历史旧版 `export` 字段（如 `export.refundTicketLocale`）或缺失新增字段的既有用户配置时直接显示绿色「配置校验正常」，在 JSON 编辑器中清理移除旧 `export` 字段按低风险平滑保存，不触发多余确认弹窗。\n- 当配置存在语法错误或非法字段时，左侧状态徽章切换为「配置格式有误」并在悬浮提示与下方明细行直接显示首个出错字段路径与原因，表单视图同步展示醒目异常横幅与「前往 JSON 源码」按钮；点击侧栏错误徽章或横幅按钮均可一键跳转至 JSON 源码编辑器定位修复；修改高风险安全键仍弹出带可滚动 Diff 正文与固定底部按钮的变更确认弹窗。\n\n### 核心设计机制\n- 后端维护配置版本号与原子写入锁，采用零外部校验库（零 `zod`）的手写 Go 与 TypeScript 100% 对齐双向配置校验器，全字段规则严格一致：兼容历史可选 `export` 顶层键（同时严格拦截其内部未知子键）、兼容 `connectors: null` 空切片与空 `terminal.palette.*` 配色项、防御 `agent.providers` 项为 `null` 的空指针风险，并对齐校验 `$schema`、`agent.replyLanguage`、`workflow.{defaultMode,defaultFailPolicy}`、`terminal.*` 整数边界、禁止明文凭据与嵌入式 `user:pass@` URL 凭据、连接器唯一 ID/请求头/SSRF 安全地址/`allowedHosts` 匹配及 `vault://` 作用域格式。\n- 针对一次学习连接器元数据前后端同步校验：`docUrl` 必须为合法 HTTP/HTTPS SSRF 安全地址且禁止嵌入式凭据、明文密钥或脱敏占位符；`playbookSkill` 遵循大小写无关规范化后的严格 slug 规则（`^[a-z0-9][a-z0-9_-]{1,48}$`，允许为空）；`endpoints` 上限 64 条、校验 HTTP 方法白名单、相对路径长度 `<= 256`、多字节 Unicode 安全的 300 字符（rune 计数）摘要/参数/响应提示上限与无破坏截断；路径风险分级器在前后端均将 `export` 及 `export.*` 归类为低风险，配置撤回（`UndoLast`）强制高风险审批与悬空 `secretRef` 防护，备份恢复前执行数据库完整性校验。\n\n### 确定性验收规则与异常边界\n1. 加载含历史 `export.refundTicketLocale`、缺失新增字段或含 `connectors: null` 与空终端调色板项的旧版 `settings.json` 时前后端均校验通过，移除 `export` 保存不触发多余高风险弹窗；提交语法错误、未知嵌套键、含明文密钥/非法地址的 `docUrl`、越界 `endpoints`（>64 条或超 300 字符）或非法 `playbookSkill` 时立即拒绝，含多字节中文的接口说明在前后端字符长度校验与截断下零 UTF-8 损坏，侧栏与表单视图明确给出错误路径及一键跳转入口。\n2. 未获人工批准或令牌失效时高风险配置严禁保存；试图通过一键撤回绕过高风险门控或留下悬空 `vault://` 引用时必须被后端拒绝。",
       "deps": [
         "F_I18N_ENGINE",
         "F_VAULT_STORE"
       ],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "c67388284aa36bbd",
+      "feat_hash": "c9246374c189a135",
       "created_at": "2026-11-27T20:53:25.324Z",
-      "updated_at": "2026-11-30T11:42:50.610Z"
+      "updated_at": "2026-11-30T13:43:08.220Z"
     },
     {
       "id": "F_SETTINGS_THEME_SLICE",
       "parent_id": "M_SETTINGS",
       "title": "语义主题预设、主题切片导入导出与 WCAG 对比度审计",
-      "rule": "基于本地 `.spec/tokens.css` 语义令牌驱动「航舵晨光（Light）」与「Obsidian Charcoal v2（Dark）」双主题预设，支持脱敏主题切片导入导出与实时 WCAG 对比度审计。\n\n### 业务场景与交互流程\n- 用户在「设置 · 外观与主题」可选择带色板预览的主题预设、调整紧凑/均衡/舒展密度与圆角，并在同页实时预览终端配色效果，支持草稿预览试看后一键写入或撤销。\n- 支持将当前外观与终端配色导出为可分享的主题切片 JSON，或导入他人主题切片并即时查看前景色/背景色对比度体检结果。\n\n### 核心设计机制\n- 主题切片导出器采用白名单字段裁剪策略，仅保留外观与终端视觉字段，彻底剥离凭据句柄、模型端点、本机路径、`ui.locale` 与 `updater.*` 等个人及安全配置。\n- 内置 WCAG 2.1 AA 亮度对比度算法，对浅色与暗色正文、按钮及语义状态徽章实时计算比值并预警低对比配色。\n\n### 确定性验收规则与异常边界\n1. 导出的主题切片 JSON 绝对不包含任何 `vault://` 句柄、模型端点、`ui.locale` 或 `updater.*` 键，导入含越界字段的旧版/外部切片时自动安全清洗。\n2. 浅色航舵晨光与暗色 obsidian-charcoal-v2 预设在正文与核心交互控件上均满足 `>= 4.5:1` 对比度且多视口渲染无溢出。",
+      "rule": "基于 `Tailwind CSS v4.3` 与本地 `.spec/tokens.css` 60 项 `--rh-*` 语义令牌驱动「航舵晨光（Light）」与「Obsidian Charcoal v2（Dark）」双主题预设，支持脱敏主题切片导入导出与实时 WCAG 对比度审计。\n\n### 业务场景与交互流程\n- 用户在「设置 · 外观与主题」可选择带色板预览的主题预设、调整紧凑/均衡/舒展密度与圆角，并在同页实时预览终端配色效果，支持草稿预览试看后一键写入或撤销。\n- 支持将当前外观与终端配色导出为可分享的主题切片 JSON，或导入他人主题切片并即时查看前景色/背景色对比度体检结果。\n\n### 核心设计机制\n- 主题切片导出器采用白名单字段裁剪策略，仅保留外观与终端视觉字段，彻底剥离凭据句柄、模型端点、本机路径、`ui.locale` 与 `updater.*` 等个人及安全配置。\n- 内置 WCAG 2.1 AA 亮度对比度算法，对浅色与暗色正文、按钮及语义状态徽章实时计算比值并预警低对比配色。\n\n### 确定性验收规则与异常边界\n1. 导出的主题切片 JSON 绝对不包含任何 `vault://` 句柄、模型端点、`ui.locale` 或 `updater.*` 键，导入含越界字段的旧版/外部切片时自动安全清洗。\n2. 浅色航舵晨光与暗色 obsidian-charcoal-v2 预设在正文与核心交互控件上均满足 `>= 4.5:1` 对比度且多视口渲染无溢出。",
       "deps": [
         "F_SETTINGS_SCHEMA"
       ],
       "plan": "active",
       "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
-      "feat_hash": "8bbe27122f8550f4",
+      "feat_hash": "d865591bb5286b55",
       "created_at": "2026-11-27T20:53:25.324Z",
-      "updated_at": "2026-11-30T06:19:02.522Z"
+      "updated_at": "2026-11-30T13:43:08.243Z"
     },
     {
       "id": "F_HOST_OVERVIEW",
@@ -366,15 +366,15 @@
       "id": "F_HOST_SSH_PTY",
       "parent_id": "M_WORKBENCH",
       "title": "按需点击连接 SSH PTY 交互终端、切机后台保活与划选送诊",
-      "rule": "基于真实 Go SSH 客户端与前端 `xterm.js` 提供按需点击连接的加固型交互式 PTY 终端，默认打开页签不自动拨号，支持显式连接、切机后台不断连保活、剪贴板快捷键、字号热更新缩放及划选报错一键送诊 Agent。\n\n### 业务场景与交互流程\n- 首次打开单机「SSH 终端」页签或切换至尚未建立连接的主机时，系统绝不自动发起 SSH 拨号，而是呈现居中的「SSH 终端未连接 / Ready」就绪面板，清晰展示主机名称、纯 ASCII 等宽 `user@host:port`（IPv6 规范为 `[ipv6]:port`）、绑定 `vault://ssh/...` 句柄徽章与主按钮「连接 SSH 终端 / Connect SSH」。\n- 用户主动点击「连接 SSH 终端」后建立真实 PTY 会话并呈现交互终端与工具条（重连、断开、发送给 Agent、字号缩放与 `Ctrl+Shift+C`/`Ctrl+Shift+V` 复制粘贴）；切换至其他主机（已连接主机→未连接主机→回到已连接主机）或切换至概览/SFTP 页签后返回时，已建立的活跃 PTY 会话立即无缝恢复挂载且绝不触发未连接主机的自动拨号；点击「断开」干净关闭连接并回到就绪连接面板。\n\n### 核心设计机制\n- 前端按主机跟踪活跃会话池与已挂载状态，仅在显式点击连接或主机已存在后端活跃 PTY 会话时才挂载终端并恢复回滚缓冲；从其他主机切回已活跃主机时同步恢复活跃主机标识，确保即便远端意外断开或鉴权报错也能完整保留终端回滚内容与报错横幅而不被冲刷回空面板。\n- Go SSH 拨号器强制设置握手截止时间、绑定 `ctx.Done()` 及时关闭挂起套接字并执行有界心跳保活；桌面端经事件推送字节流，无头端专走鉴权 WebSocket（避免 SSE 重复广播）；鉴权凭据仅在 Go 侧按 `vault://` 句柄临时解密配合 TOFU 指纹校验。\n\n### 确定性验收规则与异常边界\n1. 打开未连接主机的「SSH 终端」页签或连续切换多台未连接主机时，后端 `OpenOrAttachPTY` 调用次数严格为 `0`；点击「连接 SSH 终端」后成功建连交互，支持字号同步 PTY 尺寸与剪贴板快捷键。\n2. 已连接主机 A 切至未连接主机 B 再切回主机 A 时，主机 B 零自动拨号且主机 A 保持活跃不断连（远端断开时完整保留终态报错与回滚缓冲）；主动点击「断开」后回到就绪连接面板且切回页签不再自动重连。",
+      "rule": "基于 `golang.org/x/crypto/ssh v0.59.0` 真实 SSH 客户端、前端 `@xterm/xterm ^6.0.0` + `@xterm/addon-fit ^0.11.0` 与无头 `github.com/coder/websocket v1.8.14` 提供按需点击连接的加固型交互式 PTY 终端，默认打开页签不自动拨号，支持显式连接、切机后台不断连保活、剪贴板快捷键、字号热更新缩放及划选报错一键送诊 Agent。\n\n### 业务场景与交互流程\n- 首次打开单机「SSH 终端」页签或切换至尚未建立连接的主机时，系统绝不自动发起 SSH 拨号，而是呈现居中的「SSH 终端未连接 / Ready」就绪面板，清晰展示主机名称、纯 ASCII 等宽 `user@host:port`（IPv6 规范为 `[ipv6]:port`）、绑定 `vault://ssh/...` 句柄徽章与主按钮「连接 SSH 终端 / Connect SSH」。\n- 用户主动点击「连接 SSH 终端」后建立真实 PTY 会话并呈现交互终端与工具条（重连、断开、发送给 Agent、字号缩放与 `Ctrl+Shift+C`/`Ctrl+Shift+V` 复制粘贴）；切换至其他主机（已连接主机→未连接主机→回到已连接主机）或切换至概览/SFTP 页签后返回时，已建立的活跃 PTY 会话立即无缝恢复挂载且绝不触发未连接主机的自动拨号；点击「断开」干净关闭连接并回到就绪连接面板。\n\n### 核心设计机制\n- 前端按主机跟踪活跃会话池与已挂载状态，仅在显式点击连接或主机已存在后端活跃 PTY 会话时才挂载终端并恢复回滚缓冲；从其他主机切回已活跃主机时同步恢复活跃主机标识，确保即便远端意外断开或鉴权报错也能完整保留终端回滚内容与报错横幅而不被冲刷回空面板。\n- Go SSH 拨号器强制设置握手截止时间、绑定 `ctx.Done()` 及时关闭挂起套接字并执行有界心跳保活；桌面端经 Wails 事件推送字节流，无头端专走 `coder/websocket` 鉴权通道（避免 SSE 重复广播）；鉴权凭据仅在 Go 侧按 `vault://` 句柄临时解密配合 TOFU 指纹校验。\n\n### 确定性验收规则与异常边界\n1. 打开未连接主机的「SSH 终端」页签或连续切换多台未连接主机时，后端 `OpenOrAttachPTY` 调用次数严格为 `0`；点击「连接 SSH 终端」后成功建连交互，支持字号同步 PTY 尺寸与剪贴板快捷键。\n2. 已连接主机 A 切至未连接主机 B 再切回主机 A 时，主机 B 零自动拨号且主机 A 保持活跃不断连（远端断开时完整保留终态报错与回滚缓冲）；主动点击「断开」后回到就绪连接面板且切回页签不再自动重连。",
       "deps": [
         "F_HOST_TREE_IMPORT"
       ],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "8dc4c26617ce62e8",
+      "feat_hash": "dc488558ede5f724",
       "created_at": "2026-11-27T20:53:25.325Z",
-      "updated_at": "2026-11-30T08:50:33.542Z"
+      "updated_at": "2026-11-30T13:43:08.244Z"
     },
     {
       "id": "F_AGENT_CAPABILITIES",
@@ -394,50 +394,50 @@
       "id": "F_AGENT_PROVIDERS",
       "parent_id": "M_AGENT",
       "title": "端口无关智能本地 Magpie 发现、models.dev 同步与主备降级路由",
-      "rule": "启动时通过五层端口无关智能发现引擎自动定位任意端口运行的本地 Magpie 服务（零硬编码盘符、零黑框闪烁、先指纹校验后鉴权），展示透明的发现来源与版本徽章，并提供紧凑可折叠、有界滚动且支持全量即时检索的 models.dev 目录同步与主备降级路由。\n\n### 业务场景与交互流程\n- 应用启动或点击「重新探测」时，无论本地 Magpie 监听在默认端口还是任意自定义/临时端口，系统均按五层优先级自动发现并拉取模型列表；在「设置 · 模型与 AI 助手」清晰呈现连接状态徽章、本地化非等宽发现来源徽章（绝不泄漏原始枚举键）与纯 ASCII 等宽版本徽章（如 `v0.1.5106`），在窄宽及展开 376px 抽屉时优雅折行零重叠。\n- models.dev 目录区域采用本地化来源说明（在线同步 / 本地缓存 / 内置目录，零原始英文 `cache`/`seed` 裸露），未搜索且未展开时默认仅紧凑展示前 8 个提供商（1–2 行，避免数百个提供商铺满页面），并提供「展开其余 N 个提供商 / 收起列表」切换按钮；点击展开后全部提供商收纳于 `220px` 高的有界内部滚动容器中不撑破 100vh 设置页，搜索框即便在折叠态也即时检索全部 300+ 提供商并在零命中时给出本地化空状态，清空搜索自动恢复 8 项紧凑预览。\n- 支持对模型提供商执行新增/编辑/启停与经 `<ConfirmDialog>` 确认的删除操作，并分别配置主对话、备用降级与低成本后台巡检模型（`patrol`）；抽屉模型选择器未手动覆盖时自动保留后端 `fallbackRoute` 优先级降级，手动切换后持久化锁定至当前会话。\n\n### 核心设计机制\n- **五层端口无关发现级联**：1）显式配置/环境层（`ROUTEHELM_MAGPIE_URL` > 用户自定义端点 > `MAGPIE_URL`/`MAGPIE_ADDR`/`MAGPIE_PORT`）；2）动态元数据层（跨任意盘符自动扫描 `MAGPIE_DATA_DIR`、`MAGPIE_HOME`、运行中 `magpie*` 进程可执行目录、`SCOOP`/`SCOOP_GLOBAL`、`LookPath(\"magpie\")` 符号链接与 Windows Scoop `.shim` 解析及 OS 标准配置目录中的 `gateway.json`/`config.json`）；3）本机活跃进程监听探测层（Windows 纯 Go 调用 Win32 `GetExtendedTcpTable` 与进程镜像查询实现无子进程、无黑框 `<20ms` 枚举，Unix 经 Linux `/proc` 与限时 macOS `lsof` 枚举，精确提取 `magpie*` 进程的回环/通配任意端口监听并排除非回环局域网绑定）；4）有界只读 CLI 兜底层（Windows 隐藏窗口限时查询）；5）最终默认 `3425` 兜底层（仅在前四层无结果时为 Docker/WSL2 端口转发兜底，废除盲目猜测历史端口）。\n- **先指纹校验后鉴权与同源重定向防护**：探测客户端首先无鉴权请求 `GET /` 验证 `{\"name\":\"magpie\"}` 身份并提取 `version` 与 `pid`，仅在确认真实 Magpie 身份（或显式用户固定端点）后才附带凭据保险箱令牌；全部非固定且非活跃进程确认的候选（`metadata`/`cli`/`fallback`）均强制验证根路径身份以防陈旧配置指向已被其他服务复用的端口；探测客户端强制执行 3 跳上限、严格同源拦截（阻断跨主机重定向伪造）、重定向敏感头剥离及本地回环绕过系统代理。\n- **传输超时、降级一致性与有界目录呈现**：远端提供商端点拒绝内嵌 `user:pass@` URL 凭据；LLM HTTP 客户端强制响应头超时与流式空闲超时；一旦上游吐出首个流式增量（post-delta）或用户显式锁定模型，严禁中途静默切换模型拼接答复；结构化提取统一走低成本 `patrol` 槽位；前端目录列表在展开态与宽泛搜索结果态统一限定于 `220px` 内部滚动容器并严格保持 `.mono` 纯 ASCII。\n\n### 确定性验收规则与异常边界\n1. 在本地 Magpie 运行于任意非默认临时端口、经 `MAGPIE_DATA_DIR`/`gateway.json` 或 Scoop `.shim` 部署时，不依赖默认端口号即可通过 `metadata` 或 `process` 层自动发现并展示来源与纯 ASCII 版本号；面对 300+ 提供商的 models.dev 缓存目录时默认仅展示 8 项紧凑预览、点击展开在 `220px` 有界滚动区内展示全量并可切回收起、折叠态搜索可直达第 300+ 项并在清空后恢复紧凑态，全程零 100vh 溢出与零 `.mono` 中文混排。\n2. 探测遇到伪造重定向、陈旧配置文件指向的无关 OpenAI 服务或非 Magpie 端口时立即拒绝，发往非 Magpie 服务的 Bearer 凭据数与跨主机跳转请求数严格为 `0`；主端点首包前报错自动降级备用端点，首包后中断绝不跨模型拼接答复。",
+      "rule": "启动时通过五层端口无关智能发现引擎自动定位任意端口运行的本地 Magpie 服务（零硬编码盘符、零黑框闪烁、先指纹校验后鉴权），展示透明的发现来源与版本徽章，并提供紧凑可折叠、有界滚动且支持全量即时检索的 models.dev 目录同步与主备降级路由。\n\n### 业务场景与交互流程\n- 应用启动或点击「重新探测」时，无论本地 Magpie 监听在默认端口还是任意自定义/临时端口，系统均按五层优先级自动发现并拉取模型列表；在「设置 · 模型与 AI 助手」清晰呈现连接状态徽章、本地化非等宽发现来源徽章（绝不泄漏原始枚举键）与纯 ASCII 等宽版本徽章（如 `v0.1.5106`），在窄宽及展开 376px 抽屉时优雅折行零重叠。\n- models.dev 目录区域采用本地化来源说明（在线同步 / 本地缓存 / 内置目录，零原始英文 `cache`/`seed` 裸露），未搜索且未展开时默认仅紧凑展示前 8 个提供商（1–2 行，避免数百个提供商铺满页面），并提供「展开其余 N 个提供商 / 收起列表」切换按钮；点击展开后全部提供商收纳于 `220px` 高的有界内部滚动容器中不撑破 100vh 设置页，搜索框即便在折叠态也即时检索全部 300+ 提供商并在零命中时给出本地化空状态，清空搜索自动恢复 8 项紧凑预览。\n- 支持对模型提供商执行新增/编辑/启停与经 `<ConfirmDialog>` 确认的删除操作，并分别配置主对话、备用降级与低成本后台巡检模型（`patrol`）；抽屉模型选择器未手动覆盖时自动保留后端 `fallbackRoute` 优先级降级，手动切换后持久化锁定至当前会话。\n\n### 核心设计机制\n- **五层端口无关发现级联**：1）显式配置/环境层（`ROUTEHELM_MAGPIE_URL` > 用户自定义端点 > `MAGPIE_URL`/`MAGPIE_ADDR`/`MAGPIE_PORT`）；2）动态元数据层（跨任意盘符自动扫描 `MAGPIE_DATA_DIR`、`MAGPIE_HOME`、运行中 `magpie*` 进程可执行目录、`SCOOP`/`SCOOP_GLOBAL`、`LookPath(\"magpie\")` 符号链接与 Windows Scoop `.shim` 解析及 OS 标准配置目录中的 `gateway.json`/`config.json`）；3）本机活跃进程监听探测层（Windows 纯 Go 经 `golang.org/x/sys` 调用 Win32 `GetExtendedTcpTable` 与 `QueryFullProcessImageNameW` 实现无子进程、无黑框 `<20ms` 枚举，Unix 经 Linux `/proc` 与限时 macOS `lsof` 枚举，精确提取 `magpie*` 进程的回环/通配任意端口监听并排除非回环局域网绑定）；4）有界只读 CLI 兜底层（Windows 隐藏窗口限时查询）；5）最终默认 `3425` 兜底层（仅在前四层无结果时为 Docker/WSL2 端口转发兜底，废除盲目猜测历史端口）。\n- **先指纹校验后鉴权与同源重定向防护**：探测客户端首先无鉴权请求 `GET /` 验证 `{\"name\":\"magpie\"}` 身份并提取 `version` 与 `pid`，仅在确认真实 Magpie 身份（或显式用户固定端点）后才附带凭据保险箱令牌；全部非固定且非活跃进程确认的候选（`metadata`/`cli`/`fallback`）均强制验证根路径身份以防陈旧配置指向已被其他服务复用的端口；探测客户端强制执行 3 跳上限、严格同源拦截（阻断跨主机重定向伪造）、重定向敏感头剥离及本地回环绕过系统代理。\n- **传输超时、降级一致性与有界目录呈现**：远端提供商端点拒绝内嵌 `user:pass@` URL 凭据；双协议（`openai-compat` / `anthropic-compat`）SSE 与工具调用 LLM HTTP 客户端强制 45s 响应头超时与 60s 流式空闲超时；一旦上游吐出首个流式增量（post-delta）或用户显式锁定模型，严禁中途静默切换模型拼接答复；结构化提取统一走低成本 `patrol` 槽位；前端目录列表在展开态与宽泛搜索结果态统一限定于 `220px` 内部滚动容器并严格保持 `.mono` 纯 ASCII。\n\n### 确定性验收规则与异常边界\n1. 在本地 Magpie 运行于任意非默认临时端口、经 `MAGPIE_DATA_DIR`/`gateway.json` 或 Scoop `.shim` 部署时，不依赖默认端口号即可通过 `metadata` 或 `process` 层自动发现并展示来源与纯 ASCII 版本号；面对 300+ 提供商的 models.dev 缓存目录时默认仅展示 8 项紧凑预览、点击展开在 `220px` 有界滚动区内展示全量并可切回收起、折叠态搜索可直达第 300+ 项并在清空后恢复紧凑态，全程零 100vh 溢出与零 `.mono` 中文混排。\n2. 探测遇到伪造重定向、陈旧配置文件指向的无关 OpenAI 服务或非 Magpie 端口时立即拒绝，发往非 Magpie 服务的 Bearer 凭据数与跨主机跳转请求数严格为 `0`；主端点首包前报错自动降级备用端点，首包后中断绝不跨模型拼接答复。",
       "deps": [
         "F_SETTINGS_SCHEMA",
         "F_VAULT_STORE"
       ],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "c46b889a159ab88f",
+      "feat_hash": "7bc1cb15078ed53d",
       "created_at": "2026-11-27T20:53:25.326Z",
-      "updated_at": "2026-11-30T10:11:11.551Z"
+      "updated_at": "2026-11-30T13:43:08.221Z"
     },
     {
       "id": "F_AGENT_SESSIONS",
       "parent_id": "M_AGENT",
       "title": "四类自动来源会话管理、标题重命名、原子撤回重发与分叉压缩",
-      "rule": "按手动对话、定时日志报告、异常自动诊断与多机批量操作自动归类持久化会话，支持双通道实时重命名、真实 `@` 上下文水合、`vault://` 句柄跨轮保留、会话模型切换持久化、原子撤回重发（同步截断后续全部历史与清理孤儿状态）及安全分叉与严格边界约束的增量折叠压缩。\n\n### 业务场景与交互流程\n- 用户可在 Agent 抽屉顶栏点击编辑图标或双击标题直接内联修改当前会话名称，模型亦可在对话中调用 `session_rename` 自动归纳重命名；在会话中途切换模型后新模型绑定同步持久化于该会话。\n- 输入 `@host`、`@settings` 或 `@workflow` 挂载上下文胶囊发送后，后端实时水合对应主机画像、配置摘要或工作流结构供模型精准诊断；点击任意已完成回复或用户气泡的「撤回重发」可将当轮提问与 `@` 上下文完整放回输入框编辑重发，并彻底清除当轮及之后全部后续对话；点击「从此分叉」可在历史节点派生独立分支而不改动原会话；切换「会话历史」支持四类筛选、归档恢复、导出与长上下文压缩。\n\n### 核心设计机制\n- 统一 `RenameSession` 服务对标题执行空白清理、控制字符折叠、凭据脱敏、空值拒绝与 80 字符截断并同步更新全文索引及 `agent:session_updated` 事件；跨轮消息组装保留合法 `vault://` 句柄占位同时过滤一切明文凭据。\n- `RewindSession` 与 `RetryFromMessageID` 均通过单事务 `TruncateChatMessagesFromSeq` 原子截断目标及后续消息：同步清理被删消息的全文检索记录（完整保留会话标题索引行）、取消孤立的待确认卡片/待录入凭据卡与挂起运行态、重置失效的压缩摘要并将受影响幸存消息恢复为未压缩态、精准驱逐仅属于被截断轮次的临时凭据句柄（保留幸存轮次句柄），并拒绝向正在流式运行的会话执行撤回或重试（返回 `409 session_busy`）。\n- `ForkChatSession` 分叉时冻结未完结的挂起确认/凭据卡片并继承既有压缩摘要；`CompactSession` 折叠历史摘要且严格约束压缩边界不越过未纳入摘要的近期消息；后台定时与异常诊断会话与前台手动会话彻底隔离。\n\n### 确定性验收规则与异常边界\n1. 对 3–4 轮对话的第 2 轮触发 `RewindSession` 后，SQLite 与界面同步仅保留第 1 轮（第 2–4 轮、对应全文索引、孤儿挂起确认/凭据卡与失效压缩摘要全部原子清理），编辑重发后跨整页刷新零陈旧后续轮次残留；通过 `RetryFromMessageID` 重试中间轮次同样截断其后全部历史；对运行中会话调用撤回返回 `409 session_busy`，不存在的消息返回 `404 not_found`。\n2. 携带 `@host`/`@settings`/`@workflow` 引用发送消息后模型可读取水合后的结构化只读上下文且 `vault://` 句柄跨轮保留；从含挂起卡片或既有摘要的会话分叉时冻结挂起卡片并保留原会话完整不受影响。",
+      "rule": "按手动对话、定时日志报告、异常自动诊断与多机批量操作自动归类持久化会话，支持双通道实时重命名、真实 `@` 上下文水合、`vault://` 句柄跨轮保留、会话模型切换持久化、原子撤回重发（同步截断后续全部历史与清理孤儿状态）及安全分叉与严格边界约束的增量折叠压缩。\n\n### 业务场景与交互流程\n- 用户可在 Agent 抽屉顶栏点击编辑图标或双击标题直接内联修改当前会话名称，模型亦可在对话中调用 `session_rename` 自动归纳重命名；在会话中途切换模型后新模型绑定同步持久化于该会话。\n- 输入 `@host`、`@settings` 或 `@workflow` 挂载上下文胶囊发送后，后端实时水合对应主机画像、配置摘要或工作流结构供模型精准诊断；点击任意已完成回复或用户气泡的「撤回重发」可将当轮提问与 `@` 上下文完整放回输入框编辑重发，并彻底清除当轮及之后全部后续对话；点击「从此分叉」可在历史节点派生独立分支而不改动原会话；切换「会话历史」支持四类筛选、归档恢复、导出与长上下文压缩。\n\n### 核心设计机制\n- 底层基于 `modernc.org/sqlite v1.62.0`（Pure-Go 零 CGO、WAL 模式与 SQLite `FTS5` 全文索引）持久化消息与分片；统一 `RenameSession` 服务对标题执行空白清理、控制字符折叠、凭据脱敏、空值拒绝与 80 字符截断并同步更新 `FTS5` 索引及 `agent:session_updated` 事件；跨轮消息组装保留合法 `vault://` 句柄占位同时过滤一切明文凭据。\n- `RewindSession` 与 `RetryFromMessageID` 均通过单事务 `TruncateChatMessagesFromSeq` 原子截断目标及后续消息：同步清理被删消息的全文检索记录（完整保留会话标题索引行）、取消孤立的待确认卡片/待录入凭据卡与挂起运行态、重置失效的压缩摘要并将受影响幸存消息恢复为未压缩态、精准驱逐仅属于被截断轮次的临时凭据句柄（保留幸存轮次句柄），并拒绝向正在流式运行的会话执行撤回或重试（返回 `409 session_busy`）。\n- `ForkChatSession` 分叉时冻结未完结的挂起确认/凭据卡片并继承既有压缩摘要；`CompactSession` 折叠历史摘要且严格约束压缩边界不越过未纳入摘要的近期消息；后台定时与异常诊断会话与前台手动会话彻底隔离。\n\n### 确定性验收规则与异常边界\n1. 对 3–4 轮对话的第 2 轮触发 `RewindSession` 后，SQLite 与界面同步仅保留第 1 轮（第 2–4 轮、对应全文索引、孤儿挂起确认/凭据卡与失效压缩摘要全部原子清理），编辑重发后跨整页刷新零陈旧后续轮次残留；通过 `RetryFromMessageID` 重试中间轮次同样截断其后全部历史；对运行中会话调用撤回返回 `409 session_busy`，不存在的消息返回 `404 not_found`。\n2. 携带 `@host`/`@settings`/`@workflow` 引用发送消息后模型可读取水合后的结构化只读上下文且 `vault://` 句柄跨轮保留；从含挂起卡片或既有摘要的会话分叉时冻结挂起卡片并保留原会话完整不受影响。",
       "deps": [
         "F_AGENT_PROVIDERS"
       ],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "58e388b851818cca",
+      "feat_hash": "8c009dedcf9f2457",
       "created_at": "2026-11-27T20:53:25.326Z",
-      "updated_at": "2026-11-30T12:35:39.780Z"
+      "updated_at": "2026-11-30T13:43:08.223Z"
     },
     {
       "id": "F_HOST_SFTP_LOGS",
       "parent_id": "M_WORKBENCH",
       "title": "真实 SFTP 文件管理、在线编辑 .bak 备份与单机流程日志",
-      "rule": "提供受速率与体量保护的真实 SFTP 远端文件管理（含新建目录、上传下载、`.bak` 自动备份在线编辑与确认弹窗保护），并配套全运行状态本地化的单机流程与熔断日志视图。\n\n### 业务场景与交互流程\n- 在单机「SFTP 文件」页签默认从安全 `/` 根目录起步，支持浏览目录、弹窗新建远端文件夹、上传本地文件、下载远端文件、在线编辑文本配置并自动生成 `.bak` 备份；删除远端文件或放弃未保存编辑均经共享 `<ConfirmDialog>` 二次确认。\n- 在单机「流程与日志」页签集中查看该主机的历史工作流执行记录（含 `passed`/`succeeded`/`partial`/`aborted`/`failed`/`circuit_broken`/`rolled_back`/`interrupted` 全量本地化状态徽章）与脱敏操作日志，并在接口异常时清晰展示行内错误提示。\n\n### 核心设计机制\n- Go SFTP 客户端对文件读写强制施加 `io.LimitReader` 体积上限保护与 100ms 进度事件节流，防止大文件撑爆内存或高频事件拖垮界面；前端目录切换与文件预览内置陈旧响应防竞态守卫，避免快速切换目录时旧请求覆盖新目录内容。\n- 单机流程记录与操作日志按 `hostId` 索引隔离查询，无头下载接口强制校验会话令牌，全部日志片段经全局脱敏器清洗。\n\n### 确定性验收规则与异常边界\n1. 对接本地测试 SFTP 服务端完整验证根目录浏览、新建文件夹、限额上传下载、在线编辑生成 `.bak` 备份及删除/放弃修改 `<ConfirmDialog>` 守卫，快速连续切换目录无陈旧响应串台。\n2. 单机「流程与日志」准确渲染 `partial`/`aborted`/`rolled_back`/`interrupted`/`succeeded` 等全部运行状态并显式暴露请求错误，点击记录精准回跳工作流回放视图。",
+      "rule": "提供受速率与体量保护的真实 SFTP 远端文件管理（含新建目录、上传下载、`.bak` 自动备份在线编辑与确认弹窗保护），并配套全运行状态本地化的单机流程与风险阈值拦截日志视图。\n\n### 业务场景与交互流程\n- 在单机「SFTP 文件」页签默认从安全 `/` 根目录起步，支持浏览目录、弹窗新建远端文件夹、上传本地文件、下载远端文件、在线编辑文本配置并自动生成 `.bak` 备份；删除远端文件或放弃未保存编辑均经共享 `<ConfirmDialog>` 二次确认。\n- 在单机「流程与日志」页签集中查看该主机的历史工作流执行记录（含 `passed`/`succeeded`/`partial`/`aborted`/`failed`/`circuit_broken`/`rolled_back`/`interrupted` 全量本地化状态徽章）与脱敏操作日志，并在接口异常时清晰展示行内错误提示。\n\n### 核心设计机制\n- 基于 `github.com/pkg/sftp v1.13.1` 的 Go SFTP 客户端对文件读写强制施加 `io.LimitReader` 体积上限保护与 100ms 进度事件节流，防止大文件撑爆内存或高频事件拖垮界面；前端目录切换与文件预览内置陈旧响应防竞态守卫，避免快速切换目录时旧请求覆盖新目录内容。\n- 单机流程记录与操作日志按 `hostId` 索引隔离查询，无头下载接口强制校验会话令牌，全部日志片段经全局脱敏器清洗。\n\n### 确定性验收规则与异常边界\n1. 对接本地测试 SFTP 服务端完整验证根目录浏览、新建文件夹、限额上传下载、在线编辑生成 `.bak` 备份及删除/放弃修改 `<ConfirmDialog>` 守卫，快速连续切换目录无陈旧响应串台。\n2. 单机「流程与日志」准确渲染 `partial`/`aborted`/`rolled_back`/`interrupted`/`succeeded` 等全部运行状态并显式暴露请求错误，点击记录精准回跳工作流回放视图。",
       "deps": [
         "F_HOST_TREE_IMPORT"
       ],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "52c5934039f4c7dd",
+      "feat_hash": "18b3b960c4de3031",
       "created_at": "2026-11-27T20:53:25.326Z",
-      "updated_at": "2026-11-30T06:19:02.524Z"
+      "updated_at": "2026-11-30T13:43:08.245Z"
     },
     {
       "id": "F_AGENT_DRAWER_HITL",
       "parent_id": "M_AGENT",
       "title": "376px 现代 Agent 抽屉、原子撤回重发、内联凭据卡与单/多机人工确认卡",
-      "rule": "实现快捷键 `Ctrl/Cmd+J` 唤起的 376px 全局 Agent 抽屉，整合基于原味 `prompt-kit` 原语的五态回复流、默认折叠实时单行工具行、原子撤回重发（含后续历史与挂起确认清理）、实时错误状态透传、单/多机人工确认卡、内联零信任凭据卡及并发受控的多步自动续跑闭环。\n\n### 业务场景与交互流程\n- 在任意视图按 `Ctrl/Cmd+J` 展开 376px 抽屉：流式推理期间按五态生命周期推进，`Reasoning` 思考条与 `Tool` 单行工具轨迹行始终默认折叠（执行工具时单行展示当前调用的工具名与微光提示，用户按需点击展开垂直 `StepsTimeline`）；已完成消息下方提供「复制」「撤回重发」「从此分叉」三项操作，用户气泡悬停亦可直接触发「撤回重发」，回填当轮提问与 `@` 上下文至聚焦输入框并立即清空当轮及之后全部消息。\n- 当 Agent 调用 `vps_create_host`、`vps_rotate_credential`、`connector_register` 或 `vault_request_secret` 需要凭据时，对话流内联呈现标题堆叠防挤压的 `InlineVaultInputCard`，提交或取消后立即擦除前端内存明文并继续多步续跑；已过期凭据卡可直接取消并渲染只读 `expired` 终态。\n- 触发高风险写操作时内联呈现层级清晰的确认卡：审批过期或执行失败时卡片即时持久化并转为只读 `expired` / `failed` 终态徽章并展示脱敏错误；工作流调度卡片隐藏单机 SSH 重试入口，审批拒绝自动清理孤立新建凭据；配置 Diff 确认弹窗底部按钮在 800px 视口内始终可见。\n\n### 核心设计机制\n- 后端提供受鉴权保护的 `RewindSession`（RPC 与 `POST /api/agent/sessions/{id}/rewind`）并在 `RewindSession` 与 `RetryFromMessageID` 路径统一调用单事务 `TruncateChatMessagesFromSeq`：原子删除目标及后续消息、清理全文检索消息行、取消所有指向被删轮次的待确认/待录入凭据卡与暂停运行态、重置失效摘要并驱逐仅属于被截断轮次的临时凭据句柄；流式运行期间调用撤回返回 `409 session_busy`。\n- 主推理与续跑循环发射 `tool-result` SSE 分片时同步透传真实执行状态（`ok`/`error`）；批准/拒绝/取消路径执行原子 SQLite 认领守卫与 `90s` 单会话并发受控续跑循环；前端撤回操作递增 `sendEpoch` 阻断异步会话重载竞态，通过 `React.memo` 隔离已完成轮次与输入草稿并严格维持 376px `scrollWidth <= clientWidth`。\n\n### 确定性验收规则与异常边界\n1. 对接本地模拟 LLM 完整验证五态流转、默认折叠 `Reasoning`/`Tool` 原语、流式 `tool-result` 失败态即时显示、3 轮对话撤回至第 2 轮后 SQLite 与 UI 同步清除第 2–3 轮及孤立挂起确认/凭据卡并回填第 2 轮提问与 `@` 上下文，以及 `RetryFromMessageID` 截断后续全部轮次。\n2. `InlineVaultInputCard` 零信任提交→明文擦除→90s 并发受控多步续跑、已过期卡片转只读 `expired`、失败 `connector_http_call` 转只读 `failed`、`RetryHost` 拒绝工作流卡片、376px 抽屉与 `HitlDiffModal` 零溢出零裁切均 100% 通过。",
+      "rule": "实现快捷键 `Ctrl/Cmd+J` 唤起的 376px 全局 Agent 抽屉，整合基于原味 `prompt-kit` 原语的五态回复流、默认折叠实时单行工具行、原子撤回重发（含后续历史与挂起确认清理）、实时错误状态透传、单/多机人工确认卡、内联零信任凭据卡及并发受控的多步自动续跑闭环。\n\n### 业务场景与交互流程\n- 在任意视图按 `Ctrl/Cmd+J` 展开 376px 抽屉：流式推理期间按五态生命周期推进，`Reasoning` 思考条与 `Tool` 单行工具轨迹行始终默认折叠（执行工具时单行展示当前调用的工具名与微光提示，用户按需点击展开垂直 `StepsTimeline`）；已完成消息下方提供「复制」「撤回重发」「从此分叉」三项操作，用户气泡悬停亦可直接触发「撤回重发」，回填当轮提问与 `@` 上下文至聚焦输入框并立即清空当轮及之后全部消息。\n- 当 Agent 调用 `vps_create_host`、`vps_rotate_credential`、`connector_register` 或 `vault_request_secret` 需要凭据时，对话流内联呈现标题堆叠防挤压的 `InlineVaultInputCard`，提交或取消后立即擦除前端内存明文并继续多步续跑；已过期凭据卡可直接取消并渲染只读 `expired` 终态。\n- 触发高风险写操作时内联呈现层级清晰的确认卡：审批过期或执行失败时卡片即时持久化并转为只读 `expired` / `failed` 终态徽章并展示脱敏错误；工作流调度卡片隐藏单机 SSH 重试入口，审批拒绝自动清理孤立新建凭据；配置 Diff 确认弹窗底部按钮在 800px 视口内始终可见。\n\n### 核心设计机制\n- 后端提供受鉴权保护的 `RewindSession`（RPC 与 `POST /api/agent/sessions/{id}/rewind`）并在 `RewindSession` 与 `RetryFromMessageID` 路径统一调用单事务 `TruncateChatMessagesFromSeq`：原子删除目标及后续消息、清理全文检索消息行、取消所有指向被删轮次的待确认/待录入凭据卡与暂停运行态、重置失效摘要并驱逐仅属于被截断轮次的临时凭据句柄；流式运行期间调用撤回返回 `409 session_busy`。\n- 主推理与续跑循环发射 `tool-result` SSE 分片时同步透传真实执行状态（`ok`/`error`）；批准/拒绝/取消路径执行原子 SQLite 认领守卫与 `90s` 单会话并发受控续跑循环；前端集成全套 MIT `prompt-kit` 原语、`streamdown` 流式 Markdown、纯 JS 离线 `@shikijs/*` 与 `use-stick-to-bottom` 贴底滚动容器，撤回操作递增 `sendEpoch` 阻断异步会话重载竞态，通过 `React.memo` 隔离已完成轮次与输入草稿并严格维持 376px `scrollWidth <= clientWidth`。\n\n### 确定性验收规则与异常边界\n1. 对接本地模拟 LLM 完整验证五态流转、默认折叠 `Reasoning`/`Tool` 原语、流式 `tool-result` 失败态即时显示、3 轮对话撤回至第 2 轮后 SQLite 与 UI 同步清除第 2–3 轮及孤立挂起确认/凭据卡并回填第 2 轮提问与 `@` 上下文，以及 `RetryFromMessageID` 截断后续全部轮次。\n2. `InlineVaultInputCard` 零信任提交→明文擦除→90s 并发受控多步续跑、已过期卡片转只读 `expired`、失败 `connector_http_call` 转只读 `failed`、`RetryHost` 拒绝工作流卡片、376px 抽屉与 `HitlDiffModal` 零溢出零裁切均 100% 通过。",
       "deps": [
         "F_AGENT_CAPABILITIES",
         "F_AGENT_SESSIONS",
@@ -445,43 +445,43 @@
       ],
       "plan": "active",
       "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
-      "feat_hash": "fc23d0f2fe2022af",
+      "feat_hash": "14415f36b2705cb1",
       "created_at": "2026-11-27T20:53:25.327Z",
-      "updated_at": "2026-11-30T12:35:39.781Z"
+      "updated_at": "2026-11-30T13:43:08.230Z"
     },
     {
       "id": "F_AGENT_VERCEL_SDK",
       "parent_id": "M_AGENT",
       "title": "Vercel ui-sdk 权限受控前端 UI 操控桥接（后续规划）",
-      "rule": "在 v1 结构化分片与 Route A UI 薄封装层之上，后续阶段局部渐进引入 Vercel ui-sdk（`@ui-sdk/react` + `createAgent/allow` + WebMCP）实现权限受控的界面感知与代填协同。\n\n### 业务场景与交互流程\n- 聚焦五类高价值局部场景：填表不代提的人工确认协同（主机表单与节点检查器参数代填）、只读实时界面上下文感知、低风险外观/终端低风险预览调参、复杂桌面键盘/拖拽原语增强以及基于 WebMCP 的语义化 UI 回归测试。\n- 所有代填操作仅填充草稿字段并交由用户人工复核提交，严禁自动触发高风险提交按钮。\n\n### 核心设计机制\n- v1 严格遵循路线 A 底座边界（保持 Coss UI `@base-ui/react` 与统一薄封装层并完善 `aria-label`），零信任凭据保险箱解密与远端 SSH/SFTP 执行控制权永久留在 Go 后端。\n- 后续接入 `createAgent({ allow })` 与只读 `snapshot()` 时，白名单层硬性放行低风险外观/表单值设置，硬性排除密码输入、保险箱凭据区与高风险安全开关。\n\n### 确定性验收规则与异常边界\n1. `createAgent`、`allow` 与 `snapshot()` 严格服从 11 项能力开关与零信任边界，越权操控高风险开关或读取敏感输入区在白名单层硬拒绝。\n2. 局部混用新原语时完全复用 `.spec/tokens.css` 语义变量并通过 `1280x800 / 720x800 / 390x844` 多视口无溢出校验。",
+      "rule": "在 v1 结构化分片与 Route A UI 薄封装层之上，后续阶段局部渐进引入 Vercel ui-sdk（`@ui-sdk/react` + `createAgent/allow` + WebMCP）实现权限受控的界面感知与代填协同。\n\n### 业务场景与交互流程\n- 聚焦五类高价值局部场景：填表不代提的人工确认协同（主机表单与节点检查器参数代填）、只读实时界面上下文感知、低风险外观/终端预览调参、复杂桌面键盘/拖拽原语增强以及基于 WebMCP 的语义化 UI 回归测试。\n- 所有代填操作仅填充草稿字段并交由用户人工复核提交，严禁自动触发高风险提交按钮。\n\n### 核心设计机制\n- v1 严格遵循路线 A 底座边界（保持 `@base-ui/react ^1.9.0` 与 34 项 Route A 薄封装层及全套 MIT `prompt-kit` 原语、零 `@radix-ui/*` 并完善 `aria-label`），零信任凭据保险箱解密与远端 SSH/SFTP 执行控制权永久留在 Go 后端。\n- 后续接入 `createAgent({ allow })` 与只读 `snapshot()` 时，白名单层硬性放行低风险外观/表单值设置，硬性排除密码输入、保险箱凭据区与高风险安全开关。\n\n### 确定性验收规则与异常边界\n1. `createAgent`、`allow` 与 `snapshot()` 严格服从 11 项能力开关与零信任边界，越权操控高风险开关或读取敏感输入区在白名单层硬拒绝。\n2. 局部混用新原语时完全复用 `.spec/tokens.css` 语义变量并通过 `1280x800 / 720x800 / 390x844` 多视口无溢出校验。",
       "deps": [
         "F_AGENT_DRAWER_HITL"
       ],
       "plan": "later",
       "verify_cmd": "npm --prefix frontend run typecheck && npm --prefix frontend test",
-      "feat_hash": "bf987dedf892ef81",
+      "feat_hash": "a3ed8e11f96ecfba",
       "created_at": "2026-11-27T20:53:25.327Z",
-      "updated_at": "2026-11-30T06:19:02.526Z"
+      "updated_at": "2026-11-30T13:43:08.239Z"
     },
     {
       "id": "F_WF_HUB_CRON",
       "parent_id": "M_WORKFLOW",
       "title": "流程中心、Cron 定时调度与 5 套官方模板",
-      "rule": "提供全双语「我的流程」与「5 套官方模板中心」双区管理界面，支持本地持久化流程、与画布节点基线同步的本地时区 Cron 定时调度、统一确认删除保护、开机孤儿运行态收敛及一键克隆定制。\n\n### 业务场景与交互流程\n- 进入「流程与模板」中心后，顶部展示已保存流程卡片（含受控 Cron 表达式输入——回车与失焦自动保存、防重复点击忙态保护、全套双语运行状态徽章及带活跃 Cron 风险提示的 `<ConfirmDialog>` 删除确认），切换任意流程的 Cron 开关后直接打开画布保持干净已保存状态，不出现虚假未保存脏标。\n- 在 `zh-CN` 与 `en-US` 下点击克隆任意官方模板均通过规范双语映射表生成 100% 匹配当前界面语言的流程名称、描述、节点标题与参数摘要（同时兼容将历史已保存旧文案平滑映射为自然产品语言，且保留用户自定义节点标题），亦可从顶栏一键唤起 Agent 生成流程草稿。\n\n### 核心设计机制\n- Cron 调度器严格同步流程中的 `trigger.cron` 节点参数与前端干净基线并按本机本地时区（`time.Local`）触发；停用触发器时立即短路跳过，应用启动时自动将上次异常退出遗留的孤立 `running` 记录收敛为 `interrupted`，快照回滚后自动从恢复后的数据库重载 Cron 任务。\n- 定时巡检继续保留确定性规则预过滤：全部指标正常时零 Token 静默结案，仅触发告警时调用低成本巡检模型生成定时报告。\n\n### 确定性验收规则与异常边界\n1. 全部 5 套官方模板在 `zh-CN` 与 `en-US` 下克隆保存均 100% 本地化且跨重启持久化；在流程中心切换 Cron 开关后打开画布零虚假脏标提示；删除流程经 `<ConfirmDialog>` 确认且激活 Cron 时给出警示。\n2. 启用 Cron 后按本地时区同步 `trigger.cron` 触发，停用触发器后触发次数为 `0`；进程意外重启后无永久卡死的幽灵运行态记录。",
+      "rule": "提供全双语「我的流程」与「5 套官方模板中心」双区管理界面，支持本地持久化流程、与画布节点基线同步的本地时区 Cron 定时调度、统一确认删除保护、开机孤儿运行态收敛及一键克隆定制。\n\n### 业务场景与交互流程\n- 进入「流程与模板」中心后，顶部展示已保存流程卡片（含受控 Cron 表达式输入——回车与失焦自动保存、防重复点击忙态保护、全套双语运行状态徽章及带活跃 Cron 风险提示的 `<ConfirmDialog>` 删除确认），切换任意流程的 Cron 开关后直接打开画布保持干净已保存状态，不出现虚假未保存脏标。\n- 在 `zh-CN` 与 `en-US` 下点击克隆任意官方模板均通过规范双语映射表生成 100% 匹配当前界面语言的流程名称、描述、节点标题与参数摘要（同时兼容将历史已保存旧文案平滑映射为自然产品语言，且保留用户自定义节点标题），亦可从顶栏一键唤起 Agent 生成流程草稿。\n\n### 核心设计机制\n- 内置零外部第三方依赖的纯 Go 自研 5 字段 Cron 解析与调度器，严格同步流程中的 `trigger.cron` 节点参数与前端干净基线并按本机本地时区（`time.Local`）触发；停用触发器时立即短路跳过，应用启动时自动将上次异常退出遗留的孤立 `running` 记录收敛为 `interrupted`，快照回滚后自动从恢复后的数据库重载 Cron 任务。\n- 定时巡检继续保留确定性规则预过滤：全部指标正常时零 Token 静默结案，仅触发告警时调用低成本巡检模型生成定时报告。\n\n### 确定性验收规则与异常边界\n1. 全部 5 套官方模板在 `zh-CN` 与 `en-US` 下克隆保存均 100% 本地化且跨重启持久化；在流程中心切换 Cron 开关后打开画布零虚假脏标提示；删除流程经 `<ConfirmDialog>` 确认且激活 Cron 时给出警示。\n2. 启用 Cron 后按本地时区同步 `trigger.cron` 触发，停用触发器后触发次数为 `0`；进程意外重启后无永久卡死的幽灵运行态记录。",
       "deps": [
         "F_HOST_TREE_IMPORT"
       ],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "baa6f8419d5fb64c",
+      "feat_hash": "ebab07e9d0f9e4b6",
       "created_at": "2026-11-27T20:53:25.327Z",
-      "updated_at": "2026-11-30T06:19:02.527Z"
+      "updated_at": "2026-11-30T13:43:08.240Z"
     },
     {
       "id": "F_WF_BLOCKS_27",
       "parent_id": "M_WORKFLOW",
       "title": "27 项流程步骤库（含扩展子模式）",
-      "rule": "在步骤库（27 个步骤）中完整交付全部 27 项生产级运维与协议流程步骤，具备故障闭环熔断、多发行版不丢 SSH 端口的系统初始化、防二次注入的单次集中模板插值、双栈测速与真实回程/通知执行及凭据保险箱引用保护。\n\n### 业务场景与交互流程\n- 在流程画布展开 236px 分类步骤库抽屉按 6 大语义色浏览搜索（零命中展示清晰空状态与清空搜索按钮）并插入任意流程步骤；所有步骤参数下拉项（含目标主机筛选状态/厂商/地区）与节点摘要均全双语本地化。\n- 覆盖触发调度、目标过滤（严格按状态/厂商/地区过滤排除不匹配主机）、系统/网络/双栈限流测速与解锁/电信联通移动三网回程只读体检、红线条件与故障闭环风险阈值拦截、安全初始化/探针/协议栈部署/真实上游通知导出写动作及 AI 诊断修复审批节点。\n\n### 核心设计机制\n- 关键运维步骤全面加固：`gate.circuit_breaker` 严格故障闭环（缺失/异常指标默认阻断）并同步最新 `publicIp`；`action.linux_init` 自动保留当前 SSH 端口、逐端口放行 UFW、校验可写权限前缀、持久化 `fq+bbr` 内核参数并兼容 Debian/Ubuntu、RHEL（`dnf`/`firewall-cmd`）与幂等 Alpine `iptables`；`action.protocol_deploy` 自动生成默认 VLESS UUID、校验自定义 JSON 监听端口并在 `.prev` 回滚时自动重启 `sing-box`；探针步骤使用独立 `vault://probe/` 作用域、非阻塞 `nohup` 启动并透传提权前缀；`inspect.speedtest_capped` 去除硬编码 IPv4 限制支持 IPv4/IPv6 双栈主机。\n- 引擎采用单次集中 `{{...}}` 上游表达式插值并向下游步骤透传已插值标记，严禁步骤内部对不可信触发载荷或上游步骤输出执行二次求值从而彻底消除模板注入风险；同时支持真实上游 `action.notify_export` 投递与 `inspect.return_route` 三网回程解析，并向凭据保险箱注册工作流引用扫描器保护所有被步骤引用的敏感句柄。\n\n### 确定性验收规则与异常边界\n1. 全部 27 项步骤均具备真实执行逻辑与回归单测：当上游步骤输出包含字面 `{{...}}` 占位符时引擎只执行单次集中插值绝不二次求值；`target.host_filter` 严格排除不匹配主机；`gate.circuit_breaker` 故障闭环阻断写步骤；`inspect.speedtest_capped` 兼容纯 IPv6 主机且只读步骤磁盘写入为 `0`。\n2. `action.linux_init` 变更防火墙规则绝不锁死现有 SSH 端口；`action.protocol_deploy` 验证失败回滚 `.prev` 后自动重启服务恢复可用性；被流程引用的 `vault://probe/` 等凭据不可被误删。",
+      "rule": "在步骤库（27 个步骤）中完整交付全部 27 项生产级运维与协议流程步骤，具备故障闭环风险阈值拦截、多发行版不丢 SSH 端口的系统初始化、防二次注入的单次集中模板插值、双栈测速与真实回程/通知执行及凭据保险箱引用保护。\n\n### 业务场景与交互流程\n- 在流程画布展开 236px 分类步骤库抽屉按 6 大语义色浏览搜索（零命中展示清晰空状态与清空搜索按钮）并插入任意流程步骤；所有步骤参数下拉项（含目标主机筛选状态/厂商/地区）与节点摘要均全双语本地化。\n- 覆盖触发调度、目标过滤（严格按状态/厂商/地区过滤排除不匹配主机）、系统/网络/双栈限流测速与解锁/电信联通移动三网回程只读体检、红线条件与故障闭环风险阈值拦截、安全初始化/探针/协议栈部署/真实上游通知导出写动作及 AI 诊断修复审批节点。\n\n### 核心设计机制\n- 关键运维步骤全面加固：`gate.circuit_breaker` 严格故障闭环（缺失/异常指标默认阻断）并同步最新 `publicIp`；`action.linux_init` 自动保留当前 SSH 端口、逐端口放行 UFW、校验可写权限前缀、持久化 `fq+bbr` 内核参数并兼容 Debian/Ubuntu、RHEL（`dnf`/`firewall-cmd`）与幂等 Alpine `iptables`；`action.protocol_deploy` 自动生成默认 VLESS UUID、校验自定义 JSON 监听端口并在 `.prev` 回滚时自动重启 `sing-box`；探针步骤使用独立 `vault://probe/` 作用域、非阻塞 `nohup` 启动并透传提权前缀；`inspect.speedtest_capped` 去除硬编码 IPv4 限制支持 IPv4/IPv6 双栈主机。\n- 引擎采用单次集中 `{{...}}` 上游表达式插值并向下游步骤透传已插值标记，严禁步骤内部对不可信触发载荷或上游步骤输出执行二次求值从而彻底消除模板注入风险；同时支持真实上游 `action.notify_export` 投递与 `inspect.return_route` 三网回程解析，并向凭据保险箱注册工作流引用扫描器保护所有被步骤引用的敏感句柄。\n\n### 确定性验收规则与异常边界\n1. 全部 27 项步骤均具备真实执行逻辑与回归单测：当上游步骤输出包含字面 `{{...}}` 占位符时引擎只执行单次集中插值绝不二次求值；`target.host_filter` 严格排除不匹配主机；`gate.circuit_breaker` 故障闭环阻断写步骤；`inspect.speedtest_capped` 兼容纯 IPv6 主机且只读步骤磁盘写入为 `0`。\n2. `action.linux_init` 变更防火墙规则绝不锁死现有 SSH 端口；`action.protocol_deploy` 验证失败回滚 `.prev` 后自动重启服务恢复可用性；被流程引用的 `vault://probe/` 等凭据不可被误删。",
       "deps": [
         "F_HOST_SFTP_LOGS",
         "F_HOST_SSH_PTY",
@@ -489,24 +489,24 @@
       ],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "0c938d6a781c5d8e",
+      "feat_hash": "fe7977fd019051b5",
       "created_at": "2026-11-27T20:53:25.328Z",
-      "updated_at": "2026-11-30T06:19:02.528Z"
+      "updated_at": "2026-11-30T13:43:08.250Z"
     },
     {
       "id": "F_WF_CANVAS_INSPECTOR",
       "parent_id": "M_WORKFLOW",
       "title": "2D 平移缩放可视化画布、AI 草稿预览横幅与双态检查器",
-      "rule": "提供支持 `Space + 拖拽` 平移与光标居中缩放的 2D 节点连线画布、去重防自环边管理与画布直接删边、可实时键入校验的 JSON/数字草稿检查器、交互控件空格防劫持及全双语「编排 / 回放」双态检查体验。\n\n### 业务场景与交互流程\n- 在画布区按住 `Space` 拖拽、中键/空白拖拽、切换 `V`/`H` 模式或 `Ctrl/Cmd+滚轮` 缩放均可平滑导航，底部悬浮 HUD 与 6 色图例全双语显示，无主机时展示清晰引导空状态；点击连线可在画布直接高亮选中并通过悬浮按钮或 `Delete`/`Backspace` 删除，顶栏实时显示「未保存 / 保存中 / 已保存」状态徽章并对保存、运行、克隆、Cron 与重试施加防重复点击忙态保护。\n- 选中节点后在右侧检查器直接编辑 JSON 参数文本框（支持自由键入不完整草稿并即时提示行内语法错误，合法 JSON 自动清除报错并提交）与数字参数/策略框（允许清空为空串而不强制回弹 `0`）；出边端口与目标节点下拉全本地化显示节点名称并自动排除当前节点本身杜绝自环连线。\n\n### 核心设计机制\n- 键盘 `Space` 平移监听除避让输入框与文本域外，严格排除按钮、链接、开关、下拉、选项卡、复选框、菜单项及 `AgentDrawer` 侧栏，彻底消除交互控件与抽屉内按空格误触发画布拖拽；点击抑制标志使用可清理定时器确保拖拽后首次误点被安全吞掉而不影响正常点击。\n- 连线构建自动去重并跳过对 `trigger.*` 起始节点的非法自动回连；DAG 静态校验阻断环路与悬空边，全内置模板节点与摘要通过统一本地化映射层随 `zh-CN`/`en-US` 无缝切换。\n\n### 确定性验收规则与异常边界\n1. 在 JSON 参数框输入 `{` 保持草稿并展示行内校验错误，补全为合法 JSON 对象后错误消失并提交；数字输入框清空时保持 `\"\"` 不回弹 `0`；在开关按钮或 Agent 抽屉内按 `Space` 绝不触发画布抓手平移。\n2. 出边目标下拉自动排除自身节点且画布支持直接选边与删除，克隆官方模板在 `en-US` 下 100% 呈现英文节点与摘要且无内部错误键残留。",
+      "rule": "基于自研轻量 2D 世界坐标 SVG + Pointer Events 渲染引擎（零 `@xyflow/react` 等重型第三方流程库）提供支持 `Space + 拖拽` 平移与光标居中缩放的节点连线画布、去重防自环边管理与画布直接删边、可实时键入校验的 JSON/数字草稿检查器、交互控件空格防劫持及全双语「编排 / 回放」双态检查体验。\n\n### 业务场景与交互流程\n- 在画布区按住 `Space` 拖拽、中键/空白拖拽、切换 `V`/`H` 模式或 `Ctrl/Cmd+滚轮` 缩放均可平滑导航，底部悬浮 HUD 与 6 色图例全双语显示，无主机时展示清晰引导空状态；点击连线可在画布直接高亮选中并通过悬浮按钮或 `Delete`/`Backspace` 删除，顶栏实时显示「未保存 / 保存中 / 已保存」状态徽章并对保存、运行、克隆、Cron 与重试施加防重复点击忙态保护。\n- 选中节点后在右侧检查器直接编辑 JSON 参数文本框（支持自由键入不完整草稿并即时提示行内语法错误，合法 JSON 自动清除报错并提交）与数字参数/策略框（允许清空为空串而不强制回弹 `0`）；出边端口与目标节点下拉全本地化显示节点名称并自动排除当前节点本身杜绝自环连线。\n\n### 核心设计机制\n- 键盘 `Space` 平移监听除避让输入框与文本域外，严格排除按钮、链接、开关、下拉、选项卡、复选框、菜单项及 `AgentDrawer` 侧栏，彻底消除交互控件与抽屉内按空格误触发画布拖拽；点击抑制标志使用可清理定时器确保拖拽后首次误点被安全吞掉而不影响正常点击。\n- 连线构建自动去重并跳过对 `trigger.*` 起始节点的非法自动回连；DAG 静态校验阻断环路与悬空边，全内置模板节点与摘要通过统一本地化映射层随 `zh-CN`/`en-US` 无缝切换。\n\n### 确定性验收规则与异常边界\n1. 在 JSON 参数框输入 `{` 保持草稿并展示行内校验错误，补全为合法 JSON 对象后错误消失并提交；数字输入框清空时保持 `\"\"` 不回弹 `0`；在开关按钮或 Agent 抽屉内按 `Space` 绝不触发画布抓手平移。\n2. 出边目标下拉自动排除自身节点且画布支持直接选边与删除，克隆官方模板在 `en-US` 下 100% 呈现英文节点与摘要且无内部错误键残留。",
       "deps": [
         "F_SHELL_FRAME",
         "F_WF_HUB_CRON"
       ],
       "plan": "active",
       "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
-      "feat_hash": "08e830707eb38365",
+      "feat_hash": "2799ea81937c07ca",
       "created_at": "2026-11-27T20:53:25.328Z",
-      "updated_at": "2026-11-30T06:19:02.527Z"
+      "updated_at": "2026-11-30T13:43:08.241Z"
     },
     {
       "id": "F_UPDATER_POLICY",
@@ -527,66 +527,66 @@
       "id": "F_UPDATER_VERIFY_GUARD",
       "parent_id": "M_UPDATER",
       "title": "代理镜像下载、SHA-256 + Ed25519 验签与运行中任务退出保护",
-      "rule": "支持代理/镜像断点续传下载、发布构建公钥强约束下的 SHA-256 + Ed25519 双重验签与重启前复检、带主密钥可解密预检与句柄安全回退的完整性快照回滚，以及桌面/无头全一致的活跃任务退出与重启守卫。\n\n### 业务场景与交互流程\n- 用户手动触发下载并验签通过进入暂存就绪态后，点击「重启并更新」或触发窗口/托盘退出时，系统自动统计全部活跃任务（去重计数 SSH 终端、SFTP 传输、运行中工作流、Agent 续跑与挂起的人工确认与凭据录入卡），存在任意活跃任务时弹出退出保护方案（「等待完成」「退出时安装」「强制快照并重启」）。\n- 在设置页执行历史备份快照回滚前须经共享 `<ConfirmDialog>` 确认；若当前存在活跃运维任务，后端运行中任务退出保护守卫同步拒绝立即回滚，回滚成功后自动清理失效待审批项并重新加载定时任务。\n\n### 核心设计机制\n- 正式发布构建通过构建标签严格锁定生产 Ed25519 公钥（开发测试公钥仅限非发布构建），不仅在下载保存时校验 SHA-256 与 Ed25519 签名，在重启交接安装前还对暂存安装包再次执行 `VerifyFile` 完整性复检防本地篡改。\n- 一致性快照完整打包 `settings.json`、SQLite 状态库与 `vault.key` 主密钥文件；回滚前先执行只读 `VerifySnapshotDecryptable` 预检验证快照内 `vault.key` 与数据库密文严格匹配，再执行数据库完整性校验与切换，若中途任一步骤失败则保持线上文件零损坏并将凭据保险箱安全重新绑定至当前活跃数据库连接句柄（杜绝传入空句柄导致崩溃）；`PrepareInstall` 在桌面 Wails 与无头 HTTP 模式下统一返回结构化 `guard_blocked` 错误详情与 `StatusDTO`。\n\n### 确定性验收规则与异常边界\n1. 被篡改哈希、伪造签名或暂存后被本地替换的安装包在下载校验与重启前复检阶段均强制拒载并删除暂存文件；正式发布构建标签下测试密钥不可通过验签。\n2. 使用损坏或密钥不匹配的快照尝试回滚时，前置 `VerifySnapshotDecryptable` 校验立即拒绝且绝不覆盖线上数据库或破坏凭据保险箱活跃句柄；存在活跃任务时立即更新与快照回滚在桌面与无头双端均被一致拦截并返回结构化阻断明细。",
+      "rule": "支持代理/镜像断点续传下载、发布构建公钥强约束下的 SHA-256 + Ed25519 双重验签与重启前复检、带主密钥可解密预检与句柄安全回退的完整性快照回滚，以及桌面/无头全一致的活跃任务退出与重启守卫。\n\n### 业务场景与交互流程\n- 用户手动触发下载并验签通过进入暂存就绪态后，点击「重启并更新」或触发窗口/托盘退出时，系统自动统计全部活跃任务（去重计数 SSH 终端、SFTP 传输、运行中工作流、Agent 续跑与挂起的人工确认与凭据录入卡），存在任意活跃任务时弹出退出保护方案（「等待完成」「退出时安装」「强制快照并重启」）。\n- 在设置页执行历史备份快照回滚前须经共享 `<ConfirmDialog>` 确认；若当前存在活跃运维任务，后端运行中任务退出保护守卫同步拒绝立即回滚，回滚成功后自动清理失效待审批项并重新加载定时任务。\n\n### 核心设计机制\n- 正式发布构建通过构建标签严格锁定生产 `crypto/ed25519` 公钥（开发测试公钥仅限非发布构建），不仅在下载保存时校验 `crypto/sha256` 摘要与 Ed25519 签名，在重启交接安装前还对暂存安装包再次执行 `VerifyFile` 完整性复检防本地篡改。\n- 一致性快照通过 SQLite 在线一致性快照导出机制完整打包 `settings.json`、SQLite 状态库与 `vault.key` 主密钥文件；回滚前先执行只读 `VerifySnapshotDecryptable` 预检验证快照内 `vault.key` 与数据库密文严格匹配，再执行数据库完整性校验与切换，若中途任一步骤失败则保持线上文件零损坏并将凭据保险箱安全重新绑定至当前活跃数据库连接句柄（杜绝传入空句柄导致崩溃）；`PrepareInstall` 在桌面 Wails 与无头 HTTP 模式下统一返回结构化 `guard_blocked` 错误详情与 `StatusDTO`。\n\n### 确定性验收规则与异常边界\n1. 被篡改哈希、伪造签名或暂存后被本地替换的安装包在下载校验与重启前复检阶段均强制拒载并删除暂存文件；正式发布构建标签下测试密钥不可通过验签。\n2. 使用损坏或密钥不匹配的快照尝试回滚时，前置 `VerifySnapshotDecryptable` 校验立即拒绝且绝不覆盖线上数据库或破坏凭据保险箱活跃句柄；存在活跃任务时立即更新与快照回滚在桌面与无头双端均被一致拦截并返回结构化阻断明细。",
       "deps": [
         "F_SHELL_FRAME",
         "F_UPDATER_POLICY"
       ],
       "plan": "active",
       "verify_cmd": "go test ./internal/updater/... ./internal/testfixtures/releaseserver/... ./internal/app/... ./cmd/... && go build -tags production -o bin/routehelm-verify.tmp ./cmd/routehelm && node -e \"require('fs').rmSync('bin/routehelm-verify.tmp',{force:true})\"",
-      "feat_hash": "e14fc2b8360906ea",
+      "feat_hash": "132c4ac19d6c1bb8",
       "created_at": "2026-11-27T20:53:25.329Z",
-      "updated_at": "2026-11-30T06:19:02.528Z"
+      "updated_at": "2026-11-30T13:43:08.249Z"
     },
     {
       "id": "F_WF_MULTIHOST_RESCUE",
       "parent_id": "M_WORKFLOW",
       "title": "并行/串行/先单机试跑多机调度、风险阈值拦截与异常自愈闭环",
-      "rule": "实现支持并行、串行与先单机试跑（试运行 1 台）的多机流程执行引擎，具备严格 `partial`/`aborted` 多机终态语义、故障闭环风险阈值拦截、带服务重启的 `.prev` 回滚、受控单机重试与异常自愈闭环。\n\n### 业务场景与交互流程\n- 运行多机工作流时可按「先单机试跑」「并行」或「串行」模式配合「报错即停 / 继续其余主机」策略编排；流程中心、单机日志与画布回放顶栏清晰展示全套本地化状态徽章（含部分通过 `partial` 琥珀警示态、已中止 `aborted` / 已熔断 `circuit_broken` / 已失败 `failed` / 已回滚 `rolled_back` / 已中断 `interrupted` 危险态）。\n- 对失败或已熔断单机提供就地重试按钮，命中风险阈值拦截即刻终止该机后续全部写动作，远端动作失败则经异常出口路由至 Agent 人工确认断点续跑或自动回滚。\n\n### 核心设计机制\n- 调度器基于所有目标主机真实执行结果精确汇总运行终态（全部成功记 `passed`、部分成功部分失败/熔断记 `partial`、主动中止或前置阻断记 `aborted`、全部失败记 `failed`），并在 `RetryRunHost` 中严格校验运行存在性、目标主机状态并纳入 `activeRuns` 并发追踪与退出运行中任务退出保护守卫。\n- `gate.circuit_breaker` 按故障闭环策略裁决；部署写动作回滚 `.prev` 配置后同步重启对应服务（如 `sing-box`）恢复链路可用；应用重启自动收敛孤立运行记录为 `interrupted`。\n\n### 确定性验收规则与异常边界\n1. 试运行首台失败且 `stop_on_error` 时其余主机执行次数为 `0`；多机部分成功部分失败准确产出 `partial` 终态，取消中止准确产出 `aborted` 终态并在中心/回放/单机日志一致本地化呈现。\n2. 对非失败主机或并发重复触发单机重试被后端校验拦截；红线熔断立即阻断下游写入且 `.prev` 回滚后目标服务正常恢复。",
+      "rule": "实现支持并行、串行与先单机试跑（试运行 1 台）的多机流程执行引擎，具备严格 `partial`/`aborted` 多机终态语义、故障闭环风险阈值拦截、带服务重启的 `.prev` 回滚、受控单机重试与异常自愈闭环。\n\n### 业务场景与交互流程\n- 运行多机工作流时可按「先单机试跑」「并行」或「串行」模式配合「报错即停 / 继续其余主机」策略编排；流程中心、单机日志与画布回放顶栏清晰展示全套本地化状态徽章（含部分通过 `partial` 琥珀警示态、已中止 `aborted` / 已熔断 `circuit_broken` / 已失败 `failed` / 已回滚 `rolled_back` / 已中断 `interrupted` 危险态）。\n- 对失败或已熔断单机提供就地重试按钮，命中风险阈值拦截即刻终止该机后续全部写动作，远端动作失败则经异常出口路由至 Agent 人工确认断点续跑或自动回滚。\n\n### 核心设计机制\n- 调度器基于所有目标主机真实执行结果精确汇总运行终态（全部成功记 `passed`、部分成功部分失败/风险拦截记 `partial`、主动中止或前置阻断记 `aborted`、全部失败记 `failed`），并在 `RetryRunHost` 中严格校验运行存在性、目标主机状态并纳入 `activeRuns` 并发追踪与退出运行中任务退出保护守卫。\n- `gate.circuit_breaker` 按故障闭环策略裁决；部署写动作回滚 `.prev` 配置后同步重启对应服务（如 `sing-box`）恢复链路可用；应用重启自动收敛孤立运行记录为 `interrupted`。\n\n### 确定性验收规则与异常边界\n1. 试运行首台失败且 `stop_on_error` 时其余主机执行次数为 `0`；多机部分成功部分失败准确产出 `partial` 终态，取消中止准确产出 `aborted` 终态并在中心/回放/单机日志一致本地化呈现。\n2. 对非失败主机或并发重复触发单机重试被后端校验拦截；风险阈值拦截立即阻断下游写入且 `.prev` 回滚后目标服务正常恢复。",
       "deps": [
         "F_AGENT_DRAWER_HITL",
         "F_WF_BLOCKS_27"
       ],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "74abf7f403d5bba0",
+      "feat_hash": "1f0bcb9ef14c02b6",
       "created_at": "2026-11-27T20:53:25.329Z",
-      "updated_at": "2026-11-30T06:19:02.529Z"
+      "updated_at": "2026-11-30T13:43:08.251Z"
     },
     {
       "id": "F_VISUAL_AUDIT_PIPELINE",
       "parent_id": "M_SHELL",
       "title": "自动化多屏视觉巡检脚本与回归流水线",
-      "rule": "提供仓库内可复用的自动化多屏视觉与几何巡检流水线，自动拉起隔离态桌面后端并抓取浅/暗双主题全部核心界面截图与结构化健康报告。\n\n### 业务场景与交互流程\n- 研发或视觉评审代理在任意 UI/交互改动后运行单条巡检命令，无需手工点击或准备测试数据，即可在本地一次性产出 12 张 1280×800 浅/暗色核心页面截图（覆盖主机工作台、Agent 能力就地弹窗、模型选择器、`@` 提及补全、会话历史、Workflow 曲线画布、流程中心与外观/Agent 设置页）。\n- 巡检结果同时输出结构化 JSON 几何体检报告，供后续独立视觉评审代理与 Figma v2 基准逐屏比对迭代。\n\n### 核心设计机制\n- 脚本自动创建隔离临时运行主目录（绝不触碰用户工作区 `data/` 或 `~/.routehelm`），内置临时本地 Mock Magpie SSE 服务并灌入多主机、多分支工作流与富 Markdown/工具轨迹会话夹具，执行完毕自动清理全部子进程与临时目录。\n- 内置 6 类硬性 DOM 几何与语义断言：桌面 `100vh` 视口锁栏、底部日志条与 Agent 输入卡视口内完整可见、零横向溢出、零下拉控件碰撞、零 `.mono` 等宽区 CJK 混排以及点击能力按钮原地保留主工作台。\n\n### 确定性验收规则与异常边界\n1. 执行巡检命令全自动完成启动、灌数、12 屏抓图、断言与优雅退出，退出码为 `0` 且不污染工作区或用户真实配置目录。\n2. 任一界面出现横向溢出、控件碰撞、底部栏出视口或等宽区中文混排时，报告明确记录违规界面与坐标明细并以非零退出码阻断验收。",
+      "rule": "提供仓库内可复用的自动化多屏视觉与几何巡检流水线，自动拉起隔离态桌面后端并抓取浅/暗双主题全部核心界面截图与结构化健康报告。\n\n### 业务场景与交互流程\n- 研发或视觉评审代理在任意 UI/交互改动后运行单条巡检命令，无需手工点击或准备测试数据，即可在本地一次性产出 12 张 1280×800 浅/暗色核心页面截图（覆盖主机工作台、Agent 能力就地弹窗、模型选择器、`@` 提及补全、会话历史、Workflow 曲线画布、流程中心与外观/Agent 设置页）。\n- 巡检结果同时输出结构化 JSON 几何体检报告，供后续独立视觉评审代理与 Figma v2 基准逐屏比对迭代。\n\n### 核心设计机制\n- 基于 `Playwright`（`@playwright/test ^1.58.0` / `1.65.1`）驱动无头 Chromium，自动编译并拉起隔离 `-tags production` 临时二进制与临时运行主目录（绝不触碰用户工作区 `data/`、`~/.routehelm` 或运行中正式可执行文件），内置本地 Mock Magpie SSE 服务并灌入多主机、多分支工作流与富 Markdown/工具轨迹会话夹具，执行完毕在 `finally` 中彻底清理子进程、临时二进制与临时目录。\n- 内置 6 类硬性 DOM 几何与语义断言：桌面 `100vh` 视口锁栏、底部日志条与 Agent 输入卡视口内完整可见、零横向溢出、零下拉控件碰撞、零 `.mono` 等宽区 CJK 混排以及点击能力按钮原地保留主工作台。\n\n### 确定性验收规则与异常边界\n1. 执行巡检命令全自动完成启动、灌数、12 屏抓图、断言与优雅退出，退出码为 `0` 且不污染工作区或用户真实配置目录。\n2. 任一界面出现横向溢出、控件碰撞、底部栏出视口或等宽区中文混排时，报告明确记录违规界面与坐标明细并以非零退出码阻断验收。",
       "deps": [
         "F_SHELL_FRAME"
       ],
       "plan": "active",
       "verify_cmd": "go build -tags production -o bin/routehelm-audit.tmp ./cmd/routehelm && node -e \"const {execFileSync}=require('child_process'),fs=require('fs');try{execFileSync(process.execPath,['scripts/visual-audit.mjs','--verify','--bin','bin/routehelm-audit.tmp'],{stdio:'inherit'})}finally{fs.rmSync('bin/routehelm-audit.tmp',{force:true})}\"",
-      "feat_hash": "35924a11a00c613b",
+      "feat_hash": "b736837a02641930",
       "created_at": "2026-11-29T08:55:21.335Z",
-      "updated_at": "2026-11-30T12:43:15.637Z"
+      "updated_at": "2026-11-30T13:43:08.239Z"
     },
     {
       "id": "F_UI_POLISH_V2",
       "parent_id": "M_SHELL",
       "title": "90+ 高保真桌面 UI 精修、全套原味 prompt-kit 原语与 2D 曲线画布升级",
-      "rule": "全面对齐 Figma v2 与 Linear 级桌面工艺质感：统一 34 项 Route A UI 封装原语（涵盖 `<ConfirmDialog>`、`<SecretInput>`、浮动无内分割线 `PromptInput`、`Reasoning`、`Tool`、可组合 `CodeBlock`、`Loader`、`Message`/`MessageActions`/`MessageAction`、`ChatContainer`/`ScrollButton`、`TextShimmer`、`StepsTimeline` 与 `PromptSuggestion`）、全视图双语本地化零枚举裸露、376px 抽屉五态零卡顿对话与单行英文底栏，以及升级为可编辑选边删边的 2D 平移缩放曲线画布。\n\n### 业务场景与交互流程\n- 桌面端任意视图在 `zh-CN`/`en-US` 与浅/暗双主题下保持 100vh 严丝合缝锁栏：外观预设、通用设置 6 组下拉、凭据类型与作用域、连接器鉴权与已学习接口徽章、主机网络模式、命令面板分组及工作流模板/检查器下拉全部展示精准自然语言标签，零原始枚举键与重复词前缀。\n- 376px Agent 抽屉采用圆润浮动胶囊 `PromptInput` 与 Base UI 工具提示，在较长英文文案下底栏控件仍稳居单行，五态回复生命周期、默认折叠 `Reasoning`/`Tool` 原语、离线高亮 `CodeBlock` 复制反馈、已配置分页选模浮层、三键操作栏（复制/撤回重发/从此分叉）与回底悬浮按钮协调克制，`InlineVaultInputCard` 标题独占首行零挤压，宽 7 列 Markdown 表格具备容器内横向滚动与清晰提示，`HitlDiffModal` 底部批准栏始终留在视口内；全应用所有危险删除与回滚统一收口为精致应用内 `<ConfirmDialog>`。\n\n### 核心设计机制\n- 扩展 Route A 薄封装层至 34 项统一 UI 原语（全套原味 MIT `prompt-kit` + Base UI 零 `@radix-ui/*`、零 WASM、零运行时 CDN、0 缺失 `--rh-*` CSS 变量、完整遵守 `prefers-reduced-motion`），75 份受限业务视图 100% 通过 UI 边界静态扫描与 ESLint 零警告。\n- 优化桌面字体栈、滚动容器 `minWidth: 0` 约束与等宽纯 ASCII 隔离，确保所有局部组件遵循 `.spec/tokens.css` 语义变量且通过 12 屏双主题自动化视觉审计。\n\n### 确定性验收规则与异常边界\n1. 在 1280×800 浅/暗双主题与 `zh-CN`/`en-US` 双语下，全部 12 屏自动化视觉巡检与全流程交互验证保持 `0` 违规、`0` 横向溢出、`0` 控件重叠、`0` 缺失 CSS 变量与 `0` 控制台报错。\n2. 376px 英文 Agent 抽屉底栏控件顶边距完全齐平（单行不折行），宽表格与确认卡不撑宽抽屉，全应用确认交互 100% 经 `<ConfirmDialog>` 完成，UI 边界静态检查覆盖全部 34 项原语与 75 份业务文件 100% 通过。",
+      "rule": "全面对齐 Figma v2 与 Linear 级桌面工艺质感：统一 34 项 Route A UI 封装原语（涵盖 `<ConfirmDialog>`、`<SecretInput>`、浮动无内分割线 `PromptInput`、`Reasoning`、`Tool`、可组合 `CodeBlock`、`Loader`、`Message`/`MessageActions`/`MessageAction`、`ChatContainer`/`ScrollButton`、`TextShimmer`、`StepsTimeline` 与 `PromptSuggestion`）、全视图双语本地化零枚举裸露、376px 抽屉五态零卡顿对话与单行英文底栏，以及升级为可编辑选边删边的 2D 平移缩放曲线画布。\n\n### 业务场景与交互流程\n- 桌面端任意视图在 `zh-CN`/`en-US` 与浅/暗双主题下保持 100vh 严丝合缝锁栏：外观预设、通用设置 6 组下拉、凭据类型与作用域、连接器鉴权与已学习接口徽章、主机网络模式、命令面板分组及工作流模板/检查器下拉全部展示精准自然语言标签，零原始枚举键与重复词前缀。\n- 376px Agent 抽屉采用圆润浮动胶囊 `PromptInput` 与 Base UI 工具提示，在较长英文文案下底栏控件仍稳居单行，五态回复生命周期、默认折叠 `Reasoning`/`Tool` 原语、离线高亮 `CodeBlock` 复制反馈、已配置分页选模浮层、三键操作栏（复制/撤回重发/从此分叉）与回底悬浮按钮协调克制，`InlineVaultInputCard` 标题独占首行零挤压，宽 7 列 Markdown 表格具备容器内横向滚动与清晰提示，`HitlDiffModal` 底部批准栏始终留在视口内；全应用所有危险删除与回滚统一收口为精致应用内 `<ConfirmDialog>`。\n\n### 核心设计机制\n- 扩展 Route A 薄封装层至 34 项统一 UI 原语（`@base-ui/react ^1.9.0` + 全套 MIT `prompt-kit` + `Tailwind CSS v4.3` + `lucide-react` + `class-variance-authority`，零 `@radix-ui/*`、零 WASM、零运行时 CDN、60 项 `--rh-*` 语义令牌零缺失、遵守 `prefers-reduced-motion`），75 份受限业务视图 100% 通过 `ESLint 9` 零警告、UI 边界静态门禁与 `Vitest 5.1`（23 套件 / 152 单测）。\n- 优化桌面字体栈、滚动容器 `minWidth: 0` 约束与等宽纯 ASCII 隔离，确保所有局部组件遵循 `.spec/tokens.css` 60 项语义变量且通过 Playwright 12 屏双主题自动化视觉审计。\n\n### 确定性验收规则与异常边界\n1. 在 1280×800 浅/暗双主题与 `zh-CN`/`en-US` 双语下，全部 12 屏自动化视觉巡检与全流程交互验证保持 `0` 违规、`0` 横向溢出、`0` 控件重叠、`0` 缺失 CSS 变量与 `0` 控制台报错。\n2. 376px 英文 Agent 抽屉底栏控件顶边距完全齐平（单行不折行），宽表格与确认卡不撑宽抽屉，全应用确认交互 100% 经 `<ConfirmDialog>` 完成，UI 边界静态检查覆盖全部 34 项原语与 75 份业务文件 100% 通过。",
       "deps": [
         "F_SHELL_FRAME",
         "F_WF_CANVAS_INSPECTOR"
       ],
       "plan": "active",
       "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
-      "feat_hash": "df1aa4ab116f65d8",
+      "feat_hash": "a7aeea597255a0fa",
       "created_at": "2026-11-29T08:55:39.355Z",
-      "updated_at": "2026-11-30T12:35:39.782Z"
+      "updated_at": "2026-11-30T13:43:08.242Z"
     },
     {
       "id": "F_AGENT_UX_REFINEMENT",
       "parent_id": "M_AGENT",
       "title": "Agent 原味 prompt-kit 全套原语、五态零卡顿交互、高鲁棒 Markdown 与撤回重发",
-      "rule": "基于全套原味自由开源 `prompt-kit` Route A 原语（34 项统一 UI 封装）交付现代商业级桌面 AI 对话体验：清晰五态生命周期、始终默认折叠实时单行工具行、三键操作栏（复制/撤回重发/从此分叉）、零卡顿 IME/rAF 隔离、已配置点击分页选模浮层，以及支持嵌套围栏自动修复、安全折叠卡、GFM 任务清单与纯 JS 离线多语言高亮的高鲁棒 Markdown 渲染。\n\n### 业务场景与交互流程\n- 输入区采用克制高级的 `rounded-[22px]` 浮动胶囊式 `PromptInput`（柔和双主题聚焦阴影，无刺眼双蓝描边、无内部硬水平分割线、无空白占位顶栏）：仅在存在聚焦主机胶囊或已挂载 `@` 上下文时才渲染紧凑顶栏芯片；将 `+` 上下文入口收进底栏左侧圆形图标按钮并配 Base UI `Tooltip`（展开上下文浮层时自动抑制悬浮提示避免遮挡），右侧配圆形发送/中止按钮，全底栏在 376px 英文抽屉下保持单行齐平（`Perms 9/11`）。中英文高速连打与中文 IME 组合零父级重绘且不误弹 `@` 补全，发送失败自动恢复草稿。\n- 选模浮层（`ModelPickerPopover`）仅在打开时按需挂载，**仅展示已配置且已启用的模型渠道**（本地 Magpie 与已启用提供商，绝不倾倒未配置 models.dev 目录）；每组首屏仅渲染前 10 个模型（置顶当前选中模型），点击底部「加载更多（剩余 N 个）」每次显式追加 15 项（绝不随滚动自动加载）。\n- 助手回复完整呈现五态反馈（`waiting`→`thinking`→`tool-calling`→`streaming`→`completed`）：`ThinkingBar` 基于 `prompt-kit` `Reasoning` 原语、`ToolTraceCollapsible` 基于 `prompt-kit` `Tool`+`StepsTimeline` 原语，两者均始终默认折叠且惰性挂载内容区（执行期单行展示实时工具名，点击展开垂直时间线）。已完成回复下方 `MessageActionBar` 基于 `MessageActions`/`MessageAction` 精简呈现 **3 项高频动作**：**复制**（带勾选反馈）、**撤回重发**（用户消息气泡悬停亦支持，回填提示词与 `@` 上下文并原子清空当轮及后续历史）、**从此分叉**。\n- Markdown 消息体高保真渲染丰富内容：支持主题化 `<details>`/`<summary>` 可折叠手风琴卡片（内部 Markdown 与纯文本均正常排版）、无冗余圆点的 GFM 任务清单（`[x]`/`[ ]` 配主题复选框）、三级嵌套列表（圆点→空心圆→方块）、删除线（`<del>`）、带横向滚动提示的 376px 宽表格，以及通过 `CodeBlock`/`CodeBlockGroup`/`CodeBlockCode` 渲染的纯 JS 离线 Shiki 代码高亮（覆盖运维脚本、配置、`markdown`/`md`、`js`/`ts` 等）；即便模型误用三反引号包裹含内层代码块的 `markdown` 示例，前端亦在流式与静默态自动修复为完整单块不撕裂。\n\n### 核心设计机制\n- **高鲁棒安全 Markdown 与系统提示词协同**：前端内置 O(N) 单遍零回溯嵌套 Markdown 围栏规范化器（`normalizeNestedMarkdownFences`），追踪外层 `markdown`/`md` 与内层带语言围栏深度（区分非 Markdown 内层 heredoc，不破坏合法四反引号块），仅对存在嵌套的 `markdown`/`md` 外层自动提升反引号数量；同时后端 Agent 系统提示词内置 Markdown 排版规范，引导模型直接输出渲染态 Markdown 并在展示嵌套源码时优先使用四反引号外围栏。\n- **零 XSS 净化与等宽安全护栏**：采用 `[raw, sanitize]` 严格顺序管线（净化在原始 HTML 解析之后运行），依据严格白名单放行 `<details>`/`<summary>`/`open`/`<del>` 与只读禁用态任务复选框，彻底剥离 `<script>`/`<iframe>`/`<svg>`/`<math>`/`<style>`/`<object>`/`<form>`/非复选框 `<input>`/`on*` 事件属性与 `javascript:`/`data:`/`vbscript:`/`file:` 链接；显式透传 `<pre>` 避免 `CodeBlock` 出现双层 `<pre>` 嵌套，并对含中文的代码块、原生 `<kbd>` 与 `<pre>` 强制回退无衬线字体维持零 `.mono` CJK 违规；离线 Shiki 扩展 `markdown`/`javascript`/`typescript` 仍保持零 WASM、零 Oniguruma 与零运行时 CDN。\n- **全套原味 `prompt-kit` 封装与零卡顿架构**：全部 34 项 Route A UI 原语基于 Base UI（零 `@radix-ui/*`、0 缺失 CSS 变量、遵守 `prefers-reduced-motion`）；`AgentComposer` 内部隔离 `localDraft`、rAF 合批、`React.memo` 冻结已完成轮次并配 `sendEpoch` 撤回竞态守卫，滚轮上滑立即让出贴底控制权并显示回底按钮。\n\n### 确定性验收规则与异常边界\n1. 在 376px 浅/暗双主题抽屉下，完整 GFM 展示（H1–H3、删除线、无多余圆点任务清单、三级嵌套列表、横滑表格、`bash`/`json`/`markdown`/`js`/`ts` 无双层 `<pre>` 离线高亮代码块、可点击展开的 `<details>`/`<summary>` 折叠卡）与模型误发嵌套三反引号 `markdown` 示例均渲染完好零撕裂；注入 `<script>`/`<img onerror>`/`<iframe>`/`<svg onload>`/`<form>`/`<details ontoggle>`/`javascript:` 与中文 `<kbd>`/`<pre>` 时触发 XSS 为 `0`、危险标签/属性残留为 `0` 且 `.mono`/`code`/`pre`/`kbd` 中文计数严格为 `0`。\n2. `PromptInput` 无内部分割线且空上下文无冗余顶栏；选模浮层 `<50ms` 响应、仅展示已配置渠道且首屏 10 项/+15 点击加载；多轮对话「撤回重发」原子清除当轮及后续历史并回填聚焦提问与 `@` 上下文，「从此分叉」无损保留原会话；五态流转与默认折叠 `Reasoning`/`Tool` 原语全部通过。",
+      "rule": "基于全套原味自由开源 `prompt-kit` Route A 原语（34 项统一 UI 封装）交付现代商业级桌面 AI 对话体验：清晰五态生命周期、始终默认折叠实时单行工具行、三键操作栏（复制/撤回重发/从此分叉）、零卡顿 IME/rAF 隔离、已配置点击分页选模浮层，以及支持嵌套围栏自动修复、安全折叠卡、GFM 任务清单与纯 JS 离线多语言高亮的高鲁棒 Markdown 渲染。\n\n### 业务场景与交互流程\n- 输入区采用克制高级的 `rounded-[22px]` 浮动胶囊式 `PromptInput`（柔和双主题聚焦阴影，无刺眼双蓝描边、无内部硬水平分割线、无空白占位顶栏）：仅在存在聚焦主机胶囊或已挂载 `@` 上下文时才渲染紧凑顶栏芯片；将 `+` 上下文入口收进底栏左侧圆形图标按钮并配 Base UI `Tooltip`（展开上下文浮层时自动抑制悬浮提示避免遮挡），右侧配圆形发送/中止按钮，全底栏在 376px 英文抽屉下保持单行齐平（`Perms 9/11`）。中英文高速连打与中文 IME 组合零父级重绘且不误弹 `@` 补全，发送失败自动恢复草稿。\n- 选模浮层（`ModelPickerPopover`）仅在打开时按需挂载，**仅展示已配置且已启用的模型渠道**（本地 Magpie 与已启用提供商，绝不倾倒未配置 models.dev 目录）；每组首屏仅渲染前 10 个模型（置顶当前选中模型），点击底部「加载更多（剩余 N 个）」每次显式追加 15 项（绝不随滚动自动加载）。\n- 助手回复完整呈现五态反馈（`waiting`→`thinking`→`tool-calling`→`streaming`→`completed`）：`ThinkingBar` 基于 `prompt-kit` `Reasoning` 原语、`ToolTraceCollapsible` 基于 `prompt-kit` `Tool`+`StepsTimeline` 原语，两者均始终默认折叠且惰性挂载内容区（执行期单行展示实时工具名，点击展开垂直时间线）。已完成回复下方 `MessageActionBar` 基于 `MessageActions`/`MessageAction` 精简呈现 **3 项高频动作**：**复制**（带勾选反馈）、**撤回重发**（用户消息气泡悬停亦支持，回填提示词与 `@` 上下文并原子清空当轮及后续历史）、**从此分叉**。\n- Markdown 消息体高保真渲染丰富内容：支持主题化 `<details>`/`<summary>` 可折叠手风琴卡片（内部 Markdown 与纯文本均正常排版）、无冗余圆点的 GFM 任务清单（`[x]`/`[ ]` 配主题复选框）、三级嵌套列表（圆点→空心圆→方块）、删除线（`<del>`）、带横向滚动提示的 376px 宽表格，以及通过 `CodeBlock`/`CodeBlockGroup`/`CodeBlockCode` 渲染的纯 JS 离线 Shiki 代码高亮（覆盖运维脚本、配置、`markdown`/`md`、`js`/`ts` 等）；即便模型误用三反引号包裹含内层代码块的 `markdown` 示例，前端亦在流式与静默态自动修复为完整单块不撕裂。\n\n### 核心设计机制\n- **高鲁棒安全 Markdown 与系统提示词协同**：前端内置 O(N) 单遍零回溯嵌套 Markdown 围栏规范化器（`normalizeNestedMarkdownFences`），追踪外层 `markdown`/`md` 与内层带语言围栏深度（区分非 Markdown 内层 heredoc，不破坏合法四反引号块），仅对存在嵌套的 `markdown`/`md` 外层自动提升反引号数量；同时后端 Agent 系统提示词内置 Markdown 排版规范，引导模型直接输出渲染态 Markdown 并在展示嵌套源码时优先使用四反引号外围栏。\n- **零 XSS 净化与等宽安全护栏**：采用 `[raw, sanitize]` 严格顺序管线（净化在原始 HTML 解析之后运行），依据严格白名单放行 `<details>`/`<summary>`/`open`/`<del>` 与只读禁用态任务复选框，彻底剥离 `<script>`/`<iframe>`/`<svg>`/`<math>`/`<style>`/`<object>`/`<form>`/非复选框 `<input>`/`on*` 事件属性与 `javascript:`/`data:`/`vbscript:`/`file:` 链接；显式透传 `<pre>` 避免 `CodeBlock` 出现双层 `<pre>` 嵌套，并对含中文的代码块、原生 `<kbd>` 与 `<pre>` 强制回退无衬线字体维持零 `.mono` CJK 违规；采用 `streamdown ^2.8.1` + `use-stick-to-bottom ^1.1.6` + 模块化纯 JS 离线 `@shikijs/{core,engine-javascript,langs,themes} ^4.6.0`（内嵌 `github-dark-default` 主题与 14 门离线语言：`bash/shellscript`/`json`/`yaml`/`toml`/`ini`/`nginx`/`go`/`python`/`sql`/`docker`/`diff`/`markdown`/`javascript`/`typescript`，零 WASM、零 Oniguruma 与零运行时 CDN）。\n- **全套原味 `prompt-kit` 封装与零卡顿架构**：全部 34 项 Route A UI 原语基于 `@base-ui/react ^1.9.0` 与 10 项完整 MIT `prompt-kit` AI 原语（零 `@radix-ui/*`、0 缺失 `--rh-*` CSS 变量、遵守 `prefers-reduced-motion`）；`AgentComposer` 内部隔离 `localDraft`、rAF 合批、`React.memo` 冻结已完成轮次并配 `sendEpoch` 撤回竞态守卫，滚轮上滑立即让出贴底控制权并显示回底按钮。\n\n### 确定性验收规则与异常边界\n1. 在 376px 浅/暗双主题抽屉下，完整 GFM 展示（H1–H3、删除线、无多余圆点任务清单、三级嵌套列表、横滑表格、`bash`/`json`/`markdown`/`js`/`ts` 无双层 `<pre>` 离线高亮代码块、可点击展开的 `<details>`/`<summary>` 折叠卡）与模型误发嵌套三反引号 `markdown` 示例均渲染完好零撕裂；注入 `<script>`/`<img onerror>`/`<iframe>`/`<svg onload>`/`<form>`/`<details ontoggle>`/`javascript:` 与中文 `<kbd>`/`<pre>` 时触发 XSS 为 `0`、危险标签/属性残留为 `0` 且 `.mono`/`code`/`pre`/`kbd` 中文计数严格为 `0`。\n2. `PromptInput` 无内部分割线且空上下文无冗余顶栏；选模浮层 `<50ms` 响应、仅展示已配置渠道且首屏 10 项/+15 点击加载；多轮对话「撤回重发」原子清除当轮及后续历史并回填聚焦提问与 `@` 上下文，「从此分叉」无损保留原会话；五态流转与默认折叠 `Reasoning`/`Tool` 原语全部通过。",
       "deps": [
         "F_AGENT_CAPABILITIES",
         "F_AGENT_DRAWER_HITL",
@@ -595,15 +595,15 @@
       ],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "45dc946f2985ce00",
+      "feat_hash": "be1631dd6013def9",
       "created_at": "2026-11-29T08:55:39.658Z",
-      "updated_at": "2026-11-30T13:10:18.882Z"
+      "updated_at": "2026-11-30T13:43:08.236Z"
     },
     {
       "id": "F_AGENT_API_CONNECTORS",
       "parent_id": "M_AGENT",
       "title": "Agent 原生通用外部服务连接器（一次学习永久复用）、临时凭据中转与技能固化",
-      "rule": "提供默认关闭且仅限手动开启的「一次学习、永久复用」Agent 外部服务连接器能力，整合持久化接口清单与绑定技能、24 小时磁盘文档缓存与防重复拉取门控、兼容桌面 TUN Fake-IP 与系统代理的零信任 IPv4/IPv6 SSRF 防护、会话/连接器双维隔离加密内存临时句柄，以及设置页已学习接口清单与技能透明管理。\n\n### 业务场景与交互流程\n- 用户手动开启 `apiConnectors` 后，首次对接新云商或第三方开放 API 时，Agent 经 `doc_fetch` 读取文档（支持 Swagger UI `?url=` 自动解析及 24 小时持久化磁盘缓存，跨重启零重复外网请求），经 `connector_register` 一次性持久化 `allowedHosts`、`docUrl`、最多 64 条已学习 `endpoints` 与自动关联的用户技能 `playbookSkill`（并弹出内联安全卡采集密钥写入 `vault://connector/<id>`）。\n- 后续在任意新会话操作该连接器时，系统提示词自动注入已注册连接器的接口目录与关联技能指针，Agent 无需重复 `doc_fetch` 即可直接调用 `connector_http_call`（只读 GET 自动放行，变更写请求强制人工确认预览，失败即时转为只读 `failed` 终态）；若发现新接口可由无确认开销的 `connector_update_endpoints` 增量补充元数据，或经 `connector_save_skill` 自动绑定 `playbookSkill`；若重复请求已注册文档，`doc_fetch` 返回磁盘缓存与 `alreadyRegistered` 引导提示（支持 `forceRefresh` 显式刷新）。\n- 外部接口响应体与认证响应头（如 `Set-Cookie`/`X-Auth-Token`）中的敏感凭据自动拦截为 10 分钟加密内存句柄 `vault://ephemeral/<uuid>`，支持 URL 路径/请求头/载荷占位引用或由 `vps_create_host` 转正为永久主机凭据；在「设置 · 外部服务连接器」可编辑可选 `docUrl`、查看已绑定技能徽章与可折叠有界滚动的已学习接口清单（编辑基础字段完整保留已绑定技能与已学习接口），并经 `<ConfirmDialog>` 安全删除。\n\n### 核心设计机制\n- **一次学习永久复用与防提示词注入**：持久化磁盘文档缓存位于用户数据目录 `connectors/_doc_cache/`（24h TTL、5MB 单文档上限、32 文件 LRU 命中刷新 mtime、互斥锁保护原子写入+重命名防 Windows 并发冲突、落盘元数据对 URL 脱敏）；`connector_update_endpoints` 仅允许修改 `docUrl`/`playbookSkill`/`endpoints` 元数据，严禁改动安全边界字段（`baseUrl`/`allowedHosts`/`secretRef`/`authType`/`defaultHeaders`/`secretPaths`/`enabled`）。注入系统提示词时对全部连接器元数据与接口提示剥离换行/控制字符、套用非受信任架构元数据安全框防提示词注入，并强制单连接器最多 32 条、全局累计 64 条内联接口预算与严格禁止重复 `doc_fetch` 指令。\n- **兼容桌面 TUN Fake-IP 与系统代理的零信任 SSRF 边界**：仅对严格校验通过的多标签公网域名放行系统 DNS 返回的桌面 TUN Fake-IP v4（`198.18.0.0/15`）并跳过配对双栈 `fc00::/18`，混杂任何硬拦截私网/回环/元数据/独立 `fc00::/7` 立即整组拒绝；安全兼容 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY`（含 `*.domain`）与 Windows 系统代理（`socks://` 规范为 `socks5://`），对本机回环（Magpie/Ollama）始终强制直连；重定向逐跳校验并跨主机/降级剥离敏感头；临时内存凭据按 `{SessionID, ConnectorID}` 隔离（128 槽 LRU 与字节清零），严禁跨连接器或注入 `vault://ssh/...`，`read_skill` 限 64 KiB，人机验证原样透传。\n\n### 确定性验收规则与异常边界\n1. 首次对接模拟云商 API 完成 `doc_fetch`→`connector_register`（持久化 `docUrl`+`endpoints`+自动绑定 `SKILL.md`）后，开启全新会话系统提示词自动注入接口列表与防重复抓取约束（`doc_fetch` 调用数为 `0`），跨重启重复抓取命中 24h 磁盘缓存并返回 `alreadyRegistered` 提示；`connector_update_endpoints` 仅改元数据绝不越权修改域名/密钥，设置页编辑连接器完整保留 `playbookSkill` 与已学习接口，明文泄露数为 `0`。\n2. 在桌面 TUN Fake-IP 或系统代理环境下公网调用正常且本地 Magpie/Ollama 绕过代理；任何字面 Fake-IP、混合 DNS、独立 `fc00::/7`、含 `%` IPv6 区域标识、变形 IP、本地后缀/单标签主机、伪造数字顶级域、含明文密钥的 `docUrl`、多行提示词注入载荷、跨主机/降级跳转透传认证头或跨会话/跨连接器复用临时句柄均在 Go 侧硬拒绝。",
+      "rule": "提供默认关闭且仅限手动开启的「一次学习、永久复用」Agent 外部服务连接器能力，整合持久化接口清单与绑定技能、24 小时磁盘文档缓存与防重复拉取门控、兼容桌面 TUN Fake-IP 与系统代理的零信任 IPv4/IPv6 SSRF 防护、会话/连接器双维隔离加密内存临时句柄，以及设置页已学习接口清单与技能透明管理。\n\n### 业务场景与交互流程\n- 用户手动开启 `apiConnectors` 后，首次对接新云商或第三方开放 API 时，Agent 经 `doc_fetch` 读取文档（支持 Swagger UI `?url=` 自动解析及 24 小时持久化磁盘缓存，跨重启零重复外网请求），经 `connector_register` 一次性持久化 `allowedHosts`、`docUrl`、最多 64 条已学习 `endpoints` 与自动关联的用户技能 `playbookSkill`（并弹出内联安全卡采集密钥写入 `vault://connector/<id>`）。\n- 后续在任意新会话操作该连接器时，系统提示词自动注入已注册连接器的接口目录与关联技能指针，Agent 无需重复 `doc_fetch` 即可直接调用 `connector_http_call`（只读 GET 自动放行，变更写请求强制人工确认预览，失败即时转为只读 `failed` 终态）；若发现新接口可由无确认开销的 `connector_update_endpoints` 增量补充元数据，或经 `connector_save_skill` 自动绑定 `playbookSkill`；若重复请求已注册文档，`doc_fetch` 返回磁盘缓存与 `alreadyRegistered` 引导提示（支持 `forceRefresh` 显式刷新）。\n- 外部接口响应体与认证响应头（如 `Set-Cookie`/`X-Auth-Token`）中的敏感凭据自动拦截为 10 分钟加密内存句柄 `vault://ephemeral/<uuid>`，支持 URL 路径/请求头/载荷占位引用或由 `vps_create_host` 转正为永久主机凭据；在「设置 · 外部服务连接器」可编辑可选 `docUrl`、查看已绑定技能徽章与可折叠有界滚动的已学习接口清单（编辑基础字段完整保留已绑定技能与已学习接口），并经 `<ConfirmDialog>` 安全删除。\n\n### 核心设计机制\n- **一次学习永久复用与防提示词注入**：持久化磁盘文档缓存位于用户数据目录 `connectors/_doc_cache/`（24h TTL、5MB 单文档上限、32 文件 LRU 命中刷新 mtime、互斥锁保护原子写入+重命名防 Windows 并发冲突、持久化元数据对 URL 脱敏）；`connector_update_endpoints` 仅允许修改 `docUrl`/`playbookSkill`/`endpoints` 元数据，严禁改动安全边界字段（`baseUrl`/`allowedHosts`/`secretRef`/`authType`/`defaultHeaders`/`secretPaths`/`enabled`）。注入系统提示词时对全部连接器元数据与接口提示剥离换行/控制字符、套用非受信任架构元数据安全框防提示词注入，并强制单连接器最多 32 条、全局累计 64 条内联接口预算与严格禁止重复 `doc_fetch` 指令。\n- **兼容桌面 TUN Fake-IP 与系统代理的零信任 SSRF 边界**：仅对严格校验通过的多标签公网域名放行系统 DNS 返回的桌面 TUN Fake-IP v4（`198.18.0.0/15`）并跳过配对双栈 `fc00::/18`，混杂任何硬拦截私网/回环/元数据/独立 `fc00::/7` 立即整组拒绝；安全兼容 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY`（含 `*.domain`）与经 `golang.org/x/sys` 读取的 Windows 注册表系统代理（`socks://` 规范为 `socks5://`），对本机回环（Magpie/Ollama）始终强制直连；重定向逐跳校验并跨主机/降级剥离敏感头；临时内存凭据按 `{SessionID, ConnectorID}` 隔离（128 槽 LRU 与字节清零），严禁跨连接器或注入 `vault://ssh/...`，`read_skill` 限 64 KiB，人机验证原样透传。\n\n### 确定性验收规则与异常边界\n1. 首次对接模拟云商 API 完成 `doc_fetch`→`connector_register`（持久化 `docUrl`+`endpoints`+自动绑定 `SKILL.md`）后，开启全新会话系统提示词自动注入接口列表与防重复抓取约束（`doc_fetch` 调用数为 `0`），跨重启重复抓取命中 24h 磁盘缓存并返回 `alreadyRegistered` 提示；`connector_update_endpoints` 仅改元数据绝不越权修改域名/密钥，设置页编辑连接器完整保留 `playbookSkill` 与已学习接口，明文泄露数为 `0`。\n2. 在桌面 TUN Fake-IP 或系统代理环境下公网调用正常且本地 Magpie/Ollama 绕过代理；任何字面 Fake-IP、混合 DNS、独立 `fc00::/7`、含 `%` IPv6 区域标识、变形 IP、本地后缀/单标签主机、伪造数字顶级域、含明文密钥的 `docUrl`、多行提示词注入载荷、跨主机/降级跳转透传认证头或跨会话/跨连接器复用临时句柄均在 Go 侧硬拒绝。",
       "deps": [
         "F_AGENT_CAPABILITIES",
         "F_AGENT_DRAWER_HITL",
@@ -612,9 +612,9 @@
       ],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "2542403d11954c75",
+      "feat_hash": "33a410330e24a46e",
       "created_at": "2026-11-29T17:20:24.701Z",
-      "updated_at": "2026-11-30T11:42:50.610Z"
+      "updated_at": "2026-11-30T13:43:08.238Z"
     }
   ],
   "flows": [
@@ -1009,7 +1009,7 @@
       "scene": "多机流程编排与安全拦截恢复闭环",
       "from_state": "多机执行中",
       "to_state": "待人工介入修复",
-      "trigger_event": "远端动作失败经异常出口路由至 AI3 修复审批或人工停靠门",
+      "trigger_event": "远端动作失败经异常出口路由至 AI 诊断修复审批或人工停靠门",
       "features": [
         "F_AGENT_DRAWER_HITL",
         "F_WF_BLOCKS_27",
@@ -1017,7 +1017,7 @@
       ],
       "is_terminal": false,
       "created_at": "2026-11-28T01:45:14.257Z",
-      "updated_at": "2026-11-30T06:19:02.535Z"
+      "updated_at": "2026-11-30T13:43:08.254Z"
     },
     {
       "id": "FL_WF_7",
@@ -1345,25 +1345,25 @@
   "questions": [
     {
       "id": "Q1",
-      "ask": "桌面端外壳与后端运行时选型：方案 A Go 1.27.4 + Wails v3 (v3.1.0) + SQLite（推荐）",
+      "ask": "桌面端外壳与后端运行时选型：方案 A Go 1.27.4 + Wails v3.1.0 + modernc.org/sqlite v1.62.0（Pure-Go 零 CGO，WAL/FTS5）+ 无头随机 Bearer HTTP 桥接（推荐）",
       "blocks": [
         "*"
       ],
       "status": "resolved",
-      "answer": "用户已于 R2 拍板确认采用方案 A：Go 1.27.4 + Wails v3 (v3.1.0) + SQLite",
+      "answer": "已落定采用 Go 1.27.4 + Wails v3.1.0 + modernc.org/sqlite v1.62.0（Pure-Go 零 CGO，WAL/FTS5）+ golang.org/x/{crypto,sys} + pkg/sftp + coder/websocket 及无头随机 Bearer HTTP 桥接",
       "created_at": "2026-11-27T20:53:25.332Z",
-      "resolved_at": "2026-11-27T20:53:25.333Z"
+      "resolved_at": "2026-11-30T13:43:08.256Z"
     },
     {
       "id": "Q2",
-      "ask": "前端 UI 底座与产品边界：方案 1 Coss UI (@base-ui/react + Tailwind v4)，27 项积木（5 项子变体合并），非破坏兼容 data/（推荐）",
+      "ask": "前端 UI 底座与产品边界：方案 1 @base-ui/react 1.9 + Tailwind CSS v4.3 + Route A 34 项统一封装（含全套 MIT prompt-kit，零 @radix-ui/*），27 项流程步骤，非破坏兼容 data/（推荐）",
       "blocks": [
         "*"
       ],
       "status": "resolved",
-      "answer": "用户已于 R2 拍板确认采用 Coss UI + 27 项积木（5 项子变体）+ 非破坏性兼容 data/",
+      "answer": "已落定采用 @base-ui/react 1.9 + Tailwind CSS v4.3 + Route A 34 项统一封装层（含全套 MIT prompt-kit，零 @radix-ui/*）+ 27 项流程步骤 + 非破坏性兼容 data/",
       "created_at": "2026-11-27T20:53:25.333Z",
-      "resolved_at": "2026-11-27T20:53:25.333Z"
+      "resolved_at": "2026-11-30T13:43:08.256Z"
     },
     {
       "id": "Q3",
@@ -1397,6 +1397,54 @@
       "answer": "用户已确认全量推进 Wave 6：修复 5 项 UI 视觉短板 + 8 项 Agent 交互问题（含能力就地弹窗）+ 单独拉起专用 UI/UX 视觉巡检与打磨 Agent 自动迭代，并将视觉巡检脚本固化到仓库复用于后续迭代",
       "created_at": "2026-11-29T08:55:38.741Z",
       "resolved_at": "2026-11-29T08:55:39.022Z"
+    },
+    {
+      "id": "Q5",
+      "ask": "AI 对话渲染与交互技术栈：streamdown 2.8（[raw, sanitize] + O(N) 嵌套围栏修复）+ 纯 JS 离线 @shikijs/* 4.6（14 门语言，零 WASM/Oniguruma/CDN）+ use-stick-to-bottom 1.1 + 全套 MIT prompt-kit（零 @radix-ui/*）+ 原子 SQLite FTS5 撤回重发（推荐）",
+      "blocks": [
+        "M_AGENT",
+        "S_AGENT_DRAWER"
+      ],
+      "status": "resolved",
+      "answer": "已于 Wave 10–14 全量落地：streamdown ^2.8.1 + 纯 JS 离线 @shikijs/* ^4.6.0（14 门语言，零 WASM/CDN）+ use-stick-to-bottom ^1.1.6 + 全套 MIT prompt-kit（10 项 AI 原语）+ 原子 SQLite FTS5 RewindSession 截断撤回",
+      "created_at": "2026-11-30T13:43:08.255Z",
+      "resolved_at": "2026-11-30T13:43:08.256Z"
+    },
+    {
+      "id": "Q6",
+      "ask": "本地模型发现与外部服务连接器网络底座：五层端口无关 Magpie 发现（Win32 GetExtendedTcpTable / Unix /proc+lsof）+ 一次学习永久复用连接器（24h 磁盘缓存 + 兼容桌面 TUN Fake-IP 198.18.0.0/15 与系统代理的零信任 SSRF + 128 槽 LRU 加密临时凭据）（推荐）",
+      "blocks": [
+        "M_AGENT",
+        "M_VAULT"
+      ],
+      "status": "resolved",
+      "answer": "已于 Wave 10–12 全量落地：golang.org/x/sys 原生 Win32 套接字五层端口无关 Magpie 发现、TUN Fake-IP (198.18.0.0/15 + fc00::/18) 与 Windows 注册表代理感知 SSRF 引擎，以及一次学习永久复用连接器与 24h 磁盘文档缓存",
+      "created_at": "2026-11-30T13:43:08.255Z",
+      "resolved_at": "2026-11-30T13:43:08.256Z"
+    },
+    {
+      "id": "Q7",
+      "ask": "轻量零膨胀自研引擎与双模传输策略：自研 2D 世界坐标 SVG+Pointer 画布（零 @xyflow/react）、自研纯 Go 5 字段本地时区 Cron 调度（零第三方 cron 库）、手写前后端 100% 对齐配置校验器（零 zod）及 @xterm/xterm 6.0 按需连接 + coder/websocket 无头桥接（推荐）",
+      "blocks": [
+        "M_SETTINGS",
+        "M_WORKBENCH",
+        "M_WORKFLOW"
+      ],
+      "status": "resolved",
+      "answer": "已全量落地零膨胀自研引擎：轻量 2D SVG/Pointer 画布（零 @xyflow/react）、纯 Go 5 字段本地时区 Cron（零外部 cron 库）、零 zod 前后端对齐配置校验器，以及 @xterm/xterm ^6.0.0 按需连接与 coder/websocket 无头终端通道",
+      "created_at": "2026-11-30T13:43:08.256Z",
+      "resolved_at": "2026-11-30T13:43:08.257Z"
+    },
+    {
+      "id": "Q8",
+      "ask": "质量保障与自动化视觉巡检工具链：Vitest 5.1 + jsdom 31 + Testing Library、ESLint 9 扁平配置 + Route A 边界静态门禁、go test -race + 进程内纯 Go 协议夹具、Playwright 无头 Chromium 12 屏隔离临时二进制巡检 + spec ui-check（推荐）",
+      "blocks": [
+        "M_SHELL"
+      ],
+      "status": "resolved",
+      "answer": "已固化全自动验收闭环：Vitest 5.1（23 套件/152 单测）、ESLint 9（no-restricted-imports 边界门禁）、go test -race（纯 Go 进程内夹具）、Playwright 隔离临时二进制 12 屏巡检与 spec ui-check",
+      "created_at": "2026-11-30T13:43:08.256Z",
+      "resolved_at": "2026-11-30T13:43:08.257Z"
     }
   ]
 }
