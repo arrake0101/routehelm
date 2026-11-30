@@ -11,7 +11,7 @@
   <div class="rh-app">
     <header class="rh-titlebar">
       <div class="rh-titlebar-left">
-        <span class="rh-titlebar-crumb">流程画布 · + 添加积木抽屉与多机运行回放 (#108)</span>
+        <span class="rh-titlebar-crumb">流程画布 · + 添加步骤抽屉与多机运行回放 (#108)</span>
       </div>
       <div class="rh-titlebar-drag" aria-hidden="true"></div>
       <div class="rh-titlebar-actions">
@@ -54,10 +54,10 @@
           <aside class="rh-palette-drawer" aria-label="步骤库抽屉">
             <div style="padding: 10px; border-bottom: 1px solid var(--rh-border-subtle); display: flex; flex-direction: column; gap: 6px;">
               <div class="rh-row" style="justify-content: space-between;">
-                <strong style="font-size: 12.5px;">步骤库 (22+5 变体)</strong>
+                <strong style="font-size: 12.5px;">步骤库</strong>
                 <span class="rh-badge">6 大类</span>
               </div>
-              <input class="rh-input" type="text" placeholder="搜索积木..." aria-label="搜索积木" />
+              <input class="rh-input" type="text" placeholder="搜索步骤..." aria-label="搜索步骤" />
             </div>
             <div style="padding: 8px 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; font-size: 12px;">
               <div class="rh-muted" style="font-size: 11px; font-weight: 600;">1. 触发器 (4)</div>
@@ -65,13 +65,13 @@
               <div class="rh-muted" style="font-size: 11px; font-weight: 600;">2. 目标与多机调度 (3)</div>
               <div class="rh-card" style="padding: 6px 8px;">动态筛选 · 多机策略 · 结果聚合</div>
               <div class="rh-muted" style="font-size: 11px; font-weight: 600;">3. 体检只读采集 (5+1)</div>
-              <div class="rh-card" style="padding: 6px 8px;">HostFacts · 延迟 · 欺诈解锁 · 路由 · 限额测速 · 脱敏日志</div>
+              <div class="rh-card" style="padding: 6px 8px;">系统与硬件信息 · 延迟 · 欺诈解锁 · 路由 · 限额测速 · 脱敏日志</div>
               <div class="rh-muted" style="font-size: 11px; font-weight: 600;">4. 逻辑与门控 (3+1)</div>
-              <div class="rh-card" style="padding: 6px 8px;">IF/Switch · 硬熔断 · 0-Token预过滤 · 人工停靠</div>
+              <div class="rh-card" style="padding: 6px 8px;">IF/Switch · 风险阈值拦截 · 0-Token预过滤 · 人工停靠</div>
               <div class="rh-muted" style="font-size: 11px; font-weight: 600;">5. 运维与协议动作 (5+2)</div>
               <div class="rh-card" style="padding: 6px 8px;">SSH脚本 · SFTP渲染 · 加固 · 探针 · 协议栈 · 验收 · 导出</div>
               <div class="rh-muted" style="font-size: 11px; font-weight: 600;">6. Agent 智能节点 (2+1)</div>
-              <div class="rh-card" style="padding: 6px 8px;">日志分析 · 文本提取 · 异常自愈 HITL</div>
+              <div class="rh-card" style="padding: 6px 8px;">日志分析 · 文本提取 · 异常自愈 人工确认</div>
             </div>
           </aside>
 
@@ -79,7 +79,7 @@
           <section class="rh-center" style="padding: 14px; gap: 12px;">
             <div class="rh-card">
               <div class="rh-card-header">
-                <strong>多机金丝雀回放矩阵 · Run <span class="mono">#108</span></strong>
+                <strong>多机先单机试跑回放矩阵 · Run <span class="mono">#108</span></strong>
                 <span class="rh-badge rh-badge-success mono">2/2 PASS · 9.3s</span>
               </div>
               <div class="rh-card-body rh-col">
@@ -88,14 +88,14 @@
                     <strong>阶段 1 (Canary)：<span class="mono">JP-Tokyo-01</span></strong>
                     <span class="rh-badge rh-badge-success mono">PASS 4.2s</span>
                   </div>
-                  <div class="rh-muted" style="font-size: 12px; margin-top: 4px;">HostFacts → RTT 38ms → sing-box check OK → 真连验收通过</div>
+                  <div class="rh-muted" style="font-size: 12px; margin-top: 4px;">系统与硬件信息 → RTT 38ms → sing-box check OK → 真连验收通过</div>
                 </div>
                 <div class="rh-card" style="padding: 10px 12px; border-left: 3px solid var(--rh-success);">
                   <div class="rh-row" style="justify-content: space-between;">
                     <strong>阶段 2 (Rollout)：<span class="mono">SG-BGP-02</span></strong>
                     <span class="rh-badge rh-badge-success mono">PASS 5.1s</span>
                   </div>
-                  <div class="rh-muted" style="font-size: 12px; margin-top: 4px;">金丝雀验证通过后继续执行 → 真连验收通过</div>
+                  <div class="rh-muted" style="font-size: 12px; margin-top: 4px;">先单机试跑验证通过后继续执行 → 真连验收通过</div>
                 </div>
               </div>
             </div>

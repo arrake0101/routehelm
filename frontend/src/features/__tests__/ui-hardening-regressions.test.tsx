@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AgentCapabilitiesModal } from '@/features/agent/AgentCapabilitiesModal';
 import { AgentComposer } from '@/features/agent/AgentComposer';
 import { HitlApprovalCard } from '@/features/agent/HitlApprovalCard';
 import { InlineVaultInputCard } from '@/features/agent/InlineVaultInputCard';
@@ -30,6 +31,8 @@ import {
 } from '@/lib/bridge';
 import { formatHostAddress, formatHostPort, formatUserHostPort } from '@/lib/host-format';
 import { hasCjk } from '@/lib/i18n';
+import { enUS } from '@/lib/locales/en-US';
+import { zhCN } from '@/lib/locales/zh-CN';
 import { defaultSettings } from '@/lib/settings-schema';
 
 function makeHost(overrides: Partial<HostRecord> = {}): HostRecord {
@@ -282,7 +285,7 @@ describe('P0/P1 UI Hardening Regressions', () => {
     expect(secretInput.type).toBe('password');
     fireEvent.change(secretInput, { target: { value: 'TopSecretSSH!' } });
     fireEvent.click(screen.getByTestId('inline-vault-mode-p-ssh-1'));
-    clickOption(await screen.findByRole('option', { name: /Use existing Vault handle/i }));
+    clickOption(await screen.findByRole('option', { name: /Use existing Vault credential/i }));
     await waitFor(() => {
       expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
     });
@@ -578,7 +581,7 @@ describe('P0/P1 UI Hardening Regressions', () => {
         onManageVault={vi.fn()}
       />,
     );
-    expect(screen.getByTestId('host-overview-tab').textContent).toContain('Not Probed');
+    expect(screen.getByTestId('host-overview-tab').textContent).toContain('Not Checked');
     expect(screen.getByTestId('host-overview-tab').textContent).not.toContain('1 vCPU');
     expect(screen.getByTestId('host-overview-tab').textContent).toContain('Public IP');
     for (const el of Array.from(container.querySelectorAll('.mono'))) {
@@ -874,5 +877,97 @@ describe('P0/P1 UI Hardening Regressions', () => {
     );
     expect(screen.getByTestId('inline-vault-cancelled-sp_expired_1').getAttribute('data-secret-status')).toBe('expired');
     expect(screen.queryByTestId('inline-vault-submit-sp_expired_1')).not.toBeInTheDocument();
+  });
+
+  it('Wave 9 Copy Polish: zero banned jargon in zh-CN/en-US locales, localized capability risk badges with zero CJK in .mono, and no VPS fallback in HostOverviewTab', () => {
+    const bannedZh = [
+      /\bVPS\b/i,
+      /HostFacts/i,
+      /\bHITL\b/i,
+      /金丝雀/,
+      /积木/,
+      /验货/,
+      /落盘/,
+      /热预览/,
+      /\bSchema\b/i,
+      /物理网卡/,
+      /防误杀/,
+      /硬熔断/,
+      /红线熔断/,
+      /\bVault\b/,
+    ];
+    const bannedEn = [
+      /\bVPS\b/i,
+      /HostFacts/i,
+      /\bHITL\b/i,
+      /Hot[- ]Preview/i,
+      /\bSchema\b/i,
+      /Anti-Kill/i,
+      /\b22\+5\b/,
+      /\bPRD\b/,
+    ];
+    for (const [k, v] of Object.entries(zhCN)) {
+      for (const re of bannedZh) {
+        expect(re.test(v), `zhCN[${k}] matched ${re}: ${v}`).toBe(false);
+      }
+    }
+    for (const [k, v] of Object.entries(enUS)) {
+      for (const re of bannedEn) {
+        expect(re.test(v), `enUS[${k}] matched ${re}: ${v}`).toBe(false);
+      }
+    }
+
+    // AgentCapabilitiesModal renders localized risk badges (zh-CN) with zero raw tags & zero CJK in .mono
+    const { unmount: uZh } = render(
+      <AgentCapabilitiesModal
+        open={true}
+        settings={defaultSettings()}
+        locale="zh-CN"
+        onOpenChange={vi.fn()}
+        onToggleCapability={vi.fn()}
+        onOpenFullSettings={vi.fn()}
+      />,
+    );
+    const modalZh = screen.getByTestId('agent-capabilities-modal');
+    for (const expectedBadge of ['低风险', '只读', '预览', '凭据隔离', '本地加密', '需确认', '高风险', '需手动开启']) {
+      expect(modalZh.textContent).toContain(expectedBadge);
+    }
+    for (const rawTag of ['low-impact', 'read-only', 'vault-gated', 'zero-trust', 'hitl-gated', 'high-risk', 'manual-only']) {
+      expect(modalZh.textContent).not.toContain(rawTag);
+    }
+    for (const monoEl of Array.from(modalZh.querySelectorAll('.mono'))) {
+      expect(hasCjk(monoEl.textContent ?? '')).toBe(false);
+    }
+    uZh();
+
+    // AgentCapabilitiesModal renders clean English risk badges (en-US)
+    const { unmount: uEn } = render(
+      <AgentCapabilitiesModal
+        open={true}
+        settings={defaultSettings()}
+        locale="en-US"
+        onOpenChange={vi.fn()}
+        onToggleCapability={vi.fn()}
+        onOpenFullSettings={vi.fn()}
+      />,
+    );
+    const modalEn = screen.getByTestId('agent-capabilities-modal');
+    for (const expectedBadge of ['Low Risk', 'Read-Only', 'Preview', 'Vault-Isolated', 'Local Encrypted', 'Approval', 'High Risk', 'Manual Opt-In']) {
+      expect(modalEn.textContent).toContain(expectedBadge);
+    }
+    uEn();
+
+    // HostOverviewTab never displays hardcoded "VPS" when provider is empty
+    const noProviderHost = makeHost({ provider: '' });
+    render(
+      <HostOverviewTab
+        host={noProviderHost}
+        locale="en-US"
+        probing={false}
+        onProbe={vi.fn()}
+        onManageVault={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('host-overview-tab').textContent).not.toMatch(/\bVPS\b/);
   });
 });

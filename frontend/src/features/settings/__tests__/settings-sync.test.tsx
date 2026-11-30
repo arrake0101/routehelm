@@ -255,7 +255,7 @@ describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
     render(<App initialRoute="settings" />);
     fireEvent.click(await screen.findByTestId('settings-nav-vault'));
 
-    const cleanupBtn = await screen.findByRole('button', { name: /清理孤立凭据|Cleanup/i });
+    const cleanupBtn = await screen.findByRole('button', { name: /清理未使用凭据|Clean Up Unused/i });
     fireEvent.click(cleanupBtn);
     await waitFor(() => expect(cleanupSpy).toHaveBeenCalledTimes(1));
 

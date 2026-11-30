@@ -184,7 +184,7 @@
         <div class="cap-head">
           <div>
             <h1 class="cap-title" id="capModalTitle">Agent 能力授权管理（9/11 已开启）</h1>
-            <p class="cap-sub">在当前工作台原地调整授权，不离开主机或流程上下文；高风险开关变更自动触发 HITL 确认。</p>
+            <p class="cap-sub">在当前工作台原地调整授权，不离开主机或流程上下文；高风险开关变更自动触发 人工确认 确认。</p>
           </div>
           <button class="rh-btn rh-btn-sm" type="button" id="btnThemeModal">切换主题</button>
         </div>
@@ -201,17 +201,17 @@
           <div class="cap-card">
             <div class="cap-card-meta">
               <div class="cap-name">配置补丁 <span class="risk-pill risk-mid">分级审批</span></div>
-              <div class="cap-desc">低风险外观支持热预览，高风险安全键强制 HITL Diff。</div>
+              <div class="cap-desc">低风险外观支持预览，高风险安全键强制 变更确认。</div>
             </div>
             <button class="cap-switch" type="button" role="switch" aria-checked="true" aria-label="配置补丁"></button>
           </div>
 
           <div class="cap-card">
             <div class="cap-card-meta">
-              <div class="cap-name">VPS 只读体检 <span class="risk-pill risk-low">只读</span></div>
+              <div class="cap-name">读取主机信息 <span class="risk-pill risk-low">只读</span></div>
               <div class="cap-desc">采集硬件内核、延迟丢包与流媒体解锁快照。</div>
             </div>
-            <button class="cap-switch" type="button" role="switch" aria-checked="true" aria-label="VPS 只读体检"></button>
+            <button class="cap-switch" type="button" role="switch" aria-checked="true" aria-label="读取主机信息"></button>
           </div>
 
           <div class="cap-card">
@@ -224,7 +224,7 @@
 
           <div class="cap-card">
             <div class="cap-card-meta">
-              <div class="cap-name">流程草稿编排 <span class="risk-pill risk-mid">热预览</span></div>
+              <div class="cap-name">流程草稿编排 <span class="risk-pill risk-mid">预览</span></div>
               <div class="cap-desc">生成或修改节点草稿，需人工点击保存生效。</div>
             </div>
             <button class="cap-switch" type="button" role="switch" aria-checked="true" aria-label="流程草稿编排"></button>
@@ -232,7 +232,7 @@
 
           <div class="cap-card">
             <div class="cap-card-meta">
-              <div class="cap-name">流程调度执行 <span class="risk-pill risk-high">高风险 HITL</span></div>
+              <div class="cap-name">流程调度执行 <span class="risk-pill risk-high">高风险 人工确认</span></div>
               <div class="cap-desc">发起单机或多机工作流执行前强制人工确认。</div>
             </div>
             <button class="cap-switch" type="button" role="switch" aria-checked="true" aria-label="流程调度执行"></button>
@@ -240,7 +240,7 @@
 
           <div class="cap-card">
             <div class="cap-card-meta">
-              <div class="cap-name">SSH 命令执行 <span class="risk-pill risk-high">高风险 HITL</span></div>
+              <div class="cap-name">SSH 命令执行 <span class="risk-pill risk-high">高风险 人工确认</span></div>
               <div class="cap-desc">所有远端变更命令先展示可编辑审批卡后执行。</div>
             </div>
             <button class="cap-switch" type="button" role="switch" aria-checked="true" aria-label="SSH 命令执行"></button>
@@ -248,10 +248,10 @@
 
           <div class="cap-card">
             <div class="cap-card-meta">
-              <div class="cap-name">创建与管理 VPS 主机 <span class="risk-pill risk-high">凭据隔离</span></div>
-              <div class="cap-desc">创建或更新 VPS 主机档案与元信息，凭据走对话内本地安全框。</div>
+              <div class="cap-name">创建与管理 主机 <span class="risk-pill risk-high">凭据隔离</span></div>
+              <div class="cap-desc">创建或更新 主机档案与元信息，凭据走对话内本地安全框。</div>
             </div>
-            <button class="cap-switch" type="button" role="switch" aria-checked="true" aria-label="创建与管理 VPS 主机"></button>
+            <button class="cap-switch" type="button" role="switch" aria-checked="true" aria-label="创建与管理 主机"></button>
           </div>
 
           <div class="cap-card">

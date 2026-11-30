@@ -181,7 +181,8 @@ export function WorkflowWorkspace({
         blocksRef.current,
         templatesRef.current,
       );
-      if (workflowSignature(localized) !== workflowSignature(cloned)) {
+      // Persist translated clone when cloning in non-zh locales (templates store zh defaults)
+      if (!isZhLocale(loc) && workflowSignature(localized) !== workflowSignature(cloned)) {
         try {
           return await WorkflowApi.saveWorkflow(localized);
         } catch {

@@ -45,7 +45,7 @@
             <div class="rh-col" style="gap: 4px;">
               <strong style="font-size: 13px; padding: 4px 8px;">设置</strong>
               <a class="rh-btn rh-btn-ghost" style="justify-content: flex-start;" href="../settings-appearance/default.html">外观与主题</a>
-              <a class="rh-btn rh-btn-ghost" style="justify-content: flex-start;" href="../settings-agent/default.html">模型与 Agent</a>
+              <a class="rh-btn rh-btn-ghost" style="justify-content: flex-start;" href="../settings-agent/default.html">模型与 AI 助手</a>
               <a class="rh-btn rh-btn-primary" style="justify-content: flex-start;" href="default.html">凭据保险箱</a>
               <a class="rh-btn rh-btn-ghost" style="justify-content: flex-start;" href="../settings-general/default.html">通用与语言</a>
             </div>
@@ -112,7 +112,7 @@
               <div class="rh-card">
                 <div class="rh-card-header">
                   <strong class="mono" style="font-size: 12px;">~/.routehelm/settings.json</strong>
-                  <span class="rh-badge rh-badge-warning">HITL 保护键已加锁</span>
+                  <span class="rh-badge rh-badge-warning">人工确认 保护键已加锁</span>
                 </div>
                 <div class="rh-card-body rh-col">
                   <div class="rh-term">
@@ -121,15 +121,15 @@
   "appearance": { "mode": "light", "theme": "routehelm-daylight" },
   "ui": { "locale": "zh-CN" },
   "agent": {
-    "autonomy": "controlled",            /* [LOCKED: HITL REQUIRED] */
-    "capabilities": { "sftpWrite": false }, /* [LOCKED: HITL REQUIRED] */
+    "autonomy": "controlled",            /* [LOCKED: 人工确认 REQUIRED] */
+    "capabilities": { "sftpWrite": false }, /* [LOCKED: 人工确认 REQUIRED] */
     "providers": {
       "opencodeGo": { "secretRef": "vault://key-ocgo" }
     }
   },
   "updater": {
-    "channel": "stable",                 /* [LOCKED: HITL REQUIRED] */
-    "downloadPolicy": "notify-only"      /* [LOCKED: HITL REQUIRED] */
+    "channel": "stable",                 /* [LOCKED: 人工确认 REQUIRED] */
+    "downloadPolicy": "notify-only"      /* [LOCKED: 人工确认 REQUIRED] */
   }
 }</pre>
                   </div>

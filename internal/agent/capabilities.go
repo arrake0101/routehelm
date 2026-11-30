@@ -838,11 +838,11 @@ func (r *CapabilityRegistry) ExecuteTool(
 		}
 
 		approvalID := "hitl_" + uuid.NewString()[:12]
-		summary := fmt.Sprintf("SSH exec on %d host(s): %s", len(hostIDs), command)
+		summary := fmt.Sprintf("Run SSH command on %d host(s): %s", len(hostIDs), command)
 		if workflowID != "" {
-			summary = fmt.Sprintf("Workflow plan %s (%s / %s) on %d host(s)", workflowID, mode, failPolicy, len(hostIDs))
+			summary = fmt.Sprintf("Run workflow %s (%s / %s) on %d host(s)", workflowID, mode, failPolicy, len(hostIDs))
 		} else if kind == "workflow_multihost" {
-			summary = fmt.Sprintf("Multi-host (%s / %s) on %d host(s): %s", mode, failPolicy, len(hostIDs), command)
+			summary = fmt.Sprintf("Multi-host command (%s / %s) on %d host(s): %s", mode, failPolicy, len(hostIDs), command)
 		}
 		payloadObj := map[string]any{
 			"command":    command,
@@ -938,7 +938,7 @@ func (r *CapabilityRegistry) ExecuteTool(
 			return toolExecOutcome{}, errors.New("INVALID_ARGS: sftp_write requires hostId and remotePath")
 		}
 		approvalID := "hitl_" + uuid.NewString()[:12]
-		summary := fmt.Sprintf("SFTP write %s:%s (.bak backup enabled)", hostID, remotePath)
+		summary := fmt.Sprintf("Write remote file %s:%s (.bak backup enabled)", hostID, remotePath)
 		payloadJSON, _ := json.Marshal(map[string]any{
 			"hostIds":    []string{hostID},
 			"remotePath": remotePath,
@@ -2230,7 +2230,7 @@ func (r *CapabilityRegistry) execConnectorRegister(ctx context.Context, sessionI
 		RequiresSecret:  requiresSecret,
 	}
 	approvalID := "hitl_" + uuid.NewString()[:12]
-	summary := fmt.Sprintf("Register external API connector %s (%s) locked to %s", name, baseURL, strings.Join(allowedHosts, ", "))
+	summary := fmt.Sprintf("Register external connector %s (%s) locked to %s", name, baseURL, strings.Join(allowedHosts, ", "))
 	payloadObj := map[string]any{
 		"connectorId":      connID,
 		"name":             name,
@@ -2332,7 +2332,7 @@ func (r *CapabilityRegistry) execConnectorHTTPCall(ctx context.Context, sessionI
 
 	// Mutating methods (POST / PUT / PATCH / DELETE) require mandatory high-risk HITL approval!
 	approvalID := "hitl_" + uuid.NewString()[:12]
-	summary := fmt.Sprintf("HTTP %s %s via connector %s", prep.Method, prep.Path, conn.Name)
+	summary := fmt.Sprintf("Send HTTP %s %s via connector %s", prep.Method, prep.Path, conn.Name)
 	previewCopy := prep.Preview
 	payloadObj := map[string]any{
 		"prepared":         prep,
@@ -2420,7 +2420,7 @@ func (r *CapabilityRegistry) execConnectorSaveSkill(ctx context.Context, session
 		ContentPreview: contentPreview,
 	}
 	approvalID := "hitl_" + uuid.NewString()[:12]
-	summary := fmt.Sprintf("Save reusable skill %s (%s)", slug, targetPath)
+	summary := fmt.Sprintf("Save reusable playbook %s (%s)", slug, targetPath)
 	payloadObj := map[string]any{
 		"slug":             slug,
 		"title":            r.scrubText(title),

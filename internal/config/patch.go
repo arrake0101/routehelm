@@ -416,7 +416,7 @@ func buildHITLCard(diffs []DiffEntry, ops []PatchOp, next Settings) (HITLApprova
 	card := HITLApprovalCard{
 		Token:       token,
 		ExpiresAt:   exp.Format(time.RFC3339),
-		Summary:     fmt.Sprintf("HITL approval required for: %s", strings.Join(highPaths, ", ")),
+		Summary:     fmt.Sprintf("Approval required for settings change: %s", strings.Join(highPaths, ", ")),
 		Diffs:       diffs,
 		UnifiedDiff: sb.String(),
 	}

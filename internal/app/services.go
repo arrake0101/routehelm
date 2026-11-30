@@ -484,37 +484,37 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 	var items []PaletteItem
 	if isZh {
 		items = []PaletteItem{
-			{ID: "nav-hosts", Group: "navigation", Title: "VPS 资产与运维工作台", Subtitle: "切换至 VPS 资产树、SSH 终端与 SFTP 工作区", Action: "route:hosts"},
-			{ID: "act-add-host", Group: "action", Title: "添加 VPS 主机", Subtitle: "添加新 VPS 主机并在保险箱中绑定 SSH 凭据", Action: "action:add-host"},
-			{ID: "nav-workflows", Group: "navigation", Title: "可视化流程中心", Subtitle: "打开官方流程模板与 n8n 编排画布", Action: "route:workflows"},
-			{ID: "act-workflow-generate", Group: "workflow", Title: "让 Agent 生成流程草案", Subtitle: "打开 Agent 抽屉并注入 n8n 编排上下文", Action: "workflow:generate"},
-			{ID: "nav-settings-appearance", Group: "settings", Title: "设置：外观与主题", Subtitle: "主题预设、密度、圆角与 WCAG 对比度审计", Action: "settings:appearance"},
-			{ID: "nav-settings-agent", Group: "settings", Title: "设置：模型与 Agent", Subtitle: "服务商配置、能力开关与模型路由", Action: "settings:agent"},
-			{ID: "nav-settings-vault", Group: "settings", Title: "设置：凭据保险箱", Subtitle: "管理 vault:// 加密隔离凭据", Action: "settings:vault"},
-			{ID: "nav-settings-general", Group: "settings", Title: "设置：通用与语言", Subtitle: "界面语言与更新策略", Action: "settings:general"},
-			{ID: "act-theme-toggle", Group: "action", Title: "切换浅色 / 暗色主题", Subtitle: "在 航舵晨光 与 obsidian-charcoal-v2 之间切换", Action: "action:toggle-theme"},
+			{ID: "nav-hosts", Group: "navigation", Title: "主机与运维工作台", Subtitle: "切换至主机列表、SSH 终端与 SFTP 文件工作区", Action: "route:hosts"},
+			{ID: "act-add-host", Group: "action", Title: "添加主机", Subtitle: "添加新主机并在凭据保险箱中加密绑定 SSH 凭据", Action: "action:add-host"},
+			{ID: "nav-workflows", Group: "navigation", Title: "可视化流程中心", Subtitle: "打开内置流程模板与可视化编排画布", Action: "route:workflows"},
+			{ID: "act-workflow-generate", Group: "workflow", Title: "AI 生成流程草案", Subtitle: "打开 AI 助手面板并开始生成可视化流程", Action: "workflow:generate"},
+			{ID: "nav-settings-appearance", Group: "settings", Title: "设置：外观与主题", Subtitle: "主题风格、界面密度、圆角与对比度检查", Action: "settings:appearance"},
+			{ID: "nav-settings-agent", Group: "settings", Title: "设置：模型与 AI 助手", Subtitle: "模型服务商、权限开关与默认模型路由", Action: "settings:agent"},
+			{ID: "nav-settings-vault", Group: "settings", Title: "设置：凭据保险箱", Subtitle: "管理本地加密凭据与 vault:// 安全引用", Action: "settings:vault"},
+			{ID: "nav-settings-general", Group: "settings", Title: "设置：通用与语言", Subtitle: "界面语言与软件更新策略", Action: "settings:general"},
+			{ID: "act-theme-toggle", Group: "action", Title: "切换浅色 / 暗色主题", Subtitle: "在 航舵晨光 与 深空炭黑 主题之间切换", Action: "action:toggle-theme"},
 			{ID: "act-locale-en-us", Group: "settings", Title: "切换界面语言：English (en-US)", Subtitle: "将界面语言切换为 English (en-US)", Action: "locale:set:en-US"},
 			{ID: "act-locale-zh-cn", Group: "settings", Title: "切换界面语言：简体中文 (zh-CN)", Subtitle: "将界面语言切换为 简体中文 (zh-CN)", Action: "locale:set:zh-CN"},
-			{ID: "act-check-updates", Group: "action", Title: "检查软件更新", Subtitle: "按当前通道与代理/镜像源检查最新签名发布清单", Action: "action:check-updates"},
-			{ID: "act-agent-drawer", Group: "action", Title: "切换 Agent 抽屉", Subtitle: "展开或收起右侧 376px Agent 抽屉", Action: "action:toggle-agent", Shortcut: "Ctrl+J"},
-			{ID: "act-log-toggle", Group: "action", Title: "切换全局实时日志条", Subtitle: "展开或收起底部实时日志流", Action: "action:toggle-logs"},
+			{ID: "act-check-updates", Group: "action", Title: "检查软件更新", Subtitle: "按当前更新通道与网络代理检查最新签名版本", Action: "action:check-updates"},
+			{ID: "act-agent-drawer", Group: "action", Title: "切换 AI 助手面板", Subtitle: "展开或收起右侧 AI 助手面板", Action: "action:toggle-agent", Shortcut: "Ctrl+J"},
+			{ID: "act-log-toggle", Group: "action", Title: "切换实时运行日志", Subtitle: "展开或收起底部实时日志流", Action: "action:toggle-logs"},
 		}
 	} else {
 		items = []PaletteItem{
-			{ID: "nav-hosts", Group: "navigation", Title: "VPS Hosts Workbench", Subtitle: "Switch to VPS asset tree & SSH workspace", Action: "route:hosts"},
-			{ID: "act-add-host", Group: "action", Title: "Add VPS Host", Subtitle: "Add a new VPS host and bind SSH credentials in Vault", Action: "action:add-host"},
-			{ID: "nav-workflows", Group: "navigation", Title: "Visual Workflow Hub", Subtitle: "Open workflow templates & n8n canvas", Action: "route:workflows"},
-			{ID: "act-workflow-generate", Group: "workflow", Title: "Let Agent Generate Workflow", Subtitle: "Open Agent Drawer with n8n workflow authoring context", Action: "workflow:generate"},
-			{ID: "nav-settings-appearance", Group: "settings", Title: "Settings: Appearance & Theme", Subtitle: "Theme presets, density, radius, WCAG audit", Action: "settings:appearance"},
-			{ID: "nav-settings-agent", Group: "settings", Title: "Settings: Models & Agent", Subtitle: "Providers, capabilities & routing", Action: "settings:agent"},
-			{ID: "nav-settings-vault", Group: "settings", Title: "Settings: Credential Vault", Subtitle: "Manage vault:// encrypted credentials", Action: "settings:vault"},
-			{ID: "nav-settings-general", Group: "settings", Title: "Settings: General & Language", Subtitle: "ui.locale & updater", Action: "settings:general"},
-			{ID: "act-theme-toggle", Group: "action", Title: "Toggle Light / Dark Theme", Subtitle: "Switch between RouteHelm Daylight and obsidian-charcoal-v2", Action: "action:toggle-theme"},
+			{ID: "nav-hosts", Group: "navigation", Title: "Hosts Workbench", Subtitle: "Switch to hosts list, SSH terminal & SFTP workspace", Action: "route:hosts"},
+			{ID: "act-add-host", Group: "action", Title: "Add Host", Subtitle: "Add a new host and bind encrypted SSH credentials in Credential Vault", Action: "action:add-host"},
+			{ID: "nav-workflows", Group: "navigation", Title: "Workflow Center", Subtitle: "Open built-in templates & visual workflow canvas", Action: "route:workflows"},
+			{ID: "act-workflow-generate", Group: "workflow", Title: "Generate Workflow with AI", Subtitle: "Open AI Assistant drawer with workflow authoring context", Action: "workflow:generate"},
+			{ID: "nav-settings-appearance", Group: "settings", Title: "Settings: Appearance & Theme", Subtitle: "Theme presets, density, corner radius & contrast checks", Action: "settings:appearance"},
+			{ID: "nav-settings-agent", Group: "settings", Title: "Settings: Models & AI", Subtitle: "Model providers, permissions & default routing", Action: "settings:agent"},
+			{ID: "nav-settings-vault", Group: "settings", Title: "Settings: Credential Vault", Subtitle: "Manage locally encrypted vault:// credentials", Action: "settings:vault"},
+			{ID: "nav-settings-general", Group: "settings", Title: "Settings: General & Language", Subtitle: "Interface language & update policy", Action: "settings:general"},
+			{ID: "act-theme-toggle", Group: "action", Title: "Toggle Light / Dark Theme", Subtitle: "Switch between RouteHelm Daylight and Obsidian Charcoal", Action: "action:toggle-theme"},
 			{ID: "act-locale-en-us", Group: "settings", Title: "Switch UI Language: English (en-US)", Subtitle: "Set interface language to English (en-US)", Action: "locale:set:en-US"},
 			{ID: "act-locale-zh-cn", Group: "settings", Title: "Switch UI Language: Simplified Chinese (zh-CN)", Subtitle: "Set interface language to Simplified Chinese (zh-CN)", Action: "locale:set:zh-CN"},
-			{ID: "act-check-updates", Group: "action", Title: "Check for Updates", Subtitle: "Fetch signed release manifest using current channel and proxy", Action: "action:check-updates"},
-			{ID: "act-agent-drawer", Group: "action", Title: "Toggle Agent Drawer", Subtitle: "Open/close 376px right Agent drawer", Action: "action:toggle-agent", Shortcut: "Ctrl+J"},
-			{ID: "act-log-toggle", Group: "action", Title: "Toggle Global Live Log Bar", Subtitle: "Expand or collapse bottom log stream", Action: "action:toggle-logs"},
+			{ID: "act-check-updates", Group: "action", Title: "Check for Updates", Subtitle: "Check signed releases using current channel and proxy", Action: "action:check-updates"},
+			{ID: "act-agent-drawer", Group: "action", Title: "Toggle AI Assistant Drawer", Subtitle: "Open or close the right-side AI Assistant panel", Action: "action:toggle-agent", Shortcut: "Ctrl+J"},
+			{ID: "act-log-toggle", Group: "action", Title: "Toggle Live Log Bar", Subtitle: "Expand or collapse the bottom live log stream", Action: "action:toggle-logs"},
 		}
 	}
 
@@ -561,14 +561,14 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 							ID:       "host-" + h.ID + "-ssh",
 							Group:    "host",
 							Title:    fmt.Sprintf("%s · SSH 终端", h.Name),
-							Subtitle: fmt.Sprintf("打开 %s 交互式 PTY 终端 (%s)", addr, h.CredRef),
+							Subtitle: fmt.Sprintf("打开 %s 交互式终端 (%s)", addr, h.CredRef),
 							Action:   "host:" + h.ID + ":ssh",
 						},
 						PaletteItem{
 							ID:       "host-" + h.ID + "-overview",
 							Group:    "host",
-							Title:    fmt.Sprintf("%s · 概览与画像", h.Name),
-							Subtitle: fmt.Sprintf("查看 HostFacts 画像与解锁矩阵 (%s)", addr),
+							Title:    fmt.Sprintf("%s · 主机概览", h.Name),
+							Subtitle: fmt.Sprintf("查看系统与硬件信息及流媒体解锁状态 (%s)", addr),
 							Action:   "host:" + h.ID + ":overview",
 						},
 						PaletteItem{
@@ -585,14 +585,14 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 							ID:       "host-" + h.ID + "-ssh",
 							Group:    "host",
 							Title:    fmt.Sprintf("%s · SSH Terminal", h.Name),
-							Subtitle: fmt.Sprintf("Open interactive PTY on %s (%s)", addr, h.CredRef),
+							Subtitle: fmt.Sprintf("Open interactive SSH terminal on %s (%s)", addr, h.CredRef),
 							Action:   "host:" + h.ID + ":ssh",
 						},
 						PaletteItem{
 							ID:       "host-" + h.ID + "-overview",
 							Group:    "host",
-							Title:    fmt.Sprintf("%s · Overview & Profile", h.Name),
-							Subtitle: fmt.Sprintf("Inspect HostFacts & unlock matrix (%s)", addr),
+							Title:    fmt.Sprintf("%s · Overview", h.Name),
+							Subtitle: fmt.Sprintf("Inspect system, hardware & unlock status (%s)", addr),
 							Action:   "host:" + h.ID + ":overview",
 						},
 						PaletteItem{
@@ -685,7 +685,7 @@ func (d *Deps) inspectActiveTasks(ctx context.Context, includeUpdater bool) upda
 	if d != nil && d.SSH != nil {
 		if n := d.SSH.ActiveSSHSessions(); n > 0 {
 			counts.SSHSessions = n
-			reasons = append(reasons, fmt.Sprintf("%d active SSH PTY session(s)", n))
+			reasons = append(reasons, fmt.Sprintf("%d active SSH terminal session(s)", n))
 		}
 		if n := d.SSH.ActiveSFTPTransfers(); n > 0 {
 			counts.SFTPTransfers = n
@@ -695,16 +695,16 @@ func (d *Deps) inspectActiveTasks(ctx context.Context, includeUpdater bool) upda
 	if d != nil && d.Agent != nil {
 		if n := d.Agent.ActiveRunsCount(); n > 0 {
 			counts.AgentRuns = n
-			reasons = append(reasons, fmt.Sprintf("%d active Agent run(s)", n))
+			reasons = append(reasons, fmt.Sprintf("%d active AI Assistant run(s)", n))
 		}
 		nonSettingsHITL := d.Agent.PendingNonSettingsHITLCount(ctx)
 		if nonSettingsHITL > 0 {
 			counts.PendingHITL += nonSettingsHITL
-			reasons = append(reasons, fmt.Sprintf("%d pending Agent HITL approval(s)", nonSettingsHITL))
+			reasons = append(reasons, fmt.Sprintf("%d pending AI Assistant approval(s)", nonSettingsHITL))
 		}
 		if sp := d.Agent.PendingSecretPromptsCount(ctx); sp > 0 {
 			counts.PendingHITL += sp
-			reasons = append(reasons, fmt.Sprintf("%d pending Vault secret input(s)", sp))
+			reasons = append(reasons, fmt.Sprintf("%d pending Credential Vault input(s)", sp))
 		}
 		// Deduplicate Agent-created settings_patch HITL against Config.PendingHITLCount().
 		agentSettingsHITL := d.Agent.PendingHITLCount(ctx) - nonSettingsHITL
@@ -721,12 +721,12 @@ func (d *Deps) inspectActiveTasks(ctx context.Context, includeUpdater bool) upda
 		}
 		if settingsHITL > 0 {
 			counts.PendingHITL += settingsHITL
-			reasons = append(reasons, fmt.Sprintf("%d pending Settings HITL approval(s)", settingsHITL))
+			reasons = append(reasons, fmt.Sprintf("%d pending settings approval(s)", settingsHITL))
 		}
 	} else if d != nil && d.Config != nil {
 		if n := d.Config.PendingHITLCount(); n > 0 {
 			counts.PendingHITL += n
-			reasons = append(reasons, fmt.Sprintf("%d pending Settings HITL approval(s)", n))
+			reasons = append(reasons, fmt.Sprintf("%d pending settings approval(s)", n))
 		}
 	}
 	if d != nil && d.Workflow != nil {

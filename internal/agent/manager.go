@@ -1385,24 +1385,24 @@ func (m *Manager) buildPostSecretFallbackSummary(replyLocale string, st SecretPr
 	switch st.Kind {
 	case "host_create":
 		if isZh {
-			return fmt.Sprintf("主机已创建，凭据已本地加密存入凭据保险箱（%s）。", st.VaultRef)
+			return fmt.Sprintf("主机已创建，SSH 凭据已本地加密存入凭据保险箱（%s）。", st.VaultRef)
 		}
-		return fmt.Sprintf("Host created and credential encrypted into Vault (%s).", st.VaultRef)
+		return fmt.Sprintf("Host created and SSH credential encrypted into Credential Vault (%s).", st.VaultRef)
 	case "host_credential_update":
 		if isZh {
 			return fmt.Sprintf("主机 SSH 凭据已更新并加密存入凭据保险箱（%s）。", st.VaultRef)
 		}
-		return fmt.Sprintf("Host SSH credential rotated and stored in Vault (%s).", st.VaultRef)
+		return fmt.Sprintf("Host SSH credential rotated and stored in Credential Vault (%s).", st.VaultRef)
 	case "connector_secret":
 		if isZh {
-			return fmt.Sprintf("外部 API 连接器已注册并绑定本地保险箱密钥（%s）。", st.VaultRef)
+			return fmt.Sprintf("外部服务连接器已注册并绑定本地加密密钥（%s）。", st.VaultRef)
 		}
-		return fmt.Sprintf("External API connector registered and bound to Vault (%s).", st.VaultRef)
+		return fmt.Sprintf("External API connector registered and bound to Credential Vault (%s).", st.VaultRef)
 	default:
 		if isZh {
 			return fmt.Sprintf("敏感凭据已本地加密存入凭据保险箱（%s）。", st.VaultRef)
 		}
-		return fmt.Sprintf("Secret encrypted into Vault (%s).", st.VaultRef)
+		return fmt.Sprintf("Secret encrypted into Credential Vault (%s).", st.VaultRef)
 	}
 }
 
@@ -3211,9 +3211,9 @@ func (m *Manager) buildPostHITLFallbackSummary(
 	switch rec.Kind {
 	case "settings_patch":
 		if isZh {
-			return "配置变更已批准并成功写入 `settings.json`。"
+			return "配置变更已确认并成功保存到 `settings.json`。"
 		}
-		return "Configuration patch approved and saved to `settings.json`."
+		return "Settings change approved and saved to `settings.json`."
 	case "sftp_transfer":
 		target := m.scrubText(st.RemotePath)
 		if isZh {
@@ -3222,19 +3222,19 @@ func (m *Manager) buildPostHITLFallbackSummary(
 		return fmt.Sprintf("Remote file `%s` saved with automatic `.bak` backup.", target)
 	case "connector_register":
 		if isZh {
-			return fmt.Sprintf("外部 API 连接器已注册完成（%s）。", m.scrubText(st.Summary))
+			return fmt.Sprintf("外部服务连接器已注册完成（%s）。", m.scrubText(st.Summary))
 		}
 		return fmt.Sprintf("External API connector registered (%s).", m.scrubText(st.Summary))
 	case "connector_http_call":
 		if isZh {
-			return fmt.Sprintf("已批准并完成外部 API 请求（%s）。", m.scrubText(st.Summary))
+			return fmt.Sprintf("已确认并完成外部服务 API 请求（%s）。", m.scrubText(st.Summary))
 		}
 		return fmt.Sprintf("Approved and completed external API request (%s).", m.scrubText(st.Summary))
 	case "connector_save_skill":
 		if isZh {
-			return fmt.Sprintf("已批准并保存复用技能文件（%s）。", m.scrubText(st.Summary))
+			return fmt.Sprintf("已确认并保存复用技能文件（%s）。", m.scrubText(st.Summary))
 		}
-		return fmt.Sprintf("Approved and saved reusable skill file (%s).", m.scrubText(st.Summary))
+		return fmt.Sprintf("Approved and saved reusable playbook (%s).", m.scrubText(st.Summary))
 	default:
 		if len(st.Matrix) > 0 {
 			passed, failed, skipped := 0, 0, 0
@@ -3618,12 +3618,12 @@ func (m *Manager) AnalyzeWorkflowLogs(
 	low := strings.ToLower(scrubbedLogs + "\n" + summary)
 	severity := "low"
 	cat := store.CategoryCronReport
-	title := fmt.Sprintf("Cron Log Report · %s", workflowID)
+	title := fmt.Sprintf("Scheduled Log Report · %s", workflowID)
 	unread := true
 	pinned := false
 	if strings.Contains(low, "error") || strings.Contains(low, "fatal") || strings.Contains(low, "panic") || strings.Contains(low, "timeout") || strings.Contains(low, "refused") {
 		severity = "high"
-		title = fmt.Sprintf("Cron Log Alert · %s", workflowID)
+		title = fmt.Sprintf("Scheduled Log Alert · %s", workflowID)
 		pinned = true
 	}
 
@@ -3714,7 +3714,7 @@ func (m *Manager) CreateWorkflowRescueHITL(ctx context.Context, req WorkflowResc
 	if hostName == "" {
 		hostName = req.HostID
 	}
-	sessTitle := fmt.Sprintf("Workflow Rescue · %s (%s)", req.WorkflowName, hostName)
+	sessTitle := fmt.Sprintf("Assisted Recovery · %s (%s)", req.WorkflowName, hostName)
 	sess, err := m.store.CreateChatSession(ctx, m.vault, store.ChatSessionRecord{
 		Title:          sessTitle,
 		Category:       store.CategoryAutoDiag,
@@ -3734,7 +3734,7 @@ func (m *Manager) CreateWorkflowRescueHITL(ctx context.Context, req WorkflowResc
 	if cmd == "" {
 		cmd = "systemctl restart sing-box"
 	}
-	summary := fmt.Sprintf("Workflow rescue on %s (%s): %s", hostName, req.WorkflowNodeID, m.scrubText(req.ErrorSummary))
+	summary := fmt.Sprintf("Assisted recovery on %s (%s): %s", hostName, req.WorkflowNodeID, m.scrubText(req.ErrorSummary))
 	matrix := []MultiHostHostStatus{{
 		HostID:   req.HostID,
 		HostName: hostName,
@@ -3767,7 +3767,7 @@ func (m *Manager) CreateWorkflowRescueHITL(ctx context.Context, req WorkflowResc
 	parts := []UIMessagePart{
 		{
 			Type: "text",
-			Text: fmt.Sprintf("Workflow `%s` paused at `%s` on `%s`: %s", req.WorkflowName, req.WorkflowNodeID, hostName, m.scrubText(req.ErrorSummary)),
+			Text: fmt.Sprintf("Workflow `%s` paused at `%s` on `%s` for approval: %s", req.WorkflowName, req.WorkflowNodeID, hostName, m.scrubText(req.ErrorSummary)),
 		},
 		{
 			Type:           "approval-request",

@@ -66,20 +66,20 @@ const PROVIDER_KINDS: ProviderConfig['kind'][] = [
 const CAPABILITY_ITEMS: Array<{
   key: keyof AgentCapabilities;
   labelKey: string;
-  risk: string;
-  manualOptIn?: boolean;
+  riskKey: string;
+  riskTone: 'success' | 'primary' | 'warning' | 'danger';
 }> = [
-  { key: 'uiNav', labelKey: 'core.agent.cap.uiNav', risk: 'low-impact' },
-  { key: 'settingsPatch', labelKey: 'core.agent.cap.settingsPatch', risk: 'hitl-gated' },
-  { key: 'vpsRead', labelKey: 'core.agent.cap.vpsRead', risk: 'read-only' },
-  { key: 'vpsManage', labelKey: 'core.agent.cap.vpsManage', risk: 'vault-gated' },
-  { key: 'vaultInput', labelKey: 'core.agent.cap.vaultInput', risk: 'zero-trust' },
-  { key: 'logSearch', labelKey: 'core.agent.cap.logSearch', risk: 'read-only' },
-  { key: 'workflowEdit', labelKey: 'core.agent.cap.workflowEdit', risk: 'preview' },
-  { key: 'workflowDispatch', labelKey: 'core.agent.cap.workflowDispatch', risk: 'hitl-gated' },
-  { key: 'sshExec', labelKey: 'core.agent.cap.sshExec', risk: 'hitl-gated' },
-  { key: 'sftpTransfer', labelKey: 'core.agent.cap.sftpTransfer', risk: 'high-risk' },
-  { key: 'apiConnectors', labelKey: 'core.agent.cap.apiConnectors', risk: 'manual-only', manualOptIn: true },
+  { key: 'uiNav', labelKey: 'core.agent.cap.uiNav', riskKey: 'core.agent.cap.risk.lowImpact', riskTone: 'success' },
+  { key: 'settingsPatch', labelKey: 'core.agent.cap.settingsPatch', riskKey: 'core.agent.cap.risk.hitlGated', riskTone: 'warning' },
+  { key: 'vpsRead', labelKey: 'core.agent.cap.vpsRead', riskKey: 'core.agent.cap.risk.readOnly', riskTone: 'success' },
+  { key: 'vpsManage', labelKey: 'core.agent.cap.vpsManage', riskKey: 'core.agent.cap.risk.vaultGated', riskTone: 'warning' },
+  { key: 'vaultInput', labelKey: 'core.agent.cap.vaultInput', riskKey: 'core.agent.cap.risk.zeroTrust', riskTone: 'primary' },
+  { key: 'logSearch', labelKey: 'core.agent.cap.logSearch', riskKey: 'core.agent.cap.risk.readOnly', riskTone: 'success' },
+  { key: 'workflowEdit', labelKey: 'core.agent.cap.workflowEdit', riskKey: 'core.agent.cap.risk.preview', riskTone: 'primary' },
+  { key: 'workflowDispatch', labelKey: 'core.agent.cap.workflowDispatch', riskKey: 'core.agent.cap.risk.hitlGated', riskTone: 'warning' },
+  { key: 'sshExec', labelKey: 'core.agent.cap.sshExec', riskKey: 'core.agent.cap.risk.hitlGated', riskTone: 'warning' },
+  { key: 'sftpTransfer', labelKey: 'core.agent.cap.sftpTransfer', riskKey: 'core.agent.cap.risk.highRisk', riskTone: 'danger' },
+  { key: 'apiConnectors', labelKey: 'core.agent.cap.apiConnectors', riskKey: 'core.agent.cap.manualOptInBadge', riskTone: 'danger' },
 ];
 
 export function AgentSettingsTab({
@@ -795,14 +795,6 @@ export function AgentSettingsTab({
         <CardContent className="grid grid-cols-1 gap-2.5 @[560px]:grid-cols-2">
           {CAPABILITY_ITEMS.map((item) => {
             const checked = Boolean(settings.agent.capabilities[item.key]);
-            const riskTone =
-              item.risk === 'read-only' || item.risk === 'low-impact'
-                ? 'success'
-                : item.risk === 'preview' || item.risk === 'zero-trust'
-                  ? 'primary'
-                  : item.risk === 'high-risk' || item.risk === 'manual-only'
-                    ? 'danger'
-                    : 'warning';
             return (
               <div
                 key={item.key}
@@ -813,14 +805,9 @@ export function AgentSettingsTab({
                     <span className="truncate text-[12.5px] font-medium text-[var(--rh-text-primary)]">
                       {t(item.labelKey)}
                     </span>
-                    <Badge variant={riskTone} className="mono shrink-0 text-[10px]">
-                      {item.risk}
+                    <Badge variant={item.riskTone} className="shrink-0 text-[10px]">
+                      {t(item.riskKey)}
                     </Badge>
-                    {item.manualOptIn && (
-                      <Badge variant="warning" className="shrink-0 text-[10px]">
-                        {t('core.agent.cap.manualOptInBadge')}
-                      </Badge>
-                    )}
                   </div>
                   <div className="mono mt-0.5 truncate text-[11px] text-[var(--rh-text-muted)]">
                     agent.capabilities.{item.key}

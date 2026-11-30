@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>RouteHelm — Agent Drawer (Chat, Tool Trace, HITL &amp; Model Popover)</title>
+  <title>RouteHelm — Agent Drawer (Chat, Tool Trace, 人工确认 &amp; Model Popover)</title>
   <link rel="stylesheet" href="../../tokens.css" />
   <link rel="stylesheet" href="../proto-base.css" />
   <style>
@@ -101,10 +101,10 @@
                 <div class="rh-row-wrap">
                   <span class="rh-badge rh-badge-success mono">@JP-Tokyo-01</span>
                   <span class="rh-badge rh-badge-success mono">@SG-BGP-02</span>
-                  <span class="rh-badge">策略：金丝雀先试 1 台</span>
+                  <span class="rh-badge">策略：先单机试跑先试 1 台</span>
                 </div>
                 <p class="rh-muted" style="margin: 0; font-size: 12px;">
-                  右侧 376px Agent 抽屉保留 >= 85% 垂直阅读区：40px 单行顶栏、可折叠只读轨迹、3px 左侧色条内联 HITL 审批/矩阵进度卡、3 层复合输入区及 models.dev 选模气泡。
+                  右侧 376px Agent 抽屉保留 >= 85% 垂直阅读区：40px 单行顶栏、可折叠只读轨迹、3px 左侧色条内联 人工确认/矩阵进度卡、3 层复合输入区及 models.dev 选模气泡。
                 </p>
               </div>
             </div>
@@ -130,7 +130,7 @@
                   <span class="rh-badge rh-badge-primary mono">@JP-Tokyo-01</span>
                   <span class="rh-badge rh-badge-primary mono">@SG-BGP-02</span>
                 </div>
-                <div style="font-size: 12.5px;">帮我给这两台主机先校验并重启 sing-box，优先金丝雀试跑第 1 台。</div>
+                <div style="font-size: 12.5px;">帮我给这两台主机先校验并重启 sing-box，优先先单机试跑试跑第 1 台。</div>
               </div>
 
               <div class="trace-box">
@@ -150,7 +150,7 @@
                   <strong>多机执行计划审批卡</strong>
                   <span class="rh-badge rh-badge-warning">高风险写入</span>
                 </div>
-                <div style="font-size: 12px;" class="rh-secondary">策略：金丝雀先试 1 台 · 失败策略：单台报错即停</div>
+                <div style="font-size: 12px;" class="rh-secondary">策略：先单机试跑先试 1 台 · 失败策略：单台报错即停</div>
                 <div class="rh-term" style="padding: 8px;">
                   <pre class="mono">+ sing-box check -c /etc/sing-box/config.json
 + systemctl restart sing-box</pre>

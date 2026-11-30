@@ -110,7 +110,7 @@ func TestWorkflowServiceHTTPBridgeCanQuitAndPalette(t *testing.T) {
 	if len(palItems) == 0 || !strings.HasPrefix(palItems[0].Action, "workflow:open:") {
 		t.Fatalf("expected cloned workflow in command palette, got %+v", palItems)
 	}
-	tplPal := deps.Shell.SearchCommandPalette("01 · 新机无痕验货")
+	tplPal := deps.Shell.SearchCommandPalette("01 · 新主机只读体检")
 	if len(tplPal) == 0 || tplPal[0].Action != "workflow:template:tpl-01-new-vps-audit" {
 		t.Fatalf("expected template 01 in command palette, got %+v", tplPal)
 	}
@@ -278,7 +278,7 @@ func TestWorkflowServiceHTTPBridgeCanQuitAndPalette(t *testing.T) {
 	if _, err := deps.I18nSvc.SetUILocale("zh-CN"); err != nil {
 		t.Fatalf("SetUILocale zh-CN: %v", err)
 	}
-	zhItems := deps.Shell.SearchCommandPalette("01 · 新机无痕验货")
+	zhItems := deps.Shell.SearchCommandPalette("01 · 新主机只读体检")
 	if len(zhItems) == 0 || zhItems[0].Action != "workflow:template:tpl-01-new-vps-audit" || containsCJK(zhItems[0].Subtitle) == false {
 		t.Fatalf("expected zh-CN template 01 with Chinese subtitle, got %+v", zhItems)
 	}

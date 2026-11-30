@@ -15,6 +15,7 @@ import { BlockPaletteDrawer } from '../BlockPaletteDrawer';
 import { NodeInspector } from '../NodeInspector';
 import { WorkflowCanvas } from '../WorkflowCanvas';
 import { WorkflowHub } from '../WorkflowHub';
+import { localizeWorkflowDescription } from '../workflowLocalization';
 
 function dispatchPointer(
   target: EventTarget,
@@ -746,6 +747,127 @@ describe('Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
         expect(hasCjk(monoEl.textContent ?? '')).toBe(false);
       }
       unmountCanvas();
+    }
+  });
+
+  it('Wave 9: enforces natural jargon-free copy across all 5 built-in templates, BlockPaletteDrawer, and legacy persisted workflow definitions in zh-CN & en-US', () => {
+    const bannedJargonRe = /\bVPS\b|\bHostFacts\b|\bHITL\b|金丝雀|积木|验货|落盘|物理网卡真连|22\+5|patch_blocked_lxc/;
+
+    for (const loc of ['zh-CN', 'en-US'] as const) {
+      // 1. BlockPaletteDrawer renders clean Step Library + step count badge (no 22+5 / 积木 jargon)
+      const { container: palContainer, unmount: unmountPal } = render(
+        <BlockPaletteDrawer locale={loc} blocks={STANDALONE_BLOCKS_27} onAddBlock={() => {}} />,
+      );
+      const stepsCountBadge = screen.getByTestId('palette-steps-count');
+      expect(stepsCountBadge.textContent).toContain('27');
+      expect(palContainer.textContent ?? '').not.toMatch(/22\+5|积木|变体|PRD/);
+      for (const monoEl of Array.from(palContainer.querySelectorAll('.mono, code, pre, kbd'))) {
+        expect(hasCjk(monoEl.textContent ?? '')).toBe(false);
+      }
+      unmountPal();
+
+      // 2. WorkflowHub renders all 5 templates cleanly (even when fed legacy pre-Wave-9 Go strings)
+      const legacyTemplates = STANDALONE_TEMPLATES_5.map((tpl) =>
+        tpl.id === 'tpl-01-new-vps-audit'
+          ? {
+              ...tpl,
+              nameZh: '01 · 新机无痕验货与硬熔断审计',
+              nameEn: '01 · New VPS Zero-Write Audit & Circuit Breaker',
+              descZh: 'HostFacts + 延迟丢包 + 欺诈分与解锁 + 回程 + 限额测速 → 红线不达标硬熔断拦截',
+              descEn: 'HostFacts + RTT/Loss + Fraud/Unlock + Return Route + Capped Speedtest -> Hard Circuit-Breaker Gate',
+              badgeZh: '只读验货',
+              badgeEn: 'Zero-Write',
+            }
+          : tpl,
+      );
+      const { container: hubContainer, unmount: unmountHub } = render(
+        <WorkflowHub
+          locale={loc}
+          workflows={[]}
+          templates={legacyTemplates}
+          runs={[]}
+          onCloneTemplate={() => {}}
+          onEditWorkflow={() => {}}
+          onViewReplay={() => {}}
+          onToggleCron={() => {}}
+          onTriggerCronNow={() => {}}
+          onDeleteWorkflow={() => {}}
+        />,
+      );
+      expect(hubContainer.textContent ?? '').not.toMatch(bannedJargonRe);
+      for (const monoEl of Array.from(hubContainer.querySelectorAll('.mono, code, pre, kbd'))) {
+        expect(hasCjk(monoEl.textContent ?? '')).toBe(false);
+      }
+      unmountHub();
+
+      // 3. WorkflowCanvas renders a legacy persisted tpl-02 clone with polished Wave 9 titles/summaries
+      const legacyClonedTpl02: WorkflowDefinition = {
+        id: 'wf-legacy-tpl02',
+        name: '02 · 翻墙直连主机开荒上线',
+        description: 'Direct proxy provisioning with circuit breaker and Agent HITL rescue',
+        isOfficial: false,
+        templateId: 'tpl-02-direct-proxy',
+        cronEnabled: false,
+        defaultMode: 'canary',
+        defaultFailPolicy: 'stop_on_error',
+        nodes: [
+          { id: 'trigger_01', blockType: 'trigger.manual', title: '选机触发', posX: 40, posY: 120, ruleSummary: '目标直连主机' },
+          { id: 'inspect_facts', blockType: 'inspect.hostfacts', title: 'HostFacts 画像', posX: 280, posY: 120, ruleSummary: '只读主机画像' },
+          { id: 'gate_risk_04', blockType: 'gate.circuit_breaker', title: '硬熔断红线门控', posX: 520, posY: 120, ruleSummary: 'rtt <= 120ms · fraud <= 45' },
+          { id: 'agent_fix_07', blockType: 'agent.rescue_hitl', title: 'Agent 异常修复审批', posX: 760, posY: 120, ruleSummary: '异常出口命中 -> HITL 断点续跑' },
+          { id: 'verify_08', blockType: 'action.e2e_verify', title: '物理网卡真连验收', posX: 1000, posY: 120, ruleSummary: 'ss/pgrep 真连校验（失败回滚 .prev）' },
+        ],
+        edges: [],
+      };
+      const { container: canvasContainer, unmount: unmountCanvas } = render(
+        <WorkflowCanvas
+          locale={loc}
+          subView="canvas"
+          workflow={legacyClonedTpl02}
+          blocks={STANDALONE_BLOCKS_27}
+          hosts={[]}
+          selectedHostIds={[]}
+          selectedNodeId="inspect_facts"
+          selectedRun={null}
+          validationIssues={[]}
+          onSelectNode={() => {}}
+          onToggleTargetHost={() => {}}
+          onDropBlock={() => {}}
+          onRetryRunHost={() => {}}
+          onOpenAgentRescue={() => {}}
+        />,
+      );
+      expect(canvasContainer.textContent ?? '').not.toMatch(bannedJargonRe);
+      if (loc === 'zh-CN') {
+        expect(canvasContainer.textContent).toContain('系统与硬件信息');
+        expect(canvasContainer.textContent).toContain('风险阈值拦截');
+        expect(canvasContainer.textContent).toContain('人工介入修复');
+        expect(canvasContainer.textContent).toContain('直连连通性验证');
+      } else {
+        expect(canvasContainer.textContent).toContain('System & Hardware');
+        expect(canvasContainer.textContent).toContain('Risk Threshold Gate');
+        expect(canvasContainer.textContent).toContain('Assisted Recovery');
+        expect(canvasContainer.textContent).toContain('Direct Connectivity Check');
+        expect(hasCjk(canvasContainer.textContent ?? '')).toBe(false);
+      }
+      for (const monoEl of Array.from(canvasContainer.querySelectorAll('.mono, code, pre, kbd'))) {
+        expect(hasCjk(monoEl.textContent ?? '')).toBe(false);
+      }
+      unmountCanvas();
+    }
+
+    // Verify all 5 Go backend templates.go Wave 9 Definition.Description strings localize cleanly into zh-CN (no raw English leakage on clone)
+    const goTemplateDescriptions = [
+      'Read-only new host health check with automatic risk threshold gating prior to configuration.',
+      'Direct node provisioning with risk threshold gate, Komari probe (--disable-web-ssh), sing-box deploy, assisted recovery approval, and direct connectivity check.',
+      'Landing node workflow skipping direct latency/return-route gates and prioritizing fraud score <= 45 + ChatGPT/Netflix unlock.',
+      'Cross-distro Linux init & hardening adapting Debian/Ubuntu/Alpine and KVM/LXC safely.',
+      'Hourly scheduled log patrol with 0-Token rule prefilter and AI patrol summary.',
+    ];
+    for (const desc of goTemplateDescriptions) {
+      const zhDesc = localizeWorkflowDescription({ description: desc }, 'zh-CN', STANDALONE_TEMPLATES_5);
+      expect(hasCjk(zhDesc)).toBe(true);
+      expect(zhDesc).not.toMatch(bannedJargonRe);
     }
   });
 });

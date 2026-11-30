@@ -46,7 +46,7 @@
             <div class="rh-col" style="gap: 4px;">
               <strong style="font-size: 13px; padding: 4px 8px;">设置</strong>
               <a class="rh-btn rh-btn-ghost" style="justify-content: flex-start;" href="../settings-appearance/default.html">外观与主题</a>
-              <a class="rh-btn rh-btn-ghost" style="justify-content: flex-start;" href="../settings-agent/default.html">模型与 Agent</a>
+              <a class="rh-btn rh-btn-ghost" style="justify-content: flex-start;" href="../settings-agent/default.html">模型与 AI 助手</a>
               <a class="rh-btn rh-btn-ghost" style="justify-content: flex-start;" href="../settings-vault/default.html">凭据保险箱</a>
               <a class="rh-btn rh-btn-primary" style="justify-content: flex-start;" href="default.html">通用与语言</a>
             </div>
@@ -80,8 +80,8 @@
                     </select>
                   </div>
                   <div>
-                    <label style="font-size: 12px; display: block; margin-bottom: 4px;">Agent 回复语言 (<span class="mono">agent.replyLanguage</span>)</label>
-                    <select class="rh-select" aria-label="Agent 回复语言">
+                    <label style="font-size: 12px; display: block; margin-bottom: 4px;">AI 回复语言 (<span class="mono">agent.replyLanguage</span>)</label>
+                    <select class="rh-select" aria-label="AI 回复语言">
                       <option>follow-prompt (随提问语言)</option>
                       <option>follow-ui (跟随界面)</option>
                     </select>
@@ -106,7 +106,7 @@
                       </select>
                     </div>
                     <div>
-                      <label style="font-size: 12px; display: block; margin-bottom: 4px;">下载策略 (HITL 保护)</label>
+                      <label style="font-size: 12px; display: block; margin-bottom: 4px;">下载策略 (人工确认 保护)</label>
                       <select class="rh-select" aria-label="下载策略">
                         <option>notify-only (仅提醒 · 严禁静默下载)</option>
                         <option>auto-download (需审批开启)</option>
@@ -123,11 +123,11 @@
 
                   <div class="rh-hitl-card">
                     <div class="rh-row" style="justify-content: space-between;">
-                      <strong>密码学验签与防误杀重启保护</strong>
+                      <strong>签名校验与运行中任务退出保护</strong>
                       <span class="rh-badge rh-badge-success mono">SHA-256 + Ed25519</span>
                     </div>
                     <p class="rh-secondary" style="margin: 0; font-size: 12px;">
-                      检测到活跃任务：<span class="mono">JP-Tokyo-01 SSH (1)</span>、挂起 HITL 审批 (1)。更新前自动生成配置快照，默认等待当前任务完成后再重启或退出软件时安装。
+                      检测到活跃任务：<span class="mono">JP-Tokyo-01 SSH (1)</span>、挂起 人工确认 (1)。更新前自动生成配置快照，默认等待当前任务完成后再重启或退出软件时安装。
                     </p>
                     <div class="rh-row-wrap" style="justify-content: flex-end;">
                       <button class="rh-btn rh-btn-sm" type="button">跳过此版本</button>

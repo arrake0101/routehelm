@@ -59,8 +59,8 @@ describe('Wave 2 Host Workbench, Email Import, SSH PTY & SFTP', () => {
     expect(screen.queryByTestId('add-host-tab-parse')).not.toBeInTheDocument();
     expect(screen.queryByTestId('add-host-tab-manual')).not.toBeInTheDocument();
     expect(screen.getByTestId('add-host-agent-import-btn')).toBeInTheDocument();
-    expect(screen.getByTestId('add-host-submit-btn').textContent).toMatch(/直接加密入库|Save to Vault/);
-    expect(screen.getByTestId('add-host-async-probe-caption').textContent).toMatch(/后台异步探测|asynchronously/);
+    expect(screen.getByTestId('add-host-submit-btn').textContent).toMatch(/加密保存主机|Save Host/);
+    expect(screen.getByTestId('add-host-async-probe-caption').textContent).toMatch(/后台自动检测|automatically in background/);
 
     const secretPw = 'P@ss!Secret#2026_RAW';
     fireEvent.change(screen.getByTestId('add-host-name-input'), { target: { value: 'Tokyo-New-KVM' } });
@@ -220,7 +220,7 @@ describe('Wave 2 Host Workbench, Email Import, SSH PTY & SFTP', () => {
     });
     await screen.findByTestId('agent-drawer');
     const textarea = (await screen.findByTestId('agent-composer-textarea')) as HTMLTextAreaElement;
-    expect(textarea.value).toMatch(/智能解析|parse the following VPS/);
+    expect(textarea.value).toMatch(/智能解析|parse the following host/i);
   });
 
   it('edits existing VPS host metadata and rotates SSH password from Host Header and Host Tree entry points', async () => {

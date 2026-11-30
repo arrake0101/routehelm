@@ -39,7 +39,7 @@ func init() {
 func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 	wailsApp := application.New(application.Options{
 		Name:        "RouteHelm",
-		Description: "RouteHelm v1 Desktop VPS Operations Workbench & Visual Workflow Orchestrator",
+		Description: "RouteHelm Desktop Host Operations Workbench & Visual Workflow Orchestrator",
 		Services: []application.Service{
 			application.NewService(deps.Shell),
 			application.NewService(deps.Settings),

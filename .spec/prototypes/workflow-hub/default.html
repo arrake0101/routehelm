@@ -48,7 +48,7 @@
                 <a class="rh-btn rh-btn-sm rh-btn-primary" href="default.html">流程与模板库 (5)</a>
                 <a class="rh-btn rh-btn-sm" href="../workflow-canvas/replay.html">运行回放</a>
               </div>
-              <a class="rh-btn rh-btn-sm rh-btn-agent" href="../agent-drawer/chat.html">让 Agent 生成流程</a>
+              <a class="rh-btn rh-btn-sm rh-btn-agent" href="../agent-drawer/chat.html">AI 生成流程</a>
             </div>
 
             <div style="padding: 14px; display: flex; flex-direction: column; gap: 14px;">
@@ -75,7 +75,7 @@
                       <strong>东京直连开荒定制流</strong>
                       <span class="rh-badge">派生自模板 02</span>
                     </div>
-                    <div class="rh-muted" style="font-size: 12px;">只读体检 → 硬熔断 → sing-box 1.12 → 异常口联动 Agent</div>
+                    <div class="rh-muted" style="font-size: 12px;">只读体检 → 风险阈值拦截 → sing-box 1.12 → 异常口联动 Agent</div>
                     <div class="rh-row" style="justify-content: space-between;">
                       <span class="rh-badge">手动触发</span>
                       <a class="rh-btn rh-btn-sm" href="../workflow-canvas/authoring.html">编辑画布</a>
@@ -85,7 +85,7 @@
                   <div class="rh-card rh-card-body rh-col">
                     <div class="rh-row" style="justify-content: space-between;">
                       <strong>全量 BBR 与防火墙加固</strong>
-                      <span class="rh-badge rh-badge-warning">金丝雀先试 1 台</span>
+                      <span class="rh-badge rh-badge-warning">先单机试跑先试 1 台</span>
                     </div>
                     <div class="rh-muted" style="font-size: 12px;">Debian/Alpine 自动适配 · 失败即停</div>
                     <div class="rh-row" style="justify-content: space-between;">
@@ -104,42 +104,42 @@
                 <div class="rh-card-body rh-grid-2">
                   <div class="rh-card rh-card-body rh-col">
                     <div class="rh-row" style="justify-content: space-between;">
-                      <strong>01 · 新机只读验货与红线熔断</strong>
-                      <span class="rh-badge rh-badge-success">只读验货</span>
+                      <strong>01 · 新主机只读体检与风险拦截</strong>
+                      <span class="rh-badge rh-badge-success">只读体检</span>
                     </div>
-                    <div class="rh-muted" style="font-size: 12px;">HostFacts + 延迟丢包 + 欺诈分与解锁 + 回程 + 限额测速 → 红线不达标硬熔断停止</div>
+                    <div class="rh-muted" style="font-size: 12px;">系统与硬件信息 + 直连延迟与丢包 + IP 风险与流媒体解锁 + 三网回程 + 限额测速 → 风险不达标自动拦截</div>
                     <div class="rh-row" style="justify-content: flex-end;"><a class="rh-btn rh-btn-sm rh-btn-primary" href="../workflow-canvas/authoring.html">克隆使用</a></div>
                   </div>
                   <div class="rh-card rh-card-body rh-col">
                     <div class="rh-row" style="justify-content: space-between;">
-                      <strong>02 · 翻墙直连主机开荒上线</strong>
-                      <span class="rh-badge rh-badge-warning">含 HITL 异常口</span>
+                      <strong>02 · 直连节点初始化与代理部署</strong>
+                      <span class="rh-badge rh-badge-warning">人工介入修复</span>
                     </div>
-                    <div class="rh-muted" style="font-size: 12px;">只读体检链 → 硬熔断 → 探针部署(禁用WebSSH) → 协议栈部署 → 物理真连验收</div>
+                    <div class="rh-muted" style="font-size: 12px;">只读体检 → 风险阈值拦截 → 监控探针部署（禁用 WebSSH）→ 协议栈部署 → 直连连通性验证</div>
                     <div class="rh-row" style="justify-content: flex-end;"><a class="rh-btn rh-btn-sm rh-btn-primary" href="../workflow-canvas/authoring.html">克隆使用</a></div>
                   </div>
                   <div class="rh-card rh-card-body rh-col">
                     <div class="rh-row" style="justify-content: space-between;">
-                      <strong>03 · 解锁落地机专用验货上线</strong>
+                      <strong>03 · 解锁落地节点检测与部署</strong>
                       <span class="rh-badge rh-badge-primary">解锁优先</span>
                     </div>
-                    <div class="rh-muted" style="font-size: 12px;">跳过直连延迟与回程，重点核验欺诈分 ≤ 45 与 ChatGPT/Netflix 解锁</div>
+                    <div class="rh-muted" style="font-size: 12px;">跳过直连延迟与回程，重点核验 IP 风险分 ≤ 45 与 ChatGPT/Netflix 解锁，部署落地入站</div>
                     <div class="rh-row" style="justify-content: flex-end;"><a class="rh-btn rh-btn-sm rh-btn-primary" href="../workflow-canvas/authoring.html">克隆使用</a></div>
                   </div>
                   <div class="rh-card rh-card-body rh-col">
                     <div class="rh-row" style="justify-content: space-between;">
                       <strong>04 · 通用 Linux 服务器初始化与加固</strong>
-                      <span class="rh-badge">金丝雀支持</span>
+                      <span class="rh-badge">支持先单机试跑</span>
                     </div>
-                    <div class="rh-muted" style="font-size: 12px;">系统更新 + BBR + 防火墙与 SSH 安全加固 + 探针部署 + 多机聚合报告</div>
+                    <div class="rh-muted" style="font-size: 12px;">系统更新 + BBR（LXC 自动安全跳过）+ 防火墙加固 + 监控探针部署 + 多机结果汇总</div>
                     <div class="rh-row" style="justify-content: flex-end;"><a class="rh-btn rh-btn-sm rh-btn-primary" href="../workflow-canvas/authoring.html">克隆使用</a></div>
                   </div>
                   <div class="rh-card rh-card-body rh-col">
                     <div class="rh-row" style="justify-content: space-between;">
-                      <strong>05 · VPS 定时日志推送 Agent 自动分析</strong>
-                      <span class="rh-badge rh-badge-agent">Cron + AI</span>
+                      <strong>05 · 定时日志巡检与 AI 自动分析</strong>
+                      <span class="rh-badge rh-badge-agent">定时 + AI</span>
                     </div>
-                    <div class="rh-muted" style="font-size: 12px;">拉取近 1h 脱敏日志 → 0-Token 规则预过滤 → Agent 摘要写入定时报告会话</div>
+                    <div class="rh-muted" style="font-size: 12px;">拉取近期脱敏日志 → 规则预过滤（无异常免模型调用）→ 发现异常时由 AI 汇总写入巡检报告</div>
                     <div class="rh-row" style="justify-content: flex-end;"><a class="rh-btn rh-btn-sm rh-btn-primary" href="../workflow-canvas/authoring.html">克隆使用</a></div>
                   </div>
                 </div>
@@ -147,14 +147,14 @@
 
               <div class="rh-card rh-card-body">
                 <div class="rh-row-wrap" style="justify-content: space-between;">
-                  <strong>内置 6 大类 22 个核心积木（含 5 项子变体，完整覆盖 PRD 27 项能力）</strong>
+                  <strong>内置 6 大类 27 个流程步骤，涵盖触发、选机、检测、门控、执行与 AI 辅助</strong>
                   <div class="rh-row-wrap" style="gap: 6px;">
-                    <span class="rh-badge">触发器 4</span>
-                    <span class="rh-badge">目标与多机 3</span>
-                    <span class="rh-badge rh-badge-primary">体检只读 5(+1)</span>
-                    <span class="rh-badge rh-badge-warning">逻辑门控 3(+1)</span>
-                    <span class="rh-badge rh-badge-success">运维动作 5(+2)</span>
-                    <span class="rh-badge rh-badge-agent">Agent 智能 2(+1)</span>
+                    <span class="rh-badge">触发器</span>
+                    <span class="rh-badge">目标与多机</span>
+                    <span class="rh-badge rh-badge-primary">体检只读</span>
+                    <span class="rh-badge rh-badge-warning">逻辑门控</span>
+                    <span class="rh-badge rh-badge-success">运维动作</span>
+                    <span class="rh-badge rh-badge-agent">AI 助手</span>
                   </div>
                 </div>
               </div>

@@ -216,7 +216,7 @@ export function HostOverviewTab({
                 ? stripCjkInMono(host.portRange)
                 : networkModeLabel(host.networkMode);
               const expireDisplay = host.expireDate ? stripCjkInMono(host.expireDate) : '--';
-              const vendorFullTitle = `${host.provider || 'VPS'} · ${expireDisplay} · ${netDisplay}`;
+              const vendorFullTitle = `${host.provider || '--'} · ${expireDisplay} · ${netDisplay}`;
               return (
                 <>
                   <div className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3">
@@ -252,7 +252,7 @@ export function HostOverviewTab({
                       title={vendorFullTitle}
                       className="truncate text-right text-[var(--rh-text-secondary)]"
                     >
-                      <span>{host.provider || 'VPS'}</span>
+                      <span>{host.provider || '--'}</span>
                       {' · '}
                       <span className="mono">{expireDisplay}</span>
                       {' · '}

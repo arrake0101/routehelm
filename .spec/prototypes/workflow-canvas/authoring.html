@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>RouteHelm — n8n Workflow Canvas (Authoring &amp; Dark Mode obsidian-charcoal-v2)</title>
+  <title>RouteHelm — Visual Workflow Canvas (Authoring &amp; Dark Mode)</title>
   <link rel="stylesheet" href="../../tokens.css" />
   <link rel="stylesheet" href="../proto-base.css" />
   <style>
@@ -117,18 +117,18 @@
           <div class="rh-row-wrap">
             <a class="rh-btn rh-btn-sm rh-btn-primary" href="authoring.html">画布编排</a>
             <a class="rh-btn rh-btn-sm" href="../workflow-hub/default.html">流程与模板库 (5)</a>
-            <a class="rh-btn rh-btn-sm" href="replay.html">运行回放 &amp; + 添加积木</a>
+            <a class="rh-btn rh-btn-sm" href="replay.html">运行回放 &amp; + 添加步骤</a>
           </div>
           <div class="rh-row-wrap">
             <span class="rh-badge mono">- 100% +</span>
-            <button class="rh-btn rh-btn-sm rh-btn-primary" type="button">试跑金丝雀</button>
+            <button class="rh-btn rh-btn-sm rh-btn-primary" type="button">试运行</button>
           </div>
         </div>
 
         <div class="rh-banner">
           <div class="rh-row-wrap">
-            <span class="rh-badge rh-badge-agent">热预览草稿</span>
-            <span style="font-size: 12.5px;">Agent 已更新画布草稿：为 <span class="mono">gate_risk_04</span> 新增高欺诈分红线硬熔断出口</span>
+            <span class="rh-badge rh-badge-agent">草稿预览</span>
+            <span style="font-size: 12.5px;">Agent 已更新画布草稿：为 <span class="mono">gate_risk_04</span> 新增高欺诈分红线风险阈值拦截出口</span>
           </div>
           <div class="rh-row">
             <button class="rh-btn rh-btn-sm" type="button">一键撤销</button>
@@ -137,14 +137,14 @@
         </div>
 
         <main class="rh-workspace">
-          <section class="wf-canvas" aria-label="n8n 可视化流程画布">
+          <section class="wf-canvas" aria-label="可视化流程画布">
             <div class="wf-chain">
               <article class="wf-node">
                 <div class="wf-node-head">
                   <strong style="font-size: 12px;">01 · 选机触发</strong>
                   <span class="rh-badge">触发</span>
                 </div>
-                <div class="wf-node-mid">目标：已勾选 2 台主机 (金丝雀)</div>
+                <div class="wf-node-mid">目标：已勾选 2 台主机 (先单机试跑)</div>
                 <div class="wf-node-foot"><span class="mono rh-muted">trigger_01</span><span class="rh-badge rh-badge-success">PASS</span></div>
               </article>
 
@@ -157,7 +157,7 @@
                   <strong style="font-size: 12px;">02 · 只读体检链</strong>
                   <span class="rh-badge rh-badge-primary">只读</span>
                 </div>
-                <div class="wf-node-mid">HostFacts + 延迟 + 欺诈分与解锁</div>
+                <div class="wf-node-mid">系统与硬件信息 + 延迟 + 欺诈分与解锁</div>
                 <div class="wf-node-foot"><span class="mono rh-muted">inspect_02</span><span class="rh-badge rh-badge-success">PASS</span></div>
               </article>
 
@@ -167,7 +167,7 @@
 
               <article class="wf-node is-selected">
                 <div class="wf-node-head is-gate">
-                  <strong style="font-size: 12px;">04 · 硬熔断门控</strong>
+                  <strong style="font-size: 12px;">04 · 风险阈值拦截门控</strong>
                   <span class="rh-badge rh-badge-warning">门控</span>
                 </div>
                 <div class="wf-node-mid">延迟 &lt;= 120ms · 欺诈分 &lt;= 45</div>
@@ -196,7 +196,7 @@
                   <strong style="font-size: 12px;">06 · Agent 自愈审批</strong>
                   <span class="rh-badge rh-badge-agent">AI</span>
                 </div>
-                <div class="wf-node-mid">异常出口命中 → HITL 断点续跑</div>
+                <div class="wf-node-mid">异常出口命中 → 人工确认 断点续跑</div>
                 <div class="wf-node-foot"><span class="mono rh-muted">agent_fix_06</span><span class="rh-badge">待命中</span></div>
               </article>
             </div>
@@ -205,7 +205,7 @@
           <aside class="rh-inspector" aria-label="右侧节点检查器">
             <div class="rh-pane-header">
               <div>
-                <strong style="font-size: 12.5px;">04 · 硬熔断红线门控</strong>
+                <strong style="font-size: 12.5px;">04 · 风险阈值拦截</strong>
                 <div class="mono rh-muted" style="font-size: 11px;">node_id: gate_risk_04</div>
               </div>
               <span class="rh-badge rh-badge-warning">编排态</span>
@@ -229,7 +229,7 @@
               <div>
                 <label style="font-size: 12px; display: block; margin-bottom: 4px;">熔断分支动作</label>
                 <select class="rh-select" aria-label="熔断动作">
-                  <option>硬熔断停止后续写入操作</option>
+                  <option>风险阈值拦截停止后续写入操作</option>
                   <option>仅告警并暂停人工门控</option>
                 </select>
               </div>

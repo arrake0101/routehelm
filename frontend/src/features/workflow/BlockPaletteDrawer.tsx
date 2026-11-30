@@ -4,7 +4,7 @@ import { useMemo, useState } from 'react';
 import { Badge, Button, Input, ScrollArea } from '@/components/ui';
 import { translate } from '@/lib/i18n';
 import type { BlockMeta, WorkflowCategory } from '@/lib/workflow-types';
-import { isZhLocale, sanitizeInternalIdentifiers } from './workflowLocalization';
+import { formatWorkflowText, isZhLocale, sanitizeInternalIdentifiers } from './workflowLocalization';
 
 export interface BlockPaletteDrawerProps {
   locale: string;
@@ -106,7 +106,12 @@ export function BlockPaletteDrawer({
           <strong className="truncate text-[12px] text-[var(--rh-text-primary)]">
             {t('workflow.palette.title')}
           </strong>
-          <Badge variant="neutral">{t('workflow.palette.categoriesBadge')}</Badge>
+          <Badge variant="neutral" data-testid="palette-steps-count">
+            {formatWorkflowText(
+              translate(locale, 'workflow.palette.stepsCount', { count: blocks.length }),
+              { count: blocks.length },
+            )}
+          </Badge>
         </div>
         <div className="relative flex items-center">
           <SearchIcon className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-[var(--rh-text-muted)]" />

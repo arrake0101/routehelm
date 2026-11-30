@@ -28,7 +28,7 @@ interface CapDescriptor {
   key: keyof AgentCapabilities;
   labelKey: string;
   descKey: string;
-  risk: string;
+  riskKey: string;
   riskTone: 'success' | 'primary' | 'warning' | 'danger';
   manualOptIn?: boolean;
 }
@@ -38,28 +38,28 @@ const READONLY_CAPS: CapDescriptor[] = [
     key: 'uiNav',
     labelKey: 'core.agent.cap.uiNav',
     descKey: 'core.agent.cap.desc.uiNav',
-    risk: 'low-impact',
+    riskKey: 'core.agent.cap.risk.lowImpact',
     riskTone: 'success',
   },
   {
     key: 'vpsRead',
     labelKey: 'core.agent.cap.vpsRead',
     descKey: 'core.agent.cap.desc.vpsRead',
-    risk: 'read-only',
+    riskKey: 'core.agent.cap.risk.readOnly',
     riskTone: 'success',
   },
   {
     key: 'logSearch',
     labelKey: 'core.agent.cap.logSearch',
     descKey: 'core.agent.cap.desc.logSearch',
-    risk: 'read-only',
+    riskKey: 'core.agent.cap.risk.readOnly',
     riskTone: 'success',
   },
   {
     key: 'workflowEdit',
     labelKey: 'core.agent.cap.workflowEdit',
     descKey: 'core.agent.cap.desc.workflowEdit',
-    risk: 'preview',
+    riskKey: 'core.agent.cap.risk.preview',
     riskTone: 'primary',
   },
 ];
@@ -69,49 +69,49 @@ const MUTATING_CAPS: CapDescriptor[] = [
     key: 'vpsManage',
     labelKey: 'core.agent.cap.vpsManage',
     descKey: 'core.agent.cap.desc.vpsManage',
-    risk: 'vault-gated',
+    riskKey: 'core.agent.cap.risk.vaultGated',
     riskTone: 'warning',
   },
   {
     key: 'vaultInput',
     labelKey: 'core.agent.cap.vaultInput',
     descKey: 'core.agent.cap.desc.vaultInput',
-    risk: 'zero-trust',
+    riskKey: 'core.agent.cap.risk.zeroTrust',
     riskTone: 'primary',
   },
   {
     key: 'settingsPatch',
     labelKey: 'core.agent.cap.settingsPatch',
     descKey: 'core.agent.cap.desc.settingsPatch',
-    risk: 'hitl-gated',
+    riskKey: 'core.agent.cap.risk.hitlGated',
     riskTone: 'warning',
   },
   {
     key: 'workflowDispatch',
     labelKey: 'core.agent.cap.workflowDispatch',
     descKey: 'core.agent.cap.desc.workflowDispatch',
-    risk: 'hitl-gated',
+    riskKey: 'core.agent.cap.risk.hitlGated',
     riskTone: 'warning',
   },
   {
     key: 'sshExec',
     labelKey: 'core.agent.cap.sshExec',
     descKey: 'core.agent.cap.desc.sshExec',
-    risk: 'hitl-gated',
+    riskKey: 'core.agent.cap.risk.hitlGated',
     riskTone: 'warning',
   },
   {
     key: 'sftpTransfer',
     labelKey: 'core.agent.cap.sftpTransfer',
     descKey: 'core.agent.cap.desc.sftpTransfer',
-    risk: 'high-risk',
+    riskKey: 'core.agent.cap.risk.highRisk',
     riskTone: 'danger',
   },
   {
     key: 'apiConnectors',
     labelKey: 'core.agent.cap.apiConnectors',
     descKey: 'core.agent.cap.desc.apiConnectors',
-    risk: 'manual-only',
+    riskKey: 'core.agent.cap.manualOptInBadge',
     riskTone: 'danger',
     manualOptIn: true,
   },
@@ -154,18 +154,15 @@ export function AgentCapabilitiesModal({
                   <span className="text-[12px] font-medium text-[var(--rh-text-primary)]">
                     {t(item.labelKey)}
                   </span>
-                  <Badge variant={item.riskTone} className="mono px-1.5 py-0 text-[9.5px]">
-                    {item.risk}
+                  <Badge
+                    variant={item.riskTone}
+                    className="px-1.5 py-0 text-[10px]"
+                    data-testid={
+                      item.manualOptIn ? `agent-caps-manual-optin-${item.key}` : undefined
+                    }
+                  >
+                    {t(item.riskKey)}
                   </Badge>
-                  {item.manualOptIn && (
-                    <Badge
-                      variant="warning"
-                      className="px-1.5 py-0 text-[9.5px]"
-                      data-testid={`agent-caps-manual-optin-${item.key}`}
-                    >
-                      {t('core.agent.cap.manualOptInBadge')}
-                    </Badge>
-                  )}
                 </div>
                 <p className="m-0 mt-1 text-[11px] leading-snug text-[var(--rh-text-muted)]">
                   {t(item.descKey)}

@@ -542,14 +542,14 @@ describe('Wave 4 Workflow Hub, Canvas, 27 Blocks, Inspector, Replay & Cross-Feat
     // Chinese host name rendered unredacted outside .mono, and assertNoCjkInMonoElements passes
     expect(screen.getByTestId('wf-target-host-jp-cn-01').textContent).toBe('东京节点');
     const nodeCard = screen.getByTestId('wf-node-n_1');
-    expect(nodeCard.textContent).toContain('Read-only OS, virt, CPU/RAM & NAT probe');
+    expect(nodeCard.textContent).toContain('Read-only OS, kernel, virtualization & NAT check');
     expect(hasCjk(nodeCard.textContent ?? '')).toBe(false);
     assertNoCjkInMonoElements(container);
 
     // Ask Agent uses en-US prompt under en-US locale
     fireEvent.click(screen.getByTestId('wf-ask-agent-btn'));
     const textarea = (await screen.findByTestId('agent-composer-textarea')) as HTMLTextAreaElement;
-    expect(textarea.value).toContain('Create a zero-write health audit');
+    expect(textarea.value).toContain('Create a read-only health check');
     expect(hasCjk(textarea.value)).toBe(false);
 
     // Replay shows unredacted Chinese host name in row and pill while mono remains pure ASCII

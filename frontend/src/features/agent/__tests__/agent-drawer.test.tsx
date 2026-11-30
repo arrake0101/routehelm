@@ -430,7 +430,7 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
     // Switch Composer Autonomy to hot-preview while still on Hosts route
     const autonomyTrigger = screen.getByTestId('agent-composer-autonomy-select');
     fireEvent.click(autonomyTrigger);
-    const hotOpt = await screen.findByRole('option', { name: /热预览|Hot Preview/i });
+    const hotOpt = await screen.findByRole('option', { name: /预览|Preview/i });
     fireEvent.pointerDown(hotOpt);
     fireEvent.mouseDown(hotOpt);
     fireEvent.pointerUp(hotOpt);
@@ -474,7 +474,7 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
     );
 
     const card = screen.getByTestId('agent-hitl-card-hitl-err-1');
-    expect(card.textContent).toContain('金丝雀');
+    expect(card.textContent).toContain('先单机试跑');
     expect(card.textContent).toContain('单台报错即停');
     expect(card.textContent).not.toContain('stop_on_error');
 
@@ -541,7 +541,7 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
 
     const autonomyTrigger = screen.getByTestId('agent-composer-autonomy-select');
     fireEvent.click(autonomyTrigger);
-    const hotOpt = await screen.findByRole('option', { name: /热预览|Hot Preview/i });
+    const hotOpt = await screen.findByRole('option', { name: /预览|Preview/i });
     fireEvent.pointerDown(hotOpt);
     fireEvent.mouseDown(hotOpt);
     fireEvent.pointerUp(hotOpt);
@@ -993,7 +993,7 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
     });
 
     const card = await screen.findByTestId('inline-vault-card-sec-req-1');
-    expect(screen.getByTestId('inline-vault-shield-sec-req-1').textContent).toContain('Agent 永远不可见明文');
+    expect(screen.getByTestId('inline-vault-shield-sec-req-1').textContent).toContain('AI 永远不可见明文');
     expect(screen.getByTestId('inline-vault-mode-sec-req-1').textContent).toContain('SSH 密码');
     expect(screen.getByTestId('inline-vault-mode-sec-req-1').textContent).not.toContain('ssh_password');
     expect(screen.getByTestId('agent-awaiting-secret-banner')).toBeInTheDocument();

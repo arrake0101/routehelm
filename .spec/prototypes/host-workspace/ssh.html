@@ -73,11 +73,11 @@
 
       <div class="rh-main-col">
         <main class="rh-workspace">
-          <aside class="rh-tree" aria-label="VPS 资产树">
+          <aside class="rh-tree" aria-label="主机列表">
             <div style="padding: 8px 10px; border-bottom: 1px solid var(--rh-border-subtle); display: flex; flex-direction: column; gap: 6px;">
               <div class="rh-row" style="justify-content: space-between;">
-                <strong style="font-size: 12.5px;" id="lblHosts">VPS 资产 (4)</strong>
-                <a class="rh-btn rh-btn-sm rh-btn-primary" href="../host-add-modal/default.html">+ 添加 VPS</a>
+                <strong style="font-size: 12.5px;" id="lblHosts">主机列表 (4)</strong>
+                <a class="rh-btn rh-btn-sm rh-btn-primary" href="../host-add-modal/default.html">+ 添加主机</a>
               </div>
               <input class="rh-input" type="text" placeholder="搜索节点 / IP..." aria-label="搜索节点" />
               <div class="rh-row-wrap" style="gap: 4px;">
@@ -148,7 +148,7 @@
             </div>
 
             <div class="rh-tabs" role="tablist">
-              <a class="rh-tab" role="tab" href="overview.html" id="tabOverview">概览与画像</a>
+              <a class="rh-tab" role="tab" href="overview.html" id="tabOverview">主机概览</a>
               <a class="rh-tab is-active" role="tab" href="ssh.html" id="tabSsh">SSH 终端</a>
               <a class="rh-tab" role="tab" href="sftp.html" id="tabSftp">SFTP 文件</a>
               <a class="rh-tab" role="tab" href="../workflow-canvas/replay.html" id="tabFlows">流程与日志</a>
@@ -194,7 +194,7 @@ root@jp-tokyo-01:~# _</pre>
               <div class="rh-badge rh-badge-primary mono" style="align-self: flex-start;">@JP-Tokyo-01 · 3 lines attached</div>
               <div class="rh-hitl-card">
                 <div class="rh-row" style="justify-content: space-between;">
-                  <strong>单机终端协同审批 (HITL)</strong>
+                  <strong>单机终端协同审批 (人工确认)</strong>
                   <span class="rh-badge rh-badge-warning">需确认</span>
                 </div>
                 <p class="rh-secondary" style="margin: 0; font-size: 12px;">检测到 TLS 握手超时，建议校验端口放行与证书链（可编辑后执行）：</p>
@@ -240,13 +240,13 @@ root@jp-tokyo-01:~# _</pre>
         root.lang = toEn ? 'en-US' : 'zh-CN';
         this.textContent = toEn ? 'zh-CN' : 'en-US';
         document.getElementById('crumbTitle').textContent = toEn ? 'Hosts / JP-Tokyo-01 · SSH Terminal' : '主机 / JP-Tokyo-01 · SSH 终端';
-        document.getElementById('tabOverview').textContent = toEn ? 'Overview' : '概览与画像';
+        document.getElementById('tabOverview').textContent = toEn ? 'Overview' : '主机概览';
         document.getElementById('tabSsh').textContent = toEn ? 'SSH Terminal' : 'SSH 终端';
         document.getElementById('tabSftp').textContent = toEn ? 'SFTP Files' : 'SFTP 文件';
         document.getElementById('tabFlows').textContent = toEn ? 'Flows & Logs' : '流程与日志';
         document.getElementById('btnAskLines').textContent = toEn ? 'Ask Agent (3 lines)' : '发给 Agent 诊断 (3 行)';
         document.getElementById('lblLiveLogs').textContent = toEn ? 'Live Logs' : '实时日志';
-        document.getElementById('lblHosts').textContent = toEn ? 'VPS Hosts (4)' : 'VPS 资产 (4)';
+        document.getElementById('lblHosts').textContent = toEn ? 'Hosts (4)' : '主机列表 (4)';
         document.getElementById('lblPtyKeep').textContent = toEn ? 'PTY Keepalive' : '后台 PTY 保活';
         document.getElementById('lblBatchCount').textContent = toEn ? '2 Hosts Selected' : '已选 2 台主机';
       });

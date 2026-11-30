@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>RouteHelm — Host Overview &amp; HostFacts</title>
+  <title>RouteHelm — Host Overview &amp; 系统与硬件信息</title>
   <link rel="stylesheet" href="../../tokens.css" />
   <link rel="stylesheet" href="../proto-base.css" />
 </head>
@@ -11,7 +11,7 @@
   <div class="rh-app">
     <header class="rh-titlebar">
       <div class="rh-titlebar-left">
-        <span class="rh-titlebar-crumb">主机 / JP-Tokyo-01 · 概览与画像</span>
+        <span class="rh-titlebar-crumb">主机 / JP-Tokyo-01 · 主机概览</span>
       </div>
       <div class="rh-titlebar-drag" aria-hidden="true"></div>
       <div class="rh-titlebar-actions">
@@ -41,9 +41,9 @@
 
       <div class="rh-main-col">
         <main class="rh-workspace">
-          <aside class="rh-tree" aria-label="VPS 资产树">
+          <aside class="rh-tree" aria-label="主机列表">
             <div style="padding: 8px 10px; border-bottom: 1px solid var(--rh-border-subtle); display: flex; justify-content: space-between; align-items: center;">
-              <strong style="font-size: 12.5px;">VPS 资产 (4)</strong>
+              <strong style="font-size: 12.5px;">主机列表 (4)</strong>
               <a class="rh-btn rh-btn-sm" href="../host-add-modal/default.html">+ 新增</a>
             </div>
             <div style="padding: 8px; display: flex; flex-direction: column; gap: 4px;">
@@ -63,12 +63,12 @@
               </div>
               <div class="rh-row-wrap">
                 <a class="rh-btn rh-btn-sm" href="../host-add-modal/default.html">编辑</a>
-                <a class="rh-btn rh-btn-sm rh-btn-primary" href="../workflow-hub/default.html">启动验货流程</a>
+                <a class="rh-btn rh-btn-sm rh-btn-primary" href="../workflow-hub/default.html">运行体检流程</a>
               </div>
             </div>
 
             <div class="rh-tabs">
-              <a class="rh-tab is-active" href="overview.html">概览与画像</a>
+              <a class="rh-tab is-active" href="overview.html">主机概览</a>
               <a class="rh-tab" href="ssh.html">SSH 终端</a>
               <a class="rh-tab" href="sftp.html">SFTP 文件</a>
               <a class="rh-tab" href="../workflow-canvas/replay.html">流程与日志</a>
@@ -84,7 +84,7 @@
                   </div>
                 </div>
                 <div class="rh-card rh-card-body">
-                  <div class="rh-muted" style="font-size: 11px;">物理网卡直连 RTT / 丢包</div>
+                  <div class="rh-muted" style="font-size: 11px;">直连延迟与丢包</div>
                   <div class="rh-row" style="justify-content: space-between; margin-top: 4px;">
                     <strong class="mono" style="font-size: 18px;">38ms / 0.0%</strong>
                     <span class="rh-badge rh-badge-success">正常</span>
@@ -102,7 +102,7 @@
               <div class="rh-grid-2">
                 <div class="rh-card">
                   <div class="rh-card-header">
-                    <strong>HostFacts 硬件与内核画像</strong>
+                    <strong>系统与硬件信息</strong>
                     <span class="rh-badge mono">KVM · Debian 12</span>
                   </div>
                   <div class="rh-card-body rh-col" style="font-size: 12px;">

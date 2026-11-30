@@ -206,119 +206,670 @@ export function localizeBlockOption(
   return opt;
 }
 
-const BUILTIN_WORKFLOW_TEXT_ZH_TO_EN: Record<string, string> = {
-  // Official template names (Go + standalone)
-  '01 · 新机无痕验货与硬熔断审计': '01 · New VPS Zero-Write Audit & Circuit Breaker',
-  '01 · 新机无痕验货与红线熔断': '01 · New VPS Read-Only Audit & Circuit Breaker',
-  '02 · 翻墙直连主机开荒上线': '02 · Direct Proxy VPS Provisioning',
-  '03 · 解锁落地机专用验货上线': '03 · Unlock Landing VPS Provisioning',
-  '04 · 通用 Linux 服务器初始化与加固': '04 · General Linux Init & Hardening',
-  '05 · VPS 定时日志推送 Agent 自动分析': '05 · Cron Log Patrol & Agent Analysis',
+interface BilingualEntry {
+  zh: string;
+  en: string;
+  aliases?: string[];
+}
+
+/**
+ * Authoritative Wave 9 product copy dictionary for built-in workflow templates,
+ * seeded flows, template badges, node titles, and rule summaries.
+ * Maps both new polished copy and pre-Wave-9 legacy persisted DB strings cleanly
+ * into natural zh-CN / en-US copy while leaving user-edited custom text untouched.
+ */
+const CANONICAL_WORKFLOW_TEXT: BilingualEntry[] = [
+  // Official template names
+  {
+    zh: '01 · 新主机只读体检与风险拦截',
+    en: '01 · New Host Health Check & Risk Gate',
+    aliases: [
+      '01 · 新机无痕验货与硬熔断审计',
+      '01 · New VPS Zero-Write Audit & Circuit Breaker',
+      '01 · 新机无痕验货与红线熔断',
+      '01 · New VPS Read-Only Audit & Circuit Breaker',
+      '01 · 新主机只读体检与风险阈值拦截',
+    ],
+  },
+  {
+    zh: '02 · 直连节点初始化与代理部署',
+    en: '02 · Direct Node Setup & Proxy Deploy',
+    aliases: [
+      '02 · 翻墙直连主机开荒上线',
+      '02 · Direct Proxy VPS Provisioning',
+      '02 · 直连主机初始化与代理部署',
+    ],
+  },
+  {
+    zh: '03 · 解锁落地节点检测与部署',
+    en: '03 · Unlock Landing Node Check & Deploy',
+    aliases: [
+      '03 · 解锁落地机专用验货上线',
+      '03 · Unlock Landing VPS Provisioning',
+      '03 · 解锁落地主机检测与部署',
+    ],
+  },
+  {
+    zh: '04 · 通用 Linux 服务器初始化与加固',
+    en: '04 · General Linux Init & Hardening',
+  },
+  {
+    zh: '05 · 定时日志巡检与 AI 自动分析',
+    en: '05 · Scheduled Log Patrol & AI Analysis',
+    aliases: [
+      '05 · VPS 定时日志推送 Agent 自动分析',
+      '05 · Cron Log Patrol & Agent Analysis',
+      '05 · 定时日志巡检与 AI 分析',
+    ],
+  },
+
+  // Official template descriptions
+  {
+    zh: '系统与硬件信息 + 直连延迟与丢包 + IP 风险与流媒体解锁 + 三网回程 + 限额测速 → 风险不达标自动拦截',
+    en: 'System & hardware + Direct latency/loss + IP risk/unlock + Return route + Capped speedtest -> Risk threshold gate',
+    aliases: [
+      '系统与硬件信息 + 直连延迟丢包 + IP 风险与解锁 + 三网回程 + 限额测速 → 未达标自动风险拦截',
+      'System & Hardware + Latency/Loss + IP Risk/Unlock + Return Route + Capped Speedtest -> Risk Threshold Gate',
+      'Read-only new host health check with automatic risk threshold gating prior to configuration.',
+      'HostFacts + 延迟丢包 + 欺诈分与解锁 + 回程 + 限额测速 → 红线不达标硬熔断拦截',
+      'HostFacts + RTT/Loss + Fraud/Unlock + Return Route + Capped Speedtest -> Hard Circuit-Breaker Gate',
+      'HostFacts + 延迟丢包 + 欺诈分与解锁 + 回程 + 限额测速 → 红线不达标自动熔断停止',
+      'HostFacts + RTT/Loss + Fraud/Unlock + Return Route + Capped Speedtest -> Hard Circuit Breaker',
+      'Zero-write new VPS audit chain with hard circuit-breaker gating prior to configuration.',
+      'Read-only VPS audit and hard circuit-breaker chain',
+    ],
+  },
+  {
+    zh: '只读体检 → 风险阈值拦截 → 监控探针部署（禁用 WebSSH）→ 协议栈部署（异常自动触发人工介入修复）→ 直连连通性验证',
+    en: 'Health check -> Risk gate -> Monitoring probe (WebSSH disabled) -> sing-box deploy (Error -> Assisted recovery) -> Connectivity check',
+    aliases: [
+      '只读体检链 → 风险阈值拦截 → 探针部署(禁用WebSSH) → 协议栈部署(异常触发人工介入修复) → 直连连通性验证',
+      'Read-Only Audit -> Risk Threshold Gate -> Probe (--disable-web-ssh) -> Sing-Box Deploy (Error->Assisted Recovery) -> Direct Connectivity Check',
+      'Direct node provisioning with risk threshold gate, Komari probe (--disable-web-ssh), sing-box deploy, assisted recovery approval, and direct connectivity check.',
+      '无痕体检链 → 硬熔断 → 探针部署(禁用WebSSH) → 协议栈部署(含异常口联动 Agent HITL) → 物理真连验收',
+      'Audit Chain -> Hard Circuit Breaker -> Probe (--disable-web-ssh) -> Sing-Box Deploy (Error->Agent HITL) -> E2E Verify',
+      'Audit -> Circuit Breaker -> Komari (--disable-web-ssh) -> Sing-Box (Error->HITL) -> E2E Verify',
+      'Direct proxy provisioning with circuit breaker, Komari probe (--disable-web-ssh), sing-box deploy, Agent HITL rescue, and E2E verification.',
+      'Direct proxy provisioning with circuit breaker and Agent HITL rescue',
+    ],
+  },
+  {
+    zh: '跳过直连延迟与回程，重点核验 IP 风险分 ≤ 45 与 ChatGPT/Netflix 解锁，部署落地入站',
+    en: 'Skip direct latency & return route; verify IP risk <= 45 & ChatGPT/Netflix unlock, then deploy landing inbound',
+    aliases: [
+      'Skip direct latency & return-route gates; verify fraud <= 45 & ChatGPT/Netflix unlock; deploy landing inbound',
+      'Landing node workflow skipping direct latency/return-route gates and prioritizing fraud score <= 45 + ChatGPT/Netflix unlock.',
+      '跳过直连延迟与回程，重点核验欺诈分 ≤ 45 与 ChatGPT/Netflix 解锁，部署落地入站',
+      'Skip direct RTT & return-route gates; enforce fraud <= 45 & ChatGPT/Netflix unlock; deploy landing inbound',
+      'Skip direct RTT & return-route gates; verify fraud <= 45 & ChatGPT/Netflix unlock',
+      'Landing VPS flow skipping direct RTT/return-route gates and prioritizing fraud score <= 45 + ChatGPT/Netflix unlock.',
+      'Unlock-first landing VPS provisioning',
+    ],
+  },
+  {
+    zh: '系统更新 + BBR（LXC 自动安全跳过）+ 防火墙加固 + 监控探针部署 + 多机结果汇总',
+    en: 'OS update + BBR (LXC safe skip) + Firewall + Monitoring probe + Result summary',
+    aliases: [
+      '系统更新 + BBR（LXC 自动安全跳过）+ 防火墙与 SSH 加固 + 探针部署 + 多机结果汇总',
+      'OS update + BBR (LXC safe skip) + Firewall & SSH hardening + Probe deploy + Result aggregation',
+      '系统更新 + BBR（LXC 自动安全跳过）+ 防火墙加固 + 探针部署 + 多机聚合报告',
+      'OS update + BBR (LXC safe patch_blocked_lxc) + Firewall + Probe deploy + Aggregator',
+      'OS update + BBR (LXC safe skip) + Firewall + Probe deploy + Aggregator',
+      'Cross-distro Linux init & hardening adapting Debian/Ubuntu/Alpine and KVM/LXC safely.',
+      'Cross-distro Linux init & hardening',
+    ],
+  },
+  {
+    zh: '拉取近期脱敏日志 → 规则预过滤（无异常免模型调用）→ 发现异常时由 AI 汇总写入巡检报告',
+    en: 'Pull redacted logs -> 0-Token rule prefilter -> AI summary into Patrol Report session',
+    aliases: [
+      '拉取近 1h 脱敏日志 → 0-Token 规则预过滤 → 发现异常由 AI 汇总写入定时报告会话',
+      'Pull redacted logs -> 0-Token rule prefilter -> AI summary into Scheduled Report session',
+      'Hourly scheduled log patrol with 0-Token rule prefilter and AI patrol summary.',
+      '拉取近 1h 脱敏日志 → 0-Token 规则预过滤 → 有异常时唤醒 Agent 摘要写入定时报告会话',
+      'Pull redacted logs -> 0-Token rule prefilter -> Agent summary into Cron Report session',
+      'Pull redacted logs -> 0-Token prefilter -> Patrol Agent summary session',
+      'Hourly Cron log patrol with 0-Token prefilter and Patrol-model Agent summary.',
+      'Hourly Cron log patrol with 0-Token prefilter',
+    ],
+  },
+
+  // Official template badges
+  {
+    zh: '只读体检',
+    en: 'Read-Only',
+    aliases: ['只读验货', 'Zero-Write', 'Read-Only Audit'],
+  },
+  {
+    zh: '人工介入修复',
+    en: 'Assisted Recovery',
+    aliases: ['支持人工介入', '含异常修复', '含 HITL 异常口', 'HITL Rescue'],
+  },
+  {
+    zh: '解锁优先',
+    en: 'Unlock-First',
+  },
+  {
+    zh: '支持先单机试跑',
+    en: '1st Host First',
+    aliases: ['金丝雀支持', 'Canary Ready'],
+  },
+  {
+    zh: '定时 + AI',
+    en: 'Scheduled + AI',
+    aliases: ['Cron + AI', 'Schedule + AI'],
+  },
+
   // Standalone initial seeded workflows
-  '每小时在役日志巡检': 'Hourly Active Log Patrol',
-  '规则预过滤（无异常 0 Token 结束）→ Ollama Cloud 总结':
-    'Rule prefilter (0-Token exit when clean) -> Ollama Cloud summary',
-  '东京直连开荒定制流': 'Tokyo Direct Provisioning Flow',
-  '无痕体检 → 硬熔断 → sing-box 1.12 → 异常口联动 Agent':
-    'Zero-write audit -> Circuit breaker -> sing-box 1.12 -> Error to Agent HITL',
-  '全量 BBR 与防火墙加固': 'Fleet BBR & Firewall Hardening',
-  'Debian/Alpine 自动适配 · 失败即停': 'Auto Debian/Alpine adaptation · Stop on error',
+  {
+    zh: '每小时在役日志巡检',
+    en: 'Hourly Active Log Patrol',
+  },
+  {
+    zh: '规则预过滤（无异常免模型调用）→ AI 自动总结',
+    en: 'Rule prefilter (0-Token when clean) -> AI summary',
+    aliases: [
+      '规则预过滤（无异常不消耗模型额度）→ AI 自动总结',
+      '规则预过滤（无异常 0 Token 结束）→ Ollama Cloud 总结',
+      'Rule prefilter (0-Token exit when clean) -> Ollama Cloud summary',
+    ],
+  },
+  {
+    zh: '东京直连节点部署流',
+    en: 'Tokyo Direct Node Setup Flow',
+    aliases: [
+      '东京直连节点初始化流程',
+      '东京直连开荒定制流',
+      'Tokyo Direct Setup Flow',
+      'Tokyo Direct Provisioning Flow',
+    ],
+  },
+  {
+    zh: '只读体检 → 风险阈值拦截 → sing-box 1.12 → 异常人工修复',
+    en: 'Health check -> Risk gate -> sing-box deploy -> Assisted recovery',
+    aliases: [
+      '只读体检 → 风险阈值拦截 → sing-box 部署 → 异常人工介入修复',
+      '无痕体检 → 硬熔断 → sing-box 1.12 → 异常口联动 Agent',
+      'Zero-write audit -> Circuit breaker -> sing-box 1.12 -> Error to Agent HITL',
+    ],
+  },
+  {
+    zh: '全量 BBR 与防火墙加固',
+    en: 'Fleet BBR & Firewall Hardening',
+  },
+  {
+    zh: 'Debian/Alpine 自动适配 · 失败即停',
+    en: 'Auto Debian/Alpine adaptation · Stop on error',
+  },
 
-  // Built-in node titles (Go templates.go + standalone)
-  '选机触发': 'Host Select Trigger',
-  '01 · 选机触发': '01 · Host Select Trigger',
-  'HostFacts 画像': 'HostFacts Profile',
-  'HostFacts + 延迟 + 欺诈': 'HostFacts + RTT + Fraud',
-  '02 · 无痕体检链': '02 · Zero-Write Audit Chain',
-  '物理网卡延迟丢包': 'Direct NIC RTT & Loss',
-  '直连延迟丢包': 'Direct RTT & Loss',
-  '欺诈分与解锁矩阵': 'Fraud Score & Unlock Matrix',
-  '欺诈分与解锁': 'Fraud Score & Unlock',
-  '欺诈分与解锁核验': 'Fraud Score & Unlock Audit',
-  '三网回程检测': '3-Net Return Route',
-  '限额带宽测速': 'Capped Speedtest',
-  '硬熔断红线门控': 'Hard Circuit-Breaker Gate',
-  '04 · 硬熔断门控': '04 · Hard Circuit-Breaker Gate',
-  '输出验货报告': 'Export Audit Report',
-  '部署 Komari 探针': 'Deploy Komari Probe',
-  '部署监控探针': 'Deploy Probe Agent',
-  '部署 sing-box 协议栈': 'Deploy sing-box Stack',
-  '05 · 协议栈部署': '05 · Protocol Stack Deploy',
-  'Agent 异常修复审批': 'Agent Rescue HITL',
-  '06 · Agent 自愈审批': '06 · Agent Rescue HITL',
-  '物理网卡真连验收': 'Direct NIC E2E Verify',
-  '07 · 真连验收': '07 · E2E Verify',
-  '真连验收': 'E2E Verify',
-  '导出配置产物': 'Export Config Artifact',
-  '落地解锁门控': 'Landing Unlock Gate',
-  '部署落地协议栈': 'Deploy Landing Stack',
-  '多机金丝雀策略': 'Multi-Host Canary Strategy',
-  'HostFacts 环境探测': 'HostFacts Environment Probe',
-  '环境画像探测': 'Environment Profile Probe',
-  'Linux 初始化与加固': 'Linux Init & Hardening',
-  'Linux 加固初始化': 'Linux Init & Hardening',
-  '多机结果聚合': 'Multi-Host Aggregator',
-  'Cron 定时触发': 'Cron Schedule Trigger',
-  '拉取脱敏日志': 'Pull Redacted Logs',
-  '规则预过滤 (0 Token)': 'Rule Prefilter (0-Token)',
-  'Agent 日志分析摘要': 'Agent Log Analysis',
+  // Built-in node titles
+  {
+    zh: '选择目标主机',
+    en: 'Select Target Hosts',
+    aliases: ['选机触发', '01 · 选机触发', 'Host Select Trigger', '01 · Host Select Trigger'],
+  },
+  {
+    zh: '系统与硬件信息',
+    en: 'System & Hardware',
+    aliases: [
+      'HostFacts 画像',
+      'HostFacts Profile',
+      'HostFacts 环境探测',
+      'HostFacts Environment Probe',
+      '环境画像探测',
+      'Environment Profile Probe',
+    ],
+  },
+  {
+    zh: '主机体检采集',
+    en: 'Host Health Checks',
+    aliases: [
+      'HostFacts + 延迟 + 欺诈',
+      'HostFacts + RTT + Fraud',
+      '02 · 无痕体检链',
+      '02 · Zero-Write Audit Chain',
+    ],
+  },
+  {
+    zh: '直连延迟与丢包',
+    en: 'Direct Latency & Loss',
+    aliases: [
+      '物理网卡延迟丢包',
+      'Direct NIC RTT & Loss',
+      '直连延迟丢包',
+      'Direct RTT & Loss',
+    ],
+  },
+  {
+    zh: 'IP 风险与流媒体解锁',
+    en: 'IP Risk & Unlock Check',
+    aliases: [
+      '欺诈分与解锁矩阵',
+      'Fraud Score & Unlock Matrix',
+      '欺诈分与解锁',
+      'Fraud Score & Unlock',
+      '欺诈分与解锁核验',
+      'Fraud Score & Unlock Audit',
+    ],
+  },
+  {
+    zh: '三网回程检测',
+    en: '3-Net Return Route',
+  },
+  {
+    zh: '限额带宽测速',
+    en: 'Capped Speedtest',
+  },
+  {
+    zh: '风险阈值拦截',
+    en: 'Risk Threshold Gate',
+    aliases: [
+      '硬熔断红线门控',
+      'Hard Circuit-Breaker Gate',
+      '04 · 硬熔断门控',
+      '04 · Hard Circuit-Breaker Gate',
+    ],
+  },
+  {
+    zh: '落地解锁风险拦截',
+    en: 'Landing Unlock Risk Gate',
+    aliases: ['落地解锁门控', 'Landing Unlock Gate'],
+  },
+  {
+    zh: '输出体检报告',
+    en: 'Export Health Report',
+    aliases: ['输出验货报告', 'Export Audit Report'],
+  },
+  {
+    zh: '部署监控探针',
+    en: 'Deploy Monitoring Probe',
+    aliases: ['部署 Komari 探针', 'Deploy Komari Probe', 'Deploy Probe Agent'],
+  },
+  {
+    zh: '部署 sing-box 服务',
+    en: 'Deploy sing-box',
+    aliases: [
+      '部署 sing-box 协议栈',
+      'Deploy sing-box Stack',
+      '05 · 协议栈部署',
+      '05 · Protocol Stack Deploy',
+    ],
+  },
+  {
+    zh: '人工介入修复',
+    en: 'Assisted Recovery',
+    aliases: [
+      'Agent 异常修复审批',
+      'Agent Rescue HITL',
+      '06 · Agent 自愈审批',
+      '06 · Agent Rescue HITL',
+    ],
+  },
+  {
+    zh: '直连连通性验证',
+    en: 'Direct Connectivity Check',
+    aliases: [
+      '物理网卡真连验收',
+      'Direct NIC E2E Verify',
+      '07 · 真连验收',
+      '07 · E2E Verify',
+      '真连验收',
+      'E2E Verify',
+    ],
+  },
+  {
+    zh: '导出配置产物',
+    en: 'Export Config Artifact',
+  },
+  {
+    zh: '部署落地服务',
+    en: 'Deploy Landing Service',
+    aliases: ['部署落地协议栈', 'Deploy Landing Stack'],
+  },
+  {
+    zh: '多机试跑策略',
+    en: 'Rollout Strategy',
+    aliases: ['多机金丝雀策略', 'Multi-Host Canary Strategy'],
+  },
+  {
+    zh: 'Linux 初始化与加固',
+    en: 'Linux Init & Hardening',
+    aliases: ['Linux 加固初始化'],
+  },
+  {
+    zh: '多机结果汇总',
+    en: 'Aggregate Results',
+    aliases: ['多机结果聚合', 'Multi-Host Aggregator'],
+  },
+  {
+    zh: '定时触发',
+    en: 'Scheduled Trigger',
+    aliases: ['Cron 定时触发', 'Cron Schedule Trigger'],
+  },
+  {
+    zh: '拉取脱敏日志',
+    en: 'Pull Redacted Logs',
+  },
+  {
+    zh: '规则预过滤（免模型调用）',
+    en: 'Rule Prefilter (0-Token)',
+    aliases: ['规则预过滤 (0 Token)'],
+  },
+  {
+    zh: 'AI 日志分析摘要',
+    en: 'AI Log Summary',
+    aliases: ['Agent 日志分析摘要', 'Agent Log Analysis'],
+  },
 
-  // Built-in node rule summaries (Go templates.go + standalone)
-  '绑定待验货 VPS 主机': 'Bind target VPS hosts for audit',
-  '绑定待验货主机': 'Bind target hosts for audit',
-  '采集 OS/Virt/CPU/RAM/BBR/NAT': 'Collect OS/Virt/CPU/RAM/BBR/NAT',
-  '并发 TCP+SSH 握手测算 RTT/丢包': 'Concurrent TCP+SSH RTT & packet loss',
-  'Scamalytics + 6 项流媒体/AI 解锁': 'Scamalytics + 6 AI/streaming checks',
-  '电信/联通/移动回程 ASN 检测': 'CT/CU/CM return route ASN check',
-  '严格截断 max_mb=10 防超流': 'Hard cap max_mb=10 to protect quota',
-  '汇出主机体检报告': 'Export host audit report',
-  '汇总验货体检报告': 'Summarize host audit report',
-  '目标直连主机': 'Target direct proxy hosts',
-  '目标：已选主机 (金丝雀)': 'Targets: Selected hosts (Canary)',
-  '只读主机画像': 'Read-only host profile',
-  'HostFacts + 延迟 + 欺诈分与解锁': 'HostFacts + RTT + Fraud & Unlock',
-  '延迟 <= 120ms · 欺诈分 <= 45': 'RTT <= 120ms · Fraud <= 45',
-  '直连 RTT 与丢包': 'Direct RTT & packet loss',
-  'Scamalytics + 解锁': 'Scamalytics + unlock checks',
-  '强制 --disable-web-ssh': 'Enforce --disable-web-ssh',
-  'sing-box check + 备份 .prev': 'sing-box check + .prev backup',
-  'sing-box 1.12 + 失败自动回滚': 'sing-box 1.12 + auto-rollback on fail',
-  '异常出口命中 -> HITL 断点续跑': 'On Error -> HITL breakpoint resume',
-  'ss/pgrep 真连校验（失败回滚 .prev）': 'Verify ss/pgrep (auto-rollback .prev)',
-  '端口监听 + .prev 回滚保护': 'Port listener check + .prev rollback guard',
-  '生成 Desktop/Mobile 订阅产物': 'Generate Desktop/Mobile artifacts',
-  '目标解锁落地机': 'Target unlock landing hosts',
-  '目标落地机': 'Target landing hosts',
-  '核验 ChatGPT / Netflix': 'Verify ChatGPT / Netflix unlock',
-  '重点校验 AI/Netflix 解锁': 'Verify AI & Netflix unlock',
-  '跳过直连延迟 · fraud <= 45 + 解锁': 'Skip direct RTT · fraud <= 45 + unlock',
-  '跳过直连延迟 · fraud <= 45': 'Skip direct RTT · fraud <= 45',
-  'sing-box landing 模式': 'sing-box landing mode',
-  '验证落地入站监听': 'Verify landing inbound listener',
-  '多机初始化目标': 'Multi-host init targets',
-  '识别 KVM/LXC 与 sudo/doas': 'Detect KVM/LXC and sudo/doas',
-  '依赖更新 + BBR/LXC 跳过 + 防火墙': 'Deps update + BBR (LXC safe skip) + firewall',
-  'BBR/patch_blocked_lxc + 防火墙': 'BBR (LXC safe skip) + firewall',
-  '兼容 OpenRC 与 --disable-web-ssh': 'OpenRC compatible + --disable-web-ssh',
-  '汇总各主机初始化状态': 'Aggregate per-host init status',
-  '汇总多机初始化矩阵': 'Aggregate multi-host init matrix',
-  '0 * * * * 每小时巡检': '0 * * * * hourly patrol',
-  'journalctl 只读拉取 + Vault 脱敏': 'Read-only journalctl + Vault redaction',
-  'journalctl + Vault 脱敏': 'journalctl + Vault redaction',
-  '无 ERROR/FATAL 静默 0 Token 结束': 'Silent 0-Token exit when no ERROR/FATAL',
-  '无异常 0 Token 静默结束': 'Silent 0-Token exit when clean',
-  '写入「定时日志报告」或「异常自动诊断」': 'Write to Cron Report or Auto-Diagnose',
-  '写入定时日志报告会话': 'Write to Cron Report session',
-};
+  // Built-in node rule summaries
+  {
+    zh: '绑定待体检主机',
+    en: 'Bind target hosts for health check',
+    aliases: [
+      '绑定待体检目标主机',
+      '绑定待验货 VPS 主机',
+      'Bind target VPS hosts for audit',
+      '绑定待验货主机',
+      'Bind target hosts for audit',
+    ],
+  },
+  {
+    zh: '采集系统、虚拟化、CPU/内存、BBR 与 NAT 端口',
+    en: 'Collect OS, kernel, CPU/RAM, BBR & NAT info',
+    aliases: [
+      '采集系统、内核、CPU、内存、BBR 与 NAT 信息',
+      '采集 OS/Virt/CPU/RAM/BBR/NAT',
+      'Collect OS/Virt/CPU/RAM/BBR/NAT',
+    ],
+  },
+  {
+    zh: '测算直连 TCP/SSH 延迟与丢包率',
+    en: 'Measure direct TCP/SSH latency & packet loss',
+    aliases: [
+      '并发 TCP+SSH 握手测算直连延迟与丢包',
+      '并发 TCP+SSH 握手测算 RTT/丢包',
+      'Concurrent TCP+SSH RTT & packet loss',
+    ],
+  },
+  {
+    zh: 'IP 风险分及 6 项 AI / 流媒体解锁检测',
+    en: 'IP risk score & 6 AI/streaming unlock checks',
+    aliases: [
+      'Scamalytics 欺诈分 + 6 项流媒体/AI 解锁',
+      'Scamalytics + 6 项流媒体/AI 解锁',
+      'Scamalytics + 6 AI/streaming checks',
+    ],
+  },
+  {
+    zh: '检测电信 / 联通 / 移动回程线路',
+    en: 'Check CT/CU/CM return route carriers',
+    aliases: ['电信/联通/移动回程 ASN 检测', 'CT/CU/CM return route ASN check'],
+  },
+  {
+    zh: '限制单次测速上限 10 MB 防超流量',
+    en: 'Cap speedtest at 10 MB to protect quota',
+    aliases: [
+      '严格限额 max_mb=10 防止超流量',
+      '严格截断 max_mb=10 防超流',
+      'Hard cap max_mb=10 to protect quota',
+    ],
+  },
+  {
+    zh: '导出主机体检报告',
+    en: 'Export host health report',
+    aliases: [
+      '汇总主机体检报告',
+      '汇出主机体检报告',
+      'Export host audit report',
+      '汇总验货体检报告',
+      'Summarize host audit report',
+    ],
+  },
+  {
+    zh: '选择目标直连主机',
+    en: 'Target direct hosts',
+    aliases: ['目标直连主机', 'Target direct proxy hosts'],
+  },
+  {
+    zh: '目标：已选主机（先单机试跑）',
+    en: 'Targets: Selected hosts (1st host first)',
+    aliases: ['目标：已选主机 (金丝雀)', 'Targets: Selected hosts (Canary)'],
+  },
+  {
+    zh: '只读采集主机系统与硬件信息',
+    en: 'Read-only system & hardware check',
+    aliases: ['只读采集系统与硬件信息', '只读主机画像', 'Read-only host profile'],
+  },
+  {
+    zh: '采集系统、延迟、欺诈分与解锁状态',
+    en: 'System info, latency, IP risk & unlock checks',
+    aliases: [
+      '采集系统信息、延迟与风险解锁状态',
+      '系统信息 + 延迟丢包 + IP 风险与解锁',
+      'System info + Latency + IP risk & unlock',
+      'HostFacts + 延迟 + 欺诈分与解锁',
+      'HostFacts + RTT + Fraud & Unlock',
+    ],
+  },
+  {
+    zh: '延迟 ≤ 120ms · 风险分 ≤ 45',
+    en: 'Latency <= 120ms · Risk <= 45',
+    aliases: [
+      '延迟 <= 120ms · 欺诈分 <= 45',
+      'RTT <= 120ms · Fraud <= 45',
+      'rtt <= 120ms · fraud <= 45',
+    ],
+  },
+  {
+    zh: '风险分 ≤ 45 · 丢包 ≤ 2% · 延迟 ≤ 120ms',
+    en: 'Risk <= 45 · Loss <= 2% · Latency <= 120ms',
+    aliases: ['fraud <= 45 · loss <= 2% · rtt <= 120ms'],
+  },
+  {
+    zh: '测算直连延迟与丢包率',
+    en: 'Direct latency & packet loss',
+    aliases: ['直连延迟与丢包测算', '直连 RTT 与丢包', 'Direct RTT & packet loss'],
+  },
+  {
+    zh: 'Scamalytics 风险分与流媒体解锁',
+    en: 'IP risk score & unlock checks',
+    aliases: ['IP 风险分与流媒体解锁', 'Scamalytics + 解锁', 'Scamalytics + unlock checks'],
+  },
+  {
+    zh: 'Komari 探针（强制 --disable-web-ssh）',
+    en: 'Komari probe (--disable-web-ssh)',
+    aliases: [
+      '禁用 WebSSH (--disable-web-ssh)',
+      'Disable WebSSH (--disable-web-ssh)',
+      '强制 --disable-web-ssh',
+      'Enforce --disable-web-ssh',
+    ],
+  },
+  {
+    zh: '配置校验 + 自动备份上一版本',
+    en: 'Config check + auto-backup previous version',
+    aliases: ['sing-box check + 备份 .prev', 'sing-box check + .prev backup'],
+  },
+  {
+    zh: '部署 sing-box，失败自动回滚',
+    en: 'Deploy sing-box with auto-rollback on failure',
+    aliases: [
+      'sing-box 1.12 + 失败自动回滚',
+      'sing-box 1.12 + auto-rollback on fail',
+    ],
+  },
+  {
+    zh: '异常分支触发人工确认修复并继续执行',
+    en: 'Pause for assisted recovery on error and resume',
+    aliases: [
+      '异常出口命中 -> 需人工确认后从断点继续',
+      '命中异常分支 → 人工确认后断点续跑',
+      '异常出口命中 -> HITL 断点续跑',
+      'On Error -> HITL breakpoint resume',
+    ],
+  },
+  {
+    zh: '验证进程与端口监听，失败自动回滚',
+    en: 'Verify process & ports; auto-rollback on failure',
+    aliases: [
+      'ss/pgrep 服务与端口校验（失败自动回滚 .prev）',
+      '端口监听验证 + .prev 自动回滚保护',
+      'ss/pgrep 真连校验（失败回滚 .prev）',
+      'Verify ss/pgrep (auto-rollback .prev)',
+      '端口监听 + .prev 回滚保护',
+      'Port listener check + .prev rollback guard',
+    ],
+  },
+  {
+    zh: '生成桌面端 / 移动端配置产物',
+    en: 'Generate Desktop/Mobile config artifacts',
+    aliases: [
+      '生成 Desktop/Mobile 订阅配置',
+      '生成 Desktop/Mobile 订阅产物',
+      'Generate Desktop/Mobile artifacts',
+    ],
+  },
+  {
+    zh: '选择目标解锁落地主机',
+    en: 'Target unlock landing hosts',
+    aliases: ['目标解锁落地主机', '目标落地节点', '目标解锁落地机', '目标落地机', 'Target landing hosts'],
+  },
+  {
+    zh: '核验 ChatGPT / Netflix 解锁状态',
+    en: 'Verify ChatGPT / Netflix unlock',
+    aliases: [
+      '核验 ChatGPT / Netflix 解锁',
+      '重点核验 AI / Netflix 解锁状态',
+      '核验 ChatGPT / Netflix',
+      '重点校验 AI/Netflix 解锁',
+      'Verify AI & Netflix unlock',
+    ],
+  },
+  {
+    zh: '跳过直连延迟 · 风险分 ≤ 45 且通过解锁',
+    en: 'Skip direct latency · Risk <= 45 & unlocked',
+    aliases: [
+      '跳过直连延迟 · 欺诈分 <= 45',
+      '跳过直连延迟 · fraud <= 45 + 解锁',
+      'Skip direct RTT · fraud <= 45 + unlock',
+      '跳过直连延迟 · fraud <= 45',
+      'Skip direct RTT · fraud <= 45',
+    ],
+  },
+  {
+    zh: 'sing-box 落地入站模式',
+    en: 'sing-box landing mode',
+    aliases: ['sing-box 落地模式', 'sing-box landing 模式'],
+  },
+  {
+    zh: '校验落地入站监听与连通性',
+    en: 'Verify landing inbound listener & connectivity',
+    aliases: ['验证落地端口监听状态', '验证落地入站监听', 'Verify landing inbound listener'],
+  },
+  {
+    zh: '多机初始化目标主机',
+    en: 'Multi-host init targets',
+    aliases: ['多机初始化目标'],
+  },
+  {
+    zh: '先单机试跑 · 遇错即停',
+    en: '1st host first · Stop on error',
+    aliases: ['canary + stop_on_error'],
+  },
+  {
+    zh: '识别 KVM/LXC 与 sudo/doas 提权环境',
+    en: 'Detect virtualization & privilege command',
+    aliases: [
+      '识别虚拟化类型与提权方式',
+      '识别 KVM/LXC 与 sudo/doas',
+      'Detect KVM/LXC and sudo/doas',
+    ],
+  },
+  {
+    zh: '更新依赖 + 开启 BBR（LXC 自动跳过）+ 防火墙',
+    en: 'Update deps + BBR (LXC safe skip) + firewall',
+    aliases: [
+      '依赖更新 + BBR（LXC 跳过）+ 防火墙',
+      'BBR（LXC 安全跳过）+ 防火墙',
+      '依赖更新 + BBR/LXC 跳过 + 防火墙',
+      'Deps update + BBR (LXC safe skip) + firewall',
+      'BBR/patch_blocked_lxc + 防火墙',
+      'BBR (LXC safe skip) + firewall',
+    ],
+  },
+  {
+    zh: '兼容 OpenRC 且默认禁用 WebSSH',
+    en: 'OpenRC compatible with WebSSH disabled',
+    aliases: [
+      '兼容 OpenRC 与 --disable-web-ssh',
+      'OpenRC compatible + --disable-web-ssh',
+    ],
+  },
+  {
+    zh: '汇总各主机初始化结果',
+    en: 'Aggregate per-host init results',
+    aliases: [
+      '汇总多机初始化结果',
+      '汇总各主机初始化状态',
+      'Aggregate per-host init status',
+      '汇总多机初始化矩阵',
+      'Aggregate multi-host init matrix',
+    ],
+  },
+  {
+    zh: '按 0 * * * * 每小时巡检',
+    en: 'Hourly patrol on 0 * * * *',
+    aliases: ['0 * * * * 每小时巡检', '0 * * * * hourly patrol'],
+  },
+  {
+    zh: '只读拉取 journalctl 日志并自动脱敏',
+    en: 'Read-only journalctl log pull with auto-redaction',
+    aliases: [
+      'journalctl 日志拉取 + 自动脱敏',
+      '只读拉取日志并自动脱敏',
+      'Read-only log pull with auto-redaction',
+      'journalctl 只读拉取 + Vault 脱敏',
+      'Read-only journalctl + Vault redaction',
+      'journalctl + Vault 脱敏',
+      'journalctl + Vault redaction',
+    ],
+  },
+  {
+    zh: '无异常直接结束，不消耗模型额度',
+    en: 'Silent 0-Token exit when logs are clean',
+    aliases: [
+      '无 ERROR/FATAL 静默结束，不消耗模型额度',
+      '无异常时静默结束，不消耗模型额度',
+      '无 ERROR/FATAL 静默 0 Token 结束',
+      'Silent 0-Token exit when no ERROR/FATAL',
+      '无异常 0 Token 静默结束',
+      'Silent 0-Token exit when clean',
+    ],
+  },
+  {
+    zh: '写入定时巡检报告或异常诊断会话',
+    en: 'Write summary to Patrol Report or Diagnostics',
+    aliases: [
+      '写入定时巡检报告会话',
+      '写入「定时日志报告」或「异常自动诊断」',
+      'Write to Cron Report or Auto-Diagnose',
+      '写入定时日志报告会话',
+      'Write to Cron Report session',
+    ],
+  },
+];
 
-const BUILTIN_WORKFLOW_TEXT_EN_TO_ZH: Record<string, string> = (() => {
-  const rev: Record<string, string> = {};
-  for (const [zh, en] of Object.entries(BUILTIN_WORKFLOW_TEXT_ZH_TO_EN)) {
-    if (!rev[en]) {
-      rev[en] = zh;
+const CANONICAL_LOOKUP = (() => {
+  const map = new Map<string, { zh: string; en: string }>();
+  for (const entry of CANONICAL_WORKFLOW_TEXT) {
+    const target = { zh: entry.zh, en: entry.en };
+    map.set(entry.zh, target);
+    map.set(entry.en, target);
+    for (const alias of entry.aliases ?? []) {
+      map.set(alias, target);
     }
   }
-  return rev;
+  return map;
 })();
 
 function translateBuiltInText(raw: string, locale: string): string {
@@ -331,12 +882,9 @@ function translateBuiltInText(raw: string, locale: string): string {
   const base = suffixMatch ? suffixMatch[1] : trimmed;
   const suffix = suffixMatch ? suffixMatch[2] : '';
 
-  if (!zh) {
-    const mapped = BUILTIN_WORKFLOW_TEXT_ZH_TO_EN[base];
-    if (mapped) return sanitizeInternalIdentifiers(`${mapped}${suffix}`, locale);
-  } else {
-    const mapped = BUILTIN_WORKFLOW_TEXT_EN_TO_ZH[base];
-    if (mapped) return sanitizeInternalIdentifiers(`${mapped}${suffix}`, locale);
+  const hit = CANONICAL_LOOKUP.get(base);
+  if (hit) {
+    return sanitizeInternalIdentifiers(`${zh ? hit.zh : hit.en}${suffix}`, locale);
   }
   return sanitizeInternalIdentifiers(raw, locale);
 }
@@ -347,9 +895,9 @@ export function localizeTemplateMeta(
 ): { title: string; desc: string; badge: string } {
   const zh = isZhLocale(locale);
   return {
-    title: sanitizeInternalIdentifiers(zh ? tpl.nameZh : tpl.nameEn, locale),
-    desc: sanitizeInternalIdentifiers(zh ? tpl.descZh : tpl.descEn, locale),
-    badge: sanitizeInternalIdentifiers(zh ? tpl.badgeZh : tpl.badgeEn, locale),
+    title: translateBuiltInText(zh ? tpl.nameZh : tpl.nameEn, locale),
+    desc: translateBuiltInText(zh ? tpl.descZh : tpl.descEn, locale),
+    badge: translateBuiltInText(zh ? tpl.badgeZh : tpl.badgeEn, locale),
   };
 }
 
@@ -363,13 +911,13 @@ export function localizeWorkflowName(
   if (!isZhLocale(locale) && wf.templateId && templates) {
     const tpl = templates.find((item) => item.id === wf.templateId);
     if (tpl && wf.name.startsWith(tpl.nameZh)) {
-      return sanitizeInternalIdentifiers(wf.name.replace(tpl.nameZh, tpl.nameEn), locale);
+      return translateBuiltInText(wf.name.replace(tpl.nameZh, tpl.nameEn), locale);
     }
   }
   if (isZhLocale(locale) && wf.templateId && templates) {
     const tpl = templates.find((item) => item.id === wf.templateId);
     if (tpl && wf.name.startsWith(tpl.nameEn)) {
-      return sanitizeInternalIdentifiers(wf.name.replace(tpl.nameEn, tpl.nameZh), locale);
+      return translateBuiltInText(wf.name.replace(tpl.nameEn, tpl.nameZh), locale);
     }
   }
   return translated;
@@ -385,7 +933,7 @@ export function localizeWorkflowDescription(
   if (translated !== wf.description) return translated;
   if (!isZhLocale(locale) && wf.templateId && hasCjk(wf.description) && templates) {
     const tpl = templates.find((item) => item.id === wf.templateId);
-    if (tpl) return sanitizeInternalIdentifiers(tpl.descEn, locale);
+    if (tpl) return translateBuiltInText(tpl.descEn, locale);
   }
   return sanitizeInternalIdentifiers(wf.description, locale);
 }
@@ -399,7 +947,7 @@ export function localizeNodeTitle(
   const translated = translateBuiltInText(node.title, locale);
   if (translated !== node.title) return translated;
   if (!isZhLocale(locale) && isTemplateDerived && hasCjk(node.title) && blockMeta?.titleEn) {
-    return sanitizeInternalIdentifiers(blockMeta.titleEn, locale);
+    return translateBuiltInText(blockMeta.titleEn, locale);
   }
   return translated;
 }
@@ -414,12 +962,12 @@ export function localizeNodeSummary(
   const raw = node.ruleSummary?.trim() ?? '';
   if (!raw) {
     const fallback = (zh ? blockMeta?.summaryZh : blockMeta?.summaryEn) ?? blockMeta?.summaryEn ?? node.blockType;
-    return sanitizeInternalIdentifiers(fallback, locale);
+    return translateBuiltInText(fallback, locale);
   }
   const translated = translateBuiltInText(raw, locale);
   if (translated !== raw) return translated;
   if (!zh && isTemplateDerived && hasCjk(raw) && blockMeta?.summaryEn) {
-    return sanitizeInternalIdentifiers(blockMeta.summaryEn, locale);
+    return translateBuiltInText(blockMeta.summaryEn, locale);
   }
   return translated;
 }

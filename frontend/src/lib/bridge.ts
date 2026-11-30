@@ -918,10 +918,10 @@ const standalone: StandaloneState = {
       workflowRunId: 'run-108',
       hostId: 'jp-tokyo-01',
       workflowId: 'wf-tokyo-direct',
-      workflowName: '东京直连开荒定制流',
+      workflowName: '东京直连节点部署流',
       status: 'passed',
       triggerSource: 'manual',
-      summary: 'HostFacts -> RTT 38ms -> sing-box check OK -> E2E verify PASS',
+      summary: 'System check -> RTT 38ms -> sing-box check OK -> Connectivity PASS',
       logsJson: '[]',
       zeroWrite: false,
       startedAt: '2026-11-27T21:00:00Z',
@@ -1212,7 +1212,7 @@ function applyStandalonePatch(req: PatchRequest): PatchOutcome {
       const card: HITLApprovalCard = {
         token,
         expiresAt: new Date(Date.now() + 600_000).toISOString(),
-        summary: `HITL approval required for ${diffs.filter((d) => d.risk === 'high').map((d) => d.path).join(', ')}`,
+        summary: `Approval required for ${diffs.filter((d) => d.risk === 'high').map((d) => d.path).join(', ')}`,
         diffs,
         unifiedDiff,
       };
@@ -1285,35 +1285,35 @@ export const ShellApi = {
     const isZh = resolveEffectiveLocale(standalone.settings.ui.locale).toLowerCase().startsWith('zh');
     const baseItems: PaletteItem[] = isZh
       ? [
-          { id: 'nav-hosts', group: 'navigation', title: 'VPS 资产与运维工作台', subtitle: '切换至 VPS 资产树、SSH 终端与 SFTP 工作区', action: 'route:hosts' },
-          { id: 'act-add-host', group: 'action', title: '添加 VPS 主机', subtitle: '打开表单手动添加或连接新的 VPS 主机', action: 'action:add-host' },
-          { id: 'nav-workflows', group: 'navigation', title: '可视化流程中心', subtitle: '打开官方流程模板与 n8n 编排画布', action: 'route:workflows' },
-          { id: 'act-workflow-generate', group: 'workflow', title: '让 Agent 生成流程草案', subtitle: '打开 Agent 抽屉并注入流程编排上下文', action: 'workflow:generate' },
-          { id: 'nav-settings-appearance', group: 'settings', title: '设置：外观与主题', subtitle: '预设主题、密度、圆角与 WCAG 审计', action: 'settings:appearance' },
-          { id: 'nav-settings-agent', group: 'settings', title: '设置：模型与 Agent', subtitle: '服务商配置、能力开关与模型路由', action: 'settings:agent' },
-          { id: 'nav-settings-vault', group: 'settings', title: '设置：凭据保险箱', subtitle: '管理 vault:// 加密隔离凭据', action: 'settings:vault' },
-          { id: 'nav-settings-general', group: 'settings', title: '设置：通用与语言', subtitle: '界面语言、Agent 回复语言与更新策略', action: 'settings:general' },
-          { id: 'act-theme-toggle', group: 'action', title: '切换浅色 / 暗色主题', subtitle: '在 航舵晨光 与 obsidian-charcoal-v2 之间切换', action: 'action:toggle-theme' },
+          { id: 'nav-hosts', group: 'navigation', title: '主机管理工作台', subtitle: '切换至主机列表、SSH 终端与 SFTP 文件区', action: 'route:hosts' },
+          { id: 'act-add-host', group: 'action', title: '添加主机', subtitle: '打开表单手动添加或连接新主机', action: 'action:add-host' },
+          { id: 'nav-workflows', group: 'navigation', title: '可视化流程中心', subtitle: '打开官方流程模板与可视化编排画布', action: 'route:workflows' },
+          { id: 'act-workflow-generate', group: 'workflow', title: 'AI 生成流程草案', subtitle: '打开 AI 助手并注入流程编排上下文', action: 'workflow:generate' },
+          { id: 'nav-settings-appearance', group: 'settings', title: '设置：外观与主题', subtitle: '预设主题、界面密度、圆角与对比度检查', action: 'settings:appearance' },
+          { id: 'nav-settings-agent', group: 'settings', title: '设置：模型与 AI 助手', subtitle: '模型服务商、AI 权限开关与模型路由', action: 'settings:agent' },
+          { id: 'nav-settings-vault', group: 'settings', title: '设置：凭据保险箱', subtitle: '管理本地加密保存的凭据与句柄', action: 'settings:vault' },
+          { id: 'nav-settings-general', group: 'settings', title: '设置：通用与语言', subtitle: '界面语言、AI 回复语言与更新策略', action: 'settings:general' },
+          { id: 'act-theme-toggle', group: 'action', title: '切换浅色 / 暗色主题', subtitle: '在航舵晨光与黑曜炭影主题之间切换', action: 'action:toggle-theme' },
           { id: 'act-locale-en-us', group: 'settings', title: '切换界面语言：English (en-US)', subtitle: '将界面语言切换为 English (en-US)', action: 'locale:set:en-US' },
           { id: 'act-locale-zh-cn', group: 'settings', title: '切换界面语言：简体中文 (zh-CN)', subtitle: '将界面语言切换为 简体中文 (zh-CN)', action: 'locale:set:zh-CN' },
           { id: 'act-check-updates', group: 'action', title: '检查软件更新', subtitle: '按当前通道与代理/镜像源检查最新签名发布清单', action: 'action:check-updates' },
-          { id: 'act-agent-drawer', group: 'action', title: '切换 Agent 抽屉', subtitle: '展开或收起右侧 376px Agent 抽屉', action: 'action:toggle-agent', shortcut: 'Ctrl+J' },
+          { id: 'act-agent-drawer', group: 'action', title: '切换 AI 助手面板', subtitle: '展开或收起右侧 AI 助手侧边面板', action: 'action:toggle-agent', shortcut: 'Ctrl+J' },
           { id: 'act-log-toggle', group: 'action', title: '切换全局实时日志条', subtitle: '展开或收起底部实时日志流', action: 'action:toggle-logs' },
         ]
       : [
-          { id: 'nav-hosts', group: 'navigation', title: 'VPS Hosts Workbench', subtitle: 'Switch to VPS workspace', action: 'route:hosts' },
-          { id: 'act-add-host', group: 'action', title: 'Add VPS Host', subtitle: 'Open form to add and connect a new VPS host', action: 'action:add-host' },
-          { id: 'nav-workflows', group: 'navigation', title: 'Visual Workflow Hub', subtitle: 'Open workflow templates & canvas', action: 'route:workflows' },
-          { id: 'act-workflow-generate', group: 'workflow', title: 'Let Agent Generate Workflow', subtitle: 'Open Agent Drawer with workflow authoring context', action: 'workflow:generate' },
-          { id: 'nav-settings-appearance', group: 'settings', title: 'Settings: Appearance & Theme', subtitle: 'Presets, density, radius, WCAG audit', action: 'settings:appearance' },
-          { id: 'nav-settings-agent', group: 'settings', title: 'Settings: Models & Agent', subtitle: 'Providers, capabilities & routing', action: 'settings:agent' },
-          { id: 'nav-settings-vault', group: 'settings', title: 'Settings: Credential Vault', subtitle: 'Manage vault:// encrypted credentials', action: 'settings:vault' },
-          { id: 'nav-settings-general', group: 'settings', title: 'Settings: General & Language', subtitle: 'ui.locale, agent.replyLanguage & updater', action: 'settings:general' },
-          { id: 'act-theme-toggle', group: 'action', title: 'Toggle Light / Dark Theme', subtitle: 'Switch between RouteHelm Daylight and obsidian-charcoal-v2', action: 'action:toggle-theme' },
+          { id: 'nav-hosts', group: 'navigation', title: 'Hosts Workbench', subtitle: 'Switch to hosts list, SSH terminal & SFTP workspace', action: 'route:hosts' },
+          { id: 'act-add-host', group: 'action', title: 'Add Host', subtitle: 'Open form to add and connect a new host', action: 'action:add-host' },
+          { id: 'nav-workflows', group: 'navigation', title: 'Visual Workflow Hub', subtitle: 'Open workflow templates & visual canvas', action: 'route:workflows' },
+          { id: 'act-workflow-generate', group: 'workflow', title: 'Generate Workflow with AI', subtitle: 'Open AI Assistant with workflow authoring context', action: 'workflow:generate' },
+          { id: 'nav-settings-appearance', group: 'settings', title: 'Settings: Appearance & Theme', subtitle: 'Presets, density, radius & contrast check', action: 'settings:appearance' },
+          { id: 'nav-settings-agent', group: 'settings', title: 'Settings: Models & AI', subtitle: 'Providers, AI capabilities & model routing', action: 'settings:agent' },
+          { id: 'nav-settings-vault', group: 'settings', title: 'Settings: Credential Vault', subtitle: 'Manage locally encrypted credentials', action: 'settings:vault' },
+          { id: 'nav-settings-general', group: 'settings', title: 'Settings: General & Language', subtitle: 'Interface language, AI reply language & updates', action: 'settings:general' },
+          { id: 'act-theme-toggle', group: 'action', title: 'Toggle Light / Dark Theme', subtitle: 'Switch between RouteHelm Daylight and Obsidian Charcoal', action: 'action:toggle-theme' },
           { id: 'act-locale-en-us', group: 'settings', title: 'Switch UI Language: English (en-US)', subtitle: 'Set interface language to English (en-US)', action: 'locale:set:en-US' },
           { id: 'act-locale-zh-cn', group: 'settings', title: 'Switch UI Language: Simplified Chinese (zh-CN)', subtitle: 'Set interface language to Simplified Chinese (zh-CN)', action: 'locale:set:zh-CN' },
           { id: 'act-check-updates', group: 'action', title: 'Check for Updates', subtitle: 'Fetch signed release manifest using current channel and proxy', action: 'action:check-updates' },
-          { id: 'act-agent-drawer', group: 'action', title: 'Toggle Agent Drawer', subtitle: 'Open/close 376px right Agent drawer', action: 'action:toggle-agent', shortcut: 'Ctrl+J' },
+          { id: 'act-agent-drawer', group: 'action', title: 'Toggle AI Assistant', subtitle: 'Open or close right AI Assistant drawer', action: 'action:toggle-agent', shortcut: 'Ctrl+J' },
           { id: 'act-log-toggle', group: 'action', title: 'Toggle Global Live Log Bar', subtitle: 'Expand or collapse bottom log stream', action: 'action:toggle-logs' },
         ];
     const items: PaletteItem[] = [
@@ -1339,16 +1339,16 @@ export const ShellApi = {
             id: `host-${h.id}-ssh`,
             group: 'host',
             title: isZh ? `${h.name} · SSH 终端` : `${h.name} · SSH Terminal`,
-            subtitle: isZh ? `打开 ${target} 交互式 PTY 终端` : `Open interactive PTY on ${target}`,
+            subtitle: isZh ? `打开 ${target} 交互式终端` : `Open interactive SSH terminal on ${target}`,
             action: `host:${h.id}:ssh`,
           },
           {
             id: `host-${h.id}-overview`,
             group: 'host',
-            title: isZh ? `${h.name} · 概览与画像` : `${h.name} · Overview & Profile`,
+            title: isZh ? `${h.name} · 主机概览` : `${h.name} · Overview`,
             subtitle: isZh
-              ? `查看 HostFacts 画像与解锁矩阵 (${target})`
-              : `Inspect HostFacts & unlock matrix (${target})`,
+              ? `查看系统与硬件信息及解锁检测 (${target})`
+              : `Inspect system & hardware info and unlock status (${target})`,
             action: `host:${h.id}:overview`,
           },
           {
@@ -1389,7 +1389,7 @@ export const ShellApi = {
     const reasons: string[] = [];
     if (sshSessions > 0) reasons.push(`${sshSessions} active SSH PTY session(s)`);
     if (agentRuns > 0) reasons.push(`${agentRuns} active Agent run(s)`);
-    if (pendingHitl > 0) reasons.push(`${pendingHitl} pending HITL approval(s)`);
+    if (pendingHitl > 0) reasons.push(`${pendingHitl} pending approval(s)`);
     if (updaterDownloading) reasons.push('1 active update download in progress');
     return {
       allowed: totalBlocking === 0,
@@ -3069,7 +3069,7 @@ export const AgentApi = {
       seq: retryTargetIdx >= 0 ? existing[retryTargetIdx].seq : existing.length + 2,
       role: 'assistant',
       parts: assistantParts,
-      plainText: assistantParts.find((p) => p.type === 'text')?.text ?? 'Awaiting HITL confirmation.',
+      plainText: assistantParts.find((p) => p.type === 'text')?.text ?? 'Awaiting confirmation.',
       providerId,
       modelId,
       latencyMs: 320,
@@ -3251,7 +3251,7 @@ export const AgentApi = {
     if (base.kind === 'host_create') {
       const draft = { ...(base.hostDraft ?? {}), ...(payload.hostDraft ?? {}) };
       const res = await HostsApi.create({
-        name: draft.name || draft.host || 'New VPS',
+        name: draft.name || draft.host || 'New Host',
         host: draft.host || '',
         port: draft.port || 22,
         username: draft.username || 'root',
@@ -3701,7 +3701,7 @@ export const UpdaterApi = {
       updateAvailable: !skipped,
       skipped,
       skippedVersion: u.skippedVersion,
-      changelog: `RouteHelm ${latest} (${u.channel})\n- Resumable updater with Ed25519 + SHA-256 verification\n- Anti-kill guard for SSH, SFTP, Workflow & pending HITL`,
+      changelog: `RouteHelm ${latest} (${u.channel})\n- Resumable updater with Ed25519 + SHA-256 verification\n- Active task protection for SSH, SFTP, Workflow & pending approvals`,
       publishedAt: '2026-11-28T00:00:00Z',
       assetSize: size,
       totalBytes: size,

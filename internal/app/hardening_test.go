@@ -170,12 +170,47 @@ func TestHTTPBridgeAuthStrictCORSAndContractParity(t *testing.T) {
 		t.Fatalf("expected AddHost to reject non-ssh Vault scope %s", nonSSHMeta.Ref)
 	}
 
-	// 8. Command palette act-add-host no longer mentions obsolete merchant email parser
-	for _, it := range deps.Shell.SearchCommandPalette("") {
-		if it.ID == "act-add-host" {
-			low := strings.ToLower(it.Subtitle)
-			if strings.Contains(low, "merchant email") || strings.Contains(it.Subtitle, "商家邮件解析器") {
-				t.Fatalf("obsolete merchant email parser copy still present in act-add-host subtitle: %q", it.Subtitle)
+	// 8. Command palette, official templates, and 27 block catalog entries use jargon-free Wave 9 copy
+	bannedPalette := []string{"merchant email", "商家邮件解析器", "VPS", "HostFacts", "HITL", "n8n", "验货", "金丝雀", "物理网卡", "硬熔断", "积木", "落盘", "376px", "obsidian-charcoal-v2", "ui.locale"}
+	for _, locale := range []string{"zh-CN", "en-US"} {
+		if _, err := deps.I18nSvc.SetUILocale(locale); err != nil {
+			t.Fatalf("SetUILocale %s: %v", locale, err)
+		}
+		for _, it := range deps.Shell.SearchCommandPalette("") {
+			if it.Group == "host" && strings.HasPrefix(it.ID, "host-demo-hard-") {
+				continue
+			}
+			for _, bad := range bannedPalette {
+				if strings.Contains(it.Title, bad) || strings.Contains(it.Subtitle, bad) {
+					t.Fatalf("locale=%s command palette item %s leaked banned jargon %q: title=%q subtitle=%q", locale, it.ID, bad, it.Title, it.Subtitle)
+				}
+			}
+		}
+	}
+	bannedWorkflow := []string{"VPS", "HostFacts", "HITL", "验货", "金丝雀", "物理网卡", "硬熔断", "积木", "落盘", "商家"}
+	for _, tpl := range deps.Workflow.ListTemplates() {
+		fields := []string{tpl.NameZH, tpl.NameEN, tpl.DescZH, tpl.DescEN, tpl.BadgeZH, tpl.BadgeEN, tpl.Definition.Name, tpl.Definition.Description}
+		for _, n := range tpl.Definition.Nodes {
+			fields = append(fields, n.Title, n.RuleSummary)
+		}
+		for _, f := range fields {
+			for _, bad := range bannedWorkflow {
+				if strings.Contains(f, bad) {
+					t.Fatalf("template %s leaked banned jargon %q in %q", tpl.ID, bad, f)
+				}
+			}
+		}
+	}
+	for _, blk := range deps.Workflow.ListBlocks() {
+		fields := []string{blk.TitleZH, blk.TitleEN, blk.SummaryZH, blk.SummaryEN}
+		for _, fld := range blk.Fields {
+			fields = append(fields, fld.LabelZH, fld.LabelEN)
+		}
+		for _, f := range fields {
+			for _, bad := range bannedWorkflow {
+				if strings.Contains(f, bad) {
+					t.Fatalf("block %s leaked banned jargon %q in %q", blk.Type, bad, f)
+				}
 			}
 		}
 	}

@@ -11,7 +11,7 @@
   <div class="rh-app">
     <header class="rh-titlebar">
       <div class="rh-titlebar-left">
-        <span class="rh-titlebar-crumb">主机 / 新增 VPS 主机</span>
+        <span class="rh-titlebar-crumb">主机 / 新增 主机</span>
       </div>
       <div class="rh-titlebar-drag" aria-hidden="true"></div>
       <div class="rh-titlebar-actions">
@@ -36,10 +36,10 @@
     </div>
   </div>
 
-  <div class="rh-modal-backdrop" role="dialog" aria-modal="true" aria-label="新增 VPS 主机">
+  <div class="rh-modal-backdrop" role="dialog" aria-modal="true" aria-label="新增 主机">
     <div class="rh-modal">
       <div class="rh-pane-header">
-        <strong>新增 VPS 主机（直接加密入库 Vault）</strong>
+        <strong>新增主机（本地加密存入凭据保险箱）</strong>
         <a class="rh-btn rh-btn-sm rh-btn-ghost" href="../host-workspace/ssh.html">关闭</a>
       </div>
 
@@ -47,20 +47,20 @@
         <div class="rh-card" style="background: var(--rh-agent-soft); border-color: var(--rh-agent-border);">
           <div class="rh-card-body rh-row" style="justify-content: space-between; gap: 12px;">
             <div style="font-size: 12px;">
-              <strong>有商家开通邮件或杂乱配置文本？</strong>
-              <div class="rh-muted" style="font-size: 11.5px;">交给 AI Agent 智能解析录入，密码通过对话内本地安全框加密写入 Vault。</div>
+              <strong>有服务商开通邮件或杂乱配置文本？</strong>
+              <div class="rh-muted" style="font-size: 11.5px;">交给 AI 智能解析录入，密码通过对话内本地安全框加密存入凭据保险箱。</div>
             </div>
-            <a class="rh-btn rh-btn-sm rh-btn-primary" href="../agent-drawer/chat.html">使用 AI Agent 智能解析录入</a>
+            <a class="rh-btn rh-btn-sm rh-btn-primary" href="../agent-drawer/chat.html">让 AI 智能解析录入</a>
           </div>
         </div>
 
         <div class="rh-grid-2">
-          <div><label style="font-size: 12px;">主机别名</label><input class="rh-input mono" value="JP-Tokyo-New" /></div>
-          <div><label style="font-size: 12px;">用途分组</label><input class="rh-input" value="直连" /></div>
+          <div><label style="font-size: 12px;">主机名称</label><input class="rh-input mono" value="JP-Tokyo-New" /></div>
+          <div><label style="font-size: 12px;">分组</label><input class="rh-input" value="直连" /></div>
           <div><label style="font-size: 12px;">IP / 域名</label><input class="rh-input mono" value="198.51.100.77" /></div>
           <div><label style="font-size: 12px;">SSH 端口</label><input class="rh-input mono" value="22022" /></div>
           <div><label style="font-size: 12px;">用户名</label><input class="rh-input mono" value="root" /></div>
-          <div><label style="font-size: 12px;">绑定 Vault 凭据</label><input class="rh-input mono" value="vault://ssh/jp-new" /></div>
+          <div><label style="font-size: 12px;">绑定凭据保险箱</label><input class="rh-input mono" value="vault://ssh/jp-new" /></div>
         </div>
       </div>
 

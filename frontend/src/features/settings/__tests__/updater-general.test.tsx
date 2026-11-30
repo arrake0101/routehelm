@@ -333,7 +333,7 @@ describe('S_SETTINGS_GENERAL Auto-Updater, HITL Policy & Anti-Kill Guard', () =>
 
     const channelSelect = await screen.findByTestId('updater-channel-select');
     fireEvent.click(channelSelect);
-    const betaOption = await screen.findByRole('option', { name: /测试版 \(beta\)|Beta/i });
+    const betaOption = await screen.findByRole('option', { name: /测试版|Beta/i });
     fireEvent.pointerDown(betaOption);
     fireEvent.mouseDown(betaOption);
     fireEvent.pointerUp(betaOption);
