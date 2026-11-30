@@ -234,12 +234,23 @@ export interface AgentExportResult {
   content: string;
 }
 
+export type MagpieDiscoverySource =
+  | 'custom'
+  | 'env'
+  | 'metadata'
+  | 'process'
+  | 'cli'
+  | 'fallback';
+
 export interface MagpieStatus {
   detected: boolean;
   endpoint: string;
   models: string[];
   latencyMs: number;
   error?: string;
+  discoverySource?: MagpieDiscoverySource | string;
+  version?: string;
+  pid?: number;
 }
 
 export interface CatalogModel {

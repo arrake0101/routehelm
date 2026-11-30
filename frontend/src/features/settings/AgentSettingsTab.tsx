@@ -352,19 +352,44 @@ export function AgentSettingsTab({
   };
 
   const providerIds = Object.keys(settings.agent.providers);
+  const magpieSourceLabel = (() => {
+    const src = magpie?.discoverySource?.trim();
+    if (!src) return '';
+    const key = `core.agent.settings.magpieSource.${src}`;
+    const resolved = t(key);
+    return resolved === key ? '' : resolved;
+  })();
+  const magpieVersionLabel = (() => {
+    const raw = (magpie?.version || '').trim();
+    if (!raw) return '';
+    const prefixed = raw.startsWith('v') || raw.startsWith('V') ? raw : `v${raw}`;
+    return stripCjkInMono(prefixed);
+  })();
 
   return (
     <div className="flex flex-col gap-3 p-4" data-testid="agent-settings-tab">
       {/* 1. Magpie Discovery + models.dev Catalog */}
       <Card>
         <CardHeader>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <CpuIcon className="h-4 w-4 text-[var(--rh-agent-text)]" />
             <CardTitle>{t('core.agent.providers')}</CardTitle>
             {magpie?.detected ? (
-              <Badge variant="success" data-testid="agent-magpie-status-badge">
-                {t('core.agent.settings.magpieDetected')}
-              </Badge>
+              <>
+                <Badge variant="success" data-testid="agent-magpie-status-badge">
+                  {t('core.agent.settings.magpieDetected')}
+                </Badge>
+                {magpieSourceLabel && (
+                  <Badge variant="neutral" className="text-[10.5px]" data-testid="agent-magpie-source-badge">
+                    {magpieSourceLabel}
+                  </Badge>
+                )}
+                {magpieVersionLabel && (
+                  <Badge variant="neutral" className="mono text-[10.5px]" data-testid="agent-magpie-version-badge">
+                    {magpieVersionLabel}
+                  </Badge>
+                )}
+              </>
             ) : (
               <Badge variant="neutral" data-testid="agent-magpie-status-badge">
                 {t('core.agent.settings.magpieOffline')}

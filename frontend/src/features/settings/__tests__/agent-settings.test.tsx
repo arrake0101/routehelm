@@ -18,8 +18,10 @@ describe('Wave 3 S_SETTINGS_AGENT (Magpie, models.dev, Providers w/ Vault & 11 C
       />,
     );
 
-    // 1. Magpie detected badge + 9/11 capabilities badge + External CLI planned card
+    // 1. Magpie detected badge + discovery source & version badges + 9/11 capabilities badge + External CLI planned card
     await screen.findByTestId('agent-magpie-status-badge');
+    expect((await screen.findByTestId('agent-magpie-source-badge')).textContent).toBe('本地进程自动发现');
+    expect((await screen.findByTestId('agent-magpie-version-badge')).textContent).toBe('v0.1.5106');
     expect(screen.getByTestId('agent-capabilities-count-badge').textContent).toBe('9/11');
     expect(screen.getByTestId('cap-switch-vpsManage')).toBeInTheDocument();
     expect(screen.getByTestId('cap-switch-vaultInput')).toBeInTheDocument();
@@ -83,17 +85,20 @@ describe('Wave 3 S_SETTINGS_AGENT (Magpie, models.dev, Providers w/ Vault & 11 C
     ]);
   });
 
-  it('displays live detected Magpie endpoint even when legacy settings still store port 4190', async () => {
+  it('displays live detected Magpie endpoint, discovery source, and ASCII version even when legacy settings still store port 4190', async () => {
     const legacy = defaultSettings();
     legacy.agent.providers['magpie-local'].endpoint = 'http://127.0.0.1:4190/v1';
     vi.spyOn(AgentApi, 'probeMagpie').mockResolvedValue({
       detected: true,
-      endpoint: 'http://127.0.0.1:3425/v1',
+      endpoint: 'http://127.0.0.1:48912/v1',
       models: ['magpie/qwen3-32b'],
       latencyMs: 9,
+      discoverySource: 'metadata',
+      version: '0.1.5106',
+      pid: 25232,
     });
 
-    render(
+    const { container } = render(
       <AgentSettingsTab
         settings={legacy}
         locale="en-US"
@@ -103,7 +108,12 @@ describe('Wave 3 S_SETTINGS_AGENT (Magpie, models.dev, Providers w/ Vault & 11 C
 
     const row = await screen.findByTestId('agent-provider-row-magpie-local');
     await waitFor(() => {
-      expect(row.textContent).toContain('http://127.0.0.1:3425/v1');
+      expect(row.textContent).toContain('http://127.0.0.1:48912/v1');
     });
+    expect(screen.getByTestId('agent-magpie-source-badge').textContent).toBe('Discovered via local config');
+    expect(screen.getByTestId('agent-magpie-version-badge').textContent).toBe('v0.1.5106');
+    for (const el of container.querySelectorAll('.mono')) {
+      expect(hasCjk(el.textContent || '')).toBe(false);
+    }
   });
 });

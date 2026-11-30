@@ -183,11 +183,14 @@ type ExportResult struct {
 }
 
 type MagpieStatus struct {
-	Detected  bool     `json:"detected"`
-	Endpoint  string   `json:"endpoint"`
-	Models    []string `json:"models"`
-	LatencyMs int64    `json:"latencyMs"`
-	Error     string   `json:"error,omitempty"`
+	Detected        bool     `json:"detected"`
+	Endpoint        string   `json:"endpoint"`
+	Models          []string `json:"models"`
+	LatencyMs       int64    `json:"latencyMs"`
+	DiscoverySource string   `json:"discoverySource,omitempty"` // "custom" | "env" | "metadata" | "process" | "cli" | "fallback"
+	Version         string   `json:"version,omitempty"`
+	PID             int      `json:"pid,omitempty"`
+	Error           string   `json:"error,omitempty"`
 }
 
 type CatalogModel struct {

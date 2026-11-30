@@ -132,6 +132,13 @@ export interface MagpieStatus {
     "endpoint": string;
     "models": string[] | null;
     "latencyMs": number;
+
+    /**
+     * "custom" | "env" | "metadata" | "process" | "cli" | "fallback"
+     */
+    "discoverySource"?: string;
+    "version"?: string;
+    "pid"?: number;
     "error"?: string;
 }
 

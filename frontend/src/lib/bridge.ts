@@ -1126,6 +1126,8 @@ const standalone: StandaloneState = {
     endpoint: 'http://127.0.0.1:3425/v1',
     models: ['magpie/qwen3-32b', 'magpie/llama3.3-8b'],
     latencyMs: 12,
+    discoverySource: 'process',
+    version: '0.1.5106',
   },
   workflows: createStandaloneInitialWorkflows(),
   workflowRuns: [createStandaloneSampleRun()],
