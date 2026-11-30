@@ -276,7 +276,7 @@ function ModelPickerPopoverImpl({
             size="xs"
             variant="ghost"
             title={activeLabel}
-            className={`h-6 min-w-0 max-w-[122px] shrink rounded-full px-2 text-[11px] font-medium ${
+            className={`h-6 min-w-0 max-w-[144px] shrink rounded-full px-2 text-[11px] font-medium ${
               showWarningState
                 ? 'bg-[var(--rh-warning-soft)] text-[var(--rh-warning)] hover:bg-[var(--rh-warning-soft)]'
                 : 'bg-[var(--rh-bg-subtle)] text-[var(--rh-text-primary)] hover:bg-[var(--rh-bg-muted)]'

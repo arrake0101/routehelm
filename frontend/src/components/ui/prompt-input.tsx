@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef } from 'react';
 import { cn } from './cn';
+import { Tooltip, TooltipPopup, TooltipTrigger } from './tooltip';
 
 interface PromptInputContextValue {
   isLoading: boolean;
@@ -14,7 +15,7 @@ const PromptInputContext = createContext<PromptInputContextValue>({
   isLoading: false,
   disabled: false,
   maxHeight: 156,
-  minHeight: 44,
+  minHeight: 40,
 });
 
 export interface PromptInputProps extends React.HTMLAttributes<HTMLDivElement> {
@@ -27,13 +28,13 @@ export interface PromptInputProps extends React.HTMLAttributes<HTMLDivElement> {
 }
 
 /**
- * PromptInput — prompt-kit composable composer root on RouteHelm `--rh-*` tokens.
- * Zero `@radix-ui/*` dependencies; owns focus ring & layout rhythm.
+ * PromptInput — authentic prompt-kit floating pill-card composer container on RouteHelm
+ * `--rh-*` tokens. Subtle focus elevation (zero harsh double blue ring), zero `@radix-ui/*`.
  */
 export function PromptInput({
   isLoading = false,
   disabled = false,
-  minHeight = 44,
+  minHeight = 40,
   maxHeight = 156,
   onSubmit,
   className,
@@ -51,8 +52,8 @@ export function PromptInput({
         data-slot="prompt-input"
         data-rh-control="prompt-input"
         className={cn(
-          'flex flex-col rounded-[14px] border border-[var(--rh-border-default)] bg-[var(--rh-bg-input)] shadow-[var(--rh-shadow-card)]',
-          'transition-[border-color,box-shadow] duration-150 focus-within:border-[var(--rh-primary)] focus-within:ring-2 focus-within:ring-[var(--rh-primary-soft)] motion-reduce:transition-none',
+          'flex flex-col rounded-[22px] border border-[var(--rh-border-default)] bg-[var(--rh-bg-input)] p-2 shadow-[var(--rh-shadow-card)]',
+          'transition-[border-color,box-shadow] duration-150 focus-within:border-[var(--rh-text-muted)]/60 focus-within:shadow-[0_4px_14px_rgba(15,23,42,0.08)] dark:focus-within:shadow-[0_4px_16px_rgba(0,0,0,0.45)] motion-reduce:transition-none',
           className,
         )}
         {...props}
@@ -215,7 +216,7 @@ export const PromptInputTextarea = React.forwardRef<HTMLTextAreaElement, PromptI
         onCompositionStart={handleCompositionStart}
         onCompositionEnd={handleCompositionEnd}
         className={cn(
-          'w-full resize-none border-0 bg-transparent py-1 text-[12.5px] leading-[1.5] text-[var(--rh-text-primary)] placeholder:text-[var(--rh-text-muted)] outline-none',
+          'w-full resize-none border-0 bg-transparent px-2 py-1 text-[12.5px] leading-[1.5] text-[var(--rh-text-primary)] placeholder:text-[var(--rh-text-muted)] outline-none shadow-none',
           className,
         )}
         style={{ minHeight: `${minHeight}px`, maxHeight: `${maxHeight}px`, ...style }}
@@ -242,24 +243,53 @@ export function PromptInputActions({
 }
 
 export interface PromptInputActionProps extends React.HTMLAttributes<HTMLSpanElement> {
-  tooltip?: string;
+  tooltip?: React.ReactNode;
+  side?: 'top' | 'bottom' | 'left' | 'right';
+  delay?: number;
   children: React.ReactNode;
 }
 
+/**
+ * PromptInputAction — wraps composer controls with authentic Route A Base UI Tooltip.
+ * Renders a non-button `<span>` trigger wrapper so buttons, Popovers, and Selects never nest `<button>`.
+ */
 export function PromptInputAction({
   tooltip,
+  side = 'top',
+  delay = 250,
   className,
   children,
   ...props
 }: PromptInputActionProps): React.ReactElement {
+  if (!tooltip) {
+    return (
+      <span
+        data-slot="prompt-input-action"
+        className={cn('inline-flex items-center', className)}
+        {...props}
+      >
+        {children}
+      </span>
+    );
+  }
+
   return (
-    <span
-      data-slot="prompt-input-action"
-      title={tooltip}
-      className={cn('inline-flex items-center', className)}
-      {...props}
-    >
-      {children}
-    </span>
+    <Tooltip>
+      <TooltipTrigger
+        delay={delay}
+        render={
+          <span
+            data-slot="prompt-input-action"
+            className={cn('inline-flex items-center', className)}
+            {...props}
+          />
+        }
+      >
+        {children}
+      </TooltipTrigger>
+      <TooltipPopup side={side} sideOffset={6} className="max-w-[240px] text-[11px] leading-snug">
+        {tooltip}
+      </TooltipPopup>
+    </Tooltip>
   );
 }

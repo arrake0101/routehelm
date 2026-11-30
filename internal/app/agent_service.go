@@ -210,6 +210,11 @@ func (a *AgentService) ForkSession(sessionID, messageID, newTitle string) (agent
 	return res, a.deps.scrubErr(err)
 }
 
+func (a *AgentService) RewindSession(sessionID, fromMessageID string) (agent.SessionDetail, error) {
+	res, err := a.deps.Agent.RewindSession(context.Background(), sessionID, fromMessageID)
+	return res, a.deps.scrubErr(err)
+}
+
 func (a *AgentService) CompactSession(sessionID string) (agent.SessionDetail, error) {
 	res, err := a.deps.Agent.CompactSession(context.Background(), sessionID)
 	return res, a.deps.scrubErr(err)

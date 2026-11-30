@@ -1,13 +1,15 @@
-import { BotIcon, SparklesIcon } from 'lucide-react';
+import { BotIcon, CornerUpLeftIcon, SparklesIcon } from 'lucide-react';
 import type * as React from 'react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Badge,
+  Button,
   ChatContainerContent,
   ChatContainerRoot,
   ChatContainerScrollAnchor,
   Loader,
   Message,
+  MessageAction,
   MessageContent,
   type MessageTurnStatus,
   PromptSuggestion,
@@ -41,7 +43,9 @@ export interface AgentMessageListProps {
   streamError?: string;
   locale: string;
   onCopy: (text: string) => void;
-  onRetry: (message: UIMessage) => void;
+  onRewind?: (message: UIMessage) => void;
+  /** @deprecated Legacy alias preserved for backward compatibility in isolated tests */
+  onRetry?: (message: UIMessage) => void;
   onFork: (messageId: string) => void;
   onSelectQuickPrompt?: (prompt: string) => void;
   onResolveSecretInput?: (
@@ -204,7 +208,7 @@ export interface MessageItemProps {
   credentials: CredentialMeta[];
   hasSecretResolver: boolean;
   onCopy: (text: string) => void;
-  onRetry: (message: UIMessage) => void;
+  onRewind: (message: UIMessage) => void;
   onFork: (messageId: string) => void;
   onResolveSecretInput: (
     sessionId: string,
@@ -230,7 +234,7 @@ function MessageItemImpl({
   credentials,
   hasSecretResolver,
   onCopy,
-  onRetry,
+  onRewind,
   onFork,
   onResolveSecretInput,
   onApproveHitl,
@@ -294,16 +298,36 @@ function MessageItemImpl({
   }, [msg.role, msg.parts]);
 
   if (msg.role === 'user' || !derived) {
+    const tUser = (k: string) => translate(locale, k);
     return (
       <Message
         role="user"
         status="completed"
+        className="relative"
         style={{ fontFamily: 'var(--rh-font-sans)' }}
         data-testid={`agent-msg-user-${msg.id}`}
       >
-        <MessageContent className="whitespace-pre-wrap leading-[1.55]">
-          {msg.plainText}
-        </MessageContent>
+        <div className="flex min-w-0 items-start justify-between gap-2">
+          <MessageContent className="min-w-0 flex-1 whitespace-pre-wrap leading-[1.55]">
+            {msg.plainText}
+          </MessageContent>
+          <MessageAction
+            tooltip={tUser('core.agent.action.rewindTooltip')}
+            className="shrink-0 opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 motion-reduce:transition-none"
+          >
+            <Button
+              size="icon"
+              variant="ghost"
+              disabled={isAnyStreaming}
+              aria-label={`${tUser('core.agent.action.rewind')} ${msg.id}`}
+              data-testid={`agent-user-rewind-${msg.id}`}
+              onClick={() => onRewind(msg)}
+              className="h-5 w-5 rounded-[var(--rh-radius-sm)] text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]"
+            >
+              <CornerUpLeftIcon className="h-3 w-3" />
+            </Button>
+          </MessageAction>
+        </div>
         {msg.contextRefs && msg.contextRefs.length > 0 && (
           <div className="flex flex-wrap gap-1 pt-0.5">
             {msg.contextRefs.map((ref) => (
@@ -426,7 +450,7 @@ function MessageItemImpl({
           streaming={isAnyStreaming}
           isOlderTurn={isOlderTurn}
           onCopy={onCopy}
-          onRetry={onRetry}
+          onRewind={onRewind}
           onFork={onFork}
         />
       )}
@@ -496,6 +520,7 @@ function AgentMessageListImpl({
   streamError,
   locale,
   onCopy,
+  onRewind,
   onRetry,
   onFork,
   onSelectQuickPrompt,
@@ -509,6 +534,7 @@ function AgentMessageListImpl({
   // Ref-backed callback proxies guarantee completed MessageItems never re-render even if a parent passes inline functions
   const callbacksRef = useRef({
     onCopy,
+    onRewind,
     onRetry,
     onFork,
     onResolveSecretInput,
@@ -518,6 +544,7 @@ function AgentMessageListImpl({
   });
   callbacksRef.current = {
     onCopy,
+    onRewind,
     onRetry,
     onFork,
     onResolveSecretInput,
@@ -529,8 +556,9 @@ function AgentMessageListImpl({
   const stableOnCopy = useCallback((txt: string) => {
     callbacksRef.current.onCopy(txt);
   }, []);
-  const stableOnRetry = useCallback((message: UIMessage) => {
-    callbacksRef.current.onRetry(message);
+  const stableOnRewind = useCallback((message: UIMessage) => {
+    const handler = callbacksRef.current.onRewind ?? callbacksRef.current.onRetry;
+    handler?.(message);
   }, []);
   const stableOnFork = useCallback((messageId: string) => {
     callbacksRef.current.onFork(messageId);
@@ -668,7 +696,7 @@ function AgentMessageListImpl({
               credentials={msgHasSecret ? credentials : EMPTY_CREDENTIALS}
               hasSecretResolver={hasSecretResolver}
               onCopy={stableOnCopy}
-              onRetry={stableOnRetry}
+              onRewind={stableOnRewind}
               onFork={stableOnFork}
               onResolveSecretInput={stableOnResolveSecretInput}
               onApproveHitl={stableOnApproveHitl}

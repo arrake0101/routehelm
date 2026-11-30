@@ -90,6 +90,10 @@ export function RetryMultiHost(approvalID: string, hostID: string): $Cancellable
     return $Call.ByID(962221775, approvalID, hostID);
 }
 
+export function RewindSession(sessionID: string, fromMessageID: string): $CancellablePromise<agent$0.SessionDetail> {
+    return $Call.ByID(2929849851, sessionID, fromMessageID);
+}
+
 export function SearchModels(query: string, providerID: string): $CancellablePromise<agent$0.CatalogModel[] | null> {
     return $Call.ByID(4114150716, query, providerID);
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/coder/websocket"
 	gossh "golang.org/x/crypto/ssh"
 
+	"routehelm/internal/agent"
 	"routehelm/internal/config"
 	"routehelm/internal/store"
 	"routehelm/internal/testfixtures/agenthttp"
@@ -1112,4 +1113,104 @@ func TestHTTPBridge_DomainErrorsMapTo4xx(t *testing.T) {
 	_ = callRPC(t, srv.URL, "VaultService.ImportLegacyFromDataDir", map[string]string{
 		"dataDir": "",
 	}, http.StatusBadRequest)
+}
+
+func TestHTTPBridgeAgentRewindEndpoint(t *testing.T) {
+	ctx := context.Background()
+	paths, err := config.ResolveHomePathsAt(t.TempDir())
+	if err != nil {
+		t.Fatalf("ResolveHomePathsAt: %v", err)
+	}
+	deps, err := NewDeps(paths)
+	if err != nil {
+		t.Fatalf("NewDeps: %v", err)
+	}
+	defer deps.Close()
+
+	srv, _ := newTestBridgeServer(t, deps, nil)
+
+	sess, err := deps.AgentSvc.CreateSession(agent.CreateSessionInput{Title: "Bridge Rewind Test"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	u1, err := deps.Store.AppendChatMessage(ctx, deps.Vault, store.ChatMessageRecord{
+		SessionID: sess.ID, Role: "user", PlainText: "Turn 1", PartsJSON: `[{"type":"text","text":"Turn 1"}]`,
+	})
+	if err != nil {
+		t.Fatalf("AppendChatMessage u1: %v", err)
+	}
+	_, err = deps.Store.AppendChatMessage(ctx, deps.Vault, store.ChatMessageRecord{
+		SessionID: sess.ID, Role: "assistant", PlainText: "Reply 1", PartsJSON: `[{"type":"text","text":"Reply 1"}]`,
+	})
+	if err != nil {
+		t.Fatalf("AppendChatMessage a1: %v", err)
+	}
+	u2, err := deps.Store.AppendChatMessage(ctx, deps.Vault, store.ChatMessageRecord{
+		SessionID: sess.ID, Role: "user", PlainText: "Turn 2", PartsJSON: `[{"type":"text","text":"Turn 2"}]`,
+	})
+	if err != nil {
+		t.Fatalf("AppendChatMessage u2: %v", err)
+	}
+	_, err = deps.Store.AppendChatMessage(ctx, deps.Vault, store.ChatMessageRecord{
+		SessionID: sess.ID, Role: "assistant", PlainText: "Reply 2", PartsJSON: `[{"type":"text","text":"Reply 2"}]`,
+	})
+	if err != nil {
+		t.Fatalf("AppendChatMessage a2: %v", err)
+	}
+
+	// 1. Unauthenticated REST rewind -> 401
+	unauthResp, err := http.Post(srv.URL+"/api/agent/sessions/"+sess.ID+"/rewind", "application/json", strings.NewReader(`{"fromMessageId":"`+u2.ID+`"}`))
+	if err != nil {
+		t.Fatalf("unauth POST rewind: %v", err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated rewind, got %d", unauthResp.StatusCode)
+	}
+
+	// 2. Authenticated REST POST /api/agent/sessions/{id}/rewind -> 200 with [U1, A1]
+	restResp, err := doAuthPost(http.DefaultClient, srv.URL, "/api/agent/sessions/"+sess.ID+"/rewind", []byte(`{"fromMessageId":"`+u2.ID+`"}`))
+	if err != nil {
+		t.Fatalf("auth POST rewind: %v", err)
+	}
+	defer restResp.Body.Close()
+	if restResp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(restResp.Body)
+		t.Fatalf("expected 200 from REST rewind, got %d (%s)", restResp.StatusCode, string(raw))
+	}
+	var restPayload map[string]any
+	if err := json.NewDecoder(restResp.Body).Decode(&restPayload); err != nil {
+		t.Fatalf("decode REST rewind: %v", err)
+	}
+	resMap := restPayload["result"].(map[string]any)
+	msgsList := resMap["messages"].([]any)
+	if len(msgsList) != 2 {
+		t.Fatalf("expected 2 messages remaining after REST rewind, got %d (%+v)", len(msgsList), msgsList)
+	}
+
+	// 3. RPC AgentService.RewindSession missing message -> 404 not_found
+	_ = callRPC(t, srv.URL, "AgentService.RewindSession", map[string]string{
+		"sessionId":     sess.ID,
+		"fromMessageId": "msg_missing_404",
+	}, http.StatusNotFound)
+
+	// 4. RPC AgentService.RewindSession rewinding to U1 -> 200 with 0 messages
+	rpcRes := callRPC(t, srv.URL, "AgentService.RewindSession", map[string]string{
+		"sessionId":     sess.ID,
+		"fromMessageId": u1.ID,
+	}, http.StatusOK)
+	rpcMsgs := rpcRes["result"].(map[string]any)["messages"].([]any)
+	if len(rpcMsgs) != 0 {
+		t.Fatalf("expected 0 messages remaining after rewinding to U1, got %d", len(rpcMsgs))
+	}
+
+	// 5. Unknown subpath under /api/agent/sessions/ -> 404
+	badRouteResp, err := doAuthPost(http.DefaultClient, srv.URL, "/api/agent/sessions/"+sess.ID+"/unknown", []byte(`{}`))
+	if err != nil {
+		t.Fatalf("POST unknown route: %v", err)
+	}
+	_ = badRouteResp.Body.Close()
+	if badRouteResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown session subpath, got %d", badRouteResp.StatusCode)
+	}
 }

@@ -143,3 +143,158 @@ func TestAgentStoreMigrationSearchForkCompactAndScrub(t *testing.T) {
 		t.Fatalf("expected 2 uncompacted messages, got %d (%v)", len(activeMsgs), err)
 	}
 }
+
+func TestTruncateChatMessagesFromSeqAtomicityAndCleanup(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "routehelm.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	sess, err := st.CreateChatSession(ctx, nil, ChatSessionRecord{
+		Title:    "Rewind Store Test",
+		Category: CategoryManual,
+	})
+	if err != nil {
+		t.Fatalf("CreateChatSession: %v", err)
+	}
+
+	// Build 4 turns (seq 1..8) with HITL on A1 (kept), HITL on A3 (deleted on seq>=3), SecretPrompt on A4 (deleted on seq>6)
+	_, err = st.CreateAgentRun(ctx, nil, AgentRunRecord{ID: "run_a1", SessionID: sess.ID, Status: "waiting_hitl"})
+	if err != nil {
+		t.Fatalf("CreateAgentRun a1: %v", err)
+	}
+	_, err = st.CreateAgentRun(ctx, nil, AgentRunRecord{ID: "run_a3", SessionID: sess.ID, Status: "waiting_hitl"})
+	if err != nil {
+		t.Fatalf("CreateAgentRun a3: %v", err)
+	}
+	_, err = st.CreateAgentRun(ctx, nil, AgentRunRecord{ID: "run_a4", SessionID: sess.ID, Status: "awaiting_secret_input"})
+	if err != nil {
+		t.Fatalf("CreateAgentRun a4: %v", err)
+	}
+	_, err = st.UpsertHITLRequest(ctx, nil, AgentHITLRecord{
+		ID: "hitl_a1", RunID: "run_a1", SessionID: sess.ID, Kind: "ssh_exec", Status: "pending", Summary: "A1 approval",
+	})
+	if err != nil {
+		t.Fatalf("UpsertHITLRequest a1: %v", err)
+	}
+	_, err = st.UpsertHITLRequest(ctx, nil, AgentHITLRecord{
+		ID: "hitl_a3", RunID: "run_a3", SessionID: sess.ID, Kind: "ssh_exec", Status: "pending", Summary: "A3 approval",
+	})
+	if err != nil {
+		t.Fatalf("UpsertHITLRequest a3: %v", err)
+	}
+	_, err = st.CreateSecretPrompt(ctx, nil, AgentSecretPromptRecord{
+		ID: "sp_a4", RunID: "run_a4", SessionID: sess.ID, Kind: "host_secret", Status: "awaiting_secret_input", Label: "A4 secret",
+	})
+	if err != nil {
+		t.Fatalf("CreateSecretPrompt a4: %v", err)
+	}
+
+	msgs := make([]ChatMessageRecord, 0, 8)
+	specs := []struct {
+		role  string
+		text  string
+		parts string
+	}{
+		{"user", "turn1-alpha-unique", `[{"type":"text","text":"turn1-alpha-unique"}]`},
+		{"assistant", "answer1", `[{"type":"approval-request","approvalId":"hitl_a1","approvalStatus":"pending"}]`},
+		{"user", "turn2-beta-unique", `[{"type":"text","text":"turn2-beta-unique"}]`},
+		{"assistant", "answer2", `[{"type":"text","text":"answer2"}]`},
+		{"user", "turn3-gamma-unique", `[{"type":"text","text":"turn3-gamma-unique"}]`},
+		{"assistant", "answer3", `[{"type":"approval-request","approvalId":"hitl_a3","approvalStatus":"pending"}]`},
+		{"user", "turn4-delta-unique", `[{"type":"text","text":"turn4-delta-unique"}]`},
+		{"assistant", "answer4", `[{"type":"secret-input-request","secretPrompt":{"requestId":"sp_a4","status":"awaiting_secret_input"}}]`},
+	}
+	for _, sp := range specs {
+		m, aerr := st.AppendChatMessage(ctx, nil, ChatMessageRecord{
+			SessionID: sess.ID,
+			Role:      sp.role,
+			PlainText: sp.text,
+			PartsJSON: sp.parts,
+		})
+		if aerr != nil {
+			t.Fatalf("AppendChatMessage %s: %v", sp.text, aerr)
+		}
+		msgs = append(msgs, m)
+	}
+
+	// Compact keeping recent 4 -> compacted_before_seq = 4 (seq 1..4 compacted=1)
+	comp, err := st.CompactChatSession(ctx, nil, sess.ID, "Summary of turns 1 and 2", 4)
+	if err != nil {
+		t.Fatalf("CompactChatSession: %v", err)
+	}
+	if comp.CompactedBeforeSeq != 4 || comp.CompactedSummary == "" {
+		t.Fatalf("expected compacted_before_seq=4, got %+v", comp)
+	}
+
+	// 1. Exclusive truncation from seq 6 (delete seq > 6 -> U4, A4): preserves compaction (4 <= 6), cancels sp_a4 + run_a4 only.
+	kept1, err := st.TruncateChatMessagesFromSeq(ctx, sess.ID, 6, false)
+	if err != nil {
+		t.Fatalf("TruncateChatMessagesFromSeq exclusive: %v", err)
+	}
+	if len(kept1) != 6 {
+		t.Fatalf("expected 6 kept messages after exclusive seq>6, got %d", len(kept1))
+	}
+	spA4, _ := st.GetSecretPrompt(ctx, "sp_a4")
+	if spA4.Status != "cancelled" {
+		t.Fatalf("expected sp_a4 cancelled, got %+v", spA4)
+	}
+	runA4, _ := st.GetAgentRun(ctx, "run_a4")
+	if runA4.Status != "cancelled" {
+		t.Fatalf("expected run_a4 cancelled, got %+v", runA4)
+	}
+	hitlA3, _ := st.GetHITLRequest(ctx, "hitl_a3")
+	if hitlA3.Status != "pending" {
+		t.Fatalf("expected hitl_a3 still pending (seq 6 kept), got %+v", hitlA3)
+	}
+	sessMid, _ := st.GetChatSession(ctx, sess.ID)
+	if sessMid.CompactedBeforeSeq != 4 || sessMid.CompactedSummary == "" || sessMid.MessageCount != 6 {
+		t.Fatalf("expected compaction preserved & messageCount=6, got %+v", sessMid)
+	}
+
+	// 2. Inclusive truncation from seq 3 (delete seq >= 3 -> U2..A3): cancels hitl_a3 + run_a3, preserves hitl_a1 + run_a1,
+	// resets stale compaction (4 >= 3) AND uncompacts surviving U1/A1, and cleans FTS!
+	kept2, err := st.TruncateChatMessagesFromSeq(ctx, sess.ID, 3, true)
+	if err != nil {
+		t.Fatalf("TruncateChatMessagesFromSeq inclusive: %v", err)
+	}
+	if len(kept2) != 2 || kept2[0].ID != msgs[0].ID || kept2[1].ID != msgs[1].ID || kept2[0].Compacted || kept2[1].Compacted {
+		t.Fatalf("expected 2 uncompacted messages [U1,A1], got %+v", kept2)
+	}
+	hitlA3After, _ := st.GetHITLRequest(ctx, "hitl_a3")
+	if hitlA3After.Status != "cancelled" {
+		t.Fatalf("expected hitl_a3 cancelled after inclusive seq>=3, got %+v", hitlA3After)
+	}
+	runA3After, _ := st.GetAgentRun(ctx, "run_a3")
+	if runA3After.Status != "cancelled" {
+		t.Fatalf("expected run_a3 cancelled after inclusive seq>=3, got %+v", runA3After)
+	}
+	hitlA1After, _ := st.GetHITLRequest(ctx, "hitl_a1")
+	if hitlA1After.Status != "pending" {
+		t.Fatalf("expected hitl_a1 preserved (still referenced in A1), got %+v", hitlA1After)
+	}
+	runA1After, _ := st.GetAgentRun(ctx, "run_a1")
+	if runA1After.Status != "waiting_hitl" {
+		t.Fatalf("expected run_a1 preserved, got %+v", runA1After)
+	}
+	sessAfter, _ := st.GetChatSession(ctx, sess.ID)
+	if sessAfter.CompactedBeforeSeq != 0 || sessAfter.CompactedSummary != "" || sessAfter.MessageCount != 2 {
+		t.Fatalf("expected compaction cleared & messageCount=2, got %+v", sessAfter)
+	}
+	visibleMsgs, _ := st.ListChatMessages(ctx, sess.ID, false)
+	if len(visibleMsgs) != 2 {
+		t.Fatalf("expected surviving U1/A1 visible (uncompacted), got %d", len(visibleMsgs))
+	}
+	// FTS must no longer match deleted turn3-gamma-unique, while still matching kept turn1-alpha-unique!
+	hitsDeleted, err := st.ListChatSessions(ctx, ChatSessionFilter{Query: "turn3-gamma-unique"})
+	if err != nil || len(hitsDeleted) != 0 {
+		t.Fatalf("expected 0 FTS hits for deleted message, got %+v (err=%v)", hitsDeleted, err)
+	}
+	hitsKept, err := st.ListChatSessions(ctx, ChatSessionFilter{Query: "turn1-alpha-unique"})
+	if err != nil || len(hitsKept) != 1 || hitsKept[0].ID != sess.ID {
+		t.Fatalf("expected 1 FTS hit for kept message, got %+v (err=%v)", hitsKept, err)
+	}
+}

@@ -1,7 +1,7 @@
-import { CheckIcon, CopyIcon, GitBranchIcon, RotateCcwIcon } from 'lucide-react';
+import { CheckIcon, CopyIcon, CornerUpLeftIcon, GitBranchIcon } from 'lucide-react';
 import type * as React from 'react';
 import { useEffect, useRef, useState } from 'react';
-import { Button } from '@/components/ui';
+import { Button, MessageAction, MessageActions } from '@/components/ui';
 import type { UIMessage } from '@/lib/agent-types';
 import { stripCjkInMono, translate } from '@/lib/i18n';
 
@@ -11,13 +11,14 @@ export interface MessageActionBarProps {
   streaming: boolean;
   isOlderTurn: boolean;
   onCopy: (text: string) => void;
-  onRetry: (message: UIMessage) => void;
+  onRewind: (message: UIMessage) => void;
   onFork: (messageId: string) => void;
 }
 
 /**
- * MessageActionBar — restrained assistant message footer with transient Copy feedback,
- * Retry/Fork actions, and strict-ASCII model/latency metadata.
+ * MessageActionBar — authentic prompt-kit MessageActions + MessageAction toolbar
+ * with Copy, Rewind & Edit (moves turn back to composer & truncates later history),
+ * and Fork here (`从此分叉`, preserved per #253), plus strict-ASCII model/latency metadata.
  */
 export function MessageActionBar({
   message,
@@ -25,7 +26,7 @@ export function MessageActionBar({
   streaming,
   isOlderTurn,
   onCopy,
-  onRetry,
+  onRewind,
   onFork,
 }: MessageActionBarProps): React.ReactElement {
   const t = (k: string) => translate(locale, k);
@@ -61,57 +62,65 @@ export function MessageActionBar({
       className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 pt-0.5 text-[10.5px] text-[var(--rh-text-muted)]"
       data-testid={`agent-msg-actions-${message.id}`}
     >
-      <div
-        className={`flex items-center gap-0.5 transition-opacity duration-150 motion-reduce:transition-none ${
+      <MessageActions
+        className={`transition-opacity duration-150 motion-reduce:transition-none ${
           isOlderTurn && !copied
             ? 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100'
             : 'opacity-85 hover:opacity-100 focus-within:opacity-100'
         }`}
       >
-        <Button
-          size="xs"
-          variant="ghost"
-          aria-label={`${t('core.agent.action.copy')} ${message.id}`}
-          data-testid={`agent-msg-copy-${message.id}`}
-          onClick={handleCopy}
-          className={`h-5 gap-1 rounded-[var(--rh-radius-sm)] px-1.5 text-[10.5px] ${
-            copied ? 'text-[var(--rh-success)] hover:text-[var(--rh-success)]' : ''
-          }`}
+        <MessageAction
+          tooltip={copied ? t('core.agent.action.copied') : t('core.agent.action.copyTooltip')}
         >
-          {copied ? (
-            <CheckIcon className="h-3 w-3 shrink-0 text-[var(--rh-success)]" />
-          ) : (
-            <CopyIcon className="h-3 w-3 shrink-0" />
-          )}
-          <span>{copied ? t('core.agent.action.copied') : t('core.agent.action.copy')}</span>
-        </Button>
+          <Button
+            size="xs"
+            variant="ghost"
+            aria-label={`${t('core.agent.action.copy')} ${message.id}`}
+            data-testid={`agent-msg-copy-${message.id}`}
+            onClick={handleCopy}
+            className={`h-5 gap-1 rounded-[var(--rh-radius-sm)] px-1.5 text-[10.5px] ${
+              copied ? 'text-[var(--rh-success)] hover:text-[var(--rh-success)]' : ''
+            }`}
+          >
+            {copied ? (
+              <CheckIcon className="h-3 w-3 shrink-0 text-[var(--rh-success)]" />
+            ) : (
+              <CopyIcon className="h-3 w-3 shrink-0" />
+            )}
+            <span>{copied ? t('core.agent.action.copied') : t('core.agent.action.copy')}</span>
+          </Button>
+        </MessageAction>
 
-        <Button
-          size="xs"
-          variant="ghost"
-          disabled={streaming}
-          aria-label={`${t('core.agent.action.retry')} ${message.id}`}
-          data-testid={`agent-msg-retry-${message.id}`}
-          onClick={() => onRetry(message)}
-          className="h-5 gap-1 rounded-[var(--rh-radius-sm)] px-1.5 text-[10.5px]"
-        >
-          <RotateCcwIcon className="h-3 w-3 shrink-0" />
-          <span>{t('core.agent.action.retry')}</span>
-        </Button>
+        <MessageAction tooltip={t('core.agent.action.rewindTooltip')}>
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={streaming}
+            aria-label={`${t('core.agent.action.rewind')} ${message.id}`}
+            data-testid={`agent-msg-rewind-${message.id}`}
+            onClick={() => onRewind(message)}
+            className="h-5 gap-1 rounded-[var(--rh-radius-sm)] px-1.5 text-[10.5px]"
+          >
+            <CornerUpLeftIcon className="h-3 w-3 shrink-0" />
+            <span>{t('core.agent.action.rewind')}</span>
+          </Button>
+        </MessageAction>
 
-        <Button
-          size="xs"
-          variant="ghost"
-          disabled={streaming}
-          aria-label={`${t('core.agent.action.fork')} ${message.id}`}
-          data-testid={`agent-msg-fork-${message.id}`}
-          onClick={() => onFork(message.id)}
-          className="h-5 gap-1 rounded-[var(--rh-radius-sm)] px-1.5 text-[10.5px]"
-        >
-          <GitBranchIcon className="h-3 w-3 shrink-0" />
-          <span>{t('core.agent.action.fork')}</span>
-        </Button>
-      </div>
+        <MessageAction tooltip={t('core.agent.action.forkTooltip')}>
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={streaming}
+            aria-label={`${t('core.agent.action.fork')} ${message.id}`}
+            data-testid={`agent-msg-fork-${message.id}`}
+            onClick={() => onFork(message.id)}
+            className="h-5 gap-1 rounded-[var(--rh-radius-sm)] px-1.5 text-[10.5px]"
+          >
+            <GitBranchIcon className="h-3 w-3 shrink-0" />
+            <span>{t('core.agent.action.fork')}</span>
+          </Button>
+        </MessageAction>
+      </MessageActions>
 
       <span className="flex min-w-0 items-center gap-1 truncate text-[10px] text-[var(--rh-text-muted)]">
         <span className="mono truncate">{modelLabel}</span>

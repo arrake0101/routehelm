@@ -1,5 +1,6 @@
 import type * as React from 'react';
 import { cn } from './cn';
+import { Tooltip, TooltipPopup, TooltipTrigger } from './tooltip';
 
 export type MessageRole = 'user' | 'assistant';
 export type MessageTurnStatus = 'waiting' | 'thinking' | 'tool-calling' | 'streaming' | 'completed';
@@ -75,24 +76,52 @@ export function MessageActions({
 }
 
 export interface MessageActionProps extends React.HTMLAttributes<HTMLSpanElement> {
-  tooltip?: string;
+  tooltip?: React.ReactNode;
+  side?: 'top' | 'bottom' | 'left' | 'right';
+  delay?: number;
   children: React.ReactNode;
 }
 
+/**
+ * MessageAction — wraps message action controls with authentic Route A Base UI Tooltip.
+ */
 export function MessageAction({
   tooltip,
+  side = 'top',
+  delay = 250,
   className,
   children,
   ...props
 }: MessageActionProps): React.ReactElement {
+  if (!tooltip) {
+    return (
+      <span
+        data-slot="message-action"
+        className={cn('inline-flex items-center', className)}
+        {...props}
+      >
+        {children}
+      </span>
+    );
+  }
+
   return (
-    <span
-      data-slot="message-action"
-      title={tooltip}
-      className={cn('inline-flex items-center', className)}
-      {...props}
-    >
-      {children}
-    </span>
+    <Tooltip>
+      <TooltipTrigger
+        delay={delay}
+        render={
+          <span
+            data-slot="message-action"
+            className={cn('inline-flex items-center', className)}
+            {...props}
+          />
+        }
+      >
+        {children}
+      </TooltipTrigger>
+      <TooltipPopup side={side} sideOffset={6} className="max-w-[240px] text-[11px] leading-snug">
+        {tooltip}
+      </TooltipPopup>
+    </Tooltip>
   );
 }

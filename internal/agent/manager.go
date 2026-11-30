@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +17,8 @@ import (
 	"routehelm/internal/store"
 	"routehelm/internal/vault"
 )
+
+var reEphemeralVaultRef = regexp.MustCompile(`vault://ephemeral/[A-Za-z0-9_-]+`)
 
 type activeRun struct {
 	id             string
@@ -1635,6 +1638,123 @@ func (m *Manager) ForkSession(ctx context.Context, sessionID, messageID, newTitl
 	return m.GetSession(ctx, rec.ID)
 }
 
+func (m *Manager) hasActiveRunForSession(sessionID string) bool {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, ar := range m.activeRuns {
+		if ar != nil && ar.sessionID == sid {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) cleanupTruncatedEphemeralSecrets(kept, deleted []store.ChatMessageRecord) {
+	if m.vault == nil || len(deleted) == 0 {
+		return
+	}
+	keptRefs := make(map[string]bool)
+	for _, msg := range kept {
+		for _, ref := range reEphemeralVaultRef.FindAllString(msg.PartsJSON, -1) {
+			keptRefs[ref] = true
+		}
+		for _, ref := range reEphemeralVaultRef.FindAllString(msg.PlainText, -1) {
+			keptRefs[ref] = true
+		}
+	}
+	seenDeleted := make(map[string]bool)
+	for _, msg := range deleted {
+		for _, src := range []string{msg.PartsJSON, msg.PlainText} {
+			for _, ref := range reEphemeralVaultRef.FindAllString(src, -1) {
+				if keptRefs[ref] || seenDeleted[ref] {
+					continue
+				}
+				seenDeleted[ref] = true
+				m.vault.DeleteEphemeral(ref)
+			}
+		}
+	}
+}
+
+// RewindSession atomically truncates fromMessageID and all subsequent messages in sessionID,
+// cancels any orphaned HITL approvals / secret prompts / paused runs, cleans up truncated
+// ephemeral vault handles, and returns the updated SessionDetail. Rejects cleanly if a run is
+// currently active in sessionID.
+func (m *Manager) RewindSession(ctx context.Context, sessionID, fromMessageID string) (SessionDetail, error) {
+	sid := strings.TrimSpace(sessionID)
+	mid := strings.TrimSpace(fromMessageID)
+	if sid == "" {
+		return SessionDetail{}, fmt.Errorf("%w: sessionId cannot be empty", ErrInvalidInput)
+	}
+	if mid == "" {
+		return SessionDetail{}, fmt.Errorf("%w: fromMessageId cannot be empty", ErrInvalidInput)
+	}
+	if m.isClosed() {
+		return SessionDetail{}, errors.New("agent manager is closed")
+	}
+
+	unlockSession := m.lockSessionSend(sid)
+	defer unlockSession()
+
+	if m.isClosed() {
+		return SessionDetail{}, errors.New("agent manager is closed")
+	}
+	if m.hasActiveRunForSession(sid) {
+		return SessionDetail{}, fmt.Errorf("%w: cannot rewind session %s while a run is active", ErrSessionBusy, sid)
+	}
+
+	if _, err := m.store.GetChatSession(ctx, sid); err != nil {
+		if errors.Is(err, store.ErrSessionNotFound) {
+			return SessionDetail{}, fmt.Errorf("%w: %s", ErrSessionNotFound, sid)
+		}
+		return SessionDetail{}, err
+	}
+
+	allMsgs, err := m.store.ListChatMessages(ctx, sid, true)
+	if err != nil {
+		return SessionDetail{}, err
+	}
+	targetIdx := -1
+	for i := range allMsgs {
+		if allMsgs[i].ID == mid {
+			targetIdx = i
+			break
+		}
+	}
+	if targetIdx < 0 {
+		return SessionDetail{}, fmt.Errorf("%w: %s", ErrMessageNotFound, mid)
+	}
+
+	target := allMsgs[targetIdx]
+	keptBefore := allMsgs[:targetIdx]
+	deletedMsgs := allMsgs[targetIdx:]
+
+	if _, err := m.store.TruncateChatMessagesFromSeq(ctx, sid, target.Seq, true); err != nil {
+		if errors.Is(err, store.ErrSessionNotFound) {
+			return SessionDetail{}, fmt.Errorf("%w: %s", ErrSessionNotFound, sid)
+		}
+		return SessionDetail{}, err
+	}
+
+	m.cleanupTruncatedEphemeralSecrets(keptBefore, deletedMsgs)
+
+	detail, err := m.GetSession(ctx, sid)
+	if err != nil {
+		return SessionDetail{}, err
+	}
+	m.emit("agent:session", map[string]any{
+		"action":        "rewound",
+		"sessionId":     sid,
+		"fromMessageId": mid,
+		"session":       detail.Session,
+	})
+	return detail, nil
+}
+
 func (m *Manager) CompactSession(ctx context.Context, sessionID string) (SessionDetail, error) {
 	sess, err := m.store.GetChatSession(ctx, sessionID)
 	if err != nil {
@@ -1815,27 +1935,37 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (SendMes
 	var userMsgID string
 	var retryAssistant *store.ChatMessageRecord
 	if retryID := strings.TrimSpace(in.RetryFromMessageID); retryID != "" {
-		existingMsgs, lerr := m.store.ListChatMessages(ctx, sessionID, false)
-		if lerr == nil {
-			for i := range existingMsgs {
-				if existingMsgs[i].ID == retryID && existingMsgs[i].Role == "assistant" {
-					cp := existingMsgs[i]
-					cp.PartsJSON = "[]"
-					cp.PlainText = ""
-					cp.ProviderID = in.ProviderID
-					cp.ModelID = in.ModelID
-					cp.LatencyMs = 0
-					if uerr := m.store.UpdateChatMessage(ctx, m.vault, cp); uerr == nil {
-						retryAssistant = &cp
-						for j := i - 1; j >= 0; j-- {
-							if existingMsgs[j].Role == "user" {
-								userMsgID = existingMsgs[j].ID
-								break
-							}
-						}
-					}
-					break
+		if m.hasActiveRunForSession(sessionID) {
+			return SendMessageAck{}, fmt.Errorf("%w: cannot retry message in session %s while a run is active", ErrSessionBusy, sessionID)
+		}
+		existingMsgs, lerr := m.store.ListChatMessages(ctx, sessionID, true)
+		if lerr != nil {
+			return SendMessageAck{}, lerr
+		}
+		for i := range existingMsgs {
+			if existingMsgs[i].ID == retryID && existingMsgs[i].Role == "assistant" && !existingMsgs[i].Compacted {
+				cp := existingMsgs[i]
+				cp.PartsJSON = "[]"
+				cp.PlainText = ""
+				cp.ProviderID = in.ProviderID
+				cp.ModelID = in.ModelID
+				cp.LatencyMs = 0
+				cp.TokenUsageJSON = "{}"
+				if uerr := m.store.UpdateChatMessage(ctx, m.vault, cp); uerr != nil {
+					return SendMessageAck{}, uerr
 				}
+				if _, terr := m.store.TruncateChatMessagesFromSeq(ctx, sessionID, cp.Seq, false); terr != nil {
+					return SendMessageAck{}, terr
+				}
+				m.cleanupTruncatedEphemeralSecrets(existingMsgs[:i], existingMsgs[i:])
+				retryAssistant = &cp
+				for j := i - 1; j >= 0; j-- {
+					if existingMsgs[j].Role == "user" {
+						userMsgID = existingMsgs[j].ID
+						break
+					}
+				}
+				break
 			}
 		}
 	}

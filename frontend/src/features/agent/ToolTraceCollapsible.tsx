@@ -16,15 +16,16 @@ import { memo, useEffect, useRef, useState } from 'react';
 import {
   Badge,
   CodeBlock,
-  Collapsible,
-  CollapsiblePanel,
-  CollapsibleTrigger,
   StepsTimeline,
   StepsTimelineContent,
   StepsTimelineHeader,
   StepsTimelineItem,
   type StepStatus,
   TextShimmer,
+  Tool,
+  ToolContent,
+  ToolHeader,
+  type ToolContainerStatus,
   cn,
 } from '@/components/ui';
 import type { UIMessagePart } from '@/lib/agent-types';
@@ -149,9 +150,10 @@ function areToolTracePropsEqual(
 }
 
 /**
- * Compact default-collapsed tool execution bar + expandable vertical StepsTimeline.
+ * Compact default-collapsed tool execution bar + expandable vertical StepsTimeline,
+ * built on authentic Route A `prompt-kit` `Tool` / `ToolHeader` / `ToolContent`.
  *
- * Wave 12 UX contract (#227):
+ * Wave 12/13 UX & perf contract (#227 / #252):
  * - ALWAYS starts collapsed (`open = false`) both while running and after finishing (zero drawer layout jump).
  * - While running: renders a single-line live status row (`agent-tool-live-row`) showing the exact active
  *   ASCII tool name, step ratio `(i/N)` for multi-step chains, spinner + `TextShimmer`, and live elapsed time.
@@ -242,480 +244,466 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
       : `${callingLabel} ${activeToolName}`
     : `${settledSummaryLabel}: ${allToolNamesAscii}`;
 
+  const containerStatus: ToolContainerStatus = isActivelyRunning
+    ? 'running'
+    : errorCount > 0
+      ? 'error'
+      : 'completed';
+
   return (
-    <Collapsible open={open} onOpenChange={setOpen}>
-      <div
-        className={cn(
-          'min-w-0 w-full max-w-full overflow-hidden rounded-[var(--rh-radius-md)] border transition-colors',
-          isActivelyRunning
-            ? 'border-[var(--rh-primary-border)]/85 bg-[var(--rh-primary-soft)]/35'
-            : errorCount > 0
-              ? 'border-[var(--rh-danger-border)]/70 bg-[var(--rh-bg-subtle)]/75'
-              : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/65',
-        )}
-        data-testid="agent-tool-trace"
-        data-running={isActivelyRunning ? 'true' : 'false'}
+    <Tool
+      open={open}
+      onOpenChange={setOpen}
+      status={containerStatus}
+      data-testid="agent-tool-trace"
+      data-running={isActivelyRunning ? 'true' : 'false'}
+    >
+      <ToolHeader
+        showChevron={true}
+        aria-label={triggerAriaLabel}
+        data-testid="agent-tool-trace-trigger"
       >
-        <CollapsibleTrigger
-          aria-label={triggerAriaLabel}
-          className="flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11.5px] text-[var(--rh-text-secondary)] transition-colors hover:text-[var(--rh-text-primary)]"
-          data-testid="agent-tool-trace-trigger"
-        >
-          {isActivelyRunning ? (
-            <span
-              data-testid="agent-tool-live-row"
-              className="flex w-full min-w-0 items-center justify-between gap-2"
-            >
-              <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-                <Loader2Icon
-                  className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none text-[var(--rh-brand-text)]"
+        {isActivelyRunning ? (
+          <span
+            data-testid="agent-tool-live-row"
+            className="flex w-full min-w-0 flex-1 items-center justify-between gap-2 overflow-hidden"
+          >
+            <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+              <Loader2Icon
+                className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none text-[var(--rh-brand-text)]"
+                aria-hidden="true"
+              />
+              <TextShimmer active={true} className="shrink-0 font-medium">
+                {callingLabel}
+              </TextShimmer>
+              <TextShimmer
+                active={true}
+                className="mono min-w-0 truncate text-[11px] font-semibold"
+              >
+                {activeToolName}
+              </TextShimmer>
+              {toolCalls.length > 1 && (
+                <span className="mono shrink-0 text-[10.5px] text-[var(--rh-text-muted)]">
+                  ({activeStepNumber}/{toolCalls.length})
+                </span>
+              )}
+            </span>
+            {runningElapsedLabel && (
+              <span
+                className="mono shrink-0 text-[10.5px] text-[var(--rh-text-muted)]"
+                data-testid="agent-tool-live-elapsed"
+              >
+                {runningElapsedLabel}
+              </span>
+            )}
+          </span>
+        ) : (
+          <span
+            data-testid="agent-tool-settled-row"
+            className="flex w-full min-w-0 flex-1 items-center justify-between gap-2 overflow-hidden"
+          >
+            <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+              {errorCount > 0 ? (
+                <AlertCircleIcon
+                  className="h-3.5 w-3.5 shrink-0 text-[var(--rh-danger)]"
                   aria-hidden="true"
                 />
-                <TextShimmer active={true} className="shrink-0 font-medium">
-                  {callingLabel}
-                </TextShimmer>
-                <TextShimmer
-                  active={true}
-                  className="mono min-w-0 truncate text-[11px] font-semibold"
-                >
-                  {activeToolName}
-                </TextShimmer>
-                {toolCalls.length > 1 && (
-                  <span className="mono shrink-0 text-[10.5px] text-[var(--rh-text-muted)]">
-                    ({activeStepNumber}/{toolCalls.length})
-                  </span>
-                )}
+              ) : (
+                <CheckCircle2Icon
+                  className="h-3.5 w-3.5 shrink-0 text-[var(--rh-success)]"
+                  aria-hidden="true"
+                />
+              )}
+              <span className="shrink-0 font-medium text-[var(--rh-text-secondary)]">
+                {settledSummaryLabel}
               </span>
-              <span className="flex shrink-0 items-center gap-1.5 text-[10.5px] text-[var(--rh-text-muted)]">
-                {runningElapsedLabel && (
-                  <span className="mono shrink-0" data-testid="agent-tool-live-elapsed">
-                    {runningElapsedLabel}
-                  </span>
-                )}
-                {open ? (
-                  <ChevronDownIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-text-muted)]" />
-                ) : (
-                  <ChevronRightIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-text-muted)]" />
-                )}
+              <span aria-hidden="true" className="shrink-0 text-[var(--rh-text-muted)]">
+                ·
+              </span>
+              <span
+                className="mono min-w-0 flex-1 truncate text-[10.5px] text-[var(--rh-text-muted)]"
+                title={allToolNamesAscii}
+              >
+                {calledToolsCompact}
               </span>
             </span>
-          ) : (
-            <span
-              data-testid="agent-tool-settled-row"
-              className="flex w-full min-w-0 items-center justify-between gap-2"
-            >
-              <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-                {errorCount > 0 ? (
-                  <AlertCircleIcon
-                    className="h-3.5 w-3.5 shrink-0 text-[var(--rh-danger)]"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <CheckCircle2Icon
-                    className="h-3.5 w-3.5 shrink-0 text-[var(--rh-success)]"
-                    aria-hidden="true"
-                  />
-                )}
-                <span className="shrink-0 font-medium text-[var(--rh-text-secondary)]">
-                  {settledSummaryLabel}
-                </span>
-                <span aria-hidden="true" className="shrink-0 text-[var(--rh-text-muted)]">
-                  ·
-                </span>
-                <span
-                  className="mono min-w-0 flex-1 truncate text-[10.5px] text-[var(--rh-text-muted)]"
-                  title={allToolNamesAscii}
-                >
-                  {calledToolsCompact}
-                </span>
-              </span>
-              <span className="flex shrink-0 items-center gap-1.5 text-[10.5px] text-[var(--rh-text-muted)]">
-                <span className="mono shrink-0">{settledDurationSec}s</span>
-                {open ? (
-                  <ChevronDownIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-text-muted)]" />
-                ) : (
-                  <ChevronRightIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-text-muted)]" />
-                )}
-              </span>
+            <span className="mono shrink-0 text-[10.5px] text-[var(--rh-text-muted)]">
+              {settledDurationSec}s
             </span>
-          )}
-        </CollapsibleTrigger>
+          </span>
+        )}
+      </ToolHeader>
 
-        <CollapsiblePanel>
-          {open && (
-            <div className="min-w-0 max-w-full border-t border-[var(--rh-border-subtle)]/80 px-2.5 py-2">
-              <StepsTimeline data-testid="agent-tool-trace-steps">
-                {toolCalls.map((call, idx) => {
-                  const res = findToolResult(toolResults, call.toolCallId);
-                  const status = resolveToolCallStatus(call, res);
-                  const stepDurationMs = call.durationMs ?? res?.durationMs ?? 0;
-                  const sec = (stepDurationMs / 1000).toFixed(1);
-                  const safeToolName = stripCjkInMono(call.toolName || 'tool');
-                  const payloadJson = res?.result
-                    ? JSON.stringify(res.result, null, 2)
-                    : JSON.stringify(call.args ?? {}, null, 2);
-                  const hasPayload = Boolean(payloadJson && payloadJson !== '{}');
-                  const rowKey = call.toolCallId || `tool-${idx}`;
-                  const payloadOpen = Boolean(expandedToolIds[rowKey]);
-                  const resRec = asRecord(res?.result);
-                  const rawVaultHandle =
-                    (typeof resRec?.credRef === 'string' && resRec.credRef.trim()) ||
-                    (typeof resRec?.vaultRef === 'string' && resRec.vaultRef.trim()) ||
-                    '';
-                  const promotedFromEphemeral = Boolean(resRec?.promotedFromEphemeral && rawVaultHandle);
-                  const sourceEphemeralRef =
-                    typeof resRec?.sourceRef === 'string' && resRec.sourceRef.trim()
-                      ? resRec.sourceRef.trim()
-                      : 'vault://ephemeral/...';
-                  const createdCredRef =
-                    !promotedFromEphemeral &&
-                    rawVaultHandle &&
-                    (resRec?.status === 'created' ||
-                      resRec?.status === 'updated' ||
-                      resRec?.status === 'stored' ||
-                      resRec?.vaultStored === true)
-                      ? rawVaultHandle
-                      : '';
-                  const renamedTitle =
-                    resRec?.status === 'renamed' && typeof resRec.title === 'string' && resRec.title.trim()
-                      ? resRec.title.trim()
-                      : '';
-                  const docFetchedUrl =
-                    (call.toolName === 'doc_fetch' || typeof resRec?.resolvedUrl === 'string') &&
-                    typeof (resRec?.resolvedUrl || resRec?.url) === 'string'
-                      ? String(resRec?.resolvedUrl || resRec?.url).trim()
-                      : '';
-                  const docMatchCount = typeof resRec?.matchCount === 'number' ? resRec.matchCount : 0;
-                  const registeredConnName =
-                    resRec?.status === 'registered' && typeof resRec?.name === 'string'
-                      ? resRec.name.trim()
-                      : '';
-                  const registeredConnRef =
-                    resRec?.status === 'registered' && typeof resRec?.secretRef === 'string'
-                      ? resRec.secretRef.trim()
-                      : '';
-                  const httpStatusCode = typeof resRec?.statusCode === 'number' ? resRec.statusCode : null;
-                  const httpMethodStr =
-                    typeof resRec?.method === 'string' ? resRec.method.toUpperCase() : '';
-                  const interceptedCount =
-                    typeof resRec?.interceptedCount === 'number'
-                      ? resRec.interceptedCount
-                      : resRec?.interceptedSecrets && typeof resRec.interceptedSecrets === 'object'
-                        ? Object.keys(resRec.interceptedSecrets as Record<string, unknown>).length
-                        : 0;
-                  const savedSkillSlug =
-                    resRec?.status === 'saved' && typeof resRec?.slug === 'string'
-                      ? resRec.slug.trim()
-                      : '';
-                  const readSkillSlug =
-                    call.toolName === 'read_skill'
-                      ? String(resRec?.slug ?? call.args?.slug ?? '').trim()
-                      : '';
-                  const errorText =
-                    status === 'error'
-                      ? (typeof resRec?.error === 'string' && resRec.error.trim()) ||
-                        (typeof resRec?.message === 'string' && resRec.message.trim()) ||
-                        (typeof res?.result === 'string' && res.result.trim()) ||
-                        ''
-                      : '';
+      <ToolContent lazy={true} className="min-w-0 max-w-full px-2.5 py-2">
+        <StepsTimeline data-testid="agent-tool-trace-steps">
+          {toolCalls.map((call, idx) => {
+            const res = findToolResult(toolResults, call.toolCallId);
+            const status = resolveToolCallStatus(call, res);
+            const stepDurationMs = call.durationMs ?? res?.durationMs ?? 0;
+            const sec = (stepDurationMs / 1000).toFixed(1);
+            const safeToolName = stripCjkInMono(call.toolName || 'tool');
+            const payloadJson = res?.result
+              ? JSON.stringify(res.result, null, 2)
+              : JSON.stringify(call.args ?? {}, null, 2);
+            const hasPayload = Boolean(payloadJson && payloadJson !== '{}');
+            const rowKey = call.toolCallId || `tool-${idx}`;
+            const payloadOpen = Boolean(expandedToolIds[rowKey]);
+            const resRec = asRecord(res?.result);
+            const rawVaultHandle =
+              (typeof resRec?.credRef === 'string' && resRec.credRef.trim()) ||
+              (typeof resRec?.vaultRef === 'string' && resRec.vaultRef.trim()) ||
+              '';
+            const promotedFromEphemeral = Boolean(resRec?.promotedFromEphemeral && rawVaultHandle);
+            const sourceEphemeralRef =
+              typeof resRec?.sourceRef === 'string' && resRec.sourceRef.trim()
+                ? resRec.sourceRef.trim()
+                : 'vault://ephemeral/...';
+            const createdCredRef =
+              !promotedFromEphemeral &&
+              rawVaultHandle &&
+              (resRec?.status === 'created' ||
+                resRec?.status === 'updated' ||
+                resRec?.status === 'stored' ||
+                resRec?.vaultStored === true)
+                ? rawVaultHandle
+                : '';
+            const renamedTitle =
+              resRec?.status === 'renamed' && typeof resRec.title === 'string' && resRec.title.trim()
+                ? resRec.title.trim()
+                : '';
+            const docFetchedUrl =
+              (call.toolName === 'doc_fetch' || typeof resRec?.resolvedUrl === 'string') &&
+              typeof (resRec?.resolvedUrl || resRec?.url) === 'string'
+                ? String(resRec?.resolvedUrl || resRec?.url).trim()
+                : '';
+            const docMatchCount = typeof resRec?.matchCount === 'number' ? resRec.matchCount : 0;
+            const registeredConnName =
+              resRec?.status === 'registered' && typeof resRec?.name === 'string'
+                ? resRec.name.trim()
+                : '';
+            const registeredConnRef =
+              resRec?.status === 'registered' && typeof resRec?.secretRef === 'string'
+                ? resRec.secretRef.trim()
+                : '';
+            const httpStatusCode = typeof resRec?.statusCode === 'number' ? resRec.statusCode : null;
+            const httpMethodStr =
+              typeof resRec?.method === 'string' ? resRec.method.toUpperCase() : '';
+            const interceptedCount =
+              typeof resRec?.interceptedCount === 'number'
+                ? resRec.interceptedCount
+                : resRec?.interceptedSecrets && typeof resRec.interceptedSecrets === 'object'
+                  ? Object.keys(resRec.interceptedSecrets as Record<string, unknown>).length
+                  : 0;
+            const savedSkillSlug =
+              resRec?.status === 'saved' && typeof resRec?.slug === 'string'
+                ? resRec.slug.trim()
+                : '';
+            const readSkillSlug =
+              call.toolName === 'read_skill'
+                ? String(resRec?.slug ?? call.args?.slug ?? '').trim()
+                : '';
+            const errorText =
+              status === 'error'
+                ? (typeof resRec?.error === 'string' && resRec.error.trim()) ||
+                  (typeof resRec?.message === 'string' && resRec.message.trim()) ||
+                  (typeof res?.result === 'string' && res.result.trim()) ||
+                  ''
+                : '';
 
-                  const hasStructuredSummary = Boolean(
-                    promotedFromEphemeral ||
-                      createdCredRef ||
-                      docFetchedUrl ||
-                      registeredConnName ||
-                      httpStatusCode !== null ||
-                      savedSkillSlug ||
-                      readSkillSlug ||
-                      renamedTitle,
-                  );
-                  const argPreview =
-                    status === 'running' || !hasStructuredSummary ? extractArgPreview(call) : '';
-                  const hasDetails = Boolean(
-                    argPreview ||
-                      errorText ||
-                      hasStructuredSummary ||
-                      (hasPayload && payloadOpen),
-                  );
-                  const showStepShimmer = status === 'running' && isActivelyRunning;
+            const hasStructuredSummary = Boolean(
+              promotedFromEphemeral ||
+                createdCredRef ||
+                docFetchedUrl ||
+                registeredConnName ||
+                httpStatusCode !== null ||
+                savedSkillSlug ||
+                readSkillSlug ||
+                renamedTitle,
+            );
+            const argPreview =
+              status === 'running' || !hasStructuredSummary ? extractArgPreview(call) : '';
+            const hasDetails = Boolean(
+              argPreview ||
+                errorText ||
+                hasStructuredSummary ||
+                (hasPayload && payloadOpen),
+            );
+            const showStepShimmer = status === 'running' && isActivelyRunning;
 
-                  return (
-                    <StepsTimelineItem
-                      key={rowKey}
-                      status={toStepStatus(status)}
-                      isLast={idx === toolCalls.length - 1}
-                    >
-                      <StepsTimelineHeader>
-                        <button
-                          type="button"
-                          disabled={!hasPayload}
-                          aria-expanded={hasPayload ? payloadOpen : undefined}
-                          aria-label={`${t('core.agent.trace.inspectPayload')} ${safeToolName}`}
-                          data-testid={`agent-tool-row-${rowKey}`}
-                          onClick={() => {
-                            if (!hasPayload) return;
-                            setExpandedToolIds((prev) => ({ ...prev, [rowKey]: !prev[rowKey] }));
-                          }}
+            return (
+              <StepsTimelineItem
+                key={rowKey}
+                status={toStepStatus(status)}
+                isLast={idx === toolCalls.length - 1}
+              >
+                <StepsTimelineHeader>
+                  <button
+                    type="button"
+                    disabled={!hasPayload}
+                    aria-expanded={hasPayload ? payloadOpen : undefined}
+                    aria-label={`${t('core.agent.trace.inspectPayload')} ${safeToolName}`}
+                    data-testid={`agent-tool-row-${rowKey}`}
+                    onClick={() => {
+                      if (!hasPayload) return;
+                      setExpandedToolIds((prev) => ({ ...prev, [rowKey]: !prev[rowKey] }));
+                    }}
+                    className={cn(
+                      'flex w-full min-w-0 items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] px-1.5 py-0.5 text-left transition-colors',
+                      hasPayload
+                        ? 'cursor-pointer hover:bg-[var(--rh-bg-surface)]/80'
+                        : 'cursor-default',
+                    )}
+                  >
+                    <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+                      {showStepShimmer ? (
+                        <TextShimmer
+                          active={true}
+                          className="mono truncate text-[11px] font-medium"
+                        >
+                          {safeToolName}
+                        </TextShimmer>
+                      ) : (
+                        <span
                           className={cn(
-                            'flex w-full min-w-0 items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] px-1.5 py-0.5 text-left transition-colors',
-                            hasPayload
-                              ? 'cursor-pointer hover:bg-[var(--rh-bg-surface)]/80'
-                              : 'cursor-default',
+                            'mono truncate text-[11px] font-medium',
+                            status === 'error'
+                              ? 'text-[var(--rh-danger)]'
+                              : 'text-[var(--rh-text-primary)]',
                           )}
                         >
-                          <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-                            {showStepShimmer ? (
-                              <TextShimmer
-                                active={true}
-                                className="mono truncate text-[11px] font-medium"
-                              >
-                                {safeToolName}
-                              </TextShimmer>
-                            ) : (
-                              <span
-                                className={cn(
-                                  'mono truncate text-[11px] font-medium',
-                                  status === 'error'
-                                    ? 'text-[var(--rh-danger)]'
-                                    : 'text-[var(--rh-text-primary)]',
-                                )}
-                              >
-                                {safeToolName}
-                              </span>
-                            )}
-                          </span>
-                          <span className="flex shrink-0 items-center gap-1">
-                            {(stepDurationMs > 0 || status !== 'running') && (
-                              <span className="mono shrink-0 text-[10px] text-[var(--rh-text-muted)]">
-                                {sec}s
-                              </span>
-                            )}
-                            <Badge
-                              variant={
-                                status === 'error'
-                                  ? 'danger'
-                                  : status === 'ok'
-                                    ? 'success'
-                                    : 'primary'
-                              }
-                              className="mono px-1.5 py-0 text-[9.5px]"
-                            >
-                              {status.toUpperCase()}
-                            </Badge>
-                            {hasPayload &&
-                              (payloadOpen ? (
-                                <ChevronDownIcon className="h-3 w-3 shrink-0 text-[var(--rh-text-muted)]" />
-                              ) : (
-                                <ChevronRightIcon className="h-3 w-3 shrink-0 text-[var(--rh-text-muted)]" />
-                              ))}
-                          </span>
-                        </button>
-                      </StepsTimelineHeader>
-
-                      {hasDetails && (
-                        <StepsTimelineContent className="px-1.5">
-                          {argPreview && (
-                            <div
-                              className="min-w-0 max-w-full break-all line-clamp-2 text-[10.5px] leading-[1.35] text-[var(--rh-text-muted)]"
-                              title={argPreview}
-                            >
-                              {argPreview}
-                            </div>
-                          )}
-
-                          {errorText && (
-                            <div
-                              className="min-w-0 max-w-full rounded-[var(--rh-radius-sm)] border border-[var(--rh-danger-border)]/70 bg-[var(--rh-danger-soft)]/70 px-2 py-1 text-[10.5px] leading-[1.4] whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[var(--rh-danger)]"
-                              data-testid={`agent-trace-error-${rowKey}`}
-                            >
-                              {errorText}
-                            </div>
-                          )}
-
-                          {promotedFromEphemeral && (
-                            <div
-                              className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
-                              data-testid="agent-trace-ephemeral-promoted-row"
-                            >
-                              <Badge
-                                variant="success"
-                                className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
-                              >
-                                <ShieldCheckIcon className="h-3 w-3 shrink-0" />
-                                <span>{t('core.agent.trace.ephemeralPromoted')}</span>
-                              </Badge>
-                              <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-secondary)]">
-                                {stripCjkInMono(`${sourceEphemeralRef} -> ${rawVaultHandle}`)}
-                              </span>
-                            </div>
-                          )}
-
-                          {createdCredRef && (
-                            <div
-                              className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
-                              data-testid="agent-trace-vault-created-row"
-                            >
-                              <Badge
-                                variant="success"
-                                className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
-                              >
-                                <ShieldCheckIcon className="h-3 w-3 shrink-0" />
-                                <span>{t('core.agent.secret.badgeStored')}</span>
-                              </Badge>
-                              <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-secondary)]">
-                                {stripCjkInMono(createdCredRef)}
-                              </span>
-                            </div>
-                          )}
-
-                          {docFetchedUrl && (
-                            <div
-                              className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
-                              data-testid="agent-trace-doc-fetch-row"
-                            >
-                              <Badge
-                                variant="primary"
-                                className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
-                              >
-                                <FileTextIcon className="h-3 w-3 shrink-0" />
-                                <span>{t('core.agent.trace.docFetched')}</span>
-                              </Badge>
-                              <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-secondary)]">
-                                {stripCjkInMono(
-                                  docMatchCount > 0 ? `${docFetchedUrl} (${docMatchCount})` : docFetchedUrl,
-                                )}
-                              </span>
-                            </div>
-                          )}
-
-                          {registeredConnName && (
-                            <div
-                              className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
-                              data-testid="agent-trace-connector-reg-row"
-                            >
-                              <Badge
-                                variant="success"
-                                className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
-                              >
-                                <PlugIcon className="h-3 w-3 shrink-0" />
-                                <span>{t('core.agent.trace.connectorRegistered')}</span>
-                              </Badge>
-                              <span className="min-w-0 max-w-full break-words text-[11px] font-medium text-[var(--rh-text-primary)]">
-                                {registeredConnName}
-                              </span>
-                              {registeredConnRef && (
-                                <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-muted)]">
-                                  {stripCjkInMono(registeredConnRef)}
-                                </span>
-                              )}
-                            </div>
-                          )}
-
-                          {httpStatusCode !== null && (
-                            <div
-                              className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
-                              data-testid="agent-trace-http-call-row"
-                            >
-                              <Badge
-                                variant={httpStatusCode >= 200 && httpStatusCode < 300 ? 'success' : 'warning'}
-                                className="mono max-w-full gap-1 whitespace-normal break-all text-[10px]"
-                              >
-                                <GlobeIcon className="h-3 w-3 shrink-0" />
-                                <span>
-                                  {stripCjkInMono(
-                                    httpMethodStr ? `${httpMethodStr} ${httpStatusCode}` : `HTTP ${httpStatusCode}`,
-                                  )}
-                                </span>
-                              </Badge>
-                              {interceptedCount > 0 && (
-                                <Badge
-                                  variant="agent"
-                                  className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
-                                  data-testid="agent-trace-ephemeral-badge"
-                                >
-                                  <ShieldCheckIcon className="h-3 w-3 shrink-0" />
-                                  <span>
-                                    {translate(locale, 'core.agent.trace.ephemeralIntercepted', {
-                                      count: interceptedCount,
-                                    })}
-                                  </span>
-                                </Badge>
-                              )}
-                            </div>
-                          )}
-
-                          {savedSkillSlug && (
-                            <div
-                              className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
-                              data-testid="agent-trace-skill-saved-row"
-                            >
-                              <Badge
-                                variant="primary"
-                                className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
-                              >
-                                <BookOpenIcon className="h-3 w-3 shrink-0" />
-                                <span>{t('core.agent.trace.skillSaved')}</span>
-                              </Badge>
-                              <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-secondary)]">
-                                {stripCjkInMono(`skills/${savedSkillSlug}/SKILL.md`)}
-                              </span>
-                            </div>
-                          )}
-
-                          {readSkillSlug && !savedSkillSlug && (
-                            <div
-                              className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
-                              data-testid="agent-trace-skill-read-row"
-                            >
-                              <Badge
-                                variant="neutral"
-                                className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
-                              >
-                                <BookOpenIcon className="h-3 w-3 shrink-0" />
-                                <span>{t('core.agent.trace.skillRead')}</span>
-                              </Badge>
-                              <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-secondary)]">
-                                {stripCjkInMono(`skills/${readSkillSlug}/SKILL.md`)}
-                              </span>
-                            </div>
-                          )}
-
-                          {renamedTitle && (
-                            <div
-                              className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
-                              data-testid="agent-trace-session-renamed-row"
-                            >
-                              <Badge
-                                variant="primary"
-                                className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
-                              >
-                                <PencilIcon className="h-3 w-3 shrink-0" />
-                                <span>{t('core.agent.trace.renamedTitle')}</span>
-                              </Badge>
-                              <span className="min-w-0 flex-1 break-words text-[11px] font-medium text-[var(--rh-text-primary)]">
-                                {renamedTitle}
-                              </span>
-                            </div>
-                          )}
-
-                          {hasPayload && payloadOpen && (
-                            <div className="min-w-0 max-w-full pt-0.5">
-                              <CodeBlock
-                                code={payloadJson}
-                                className="max-h-[140px] max-w-full overflow-auto p-1.5 text-[10.5px]"
-                              />
-                            </div>
-                          )}
-                        </StepsTimelineContent>
+                          {safeToolName}
+                        </span>
                       )}
-                    </StepsTimelineItem>
-                  );
-                })}
-              </StepsTimeline>
-            </div>
-          )}
-        </CollapsiblePanel>
-      </div>
-    </Collapsible>
+                    </span>
+                    <span className="flex shrink-0 items-center gap-1">
+                      {(stepDurationMs > 0 || status !== 'running') && (
+                        <span className="mono shrink-0 text-[10px] text-[var(--rh-text-muted)]">
+                          {sec}s
+                        </span>
+                      )}
+                      <Badge
+                        variant={
+                          status === 'error'
+                            ? 'danger'
+                            : status === 'ok'
+                              ? 'success'
+                              : 'primary'
+                        }
+                        className="mono px-1.5 py-0 text-[9.5px]"
+                      >
+                        {status.toUpperCase()}
+                      </Badge>
+                      {hasPayload &&
+                        (payloadOpen ? (
+                          <ChevronDownIcon className="h-3 w-3 shrink-0 text-[var(--rh-text-muted)]" />
+                        ) : (
+                          <ChevronRightIcon className="h-3 w-3 shrink-0 text-[var(--rh-text-muted)]" />
+                        ))}
+                    </span>
+                  </button>
+                </StepsTimelineHeader>
+
+                {hasDetails && (
+                  <StepsTimelineContent className="px-1.5">
+                    {argPreview && (
+                      <div
+                        className="min-w-0 max-w-full break-all line-clamp-2 text-[10.5px] leading-[1.35] text-[var(--rh-text-muted)]"
+                        title={argPreview}
+                      >
+                        {argPreview}
+                      </div>
+                    )}
+
+                    {errorText && (
+                      <div
+                        className="min-w-0 max-w-full rounded-[var(--rh-radius-sm)] border border-[var(--rh-danger-border)]/70 bg-[var(--rh-danger-soft)]/70 px-2 py-1 text-[10.5px] leading-[1.4] whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[var(--rh-danger)]"
+                        data-testid={`agent-trace-error-${rowKey}`}
+                      >
+                        {errorText}
+                      </div>
+                    )}
+
+                    {promotedFromEphemeral && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-ephemeral-promoted-row"
+                      >
+                        <Badge
+                          variant="success"
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <ShieldCheckIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.trace.ephemeralPromoted')}</span>
+                        </Badge>
+                        <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-secondary)]">
+                          {stripCjkInMono(`${sourceEphemeralRef} -> ${rawVaultHandle}`)}
+                        </span>
+                      </div>
+                    )}
+
+                    {createdCredRef && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-vault-created-row"
+                      >
+                        <Badge
+                          variant="success"
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <ShieldCheckIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.secret.badgeStored')}</span>
+                        </Badge>
+                        <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-secondary)]">
+                          {stripCjkInMono(createdCredRef)}
+                        </span>
+                      </div>
+                    )}
+
+                    {docFetchedUrl && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-doc-fetch-row"
+                      >
+                        <Badge
+                          variant="primary"
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <FileTextIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.trace.docFetched')}</span>
+                        </Badge>
+                        <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-secondary)]">
+                          {stripCjkInMono(
+                            docMatchCount > 0 ? `${docFetchedUrl} (${docMatchCount})` : docFetchedUrl,
+                          )}
+                        </span>
+                      </div>
+                    )}
+
+                    {registeredConnName && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-connector-reg-row"
+                      >
+                        <Badge
+                          variant="success"
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <PlugIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.trace.connectorRegistered')}</span>
+                        </Badge>
+                        <span className="min-w-0 max-w-full break-words text-[11px] font-medium text-[var(--rh-text-primary)]">
+                          {registeredConnName}
+                        </span>
+                        {registeredConnRef && (
+                          <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-muted)]">
+                            {stripCjkInMono(registeredConnRef)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {httpStatusCode !== null && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-http-call-row"
+                      >
+                        <Badge
+                          variant={httpStatusCode >= 200 && httpStatusCode < 300 ? 'success' : 'warning'}
+                          className="mono max-w-full gap-1 whitespace-normal break-all text-[10px]"
+                        >
+                          <GlobeIcon className="h-3 w-3 shrink-0" />
+                          <span>
+                            {stripCjkInMono(
+                              httpMethodStr ? `${httpMethodStr} ${httpStatusCode}` : `HTTP ${httpStatusCode}`,
+                            )}
+                          </span>
+                        </Badge>
+                        {interceptedCount > 0 && (
+                          <Badge
+                            variant="agent"
+                            className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                            data-testid="agent-trace-ephemeral-badge"
+                          >
+                            <ShieldCheckIcon className="h-3 w-3 shrink-0" />
+                            <span>
+                              {translate(locale, 'core.agent.trace.ephemeralIntercepted', {
+                                count: interceptedCount,
+                              })}
+                            </span>
+                          </Badge>
+                        )}
+                      </div>
+                    )}
+
+                    {savedSkillSlug && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-skill-saved-row"
+                      >
+                        <Badge
+                          variant="primary"
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <BookOpenIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.trace.skillSaved')}</span>
+                        </Badge>
+                        <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-secondary)]">
+                          {stripCjkInMono(`skills/${savedSkillSlug}/SKILL.md`)}
+                        </span>
+                      </div>
+                    )}
+
+                    {readSkillSlug && !savedSkillSlug && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-skill-read-row"
+                      >
+                        <Badge
+                          variant="neutral"
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <BookOpenIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.trace.skillRead')}</span>
+                        </Badge>
+                        <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-secondary)]">
+                          {stripCjkInMono(`skills/${readSkillSlug}/SKILL.md`)}
+                        </span>
+                      </div>
+                    )}
+
+                    {renamedTitle && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-session-renamed-row"
+                      >
+                        <Badge
+                          variant="primary"
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <PencilIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.trace.renamedTitle')}</span>
+                        </Badge>
+                        <span className="min-w-0 flex-1 break-words text-[11px] font-medium text-[var(--rh-text-primary)]">
+                          {renamedTitle}
+                        </span>
+                      </div>
+                    )}
+
+                    {hasPayload && payloadOpen && (
+                      <div className="min-w-0 max-w-full pt-0.5">
+                        <CodeBlock
+                          code={payloadJson}
+                          className="max-h-[140px] max-w-full overflow-auto p-1.5 text-[10.5px]"
+                        />
+                      </div>
+                    )}
+                  </StepsTimelineContent>
+                )}
+              </StepsTimelineItem>
+            );
+          })}
+        </StepsTimeline>
+      </ToolContent>
+    </Tool>
   );
 }, areToolTracePropsEqual);

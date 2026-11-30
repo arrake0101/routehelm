@@ -83,7 +83,11 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
 
     const root = screen.getByTestId('agent-reasoning-m-think-1');
     const toggle = screen.getByTestId('agent-reasoning-toggle-m-think-1');
+    expect(root).toHaveAttribute('data-slot', 'reasoning');
+    expect(root).toHaveAttribute('data-rh-control', 'reasoning');
+    expect(root).toHaveAttribute('data-reasoning-state', 'streaming');
     expect(root).toHaveAttribute('data-streaming', 'true');
+    expect(toggle).toHaveAttribute('data-slot', 'reasoning-trigger');
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByTestId('agent-reasoning-body-m-think-1')).not.toBeInTheDocument();
     expect(screen.getByTestId('agent-reasoning-active-dot-m-think-1')).toBeInTheDocument();
@@ -105,6 +109,10 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
         isStreaming={false}
         durationMs={2400}
       />,
+    );
+    expect(screen.getByTestId('agent-reasoning-m-think-1')).toHaveAttribute(
+      'data-reasoning-state',
+      'settled',
     );
     expect(screen.getByTestId('agent-reasoning-toggle-m-think-1')).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByTestId('agent-reasoning-body-m-think-1')).not.toBeInTheDocument();
@@ -174,7 +182,12 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
     );
 
     // 1. Default collapsed while running (zero layout jump; inner StepsTimeline lazy-unmounted)
+    const traceRoot = screen.getByTestId('agent-tool-trace');
+    expect(traceRoot).toHaveAttribute('data-slot', 'tool');
+    expect(traceRoot).toHaveAttribute('data-rh-control', 'tool');
+    expect(traceRoot).toHaveAttribute('data-tool-status', 'running');
     const trigger = screen.getByTestId('agent-tool-trace-trigger');
+    expect(trigger).toHaveAttribute('data-slot', 'tool-header');
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByTestId('agent-tool-trace-steps')).not.toBeInTheDocument();
 
@@ -194,6 +207,7 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
     // 2. Manual click expands full vertical StepsTimeline while running
     fireEvent.click(liveRow);
     expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    expect(container.querySelector('[data-slot="tool-content"]')).not.toBeNull();
     const stepsList = screen.getByTestId('agent-tool-trace-steps');
     const stepItems = stepsList.querySelectorAll('[data-slot="steps-timeline-item"]');
     expect(stepItems).toHaveLength(2);
@@ -250,6 +264,7 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
       />,
     );
 
+    expect(traceRoot).toHaveAttribute('data-tool-status', 'error');
     expect(trigger).toHaveAttribute('aria-expanded', 'true');
     expect(screen.queryByTestId('agent-tool-live-row')).not.toBeInTheDocument();
     const settledRow = screen.getByTestId('agent-tool-settled-row');
@@ -289,6 +304,7 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
     );
 
     const trigger = screen.getByTestId('agent-tool-trace-trigger');
+    expect(screen.getByTestId('agent-tool-trace')).toHaveAttribute('data-tool-status', 'running');
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
     const liveRow = screen.getByTestId('agent-tool-live-row');
     expect(liveRow.textContent).toContain('Calling');
@@ -314,6 +330,7 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
       />,
     );
 
+    expect(screen.getByTestId('agent-tool-trace')).toHaveAttribute('data-tool-status', 'completed');
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByTestId('agent-tool-live-row')).not.toBeInTheDocument();
     const settledRow = screen.getByTestId('agent-tool-settled-row');

@@ -2898,6 +2898,36 @@ export const AgentApi = {
     return AgentApi.getSession(forked.id);
   },
 
+  async rewindSession(sessionId: string, fromMessageId: string): Promise<AgentSessionDetail> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<AgentSessionDetail>(
+        'AgentService.RewindSession',
+        { sessionId, fromMessageId },
+        [sessionId, fromMessageId],
+      );
+    }
+    const detail = await AgentApi.getSession(sessionId);
+    const msgs = detail.messages;
+    const idx = msgs.findIndex((m) => m.id === fromMessageId);
+    if (idx < 0) {
+      throw new Error(`message not found: ${fromMessageId}`);
+    }
+    const kept = msgs.slice(0, idx);
+    const now = new Date().toISOString();
+    standalone.agentMessages.set(sessionId, kept);
+    const sIdx = standalone.agentSessions.findIndex((s) => s.id === sessionId);
+    if (sIdx >= 0) {
+      standalone.agentSessions[sIdx] = {
+        ...standalone.agentSessions[sIdx],
+        messageCount: kept.length,
+        updatedAt: now,
+        compactedSummary: kept.length === 0 ? '' : standalone.agentSessions[sIdx].compactedSummary,
+      };
+    }
+    emitStandalone('agent:session', { action: 'rewound', sessionId });
+    return AgentApi.getSession(sessionId);
+  },
+
   async compactSession(sessionId: string): Promise<AgentSessionDetail> {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<AgentSessionDetail>('AgentService.CompactSession', { sessionId }, [sessionId]);

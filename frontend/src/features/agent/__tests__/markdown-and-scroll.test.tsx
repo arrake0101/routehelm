@@ -59,8 +59,12 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
     );
 
     const codeBlock = screen.getByTestId('agent-md-code-block');
+    expect(codeBlock).toHaveAttribute('data-slot', 'code-block');
     expect(codeBlock).toHaveAttribute('data-language', 'bash');
     expect(codeBlock).toHaveAttribute('data-highlighted', 'shiki');
+    expect(codeBlock.className).toContain('bg-[var(--rh-bg-terminal)]');
+    expect(codeBlock.querySelector('[data-slot="code-block-group"]')).not.toBeNull();
+    expect(codeBlock.querySelector('[data-slot="code-block-code"]')).not.toBeNull();
     expect(codeBlock.textContent).toContain('sing-box check -c /etc/sing-box/config.json');
 
     // Offline Shiki produces syntax-colored token spans synchronously (zero WASM/network)
@@ -392,7 +396,7 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
       sessionId: 'sess-5state',
       locale: 'zh-CN',
       onCopy: vi.fn(),
-      onRetry: vi.fn(),
+      onRewind: vi.fn(),
       onFork: vi.fn(),
       onApproveHitl: vi.fn().mockResolvedValue(undefined),
       onRejectHitl: vi.fn().mockResolvedValue(undefined),
@@ -516,8 +520,14 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
     expect(screen.queryByTestId('agent-streaming-cursor')).not.toBeInTheDocument();
     expect(screen.queryByTestId('agent-streaming-footer')).not.toBeInTheDocument();
     expect(screen.queryByTestId('agent-waiting-indicator')).not.toBeInTheDocument();
-    expect(screen.getByTestId('agent-msg-actions-msg-a-5state')).toBeInTheDocument();
+    const actionBar = screen.getByTestId('agent-msg-actions-msg-a-5state');
+    expect(actionBar).toBeInTheDocument();
+    expect(actionBar.querySelector('[data-slot="message-actions"]')).not.toBeNull();
     expect(screen.getByTestId('agent-msg-copy-msg-a-5state')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-msg-rewind-msg-a-5state')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-msg-fork-msg-a-5state')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('agent-msg-rewind-msg-a-5state'));
+    expect(sharedProps.onRewind).toHaveBeenCalledWith(completedMsg);
 
     // Zero CJK in .mono/code/pre across all states
     for (const el of Array.from(container.querySelectorAll('.mono, code, pre, kbd'))) {

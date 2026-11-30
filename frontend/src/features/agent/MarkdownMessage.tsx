@@ -28,7 +28,7 @@ import {
   defaultRehypePlugins,
   Streamdown,
 } from 'streamdown';
-import { Button } from '@/components/ui';
+import { Button, CodeBlock, CodeBlockCode, CodeBlockGroup } from '@/components/ui';
 import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
 
 export interface MarkdownMessageProps {
@@ -208,7 +208,6 @@ const CopyableShikiCodeBlock = memo(function CopyableShikiCodeBlock({
   // Trim single trailing newline appended by markdown fenced blocks
   const normalizedCode = code.endsWith('\n') ? code.slice(0, -1) : code;
   const safeLang = /^[A-Za-z0-9_+-]+$/.test(lang) ? lang : stripCjkInMono(lang || 'text') || 'text';
-  const containsCjk = hasCjk(normalizedCode);
 
   const tokens = useMemo(
     () => highlightOpsCode(normalizedCode, lang),
@@ -251,13 +250,12 @@ const CopyableShikiCodeBlock = memo(function CopyableShikiCodeBlock({
   );
 
   return (
-    <div
-      className="min-w-0 max-w-full overflow-hidden rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-terminal)] text-[var(--rh-term-fg)]"
+    <CodeBlock
       data-testid="agent-md-code-block"
       data-language={safeLang}
       data-highlighted={tokens ? 'shiki' : 'plain'}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-white/10 bg-white/[0.04] px-2.5 py-1">
+      <CodeBlockGroup>
         <span className="mono truncate text-[10.5px] text-[var(--rh-term-fg)]/75">
           {safeLang}
         </span>
@@ -276,34 +274,11 @@ const CopyableShikiCodeBlock = memo(function CopyableShikiCodeBlock({
           )}
           <span>{copied ? t('core.agent.code.copied') : t('core.agent.action.copy')}</span>
         </Button>
-      </div>
-      {containsCjk ? (
-        // Strict ASCII-only monospace invariant: keep Shiki token colors in sans-serif container when CJK is present
-        <div
-          className="overflow-x-auto whitespace-pre-wrap break-words px-3 py-2 text-[11.5px] leading-[1.55] [scrollbar-width:thin]"
-          style={{ fontFamily: 'var(--rh-font-sans)' }}
-        >
-          {renderedBody}
-        </div>
-      ) : (
-        <pre
-          className="mono m-0 overflow-x-auto whitespace-pre-wrap break-words px-3 py-2 text-[11.5px] leading-[1.55] [scrollbar-width:thin]"
-          style={{
-            background: 'transparent',
-            border: 'none',
-            borderRadius: 0,
-            fontFamily: 'var(--rh-font-mono)',
-          }}
-        >
-          <code
-            className="mono block bg-transparent p-0 text-inherit"
-            style={{ fontFamily: 'var(--rh-font-mono)' }}
-          >
-            {renderedBody}
-          </code>
-        </pre>
-      )}
-    </div>
+      </CodeBlockGroup>
+      <CodeBlockCode code={normalizedCode} language={safeLang}>
+        {renderedBody}
+      </CodeBlockCode>
+    </CodeBlock>
   );
 });
 

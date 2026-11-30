@@ -2,14 +2,25 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  CodeBlock,
+  CodeBlockCode,
+  CodeBlockGroup,
   Loader,
   Message,
   MessageContent,
   PromptSuggestion,
   PromptSuggestionGroup,
+  Reasoning,
+  ReasoningContent,
+  ReasoningTrigger,
+  Tool,
+  ToolContent,
+  ToolHeader,
+  TooltipProvider,
 } from '@/components/ui';
 import { AgentCapabilitiesModal } from '@/features/agent/AgentCapabilitiesModal';
 import { AgentComposer } from '@/features/agent/AgentComposer';
+import { AgentDrawer } from '@/features/agent/AgentDrawer';
 import { AgentMessageList } from '@/features/agent/AgentMessageList';
 import { HitlApprovalCard } from '@/features/agent/HitlApprovalCard';
 import { InlineVaultInputCard } from '@/features/agent/InlineVaultInputCard';
@@ -1321,9 +1332,9 @@ describe('P0/P1 UI Hardening Regressions', () => {
       expect(suggestContainer.querySelector('[data-slot="prompt-suggestion-group"]')).toBeInTheDocument();
       unmountSuggest();
 
-      // MessageActionBar Copy feedback + Retry/Fork streaming guards + strict ASCII .mono
+      // MessageActionBar Copy feedback + Rewind & Edit / Fork streaming guards + strict ASCII .mono
       const onCopy = vi.fn();
-      const onRetry = vi.fn();
+      const onRewind = vi.fn();
       const onFork = vi.fn();
       const msg = {
         id: 'msg-act-1',
@@ -1339,19 +1350,23 @@ describe('P0/P1 UI Hardening Regressions', () => {
       };
 
       const { container: barContainer, rerender } = render(
-        <MessageActionBar
-          message={msg}
-          locale="zh-CN"
-          streaming={true}
-          isOlderTurn={false}
-          onCopy={onCopy}
-          onRetry={onRetry}
-          onFork={onFork}
-        />,
+        <TooltipProvider>
+          <MessageActionBar
+            message={msg}
+            locale="zh-CN"
+            streaming={true}
+            isOlderTurn={false}
+            onCopy={onCopy}
+            onRewind={onRewind}
+            onFork={onFork}
+          />
+        </TooltipProvider>,
       );
 
-      // Retry & Fork are disabled while streaming; Copy remains usable
-      expect(screen.getByTestId('agent-msg-retry-msg-act-1')).toBeDisabled();
+      // Rewind & Fork are disabled while streaming; Copy remains usable (all 3 actions present inside MessageActions)
+      expect(barContainer.querySelector('[data-slot="message-actions"]')).toBeInTheDocument();
+      expect(barContainer.querySelectorAll('[data-slot="message-action"]')).toHaveLength(3);
+      expect(screen.getByTestId('agent-msg-rewind-msg-act-1')).toBeDisabled();
       expect(screen.getByTestId('agent-msg-fork-msg-act-1')).toBeDisabled();
 
       const copyBtn = screen.getByTestId('agent-msg-copy-msg-act-1');
@@ -1365,22 +1380,24 @@ describe('P0/P1 UI Hardening Regressions', () => {
         vi.advanceTimersByTime(1600);
       });
       rerender(
-        <MessageActionBar
-          message={msg}
-          locale="zh-CN"
-          streaming={false}
-          isOlderTurn={false}
-          onCopy={onCopy}
-          onRetry={onRetry}
-          onFork={onFork}
-        />,
+        <TooltipProvider>
+          <MessageActionBar
+            message={msg}
+            locale="zh-CN"
+            streaming={false}
+            isOlderTurn={false}
+            onCopy={onCopy}
+            onRewind={onRewind}
+            onFork={onFork}
+          />
+        </TooltipProvider>,
       );
       expect(screen.getByTestId('agent-msg-copy-msg-act-1').textContent).toContain('复制');
-      expect(screen.getByTestId('agent-msg-retry-msg-act-1')).not.toBeDisabled();
+      expect(screen.getByTestId('agent-msg-rewind-msg-act-1')).not.toBeDisabled();
       expect(screen.getByTestId('agent-msg-fork-msg-act-1')).not.toBeDisabled();
-      fireEvent.click(screen.getByTestId('agent-msg-retry-msg-act-1'));
+      fireEvent.click(screen.getByTestId('agent-msg-rewind-msg-act-1'));
       fireEvent.click(screen.getByTestId('agent-msg-fork-msg-act-1'));
-      expect(onRetry).toHaveBeenCalledWith(msg);
+      expect(onRewind).toHaveBeenCalledWith(msg);
       expect(onFork).toHaveBeenCalledWith('msg-act-1');
 
       // Strict ASCII inside .mono metadata
@@ -1623,5 +1640,251 @@ describe('P0/P1 UI Hardening Regressions', () => {
     for (const monoEl of Array.from(connContainer.querySelectorAll('.mono'))) {
       expect(hasCjk(monoEl.textContent ?? '')).toBe(false);
     }
+  });
+
+  it('Wave 13 Track 2: delivers authentic prompt-kit Reasoning/Tool/CodeBlock/PromptInput primitives, sleek AgentComposer, and multi-turn Rewind-to-Composer preserving Fork', async () => {
+    // 1. prompt-kit Reasoning, Tool & CodeBlock primitives default collapsed, lazy-mount, and uphold strict ASCII .mono
+    const { container: primContainer, unmount: unmountPrim } = render(
+      <div>
+        <Reasoning isStreaming={true} data-testid="w13-reasoning">
+          <ReasoningTrigger data-testid="w13-reasoning-trigger">思考中</ReasoningTrigger>
+          <ReasoningContent data-testid="w13-reasoning-content">检查路由链路详情</ReasoningContent>
+        </Reasoning>
+        <Tool status="running" data-testid="w13-tool">
+          <ToolHeader data-testid="w13-tool-header">正在调用 ssh_exec</ToolHeader>
+          <ToolContent data-testid="w13-tool-content">
+            <CodeBlock>
+              <CodeBlockGroup>
+                <span className="mono">bash</span>
+              </CodeBlockGroup>
+              <CodeBlockCode code={'echo "ok"\n# 中文备注'} language="bash" />
+            </CodeBlock>
+          </ToolContent>
+        </Tool>
+      </div>,
+    );
+
+    expect(screen.getByTestId('w13-reasoning')).toHaveAttribute('data-slot', 'reasoning');
+    expect(screen.getByTestId('w13-reasoning-trigger')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('检查路由链路详情')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('w13-reasoning-trigger'));
+    expect(screen.getByTestId('w13-reasoning-trigger')).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('检查路由链路详情')).toBeInTheDocument();
+
+    expect(screen.getByTestId('w13-tool')).toHaveAttribute('data-tool-status', 'running');
+    expect(screen.getByTestId('w13-tool-header')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('bash')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('w13-tool-header'));
+    expect(screen.getByTestId('w13-tool-header')).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('bash')).toBeInTheDocument();
+    for (const monoEl of Array.from(primContainer.querySelectorAll('.mono'))) {
+      expect(hasCjk(monoEl.textContent ?? '')).toBe(false);
+    }
+    unmountPrim();
+
+    // 2. Sleek AgentComposer: rounded-[22px], no border-t divider, omits empty context row, circular + inside PromptInputActions
+    const { container: compContainer, rerender: rerenderComp, unmount: unmountComp } = render(
+      <TooltipProvider>
+        <AgentComposer
+          locale="zh-CN"
+          settings={defaultSettings()}
+          draftSeed={null}
+          hosts={[makeHost({ id: 'jp-01', name: 'JP-Edge-01' })]}
+          workflows={[]}
+          contextRefs={[]}
+          magpie={null}
+          catalog={null}
+          selectedProviderId="magpie-local"
+          selectedModelId="magpie-default"
+          streaming={false}
+          onAddContextRef={vi.fn()}
+          onRemoveContextRef={vi.fn()}
+          onSelectModel={vi.fn()}
+          onChangeAutonomy={vi.fn()}
+          onOpenCapabilitiesModal={vi.fn()}
+          onOpenAgentSettings={vi.fn()}
+          onSend={vi.fn()}
+          onStop={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+
+    const promptRoot = compContainer.querySelector('[data-slot="prompt-input"]') as HTMLElement;
+    const promptActions = compContainer.querySelector('[data-slot="prompt-input-actions"]') as HTMLElement;
+    expect(promptRoot.className).toContain('rounded-[22px]');
+    expect(promptActions.className).not.toContain('border-t');
+    // No empty top context row when zero chips are attached
+    expect(screen.queryByTestId('agent-context-row')).not.toBeInTheDocument();
+    // Circular '+' context trigger sits inside bottom PromptInputActions
+    const addCtxBtn = screen.getByTestId('agent-add-context-btn');
+    expect(promptActions.contains(addCtxBtn)).toBe(true);
+
+    // Once a contextRef is attached, agent-context-row appears cleanly
+    rerenderComp(
+      <TooltipProvider>
+        <AgentComposer
+          locale="zh-CN"
+          settings={defaultSettings()}
+          draftSeed={null}
+          hosts={[makeHost({ id: 'jp-01', name: 'JP-Edge-01' })]}
+          workflows={[]}
+          contextRefs={[{ type: 'host', id: 'jp-01', label: 'JP-Edge-01' }]}
+          magpie={null}
+          catalog={null}
+          selectedProviderId="magpie-local"
+          selectedModelId="magpie-default"
+          streaming={false}
+          onAddContextRef={vi.fn()}
+          onRemoveContextRef={vi.fn()}
+          onSelectModel={vi.fn()}
+          onChangeAutonomy={vi.fn()}
+          onOpenCapabilitiesModal={vi.fn()}
+          onOpenAgentSettings={vi.fn()}
+          onSend={vi.fn()}
+          onStop={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+    expect(screen.getByTestId('agent-context-row')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-context-row').textContent).toContain('JP-Edge-01');
+    unmountComp();
+
+    // 3. Multi-turn Rewind-to-Composer in AgentDrawer truncates target + subsequent turns, restores prompt & contextRefs, and keeps Fork
+    const sessionMeta = {
+      id: 'sess-w13-rewind',
+      title: 'Wave 13 Rewind Test',
+      category: 'manual' as const,
+      pinned: false,
+      archived: false,
+      unread: false,
+      hostIds: ['jp-01'],
+      providerId: 'magpie-local',
+      modelId: 'magpie-default',
+      messageCount: 6,
+      createdAt: '2026-11-30T10:00:00Z',
+      updatedAt: '2026-11-30T10:05:00Z',
+    };
+    const initialMessages = [
+      {
+        id: 'u1',
+        sessionId: 'sess-w13-rewind',
+        seq: 1,
+        role: 'user' as const,
+        plainText: '第一轮：检查基础连通性',
+        createdAt: '2026-11-30T10:00:01Z',
+        parts: [{ type: 'text' as const, text: '第一轮：检查基础连通性' }],
+      },
+      {
+        id: 'a1',
+        sessionId: 'sess-w13-rewind',
+        seq: 2,
+        role: 'assistant' as const,
+        plainText: '第一轮回复：基础连通性正常。',
+        createdAt: '2026-11-30T10:00:02Z',
+        parts: [{ type: 'text' as const, text: '第一轮回复：基础连通性正常。' }],
+      },
+      {
+        id: 'u2',
+        sessionId: 'sess-w13-rewind',
+        seq: 3,
+        role: 'user' as const,
+        plainText: '第二轮：分析节点延迟抖动',
+        contextRefs: [{ type: 'host' as const, id: 'jp-01', label: 'JP-Edge-01' }],
+        createdAt: '2026-11-30T10:01:01Z',
+        parts: [{ type: 'text' as const, text: '第二轮：分析节点延迟抖动' }],
+      },
+      {
+        id: 'a2',
+        sessionId: 'sess-w13-rewind',
+        seq: 4,
+        role: 'assistant' as const,
+        plainText: '第二轮回复：已检测到晚高峰抖动。',
+        createdAt: '2026-11-30T10:01:02Z',
+        parts: [{ type: 'text' as const, text: '第二轮回复：已检测到晚高峰抖动。' }],
+      },
+      {
+        id: 'u3',
+        sessionId: 'sess-w13-rewind',
+        seq: 5,
+        role: 'user' as const,
+        plainText: '第三轮：生成切换方案',
+        createdAt: '2026-11-30T10:02:01Z',
+        parts: [{ type: 'text' as const, text: '第三轮：生成切换方案' }],
+      },
+      {
+        id: 'a3',
+        sessionId: 'sess-w13-rewind',
+        seq: 6,
+        role: 'assistant' as const,
+        plainText: '第三轮回复：建议切换至备用线路。',
+        createdAt: '2026-11-30T10:02:02Z',
+        parts: [{ type: 'text' as const, text: '第三轮回复：建议切换至备用线路。' }],
+      },
+    ];
+    let currentMessages = [...initialMessages];
+
+    vi.spyOn(AgentApi, 'listSessions').mockImplementation(async () => [
+      { ...sessionMeta, messageCount: currentMessages.length },
+    ]);
+    vi.spyOn(AgentApi, 'getSession').mockImplementation(async () => ({
+      session: { ...sessionMeta, messageCount: currentMessages.length },
+      messages: [...currentMessages],
+    }));
+    const rewindSpy = vi.spyOn(AgentApi, 'rewindSession').mockImplementation(async (_sid, fromId) => {
+      const cutIdx = currentMessages.findIndex((m) => m.id === fromId);
+      currentMessages = cutIdx >= 0 ? currentMessages.slice(0, cutIdx) : currentMessages;
+      return {
+        session: { ...sessionMeta, messageCount: currentMessages.length },
+        messages: [...currentMessages],
+      };
+    });
+
+    vi.spyOn(HostsApi, 'list').mockResolvedValue([makeHost({ id: 'jp-01', name: 'JP-Edge-01' })]);
+    render(
+      <TooltipProvider>
+        <AgentDrawer
+          open={true}
+          settings={defaultSettings()}
+          locale="zh-CN"
+          onClose={vi.fn()}
+          onOpenAgentSettings={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+
+    // Open History and select the 3-turn session through the real user flow
+    fireEvent.click(await screen.findByTestId('agent-history-toggle-btn'));
+    const histCard = await screen.findByTestId('agent-history-card-sess-w13-rewind');
+    fireEvent.click(within(histCard).getByText('Wave 13 Rewind Test'));
+
+    await screen.findByTestId('agent-msg-rewind-a2');
+    // Fork remains available on assistant messages (#253)
+    expect(screen.getByTestId('agent-msg-fork-a2')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-msg-user-u3')).toBeInTheDocument();
+
+    // Clicking Rewind & Edit on turn 2 assistant truncates turns 2 & 3, restores turn 2 prompt + @JP-Edge-01 contextRef
+    fireEvent.click(screen.getByTestId('agent-msg-rewind-a2'));
+    await waitFor(() => {
+      expect(rewindSpy).toHaveBeenCalledWith('sess-w13-rewind', 'u2');
+    });
+    const drawerTextarea = screen.getByTestId('agent-composer-textarea') as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(drawerTextarea.value).toBe('第二轮：分析节点延迟抖动');
+    });
+    expect(screen.getByTestId('agent-context-row').textContent).toContain('JP-Edge-01');
+    expect(screen.getByTestId('agent-msg-user-u1')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-msg-fork-a1')).toBeInTheDocument();
+    expect(screen.queryByTestId('agent-msg-user-u2')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('agent-msg-user-u3')).not.toBeInTheDocument();
+
+    // Clicking subtle hover Rewind on turn 1 user bubble rewinds turn 1 back into composer as well
+    fireEvent.click(screen.getByTestId('agent-user-rewind-u1'));
+    await waitFor(() => {
+      expect(rewindSpy).toHaveBeenCalledWith('sess-w13-rewind', 'u1');
+    });
+    await waitFor(() => {
+      expect(drawerTextarea.value).toBe('第一轮：检查基础连通性');
+    });
+    expect(screen.queryByTestId('agent-msg-user-u1')).not.toBeInTheDocument();
   });
 });

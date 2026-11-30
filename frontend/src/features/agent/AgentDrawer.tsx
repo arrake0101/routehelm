@@ -131,6 +131,7 @@ function AgentDrawerImpl({
   const streamingRunIdRef = useRef(streamingRunId);
   streamingRunIdRef.current = streamingRunId;
   const sendingRef = useRef(false);
+  const rewindingRef = useRef(false);
   const forkingRef = useRef(false);
   const compactingRef = useRef(false);
   const pendingNewChatSendRef = useRef(false);
@@ -642,7 +643,7 @@ function AgentDrawerImpl({
   const handleSendRef = useRef<((overridePrompt?: string) => Promise<void>) | null>(null);
   const handleStopRef = useRef<(() => Promise<void>) | null>(null);
   const handleChangeAutonomyRef = useRef<((next: 'controlled' | 'hot-preview') => void) | null>(null);
-  const handleRetryMessageRef = useRef<((msg: UIMessage) => void) | null>(null);
+  const handleRewindMessageRef = useRef<((msg: UIMessage) => Promise<void>) | null>(null);
   const handleForkRef = useRef<((messageId: string) => Promise<void>) | null>(null);
 
   const handleCopyMessage = useCallback((txt: string) => {
@@ -651,8 +652,8 @@ function AgentDrawerImpl({
     }
   }, []);
 
-  const handleStableRetry = useCallback((msg: UIMessage) => {
-    handleRetryMessageRef.current?.(msg);
+  const handleStableRewind = useCallback((msg: UIMessage) => {
+    void handleRewindMessageRef.current?.(msg);
   }, []);
 
   const handleStableFork = useCallback((mid: string) => {
@@ -960,24 +961,53 @@ function AgentDrawerImpl({
     }
   };
 
-  const handleRetryMessage = (assistantMsg: UIMessage) => {
-    const idx = messages.findIndex((m) => m.id === assistantMsg.id);
-    let userMsg: UIMessage | undefined;
-    for (let i = idx - 1; i >= 0; i--) {
-      if (messages[i].role === 'user') {
-        userMsg = messages[i];
-        break;
+  const handleRewindMessage = async (clickedMsg: UIMessage) => {
+    if (!activeSessionId || streamingRunIdRef.current || sendingRef.current || rewindingRef.current) {
+      return;
+    }
+    const clickedIdx = messages.findIndex((m) => m.id === clickedMsg.id);
+    if (clickedIdx < 0) return;
+
+    let targetUserMsg: UIMessage | undefined;
+    if (clickedMsg.role === 'user') {
+      targetUserMsg = clickedMsg;
+    } else {
+      for (let i = clickedIdx - 1; i >= 0; i--) {
+        if (messages[i].role === 'user') {
+          targetUserMsg = messages[i];
+          break;
+        }
       }
     }
-    if (userMsg?.plainText) {
-      setMessages((prev) =>
-        prev.map((m) => (m.id === assistantMsg.id ? { ...m, parts: [], plainText: '' } : m)),
-      );
-      void handleSend(userMsg.plainText, {
-        skipUserBubble: true,
-        retryFromMessageId: assistantMsg.id,
-        contextRefsOverride: userMsg.contextRefs,
-      });
+
+    const targetSessionId = activeSessionId;
+    const rewindFromId = targetUserMsg?.id ?? clickedMsg.id;
+    sendEpochRef.current += 1;
+    const epoch = sendEpochRef.current;
+    rewindingRef.current = true;
+    setStreamError('');
+    try {
+      discardPendingStreamDeltas();
+      const rewound = await AgentApi.rewindSession(targetSessionId, rewindFromId);
+      if (epoch !== sendEpochRef.current || activeSessionIdRef.current !== targetSessionId) return;
+      setMessages(rewound.messages);
+      setPendingSeedCard('');
+      if (targetUserMsg) {
+        const restoredPrompt =
+          targetUserMsg.plainText ||
+          targetUserMsg.parts
+            .filter((p) => p.type === 'text' && p.text)
+            .map((p) => p.text)
+            .join('\n');
+        applyDraftSeed(restoredPrompt);
+        setContextRefs(targetUserMsg.contextRefs ? [...targetUserMsg.contextRefs] : []);
+        setComposerFocusTick((v) => v + 1);
+      }
+      void refreshSessions();
+    } catch (e) {
+      setStreamError(e instanceof Error ? e.message : String(e));
+    } finally {
+      rewindingRef.current = false;
     }
   };
 
@@ -1042,7 +1072,7 @@ function AgentDrawerImpl({
   handleSendRef.current = handleSend;
   handleStopRef.current = handleStop;
   handleChangeAutonomyRef.current = handleChangeAutonomy;
-  handleRetryMessageRef.current = handleRetryMessage;
+  handleRewindMessageRef.current = handleRewindMessage;
   handleForkRef.current = handleFork;
 
   const handleToggleCapability = (key: keyof AgentCapabilities, next: boolean) => {
@@ -1396,7 +1426,7 @@ function AgentDrawerImpl({
             streamError={streamError}
             locale={locale}
             onCopy={handleCopyMessage}
-            onRetry={handleStableRetry}
+            onRewind={handleStableRewind}
             onFork={handleStableFork}
             onSelectQuickPrompt={handleSelectQuickPrompt}
             onResolveSecretInput={handleResolveSecretInput}

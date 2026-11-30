@@ -359,6 +359,7 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
     updatedSettings.agent.routing.primary = 'opencode-go';
 
     const sendSpy = vi.spyOn(AgentApi, 'sendMessage');
+    const rewindSpy = vi.spyOn(AgentApi, 'rewindSession');
     const onOpenSettings = vi.fn();
 
     const { rerender } = render(
@@ -399,15 +400,31 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
     expect(sendSpy.mock.calls[0][0].providerId).toBeUndefined();
     expect(sendSpy.mock.calls[0][0].modelId).toBeUndefined();
 
-    // Wait for assistant bubble then retry -> MUST NOT duplicate user prompt bubble
-    const retryBtns = await screen.findAllByRole('button', { name: /重试|Retry/i });
+    // Wait for assistant bubble then click Rewind & Edit -> truncates turn & moves prompt back into composer (and Fork remains available)
+    const rewindBtns = await screen.findAllByTestId(/^agent-msg-rewind-/);
+    const forkBtns = screen.getAllByTestId(/^agent-msg-fork-/);
+    expect(forkBtns.length).toBeGreaterThan(0);
     const userCountBefore = screen.getAllByTestId(/^agent-msg-user-/).length;
-    fireEvent.click(retryBtns[retryBtns.length - 1]);
+    fireEvent.click(rewindBtns[rewindBtns.length - 1]);
+    await waitFor(() => {
+      expect(rewindSpy).toHaveBeenCalledTimes(1);
+    });
+    const composerTa = screen.getByTestId('agent-composer-textarea') as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(composerTa.value).toBe('Check route');
+    });
+    expect(screen.queryAllByTestId(/^agent-msg-user-/).length).toBe(userCountBefore - 1);
+
+    // Resend edited prompt cleanly without duplicating the rewound user turn
+    fireEvent.change(composerTa, { target: { value: 'Check route v2' } });
+    fireEvent.click(screen.getByTestId('agent-composer-send-btn'));
     await waitFor(() => {
       expect(sendSpy).toHaveBeenCalledTimes(2);
     });
-    expect(sendSpy.mock.calls[1][0].retryFromMessageId).toBeTruthy();
-    expect(screen.getAllByTestId(/^agent-msg-user-/).length).toBe(userCountBefore);
+    expect(sendSpy.mock.calls[1][0].prompt).toBe('Check route v2');
+    await waitFor(() => {
+      expect(screen.getAllByTestId(/^agent-msg-user-/).length).toBe(userCountBefore);
+    });
 
     // ModelPickerPopover shows ONLY configured/enabled providers (zero unconfigured models.dev dump) and footer links to Settings
     fireEvent.click(screen.getByTestId('agent-model-picker-trigger'));

@@ -9,6 +9,8 @@ import (
 
 var (
 	ErrSessionNotFound      = errors.New("agent session not found")
+	ErrMessageNotFound      = errors.New("agent message not found")
+	ErrSessionBusy          = errors.New("agent session has an active run")
 	ErrApprovalNotFound     = errors.New("agent hitl approval not found")
 	ErrSecretPromptNotFound = errors.New("agent secret input request not found")
 	ErrCapabilityDisabled   = errors.New("agent capability is disabled")

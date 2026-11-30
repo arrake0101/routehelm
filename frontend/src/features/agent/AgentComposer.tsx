@@ -8,6 +8,7 @@ import {
   PopoverPopup,
   PopoverTrigger,
   PromptInput,
+  PromptInputAction,
   PromptInputActions,
   PromptInputTextarea,
   ScrollArea,
@@ -129,7 +130,7 @@ function AgentComposerImpl({
   const totalCaps = capabilityEntries.length;
   const activeCaps = capabilityEntries.filter(Boolean).length;
 
-  // Auto-focus composer when drawer opens or New Chat clicked
+  // Auto-focus composer when drawer opens, New Chat clicked, or turn rewound
   useEffect(() => {
     if (focusTick > 0) {
       textareaRef.current?.focus();
@@ -180,7 +181,6 @@ function AgentComposerImpl({
     mentionCandidates.length > 0 ? Math.min(mentionIndex, mentionCandidates.length - 1) : 0;
 
   const updateMentionFromText = (val: string, caret: number) => {
-    // Fast-path skip when no '@' exists before caret
     const before = val.slice(0, caret);
     if (before.indexOf('@') < 0) {
       if (mentionQuery !== null) {
@@ -189,11 +189,9 @@ function AgentComposerImpl({
       }
       return;
     }
-    // Allow @ after start, whitespace, punctuation, or CJK characters (e.g. "检查@JP"),
-    // while ignoring email addresses like "user@domain.com" (ASCII word char before @).
     const m = before.match(/(?:^|[^a-zA-Z0-9._-])@([^\s@]*)$/);
     if (m) {
-      const tokenLen = m[1].length + 1; // "@" + query
+      const tokenLen = m[1].length + 1;
       setMentionQuery(m[1]);
       setMentionRange({ start: caret - tokenLen, end: caret });
       setMentionIndex(0);
@@ -208,7 +206,6 @@ function AgentComposerImpl({
     if (mentionRange) {
       const prefix = draft.slice(0, mentionRange.start);
       const suffix = draft.slice(mentionRange.end);
-      // Collapse duplicate horizontal spaces only — preserve paragraph newlines (\n / \n\n)
       const nextDraft = `${prefix}${suffix}`.replace(/[^\S\r\n]{2,}/g, ' ');
       updateDraft(nextDraft);
     }
@@ -234,11 +231,16 @@ function AgentComposerImpl({
   const showActiveHostPill = Boolean(
     activeHost && !contextRefs.some((r) => r.hostId === activeHost.id || r.id === `host:${activeHost.id}`),
   );
+  const hasContextChips = showActiveHostPill || contextRefs.length > 0;
   const addCtxLabel = t('core.agent.composer.addContext').replace(/^\+\s*/, '');
+  const autonomyTooltip =
+    settings.agent.autonomy === 'hot-preview'
+      ? t('core.agent.composer.autonomyHotPreview')
+      : t('core.agent.composer.autonomyControlled');
 
   return (
     <div
-      className="relative shrink-0 border-t border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] p-2.5"
+      className="relative shrink-0 bg-[var(--rh-bg-surface)] px-2.5 pt-1.5 pb-2.5"
       data-testid="agent-composer"
     >
       {/* Live @ Mention Autocomplete Popover */}
@@ -290,221 +292,222 @@ function AgentComposerImpl({
         </div>
       )}
 
-      {/* Composable prompt-kit PromptInput Surface */}
+      {/* Sleek Authentic prompt-kit Floating Pill Composer (no hard divider, no empty top chip row) */}
       <PromptInput isLoading={streaming || sending} onSubmit={triggerSend}>
-        {/* Layer 1: @ Context Capsules + + Context trigger */}
-        <div
-          className="flex flex-wrap items-center gap-1.5 px-2.5 pt-2 pb-1"
-          data-testid="agent-context-row"
-        >
-          {showActiveHostPill && activeHost && (
-            <Badge
-              variant="primary"
-              className="max-w-[216px] gap-1 rounded-full py-0.5 pr-1 pl-2 text-[11px]"
-              style={{ fontFamily: 'var(--rh-font-sans)' }}
-              data-testid="agent-context-capsule-active-host"
-            >
-              <span className="truncate">
-                @{activeHost.name} · {t('core.agent.composer.activeHostTag')}
-              </span>
-              {onDismissActiveHost && (
+        {/* Optional compact @ Context strip — renders ONLY when chips are attached */}
+        {hasContextChips && (
+          <div
+            className="flex flex-wrap items-center gap-1.5 px-1.5 pt-0.5 pb-1"
+            data-testid="agent-context-row"
+          >
+            {showActiveHostPill && activeHost && (
+              <Badge
+                variant="primary"
+                className="max-w-[216px] gap-1 rounded-full py-0.5 pr-1 pl-2 text-[11px]"
+                style={{ fontFamily: 'var(--rh-font-sans)' }}
+                data-testid="agent-context-capsule-active-host"
+              >
+                <span className="truncate">
+                  @{activeHost.name} · {t('core.agent.composer.activeHostTag')}
+                </span>
+                {onDismissActiveHost && (
+                  <button
+                    type="button"
+                    aria-label={`${t('core.agent.composer.removeContext')} ${activeHost.name}`}
+                    className="inline-flex h-3.5 w-3.5 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-black/10 motion-reduce:transition-none"
+                    onClick={() => onDismissActiveHost(activeHost.id)}
+                  >
+                    <XIcon className="h-2.5 w-2.5" />
+                  </button>
+                )}
+              </Badge>
+            )}
+
+            {contextRefs.map((ref) => (
+              <Badge
+                key={ref.id}
+                variant="neutral"
+                className="max-w-[216px] gap-1 rounded-full py-0.5 pr-1 pl-2 text-[11px]"
+                style={{ fontFamily: 'var(--rh-font-sans)' }}
+                data-testid={`agent-context-capsule-${ref.id}`}
+              >
+                <span className="truncate">@{ref.label}</span>
                 <button
                   type="button"
-                  aria-label={`${t('core.agent.composer.removeContext')} ${activeHost.name}`}
-                  className="inline-flex h-3.5 w-3.5 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-black/10 motion-reduce:transition-none"
-                  onClick={() => onDismissActiveHost(activeHost.id)}
+                  aria-label={`${t('core.agent.composer.removeContext')} ${ref.label}`}
+                  className="inline-flex h-3.5 w-3.5 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-[var(--rh-bg-muted)] motion-reduce:transition-none"
+                  onClick={() => onRemoveContextRef(ref.id)}
                 >
                   <XIcon className="h-2.5 w-2.5" />
                 </button>
-              )}
-            </Badge>
-          )}
+              </Badge>
+            ))}
+          </div>
+        )}
 
-          {contextRefs.map((ref) => (
-            <Badge
-              key={ref.id}
-              variant="neutral"
-              className="max-w-[216px] gap-1 rounded-full py-0.5 pr-1 pl-2 text-[11px]"
-              style={{ fontFamily: 'var(--rh-font-sans)' }}
-              data-testid={`agent-context-capsule-${ref.id}`}
-            >
-              <span className="truncate">@{ref.label}</span>
-              <button
-                type="button"
-                aria-label={`${t('core.agent.composer.removeContext')} ${ref.label}`}
-                className="inline-flex h-3.5 w-3.5 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-[var(--rh-bg-muted)] motion-reduce:transition-none"
-                onClick={() => onRemoveContextRef(ref.id)}
-              >
-                <XIcon className="h-2.5 w-2.5" />
-              </button>
-            </Badge>
-          ))}
-
-          <Popover open={ctxOpen} onOpenChange={setCtxOpen}>
-            <PopoverTrigger
-              aria-label={addCtxLabel}
-              data-testid="agent-add-context-btn"
-              render={
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  className="h-5 gap-0.5 rounded-full border border-dashed border-[var(--rh-border-subtle)] px-2 text-[10.5px] font-normal text-[var(--rh-text-muted)] hover:border-[var(--rh-border-default)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)]"
-                >
-                  <PlusIcon className="h-3 w-3" />
-                  <span>{addCtxLabel}</span>
-                </Button>
-              }
-            />
-            <PopoverPopup side="top" align="start" sideOffset={6} className="w-[244px] p-1.5">
-              {ctxOpen && (
-                <ScrollArea className="max-h-[180px]">
-                  <div className="flex flex-col gap-0.5">
-                    {hosts.map((h) => (
-                      <button
-                        key={h.id}
-                        type="button"
-                        aria-label={`${t('core.agent.composer.attachHost')} ${h.name}`}
-                        className="flex cursor-pointer items-center justify-between rounded-[var(--rh-radius-sm)] px-2 py-1.5 text-left text-[11.5px] hover:bg-[var(--rh-bg-subtle)]"
-                        onClick={() => {
-                          onAddContextRef({
-                            type: 'host',
-                            id: `host:${h.id}`,
-                            label: h.name,
-                            hostId: h.id,
-                          });
-                          setCtxOpen(false);
-                        }}
-                      >
-                        <span className="truncate font-medium">@{h.name}</span>
-                        <span className="mono text-[10px] text-[var(--rh-text-muted)]">
-                          {stripCjkInMono(h.host)}
-                        </span>
-                      </button>
-                    ))}
-                    {workflows.map((wf) => (
-                      <button
-                        key={wf.id}
-                        type="button"
-                        aria-label={`${t('core.agent.composer.attachWorkflow')} ${wf.name}`}
-                        className="flex cursor-pointer items-center justify-between rounded-[var(--rh-radius-sm)] px-2 py-1.5 text-left text-[11.5px] hover:bg-[var(--rh-bg-subtle)]"
-                        onClick={() => {
-                          onAddContextRef({
-                            type: 'workflow',
-                            id: `workflow:${wf.id}`,
-                            label: wf.name,
-                          });
-                          setCtxOpen(false);
-                        }}
-                      >
-                        <span className="truncate font-medium">@wf:{wf.name}</span>
-                        <span className="mono text-[10px] text-[var(--rh-text-muted)]">
-                          {stripCjkInMono(wf.id)}
-                        </span>
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      aria-label={t('core.agent.composer.attachSettings')}
-                      className="flex cursor-pointer items-center justify-between rounded-[var(--rh-radius-sm)] px-2 py-1.5 text-left text-[11.5px] hover:bg-[var(--rh-bg-subtle)]"
-                      onClick={() => {
-                        onAddContextRef({
-                          type: 'settings',
-                          id: 'settings.json',
-                          label: 'settings.json',
-                          path: '~/.routehelm/settings.json',
-                        });
-                        setCtxOpen(false);
-                      }}
-                    >
-                      <span className="mono">@settings.json</span>
-                    </button>
-                  </div>
-                </ScrollArea>
-              )}
-            </PopoverPopup>
-          </Popover>
-        </div>
-
-        {/* Layer 2: Borderless Auto-Growing Textarea with IME Guard + rAF Resize + @ Mentions */}
-        <div className="px-2.5 py-0.5">
-          <PromptInputTextarea
-            ref={textareaRef}
-            composingRef={isComposingRef}
-            rows={2}
-            aria-label={t('core.agent.composer.inputLabel')}
-            data-testid="agent-composer-textarea"
-            placeholder={t('core.agent.composer.placeholder')}
-            value={draft}
-            onFocus={() => {
-              cancelMentionBlurTimer();
-            }}
-            onChange={(e) => {
-              cancelMentionBlurTimer();
-              const val = e.target.value;
-              updateDraft(val);
-              // Skip @ mention regex scanning during active CJK/IME composition
-              if (isComposingRef.current || (e.nativeEvent as InputEvent).isComposing) {
-                return;
-              }
-              updateMentionFromText(val, e.target.selectionStart ?? val.length);
-            }}
-            onCompositionEnd={(e) => {
-              const el = e.currentTarget;
-              updateMentionFromText(el.value, el.selectionStart ?? el.value.length);
-            }}
-            onClick={(e) => {
-              cancelMentionBlurTimer();
-              if (isComposingRef.current) return;
-              const el = e.currentTarget;
-              updateMentionFromText(el.value, el.selectionStart ?? el.value.length);
-            }}
-            onBlur={() => {
-              cancelMentionBlurTimer();
-              blurTimerRef.current = setTimeout(() => {
-                blurTimerRef.current = null;
-                if (document.activeElement === textareaRef.current) return;
+        {/* Borderless Auto-Growing Textarea with IME Guard + rAF Resize + @ Mentions */}
+        <PromptInputTextarea
+          ref={textareaRef}
+          composingRef={isComposingRef}
+          rows={2}
+          aria-label={t('core.agent.composer.inputLabel')}
+          data-testid="agent-composer-textarea"
+          placeholder={t('core.agent.composer.placeholder')}
+          value={draft}
+          onFocus={() => {
+            cancelMentionBlurTimer();
+          }}
+          onChange={(e) => {
+            cancelMentionBlurTimer();
+            const val = e.target.value;
+            updateDraft(val);
+            if (isComposingRef.current || (e.nativeEvent as InputEvent).isComposing) {
+              return;
+            }
+            updateMentionFromText(val, e.target.selectionStart ?? val.length);
+          }}
+          onCompositionEnd={(e) => {
+            const el = e.currentTarget;
+            updateMentionFromText(el.value, el.selectionStart ?? el.value.length);
+          }}
+          onClick={(e) => {
+            cancelMentionBlurTimer();
+            if (isComposingRef.current) return;
+            const el = e.currentTarget;
+            updateMentionFromText(el.value, el.selectionStart ?? el.value.length);
+          }}
+          onBlur={() => {
+            cancelMentionBlurTimer();
+            blurTimerRef.current = setTimeout(() => {
+              blurTimerRef.current = null;
+              if (document.activeElement === textareaRef.current) return;
+              setMentionQuery(null);
+              setMentionRange(null);
+            }, 120);
+          }}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229 || isComposingRef.current) {
+              return;
+            }
+            if (mentionQuery !== null) {
+              if (e.key === 'Escape') {
+                e.preventDefault();
                 setMentionQuery(null);
                 setMentionRange(null);
-              }, 120);
-            }}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229 || isComposingRef.current) {
                 return;
               }
-              if (mentionQuery !== null) {
-                if (e.key === 'Escape') {
+              if (mentionCandidates.length > 0) {
+                if (e.key === 'ArrowDown') {
                   e.preventDefault();
-                  setMentionQuery(null);
-                  setMentionRange(null);
+                  setMentionIndex((idx) => (idx + 1) % mentionCandidates.length);
                   return;
                 }
-                if (mentionCandidates.length > 0) {
-                  if (e.key === 'ArrowDown') {
-                    e.preventDefault();
-                    setMentionIndex((idx) => (idx + 1) % mentionCandidates.length);
-                    return;
-                  }
-                  if (e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    setMentionIndex(
-                      (idx) => (idx - 1 + mentionCandidates.length) % mentionCandidates.length,
-                    );
-                    return;
-                  }
-                  if (e.key === 'Enter' || e.key === 'Tab') {
-                    e.preventDefault();
-                    applyMention(mentionCandidates[clampedMentionIdx]);
-                    return;
-                  }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setMentionIndex(
+                    (idx) => (idx - 1 + mentionCandidates.length) % mentionCandidates.length,
+                  );
+                  return;
+                }
+                if (e.key === 'Enter' || e.key === 'Tab') {
+                  e.preventDefault();
+                  applyMention(mentionCandidates[clampedMentionIdx]);
+                  return;
                 }
               }
-            }}
-          />
-        </div>
+            }
+          }}
+        />
 
-        {/* Layer 3: Compact Pill Controls + Circular Send / Stop (guaranteed single row in 376px drawer) */}
-        <PromptInputActions className="justify-between border-t border-[var(--rh-border-subtle)]/55 px-2 py-1.5">
+        {/* Single-Row Seamless PromptInputActions Bar (no border-t, authentic prompt-kit tooltips) */}
+        <PromptInputActions className="justify-between px-1 pt-1">
           <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1">
+            {/* Circular + Context button moved into bottom actions bar */}
+            <PromptInputAction tooltip={ctxOpen ? undefined : t('core.agent.composer.addContextTooltip')}>
+              <Popover open={ctxOpen} onOpenChange={setCtxOpen}>
+                <PopoverTrigger
+                  aria-label={addCtxLabel}
+                  data-testid="agent-add-context-btn"
+                  render={
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="h-6 w-6 shrink-0 rounded-full bg-[var(--rh-bg-subtle)] text-[var(--rh-text-secondary)] hover:bg-[var(--rh-bg-muted)] hover:text-[var(--rh-text-primary)]"
+                    >
+                      <PlusIcon className="h-3.5 w-3.5" />
+                    </Button>
+                  }
+                />
+                <PopoverPopup side="top" align="start" sideOffset={8} className="w-[244px] p-1.5">
+                  {ctxOpen && (
+                    <ScrollArea className="max-h-[180px]">
+                      <div className="flex flex-col gap-0.5">
+                        {hosts.map((h) => (
+                          <button
+                            key={h.id}
+                            type="button"
+                            aria-label={`${t('core.agent.composer.attachHost')} ${h.name}`}
+                            className="flex cursor-pointer items-center justify-between rounded-[var(--rh-radius-sm)] px-2 py-1.5 text-left text-[11.5px] hover:bg-[var(--rh-bg-subtle)]"
+                            onClick={() => {
+                              onAddContextRef({
+                                type: 'host',
+                                id: `host:${h.id}`,
+                                label: h.name,
+                                hostId: h.id,
+                              });
+                              setCtxOpen(false);
+                            }}
+                          >
+                            <span className="truncate font-medium">@{h.name}</span>
+                            <span className="mono text-[10px] text-[var(--rh-text-muted)]">
+                              {stripCjkInMono(h.host)}
+                            </span>
+                          </button>
+                        ))}
+                        {workflows.map((wf) => (
+                          <button
+                            key={wf.id}
+                            type="button"
+                            aria-label={`${t('core.agent.composer.attachWorkflow')} ${wf.name}`}
+                            className="flex cursor-pointer items-center justify-between rounded-[var(--rh-radius-sm)] px-2 py-1.5 text-left text-[11.5px] hover:bg-[var(--rh-bg-subtle)]"
+                            onClick={() => {
+                              onAddContextRef({
+                                type: 'workflow',
+                                id: `workflow:${wf.id}`,
+                                label: wf.name,
+                              });
+                              setCtxOpen(false);
+                            }}
+                          >
+                            <span className="truncate font-medium">@wf:{wf.name}</span>
+                            <span className="mono text-[10px] text-[var(--rh-text-muted)]">
+                              {stripCjkInMono(wf.id)}
+                            </span>
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          aria-label={t('core.agent.composer.attachSettings')}
+                          className="flex cursor-pointer items-center justify-between rounded-[var(--rh-radius-sm)] px-2 py-1.5 text-left text-[11.5px] hover:bg-[var(--rh-bg-subtle)]"
+                          onClick={() => {
+                            onAddContextRef({
+                              type: 'settings',
+                              id: 'settings.json',
+                              label: 'settings.json',
+                              path: '~/.routehelm/settings.json',
+                            });
+                            setCtxOpen(false);
+                          }}
+                        >
+                          <span className="mono">@settings.json</span>
+                        </button>
+                      </div>
+                    </ScrollArea>
+                  )}
+                </PopoverPopup>
+              </Popover>
+            </PromptInputAction>
+
             <ModelPickerPopover
               settings={settings}
               magpie={magpie}
@@ -516,74 +519,77 @@ function AgentComposerImpl({
               onConfigureInSettings={onOpenAgentSettings}
             />
 
-            <Select
-              value={settings.agent.autonomy}
-              onValueChange={(v) => {
-                if (v === 'controlled' || v === 'hot-preview') {
-                  onChangeAutonomy(v);
-                }
-              }}
-            >
-              <SelectTrigger
-                aria-label={t('core.agent.autonomy')}
-                title={
-                  settings.agent.autonomy === 'hot-preview'
-                    ? t('core.agent.composer.autonomyHotPreview')
-                    : t('core.agent.composer.autonomyControlled')
-                }
-                data-testid="agent-composer-autonomy-select"
-                className="h-6 w-auto shrink-0 rounded-full border-transparent bg-[var(--rh-bg-subtle)] px-2 text-[11px] text-[var(--rh-text-secondary)] hover:border-transparent hover:bg-[var(--rh-bg-muted)]"
+            <PromptInputAction tooltip={autonomyTooltip}>
+              <Select
+                value={settings.agent.autonomy}
+                onValueChange={(v) => {
+                  if (v === 'controlled' || v === 'hot-preview') {
+                    onChangeAutonomy(v);
+                  }
+                }}
               >
-                <SelectValue>
-                  {settings.agent.autonomy === 'hot-preview'
-                    ? t('core.agent.composer.autonomyHotPreviewShort')
-                    : t('core.agent.composer.autonomyControlledShort')}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup>
-                <SelectItem value="controlled">{t('core.agent.composer.autonomyControlled')}</SelectItem>
-                <SelectItem value="hot-preview">{t('core.agent.composer.autonomyHotPreview')}</SelectItem>
-              </SelectPopup>
-            </Select>
+                <SelectTrigger
+                  aria-label={t('core.agent.autonomy')}
+                  data-testid="agent-composer-autonomy-select"
+                  className="h-6 w-auto shrink-0 rounded-full border-transparent bg-[var(--rh-bg-subtle)] px-2 text-[11px] text-[var(--rh-text-secondary)] hover:border-transparent hover:bg-[var(--rh-bg-muted)]"
+                >
+                  <SelectValue>
+                    {settings.agent.autonomy === 'hot-preview'
+                      ? t('core.agent.composer.autonomyHotPreviewShort')
+                      : t('core.agent.composer.autonomyControlledShort')}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="controlled">{t('core.agent.composer.autonomyControlled')}</SelectItem>
+                  <SelectItem value="hot-preview">{t('core.agent.composer.autonomyHotPreview')}</SelectItem>
+                </SelectPopup>
+              </Select>
+            </PromptInputAction>
 
-            <Button
-              size="xs"
-              variant="ghost"
-              aria-label={`${t('core.agent.composer.capabilitiesBadge')} ${activeCaps}/${totalCaps}`}
-              data-testid="agent-composer-caps-btn"
-              onClick={onOpenCapabilitiesModal}
-              className="h-6 shrink-0 rounded-full bg-[var(--rh-agent-soft)] px-2 text-[11px] font-medium text-[var(--rh-agent-text)] hover:brightness-95"
-            >
-              <ShieldCheckIcon className="h-3 w-3 shrink-0" />
-              <span>
-                {t('core.agent.composer.capabilitiesBadge')} {activeCaps}/{totalCaps}
-              </span>
-            </Button>
+            <PromptInputAction tooltip={t('core.agent.composer.capabilitiesTooltip')}>
+              <Button
+                size="xs"
+                variant="ghost"
+                aria-label={`${t('core.agent.composer.capabilitiesBadge')} ${activeCaps}/${totalCaps}`}
+                data-testid="agent-composer-caps-btn"
+                onClick={onOpenCapabilitiesModal}
+                className="h-6 shrink-0 rounded-full bg-[var(--rh-agent-soft)] px-2 text-[11px] font-medium text-[var(--rh-agent-text)] hover:brightness-95"
+              >
+                <ShieldCheckIcon className="h-3 w-3 shrink-0" />
+                <span>
+                  {t('core.agent.composer.capabilitiesBadge')} {activeCaps}/{totalCaps}
+                </span>
+              </Button>
+            </PromptInputAction>
           </div>
 
           {streaming ? (
-            <Button
-              size="icon"
-              variant="danger"
-              aria-label={t('core.agent.composer.stop')}
-              data-testid="agent-composer-stop-btn"
-              onClick={onStop}
-              className="h-7 w-7 shrink-0 rounded-full shadow-[var(--rh-shadow-card)]"
-            >
-              <SquareIcon className="h-3 w-3" />
-            </Button>
+            <PromptInputAction tooltip={t('core.agent.composer.stopTooltip')}>
+              <Button
+                size="icon"
+                variant="danger"
+                aria-label={t('core.agent.composer.stop')}
+                data-testid="agent-composer-stop-btn"
+                onClick={onStop}
+                className="h-7 w-7 shrink-0 rounded-full shadow-[var(--rh-shadow-card)]"
+              >
+                <SquareIcon className="h-3 w-3" />
+              </Button>
+            </PromptInputAction>
           ) : (
-            <Button
-              size="icon"
-              variant="primary"
-              disabled={sending || !draft.trim()}
-              aria-label={t('core.agent.composer.send')}
-              data-testid="agent-composer-send-btn"
-              onClick={triggerSend}
-              className="h-7 w-7 shrink-0 rounded-full shadow-[var(--rh-shadow-card)]"
-            >
-              <ArrowUpIcon className="h-3.5 w-3.5" />
-            </Button>
+            <PromptInputAction tooltip={t('core.agent.composer.sendTooltip')}>
+              <Button
+                size="icon"
+                variant="primary"
+                disabled={sending || !draft.trim()}
+                aria-label={t('core.agent.composer.send')}
+                data-testid="agent-composer-send-btn"
+                onClick={triggerSend}
+                className="h-7 w-7 shrink-0 rounded-full shadow-[var(--rh-shadow-card)]"
+              >
+                <ArrowUpIcon className="h-3.5 w-3.5" />
+              </Button>
+            </PromptInputAction>
           )}
         </PromptInputActions>
       </PromptInput>

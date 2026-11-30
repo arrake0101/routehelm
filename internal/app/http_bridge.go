@@ -345,6 +345,41 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 		writeJSON(w, http.StatusOK, rpcResponse{Result: res})
 	})
 
+	mux.HandleFunc("/api/agent/sessions/", func(w http.ResponseWriter, r *http.Request) {
+		rest := strings.TrimPrefix(r.URL.Path, "/api/agent/sessions/")
+		parts := strings.Split(strings.Trim(rest, "/"), "/")
+		if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || parts[1] != "rewind" {
+			writeRPCError(w, http.StatusNotFound, "not_found", "unknown agent session route", nil)
+			return
+		}
+		if r.Method != http.MethodPost {
+			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST", nil)
+			return
+		}
+		if !requireAuth(w, r, false) {
+			return
+		}
+		var in struct {
+			FromMessageID string `json:"fromMessageId"`
+			MessageID     string `json:"messageId"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
+			writeRPCError(w, http.StatusBadRequest, "bad_json", err.Error(), nil)
+			return
+		}
+		fromMsgID := strings.TrimSpace(in.FromMessageID)
+		if fromMsgID == "" {
+			fromMsgID = strings.TrimSpace(in.MessageID)
+		}
+		res, err := deps.AgentSvc.RewindSession(parts[0], fromMsgID)
+		if err != nil {
+			_, code, rErr := wrapRes(deps, nil, err)
+			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
+			return
+		}
+		writeJSON(w, http.StatusOK, rpcResponse{Result: res})
+	})
+
 	mux.HandleFunc("/api/sftp/upload", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST", nil)
@@ -1097,6 +1132,21 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		}
 		res, err := deps.AgentSvc.ForkSession(in.SessionID, in.MessageID, in.NewTitle)
 		return wrapRes(res, err)
+	case "AgentService.RewindSession":
+		var in struct {
+			SessionID     string `json:"sessionId"`
+			FromMessageID string `json:"fromMessageId"`
+			MessageID     string `json:"messageId"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		fromMsgID := strings.TrimSpace(in.FromMessageID)
+		if fromMsgID == "" {
+			fromMsgID = strings.TrimSpace(in.MessageID)
+		}
+		res, err := deps.AgentSvc.RewindSession(in.SessionID, fromMsgID)
+		return wrapRes(res, err)
 	case "AgentService.CompactSession":
 		var in struct {
 			SessionID string `json:"sessionId"`
@@ -1467,6 +1517,9 @@ func wrapRes(deps *Deps, res any, err error) (any, int, *rpcError) {
 	if errors.Is(err, store.ErrHITLAlreadyClaimed) || errors.Is(err, store.ErrSecretPromptAlreadyClaimed) {
 		return nil, http.StatusConflict, &rpcError{Code: "already_claimed", Message: scrub(err.Error())}
 	}
+	if errors.Is(err, agent.ErrSessionBusy) {
+		return nil, http.StatusConflict, &rpcError{Code: "session_busy", Message: scrub(err.Error())}
+	}
 	if errors.Is(err, ErrInvalidHost) || errors.Is(err, ErrInvalidInput) || errors.Is(err, ssh.ErrInvalidPath) || errors.Is(err, ssh.ErrInvalidInput) || errors.Is(err, agent.ErrInvalidInput) || errors.Is(err, agent.ErrInvalidProvider) ||
 		errors.Is(err, vault.ErrInvalidRef) || errors.Is(err, vault.ErrInvalidSecret) || errors.Is(err, vault.ErrInvalidBackup) ||
 		errors.Is(err, workflow.ErrDAGCycle) || errors.Is(err, workflow.ErrDAGInvalid) || errors.Is(err, workflow.ErrInvalidCron) ||
@@ -1508,7 +1561,7 @@ func wrapRes(deps *Deps, res any, err error) (any, int, *rpcError) {
 		return nil, http.StatusBadRequest, &rpcError{Code: "nothing_to_undo", Message: scrub(err.Error())}
 	}
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, vault.ErrCredentialNotFound) || errors.Is(err, config.ErrConnectorNotFound) || errors.Is(err, store.ErrHostNotFound) || errors.Is(err, store.ErrSessionNotFound) || errors.Is(err, store.ErrMessageNotFound) || errors.Is(err, store.ErrSecretPromptNotFound) || errors.Is(err, ssh.ErrSessionNotFound) ||
-		errors.Is(err, agent.ErrSessionNotFound) || errors.Is(err, agent.ErrApprovalNotFound) || errors.Is(err, agent.ErrSecretPromptNotFound) || errors.Is(err, agent.ErrRunNotFound) ||
+		errors.Is(err, agent.ErrSessionNotFound) || errors.Is(err, agent.ErrMessageNotFound) || errors.Is(err, agent.ErrApprovalNotFound) || errors.Is(err, agent.ErrSecretPromptNotFound) || errors.Is(err, agent.ErrRunNotFound) ||
 		errors.Is(err, workflow.ErrWorkflowNotFound) || errors.Is(err, store.ErrWorkflowNotFound) || errors.Is(err, store.ErrWorkflowRunNotFound) ||
 		errors.Is(err, updater.ErrSnapshotNotFound) {
 		return nil, http.StatusNotFound, &rpcError{Code: "not_found", Message: scrub(err.Error())}

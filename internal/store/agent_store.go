@@ -635,6 +635,272 @@ func (s *Store) DeleteChatMessage(ctx context.Context, messageID string) error {
 	return tx.Commit()
 }
 
+func extractPartApprovalAndPromptIDs(partsJSON string, approvalIDs, promptIDs map[string]bool) {
+	trimmed := strings.TrimSpace(partsJSON)
+	if trimmed == "" || trimmed == "[]" {
+		return
+	}
+	var parts []struct {
+		Type         string `json:"type"`
+		ApprovalID   string `json:"approvalId"`
+		SecretPrompt *struct {
+			RequestID string `json:"requestId"`
+		} `json:"secretPrompt"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &parts); err != nil {
+		return
+	}
+	for _, p := range parts {
+		switch p.Type {
+		case "approval-request":
+			if id := strings.TrimSpace(p.ApprovalID); id != "" {
+				approvalIDs[id] = true
+			}
+		case "secret-input-request":
+			if p.SecretPrompt != nil {
+				if id := strings.TrimSpace(p.SecretPrompt.RequestID); id != "" {
+					promptIDs[id] = true
+				}
+			}
+		}
+	}
+}
+
+// TruncateChatMessagesFromSeq atomically deletes chat messages in sessionID from fromSeq
+// (inclusive: seq >= fromSeq; exclusive: seq > fromSeq), removes their FTS entries, cancels any
+// pending HITL approvals / secret prompts / paused runs orphaned by the truncation, resets stale
+// compaction metadata when deleted turns overlap compacted history, updates session updated_at,
+// and returns the remaining ordered chat messages.
+func (s *Store) TruncateChatMessagesFromSeq(ctx context.Context, sessionID string, fromSeq int, inclusive bool) ([]ChatMessageRecord, error) {
+	if s == nil {
+		return nil, errStoreClosed
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return nil, fmt.Errorf("%w: %s", ErrSessionNotFound, sessionID)
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return nil, errStoreClosed
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	var compactedSummary string
+	var compactedBeforeSeq int
+	err = tx.QueryRowContext(ctx, `
+SELECT compacted_summary, compacted_before_seq
+FROM chat_sessions
+WHERE id = ?`, sid).Scan(&compactedSummary, &compactedBeforeSeq)
+	if errors.Is(err, sql.ErrNoRows) {
+		_ = tx.Rollback()
+		return nil, fmt.Errorf("%w: %s", ErrSessionNotFound, sid)
+	}
+	if err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+
+	// Read all messages in session inside the transaction before deleting so we know exact kept vs deleted sets.
+	rows, err := tx.QueryContext(ctx, `
+SELECT id, session_id, seq, role, parts_json, plain_text, context_refs_json,
+       provider_id, model_id, latency_ms, token_usage_json, compacted, created_at
+FROM chat_messages
+WHERE session_id = ?
+ORDER BY seq ASC`, sid)
+	if err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	kept := make([]ChatMessageRecord, 0)
+	deletedIDs := make([]string, 0)
+	keptApprovalIDs := make(map[string]bool)
+	keptPromptIDs := make(map[string]bool)
+	for rows.Next() {
+		var m ChatMessageRecord
+		var comp int
+		if err := rows.Scan(
+			&m.ID, &m.SessionID, &m.Seq, &m.Role, &m.PartsJSON, &m.PlainText, &m.ContextRefsJSON,
+			&m.ProviderID, &m.ModelID, &m.LatencyMs, &m.TokenUsageJSON, &comp, &m.CreatedAt,
+		); err != nil {
+			_ = rows.Close()
+			_ = tx.Rollback()
+			return nil, err
+		}
+		m.Compacted = comp != 0
+		shouldDelete := m.Seq > fromSeq
+		if inclusive {
+			shouldDelete = m.Seq >= fromSeq
+		}
+		if shouldDelete {
+			deletedIDs = append(deletedIDs, m.ID)
+		} else {
+			kept = append(kept, m)
+			extractPartApprovalAndPromptIDs(m.PartsJSON, keptApprovalIDs, keptPromptIDs)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		_ = tx.Rollback()
+		return nil, err
+	}
+	_ = rows.Close()
+
+	deleteQuery := `DELETE FROM chat_messages WHERE session_id = ? AND seq > ?`
+	if inclusive {
+		deleteQuery = `DELETE FROM chat_messages WHERE session_id = ? AND seq >= ?`
+	}
+	if _, err := tx.ExecContext(ctx, deleteQuery, sid, fromSeq); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+
+	// Keep FTS index strictly in sync (preserve the session-title row where message_id = '').
+	for _, mid := range deletedIDs {
+		_, _ = tx.ExecContext(ctx, `DELETE FROM chat_messages_fts WHERE session_id = ? AND message_id = ?`, sid, mid)
+	}
+	_, _ = tx.ExecContext(ctx, `
+DELETE FROM chat_messages_fts
+WHERE session_id = ?
+  AND message_id != ''
+  AND message_id NOT IN (SELECT id FROM chat_messages WHERE session_id = ?)`, sid, sid)
+
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+
+	// Cancel any pending HITL requests in this session no longer referenced by a surviving message.
+	hitlRows, err := tx.QueryContext(ctx, `
+SELECT id FROM agent_hitl_requests
+WHERE session_id = ? AND status = 'pending'`, sid)
+	if err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	var orphanHITLIDs []string
+	for hitlRows.Next() {
+		var hid string
+		if err := hitlRows.Scan(&hid); err != nil {
+			_ = hitlRows.Close()
+			_ = tx.Rollback()
+			return nil, err
+		}
+		if !keptApprovalIDs[hid] {
+			orphanHITLIDs = append(orphanHITLIDs, hid)
+		}
+	}
+	if err := hitlRows.Err(); err != nil {
+		_ = hitlRows.Close()
+		_ = tx.Rollback()
+		return nil, err
+	}
+	_ = hitlRows.Close()
+	for _, hid := range orphanHITLIDs {
+		if _, err := tx.ExecContext(ctx, `
+UPDATE agent_hitl_requests
+SET status = 'cancelled', result_json = '{"cancelled":"session rewound"}', resolved_at = ?
+WHERE id = ? AND status = 'pending'`, nowStr, hid); err != nil {
+			_ = tx.Rollback()
+			return nil, err
+		}
+	}
+
+	// Cancel any awaiting secret prompts in this session no longer referenced by a surviving message.
+	spRows, err := tx.QueryContext(ctx, `
+SELECT id FROM agent_secret_prompts
+WHERE session_id = ? AND status = 'awaiting_secret_input'`, sid)
+	if err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	var orphanPromptIDs []string
+	for spRows.Next() {
+		var spid string
+		if err := spRows.Scan(&spid); err != nil {
+			_ = spRows.Close()
+			_ = tx.Rollback()
+			return nil, err
+		}
+		if !keptPromptIDs[spid] {
+			orphanPromptIDs = append(orphanPromptIDs, spid)
+		}
+	}
+	if err := spRows.Err(); err != nil {
+		_ = spRows.Close()
+		_ = tx.Rollback()
+		return nil, err
+	}
+	_ = spRows.Close()
+	for _, spid := range orphanPromptIDs {
+		if _, err := tx.ExecContext(ctx, `
+UPDATE agent_secret_prompts
+SET status = 'cancelled', result_json = '{"cancelled":"session rewound"}', resolved_at = ?
+WHERE id = ? AND status = 'awaiting_secret_input'`, nowStr, spid); err != nil {
+			_ = tx.Rollback()
+			return nil, err
+		}
+	}
+
+	// Cancel any paused runs in this session whose HITL/secret prompts were just cancelled.
+	if _, err := tx.ExecContext(ctx, `
+UPDATE agent_runs
+SET status = 'cancelled',
+    error_text = COALESCE(NULLIF(error_text, ''), 'Cancelled by session rewind'),
+    finished_at = ?
+WHERE session_id = ?
+  AND status IN ('waiting_hitl', 'awaiting_secret_input')
+  AND NOT EXISTS (SELECT 1 FROM agent_hitl_requests h WHERE h.run_id = agent_runs.id AND h.status = 'pending')
+  AND NOT EXISTS (SELECT 1 FROM agent_secret_prompts sp WHERE sp.run_id = agent_runs.id AND sp.status = 'awaiting_secret_input')`,
+		nowStr, sid); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+
+	// Reset compaction state if deleted turns overlapped compacted history (or session has no remaining messages).
+	resetCompaction := false
+	if compactedBeforeSeq > 0 {
+		if inclusive && compactedBeforeSeq >= fromSeq {
+			resetCompaction = true
+		} else if !inclusive && compactedBeforeSeq > fromSeq {
+			resetCompaction = true
+		}
+	} else if strings.TrimSpace(compactedSummary) != "" && (len(kept) == 0 || len(deletedIDs) > 0) {
+		resetCompaction = true
+	}
+	if len(kept) == 0 && (compactedBeforeSeq > 0 || strings.TrimSpace(compactedSummary) != "") {
+		resetCompaction = true
+	}
+
+	if resetCompaction {
+		if _, err := tx.ExecContext(ctx, `UPDATE chat_messages SET compacted = 0 WHERE session_id = ?`, sid); err != nil {
+			_ = tx.Rollback()
+			return nil, err
+		}
+		for i := range kept {
+			kept[i].Compacted = false
+		}
+		if _, err := tx.ExecContext(ctx, `
+UPDATE chat_sessions
+SET compacted_summary = '', compacted_before_seq = 0, updated_at = ?
+WHERE id = ?`, nowStr, sid); err != nil {
+			_ = tx.Rollback()
+			return nil, err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `UPDATE chat_sessions SET updated_at = ? WHERE id = ?`, nowStr, sid); err != nil {
+			_ = tx.Rollback()
+			return nil, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return kept, nil
+}
+
 func (s *Store) ListChatMessages(ctx context.Context, sessionID string, includeCompacted bool) ([]ChatMessageRecord, error) {
 	query := `
 SELECT id, session_id, seq, role, parts_json, plain_text, context_refs_json,

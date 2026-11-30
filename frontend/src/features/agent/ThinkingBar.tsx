@@ -1,10 +1,10 @@
-import { BrainCircuitIcon, ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
+import { BrainCircuitIcon } from 'lucide-react';
 import type * as React from 'react';
 import { memo, useEffect, useRef, useState } from 'react';
 import {
-  Collapsible,
-  CollapsiblePanel,
-  CollapsibleTrigger,
+  Reasoning,
+  ReasoningContent,
+  ReasoningTrigger,
   TextShimmer,
   cn,
 } from '@/components/ui';
@@ -26,9 +26,10 @@ export interface ThinkingBarProps {
 }
 
 /**
- * Collapsible Agent Reasoning bar (`思考过程` / `Reasoning`).
+ * Collapsible Agent Reasoning bar (`思考过程` / `Reasoning`) built on
+ * authentic Route A `prompt-kit` `Reasoning` / `ReasoningTrigger` / `ReasoningContent`.
  *
- * Wave 12 UX contract:
+ * Wave 12/13 UX & perf contract:
  * - ALWAYS defaults collapsed (`open = false`) during streaming, after completion, and on historical messages.
  * - Distinct active state while streaming: pulsing accent dot + `TextShimmer` (`正在思考... 1.4s`).
  * - Quiet settled state once finished: muted static `思考过程` / `Reasoning` (no pulse, no shimmer).
@@ -92,87 +93,72 @@ export const ThinkingBar = memo(function ThinkingBar({
         : '';
 
   return (
-    <Collapsible
+    <Reasoning
       open={hasReasoningText ? open : false}
       onOpenChange={(next) => hasReasoningText && setOpen(next)}
+      isStreaming={isStreaming}
+      className={cn(
+        'w-full',
+        !isStreaming && 'bg-[var(--rh-bg-subtle)]/55',
+        className,
+      )}
+      data-testid={`agent-reasoning-${messageId}`}
+      data-streaming={isStreaming ? 'true' : 'false'}
     >
-      <div
+      <ReasoningTrigger
+        showChevron={hasReasoningText}
+        aria-label={label}
+        disabled={!hasReasoningText}
+        data-testid={`agent-reasoning-toggle-${messageId}`}
         className={cn(
-          'min-w-0 w-full max-w-full overflow-hidden rounded-[var(--rh-radius-md)] border transition-colors',
-          isStreaming
-            ? 'border-[var(--rh-agent-border)]/85 bg-[var(--rh-agent-soft)]/35'
-            : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/55',
-          className,
+          'text-[11.5px]',
+          isStreaming ? 'text-[var(--rh-text-primary)]' : 'text-[var(--rh-text-muted)]',
+          hasReasoningText ? 'cursor-pointer hover:text-[var(--rh-text-primary)]' : 'cursor-default',
         )}
-        data-testid={`agent-reasoning-${messageId}`}
-        data-streaming={isStreaming ? 'true' : 'false'}
       >
-        <CollapsibleTrigger
-          aria-label={label}
-          disabled={!hasReasoningText}
-          data-testid={`agent-reasoning-toggle-${messageId}`}
+        {isStreaming && (
+          <span
+            data-testid={`agent-reasoning-active-dot-${messageId}`}
+            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--rh-agent)] animate-pulse motion-reduce:animate-none"
+            aria-hidden="true"
+          />
+        )}
+        <BrainCircuitIcon
           className={cn(
-            'flex w-full min-w-0 items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11.5px] transition-colors',
-            isStreaming
-              ? 'text-[var(--rh-text-primary)]'
-              : 'text-[var(--rh-text-muted)]',
-            hasReasoningText ? 'cursor-pointer hover:text-[var(--rh-text-primary)]' : 'cursor-default',
+            'h-3.5 w-3.5 shrink-0',
+            isStreaming ? 'text-[var(--rh-agent-text)]' : 'text-[var(--rh-text-muted)]',
           )}
-        >
-          <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-            {isStreaming && (
-              <span
-                data-testid={`agent-reasoning-active-dot-${messageId}`}
-                className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--rh-agent)] animate-pulse motion-reduce:animate-none"
-                aria-hidden="true"
-              />
-            )}
-            <BrainCircuitIcon
-              className={cn(
-                'h-3.5 w-3.5 shrink-0',
-                isStreaming ? 'text-[var(--rh-agent-text)]' : 'text-[var(--rh-text-muted)]',
-              )}
-              aria-hidden="true"
-            />
-            {isStreaming ? (
-              <TextShimmer active={true} className="truncate font-medium">
-                {label}
-              </TextShimmer>
-            ) : (
-              <span className="truncate font-medium text-[var(--rh-text-muted)]">{label}</span>
-            )}
+          aria-hidden="true"
+        />
+        {isStreaming ? (
+          <TextShimmer active={true} className="min-w-0 flex-1 truncate font-medium">
+            {label}
+          </TextShimmer>
+        ) : (
+          <span className="min-w-0 flex-1 truncate font-medium text-[var(--rh-text-muted)]">
+            {label}
           </span>
-          <span className="flex shrink-0 items-center gap-1.5">
-            {elapsedLabel && (
-              <span
-                className="mono shrink-0 text-[10.5px] text-[var(--rh-text-muted)]"
-                data-testid={`agent-reasoning-elapsed-${messageId}`}
-              >
-                {elapsedLabel}
-              </span>
-            )}
-            {hasReasoningText &&
-              (open ? (
-                <ChevronDownIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-text-muted)]" />
-              ) : (
-                <ChevronRightIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-text-muted)]" />
-              ))}
+        )}
+        {elapsedLabel && (
+          <span
+            className="mono ml-auto shrink-0 text-[10.5px] text-[var(--rh-text-muted)]"
+            data-testid={`agent-reasoning-elapsed-${messageId}`}
+          >
+            {elapsedLabel}
           </span>
-        </CollapsibleTrigger>
+        )}
+      </ReasoningTrigger>
 
-        <CollapsiblePanel>
-          {open && hasReasoningText && (
-            <div
-              className="min-w-0 max-w-full border-t border-[var(--rh-border-subtle)]/70 px-2.5 py-2"
-              data-testid={`agent-reasoning-body-${messageId}`}
-            >
-              <div className="max-h-[220px] min-w-0 overflow-y-auto border-l-2 border-[var(--rh-agent-border)]/55 pl-2.5 text-[11.5px] leading-[1.55] whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[var(--rh-text-muted)]">
-                {reasoningText}
-              </div>
-            </div>
-          )}
-        </CollapsiblePanel>
-      </div>
-    </Collapsible>
+      <ReasoningContent lazy={true} className="min-w-0 max-w-full px-2.5 py-2">
+        {hasReasoningText && (
+          <div
+            className="max-h-[220px] min-w-0 overflow-y-auto border-l-2 border-[var(--rh-agent-border)]/55 pl-2.5 text-[11.5px] leading-[1.55] whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[var(--rh-text-muted)]"
+            data-testid={`agent-reasoning-body-${messageId}`}
+          >
+            {reasoningText}
+          </div>
+        )}
+      </ReasoningContent>
+    </Reasoning>
   );
 });
