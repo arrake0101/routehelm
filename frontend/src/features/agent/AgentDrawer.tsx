@@ -393,6 +393,7 @@ function AgentDrawerImpl({
       setStreamingRunId('');
       setMessages([]);
       setStreamError('');
+      setPendingSeedCard('');
       setContextRefs([]);
       setDismissedFocusedHostIds(new Set());
       if (!contextSeed.prompt) {
@@ -440,6 +441,25 @@ function AgentDrawerImpl({
       return changed ? next : prev;
     });
   }, [hosts]);
+
+  // Enrich workflow capsule labels asynchronously when only a raw workflow ID was provided
+  useEffect(() => {
+    if (workflows.length === 0) return;
+    setContextRefs((prev) => {
+      let changed = false;
+      const next = prev.map((r) => {
+        if (r.type === 'workflow' && r.path && r.label === r.path) {
+          const match = workflows.find((w) => w.id === r.path);
+          if (match && match.name && match.name !== r.label) {
+            changed = true;
+            return { ...r, label: match.name };
+          }
+        }
+        return r;
+      });
+      return changed ? next : prev;
+    });
+  }, [workflows]);
 
   // Subscribe once to real-time agent:* events so activeSessionId changes never tear down SSE EventSource
   useEffect(() => {

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cloudwego/eino/compose"
 	"github.com/google/uuid"
 
 	"routehelm/internal/agent"
@@ -28,6 +29,12 @@ type runResumeLock struct {
 	refs int
 }
 
+type cronEntry struct {
+	workflowID string
+	sched      *CronSchedule
+	lastMinute string
+}
+
 type Manager struct {
 	store      *store.Store
 	vault      *vault.Vault
@@ -37,13 +44,13 @@ type Manager struct {
 	agentMgr   *agent.Manager
 	httpClient *http.Client
 	reg        *blocks.Registry
+	lockPool   *ResourceLockPool
 	emitFn     func(event string, data any)
 	logFn      func(category, level, source, message string, meta map[string]any)
 
 	mu          sync.Mutex
 	activeRuns  map[string]context.CancelFunc
 	activeRunWF map[string]string
-	pausedRuns  map[string]*pausedRunCtx
 	runResumeMu map[string]*runResumeLock
 	cronJobs    map[string]*cronEntry
 	cronStopCh  chan struct{}
@@ -52,65 +59,6 @@ type Manager struct {
 	cronCancel  context.CancelFunc
 	cronSem     chan struct{}
 	cronWg      sync.WaitGroup
-}
-
-type cronEntry struct {
-	workflowID string
-	sched      *CronSchedule
-	lastMinute string
-}
-
-type pausedHostCtx struct {
-	hostID        string
-	nodeID        string
-	pendingHITLID string
-	stage         string
-	vars          map[string]any
-	upstream      map[string]map[string]any
-	pending       []string
-	executed      map[string]bool
-}
-
-type pausedRunCtx struct {
-	hostQueue   []string
-	pausedHosts map[string]*pausedHostCtx
-	pauseOrder  []string
-}
-
-type hostRunSyncMeta struct {
-	runID         string
-	workflowID    string
-	workflowName  string
-	triggerSource string
-	isMultiHost   bool
-}
-
-type dagRunContext struct {
-	runID        string
-	workflowID   string
-	workflowName string
-	hostIDs      []string
-	def          Definition
-}
-
-func makeHostRunSyncMeta(detail RunDetail) hostRunSyncMeta {
-	return hostRunSyncMeta{
-		runID:         detail.ID,
-		workflowID:    detail.WorkflowID,
-		workflowName:  detail.WorkflowName,
-		triggerSource: detail.TriggerSource,
-		isMultiHost:   len(detail.HostIDs) > 1,
-	}
-}
-
-func makeDAGRunContext(detail RunDetail) dagRunContext {
-	return dagRunContext{
-		runID:        detail.ID,
-		workflowID:   detail.WorkflowID,
-		workflowName: detail.WorkflowName,
-		hostIDs:      append([]string(nil), detail.HostIDs...),
-		def:          detail.DefinitionSnapshot,
-	}
 }
 
 func NewManager(
@@ -137,11 +85,11 @@ func NewManager(
 		agentMgr:    agentMgr,
 		httpClient:  httpClient,
 		reg:         blocks.NewRegistry(),
+		lockPool:    NewResourceLockPool(),
 		emitFn:      emitFn,
 		logFn:       logFn,
 		activeRuns:  make(map[string]context.CancelFunc),
 		activeRunWF: make(map[string]string),
-		pausedRuns:  make(map[string]*pausedRunCtx),
 		runResumeMu: make(map[string]*runResumeLock),
 		cronJobs:    make(map[string]*cronEntry),
 		cronStopCh:  make(chan struct{}),
@@ -151,7 +99,7 @@ func NewManager(
 	}
 	if st != nil {
 		if n, err := st.ReconcileOrphanedWorkflowRuns(context.Background()); err == nil && n > 0 {
-			m.logEvent("workflow", "warn", "workflow.recovery", fmt.Sprintf("Reconciled %d orphaned workflow run(s) after restart", n), map[string]any{"count": n})
+			m.logEvent("workflow", "warn", "workflow.recovery", fmt.Sprintf("Reconciled %d orphaned running workflow run(s) after restart", n), map[string]any{"count": n})
 		}
 	}
 	if v != nil && st != nil {
@@ -161,9 +109,8 @@ func NewManager(
 	return m
 }
 
-// VaultRefScanner inspects all persisted workflow definitions for vault:// credential references
-// (e.g. action.probe_deploy secretRef, action.notify_export r2SecretRef) so Vault Delete/CleanupOrphans
-// never destroys active workflow secrets.
+// VaultRefScanner inspects persisted workflow definitions for vault:// credential references
+// so Vault deletion/orphan cleanup never destroys active workflow secrets.
 func (m *Manager) VaultRefScanner() vault.SettingsRefScanner {
 	return func(ctx context.Context) (map[string][]vault.CredentialRefUsage, error) {
 		out := make(map[string][]vault.CredentialRefUsage)
@@ -177,7 +124,7 @@ func (m *Manager) VaultRefScanner() vault.SettingsRefScanner {
 		for _, r := range rows {
 			def := recordToDefinition(r)
 			for _, n := range def.Nodes {
-				collectWorkflowVaultRefs(out, def.ID, n.ID, "", n.Params, r.UpdatedAt)
+				collectWorkflowVaultRefs(out, def.ID, n.ID, "", n.Config, r.UpdatedAt)
 			}
 		}
 		return out, nil
@@ -217,8 +164,6 @@ func collectWorkflowVaultRefs(out map[string][]vault.CredentialRefUsage, wfID, n
 	}
 }
 
-// ReloadCronFromStore clears stale in-memory cron registrations and reloads them from SQLite
-// (e.g. immediately after an updater snapshot rollback).
 func (m *Manager) ReloadCronFromStore(ctx context.Context) {
 	if m == nil {
 		return
@@ -245,76 +190,10 @@ func (m *Manager) lockRunResume(runID string) func() {
 		rl.refs--
 		if rl.refs <= 0 {
 			if _, isActive := m.activeRuns[runID]; !isActive {
-				if _, isPaused := m.pausedRuns[runID]; !isPaused {
-					delete(m.runResumeMu, runID)
-				}
+				delete(m.runResumeMu, runID)
 			}
 		}
 		m.mu.Unlock()
-	}
-}
-
-func copyStringSlice(in []string) []string {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]string, len(in))
-	copy(out, in)
-	return out
-}
-
-func copyBoolMap(in map[string]bool) map[string]bool {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make(map[string]bool, len(in))
-	for k, v := range in {
-		if v {
-			out[k] = true
-		}
-	}
-	return out
-}
-
-func (m *Manager) savePausedHost(
-	runID, hostID, nodeID, hitlID, stage string,
-	vars map[string]any,
-	upstream map[string]map[string]any,
-	pending []string,
-	executed map[string]bool,
-	hostQueue []string,
-	setQueue bool,
-) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	pr := m.pausedRuns[runID]
-	if pr == nil {
-		pr = &pausedRunCtx{pausedHosts: make(map[string]*pausedHostCtx)}
-		m.pausedRuns[runID] = pr
-	}
-	if _, exists := pr.pausedHosts[hostID]; !exists {
-		pr.pauseOrder = append(pr.pauseOrder, hostID)
-	}
-	pr.pausedHosts[hostID] = &pausedHostCtx{
-		hostID:        hostID,
-		nodeID:        nodeID,
-		pendingHITLID: hitlID,
-		stage:         stage,
-		vars:          vars,
-		upstream:      upstream,
-		pending:       copyStringSlice(pending),
-		executed:      copyBoolMap(executed),
-	}
-	if setQueue {
-		pr.hostQueue = append([]string(nil), hostQueue...)
-	}
-}
-
-func (m *Manager) setPausedHostQueue(runID string, hostQueue []string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if pr := m.pausedRuns[runID]; pr != nil {
-		pr.hostQueue = append([]string(nil), hostQueue...)
 	}
 }
 
@@ -366,17 +245,9 @@ func (m *Manager) Close() error {
 	return nil
 }
 
-func (m *Manager) Registry() *blocks.Registry {
-	return m.reg
-}
-
-func (m *Manager) ListBlocks() []blocks.BlockMeta {
-	return m.reg.ListMeta()
-}
-
-func (m *Manager) ListTemplates() []OfficialTemplateMeta {
-	return OfficialTemplates()
-}
+func (m *Manager) Registry() *blocks.Registry        { return m.reg }
+func (m *Manager) ListBlocks() []blocks.BlockMeta    { return m.reg.ListMeta() }
+func (m *Manager) ListTemplates() []OfficialTemplateMeta { return OfficialTemplates() }
 
 func (m *Manager) emit(event string, data any) {
 	if m.emitFn == nil {
@@ -400,14 +271,7 @@ func (m *Manager) logEvent(cat, level, source, msg string, meta map[string]any) 
 
 func (m *Manager) ActiveRunsCount() int {
 	m.mu.Lock()
-	seen := make(map[string]struct{}, len(m.activeRuns)+len(m.pausedRuns))
-	for runID := range m.activeRuns {
-		seen[runID] = struct{}{}
-	}
-	for runID := range m.pausedRuns {
-		seen[runID] = struct{}{}
-	}
-	memCount := len(seen)
+	memCount := len(m.activeRuns)
 	m.mu.Unlock()
 	if m.store != nil {
 		runs, err := m.store.ListWorkflowRuns(context.Background(), "", 50)
@@ -432,8 +296,10 @@ func (m *Manager) ListActiveCronSessions() []map[string]string {
 	var out []map[string]string
 	for wfID, entry := range m.cronJobs {
 		name := wfID
-		if wf, err := m.store.GetWorkflow(context.Background(), wfID); err == nil && wf.Name != "" {
-			name = wf.Name
+		if m.store != nil {
+			if wf, err := m.store.GetWorkflow(context.Background(), wfID); err == nil && wf.Name != "" {
+				name = wf.Name
+			}
 		}
 		out = append(out, map[string]string{
 			"workflowId": wfID,
@@ -455,8 +321,7 @@ func (m *Manager) ListWorkflows(ctx context.Context) ([]Definition, error) {
 	}
 	out := make([]Definition, 0, len(rows))
 	for _, r := range rows {
-		def := recordToDefinition(r)
-		out = append(out, def)
+		out = append(out, recordToDefinition(r))
 	}
 	return out, nil
 }
@@ -495,7 +360,8 @@ func (m *Manager) CloneTemplate(ctx context.Context, templateID, customName stri
 	return m.SaveWorkflow(ctx, def)
 }
 
-func (m *Manager) SaveWorkflow(ctx context.Context, def Definition) (Definition, error) {
+func (m *Manager) SaveWorkflow(ctx context.Context, rawDef Definition) (Definition, error) {
+	def := NormalizeDefinition(rawDef)
 	if def.IsOfficial {
 		return Definition{}, ErrOfficialImmutable
 	}
@@ -504,7 +370,7 @@ func (m *Manager) SaveWorkflow(ctx context.Context, def Definition) (Definition,
 	}
 	if strings.TrimSpace(def.ID) == "" {
 		def.ID = "wf_" + uuid.NewString()[:12]
-	} else {
+	} else if m.store != nil {
 		if existing, err := m.store.GetWorkflow(ctx, def.ID); err == nil && existing.IsOfficial {
 			return Definition{}, ErrOfficialImmutable
 		}
@@ -512,26 +378,17 @@ func (m *Manager) SaveWorkflow(ctx context.Context, def Definition) (Definition,
 	if strings.TrimSpace(def.Name) == "" {
 		def.Name = "Untitled Workflow"
 	}
-	// Deduplicate workflow name across distinct IDs (T2-F15-02)
 	def.Name = m.ensureUniqueName(ctx, def.ID, def.Name)
 
-	if strings.TrimSpace(def.DefaultMode) == "" {
-		def.DefaultMode = "canary"
-	}
-	if strings.TrimSpace(def.DefaultFailPolicy) == "" {
-		def.DefaultFailPolicy = "stop_on_error"
-	}
-	// Sync trigger.cron node params.cronExpr <-> top-level def.CronExpr so edits in NodeInspector take effect.
+	// Sync trigger.cron config.cronExpr <-> def.CronExpr
 	for i := range def.Nodes {
-		if def.Nodes[i].BlockType != "trigger.cron" || def.Nodes[i].Policy.Disabled {
+		if def.Nodes[i].Type != "trigger.cron" || def.Nodes[i].Policy.Disabled {
 			continue
 		}
-		nodeExpr := strings.TrimSpace(strAnyParam(def.Nodes[i].Params, "cronExpr"))
+		nodeExpr := strings.TrimSpace(strAnyParam(def.Nodes[i].Config, "cronExpr"))
 		if strings.TrimSpace(def.CronExpr) == "" && nodeExpr != "" {
 			def.CronExpr = nodeExpr
 		} else if nodeExpr != "" && nodeExpr != strings.TrimSpace(def.CronExpr) {
-			// If top-level CronExpr matches previous stored value, prefer the newly edited node param;
-			// otherwise propagate top-level CronExpr down to the trigger node.
 			prevStoredExpr := ""
 			if existing, gerr := m.store.GetWorkflow(ctx, def.ID); gerr == nil {
 				prevStoredExpr = strings.TrimSpace(existing.CronExpr)
@@ -539,16 +396,10 @@ func (m *Manager) SaveWorkflow(ctx context.Context, def Definition) (Definition,
 			if strings.TrimSpace(def.CronExpr) == prevStoredExpr {
 				def.CronExpr = nodeExpr
 			} else {
-				if def.Nodes[i].Params == nil {
-					def.Nodes[i].Params = map[string]any{}
-				}
-				def.Nodes[i].Params["cronExpr"] = strings.TrimSpace(def.CronExpr)
+				def.Nodes[i].Config["cronExpr"] = strings.TrimSpace(def.CronExpr)
 			}
 		} else if strings.TrimSpace(def.CronExpr) != "" {
-			if def.Nodes[i].Params == nil {
-				def.Nodes[i].Params = map[string]any{}
-			}
-			def.Nodes[i].Params["cronExpr"] = strings.TrimSpace(def.CronExpr)
+			def.Nodes[i].Config["cronExpr"] = strings.TrimSpace(def.CronExpr)
 		}
 	}
 
@@ -597,7 +448,6 @@ func (m *Manager) DeleteWorkflow(ctx context.Context, id string) error {
 	}
 	m.unregisterCron(id)
 
-	// Cancel any active runs and drop paused states belonging to this workflow before deletion.
 	m.mu.Lock()
 	var cancels []context.CancelFunc
 	for runID, wfID := range m.activeRunWF {
@@ -605,7 +455,6 @@ func (m *Manager) DeleteWorkflow(ctx context.Context, id string) error {
 			if cancel, ok := m.activeRuns[runID]; ok {
 				cancels = append(cancels, cancel)
 			}
-			delete(m.pausedRuns, runID)
 			delete(m.runResumeMu, runID)
 		}
 	}
@@ -632,46 +481,41 @@ func (m *Manager) SetCronEnabled(ctx context.Context, id, cronExpr string, enabl
 	if def.IsOfficial {
 		return Definition{}, ErrOfficialImmutable
 	}
-	if strings.TrimSpace(cronExpr) != "" {
-		def.CronExpr = strings.TrimSpace(cronExpr)
+	cleanExpr := strings.TrimSpace(cronExpr)
+	if cleanExpr == "" {
+		cleanExpr = strings.TrimSpace(def.CronExpr)
 	}
-	if def.CronExpr != "" {
-		if _, err := ParseCron(def.CronExpr); err != nil {
+	if enabled || cleanExpr != "" {
+		if _, err := ParseCron(cleanExpr); err != nil {
 			return Definition{}, err
 		}
-	} else if enabled {
-		return Definition{}, fmt.Errorf("%w: cron expression cannot be empty", ErrInvalidCron)
 	}
-	def.CronEnabled = enabled
-	return m.SaveWorkflow(ctx, def)
+	if err := m.store.UpdateWorkflowCron(ctx, id, cleanExpr, enabled, ""); err != nil {
+		return Definition{}, err
+	}
+	updated, err := m.GetWorkflow(ctx, id)
+	if err != nil {
+		return Definition{}, err
+	}
+	m.registerOrRemoveCron(updated)
+	m.emit("workflow:event", map[string]any{"action": "cron_updated", "workflow": updated})
+	return updated, nil
 }
 
 func (m *Manager) ValidateWorkflow(def Definition) ValidationReport {
-	if strings.TrimSpace(def.CronExpr) != "" {
-		if _, err := ParseCron(def.CronExpr); err != nil {
-			rep := ValidateDAG(def, m.reg)
-			rep.Valid = false
-			rep.Issues = append(rep.Issues, ValidationIssue{Code: "INVALID_CRON", Message: err.Error()})
-			return rep
-		}
-	}
 	return ValidateDAG(def, m.reg)
 }
 
-// --- Agent.WorkflowPort implementation ---
+// --- Agent WorkflowPort Integration ---
 
 func (m *Manager) ValidateDraft(draft map[string]any) (bool, []string, error) {
-	var def Definition
 	b, err := json.Marshal(draft)
 	if err != nil {
 		return false, []string{err.Error()}, err
 	}
+	var def Definition
 	if err := json.Unmarshal(b, &def); err != nil {
 		return false, []string{err.Error()}, err
-	}
-	if len(def.Nodes) == 0 {
-		// Partial draft without nodes array yet
-		return true, nil, nil
 	}
 	rep := ValidateDAG(def, m.reg)
 	var msgs []string
@@ -681,9 +525,47 @@ func (m *Manager) ValidateDraft(draft map[string]any) (bool, []string, error) {
 	return rep.Valid, msgs, nil
 }
 
+func (m *Manager) ListWorkflowsSummary(ctx context.Context) ([]map[string]any, error) {
+	out := make([]map[string]any, 0)
+	for _, tpl := range OfficialTemplates() {
+		out = append(out, map[string]any{
+			"id":           tpl.ID,
+			"name":         tpl.NameZH,
+			"nameEn":       tpl.NameEN,
+			"description":  tpl.DescZH,
+			"isOfficial":   true,
+			"inputsSchema": tpl.Definition.InputsSchema,
+		})
+	}
+	if m.store != nil {
+		wfs, err := m.ListWorkflows(ctx)
+		if err != nil {
+			return out, err
+		}
+		for _, wf := range wfs {
+			out = append(out, map[string]any{
+				"id":            wf.ID,
+				"name":          wf.Name,
+				"description":   wf.Description,
+				"isOfficial":    false,
+				"cronEnabled":   wf.CronEnabled,
+				"cronExpr":      wf.CronExpr,
+				"targetHostIds": wf.TargetHostIDs,
+				"inputsSchema":  wf.InputsSchema,
+			})
+		}
+	}
+	return out, nil
+}
+
 func (m *Manager) RunApprovedWorkflow(ctx context.Context, workflowID string, hostIDs []string, mode, failPolicy string) (map[string]any, error) {
-	run, err := m.RunWorkflow(ctx, RunRequest{
+	return m.RunApprovedWorkflowWithInputs(ctx, workflowID, nil, hostIDs, mode, failPolicy)
+}
+
+func (m *Manager) RunApprovedWorkflowWithInputs(ctx context.Context, workflowID string, inputs map[string]any, hostIDs []string, mode, failPolicy string) (map[string]any, error) {
+	det, err := m.RunWorkflow(ctx, RunRequest{
 		WorkflowID:    workflowID,
+		Inputs:        inputs,
 		HostIDs:       hostIDs,
 		Mode:          mode,
 		FailPolicy:    failPolicy,
@@ -693,1478 +575,553 @@ func (m *Manager) RunApprovedWorkflow(ctx context.Context, workflowID string, ho
 		return nil, err
 	}
 	return map[string]any{
-		"runId":      run.ID,
-		"workflowId": run.WorkflowID,
-		"status":     run.Status,
-		"summary":    run.Summary,
+		"runId":        det.ID,
+		"workflowId":   det.WorkflowID,
+		"workflowName": det.WorkflowName,
+		"status":       det.Status,
+		"summary":      det.Summary,
+		"artifacts":    len(det.Artifacts),
+		"resumable":    det.Resumable,
 	}, nil
 }
 
-// --- Cron Management ---
+// --- Eino Execution: RunWorkflow, ResolveApproval, RerunFromNode, StartBatchRun ---
 
-func (m *Manager) syncCronFromStore(ctx context.Context) {
-	if m.store == nil {
-		return
-	}
-	rows, err := m.store.ListWorkflows(ctx)
-	if err != nil {
-		return
-	}
-	for _, r := range rows {
-		def := recordToDefinition(r)
-		m.registerOrRemoveCron(def)
-	}
+func (m *Manager) RunWorkflow(ctx context.Context, req RunRequest) (RunDetail, error) {
+	return m.executeGraphRun(ctx, req, "", 0, 0, nil, nil, nil)
 }
 
-func (m *Manager) registerOrRemoveCron(def Definition) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if !def.CronEnabled || strings.TrimSpace(def.CronExpr) == "" {
-		delete(m.cronJobs, def.ID)
-		return
+func (m *Manager) StartBatchRun(ctx context.Context, req BatchRunRequest) (BatchRunResult, error) {
+	if len(req.BatchInputs) == 0 {
+		return BatchRunResult{}, fmt.Errorf("%w: batchInputs cannot be empty", ErrDAGInvalid)
 	}
-	sched, err := ParseCron(def.CronExpr)
-	if err != nil {
-		delete(m.cronJobs, def.ID)
-		return
-	}
-	m.cronJobs[def.ID] = &cronEntry{
-		workflowID: def.ID,
-		sched:      sched,
-	}
-}
+	batchID := "wfb_" + uuid.NewString()[:12]
+	total := len(req.BatchInputs)
+	runs := make([]RunDetail, total)
+	errs := make([]error, total)
 
-func (m *Manager) unregisterCron(workflowID string) {
-	m.mu.Lock()
-	delete(m.cronJobs, workflowID)
-	m.mu.Unlock()
-}
-
-func (m *Manager) evaluateCronTick(nowUTC time.Time) {
-	minuteKey := nowUTC.Format("2006-01-02T15:04")
-	m.mu.Lock()
-	var due []string
-	for id, entry := range m.cronJobs {
-		if entry.lastMinute != minuteKey && entry.sched.Matches(nowUTC) {
-			entry.lastMinute = minuteKey
-			due = append(due, id)
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i, inp := range req.BatchInputs {
+		wg.Add(1)
+		go func(idx int, inputs map[string]any) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			r, err := m.executeGraphRun(ctx, RunRequest{
+				WorkflowID:    req.WorkflowID,
+				Inputs:        inputs,
+				TriggerSource: "batch",
+				Definition:    req.Definition,
+			}, batchID, idx, total, nil, nil, nil)
+			runs[idx] = r
+			errs[idx] = err
+		}(i, inp)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return BatchRunResult{BatchID: batchID, Runs: runs}, err
 		}
 	}
-	cronCtx := m.cronCtx
-	sem := m.cronSem
-	m.mu.Unlock()
-
-	if cronCtx == nil {
-		cronCtx = context.Background()
-	}
-	for _, id := range due {
-		if cronCtx.Err() != nil {
-			return
-		}
-		m.cronWg.Add(1)
-		go func(wfID string) {
-			defer m.cronWg.Done()
-			if sem != nil {
-				select {
-				case sem <- struct{}{}:
-					defer func() { <-sem }()
-				case <-cronCtx.Done():
-					return
-				}
-			}
-			_, _ = m.TriggerCronNow(cronCtx, wfID)
-		}(id)
-	}
+	return BatchRunResult{BatchID: batchID, Runs: runs}, nil
 }
 
-func (m *Manager) TriggerCronNow(ctx context.Context, workflowID string) (RunDetail, error) {
-	def, err := m.GetWorkflow(ctx, workflowID)
+func (m *Manager) RerunFromNode(ctx context.Context, req RerunFromNodeRequest) (RunDetail, error) {
+	prevRec, err := m.store.GetWorkflowRun(ctx, strings.TrimSpace(req.RunID))
 	if err != nil {
 		return RunDetail{}, err
 	}
-	nowStr := time.Now().UTC().Format(time.RFC3339)
-	_ = m.store.UpdateWorkflowCron(ctx, def.ID, def.CronExpr, def.CronEnabled, nowStr)
-	m.logEvent("cron", "info", "workflow.cron", fmt.Sprintf("Cron triggered workflow=%s (%s)", def.ID, def.Name), nil)
-	return m.RunWorkflow(ctx, RunRequest{
-		WorkflowID:    def.ID,
-		HostIDs:       def.TargetHostIDs,
-		Mode:          def.DefaultMode,
-		FailPolicy:    def.DefaultFailPolicy,
-		TriggerSource: "cron",
-	})
-}
-
-func (m *Manager) ensureUniqueName(ctx context.Context, selfID, base string) string {
-	rows, err := m.store.ListWorkflows(ctx)
-	if err != nil {
-		return base
-	}
-	used := make(map[string]bool)
-	for _, r := range rows {
-		if r.ID != selfID {
-			used[r.Name] = true
-		}
-	}
-	if !used[base] {
-		return base
-	}
-	for i := 2; i < 1000; i++ {
-		cand := fmt.Sprintf("%s (%d)", base, i)
-		if !used[cand] {
-			return cand
-		}
-	}
-	return fmt.Sprintf("%s (%s)", base, uuid.NewString()[:4])
-}
-
-func recordToDefinition(r store.WorkflowRecord) Definition {
 	var def Definition
-	_ = json.Unmarshal([]byte(r.DefinitionJSON), &def)
-	def.ID = r.ID
-	def.Name = r.Name
-	def.Description = r.Description
-	def.IsOfficial = r.IsOfficial
-	def.TemplateID = r.TemplateID
-	def.CronExpr = r.CronExpr
-	def.CronEnabled = r.CronEnabled
-	def.LastCronAt = r.LastCronAt
-	if r.DefaultMode != "" {
-		def.DefaultMode = r.DefaultMode
+	if err := json.Unmarshal([]byte(prevRec.DefinitionSnapshotJSON), &def); err != nil {
+		return RunDetail{}, fmt.Errorf("parse definition snapshot: %w", err)
 	}
-	if r.DefaultFailPolicy != "" {
-		def.DefaultFailPolicy = r.DefaultFailPolicy
+	def = NormalizeDefinition(def)
+
+	targetID := strings.TrimSpace(req.NodeID)
+	foundIdx := -1
+	for i := range def.Nodes {
+		if def.Nodes[i].ID == targetID {
+			foundIdx = i
+			break
+		}
 	}
-	def.CreatedAt = r.CreatedAt
-	def.UpdatedAt = r.UpdatedAt
-	return def
+	if foundIdx < 0 {
+		return RunDetail{}, fmt.Errorf("%w: node %q not found in run %s", ErrDAGInvalid, targetID, prevRec.ID)
+	}
+	if len(req.PatchedConfig) > 0 {
+		if def.Nodes[foundIdx].Config == nil {
+			def.Nodes[foundIdx].Config = map[string]any{}
+		}
+		for k, v := range req.PatchedConfig {
+			def.Nodes[foundIdx].Config[k] = v
+		}
+	}
+
+	skipNodes, preloadedSteps, preloadedNodeStates, prevInputs := collectCompletedUpstreamFromRun(ctx, m.store, prevRec, def, targetID)
+	var prevHostIDs []string
+	_ = json.Unmarshal([]byte(prevRec.HostIDsJSON), &prevHostIDs)
+
+	return m.executeGraphRun(ctx, RunRequest{
+		WorkflowID:    prevRec.WorkflowID,
+		Inputs:        prevInputs,
+		HostIDs:       prevHostIDs,
+		Mode:          prevRec.Mode,
+		FailPolicy:    prevRec.FailPolicy,
+		TriggerSource: "rerun",
+		Definition:    &def,
+	}, prevRec.BatchID, prevRec.BatchIndex, prevRec.BatchTotal, skipNodes, preloadedSteps, preloadedNodeStates)
 }
 
-func cloneDefinition(src Definition) Definition {
-	b, _ := json.Marshal(src)
-	var cp Definition
-	_ = json.Unmarshal(b, &cp)
-	return cp
+func (m *Manager) ResolveApproval(ctx context.Context, req ResolveApprovalRequest) (RunDetail, error) {
+	runID := strings.TrimSpace(req.RunID)
+	if runID == "" {
+		return RunDetail{}, fmt.Errorf("%w: runId cannot be empty", ErrApprovalNotFound)
+	}
+	unlock := m.lockRunResume(runID)
+	defer unlock()
+
+	runRec, err := m.store.GetWorkflowRun(ctx, runID)
+	if err != nil {
+		return RunDetail{}, err
+	}
+	if runRec.Status != "waiting_hitl" && runRec.Status != "waiting_gate" && runRec.Status != "canary_pending" {
+		return m.GetRunDetail(ctx, runID)
+	}
+	var pendingApp WorkflowApprovalRequest
+	_ = json.Unmarshal([]byte(runRec.PendingApprovalJSON), &pendingApp)
+	if strings.TrimSpace(req.ApprovalID) != "" && pendingApp.ApprovalID != "" && pendingApp.ApprovalID != strings.TrimSpace(req.ApprovalID) {
+		return RunDetail{}, fmt.Errorf("%w: approvalId mismatch", ErrApprovalNotFound)
+	}
+	interruptID := strings.TrimSpace(pendingApp.InterruptID)
+	if interruptID == "" {
+		return RunDetail{}, fmt.Errorf("%w: checkpoint interrupt id missing for run %s", ErrCheckpointMissing, runID)
+	}
+
+	var def Definition
+	if err := json.Unmarshal([]byte(runRec.DefinitionSnapshotJSON), &def); err != nil {
+		return RunDetail{}, fmt.Errorf("parse workflow snapshot: %w", err)
+	}
+	def = NormalizeDefinition(def)
+
+	cpStore := &sqliteCheckPointStore{
+		store:      m.store,
+		vault:      m.vault,
+		runID:      runID,
+		workflowID: runRec.WorkflowID,
+	}
+	runnable, err := m.compileEinoGraph(ctx, def, "", cpStore, 64)
+	if err != nil {
+		return RunDetail{}, err
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	m.registerActiveRun(runID, runRec.WorkflowID, cancel)
+	defer m.unregisterActiveRun(runID, cancel)
+
+	dec := einoResumeDecision{
+		Approve:         req.Approve,
+		TweakParamsJSON: marshalJSONDefault(req.TweakParams, "{}"),
+		EditedCommand:   req.EditedCommand,
+	}
+	resumeCtx := compose.ResumeWithData(runCtx, interruptID, dec)
+	cbHandler := m.buildEinoCallbackHandler(runID, runRec.WorkflowID)
+
+	outSt, invokeErr := runnable.Invoke(
+		resumeCtx,
+		WorkflowState{},
+		compose.WithCheckPointID(runID),
+		compose.WithCallbacks(cbHandler),
+	)
+	return m.finalizeEinoInvocation(ctx, runRec, def, cpStore, outSt, invokeErr)
 }
 
-// --- Execution Engine ---
-
-func (m *Manager) RunWorkflow(ctx context.Context, req RunRequest) (RunDetail, error) {
+func (m *Manager) executeGraphRun(
+	ctx context.Context,
+	req RunRequest,
+	batchID string,
+	batchIdx, batchTotal int,
+	skipNodes map[string]bool,
+	preloadedSteps map[string]map[string]any,
+	preloadedNodeStates map[string]NodeRunState,
+) (RunDetail, error) {
 	var def Definition
 	var err error
-	if req.Definition != nil && len(req.Definition.Nodes) > 0 {
-		def = *req.Definition
+	if req.Definition != nil {
+		def = NormalizeDefinition(*req.Definition)
 		if def.ID == "" {
-			def.ID = req.WorkflowID
+			def.ID = strings.TrimSpace(req.WorkflowID)
 		}
 	} else {
-		def, err = m.GetWorkflow(ctx, req.WorkflowID)
+		def, err = m.GetWorkflow(ctx, strings.TrimSpace(req.WorkflowID))
 		if err != nil {
 			return RunDetail{}, err
 		}
+		def = NormalizeDefinition(def)
 	}
 
-	rep := ValidateDAG(def, m.reg)
-	if !rep.Valid {
-		return RunDetail{}, fmt.Errorf("%w: %s", ErrDAGInvalid, rep.Issues[0].Message)
+	report := ValidateDAG(def, m.reg)
+	if !report.Valid {
+		return RunDetail{}, fmt.Errorf("%w: %s", ErrDAGInvalid, report.Issues[0].Message)
 	}
 
+	// Merge inputsSchema defaults + req.Inputs + req.TriggerPayload + req.HostIDs
+	inputs := make(map[string]any)
+	for _, f := range def.InputsSchema {
+		if f.DefaultValue != nil {
+			inputs[f.Key] = f.DefaultValue
+		}
+	}
+	for k, v := range req.TriggerPayload {
+		inputs[k] = v
+	}
+	for k, v := range req.Inputs {
+		inputs[k] = v
+	}
 	hostIDs := append([]string(nil), req.HostIDs...)
+	if len(hostIDs) == 0 {
+		hostIDs = extractHostIDsFromInputs(inputs)
+	}
 	if len(hostIDs) == 0 {
 		hostIDs = append([]string(nil), def.TargetHostIDs...)
 	}
-	if len(hostIDs) == 0 {
-		// Check enabled trigger.manual params
-		for _, n := range def.Nodes {
-			if n.Policy.Disabled {
+	if m.store != nil && len(req.HostIDs) > 0 {
+		for _, hid := range req.HostIDs {
+			clean := strings.TrimSpace(hid)
+			if clean == "" {
 				continue
 			}
-			if n.BlockType == "trigger.manual" {
-				switch raw := n.Params["hostIds"].(type) {
-				case []string:
-					for _, s := range raw {
-						if trimmed := strings.TrimSpace(s); trimmed != "" {
-							hostIDs = append(hostIDs, trimmed)
-						}
-					}
-				case []any:
-					for _, it := range raw {
-						if s := strings.TrimSpace(fmt.Sprintf("%v", it)); s != "" {
-							hostIDs = append(hostIDs, s)
-						}
-					}
-				case string:
-					for _, s := range strings.Split(raw, ",") {
-						if trimmed := strings.TrimSpace(s); trimmed != "" {
-							hostIDs = append(hostIDs, trimmed)
-						}
-					}
-				}
+			if _, herr := m.store.GetHost(ctx, clean); herr != nil {
+				return RunDetail{}, fmt.Errorf("%w: %s", ErrMissingHost, clean)
 			}
 		}
 	}
-	var enabledFilterNodes []Node
-	for _, n := range def.Nodes {
-		if n.Policy.Disabled {
-			continue
-		}
-		if n.BlockType == "target.host_filter" {
-			enabledFilterNodes = append(enabledFilterNodes, n)
-		}
+	if _, hasHostIds := inputs["hostIds"]; !hasHostIds && len(hostIDs) > 0 {
+		inputs["hostIds"] = hostIDs
 	}
-	if len(hostIDs) == 0 && len(enabledFilterNodes) > 0 && m.store != nil {
-		allHosts, lerr := m.store.ListHosts(ctx)
-		if lerr == nil {
-			seen := make(map[string]bool)
-			for _, fn := range enabledFilterNodes {
-				for _, h := range allHosts {
-					if !blocks.MatchesHostFilter(h, fn.Params) {
-						continue
-					}
-					if !seen[h.ID] {
-						seen[h.ID] = true
-						hostIDs = append(hostIDs, h.ID)
-					}
-				}
-			}
-		}
-	}
-	if len(hostIDs) == 0 {
-		return RunDetail{}, fmt.Errorf("%w: no target hosts specified", ErrMissingHost)
-	}
-
-	hosts := make(map[string]store.HostRecord, len(hostIDs))
-	for _, hid := range hostIDs {
-		h, herr := m.store.GetHost(ctx, hid)
-		if herr != nil {
-			return RunDetail{}, fmt.Errorf("%w: %s", ErrMissingHost, hid)
-		}
-		hosts[hid] = h
+	if _, hasTarget := inputs["targetHostId"]; !hasTarget && len(hostIDs) > 0 {
+		inputs["targetHostId"] = hostIDs[0]
 	}
 
 	mode := strings.TrimSpace(req.Mode)
 	if mode == "" {
-		mode = strings.TrimSpace(def.DefaultMode)
-	}
-	// Check if an enabled target.multihost_strategy node specifies mode/failPolicy
-	for _, n := range def.Nodes {
-		if n.Policy.Disabled {
-			continue
-		}
-		if n.BlockType == "target.multihost_strategy" {
-			if req.Mode == "" {
-				if sm, ok := n.Params["mode"].(string); ok && strings.TrimSpace(sm) != "" {
-					mode = strings.TrimSpace(sm)
-				}
-			}
-			if req.FailPolicy == "" {
-				if sf, ok := n.Params["failPolicy"].(string); ok && strings.TrimSpace(sf) != "" {
-					req.FailPolicy = strings.TrimSpace(sf)
-				}
-			}
-		}
-	}
-	if mode == "" {
-		mode = "canary"
+		mode = def.DefaultMode
 	}
 	failPolicy := strings.TrimSpace(req.FailPolicy)
 	if failPolicy == "" {
-		failPolicy = strings.TrimSpace(def.DefaultFailPolicy)
+		failPolicy = def.DefaultFailPolicy
 	}
-	if failPolicy == "" {
-		failPolicy = "stop_on_error"
-	}
-
-	trigSource := strings.TrimSpace(req.TriggerSource)
-	if trigSource == "" {
-		trigSource = "manual"
+	triggerSrc := strings.TrimSpace(req.TriggerSource)
+	if triggerSrc == "" {
+		triggerSrc = "manual"
 	}
 
 	runID := "wfr_" + uuid.NewString()[:12]
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	hostStates := make(map[string]HostRunState, len(hostIDs))
-	for i, hid := range hostIDs {
-		stage := "single"
-		if mode == "canary" && len(hostIDs) > 1 {
-			if i == 0 {
-				stage = "canary"
-			} else {
-				stage = "rollout"
-			}
-		}
-		hostStates[hid] = HostRunState{
-			HostID:    hid,
-			HostName:  hosts[hid].Name,
-			Stage:     stage,
-			Status:    "pending",
-			ZeroWrite: hosts[hid].ZeroWrite,
+	defBytes, _ := json.Marshal(def)
+
+	runRec := store.WorkflowRunRecord{
+		ID:                     runID,
+		WorkflowID:             def.ID,
+		WorkflowName:           def.Name,
+		TriggerSource:          triggerSrc,
+		Mode:                   mode,
+		FailPolicy:             failPolicy,
+		Status:                 "running",
+		HostIDsJSON:            marshalJSONDefault(hostIDs, "[]"),
+		DefinitionSnapshotJSON: string(defBytes),
+		HostStatesJSON:         "{}",
+		NodeStatesJSON:         marshalJSONDefault(preloadedNodeStates, "{}"),
+		InputsJSON:             marshalJSONDefault(m.scrubAny(inputs), "{}"),
+		PendingApprovalJSON:    "{}",
+		CheckpointID:           runID,
+		BatchID:                batchID,
+		BatchIndex:             batchIdx,
+		BatchTotal:             batchTotal,
+		ZeroTokens:             true,
+		StartedAt:              now,
+		CreatedAt:              now,
+	}
+	if m.store != nil {
+		if _, err := m.store.CreateWorkflowRun(ctx, m.vault, runRec); err != nil {
+			return RunDetail{}, err
 		}
 	}
 
-	canaryHost := ""
-	if mode == "canary" && len(hostIDs) > 0 {
-		canaryHost = hostIDs[0]
+	initState := newInitialWorkflowState(
+		runID, def.ID, def.Name, triggerSrc, failPolicy,
+		inputs, hostIDs, skipNodes, preloadedSteps, preloadedNodeStates,
+		batchID, batchIdx, batchTotal,
+	)
+	scrubWorkflowState(m.vault, &initState)
+
+	cpStore := &sqliteCheckPointStore{
+		store:      m.store,
+		vault:      m.vault,
+		runID:      runID,
+		workflowID: def.ID,
+		latestState: initState,
 	}
 
-	detail := RunDetail{
-		ID:                 runID,
-		WorkflowID:         def.ID,
-		WorkflowName:       def.Name,
-		TriggerSource:      trigSource,
-		Mode:               mode,
-		FailPolicy:         failPolicy,
-		Status:             "running",
-		HostIDs:            hostIDs,
-		CanaryHostID:       canaryHost,
-		DefinitionSnapshot: def,
-		HostStates:         hostStates,
-		Steps:              []StepLogDTO{},
-		StartedAt:          now,
-	}
-	normalizeRunDetail(&detail)
-
-	m.persistRun(ctx, &detail)
-	m.emit("workflow:run_updated", detail)
-	m.logEvent("workflow", "info", "workflow.run", fmt.Sprintf("Started workflow=%s run=%s mode=%s hosts=%d", def.ID, runID, mode, len(hostIDs)), nil)
-
-	runCtx, cancel := context.WithCancel(ctx)
-	m.mu.Lock()
-	m.activeRuns[runID] = cancel
-	m.activeRunWF[runID] = def.ID
-	m.mu.Unlock()
-	defer func() {
-		cancel()
-		m.mu.Lock()
-		delete(m.activeRuns, runID)
-		if _, stillPaused := m.pausedRuns[runID]; !stillPaused {
-			delete(m.activeRunWF, runID)
-			if rl := m.runResumeMu[runID]; rl != nil && rl.refs <= 0 {
-				delete(m.runResumeMu, runID)
-			}
-		}
-		m.mu.Unlock()
-	}()
-
-	runMeta := makeHostRunSyncMeta(detail)
-	dagCtx := makeDAGRunContext(detail)
-
-	var stateMu sync.Mutex
-	runHost := func(hctx context.Context, hid string) HostRunState {
-		h := hosts[hid]
-		stateMu.Lock()
-		hs := detail.HostStates[hid]
-		stage := hs.Stage
-		hs.Status = "running"
-		hs.StartedAt = time.Now().UTC().Format(time.RFC3339Nano)
-		detail.HostStates[hid] = hs
-		stateMu.Unlock()
-		m.emit("workflow:event", map[string]any{"type": "host_started", "runId": runID, "hostId": hid})
-
-		resState, pausedNode, pausedVars, pausedUpstream, pausedPending, pausedExecuted := m.executeHostDAG(hctx, dagCtx, h, stage, req.TriggerPayload, "")
-		stateMu.Lock()
-		detail.HostStates[hid] = resState
-		if resState.Status == "waiting_hitl" || resState.Status == "waiting_gate" {
-			detail.Status = resState.Status
-			if detail.PendingHITLID == "" {
-				detail.PendingHITLID = resState.PendingHITLID
-			}
-			if detail.PendingNodeID == "" {
-				detail.PendingNodeID = resState.PendingNodeID
-			}
-		}
-		stateMu.Unlock()
-
-		if resState.Status == "waiting_hitl" || resState.Status == "waiting_gate" {
-			m.savePausedHost(runID, hid, pausedNode, resState.PendingHITLID, stage, pausedVars, pausedUpstream, pausedPending, pausedExecuted, nil, false)
-		} else {
-			m.syncHostWorkflowRunRecord(ctx, runMeta, resState)
-		}
-		return resState
-	}
-
-	switch mode {
-	case "parallel":
-		pctx, pcancel := context.WithCancel(runCtx)
-		defer pcancel()
-		var wg sync.WaitGroup
-		for _, hid := range hostIDs {
-			wg.Add(1)
-			go func(id string) {
-				defer wg.Done()
-				st := runHost(pctx, id)
-				if isHostFailure(st.Status) && failPolicy == "stop_on_error" {
-					pcancel()
-				}
-			}(hid)
-		}
-		wg.Wait()
-
-	case "serial":
-		halted := false
-		for _, hid := range hostIDs {
-			if halted {
-				stateMu.Lock()
-				hs := detail.HostStates[hid]
-				hs.Status = "skipped"
-				detail.HostStates[hid] = hs
-				stateMu.Unlock()
-				continue
-			}
-			st := runHost(runCtx, hid)
-			if st.Status == "waiting_hitl" || st.Status == "waiting_gate" {
-				idx := indexOfString(hostIDs, hid)
-				if idx+1 < len(hostIDs) {
-					m.setPausedHostQueue(runID, hostIDs[idx+1:])
-				}
-				m.persistRun(ctx, &detail)
-				return m.emitAndGetRunDetail(ctx, runID, detail)
-			}
-			if isHostFailure(st.Status) && failPolicy == "stop_on_error" {
-				halted = true
-			}
-		}
-
-	default: // "canary"
-		if len(hostIDs) > 0 {
-			st0 := runHost(runCtx, hostIDs[0])
-			if st0.Status == "waiting_hitl" || st0.Status == "waiting_gate" {
-				if len(hostIDs) > 1 {
-					m.setPausedHostQueue(runID, hostIDs[1:])
-				}
-				m.persistRun(ctx, &detail)
-				return m.emitAndGetRunDetail(ctx, runID, detail)
-			}
-			if isHostFailure(st0.Status) && failPolicy == "stop_on_error" {
-				for _, rem := range hostIDs[1:] {
-					hs := detail.HostStates[rem]
-					hs.Status = "skipped"
-					hs.Summary = "Skipped after Stage 1 Canary failure"
-					detail.HostStates[rem] = hs
-				}
-			} else {
-				for _, rem := range hostIDs[1:] {
-					st := runHost(runCtx, rem)
-					if st.Status == "waiting_hitl" || st.Status == "waiting_gate" {
-						idx := indexOfString(hostIDs, rem)
-						if idx+1 < len(hostIDs) {
-							m.setPausedHostQueue(runID, hostIDs[idx+1:])
-						}
-						m.persistRun(ctx, &detail)
-						return m.emitAndGetRunDetail(ctx, runID, detail)
-					}
-					if isHostFailure(st.Status) && failPolicy == "stop_on_error" {
-						idx := indexOfString(hostIDs, rem)
-						for _, skipID := range hostIDs[idx+1:] {
-							hs := detail.HostStates[skipID]
-							hs.Status = "skipped"
-							detail.HostStates[skipID] = hs
-						}
-						break
-					}
-				}
-			}
-		}
-	}
-
-	finalizeRunStatus(&detail)
-	m.persistRun(ctx, &detail)
-	outDetail, outErr := m.emitAndGetRunDetail(ctx, runID, detail)
-	m.emit("vps:updated", map[string]any{"workflowRunId": detail.ID})
-	return outDetail, outErr
-}
-
-func (m *Manager) RetryRunHost(ctx context.Context, runID, hostID string) (RunDetail, error) {
-	unlock := m.lockRunResume(runID)
-	defer unlock()
-
-	detail, err := m.GetRunDetail(ctx, runID)
+	runnable, err := m.compileEinoGraph(ctx, def, "", cpStore, 64)
 	if err != nil {
+		runRec.Status = "failed"
+		runRec.Summary = m.scrubStr(err.Error())
+		runRec.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		if m.store != nil {
+			_, _ = m.store.UpdateWorkflowRun(ctx, m.vault, runRec)
+		}
 		return RunDetail{}, err
 	}
-	inRun := false
-	for _, hid := range detail.HostIDs {
-		if hid == hostID {
-			inRun = true
-			break
-		}
-	}
-	if !inRun {
-		return RunDetail{}, fmt.Errorf("%w: host %s is not part of run %s", ErrMissingHost, hostID, runID)
-	}
-	runMeta := makeHostRunSyncMeta(detail)
-	dagCtx := makeDAGRunContext(detail)
-	h, err := m.store.GetHost(ctx, hostID)
-	if err != nil {
-		return RunDetail{}, fmt.Errorf("%w: %s", ErrMissingHost, hostID)
-	}
 
-	retryCtx, retryCancel := context.WithCancel(ctx)
-	m.mu.Lock()
-	m.activeRuns[runID] = retryCancel
-	m.activeRunWF[runID] = detail.WorkflowID
-	m.mu.Unlock()
-	defer func() {
-		retryCancel()
-		m.mu.Lock()
-		delete(m.activeRuns, runID)
-		delete(m.activeRunWF, runID)
-		m.mu.Unlock()
-	}()
+	runCtx, cancel := context.WithCancel(ctx)
+	m.registerActiveRun(runID, def.ID, cancel)
+	defer m.unregisterActiveRun(runID, cancel)
 
-	hs := detail.HostStates[hostID]
-	stage := hs.Stage
-	hs.Status = "running"
-	hs.Error = ""
-	hs.StartedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	detail.HostStates[hostID] = hs
+	cbHandler := m.buildEinoCallbackHandler(runID, def.ID)
+	m.emit("workflow:run", runRecordToDetail(runRec, []StepLogDTO{}, []WorkflowArtifact{}))
 
-	resState, pausedNode, pausedVars, pausedUpstream, pausedPending, pausedExecuted := m.executeHostDAG(retryCtx, dagCtx, h, stage, nil, "")
-	resState.Stage = stage
-	detail.HostStates[hostID] = resState
-	if resState.Status == "waiting_hitl" || resState.Status == "waiting_gate" {
-		m.savePausedHost(runID, hostID, pausedNode, resState.PendingHITLID, stage, pausedVars, pausedUpstream, pausedPending, pausedExecuted, nil, false)
-		m.refreshPendingFromPaused(runID, &detail)
-		m.persistRun(ctx, &detail)
-		return m.emitAndGetRunDetail(ctx, runID, detail)
-	}
-	m.syncHostWorkflowRunRecord(ctx, runMeta, resState)
-	m.refreshPendingFromPaused(runID, &detail)
-	finalizeRunStatus(&detail)
-	m.persistRun(ctx, &detail)
-	return m.emitAndGetRunDetail(ctx, runID, detail)
+	outSt, invokeErr := runnable.Invoke(
+		runCtx,
+		initState,
+		compose.WithCheckPointID(runID),
+		compose.WithCallbacks(cbHandler),
+	)
+	return m.finalizeEinoInvocation(ctx, runRec, def, cpStore, outSt, invokeErr)
 }
 
-func (m *Manager) ResolveManualGate(ctx context.Context, runID, nodeID, optionID string) (RunDetail, error) {
-	return m.resumePausedHost(ctx, runID, nodeID, "", true, optionID, "", "")
-}
+func (m *Manager) finalizeEinoInvocation(
+	ctx context.Context,
+	runRec store.WorkflowRunRecord,
+	def Definition,
+	cpStore *sqliteCheckPointStore,
+	outSt WorkflowState,
+	invokeErr error,
+) (RunDetail, error) {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
 
-func (m *Manager) ResumeFromHITL(ctx context.Context, runID, nodeID string, approved bool, editedCommand, reason string) (RunDetail, error) {
-	return m.resumePausedHost(ctx, runID, nodeID, "", approved, "pass", editedCommand, reason)
-}
-
-func (m *Manager) ResumeFromHITLByApproval(ctx context.Context, runID, nodeID, approvalID string, approved bool, editedCommand, reason string) (RunDetail, error) {
-	return m.resumePausedHost(ctx, runID, nodeID, approvalID, approved, "pass", editedCommand, reason)
-}
-
-func (m *Manager) refreshPendingFromPaused(runID string, detail *RunDetail) {
-	m.mu.Lock()
-	pr := m.pausedRuns[runID]
-	var nextPH *pausedHostCtx
-	if pr != nil {
-		for _, hid := range pr.pauseOrder {
-			if ph, ok := pr.pausedHosts[hid]; ok && ph != nil {
-				nextPH = ph
+	// 1. Check if CloudWeGo Eino interrupted for HITL / canary / local.exec approval!
+	if info, isInt := compose.ExtractInterruptInfo(invokeErr); isInt && info != nil {
+		var appReq WorkflowApprovalRequest
+		interruptID := ""
+		for _, ic := range info.InterruptContexts {
+			if ic == nil {
+				continue
+			}
+			interruptID = ic.ID
+			switch tv := ic.Info.(type) {
+			case WorkflowApprovalRequest:
+				appReq = tv
+			case *WorkflowApprovalRequest:
+				if tv != nil {
+					appReq = *tv
+				}
+			}
+			if appReq.ApprovalID != "" {
 				break
 			}
 		}
-	}
-	m.mu.Unlock()
+		if appReq.ApprovalID == "" {
+			appReq.ApprovalID = "wfa_app_" + uuid.NewString()[:12]
+		}
+		appReq.InterruptID = interruptID
+		appReq.RunID = runRec.ID
+		appReq.WorkflowID = runRec.WorkflowID
+		appReq.Status = "pending"
 
-	if nextPH != nil {
-		detail.PendingHITLID = nextPH.pendingHITLID
-		detail.PendingNodeID = nextPH.nodeID
-		if hs, ok := detail.HostStates[nextPH.hostID]; ok && (hs.Status == "waiting_hitl" || hs.Status == "waiting_gate") {
-			detail.Status = hs.Status
-			if detail.PendingHITLID == "" {
-				detail.PendingHITLID = hs.PendingHITLID
-			}
-			if detail.PendingNodeID == "" {
-				detail.PendingNodeID = hs.PendingNodeID
-			}
-		}
-		return
-	}
+		cpStore.mu.Lock()
+		snap := cpStore.latestState
+		cpStore.mu.Unlock()
+		scrubWorkflowState(m.vault, &snap)
 
-	for _, hid := range detail.HostIDs {
-		hs := detail.HostStates[hid]
-		if hs.Status == "waiting_hitl" || hs.Status == "waiting_gate" {
-			detail.Status = hs.Status
-			detail.PendingHITLID = hs.PendingHITLID
-			detail.PendingNodeID = hs.PendingNodeID
-			return
+		runRec.Status = "waiting_hitl"
+		runRec.PendingHITLID = appReq.ApprovalID
+		runRec.PendingNodeID = appReq.NodeID
+		runRec.PendingApprovalJSON = marshalJSONDefault(m.scrubAny(appReq), "{}")
+		runRec.NodeStatesJSON = snap.NodeStatesJSON
+		runRec.HostStatesJSON = snap.HostStatesJSON
+		runRec.InputsJSON = snap.InputsJSON
+		runRec.Summary = m.scrubStr(appReq.Summary)
+		runRec.ZeroTokens = snap.ZeroTokens
+		runRec.FinishedAt = ""
+		if m.store != nil {
+			_, _ = m.store.UpdateWorkflowRun(ctx, m.vault, runRec)
 		}
-	}
-	detail.PendingHITLID = ""
-	detail.PendingNodeID = ""
-}
 
-func (m *Manager) resumePausedHost(
-	ctx context.Context,
-	runID, nodeID, approvalID string,
-	approved bool,
-	manualOption, editedCommand, reason string,
-) (RunDetail, error) {
-	unlock := m.lockRunResume(runID)
-	defer unlock()
-
-	detail, err := m.GetRunDetail(ctx, runID)
-	if err != nil {
-		return RunDetail{}, err
-	}
-	runMeta := makeHostRunSyncMeta(detail)
-	dagCtx := makeDAGRunContext(detail)
-
-	var hostID string
-	var ph *pausedHostCtx
-	var hostQueue []string
-
-	m.mu.Lock()
-	pr := m.pausedRuns[runID]
-	if pr != nil {
-		hostQueue = append([]string(nil), pr.hostQueue...)
-		pr.hostQueue = nil
-		if approvalID != "" {
-			for _, hid := range pr.pauseOrder {
-				if cand := pr.pausedHosts[hid]; cand != nil && cand.pendingHITLID == approvalID {
-					hostID = hid
-					ph = cand
-					break
-				}
-			}
-		}
-		if hostID == "" && nodeID != "" {
-			for _, hid := range pr.pauseOrder {
-				if cand := pr.pausedHosts[hid]; cand != nil && cand.nodeID == nodeID {
-					hostID = hid
-					ph = cand
-					break
-				}
-			}
-		}
-		if hostID == "" {
-			for _, hid := range pr.pauseOrder {
-				if cand := pr.pausedHosts[hid]; cand != nil {
-					hostID = hid
-					ph = cand
-					break
-				}
-			}
-		}
-		if hostID != "" {
-			delete(pr.pausedHosts, hostID)
-			filtered := pr.pauseOrder[:0]
-			for _, id := range pr.pauseOrder {
-				if id != hostID {
-					filtered = append(filtered, id)
-				}
-			}
-			pr.pauseOrder = filtered
-			if len(pr.pausedHosts) == 0 {
-				delete(m.pausedRuns, runID)
-			}
-		}
-	}
-	m.mu.Unlock()
-
-	if hostID == "" {
-		if approvalID != "" {
-			for _, hid := range detail.HostIDs {
-				hs := detail.HostStates[hid]
-				if (hs.Status == "waiting_hitl" || hs.Status == "waiting_gate") && hs.PendingHITLID == approvalID {
-					hostID = hid
-					break
-				}
-			}
-		}
-		if hostID == "" && nodeID != "" {
-			for _, hid := range detail.HostIDs {
-				hs := detail.HostStates[hid]
-				if (hs.Status == "waiting_hitl" || hs.Status == "waiting_gate") && hs.PendingNodeID == nodeID {
-					hostID = hid
-					break
-				}
-			}
-		}
-		if hostID == "" {
-			for hid, hs := range detail.HostStates {
-				if hs.Status == "waiting_hitl" || hs.Status == "waiting_gate" {
-					hostID = hid
-					break
-				}
-			}
-		}
-	}
-	if hostID == "" {
+		detail, _ := m.GetRunDetail(ctx, runRec.ID)
+		m.emit("workflow:approval", appReq)
+		m.emit("workflow:run", detail)
+		m.emit("workflow:run_updated", detail)
 		return detail, nil
 	}
-	if nodeID == "" {
-		if ph != nil && ph.nodeID != "" {
-			nodeID = ph.nodeID
+
+	// 2. Terminal completion (passed / failed / aborted)
+	scrubWorkflowState(m.vault, &outSt)
+	status := "passed"
+	summary := "Workflow completed"
+	if invokeErr != nil {
+		if errors.Is(invokeErr, context.Canceled) {
+			status = "aborted"
+			summary = "Workflow aborted"
 		} else {
-			nodeID = detail.HostStates[hostID].PendingNodeID
+			status = "failed"
+			summary = m.scrubStr(invokeErr.Error())
 		}
-	}
-
-	if !approved {
-		hs := detail.HostStates[hostID]
-		hs.Status = "aborted"
-		hs.Error = "Human rejected HITL / manual gate: " + reason
-		hs.PendingHITLID = ""
-		hs.PendingNodeID = ""
-		hs.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
-		detail.HostStates[hostID] = hs
-		m.syncHostWorkflowRunRecord(ctx, runMeta, hs)
-
-		m.refreshPendingFromPaused(runID, &detail)
-		if detail.PendingHITLID != "" || detail.PendingNodeID != "" {
-			if len(hostQueue) > 0 {
-				m.setPausedHostQueue(runID, hostQueue)
+	} else if outSt.LastStatus == "error" || outSt.LastStatus == "fail" || strings.TrimSpace(outSt.ErrorText) != "" {
+		status = "failed"
+		if outSt.ErrorText != "" {
+			summary = outSt.ErrorText
+		} else {
+			summary = "Workflow failed at node " + outSt.LastNodeID
+		}
+	} else {
+		ns := decodeNodeStatesJSON(outSt.NodeStatesJSON)
+		passedCount := 0
+		failedCount := 0
+		for _, s := range ns {
+			if s.Status == "passed" {
+				passedCount++
+			} else if s.Status == "failed" {
+				failedCount++
 			}
-			m.persistRun(ctx, &detail)
-			return m.emitAndGetRunDetail(ctx, runID, detail)
 		}
-
-		for _, rem := range hostQueue {
-			rhs := detail.HostStates[rem]
-			rhs.Status = "skipped"
-			detail.HostStates[rem] = rhs
+		if failedCount > 0 && passedCount == 0 {
+			status = "failed"
 		}
-		detail.Status = "aborted"
-		detail.Summary = "Aborted by operator rejection"
-		detail.FinishedAt = hs.FinishedAt
-		detail.PendingHITLID = ""
-		detail.PendingNodeID = ""
-		m.persistRun(ctx, &detail)
-		return m.emitAndGetRunDetail(ctx, runID, detail)
+		summary = fmt.Sprintf("Completed %d node(s) (%d failed)", passedCount, failedCount)
 	}
 
-	h, err := m.store.GetHost(ctx, hostID)
+	// Persist final state_json into workflow_checkpoints (status="completed") so RerunFromNode can ALWAYS reuse upstream outputs!
+	if m.store != nil {
+		_, _ = m.store.UpsertWorkflowCheckpoint(ctx, m.vault, store.WorkflowCheckpointRecord{
+			CheckpointID: runRec.ID,
+			RunID:        runRec.ID,
+			WorkflowID:   runRec.WorkflowID,
+			NodeID:       outSt.LastNodeID,
+			StateJSON:    marshalJSONDefault(outSt, "{}"),
+			Data:         []byte{},
+			Status:       "completed",
+		})
+	}
+
+	runRec.Status = status
+	runRec.PendingHITLID = ""
+	runRec.PendingNodeID = ""
+	runRec.PendingApprovalJSON = "{}"
+	if strings.TrimSpace(outSt.NodeStatesJSON) != "" && outSt.NodeStatesJSON != "{}" {
+		runRec.NodeStatesJSON = outSt.NodeStatesJSON
+	}
+	if strings.TrimSpace(outSt.HostStatesJSON) != "" && outSt.HostStatesJSON != "{}" {
+		runRec.HostStatesJSON = outSt.HostStatesJSON
+	}
+	if strings.TrimSpace(outSt.InputsJSON) != "" && outSt.InputsJSON != "{}" {
+		runRec.InputsJSON = outSt.InputsJSON
+	}
+	runRec.Summary = m.scrubStr(summary)
+	runRec.ZeroTokens = outSt.ZeroTokens
+	runRec.FinishedAt = now
+	if m.store != nil {
+		_, _ = m.store.UpdateWorkflowRun(ctx, m.vault, runRec)
+	}
+
+	detail, err := m.GetRunDetail(ctx, runRec.ID)
+	if err != nil {
+		detail = runRecordToDetail(runRec, []StepLogDTO{}, []WorkflowArtifact{})
+	}
+	m.emit("workflow:run", detail)
+	m.emit("workflow:run_updated", detail)
+	return detail, nil
+}
+
+// --- Backward-Compatible Helpers ---
+
+func (m *Manager) RetryRunHost(ctx context.Context, runID, hostID string) (RunDetail, error) {
+	prevRec, err := m.store.GetWorkflowRun(ctx, strings.TrimSpace(runID))
 	if err != nil {
 		return RunDetail{}, err
 	}
-	stage := detail.HostStates[hostID].Stage
-	if stage == "" && ph != nil {
-		stage = ph.stage
-	}
-	resState, pausedNode, pausedVars, pausedUpstream, pausedPending, pausedExecuted := m.executeHostDAGResume(ctx, dagCtx, h, stage, nodeID, manualOption, editedCommand, ph)
-	detail.HostStates[hostID] = resState
-
-	if resState.Status == "waiting_hitl" || resState.Status == "waiting_gate" {
-		m.savePausedHost(runID, hostID, pausedNode, resState.PendingHITLID, stage, pausedVars, pausedUpstream, pausedPending, pausedExecuted, hostQueue, len(hostQueue) > 0)
-		m.refreshPendingFromPaused(runID, &detail)
-		m.persistRun(ctx, &detail)
-		return m.emitAndGetRunDetail(ctx, runID, detail)
-	}
-
-	m.syncHostWorkflowRunRecord(ctx, runMeta, resState)
-
-	if len(hostQueue) > 0 {
-		if !isHostFailure(resState.Status) || detail.FailPolicy == "continue_on_error" {
-			for i, rem := range hostQueue {
-				rh, herr := m.store.GetHost(ctx, rem)
-				if herr != nil {
-					continue
-				}
-				remStage := detail.HostStates[rem].Stage
-				rst, rPausedNode, rPausedVars, rPausedUpstream, rPausedPending, rPausedExecuted := m.executeHostDAG(ctx, dagCtx, rh, remStage, nil, "")
-				detail.HostStates[rem] = rst
-				if rst.Status == "waiting_hitl" || rst.Status == "waiting_gate" {
-					remaining := hostQueue[i+1:]
-					m.savePausedHost(runID, rem, rPausedNode, rst.PendingHITLID, remStage, rPausedVars, rPausedUpstream, rPausedPending, rPausedExecuted, remaining, true)
-					m.refreshPendingFromPaused(runID, &detail)
-					m.persistRun(ctx, &detail)
-					return m.emitAndGetRunDetail(ctx, runID, detail)
-				}
-				m.syncHostWorkflowRunRecord(ctx, runMeta, rst)
-				if isHostFailure(rst.Status) && detail.FailPolicy == "stop_on_error" {
-					for _, skipID := range hostQueue[i+1:] {
-						rhs := detail.HostStates[skipID]
-						rhs.Status = "skipped"
-						detail.HostStates[skipID] = rhs
-					}
-					break
-				}
-			}
-		} else {
-			for _, rem := range hostQueue {
-				rhs := detail.HostStates[rem]
-				rhs.Status = "skipped"
-				detail.HostStates[rem] = rhs
+	cleanHost := strings.TrimSpace(hostID)
+	prevHostIDs := decodeStringSliceJSON(prevRec.HostIDsJSON)
+	if len(prevHostIDs) > 0 && cleanHost != "" {
+		found := false
+		for _, h := range prevHostIDs {
+			if h == cleanHost {
+				found = true
+				break
 			}
 		}
+		if !found {
+			return RunDetail{}, fmt.Errorf("%w: host %q not part of run %s", ErrMissingHost, cleanHost, runID)
+		}
 	}
-
-	m.refreshPendingFromPaused(runID, &detail)
-	finalizeRunStatus(&detail)
-	m.persistRun(ctx, &detail)
-	outDetail, outErr := m.emitAndGetRunDetail(ctx, runID, detail)
-	m.emit("vps:updated", map[string]any{"workflowRunId": detail.ID})
-	return outDetail, outErr
-}
-
-func (m *Manager) executeHostDAG(
-	ctx context.Context,
-	dagCtx dagRunContext,
-	host store.HostRecord,
-	stage string,
-	triggerPayload map[string]any,
-	startNodeID string,
-) (HostRunState, string, map[string]any, map[string]map[string]any, []string, map[string]bool) {
-	return m.executeHostDAGInternal(ctx, dagCtx, host, stage, triggerPayload, startNodeID, false, "", "", nil)
-}
-
-func (m *Manager) executeHostDAGResume(
-	ctx context.Context,
-	dagCtx dagRunContext,
-	host store.HostRecord,
-	stage, resumeNodeID, manualOption, editedCmd string,
-	ph *pausedHostCtx,
-) (HostRunState, string, map[string]any, map[string]map[string]any, []string, map[string]bool) {
-	var initVars map[string]any
-	var initUp map[string]map[string]any
-	var initPending []string
-	var initExecuted map[string]bool
-	if ph != nil {
-		initVars = ph.vars
-		initUp = ph.upstream
-		initPending = copyStringSlice(ph.pending)
-		initExecuted = copyBoolMap(ph.executed)
+	var def Definition
+	_ = json.Unmarshal([]byte(prevRec.DefinitionSnapshotJSON), &def)
+	def = NormalizeDefinition(def)
+	inputs := decodeMapJSON(prevRec.InputsJSON)
+	if cleanHost != "" {
+		inputs["targetHostId"] = cleanHost
+		inputs["hostIds"] = []string{cleanHost}
 	}
-	return m.executeHostDAGInternal(ctx, dagCtx, host, stage, nil, resumeNodeID, true, manualOption, editedCmd, &resumeState{
-		vars:     initVars,
-		upstream: initUp,
-		pending:  initPending,
-		executed: initExecuted,
+	return m.RunWorkflow(ctx, RunRequest{
+		WorkflowID:    prevRec.WorkflowID,
+		Inputs:        inputs,
+		HostIDs:       []string{cleanHost},
+		Mode:          "serial",
+		FailPolicy:    prevRec.FailPolicy,
+		TriggerSource: "rerun",
+		Definition:    &def,
 	})
 }
 
-type resumeState struct {
-	vars     map[string]any
-	upstream map[string]map[string]any
-	pending  []string
-	executed map[string]bool
+func (m *Manager) ResolveManualGate(ctx context.Context, runID, _ string, optionID string) (RunDetail, error) {
+	opt := strings.ToLower(strings.TrimSpace(optionID))
+	approve := opt != "reject" && opt != "rejected" && opt != "cancel" && opt != "abort"
+	return m.ResolveApproval(ctx, ResolveApprovalRequest{
+		RunID:   runID,
+		Approve: approve,
+	})
 }
 
-func (m *Manager) executeHostDAGInternal(
-	ctx context.Context,
-	dagCtx dagRunContext,
-	host store.HostRecord,
-	stage string,
-	triggerPayload map[string]any,
-	startNodeID string,
-	isResume bool,
-	manualOption, editedCmd string,
-	resumed *resumeState,
-) (HostRunState, string, map[string]any, map[string]map[string]any, []string, map[string]bool) {
-	start := time.Now()
-	def := dagCtx.def
-	nodeMap := make(map[string]Node, len(def.Nodes))
-	outEdges := make(map[string][]Edge, len(def.Nodes))
-	var triggerNodes []string
-
-	for _, n := range def.Nodes {
-		nodeMap[n.ID] = n
-		if ex, ok := m.reg.Get(n.BlockType); ok && ex.Meta().Category == "trigger" {
-			triggerNodes = append(triggerNodes, n.ID)
-		}
-	}
-	for _, e := range def.Edges {
-		port := strings.TrimSpace(e.FromPort)
-		if port == "" {
-			port = "pass"
-		}
-		e.FromPort = port
-		outEdges[e.FromNodeID] = append(outEdges[e.FromNodeID], e)
-	}
-
-	vars := map[string]any{
-		"host": map[string]any{
-			"id":          host.ID,
-			"name":        host.Name,
-			"alias":       host.Name,
-			"host":        host.Host,
-			"port":        host.Port,
-			"role":        host.Role,
-			"networkMode": host.NetworkMode,
-			"portRange":   host.PortRange,
-		},
-		"slot": map[string]any{
-			"hostId": host.ID,
-			"runId":  dagCtx.runID,
-		},
-		"trigger": triggerPayload,
-		"steps":   map[string]any{},
-	}
-	upstreamOutputs := make(map[string]map[string]any)
-	if resumed != nil {
-		if resumed.vars != nil {
-			vars = resumed.vars
-		}
-		if resumed.upstream != nil {
-			upstreamOutputs = resumed.upstream
-		}
-	}
-
-	reachable := make(map[string]map[string]bool, len(nodeMap))
-	for id := range nodeMap {
-		seen := make(map[string]bool)
-		var stack []string
-		for _, e := range outEdges[id] {
-			if _, ok := nodeMap[e.ToNodeID]; ok && !seen[e.ToNodeID] {
-				seen[e.ToNodeID] = true
-				stack = append(stack, e.ToNodeID)
-			}
-		}
-		for len(stack) > 0 {
-			cur := stack[len(stack)-1]
-			stack = stack[:len(stack)-1]
-			for _, e := range outEdges[cur] {
-				if _, ok := nodeMap[e.ToNodeID]; ok && !seen[e.ToNodeID] {
-					seen[e.ToNodeID] = true
-					stack = append(stack, e.ToNodeID)
-				}
-			}
-		}
-		reachable[id] = seen
-	}
-
-	pending := make([]string, 0, len(nodeMap))
-	inPending := make(map[string]bool, len(nodeMap))
-	executed := make(map[string]bool, len(nodeMap))
-	if resumed != nil && len(resumed.executed) > 0 {
-		for k, v := range resumed.executed {
-			if v {
-				executed[k] = true
-			}
-		}
-	}
-	enqueuePending := func(targetID string) {
-		if targetID == "" || executed[targetID] || inPending[targetID] {
-			return
-		}
-		if _, ok := nodeMap[targetID]; !ok {
-			return
-		}
-		inPending[targetID] = true
-		pending = append(pending, targetID)
-	}
-	if startNodeID != "" {
-		delete(executed, startNodeID)
-		enqueuePending(startNodeID)
-		if resumed != nil {
-			for _, pid := range resumed.pending {
-				enqueuePending(pid)
-			}
-		}
-	} else {
-		for _, t := range triggerNodes {
-			enqueuePending(t)
-		}
-	}
-
-	popReady := func() (string, bool) {
-		if len(pending) == 0 {
-			return "", false
-		}
-		chosenIdx := -1
-		for i, cand := range pending {
-			blocked := false
-			for j, other := range pending {
-				if i == j {
-					continue
-				}
-				if reachable[other][cand] {
-					blocked = true
-					break
-				}
-			}
-			if !blocked {
-				chosenIdx = i
-				break
-			}
-		}
-		if chosenIdx < 0 {
-			chosenIdx = 0
-		}
-		nid := pending[chosenIdx]
-		pending = append(pending[:chosenIdx], pending[chosenIdx+1:]...)
-		delete(inPending, nid)
-		return nid, true
-	}
-
-	hs := HostRunState{
-		HostID:     host.ID,
-		HostName:   host.Name,
-		Stage:      stage,
-		Status:     "pass",
-		ZeroWrite:  host.ZeroWrite,
-		ZeroTokens: true,
-		StartedAt:  time.Now().UTC().Format(time.RFC3339Nano),
-	}
-
-	depsAdapter := m.runtimeDeps()
-	circuitBroken := false
-
-	for {
-		nid, ok := popReady()
-		if !ok {
-			break
-		}
-		if executed[nid] {
-			continue
-		}
-		node, ok := nodeMap[nid]
-		if !ok {
-			continue
-		}
-		executed[nid] = true
-
-		if ctx.Err() != nil {
-			hs.Status = "aborted"
-			hs.Error = ctx.Err().Error()
-			break
-		}
-
-		// Disabled node policy (T2-F16-04): disabled trigger.* short-circuits the DAG instead of firing downstream!
-		if node.Policy.Disabled {
-			nowStr := time.Now().UTC().Format(time.RFC3339Nano)
-			_, _ = m.store.UpsertWorkflowStepLog(context.Background(), m.vault, store.WorkflowStepLogRecord{
-				RunID:      dagCtx.runID,
-				HostID:     host.ID,
-				NodeID:     node.ID,
-				BlockType:  node.BlockType,
-				Status:     "skipped",
-				OutPort:    "pass",
-				InputJSON:  marshalMap(vars["host"]),
-				OutputJSON: `{"skipped":true,"reason":"temporary_disable"}`,
-				LogsText:   fmt.Sprintf("node %s disabled -> skipped", node.ID),
-				ZeroWrite:  true,
-				StartedAt:  nowStr,
-				FinishedAt: nowStr,
-			})
-			if strings.HasPrefix(node.BlockType, "trigger.") {
-				hs.Status = "skipped"
-				hs.Summary = fmt.Sprintf("Trigger %s disabled", node.ID)
-				break
-			}
-			for _, e := range outEdges[node.ID] {
-				if e.FromPort == "pass" {
-					enqueuePending(e.ToNodeID)
-				}
-			}
-			continue
-		}
-
-		ex, ok := m.reg.Get(node.BlockType)
-		if !ok {
-			hs.Status = "fail"
-			hs.Error = "unknown block: " + node.BlockType
-			break
-		}
-		if circuitBroken && (ex.Meta().RiskBadge == "remote-write" || !ex.Meta().ZeroWrite) {
-			continue
-		}
-
-		if ex.Meta().Category == "agent" && node.BlockType != "agent.rescue_hitl" {
-			hs.ZeroTokens = false
-		}
-
-		// Centrally interpolate {{...}} across all block params (skipping boolean expression fields
-		// that gate blocks evaluate directly via EvalBool).
-		execParams, interpErr := interpolateNodeParams(node.Params, vars)
-
-		resumingThisNode := isResume && nid == startNodeID
-		maxAttempts := 1 + node.Policy.Retries
-		if maxAttempts < 1 {
-			maxAttempts = 1
-		}
-
-		var out blocks.StepOutput
-		var execErr error
-		stepStart := time.Now()
-		if interpErr != nil {
-			out = blocks.StepOutput{
-				Status:    "error",
-				OutPort:   "error",
-				Error:     interpErr.Error(),
-				ZeroWrite: true,
-			}
-			execErr = interpErr
-		} else {
-			for attempt := 1; attempt <= maxAttempts; attempt++ {
-				stepCtx := ctx
-				var cancel context.CancelFunc
-				if node.Policy.TimeoutSec > 0 {
-					stepCtx, cancel = context.WithTimeout(ctx, time.Duration(node.Policy.TimeoutSec)*time.Second)
-				}
-				ec := blocks.ExecContext{
-					RunID:           dagCtx.runID,
-					WorkflowID:      dagCtx.workflowID,
-					WorkflowName:    dagCtx.workflowName,
-					NodeID:          node.ID,
-					Host:            host,
-					AllHostIDs:      dagCtx.hostIDs,
-					TriggerPayload:  triggerPayload,
-					UpstreamOutputs: upstreamOutputs,
-					Vars:               vars,
-					Params:             execParams,
-					ParamsInterpolated: true,
-					TimeoutSec:         node.Policy.TimeoutSec,
-					ProviderID:      node.Policy.ProviderID,
-					ModelID:         node.Policy.ModelID,
-					IsResumed:       resumingThisNode,
-					ManualOption:    manualOption,
-					RemediationCmd:  editedCmd,
-				}
-				out, execErr = ex.Execute(stepCtx, ec, depsAdapter)
-				if cancel != nil {
-					cancel()
-				}
-				if execErr == nil && out.Status != "error" {
-					break
-				}
-				if ctx.Err() != nil {
-					break
-				}
-			}
-		}
-		durMs := time.Since(stepStart).Milliseconds()
-		if execErr != nil && out.Status == "" {
-			out.Status = "error"
-			out.OutPort = "error"
-			out.Error = execErr.Error()
-		}
-		if !out.ZeroWrite {
-			hs.ZeroWrite = false
-		}
-
-		// Record output into vars and Chinese aliases
-		if out.Output == nil {
-			out.Output = map[string]any{}
-		}
-		upstreamOutputs[node.ID] = out.Output
-		vars[node.ID] = out.Output
-		if stepsMap, ok := vars["steps"].(map[string]any); ok {
-			stepsMap[node.ID] = map[string]any{"output": out.Output, "status": out.Status}
-		}
-		bindBlockAliases(node.BlockType, out.Output, vars)
-
-		// Persist scrubbed step log
-		_, _ = m.store.UpsertWorkflowStepLog(context.Background(), m.vault, store.WorkflowStepLogRecord{
-			RunID:      dagCtx.runID,
-			HostID:     host.ID,
-			NodeID:     node.ID,
-			BlockType:  node.BlockType,
-			Status:     out.Status,
-			OutPort:    out.OutPort,
-			InputJSON:  marshalMap(node.Params),
-			OutputJSON: marshalMap(out.Output),
-			LogsText:   out.Logs,
-			ErrorText:  out.Error,
-			ZeroWrite:  out.ZeroWrite,
-			DurationMs: durMs,
-			Attempt:    maxAttempts,
-			StartedAt:  stepStart.UTC().Format(time.RFC3339Nano),
-			FinishedAt: time.Now().UTC().Format(time.RFC3339Nano),
-		})
-
-		m.emit("workflow:event", map[string]any{
-			"type":      "step_finished",
-			"runId":     dagCtx.runID,
-			"hostId":    host.ID,
-			"nodeId":    node.ID,
-			"blockType": node.BlockType,
-			"status":    out.Status,
-			"outPort":   out.OutPort,
-		})
-
-		if out.Status == "waiting_hitl" || out.Status == "waiting_gate" {
-			hs.Status = out.Status
-			hs.PendingHITLID = out.PendingHITLID
-			hs.PendingNodeID = node.ID
-			hs.DurationMs = time.Since(start).Milliseconds()
-			delete(executed, node.ID)
-			return hs, node.ID, vars, upstreamOutputs, copyStringSlice(pending), copyBoolMap(executed)
-		}
-
-		if out.Status == "circuit_broken" {
-			circuitBroken = true
-			hs.Status = "circuit_broken"
-			if hs.ZeroWrite && out.ZeroWrite {
-				hs.Summary = "Hard circuit-breaker tripped (zero-write verified)"
-			} else {
-				hs.Summary = "Hard circuit-breaker tripped (prior host mutations present)"
-			}
-			hs.Error = strings.Join(strSliceAny(out.Output["reasons"]), "; ")
-			// Only follow non-mutating fail edges (e.g. target.result_aggregator)
-			pending = pending[:0]
-			inPending = make(map[string]bool, len(nodeMap))
-			for _, e := range outEdges[node.ID] {
-				if e.FromPort == "fail" {
-					if targetNode, ok := nodeMap[e.ToNodeID]; ok {
-						if tex, ok2 := m.reg.Get(targetNode.BlockType); ok2 && tex.Meta().RiskBadge != "remote-write" && tex.Meta().ZeroWrite {
-							enqueuePending(e.ToNodeID)
-						}
-					}
-				}
-			}
-			continue
-		}
-
-		if out.Status == "skipped" && out.OutPort == "excluded" {
-			hs.Status = "skipped"
-			hs.Summary = fmt.Sprintf("Excluded by %s", node.ID)
-			pending = pending[:0]
-			inPending = make(map[string]bool, len(nodeMap))
-			break
-		}
-
-		if out.Status == "error" {
-			// Check for error port edges (e.g. A5 error -> AI3 rescue_hitl)
-			var errTargets []string
-			for _, e := range outEdges[node.ID] {
-				if e.FromPort == "error" {
-					errTargets = append(errTargets, e.ToNodeID)
-				}
-			}
-			if len(errTargets) > 0 {
-				for _, et := range errTargets {
-					enqueuePending(et)
-				}
-				continue
-			}
-			if node.Policy.OnFail == "continue" {
-				for _, e := range outEdges[node.ID] {
-					if e.FromPort == "pass" {
-						enqueuePending(e.ToNodeID)
-					}
-				}
-				continue
-			}
-			hs.Status = "fail"
-			if rolled, ok := out.Output["rolledBack"].(bool); ok && rolled {
-				hs.Status = "rolled_back"
-			}
-			hs.Error = out.Error
-			hs.Summary = fmt.Sprintf("Failed at %s: %s", node.ID, out.Error)
-			break
-		}
-
-		// Follow matching output port edges
-		targetPort := out.OutPort
-		if targetPort == "" {
-			targetPort = "pass"
-		}
-		if targetPort == "clean" && out.ZeroTokens {
-			hs.ZeroTokens = true
-		}
-		for _, e := range outEdges[node.ID] {
-			if e.FromPort == targetPort {
-				enqueuePending(e.ToNodeID)
-			}
-		}
-	}
-
-	if hs.Status == "pass" && hs.Summary == "" {
-		if hs.ZeroTokens {
-			hs.Summary = "Completed cleanly"
-		} else {
-			hs.Summary = "Completed with AI summary"
-		}
-	}
-	hs.DurationMs = time.Since(start).Milliseconds()
-	hs.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	return hs, "", vars, upstreamOutputs, nil, nil
+func (m *Manager) ResumeFromHITLByApproval(ctx context.Context, runID, _, approvalID string, approved bool, editedCommand, _ string) (RunDetail, error) {
+	return m.ResolveApproval(ctx, ResolveApprovalRequest{
+		RunID:         runID,
+		ApprovalID:    approvalID,
+		Approve:       approved,
+		EditedCommand: editedCommand,
+	})
 }
 
-func bindBlockAliases(blockType string, output map[string]any, vars map[string]any) {
-	switch blockType {
-	case "inspect.hostfacts":
-		vars["画像"] = output
-	case "inspect.rtt_loss":
-		vars["延迟"] = output
-	case "inspect.fraud_unlock":
-		vars["欺诈"] = output
-		vars["解锁"] = output
-	case "inspect.return_route":
-		vars["路由"] = output
-	case "inspect.speedtest_capped":
-		vars["测速"] = output
-	case "inspect.logs_pull":
-		vars["日志"] = output
-	}
-}
+// --- Queries ---
 
-func interpolateNodeParams(params map[string]any, vars map[string]any) (map[string]any, error) {
-	if len(params) == 0 {
-		return params, nil
+func (m *Manager) GetRunArtifacts(ctx context.Context, runID string) ([]WorkflowArtifact, error) {
+	if m.store == nil {
+		return []WorkflowArtifact{}, nil
 	}
-	toInterp := make(map[string]any, len(params))
-	skipped := make(map[string]any)
-	for k, v := range params {
-		switch strings.ToLower(strings.TrimSpace(k)) {
-		case "expression", "expr", "condition":
-			skipped[k] = v
-		default:
-			toInterp[k] = v
-		}
-	}
-	out, err := InterpolateParams(toInterp, vars)
+	rows, err := m.store.ListWorkflowArtifactsByRun(ctx, runID)
 	if err != nil {
 		return nil, err
 	}
-	if out == nil {
-		out = make(map[string]any, len(params))
-	}
-	for k, v := range skipped {
-		out[k] = v
+	out := make([]WorkflowArtifact, 0, len(rows))
+	for _, r := range rows {
+		var cols []string
+		var dataRows []map[string]any
+		_ = json.Unmarshal([]byte(r.ColumnsJSON), &cols)
+		_ = json.Unmarshal([]byte(r.RowsJSON), &dataRows)
+		out = append(out, WorkflowArtifact{
+			ID:        r.ID,
+			RunID:     r.RunID,
+			Kind:      r.Kind,
+			Title:     r.Title,
+			Subtitle:  r.Subtitle,
+			Value:     r.Value,
+			Columns:   cols,
+			Rows:      dataRows,
+			Filename:  r.Filename,
+			NodeID:    r.NodeID,
+			CreatedAt: r.CreatedAt,
+		})
 	}
 	return out, nil
-}
-
-func (m *Manager) syncHostWorkflowRunRecord(ctx context.Context, meta hostRunSyncMeta, hs HostRunState) {
-	if m.store == nil {
-		return
-	}
-	status := "passed"
-	switch hs.Status {
-	case "fail", "error":
-		status = "failed"
-	case "rolled_back":
-		status = "rolled_back"
-	case "aborted":
-		status = "aborted"
-	case "skipped":
-		status = "skipped"
-	case "circuit_broken":
-		status = "circuit_broken"
-	}
-	summary := hs.Summary
-	if summary == "" {
-		summary = hs.Error
-	}
-	recID := meta.runID
-	if meta.isMultiHost {
-		recID = meta.runID + "::" + hs.HostID
-	}
-	_, _ = m.store.RecordHostWorkflowRun(ctx, m.vault, store.HostWorkflowRunRecord{
-		ID:            recID,
-		WorkflowRunID: meta.runID,
-		HostID:        hs.HostID,
-		WorkflowID:    meta.workflowID,
-		WorkflowName:  meta.workflowName,
-		Status:        status,
-		TriggerSource: meta.triggerSource,
-		Summary:       summary,
-		ZeroWrite:     hs.ZeroWrite,
-		StartedAt:     hs.StartedAt,
-		FinishedAt:    hs.FinishedAt,
-	})
-}
-
-func finalizeRunStatus(detail *RunDetail) {
-	var passCount, failCount, cbCount, skipCount, abortCount int
-	allZeroTokens := true
-	for _, hid := range detail.HostIDs {
-		hs := detail.HostStates[hid]
-		if !hs.ZeroTokens {
-			allZeroTokens = false
-		}
-		switch hs.Status {
-		case "pass":
-			passCount++
-		case "circuit_broken":
-			cbCount++
-		case "skipped":
-			skipCount++
-		case "aborted":
-			abortCount++
-		case "waiting_hitl":
-			detail.Status = "waiting_hitl"
-			return
-		case "waiting_gate":
-			detail.Status = "waiting_gate"
-			return
-		default:
-			failCount++
-		}
-	}
-	detail.ZeroTokens = allZeroTokens
-	detail.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	switch {
-	case abortCount > 0 && passCount == 0 && failCount == 0 && cbCount == 0:
-		detail.Status = "aborted"
-	case cbCount > 0 && passCount == 0 && failCount == 0 && abortCount == 0:
-		detail.Status = "circuit_broken"
-	case passCount > 0 && (failCount > 0 || cbCount > 0 || skipCount > 0 || abortCount > 0):
-		detail.Status = "partial"
-	case abortCount > 0:
-		detail.Status = "aborted"
-	case failCount > 0 || cbCount > 0:
-		detail.Status = "failed"
-	case skipCount > 0 && passCount == 0:
-		detail.Status = "skipped"
-	default:
-		detail.Status = "passed"
-	}
-	detail.Summary = fmt.Sprintf("%d/%d PASS, %d fail, %d circuit_broken, %d skipped, %d aborted",
-		passCount, len(detail.HostIDs), failCount, cbCount, skipCount, abortCount)
-}
-
-func (m *Manager) emitAndGetRunDetail(ctx context.Context, runID string, fallback RunDetail) (RunDetail, error) {
-	det, err := m.GetRunDetail(ctx, runID)
-	if err != nil {
-		normalizeRunDetail(&fallback)
-		m.emit("workflow:run_updated", fallback)
-		return fallback, err
-	}
-	m.emit("workflow:run_updated", det)
-	return det, nil
-}
-
-func normalizeRunDetail(d *RunDetail) {
-	if d == nil {
-		return
-	}
-	if d.HostIDs == nil {
-		d.HostIDs = []string{}
-	}
-	if d.HostStates == nil {
-		d.HostStates = map[string]HostRunState{}
-	}
-	if d.Steps == nil {
-		d.Steps = []StepLogDTO{}
-	}
-	if d.DefinitionSnapshot.Nodes == nil {
-		d.DefinitionSnapshot.Nodes = []Node{}
-	}
-	if d.DefinitionSnapshot.Edges == nil {
-		d.DefinitionSnapshot.Edges = []Edge{}
-	}
-}
-
-func (m *Manager) persistRun(ctx context.Context, detail *RunDetail) {
-	if m.store == nil {
-		return
-	}
-	normalizeRunDetail(detail)
-	hostIDsJSON, _ := json.Marshal(detail.HostIDs)
-	defJSON, _ := json.Marshal(detail.DefinitionSnapshot)
-	hsJSON, _ := json.Marshal(detail.HostStates)
-
-	rec := store.WorkflowRunRecord{
-		ID:                     detail.ID,
-		WorkflowID:             detail.WorkflowID,
-		WorkflowName:           detail.WorkflowName,
-		TriggerSource:          detail.TriggerSource,
-		Mode:                   detail.Mode,
-		FailPolicy:             detail.FailPolicy,
-		Status:                 detail.Status,
-		HostIDsJSON:            string(hostIDsJSON),
-		CanaryHostID:           detail.CanaryHostID,
-		PendingHITLID:          detail.PendingHITLID,
-		PendingNodeID:          detail.PendingNodeID,
-		DefinitionSnapshotJSON: string(defJSON),
-		HostStatesJSON:         string(hsJSON),
-		Summary:                detail.Summary,
-		ZeroTokens:             detail.ZeroTokens,
-		StartedAt:              detail.StartedAt,
-		FinishedAt:             detail.FinishedAt,
-	}
-	if _, err := m.store.GetWorkflowRun(ctx, detail.ID); err != nil {
-		_, _ = m.store.CreateWorkflowRun(ctx, m.vault, rec)
-	} else {
-		_, _ = m.store.UpdateWorkflowRun(ctx, m.vault, rec)
-	}
 }
 
 func (m *Manager) ListRuns(ctx context.Context, workflowID string, limit int) ([]RunDetail, error) {
@@ -2174,7 +1131,8 @@ func (m *Manager) ListRuns(ctx context.Context, workflowID string, limit int) ([
 	}
 	out := make([]RunDetail, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, runRecordToDetail(r, []StepLogDTO{}))
+		arts, _ := m.GetRunArtifacts(ctx, r.ID)
+		out = append(out, runRecordToDetail(r, []StepLogDTO{}, arts))
 	}
 	return out, nil
 }
@@ -2190,15 +1148,8 @@ func (m *Manager) GetRunDetail(ctx context.Context, runID string) (RunDetail, er
 	stepRows, _ := m.store.ListWorkflowStepLogs(ctx, runID, "")
 	steps := make([]StepLogDTO, 0, len(stepRows))
 	for _, sr := range stepRows {
-		var inMap, outMap map[string]any
-		_ = json.Unmarshal([]byte(sr.InputJSON), &inMap)
-		_ = json.Unmarshal([]byte(sr.OutputJSON), &outMap)
-		if inMap == nil {
-			inMap = map[string]any{}
-		}
-		if outMap == nil {
-			outMap = map[string]any{}
-		}
+		inMap := decodeMapJSON(sr.InputJSON)
+		outMap := decodeMapJSON(sr.OutputJSON)
 		steps = append(steps, StepLogDTO{
 			ID:         sr.ID,
 			RunID:      sr.RunID,
@@ -2218,17 +1169,194 @@ func (m *Manager) GetRunDetail(ctx context.Context, runID string) (RunDetail, er
 			FinishedAt: sr.FinishedAt,
 		})
 	}
-	return runRecordToDetail(rec, steps), nil
+	arts, _ := m.GetRunArtifacts(ctx, runID)
+	return runRecordToDetail(rec, steps, arts), nil
 }
 
-func runRecordToDetail(r store.WorkflowRunRecord, steps []StepLogDTO) RunDetail {
-	var hostIDs []string
-	_ = json.Unmarshal([]byte(r.HostIDsJSON), &hostIDs)
+// --- Cron Management ---
+
+func (m *Manager) TriggerCronNow(ctx context.Context, workflowID string) (RunDetail, error) {
+	def, err := m.GetWorkflow(ctx, workflowID)
+	if err != nil {
+		return RunDetail{}, err
+	}
+	if !def.IsOfficial && m.store != nil {
+		_ = m.store.UpdateWorkflowCron(ctx, def.ID, def.CronExpr, def.CronEnabled, time.Now().UTC().Format(time.RFC3339))
+	}
+	return m.RunWorkflow(ctx, RunRequest{
+		WorkflowID:    def.ID,
+		HostIDs:       def.TargetHostIDs,
+		Mode:          def.DefaultMode,
+		FailPolicy:    def.DefaultFailPolicy,
+		TriggerSource: "cron",
+	})
+}
+
+func (m *Manager) syncCronFromStore(ctx context.Context) {
+	if m.store == nil {
+		return
+	}
+	rows, err := m.store.ListWorkflows(ctx)
+	if err != nil {
+		return
+	}
+	for _, r := range rows {
+		m.registerOrRemoveCron(recordToDefinition(r))
+	}
+}
+
+func (m *Manager) registerOrRemoveCron(def Definition) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !def.CronEnabled || strings.TrimSpace(def.CronExpr) == "" {
+		delete(m.cronJobs, def.ID)
+		return
+	}
+	sched, err := ParseCron(def.CronExpr)
+	if err != nil {
+		delete(m.cronJobs, def.ID)
+		return
+	}
+	lastMin := ""
+	if prev, ok := m.cronJobs[def.ID]; ok {
+		lastMin = prev.lastMinute
+	}
+	m.cronJobs[def.ID] = &cronEntry{workflowID: def.ID, sched: sched, lastMinute: lastMin}
+}
+
+func (m *Manager) unregisterCron(workflowID string) {
+	m.mu.Lock()
+	delete(m.cronJobs, workflowID)
+	m.mu.Unlock()
+}
+
+func (m *Manager) evaluateCronTick(now time.Time) {
+	minuteKey := now.Format("2006-01-02 15:04")
+	var due []string
+	m.mu.Lock()
+	for wfID, entry := range m.cronJobs {
+		if entry.lastMinute == minuteKey {
+			continue
+		}
+		if entry.sched.Matches(now) {
+			entry.lastMinute = minuteKey
+			due = append(due, wfID)
+		}
+	}
+	m.mu.Unlock()
+
+	for _, wfID := range due {
+		select {
+		case m.cronSem <- struct{}{}:
+		default:
+			continue
+		}
+		m.cronWg.Add(1)
+		go func(id string) {
+			defer m.cronWg.Done()
+			defer func() { <-m.cronSem }()
+			runCtx, cancel := context.WithTimeout(m.cronCtx, 10*time.Minute)
+			defer cancel()
+			_, _ = m.TriggerCronNow(runCtx, id)
+		}(wfID)
+	}
+}
+
+// --- Internal Helpers ---
+
+func (m *Manager) registerActiveRun(runID, wfID string, cancel context.CancelFunc) {
+	m.mu.Lock()
+	m.activeRuns[runID] = cancel
+	m.activeRunWF[runID] = wfID
+	m.mu.Unlock()
+}
+
+func (m *Manager) unregisterActiveRun(runID string, cancel context.CancelFunc) {
+	cancel()
+	m.mu.Lock()
+	delete(m.activeRuns, runID)
+	delete(m.activeRunWF, runID)
+	m.mu.Unlock()
+}
+
+func (m *Manager) ensureUniqueName(ctx context.Context, selfID, baseName string) string {
+	if m.store == nil {
+		return baseName
+	}
+	rows, err := m.store.ListWorkflows(ctx)
+	if err != nil {
+		return baseName
+	}
+	taken := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		if r.ID != selfID {
+			taken[strings.ToLower(strings.TrimSpace(r.Name))] = true
+		}
+	}
+	if !taken[strings.ToLower(strings.TrimSpace(baseName))] {
+		return baseName
+	}
+	for i := 2; i < 1000; i++ {
+		cand := fmt.Sprintf("%s (%d)", baseName, i)
+		if !taken[strings.ToLower(strings.TrimSpace(cand))] {
+			return cand
+		}
+	}
+	return baseName
+}
+
+func recordToDefinition(r store.WorkflowRecord) Definition {
+	var def Definition
+	if strings.TrimSpace(r.DefinitionJSON) != "" {
+		_ = json.Unmarshal([]byte(r.DefinitionJSON), &def)
+	}
+	def.ID = r.ID
+	def.Name = r.Name
+	def.Description = r.Description
+	def.IsOfficial = r.IsOfficial
+	def.TemplateID = r.TemplateID
+	def.CronExpr = r.CronExpr
+	def.CronEnabled = r.CronEnabled
+	def.LastCronAt = r.LastCronAt
+	if r.DefaultMode != "" {
+		def.DefaultMode = r.DefaultMode
+	}
+	if r.DefaultFailPolicy != "" {
+		def.DefaultFailPolicy = r.DefaultFailPolicy
+	}
+	def.CreatedAt = r.CreatedAt
+	def.UpdatedAt = r.UpdatedAt
+	return NormalizeDefinition(def)
+}
+
+func runRecordToDetail(r store.WorkflowRunRecord, steps []StepLogDTO, artifacts []WorkflowArtifact) RunDetail {
+	hostIDs := decodeStringSliceJSON(r.HostIDsJSON)
+	if hostIDs == nil {
+		hostIDs = []string{}
+	}
 	var def Definition
 	_ = json.Unmarshal([]byte(r.DefinitionSnapshotJSON), &def)
-	var hostStates map[string]HostRunState
-	_ = json.Unmarshal([]byte(r.HostStatesJSON), &hostStates)
-	d := RunDetail{
+	def = NormalizeDefinition(def)
+	hostStates := decodeHostStatesJSON(r.HostStatesJSON)
+	nodeStates := decodeNodeStatesJSON(r.NodeStatesJSON)
+	inputs := decodeMapJSON(r.InputsJSON)
+	if steps == nil {
+		steps = []StepLogDTO{}
+	}
+	if artifacts == nil {
+		artifacts = []WorkflowArtifact{}
+	}
+
+	var pendingApp *WorkflowApprovalRequest
+	if strings.TrimSpace(r.PendingApprovalJSON) != "" && r.PendingApprovalJSON != "{}" {
+		var tmp WorkflowApprovalRequest
+		if json.Unmarshal([]byte(r.PendingApprovalJSON), &tmp) == nil && tmp.ApprovalID != "" {
+			pendingApp = &tmp
+		}
+	}
+	resumable := (r.Status == "waiting_hitl" || r.Status == "waiting_gate" || r.Status == "canary_pending") && pendingApp != nil && pendingApp.InterruptID != ""
+
+	return RunDetail{
 		ID:                 r.ID,
 		WorkflowID:         r.WorkflowID,
 		WorkflowName:       r.WorkflowName,
@@ -2236,20 +1364,61 @@ func runRecordToDetail(r store.WorkflowRunRecord, steps []StepLogDTO) RunDetail 
 		Mode:               r.Mode,
 		FailPolicy:         r.FailPolicy,
 		Status:             r.Status,
+		Inputs:             inputs,
 		HostIDs:            hostIDs,
 		CanaryHostID:       r.CanaryHostID,
 		PendingHITLID:      r.PendingHITLID,
 		PendingNodeID:      r.PendingNodeID,
+		PendingApproval:    pendingApp,
 		DefinitionSnapshot: def,
 		HostStates:         hostStates,
+		NodeStates:         nodeStates,
 		Steps:              steps,
+		Artifacts:          artifacts,
+		BatchID:            r.BatchID,
+		BatchIndex:         r.BatchIndex,
+		BatchTotal:         r.BatchTotal,
+		Resumable:          resumable,
 		Summary:            r.Summary,
 		ZeroTokens:         r.ZeroTokens,
 		StartedAt:          r.StartedAt,
 		FinishedAt:         r.FinishedAt,
 	}
-	normalizeRunDetail(&d)
-	return d
+}
+
+func extractHostIDsFromInputs(inputs map[string]any) []string {
+	if inputs == nil {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var out []string
+	add := func(s string) {
+		t := strings.TrimSpace(s)
+		if t != "" && !seen[t] {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	for _, k := range []string{"hostIds", "targetHostIds"} {
+		switch arr := inputs[k].(type) {
+		case []string:
+			for _, s := range arr {
+				add(s)
+			}
+		case []any:
+			for _, it := range arr {
+				if s, ok := it.(string); ok {
+					add(s)
+				}
+			}
+		}
+	}
+	for _, k := range []string{"targetHostId", "hostId", "hubHostId"} {
+		if s, ok := inputs[k].(string); ok {
+			add(s)
+		}
+	}
+	return out
 }
 
 func strAnyParam(m map[string]any, key string) string {
@@ -2260,60 +1429,25 @@ func strAnyParam(m map[string]any, key string) string {
 	if !ok || v == nil {
 		return ""
 	}
-	s, ok := v.(string)
-	if ok {
+	if s, ok := v.(string); ok {
 		return s
 	}
 	return fmt.Sprintf("%v", v)
 }
 
-func isHostFailure(st string) bool {
-	return st == "fail" || st == "error" || st == "circuit_broken" || st == "rolled_back" || st == "aborted"
-}
-
-func indexOfString(arr []string, target string) int {
-	for i, s := range arr {
-		if s == target {
-			return i
-		}
-	}
-	return -1
-}
-
-func marshalMap(v any) string {
-	b, err := json.Marshal(v)
-	if err != nil || string(b) == "null" {
-		return "{}"
-	}
-	return string(b)
-}
-
-func strSliceAny(v any) []string {
-	switch arr := v.(type) {
-	case []string:
-		return arr
-	case []any:
-		out := make([]string, 0, len(arr))
-		for _, it := range arr {
-			out = append(out, fmt.Sprintf("%v", it))
-		}
-		return out
-	default:
-		return nil
-	}
-}
-
 type managerRuntimeDeps struct{ m *Manager }
 
-func (m *Manager) runtimeDeps() blocks.RuntimeDeps { return managerRuntimeDeps{m: m} }
-func (d managerRuntimeDeps) Store() *store.Store  { return d.m.store }
-func (d managerRuntimeDeps) Vault() *vault.Vault  { return d.m.vault }
-func (d managerRuntimeDeps) Config() *config.Manager { return d.m.cfg }
-func (d managerRuntimeDeps) I18n() *i18n.Engine    { return d.m.i18nEng }
-func (d managerRuntimeDeps) SSH() *ssh.Manager     { return d.m.sshMgr }
-func (d managerRuntimeDeps) Agent() *agent.Manager { return d.m.agentMgr }
+func (m *Manager) runtimeDeps() blocks.RuntimeDeps    { return managerRuntimeDeps{m: m} }
+func (d managerRuntimeDeps) Store() *store.Store      { return d.m.store }
+func (d managerRuntimeDeps) Vault() *vault.Vault      { return d.m.vault }
+func (d managerRuntimeDeps) Config() *config.Manager  { return d.m.cfg }
+func (d managerRuntimeDeps) I18n() *i18n.Engine       { return d.m.i18nEng }
+func (d managerRuntimeDeps) SSH() *ssh.Manager        { return d.m.sshMgr }
+func (d managerRuntimeDeps) Agent() *agent.Manager    { return d.m.agentMgr }
 func (d managerRuntimeDeps) HTTPClient() *http.Client { return d.m.httpClient }
-func (d managerRuntimeDeps) Emit(event string, data any) { d.m.emit(event, data) }
+func (d managerRuntimeDeps) Emit(event string, data any) {
+	d.m.emit(event, data)
+}
 func (d managerRuntimeDeps) Log(cat, lvl, src, msg string, meta map[string]any) {
 	d.m.logEvent(cat, lvl, src, msg, meta)
 }
@@ -2322,4 +1456,7 @@ func (d managerRuntimeDeps) EvalBool(expr string, vars map[string]any) (bool, er
 }
 func (d managerRuntimeDeps) InterpolateParams(params map[string]any, vars map[string]any) (map[string]any, error) {
 	return InterpolateParams(params, vars)
+}
+func (d managerRuntimeDeps) InterpolateString(src string, vars map[string]any) (string, error) {
+	return InterpolateString(src, vars)
 }

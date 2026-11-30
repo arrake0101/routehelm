@@ -14,9 +14,37 @@ import (
 )
 
 var (
-	ErrWorkflowNotFound    = errors.New("workflow not found")
-	ErrWorkflowRunNotFound = errors.New("workflow run not found")
+	ErrWorkflowNotFound           = errors.New("workflow not found")
+	ErrWorkflowRunNotFound        = errors.New("workflow run not found")
+	ErrWorkflowCheckpointNotFound = errors.New("workflow checkpoint not found")
 )
+
+type WorkflowCheckpointRecord struct {
+	CheckpointID string `json:"checkpointId"`
+	RunID        string `json:"runId"`
+	WorkflowID   string `json:"workflowId"`
+	NodeID       string `json:"nodeId"`
+	StateJSON    string `json:"stateJson"`
+	Data         []byte `json:"-"`
+	Status       string `json:"status"` // "active" | "resumed" | "completed" | "cancelled"
+	CreatedAt    string `json:"createdAt"`
+	UpdatedAt    string `json:"updatedAt"`
+}
+
+type WorkflowArtifactRecord struct {
+	ID          string `json:"id"`
+	RunID       string `json:"runId"`
+	WorkflowID  string `json:"workflowId"`
+	NodeID      string `json:"nodeId"`
+	Kind        string `json:"kind"` // "url_copy" | "qr" | "metrics_table" | "text_file"
+	Title       string `json:"title"`
+	Subtitle    string `json:"subtitle"`
+	Value       string `json:"value"`
+	ColumnsJSON string `json:"columnsJson"`
+	RowsJSON    string `json:"rowsJson"`
+	Filename    string `json:"filename"`
+	CreatedAt   string `json:"createdAt"`
+}
 
 type WorkflowRecord struct {
 	ID                string `json:"id"`
@@ -49,6 +77,13 @@ type WorkflowRunRecord struct {
 	PendingNodeID          string `json:"pendingNodeId"`
 	DefinitionSnapshotJSON string `json:"definitionSnapshotJson"`
 	HostStatesJSON         string `json:"hostStatesJson"`
+	NodeStatesJSON         string `json:"nodeStatesJson"`
+	InputsJSON             string `json:"inputsJson"`
+	PendingApprovalJSON    string `json:"pendingApprovalJson"`
+	CheckpointID           string `json:"checkpointId"`
+	BatchID                string `json:"batchId"`
+	BatchIndex             int    `json:"batchIndex"`
+	BatchTotal             int    `json:"batchTotal"`
 	Summary                string `json:"summary"`
 	ZeroTokens             bool   `json:"zeroTokens"`
 	StartedAt              string `json:"startedAt"`
@@ -297,11 +332,25 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, v *vault.Vault, rec Workf
 	if strings.TrimSpace(rec.HostStatesJSON) == "" {
 		rec.HostStatesJSON = "{}"
 	}
+	if strings.TrimSpace(rec.NodeStatesJSON) == "" {
+		rec.NodeStatesJSON = "{}"
+	}
+	if strings.TrimSpace(rec.InputsJSON) == "" {
+		rec.InputsJSON = "{}"
+	}
+	if strings.TrimSpace(rec.PendingApprovalJSON) == "" {
+		rec.PendingApprovalJSON = "{}"
+	}
 
+	origSnap, origHS, origNS, origIn, origPA, origSum := rec.DefinitionSnapshotJSON, rec.HostStatesJSON, rec.NodeStatesJSON, rec.InputsJSON, rec.PendingApprovalJSON, rec.Summary
 	rec.WorkflowName = scrubStr(v, rec.WorkflowName)
 	rec.DefinitionSnapshotJSON = scrubStr(v, rec.DefinitionSnapshotJSON)
 	rec.HostStatesJSON = scrubStr(v, rec.HostStatesJSON)
+	rec.NodeStatesJSON = scrubStr(v, rec.NodeStatesJSON)
+	rec.InputsJSON = scrubStr(v, rec.InputsJSON)
+	rec.PendingApprovalJSON = scrubStr(v, rec.PendingApprovalJSON)
 	rec.Summary = scrubStr(v, rec.Summary)
+	wasScrubbed := rec.DefinitionSnapshotJSON != origSnap || rec.HostStatesJSON != origHS || rec.NodeStatesJSON != origNS || rec.InputsJSON != origIn || rec.PendingApprovalJSON != origPA || rec.Summary != origSum
 
 	zt := 0
 	if rec.ZeroTokens {
@@ -321,15 +370,20 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, v *vault.Vault, rec Workf
 INSERT INTO workflow_runs (
 	id, workflow_id, workflow_name, trigger_source, mode, fail_policy, status,
 	host_ids_json, canary_host_id, pending_hitl_id, pending_node_id,
-	definition_snapshot_json, host_states_json,
+	definition_snapshot_json, host_states_json, node_states_json, inputs_json,
+	pending_approval_json, checkpoint_id, batch_id, batch_index, batch_total,
 	summary, zero_tokens, started_at, finished_at, created_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rec.ID, rec.WorkflowID, rec.WorkflowName, rec.TriggerSource, rec.Mode, rec.FailPolicy, rec.Status,
 		rec.HostIDsJSON, rec.CanaryHostID, rec.PendingHITLID, rec.PendingNodeID,
-		rec.DefinitionSnapshotJSON, rec.HostStatesJSON,
+		rec.DefinitionSnapshotJSON, rec.HostStatesJSON, rec.NodeStatesJSON, rec.InputsJSON,
+		rec.PendingApprovalJSON, rec.CheckpointID, rec.BatchID, rec.BatchIndex, rec.BatchTotal,
 		rec.Summary, zt, rec.StartedAt, rec.FinishedAt, rec.CreatedAt)
 	if err != nil {
 		return WorkflowRunRecord{}, err
+	}
+	if wasScrubbed {
+		_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE);`)
 	}
 	return rec, nil
 }
@@ -338,8 +392,22 @@ func (s *Store) UpdateWorkflowRun(ctx context.Context, v *vault.Vault, rec Workf
 	if strings.TrimSpace(rec.HostStatesJSON) == "" {
 		rec.HostStatesJSON = "{}"
 	}
+	if strings.TrimSpace(rec.NodeStatesJSON) == "" {
+		rec.NodeStatesJSON = "{}"
+	}
+	if strings.TrimSpace(rec.InputsJSON) == "" {
+		rec.InputsJSON = "{}"
+	}
+	if strings.TrimSpace(rec.PendingApprovalJSON) == "" {
+		rec.PendingApprovalJSON = "{}"
+	}
+	origHS, origNS, origIn, origPA, origSum := rec.HostStatesJSON, rec.NodeStatesJSON, rec.InputsJSON, rec.PendingApprovalJSON, rec.Summary
 	rec.HostStatesJSON = scrubStr(v, rec.HostStatesJSON)
+	rec.NodeStatesJSON = scrubStr(v, rec.NodeStatesJSON)
+	rec.InputsJSON = scrubStr(v, rec.InputsJSON)
+	rec.PendingApprovalJSON = scrubStr(v, rec.PendingApprovalJSON)
 	rec.Summary = scrubStr(v, rec.Summary)
+	wasScrubbed := rec.HostStatesJSON != origHS || rec.NodeStatesJSON != origNS || rec.InputsJSON != origIn || rec.PendingApprovalJSON != origPA || rec.Summary != origSum
 
 	zt := 0
 	if rec.ZeroTokens {
@@ -362,17 +430,29 @@ SET status = ?,
     pending_hitl_id = ?,
     pending_node_id = ?,
     host_states_json = ?,
+    node_states_json = ?,
+    inputs_json = ?,
+    pending_approval_json = ?,
+    checkpoint_id = ?,
+    batch_id = ?,
+    batch_index = ?,
+    batch_total = ?,
     summary = ?,
     zero_tokens = ?,
     finished_at = ?
 WHERE id = ?`,
 		rec.Status, rec.CanaryHostID, rec.PendingHITLID, rec.PendingNodeID,
-		rec.HostStatesJSON, rec.Summary, zt, rec.FinishedAt, rec.ID)
+		rec.HostStatesJSON, rec.NodeStatesJSON, rec.InputsJSON,
+		rec.PendingApprovalJSON, rec.CheckpointID, rec.BatchID, rec.BatchIndex, rec.BatchTotal,
+		rec.Summary, zt, rec.FinishedAt, rec.ID)
 	if err != nil {
 		return WorkflowRunRecord{}, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return WorkflowRunRecord{}, fmt.Errorf("%w: %s", ErrWorkflowRunNotFound, rec.ID)
+	}
+	if wasScrubbed {
+		_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE);`)
 	}
 	return rec, nil
 }
@@ -391,12 +471,14 @@ func (s *Store) GetWorkflowRun(ctx context.Context, id string) (WorkflowRunRecor
 	err := s.db.QueryRowContext(ctx, `
 SELECT id, workflow_id, workflow_name, trigger_source, mode, fail_policy, status,
        host_ids_json, canary_host_id, pending_hitl_id, pending_node_id,
-       definition_snapshot_json, host_states_json,
+       definition_snapshot_json, host_states_json, node_states_json, inputs_json,
+       pending_approval_json, checkpoint_id, batch_id, batch_index, batch_total,
        summary, zero_tokens, started_at, finished_at, created_at
 FROM workflow_runs WHERE id = ?`, strings.TrimSpace(id)).Scan(
 		&rec.ID, &rec.WorkflowID, &rec.WorkflowName, &rec.TriggerSource, &rec.Mode, &rec.FailPolicy, &rec.Status,
 		&rec.HostIDsJSON, &rec.CanaryHostID, &rec.PendingHITLID, &rec.PendingNodeID,
-		&rec.DefinitionSnapshotJSON, &rec.HostStatesJSON,
+		&rec.DefinitionSnapshotJSON, &rec.HostStatesJSON, &rec.NodeStatesJSON, &rec.InputsJSON,
+		&rec.PendingApprovalJSON, &rec.CheckpointID, &rec.BatchID, &rec.BatchIndex, &rec.BatchTotal,
 		&rec.Summary, &zt, &rec.StartedAt, &rec.FinishedAt, &rec.CreatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -427,7 +509,8 @@ func (s *Store) ListWorkflowRuns(ctx context.Context, workflowID string, limit i
 		rows, err = s.db.QueryContext(ctx, `
 SELECT id, workflow_id, workflow_name, trigger_source, mode, fail_policy, status,
        host_ids_json, canary_host_id, pending_hitl_id, pending_node_id,
-       definition_snapshot_json, host_states_json,
+       definition_snapshot_json, host_states_json, node_states_json, inputs_json,
+       pending_approval_json, checkpoint_id, batch_id, batch_index, batch_total,
        summary, zero_tokens, started_at, finished_at, created_at
 FROM workflow_runs
 WHERE workflow_id = ?
@@ -437,7 +520,8 @@ LIMIT ?`, strings.TrimSpace(workflowID), limit)
 		rows, err = s.db.QueryContext(ctx, `
 SELECT id, workflow_id, workflow_name, trigger_source, mode, fail_policy, status,
        host_ids_json, canary_host_id, pending_hitl_id, pending_node_id,
-       definition_snapshot_json, host_states_json,
+       definition_snapshot_json, host_states_json, node_states_json, inputs_json,
+       pending_approval_json, checkpoint_id, batch_id, batch_index, batch_total,
        summary, zero_tokens, started_at, finished_at, created_at
 FROM workflow_runs
 ORDER BY created_at DESC, id DESC
@@ -455,7 +539,8 @@ LIMIT ?`, limit)
 		if err := rows.Scan(
 			&rec.ID, &rec.WorkflowID, &rec.WorkflowName, &rec.TriggerSource, &rec.Mode, &rec.FailPolicy, &rec.Status,
 			&rec.HostIDsJSON, &rec.CanaryHostID, &rec.PendingHITLID, &rec.PendingNodeID,
-			&rec.DefinitionSnapshotJSON, &rec.HostStatesJSON,
+			&rec.DefinitionSnapshotJSON, &rec.HostStatesJSON, &rec.NodeStatesJSON, &rec.InputsJSON,
+			&rec.PendingApprovalJSON, &rec.CheckpointID, &rec.BatchID, &rec.BatchIndex, &rec.BatchTotal,
 			&rec.Summary, &zt, &rec.StartedAt, &rec.FinishedAt, &rec.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -466,8 +551,9 @@ LIMIT ?`, limit)
 	return out, rows.Err()
 }
 
-// ReconcileOrphanedWorkflowRuns marks stale in-flight/paused workflow runs left behind by a prior
-// process restart as 'interrupted' so QuitGuard and Updater RestartGuard never wedge permanently.
+// ReconcileOrphanedWorkflowRuns marks stale in-flight 'running' runs (and legacy paused runs
+// lacking any SQLite checkpoint) as 'interrupted' on startup, while preserving checkpoint-backed
+// waiting_hitl / waiting_gate / paused runs so Wave 16 Eino runs stay resumable across restarts!
 func (s *Store) ReconcileOrphanedWorkflowRuns(ctx context.Context) (int, error) {
 	if s == nil {
 		return 0, errStoreClosed
@@ -483,7 +569,14 @@ UPDATE workflow_runs
 SET status = 'interrupted',
     finished_at = ?,
     summary = COALESCE(NULLIF(summary, ''), 'Interrupted by application restart')
-WHERE status IN ('running', 'waiting_hitl', 'waiting_gate', 'paused')`, nowStr)
+WHERE status = 'running'
+   OR (
+       status IN ('waiting_hitl', 'waiting_gate', 'paused')
+       AND NOT EXISTS (
+           SELECT 1 FROM workflow_checkpoints wc
+           WHERE wc.run_id = workflow_runs.id AND wc.status = 'active'
+       )
+   )`, nowStr)
 	if err != nil {
 		return 0, err
 	}
@@ -605,6 +698,280 @@ ORDER BY created_at ASC, id ASC`, strings.TrimSpace(runID))
 			return nil, err
 		}
 		rec.ZeroWrite = zw != 0
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// UpsertWorkflowCheckpoint stores an Eino workflow checkpoint (gob data + JSON state) in SQLite.
+// Zero-trust guarantee: both StateJSON and raw Data are scanned/scrubbed against Vault secrets
+// before writing, and WAL is truncated whenever any secret is redacted.
+func (s *Store) UpsertWorkflowCheckpoint(ctx context.Context, v *vault.Vault, rec WorkflowCheckpointRecord) (WorkflowCheckpointRecord, error) {
+	if s == nil {
+		return WorkflowCheckpointRecord{}, errStoreClosed
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	rec.CheckpointID = strings.TrimSpace(rec.CheckpointID)
+	if rec.CheckpointID == "" {
+		rec.CheckpointID = "wfcp_" + uuid.NewString()[:12]
+	}
+	if strings.TrimSpace(rec.StateJSON) == "" {
+		rec.StateJSON = "{}"
+	}
+	if strings.TrimSpace(rec.Status) == "" {
+		rec.Status = "active"
+	}
+	if strings.TrimSpace(rec.CreatedAt) == "" {
+		rec.CreatedAt = now
+	}
+	rec.UpdatedAt = now
+
+	origState := rec.StateJSON
+	rec.StateJSON = scrubStr(v, rec.StateJSON)
+	wasScrubbed := rec.StateJSON != origState
+
+	if len(rec.Data) == 0 {
+		rec.Data = []byte{}
+	} else if v != nil {
+		scrubbedBytes, didScrub := v.ScrubBytesInPlace(rec.Data)
+		if didScrub {
+			rec.Data = scrubbedBytes
+			wasScrubbed = true
+		}
+	} else {
+		var tmpV vault.Vault
+		scrubbedBytes, didScrub := tmpV.ScrubBytesInPlace(rec.Data)
+		if didScrub {
+			rec.Data = scrubbedBytes
+			wasScrubbed = true
+		}
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return WorkflowCheckpointRecord{}, errStoreClosed
+	}
+
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO workflow_checkpoints (
+	checkpoint_id, run_id, workflow_id, node_id, state_json, data, status, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(checkpoint_id) DO UPDATE SET
+	run_id = CASE WHEN excluded.run_id != '' THEN excluded.run_id ELSE workflow_checkpoints.run_id END,
+	workflow_id = CASE WHEN excluded.workflow_id != '' THEN excluded.workflow_id ELSE workflow_checkpoints.workflow_id END,
+	node_id = CASE WHEN excluded.node_id != '' THEN excluded.node_id ELSE workflow_checkpoints.node_id END,
+	state_json = CASE WHEN excluded.state_json != '{}' THEN excluded.state_json ELSE workflow_checkpoints.state_json END,
+	data = CASE WHEN length(excluded.data) > 0 THEN excluded.data ELSE workflow_checkpoints.data END,
+	status = excluded.status,
+	updated_at = excluded.updated_at`,
+		rec.CheckpointID, rec.RunID, rec.WorkflowID, rec.NodeID, rec.StateJSON, rec.Data, rec.Status, rec.CreatedAt, rec.UpdatedAt)
+	if err != nil {
+		return WorkflowCheckpointRecord{}, err
+	}
+	if wasScrubbed {
+		_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE);`)
+	}
+	return rec, nil
+}
+
+func (s *Store) GetWorkflowCheckpoint(ctx context.Context, checkpointID string) (WorkflowCheckpointRecord, error) {
+	if s == nil {
+		return WorkflowCheckpointRecord{}, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return WorkflowCheckpointRecord{}, errStoreClosed
+	}
+	var rec WorkflowCheckpointRecord
+	err := s.db.QueryRowContext(ctx, `
+SELECT checkpoint_id, run_id, workflow_id, node_id, state_json, data, status, created_at, updated_at
+FROM workflow_checkpoints
+WHERE checkpoint_id = ?`, strings.TrimSpace(checkpointID)).Scan(
+		&rec.CheckpointID, &rec.RunID, &rec.WorkflowID, &rec.NodeID, &rec.StateJSON, &rec.Data, &rec.Status, &rec.CreatedAt, &rec.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return WorkflowCheckpointRecord{}, fmt.Errorf("%w: %s", ErrWorkflowCheckpointNotFound, checkpointID)
+	}
+	return rec, err
+}
+
+func (s *Store) GetLatestWorkflowCheckpointByRun(ctx context.Context, runID string) (WorkflowCheckpointRecord, error) {
+	if s == nil {
+		return WorkflowCheckpointRecord{}, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return WorkflowCheckpointRecord{}, errStoreClosed
+	}
+	var rec WorkflowCheckpointRecord
+	err := s.db.QueryRowContext(ctx, `
+SELECT checkpoint_id, run_id, workflow_id, node_id, state_json, data, status, created_at, updated_at
+FROM workflow_checkpoints
+WHERE run_id = ?
+ORDER BY updated_at DESC, checkpoint_id DESC
+LIMIT 1`, strings.TrimSpace(runID)).Scan(
+		&rec.CheckpointID, &rec.RunID, &rec.WorkflowID, &rec.NodeID, &rec.StateJSON, &rec.Data, &rec.Status, &rec.CreatedAt, &rec.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return WorkflowCheckpointRecord{}, fmt.Errorf("%w: run %s", ErrWorkflowCheckpointNotFound, runID)
+	}
+	return rec, err
+}
+
+func (s *Store) UpdateWorkflowCheckpointStatus(ctx context.Context, checkpointID, status string) error {
+	if s == nil {
+		return errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err := s.db.ExecContext(ctx, `
+UPDATE workflow_checkpoints SET status = ?, updated_at = ? WHERE checkpoint_id = ?`,
+		strings.TrimSpace(status), now, strings.TrimSpace(checkpointID))
+	return err
+}
+
+func (s *Store) DeleteWorkflowCheckpointsByRun(ctx context.Context, runID string) error {
+	if s == nil {
+		return errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM workflow_checkpoints WHERE run_id = ?`, strings.TrimSpace(runID))
+	return err
+}
+
+func (s *Store) UpsertWorkflowArtifact(ctx context.Context, v *vault.Vault, rec WorkflowArtifactRecord) (WorkflowArtifactRecord, error) {
+	if s == nil {
+		return WorkflowArtifactRecord{}, errStoreClosed
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if strings.TrimSpace(rec.ID) == "" {
+		rec.ID = "wfa_" + uuid.NewString()[:12]
+	}
+	if strings.TrimSpace(rec.ColumnsJSON) == "" {
+		rec.ColumnsJSON = "[]"
+	}
+	if strings.TrimSpace(rec.RowsJSON) == "" {
+		rec.RowsJSON = "[]"
+	}
+	if strings.TrimSpace(rec.CreatedAt) == "" {
+		rec.CreatedAt = now
+	}
+	origTitle, origSub, origVal, origCols, origRows, origFile := rec.Title, rec.Subtitle, rec.Value, rec.ColumnsJSON, rec.RowsJSON, rec.Filename
+	rec.Title = scrubStr(v, rec.Title)
+	rec.Subtitle = scrubStr(v, rec.Subtitle)
+	rec.Value = scrubStr(v, rec.Value)
+	rec.ColumnsJSON = scrubStr(v, rec.ColumnsJSON)
+	rec.RowsJSON = scrubStr(v, rec.RowsJSON)
+	rec.Filename = scrubStr(v, rec.Filename)
+	wasScrubbed := rec.Title != origTitle || rec.Subtitle != origSub || rec.Value != origVal || rec.ColumnsJSON != origCols || rec.RowsJSON != origRows || rec.Filename != origFile
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return WorkflowArtifactRecord{}, errStoreClosed
+	}
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO workflow_artifacts (
+	id, run_id, workflow_id, node_id, kind, title, subtitle, value, columns_json, rows_json, filename, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+	kind = excluded.kind,
+	title = excluded.title,
+	subtitle = excluded.subtitle,
+	value = excluded.value,
+	columns_json = excluded.columns_json,
+	rows_json = excluded.rows_json,
+	filename = excluded.filename`,
+		rec.ID, rec.RunID, rec.WorkflowID, rec.NodeID, rec.Kind, rec.Title, rec.Subtitle,
+		rec.Value, rec.ColumnsJSON, rec.RowsJSON, rec.Filename, rec.CreatedAt)
+	if err != nil {
+		return WorkflowArtifactRecord{}, err
+	}
+	if wasScrubbed {
+		_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE);`)
+	}
+	return rec, nil
+}
+
+func (s *Store) ListWorkflowArtifactsByRun(ctx context.Context, runID string) ([]WorkflowArtifactRecord, error) {
+	if s == nil {
+		return nil, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return nil, errStoreClosed
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, run_id, workflow_id, node_id, kind, title, subtitle, value, columns_json, rows_json, filename, created_at
+FROM workflow_artifacts
+WHERE run_id = ?
+ORDER BY created_at ASC, id ASC`, strings.TrimSpace(runID))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]WorkflowArtifactRecord, 0)
+	for rows.Next() {
+		var rec WorkflowArtifactRecord
+		if err := rows.Scan(
+			&rec.ID, &rec.RunID, &rec.WorkflowID, &rec.NodeID, &rec.Kind, &rec.Title, &rec.Subtitle,
+			&rec.Value, &rec.ColumnsJSON, &rec.RowsJSON, &rec.Filename, &rec.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListWorkflowRunsByBatch(ctx context.Context, batchID string) ([]WorkflowRunRecord, error) {
+	if s == nil {
+		return nil, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return nil, errStoreClosed
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, workflow_id, workflow_name, trigger_source, mode, fail_policy, status,
+       host_ids_json, canary_host_id, pending_hitl_id, pending_node_id,
+       definition_snapshot_json, host_states_json, node_states_json, inputs_json,
+       pending_approval_json, checkpoint_id, batch_id, batch_index, batch_total,
+       summary, zero_tokens, started_at, finished_at, created_at
+FROM workflow_runs
+WHERE batch_id = ?
+ORDER BY batch_index ASC, created_at ASC`, strings.TrimSpace(batchID))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]WorkflowRunRecord, 0)
+	for rows.Next() {
+		var rec WorkflowRunRecord
+		var zt int
+		if err := rows.Scan(
+			&rec.ID, &rec.WorkflowID, &rec.WorkflowName, &rec.TriggerSource, &rec.Mode, &rec.FailPolicy, &rec.Status,
+			&rec.HostIDsJSON, &rec.CanaryHostID, &rec.PendingHITLID, &rec.PendingNodeID,
+			&rec.DefinitionSnapshotJSON, &rec.HostStatesJSON, &rec.NodeStatesJSON, &rec.InputsJSON,
+			&rec.PendingApprovalJSON, &rec.CheckpointID, &rec.BatchID, &rec.BatchIndex, &rec.BatchTotal,
+			&rec.Summary, &zt, &rec.StartedAt, &rec.FinishedAt, &rec.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		rec.ZeroTokens = zt != 0
 		out = append(out, rec)
 	}
 	return out, rows.Err()

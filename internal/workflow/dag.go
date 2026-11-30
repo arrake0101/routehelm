@@ -1,13 +1,15 @@
 package workflow
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
 	"routehelm/internal/workflow/blocks"
 )
 
-func ValidateDAG(def Definition, reg *blocks.Registry) ValidationReport {
+func ValidateDAG(rawDef Definition, reg *blocks.Registry) ValidationReport {
+	def := NormalizeDefinition(rawDef)
 	var issues []ValidationIssue
 
 	if len(def.Nodes) == 0 {
@@ -42,16 +44,16 @@ func ValidateDAG(def Definition, reg *blocks.Registry) ValidationReport {
 		nodeMap[id] = n
 
 		if reg != nil {
-			ex, ok := reg.Get(n.BlockType)
+			ex, ok := reg.Get(n.Type)
 			if !ok {
 				issues = append(issues, ValidationIssue{
 					NodeID:  id,
 					Code:    "UNKNOWN_BLOCK_TYPE",
-					Message: fmt.Sprintf("unknown block type %q", n.BlockType),
+					Message: fmt.Sprintf("unknown node type %q", n.Type),
 				})
 			} else {
 				metaMap[id] = ex.Meta()
-				if err := ex.Validate(n.Params); err != nil {
+				if err := ex.Validate(n.Config); err != nil {
 					issues = append(issues, ValidationIssue{
 						NodeID:  id,
 						Code:    "INVALID_BLOCK_PARAMS",
@@ -65,6 +67,43 @@ func ValidateDAG(def Definition, reg *blocks.Registry) ValidationReport {
 		}
 	}
 
+	// Validate parentId (must point to an existing top-level logic.batch container)
+	for _, n := range def.Nodes {
+		if strings.TrimSpace(n.ParentID) == "" {
+			continue
+		}
+		p, ok := nodeMap[n.ParentID]
+		if !ok {
+			issues = append(issues, ValidationIssue{
+				NodeID:  n.ID,
+				Code:    "UNKNOWN_PARENT_CONTAINER",
+				Message: fmt.Sprintf("node %q references unknown parentId %q", n.ID, n.ParentID),
+			})
+			continue
+		}
+		if p.Type != "logic.batch" {
+			issues = append(issues, ValidationIssue{
+				NodeID:  n.ID,
+				Code:    "INVALID_PARENT_CONTAINER",
+				Message: fmt.Sprintf("node %q parentId %q must be a logic.batch container", n.ID, n.ParentID),
+			})
+		}
+		if strings.TrimSpace(p.ParentID) != "" {
+			issues = append(issues, ValidationIssue{
+				NodeID:  n.ID,
+				Code:    "NESTED_BATCH_FORBIDDEN",
+				Message: fmt.Sprintf("nested logic.batch container %q is not supported", p.ID),
+			})
+		}
+		if n.Type == "logic.batch" {
+			issues = append(issues, ValidationIssue{
+				NodeID:  n.ID,
+				Code:    "NESTED_BATCH_FORBIDDEN",
+				Message: fmt.Sprintf("logic.batch node %q cannot be placed inside another batch container", n.ID),
+			})
+		}
+	}
+
 	if len(triggers) == 0 {
 		issues = append(issues, ValidationIssue{
 			Code:    "MISSING_TRIGGER",
@@ -73,14 +112,9 @@ func ValidateDAG(def Definition, reg *blocks.Registry) ValidationReport {
 	}
 
 	adj := make(map[string][]Edge, len(def.Nodes))
-	inDegree := make(map[string]int, len(def.Nodes))
-	for id := range nodeMap {
-		inDegree[id] = 0
-	}
-
 	for _, e := range def.Edges {
-		from := strings.TrimSpace(e.FromNodeID)
-		to := strings.TrimSpace(e.ToNodeID)
+		from := strings.TrimSpace(e.Source)
+		to := strings.TrimSpace(e.Target)
 		if from == "" || to == "" {
 			issues = append(issues, ValidationIssue{
 				EdgeID:  e.ID,
@@ -89,7 +123,8 @@ func ValidateDAG(def Definition, reg *blocks.Registry) ValidationReport {
 			})
 			continue
 		}
-		if _, ok := nodeMap[from]; !ok {
+		srcNode, ok1 := nodeMap[from]
+		if !ok1 {
 			issues = append(issues, ValidationIssue{
 				EdgeID:  e.ID,
 				Code:    "UNKNOWN_SOURCE_NODE",
@@ -97,7 +132,8 @@ func ValidateDAG(def Definition, reg *blocks.Registry) ValidationReport {
 			})
 			continue
 		}
-		if _, ok := nodeMap[to]; !ok {
+		dstNode, ok2 := nodeMap[to]
+		if !ok2 {
 			issues = append(issues, ValidationIssue{
 				EdgeID:  e.ID,
 				Code:    "UNKNOWN_TARGET_NODE",
@@ -114,58 +150,42 @@ func ValidateDAG(def Definition, reg *blocks.Registry) ValidationReport {
 			})
 			continue
 		}
-		port := strings.TrimSpace(e.FromPort)
-		if port == "" {
-			port = "pass"
+		if strings.TrimSpace(srcNode.ParentID) != strings.TrimSpace(dstNode.ParentID) {
+			issues = append(issues, ValidationIssue{
+				EdgeID:  e.ID,
+				Code:    "CROSS_BATCH_BOUNDARY_EDGE",
+				Message: fmt.Sprintf("edge %q -> %q cannot cross logic.batch container boundary", from, to),
+			})
+			continue
 		}
-		if meta, ok := metaMap[from]; ok && len(meta.Ports) > 0 {
-			portValid := false
-			for _, p := range meta.Ports {
-				if p == port {
-					portValid = true
-					break
-				}
-			}
-			if !portValid {
-				issues = append(issues, ValidationIssue{
-					EdgeID:  e.ID,
-					NodeID:  from,
-					Code:    "INVALID_PORT",
-					Message: fmt.Sprintf("node %q (%s) has no output port %q", from, meta.Type, port),
-				})
-			}
+
+		port := strings.TrimSpace(e.SourceHandle)
+		if port == "" {
+			port = "out"
+		}
+		validPorts := allowedPortsForNode(srcNode, metaMap[from])
+		if len(validPorts) > 0 && !validPorts[port] {
+			issues = append(issues, ValidationIssue{
+				EdgeID:  e.ID,
+				NodeID:  from,
+				Code:    "INVALID_PORT",
+				Message: fmt.Sprintf("node %q (%s) has no output port %q", from, srcNode.Type, port),
+			})
 		}
 		adj[from] = append(adj[from], e)
-		inDegree[to]++
 	}
 
-	// Kahn's topological sort for cycle detection
-	queue := make([]string, 0, len(nodeMap))
-	for _, n := range def.Nodes {
-		if _, ok := nodeMap[n.ID]; ok && inDegree[n.ID] == 0 {
-			queue = append(queue, n.ID)
-		}
-	}
-	var order []string
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		order = append(order, cur)
-		for _, e := range adj[cur] {
-			inDegree[e.ToNodeID]--
-			if inDegree[e.ToNodeID] == 0 {
-				queue = append(queue, e.ToNodeID)
-			}
-		}
-	}
-	if len(order) < len(nodeMap) {
+	// Cycle detection: reject illegal cycles while permitting controlled bounded Eino loop-back
+	// cycles where EVERY cycle passes through an ai.step node (bounded by WithMaxRunSteps / maxLoopIterations).
+	order, cycleNodes := topoSortAndDetectCycles(def.Nodes, nodeMap, adj)
+	if len(cycleNodes) > 0 && !isControlledAILoopCycle(def.Nodes, cycleNodes, nodeMap, adj) {
 		issues = append(issues, ValidationIssue{
 			Code:    "DAG_CYCLE",
 			Message: ErrDAGCycle.Error(),
 		})
 	}
 
-	// Reachability from trigger nodes (detect orphan/disconnected nodes)
+	// Reachability from trigger nodes (top-level nodes reachable from triggers; batch children reachable inside batch)
 	if len(triggers) > 0 {
 		visited := make(map[string]bool, len(nodeMap))
 		bfs := append([]string(nil), triggers...)
@@ -175,10 +195,19 @@ func ValidateDAG(def Definition, reg *blocks.Registry) ValidationReport {
 		for len(bfs) > 0 {
 			cur := bfs[0]
 			bfs = bfs[1:]
+			// Entering a logic.batch container marks its internal child subgraph reachable too
+			if nodeMap[cur].Type == "logic.batch" {
+				for _, child := range def.Nodes {
+					if child.ParentID == cur && !visited[child.ID] {
+						visited[child.ID] = true
+						bfs = append(bfs, child.ID)
+					}
+				}
+			}
 			for _, e := range adj[cur] {
-				if !visited[e.ToNodeID] {
-					visited[e.ToNodeID] = true
-					bfs = append(bfs, e.ToNodeID)
+				if !visited[e.Target] {
+					visited[e.Target] = true
+					bfs = append(bfs, e.Target)
 				}
 			}
 		}
@@ -193,25 +222,34 @@ func ValidateDAG(def Definition, reg *blocks.Registry) ValidationReport {
 		}
 	}
 
-	// Gate branch completeness check (gate.if_switch must have at least one outgoing branch; warn/require target)
+	// Branch completeness check
 	for _, n := range def.Nodes {
-		if n.BlockType == "gate.if_switch" && len(adj[n.ID]) == 0 {
+		if n.Type == "logic.branch" && len(adj[n.ID]) == 0 {
 			issues = append(issues, ValidationIssue{
 				NodeID:  n.ID,
 				Code:    "INCOMPLETE_GATE_BRANCH",
-				Message: fmt.Sprintf("gate node %q has no outgoing branch targets", n.ID),
+				Message: fmt.Sprintf("branch node %q has no outgoing branch targets", n.ID),
 			})
 		}
 	}
 
-	// Validate {{ }} expressions against topological ancestors
+	// Validate {{ }} expressions against upstream ancestors (including parent batch container's ancestors!)
 	ancestors := computeAncestors(def, nodeMap)
 	for _, n := range def.Nodes {
 		if _, ok := nodeMap[n.ID]; !ok {
 			continue
 		}
 		allowed := ancestors[n.ID]
-		validateNodeExpressions(n.ID, n.Params, allowed, &issues)
+		validateNodeExpressions(n.ID, n.Config, allowed, &issues)
+		if n.ConcurrencyKey != "" {
+			if err := ValidateTemplateReferences(n.ConcurrencyKey, allowed); err != nil {
+				issues = append(issues, ValidationIssue{
+					NodeID:  n.ID,
+					Code:    "INVALID_EXPRESSION",
+					Message: fmt.Sprintf("concurrencyKey: %v", err),
+				})
+			}
+		}
 	}
 
 	return ValidationReport{
@@ -221,6 +259,105 @@ func ValidateDAG(def Definition, reg *blocks.Registry) ValidationReport {
 	}
 }
 
+func allowedPortsForNode(n Node, meta blocks.BlockMeta) map[string]bool {
+	out := make(map[string]bool)
+	if n.Type == "logic.branch" {
+		out["default"] = true
+		if raw, ok := n.Config["cases"]; ok && raw != nil {
+			if b, err := json.Marshal(raw); err == nil {
+				var cases []BranchCase
+				if json.Unmarshal(b, &cases) == nil {
+					for _, c := range cases {
+						if p := strings.TrimSpace(c.Port); p != "" {
+							out[p] = true
+						}
+					}
+				}
+			}
+		}
+		if len(out) == 1 {
+			out["pass"] = true
+		}
+		return out
+	}
+	for _, p := range meta.Ports {
+		out[p] = true
+	}
+	// Accept common fallback handle aliases
+	if out["out"] {
+		out["pass"] = true
+	}
+	return out
+}
+
+func topoSortAndDetectCycles(nodes []Node, nodeMap map[string]Node, adj map[string][]Edge) (order []string, cycleNodes []string) {
+	inDegree := make(map[string]int, len(nodeMap))
+	for id := range nodeMap {
+		inDegree[id] = 0
+	}
+	for _, edges := range adj {
+		for _, e := range edges {
+			inDegree[e.Target]++
+		}
+	}
+	queue := make([]string, 0, len(nodeMap))
+	for _, n := range nodes {
+		if _, ok := nodeMap[n.ID]; ok && inDegree[n.ID] == 0 {
+			queue = append(queue, n.ID)
+		}
+	}
+	inOrder := make(map[string]bool, len(nodeMap))
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		order = append(order, cur)
+		inOrder[cur] = true
+		for _, e := range adj[cur] {
+			inDegree[e.Target]--
+			if inDegree[e.Target] == 0 {
+				queue = append(queue, e.Target)
+			}
+		}
+	}
+	if len(order) < len(nodeMap) {
+		for _, n := range nodes {
+			if _, ok := nodeMap[n.ID]; ok && !inOrder[n.ID] {
+				cycleNodes = append(cycleNodes, n.ID)
+			}
+		}
+	}
+	return order, cycleNodes
+}
+
+func isControlledAILoopCycle(nodes []Node, cycleNodes []string, nodeMap map[string]Node, adj map[string][]Edge) bool {
+	hasAI := false
+	hasBranch := false
+	for _, id := range cycleNodes {
+		switch nodeMap[id].Type {
+		case "ai.step":
+			hasAI = true
+		case "logic.branch":
+			hasBranch = true
+		}
+	}
+	if !hasAI || !hasBranch {
+		return false
+	}
+	// Cut outgoing edges of bounded ai.step nodes (maxLoopIterations > 0 or default 2);
+	// if any cycle still survives in the cut graph, an illegal non-AI cycle exists!
+	cutAdj := make(map[string][]Edge, len(adj))
+	for src, edges := range adj {
+		if n, ok := nodeMap[src]; ok && n.Type == "ai.step" {
+			if maxIter := intFromMap(n.Config, "maxLoopIterations", 2); maxIter > 0 {
+				continue
+			}
+		}
+		cutAdj[src] = edges
+	}
+	_, remainingCycles := topoSortAndDetectCycles(nodes, nodeMap, cutAdj)
+	return len(remainingCycles) == 0
+}
+
 func computeAncestors(def Definition, nodeMap map[string]Node) map[string]map[string]bool {
 	anc := make(map[string]map[string]bool, len(nodeMap))
 	parents := make(map[string][]string, len(nodeMap))
@@ -228,9 +365,9 @@ func computeAncestors(def Definition, nodeMap map[string]Node) map[string]map[st
 		anc[id] = make(map[string]bool)
 	}
 	for _, e := range def.Edges {
-		if _, ok := nodeMap[e.FromNodeID]; ok {
-			if _, ok2 := nodeMap[e.ToNodeID]; ok2 {
-				parents[e.ToNodeID] = append(parents[e.ToNodeID], e.FromNodeID)
+		if _, ok := nodeMap[e.Source]; ok {
+			if _, ok2 := nodeMap[e.Target]; ok2 {
+				parents[e.Target] = append(parents[e.Target], e.Source)
 			}
 		}
 	}
@@ -242,53 +379,55 @@ func computeAncestors(def Definition, nodeMap map[string]Node) map[string]map[st
 				collect(p, seen)
 			}
 		}
+		// Child nodes inside a logic.batch container inherit the container's upstream ancestors
+		if parentBatch := strings.TrimSpace(nodeMap[id].ParentID); parentBatch != "" && !seen[parentBatch] {
+			seen[parentBatch] = true
+			collect(parentBatch, seen)
+		}
 	}
 	for id := range nodeMap {
 		seen := make(map[string]bool)
 		collect(id, seen)
+		delete(seen, id)
 		anc[id] = seen
 	}
 	return anc
 }
 
-func validateNodeExpressions(nodeID string, params map[string]any, allowed map[string]bool, issues *[]ValidationIssue) {
-	if params == nil {
-		return
-	}
-	for k, v := range params {
-		validateParamValue(nodeID, k, v, allowed, issues)
-	}
-}
-
-func validateParamValue(nodeID, key string, val any, allowed map[string]bool, issues *[]ValidationIssue) {
-	switch x := val.(type) {
+func validateNodeExpressions(nodeID string, val any, allowed map[string]bool, issues *[]ValidationIssue) {
+	switch tv := val.(type) {
 	case string:
-		if key == "expression" && strings.TrimSpace(x) != "" {
-			if err := ValidateBooleanExpr(x, allowed); err != nil {
+		if strings.Contains(tv, "{{") || strings.Contains(tv, "}}") {
+			if err := ValidateTemplateReferences(tv, allowed); err != nil {
 				*issues = append(*issues, ValidationIssue{
 					NodeID:  nodeID,
 					Code:    "INVALID_EXPRESSION",
 					Message: err.Error(),
 				})
 			}
-			return
-		}
-		if strings.Contains(x, "{{") || strings.Contains(x, "}}") {
-			if err := ValidateTemplateReferences(x, allowed); err != nil {
-				*issues = append(*issues, ValidationIssue{
-					NodeID:  nodeID,
-					Code:    "INVALID_EXPRESSION",
-					Message: err.Error(),
-				})
-			}
-		}
-	case []any:
-		for _, item := range x {
-			validateParamValue(nodeID, "", item, allowed, issues)
 		}
 	case map[string]any:
-		for mk, mv := range x {
-			validateParamValue(nodeID, mk, mv, allowed, issues)
+		for k, v := range tv {
+			if (k == "expression" || k == "expr") && v != nil {
+				if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+					if err := ValidateBooleanExpr(s, allowed); err != nil {
+						*issues = append(*issues, ValidationIssue{
+							NodeID:  nodeID,
+							Code:    "INVALID_EXPRESSION",
+							Message: err.Error(),
+						})
+					}
+					continue
+				}
+			}
+			if (k == "rowsExpr" || k == "jsonSchemaHint") && v != nil {
+				continue
+			}
+			validateNodeExpressions(nodeID, v, allowed, issues)
+		}
+	case []any:
+		for _, item := range tv {
+			validateNodeExpressions(nodeID, item, allowed, issues)
 		}
 	}
 }

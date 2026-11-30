@@ -1,4 +1,4 @@
-import { CopyIcon, Loader2, PlayIcon, Trash2Icon } from 'lucide-react';
+import { CopyIcon, Loader2, PlayIcon, PlusIcon, Trash2Icon } from 'lucide-react';
 import type * as React from 'react';
 import { useEffect, useState } from 'react';
 import {
@@ -95,6 +95,8 @@ export interface WorkflowHubProps {
   cloningTemplateId?: string | null;
   busyCronWorkflowId?: string | null;
   deletingWorkflowId?: string | null;
+  onCreateBlank?: () => void;
+  onRunWorkflow?: (wf: WorkflowDefinition) => void;
   onCloneTemplate: (tpl: OfficialTemplateMeta) => void | Promise<void>;
   onEditWorkflow: (wf: WorkflowDefinition) => void;
   onViewReplay: (wf: WorkflowDefinition, run?: RunDetail) => void;
@@ -111,6 +113,8 @@ export function WorkflowHub({
   cloningTemplateId,
   busyCronWorkflowId,
   deletingWorkflowId,
+  onCreateBlank,
+  onRunWorkflow,
   onCloneTemplate,
   onEditWorkflow,
   onViewReplay,
@@ -142,7 +146,20 @@ export function WorkflowHub({
           <CardTitle>
             {t('workflow.hub.myFlows')} ({workflows.length})
           </CardTitle>
-          <Badge variant="primary">{t('workflow.hub.localJsonBadge')}</Badge>
+          <div className="flex items-center gap-1.5">
+            {onCreateBlank && (
+              <Button
+                size="xs"
+                variant="primary"
+                data-testid="wf-create-blank-btn"
+                onClick={onCreateBlank}
+              >
+                <PlusIcon className="h-3 w-3" />
+                {t('workflow.hub.createBlank')}
+              </Button>
+            )}
+            <Badge variant="primary">{t('workflow.hub.localJsonBadge')}</Badge>
+          </div>
         </CardHeader>
         <CardContent>
           {workflows.length === 0 ? (
@@ -188,7 +205,8 @@ export function WorkflowHub({
                         {wfDisplayDesc}
                       </div>
 
-                      {wf.cronExpr !== undefined && (wf.cronExpr || wf.templateId === 'tpl-05-cron-log-agent') && (
+                      {wf.cronExpr !== undefined &&
+                        (wf.cronExpr || wf.nodes.some((n) => n.type === 'trigger.cron')) && (
                         <div className="flex items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] bg-[var(--rh-bg-subtle)] px-2 py-1">
                           <div className="flex items-center gap-1.5">
                             <Switch
@@ -235,6 +253,19 @@ export function WorkflowHub({
                         )}
                       </div>
                       <div className="flex flex-wrap items-center gap-1">
+                        {onRunWorkflow && (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={isDeleting}
+                            aria-label={`${t('workflow.action.launchRun')} ${wfDisplayName}`}
+                            data-testid={`wf-run-btn-${wf.id}`}
+                            onClick={() => onRunWorkflow(wf)}
+                          >
+                            <PlayIcon className="h-3 w-3" />
+                            {t('workflow.action.launchRun')}
+                          </Button>
+                        )}
                         {wf.cronEnabled && (
                           <Button
                             size="xs"
@@ -362,7 +393,7 @@ export function WorkflowHub({
         </CardContent>
       </Card>
 
-      {/* 6 Categories, 22 Core + 5 Sub-Variants Summary */}
+      {/* Wave 16: 12 Atomic Multi-Target Nodes Summary */}
       <Card className="p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <strong className="text-[12.5px] text-[var(--rh-text-primary)]">
@@ -370,11 +401,11 @@ export function WorkflowHub({
           </strong>
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge variant="neutral">{t('workflow.cat.trigger')}</Badge>
-            <Badge variant="neutral">{t('workflow.cat.scope')}</Badge>
-            <Badge variant="primary">{t('workflow.cat.inspect')}</Badge>
-            <Badge variant="warning">{t('workflow.cat.gate')}</Badge>
-            <Badge variant="success">{t('workflow.cat.action')}</Badge>
-            <Badge variant="agent">{t('workflow.cat.agent')}</Badge>
+            <Badge variant="primary">{t('workflow.cat.remote')}</Badge>
+            <Badge variant="warning">{t('workflow.cat.local')}</Badge>
+            <Badge variant="success">{t('workflow.cat.logic')}</Badge>
+            <Badge variant="agent">{t('workflow.cat.ai')}</Badge>
+            <Badge variant="neutral">{t('workflow.cat.output')}</Badge>
           </div>
         </div>
       </Card>

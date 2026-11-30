@@ -62,6 +62,31 @@ func (w *WorkflowService) RunWorkflow(req workflow.RunRequest) (workflow.RunDeta
 	return res, w.deps.scrubErr(err)
 }
 
+func (w *WorkflowService) StartRun(req workflow.RunRequest) (workflow.RunDetail, error) {
+	res, err := w.deps.Workflow.RunWorkflow(context.Background(), req)
+	return res, w.deps.scrubErr(err)
+}
+
+func (w *WorkflowService) StartBatchRun(req workflow.BatchRunRequest) (workflow.BatchRunResult, error) {
+	res, err := w.deps.Workflow.StartBatchRun(context.Background(), req)
+	return res, w.deps.scrubErr(err)
+}
+
+func (w *WorkflowService) RerunFromNode(req workflow.RerunFromNodeRequest) (workflow.RunDetail, error) {
+	res, err := w.deps.Workflow.RerunFromNode(context.Background(), req)
+	return res, w.deps.scrubErr(err)
+}
+
+func (w *WorkflowService) ResolveApproval(req workflow.ResolveApprovalRequest) (workflow.RunDetail, error) {
+	res, err := w.deps.Workflow.ResolveApproval(context.Background(), req)
+	return res, w.deps.scrubErr(err)
+}
+
+func (w *WorkflowService) GetRunArtifacts(runID string) ([]workflow.WorkflowArtifact, error) {
+	res, err := w.deps.Workflow.GetRunArtifacts(context.Background(), strings.TrimSpace(runID))
+	return res, w.deps.scrubErr(err)
+}
+
 func (w *WorkflowService) RetryRunHost(runID, hostID string) (workflow.RunDetail, error) {
 	res, err := w.deps.Workflow.RetryRunHost(context.Background(), runID, hostID)
 	return res, w.deps.scrubErr(err)

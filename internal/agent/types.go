@@ -315,7 +315,33 @@ type SecretPromptConnectorDraft struct {
 
 type WorkflowPort interface {
 	ValidateDraft(draft map[string]any) (bool, []string, error)
+	ListWorkflowsSummary(ctx context.Context) ([]map[string]any, error)
 	RunApprovedWorkflow(ctx context.Context, workflowID string, hostIDs []string, mode, failPolicy string) (map[string]any, error)
+	RunApprovedWorkflowWithInputs(ctx context.Context, workflowID string, inputs map[string]any, hostIDs []string, mode, failPolicy string) (map[string]any, error)
+}
+
+type WorkflowAIStepRequest struct {
+	WorkflowID     string         `json:"workflowId"`
+	WorkflowName   string         `json:"workflowName"`
+	RunID          string         `json:"runId"`
+	NodeID         string         `json:"nodeId"`
+	Prompt         string         `json:"prompt"`
+	ProviderID     string         `json:"providerId,omitempty"`
+	ModelID        string         `json:"modelId,omitempty"`
+	JSONSchemaHint string         `json:"jsonSchemaHint,omitempty"`
+	AllowedTools   []string       `json:"allowedTools,omitempty"`
+	MaxToolSteps   int            `json:"maxToolSteps,omitempty"`
+	ContextData    map[string]any `json:"contextData,omitempty"`
+}
+
+type WorkflowAIStepResult struct {
+	Text           string         `json:"text"`
+	JSON           map[string]any `json:"json,omitempty"`
+	Summary        string         `json:"summary"`
+	SuggestedPatch map[string]any `json:"suggestedPatch,omitempty"`
+	ModelID        string         `json:"modelId,omitempty"`
+	ProviderID     string         `json:"providerId,omitempty"`
+	ToolStepsUsed  int            `json:"toolStepsUsed"`
 }
 
 type CreateHostInput struct {

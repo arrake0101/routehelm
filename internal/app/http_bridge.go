@@ -1338,6 +1338,43 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		}
 		res, err := deps.WorkflowSvc.RunWorkflow(in)
 		return wrapRes(res, err)
+	case "WorkflowService.StartRun":
+		var in workflow.RunRequest
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.StartRun(in)
+		return wrapRes(res, err)
+	case "WorkflowService.StartBatchRun":
+		var in workflow.BatchRunRequest
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.StartBatchRun(in)
+		return wrapRes(res, err)
+	case "WorkflowService.RerunFromNode":
+		var in workflow.RerunFromNodeRequest
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.RerunFromNode(in)
+		return wrapRes(res, err)
+	case "WorkflowService.ResolveApproval":
+		var in workflow.ResolveApprovalRequest
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.ResolveApproval(in)
+		return wrapRes(res, err)
+	case "WorkflowService.GetRunArtifacts":
+		var in struct {
+			RunID string `json:"runId"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.GetRunArtifacts(in.RunID)
+		return wrapRes(res, err)
 	case "WorkflowService.RetryRunHost":
 		var in struct {
 			RunID  string `json:"runId"`
@@ -1562,7 +1599,7 @@ func wrapRes(deps *Deps, res any, err error) (any, int, *rpcError) {
 	}
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, vault.ErrCredentialNotFound) || errors.Is(err, config.ErrConnectorNotFound) || errors.Is(err, store.ErrHostNotFound) || errors.Is(err, store.ErrSessionNotFound) || errors.Is(err, store.ErrMessageNotFound) || errors.Is(err, store.ErrSecretPromptNotFound) || errors.Is(err, ssh.ErrSessionNotFound) ||
 		errors.Is(err, agent.ErrSessionNotFound) || errors.Is(err, agent.ErrMessageNotFound) || errors.Is(err, agent.ErrApprovalNotFound) || errors.Is(err, agent.ErrSecretPromptNotFound) || errors.Is(err, agent.ErrRunNotFound) ||
-		errors.Is(err, workflow.ErrWorkflowNotFound) || errors.Is(err, store.ErrWorkflowNotFound) || errors.Is(err, store.ErrWorkflowRunNotFound) ||
+		errors.Is(err, workflow.ErrWorkflowNotFound) || errors.Is(err, workflow.ErrApprovalNotFound) || errors.Is(err, workflow.ErrCheckpointMissing) || errors.Is(err, store.ErrWorkflowNotFound) || errors.Is(err, store.ErrWorkflowRunNotFound) || errors.Is(err, store.ErrWorkflowCheckpointNotFound) ||
 		errors.Is(err, updater.ErrSnapshotNotFound) {
 		return nil, http.StatusNotFound, &rpcError{Code: "not_found", Message: scrub(err.Error())}
 	}

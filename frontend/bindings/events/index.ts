@@ -114,6 +114,16 @@ export const VaultUpdated = "vault:updated";
 export const VpsUpdated = "vps:updated";
 
 /**
+ * Name of the custom event "workflow:approval".
+ */
+export const WorkflowApproval = "workflow:approval";
+
+/**
+ * Name of the custom event "workflow:artifact".
+ */
+export const WorkflowArtifact = "workflow:artifact";
+
+/**
  * Name of the custom event "workflow:draft_preview".
  */
 export const WorkflowDraftPreview = "workflow:draft_preview";
@@ -129,7 +139,17 @@ export const WorkflowEvent = "workflow:event";
 export const WorkflowNotification = "workflow:notification";
 
 /**
+ * Name of the custom event "workflow:run".
+ */
+export const WorkflowRun = "workflow:run";
+
+/**
  * Name of the custom event "workflow:run_updated".
  */
 export const WorkflowRunUpdated = "workflow:run_updated";
+
+/**
+ * Name of the custom event "workflow:step".
+ */
+export const WorkflowStep = "workflow:step";
 

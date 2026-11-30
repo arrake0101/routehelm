@@ -346,27 +346,12 @@ async function seedDemoData(baseUrl) {
     await rpc(baseUrl, 'HostService.AddHost', h);
   }
 
-  // 2. Clone Template 02 (with branches + Agent Rescue node) and add explicit fail branch edge
+  // 2. Clone Wave 16 Official Template 01 (9 atomic nodes with branches, concurrencyKey, approval & AI loop-back)
   const cloned = await rpc(baseUrl, 'WorkflowService.CloneTemplate', {
-    templateId: 'tpl-02-direct-proxy',
-    customName: '直连节点一键部署与验收',
+    templateId: 'tpl-01-deploy-speedtest',
+    customName: '新主机部署与本机隔离测速交付',
     targetHostIds: ['jp-tokyo-01', 'sg-bgp-02'],
   });
-  const hasFailEdge = (cloned.edges || []).some(
-    (e) => e.fromNodeId === 'gate_risk_04' && e.fromPort === 'fail',
-  );
-  if (!hasFailEdge) {
-    cloned.edges = [
-      ...(cloned.edges || []),
-      {
-        id: 'e_gate_fail_rescue',
-        fromNodeId: 'gate_risk_04',
-        fromPort: 'fail',
-        toNodeId: 'agent_fix_07',
-      },
-    ];
-    await rpc(baseUrl, 'WorkflowService.SaveWorkflow', cloned);
-  }
 
   // 3. Seed realistic Agent sessions (active chat with Markdown + tool trace, plus 3 history categories)
   await rpc(baseUrl, 'AgentService.CreateSession', {
@@ -658,16 +643,16 @@ async function main() {
     await page.getByTestId('agent-history-back-btn').click();
     await page.getByTestId('agent-close-btn').click();
 
-    // 06 & 07: Light Workflow Hub & Workflow Canvas (n8n Curved SVG Bézier)
+    // 06 & 07: Light Workflow Hub & Workflow Canvas (Wave 16 React Flow v13)
     await page.getByTestId('rail-workflows').click();
     await page.getByTestId('workflow-hub').waitFor({ state: 'visible' });
     await snap('07-light-workflow-hub.png', { expect100vh: true, expectComposer: false });
 
     await page.getByTestId(`wf-edit-btn-${seeded.workflowId}`).click();
-    await page.getByTestId('workflow-canvas').waitFor({ state: 'visible' });
-    await page.getByTestId('workflow-bezier-edges').waitFor({ state: 'visible' });
-    // Collapse palette briefly for panoramic n8n canvas clarity matching Figma Screen 03
-    await page.getByTestId('wf-toggle-palette-btn').click();
+    await page.getByTestId('workflow-canvas-root').waitFor({ state: 'visible' });
+    await page.locator('.react-flow__node').first().waitFor({ state: 'visible' });
+    // Collapse palette briefly for panoramic canvas clarity matching Figma Screen 03
+    await page.getByTestId('workflow-toggle-palette-btn').click();
     await snap('06-light-workflow-canvas.png', { expect100vh: true, expectComposer: false });
 
     // 08 & 09: Light Settings Appearance & Agent (with Agent drawer open to stress-test width!)
@@ -709,8 +694,11 @@ async function main() {
     await page.getByTestId('agent-close-btn').click();
     await page.getByTestId('rail-workflows').click();
     await page.getByTestId('wf-tab-canvas').click();
-    await page.getByTestId('workflow-canvas').waitFor({ state: 'visible' });
-    await page.getByTestId('wf-toggle-palette-btn').click();
+    await page.getByTestId('workflow-canvas-root').waitFor({ state: 'visible' });
+    await page.locator('.react-flow__node').first().waitFor({ state: 'visible' });
+    if (await page.getByTestId('workflow-palette-drawer').isVisible()) {
+      await page.getByTestId('workflow-toggle-palette-btn').click();
+    }
     await snap('11-dark-workflow-canvas.png', { expect100vh: true, expectComposer: false });
 
     const allViolations = [

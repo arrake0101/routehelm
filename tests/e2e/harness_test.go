@@ -49,19 +49,57 @@ func findRepoRoot(t *testing.T) string {
 	return ""
 }
 
+var (
+	e2eBuiltBinOnce sync.Once
+	e2eBuiltBinPath string
+	e2eBuiltBinDir  string
+	e2eBuiltBinErr  error
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if e2eBuiltBinDir != "" {
+		_ = os.RemoveAll(e2eBuiltBinDir)
+	}
+	os.Exit(code)
+}
+
 func resolveRouteHelmBinary(t *testing.T, repoRoot string) string {
 	t.Helper()
-	bin := filepath.Join(repoRoot, "bin", "routehelm.exe")
-	if _, err := os.Stat(bin); err == nil {
-		return bin
+	if envBin := strings.TrimSpace(os.Getenv("ROUTEHELM_E2E_BIN")); envBin != "" {
+		if _, err := os.Stat(envBin); err == nil {
+			return envBin
+		}
 	}
-	tmpBin := filepath.Join(t.TempDir(), "routehelm-test.exe")
-	cmd := exec.Command("go", "build", "-o", tmpBin, "./cmd/routehelm")
-	cmd.Dir = repoRoot
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build ./cmd/routehelm: %v\n%s", err, string(out))
+	e2eBuiltBinOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "routehelm-e2e-bin-*")
+		if err != nil {
+			e2eBuiltBinErr = err
+			return
+		}
+		e2eBuiltBinDir = dir
+		tmpBin := filepath.Join(dir, "routehelm-e2e.exe")
+		cmd := exec.Command("go", "build", "-o", tmpBin, "./cmd/routehelm")
+		cmd.Dir = repoRoot
+		if out, err := cmd.CombinedOutput(); err != nil {
+			e2eBuiltBinErr = &binBuildErr{err: err, out: string(out)}
+			return
+		}
+		e2eBuiltBinPath = tmpBin
+	})
+	if e2eBuiltBinErr != nil {
+		t.Fatalf("go build ./cmd/routehelm: %v", e2eBuiltBinErr)
 	}
-	return tmpBin
+	return e2eBuiltBinPath
+}
+
+type binBuildErr struct {
+	err error
+	out string
+}
+
+func (e *binBuildErr) Error() string {
+	return e.err.Error() + "\n" + e.out
 }
 
 type rigOptions struct {

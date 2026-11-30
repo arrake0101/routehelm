@@ -20,6 +20,10 @@ export function DeleteWorkflow(id: string): $CancellablePromise<void> {
     return $Call.ByID(3650042812, id);
 }
 
+export function GetRunArtifacts(runID: string): $CancellablePromise<workflow$0.WorkflowArtifact[] | null> {
+    return $Call.ByID(2292812018, runID);
+}
+
 export function GetRunDetail(runID: string): $CancellablePromise<workflow$0.RunDetail> {
     return $Call.ByID(4005206842, runID);
 }
@@ -48,6 +52,14 @@ export function ListWorkflows(): $CancellablePromise<workflow$0.Definition[] | n
     return $Call.ByID(2614016328);
 }
 
+export function RerunFromNode(req: workflow$0.RerunFromNodeRequest): $CancellablePromise<workflow$0.RunDetail> {
+    return $Call.ByID(3751174008, req);
+}
+
+export function ResolveApproval(req: workflow$0.ResolveApprovalRequest): $CancellablePromise<workflow$0.RunDetail> {
+    return $Call.ByID(1300994005, req);
+}
+
 export function ResolveManualGate(runID: string, nodeID: string, optionID: string): $CancellablePromise<workflow$0.RunDetail> {
     return $Call.ByID(3971179687, runID, nodeID, optionID);
 }
@@ -66,6 +78,14 @@ export function SaveWorkflow(def: workflow$0.Definition): $CancellablePromise<wo
 
 export function SetCronEnabled(id: string, cronExpr: string, enabled: boolean): $CancellablePromise<workflow$0.Definition> {
     return $Call.ByID(2684642239, id, cronExpr, enabled);
+}
+
+export function StartBatchRun(req: workflow$0.BatchRunRequest): $CancellablePromise<workflow$0.BatchRunResult> {
+    return $Call.ByID(3152987547, req);
+}
+
+export function StartRun(req: workflow$0.RunRequest): $CancellablePromise<workflow$0.RunDetail> {
+    return $Call.ByID(694946631, req);
 }
 
 export function TriggerCronNow(workflowID: string): $CancellablePromise<workflow$0.RunDetail> {

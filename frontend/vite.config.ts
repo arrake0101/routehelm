@@ -69,6 +69,8 @@ export default defineConfig({
             return 'vendor-markdown';
           }
           if (id.includes('@xterm/')) return 'vendor-xterm';
+          if (id.includes('@xyflow/') || id.includes('d3-')) return 'vendor-xyflow';
+          if (id.includes('elkjs')) return 'vendor-elk';
           return undefined;
         },
       },

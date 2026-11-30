@@ -656,6 +656,47 @@ ALTER TABLE agent_secret_prompts_v2 RENAME TO agent_secret_prompts;
 CREATE INDEX IF NOT EXISTS idx_agent_secret_prompts_status ON agent_secret_prompts(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_agent_secret_prompts_session ON agent_secret_prompts(session_id, status);`,
 	},
+	{
+		version: 8,
+		sql: `
+CREATE TABLE IF NOT EXISTS workflow_checkpoints (
+	checkpoint_id TEXT PRIMARY KEY,
+	run_id TEXT NOT NULL,
+	workflow_id TEXT NOT NULL DEFAULT '',
+	node_id TEXT NOT NULL DEFAULT '',
+	state_json TEXT NOT NULL DEFAULT '{}',
+	data BLOB NOT NULL,
+	status TEXT NOT NULL DEFAULT 'active',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_checkpoints_run ON workflow_checkpoints(run_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS workflow_artifacts (
+	id TEXT PRIMARY KEY,
+	run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+	workflow_id TEXT NOT NULL DEFAULT '',
+	node_id TEXT NOT NULL DEFAULT '',
+	kind TEXT NOT NULL,
+	title TEXT NOT NULL DEFAULT '',
+	subtitle TEXT NOT NULL DEFAULT '',
+	value TEXT NOT NULL DEFAULT '',
+	columns_json TEXT NOT NULL DEFAULT '[]',
+	rows_json TEXT NOT NULL DEFAULT '[]',
+	filename TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_artifacts_run ON workflow_artifacts(run_id, created_at ASC);
+
+ALTER TABLE workflow_runs ADD COLUMN batch_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE workflow_runs ADD COLUMN batch_index INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE workflow_runs ADD COLUMN batch_total INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE workflow_runs ADD COLUMN inputs_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE workflow_runs ADD COLUMN node_states_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE workflow_runs ADD COLUMN pending_approval_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE workflow_runs ADD COLUMN checkpoint_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_workflow_runs_batch ON workflow_runs(batch_id, created_at ASC);`,
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

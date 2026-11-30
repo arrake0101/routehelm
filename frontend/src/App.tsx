@@ -38,9 +38,64 @@ import { AntiKillGuardModal } from '@/features/shell/AntiKillGuardModal';
 import { LiveLogBar } from '@/features/shell/LiveLogBar';
 import { NavRail, type ActiveRoute } from '@/features/shell/NavRail';
 import { Titlebar } from '@/features/shell/Titlebar';
-import { WorkflowWorkspace } from '@/features/workflow/WorkflowWorkspace';
-import type { AgentContextSeed } from '@/lib/agent-types';
+import { WorkflowWorkspace, type WorkflowAskAgentPayload } from '@/features/workflow/WorkflowWorkspace';
+import type { AgentContextRef, AgentContextSeed } from '@/lib/agent-types';
 import type { WorkflowSeed } from '@/lib/workflow-types';
+
+export function buildWorkflowAgentSeed(
+  payload: WorkflowAskAgentPayload,
+  nonce: number,
+): AgentContextSeed {
+  const contextRefs: AgentContextRef[] = [];
+  if (payload.workflowId) {
+    const wfDisplay = (payload.workflowName || '').trim() || payload.workflowId;
+    const nodeSuffix = (payload.nodeLabel || payload.nodeId || '').trim();
+    const label = nodeSuffix ? `${wfDisplay} · ${nodeSuffix}` : wfDisplay;
+    const metaLines: string[] = [`workflowId: ${payload.workflowId}`];
+    if (payload.runId) metaLines.push(`runId: ${payload.runId}`);
+    if (payload.nodeId) metaLines.push(`nodeId: ${payload.nodeId}`);
+    if (payload.nodeLabel) metaLines.push(`nodeLabel: ${payload.nodeLabel}`);
+    if (payload.errorExcerpt && payload.errorExcerpt.trim()) {
+      metaLines.push(`error:\n${payload.errorExcerpt.trim().slice(0, 800)}`);
+    }
+    contextRefs.push({
+      type: 'workflow',
+      id: payload.nodeId
+        ? `workflow:${payload.workflowId}:${payload.nodeId}`
+        : `workflow:${payload.workflowId}`,
+      label,
+      // Backend hydrateContextRefsForLLM queries GetWorkflow(ctx, ref.Path)
+      path: payload.workflowId,
+      excerpt: metaLines.join('\n'),
+    });
+  }
+  if (payload.errorExcerpt && payload.errorExcerpt.trim()) {
+    const trimmedExcerpt = payload.errorExcerpt.trim();
+    const logLabel = payload.nodeLabel
+      ? `${payload.nodeLabel} · log`
+      : payload.runId
+        ? `run-${payload.runId.slice(-6)} · log`
+        : 'workflow-error';
+    contextRefs.push({
+      type: 'logs',
+      id: payload.runId
+        ? `workflow-log:${payload.runId}:${payload.nodeId || 'error'}`
+        : `workflow-log:${payload.nodeId || 'error'}`,
+      label: logLabel,
+      path: payload.runId
+        ? `${payload.runId}/${payload.nodeId || 'error'}`
+        : payload.nodeId || undefined,
+      excerpt: trimmedExcerpt.slice(0, 1200),
+    });
+  }
+  return {
+    nonce,
+    hostIds: Array.isArray(payload.hostIds) ? payload.hostIds.filter(Boolean) : [],
+    contextRefs,
+    prompt: payload.prompt,
+    startNewChat: payload.startNewChat,
+  };
+}
 
 export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } = {}): React.ReactElement {
   const [savedSettings, setSavedSettings] = useState<Settings>(() => defaultSettings());
@@ -77,6 +132,12 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
   const [agentSeed, setAgentSeed] = useState<AgentContextSeed | null>(null);
+  const agentSeedNonceRef = useRef(0);
+  const nextAgentSeedNonce = useCallback(() => {
+    const next = Math.max(Date.now(), agentSeedNonceRef.current + 1);
+    agentSeedNonceRef.current = next;
+    return next;
+  }, []);
   const [unreadCronCount, setUnreadCronCount] = useState(0);
   const [workflowSeed, setWorkflowSeed] = useState<WorkflowSeed | null>(null);
   const [draftPreviewEvent, setDraftPreviewEvent] = useState<{
@@ -244,6 +305,14 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const handleCloseAgent = useCallback(() => {
     setAgentOpen(false);
   }, []);
+
+  const handleWorkflowAskAgent = useCallback(
+    (payload: WorkflowAskAgentPayload) => {
+      setAgentSeed(buildWorkflowAgentSeed(payload, nextAgentSeedNonce()));
+      setAgentOpen(true);
+    },
+    [nextAgentSeedNonce],
+  );
 
   const handleAgentSettingsHitlRequired = useCallback((card: HITLApprovalCard) => {
     setHitlError('');
@@ -1014,17 +1083,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                   draftPreviewEvent={draftPreviewEvent}
                   onClearSeed={handleClearWorkflowSeed}
                   onClearDraftPreview={handleClearDraftPreview}
-                  onAskAgent={({ hostIds, prompt, workflowId }) => {
-                    setAgentSeed({
-                      nonce: Date.now(),
-                      hostIds,
-                      contextRefs: workflowId
-                        ? [{ type: 'workflow', id: `workflow:${workflowId}`, label: workflowId }]
-                        : [],
-                      prompt,
-                    });
-                    setAgentOpen(true);
-                  }}
+                  onAskAgent={handleWorkflowAskAgent}
                   onCronSessionsChanged={handleCronSessionsChanged}
                 />
               )}

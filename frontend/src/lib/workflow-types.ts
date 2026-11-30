@@ -1,7 +1,137 @@
 export type WorkflowExecMode = 'parallel' | 'serial' | 'canary';
+export type BatchStrategy = WorkflowExecMode;
 export type WorkflowFailPolicy = 'stop_on_error' | 'continue_on_error';
-export type WorkflowCategory = 'trigger' | 'scope' | 'inspect' | 'gate' | 'action' | 'agent';
-export type WorkflowRiskBadge = 'trigger' | 'scope' | 'read-only' | 'gate' | 'remote-write' | 'ai';
+
+/** Wave 16 Plan A: 12 hardcore atomic workflow node types. */
+export type AtomicNodeType =
+  | 'trigger.form'
+  | 'trigger.cron'
+  | 'connector.http'
+  | 'ssh.exec'
+  | 'sftp.render'
+  | 'local.exec'
+  | 'data.transform'
+  | 'logic.branch'
+  | 'logic.batch'
+  | 'hitl.approve'
+  | 'ai.step'
+  | 'output.artifact';
+
+export const ATOMIC_NODE_TYPES: readonly AtomicNodeType[] = [
+  'trigger.form',
+  'trigger.cron',
+  'connector.http',
+  'ssh.exec',
+  'sftp.render',
+  'local.exec',
+  'data.transform',
+  'logic.branch',
+  'logic.batch',
+  'hitl.approve',
+  'ai.step',
+  'output.artifact',
+] as const;
+
+export type WorkflowTarget = 'connector' | 'host' | 'local' | 'ai' | 'memory';
+
+export type WorkflowCategory =
+  | 'trigger'
+  | 'remote'
+  | 'local'
+  | 'logic'
+  | 'ai'
+  | 'output'
+  // Legacy v1 categories preserved for graceful migration
+  | 'scope'
+  | 'inspect'
+  | 'gate'
+  | 'action'
+  | 'agent';
+
+export type WorkflowRiskBadge =
+  | 'trigger'
+  | 'read-only'
+  | 'gate'
+  | 'remote-write'
+  | 'local-exec'
+  | 'ai'
+  | 'output'
+  | 'scope';
+
+export type WorkflowInputFieldType =
+  | 'text'
+  | 'textarea'
+  | 'host'
+  | 'hosts'
+  | 'select'
+  | 'number'
+  | 'boolean';
+
+export interface WorkflowInputOption {
+  label: string;
+  value: string;
+}
+
+export interface WorkflowInputField {
+  key: string;
+  label: string;
+  type: WorkflowInputFieldType;
+  required?: boolean;
+  defaultValue?: unknown;
+  options?: WorkflowInputOption[];
+  placeholder?: string;
+  description?: string;
+}
+
+export interface BranchCase {
+  port: string;
+  label: string;
+  expr: string;
+}
+
+export type ArtifactKind = 'url_copy' | 'qr' | 'metrics_table' | 'text_file';
+
+export interface ArtifactSpec {
+  id?: string;
+  kind: ArtifactKind;
+  title: string;
+  subtitle?: string;
+  valueTemplate?: string;
+  columns?: string[];
+  rowsExpr?: string;
+  filename?: string;
+}
+
+export interface WorkflowArtifact {
+  id: string;
+  runId?: string;
+  kind: ArtifactKind;
+  title: string;
+  subtitle?: string;
+  value: string;
+  columns?: string[];
+  rows?: Record<string, unknown>[];
+  filename?: string;
+  nodeId: string;
+  createdAt: string;
+}
+
+export interface WorkflowApprovalRequest {
+  approvalId: string;
+  interruptId?: string;
+  runId: string;
+  workflowId: string;
+  nodeId: string;
+  nodeLabel?: string;
+  kind: 'hitl.approve' | 'logic.batch' | 'local.exec' | 'ssh.exec' | 'sftp.render' | string;
+  summary: string;
+  command?: string;
+  canaryResult?: Record<string, unknown>;
+  tweakFields?: WorkflowInputField[];
+  currentValues?: Record<string, unknown>;
+  status: 'pending' | 'approved' | 'rejected' | 'cancelled' | string;
+  createdAt?: string;
+}
 
 export interface BlockParamField {
   key: string;
@@ -13,18 +143,22 @@ export interface BlockParamField {
 }
 
 export interface BlockMeta {
-  type: string;
+  type: AtomicNodeType | string;
   code: string;
   category: WorkflowCategory;
+  target: WorkflowTarget;
   riskBadge: WorkflowRiskBadge;
   titleZh: string;
   titleEn: string;
   summaryZh: string;
   summaryEn: string;
-  isSubVariant: boolean;
+  isContainer?: boolean;
+  isSubVariant?: boolean;
   variantOf?: string;
   ports: string[];
   zeroWrite: boolean;
+  defaultConfig?: Record<string, unknown>;
+  /** @deprecated Legacy alias of defaultConfig */
   defaultParams?: Record<string, unknown>;
   fields?: BlockParamField[];
 }
@@ -38,27 +172,59 @@ export interface ExecPolicy {
   modelId?: string;
 }
 
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
 export interface WorkflowNode {
   id: string;
-  blockType: string;
-  title: string;
-  posX: number;
-  posY: number;
+  type: AtomicNodeType | string;
+  label: string;
+  target: WorkflowTarget;
+  parentId?: string;
+  width?: number;
+  height?: number;
+  position: Point2D;
+  config: Record<string, unknown>;
+  concurrencyKey?: string;
+  concurrencyLimit?: number;
   ruleSummary?: string;
-  params?: Record<string, unknown>;
   policy?: ExecPolicy;
+
+  // Legacy v1 fields accepted on read and normalized into v2
+  /** @deprecated Use `type` */
+  blockType?: string;
+  /** @deprecated Use `label` */
+  title?: string;
+  /** @deprecated Use `position.x` */
+  posX?: number;
+  /** @deprecated Use `position.y` */
+  posY?: number;
+  /** @deprecated Use `config` */
+  params?: Record<string, unknown>;
 }
 
 export interface WorkflowEdge {
   id: string;
-  fromNodeId: string;
-  fromPort: string;
-  toNodeId: string;
+  source: string;
+  sourceHandle?: string;
+  target: string;
+  targetHandle?: string;
   label?: string;
+
+  // Legacy v1 fields accepted on read and normalized into v2
+  /** @deprecated Use `source` */
+  fromNodeId?: string;
+  /** @deprecated Use `sourceHandle` */
+  fromPort?: string;
+  /** @deprecated Use `target` */
+  toNodeId?: string;
 }
 
 export interface WorkflowDefinition {
   id: string;
+  version: number;
   name: string;
   description?: string;
   isOfficial: boolean;
@@ -69,6 +235,7 @@ export interface WorkflowDefinition {
   defaultMode: WorkflowExecMode | string;
   defaultFailPolicy: WorkflowFailPolicy | string;
   targetHostIds?: string[];
+  inputsSchema?: WorkflowInputField[];
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
   createdAt?: string;
@@ -103,12 +270,38 @@ export interface ValidationReport {
 
 export interface RunRequest {
   workflowId: string;
+  inputs?: Record<string, unknown>;
   hostIds?: string[];
   mode?: string;
   failPolicy?: string;
   triggerSource?: string;
   triggerPayload?: Record<string, unknown>;
   definition?: WorkflowDefinition;
+}
+
+export interface BatchRunRequest {
+  workflowId: string;
+  batchInputs: Record<string, unknown>[];
+  definition?: WorkflowDefinition;
+}
+
+export interface BatchRunResult {
+  batchId: string;
+  runs: RunDetail[];
+}
+
+export interface RerunFromNodeRequest {
+  runId: string;
+  nodeId: string;
+  patchedConfig?: Record<string, unknown>;
+}
+
+export interface ResolveApprovalRequest {
+  runId: string;
+  approvalId: string;
+  approve: boolean;
+  tweakParams?: Record<string, unknown>;
+  editedCommand?: string;
 }
 
 export interface StepLogDTO {
@@ -146,6 +339,19 @@ export interface HostRunState {
   finishedAt?: string;
 }
 
+export interface NodeRunState {
+  nodeId: string;
+  status: string;
+  durationMs?: number;
+  attempt?: number;
+  summary?: string;
+  error?: string;
+  batchTotal?: number;
+  batchDone?: number;
+  batchFailed?: number;
+  pendingApprovalId?: string;
+}
+
 export interface RunDetail {
   id: string;
   workflowId: string;
@@ -154,17 +360,38 @@ export interface RunDetail {
   mode: string;
   failPolicy: string;
   status: string;
+  inputs?: Record<string, unknown>;
   hostIds: string[];
   canaryHostId?: string;
   pendingHitlId?: string;
   pendingNodeId?: string;
+  pendingApproval?: WorkflowApprovalRequest;
   definitionSnapshot: WorkflowDefinition;
   hostStates: Record<string, HostRunState>;
+  nodeStates?: Record<string, NodeRunState>;
   steps: StepLogDTO[];
+  artifacts?: WorkflowArtifact[];
+  batchId?: string;
+  batchIndex?: number;
+  batchTotal?: number;
+  resumable?: boolean;
   summary: string;
   zeroTokens: boolean;
   startedAt: string;
   finishedAt: string;
+}
+
+export interface WorkflowAgentHandoffPayload {
+  workflowId: string;
+  workflowName: string;
+  runId?: string;
+  nodeId: string;
+  nodeLabel: string;
+  nodeType: string;
+  hostId?: string;
+  hostName?: string;
+  error?: string;
+  logsExcerpt?: string;
 }
 
 export interface WorkflowSeed {
@@ -175,4 +402,484 @@ export interface WorkflowSeed {
   nodeId?: string;
   runId?: string;
   hostIds?: string[];
+}
+
+export const DEFAULT_TARGET_BY_NODE_TYPE: Record<AtomicNodeType, WorkflowTarget> = {
+  'trigger.form': 'memory',
+  'trigger.cron': 'memory',
+  'connector.http': 'connector',
+  'ssh.exec': 'host',
+  'sftp.render': 'host',
+  'local.exec': 'local',
+  'data.transform': 'memory',
+  'logic.branch': 'memory',
+  'logic.batch': 'memory',
+  'hitl.approve': 'memory',
+  'ai.step': 'ai',
+  'output.artifact': 'memory',
+};
+
+export const CONCURRENCY_KEY_PRESETS: readonly { key: string; labelZh: string; labelEn: string }[] = [
+  { key: 'local-nic', labelZh: '本机网卡独占 (local-nic)', labelEn: 'Local NIC Exclusive (local-nic)' },
+  {
+    key: 'host:{{inputs.hubHostId}}',
+    labelZh: '按中转主机串行 (host:{{inputs.hubHostId}})',
+    labelEn: 'Per Hub Host (host:{{inputs.hubHostId}})',
+  },
+  {
+    key: 'host:{{inputs.targetHostId}}',
+    labelZh: '按目标主机串行 (host:{{inputs.targetHostId}})',
+    labelEn: 'Per Target Host (host:{{inputs.targetHostId}})',
+  },
+  {
+    key: 'connector:{{config.connectorId}}',
+    labelZh: '按外部服务限流 (connector)',
+    labelEn: 'Per Connector Rate-Limit (connector)',
+  },
+];
+
+export const NODE_OUTPUT_HINTS: Record<
+  AtomicNodeType,
+  readonly { key: string; labelZh: string; labelEn: string }[]
+> = {
+  'trigger.form': [{ key: 'inputs', labelZh: '启动输入对象', labelEn: 'Launch inputs object' }],
+  'trigger.cron': [{ key: 'triggeredAt', labelZh: '触发时间戳', labelEn: 'Triggered timestamp' }],
+  'connector.http': [
+    { key: 'status', labelZh: 'HTTP 状态码', labelEn: 'HTTP status code' },
+    { key: 'body', labelZh: '响应正文', labelEn: 'Response body' },
+    { key: 'extracted', labelZh: '提取字段结果', labelEn: 'Extracted JSONPath value' },
+  ],
+  'ssh.exec': [
+    { key: 'stdout', labelZh: '标准输出', labelEn: 'Standard output' },
+    { key: 'stderr', labelZh: '标准错误', labelEn: 'Standard error' },
+    { key: 'exitCode', labelZh: '退出码', labelEn: 'Exit code' },
+    { key: 'json', labelZh: '解析后的 JSON', labelEn: 'Parsed JSON output' },
+    { key: 'captures', labelZh: '正则捕获分组', labelEn: 'Regex capture groups' },
+  ],
+  'sftp.render': [
+    { key: 'remotePath', labelZh: '远程文件路径', labelEn: 'Remote file path' },
+    { key: 'backupPath', labelZh: '备份文件路径', labelEn: 'Backup file path' },
+    { key: 'verified', labelZh: '回读校验结果', labelEn: 'Readback verification result' },
+  ],
+  'local.exec': [
+    { key: 'stdout', labelZh: '本机标准输出', labelEn: 'Local stdout' },
+    { key: 'stderr', labelZh: '本机标准错误', labelEn: 'Local stderr' },
+    { key: 'exitCode', labelZh: '退出码', labelEn: 'Exit code' },
+  ],
+  'data.transform': [
+    { key: 'result', labelZh: '转换输出', labelEn: 'Transformed result' },
+    { key: 'text', labelZh: '渲染文本', labelEn: 'Rendered text' },
+    { key: 'base64', labelZh: 'Base64 编码结果', labelEn: 'Base64 encoded string' },
+    { key: 'rows', labelZh: '结构化表格行', labelEn: 'Structured table rows' },
+  ],
+  'logic.branch': [{ key: 'matchedPort', labelZh: '命中的分支出口', labelEn: 'Matched branch port' }],
+  'logic.batch': [
+    { key: 'passedItems', labelZh: '通过项列表', labelEn: 'Passed items' },
+    { key: 'failedItems', labelZh: '失败项列表', labelEn: 'Failed items' },
+    { key: 'results', labelZh: '逐项执行结果', labelEn: 'Per-item results' },
+    { key: 'summary', labelZh: '批量汇总摘要', labelEn: 'Batch summary' },
+  ],
+  'hitl.approve': [
+    { key: 'approved', labelZh: '是否批准', labelEn: 'Approved flag' },
+    { key: 'tweaks', labelZh: '审批微调参数', labelEn: 'Approval tweak params' },
+  ],
+  'ai.step': [
+    { key: 'text', labelZh: 'AI 回复正文', labelEn: 'AI response text' },
+    { key: 'json', labelZh: '结构化建议', labelEn: 'Structured JSON suggestion' },
+    { key: 'summary', labelZh: '诊断摘要', labelEn: 'Diagnosis summary' },
+    { key: 'suggestedPatch', labelZh: '建议修正配置', labelEn: 'Suggested config patch' },
+  ],
+  'output.artifact': [{ key: 'artifacts', labelZh: '交付产物列表', labelEn: 'Delivered artifacts list' }],
+};
+
+export const ATOMIC_BLOCKS: BlockMeta[] = [
+  {
+    type: 'trigger.form',
+    code: 'TRG-FORM',
+    category: 'trigger',
+    target: 'memory',
+    riskBadge: 'trigger',
+    titleZh: '表单启动触发',
+    titleEn: 'Form Launch Trigger',
+    summaryZh: '定义启动参数表单，支持单次或批量多组输入运行',
+    summaryEn: 'Define launch form fields for single or multi-set batch runs',
+    ports: ['out'],
+    zeroWrite: true,
+    defaultConfig: { inputsSchema: [] },
+  },
+  {
+    type: 'trigger.cron',
+    code: 'TRG-CRON',
+    category: 'trigger',
+    target: 'memory',
+    riskBadge: 'trigger',
+    titleZh: '定时计划触发',
+    titleEn: 'Scheduled Trigger',
+    summaryZh: '按本地时间 5 位定时表达式自动触发并传入默认参数',
+    summaryEn: 'Run automatically on a 5-field local schedule with default inputs',
+    ports: ['out'],
+    zeroWrite: true,
+    defaultConfig: { cronExpr: '0 * * * *', defaultInputs: {} },
+  },
+  {
+    type: 'connector.http',
+    code: 'API-HTTP',
+    category: 'remote',
+    target: 'connector',
+    riskBadge: 'read-only',
+    titleZh: '外部服务调用',
+    titleEn: 'External Service HTTP',
+    summaryZh: '调用已配置的外部 API 连接器并按路径提取结果',
+    summaryEn: 'Invoke a configured external API connector with Vault auth & JSONPath extract',
+    ports: ['out', 'error'],
+    zeroWrite: true,
+    defaultConfig: {
+      connectorId: '',
+      method: 'GET',
+      path: '/',
+      query: {},
+      headers: {},
+      body: '',
+      extractJsonPath: '',
+      timeoutSec: 30,
+    },
+  },
+  {
+    type: 'ssh.exec',
+    code: 'SSH-EXEC',
+    category: 'remote',
+    target: 'host',
+    riskBadge: 'remote-write',
+    titleZh: '远端命令执行',
+    titleEn: 'Remote SSH Command',
+    summaryZh: '在指定目标主机执行可编辑脚本，支持 JSON 解析与正则提取',
+    summaryEn: 'Run editable shell script on target host with JSON parse & regex capture',
+    ports: ['out', 'error'],
+    zeroWrite: false,
+    defaultConfig: {
+      hostRef: '{{inputs.targetHostId}}',
+      script: 'uname -a',
+      parseJson: false,
+      captureRegex: '',
+      timeoutSec: 60,
+      retries: 0,
+      requiresApproval: false,
+    },
+  },
+  {
+    type: 'sftp.render',
+    code: 'SFTP-TPL',
+    category: 'remote',
+    target: 'host',
+    riskBadge: 'remote-write',
+    titleZh: '配置模板下发',
+    titleEn: 'SFTP Config Render',
+    summaryZh: '渲染变量模板写入远程文件，自动备份并支持失败回滚',
+    summaryEn: 'Render template to remote file with automatic .bak backup and rollback',
+    ports: ['out', 'error'],
+    zeroWrite: false,
+    defaultConfig: {
+      hostRef: '{{inputs.targetHostId}}',
+      remotePath: '/etc/sing-box/config.json',
+      template: '{}',
+      mode: '0644',
+      readbackVerify: true,
+      rollbackOnFail: true,
+      requiresApproval: false,
+    },
+  },
+  {
+    type: 'local.exec',
+    code: 'LOC-EXEC',
+    category: 'local',
+    target: 'local',
+    riskBadge: 'local-exec',
+    titleZh: '本机受控执行',
+    titleEn: 'Local Sandboxed Command',
+    summaryZh: '在本机沙箱边界内执行测速或探测命令，默认强制人工确认',
+    summaryEn: 'Run local probe/speedtest command inside safety boundary with approval gate',
+    ports: ['out', 'error'],
+    zeroWrite: true,
+    defaultConfig: {
+      command: 'curl -sS -o /dev/null -w "%{time_total}" https://example.com',
+      workingDir: '',
+      timeoutSec: 45,
+      requiresApproval: true,
+      readOnlyProbe: false,
+    },
+  },
+  {
+    type: 'data.transform',
+    code: 'DAT-XFM',
+    category: 'logic',
+    target: 'memory',
+    riskBadge: 'read-only',
+    titleZh: '数据整理与模板',
+    titleEn: 'Data Transform & Template',
+    summaryZh: '在内存中提取字段、正则匹配、拼接模板或进行 Base64 编码',
+    summaryEn: 'Extract fields, match regex, render templates, or Base64-encode in memory',
+    ports: ['out'],
+    zeroWrite: true,
+    defaultConfig: {
+      mode: 'template',
+      template: '',
+      jsonPath: '',
+      captureRegex: '',
+      encodeBase64: false,
+    },
+  },
+  {
+    type: 'logic.branch',
+    code: 'LOG-BR',
+    category: 'logic',
+    target: 'memory',
+    riskBadge: 'gate',
+    titleZh: '条件分支路由',
+    titleEn: 'Conditional Branch',
+    summaryZh: '按上游输出表达式分流至不同后续出口，支持默认兜底分支',
+    summaryEn: 'Route execution across named conditional ports with a default fallback',
+    ports: ['pass', 'default'],
+    zeroWrite: true,
+    defaultConfig: {
+      cases: [{ port: 'pass', label: '达标', expr: 'true' }],
+    },
+  },
+  {
+    type: 'logic.batch',
+    code: 'LOG-BAT',
+    category: 'logic',
+    target: 'memory',
+    riskBadge: 'gate',
+    titleZh: '多机批量容器',
+    titleEn: 'Multi-Target Batch Group',
+    summaryZh: '对主机或参数列表执行串行、并行或先试跑 1 台后全量推开',
+    summaryEn: 'Fan-out/fan-in container running child steps serial, parallel, or 1st-host-first',
+    isContainer: true,
+    ports: ['out'],
+    zeroWrite: true,
+    defaultConfig: {
+      itemsExpr: '{{inputs.hostIds}}',
+      strategy: 'canary',
+      maxConcurrency: 3,
+      continueOnError: true,
+    },
+  },
+  {
+    type: 'hitl.approve',
+    code: 'APP-GATE',
+    category: 'logic',
+    target: 'memory',
+    riskBadge: 'gate',
+    titleZh: '人工确认与微调',
+    titleEn: 'Approval & Param Tweak',
+    summaryZh: '暂停流程持久化检查点，重启可续跑，确认前支持微调参数',
+    summaryEn: 'Persist checkpoint across restarts and allow parameter tweaks before resuming',
+    ports: ['approved', 'rejected'],
+    zeroWrite: true,
+    defaultConfig: {
+      summary: '请确认变更内容与参数后再继续执行',
+      tweakFields: [],
+    },
+  },
+  {
+    type: 'ai.step',
+    code: 'AI-STEP',
+    category: 'ai',
+    target: 'ai',
+    riskBadge: 'ai',
+    titleZh: 'AI 智能分析与调优',
+    titleEn: 'Controlled AI Step',
+    summaryZh: '结合上下文诊断异常或生成调优补丁，受限于最大步数与只读工具集',
+    summaryEn: 'Diagnose issues or suggest tuning patches within bounded steps and read-only tools',
+    ports: ['out'],
+    zeroWrite: true,
+    defaultConfig: {
+      promptTemplate: '请结合上游步骤结果分析异常原因并给出清晰建议。',
+      providerId: '',
+      modelId: '',
+      jsonSchemaHint: '',
+      allowedTools: [],
+      maxToolSteps: 3,
+      maxLoopIterations: 2,
+    },
+  },
+  {
+    type: 'output.artifact',
+    code: 'OUT-ART',
+    category: 'output',
+    target: 'memory',
+    riskBadge: 'output',
+    titleZh: '交付产物输出',
+    titleEn: 'Delivery Artifacts',
+    summaryZh: '生成可一键复制的链接、离线二维码、多机指标对比表或文本文件',
+    summaryEn: 'Emit copyable URLs, offline QR codes, multi-host metrics tables, or text files',
+    ports: [],
+    zeroWrite: true,
+    defaultConfig: {
+      artifacts: [
+        {
+          kind: 'url_copy',
+          title: '交付链接',
+          subtitle: '',
+          valueTemplate: '',
+        },
+      ],
+    },
+  },
+];
+
+export function defaultTargetForNodeType(type: string): WorkflowTarget {
+  if (type in DEFAULT_TARGET_BY_NODE_TYPE) {
+    return DEFAULT_TARGET_BY_NODE_TYPE[type as AtomicNodeType];
+  }
+  if (type.startsWith('connector')) return 'connector';
+  if (type.startsWith('ssh') || type.startsWith('sftp') || type.startsWith('act_') || type.startsWith('ins_')) {
+    return 'host';
+  }
+  if (type.startsWith('local')) return 'local';
+  if (type.startsWith('ai') || type.startsWith('agt_')) return 'ai';
+  return 'memory';
+}
+
+export function defaultPortsForNodeType(type: string, config?: Record<string, unknown>): string[] {
+  if (type === 'logic.branch') {
+    const cases = Array.isArray(config?.cases) ? (config.cases as BranchCase[]) : [];
+    const ports = cases.map((c) => (c?.port || '').trim()).filter(Boolean);
+    if (!ports.includes('default')) ports.push('default');
+    return ports.length > 1 ? ports : ['pass', 'default'];
+  }
+  const found = ATOMIC_BLOCKS.find((b) => b.type === type);
+  if (found) return [...found.ports];
+  return ['out'];
+}
+
+export function createDefaultNodeConfig(type: AtomicNodeType | string): Record<string, unknown> {
+  const found = ATOMIC_BLOCKS.find((b) => b.type === type);
+  if (!found?.defaultConfig) return {};
+  return JSON.parse(JSON.stringify(found.defaultConfig)) as Record<string, unknown>;
+}
+
+/** Normalize a raw v1 or v2 node into clean Wave 16 v2 shape. */
+export function normalizeWorkflowNode(raw: Partial<WorkflowNode> & { id: string }): WorkflowNode {
+  const type = (raw.type || raw.blockType || 'ssh.exec').trim();
+  const label = raw.label ?? raw.title ?? type;
+  const x = typeof raw.position?.x === 'number' ? raw.position.x : typeof raw.posX === 'number' ? raw.posX : 0;
+  const y = typeof raw.position?.y === 'number' ? raw.position.y : typeof raw.posY === 'number' ? raw.posY : 0;
+  const config =
+    raw.config && typeof raw.config === 'object'
+      ? { ...raw.config }
+      : raw.params && typeof raw.params === 'object'
+        ? { ...raw.params }
+        : createDefaultNodeConfig(type);
+  const target = raw.target || defaultTargetForNodeType(type);
+  return {
+    id: raw.id,
+    type,
+    label,
+    target,
+    ...(raw.parentId ? { parentId: raw.parentId } : {}),
+    ...(typeof raw.width === 'number' ? { width: raw.width } : {}),
+    ...(typeof raw.height === 'number' ? { height: raw.height } : {}),
+    position: { x, y },
+    config,
+    ...(raw.concurrencyKey ? { concurrencyKey: raw.concurrencyKey } : {}),
+    ...(typeof raw.concurrencyLimit === 'number' ? { concurrencyLimit: raw.concurrencyLimit } : {}),
+    ...(raw.ruleSummary ? { ruleSummary: raw.ruleSummary } : {}),
+    ...(raw.policy ? { policy: { ...raw.policy } } : {}),
+  };
+}
+
+/** Normalize a raw v1 or v2 edge into clean Wave 16 v2 shape. */
+export function normalizeWorkflowEdge(raw: Partial<WorkflowEdge> & { id: string }): WorkflowEdge {
+  const source = raw.source || raw.fromNodeId || '';
+  const target = raw.target || raw.toNodeId || '';
+  const sourceHandle = raw.sourceHandle ?? raw.fromPort ?? 'out';
+  return {
+    id: raw.id,
+    source,
+    ...(sourceHandle ? { sourceHandle } : {}),
+    target,
+    ...(raw.targetHandle ? { targetHandle: raw.targetHandle } : {}),
+    ...(raw.label ? { label: raw.label } : {}),
+  };
+}
+
+/** Gracefully upgrade legacy version 1 definitions into clean Wave 16 version 2 shape. */
+export function normalizeWorkflowDefinition(raw: Partial<WorkflowDefinition> & { id: string }): WorkflowDefinition {
+  const nodes = (raw.nodes ?? []).map((n) => normalizeWorkflowNode(n));
+  const edges = (raw.edges ?? [])
+    .map((e) => normalizeWorkflowEdge(e))
+    .filter((e) => e.source && e.target);
+
+  // Sync inputsSchema from trigger.form node if definition-level inputsSchema is absent
+  let inputsSchema = Array.isArray(raw.inputsSchema) ? raw.inputsSchema : undefined;
+  if (!inputsSchema) {
+    const formTrigger = nodes.find((n) => n.type === 'trigger.form');
+    if (formTrigger && Array.isArray(formTrigger.config?.inputsSchema)) {
+      inputsSchema = formTrigger.config.inputsSchema as WorkflowInputField[];
+    }
+  }
+
+  return {
+    id: raw.id,
+    version: raw.version && raw.version >= 2 ? raw.version : 2,
+    name: raw.name ?? raw.id,
+    description: raw.description ?? '',
+    isOfficial: Boolean(raw.isOfficial),
+    ...(raw.templateId ? { templateId: raw.templateId } : {}),
+    ...(raw.cronExpr ? { cronExpr: raw.cronExpr } : {}),
+    cronEnabled: Boolean(raw.cronEnabled),
+    ...(raw.lastCronAt ? { lastCronAt: raw.lastCronAt } : {}),
+    defaultMode: raw.defaultMode || 'canary',
+    defaultFailPolicy: raw.defaultFailPolicy || 'stop_on_error',
+    ...(raw.targetHostIds ? { targetHostIds: [...raw.targetHostIds] } : {}),
+    ...(inputsSchema ? { inputsSchema } : {}),
+    nodes,
+    edges,
+    ...(raw.createdAt ? { createdAt: raw.createdAt } : {}),
+    ...(raw.updatedAt ? { updatedAt: raw.updatedAt } : {}),
+  };
+}
+
+/** Collect all upstream ancestor nodes reachable backwards from `nodeId` (cycle-safe). */
+export function collectUpstreamNodes(
+  def: Pick<WorkflowDefinition, 'nodes' | 'edges'>,
+  nodeId: string,
+): WorkflowNode[] {
+  const byId = new Map(def.nodes.map((n) => [n.id, n]));
+  const incoming = new Map<string, string[]>();
+  for (const e of def.edges) {
+    const src = e.source || e.fromNodeId || '';
+    const dst = e.target || e.toNodeId || '';
+    if (!src || !dst) continue;
+    const list = incoming.get(dst) ?? [];
+    list.push(src);
+    incoming.set(dst, list);
+  }
+  const visited = new Set<string>([nodeId]);
+  const queue: string[] = [...(incoming.get(nodeId) ?? [])];
+  // Also include parent batch container's upstream ancestors when node is inside a logic.batch group
+  const self = byId.get(nodeId);
+  if (self?.parentId) {
+    queue.push(...(incoming.get(self.parentId) ?? []));
+  }
+  const result: WorkflowNode[] = [];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    const node = byId.get(cur);
+    if (node) {
+      result.push(node);
+      for (const prev of incoming.get(cur) ?? []) {
+        if (!visited.has(prev)) queue.push(prev);
+      }
+      if (node.parentId && !visited.has(node.parentId)) {
+        for (const prev of incoming.get(node.parentId) ?? []) {
+          if (!visited.has(prev)) queue.push(prev);
+        }
+      }
+    }
+  }
+  return result;
 }

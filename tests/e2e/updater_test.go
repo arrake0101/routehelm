@@ -361,25 +361,25 @@ func TestUpdaterPolicyVerifyAndGuard(t *testing.T) {
 		"workflowId": "guard-wf-inline",
 		"hostIds":    []string{"jp-tokyo-01"},
 		"definition": map[string]any{
-			"id": "guard-wf-inline", "name": "Guard Gate", "defaultMode": "serial", "defaultFailPolicy": "stop_on_error",
+			"id": "guard-wf-inline", "version": 2, "name": "Guard Gate", "defaultMode": "serial", "defaultFailPolicy": "stop_on_error",
 			"nodes": []map[string]any{
-				{"id": "t1", "blockType": "trigger.manual", "title": "T"},
-				{"id": "g4", "blockType": "gate.manual_gate", "title": "Gate"},
+				{"id": "t1", "type": "trigger.form", "label": "T", "target": "memory", "config": map[string]any{}},
+				{"id": "g4", "type": "hitl.approve", "label": "Gate", "target": "memory", "config": map[string]any{"summary": "Confirm before continuing"}},
 			},
 			"edges": []map[string]any{
-				{"id": "e1", "fromNodeId": "t1", "fromPort": "pass", "toNodeId": "g4"},
+				{"id": "e1", "source": "t1", "sourceHandle": "out", "target": "g4"},
 			},
 		},
 	}, &wfRun)
-	if wfRun.Status != "waiting_gate" {
-		t.Fatalf("expected waiting_gate workflow run, got: %+v", wfRun)
+	if wfRun.Status != "waiting_hitl" && wfRun.Status != "waiting_gate" {
+		t.Fatalf("expected waiting_hitl/waiting_gate workflow run, got: %+v", wfRun)
 	}
 	rig.rpc("UpdaterService.CheckRestartGuard", nil, &guardRes)
 	if guardRes.Allowed || guardRes.Counts.WorkflowRuns == 0 || guardRes.Counts.TotalBlocking == 0 {
 		t.Fatalf("expected guard blocked by active workflow run, got: %+v", guardRes)
 	}
-	rig.rpc("WorkflowService.ResolveManualGate", map[string]string{
-		"runId": wfRun.ID, "nodeId": "g4", "optionId": "pass",
+	rig.rpc("WorkflowService.ResolveApproval", map[string]any{
+		"runId": wfRun.ID, "approve": true,
 	}, nil)
 
 	var guardCleared struct {

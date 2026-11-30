@@ -1,18 +1,27 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { App } from '@/App';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { App, buildWorkflowAgentSeed } from '@/App';
 import { HostsApi, LogsApi, SettingsApi, WorkflowApi } from '@/lib/bridge';
 import { hasCjk } from '@/lib/i18n';
 import { defaultSettings } from '@/lib/settings-schema';
-import { STANDALONE_BLOCKS_27, createStandaloneSampleRun } from '@/lib/workflow-standalone';
-import type { StepLogDTO } from '@/lib/workflow-types';
+import {
+  STANDALONE_BLOCKS_12,
+  STANDALONE_TEMPLATES_3,
+  createStandaloneSampleRun,
+} from '@/lib/workflow-standalone';
+import type { RunDetail, StepLogDTO, WorkflowDefinition } from '@/lib/workflow-types';
+import { WorkflowArtifactsPanel } from '../WorkflowArtifactsPanel';
+import { WorkflowLaunchModal } from '../WorkflowLaunchModal';
+import { installReactFlowJsdomMocks } from './reactflow-test-utils';
 
 function assertNoCjkInMonoElements(container: HTMLElement): void {
-  const monoNodes = container.querySelectorAll('.mono, .rh-term, code, pre');
+  const monoNodes = container.querySelectorAll('.mono, .rh-term, code, pre, kbd');
   for (const el of Array.from(monoNodes)) {
     const txt = el.textContent ?? '';
     if (hasCjk(txt)) {
-      throw new Error(`Found CJK characters inside monospace element (${el.className || el.tagName}): ${txt}`);
+      throw new Error(
+        `Found CJK characters inside monospace element (${el.className || el.tagName}): ${txt}`,
+      );
     }
   }
 }
@@ -27,75 +36,382 @@ function assertExplicitAriaLabels(container: HTMLElement): void {
   }
 }
 
-describe('Wave 4 Workflow Hub, Canvas, 27 Blocks, Inspector, Replay & Cross-Feature Seams', () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
+describe('Wave 16 Workflow Hub, React Flow Canvas, 12 Atomic Blocks, Launch Modal, Offline-QR Artifacts & Agent Handoff', () => {
+  let restoreMocks: (() => void) | null = null;
+
+  beforeEach(() => {
+    restoreMocks = installReactFlowJsdomMocks();
   });
 
-  it('renders 5 Official Templates, clones to Canvas, exposes all 27 blocks in 6 categories, and validates DAG', async () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    restoreMocks?.();
+    restoreMocks = null;
+  });
+
+  it('renders 3 Official Templates, clones to React Flow Canvas, exposes all 12 atomic blocks across 6 categories, and validates DAG cycles', async () => {
     const { container } = render(<App initialRoute="workflows" />);
 
     const hub = await screen.findByTestId('workflow-hub');
     expect(hub).toBeInTheDocument();
 
-    // 5 Official Templates visible after async load
-    expect(await screen.findByTestId('wf-template-tpl-01-new-vps-audit')).toBeInTheDocument();
-    expect(screen.getByTestId('wf-template-tpl-02-direct-proxy')).toBeInTheDocument();
-    expect(screen.getByTestId('wf-template-tpl-03-unlock-landing')).toBeInTheDocument();
-    expect(screen.getByTestId('wf-template-tpl-04-linux-harden')).toBeInTheDocument();
-    expect(screen.getByTestId('wf-template-tpl-05-cron-log-agent')).toBeInTheDocument();
+    // 3 Wave 16 Official Templates visible after async load
+    expect(await screen.findByTestId('wf-template-tpl-01-deploy-speedtest')).toBeInTheDocument();
+    expect(screen.getByTestId('wf-template-tpl-02-batch-audit-rank')).toBeInTheDocument();
+    expect(screen.getByTestId('wf-template-tpl-03-cron-patrol-heal')).toBeInTheDocument();
 
     assertNoCjkInMonoElements(container);
     assertExplicitAriaLabels(container);
 
-    // Clone Template 01 -> jumps to Canvas view with 3-part node cards + Palette + Inspector
-    fireEvent.click(screen.getByTestId('wf-clone-btn-tpl-01-new-vps-audit'));
-    const canvas = await screen.findByTestId('workflow-canvas');
+    // Clone Template 01 -> jumps to React Flow Canvas + 12-Atomic Palette + 12-Node Inspector
+    fireEvent.click(screen.getByTestId('wf-clone-btn-tpl-01-deploy-speedtest'));
+    const canvas = await screen.findByTestId('workflow-canvas-root');
     expect(canvas).toBeInTheDocument();
     expect(screen.getByTestId('workflow-palette-drawer')).toBeInTheDocument();
     expect(screen.getByTestId('workflow-authoring-inspector')).toBeInTheDocument();
 
-    // Verify all 6 categories & 27 blocks are present in BlockPaletteDrawer
-    expect(STANDALONE_BLOCKS_27).toHaveLength(27);
+    // Verify all 6 categories & 12 atomic blocks are present in BlockPaletteDrawer
+    expect(STANDALONE_BLOCKS_12).toHaveLength(12);
     expect(screen.getByTestId('palette-cat-trigger')).toBeInTheDocument();
-    expect(screen.getByTestId('palette-cat-scope')).toBeInTheDocument();
-    expect(screen.getByTestId('palette-cat-inspect')).toBeInTheDocument();
-    expect(screen.getByTestId('palette-cat-gate')).toBeInTheDocument();
-    expect(screen.getByTestId('palette-cat-action')).toBeInTheDocument();
-    expect(screen.getByTestId('palette-cat-agent')).toBeInTheDocument();
-    for (const blk of STANDALONE_BLOCKS_27) {
+    expect(screen.getByTestId('palette-cat-remote')).toBeInTheDocument();
+    expect(screen.getByTestId('palette-cat-local')).toBeInTheDocument();
+    expect(screen.getByTestId('palette-cat-logic')).toBeInTheDocument();
+    expect(screen.getByTestId('palette-cat-ai')).toBeInTheDocument();
+    expect(screen.getByTestId('palette-cat-output')).toBeInTheDocument();
+    for (const blk of STANDALONE_BLOCKS_12) {
       expect(screen.getByTestId(`palette-block-${blk.type}`)).toBeInTheDocument();
     }
 
-    // Search filters blocks, then clear and add gate.if_switch node to canvas
+    // Search filters blocks, then clear and add ssh.exec node to canvas
     const searchInput = screen.getByTestId('workflow-palette-search');
-    fireEvent.change(searchInput, { target: { value: 'sing-box' } });
-    expect(screen.getByTestId('palette-block-action.protocol_deploy')).toBeInTheDocument();
-    expect(screen.queryByTestId('palette-block-trigger.manual')).not.toBeInTheDocument();
+    fireEvent.change(searchInput, { target: { value: 'local.exec' } });
+    expect(screen.getByTestId('palette-block-local.exec')).toBeInTheDocument();
+    expect(screen.queryByTestId('palette-block-trigger.form')).not.toBeInTheDocument();
     fireEvent.change(searchInput, { target: { value: '' } });
 
-    const beforeNodes = canvas.querySelectorAll('[data-testid^="wf-node-"]').length;
-    fireEvent.click(screen.getByTestId('palette-add-gate.if_switch'));
+    const beforeNodes = canvas.querySelectorAll('.rh-rf-node-card').length;
+    fireEvent.click(screen.getByTestId('palette-add-ssh.exec'));
     await waitFor(() => {
-      expect(canvas.querySelectorAll('[data-testid^="wf-node-"]').length).toBe(beforeNodes + 1);
+      expect(canvas.querySelectorAll('.rh-rf-node-card').length).toBe(beforeNodes + 1);
     });
 
-    // Adding a back-edge from the new gate node to trigger_01 triggers DAG cycle validation alert
+    // Select reachable node ssh_deploy_03 and wire a back-edge to trigger_form_01 -> triggers DAG cycle alert
+    fireEvent.click(screen.getByTestId('rf-node-ssh_deploy_03'));
+    await waitFor(() => {
+      expect(screen.getByTestId('workflow-authoring-inspector').textContent).toContain('ssh_deploy_03');
+    });
     fireEvent.click(screen.getByTestId('inspector-add-edge-btn'));
-    await screen.findByTestId('workflow-validation-alert');
-    expect(screen.getByTestId('workflow-error-alert')).toBeInTheDocument();
-
-    // Zoom controls work cleanly
-    fireEvent.click(screen.getByTestId('wf-zoom-in-btn'));
-    expect(screen.getByTestId('wf-zoom-label').textContent).toBe('125%');
-    fireEvent.click(screen.getByTestId('wf-canvas-fit-btn'));
-    expect(screen.getByTestId('wf-zoom-label').textContent).toBe('100%');
+    expect(await screen.findByTestId('workflow-error-alert')).toBeInTheDocument();
 
     assertNoCjkInMonoElements(container);
     assertExplicitAriaLabels(container);
   });
 
-  it('supports workflow:draft_preview hot-preview Save/Undo banner and Replay Matrix + retry + Vault-redacted mono invariant', async () => {
+  it('WorkflowLaunchModal: renders dynamic inputsSchema fields and supports Single Run vs Multi-Set Batch Run submission', async () => {
+    const hosts = await HostsApi.list();
+    const tpl1 = STANDALONE_TEMPLATES_3[0].definition;
+    const onLaunchSingle = vi.fn();
+    const onLaunchBatch = vi.fn();
+    const onOpenChange = vi.fn();
+
+    render(
+      <WorkflowLaunchModal
+        open={true}
+        locale="en-US"
+        workflow={tpl1}
+        hosts={hosts}
+        defaultHostIds={[hosts[0].id]}
+        onOpenChange={onOpenChange}
+        onLaunchSingle={onLaunchSingle}
+        onLaunchBatch={onLaunchBatch}
+      />,
+    );
+
+    expect(await screen.findByTestId('workflow-launch-modal')).toBeInTheDocument();
+    // Dynamic inputsSchema fields rendered for set 0
+    const tagInput = screen.getByTestId('launch-field-0-nodeTag') as HTMLInputElement;
+    expect(tagInput.value).toBe('jp-edge-01');
+    fireEvent.change(tagInput, { target: { value: 'jp-prod-01' } });
+
+    // Submit Single Run
+    fireEvent.click(screen.getByTestId('launch-submit-btn'));
+    await waitFor(() => {
+      expect(onLaunchSingle).toHaveBeenCalledWith(
+        expect.objectContaining({
+          targetHostId: hosts[0].id,
+          nodeTag: 'jp-prod-01',
+          listenPort: 443,
+        }),
+        expect.arrayContaining([hosts[0].id]),
+      );
+    });
+
+    // Switch to Multi-Set Batch Run (auto-creates Set #2 when only 1 set exists), customize Set #2, and launch batch
+    fireEvent.click(screen.getByTestId('launch-mode-batch'));
+    expect(await screen.findByTestId('launch-input-set-1')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId('launch-field-1-nodeTag'), {
+      target: { value: 'sg-prod-02' },
+    });
+    fireEvent.click(screen.getByTestId('launch-submit-btn'));
+
+    await waitFor(() => {
+      expect(onLaunchBatch).toHaveBeenCalledWith([
+        expect.objectContaining({ nodeTag: 'jp-prod-01' }),
+        expect.objectContaining({ nodeTag: 'sg-prod-02' }),
+      ]);
+    });
+  });
+
+  it('WorkflowArtifactsPanel: renders pure-JS offline SVG QR (zero CDN), url_copy, sortable metrics_table, text_file, batch switcher, resumable approval tweakFields, Rerun-from-Node, and AI rescue', async () => {
+    const sampleRun = createStandaloneSampleRun();
+    sampleRun.status = 'waiting_hitl';
+    sampleRun.resumable = true;
+    sampleRun.pendingApproval = {
+      approvalId: 'appr-checkpoint-1',
+      runId: sampleRun.id,
+      workflowId: sampleRun.workflowId,
+      nodeId: 'approve_05',
+      nodeLabel: 'Confirm & Tweak Speedtest',
+      kind: 'hitl.approve',
+      summary: 'Confirm node config before local NIC speedtest',
+      status: 'pending',
+      tweakFields: [
+        { key: 'listenPort', label: 'Listen Port', type: 'number', defaultValue: 443 },
+        { key: 'note', label: 'Operator Note', type: 'text', defaultValue: 'ready' },
+      ],
+      currentValues: { listenPort: 443, note: 'ready' },
+    };
+    sampleRun.artifacts = [
+      ...(sampleRun.artifacts ?? []),
+      {
+        id: 'art-108-txt',
+        runId: sampleRun.id,
+        kind: 'text_file',
+        title: 'Patrol Report',
+        filename: 'patrol.txt',
+        value: 'All checks passed\nrtt=38ms',
+        nodeId: 'output_09',
+        createdAt: sampleRun.startedAt,
+      },
+    ];
+    sampleRun.steps = [
+      ...sampleRun.steps,
+      {
+        id: 'step-108-fail',
+        runId: sampleRun.id,
+        hostId: 'jp-tokyo-01',
+        nodeId: 'sftp_hub_04',
+        blockType: 'sftp.render',
+        status: 'failed',
+        outPort: 'error',
+        input: {},
+        output: {},
+        logsText: 'sftp upload failed: permission denied',
+        errorText: 'permission denied on /etc/sing-box',
+        zeroWrite: false,
+        durationMs: 92,
+        attempt: 1,
+        startedAt: sampleRun.startedAt,
+        finishedAt: sampleRun.finishedAt,
+      },
+    ];
+
+    const secondRun: RunDetail = {
+      ...structuredClone(sampleRun),
+      id: 'run-109',
+      status: 'passed',
+      pendingApproval: undefined,
+    };
+
+    const onSelectRun = vi.fn();
+    const onResolveApproval = vi.fn().mockResolvedValue(undefined);
+    const onRerunFromNode = vi.fn();
+    const onOpenAgentRescue = vi.fn();
+
+    const { container } = render(
+      <WorkflowArtifactsPanel
+        locale="en-US"
+        run={sampleRun}
+        batchRuns={[sampleRun, secondRun]}
+        onSelectRun={onSelectRun}
+        onResolveApproval={onResolveApproval}
+        onRerunFromNode={onRerunFromNode}
+        onOpenAgentRescue={onOpenAgentRescue}
+      />,
+    );
+
+    // 1. Offline pure-JS SVG QR renders data:image/svg+xml (zero external CDN URL!)
+    const qrImg = (await screen.findByTestId('artifact-qr-img-art-108-qr')) as HTMLImageElement;
+    expect(qrImg.src.startsWith('data:image/svg+xml')).toBe(true);
+    expect(qrImg.src).not.toMatch(/https?:\/\//i);
+
+    // 2. url_copy, metrics_table (sortable!), and text_file rendered cleanly
+    expect(screen.getByTestId('artifact-url-art-108-url')).toBeInTheDocument();
+    expect(screen.getByTestId('artifact-table-art-108-table')).toBeInTheDocument();
+    expect(screen.getByTestId('artifact-file-art-108-txt')).toBeInTheDocument();
+
+    // Sort metrics table by rttMs descending -> SG-BGP-02 (54) moves ahead of JP-Tokyo-01 (38)
+    const sortBtn = screen.getByTestId('artifact-sort-art-108-table-rttMs');
+    fireEvent.click(sortBtn); // asc
+    fireEvent.click(sortBtn); // desc
+    const bodyRows = within(screen.getByTestId('artifact-table-art-108-table'))
+      .getAllByRole('row')
+      .slice(1);
+    expect(bodyRows[0].textContent).toContain('SG-BGP-02');
+
+    // 3. Batch switcher tabs switch active run
+    expect(screen.getByTestId('workflow-batch-tabs')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('workflow-batch-tab-1'));
+    expect(onSelectRun).toHaveBeenCalledWith(secondRun);
+
+    // 4. Resumable approval card edits tweakFields & calls resolveApproval
+    expect(screen.getByTestId('workflow-approval-card-appr-checkpoint-1')).toBeInTheDocument();
+    expect(screen.getByTestId('workflow-approval-resumable-badge')).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId('approval-tweak-listenPort'), { target: { value: '8443' } });
+    fireEvent.change(screen.getByTestId('approval-tweak-note'), { target: { value: 'tweaked-ok' } });
+    fireEvent.click(screen.getByTestId('workflow-approval-approve-btn'));
+    await waitFor(() => {
+      expect(onResolveApproval).toHaveBeenCalledWith(
+        expect.objectContaining({
+          runId: sampleRun.id,
+          approvalId: 'appr-checkpoint-1',
+          approve: true,
+          tweakParams: expect.objectContaining({ listenPort: 8443, note: 'tweaked-ok' }),
+        }),
+      );
+    });
+
+    // 5. Rerun-from-Node & AI rescue buttons emit exact callbacks
+    fireEvent.click(screen.getByTestId('artifacts-rerun-ssh_deploy_03'));
+    expect(onRerunFromNode).toHaveBeenCalledWith(sampleRun, 'ssh_deploy_03');
+
+    fireEvent.click(screen.getByTestId('artifacts-rescue-sftp_hub_04'));
+    expect(onOpenAgentRescue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workflowId: sampleRun.workflowId,
+        runId: sampleRun.id,
+        nodeId: 'sftp_hub_04',
+        error: 'permission denied on /etc/sing-box',
+        logsExcerpt: 'sftp upload failed: permission denied',
+      }),
+    );
+
+    assertNoCjkInMonoElements(container);
+    assertExplicitAriaLabels(container);
+  });
+
+  it('end-to-end Workflow -> Agent Context Handoff: failed WorkflowBlockNode & WorkflowArtifactsPanel inject workflow/log/host refs into AgentDrawer and auto-open it', { timeout: 15000 }, async () => {
+    // Pure helper unit assertions (including backend GetWorkflow path hydration contract)
+    const seed = buildWorkflowAgentSeed(
+      {
+        hostIds: ['jp-tokyo-01'],
+        prompt: 'Troubleshoot failed step',
+        workflowId: 'wf-tokyo-direct',
+        workflowName: 'Tokyo Deploy Flow',
+        runId: 'run-999',
+        nodeId: 'local_speed_06',
+        nodeLabel: 'Local Speedtest',
+        errorExcerpt: 'curl exit 28 timeout',
+        startNewChat: true,
+      },
+      42,
+    );
+    expect(seed.startNewChat).toBe(true);
+    expect(seed.hostIds).toEqual(['jp-tokyo-01']);
+    expect(seed.contextRefs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'workflow',
+          id: 'workflow:wf-tokyo-direct:local_speed_06',
+          path: 'wf-tokyo-direct',
+          label: 'Tokyo Deploy Flow · Local Speedtest',
+        }),
+        expect.objectContaining({
+          type: 'logs',
+          id: 'workflow-log:run-999:local_speed_06',
+          excerpt: 'curl exit 28 timeout',
+        }),
+      ]),
+    );
+
+    // End-to-end inside <App>: Replay failed node -> click AI rescue in WorkflowBlockNode & WorkflowArtifactsPanel -> AgentDrawer opens with context capsules & prompt
+    const failedRun = createStandaloneSampleRun();
+    failedRun.status = 'failed';
+    failedRun.nodeStates = {
+      ...(failedRun.nodeStates ?? {}),
+      local_speed_06: {
+        nodeId: 'local_speed_06',
+        status: 'failed',
+        durationMs: 1450,
+        error: 'local speedtest timeout on local-nic',
+      },
+    };
+    failedRun.steps = [
+      ...failedRun.steps.filter((s) => s.nodeId !== 'local_speed_06'),
+      {
+        id: 'step-fail-local',
+        runId: failedRun.id,
+        hostId: 'jp-tokyo-01',
+        nodeId: 'local_speed_06',
+        blockType: 'local.exec',
+        status: 'failed',
+        outPort: 'error',
+        input: { concurrencyKey: 'local-nic' },
+        output: { exitCode: 28 },
+        logsText: 'curl: (28) Connection timed out after 1450ms',
+        errorText: 'local speedtest timeout on local-nic',
+        zeroWrite: true,
+        durationMs: 1450,
+        attempt: 1,
+        startedAt: failedRun.startedAt,
+        finishedAt: failedRun.finishedAt,
+      },
+    ];
+    vi.spyOn(WorkflowApi, 'listRuns').mockResolvedValue([failedRun]);
+    vi.spyOn(WorkflowApi, 'getRunDetail').mockResolvedValue(failedRun);
+
+    const { container } = render(<App initialRoute="workflows" />);
+    await screen.findByTestId('wf-template-tpl-01-deploy-speedtest');
+
+    // Open Replay view
+    fireEvent.click(screen.getByTestId('wf-tab-replay'));
+    await screen.findByTestId('workflow-artifacts-panel');
+    await screen.findByTestId('rf-node-local_speed_06');
+
+    // 1. Trigger AI rescue directly from the failed WorkflowBlockNode on Canvas
+    fireEvent.click(screen.getByTestId('node-ask-agent-btn-local_speed_06'));
+    const drawer = await screen.findByTestId('agent-drawer');
+    expect(drawer).toBeInTheDocument();
+
+    const contextRow = await screen.findByTestId('agent-context-row');
+    expect(
+      within(contextRow).getByTestId(`agent-context-capsule-workflow:${failedRun.workflowId}:local_speed_06`),
+    ).toBeInTheDocument();
+    expect(
+      within(contextRow).getByTestId(`agent-context-capsule-workflow-log:${failedRun.id}:local_speed_06`),
+    ).toBeInTheDocument();
+    expect(within(contextRow).getByTestId('agent-context-capsule-host:jp-tokyo-01')).toBeInTheDocument();
+
+    const composer = screen.getByTestId('agent-composer-textarea') as HTMLTextAreaElement;
+    expect(composer.value).toContain('local speedtest timeout on local-nic');
+
+    // 2. Close drawer, then trigger AI rescue from WorkflowArtifactsPanel failed step row
+    fireEvent.click(screen.getByTestId('agent-close-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('agent-drawer')).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('artifacts-rescue-local_speed_06'));
+    expect(await screen.findByTestId('agent-drawer')).toBeInTheDocument();
+    expect(
+      (screen.getByTestId('agent-composer-textarea') as HTMLTextAreaElement).value,
+    ).toContain('local speedtest timeout on local-nic');
+
+    assertNoCjkInMonoElements(container);
+  });
+
+  it('supports workflow:draft_preview hot-preview Save/Undo, cross-route hydration, Cron NavRail jump, CommandPalette template jump, and Replay Inspector', { timeout: 15000 }, async () => {
     const subscribers = new Set<(ev: string, data: unknown) => void>();
     const realSubscribe = LogsApi.subscribe.bind(LogsApi);
     vi.spyOn(LogsApi, 'subscribe').mockImplementation((cb) => {
@@ -107,117 +423,53 @@ describe('Wave 4 Workflow Hub, Canvas, 27 Blocks, Inspector, Replay & Cross-Feat
       };
     });
 
-    const sampleRun = createStandaloneSampleRun();
-    sampleRun.status = 'failed';
-    sampleRun.hostStates['sg-bgp-02'] = {
-      ...sampleRun.hostStates['sg-bgp-02'],
-      status: 'fail',
-      error: 'sing-box verify timeout',
-      summary: 'Stage 2 rollout FAILED: E2E timeout',
-    };
-    vi.spyOn(WorkflowApi, 'listRuns').mockResolvedValue([sampleRun]);
-    vi.spyOn(WorkflowApi, 'getRunDetail').mockResolvedValue(sampleRun);
-    vi.spyOn(WorkflowApi, 'retryRunHost').mockResolvedValue({
-      ...sampleRun,
-      status: 'passed',
-      hostStates: {
-        ...sampleRun.hostStates,
-        'sg-bgp-02': {
-          ...sampleRun.hostStates['sg-bgp-02'],
-          status: 'pass',
-          error: undefined,
-          summary: 'Single-host retry PASS',
-        },
-      },
-    });
+    const { container } = render(<App initialRoute="hosts" />);
+    await screen.findByTestId('vps-item-jp-tokyo-01');
 
-    const { container } = render(<App initialRoute="workflows" />);
-    await screen.findByTestId('wf-template-tpl-01-new-vps-audit');
-
-    // Switch to Canvas
-    fireEvent.click(screen.getByTestId('wf-tab-canvas'));
-    await screen.findByTestId('workflow-canvas');
-    const initialNodesCount = screen
-      .getByTestId('workflow-canvas')
-      .querySelectorAll('[data-testid^="wf-node-"]').length;
-
-    // Emit Agent workflow:draft_preview event across all subscribers (App + WorkflowWorkspace)
+    // 1. Cross-route workflow:draft_preview from Hosts route jumps to Workflows Canvas with hot-preview banner
     await act(async () => {
       for (const h of subscribers) {
         h('workflow:draft_preview', {
           summary: 'Add SFTP config render step',
-          workflowId: 'wf-draft-test',
+          workflowId: 'wf-draft-v2',
           nodes: [
             {
               id: 'n_tr',
-              blockType: 'trigger.manual',
-              title: 'Manual Trigger',
-              posX: 40,
-              posY: 80,
-              params: {},
+              type: 'trigger.form',
+              label: 'Form Launch',
+              target: 'memory',
+              position: { x: 40, y: 80 },
+              config: { inputsSchema: [] },
             },
             {
-              id: 'n_sub',
-              blockType: 'action.sftp_render',
-              title: 'SFTP Render',
-              posX: 300,
-              posY: 80,
-              params: { remotePath: '/etc/sing-box/note.conf', createBackup: true },
+              id: 'n_sftp',
+              type: 'sftp.render',
+              label: 'SFTP Render',
+              target: 'host',
+              position: { x: 340, y: 80 },
+              config: { remotePath: '/etc/sing-box/note.conf', rollbackOnFail: true },
             },
           ],
-          edges: [{ id: 'e_tr_sub', fromNodeId: 'n_tr', fromPort: 'pass', toNodeId: 'n_sub' }],
+          edges: [{ id: 'e_tr_sftp', source: 'n_tr', sourceHandle: 'out', target: 'n_sftp' }],
         });
       }
     });
 
-    const banner = await screen.findByTestId('workflow-draft-preview-banner');
-    expect(banner).toBeInTheDocument();
-    expect(screen.getByTestId('wf-node-n_sub')).toBeInTheDocument();
+    expect(await screen.findByTestId('workflow-draft-preview-banner')).toBeInTheDocument();
+    expect(await screen.findByTestId('rf-node-n_sftp')).toBeInTheDocument();
 
-    // Undo restores original workflow nodes cleanly
     fireEvent.click(screen.getByTestId('wf-draft-undo-btn'));
     await waitFor(() => {
       expect(screen.queryByTestId('workflow-draft-preview-banner')).not.toBeInTheDocument();
-      expect(
-        screen.getByTestId('workflow-canvas').querySelectorAll('[data-testid^="wf-node-"]').length,
-      ).toBe(initialNodesCount);
     });
 
-    // Switch to Replay View -> shows Canary Stage 1 PASS & Stage 2 FAIL + single-host retry + per-host mono pills
-    fireEvent.click(screen.getByTestId('wf-tab-replay'));
-    const replayInspector = await screen.findByTestId('workflow-replay-inspector');
-    expect(replayInspector).toBeInTheDocument();
-    expect(replayInspector.textContent).toMatch(/Vault|脱敏/);
-
-    const row1 = await screen.findByTestId('replay-host-row-jp-tokyo-01');
-    expect(row1.textContent).toContain('PASS');
-    const row2 = await screen.findByTestId('replay-host-row-sg-bgp-02');
-    expect(row2.textContent).toContain('FAIL');
-
-    fireEvent.click(screen.getByTestId('replay-retry-host-sg-bgp-02'));
-    await waitFor(() => {
-      expect(screen.getByTestId('replay-host-row-sg-bgp-02').textContent).toContain('PASS');
-    });
-
-    // Per-host replay pills and ASCII-only mono logs
-    fireEvent.click(screen.getByTestId('replay-host-pill-sg-bgp-02'));
-    fireEvent.click(within(replayInspector).getByRole('tab', { name: /Logs|日志/i }));
-    await screen.findByTestId('replay-inspector-logs');
-
-    assertNoCjkInMonoElements(container);
-    assertExplicitAriaLabels(container);
-  });
-
-  it('wires Cron NavRail session jump, VPS batch -> Workflow, CommandPalette template jump, and Workflow -> AgentDrawer context', async () => {
-    const { container } = render(<App initialRoute="hosts" />);
-
-    // 1. Expand NavRail -> active Cron session from standalone seed is visible and navigates to Workflow Canvas
+    // 2. Expand NavRail -> active Cron session jumps to Workflow Canvas; Hub Cron switch calls WorkflowApi.setCronEnabled
+    fireEvent.click(screen.getByTestId('rail-hosts'));
+    await screen.findByTestId('vps-item-jp-tokyo-01');
     fireEvent.click(await screen.findByRole('button', { name: /Expand navigation rail|展开导航栏/i }));
-    const cronSess = await screen.findByTestId('rail-session-cron-wf-cron-hourly');
-    fireEvent.click(cronSess);
-    await screen.findByTestId('workflow-canvas');
+    fireEvent.click(await screen.findByTestId('rail-session-cron-wf-cron-hourly'));
+    await screen.findByTestId('workflow-canvas-root');
 
-    // 2. Toggle Cron switch on Hub triggers WorkflowApi.setCronEnabled
     const toggleCronSpy = vi.spyOn(WorkflowApi, 'setCronEnabled');
     fireEvent.click(screen.getByTestId('wf-tab-hub'));
     await screen.findByTestId('wf-cron-toggle-wf-cron-hourly');
@@ -226,34 +478,29 @@ describe('Wave 4 Workflow Hub, Canvas, 27 Blocks, Inspector, Replay & Cross-Feat
       expect(toggleCronSpy).toHaveBeenCalledWith('wf-cron-hourly', '0 * * * *', false);
     });
 
-    // 3. Switch to Hosts -> select 2 hosts via checkboxes -> click batch-workflow-btn -> jumps to Workflow Hub
-    fireEvent.click(screen.getByTestId('rail-hosts'));
-    const check1 = await screen.findByTestId('vps-check-jp-tokyo-01');
-    const check2 = await screen.findByTestId('vps-check-sg-bgp-02');
-    fireEvent.click(check1);
-    fireEvent.click(check2);
-    fireEvent.click(await screen.findByTestId('batch-workflow-btn'));
-    await screen.findByTestId('wf-template-tpl-01-new-vps-audit');
-
-    // 4. Open CommandPalette (Ctrl+K), search tpl-04 / BBR, select -> clones Template 04 onto Canvas
+    // 3. Open CommandPalette (Ctrl+K), search Wave 16 template -> clones onto Canvas
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     const paletteInput = await screen.findByTestId('palette-input');
-    fireEvent.change(paletteInput, { target: { value: 'BBR' } });
-    const tplItem = await screen.findByRole('button', { name: /04 · 通用 Linux/i });
+    fireEvent.change(paletteInput, { target: { value: '定时巡检' } });
+    const tplItem = await screen.findByRole('button', { name: /03 · 定时巡检/i });
     fireEvent.click(tplItem);
-    await screen.findByTestId('workflow-canvas');
+    await screen.findByTestId('workflow-canvas-root');
 
-    // 5. Click Ask Agent from Workflow toolbar -> opens AgentDrawer with @workflow context capsule
-    fireEvent.click(screen.getByTestId('wf-ask-agent-btn'));
-    const drawer = await screen.findByTestId('agent-drawer');
-    expect(drawer).toBeInTheDocument();
-    expect(screen.getByTestId('agent-context-row').textContent).toContain('@');
+    // 4. Switch to Replay -> switch right pane to Inspector tab -> verify step JSON & Logs tabs
+    fireEvent.click(screen.getByTestId('wf-tab-replay'));
+    await screen.findByTestId('workflow-artifacts-panel');
+    fireEvent.click(screen.getByTestId('wf-replay-tab-inspector'));
+    const replayInspector = await screen.findByTestId('workflow-replay-inspector');
+    expect(replayInspector).toBeInTheDocument();
+    expect(screen.getByTestId('replay-inspector-json')).toBeInTheDocument();
+    fireEvent.click(within(replayInspector).getByRole('tab', { name: /Logs|日志/i }));
+    expect(await screen.findByTestId('replay-inspector-logs')).toBeInTheDocument();
 
     assertNoCjkInMonoElements(container);
     assertExplicitAriaLabels(container);
   });
 
-  it('normalizes null steps on SSE/RPC without crashing Replay Inspector', { timeout: 15000 }, async () => {
+  it('normalizes null steps on SSE/RPC, opens Replay from HostFlowsLogsTab with fallback, and cleans activeWorkflow on Hub delete', { timeout: 15000 }, async () => {
     const subscribers = new Set<(ev: string, data: unknown) => void>();
     const realSubscribe = LogsApi.subscribe.bind(LogsApi);
     vi.spyOn(LogsApi, 'subscribe').mockImplementation((cb) => {
@@ -268,30 +515,109 @@ describe('Wave 4 Workflow Hub, Canvas, 27 Blocks, Inspector, Replay & Cross-Feat
     const nullStepsRun = createStandaloneSampleRun();
     nullStepsRun.id = 'run-null-steps';
     nullStepsRun.steps = null as unknown as StepLogDTO[];
-    vi.spyOn(WorkflowApi, 'runWorkflow').mockResolvedValue(nullStepsRun);
+    const getRunDetailSpy = vi.spyOn(WorkflowApi, 'getRunDetail').mockResolvedValue(nullStepsRun);
 
-    render(<App initialRoute="workflows" />);
-    await screen.findByTestId('wf-template-tpl-01-new-vps-audit');
+    // 1. Open exact Replay run from HostFlowsLogsTab -> handles null steps gracefully
+    render(<App initialRoute="hosts" />);
+    fireEvent.click(await screen.findByTestId('vps-item-jp-tokyo-01'));
+    fireEvent.click(screen.getByTestId('host-tab-logs'));
+    const openBtn = await screen.findByTestId('host-run-open-run-108');
+    fireEvent.click(openBtn);
 
-    fireEvent.click(screen.getByTestId('wf-tab-canvas'));
-    await screen.findByTestId('workflow-canvas');
-    fireEvent.click(screen.getByTestId('wf-run-canary-btn'));
+    const panel = await screen.findByTestId('workflow-artifacts-panel');
+    expect(panel.textContent).toContain('run-null-steps');
 
-    const matrix = await screen.findByTestId('workflow-replay-matrix');
-    expect(matrix.textContent).toContain('run-null-steps');
-    const inspector = await screen.findByTestId('workflow-replay-inspector');
-    fireEvent.click(within(inspector).getByRole('tab', { name: /Logs|日志/i }));
-    expect(await screen.findByTestId('replay-inspector-logs')).toBeInTheDocument();
-
+    // Emit SSE workflow:run update for the active run with null steps -> updates summary without crashing
     await act(async () => {
       for (const h of subscribers) {
-        h('workflow:run_updated', { ...nullStepsRun, id: 'run-sse-null', steps: null });
+        h('workflow:run', {
+          ...nullStepsRun,
+          id: 'run-null-steps',
+          summary: 'SSE null-steps update ok',
+          steps: null,
+        });
       }
     });
-    expect(screen.getByTestId('workflow-replay-matrix').textContent).toContain('run-sse-null');
+    expect(screen.getByTestId('workflow-artifacts-panel').textContent).toContain(
+      'SSE null-steps update ok',
+    );
+
+    // Emit partial workflow:run SSE payload ({ runId, status } without `id` or `definitionSnapshot`) AND malformed ID-less payload (#313 P0 regression) -> zero crash, preserves existing summary/artifacts
+    getRunDetailSpy.mockRejectedValueOnce(new Error('transient refresh'));
+    await act(async () => {
+      for (const h of subscribers) {
+        h('workflow:run', { status: 'running' });
+        h('workflow:run', {
+          runId: 'run-null-steps',
+          workflowId: nullStepsRun.workflowId,
+          status: 'running',
+        });
+      }
+    });
+    expect(screen.getByTestId('wf-tab-replay').textContent).toContain('teps');
+    expect(screen.getByTestId('workflow-artifacts-panel').textContent).toContain(
+      'SSE null-steps update ok',
+    );
+
+    // 2. Fallback when getRunDetail rejects
+    const fallbackRun = createStandaloneSampleRun();
+    fallbackRun.id = 'run-fallback-99';
+    vi.spyOn(WorkflowApi, 'getRunDetail').mockRejectedValue(new Error('not found'));
+    vi.spyOn(WorkflowApi, 'listRuns').mockResolvedValue([fallbackRun]);
+
+    fireEvent.click(screen.getByTestId('rail-hosts'));
+    fireEvent.click(await screen.findByTestId('vps-item-jp-tokyo-01'));
+    fireEvent.click(screen.getByTestId('host-tab-logs'));
+    fireEvent.click(await screen.findByTestId('host-run-open-run-108'));
+    await waitFor(() => {
+      expect(screen.getByTestId('workflow-artifacts-panel').textContent).toContain('run-fallback-99');
+    });
+
+    // 3. Delete activeWorkflow from Hub requires ConfirmDialog and switches cleanly
+    const wfA: WorkflowDefinition = structuredClone(STANDALONE_TEMPLATES_3[0].definition);
+    wfA.id = 'wf-delete-a';
+    wfA.isOfficial = false;
+    const wfB: WorkflowDefinition = {
+      ...structuredClone(STANDALONE_TEMPLATES_3[1].definition),
+      id: 'wf-delete-b',
+      name: 'Remaining Flow B',
+      isOfficial: false,
+      nodes: [
+        {
+          id: 'second_node_01',
+          type: 'trigger.form',
+          label: 'Second Flow Node',
+          target: 'memory',
+          position: { x: 40, y: 120 },
+          config: { inputsSchema: [] },
+        },
+      ],
+      edges: [],
+    };
+    const wfList = [wfA, wfB];
+    const enSettings = defaultSettings();
+    enSettings.ui.locale = 'en-US';
+    vi.spyOn(SettingsApi, 'get').mockResolvedValue(enSettings);
+    vi.spyOn(WorkflowApi, 'listWorkflows').mockImplementation(async () => structuredClone(wfList));
+    const deleteSpy = vi.spyOn(WorkflowApi, 'deleteWorkflow').mockImplementation(async (id) => {
+      const idx = wfList.findIndex((w) => w.id === id);
+      if (idx >= 0) wfList.splice(idx, 1);
+    });
+
+    // Navigate back to Hub cleanly with our mocked list
+    const { unmount } = render(<App initialRoute="workflows" />);
+    fireEvent.click(await screen.findByTestId(`wf-delete-btn-${wfA.id}`));
+    expect(await screen.findByTestId('wf-delete-confirm-dialog')).toBeInTheDocument();
+    expect(deleteSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('wf-delete-confirm-dialog-confirm'));
+    await waitFor(() => {
+      expect(deleteSpy).toHaveBeenCalledWith(wfA.id);
+    });
+    unmount();
   });
 
-  it('hydrates cross-route workflow:draft_preview on mount from hosts and clears stale draft on remount', { timeout: 15000 }, async () => {
+  it('handles partial workflow:run SSE payloads without crashing ErrorBoundary or clobbering full RunDetail (#313)', { timeout: 15000 }, async () => {
     const subscribers = new Set<(ev: string, data: unknown) => void>();
     const realSubscribe = LogsApi.subscribe.bind(LogsApi);
     vi.spyOn(LogsApi, 'subscribe').mockImplementation((cb) => {
@@ -303,351 +629,62 @@ describe('Wave 4 Workflow Hub, Canvas, 27 Blocks, Inspector, Replay & Cross-Feat
       };
     });
 
-    render(<App initialRoute="hosts" />);
-    await screen.findByTestId('vps-item-jp-tokyo-01');
+    const fullRun = createStandaloneSampleRun();
+    fullRun.id = 'run-live-42';
+    fullRun.status = 'running';
+    fullRun.summary = 'Initial full run';
 
+    // Fresh workspace with NO prior runs (exact #313 P0 repro preconditions)
+    vi.spyOn(WorkflowApi, 'listRuns').mockResolvedValue([]);
+    const getDetailSpy = vi.spyOn(WorkflowApi, 'getRunDetail').mockResolvedValue(fullRun);
+
+    render(<App initialRoute="workflows" />);
+    await screen.findByTestId('workflow-hub');
+
+    // 1. Malformed event with neither id nor runId is ignored safely without throwing
     await act(async () => {
       for (const h of subscribers) {
-        h('workflow:draft_preview', {
-          summary: 'Cross-route draft preview',
-          nodes: [
-            {
-              id: 'n_tr',
-              blockType: 'trigger.manual',
-              title: 'Manual Trigger',
-              posX: 40,
-              posY: 80,
-              params: {},
-            },
-            {
-              id: 'n_cross',
-              blockType: 'inspect.hostfacts',
-              title: 'Cross Inspect',
-              posX: 280,
-              posY: 80,
-              params: {},
-            },
-          ],
-          edges: [{ id: 'e_1', fromNodeId: 'n_tr', fromPort: 'pass', toNodeId: 'n_cross' }],
+        h('workflow:run', { workflowId: fullRun.workflowId, status: 'running' });
+      }
+    });
+    expect(screen.getByTestId('workflow-workspace')).toBeInTheDocument();
+
+    // 2. Partial event using { runId, workflowId, status } hydrates via getRunDetail and renders Replay tab suffix safely
+    await act(async () => {
+      for (const h of subscribers) {
+        h('workflow:run', {
+          runId: 'run-live-42',
+          workflowId: fullRun.workflowId,
+          status: 'running',
         });
       }
     });
-
-    expect(await screen.findByTestId('workflow-draft-preview-banner')).toBeInTheDocument();
-    expect(await screen.findByTestId('wf-node-n_cross')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId('wf-draft-undo-btn'));
     await waitFor(() => {
-      expect(screen.queryByTestId('workflow-draft-preview-banner')).not.toBeInTheDocument();
+      expect(getDetailSpy).toHaveBeenCalledWith('run-live-42');
+      expect(screen.getByTestId('wf-tab-replay').textContent).toContain('#e-42');
     });
 
-    // Navigate away and back -> stale draft must not replay
-    fireEvent.click(screen.getByTestId('rail-hosts'));
-    await screen.findByTestId('vps-item-jp-tokyo-01');
-    fireEvent.click(screen.getByTestId('rail-workflows'));
-    await screen.findByTestId('workflow-workspace');
-    expect(screen.queryByTestId('workflow-draft-preview-banner')).not.toBeInTheDocument();
-  });
-
-  it('opens exact Replay run from HostFlowsLogsTab and falls back to workflowId if getRunDetail rejects', { timeout: 15000 }, async () => {
-    render(<App initialRoute="hosts" />);
-    fireEvent.click(await screen.findByTestId('vps-item-jp-tokyo-01'));
-    fireEvent.click(screen.getByTestId('host-tab-logs'));
-
-    const openBtn = await screen.findByTestId('host-run-open-run-108');
-    expect(openBtn.getAttribute('aria-label')).toMatch(/Open Replay|查看回放/);
-    expect(openBtn.getAttribute('aria-label')).not.toContain('workflow.runs.openReplay');
-
-    fireEvent.click(openBtn);
-    const matrix = await screen.findByTestId('workflow-replay-matrix');
-    expect(matrix.textContent).toContain('run-108');
-    expect(screen.getByTestId('replay-host-row-jp-tokyo-01')).toBeInTheDocument();
-    expect(screen.getByTestId('replay-host-row-sg-bgp-02')).toBeInTheDocument();
-
-    // Test fallback when getRunDetail rejects
-    const fallbackRun = createStandaloneSampleRun();
-    fallbackRun.id = 'run-fallback-99';
-    vi.spyOn(WorkflowApi, 'getRunDetail').mockRejectedValue(new Error('not found'));
-    vi.spyOn(WorkflowApi, 'listRuns').mockResolvedValue([fallbackRun]);
-
-    fireEvent.click(screen.getByTestId('rail-hosts'));
-    fireEvent.click(await screen.findByTestId('vps-item-jp-tokyo-01'));
-    fireEvent.click(screen.getByTestId('host-tab-logs'));
-    fireEvent.click(await screen.findByTestId('host-run-open-run-108'));
-
-    await waitFor(() => {
-      expect(screen.getByTestId('workflow-replay-matrix').textContent).toContain('run-fallback-99');
-    });
-  });
-
-  it('supports Replay Mode Node Selector in Canvas and NodeInspector across multi-step hosts', { timeout: 15000 }, async () => {
-    const sampleRun = createStandaloneSampleRun();
-    sampleRun.definitionSnapshot = {
-      id: 'wf-multi-step',
-      name: 'Multi Step Replay',
-      isOfficial: false,
-      cronEnabled: false,
-      defaultMode: 'canary',
-      defaultFailPolicy: 'stop_on_error',
-      nodes: [
-        { id: 'trigger_01', blockType: 'trigger.manual', title: 'Trigger', posX: 0, posY: 0 },
-        { id: 'inspect_02', blockType: 'inspect.hostfacts', title: 'HostFacts', posX: 200, posY: 0 },
-        { id: 'deploy_05', blockType: 'action.protocol_deploy', title: 'Deploy', posX: 400, posY: 0 },
-      ],
-      edges: [
-        { id: 'e1', fromNodeId: 'trigger_01', fromPort: 'pass', toNodeId: 'inspect_02' },
-        { id: 'e2', fromNodeId: 'inspect_02', fromPort: 'pass', toNodeId: 'deploy_05' },
-      ],
-    };
-    sampleRun.steps = [
-      {
-        id: 'st-t-jp',
-        runId: sampleRun.id,
-        hostId: 'jp-tokyo-01',
-        nodeId: 'trigger_01',
-        blockType: 'trigger.manual',
-        status: 'pass',
-        outPort: 'pass',
-        input: { source: 'manual' },
-        output: { triggered: true },
-        logsText: 'trigger_01 ok on jp',
-        zeroWrite: true,
-        durationMs: 5,
-        attempt: 1,
-        startedAt: '2026-11-28T00:00:00Z',
-        finishedAt: '2026-11-28T00:00:01Z',
-      },
-      {
-        id: 'st-i-jp',
-        runId: sampleRun.id,
-        hostId: 'jp-tokyo-01',
-        nodeId: 'inspect_02',
-        blockType: 'inspect.hostfacts',
-        status: 'pass',
-        outPort: 'pass',
-        input: { probe: 'facts-jp' },
-        output: { os: 'Debian 12 JP' },
-        logsText: 'inspect_02 jp log line',
-        zeroWrite: true,
-        durationMs: 120,
-        attempt: 1,
-        startedAt: '2026-11-28T00:00:01Z',
-        finishedAt: '2026-11-28T00:00:02Z',
-      },
-      {
-        id: 'st-i-sg',
-        runId: sampleRun.id,
-        hostId: 'sg-bgp-02',
-        nodeId: 'inspect_02',
-        blockType: 'inspect.hostfacts',
-        status: 'pass',
-        outPort: 'pass',
-        input: { probe: 'facts-sg' },
-        output: { os: 'Ubuntu 24.04 SG' },
-        logsText: 'inspect_02 sg log line',
-        zeroWrite: true,
-        durationMs: 140,
-        attempt: 1,
-        startedAt: '2026-11-28T00:00:02Z',
-        finishedAt: '2026-11-28T00:00:03Z',
-      },
-      {
-        id: 'st-d-jp',
-        runId: sampleRun.id,
-        hostId: 'jp-tokyo-01',
-        nodeId: 'deploy_05',
-        blockType: 'action.protocol_deploy',
-        status: 'pass',
-        outPort: 'pass',
-        input: { port: 443 },
-        output: { deployed: 'sing-box-jp' },
-        logsText: 'deploy_05 jp restarted',
-        zeroWrite: false,
-        durationMs: 400,
-        attempt: 1,
-        startedAt: '2026-11-28T00:00:03Z',
-        finishedAt: '2026-11-28T00:00:04Z',
-      },
-    ];
-
-    vi.spyOn(WorkflowApi, 'listRuns').mockResolvedValue([sampleRun]);
-    vi.spyOn(WorkflowApi, 'getRunDetail').mockResolvedValue(sampleRun);
-
-    render(<App initialRoute="workflows" />);
-    await screen.findByTestId('wf-template-tpl-01-new-vps-audit');
+    // 3. Subsequent partial status update merges status/summary without wiping steps or artifacts
     fireEvent.click(screen.getByTestId('wf-tab-replay'));
+    await screen.findByTestId('workflow-artifacts-panel');
+    expect(screen.getByTestId('artifact-url-art-108-url')).toBeInTheDocument();
 
-    await screen.findByTestId('replay-node-selector');
-    expect(screen.getByTestId('replay-node-select')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId('replay-node-btn-inspect_02'));
-    const inspector = screen.getByTestId('workflow-replay-inspector');
-    expect(inspector.textContent).toContain('inspect_02');
-    expect(screen.getByTestId('replay-inspector-json').textContent).toContain('Debian 12 JP');
-
-    fireEvent.click(screen.getByTestId('replay-host-pill-sg-bgp-02'));
-    expect(screen.getByTestId('replay-inspector-json').textContent).toContain('Ubuntu 24.04 SG');
-
-    fireEvent.click(within(inspector).getByRole('tab', { name: /Logs|日志/i }));
-    expect(screen.getByTestId('replay-inspector-logs').textContent).toContain('inspect_02 sg log line');
-
-    fireEvent.click(screen.getByTestId('replay-host-pill-jp-tokyo-01'));
-    fireEvent.click(screen.getByTestId('replay-node-btn-deploy_05'));
-    expect(inspector.textContent).toContain('deploy_05');
-    expect(screen.getByTestId('replay-inspector-logs').textContent).toContain('deploy_05 jp restarted');
-  });
-
-  it('preserves Chinese host names out of .mono, localizes en-US Ask Agent & summary fallback, and clears stale selectedRun on empty replay', { timeout: 15000 }, async () => {
-    const enSettings = defaultSettings();
-    enSettings.ui.locale = 'en-US';
-    vi.spyOn(SettingsApi, 'get').mockResolvedValue(enSettings);
-
-    const realHostsList = await HostsApi.list();
-    vi.spyOn(HostsApi, 'list').mockResolvedValue([
-      { ...realHostsList[0], id: 'jp-cn-01', name: '东京节点' },
-      ...realHostsList.slice(1),
-    ]);
-
-    const cnRun = createStandaloneSampleRun();
-    cnRun.hostIds = ['jp-cn-01'];
-    cnRun.hostStates = {
-      'jp-cn-01': {
-        ...cnRun.hostStates['jp-tokyo-01'],
-        hostId: 'jp-cn-01',
-        hostName: '东京节点',
-      },
-    };
-    const wfNoRuleSummary = {
-      id: 'wf-en-fallback',
-      name: 'Empty Rule Summary Flow',
-      isOfficial: false,
-      cronEnabled: false,
-      defaultMode: 'canary',
-      defaultFailPolicy: 'stop_on_error',
-      nodes: [
-        { id: 'n_1', blockType: 'inspect.hostfacts', title: 'Inspect Facts', posX: 0, posY: 0 },
-      ],
-      edges: [],
-    };
-    vi.spyOn(WorkflowApi, 'listWorkflows').mockResolvedValue([wfNoRuleSummary]);
-    vi.spyOn(WorkflowApi, 'listRuns').mockResolvedValue([cnRun]);
-    vi.spyOn(WorkflowApi, 'getRunDetail').mockResolvedValue(cnRun);
-
-    const { container } = render(<App initialRoute="workflows" />);
-    await screen.findByTestId('wf-template-tpl-01-new-vps-audit');
-
-    fireEvent.click(screen.getByTestId('wf-tab-canvas'));
-    await screen.findByTestId('workflow-canvas');
-
-    // Chinese host name rendered unredacted outside .mono, and assertNoCjkInMonoElements passes
-    expect(screen.getByTestId('wf-target-host-jp-cn-01').textContent).toBe('东京节点');
-    const nodeCard = screen.getByTestId('wf-node-n_1');
-    expect(nodeCard.textContent).toContain('Read-only OS, kernel, virtualization & NAT check');
-    expect(hasCjk(nodeCard.textContent ?? '')).toBe(false);
-    assertNoCjkInMonoElements(container);
-
-    // Ask Agent uses en-US prompt under en-US locale
-    fireEvent.click(screen.getByTestId('wf-ask-agent-btn'));
-    const textarea = (await screen.findByTestId('agent-composer-textarea')) as HTMLTextAreaElement;
-    expect(textarea.value).toContain('Create a read-only health check');
-    expect(hasCjk(textarea.value)).toBe(false);
-
-    // Replay shows unredacted Chinese host name in row and pill while mono remains pure ASCII
-    fireEvent.click(screen.getByTestId('wf-tab-replay'));
-    expect((await screen.findByTestId('replay-host-row-jp-cn-01')).textContent).toContain('东京节点');
-    expect(screen.getByTestId('replay-host-pill-jp-cn-01').textContent).toBe('东京节点');
-    assertNoCjkInMonoElements(container);
-
-    // Viewing Replay on a workflow with no runs clears stale selectedRun
-    fireEvent.click(screen.getByTestId('wf-tab-hub'));
-    const replayBtn = await screen.findByTestId('wf-replay-btn-wf-en-fallback');
-    fireEvent.click(replayBtn);
+    getDetailSpy.mockRejectedValueOnce(new Error('transient'));
+    await act(async () => {
+      for (const h of subscribers) {
+        h('workflow:run', {
+          runId: 'run-live-42',
+          status: 'waiting_hitl',
+          summary: 'Awaiting operator approval',
+        });
+      }
+    });
     await waitFor(() => {
-      expect(screen.getByTestId('workflow-replay-matrix').textContent).toContain('No runs recorded yet');
+      expect(screen.getByTestId('workflow-artifacts-panel').textContent).toContain(
+        'Awaiting operator approval',
+      );
     });
-  });
-
-  it('prevents Replay selectedRun badges from leaking onto Canvas, clears activeWorkflow on delete, and preserves NodeInspector edge selection across param edits', { timeout: 15000 }, async () => {
-    const tpl = createStandaloneSampleRun();
-    const wfA = tpl.definitionSnapshot!;
-    const wfB = {
-      ...structuredClone(wfA),
-      id: 'wf-second-flow',
-      name: 'Second Flow',
-      nodes: [
-        {
-          id: 'second_node_01',
-          blockType: 'trigger.manual',
-          title: 'Second Flow Node',
-          posX: 40,
-          posY: 120,
-        },
-      ],
-      edges: [],
-    };
-    const wfList = [wfA, wfB];
-    vi.spyOn(WorkflowApi, 'listWorkflows').mockImplementation(async () => structuredClone(wfList));
-    vi.spyOn(WorkflowApi, 'listRuns').mockResolvedValue([tpl]);
-    vi.spyOn(WorkflowApi, 'getRunDetail').mockResolvedValue(tpl);
-    const deleteSpy = vi.spyOn(WorkflowApi, 'deleteWorkflow').mockImplementation(async (id) => {
-      const idx = wfList.findIndex((w) => w.id === id);
-      if (idx >= 0) wfList.splice(idx, 1);
-    });
-
-    render(<App initialRoute="workflows" />);
-    await screen.findByTestId('wf-template-tpl-01-new-vps-audit');
-
-    // Open Replay for wfA first so selectedRun is populated for wfA
-    fireEvent.click(await screen.findByTestId(`wf-replay-btn-${wfA.id}`));
-    await screen.findByTestId('workflow-replay-matrix');
-
-    // Switch back to Hub and Edit wfA in Authoring Canvas -> Canvas node card MUST NOT show PASS step badge from Replay
-    fireEvent.click(screen.getByTestId('wf-tab-hub'));
-    fireEvent.click(await screen.findByTestId(`wf-edit-btn-${wfA.id}`));
-    await screen.findByTestId('workflow-canvas');
-
-    const deployNode = screen.getByTestId('wf-node-deploy_05');
-    expect(within(deployNode).queryByText('PASS')).not.toBeInTheDocument();
-
-    // Select deploy_05, choose an edge target, edit a parameter, and verify edge target does not reset
-    fireEvent.click(within(deployNode).getByRole('button'));
-    const targetTrigger = await screen.findByRole('combobox', { name: /目标节点|Target Node/i });
-    fireEvent.click(targetTrigger);
-    const firstOpt = (await screen.findAllByRole('option'))[0];
-    const chosenTarget = firstOpt.textContent ?? '';
-    fireEvent.click(firstOpt);
-    expect(targetTrigger.textContent).toContain(chosenTarget);
-
-    // Edit parameter on deploy_05 (or switch to Policy tab and modify timeout) -> edge target stays preserved
-    fireEvent.click(screen.getByRole('tab', { name: /Policy|策略/i }));
-    const timeoutInput = await screen.findByTestId('policy-timeout-input');
-    fireEvent.change(timeoutInput, { target: { value: '45' } });
-    fireEvent.click(screen.getByRole('tab', { name: /Params|参数/i }));
-    expect(screen.getByRole('combobox', { name: /目标节点|Target Node/i }).textContent).toContain(
-      chosenTarget,
-    );
-
-    // Delete activeWorkflow wfA from Hub -> opens ConfirmDialog; Cancel keeps wfA; Confirm deletes & falls back cleanly to wfB
-    fireEvent.click(screen.getByTestId('wf-tab-hub'));
-    fireEvent.click(await screen.findByTestId(`wf-delete-btn-${wfA.id}`));
-    expect(await screen.findByTestId('wf-delete-confirm-dialog')).toBeInTheDocument();
-    expect(deleteSpy).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByTestId('wf-delete-confirm-dialog-cancel'));
-    await waitFor(() => {
-      expect(screen.queryByTestId('wf-delete-confirm-dialog')).not.toBeInTheDocument();
-    });
-    expect(deleteSpy).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByTestId(`wf-delete-btn-${wfA.id}`));
-    expect(await screen.findByTestId('wf-delete-confirm-dialog')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('wf-delete-confirm-dialog-confirm'));
-    await waitFor(() => {
-      expect(deleteSpy).toHaveBeenCalledWith(wfA.id);
-      expect(screen.queryByTestId(`wf-delete-btn-${wfA.id}`)).not.toBeInTheDocument();
-    });
-    fireEvent.click(screen.getByTestId('wf-tab-canvas'));
-    const canvas = await screen.findByTestId('workflow-canvas');
-    expect(within(canvas).getByTestId('wf-node-second_node_01')).toBeInTheDocument();
+    expect(screen.getByTestId('artifact-url-art-108-url')).toBeInTheDocument();
+    expect(screen.getByTestId('artifacts-step-ssh_deploy_03')).toBeInTheDocument();
   });
 });

@@ -3,29 +3,32 @@
 
 export interface BlockMeta {
     "type": string;
-
-    /**
-     * T1..T4, S1..S3, I1..I6, G1..G4, A1..A7, AI1..AI3
-     */
     "code": string;
 
     /**
-     * trigger | scope | inspect | gate | action | agent
+     * trigger | remote | local | logic | ai | output
      */
     "category": string;
 
     /**
-     * trigger | scope | read-only | gate | remote-write | ai
+     * connector | host | local | ai | memory
+     */
+    "target": string;
+
+    /**
+     * trigger | read-only | gate | remote-write | local-exec | ai | output
      */
     "riskBadge": string;
     "titleZh": string;
     "titleEn": string;
     "summaryZh": string;
     "summaryEn": string;
-    "isSubVariant": boolean;
+    "isContainer"?: boolean;
+    "isSubVariant"?: boolean;
     "variantOf"?: string;
     "ports": string[] | null;
     "zeroWrite": boolean;
+    "defaultConfig"?: { [_ in string]?: any } | null;
     "defaultParams"?: { [_ in string]?: any } | null;
     "fields"?: BlockParamField[] | null;
 }

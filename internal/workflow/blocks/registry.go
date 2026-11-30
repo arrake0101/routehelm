@@ -15,11 +15,19 @@ func NewRegistry() *Registry {
 	r := &Registry{
 		byType: make(map[string]BlockExecutor),
 	}
-	r.registerTriggerAndScope()
-	r.registerInspect()
-	r.registerGate()
-	r.registerAction()
-	r.registerAgent()
+	// Exact Wave 16 12 Atomic Nodes in canonical palette order
+	r.register(triggerFormBlock{})
+	r.register(triggerCronBlock{})
+	r.register(connectorHTTPBlock{})
+	r.register(sshExecBlock{})
+	r.register(sftpRenderBlock{})
+	r.register(localExecBlock{})
+	r.register(dataTransformBlock{})
+	r.register(logicBranchBlock{})
+	r.register(logicBatchBlock{})
+	r.register(hitlApproveBlock{})
+	r.register(aiStepBlock{})
+	r.register(outputArtifactBlock{})
 	return r
 }
 
@@ -40,7 +48,11 @@ func (r *Registry) Get(blockType string) (BlockExecutor, bool) {
 func (r *Registry) ListMeta() []BlockMeta {
 	out := make([]BlockMeta, 0, len(r.order))
 	for _, tp := range r.order {
-		out = append(out, r.byType[tp].Meta())
+		m := r.byType[tp].Meta()
+		if m.DefaultParams == nil && m.DefaultConfig != nil {
+			m.DefaultParams = m.DefaultConfig
+		}
+		out = append(out, m)
 	}
 	return out
 }
@@ -102,26 +114,6 @@ func intParam(m map[string]any, key string, def int) int {
 	}
 }
 
-func floatParam(m map[string]any, key string, def float64) float64 {
-	if m == nil {
-		return def
-	}
-	v, ok := m[key]
-	if !ok || v == nil {
-		return def
-	}
-	switch x := v.(type) {
-	case float64:
-		return x
-	case int:
-		return float64(x)
-	case int64:
-		return float64(x)
-	default:
-		return def
-	}
-}
-
 func boolParam(m map[string]any, key string, def bool) bool {
 	if m == nil {
 		return def
@@ -161,6 +153,35 @@ func strSliceParam(m map[string]any, key string) []string {
 			if s := strings.TrimSpace(part); s != "" {
 				out = append(out, s)
 			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func strMapParam(m map[string]any, key string) map[string]string {
+	if m == nil {
+		return nil
+	}
+	v, ok := m[key]
+	if !ok || v == nil {
+		return nil
+	}
+	switch mp := v.(type) {
+	case map[string]string:
+		out := make(map[string]string, len(mp))
+		for k, val := range mp {
+			out[k] = val
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]string, len(mp))
+		for k, val := range mp {
+			if val == nil {
+				continue
+			}
+			out[k] = fmt.Sprintf("%v", val)
 		}
 		return out
 	default:

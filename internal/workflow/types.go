@@ -1,6 +1,10 @@
 package workflow
 
-import "errors"
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+)
 
 var (
 	ErrDAGCycle          = errors.New("workflow DAG contains a cycle")
@@ -10,7 +14,78 @@ var (
 	ErrMissingHost       = errors.New("target host does not exist")
 	ErrInvalidCron       = errors.New("invalid cron expression")
 	ErrExpressionInvalid = errors.New("invalid template expression")
+	ErrApprovalNotFound  = errors.New("workflow approval not found or already resolved")
+	ErrCheckpointMissing = errors.New("workflow checkpoint not found")
 )
+
+type Point2D struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+}
+
+type WorkflowInputOption struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
+}
+
+type WorkflowInputField struct {
+	Key          string                `json:"key"`
+	Label        string                `json:"label"`
+	Type         string                `json:"type"` // "text" | "textarea" | "host" | "hosts" | "select" | "number" | "boolean"
+	Required     bool                  `json:"required,omitempty"`
+	DefaultValue any                   `json:"defaultValue,omitempty"`
+	Options      []WorkflowInputOption `json:"options,omitempty"`
+	Placeholder  string                `json:"placeholder,omitempty"`
+	Description  string                `json:"description,omitempty"`
+}
+
+type BranchCase struct {
+	Port  string `json:"port"`
+	Label string `json:"label"`
+	Expr  string `json:"expr"`
+}
+
+type ArtifactSpec struct {
+	ID            string   `json:"id,omitempty"`
+	Kind          string   `json:"kind"` // "url_copy" | "qr" | "metrics_table" | "text_file"
+	Title         string   `json:"title"`
+	Subtitle      string   `json:"subtitle,omitempty"`
+	ValueTemplate string   `json:"valueTemplate,omitempty"`
+	Columns       []string `json:"columns,omitempty"`
+	RowsExpr      string   `json:"rowsExpr,omitempty"`
+	Filename      string   `json:"filename,omitempty"`
+}
+
+type WorkflowArtifact struct {
+	ID        string           `json:"id"`
+	RunID     string           `json:"runId,omitempty"`
+	Kind      string           `json:"kind"` // "url_copy" | "qr" | "metrics_table" | "text_file"
+	Title     string           `json:"title"`
+	Subtitle  string           `json:"subtitle,omitempty"`
+	Value     string           `json:"value"`
+	Columns   []string         `json:"columns,omitempty"`
+	Rows      []map[string]any `json:"rows,omitempty"`
+	Filename  string           `json:"filename,omitempty"`
+	NodeID    string           `json:"nodeId"`
+	CreatedAt string           `json:"createdAt"`
+}
+
+type WorkflowApprovalRequest struct {
+	ApprovalID    string               `json:"approvalId"`
+	InterruptID   string               `json:"interruptId,omitempty"`
+	RunID         string               `json:"runId"`
+	WorkflowID    string               `json:"workflowId"`
+	NodeID        string               `json:"nodeId"`
+	NodeLabel     string               `json:"nodeLabel,omitempty"`
+	Kind          string               `json:"kind"` // "hitl.approve" | "logic.batch" | "local.exec" | "ssh.exec" | "sftp.render"
+	Summary       string               `json:"summary"`
+	Command       string               `json:"command,omitempty"`
+	CanaryResult  map[string]any       `json:"canaryResult,omitempty"`
+	TweakFields   []WorkflowInputField `json:"tweakFields,omitempty"`
+	CurrentValues map[string]any       `json:"currentValues,omitempty"`
+	Status        string               `json:"status"` // "pending" | "approved" | "rejected" | "cancelled"
+	CreatedAt     string               `json:"createdAt,omitempty"`
+}
 
 type ExecPolicy struct {
 	TimeoutSec int    `json:"timeoutSec,omitempty"`
@@ -22,53 +97,73 @@ type ExecPolicy struct {
 }
 
 type Node struct {
-	ID          string         `json:"id"`
-	BlockType   string         `json:"blockType"`
-	Title       string         `json:"title"`
-	PosX        float64        `json:"posX"`
-	PosY        float64        `json:"posY"`
-	RuleSummary string         `json:"ruleSummary,omitempty"`
-	Params      map[string]any `json:"params,omitempty"`
-	Policy      ExecPolicy     `json:"policy,omitempty"`
+	ID               string         `json:"id"`
+	Type             string         `json:"type"`
+	Label            string         `json:"label"`
+	Target           string         `json:"target"` // "connector" | "host" | "local" | "ai" | "memory"
+	ParentID         string         `json:"parentId,omitempty"`
+	Width            float64        `json:"width,omitempty"`
+	Height           float64        `json:"height,omitempty"`
+	Position         Point2D        `json:"position"`
+	Config           map[string]any `json:"config"`
+	ConcurrencyKey   string         `json:"concurrencyKey,omitempty"`
+	ConcurrencyLimit int            `json:"concurrencyLimit,omitempty"`
+	RuleSummary      string         `json:"ruleSummary,omitempty"`
+	Policy           ExecPolicy     `json:"policy,omitempty"`
+
+	// Legacy v1 fields accepted on read and normalized into v2
+	BlockType string         `json:"blockType,omitempty"`
+	Title     string         `json:"title,omitempty"`
+	PosX      float64        `json:"posX,omitempty"`
+	PosY      float64        `json:"posY,omitempty"`
+	Params    map[string]any `json:"params,omitempty"`
 }
 
 type Edge struct {
-	ID         string `json:"id"`
-	FromNodeID string `json:"fromNodeId"`
-	FromPort   string `json:"fromPort"` // "pass" | "fail" | "error" | "clean" | optionId
-	ToNodeID   string `json:"toNodeId"`
-	Label      string `json:"label,omitempty"`
+	ID           string `json:"id"`
+	Source       string `json:"source"`
+	SourceHandle string `json:"sourceHandle,omitempty"`
+	Target       string `json:"target"`
+	TargetHandle string `json:"targetHandle,omitempty"`
+	Label        string `json:"label,omitempty"`
+
+	// Legacy v1 fields accepted on read and normalized into v2
+	FromNodeID string `json:"fromNodeId,omitempty"`
+	FromPort   string `json:"fromPort,omitempty"`
+	ToNodeID   string `json:"toNodeId,omitempty"`
 }
 
 type Definition struct {
-	ID                string   `json:"id"`
-	Name              string   `json:"name"`
-	Description       string   `json:"description,omitempty"`
-	IsOfficial        bool     `json:"isOfficial"`
-	TemplateID        string   `json:"templateId,omitempty"`
-	CronExpr          string   `json:"cronExpr,omitempty"`
-	CronEnabled       bool     `json:"cronEnabled"`
-	LastCronAt        string   `json:"lastCronAt,omitempty"`
-	DefaultMode       string   `json:"defaultMode"`       // "parallel" | "serial" | "canary"
-	DefaultFailPolicy string   `json:"defaultFailPolicy"` // "stop_on_error" | "continue_on_error"
-	TargetHostIDs     []string `json:"targetHostIds,omitempty"`
-	Nodes             []Node   `json:"nodes"`
-	Edges             []Edge   `json:"edges"`
-	CreatedAt         string   `json:"createdAt,omitempty"`
-	UpdatedAt         string   `json:"updatedAt,omitempty"`
+	ID                string               `json:"id"`
+	Version           int                  `json:"version"`
+	Name              string               `json:"name"`
+	Description       string               `json:"description,omitempty"`
+	IsOfficial        bool                 `json:"isOfficial"`
+	TemplateID        string               `json:"templateId,omitempty"`
+	CronExpr          string               `json:"cronExpr,omitempty"`
+	CronEnabled       bool                 `json:"cronEnabled"`
+	LastCronAt        string               `json:"lastCronAt,omitempty"`
+	DefaultMode       string               `json:"defaultMode"`       // "parallel" | "serial" | "canary"
+	DefaultFailPolicy string               `json:"defaultFailPolicy"` // "stop_on_error" | "continue_on_error"
+	TargetHostIDs     []string             `json:"targetHostIds,omitempty"`
+	InputsSchema      []WorkflowInputField `json:"inputsSchema,omitempty"`
+	Nodes             []Node               `json:"nodes"`
+	Edges             []Edge               `json:"edges"`
+	CreatedAt         string               `json:"createdAt,omitempty"`
+	UpdatedAt         string               `json:"updatedAt,omitempty"`
 }
 
 type OfficialTemplateMeta struct {
-	ID          string     `json:"id"`
-	Code        string     `json:"code"`
-	NameZH      string     `json:"nameZh"`
-	NameEN      string     `json:"nameEn"`
-	DescZH      string     `json:"descZh"`
-	DescEN      string     `json:"descEn"`
-	BadgeZH     string     `json:"badgeZh"`
-	BadgeEN     string     `json:"badgeEn"`
-	BadgeTone   string     `json:"badgeTone"`
-	Definition  Definition `json:"definition"`
+	ID         string     `json:"id"`
+	Code       string     `json:"code"`
+	NameZH     string     `json:"nameZh"`
+	NameEN     string     `json:"nameEn"`
+	DescZH     string     `json:"descZh"`
+	DescEN     string     `json:"descEn"`
+	BadgeZH    string     `json:"badgeZh"`
+	BadgeEN    string     `json:"badgeEn"`
+	BadgeTone  string     `json:"badgeTone"`
+	Definition Definition `json:"definition"`
 }
 
 type ValidationIssue struct {
@@ -86,12 +181,38 @@ type ValidationReport struct {
 
 type RunRequest struct {
 	WorkflowID     string         `json:"workflowId"`
+	Inputs         map[string]any `json:"inputs,omitempty"`
 	HostIDs        []string       `json:"hostIds,omitempty"`
 	Mode           string         `json:"mode,omitempty"`
 	FailPolicy     string         `json:"failPolicy,omitempty"`
-	TriggerSource  string         `json:"triggerSource,omitempty"` // "manual" | "cron" | "agent" | "canary_confirm"
+	TriggerSource  string         `json:"triggerSource,omitempty"` // "manual" | "cron" | "agent" | "batch" | "rerun"
 	TriggerPayload map[string]any `json:"triggerPayload,omitempty"`
-	Definition     *Definition    `json:"definition,omitempty"` // optional override for unsaved draft run
+	Definition     *Definition    `json:"definition,omitempty"`
+}
+
+type BatchRunRequest struct {
+	WorkflowID  string           `json:"workflowId"`
+	BatchInputs []map[string]any `json:"batchInputs"`
+	Definition  *Definition      `json:"definition,omitempty"`
+}
+
+type BatchRunResult struct {
+	BatchID string      `json:"batchId"`
+	Runs    []RunDetail `json:"runs"`
+}
+
+type RerunFromNodeRequest struct {
+	RunID         string         `json:"runId"`
+	NodeID        string         `json:"nodeId"`
+	PatchedConfig map[string]any `json:"patchedConfig,omitempty"`
+}
+
+type ResolveApprovalRequest struct {
+	RunID         string         `json:"runId"`
+	ApprovalID    string         `json:"approvalId"`
+	Approve       bool           `json:"approve"`
+	TweakParams   map[string]any `json:"tweakParams,omitempty"`
+	EditedCommand string         `json:"editedCommand,omitempty"`
 }
 
 type StepLogDTO struct {
@@ -100,7 +221,7 @@ type StepLogDTO struct {
 	HostID     string         `json:"hostId"`
 	NodeID     string         `json:"nodeId"`
 	BlockType  string         `json:"blockType"`
-	Status     string         `json:"status"` // "pass" | "fail" | "error" | "circuit_broken" | "skipped" | "waiting_hitl" | "waiting_gate"
+	Status     string         `json:"status"` // "pass" | "fail" | "error" | "skipped" | "waiting_hitl"
 	OutPort    string         `json:"outPort"`
 	Input      map[string]any `json:"input"`
 	Output     map[string]any `json:"output"`
@@ -114,38 +235,272 @@ type StepLogDTO struct {
 }
 
 type HostRunState struct {
-	HostID         string                `json:"hostId"`
-	HostName       string                `json:"hostName"`
-	Stage          string                `json:"stage"`  // "canary" | "rollout" | "single"
-	Status         string                `json:"status"` // "pending" | "running" | "pass" | "fail" | "circuit_broken" | "skipped" | "waiting_hitl" | "waiting_gate" | "rolled_back"
-	ZeroWrite      bool                  `json:"zeroWrite"`
-	ZeroTokens     bool                  `json:"zeroTokens"`
-	DurationMs     int64                 `json:"durationMs"`
-	Summary        string                `json:"summary,omitempty"`
-	Error          string                `json:"error,omitempty"`
+	HostID        string `json:"hostId"`
+	HostName      string `json:"hostName"`
+	Stage         string `json:"stage"`  // "canary" | "rollout" | "single"
+	Status        string `json:"status"` // "pending" | "running" | "pass" | "fail" | "skipped" | "waiting_hitl"
+	ZeroWrite     bool   `json:"zeroWrite"`
+	ZeroTokens    bool   `json:"zeroTokens"`
+	DurationMs    int64  `json:"durationMs"`
+	Summary       string `json:"summary,omitempty"`
+	Error         string `json:"error,omitempty"`
 	PendingHITLID string `json:"pendingHitlId,omitempty"`
 	PendingNodeID string `json:"pendingNodeId,omitempty"`
 	StartedAt     string `json:"startedAt,omitempty"`
 	FinishedAt    string `json:"finishedAt,omitempty"`
 }
 
+type NodeRunState struct {
+	NodeID            string `json:"nodeId"`
+	Status            string `json:"status"` // "pending" | "running" | "passed" | "failed" | "waiting_hitl" | "skipped"
+	DurationMs        int64  `json:"durationMs,omitempty"`
+	Attempt           int    `json:"attempt,omitempty"`
+	Summary           string `json:"summary,omitempty"`
+	Error             string `json:"error,omitempty"`
+	BatchTotal        int    `json:"batchTotal,omitempty"`
+	BatchDone         int    `json:"batchDone,omitempty"`
+	BatchFailed       int    `json:"batchFailed,omitempty"`
+	PendingApprovalID string `json:"pendingApprovalId,omitempty"`
+}
+
 type RunDetail struct {
-	ID                 string                  `json:"id"`
-	WorkflowID         string                  `json:"workflowId"`
-	WorkflowName       string                  `json:"workflowName"`
-	TriggerSource      string                  `json:"triggerSource"`
-	Mode               string                  `json:"mode"`
-	FailPolicy         string                  `json:"failPolicy"`
-	Status             string                  `json:"status"` // "running" | "canary_pending" | "waiting_hitl" | "waiting_gate" | "passed" | "failed" | "circuit_broken" | "aborted"
-	HostIDs            []string                `json:"hostIds"`
-	CanaryHostID       string                  `json:"canaryHostId,omitempty"`
-	PendingHITLID      string                  `json:"pendingHitlId,omitempty"`
-	PendingNodeID      string                  `json:"pendingNodeId,omitempty"`
-	DefinitionSnapshot Definition              `json:"definitionSnapshot"`
-	HostStates         map[string]HostRunState `json:"hostStates"`
-	Steps              []StepLogDTO            `json:"steps"`
-	Summary            string                  `json:"summary"`
-	ZeroTokens         bool                    `json:"zeroTokens"`
-	StartedAt          string                  `json:"startedAt"`
-	FinishedAt         string                  `json:"finishedAt"`
+	ID                 string                   `json:"id"`
+	WorkflowID         string                   `json:"workflowId"`
+	WorkflowName       string                   `json:"workflowName"`
+	TriggerSource      string                   `json:"triggerSource"`
+	Mode               string                   `json:"mode"`
+	FailPolicy         string                   `json:"failPolicy"`
+	Status             string                   `json:"status"` // "running" | "waiting_hitl" | "passed" | "failed" | "aborted" | "interrupted"
+	Inputs             map[string]any           `json:"inputs,omitempty"`
+	HostIDs            []string                 `json:"hostIds"`
+	CanaryHostID       string                   `json:"canaryHostId,omitempty"`
+	PendingHITLID      string                   `json:"pendingHitlId,omitempty"`
+	PendingNodeID      string                   `json:"pendingNodeId,omitempty"`
+	PendingApproval    *WorkflowApprovalRequest `json:"pendingApproval,omitempty"`
+	DefinitionSnapshot Definition               `json:"definitionSnapshot"`
+	HostStates         map[string]HostRunState  `json:"hostStates"`
+	NodeStates         map[string]NodeRunState  `json:"nodeStates,omitempty"`
+	Steps              []StepLogDTO             `json:"steps"`
+	Artifacts          []WorkflowArtifact       `json:"artifacts,omitempty"`
+	BatchID            string                   `json:"batchId,omitempty"`
+	BatchIndex         int                      `json:"batchIndex,omitempty"`
+	BatchTotal         int                      `json:"batchTotal,omitempty"`
+	Resumable          bool                     `json:"resumable,omitempty"`
+	Summary            string                   `json:"summary"`
+	ZeroTokens         bool                     `json:"zeroTokens"`
+	StartedAt          string                   `json:"startedAt"`
+	FinishedAt         string                   `json:"finishedAt"`
+}
+
+// DefaultTargetForNodeType returns the Wave 16 execution target for a node type.
+func DefaultTargetForNodeType(tp string) string {
+	switch strings.TrimSpace(tp) {
+	case "connector.http":
+		return "connector"
+	case "ssh.exec", "sftp.render":
+		return "host"
+	case "local.exec":
+		return "local"
+	case "ai.step":
+		return "ai"
+	default:
+		return "memory"
+	}
+}
+
+func upgradeLegacyBlockType(raw string) string {
+	tp := strings.TrimSpace(raw)
+	switch tp {
+	case "trigger.manual", "trigger.import_event", "trigger.agent_dispatch":
+		return "trigger.form"
+	case "action.ssh_exec", "action.linux_init", "action.probe_deploy", "action.protocol_deploy",
+		"inspect.host_facts", "inspect.latency_loss", "inspect.fraud_score", "inspect.unlock_matrix", "inspect.route_trace", "inspect.logs_tail":
+		return "ssh.exec"
+	case "action.sftp_render":
+		return "sftp.render"
+	case "action.e2e_verify":
+		return "local.exec"
+	case "action.notify_export":
+		return "output.artifact"
+	case "gate.if_switch", "gate.risk_threshold", "gate.circuit_breaker":
+		return "logic.branch"
+	case "gate.manual_choice", "agent.rescue_hitl":
+		return "hitl.approve"
+	case "scope.host_selector", "scope.tag_filter", "scope.strategy":
+		return "data.transform"
+	case "agent.log_analyze", "agent.structured_extract":
+		return "ai.step"
+	default:
+		return tp
+	}
+}
+
+// NormalizeNode upgrades legacy v1 node fields (blockType/title/posX/posY/params) into clean v2 fields.
+func NormalizeNode(n Node) Node {
+	tp := strings.TrimSpace(n.Type)
+	if tp == "" {
+		tp = upgradeLegacyBlockType(n.BlockType)
+	} else if n.BlockType != "" && n.Type == "" {
+		tp = upgradeLegacyBlockType(n.BlockType)
+	}
+	if tp == "" {
+		tp = "ssh.exec"
+	}
+	n.Type = tp
+	n.BlockType = ""
+
+	if strings.TrimSpace(n.Label) == "" {
+		if strings.TrimSpace(n.Title) != "" {
+			n.Label = strings.TrimSpace(n.Title)
+		} else {
+			n.Label = tp
+		}
+	}
+	n.Title = ""
+
+	if n.Position.X == 0 && n.Position.Y == 0 && (n.PosX != 0 || n.PosY != 0) {
+		n.Position = Point2D{X: n.PosX, Y: n.PosY}
+	}
+	n.PosX = 0
+	n.PosY = 0
+
+	if n.Config == nil {
+		if n.Params != nil {
+			n.Config = cloneAnyMap(n.Params)
+		} else {
+			n.Config = map[string]any{}
+		}
+	}
+	n.Params = nil
+
+	if strings.TrimSpace(n.Target) == "" {
+		n.Target = DefaultTargetForNodeType(tp)
+	}
+	n.ConcurrencyKey = strings.TrimSpace(n.ConcurrencyKey)
+	if n.ConcurrencyLimit < 0 {
+		n.ConcurrencyLimit = 0
+	}
+	// Preserve legacy ssh.exec command -> script
+	if tp == "ssh.exec" {
+		if _, hasScript := n.Config["script"]; !hasScript {
+			if cmd, ok := n.Config["command"].(string); ok && strings.TrimSpace(cmd) != "" {
+				n.Config["script"] = cmd
+			}
+		}
+	}
+	return n
+}
+
+// NormalizeEdge upgrades legacy v1 edge fields (fromNodeId/fromPort/toNodeId) into clean v2 fields.
+func NormalizeEdge(e Edge) Edge {
+	if strings.TrimSpace(e.Source) == "" {
+		e.Source = strings.TrimSpace(e.FromNodeID)
+	}
+	if strings.TrimSpace(e.Target) == "" {
+		e.Target = strings.TrimSpace(e.ToNodeID)
+	}
+	if strings.TrimSpace(e.SourceHandle) == "" {
+		fp := strings.TrimSpace(e.FromPort)
+		if fp == "pass" {
+			// Keep "pass" if explicitly set (used by logic.branch); default generic port is "out"
+			e.SourceHandle = fp
+		} else if fp != "" {
+			e.SourceHandle = fp
+		} else {
+			e.SourceHandle = "out"
+		}
+	}
+	e.FromNodeID = ""
+	e.FromPort = ""
+	e.ToNodeID = ""
+	return e
+}
+
+// NormalizeDefinition ensures version 2 canonical shape and syncs trigger.form inputsSchema.
+func NormalizeDefinition(def Definition) Definition {
+	def.Version = 2
+	if strings.TrimSpace(def.DefaultMode) == "" {
+		def.DefaultMode = "canary"
+	}
+	if strings.TrimSpace(def.DefaultFailPolicy) == "" {
+		def.DefaultFailPolicy = "stop_on_error"
+	}
+	nodes := make([]Node, 0, len(def.Nodes))
+	nodeTypeByID := make(map[string]string, len(def.Nodes))
+	for _, n := range def.Nodes {
+		nn := NormalizeNode(n)
+		nodes = append(nodes, nn)
+		nodeTypeByID[nn.ID] = nn.Type
+	}
+	def.Nodes = nodes
+
+	edges := make([]Edge, 0, len(def.Edges))
+	for _, e := range def.Edges {
+		ne := NormalizeEdge(e)
+		if ne.Source == "" || ne.Target == "" {
+			continue
+		}
+		// Normalize legacy "pass" handle on non-branch nodes to "out"
+		if ne.SourceHandle == "pass" && nodeTypeByID[ne.Source] != "logic.branch" {
+			if nodeTypeByID[ne.Source] == "hitl.approve" {
+				ne.SourceHandle = "approved"
+			} else {
+				ne.SourceHandle = "out"
+			}
+		}
+		if ne.SourceHandle == "fail" && nodeTypeByID[ne.Source] == "hitl.approve" {
+			ne.SourceHandle = "rejected"
+		}
+		edges = append(edges, ne)
+	}
+	def.Edges = edges
+
+	// Sync definition-level inputsSchema <-> trigger.form node config.inputsSchema
+	if len(def.InputsSchema) == 0 {
+		for _, n := range def.Nodes {
+			if n.Type == "trigger.form" && n.Config != nil {
+				if raw, ok := n.Config["inputsSchema"]; ok && raw != nil {
+					if b, err := json.Marshal(raw); err == nil {
+						var parsed []WorkflowInputField
+						if json.Unmarshal(b, &parsed) == nil && len(parsed) > 0 {
+							def.InputsSchema = parsed
+							break
+						}
+					}
+				}
+			}
+		}
+	} else {
+		for i := range def.Nodes {
+			if def.Nodes[i].Type == "trigger.form" {
+				if def.Nodes[i].Config == nil {
+					def.Nodes[i].Config = map[string]any{}
+				}
+				if _, ok := def.Nodes[i].Config["inputsSchema"]; !ok {
+					def.Nodes[i].Config["inputsSchema"] = def.InputsSchema
+				}
+				break
+			}
+		}
+	}
+	return def
+}
+
+func cloneAnyMap(in map[string]any) map[string]any {
+	if in == nil {
+		return map[string]any{}
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		out := make(map[string]any, len(in))
+		for k, v := range in {
+			out[k] = v
+		}
+		return out
+	}
+	var out map[string]any
+	if json.Unmarshal(b, &out) != nil || out == nil {
+		return map[string]any{}
+	}
+	return out
 }

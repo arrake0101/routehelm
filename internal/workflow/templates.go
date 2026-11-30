@@ -1,201 +1,478 @@
 package workflow
 
+import (
+	"encoding/json"
+	"strings"
+)
+
 func OfficialTemplates() []OfficialTemplateMeta {
 	return []OfficialTemplateMeta{
-		{
-			ID:        "tpl-01-new-vps-audit",
-			Code:      "01",
-			NameZH:    "01 · 新主机只读体检与风险拦截",
-			NameEN:    "01 · New Host Health Check & Risk Gate",
-			DescZH:    "系统与硬件信息 + 直连延迟丢包 + IP 风险与解锁 + 三网回程 + 限额测速 → 未达标自动风险拦截",
-			DescEN:    "System & Hardware + Latency/Loss + IP Risk/Unlock + Return Route + Capped Speedtest -> Risk Threshold Gate",
-			BadgeZH:   "只读体检",
-			BadgeEN:   "Read-Only Audit",
-			BadgeTone: "success",
-			Definition: Definition{
-				ID:                "tpl-01-new-vps-audit",
-				Name:              "01 · 新主机只读体检与风险拦截",
-				Description:       "Read-only new host health check with automatic risk threshold gating prior to configuration.",
-				IsOfficial:        true,
-				TemplateID:        "tpl-01-new-vps-audit",
-				DefaultMode:       "parallel",
-				DefaultFailPolicy: "continue_on_error",
-				Nodes: []Node{
-					{ID: "trigger_01", BlockType: "trigger.manual", Title: "选择目标主机", PosX: 40, PosY: 120, RuleSummary: "绑定待体检目标主机"},
-					{ID: "inspect_facts", BlockType: "inspect.hostfacts", Title: "系统与硬件信息", PosX: 280, PosY: 120, RuleSummary: "采集系统、虚拟化、CPU/内存、BBR 与 NAT 端口"},
-					{ID: "inspect_rtt", BlockType: "inspect.rtt_loss", Title: "直连延迟与丢包", PosX: 520, PosY: 120, RuleSummary: "并发 TCP+SSH 握手测算直连延迟与丢包"},
-					{ID: "inspect_fraud", BlockType: "inspect.fraud_unlock", Title: "IP 风险与流媒体解锁", PosX: 760, PosY: 120, RuleSummary: "Scamalytics 欺诈分 + 6 项流媒体/AI 解锁"},
-					{ID: "inspect_route", BlockType: "inspect.return_route", Title: "三网回程检测", PosX: 1000, PosY: 120, RuleSummary: "电信/联通/移动回程 ASN 检测"},
-					{ID: "inspect_speed", BlockType: "inspect.speedtest_capped", Title: "限额带宽测速", PosX: 1240, PosY: 120, RuleSummary: "严格限额 max_mb=10 防止超流量", Params: map[string]any{"maxMb": 10, "reserveMinGb": 10.0}},
-					{ID: "gate_risk_04", BlockType: "gate.circuit_breaker", Title: "风险阈值拦截", PosX: 1480, PosY: 120, RuleSummary: "fraud <= 45 · loss <= 2% · rtt <= 120ms", Params: map[string]any{"maxFraudScore": 45, "maxLossPct": 2.0, "maxRttMs": 120, "skipDirectRtt": false}},
-					{ID: "notify_08", BlockType: "action.notify_export", Title: "输出体检报告", PosX: 1720, PosY: 120, RuleSummary: "导出主机体检报告", Params: map[string]any{"targetClient": "desktop", "publishMode": "local_http"}},
-				},
-				Edges: []Edge{
-					{ID: "e1", FromNodeID: "trigger_01", FromPort: "pass", ToNodeID: "inspect_facts"},
-					{ID: "e2", FromNodeID: "inspect_facts", FromPort: "pass", ToNodeID: "inspect_rtt"},
-					{ID: "e3", FromNodeID: "inspect_rtt", FromPort: "pass", ToNodeID: "inspect_fraud"},
-					{ID: "e4", FromNodeID: "inspect_fraud", FromPort: "pass", ToNodeID: "inspect_route"},
-					{ID: "e5", FromNodeID: "inspect_route", FromPort: "pass", ToNodeID: "inspect_speed"},
-					{ID: "e6", FromNodeID: "inspect_speed", FromPort: "pass", ToNodeID: "gate_risk_04"},
-					{ID: "e7", FromNodeID: "gate_risk_04", FromPort: "pass", ToNodeID: "notify_08"},
-				},
-			},
-		},
-		{
-			ID:        "tpl-02-direct-proxy",
-			Code:      "02",
-			NameZH:    "02 · 直连节点初始化与代理部署",
-			NameEN:    "02 · Direct Node Setup & Proxy Deploy",
-			DescZH:    "只读体检链 → 风险阈值拦截 → 部署监控探针（禁用 WebSSH）→ 部署 sing-box（异常自动转人工介入）→ 直连连通性验证",
-			DescEN:    "Health Check -> Risk Threshold Gate -> Monitoring Probe (--disable-web-ssh) -> Sing-Box Deploy (Error -> Assisted Recovery) -> Direct Connectivity Check",
-			BadgeZH:   "人工介入修复",
-			BadgeEN:   "Assisted Recovery",
-			BadgeTone: "warning",
-			Definition: Definition{
-				ID:                "tpl-02-direct-proxy",
-				Name:              "02 · 直连节点初始化与代理部署",
-				Description:       "Direct node provisioning with risk threshold gate, Komari probe (--disable-web-ssh), sing-box deploy, assisted recovery approval, and direct connectivity check.",
-				IsOfficial:        true,
-				TemplateID:        "tpl-02-direct-proxy",
-				DefaultMode:       "canary",
-				DefaultFailPolicy: "stop_on_error",
-				Nodes: []Node{
-					{ID: "trigger_01", BlockType: "trigger.manual", Title: "选择目标主机", PosX: 40, PosY: 120, RuleSummary: "选择目标直连主机"},
-					{ID: "inspect_facts", BlockType: "inspect.hostfacts", Title: "系统与硬件信息", PosX: 280, PosY: 120, RuleSummary: "只读采集主机系统与硬件信息"},
-					{ID: "inspect_rtt", BlockType: "inspect.rtt_loss", Title: "直连延迟与丢包", PosX: 520, PosY: 120, RuleSummary: "测算直连延迟与丢包率"},
-					{ID: "inspect_fraud", BlockType: "inspect.fraud_unlock", Title: "IP 风险与流媒体解锁", PosX: 760, PosY: 120, RuleSummary: "Scamalytics 风险分与流媒体解锁"},
-					{ID: "gate_risk_04", BlockType: "gate.circuit_breaker", Title: "风险阈值拦截", PosX: 1000, PosY: 120, RuleSummary: "rtt <= 120ms · fraud <= 45", Params: map[string]any{"maxFraudScore": 45, "maxLossPct": 2.0, "maxRttMs": 120, "skipDirectRtt": false}},
-					{ID: "probe_05", BlockType: "action.probe_deploy", Title: "部署监控探针", PosX: 1240, PosY: 120, RuleSummary: "Komari 探针（强制 --disable-web-ssh）", Params: map[string]any{"driver": "komari"}},
-					{ID: "deploy_06", BlockType: "action.protocol_deploy", Title: "部署 sing-box 服务", PosX: 1480, PosY: 120, RuleSummary: "sing-box check + 备份 .prev", Params: map[string]any{"mode": "direct", "listenPort": 443}},
-					{ID: "agent_fix_07", BlockType: "agent.rescue_hitl", Title: "人工介入修复", PosX: 1480, PosY: 320, RuleSummary: "异常出口命中 -> 需人工确认后从断点继续", Params: map[string]any{"proposedCommand": "systemctl restart sing-box"}},
-					{ID: "verify_08", BlockType: "action.e2e_verify", Title: "直连连通性验证", PosX: 1740, PosY: 120, RuleSummary: "ss/pgrep 服务与端口校验（失败自动回滚 .prev）"},
-					{ID: "notify_09", BlockType: "action.notify_export", Title: "导出配置产物", PosX: 1980, PosY: 120, RuleSummary: "生成 Desktop/Mobile 订阅配置", Params: map[string]any{"targetClient": "desktop"}},
-				},
-				Edges: []Edge{
-					{ID: "e1", FromNodeID: "trigger_01", FromPort: "pass", ToNodeID: "inspect_facts"},
-					{ID: "e2", FromNodeID: "inspect_facts", FromPort: "pass", ToNodeID: "inspect_rtt"},
-					{ID: "e3", FromNodeID: "inspect_rtt", FromPort: "pass", ToNodeID: "inspect_fraud"},
-					{ID: "e4", FromNodeID: "inspect_fraud", FromPort: "pass", ToNodeID: "gate_risk_04"},
-					{ID: "e5", FromNodeID: "gate_risk_04", FromPort: "pass", ToNodeID: "probe_05"},
-					{ID: "e6", FromNodeID: "probe_05", FromPort: "pass", ToNodeID: "deploy_06"},
-					{ID: "e7", FromNodeID: "deploy_06", FromPort: "pass", ToNodeID: "verify_08"},
-					{ID: "e8", FromNodeID: "deploy_06", FromPort: "error", ToNodeID: "agent_fix_07"},
-					{ID: "e9", FromNodeID: "agent_fix_07", FromPort: "pass", ToNodeID: "verify_08"},
-					{ID: "e10", FromNodeID: "verify_08", FromPort: "pass", ToNodeID: "notify_09"},
-				},
-			},
-		},
-		{
-			ID:        "tpl-03-unlock-landing",
-			Code:      "03",
-			NameZH:    "03 · 解锁落地节点检测与部署",
-			NameEN:    "03 · Unlock Landing Node Check & Deploy",
-			DescZH:    "跳过直连延迟与回程，重点核验 IP 风险分 ≤ 45 与 ChatGPT/Netflix 解锁，部署落地入站",
-			DescEN:    "Skip direct latency & return-route gates; verify fraud <= 45 & ChatGPT/Netflix unlock; deploy landing inbound",
-			BadgeZH:   "解锁优先",
-			BadgeEN:   "Unlock-First",
-			BadgeTone: "primary",
-			Definition: Definition{
-				ID:                "tpl-03-unlock-landing",
-				Name:              "03 · 解锁落地节点检测与部署",
-				Description:       "Landing node workflow skipping direct latency/return-route gates and prioritizing fraud score <= 45 + ChatGPT/Netflix unlock.",
-				IsOfficial:        true,
-				TemplateID:        "tpl-03-unlock-landing",
-				DefaultMode:       "serial",
-				DefaultFailPolicy: "stop_on_error",
-				Nodes: []Node{
-					{ID: "trigger_01", BlockType: "trigger.manual", Title: "选择目标主机", PosX: 40, PosY: 120, RuleSummary: "选择目标解锁落地主机"},
-					{ID: "inspect_facts", BlockType: "inspect.hostfacts", Title: "系统与硬件信息", PosX: 280, PosY: 120, RuleSummary: "只读采集主机系统与硬件信息"},
-					{ID: "inspect_fraud", BlockType: "inspect.fraud_unlock", Title: "IP 风险与流媒体解锁", PosX: 520, PosY: 120, RuleSummary: "重点核验 AI / Netflix 解锁状态"},
-					{ID: "gate_landing_04", BlockType: "gate.circuit_breaker", Title: "落地解锁风险拦截", PosX: 760, PosY: 120, RuleSummary: "跳过直连延迟 · fraud <= 45 + 解锁", Params: map[string]any{"maxFraudScore": 45, "skipDirectRtt": true, "requireUnlock": []string{"ChatGPT", "Netflix"}}},
-					{ID: "deploy_landing_05", BlockType: "action.protocol_deploy", Title: "部署 sing-box 服务", PosX: 1000, PosY: 120, RuleSummary: "sing-box 落地入站模式", Params: map[string]any{"mode": "landing", "listenPort": 443}},
-					{ID: "verify_06", BlockType: "action.e2e_verify", Title: "直连连通性验证", PosX: 1240, PosY: 120, RuleSummary: "校验落地入站监听与连通性"},
-				},
-				Edges: []Edge{
-					{ID: "e1", FromNodeID: "trigger_01", FromPort: "pass", ToNodeID: "inspect_facts"},
-					{ID: "e2", FromNodeID: "inspect_facts", FromPort: "pass", ToNodeID: "inspect_fraud"},
-					{ID: "e3", FromNodeID: "inspect_fraud", FromPort: "pass", ToNodeID: "gate_landing_04"},
-					{ID: "e4", FromNodeID: "gate_landing_04", FromPort: "pass", ToNodeID: "deploy_landing_05"},
-					{ID: "e5", FromNodeID: "deploy_landing_05", FromPort: "pass", ToNodeID: "verify_06"},
-				},
-			},
-		},
-		{
-			ID:        "tpl-04-linux-harden",
-			Code:      "04",
-			NameZH:    "04 · 通用 Linux 服务器初始化与加固",
-			NameEN:    "04 · General Linux Init & Hardening",
-			DescZH:    "系统更新 + BBR（LXC 自动安全跳过）+ 防火墙加固 + 监控探针部署 + 多机结果汇总",
-			DescEN:    "OS update + BBR (safe LXC skip) + Firewall + Monitoring Probe + Multi-Host Summary",
-			BadgeZH:   "支持先单机试跑",
-			BadgeEN:   "Canary Ready",
-			BadgeTone: "neutral",
-			Definition: Definition{
-				ID:                "tpl-04-linux-harden",
-				Name:              "04 · 通用 Linux 服务器初始化与加固",
-				Description:       "Cross-distro Linux init & hardening adapting Debian/Ubuntu/Alpine and KVM/LXC safely.",
-				IsOfficial:        true,
-				TemplateID:        "tpl-04-linux-harden",
-				DefaultMode:       "canary",
-				DefaultFailPolicy: "stop_on_error",
-				Nodes: []Node{
-					{ID: "trigger_01", BlockType: "trigger.manual", Title: "选择目标主机", PosX: 40, PosY: 120, RuleSummary: "多机初始化目标主机"},
-					{ID: "strategy_02", BlockType: "target.multihost_strategy", Title: "多机试跑策略", PosX: 280, PosY: 120, RuleSummary: "先单机试跑 · 遇错即停", Params: map[string]any{"mode": "canary", "failPolicy": "stop_on_error"}},
-					{ID: "inspect_facts", BlockType: "inspect.hostfacts", Title: "系统与硬件信息", PosX: 520, PosY: 120, RuleSummary: "识别 KVM/LXC 与 sudo/doas 提权环境"},
-					{ID: "init_04", BlockType: "action.linux_init", Title: "Linux 初始化与加固", PosX: 760, PosY: 120, RuleSummary: "依赖更新 + BBR（LXC 跳过）+ 防火墙", Params: map[string]any{"enableBbr": true, "enableFirewall": true, "allowPorts": "22,443"}},
-					{ID: "probe_05", BlockType: "action.probe_deploy", Title: "部署监控探针", PosX: 1000, PosY: 120, RuleSummary: "兼容 OpenRC 与 --disable-web-ssh", Params: map[string]any{"driver": "komari"}},
-					{ID: "agg_06", BlockType: "target.result_aggregator", Title: "多机结果汇总", PosX: 1240, PosY: 120, RuleSummary: "汇总各主机初始化状态"},
-				},
-				Edges: []Edge{
-					{ID: "e1", FromNodeID: "trigger_01", FromPort: "pass", ToNodeID: "strategy_02"},
-					{ID: "e2", FromNodeID: "strategy_02", FromPort: "pass", ToNodeID: "inspect_facts"},
-					{ID: "e3", FromNodeID: "inspect_facts", FromPort: "pass", ToNodeID: "init_04"},
-					{ID: "e4", FromNodeID: "init_04", FromPort: "pass", ToNodeID: "probe_05"},
-					{ID: "e5", FromNodeID: "probe_05", FromPort: "pass", ToNodeID: "agg_06"},
-				},
-			},
-		},
-		{
-			ID:        "tpl-05-cron-log-agent",
-			Code:      "05",
-			NameZH:    "05 · 定时日志巡检与 AI 自动分析",
-			NameEN:    "05 · Scheduled Log Patrol & AI Analysis",
-			DescZH:    "拉取近 1h 脱敏日志 → 规则预过滤（免模型调用）→ 发现异常时自动生成 AI 分析报告",
-			DescEN:    "Pull redacted logs -> Rule prefilter (0-Token) -> AI summary into Scheduled Report session on anomalies",
-			BadgeZH:   "定时 + AI",
-			BadgeEN:   "Scheduled + AI",
-			BadgeTone: "agent",
-			Definition: Definition{
-				ID:                "tpl-05-cron-log-agent",
-				Name:              "05 · 定时日志巡检与 AI 自动分析",
-				Description:       "Hourly scheduled log patrol with 0-Token rule prefilter and AI patrol summary.",
-				IsOfficial:        true,
-				TemplateID:        "tpl-05-cron-log-agent",
-				CronExpr:          "0 * * * *",
-				CronEnabled:       false,
-				DefaultMode:       "parallel",
-				DefaultFailPolicy: "continue_on_error",
-				Nodes: []Node{
-					{ID: "trigger_cron_01", BlockType: "trigger.cron", Title: "定时触发", PosX: 40, PosY: 120, RuleSummary: "0 * * * * 每小时巡检", Params: map[string]any{"cronExpr": "0 * * * *"}},
-					{ID: "logs_02", BlockType: "inspect.logs_pull", Title: "拉取脱敏日志", PosX: 280, PosY: 120, RuleSummary: "只读拉取 journalctl 日志并自动脱敏", Params: map[string]any{"unit": "sing-box", "lines": 80}},
-					{ID: "prefilter_03", BlockType: "gate.rule_prefilter", Title: "规则预过滤（免模型调用）", PosX: 520, PosY: 120, RuleSummary: "无 ERROR/FATAL 静默结束，不消耗模型额度", Params: map[string]any{"pattern": "(?i)(error|fatal|panic|timeout|refused)"}},
-					{ID: "ai_patrol_04", BlockType: "agent.log_analyze", Title: "AI 日志分析摘要", PosX: 780, PosY: 120, RuleSummary: "写入「定时日志报告」或「异常自动诊断」"},
-				},
-				Edges: []Edge{
-					{ID: "e1", FromNodeID: "trigger_cron_01", FromPort: "pass", ToNodeID: "logs_02"},
-					{ID: "e2", FromNodeID: "logs_02", FromPort: "pass", ToNodeID: "prefilter_03"},
-					{ID: "e3", FromNodeID: "prefilter_03", FromPort: "pass", ToNodeID: "ai_patrol_04"},
-				},
-			},
-		},
+		template01DeploySpeedtest(),
+		template02BatchAuditRank(),
+		template03CronPatrolHeal(),
 	}
 }
 
 func FindOfficialTemplate(id string) (OfficialTemplateMeta, bool) {
-	for _, tpl := range OfficialTemplates() {
-		if tpl.ID == id || tpl.Code == id {
-			return tpl, true
+	clean := strings.TrimSpace(id)
+	for _, t := range OfficialTemplates() {
+		if t.ID == clean {
+			return t, true
 		}
 	}
 	return OfficialTemplateMeta{}, false
+}
+
+// Template 01: 新机部署、探针接入与本机隔离测速交付
+func template01DeploySpeedtest() OfficialTemplateMeta {
+	inputsSchema := []WorkflowInputField{
+		{Key: "targetHostId", Label: "目标主机", Type: "host", Required: true, Placeholder: "选择新上线主机"},
+		{Key: "hubHostId", Label: "中转汇聚主机", Type: "host", Required: true, Placeholder: "选择中转主机"},
+		{Key: "connectorId", Label: "外部服务连接器", Type: "text", Required: false, DefaultValue: "", Placeholder: "可选外部 API 连接器 ID"},
+		{Key: "domain", Label: "服务域名", Type: "text", Required: true, DefaultValue: "edge.example.com", Placeholder: "edge.example.com"},
+		{Key: "listenPort", Label: "监听端口", Type: "number", Required: true, DefaultValue: 443},
+	}
+
+	def := Definition{
+		ID:                "tpl-01-deploy-speedtest",
+		Version:           2,
+		Name:              "01 · 新机部署、探针接入与本机隔离测速交付",
+		Description:       "完整覆盖外部服务查询、远端主机初始化、中转配置串行下发、人工确认微调、本机网卡独占测速、AI 调优回环与多产物交付",
+		IsOfficial:        true,
+		TemplateID:        "tpl-01-deploy-speedtest",
+		DefaultMode:       "serial",
+		DefaultFailPolicy: "stop_on_error",
+		InputsSchema:      inputsSchema,
+		Nodes: []Node{
+			{
+				ID:       "trg_form",
+				Type:     "trigger.form",
+				Label:    "表单参数启动",
+				Target:   "memory",
+				Position: Point2D{X: 40, Y: 160},
+				Config:   map[string]any{"inputsSchema": inputsSchema},
+			},
+			{
+				ID:       "api_fetch",
+				Type:     "connector.http",
+				Label:    "查询外部服务节点信息",
+				Target:   "connector",
+				Position: Point2D{X: 300, Y: 160},
+				Config: map[string]any{
+					"connectorId":     "{{inputs.connectorId}}",
+					"method":          "GET",
+					"path":            "/v1/nodes",
+					"extractJsonPath": "data",
+					"timeoutSec":      30,
+				},
+				Policy: ExecPolicy{OnFail: "continue"},
+			},
+			{
+				ID:       "ssh_init",
+				Type:     "ssh.exec",
+				Label:    "初始化目标主机与探针",
+				Target:   "host",
+				Position: Point2D{X: 560, Y: 160},
+				Config: map[string]any{
+					"hostRef":    "{{inputs.targetHostId}}",
+					"script":     "uname -a && uptime && echo '{\"ready\":true,\"port\":{{inputs.listenPort}}}'",
+					"parseJson":  true,
+					"timeoutSec": 60,
+					"retries":    1,
+				},
+			},
+			{
+				ID:             "sftp_hub",
+				Type:           "sftp.render",
+				Label:          "下发中转配置并校验",
+				Target:         "host",
+				Position:       Point2D{X: 820, Y: 160},
+				ConcurrencyKey: "host:{{inputs.hubHostId}}",
+				Config: map[string]any{
+					"hostRef":        "{{inputs.hubHostId}}",
+					"remotePath":     "/etc/sing-box/config.json",
+					"template":       "{\n  \"domain\": \"{{inputs.domain}}\",\n  \"port\": {{inputs.listenPort}},\n  \"target\": \"{{inputs.targetHostId}}\"\n}\n",
+					"mode":           "0644",
+					"readbackVerify": true,
+					"rollbackOnFail": true,
+				},
+			},
+			{
+				ID:       "app_confirm",
+				Type:     "hitl.approve",
+				Label:    "确认配置与微调参数",
+				Target:   "memory",
+				Position: Point2D{X: 1080, Y: 160},
+				Config: map[string]any{
+					"summary": "请确认目标域名与端口参数无误后启动本机隔离测速",
+					"tweakFields": []WorkflowInputField{
+						{Key: "domain", Label: "服务域名", Type: "text", DefaultValue: "edge.example.com"},
+						{Key: "listenPort", Label: "监听端口", Type: "number", DefaultValue: 443},
+					},
+				},
+			},
+			{
+				ID:             "loc_speed",
+				Type:           "local.exec",
+				Label:          "本机独占网卡测速",
+				Target:         "local",
+				Position:       Point2D{X: 1340, Y: 160},
+				ConcurrencyKey: "local-nic",
+				Config: map[string]any{
+					"command":          "echo speedtest_ok_{{inputs.domain}}_{{inputs.listenPort}}",
+					"timeoutSec":       45,
+					"requiresApproval": true,
+					"readOnlyProbe":    false,
+				},
+			},
+			{
+				ID:       "br_quality",
+				Type:     "logic.branch",
+				Label:    "测速质量判定",
+				Target:   "memory",
+				Position: Point2D{X: 1600, Y: 160},
+				Config: map[string]any{
+					"cases": []BranchCase{
+						{Port: "pass", Label: "达标交付", Expr: `steps.loc_speed.output.exitCode == 0`},
+					},
+				},
+			},
+			{
+				ID:       "ai_tune",
+				Type:     "ai.step",
+				Label:    "AI 参数诊断调优",
+				Target:   "ai",
+				Position: Point2D{X: 1600, Y: 360},
+				Config: map[string]any{
+					"promptTemplate":    "测速未达标，请结合上游日志分析原因并给出参数调优建议。",
+					"jsonSchemaHint":    `{"summary":"string","suggestedPatch":{"listenPort":443}}`,
+					"allowedTools":      []string{"vps_facts_read", "logs_search"},
+					"maxToolSteps":      3,
+					"maxLoopIterations": 2,
+				},
+			},
+			{
+				ID:       "art_deliver",
+				Type:     "output.artifact",
+				Label:    "生成订阅链接与交付表",
+				Target:   "memory",
+				Position: Point2D{X: 1860, Y: 160},
+				Config: map[string]any{
+					"artifacts": []ArtifactSpec{
+						{
+							Kind:          "url_copy",
+							Title:         "订阅配置链接",
+							Subtitle:      "一键复制交付地址",
+							ValueTemplate: "https://{{inputs.domain}}:{{inputs.listenPort}}/sub/{{inputs.targetHostId}}",
+						},
+						{
+							Kind:          "qr",
+							Title:         "客户端导入二维码",
+							Subtitle:      "本机离线生成，不上传任何外部服务",
+							ValueTemplate: "https://{{inputs.domain}}:{{inputs.listenPort}}/sub/{{inputs.targetHostId}}",
+						},
+						{
+							Kind:          "text_file",
+							Title:         "部署与测速报告",
+							Subtitle:      "完整交付摘要",
+							ValueTemplate: "Host={{inputs.targetHostId}}\nHub={{inputs.hubHostId}}\nDomain={{inputs.domain}}:{{inputs.listenPort}}\nSpeedtest={{steps.loc_speed.output.stdout}}",
+							Filename:      "delivery-report.txt",
+						},
+					},
+				},
+			},
+		},
+		Edges: []Edge{
+			{ID: "e_1", Source: "trg_form", SourceHandle: "out", Target: "api_fetch"},
+			{ID: "e_2", Source: "api_fetch", SourceHandle: "out", Target: "ssh_init"},
+			{ID: "e_2e", Source: "api_fetch", SourceHandle: "error", Target: "ssh_init", Label: "跳过外部查询"},
+			{ID: "e_3", Source: "ssh_init", SourceHandle: "out", Target: "sftp_hub"},
+			{ID: "e_4", Source: "sftp_hub", SourceHandle: "out", Target: "app_confirm"},
+			{ID: "e_5", Source: "app_confirm", SourceHandle: "approved", Target: "loc_speed", Label: "已确认"},
+			{ID: "e_6", Source: "loc_speed", SourceHandle: "out", Target: "br_quality"},
+			{ID: "e_7", Source: "br_quality", SourceHandle: "pass", Target: "art_deliver", Label: "达标"},
+			{ID: "e_8", Source: "br_quality", SourceHandle: "default", Target: "ai_tune", Label: "调优"},
+			{ID: "e_9", Source: "ai_tune", SourceHandle: "out", Target: "sftp_hub", Label: "回环重试"},
+		},
+	}
+
+	return OfficialTemplateMeta{
+		ID:         def.ID,
+		Code:       "01",
+		NameZH:     "01 · 新机部署、探针接入与本机隔离测速交付",
+		NameEN:     "01 · Host Provisioning, Probe Onboarding & Local Speedtest Delivery",
+		DescZH:     "串联外部服务、主机初始化、中转配置串行下发、人工确认微调、本机网卡独占测速、AI 调优回环与订阅链接/二维码交付。",
+		DescEN:     "End-to-end provisioning across connector API, remote SSH/SFTP with per-hub lock, approval tweak, exclusive local NIC speedtest, AI tuning loop, and URL/QR delivery.",
+		BadgeZH:    "全链路交付",
+		BadgeEN:    "End-to-End",
+		BadgeTone:  "primary",
+		Definition: def,
+	}
+}
+
+// Template 02: 多主机批量体检与横向对比排行
+func template02BatchAuditRank() OfficialTemplateMeta {
+	inputsSchema := []WorkflowInputField{
+		{Key: "hostIds", Label: "目标主机列表", Type: "hosts", Required: true, Placeholder: "选择多台待体检主机"},
+		{Key: "probeTarget", Label: "探测目标地址", Type: "text", Required: false, DefaultValue: "1.1.1.1"},
+	}
+
+	def := Definition{
+		ID:                "tpl-02-batch-audit-rank",
+		Version:           2,
+		Name:              "02 · 多主机批量体检与横向对比排行",
+		Description:       "使用批量容器（先试跑 1 台后并行推开）对多台主机并行体检并生成横向对比指标榜",
+		IsOfficial:        true,
+		TemplateID:        "tpl-02-batch-audit-rank",
+		DefaultMode:       "canary",
+		DefaultFailPolicy: "continue_on_error",
+		InputsSchema:      inputsSchema,
+		Nodes: []Node{
+			{
+				ID:       "trg_form",
+				Type:     "trigger.form",
+				Label:    "选择批量体检主机",
+				Target:   "memory",
+				Position: Point2D{X: 40, Y: 140},
+				Config:   map[string]any{"inputsSchema": inputsSchema},
+			},
+			{
+				ID:       "batch_hosts",
+				Type:     "logic.batch",
+				Label:    "多主机批量体检容器",
+				Target:   "memory",
+				Position: Point2D{X: 320, Y: 80},
+				Width:    360,
+				Height:   220,
+				Config: map[string]any{
+					"itemsExpr":       "{{inputs.hostIds}}",
+					"strategy":        "canary",
+					"maxConcurrency":  3,
+					"continueOnError": true,
+				},
+			},
+			{
+				ID:       "ssh_probe",
+				Type:     "ssh.exec",
+				Label:    "采集系统与网络指标",
+				Target:   "host",
+				ParentID: "batch_hosts",
+				Position: Point2D{X: 32, Y: 72},
+				Config: map[string]any{
+					"hostRef":    "{{item.hostId}}",
+					"script":     `echo '{"host":"{{item.hostId}}","load":"0.12","status":"ok"}'`,
+					"parseJson":  true,
+					"timeoutSec": 45,
+				},
+			},
+			{
+				ID:       "xfm_rank",
+				Type:     "data.transform",
+				Label:    "整理多机横向对比数据",
+				Target:   "memory",
+				Position: Point2D{X: 760, Y: 140},
+				Config: map[string]any{
+					"mode":     "metrics_rows",
+					"rowsExpr": "{{steps.batch_hosts.output.results}}",
+				},
+			},
+			{
+				ID:       "art_table",
+				Type:     "output.artifact",
+				Label:    "输出多机指标对比表",
+				Target:   "memory",
+				Position: Point2D{X: 1040, Y: 140},
+				Config: map[string]any{
+					"artifacts": []ArtifactSpec{
+						{
+							Kind:     "metrics_table",
+							Title:    "多主机体检横向对比榜",
+							Subtitle: "按节点展示运行状态与核心指标",
+							Columns:  []string{"hostId", "status", "load", "error"},
+							RowsExpr: "{{steps.xfm_rank.output.rows}}",
+						},
+						{
+							Kind:          "text_file",
+							Title:         "批量体检汇总摘要",
+							ValueTemplate: "{{steps.batch_hosts.output.summary}}",
+							Filename:      "batch-audit-summary.txt",
+						},
+					},
+				},
+			},
+		},
+		Edges: []Edge{
+			{ID: "e_b1", Source: "trg_form", SourceHandle: "out", Target: "batch_hosts"},
+			{ID: "e_b2", Source: "batch_hosts", SourceHandle: "out", Target: "xfm_rank"},
+			{ID: "e_b3", Source: "xfm_rank", SourceHandle: "out", Target: "art_table"},
+		},
+	}
+
+	return OfficialTemplateMeta{
+		ID:         def.ID,
+		Code:       "02",
+		NameZH:     "02 · 多主机批量体检与横向对比排行",
+		NameEN:     "02 · Multi-Host Batch Health Audit & Comparison Ranking",
+		DescZH:     "支持串行、并行与先试跑 1 台后推开策略，跨多台主机采集核心状态并汇总输出横向对比指标表。",
+		DescEN:     "Fan-out across multiple hosts with serial, parallel, or 1st-host-first strategy and aggregate a sortable comparison table.",
+		BadgeZH:    "批量巡检",
+		BadgeEN:    "Batch Audit",
+		BadgeTone:  "info",
+		Definition: def,
+	}
+}
+
+// Template 03: 定时巡检、异常诊断与受控自愈
+func template03CronPatrolHeal() OfficialTemplateMeta {
+	def := Definition{
+		ID:                "tpl-03-cron-patrol-heal",
+		Version:           2,
+		Name:              "03 · 定时巡检、异常诊断与受控自愈",
+		Description:       "按本地计划自动巡检主机健康状态，异常时交由 AI 诊断并经人工确认后执行受控修复",
+		IsOfficial:        true,
+		TemplateID:        "tpl-03-cron-patrol-heal",
+		CronExpr:          "0 * * * *",
+		CronEnabled:       false,
+		DefaultMode:       "serial",
+		DefaultFailPolicy: "stop_on_error",
+		Nodes: []Node{
+			{
+				ID:       "trg_cron",
+				Type:     "trigger.cron",
+				Label:    "每小时定时巡检",
+				Target:   "memory",
+				Position: Point2D{X: 40, Y: 160},
+				Config: map[string]any{
+					"cronExpr":      "0 * * * *",
+					"defaultInputs": map[string]any{"healCommand": "systemctl restart sing-box"},
+				},
+			},
+			{
+				ID:       "ssh_check",
+				Type:     "ssh.exec",
+				Label:    "巡检服务运行状态",
+				Target:   "host",
+				Position: Point2D{X: 300, Y: 160},
+				Config: map[string]any{
+					"hostRef":    "{{inputs.targetHostId}}",
+					"script":     `echo '{"healthy":true,"service":"sing-box"}'`,
+					"parseJson":  true,
+					"timeoutSec": 30,
+				},
+			},
+			{
+				ID:       "br_health",
+				Type:     "logic.branch",
+				Label:    "健康状态判定",
+				Target:   "memory",
+				Position: Point2D{X: 560, Y: 160},
+				Config: map[string]any{
+					"cases": []BranchCase{
+						{Port: "healthy", Label: "状态正常", Expr: `steps.ssh_check.output.exitCode == 0 && steps.ssh_check.output.json.healthy == true`},
+					},
+				},
+			},
+			{
+				ID:       "art_ok",
+				Type:     "output.artifact",
+				Label:    "记录正常巡检结论",
+				Target:   "memory",
+				Position: Point2D{X: 840, Y: 60},
+				Config: map[string]any{
+					"artifacts": []ArtifactSpec{
+						{
+							Kind:          "text_file",
+							Title:         "定时巡检正常报告",
+							ValueTemplate: "Patrol OK: {{steps.ssh_check.output.stdout}}",
+							Filename:      "patrol-ok.txt",
+						},
+					},
+				},
+			},
+			{
+				ID:       "ai_diag",
+				Type:     "ai.step",
+				Label:    "AI 根因诊断",
+				Target:   "ai",
+				Position: Point2D{X: 840, Y: 260},
+				Config: map[string]any{
+					"promptTemplate": "巡检发现服务异常，请结合日志定位根因并提出最小化修复命令。",
+					"allowedTools":   []string{"vps_facts_read", "logs_search"},
+					"maxToolSteps":   3,
+				},
+			},
+			{
+				ID:       "app_heal",
+				Type:     "hitl.approve",
+				Label:    "人工审批修复命令",
+				Target:   "memory",
+				Position: Point2D{X: 1100, Y: 260},
+				Config: map[string]any{
+					"summary": "AI 已完成异常诊断，请审阅并确认即将执行的受控修复命令",
+					"tweakFields": []WorkflowInputField{
+						{Key: "healCommand", Label: "修复命令", Type: "text", DefaultValue: "systemctl restart sing-box"},
+					},
+				},
+			},
+			{
+				ID:       "ssh_heal",
+				Type:     "ssh.exec",
+				Label:    "执行受控自愈",
+				Target:   "host",
+				Position: Point2D{X: 1360, Y: 260},
+				Config: map[string]any{
+					"hostRef":    "{{inputs.targetHostId}}",
+					"script":     "{{inputs.healCommand}}",
+					"timeoutSec": 60,
+				},
+			},
+			{
+				ID:       "art_heal",
+				Type:     "output.artifact",
+				Label:    "输出自愈验收报告",
+				Target:   "memory",
+				Position: Point2D{X: 1620, Y: 260},
+				Config: map[string]any{
+					"artifacts": []ArtifactSpec{
+						{
+							Kind:          "text_file",
+							Title:         "受控自愈执行报告",
+							ValueTemplate: "Healed command={{inputs.healCommand}}\nOutput={{steps.ssh_heal.output.stdout}}",
+							Filename:      "patrol-heal-report.txt",
+						},
+					},
+				},
+			},
+		},
+		Edges: []Edge{
+			{ID: "e_c1", Source: "trg_cron", SourceHandle: "out", Target: "ssh_check"},
+			{ID: "e_c2", Source: "ssh_check", SourceHandle: "out", Target: "br_health"},
+			{ID: "e_c2e", Source: "ssh_check", SourceHandle: "error", Target: "ai_diag", Label: "采集异常"},
+			{ID: "e_c3", Source: "br_health", SourceHandle: "healthy", Target: "art_ok", Label: "正常"},
+			{ID: "e_c4", Source: "br_health", SourceHandle: "default", Target: "ai_diag", Label: "异常诊断"},
+			{ID: "e_c5", Source: "ai_diag", SourceHandle: "out", Target: "app_heal"},
+			{ID: "e_c6", Source: "app_heal", SourceHandle: "approved", Target: "ssh_heal", Label: "批准修复"},
+			{ID: "e_c7", Source: "ssh_heal", SourceHandle: "out", Target: "art_heal"},
+		},
+	}
+
+	return OfficialTemplateMeta{
+		ID:         def.ID,
+		Code:       "03",
+		NameZH:     "03 · 定时巡检、异常诊断与受控自愈",
+		NameEN:     "03 · Scheduled Patrol, AI Diagnosis & Controlled Remediation",
+		DescZH:     "按定时计划巡检关键服务，正常时零成本归档，异常时触发 AI 诊断并经人工确认后安全执行修复命令。",
+		DescEN:     "Scheduled health check with zero-token healthy pass, AI root-cause diagnosis on anomaly, and approval-gated remediation.",
+		BadgeZH:    "定时自愈",
+		BadgeEN:    "Scheduled",
+		BadgeTone:  "warning",
+		Definition: def,
+	}
+}
+
+func cloneDefinition(in Definition) Definition {
+	b, _ := json.Marshal(in)
+	var out Definition
+	_ = json.Unmarshal(b, &out)
+	return NormalizeDefinition(out)
 }

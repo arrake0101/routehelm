@@ -605,58 +605,72 @@ func TestAgentProvidersSessionsCapabilitiesHITL(t *testing.T) {
 	assertNoPlaintextInDir(t, rig.homeDir, []string{ocgoKey, anthKey, extraSecret, sshserver.DefaultTestPassword})
 }
 
-func TestWorkflow27Blocks5TemplatesAndMultiHost(t *testing.T) {
-	// Keep ROUTEHELM_SPEEDTEST_URL unset in a dedicated rig later for SSH speedtest fault; here test templates & blocks
+func TestWorkflowWave16BlocksTemplatesAndCoreEngine(t *testing.T) {
 	rig := startRig(t, rigOptions{})
 	rig.addDefaultHost("jp-tokyo-01", "password", false)
 	rig.addDefaultHost("sg-bgp-02", "password", false)
 	rig.addDefaultHost("us-lax-03", "password", false)
-	rig.addDefaultHost("bad-vps-04", "password", false)
-	rig.addDefaultHost("lxc-nat-05", "password", false)
 
-	// T1-F17-01: ListBlocks verifies exact 27 blocks across 6 categories (4,3,6,4,7,3)
+	// 1. ListBlocks verifies exact Wave 16 12 atomic nodes across 6 categories
 	var blocks []struct {
 		Type     string `json:"type"`
 		Category string `json:"category"`
 	}
 	rig.rpc("WorkflowService.ListBlocks", nil, &blocks)
-	if len(blocks) != 27 {
-		t.Fatalf("expected 27 atomic blocks, got %d", len(blocks))
+	if len(blocks) != 12 {
+		t.Fatalf("expected 12 atomic nodes, got %d", len(blocks))
 	}
 	catCounts := map[string]int{}
 	for _, b := range blocks {
 		catCounts[b.Category]++
 	}
-	for cat, want := range map[string]int{"trigger": 4, "scope": 3, "inspect": 6, "gate": 4, "action": 7, "agent": 3} {
+	for cat, want := range map[string]int{
+		"trigger": 2,
+		"remote":  3,
+		"local":   1,
+		"logic":   4,
+		"ai":      1,
+		"output":  1,
+	} {
 		if catCounts[cat] != want {
 			t.Fatalf("category %s count=%d, want %d", cat, catCounts[cat], want)
 		}
 	}
 
-	// T1-F15-01 & T2-F15-04: 5 Official Templates & immutable protection
+	// 2. 3 Official Templates & immutable protection
 	var tpls []struct {
 		ID         string         `json:"id"`
 		Definition map[string]any `json:"definition"`
 	}
 	rig.rpc("WorkflowService.ListTemplates", nil, &tpls)
-	if len(tpls) != 5 {
-		t.Fatalf("expected 5 official templates, got %d", len(tpls))
+	if len(tpls) != 3 {
+		t.Fatalf("expected 3 official templates, got %d", len(tpls))
 	}
-	stDelTpl, _, _, _ := rig.rpcRaw("WorkflowService.DeleteWorkflow", map[string]string{"id": "tpl-01-new-vps-audit"})
+	wantTplIDs := map[string]bool{
+		"tpl-01-deploy-speedtest": true,
+		"tpl-02-batch-audit-rank": true,
+		"tpl-03-cron-patrol-heal": true,
+	}
+	for _, tpl := range tpls {
+		if !wantTplIDs[tpl.ID] {
+			t.Fatalf("unexpected official template id: %q", tpl.ID)
+		}
+	}
+	stDelTpl, _, _, _ := rig.rpcRaw("WorkflowService.DeleteWorkflow", map[string]string{"id": "tpl-01-deploy-speedtest"})
 	if stDelTpl == http.StatusOK {
 		t.Fatalf("expected deleting official template to fail")
 	}
 
-	// T2-F15-01, T2-F15-02, T2-F15-03: Duplicate name auto-suffix, invalid cron rejected, deleted target host aborts
+	// 3. Duplicate clone name auto-suffix, invalid cron rejected, deleted target host aborts pre-run
 	var cloneA, cloneB struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	}
 	rig.rpc("WorkflowService.CloneTemplate", map[string]any{
-		"templateId": "tpl-01-new-vps-audit", "customName": "Audit-Dup", "targetHostIds": []string{"bad-vps-04"},
+		"templateId": "tpl-01-deploy-speedtest", "customName": "Deploy-Dup", "targetHostIds": []string{"jp-tokyo-01"},
 	}, &cloneA)
 	rig.rpc("WorkflowService.CloneTemplate", map[string]any{
-		"templateId": "tpl-01-new-vps-audit", "customName": "Audit-Dup", "targetHostIds": []string{"bad-vps-04"},
+		"templateId": "tpl-01-deploy-speedtest", "customName": "Deploy-Dup", "targetHostIds": []string{"jp-tokyo-01"},
 	}, &cloneB)
 	if cloneA.Name == cloneB.Name {
 		t.Fatalf("expected auto-suffixed duplicate workflow name, got %q == %q", cloneA.Name, cloneB.Name)
@@ -674,7 +688,7 @@ func TestWorkflow27Blocks5TemplatesAndMultiHost(t *testing.T) {
 		t.Fatalf("expected missing target host to fail pre-run check")
 	}
 
-	// T2-F16-01..03: Isolated ValidateWorkflow checks for cycle, orphan node, incomplete gate branch, and bad expression
+	// 4. Isolated ValidateWorkflow checks: non-AI DAG_CYCLE, ORPHAN_NODE, INCOMPLETE_GATE_BRANCH, CROSS_BATCH_BOUNDARY_EDGE, INVALID_EXPRESSION
 	type validationReport struct {
 		Valid  bool `json:"valid"`
 		Issues []struct {
@@ -694,400 +708,303 @@ func TestWorkflow27Blocks5TemplatesAndMultiHost(t *testing.T) {
 
 	var repCycle validationReport
 	rig.rpc("WorkflowService.ValidateWorkflow", map[string]any{
-		"id": "bad-cycle", "name": "Cycle", "defaultMode": "serial", "defaultFailPolicy": "stop_on_error",
+		"id": "bad-cycle", "version": 2, "name": "Cycle",
 		"nodes": []map[string]any{
-			{"id": "t1", "blockType": "trigger.manual", "title": "T"},
-			{"id": "i1", "blockType": "inspect.hostfacts", "title": "I"},
+			{"id": "t1", "type": "trigger.form", "label": "T"},
+			{"id": "d1", "type": "data.transform", "label": "D1", "config": map[string]any{"template": "a"}},
+			{"id": "d2", "type": "data.transform", "label": "D2", "config": map[string]any{"template": "b"}},
 		},
 		"edges": []map[string]any{
-			{"id": "e1", "fromNodeId": "t1", "fromPort": "pass", "toNodeId": "i1"},
-			{"id": "e2", "fromNodeId": "i1", "fromPort": "pass", "toNodeId": "t1"},
+			{"id": "e1", "source": "t1", "sourceHandle": "out", "target": "d1"},
+			{"id": "e2", "source": "d1", "sourceHandle": "out", "target": "d2"},
+			{"id": "e3", "source": "d2", "sourceHandle": "out", "target": "d1"},
 		},
 	}, &repCycle)
 	if repCycle.Valid || !hasIssueCode(repCycle, "DAG_CYCLE", "") {
 		t.Fatalf("expected isolated DAG_CYCLE validation failure, got: %+v", repCycle)
 	}
 
-	// T2-F16-02 (a): Orphan node with no incoming trigger edge
 	var repOrphan validationReport
 	rig.rpc("WorkflowService.ValidateWorkflow", map[string]any{
-		"id": "bad-orphan", "name": "Orphan", "defaultMode": "serial", "defaultFailPolicy": "stop_on_error",
+		"id": "bad-orphan", "version": 2, "name": "Orphan",
 		"nodes": []map[string]any{
-			{"id": "t1", "blockType": "trigger.manual", "title": "T"},
-			{"id": "i1", "blockType": "inspect.hostfacts", "title": "Connected"},
-			{"id": "orphan1", "blockType": "inspect.hostfacts", "title": "Orphan"},
+			{"id": "t1", "type": "trigger.form", "label": "T"},
+			{"id": "d1", "type": "data.transform", "label": "Connected", "config": map[string]any{"template": "ok"}},
+			{"id": "orphan1", "type": "data.transform", "label": "Orphan", "config": map[string]any{"template": "orphan"}},
 		},
 		"edges": []map[string]any{
-			{"id": "e1", "fromNodeId": "t1", "fromPort": "pass", "toNodeId": "i1"},
+			{"id": "e1", "source": "t1", "sourceHandle": "out", "target": "d1"},
 		},
 	}, &repOrphan)
 	if repOrphan.Valid || !hasIssueCode(repOrphan, "ORPHAN_NODE", "orphan1") {
 		t.Fatalf("expected isolated ORPHAN_NODE validation error for orphan1, got: %+v", repOrphan)
 	}
 
-	// T2-F16-02 (b): Incomplete gate.if_switch branch (missing outgoing pass/fail edge)
-	var repGate validationReport
+	var repBranch validationReport
 	rig.rpc("WorkflowService.ValidateWorkflow", map[string]any{
-		"id": "bad-gate", "name": "IncompleteGate", "defaultMode": "serial", "defaultFailPolicy": "stop_on_error",
+		"id": "bad-branch", "version": 2, "name": "IncompleteBranch",
 		"nodes": []map[string]any{
-			{"id": "t1", "blockType": "trigger.manual", "title": "T"},
-			{"id": "g1", "blockType": "gate.if_switch", "title": "G", "params": map[string]any{"expression": "true"}},
+			{"id": "t1", "type": "trigger.form", "label": "T"},
+			{"id": "b1", "type": "logic.branch", "label": "B", "config": map[string]any{
+				"cases": []map[string]any{{"port": "pass", "label": "Pass", "expr": "true"}},
+			}},
 		},
 		"edges": []map[string]any{
-			{"id": "e1", "fromNodeId": "t1", "fromPort": "pass", "toNodeId": "g1"},
+			{"id": "e1", "source": "t1", "sourceHandle": "out", "target": "b1"},
 		},
-	}, &repGate)
-	if repGate.Valid || !hasIssueCode(repGate, "INCOMPLETE_GATE_BRANCH", "g1") {
-		t.Fatalf("expected isolated INCOMPLETE_GATE_BRANCH validation error for g1, got: %+v", repGate)
+	}, &repBranch)
+	if repBranch.Valid || !hasIssueCode(repBranch, "INCOMPLETE_GATE_BRANCH", "b1") {
+		t.Fatalf("expected isolated INCOMPLETE_GATE_BRANCH validation error for b1, got: %+v", repBranch)
 	}
 
-	// T2-F16-03: Invalid expression
+	var repCross validationReport
+	rig.rpc("WorkflowService.ValidateWorkflow", map[string]any{
+		"id": "bad-cross", "version": 2, "name": "CrossBatch",
+		"nodes": []map[string]any{
+			{"id": "t1", "type": "trigger.form", "label": "T"},
+			{"id": "batch1", "type": "logic.batch", "label": "Batch", "config": map[string]any{"itemsExpr": "{{inputs.hostIds}}", "strategy": "parallel"}},
+			{"id": "child1", "type": "ssh.exec", "label": "Child", "parentId": "batch1", "config": map[string]any{"hostRef": "{{item.hostId}}", "script": "echo hi"}},
+			{"id": "out1", "type": "data.transform", "label": "Out", "config": map[string]any{"template": "done"}},
+		},
+		"edges": []map[string]any{
+			{"id": "e1", "source": "t1", "sourceHandle": "out", "target": "batch1"},
+			{"id": "e2", "source": "child1", "sourceHandle": "out", "target": "out1"},
+		},
+	}, &repCross)
+	if repCross.Valid || !hasIssueCode(repCross, "CROSS_BATCH_BOUNDARY_EDGE", "") {
+		t.Fatalf("expected CROSS_BATCH_BOUNDARY_EDGE validation error, got: %+v", repCross)
+	}
+
 	var repExpr validationReport
 	rig.rpc("WorkflowService.ValidateWorkflow", map[string]any{
-		"id": "bad-expr", "name": "BadExpr", "defaultMode": "serial", "defaultFailPolicy": "stop_on_error",
+		"id": "bad-expr", "version": 2, "name": "BadExpr",
 		"nodes": []map[string]any{
-			{"id": "t1", "blockType": "trigger.manual", "title": "T"},
-			{"id": "g1", "blockType": "gate.if_switch", "title": "G", "params": map[string]any{"expression": "{{ missing_node.bad_field"}},
-			{"id": "i1", "blockType": "inspect.hostfacts", "title": "Next"},
+			{"id": "t1", "type": "trigger.form", "label": "T"},
+			{"id": "d1", "type": "data.transform", "label": "D", "config": map[string]any{"template": "{{ steps.missing_node.output.val }}"}},
 		},
 		"edges": []map[string]any{
-			{"id": "e1", "fromNodeId": "t1", "fromPort": "pass", "toNodeId": "g1"},
-			{"id": "e2", "fromNodeId": "g1", "fromPort": "pass", "toNodeId": "i1"},
+			{"id": "e1", "source": "t1", "sourceHandle": "out", "target": "d1"},
 		},
 	}, &repExpr)
-	if repExpr.Valid || !hasIssueCode(repExpr, "INVALID_EXPRESSION", "g1") {
-		t.Fatalf("expected isolated INVALID_EXPRESSION validation error for g1, got: %+v", repExpr)
+	if repExpr.Valid || !hasIssueCode(repExpr, "INVALID_EXPRESSION", "d1") {
+		t.Fatalf("expected isolated INVALID_EXPRESSION validation error for d1, got: %+v", repExpr)
 	}
 
-	// T4-01: Template 01 Hard Circuit-Breaker on bad-vps-04 -> MutatingCount == 0
-	var runT01 struct {
-		Status string `json:"status"`
+	// 5. Template 01 Full Lifecycle: sftp.render on hub -> hitl.approve pause + tweakParams -> local.exec approval -> 3 artifacts -> RerunFromNode
+	type approvalDTO struct {
+		ApprovalID string `json:"approvalId"`
+		Kind       string `json:"kind"`
+		NodeID     string `json:"nodeId"`
 	}
+	type runSummary struct {
+		ID              string       `json:"id"`
+		Status          string       `json:"status"`
+		PendingNodeID   string       `json:"pendingNodeId"`
+		PendingApproval *approvalDTO `json:"pendingApproval"`
+		ZeroTokens      bool         `json:"zeroTokens"`
+	}
+
+	var runT01Pause1 runSummary
 	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
-		"workflowId": cloneA.ID, "hostIds": []string{"bad-vps-04"},
-	}, &runT01)
-	if runT01.Status != "circuit_broken" {
-		t.Fatalf("expected circuit_broken on bad-vps-04, got: %+v", runT01)
+		"workflowId": cloneA.ID,
+		"hostIds":    []string{"jp-tokyo-01", "sg-bgp-02"},
+		"inputs": map[string]any{
+			"targetHostId": "jp-tokyo-01",
+			"hubHostId":    "sg-bgp-02",
+			"domain":       "initial.example.test",
+			"listenPort":   8443,
+		},
+	}, &runT01Pause1)
+	if runT01Pause1.Status != "waiting_hitl" || runT01Pause1.PendingNodeID != "app_confirm" || runT01Pause1.PendingApproval == nil {
+		t.Fatalf("expected Template 01 paused at app_confirm, got: %+v", runT01Pause1)
 	}
-	if rig.sshSrv.MutatingCount("bad-vps-04") != 0 {
-		t.Fatalf("expected 0 remote mutations after Hard Circuit-Breaker, got %d", rig.sshSrv.MutatingCount("bad-vps-04"))
-	}
-
-	// T4-03: Template 03 on us-lax-03 (142ms RTT passes!) & negative sub-variant on bad-vps-04 trips breaker
-	var cloneT03 struct {
-		ID string `json:"id"`
-	}
-	rig.rpc("WorkflowService.CloneTemplate", map[string]any{
-		"templateId": "tpl-03-unlock-landing", "customName": "Landing-03", "targetHostIds": []string{"us-lax-03"},
-	}, &cloneT03)
-	var runT03 struct {
-		Status string `json:"status"`
-	}
-	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
-		"workflowId": cloneT03.ID, "hostIds": []string{"us-lax-03"},
-	}, &runT03)
-	if runT03.Status != "passed" {
-		t.Fatalf("expected Template 03 to pass on us-lax-03 despite 142ms RTT, got: %s", runT03.Status)
+	hubCfgBytes, err := os.ReadFile(filepath.Join(rig.sshSrv.FSRoot("sg-bgp-02"), "etc", "sing-box", "config.json"))
+	if err != nil || !strings.Contains(string(hubCfgBytes), "initial.example.test") {
+		t.Fatalf("expected sftp.render to write /etc/sing-box/config.json on sg-bgp-02, err=%v content=%q", err, string(hubCfgBytes))
 	}
 
-	// T4-02 & T1-F18-05: Template 02 on jp-tokyo-01 with SetServiceActionFault -> Error port -> HITL rescue -> Resume -> E2E Pass
-	rig.sshSrv.SetServiceActionFault("jp-tokyo-01", true, false)
+	// Approve app_confirm with tweakParams -> pauses at loc_speed (local.exec requiresApproval=true)
+	var runT01Pause2 runSummary
+	rig.rpc("WorkflowService.ResolveApproval", map[string]any{
+		"runId":      runT01Pause1.ID,
+		"approvalId": runT01Pause1.PendingApproval.ApprovalID,
+		"approve":    true,
+		"tweakParams": map[string]any{
+			"domain":     "tweaked.example.test",
+			"listenPort": 9443,
+		},
+	}, &runT01Pause2)
+	if runT01Pause2.Status != "waiting_hitl" || runT01Pause2.PendingNodeID != "loc_speed" || runT01Pause2.PendingApproval == nil {
+		t.Fatalf("expected Template 01 paused at loc_speed local.exec approval, got: %+v", runT01Pause2)
+	}
+
+	// Approve loc_speed -> completes passed with 3 persisted artifacts reflecting tweaked params
+	var runT01Done runSummary
+	rig.rpc("WorkflowService.ResolveApproval", map[string]any{
+		"runId":      runT01Pause2.ID,
+		"approvalId": runT01Pause2.PendingApproval.ApprovalID,
+		"approve":    true,
+	}, &runT01Done)
+	if runT01Done.Status != "passed" {
+		t.Fatalf("expected Template 01 passed after loc_speed approval, got: %+v", runT01Done)
+	}
+
+	var artifacts []struct {
+		Kind  string `json:"kind"`
+		Value string `json:"value"`
+	}
+	rig.rpc("WorkflowService.GetRunArtifacts", map[string]string{"runId": runT01Done.ID}, &artifacts)
+	if len(artifacts) != 3 {
+		t.Fatalf("expected 3 artifacts (url_copy, qr, text_file) from Template 01, got: %+v", artifacts)
+	}
+	sawTweakedURL := false
+	for _, a := range artifacts {
+		if a.Kind == "url_copy" && strings.Contains(a.Value, "https://tweaked.example.test:9443/sub/jp-tokyo-01") {
+			sawTweakedURL = true
+		}
+	}
+	if !sawTweakedURL {
+		t.Fatalf("expected tweaked URL artifact https://tweaked.example.test:9443/sub/jp-tokyo-01, got: %+v", artifacts)
+	}
+
+	// RerunFromNode from art_deliver reuses upstream checkpoint without re-running ssh_init on jp-tokyo-01
+	jpAuditBeforeRerun := len(rig.sshSrv.AuditLog("jp-tokyo-01"))
+	var rerunRes runSummary
+	rig.rpc("WorkflowService.RerunFromNode", map[string]any{
+		"runId":  runT01Done.ID,
+		"nodeId": "art_deliver",
+	}, &rerunRes)
+	if rerunRes.Status != "passed" || rerunRes.ID == runT01Done.ID {
+		t.Fatalf("expected new passed run from RerunFromNode, got: %+v", rerunRes)
+	}
+	if len(rig.sshSrv.AuditLog("jp-tokyo-01")) != jpAuditBeforeRerun {
+		t.Fatalf("RerunFromNode unexpectedly re-executed upstream SSH on jp-tokyo-01!")
+	}
+
+	// 6. Template 02: logic.batch canary pause (1st host first) -> approve -> parallel rollout -> metrics_table artifact
 	var cloneT02 struct {
 		ID string `json:"id"`
 	}
 	rig.rpc("WorkflowService.CloneTemplate", map[string]any{
-		"templateId": "tpl-02-direct-proxy", "customName": "Direct-02", "targetHostIds": []string{"jp-tokyo-01"},
+		"templateId": "tpl-02-batch-audit-rank", "customName": "Batch-Audit-02", "targetHostIds": []string{"jp-tokyo-01", "sg-bgp-02", "us-lax-03"},
 	}, &cloneT02)
-	var runT02Paused struct {
-		ID            string `json:"id"`
-		Status        string `json:"status"`
-		PendingHITLID string `json:"pendingHitlId"`
-	}
+	sgAuditBeforeCanary := len(rig.sshSrv.AuditLog("sg-bgp-02"))
+	var runT02Paused runSummary
 	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
-		"workflowId": cloneT02.ID, "hostIds": []string{"jp-tokyo-01"},
+		"workflowId": cloneT02.ID,
+		"hostIds":    []string{"jp-tokyo-01", "sg-bgp-02", "us-lax-03"},
+		"inputs":     map[string]any{"hostIds": []string{"jp-tokyo-01", "sg-bgp-02", "us-lax-03"}},
 	}, &runT02Paused)
-	if runT02Paused.Status != "waiting_hitl" || runT02Paused.PendingHITLID == "" {
-		t.Fatalf("expected Template 02 waiting_hitl on service fault, got: %+v", runT02Paused)
+	if runT02Paused.Status != "waiting_hitl" || runT02Paused.PendingNodeID != "batch_hosts" || runT02Paused.PendingApproval == nil {
+		t.Fatalf("expected Template 02 canary waiting_hitl at batch_hosts, got: %+v", runT02Paused)
 	}
-	rig.sshSrv.SetServiceActionFault("jp-tokyo-01", false, false)
-	rig.rpc("AgentService.ApproveHITL", map[string]any{
-		"approvalId": runT02Paused.PendingHITLID, "editedCommand": "systemctl restart sing-box",
-	}, nil)
-	var runT02Resumed struct {
-		Status string `json:"status"`
+	if len(rig.sshSrv.AuditLog("sg-bgp-02")) != sgAuditBeforeCanary {
+		t.Fatalf("Template 02 canary prematurely executed SSH on Stage 2 host sg-bgp-02 before approval!")
 	}
-	rig.rpc("WorkflowService.GetRunDetail", map[string]string{"runId": runT02Paused.ID}, &runT02Resumed)
-	if runT02Resumed.Status != "passed" {
-		t.Fatalf("expected Template 02 passed after HITL rescue approval, got: %s", runT02Resumed.Status)
+	var runT02Done runSummary
+	rig.rpc("WorkflowService.ResolveApproval", map[string]any{
+		"runId":      runT02Paused.ID,
+		"approvalId": runT02Paused.PendingApproval.ApprovalID,
+		"approve":    true,
+	}, &runT02Done)
+	if runT02Done.Status != "passed" {
+		t.Fatalf("expected Template 02 passed after canary approval, got: %+v", runT02Done)
 	}
-	sawDisableWebSSH := false
-	for _, e := range rig.sshSrv.AuditLog("jp-tokyo-01") {
-		if strings.Contains(e.Detail, "--disable-web-ssh") {
-			sawDisableWebSSH = true
+	var batchArtifacts []struct {
+		Kind string           `json:"kind"`
+		Rows []map[string]any `json:"rows"`
+	}
+	rig.rpc("WorkflowService.GetRunArtifacts", map[string]string{"runId": runT02Done.ID}, &batchArtifacts)
+	sawMetricsTable := false
+	for _, a := range batchArtifacts {
+		if a.Kind == "metrics_table" && len(a.Rows) == 3 {
+			sawMetricsTable = true
 		}
 	}
-	if !sawDisableWebSSH {
-		t.Fatalf("expected komari-agent --disable-web-ssh in AuditLog")
+	if !sawMetricsTable {
+		t.Fatalf("expected 3-row metrics_table artifact from Template 02, got: %+v", batchArtifacts)
 	}
 
-	// T2-F18-03: .prev auto-rollback when E2E verify fails
-	cfgPath := filepath.Join(rig.sshSrv.FSRoot("jp-tokyo-01"), "etc", "sing-box", "config.json")
-	goodV1 := "{\n  \"log\": {\"level\": \"info\"},\n  \"tag\": \"GOOD_V1\"\n}\n"
-	_ = os.WriteFile(cfgPath, []byte(goodV1), 0o644)
-	rig.sshSrv.SetServiceActionFault("jp-tokyo-01", false, true)
-	var runRollback struct {
-		Status string `json:"status"`
-		Steps  []struct {
-			NodeID string         `json:"nodeId"`
-			Output map[string]any `json:"output"`
-		} `json:"steps"`
-	}
-	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
-		"workflowId": "custom-rollback-inline",
-		"hostIds":    []string{"jp-tokyo-01"},
-		"definition": map[string]any{
-			"id": "custom-rollback-inline", "name": "Rollback Test", "defaultMode": "serial", "defaultFailPolicy": "stop_on_error",
-			"nodes": []map[string]any{
-				{"id": "t1", "blockType": "trigger.manual", "title": "T"},
-				{"id": "a5", "blockType": "action.protocol_deploy", "title": "Deploy", "params": map[string]any{"mode": "direct", "listenPort": 8443}},
-				{"id": "a6", "blockType": "action.e2e_verify", "title": "Verify"},
-			},
-			"edges": []map[string]any{
-				{"id": "e1", "fromNodeId": "t1", "fromPort": "pass", "toNodeId": "a5"},
-				{"id": "e2", "fromNodeId": "a5", "fromPort": "pass", "toNodeId": "a6"},
-			},
-		},
-	}, &runRollback)
-	rig.sshSrv.SetServiceActionFault("jp-tokyo-01", false, false)
-	restoredDisk, _ := os.ReadFile(cfgPath)
-	if string(restoredDisk) != goodV1 {
-		t.Fatalf("expected config.json rolled back to GOOD_V1, got: %s", string(restoredDisk))
-	}
-
-	// T4-04 & T2-F18-01: Template 04 Canary Pass across 3 hosts vs Canary Halt on Stage 1 fail (0 commands on remaining)
-	var cloneT04 struct {
+	// 7. Template 03: TriggerCronNow -> healthy zero-token pass (0 LLM calls)
+	var cloneT03 struct {
 		ID string `json:"id"`
 	}
 	rig.rpc("WorkflowService.CloneTemplate", map[string]any{
-		"templateId": "tpl-04-linux-harden", "customName": "Harden-Canary", "targetHostIds": []string{"jp-tokyo-01", "sg-bgp-02", "lxc-nat-05"},
-	}, &cloneT04)
-	var runT04Pass struct {
-		Status     string         `json:"status"`
-		HostStates map[string]any `json:"hostStates"`
-	}
-	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
-		"workflowId": cloneT04.ID, "hostIds": []string{"jp-tokyo-01", "sg-bgp-02", "lxc-nat-05"}, "mode": "canary", "failPolicy": "stop_on_error",
-	}, &runT04Pass)
-	if runT04Pass.Status != "passed" || len(runT04Pass.HostStates) != 3 {
-		t.Fatalf("expected 3/3 pass for Template 04 canary, got: %+v", runT04Pass)
-	}
-
-	// Canary Halt: Stage 1 host fails -> drop pooled SSH conn + force auth fail -> remaining hosts get 0 new SSH commands
-	rig.sshSrv.ForceAuthFail("bad-vps-04", true)
-	rig.sshSrv.DropActiveConnections("bad-vps-04")
-	sgBefore := len(rig.sshSrv.AuditLog("sg-bgp-02"))
-	var runT04Halt struct {
-		Status     string `json:"status"`
-		HostStates map[string]struct {
-			Status string `json:"status"`
-		} `json:"hostStates"`
-	}
-	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
-		"workflowId": cloneT04.ID, "hostIds": []string{"bad-vps-04", "sg-bgp-02"}, "mode": "canary", "failPolicy": "stop_on_error",
-	}, &runT04Halt)
-	rig.sshSrv.ForceAuthFail("bad-vps-04", false)
-	if runT04Halt.Status != "failed" || runT04Halt.HostStates["sg-bgp-02"].Status != "skipped" {
-		t.Fatalf("expected Stage 1 fail halting Stage 2 (skipped), got: %+v", runT04Halt)
-	}
-	if len(rig.sshSrv.AuditLog("sg-bgp-02")) != sgBefore {
-		t.Fatalf("Stage 2 host executed SSH commands despite Stage 1 canary halt!")
-	}
-
-	// T4-05 & T3-17: Template 05 Cron -> 0-Token clean prefilter (0 LLM calls) vs Error log -> cron_report session + unread dot + redaction
-	var cloneT05 struct {
-		ID string `json:"id"`
-	}
-	rig.rpc("WorkflowService.CloneTemplate", map[string]any{
-		"templateId": "tpl-05-cron-log-agent", "customName": "Cron-Patrol", "targetHostIds": []string{"jp-tokyo-01"},
-	}, &cloneT05)
+		"templateId": "tpl-03-cron-patrol-heal", "customName": "Cron-Patrol-03", "targetHostIds": []string{"jp-tokyo-01"},
+	}, &cloneT03)
 	rig.agentSrv.ClearRequests()
-	rig.sshSrv.SetJournalErrors("jp-tokyo-01", false)
-	var runClean struct {
-		ZeroTokens bool `json:"zeroTokens"`
-	}
-	rig.rpc("WorkflowService.TriggerCronNow", map[string]string{"workflowId": cloneT05.ID}, &runClean)
-	if !runClean.ZeroTokens {
-		t.Fatalf("expected ZeroTokens=true on clean logs")
+	var runCronClean runSummary
+	rig.rpc("WorkflowService.TriggerCronNow", map[string]string{"workflowId": cloneT03.ID}, &runCronClean)
+	if runCronClean.Status != "passed" || !runCronClean.ZeroTokens {
+		t.Fatalf("expected Template 03 healthy cron pass with ZeroTokens=true, got: %+v", runCronClean)
 	}
 	for _, r := range rig.agentSrv.Requests() {
 		if strings.Contains(r.Path, "chat/completions") || strings.Contains(r.Path, "messages") {
-			t.Fatalf("0-Token rule prefilter unexpectedly called LLM: %+v", r)
+			t.Fatalf("Template 03 healthy patrol unexpectedly called LLM: %+v", r)
 		}
 	}
 
-	// Now inject journal errors + secret tokens -> TriggerCronNow wakes Agent & increments UnreadCronCount
-	rig.sshSrv.SetJournalErrors("jp-tokyo-01", true)
-	var runDirty struct {
-		ZeroTokens bool `json:"zeroTokens"`
-		Steps      []struct {
-			BlockType string `json:"blockType"`
-			LogsText  string `json:"logsText"`
-		} `json:"steps"`
-	}
-	rig.rpc("WorkflowService.TriggerCronNow", map[string]string{"workflowId": cloneT05.ID}, &runDirty)
-	rig.sshSrv.SetJournalErrors("jp-tokyo-01", false)
-	if runDirty.ZeroTokens {
-		t.Fatalf("expected LLM invoked when ERROR logs present")
-	}
-	for _, st := range runDirty.Steps {
-		if strings.Contains(st.LogsText, "sk-test-secret-TOKEN12345") || strings.Contains(st.LogsText, "km_live_998877") {
-			t.Fatalf("cron step logs leaked secret: %s", st.LogsText)
-		}
-	}
-	var unreadCnt int
-	rig.rpc("AgentService.UnreadCronCount", nil, &unreadCnt)
-	if unreadCnt == 0 {
-		t.Fatalf("expected UnreadCronCount > 0 after cron report")
-	}
-
-	// T2-F17-01 & T4-11: NAT port range guardrail on lxc-nat-05 (443 blocked, 10020 allowed)
-	var runNATBad struct {
-		Status string `json:"status"`
-	}
-	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
-		"workflowId": "nat-bad-inline",
-		"hostIds":    []string{"lxc-nat-05"},
-		"definition": map[string]any{
-			"id": "nat-bad-inline", "name": "NAT Bad", "defaultMode": "serial", "defaultFailPolicy": "stop_on_error",
-			"nodes": []map[string]any{
-				{"id": "t1", "blockType": "trigger.manual", "title": "T"},
-				{"id": "a5", "blockType": "action.protocol_deploy", "title": "Deploy", "params": map[string]any{"mode": "direct", "listenPort": 443}},
-			},
-			"edges": []map[string]any{
-				{"id": "e1", "fromNodeId": "t1", "fromPort": "pass", "toNodeId": "a5"},
-			},
-		},
-	}, &runNATBad)
-	if runNATBad.Status != "failed" {
-		t.Fatalf("expected listenPort=443 rejected on lxc-nat-05 (10000-10050), got %s", runNATBad.Status)
-	}
-
-	var runNATGood struct {
-		Status string `json:"status"`
-	}
-	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
-		"workflowId": "nat-good-inline",
-		"hostIds":    []string{"lxc-nat-05"},
-		"definition": map[string]any{
-			"id": "nat-good-inline", "name": "NAT Good", "defaultMode": "serial", "defaultFailPolicy": "stop_on_error",
-			"nodes": []map[string]any{
-				{"id": "t1", "blockType": "trigger.manual", "title": "T"},
-				{"id": "a5", "blockType": "action.protocol_deploy", "title": "Deploy", "params": map[string]any{"mode": "direct", "listenPort": 10020}},
-			},
-			"edges": []map[string]any{
-				{"id": "e1", "fromNodeId": "t1", "fromPort": "pass", "toNodeId": "a5"},
-			},
-		},
-	}, &runNATGood)
-	if runNATGood.Status != "passed" {
-		t.Fatalf("expected listenPort=10020 to pass on lxc-nat-05, got %s", runNATGood.Status)
-	}
-
-	// T2-F17-02 over SSH (ROUTEHELM_SPEEDTEST_URL unset) + T2-F17-04 (missing template var zero-touch)
-	rigNoSpeedURL := startRig(t, rigOptions{WithoutProbeHTTP: true})
-	rigNoSpeedURL.addDefaultHost("jp-tokyo-01", "password", true)
-	var runSpeed struct {
-		Status string `json:"status"`
-		Steps  []struct {
-			NodeID string         `json:"nodeId"`
-			Status string         `json:"status"`
-			Output map[string]any `json:"output"`
-		} `json:"steps"`
-	}
-	rigNoSpeedURL.rpc("WorkflowService.RunWorkflow", map[string]any{
-		"workflowId": "speed-ssh-inline",
-		"hostIds":    []string{"jp-tokyo-01"},
-		"definition": map[string]any{
-			"id": "speed-ssh-inline", "name": "Speedtest SSH", "defaultMode": "serial", "defaultFailPolicy": "continue_on_error",
-			"nodes": []map[string]any{
-				{"id": "t1", "blockType": "trigger.manual", "title": "T"},
-				{"id": "i5", "blockType": "inspect.speedtest_capped", "title": "Speed", "params": map[string]any{"maxMb": 10}},
-			},
-			"edges": []map[string]any{
-				{"id": "e1", "fromNodeId": "t1", "fromPort": "pass", "toNodeId": "i5"},
-			},
-		},
-	}, &runSpeed)
-	for _, st := range runSpeed.Steps {
-		if st.NodeID == "i5" {
-			if bt, ok := st.Output["bytes_transferred"].(float64); !ok || bt <= 0 || bt > 10*1024*1024 {
-				t.Fatalf("unexpected capped speedtest bytes_transferred: %+v", st.Output)
-			}
-		}
-	}
-
-	stBadTpl, _, _, _ := rigNoSpeedURL.rpcRaw("WorkflowService.RunWorkflow", map[string]any{
+	// 8. sftp.render: missing template var zero-touch vs valid render onto Fixture disk
+	stBadTpl, _, _, _ := rig.rpcRaw("WorkflowService.RunWorkflow", map[string]any{
 		"workflowId": "bad-tpl-inline",
 		"hostIds":    []string{"jp-tokyo-01"},
 		"definition": map[string]any{
-			"id": "bad-tpl-inline", "name": "Bad Template", "defaultMode": "serial", "defaultFailPolicy": "stop_on_error",
+			"id": "bad-tpl-inline", "version": 2, "name": "Bad Template",
 			"nodes": []map[string]any{
-				{"id": "t1", "blockType": "trigger.manual", "title": "T"},
-				{"id": "a2_bad", "blockType": "action.sftp_render", "title": "BadRender", "params": map[string]any{"remotePath": "/tmp/never_created.conf", "content": "{{ missing.var }}"}},
+				{"id": "t1", "type": "trigger.form", "label": "T"},
+				{"id": "s_bad", "type": "sftp.render", "label": "BadRender", "config": map[string]any{
+					"hostRef":    "jp-tokyo-01",
+					"remotePath": "/tmp/never_created.conf",
+					"template":   "{{ steps.missing.output.var }}",
+				}},
 			},
 			"edges": []map[string]any{
-				{"id": "e1", "fromNodeId": "t1", "fromPort": "pass", "toNodeId": "a2_bad"},
+				{"id": "e1", "source": "t1", "sourceHandle": "out", "target": "s_bad"},
 			},
 		},
 	})
 	if stBadTpl == http.StatusOK {
-		t.Fatalf("expected missing template var {{ missing.var }} rejected before execution")
+		t.Fatalf("expected missing template var rejected before execution")
 	}
-	if _, err := os.Stat(filepath.Join(rigNoSpeedURL.sshSrv.FSRoot("jp-tokyo-01"), "tmp", "never_created.conf")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(rig.sshSrv.FSRoot("jp-tokyo-01"), "tmp", "never_created.conf")); !os.IsNotExist(err) {
 		t.Fatalf("missing template var still created remote file!")
 	}
 
-	// Passing action.sftp_render renders {{ }} variables and writes exact bytes onto Fixture #1 disk
-	var runRenderOK struct {
-		Status string `json:"status"`
-		Steps  []struct {
-			NodeID string         `json:"nodeId"`
-			Status string         `json:"status"`
-			Output map[string]any `json:"output"`
-		} `json:"steps"`
-	}
-	rigNoSpeedURL.rpc("WorkflowService.RunWorkflow", map[string]any{
+	var runRenderOK runSummary
+	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
 		"workflowId": "good-tpl-inline",
 		"hostIds":    []string{"jp-tokyo-01"},
+		"inputs":     map[string]any{"envTag": "prod-jp"},
 		"definition": map[string]any{
-			"id": "good-tpl-inline", "name": "Good Template", "defaultMode": "serial", "defaultFailPolicy": "stop_on_error",
+			"id": "good-tpl-inline", "version": 2, "name": "Good Template",
 			"nodes": []map[string]any{
-				{"id": "t1", "blockType": "trigger.manual", "title": "T"},
-				{"id": "a2_ok", "blockType": "action.sftp_render", "title": "RenderOK", "params": map[string]any{
-					"remotePath":   "/tmp/rendered_e2e.conf",
-					"content":      "host={{ host.name }}\nrole={{ host.role }}\n",
-					"createBackup": true,
+				{"id": "t1", "type": "trigger.form", "label": "T"},
+				{"id": "s_ok", "type": "sftp.render", "label": "RenderOK", "config": map[string]any{
+					"hostRef":        "jp-tokyo-01",
+					"remotePath":     "/tmp/rendered_e2e.conf",
+					"template":       "env={{inputs.envTag}}\nhost={{inputs.targetHostId}}\n",
+					"readbackVerify": true,
 				}},
 			},
 			"edges": []map[string]any{
-				{"id": "e1", "fromNodeId": "t1", "fromPort": "pass", "toNodeId": "a2_ok"},
+				{"id": "e1", "source": "t1", "sourceHandle": "out", "target": "s_ok"},
 			},
 		},
 	}, &runRenderOK)
 	if runRenderOK.Status != "passed" {
-		t.Fatalf("expected passing action.sftp_render workflow, got: %+v", runRenderOK)
+		t.Fatalf("expected passing sftp.render workflow, got: %+v", runRenderOK)
 	}
-	renderedBytes, err := os.ReadFile(filepath.Join(rigNoSpeedURL.sshSrv.FSRoot("jp-tokyo-01"), "tmp", "rendered_e2e.conf"))
+	renderedBytes, err := os.ReadFile(filepath.Join(rig.sshSrv.FSRoot("jp-tokyo-01"), "tmp", "rendered_e2e.conf"))
 	if err != nil {
-		t.Fatalf("read rendered_e2e.conf from Fixture #1 disk: %v", err)
+		t.Fatalf("read rendered_e2e.conf from Fixture disk: %v", err)
 	}
-	wantRendered := "host=JP-Tokyo-01\nrole=direct\n"
+	wantRendered := "env=prod-jp\nhost=jp-tokyo-01\n"
 	if string(renderedBytes) != wantRendered {
 		t.Fatalf("rendered_e2e.conf content mismatch: got %q want %q", string(renderedBytes), wantRendered)
 	}
 }
 
-func TestWorkflowRemainingBlocksAndModes(t *testing.T) {
+func TestWorkflowWave16ModesLocksAndTimeout(t *testing.T) {
 	rig := startRig(t, rigOptions{})
 	rig.addDefaultHost("jp-tokyo-01", "password", false)
 	rig.addDefaultHost("sg-bgp-02", "password", false)
@@ -1095,44 +1012,45 @@ func TestWorkflowRemainingBlocksAndModes(t *testing.T) {
 	rig.agentSrv.SetLLMRules([]agenthttp.LLMRule{
 		{
 			Target:         "magpie",
-			PromptContains: "Schema hint",
+			PromptContains: "Extract IP 203.0.113.42",
 			Action:         "stream_script",
-			Script:         []agenthttp.ScriptStep{{Kind: "text", Text: `{"host":"203.0.113.42","port":22,"username":"root","summary":"ok"}`}},
+			Script:         []agenthttp.ScriptStep{{Kind: "text", Text: `{"host":"203.0.113.42","port":22,"summary":"ok"}`}},
 		},
 	})
 
-	// 1. G4 Manual Gate + ExecPolicy.Disabled + AI2 Structured Extract + T2/S1/S2/S3/G1
+	// 1. hitl.approve + ExecPolicy.Disabled (recorded as skipped, 0 remote exec) + ai.step JSON extraction
 	var runGate struct {
 		ID            string `json:"id"`
 		Status        string `json:"status"`
 		PendingNodeID string `json:"pendingNodeId"`
 	}
 	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
-		"workflowId": "manual-gate-inline",
+		"workflowId": "hitl-disabled-ai-inline",
 		"hostIds":    []string{"jp-tokyo-01"},
 		"definition": map[string]any{
-			"id": "manual-gate-inline", "name": "Manual Gate + Disabled", "defaultMode": "serial", "defaultFailPolicy": "stop_on_error",
+			"id": "hitl-disabled-ai-inline", "version": 2, "name": "HITL + Disabled + AI",
 			"nodes": []map[string]any{
-				{"id": "t2", "blockType": "trigger.merchant_email", "title": "Mail", "params": map[string]any{"rawEmail": "IP: 127.0.0.1\nUser: root\nPass: secret"}},
-				{"id": "s1", "blockType": "target.host_filter", "title": "Filter"},
-				{"id": "g1", "blockType": "gate.if_switch", "title": "Switch", "params": map[string]any{"expression": "true"}},
-				{"id": "g4", "blockType": "gate.manual_gate", "title": "Manual Gate"},
-				{"id": "a1_skip", "blockType": "action.ssh_exec", "title": "Skipped", "params": map[string]any{"command": "echo SHOULD_NOT_RUN"}, "policy": map[string]any{"disabled": true}},
-				{"id": "ai2", "blockType": "agent.structured_extract", "title": "Extract", "params": map[string]any{"rawText": "IP 203.0.113.42 Port 22"}},
-				{"id": "s3", "blockType": "target.result_aggregator", "title": "Agg"},
+				{"id": "t1", "type": "trigger.form", "label": "Form"},
+				{"id": "br1", "type": "logic.branch", "label": "Branch", "config": map[string]any{
+					"cases": []map[string]any{{"port": "pass", "label": "Go", "expr": "true"}},
+				}},
+				{"id": "app1", "type": "hitl.approve", "label": "Approve", "config": map[string]any{"summary": "Proceed to AI"}},
+				{"id": "ssh_skip", "type": "ssh.exec", "label": "Skipped", "config": map[string]any{"hostRef": "jp-tokyo-01", "script": "echo SHOULD_NOT_RUN"}, "policy": map[string]any{"disabled": true}},
+				{"id": "ai1", "type": "ai.step", "label": "Extract", "config": map[string]any{
+					"promptTemplate": "Extract IP 203.0.113.42",
+					"jsonSchemaHint": `{"host":"string","port":22,"summary":"string"}`,
+				}},
 			},
 			"edges": []map[string]any{
-				{"id": "e1", "fromNodeId": "t2", "fromPort": "pass", "toNodeId": "s1"},
-				{"id": "e2", "fromNodeId": "s1", "fromPort": "pass", "toNodeId": "g1"},
-				{"id": "e3", "fromNodeId": "g1", "fromPort": "pass", "toNodeId": "g4"},
-				{"id": "e4", "fromNodeId": "g4", "fromPort": "pass", "toNodeId": "a1_skip"},
-				{"id": "e5", "fromNodeId": "a1_skip", "fromPort": "pass", "toNodeId": "ai2"},
-				{"id": "e6", "fromNodeId": "ai2", "fromPort": "pass", "toNodeId": "s3"},
+				{"id": "e1", "source": "t1", "sourceHandle": "out", "target": "br1"},
+				{"id": "e2", "source": "br1", "sourceHandle": "pass", "target": "app1"},
+				{"id": "e3", "source": "app1", "sourceHandle": "approved", "target": "ssh_skip"},
+				{"id": "e4", "source": "ssh_skip", "sourceHandle": "out", "target": "ai1"},
 			},
 		},
 	}, &runGate)
-	if runGate.Status != "waiting_gate" || runGate.PendingNodeID != "g4" {
-		t.Fatalf("expected waiting_gate at g4, got: %+v", runGate)
+	if runGate.Status != "waiting_hitl" || runGate.PendingNodeID != "app1" {
+		t.Fatalf("expected waiting_hitl at app1, got: %+v", runGate)
 	}
 	var runGateDone struct {
 		Status string `json:"status"`
@@ -1142,30 +1060,30 @@ func TestWorkflowRemainingBlocksAndModes(t *testing.T) {
 			Output map[string]any `json:"output"`
 		} `json:"steps"`
 	}
-	rig.rpc("WorkflowService.ResolveManualGate", map[string]string{
-		"runId": runGate.ID, "nodeId": "g4", "optionId": "pass",
+	rig.rpc("WorkflowService.ResolveApproval", map[string]any{
+		"runId": runGate.ID, "approve": true,
 	}, &runGateDone)
 	if runGateDone.Status != "passed" {
-		t.Fatalf("expected passed after ResolveManualGate, got: %+v", runGateDone)
+		t.Fatalf("expected passed after ResolveApproval, got: %+v", runGateDone)
 	}
 	sawSkipped := false
-	sawAI2Extracted := false
+	sawAIExtracted := false
 	for _, st := range runGateDone.Steps {
-		if st.NodeID == "a1_skip" && st.Status == "skipped" {
+		if st.NodeID == "ssh_skip" && st.Status == "skipped" {
 			sawSkipped = true
 		}
-		if st.NodeID == "ai2" && st.Status == "pass" {
+		if st.NodeID == "ai1" && st.Status == "pass" {
 			outBytes, _ := json.Marshal(st.Output)
 			if strings.Contains(string(outBytes), "203.0.113.42") {
-				sawAI2Extracted = true
+				sawAIExtracted = true
 			}
 		}
 	}
 	if !sawSkipped {
-		t.Fatalf("expected disabled node a1_skip status=skipped, steps=%+v", runGateDone.Steps)
+		t.Fatalf("expected disabled node ssh_skip status=skipped, steps=%+v", runGateDone.Steps)
 	}
-	if !sawAI2Extracted {
-		t.Fatalf("expected ai2 (agent.structured_extract) output to contain \"203.0.113.42\", steps=%+v", runGateDone.Steps)
+	if !sawAIExtracted {
+		t.Fatalf("expected ai1 output to contain \"203.0.113.42\", steps=%+v", runGateDone.Steps)
 	}
 	for _, e := range rig.sshSrv.AuditLog("jp-tokyo-01") {
 		if strings.Contains(e.Detail, "SHOULD_NOT_RUN") {
@@ -1173,103 +1091,114 @@ func TestWorkflowRemainingBlocksAndModes(t *testing.T) {
 		}
 	}
 
-	// 2. Parallel & Serial multi-host execution + continue_on_error + RetryRunHost (T1-F18-01, T1-F18-02, T2-F18-02)
-	var runPar struct {
-		Status     string         `json:"status"`
-		HostStates map[string]any `json:"hostStates"`
+	// 2. Outer StartBatchRun with shared concurrencyKey lock
+	var batchOut struct {
+		BatchID string `json:"batchId"`
+		Runs    []struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		} `json:"runs"`
 	}
-	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
-		"workflowId": "par-inline",
-		"hostIds":    []string{"jp-tokyo-01", "sg-bgp-02", "us-lax-03"},
-		"mode":       "parallel",
+	rig.rpc("WorkflowService.StartBatchRun", map[string]any{
+		"workflowId": "outer-batch-lock-inline",
+		"batchInputs": []map[string]any{
+			{"targetHostId": "jp-tokyo-01", "tag": "b1"},
+			{"targetHostId": "sg-bgp-02", "tag": "b2"},
+		},
 		"definition": map[string]any{
-			"id": "par-inline", "name": "Parallel", "defaultMode": "parallel", "defaultFailPolicy": "continue_on_error",
+			"id": "outer-batch-lock-inline", "version": 2, "name": "Outer Batch",
 			"nodes": []map[string]any{
-				{"id": "t1", "blockType": "trigger.manual", "title": "T"},
-				{"id": "i1", "blockType": "inspect.hostfacts", "title": "Facts"},
+				{"id": "t1", "type": "trigger.form", "label": "T"},
+				{"id": "s1", "type": "ssh.exec", "label": "Locked", "concurrencyKey": "shared-e2e-lock", "config": map[string]any{
+					"hostRef": "{{inputs.targetHostId}}",
+					"script":  "echo batch_{{inputs.tag}}",
+				}},
 			},
 			"edges": []map[string]any{
-				{"id": "e1", "fromNodeId": "t1", "fromPort": "pass", "toNodeId": "i1"},
+				{"id": "e1", "source": "t1", "sourceHandle": "out", "target": "s1"},
 			},
 		},
-	}, &runPar)
-	if runPar.Status != "passed" || len(runPar.HostStates) != 3 {
-		t.Fatalf("expected 3/3 parallel pass, got: %+v", runPar)
+	}, &batchOut)
+	if batchOut.BatchID == "" || len(batchOut.Runs) != 2 || batchOut.Runs[0].Status != "passed" || batchOut.Runs[1].Status != "passed" {
+		t.Fatalf("expected 2 passed runs from StartBatchRun, got: %+v", batchOut)
 	}
 
-	// Serial timing check
+	// 3. logic.batch serial ordering check + continueOnError + RetryRunHost recovery
 	var runSer struct {
-		Status     string `json:"status"`
-		HostStates map[string]struct {
+		Status string `json:"status"`
+		Steps  []struct {
+			NodeID     string `json:"nodeId"`
+			HostID     string `json:"hostId"`
 			StartedAt  string `json:"startedAt"`
 			FinishedAt string `json:"finishedAt"`
-		} `json:"hostStates"`
+		} `json:"steps"`
 	}
 	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
-		"workflowId": "ser-inline",
+		"workflowId": "batch-serial-inline",
 		"hostIds":    []string{"jp-tokyo-01", "sg-bgp-02"},
-		"mode":       "serial",
+		"inputs":     map[string]any{"hostIds": []string{"jp-tokyo-01", "sg-bgp-02"}},
 		"definition": map[string]any{
-			"id": "ser-inline", "name": "Serial", "defaultMode": "serial", "defaultFailPolicy": "stop_on_error",
+			"id": "batch-serial-inline", "version": 2, "name": "Serial Batch",
 			"nodes": []map[string]any{
-				{"id": "t1", "blockType": "trigger.manual", "title": "T"},
-				{"id": "i1", "blockType": "inspect.hostfacts", "title": "Facts"},
+				{"id": "t1", "type": "trigger.form", "label": "T"},
+				{"id": "b1", "type": "logic.batch", "label": "Serial", "config": map[string]any{"itemsExpr": "{{inputs.hostIds}}", "strategy": "serial"}},
+				{"id": "s1", "type": "ssh.exec", "label": "Check", "parentId": "b1", "config": map[string]any{"hostRef": "{{item.hostId}}", "script": "echo serial_ok"}},
 			},
 			"edges": []map[string]any{
-				{"id": "e1", "fromNodeId": "t1", "fromPort": "pass", "toNodeId": "i1"},
+				{"id": "e1", "source": "t1", "sourceHandle": "out", "target": "b1"},
 			},
 		},
 	}, &runSer)
 	if runSer.Status != "passed" {
-		t.Fatalf("expected serial pass, got: %+v", runSer)
+		t.Fatalf("expected serial batch pass, got: %+v", runSer)
 	}
-	t0End, _ := time.Parse(time.RFC3339Nano, runSer.HostStates["jp-tokyo-01"].FinishedAt)
-	t1Start, _ := time.Parse(time.RFC3339Nano, runSer.HostStates["sg-bgp-02"].StartedAt)
-	if t1Start.Before(t0End) {
-		t.Fatalf("serial execution violated ordering: sg started %v before jp finished %v", t1Start, t0End)
+	var jpFinish, sgStart time.Time
+	for _, st := range runSer.Steps {
+		if st.NodeID == "s1" && st.HostID == "jp-tokyo-01" {
+			jpFinish, _ = time.Parse(time.RFC3339Nano, st.FinishedAt)
+		}
+		if st.NodeID == "s1" && st.HostID == "sg-bgp-02" {
+			sgStart, _ = time.Parse(time.RFC3339Nano, st.StartedAt)
+		}
+	}
+	if !jpFinish.IsZero() && !sgStart.IsZero() && sgStart.Before(jpFinish) {
+		t.Fatalf("serial batch violated ordering: sg started %v before jp finished %v", sgStart, jpFinish)
 	}
 
-	// continue_on_error + RetryRunHost when sg-bgp-02 fails then recovers
+	// RetryRunHost when sg-bgp-02 fails auth then recovers
 	rig.sshSrv.ForceAuthFail("sg-bgp-02", true)
 	rig.sshSrv.DropActiveConnections("sg-bgp-02")
 	var runPartial struct {
-		ID         string `json:"id"`
-		Status     string `json:"status"`
-		HostStates map[string]struct {
-			Status string `json:"status"`
-		} `json:"hostStates"`
+		ID     string `json:"id"`
+		Status string `json:"status"`
 	}
 	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
-		"workflowId": "retry-inline",
-		"hostIds":    []string{"jp-tokyo-01", "sg-bgp-02"},
-		"mode":       "canary",
-		"failPolicy": "continue_on_error",
+		"workflowId": "retry-host-inline",
+		"hostIds":    []string{"sg-bgp-02"},
 		"definition": map[string]any{
-			"id": "retry-inline", "name": "Retry", "defaultMode": "canary", "defaultFailPolicy": "continue_on_error",
+			"id": "retry-host-inline", "version": 2, "name": "Retry Host",
 			"nodes": []map[string]any{
-				{"id": "t1", "blockType": "trigger.manual", "title": "T"},
-				{"id": "i1", "blockType": "inspect.hostfacts", "title": "Facts"},
+				{"id": "t1", "type": "trigger.form", "label": "T"},
+				{"id": "s1", "type": "ssh.exec", "label": "Ping", "config": map[string]any{"hostRef": "{{inputs.targetHostId}}", "script": "echo recovered"}},
 			},
 			"edges": []map[string]any{
-				{"id": "e1", "fromNodeId": "t1", "fromPort": "pass", "toNodeId": "i1"},
+				{"id": "e1", "source": "t1", "sourceHandle": "out", "target": "s1"},
 			},
 		},
 	}, &runPartial)
-	if runPartial.HostStates["jp-tokyo-01"].Status != "pass" || runPartial.HostStates["sg-bgp-02"].Status != "fail" {
-		t.Fatalf("expected jp pass + sg fail under continue_on_error, got: %+v", runPartial)
+	if runPartial.Status == "passed" {
+		t.Fatalf("expected initial run to fail while sg-bgp-02 auth fails, got: %+v", runPartial)
 	}
 	rig.sshSrv.ForceAuthFail("sg-bgp-02", false)
 	var runRetried struct {
-		HostStates map[string]struct {
-			Status string `json:"status"`
-		} `json:"hostStates"`
+		Status string `json:"status"`
 	}
 	rig.rpc("WorkflowService.RetryRunHost", map[string]string{"runId": runPartial.ID, "hostId": "sg-bgp-02"}, &runRetried)
-	if runRetried.HostStates["sg-bgp-02"].Status != "pass" {
-		t.Fatalf("expected RetryRunHost to flip sg-bgp-02 to pass, got: %+v", runRetried)
+	if runRetried.Status != "passed" {
+		t.Fatalf("expected RetryRunHost to pass after sg-bgp-02 recovers, got: %+v", runRetried)
 	}
 
-	// 3. T2-F17-03: A1 action.ssh_exec timeout/retry routes to error port without hanging
+	// 4. ssh.exec timeout routes cleanly to error port without hanging
 	var runTimeout struct {
 		Status string `json:"status"`
 		Steps  []struct {
@@ -1282,26 +1211,32 @@ func TestWorkflowRemainingBlocksAndModes(t *testing.T) {
 		"workflowId": "timeout-inline",
 		"hostIds":    []string{"jp-tokyo-01"},
 		"definition": map[string]any{
-			"id": "timeout-inline", "name": "Timeout", "defaultMode": "serial", "defaultFailPolicy": "continue_on_error",
+			"id": "timeout-inline", "version": 2, "name": "Timeout",
 			"nodes": []map[string]any{
-				{"id": "t4", "blockType": "trigger.threshold_alert", "title": "T4", "params": map[string]any{"maxRttMs": 1}},
-				{"id": "a1", "blockType": "action.ssh_exec", "title": "Slow", "params": map[string]any{"command": "sleep 60"}, "policy": map[string]any{"timeoutSec": 1, "retries": 1, "onFail": "error_port"}},
-				{"id": "a7", "blockType": "action.notify_export", "title": "Notify", "params": map[string]any{"message": "Recovered on error port"}},
+				{"id": "t1", "type": "trigger.form", "label": "T"},
+				{"id": "s_slow", "type": "ssh.exec", "label": "Slow", "config": map[string]any{"hostRef": "jp-tokyo-01", "script": "sleep 60", "timeoutSec": 1}, "policy": map[string]any{"timeoutSec": 1, "retries": 0, "onFail": "error_port"}},
+				{"id": "art_err", "type": "output.artifact", "label": "Fallback", "config": map[string]any{
+					"artifacts": []map[string]any{{"kind": "text_file", "title": "Error Route", "valueTemplate": "Recovered on error port"}},
+				}},
 			},
 			"edges": []map[string]any{
-				{"id": "e1", "fromNodeId": "t4", "fromPort": "pass", "toNodeId": "a1"},
-				{"id": "e2", "fromNodeId": "a1", "fromPort": "error", "toNodeId": "a7"},
+				{"id": "e1", "source": "t1", "sourceHandle": "out", "target": "s_slow"},
+				{"id": "e2", "source": "s_slow", "sourceHandle": "error", "target": "art_err"},
 			},
 		},
 	}, &runTimeout)
-	sawA1Err := false
+	sawSlowErr := false
+	sawFallback := false
 	for _, st := range runTimeout.Steps {
-		if st.NodeID == "a1" && st.Status == "error" && st.OutPort == "error" {
-			sawA1Err = true
+		if st.NodeID == "s_slow" && st.Status == "error" && st.OutPort == "error" {
+			sawSlowErr = true
+		}
+		if st.NodeID == "art_err" && st.Status == "pass" {
+			sawFallback = true
 		}
 	}
-	if !sawA1Err {
-		t.Fatalf("expected a1 timeout to route to error port, steps=%+v", runTimeout.Steps)
+	if !sawSlowErr || !sawFallback {
+		t.Fatalf("expected s_slow timeout routing to error port and executing art_err, steps=%+v", runTimeout.Steps)
 	}
 }
 

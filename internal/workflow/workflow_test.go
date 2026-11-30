@@ -1,15 +1,18 @@
 package workflow_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,10 +25,13 @@ import (
 	"routehelm/internal/testfixtures/sshserver"
 	"routehelm/internal/vault"
 	"routehelm/internal/workflow"
+	"routehelm/internal/workflow/blocks"
 )
 
 type wfHarness struct {
 	homeDir string
+	dbPath  string
+	key     []byte
 	st      *store.Store
 	v       *vault.Vault
 	cfg     *config.Manager
@@ -39,6 +45,11 @@ type wfHarness struct {
 
 func newWFHarness(t *testing.T) *wfHarness {
 	t.Helper()
+	blocks.SetAllowLoopbackHTTPForTest(true)
+	t.Cleanup(func() { blocks.SetAllowLoopbackHTTPForTest(false) })
+	config.SetAllowLoopbackConnectorsForTest(true)
+	t.Cleanup(func() { config.SetAllowLoopbackConnectorsForTest(false) })
+
 	home := t.TempDir()
 	t.Setenv("ROUTEHELM_HOME", home)
 	paths, err := config.ResolveHomePaths()
@@ -76,11 +87,6 @@ func newWFHarness(t *testing.T) *wfHarness {
 		t.Fatalf("sshserver.NewServer: %v", err)
 	}
 	t.Cleanup(func() { _ = sshSrv.Close() })
-
-	probeTS := httptest.NewServer(sshSrv.ProbeHTTPHandler())
-	t.Cleanup(probeTS.Close)
-	t.Setenv("ROUTEHELM_SCAMALYTICS_URL", probeTS.URL+"/ip/{ip}")
-	t.Setenv("ROUTEHELM_SPEEDTEST_URL", probeTS.URL+"/speedtest/stream?mb=8")
 
 	httpSrv, err := agenthttp.NewServer()
 	if err != nil {
@@ -146,17 +152,17 @@ func newWFHarness(t *testing.T) *wfHarness {
 	}
 
 	agtMgr := agent.NewManager(home, st, v, cfg, eng, sshPortAdapter{sshMgr: sshMgr}, nil, nil, nil)
+	agtMgr.ConnectorRuntime().SetAllowLoopbackForTest(true)
 	t.Cleanup(func() { _ = agtMgr.Close() })
 
 	wfMgr := workflow.NewManager(st, v, cfg, eng, sshMgr, agtMgr, http.DefaultClient, nil, nil)
 	t.Cleanup(func() { _ = wfMgr.Close() })
 	agtMgr.SetWorkflowPort(wfMgr)
-	agtMgr.SetWorkflowHITLCallback(func(ctx context.Context, approvalID, wfRunID, wfNodeID string, approved bool, editedCommand, reason string) {
-		_, _ = wfMgr.ResumeFromHITLByApproval(ctx, wfRunID, wfNodeID, approvalID, approved, editedCommand, reason)
-	})
 
 	return &wfHarness{
 		homeDir: home,
+		dbPath:  paths.DBPath,
+		key:     key,
 		st:      st,
 		v:       v,
 		cfg:     cfg,
@@ -192,1093 +198,771 @@ func (a sshPortAdapter) SaveTextFile(ctx context.Context, hostID, remotePath, co
 }
 func (a sshPortAdapter) RunProbe(ctx context.Context, hostID string) (any, error) { return nil, nil }
 
-func cloneWithMaxRTT(t *testing.T, ctx context.Context, mgr *workflow.Manager, tplID, name string, hostIDs []string, maxRTT int) workflow.Definition {
-	t.Helper()
-	cloned, err := mgr.CloneTemplate(ctx, tplID, name, hostIDs)
-	if err != nil {
-		t.Fatalf("CloneTemplate %s: %v", tplID, err)
-	}
-	updatedGate := false
-	for i := range cloned.Nodes {
-		if cloned.Nodes[i].ID == "gate_risk_04" {
-			if cloned.Nodes[i].Params == nil {
-				cloned.Nodes[i].Params = map[string]any{}
-			}
-			cloned.Nodes[i].Params["maxRttMs"] = maxRTT
-			updatedGate = true
-			break
-		}
-	}
-	if !updatedGate {
-		t.Fatalf("expected gate_risk_04 node in cloned %s", tplID)
-	}
-	saved, err := mgr.SaveWorkflow(ctx, cloned)
-	if err != nil {
-		t.Fatalf("SaveWorkflow %s: %v", cloned.ID, err)
-	}
-	return saved
-}
-
-func TestDAGValidationAndExpressionEngine(t *testing.T) {
-	h := newWFHarness(t)
-
-	// 1. Cycle detection (T2-F16-01)
-	cycleDef := workflow.Definition{
-		ID:   "cyc",
-		Name: "Cycle",
-		Nodes: []workflow.Node{
-			{ID: "t1", BlockType: "trigger.manual"},
-			{ID: "a", BlockType: "inspect.hostfacts"},
-			{ID: "b", BlockType: "gate.if_switch", Params: map[string]any{"expression": "true"}},
-		},
-		Edges: []workflow.Edge{
-			{ID: "e1", FromNodeID: "t1", FromPort: "pass", ToNodeID: "a"},
-			{ID: "e2", FromNodeID: "a", FromPort: "pass", ToNodeID: "b"},
-			{ID: "e3", FromNodeID: "b", FromPort: "pass", ToNodeID: "a"},
-		},
-	}
-	rep := h.mgr.ValidateWorkflow(cycleDef)
-	if rep.Valid {
-		t.Fatalf("expected cycle DAG invalid")
-	}
-
-	// 2. Orphan node & malformed/unknown expression (T2-F16-02, T2-F16-03)
-	badExprDef := workflow.Definition{
-		ID:   "bad_expr",
-		Name: "BadExpr",
-		Nodes: []workflow.Node{
-			{ID: "t1", BlockType: "trigger.manual"},
-			{ID: "g1", BlockType: "gate.if_switch", Params: map[string]any{"expression": "{{ nonexistent.x == 1 }}"}},
-			{ID: "orphan", BlockType: "inspect.hostfacts"},
-		},
-		Edges: []workflow.Edge{
-			{ID: "e1", FromNodeID: "t1", FromPort: "pass", ToNodeID: "g1"},
-		},
-	}
-	rep2 := h.mgr.ValidateWorkflow(badExprDef)
-	if rep2.Valid || len(rep2.Issues) < 2 {
-		t.Fatalf("expected invalid expr + orphan issues, got %+v", rep2)
-	}
-
-	// 3. Expression evaluation with English IDs & Chinese aliases
-	vars := map[string]any{
-		"inspect_02": map[string]any{"fraud_score": 18, "loss_pct": 0.0},
-		"画像":         map[string]any{"os": "Debian 12", "virt": "kvm"},
-	}
-	ok1, err := workflow.EvalBool("{{ inspect_02.fraud_score <= 45 && inspect_02.loss_pct <= 2 }}", vars)
-	if err != nil || !ok1 {
-		t.Fatalf("expected English expression true, got %v %v", ok1, err)
-	}
-	interp, err := workflow.InterpolateString("OS={{ 画像.os }}", vars)
-	if err != nil || interp != "OS=Debian 12" {
-		t.Fatalf("expected Chinese alias interpolation, got %q (%v)", interp, err)
-	}
-}
-
-func TestOfficialTemplatesImmutabilityCloneAndCron(t *testing.T) {
+// TestWave16_OfficialTemplatesValidImmutableAndLegacyV1Normalize verifies the 3 official
+// editable templates, banned-jargon compliance, official immutability, cloning, and v1 auto-upgrade.
+func TestWave16_OfficialTemplatesValidImmutableAndLegacyV1Normalize(t *testing.T) {
 	h := newWFHarness(t)
 	ctx := context.Background()
 
 	tpls := h.mgr.ListTemplates()
-	if len(tpls) != 5 {
-		t.Fatalf("expected 5 official templates, got %d", len(tpls))
+	if len(tpls) != 3 {
+		t.Fatalf("expected 3 official Wave 16 templates, got %d", len(tpls))
+	}
+	wantIDs := []string{"tpl-01-deploy-speedtest", "tpl-02-batch-audit-rank", "tpl-03-cron-patrol-heal"}
+	bannedZH := []string{"VPS", "HITL", "积木", "金丝雀", "硬熔断", "Schema"}
+
+	for i, tpl := range tpls {
+		if tpl.ID != wantIDs[i] {
+			t.Fatalf("template[%d]: want %q, got %q", i, wantIDs[i], tpl.ID)
+		}
+		rep := workflow.ValidateDAG(tpl.Definition, h.mgr.Registry())
+		if !rep.Valid {
+			t.Fatalf("official template %s invalid DAG: %+v", tpl.ID, rep.Issues)
+		}
+		for _, ban := range bannedZH {
+			if strings.Contains(tpl.NameZH, ban) || strings.Contains(tpl.DescZH, ban) || strings.Contains(tpl.BadgeZH, ban) {
+				t.Fatalf("official template %s contains banned jargon %q in ZH copy", tpl.ID, ban)
+			}
+			for _, n := range tpl.Definition.Nodes {
+				if strings.Contains(n.Label, ban) {
+					t.Fatalf("official template %s node %s contains banned jargon %q in Label %q", tpl.ID, n.ID, ban, n.Label)
+				}
+			}
+		}
 	}
 
-	// Immutability check (T2-F15-04)
+	// Official template is immutable
 	if _, err := h.mgr.SaveWorkflow(ctx, tpls[0].Definition); !errors.Is(err, workflow.ErrOfficialImmutable) {
-		t.Fatalf("expected ErrOfficialImmutable on overwrite, got %v", err)
+		t.Fatalf("expected ErrOfficialImmutable saving official template, got %v", err)
 	}
 	if err := h.mgr.DeleteWorkflow(ctx, tpls[0].ID); !errors.Is(err, workflow.ErrOfficialImmutable) {
-		t.Fatalf("expected ErrOfficialImmutable on delete, got %v", err)
+		t.Fatalf("expected ErrOfficialImmutable deleting official template, got %v", err)
 	}
 
-	// Clone with duplicate name auto-suffixing (T2-F15-02)
-	c1, err := h.mgr.CloneTemplate(ctx, "tpl-02-direct-proxy", "东京直连开荒定制流", []string{"jp-tokyo-01"})
-	if err != nil {
-		t.Fatalf("CloneTemplate 1: %v", err)
+	// CloneTemplate creates editable copy with auto-suffixed unique name
+	c1, err := h.mgr.CloneTemplate(ctx, "tpl-01-deploy-speedtest", "我的部署流", []string{"jp-tokyo-01"})
+	if err != nil || c1.IsOfficial || c1.ID == "tpl-01-deploy-speedtest" {
+		t.Fatalf("CloneTemplate c1 failed: %+v (%v)", c1, err)
 	}
-	c2, err := h.mgr.CloneTemplate(ctx, "tpl-02-direct-proxy", "东京直连开荒定制流", []string{"jp-tokyo-01"})
-	if err != nil {
-		t.Fatalf("CloneTemplate 2: %v", err)
-	}
-	if c1.Name == c2.Name {
-		t.Fatalf("expected duplicate workflow name to auto-suffix, both got %q", c1.Name)
+	c2, err := h.mgr.CloneTemplate(ctx, "tpl-01-deploy-speedtest", "我的部署流", []string{"jp-tokyo-01"})
+	if err != nil || c2.Name == c1.Name {
+		t.Fatalf("expected deduplicated name on second clone, got c1=%q c2=%q err=%v", c1.Name, c2.Name, err)
 	}
 
-	// Invalid Cron rejected (T2-F15-01)
-	for _, bad := range []string{"99 * * * *", "* * *", "invalid-cron"} {
-		if _, err := h.mgr.SetCronEnabled(ctx, c1.ID, bad, true); !errors.Is(err, workflow.ErrInvalidCron) {
-			t.Fatalf("expected ErrInvalidCron for %q, got %v", bad, err)
-		}
-	}
-
-	// Missing host rejected before run (T2-F15-03)
-	if _, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
-		WorkflowID: c1.ID,
-		HostIDs:    []string{"deleted-host-99"},
-	}); !errors.Is(err, workflow.ErrMissingHost) {
-		t.Fatalf("expected ErrMissingHost, got %v", err)
-	}
-
-	// Template 05 Cron + 0-Token clean vs error_with_secrets (T1-F15-05)
-	c5, err := h.mgr.CloneTemplate(ctx, "tpl-05-cron-log-agent", "Hourly Patrol", []string{"jp-tokyo-01"})
-	if err != nil {
-		t.Fatalf("CloneTemplate 05: %v", err)
-	}
-	c5, err = h.mgr.SetCronEnabled(ctx, c5.ID, "*/5 * * * *", true)
-	if err != nil || !c5.CronEnabled {
-		t.Fatalf("SetCronEnabled: %v", err)
-	}
-	if len(h.mgr.ListActiveCronSessions()) != 1 {
-		t.Fatalf("expected 1 active cron session")
-	}
-
-	h.sshSrv.SetJournalErrors("jp-tokyo-01", false)
-	h.httpSrv.ClearRequests()
-	runClean, err := h.mgr.TriggerCronNow(ctx, c5.ID)
-	if err != nil || runClean.Status != "passed" || !runClean.ZeroTokens {
-		t.Fatalf("expected clean cron run with ZeroTokens=true, got %+v (%v)", runClean, err)
-	}
-	if reqs := h.httpSrv.Requests(); len(reqs) != 0 {
-		t.Fatalf("expected 0 LLM calls on clean rule_prefilter, got %d", len(reqs))
-	}
-
-	h.sshSrv.SetJournalErrors("jp-tokyo-01", true)
-	runErrLogs, err := h.mgr.TriggerCronNow(ctx, c5.ID)
-	if err != nil || runErrLogs.Status != "passed" || runErrLogs.ZeroTokens {
-		t.Fatalf("expected error-log cron run to invoke AI (ZeroTokens=false), got %+v (%v)", runErrLogs, err)
-	}
-	if reqs := h.httpSrv.Requests(); len(reqs) == 0 {
-		t.Fatalf("expected LLM call on error logs")
-	}
-	// Verify no secrets leaked to LLM inspector or step logs
-	if leaks := h.httpSrv.AssertNoLeaks(); len(leaks) != 0 {
-		t.Fatalf("inspector detected secret leak: %+v", leaks)
-	}
-
-	// Disable Cron and Delete workflow (T2-F15-05)
-	if _, err := h.mgr.SetCronEnabled(ctx, c5.ID, "", false); err != nil {
-		t.Fatalf("disable cron: %v", err)
-	}
-	if err := h.mgr.DeleteWorkflow(ctx, c5.ID); err != nil {
-		t.Fatalf("DeleteWorkflow: %v", err)
-	}
-	if len(h.mgr.ListActiveCronSessions()) != 0 {
-		t.Fatalf("expected 0 cron sessions after delete")
-	}
-}
-
-func TestTemplates01To04CircuitBreakerCanaryAndRescueHITL(t *testing.T) {
-	h := newWFHarness(t)
-	ctx := context.Background()
-
-	// 1. Template 01 on bad-vps-04 -> hard circuit-breaker stops before mutation (T1-F15-03)
-	runT01, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
-		WorkflowID: "tpl-01-new-vps-audit",
-		HostIDs:    []string{"bad-vps-04"},
-	})
-	if err != nil {
-		t.Fatalf("Run T01: %v", err)
-	}
-	if runT01.Status != "circuit_broken" {
-		t.Fatalf("expected circuit_broken on bad-vps-04, got %s", runT01.Status)
-	}
-	if h.sshSrv.MutatingCount("bad-vps-04") != 0 {
-		t.Fatalf("expected 0 mutating commands on bad-vps-04, got %d", h.sshSrv.MutatingCount("bad-vps-04"))
-	}
-	if hsBad := runT01.HostStates["bad-vps-04"]; hsBad.Status != "circuit_broken" || !hsBad.ZeroWrite {
-		t.Fatalf("expected bad-vps-04 circuit_broken with ZeroWrite=true, got %+v", hsBad)
-	}
-
-	// 2. Template 03 on us-lax-03 -> skips direct RTT (142ms) and passes! (T1-F15-03)
-	runT03, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
-		WorkflowID: "tpl-03-unlock-landing",
-		HostIDs:    []string{"us-lax-03"},
-	})
-	if err != nil || runT03.Status != "passed" {
-		t.Fatalf("expected Template 03 PASS on us-lax-03, got %+v (%v)", runT03, err)
-	}
-
-	// 3. Canary Stage 1 stop_on_error halts before Stage 2 (T2-F18-01)
-	runCanaryStop, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
-		WorkflowID: "tpl-02-direct-proxy",
-		HostIDs:    []string{"bad-vps-04", "jp-tokyo-01", "sg-bgp-02"},
-		Mode:       "canary",
-		FailPolicy: "stop_on_error",
-	})
-	if err != nil {
-		t.Fatalf("Run canary stop: %v", err)
-	}
-	if runCanaryStop.HostStates["jp-tokyo-01"].Status != "skipped" || h.sshSrv.MutatingCount("jp-tokyo-01") != 0 {
-		t.Fatalf("expected jp-tokyo-01 skipped with 0 writes on canary failure, got %+v", runCanaryStop.HostStates["jp-tokyo-01"])
-	}
-
-	// 4. Canary Stage 1 pass -> Stage 2 continue_on_error + single-host retry (T2-F18-02)
-	runCanaryCont, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
-		WorkflowID: "tpl-04-linux-harden",
-		HostIDs:    []string{"jp-tokyo-01", "bad-vps-04", "lxc-nat-05"},
-		Mode:       "canary",
-		FailPolicy: "continue_on_error",
-	})
-	if err != nil {
-		t.Fatalf("Run T04 canary: %v", err)
-	}
-	if runCanaryCont.HostStates["jp-tokyo-01"].Status != "pass" || runCanaryCont.HostStates["lxc-nat-05"].Status != "pass" {
-		t.Fatalf("expected jp-tokyo-01 and lxc-nat-05 pass, got %+v", runCanaryCont.HostStates)
-	}
-	// Force auth fail on bad-vps-04 (and drop pooled conn), run again, then clear and RetryRunHost ONLY on bad-vps-04
-	h.sshSrv.ForceAuthFail("bad-vps-04", true)
-	h.sshSrv.DropActiveConnections("bad-vps-04")
-	runRetryBase, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
-		WorkflowID: "tpl-04-linux-harden",
-		HostIDs:    []string{"jp-tokyo-01", "bad-vps-04", "sg-bgp-02"},
-		Mode:       "canary",
-		FailPolicy: "continue_on_error",
-	})
-	if err != nil || runRetryBase.HostStates["bad-vps-04"].Status != "fail" || runRetryBase.HostStates["sg-bgp-02"].Status != "pass" {
-		t.Fatalf("expected bad-vps-04 fail and sg-bgp-02 pass, got %+v", runRetryBase.HostStates)
-	}
-	sgAuditBefore := len(h.sshSrv.AuditLog("sg-bgp-02"))
-	h.sshSrv.ForceAuthFail("bad-vps-04", false)
-	retried, err := h.mgr.RetryRunHost(ctx, runRetryBase.ID, "bad-vps-04")
-	if err != nil || retried.HostStates["bad-vps-04"].Status != "pass" {
-		t.Fatalf("expected RetryRunHost pass on bad-vps-04, got %+v (%v)", retried.HostStates["bad-vps-04"], err)
-	}
-	if len(h.sshSrv.AuditLog("sg-bgp-02")) != sgAuditBefore {
-		t.Fatalf("RetryRunHost must not re-run sg-bgp-02")
-	}
-
-	// 5. E2E failure auto-rollback .prev -> ROLLED_BACK (T2-F18-03)
-	// Clone tpl-02-direct-proxy with relaxed maxRttMs=1500 so localhost -race jitter on jp-tokyo-01
-	// cannot spuriously trip gate_risk_04 before deploy_06/verify_08.
-	clonedT2Rescue := cloneWithMaxRTT(t, ctx, h.mgr, "tpl-02-direct-proxy", "Rescue Rollback Flow", []string{"jp-tokyo-01"}, 1500)
-	origCfg := `{"log":{"level":"info"},"good_v1":true}`
-	_, _ = h.sshMgr.SaveTextFile(ctx, "jp-tokyo-01", "/etc/sing-box/config.json", origCfg, false)
-	h.sshSrv.SetServiceActionFault("jp-tokyo-01", false, true)
-	runRollback, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
-		WorkflowID: clonedT2Rescue.ID,
-		HostIDs:    []string{"jp-tokyo-01"},
-	})
-	if err != nil || runRollback.HostStates["jp-tokyo-01"].Status != "rolled_back" {
-		t.Fatalf("expected rolled_back status on failE2EVerify, got %+v (%v)", runRollback.HostStates["jp-tokyo-01"], err)
-	}
-	diskAfter, _ := os.ReadFile(filepath.Join(h.sshSrv.FSRoot("jp-tokyo-01"), "etc", "sing-box", "config.json"))
-	if strings.TrimSpace(string(diskAfter)) != origCfg {
-		t.Fatalf("expected /etc/sing-box/config.json restored to GOOD_V1, got %s", string(diskAfter))
-	}
-
-	// 6. Error-port -> AI3 HITL breakpoint pause & ApproveHITL resume (T1-F18-05) & RejectHITL abort (T2-F18-04)
-	h.sshSrv.SetServiceActionFault("jp-tokyo-01", true, false)
-	runPaused, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
-		WorkflowID: clonedT2Rescue.ID,
-		HostIDs:    []string{"jp-tokyo-01"},
-	})
-	if err != nil || runPaused.Status != "waiting_hitl" || runPaused.PendingHITLID == "" {
-		t.Fatalf("expected waiting_hitl breakpoint on sing-box restart fault, got %+v (%v)", runPaused, err)
-	}
-	// Fix fault and ApproveHITL -> resumes and passes A6 E2E verify!
-	h.sshSrv.SetServiceActionFault("jp-tokyo-01", false, false)
-	if _, err := h.agtMgr.ApproveHITL(ctx, runPaused.PendingHITLID, "systemctl restart sing-box", "", ""); err != nil {
-		t.Fatalf("ApproveHITL rescue: %v", err)
-	}
-	runResumed, err := h.mgr.GetRunDetail(ctx, runPaused.ID)
-	if err != nil || runResumed.Status != "passed" {
-		t.Fatalf("expected resumed workflow passed, got %+v (%v)", runResumed, err)
-	}
-
-	// RejectHITL aborts cleanly (T2-F18-04)
-	h.sshSrv.SetServiceActionFault("jp-tokyo-01", true, false)
-	runPaused2, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
-		WorkflowID: clonedT2Rescue.ID,
-		HostIDs:    []string{"jp-tokyo-01"},
-	})
-	if err != nil || runPaused2.Status != "waiting_hitl" {
-		t.Fatalf("expected waiting_hitl #2, got %+v (%v)", runPaused2, err)
-	}
-	if _, err := h.agtMgr.RejectHITL(ctx, runPaused2.PendingHITLID, "abort repair"); err != nil {
-		t.Fatalf("RejectHITL rescue: %v", err)
-	}
-	runAborted, _ := h.mgr.GetRunDetail(ctx, runPaused2.ID)
-	if runAborted.Status != "aborted" {
-		t.Fatalf("expected aborted status after RejectHITL, got %+v", runAborted)
-	}
-}
-
-func TestParallelMultiHostRaceAndDualPauseResume(t *testing.T) {
-	var emitMu sync.Mutex
-	var emittedRuns []workflow.RunDetail
-	home := t.TempDir()
-	t.Setenv("ROUTEHELM_HOME", home)
-	paths, _ := config.ResolveHomePaths()
-	_ = paths.EnsureDirs()
-	st, err := store.Open(paths.DBPath)
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	key := make([]byte, 32)
-	for i := range key {
-		key[i] = byte(i + 21)
-	}
-	v, _ := vault.OpenWithKey(st.DB(), key)
-	cfg, _ := config.NewManager(paths.SettingsPath)
-	eng, _ := i18n.NewEngine(paths.LocalesDir, nil)
-	sshSrv, err := sshserver.NewServer(t.TempDir())
-	if err != nil {
-		t.Fatalf("sshserver.NewServer: %v", err)
-	}
-	t.Cleanup(func() { _ = sshSrv.Close() })
-	probeTS := httptest.NewServer(sshSrv.ProbeHTTPHandler())
-	t.Cleanup(probeTS.Close)
-	t.Setenv("ROUTEHELM_SCAMALYTICS_URL", probeTS.URL+"/ip/{ip}")
-	t.Setenv("ROUTEHELM_SPEEDTEST_URL", probeTS.URL+"/speedtest/stream?mb=4")
-
-	httpSrv, _ := agenthttp.NewServer()
-	t.Cleanup(func() { _ = httpSrv.Close() })
-	_ = httpSrv.SetMagpieRunning(true)
-	t.Setenv("ROUTEHELM_MAGPIE_URL", httpSrv.MagpieURL())
-	t.Setenv("ROUTEHELM_MODELSDEV_URL", httpSrv.ModelsDevURL())
-
-	ctx := context.Background()
-	pwMeta, _ := v.Store(ctx, vault.ScopeSSH, "Shared PW", vault.KindSSHPassword, vault.SecretPayload{
-		Secret:   sshserver.DefaultTestPassword,
-		Username: "root",
-	})
-	for _, p := range sshserver.DefaultProfiles() {
-		tagsJSON, _ := json.Marshal(p.Tags)
-		netMode := "public_ip"
-		if p.NATPortRange != "" {
-			netMode = "nat"
-		}
-		_ = st.UpsertHost(ctx, store.HostRecord{
-			ID:          p.HostID,
-			Name:        p.Name,
-			Host:        "127.0.0.1",
-			Port:        sshSrv.Port(p.HostID),
-			Username:    p.Username,
-			CredRef:     pwMeta.Ref,
-			TagsJSON:    string(tagsJSON),
-			Role:        p.Role,
-			MonthlyBwGB: p.MonthlyBwGB,
-			UsedBwGB:    p.UsedBwGB,
-			NetworkMode: netMode,
-			PortRange:   p.NATPortRange,
-		})
-	}
-	sshMgr := ssh.NewManager(st, v, cfg, nil, nil)
-	t.Cleanup(func() { _ = sshMgr.CloseAll() })
-	agtMgr := agent.NewManager(home, st, v, cfg, eng, sshPortAdapter{sshMgr: sshMgr}, nil, nil, nil)
-	t.Cleanup(func() { _ = agtMgr.Close() })
-
-	wfMgr := workflow.NewManager(st, v, cfg, eng, sshMgr, agtMgr, http.DefaultClient, func(ev string, data any) {
-		if ev == "workflow:run_updated" {
-			b, _ := json.Marshal(data)
-			if strings.Contains(string(b), `"steps":null`) {
-				t.Errorf("workflow:run_updated emitted steps:null: %s", string(b))
-			}
-			var rd workflow.RunDetail
-			_ = json.Unmarshal(b, &rd)
-			emitMu.Lock()
-			emittedRuns = append(emittedRuns, rd)
-			emitMu.Unlock()
-		}
-	}, nil)
-	t.Cleanup(func() { _ = wfMgr.Close() })
-	agtMgr.SetWorkflowPort(wfMgr)
-	agtMgr.SetWorkflowHITLCallback(func(ctx context.Context, approvalID, wfRunID, wfNodeID string, approved bool, editedCommand, reason string) {
-		_, _ = wfMgr.ResumeFromHITLByApproval(ctx, wfRunID, wfNodeID, approvalID, approved, editedCommand, reason)
-	})
-
-	// 1. Parallel 3-host run under -race + Steps non-nil verification
-	clonedT1 := cloneWithMaxRTT(t, ctx, wfMgr, "tpl-01-new-vps-audit", "Parallel Race Audit Flow", []string{"jp-tokyo-01", "sg-bgp-02", "lxc-nat-05"}, 1500)
-	runPar, err := wfMgr.RunWorkflow(ctx, workflow.RunRequest{
-		WorkflowID: clonedT1.ID,
-		HostIDs:    []string{"jp-tokyo-01", "sg-bgp-02", "lxc-nat-05"},
-		Mode:       "parallel",
-	})
-	if err != nil || runPar.Status != "passed" {
-		t.Fatalf("expected parallel 3-host pass, got %+v (%v)", runPar, err)
-	}
-	runsList, _ := wfMgr.ListRuns(ctx, clonedT1.ID, 5)
-	if len(runsList) == 0 || runsList[0].Steps == nil {
-		t.Fatalf("expected non-nil Steps in ListRuns")
-	}
-	listJSON, _ := json.Marshal(runsList)
-	if strings.Contains(string(listJSON), `"steps":null`) {
-		t.Fatalf("ListRuns serialized steps:null")
-	}
-	emitMu.Lock()
-	if len(emittedRuns) == 0 {
-		emitMu.Unlock()
-		t.Fatalf("expected emitted workflow:run_updated events")
-	}
-	emitMu.Unlock()
-
-	// Clone tpl-02-direct-proxy for parallel -race tests with relaxed maxRttMs (1500ms) so localhost CPU jitter
-	// under -race never trips gate_risk_04 on healthy hosts (jp-tokyo-01, sg-bgp-02), while bad-vps-04 still
-	// deterministically trips circuit_broken via fraud_score=88 > 45 and lossPct.
-	clonedT2, err := wfMgr.CloneTemplate(ctx, "tpl-02-direct-proxy", "Parallel Race Flow", []string{"jp-tokyo-01", "sg-bgp-02", "bad-vps-04"})
-	if err != nil {
-		t.Fatalf("CloneTemplate tpl-02-direct-proxy: %v", err)
-	}
-	updatedGate := false
-	for i := range clonedT2.Nodes {
-		if clonedT2.Nodes[i].ID == "gate_risk_04" {
-			if clonedT2.Nodes[i].Params == nil {
-				clonedT2.Nodes[i].Params = map[string]any{}
-			}
-			clonedT2.Nodes[i].Params["maxRttMs"] = 1500
-			updatedGate = true
-			break
-		}
-	}
-	if !updatedGate {
-		t.Fatalf("expected gate_risk_04 node in cloned tpl-02-direct-proxy")
-	}
-	clonedT2, err = wfMgr.SaveWorkflow(ctx, clonedT2)
-	if err != nil {
-		t.Fatalf("SaveWorkflow clonedT2: %v", err)
-	}
-
-	// 2. Parallel dual pause on BOTH jp-tokyo-01 and sg-bgp-02, approve Host 2 FIRST!
-	sshSrv.SetServiceActionFault("jp-tokyo-01", true, false)
-	sshSrv.SetServiceActionFault("sg-bgp-02", true, false)
-	dualRun, err := wfMgr.RunWorkflow(ctx, workflow.RunRequest{
-		WorkflowID: clonedT2.ID,
-		HostIDs:    []string{"jp-tokyo-01", "sg-bgp-02"},
-		Mode:       "parallel",
-		FailPolicy: "continue_on_error",
-	})
-	if err != nil || dualRun.Status != "waiting_hitl" {
-		t.Fatalf("expected dual waiting_hitl, got %+v (%v)", dualRun, err)
-	}
-	jpHITL := dualRun.HostStates["jp-tokyo-01"].PendingHITLID
-	sgHITL := dualRun.HostStates["sg-bgp-02"].PendingHITLID
-	if jpHITL == "" || sgHITL == "" || jpHITL == sgHITL {
-		t.Fatalf("expected distinct non-empty HITL IDs for both hosts, got jp=%q sg=%q", jpHITL, sgHITL)
-	}
-
-	sshSrv.SetServiceActionFault("sg-bgp-02", false, false)
-	if _, err := agtMgr.ApproveHITL(ctx, sgHITL, "systemctl restart sing-box", "", ""); err != nil {
-		t.Fatalf("ApproveHITL sg-bgp-02: %v", err)
-	}
-	mid, err := wfMgr.GetRunDetail(ctx, dualRun.ID)
-	if err != nil || mid.Status != "waiting_hitl" || mid.HostStates["sg-bgp-02"].Status != "pass" || mid.HostStates["jp-tokyo-01"].Status != "waiting_hitl" {
-		t.Fatalf("expected sg pass and jp still waiting_hitl, got status=%s states=%+v", mid.Status, mid.HostStates)
-	}
-
-	sshSrv.SetServiceActionFault("jp-tokyo-01", false, false)
-	if _, err := agtMgr.ApproveHITL(ctx, jpHITL, "systemctl restart sing-box", "", ""); err != nil {
-		t.Fatalf("ApproveHITL jp-tokyo-01: %v", err)
-	}
-	fin, err := wfMgr.GetRunDetail(ctx, dualRun.ID)
-	if err != nil || fin.Status != "passed" {
-		t.Fatalf("expected dual parallel run passed after second approve, got %+v (%v)", fin, err)
-	}
-
-	// 3. Mixed pass + waiting_hitl in parallel mode across multiple rounds (regression for syncHostWorkflowRunRecord RunDetail race)
-	t.Run("MixedPassAndWaitingHITL", func(t *testing.T) {
-		hosts := []string{"jp-tokyo-01", "sg-bgp-02"}
-		for round := 0; round < 4; round++ {
-			pausedHost := hosts[round%len(hosts)]
-			for _, hid := range hosts {
-				sshSrv.SetServiceActionFault(hid, hid == pausedHost, false)
-			}
-			mixedRun, err := wfMgr.RunWorkflow(ctx, workflow.RunRequest{
-				WorkflowID: clonedT2.ID,
-				HostIDs:    hosts,
-				Mode:       "parallel",
-				FailPolicy: "continue_on_error",
-			})
-			if err != nil || mixedRun.Status != "waiting_hitl" {
-				t.Fatalf("round %d: expected waiting_hitl, got %+v (%v)", round, mixedRun, err)
-			}
-			pausedState := mixedRun.HostStates[pausedHost]
-			if pausedState.Status != "waiting_hitl" || pausedState.PendingHITLID == "" {
-				t.Fatalf("round %d: expected %s waiting_hitl with PendingHITLID, got %+v", round, pausedHost, pausedState)
-			}
-			if mixedRun.PendingHITLID != pausedState.PendingHITLID {
-				t.Fatalf("round %d: expected run PendingHITLID=%q, got %q", round, pausedState.PendingHITLID, mixedRun.PendingHITLID)
-			}
-
-			for _, hid := range hosts {
-				if hid == pausedHost {
-					continue
-				}
-				if got := mixedRun.HostStates[hid].Status; got != "pass" {
-					t.Fatalf("round %d: expected passing host %s status=pass, got %+v", round, hid, mixedRun.HostStates[hid])
-				}
-				rows, rerr := st.ListHostWorkflowRuns(ctx, hid, 5)
-				if rerr != nil || len(rows) == 0 {
-					t.Fatalf("round %d: ListHostWorkflowRuns(%s): %+v (%v)", round, hid, rows, rerr)
-				}
-				wantID := mixedRun.ID + "::" + hid
-				if rows[0].ID != wantID || rows[0].WorkflowRunID != mixedRun.ID || rows[0].Status != "passed" {
-					t.Fatalf("round %d: expected host_workflow_runs[%s] id=%s wfRunId=%s status=passed, got %+v",
-						round, hid, wantID, mixedRun.ID, rows[0])
-				}
-			}
-
-			sshSrv.SetServiceActionFault(pausedHost, false, false)
-			if _, err := agtMgr.ApproveHITL(ctx, pausedState.PendingHITLID, "systemctl restart sing-box", "", ""); err != nil {
-				t.Fatalf("round %d: ApproveHITL(%s): %v", round, pausedHost, err)
-			}
-			resumed, err := wfMgr.GetRunDetail(ctx, mixedRun.ID)
-			if err != nil || resumed.Status != "passed" || resumed.PendingHITLID != "" || resumed.PendingNodeID != "" {
-				t.Fatalf("round %d: expected resumed run passed with cleared pending HITL, got %+v (%v)", round, resumed, err)
-			}
-			for _, hid := range hosts {
-				if got := resumed.HostStates[hid].Status; got != "pass" {
-					t.Fatalf("round %d: expected final host %s status=pass, got %+v", round, hid, resumed.HostStates[hid])
-				}
-				rows, rerr := st.ListHostWorkflowRuns(ctx, hid, 5)
-				if rerr != nil || len(rows) == 0 {
-					t.Fatalf("round %d: final ListHostWorkflowRuns(%s): %+v (%v)", round, hid, rows, rerr)
-				}
-				wantID := mixedRun.ID + "::" + hid
-				if rows[0].ID != wantID || rows[0].WorkflowRunID != mixedRun.ID || rows[0].Status != "passed" {
-					t.Fatalf("round %d: expected final host_workflow_runs[%s] id=%s wfRunId=%s status=passed, got %+v",
-						round, hid, wantID, mixedRun.ID, rows[0])
-				}
-			}
-		}
-
-		// 3-host parallel mixed: jp-tokyo-01 (pass) + bad-vps-04 (circuit_broken) + sg-bgp-02 (waiting_hitl)
-		sshSrv.SetServiceActionFault("jp-tokyo-01", false, false)
-		sshSrv.SetServiceActionFault("sg-bgp-02", true, false)
-		triRun, err := wfMgr.RunWorkflow(ctx, workflow.RunRequest{
-			WorkflowID: clonedT2.ID,
-			HostIDs:    []string{"jp-tokyo-01", "sg-bgp-02", "bad-vps-04"},
-			Mode:       "parallel",
-			FailPolicy: "continue_on_error",
-		})
-		if err != nil || triRun.Status != "waiting_hitl" {
-			t.Fatalf("3-host mixed: expected waiting_hitl, got %+v (%v)", triRun, err)
-		}
-		if triRun.HostStates["jp-tokyo-01"].Status != "pass" ||
-			triRun.HostStates["bad-vps-04"].Status != "circuit_broken" ||
-			triRun.HostStates["sg-bgp-02"].Status != "waiting_hitl" {
-			t.Fatalf("3-host mixed: unexpected hostStates %+v", triRun.HostStates)
-		}
-		sshSrv.SetServiceActionFault("sg-bgp-02", false, false)
-		if _, err := agtMgr.ApproveHITL(ctx, triRun.HostStates["sg-bgp-02"].PendingHITLID, "systemctl restart sing-box", "", ""); err != nil {
-			t.Fatalf("3-host mixed: ApproveHITL sg-bgp-02: %v", err)
-		}
-		triFinal, err := wfMgr.GetRunDetail(ctx, triRun.ID)
-		if err != nil || triFinal.Status != "partial" ||
-			triFinal.HostStates["jp-tokyo-01"].Status != "pass" ||
-			triFinal.HostStates["sg-bgp-02"].Status != "pass" ||
-			triFinal.HostStates["bad-vps-04"].Status != "circuit_broken" {
-			t.Fatalf("3-host mixed: unexpected final run %+v (%v)", triFinal, err)
-		}
-	})
-}
-
-func TestCanaryMultiHostSequentialHITLAndHostQueue(t *testing.T) {
-	h := newWFHarness(t)
-	ctx := context.Background()
-
-	// Clone tpl-02-direct-proxy with maxRttMs=1500 so Stage 1 jp-tokyo-01 and Stage 2 sg-bgp-02
-	// cannot spuriously trip under -race CPU load, while Host 3 (bad-vps-04) deterministically
-	// trips gate_risk_04 via fraud_score=88 > 45 and lossPct.
-	clonedT2 := cloneWithMaxRTT(t, ctx, h.mgr, "tpl-02-direct-proxy", "Canary Sequential HITL Flow", []string{"jp-tokyo-01", "sg-bgp-02", "bad-vps-04"}, 1500)
-
-	h.sshSrv.SetServiceActionFault("jp-tokyo-01", true, false)
-	h.sshSrv.SetServiceActionFault("sg-bgp-02", true, false)
-
-	run, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
-		WorkflowID: clonedT2.ID,
-		HostIDs:    []string{"jp-tokyo-01", "sg-bgp-02", "bad-vps-04"},
-		Mode:       "canary",
-		FailPolicy: "stop_on_error",
-	})
-	if err != nil || run.Status != "waiting_hitl" {
-		t.Fatalf("expected canary stage1 waiting_hitl, got %+v (%v)", run, err)
-	}
-	if run.HostStates["sg-bgp-02"].Status != "pending" || run.HostStates["bad-vps-04"].Status != "pending" {
-		t.Fatalf("expected queued hosts still pending, got %+v", run.HostStates)
-	}
-
-	// Approve Host 1 -> Host 2 pauses at HITL, Host 3 MUST remain pending (not executed prematurely!)
-	h.sshSrv.SetServiceActionFault("jp-tokyo-01", false, false)
-	if _, err := h.agtMgr.ApproveHITL(ctx, run.PendingHITLID, "systemctl restart sing-box", "", ""); err != nil {
-		t.Fatalf("ApproveHITL host 1: %v", err)
-	}
-	mid, err := h.mgr.GetRunDetail(ctx, run.ID)
-	if err != nil || mid.Status != "waiting_hitl" || mid.PendingHITLID == "" {
-		t.Fatalf("expected waiting_hitl on host 2, got %+v (%v)", mid, err)
-	}
-	if mid.HostStates["jp-tokyo-01"].Status != "pass" || mid.HostStates["sg-bgp-02"].Status != "waiting_hitl" || mid.HostStates["bad-vps-04"].Status != "pending" {
-		t.Fatalf("unexpected sequential hostStates after host1 approve: %+v", mid.HostStates)
-	}
-
-	// Approve Host 2 -> Host 3 executes and hits circuit_broken (fraud_score=88 > 45 & lossPct)
-	h.sshSrv.SetServiceActionFault("sg-bgp-02", false, false)
-	if _, err := h.agtMgr.ApproveHITL(ctx, mid.PendingHITLID, "systemctl restart sing-box", "", ""); err != nil {
-		t.Fatalf("ApproveHITL host 2: %v", err)
-	}
-	fin, err := h.mgr.GetRunDetail(ctx, run.ID)
-	if err != nil {
-		t.Fatalf("GetRunDetail final: %v", err)
-	}
-	if fin.HostStates["jp-tokyo-01"].Status != "pass" || fin.HostStates["sg-bgp-02"].Status != "pass" || fin.HostStates["bad-vps-04"].Status != "circuit_broken" {
-		t.Fatalf("expected jp=pass sg=pass bad-vps-04=circuit_broken, got %+v", fin.HostStates)
-	}
-}
-
-func TestTemplate05CronReportCategoryAndUnreadCount(t *testing.T) {
-	h := newWFHarness(t)
-	ctx := context.Background()
-
-	c5, err := h.mgr.CloneTemplate(ctx, "tpl-05-cron-log-agent", "Patrol Cron Test", []string{"jp-tokyo-01"})
-	if err != nil {
-		t.Fatalf("CloneTemplate: %v", err)
-	}
-	h.sshSrv.SetJournalErrors("jp-tokyo-01", true)
-	run, err := h.mgr.TriggerCronNow(ctx, c5.ID)
-	if err != nil || run.Status != "passed" || run.ZeroTokens {
-		t.Fatalf("expected error cron run passed with AI, got %+v (%v)", run, err)
-	}
-	cronSessions, err := h.agtMgr.ListSessions(ctx, agent.SessionFilter{Category: store.CategoryCronReport})
-	if err != nil || len(cronSessions) == 0 {
-		t.Fatalf("expected >=1 cron_report session, got %+v (%v)", cronSessions, err)
-	}
-	if !cronSessions[0].Pinned || !cronSessions[0].Unread {
-		t.Fatalf("expected high-severity cron_report pinned & unread, got %+v", cronSessions[0])
-	}
-	if cnt := h.agtMgr.UnreadCronCount(ctx); cnt < 1 {
-		t.Fatalf("expected UnreadCronCount >= 1, got %d", cnt)
-	}
-	autoDiagSessions, _ := h.agtMgr.ListSessions(ctx, agent.SessionFilter{Category: store.CategoryAutoDiag})
-	if len(autoDiagSessions) != 0 {
-		t.Fatalf("expected 0 auto_diag sessions for cron_report patrol, got %d", len(autoDiagSessions))
-	}
-}
-
-func TestTargetHostFilterAndCircuitBreakerEdgeCases(t *testing.T) {
-	h := newWFHarness(t)
-	ctx := context.Background()
-
-	// 1. target.host_filter resolution when HostIDs is empty
-	filterDef := workflow.Definition{
-		ID:   "wf_filter_only",
-		Name: "Filter Only",
+	// Legacy v1 definition normalizes cleanly to v2
+	legacy := workflow.Definition{
+		ID:   "wf_legacy_v1",
+		Name: "Legacy V1 Flow",
 		Nodes: []workflow.Node{
-			{ID: "t1", BlockType: "trigger.manual"},
-			{ID: "s1", BlockType: "target.host_filter", Params: map[string]any{"tag": "直连", "role": "direct"}},
-			{ID: "i1", BlockType: "inspect.hostfacts"},
-		},
-		Edges: []workflow.Edge{
-			{ID: "e1", FromNodeID: "t1", FromPort: "pass", ToNodeID: "s1"},
-			{ID: "e2", FromNodeID: "s1", FromPort: "pass", ToNodeID: "i1"},
-		},
-	}
-	runFilter, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
-		Definition: &filterDef,
-		Mode:       "parallel",
-	})
-	if err != nil || runFilter.Status != "passed" || len(runFilter.HostIDs) == 0 {
-		t.Fatalf("expected target.host_filter matched hosts executed, got %+v (%v)", runFilter, err)
-	}
-
-	// 2. Prior mutation before gate.circuit_breaker + fail-port aggregator execution without mutating action
-	mutBefore := h.sshSrv.MutatingCount("bad-vps-04")
-	cbDef := workflow.Definition{
-		ID:   "wf_cb_mutated",
-		Name: "CB With Prior Mutation",
-		Nodes: []workflow.Node{
-			{ID: "t1", BlockType: "trigger.manual"},
-			{ID: "a1", BlockType: "action.ssh_exec", Params: map[string]any{"command": "mkdir -p /tmp/cbtest", "mutating": true}},
-			{ID: "i3", BlockType: "inspect.fraud_unlock"},
-			{ID: "g2", BlockType: "gate.circuit_breaker", Params: map[string]any{"expression": "{{ 欺诈.fraud_score <= 45 }}"}},
-			{ID: "agg", BlockType: "target.result_aggregator"},
-			{ID: "mut_after", BlockType: "action.ssh_exec", Params: map[string]any{"command": "mkdir -p /tmp/should_not_run", "mutating": true}},
+			{ID: "t1", BlockType: "trigger.manual", Title: "Start", PosX: 10, PosY: 20},
+			{ID: "a1", BlockType: "action.ssh_exec", Title: "Run", PosX: 250, PosY: 20, Params: map[string]any{"command": "echo legacy_ok"}},
 		},
 		Edges: []workflow.Edge{
 			{ID: "e1", FromNodeID: "t1", FromPort: "pass", ToNodeID: "a1"},
-			{ID: "e2", FromNodeID: "a1", FromPort: "pass", ToNodeID: "i3"},
-			{ID: "e3", FromNodeID: "i3", FromPort: "pass", ToNodeID: "g2"},
-			{ID: "e4", FromNodeID: "g2", FromPort: "fail", ToNodeID: "agg"},
-			{ID: "e5", FromNodeID: "g2", FromPort: "pass", ToNodeID: "mut_after"},
-			{ID: "e6", FromNodeID: "agg", FromPort: "pass", ToNodeID: "mut_after"},
 		},
 	}
-	runCB, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
-		Definition: &cbDef,
-		HostIDs:    []string{"bad-vps-04"},
-	})
-	if err != nil {
-		t.Fatalf("RunWorkflow cbDef: %v", err)
+	norm := workflow.NormalizeDefinition(legacy)
+	if norm.Version != 2 || norm.Nodes[0].Type != "trigger.form" || norm.Nodes[1].Type != "ssh.exec" ||
+		norm.Nodes[1].Position.X != 250 || norm.Edges[0].Source != "t1" || norm.Edges[0].SourceHandle != "out" {
+		t.Fatalf("NormalizeDefinition failed to upgrade legacy v1: %+v", norm)
 	}
-	hs := runCB.HostStates["bad-vps-04"]
-	if hs.Status != "circuit_broken" || hs.ZeroWrite {
-		t.Fatalf("expected circuit_broken with ZeroWrite=false, got %+v", hs)
-	}
-	if hs.Summary != "Hard circuit-breaker tripped (prior host mutations present)" {
-		t.Fatalf("unexpected circuit-breaker summary: %q", hs.Summary)
-	}
-	aggRan := false
-	mutAfterRan := false
-	for _, st := range runCB.Steps {
-		if st.NodeID == "agg" {
-			aggRan = true
-		}
-		if st.NodeID == "mut_after" {
-			mutAfterRan = true
-		}
-	}
-	if !aggRan || mutAfterRan {
-		t.Fatalf("expected agg ran (%v) and mut_after skipped (%v)", aggRan, mutAfterRan)
-	}
-	if h.sshSrv.MutatingCount("bad-vps-04") != mutBefore+1 {
-		t.Fatalf("expected exactly 1 mutating op (a1 only), got delta %d", h.sshSrv.MutatingCount("bad-vps-04")-mutBefore)
+	if rep := workflow.ValidateDAG(norm, h.mgr.Registry()); !rep.Valid {
+		t.Fatalf("normalized legacy v1 DAG must validate cleanly, got %+v", rep.Issues)
 	}
 }
 
-func TestHostWorkflowRunIDAlignmentAndRetry(t *testing.T) {
+// TestWave16_Proof1_EinoBranchingAndBoundedAILoopBack proves real CloudWeGo Eino
+// conditional branching (`logic.branch`) AND bounded AI loop-back (`ai.step` -> upstream
+// capped at `maxLoopIterations` without infinite loop), plus zero-token healthy pass!
+func TestWave16_Proof1_EinoBranchingAndBoundedAILoopBack(t *testing.T) {
 	h := newWFHarness(t)
 	ctx := context.Background()
 
-	// Single-host run -> HostWorkflowRunRecord.ID == run.ID and WorkflowRunID == run.ID
-	singleRun, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
-		WorkflowID: "tpl-01-new-vps-audit",
+	h.httpSrv.SetLLMRules([]agenthttp.LLMRule{
+		{
+			Target:             "oai",
+			UserPromptContains: "Tune loop test",
+			Action:             "stream_script",
+			Script: []agenthttp.ScriptStep{
+				{Kind: "text", Text: `{"summary":"try next port","suggestedPatch":{"listenPort":8443}}`},
+			},
+		},
+	})
+
+	// Part A: Unhealthy check triggers logic.branch default -> ai.step -> loops back to ssh_check up to maxLoopIterations=2, then terminates cleanly!
+	loopDef := workflow.Definition{
+		ID:      "wf_eino_ai_loop",
+		Version: 2,
+		Name:    "Eino Branch + Bounded AI Loop",
+		Nodes: []workflow.Node{
+			{ID: "trg", Type: "trigger.form", Target: "memory"},
+			{ID: "chk", Type: "ssh.exec", Target: "host", Config: map[string]any{
+				"hostRef":   "jp-tokyo-01",
+				"script":    `echo '{"ok":{{inputs.healthy}}}'`,
+				"parseJson": true,
+			}},
+			{ID: "br", Type: "logic.branch", Target: "memory", Config: map[string]any{
+				"cases": []workflow.BranchCase{
+					{Port: "pass", Label: "Healthy", Expr: `steps.chk.output.json.ok == true`},
+				},
+			}},
+			{ID: "ai_fix", Type: "ai.step", Target: "ai", Config: map[string]any{
+				"promptTemplate":    "Tune loop test: diagnose unhealthy response",
+				"allowedTools":      []string{"vps_facts_read"},
+				"maxToolSteps":      1,
+				"maxLoopIterations": 2,
+			}},
+			{ID: "art_ok", Type: "output.artifact", Target: "memory", Config: map[string]any{
+				"artifacts": []workflow.ArtifactSpec{
+					{Kind: "text_file", Title: "Pass Report", ValueTemplate: "OK={{steps.chk.output.stdout}}", Filename: "ok.txt"},
+				},
+			}},
+		},
+		Edges: []workflow.Edge{
+			{ID: "e1", Source: "trg", SourceHandle: "out", Target: "chk"},
+			{ID: "e2", Source: "chk", SourceHandle: "out", Target: "br"},
+			{ID: "e3", Source: "br", SourceHandle: "pass", Target: "art_ok"},
+			{ID: "e4", Source: "br", SourceHandle: "default", Target: "ai_fix"},
+			{ID: "e5", Source: "ai_fix", SourceHandle: "out", Target: "chk"},
+		},
+	}
+
+	runLoop, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
+		Definition: &loopDef,
 		HostIDs:    []string{"jp-tokyo-01"},
+		Inputs:     map[string]any{"healthy": false},
 	})
 	if err != nil {
-		t.Fatalf("singleRun: %v", err)
+		t.Fatalf("RunWorkflow bounded loop: %v", err)
 	}
-	jpRows, err := h.st.ListHostWorkflowRuns(ctx, "jp-tokyo-01", 10)
-	if err != nil || len(jpRows) == 0 {
-		t.Fatalf("ListHostWorkflowRuns jp: %+v (%v)", jpRows, err)
+	if runLoop.ZeroTokens {
+		t.Fatalf("expected ZeroTokens=false when ai.step ran")
 	}
-	if jpRows[0].ID != singleRun.ID || jpRows[0].WorkflowRunID != singleRun.ID {
-		t.Fatalf("expected single host run ID alignment %s, got id=%s wfRunId=%s", singleRun.ID, jpRows[0].ID, jpRows[0].WorkflowRunID)
+	aiSteps := 0
+	chkSteps := 0
+	for _, st := range runLoop.Steps {
+		if st.NodeID == "ai_fix" {
+			aiSteps++
+		}
+		if st.NodeID == "chk" {
+			chkSteps++
+		}
 	}
-	if _, err := h.mgr.GetRunDetail(ctx, jpRows[0].ID); err != nil {
-		t.Fatalf("GetRunDetail(%s): %v", jpRows[0].ID, err)
+	// maxLoopIterations=2: chk(1)->ai(1)->chk(2)->ai(2)->chk(3)->ai(3, capped->END) => aiSteps >= 2 && aiSteps <= 3, terminates cleanly!
+	if aiSteps < 2 || aiSteps > 3 || chkSteps < 2 {
+		t.Fatalf("expected bounded AI loop-back (2..3 iterations), got aiSteps=%d chkSteps=%d", aiSteps, chkSteps)
 	}
 
-	// Multi-host run + RetryRunHost -> distinct composite IDs, WorkflowRunID == multiRun.ID, GetRunDetail works on :: ID
-	h.sshSrv.ForceAuthFail("bad-vps-04", true)
-	h.sshSrv.DropActiveConnections("bad-vps-04")
-	multiRun, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
-		WorkflowID: "tpl-04-linux-harden",
-		HostIDs:    []string{"jp-tokyo-01", "bad-vps-04"},
-		Mode:       "canary",
-		FailPolicy: "continue_on_error",
+	// Part B: Healthy branch routes straight to output.artifact with ZERO AI tokens!
+	runPass, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
+		Definition: &loopDef,
+		HostIDs:    []string{"jp-tokyo-01"},
+		Inputs:     map[string]any{"healthy": true},
 	})
-	if err != nil {
-		t.Fatalf("multiRun: %v", err)
+	if err != nil || runPass.Status != "passed" {
+		t.Fatalf("RunWorkflow healthy pass: status=%q err=%v", runPass.Status, err)
 	}
-	h.sshSrv.ForceAuthFail("bad-vps-04", false)
-	if _, err := h.mgr.RetryRunHost(ctx, multiRun.ID, "bad-vps-04"); err != nil {
-		t.Fatalf("RetryRunHost: %v", err)
+	if !runPass.ZeroTokens {
+		t.Fatalf("expected ZeroTokens=true on healthy pass without ai.step")
 	}
-	badRows, err := h.st.ListHostWorkflowRuns(ctx, "bad-vps-04", 10)
-	if err != nil || len(badRows) == 0 {
-		t.Fatalf("ListHostWorkflowRuns bad-vps-04: %+v (%v)", badRows, err)
-	}
-	if badRows[0].WorkflowRunID != multiRun.ID || badRows[0].Status != "passed" {
-		t.Fatalf("expected updated retry row with wfRunId=%s status=passed, got %+v", multiRun.ID, badRows[0])
-	}
-	if det, err := h.mgr.GetRunDetail(ctx, badRows[0].ID); err != nil || det.ID != multiRun.ID {
-		t.Fatalf("GetRunDetail on composite ID %s failed: %+v (%v)", badRows[0].ID, det, err)
+	if len(runPass.Artifacts) != 1 || !strings.Contains(runPass.Artifacts[0].Value, `"ok":true`) {
+		t.Fatalf("expected pass artifact persisted, got %+v", runPass.Artifacts)
 	}
 }
 
-func TestExecuteHostDAG_AsymmetricDiamondOrdersAllBranchesBeforeJoin(t *testing.T) {
+// TestWave16_Proof2_CrossRestartCheckpointResumeAndCanary proves durable Eino SQLite checkpoint
+// persistence & cross-restart resume (closing Store + Manager, running startup reconciliation,
+// reopening brand-new Store + Vault + Manager, and resuming with tweakFields & canary approval!).
+func TestWave16_Proof2_CrossRestartCheckpointResumeAndCanary(t *testing.T) {
 	h := newWFHarness(t)
 	ctx := context.Background()
 
+	// Part A: hitl.approve with tweakFields across FULL Store + Manager restart
 	def := workflow.Definition{
-		ID:   "wf_diamond_3hop",
-		Name: "Asymmetric Diamond",
+		ID:      "wf_cross_restart_hitl",
+		Version: 2,
+		Name:    "Cross Restart HITL Tweak",
 		Nodes: []workflow.Node{
-			{ID: "t1", BlockType: "trigger.manual", Title: "Trigger"},
-			{ID: "a1", BlockType: "action.ssh_exec", Title: "A1", Params: map[string]any{"command": "echo A1"}},
-			{ID: "mid1", BlockType: "action.ssh_exec", Title: "Mid1", Params: map[string]any{"command": "echo MID1"}},
-			{ID: "mid2", BlockType: "action.ssh_exec", Title: "Mid2", Params: map[string]any{"command": "echo MID2"}},
-			{ID: "b1", BlockType: "action.ssh_exec", Title: "B1", Params: map[string]any{"command": "echo B1"}},
-			{ID: "join1", BlockType: "action.ssh_exec", Title: "Join", Params: map[string]any{"command": "echo {{ mid2.stdout }}:{{ b1.stdout }}"}},
+			{ID: "trg", Type: "trigger.form", Target: "memory"},
+			{ID: "ssh_prep", Type: "ssh.exec", Target: "host", Config: map[string]any{
+				"hostRef": "jp-tokyo-01",
+				"script":  "mkdir -p /tmp/wave16_prep_once && echo prep_done",
+			}},
+			{ID: "app_1", Type: "hitl.approve", Target: "memory", Config: map[string]any{
+				"summary": "Confirm domain before artifact delivery",
+				"tweakFields": []workflow.WorkflowInputField{
+					{Key: "domain", Label: "Domain", Type: "text", DefaultValue: "before.example.com"},
+				},
+			}},
+			{ID: "art_1", Type: "output.artifact", Target: "memory", Config: map[string]any{
+				"artifacts": []workflow.ArtifactSpec{
+					{
+						Kind:          "url_copy",
+						Title:         "Delivery URL",
+						ValueTemplate: "https://{{inputs.domain}}/sub/{{steps.ssh_prep.output.stdout}}",
+					},
+				},
+			}},
 		},
 		Edges: []workflow.Edge{
-			{ID: "e1", FromNodeID: "t1", FromPort: "pass", ToNodeID: "a1"},
-			{ID: "e2", FromNodeID: "a1", FromPort: "pass", ToNodeID: "mid1"},
-			{ID: "e3", FromNodeID: "mid1", FromPort: "pass", ToNodeID: "mid2"},
-			{ID: "e4", FromNodeID: "mid2", FromPort: "pass", ToNodeID: "join1"},
-			{ID: "e5", FromNodeID: "t1", FromPort: "pass", ToNodeID: "b1"},
-			{ID: "e6", FromNodeID: "b1", FromPort: "pass", ToNodeID: "join1"},
+			{ID: "e1", Source: "trg", SourceHandle: "out", Target: "ssh_prep"},
+			{ID: "e2", Source: "ssh_prep", SourceHandle: "out", Target: "app_1"},
+			{ID: "e3", Source: "app_1", SourceHandle: "approved", Target: "art_1"},
 		},
 	}
 
-	run, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
+	mutBefore := h.sshSrv.MutatingCount("jp-tokyo-01")
+	paused, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
 		Definition: &def,
 		HostIDs:    []string{"jp-tokyo-01"},
+		Inputs:     map[string]any{"domain": "before.example.com"},
 	})
 	if err != nil {
-		t.Fatalf("RunWorkflow diamond: %v", err)
+		t.Fatalf("RunWorkflow pause: %v", err)
 	}
-	if run.Status != "passed" {
-		t.Fatalf("expected diamond run passed, got %+v", run)
+	if paused.Status != "waiting_hitl" || !paused.Resumable || paused.PendingApproval == nil || paused.PendingApproval.InterruptID == "" {
+		t.Fatalf("expected resumable waiting_hitl run with InterruptID, got %+v", paused)
+	}
+	mutAfterPause := h.sshSrv.MutatingCount("jp-tokyo-01")
+	if mutAfterPause != mutBefore+1 {
+		t.Fatalf("expected ssh_prep to run exactly once before pause, mutating=%d->%d", mutBefore, mutAfterPause)
 	}
 
-	pos := map[string]int{}
-	for idx, st := range run.Steps {
-		pos[st.NodeID] = idx
+	// SIMULATE FULL PROCESS RESTART: close Manager, Agent, SSH, AND SQLite Store!
+	_ = h.mgr.Close()
+	_ = h.agtMgr.Close()
+	_ = h.sshMgr.CloseAll()
+	_ = h.st.Close()
+
+	// Re-open brand-new Store, run startup orphan reconciliation (MUST preserve checkpoint-backed paused run!),
+	// re-open Vault, SSH, Agent, and Workflow Manager on the same DB file!
+	st2, err := store.Open(h.dbPath)
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
 	}
-	for _, pred := range []string{"t1", "a1", "mid1", "mid2", "b1"} {
-		if _, ok := pos[pred]; !ok {
-			t.Fatalf("expected predecessor %s to execute, steps=%+v", pred, run.Steps)
-		}
-		if pos[pred] >= pos["join1"] {
-			t.Fatalf("expected %s (idx %d) before join1 (idx %d)", pred, pos[pred], pos["join1"])
-		}
+	t.Cleanup(func() { _ = st2.Close() })
+	if _, err := st2.ReconcileOrphanedWorkflowRuns(ctx); err != nil {
+		t.Fatalf("ReconcileOrphanedWorkflowRuns: %v", err)
+	}
+	v2, err := vault.OpenWithKey(st2.DB(), h.key)
+	if err != nil {
+		t.Fatalf("reopen vault: %v", err)
+	}
+	sshMgr2 := ssh.NewManager(st2, v2, h.cfg, nil, nil)
+	t.Cleanup(func() { _ = sshMgr2.CloseAll() })
+	agtMgr2 := agent.NewManager(h.homeDir, st2, v2, h.cfg, h.eng, sshPortAdapter{sshMgr: sshMgr2}, nil, nil, nil)
+	agtMgr2.ConnectorRuntime().SetAllowLoopbackForTest(true)
+	t.Cleanup(func() { _ = agtMgr2.Close() })
+	wfMgr2 := workflow.NewManager(st2, v2, h.cfg, h.eng, sshMgr2, agtMgr2, http.DefaultClient, nil, nil)
+	t.Cleanup(func() { _ = wfMgr2.Close() })
+
+	// Verify paused run survived restart intact
+	afterRestart, err := wfMgr2.GetRunDetail(ctx, paused.ID)
+	if err != nil || afterRestart.Status != "waiting_hitl" || !afterRestart.Resumable || afterRestart.PendingApproval == nil {
+		t.Fatalf("expected waiting_hitl run to survive restart, got %+v (err=%v)", afterRestart, err)
+	}
+
+	// Resume from SQLite checkpoint with tweaked domain parameter!
+	resumed, err := wfMgr2.ResolveApproval(ctx, workflow.ResolveApprovalRequest{
+		RunID:       paused.ID,
+		ApprovalID:  afterRestart.PendingApproval.ApprovalID,
+		Approve:     true,
+		TweakParams: map[string]any{"domain": "after-restart.example.com"},
+	})
+	if err != nil || resumed.Status != "passed" {
+		t.Fatalf("ResolveApproval after restart failed: status=%q err=%v detail=%+v", resumed.Status, err, resumed)
+	}
+	if h.sshSrv.MutatingCount("jp-tokyo-01") != mutAfterPause {
+		t.Fatalf("upstream ssh_prep was RE-EXECUTED on resume! mutating=%d->%d", mutAfterPause, h.sshSrv.MutatingCount("jp-tokyo-01"))
+	}
+	arts, err := wfMgr2.GetRunArtifacts(ctx, paused.ID)
+	if err != nil || len(arts) != 1 || !strings.Contains(arts[0].Value, "https://after-restart.example.com/sub/") {
+		t.Fatalf("expected tweaked domain in persisted artifact, got arts=%+v err=%v", arts, err)
+	}
+
+	// Part B: logic.batch canary strategy cross-restart resume (3 hosts -> item 0 canary pauses -> restart -> approve -> items 1 & 2 finish -> 3-row metrics_table!)
+	clonedBatch, err := wfMgr2.CloneTemplate(ctx, "tpl-02-batch-audit-rank", "Canary Cross Restart", []string{"jp-tokyo-01", "sg-bgp-02", "us-lax-03"})
+	if err != nil {
+		t.Fatalf("CloneTemplate tpl-02: %v", err)
+	}
+	canaryPaused, err := wfMgr2.RunWorkflow(ctx, workflow.RunRequest{
+		WorkflowID: clonedBatch.ID,
+		HostIDs:    []string{"jp-tokyo-01", "sg-bgp-02", "us-lax-03"},
+		Inputs:     map[string]any{"hostIds": []string{"jp-tokyo-01", "sg-bgp-02", "us-lax-03"}},
+	})
+	if err != nil {
+		t.Fatalf("RunWorkflow canary: %v", err)
+	}
+	if canaryPaused.Status != "waiting_hitl" || !canaryPaused.Resumable || canaryPaused.PendingApproval == nil || canaryPaused.PendingApproval.Kind != "logic.batch" {
+		t.Fatalf("expected canary waiting_hitl pause, got %+v", canaryPaused)
+	}
+	if canaryPaused.PendingApproval.CanaryResult == nil {
+		t.Fatalf("expected CanaryResult populated on canary approval card, got %+v", canaryPaused.PendingApproval)
+	}
+
+	// Spin up a third Manager over the same DB to simulate restart again!
+	wfMgr3 := workflow.NewManager(st2, v2, h.cfg, h.eng, sshMgr2, agtMgr2, http.DefaultClient, nil, nil)
+	t.Cleanup(func() { _ = wfMgr3.Close() })
+	canaryDone, err := wfMgr3.ResolveApproval(ctx, workflow.ResolveApprovalRequest{
+		RunID:      canaryPaused.ID,
+		ApprovalID: canaryPaused.PendingApproval.ApprovalID,
+		Approve:    true,
+	})
+	if err != nil || canaryDone.Status != "passed" {
+		t.Fatalf("ResolveApproval canary failed: status=%q err=%v", canaryDone.Status, err)
+	}
+	batchArts, err := wfMgr3.GetRunArtifacts(ctx, canaryPaused.ID)
+	if err != nil || len(batchArts) < 2 {
+		t.Fatalf("expected metrics_table + text_file artifacts after canary completion, got %+v (%v)", batchArts, err)
+	}
+	if batchArts[0].Kind != "metrics_table" || len(batchArts[0].Rows) != 3 {
+		t.Fatalf("expected 3 host rows in metrics_table artifact, got %+v", batchArts[0])
 	}
 }
 
-func TestValidateTemplateReferences_RejectsReversedBraces(t *testing.T) {
-	upstream := map[string]bool{"host": true}
-	for _, bad := range []string{
-		"echo {{ host.name }} }} {{",
-		"}} {{ host.name",
-		"prefix {{ host.name ",
-		"prefix }} suffix",
-		"{{ {{ host.name }} }}",
-	} {
-		if err := workflow.ValidateTemplateReferences(bad, upstream); !errors.Is(err, workflow.ErrExpressionInvalid) {
-			t.Fatalf("ValidateTemplateReferences(%q) expected ErrExpressionInvalid, got %v", bad, err)
-		}
-		if _, err := workflow.InterpolateString(bad, map[string]any{"host": map[string]any{"name": "jp"}}); !errors.Is(err, workflow.ErrExpressionInvalid) {
-			t.Fatalf("InterpolateString(%q) expected ErrExpressionInvalid, got %v", bad, err)
-		}
-	}
-}
-
-func TestRetryRunHost_PersistsPausedHITLAndLockSafety(t *testing.T) {
+// TestWave16_Proof3_RerunFromIntermediateNodeZeroUpstreamReexec proves RerunFromNode
+// reuses completed upstream outputs from SQLite checkpoint with ZERO upstream re-execution
+// and applies patched node config to the target node + downstream artifacts!
+func TestWave16_Proof3_RerunFromIntermediateNodeZeroUpstreamReexec(t *testing.T) {
 	h := newWFHarness(t)
 	ctx := context.Background()
 
 	def := workflow.Definition{
-		ID:                "wf_retry_hitl",
-		Name:              "Retry HITL",
-		DefaultMode:       "parallel",
-		DefaultFailPolicy: "continue_on_error",
+		ID:      "wf_rerun_node_test",
+		Version: 2,
+		Name:    "Rerun From Node Test",
 		Nodes: []workflow.Node{
-			{ID: "t1", BlockType: "trigger.manual", Title: "Trigger"},
-			{ID: "cmd1", BlockType: "action.ssh_exec", Title: "Run", Params: map[string]any{"command": "systemctl reload sing-box"}},
-			{ID: "rescue", BlockType: "agent.rescue_hitl", Title: "Rescue", Params: map[string]any{"proposedCommand": "echo fixed"}},
+			{ID: "trg", Type: "trigger.form", Target: "memory"},
+			{ID: "ssh_1", Type: "ssh.exec", Target: "host", Config: map[string]any{
+				"hostRef": "jp-tokyo-01",
+				"script":  "mkdir -p /tmp/rerun_upstream_once && echo UPSTREAM_MARKER_A",
+			}},
+			{ID: "ssh_2", Type: "ssh.exec", Target: "host", Config: map[string]any{
+				"hostRef": "jp-tokyo-01",
+				"script":  "echo VERSION_ONE",
+			}},
+			{ID: "art_out", Type: "output.artifact", Target: "memory", Config: map[string]any{
+				"artifacts": []workflow.ArtifactSpec{
+					{
+						Kind:          "text_file",
+						Title:         "Combined Output",
+						ValueTemplate: "S1={{steps.ssh_1.output.stdout}}|S2={{steps.ssh_2.output.stdout}}",
+						Filename:      "combined.txt",
+					},
+				},
+			}},
 		},
 		Edges: []workflow.Edge{
-			{ID: "e1", FromNodeID: "t1", FromPort: "pass", ToNodeID: "cmd1"},
-			{ID: "e2", FromNodeID: "cmd1", FromPort: "error", ToNodeID: "rescue"},
+			{ID: "e1", Source: "trg", SourceHandle: "out", Target: "ssh_1"},
+			{ID: "e2", Source: "ssh_1", SourceHandle: "out", Target: "ssh_2"},
+			{ID: "e3", Source: "ssh_2", SourceHandle: "out", Target: "art_out"},
 		},
 	}
 
-	// Run 1: cmd1 errors -> enters waiting_hitl -> reject HITL so host enters aborted state
-	h.sshSrv.SetServiceActionFault("bad-vps-04", true, false)
-	defer h.sshSrv.SetServiceActionFault("bad-vps-04", false, false)
+	mutBefore := h.sshSrv.MutatingCount("jp-tokyo-01")
 	run1, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
 		Definition: &def,
-		HostIDs:    []string{"bad-vps-04"},
+		HostIDs:    []string{"jp-tokyo-01"},
 	})
-	if err != nil || run1.Status != "waiting_hitl" {
-		t.Fatalf("expected initial waiting_hitl run, got %+v (%v)", run1, err)
+	if err != nil || run1.Status != "passed" {
+		t.Fatalf("run1 failed: status=%q err=%v", run1.Status, err)
 	}
-	abortedRun, err := h.mgr.ResumeFromHITLByApproval(ctx, run1.ID, "rescue", run1.PendingHITLID, false, "", "retry later")
-	if err != nil || abortedRun.HostStates["bad-vps-04"].Status != "aborted" {
-		t.Fatalf("expected aborted status after rejection, got %+v (%v)", abortedRun, err)
+	mutAfterRun1 := h.sshSrv.MutatingCount("jp-tokyo-01")
+	if mutAfterRun1 != mutBefore+1 {
+		t.Fatalf("expected 1 mutating op from ssh_1, got %d->%d", mutBefore, mutAfterRun1)
 	}
-
-	// Now RetryRunHost -> cmd1 errors again -> enters agent.rescue_hitl (waiting_hitl) and persists paused state
-	retried, err := h.mgr.RetryRunHost(ctx, abortedRun.ID, "bad-vps-04")
-	if err != nil {
-		t.Fatalf("RetryRunHost: %v", err)
-	}
-	if retried.Status != "waiting_hitl" || retried.PendingNodeID != "rescue" || retried.PendingHITLID == "" {
-		t.Fatalf("expected waiting_hitl persisted at rescue, got %+v", retried)
+	if len(run1.Artifacts) != 1 || !strings.Contains(run1.Artifacts[0].Value, "VERSION_ONE") {
+		t.Fatalf("unexpected run1 artifacts: %+v", run1.Artifacts)
 	}
 
-	// Resuming the HITL approval now succeeds cleanly using the persisted pausedHostCtx
-	h.sshSrv.SetServiceActionFault("bad-vps-04", false, false)
-	resumed, err := h.mgr.ResumeFromHITLByApproval(ctx, abortedRun.ID, "rescue", retried.PendingHITLID, true, "echo fixed", "approved")
-	if err != nil {
-		t.Fatalf("ResumeFromHITLByApproval: %v", err)
+	// Re-run strictly from ssh_2 with patched script!
+	run2, err := h.mgr.RerunFromNode(ctx, workflow.RerunFromNodeRequest{
+		RunID:         run1.ID,
+		NodeID:        "ssh_2",
+		PatchedConfig: map[string]any{"script": "echo PATCHED_V2_OK"},
+	})
+	if err != nil || run2.Status != "passed" {
+		t.Fatalf("RerunFromNode failed: status=%q err=%v", run2.Status, err)
 	}
-	if resumed.Status != "passed" {
-		t.Fatalf("expected passed after resuming retried HITL host, got %+v", resumed)
+	if run2.ID == run1.ID {
+		t.Fatalf("expected RerunFromNode to create a fresh run ID")
+	}
+	// CRITICAL PROOF: ssh_1 MUST have 0 additional executions!
+	if h.sshSrv.MutatingCount("jp-tokyo-01") != mutAfterRun1 {
+		t.Fatalf("upstream ssh_1 was re-executed during RerunFromNode! mutating=%d->%d", mutAfterRun1, h.sshSrv.MutatingCount("jp-tokyo-01"))
+	}
+	if len(run2.Artifacts) != 1 || !strings.Contains(run2.Artifacts[0].Value, "PATCHED_V2_OK") || !strings.Contains(run2.Artifacts[0].Value, "UPSTREAM_MARKER_A") {
+		t.Fatalf("expected rerun artifact to combine reused ssh_1 checkpoint + patched ssh_2 output, got %+v", run2.Artifacts)
 	}
 }
 
-func TestCronMatchesAndNextAfter(t *testing.T) {
-	cs, err := workflow.ParseCron("15 2 * * 1-5")
-	if err != nil {
-		t.Fatalf("ParseCron: %v", err)
-	}
-	// 2026-11-30 is Monday (Weekday=1)
-	mon := parseUTC(t, "2026-11-30T02:15:00Z")
-	if !cs.Matches(mon) {
-		t.Fatalf("expected %v to match 15 2 * * 1-5", mon)
-	}
-	// 2026-11-29 is Sunday (Weekday=0) -> should NOT match 1-5
-	sun := parseUTC(t, "2026-11-29T02:15:00Z")
-	if cs.Matches(sun) {
-		t.Fatalf("did not expect Sunday %v to match 1-5", sun)
-	}
-	next, err := cs.NextAfter(parseUTC(t, "2026-11-28T10:00:00Z"))
-	if err != nil || !next.Equal(mon) {
-		t.Fatalf("NextAfter got (%v, %v), want %v", next, err, mon)
-	}
-
-	// Macro & step syntax + impossible date (Feb 31)
-	hourly, err := workflow.ParseCron("@hourly")
-	if err != nil || !hourly.Matches(parseUTC(t, "2026-11-28T13:00:00Z")) {
-		t.Fatalf("expected @hourly match")
-	}
-	feb31, err := workflow.ParseCron("0 0 31 2 *")
-	if err != nil {
-		t.Fatalf("ParseCron feb31: %v", err)
-	}
-	if _, err := feb31.NextAfter(parseUTC(t, "2026-11-28T00:00:00Z")); err == nil {
-		t.Fatalf("expected Feb 31 NextAfter to fail within 1 year")
-	}
-	if (*workflow.CronSchedule)(nil).Matches(mon) {
-		t.Fatalf("nil CronSchedule should return false")
-	}
-	if _, err := (*workflow.CronSchedule)(nil).NextAfter(mon); !errors.Is(err, workflow.ErrInvalidCron) {
-		t.Fatalf("nil CronSchedule NextAfter should return ErrInvalidCron")
-	}
-}
-
-func parseUTC(t *testing.T, s string) time.Time {
-	t.Helper()
-	tm, err := time.Parse(time.RFC3339, s)
-	if err != nil {
-		t.Fatalf("time.Parse(%q): %v", s, err)
-	}
-	return tm.UTC()
-}
-
-func TestExecuteHostDAG_PauseResumePreservesParallelBranches(t *testing.T) {
+// TestWave16_Proof4_ZeroTrustCheckpointAndWALForensicSweep proves ZERO plaintext Vault
+// secrets ever persist in workflow_checkpoints (state_json / data BLOB), routehelm.db, or routehelm.db-wal!
+func TestWave16_Proof4_ZeroTrustCheckpointAndWALForensicSweep(t *testing.T) {
 	h := newWFHarness(t)
 	ctx := context.Background()
 
-	// 1. waiting_gate diamond: t1 -> g_pause (manual_gate) -> join1, t1 -> b_branch (if_switch) -> join1 -> agg1
-	gateDef := workflow.Definition{
-		ID:   "wf_diamond_pause_gate",
-		Name: "Diamond Pause Gate",
-		Nodes: []workflow.Node{
-			{ID: "t1", BlockType: "trigger.manual", Title: "Trigger"},
-			{ID: "g_pause", BlockType: "gate.manual_gate", Title: "Manual Gate", Params: map[string]any{"prompt": "Approve branch"}},
-			{ID: "b_branch", BlockType: "gate.if_switch", Title: "Parallel Branch", Params: map[string]any{"expression": "{{ host.id != '' }}"}},
-			{ID: "join1", BlockType: "gate.if_switch", Title: "Join Check", Params: map[string]any{"expression": "{{ b_branch.matched == true }}"}},
-			{ID: "agg1", BlockType: "target.result_aggregator", Title: "Aggregate"},
-		},
-		Edges: []workflow.Edge{
-			{ID: "e1", FromNodeID: "t1", FromPort: "pass", ToNodeID: "g_pause"},
-			{ID: "e2", FromNodeID: "t1", FromPort: "pass", ToNodeID: "b_branch"},
-			{ID: "e3", FromNodeID: "g_pause", FromPort: "pass", ToNodeID: "join1"},
-			{ID: "e4", FromNodeID: "b_branch", FromPort: "pass", ToNodeID: "join1"},
-			{ID: "e5", FromNodeID: "join1", FromPort: "pass", ToNodeID: "agg1"},
-		},
-	}
-
-	runGate, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
-		Definition: &gateDef,
-		HostIDs:    []string{"jp-tokyo-01"},
-	})
-	if err != nil || runGate.Status != "waiting_gate" || runGate.PendingNodeID != "g_pause" {
-		t.Fatalf("expected waiting_gate at g_pause, got %+v (%v)", runGate, err)
-	}
-
-	resumedGate, err := h.mgr.ResolveManualGate(ctx, runGate.ID, "g_pause", "pass")
+	const rawAPISecret = "rh-super-secret-api-key-987654321"
+	const rawGenericSecret = "rh-generic-vault-secret-ABCDEF123"
+	_, err := h.v.Store(ctx, vault.ScopeConnector, "Forensic API Key", vault.KindConnectorSecret, vault.SecretPayload{Secret: rawAPISecret})
 	if err != nil {
-		t.Fatalf("ResolveManualGate: %v", err)
+		t.Fatalf("v.Store API key: %v", err)
 	}
-	if resumedGate.Status != "passed" || resumedGate.HostStates["jp-tokyo-01"].Status != "pass" {
-		t.Fatalf("expected diamond gate run passed, got %+v", resumedGate)
-	}
-	gatePos := map[string]int{}
-	for idx, st := range resumedGate.Steps {
-		gatePos[st.NodeID] = idx
-	}
-	for _, pred := range []string{"t1", "g_pause", "b_branch"} {
-		idx, ok := gatePos[pred]
-		if !ok {
-			t.Fatalf("expected predecessor %s executed, steps=%+v", pred, resumedGate.Steps)
-		}
-		if idx >= gatePos["join1"] {
-			t.Fatalf("expected %s (idx %d) before join1 (idx %d)", pred, idx, gatePos["join1"])
-		}
-	}
-	if _, ok := gatePos["agg1"]; !ok || gatePos["join1"] >= gatePos["agg1"] {
-		t.Fatalf("expected join1 before agg1, pos=%+v", gatePos)
+	_, err = h.v.Store(ctx, vault.ScopeGeneric, "Forensic Generic", vault.KindGenericSecret, vault.SecretPayload{Secret: rawGenericSecret})
+	if err != nil {
+		t.Fatalf("v.Store generic: %v", err)
 	}
 
-	// 2. waiting_hitl diamond via agent.rescue_hitl + ApproveHITL
-	hitlDef := workflow.Definition{
-		ID:   "wf_diamond_pause_hitl",
-		Name: "Diamond Pause HITL",
+	def := workflow.Definition{
+		ID:      "wf_zero_trust_forensic",
+		Version: 2,
+		Name:    "Zero Trust Checkpoint Sweep",
 		Nodes: []workflow.Node{
-			{ID: "t1", BlockType: "trigger.manual", Title: "Trigger"},
-			{ID: "cmd_err", BlockType: "action.ssh_exec", Title: "Failing Cmd", Params: map[string]any{"command": "systemctl reload sing-box"}},
-			{ID: "rescue", BlockType: "agent.rescue_hitl", Title: "Rescue HITL", Params: map[string]any{"proposedCommand": "echo fixed"}},
-			{ID: "b_branch", BlockType: "gate.if_switch", Title: "Parallel Branch", Params: map[string]any{"expression": "{{ host.id != '' }}"}},
-			{ID: "join1", BlockType: "gate.if_switch", Title: "Join Check", Params: map[string]any{"expression": "{{ b_branch.matched == true }}"}},
-			{ID: "agg1", BlockType: "target.result_aggregator", Title: "Aggregate"},
+			{ID: "trg", Type: "trigger.form", Target: "memory"},
+			{ID: "ssh_echo", Type: "ssh.exec", Target: "host", Config: map[string]any{
+				"hostRef": "jp-tokyo-01",
+				"script":  fmt.Sprintf("echo %s %s", rawAPISecret, rawGenericSecret),
+			}},
+			{ID: "app_pause", Type: "hitl.approve", Target: "memory", Config: map[string]any{
+				"summary": "Pause with secrets in upstream output " + rawAPISecret,
+			}},
 		},
 		Edges: []workflow.Edge{
-			{ID: "e1", FromNodeID: "t1", FromPort: "pass", ToNodeID: "cmd_err"},
-			{ID: "e2", FromNodeID: "cmd_err", FromPort: "error", ToNodeID: "rescue"},
-			{ID: "e3", FromNodeID: "rescue", FromPort: "pass", ToNodeID: "join1"},
-			{ID: "e4", FromNodeID: "t1", FromPort: "pass", ToNodeID: "b_branch"},
-			{ID: "e5", FromNodeID: "b_branch", FromPort: "pass", ToNodeID: "join1"},
-			{ID: "e6", FromNodeID: "join1", FromPort: "pass", ToNodeID: "agg1"},
+			{ID: "e1", Source: "trg", SourceHandle: "out", Target: "ssh_echo"},
+			{ID: "e2", Source: "ssh_echo", SourceHandle: "out", Target: "app_pause"},
 		},
 	}
 
-	h.sshSrv.SetServiceActionFault("jp-tokyo-01", true, false)
-	defer h.sshSrv.SetServiceActionFault("jp-tokyo-01", false, false)
-	runHITL, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
-		Definition: &hitlDef,
+	paused, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
+		Definition: &def,
 		HostIDs:    []string{"jp-tokyo-01"},
+		Inputs:     map[string]any{"leakProbe": rawGenericSecret},
 	})
-	if err != nil || runHITL.Status != "waiting_hitl" || runHITL.PendingHITLID == "" {
-		t.Fatalf("expected waiting_hitl at rescue, got %+v (%v)", runHITL, err)
-	}
-	h.sshSrv.SetServiceActionFault("jp-tokyo-01", false, false)
-	if _, err := h.agtMgr.ApproveHITL(ctx, runHITL.PendingHITLID, "echo fixed", "", ""); err != nil {
-		t.Fatalf("ApproveHITL: %v", err)
-	}
-	resumedHITL, err := h.mgr.GetRunDetail(ctx, runHITL.ID)
-	if err != nil || resumedHITL.Status != "passed" {
-		t.Fatalf("expected diamond HITL run passed, got %+v (%v)", resumedHITL, err)
-	}
-	hitlPos := map[string]int{}
-	for idx, st := range resumedHITL.Steps {
-		hitlPos[st.NodeID] = idx
-	}
-	if _, ok := hitlPos["b_branch"]; !ok || hitlPos["b_branch"] >= hitlPos["join1"] || hitlPos["join1"] >= hitlPos["agg1"] {
-		t.Fatalf("expected b_branch -> join1 -> agg1 ordering, pos=%+v steps=%+v", hitlPos, resumedHITL.Steps)
+	if err != nil || paused.Status != "waiting_hitl" {
+		t.Fatalf("expected waiting_hitl run, got status=%q err=%v", paused.Status, err)
 	}
 
-	// 3. RetryRunHost on paused diamond preserves parallel branch upon subsequent resume
-	runRetryBase, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
-		Definition: &gateDef,
-		HostIDs:    []string{"jp-tokyo-01"},
+	// Also exercise direct store.UpsertWorkflowCheckpoint with raw secrets in StateJSON & Data
+	if _, err := h.st.UpsertWorkflowCheckpoint(ctx, h.v, store.WorkflowCheckpointRecord{
+		CheckpointID: "cp_direct_forensic",
+		RunID:        paused.ID,
+		WorkflowID:   def.ID,
+		NodeID:       "app_pause",
+		StateJSON:    `{"secret":"` + rawAPISecret + `"}`,
+		Data:         []byte("raw-blob-" + rawGenericSecret),
+		Status:       "active",
+	}); err != nil {
+		t.Fatalf("UpsertWorkflowCheckpoint direct: %v", err)
+	}
+
+	// Check checkpoint row contents
+	for _, cpID := range []string{paused.ID, "cp_direct_forensic"} {
+		rec, err := h.st.GetWorkflowCheckpoint(ctx, cpID)
+		if err != nil {
+			t.Fatalf("GetWorkflowCheckpoint %s: %v", cpID, err)
+		}
+		for _, sec := range []string{rawAPISecret, rawGenericSecret, sshserver.DefaultTestPassword} {
+			if strings.Contains(rec.StateJSON, sec) || bytes.Contains(rec.Data, []byte(sec)) {
+				t.Fatalf("plaintext secret %q leaked in workflow_checkpoints(%s)!", sec, cpID)
+			}
+		}
+	}
+
+	// Forensic raw byte scan of SQLite DB file & WAL file on disk
+	_ = h.st.Close()
+	for _, fp := range []string{h.dbPath, h.dbPath + "-wal"} {
+		raw, err := os.ReadFile(fp)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			t.Fatalf("ReadFile %s: %v", fp, err)
+		}
+		for _, sec := range []string{rawAPISecret, rawGenericSecret, sshserver.DefaultTestPassword} {
+			if bytes.Contains(raw, []byte(sec)) {
+				t.Fatalf("FORENSIC FAILURE: plaintext secret %q found on disk in %s!", sec, filepath.Base(fp))
+			}
+		}
+	}
+}
+
+// TestWave16_Proof5_LocalExecMandatoryApprovalApproveAndReject proves local.exec pauses
+// for mandatory approval by default, never executes on rejection, and executes cleanly on approval!
+func TestWave16_Proof5_LocalExecMandatoryApprovalApproveAndReject(t *testing.T) {
+	h := newWFHarness(t)
+	ctx := context.Background()
+
+	// Malicious command rejected statically by ValidateDAG
+	badDef := workflow.Definition{
+		Version: 2,
+		Name:    "Bad Local Exec",
+		Nodes: []workflow.Node{
+			{ID: "trg", Type: "trigger.form"},
+			{ID: "loc", Type: "local.exec", Config: map[string]any{"command": "echo hi; rm -rf /"}},
+		},
+		Edges: []workflow.Edge{{ID: "e1", Source: "trg", SourceHandle: "out", Target: "loc"}},
+	}
+	if rep := workflow.ValidateDAG(badDef, h.mgr.Registry()); rep.Valid {
+		t.Fatalf("expected ValidateDAG to reject shell-metacharacter local.exec")
+	}
+
+	safeDef := workflow.Definition{
+		ID:      "wf_local_approval",
+		Version: 2,
+		Name:    "Local Exec Approval Guard",
+		Nodes: []workflow.Node{
+			{ID: "trg", Type: "trigger.form", Target: "memory"},
+			{ID: "loc", Type: "local.exec", Target: "local", ConcurrencyKey: "local-nic", Config: map[string]any{
+				"command":          "echo local_speedtest_42",
+				"requiresApproval": true,
+				"timeoutSec":       10,
+			}},
+		},
+		Edges: []workflow.Edge{{ID: "e1", Source: "trg", SourceHandle: "out", Target: "loc"}},
+	}
+
+	// 1. Reject path -> status=failed, command NEVER executed
+	rRej, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{Definition: &safeDef})
+	if err != nil || rRej.Status != "waiting_hitl" || rRej.PendingApproval == nil || rRej.PendingApproval.Kind != "local.exec" {
+		t.Fatalf("expected waiting_hitl local.exec pause, got %+v (%v)", rRej, err)
+	}
+	rRejDone, err := h.mgr.ResolveApproval(ctx, workflow.ResolveApprovalRequest{
+		RunID:      rRej.ID,
+		ApprovalID: rRej.PendingApproval.ApprovalID,
+		Approve:    false,
 	})
-	if err != nil || runRetryBase.Status != "waiting_gate" {
-		t.Fatalf("expected waiting_gate before retry, got %+v (%v)", runRetryBase, err)
+	if err != nil || rRejDone.Status != "failed" {
+		t.Fatalf("expected rejected local.exec run status=failed, got %+v (%v)", rRejDone, err)
 	}
-	aborted, err := h.mgr.ResumeFromHITL(ctx, runRetryBase.ID, "g_pause", false, "", "reject before retry")
-	if err != nil || aborted.Status != "aborted" {
-		t.Fatalf("expected aborted before RetryRunHost, got %+v (%v)", aborted, err)
+	for _, st := range rRejDone.Steps {
+		if st.NodeID == "loc" && strings.Contains(fmt.Sprintf("%v", st.Output["stdout"]), "local_speedtest_42") {
+			t.Fatalf("rejected local.exec actually executed command! step=%+v", st)
+		}
 	}
-	retried, err := h.mgr.RetryRunHost(ctx, runRetryBase.ID, "jp-tokyo-01")
-	if err != nil || retried.Status != "waiting_gate" {
-		t.Fatalf("expected waiting_gate after RetryRunHost, got %+v (%v)", retried, err)
+
+	// 2. Approve path -> status=passed, stdout captured
+	rApp, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{Definition: &safeDef})
+	if err != nil || rApp.Status != "waiting_hitl" || rApp.PendingApproval == nil {
+		t.Fatalf("expected waiting_hitl local.exec pause, got %+v (%v)", rApp, err)
 	}
-	resumedRetry, err := h.mgr.ResolveManualGate(ctx, runRetryBase.ID, "g_pause", "pass")
-	if err != nil || resumedRetry.Status != "passed" {
-		t.Fatalf("expected passed after ResolveManualGate on retried diamond, got %+v (%v)", resumedRetry, err)
+	rAppDone, err := h.mgr.ResolveApproval(ctx, workflow.ResolveApprovalRequest{
+		RunID:      rApp.ID,
+		ApprovalID: rApp.PendingApproval.ApprovalID,
+		Approve:    true,
+	})
+	if err != nil || rAppDone.Status != "passed" {
+		t.Fatalf("expected approved local.exec run status=passed, got %+v (%v)", rAppDone, err)
+	}
+	foundStdout := false
+	for _, st := range rAppDone.Steps {
+		if st.NodeID == "loc" {
+			if s, _ := st.Output["stdout"].(string); strings.Contains(s, "local_speedtest_42") {
+				foundStdout = true
+			}
+		}
+	}
+	if !foundStdout {
+		t.Fatalf("expected approved local.exec stdout to contain local_speedtest_42, steps=%+v", rAppDone.Steps)
+	}
+}
+
+// TestWave16_Proof6_ConcurrencyKeySerializationParallelAndBatch proves `concurrencyKey`
+// strictly serializes locked steps (maxInFlight == 1) while unlocked steps run concurrently
+// (maxInFlight >= 2) across BOTH nested parallel `logic.batch` AND outer `StartBatchRun`!
+func TestWave16_Proof6_ConcurrencyKeySerializationParallelAndBatch(t *testing.T) {
+	// Part A: Direct ResourceLockPool stress test under -race
+	pool := workflow.NewResourceLockPool()
+	var activeKey1, maxKey1 int64
+	var activeKey2, maxKey2 int64
+	var wg sync.WaitGroup
+	for i := 0; i < 12; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			rel1, err := pool.Acquire(context.Background(), "local-nic", 1)
+			if err != nil {
+				t.Errorf("Acquire local-nic: %v", err)
+				return
+			}
+			cur := atomic.AddInt64(&activeKey1, 1)
+			for {
+				old := atomic.LoadInt64(&maxKey1)
+				if cur <= old || atomic.CompareAndSwapInt64(&maxKey1, old, cur) {
+					break
+				}
+			}
+			time.Sleep(5 * time.Millisecond)
+			atomic.AddInt64(&activeKey1, -1)
+			rel1()
+
+			rel2, err := pool.Acquire(context.Background(), "host:hub", 2)
+			if err != nil {
+				t.Errorf("Acquire host:hub: %v", err)
+				return
+			}
+			cur2 := atomic.AddInt64(&activeKey2, 1)
+			for {
+				old := atomic.LoadInt64(&maxKey2)
+				if cur2 <= old || atomic.CompareAndSwapInt64(&maxKey2, old, cur2) {
+					break
+				}
+			}
+			time.Sleep(5 * time.Millisecond)
+			atomic.AddInt64(&activeKey2, -1)
+			rel2()
+		}(i)
+	}
+	wg.Wait()
+	if maxKey1 != 1 {
+		t.Fatalf("expected ResourceLockPool(local-nic, limit=1) max concurrent == 1, got %d", maxKey1)
+	}
+	if maxKey2 > 2 {
+		t.Fatalf("expected ResourceLockPool(host:hub, limit=2) max concurrent <= 2, got %d", maxKey2)
+	}
+
+	// Part B: End-to-end Eino execution via connector.http proving concurrencyKey="local-nic"
+	// has STRICT maxInFlight == 1 while unlocked node overlaps (maxInFlight >= 2)!
+	h := newWFHarness(t)
+	ctx := context.Background()
+
+	var unlockedCur, unlockedMax int64
+	var lockedCur, lockedMax int64
+	var lockedHits int64
+
+	probeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/unlocked":
+			cur := atomic.AddInt64(&unlockedCur, 1)
+			for {
+				old := atomic.LoadInt64(&unlockedMax)
+				if cur <= old || atomic.CompareAndSwapInt64(&unlockedMax, old, cur) {
+					break
+				}
+			}
+			time.Sleep(80 * time.Millisecond)
+			atomic.AddInt64(&unlockedCur, -1)
+		case "/locked":
+			atomic.AddInt64(&lockedHits, 1)
+			cur := atomic.AddInt64(&lockedCur, 1)
+			for {
+				old := atomic.LoadInt64(&lockedMax)
+				if cur <= old || atomic.CompareAndSwapInt64(&lockedMax, old, cur) {
+					break
+				}
+			}
+			time.Sleep(45 * time.Millisecond)
+			atomic.AddInt64(&lockedCur, -1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer probeSrv.Close()
+
+	connCfg := config.ConnectorConfig{
+		ID:           "lock-bench",
+		Name:         "Lock Bench API",
+		Enabled:      true,
+		BaseURL:      probeSrv.URL,
+		AllowedHosts: []string{"127.0.0.1"},
+		AuthType:     "none",
+	}
+	patchRes, err := h.cfg.Patch(config.PatchRequest{
+		Caller: "user",
+		Ops:    []config.PatchOp{{Path: "connectors", Value: []config.ConnectorConfig{connCfg}}},
+	})
+	if err != nil && !errors.Is(err, config.ErrHITLRequired) {
+		t.Fatalf("cfg.Patch connector: %v", err)
+	}
+	if patchRes.HITLCard != nil {
+		if _, err := h.cfg.ApprovePatch(patchRes.HITLCard.Token); err != nil {
+			t.Fatalf("ApprovePatch connector: %v", err)
+		}
+	}
+
+	// B1: Outer StartBatchRun (4 parallel runs sharing Manager's ResourceLockPool)
+	outerDef := workflow.Definition{
+		ID:      "wf_outer_batch_lock",
+		Version: 2,
+		Name:    "Outer Batch Lock Proof",
+		Nodes: []workflow.Node{
+			{ID: "trg", Type: "trigger.form", Target: "memory"},
+			{ID: "step_free", Type: "connector.http", Target: "connector", Config: map[string]any{
+				"connectorId": "lock-bench", "method": "GET", "path": "/unlocked",
+			}},
+			{ID: "step_lock", Type: "connector.http", Target: "connector", ConcurrencyKey: "local-nic", ConcurrencyLimit: 1, Config: map[string]any{
+				"connectorId": "lock-bench", "method": "GET", "path": "/locked",
+			}},
+		},
+		Edges: []workflow.Edge{
+			{ID: "e1", Source: "trg", SourceHandle: "out", Target: "step_free"},
+			{ID: "e2", Source: "step_free", SourceHandle: "out", Target: "step_lock"},
+		},
+	}
+
+	batchRes, err := h.mgr.StartBatchRun(ctx, workflow.BatchRunRequest{
+		WorkflowID: outerDef.ID,
+		Definition: &outerDef,
+		BatchInputs: []map[string]any{
+			{"runIdx": 1},
+			{"runIdx": 2},
+			{"runIdx": 3},
+			{"runIdx": 4},
+		},
+	})
+	if err != nil || len(batchRes.Runs) != 4 {
+		t.Fatalf("StartBatchRun failed: res=%+v err=%v", batchRes, err)
+	}
+	for i, r := range batchRes.Runs {
+		if r.Status != "passed" || r.BatchID != batchRes.BatchID || r.BatchTotal != 4 {
+			t.Fatalf("batch run[%d] invalid: %+v", i, r)
+		}
+	}
+	if atomic.LoadInt64(&unlockedMax) < 2 {
+		t.Fatalf("expected unlocked outer batch steps to overlap (>=2), got max=%d", unlockedMax)
+	}
+	if atomic.LoadInt64(&lockedMax) != 1 || atomic.LoadInt64(&lockedHits) != 4 {
+		t.Fatalf("expected concurrencyKey='local-nic' strictly serialized (max=1, hits=4), got max=%d hits=%d", lockedMax, lockedHits)
+	}
+
+	// B2: Nested parallel logic.batch (maxConcurrency=3) also obeys concurrencyKey="local-nic" == 1!
+	atomic.StoreInt64(&unlockedMax, 0)
+	atomic.StoreInt64(&lockedMax, 0)
+	atomic.StoreInt64(&lockedHits, 0)
+
+	nestedDef := workflow.Definition{
+		ID:      "wf_nested_batch_lock",
+		Version: 2,
+		Name:    "Nested Batch Lock Proof",
+		Nodes: []workflow.Node{
+			{ID: "trg", Type: "trigger.form", Target: "memory"},
+			{ID: "batch", Type: "logic.batch", Target: "memory", Config: map[string]any{
+				"itemsExpr":      "{{inputs.items}}",
+				"strategy":       "parallel",
+				"maxConcurrency": 3,
+			}},
+			{ID: "c_free", Type: "connector.http", Target: "connector", ParentID: "batch", Config: map[string]any{
+				"connectorId": "lock-bench", "method": "GET", "path": "/unlocked",
+			}},
+			{ID: "c_lock", Type: "connector.http", Target: "connector", ParentID: "batch", ConcurrencyKey: "local-nic", ConcurrencyLimit: 1, Config: map[string]any{
+				"connectorId": "lock-bench", "method": "GET", "path": "/locked",
+			}},
+		},
+		Edges: []workflow.Edge{
+			{ID: "e1", Source: "trg", SourceHandle: "out", Target: "batch"},
+			{ID: "e2", Source: "c_free", SourceHandle: "out", Target: "c_lock"},
+		},
+	}
+	nestedRun, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
+		Definition: &nestedDef,
+		Inputs:     map[string]any{"items": []string{"n1", "n2", "n3"}},
+	})
+	if err != nil || nestedRun.Status != "passed" {
+		t.Fatalf("nested parallel batch failed: status=%q err=%v", nestedRun.Status, err)
+	}
+	if atomic.LoadInt64(&unlockedMax) < 2 {
+		t.Fatalf("expected unlocked nested logic.batch children to overlap (>=2), got max=%d", unlockedMax)
+	}
+	if atomic.LoadInt64(&lockedMax) != 1 || atomic.LoadInt64(&lockedHits) != 3 {
+		t.Fatalf("expected nested concurrencyKey='local-nic' strictly serialized (max=1, hits=3), got max=%d hits=%d", lockedMax, lockedHits)
 	}
 }

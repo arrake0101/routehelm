@@ -118,7 +118,7 @@ func (r *CapabilityRegistry) ListCapabilities(cfg config.Settings) []CapabilityM
 		{Key: "vaultInput", ToolNames: []string{"vault_request_secret"}, Enabled: caps.VaultInput, RiskTier: "low", ManualOnly: true},
 		{Key: "logSearch", ToolNames: []string{"logs_search"}, Enabled: caps.LogSearch, RiskTier: "read-only", ManualOnly: true},
 		{Key: "workflowEdit", ToolNames: []string{"workflow_draft"}, Enabled: caps.WorkflowEdit, RiskTier: "medium", ManualOnly: true},
-		{Key: "workflowDispatch", ToolNames: []string{"workflow_run", "multihost_exec"}, Enabled: caps.WorkflowDispatch, RiskTier: "high", ManualOnly: true},
+		{Key: "workflowDispatch", ToolNames: []string{"workflow_list", "workflow_run", "multihost_exec"}, Enabled: caps.WorkflowDispatch, RiskTier: "high", ManualOnly: true},
 		{Key: "sshExec", ToolNames: []string{"ssh_exec"}, Enabled: caps.SSHExec, RiskTier: "high", ManualOnly: true},
 		{Key: "sftpTransfer", ToolNames: []string{"sftp_read", "sftp_write"}, Enabled: caps.SFTPTransfer, RiskTier: "high", ManualOnly: true},
 		{Key: "apiConnectors", ToolNames: []string{"doc_fetch", "connector_register", "connector_http_call", "connector_save_skill", "connector_update_endpoints"}, Enabled: caps.APIConnectors, RiskTier: "high", ManualOnly: true},
@@ -301,12 +301,21 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 	if caps.WorkflowDispatch {
 		defs = append(defs,
 			LLMToolDef{
+				Name:        "workflow_list",
+				Description: "Read-only list of saved workflows and official templates with their inputsSchema and target hosts",
+				Parameters: map[string]any{
+					"type":       "object",
+					"properties": map[string]any{},
+				},
+			},
+			LLMToolDef{
 				Name:        "workflow_run",
-				Description: "Propose running a saved workflow across target hosts (parallel/serial/canary) gated by HITL approval",
+				Description: "Propose running a saved workflow (with optional inputs matching inputsSchema and/or target hostIds) gated by HITL approval",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"workflowId": map[string]any{"type": "string"},
+						"inputs":     map[string]any{"type": "object"},
 						"hostIds":    map[string]any{"type": "array"},
 						"strategy":   map[string]any{"type": "string"},
 						"failPolicy": map[string]any{"type": "string"},
@@ -805,6 +814,23 @@ func (r *CapabilityRegistry) ExecuteTool(
 			DurationMs: time.Since(start).Milliseconds(),
 		}, nil
 
+	case "workflow_list":
+		if !caps.WorkflowDispatch {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (workflowDispatch)", ErrCapabilityDisabled)
+		}
+		if r.workflowPort == nil {
+			return toolExecOutcome{}, errors.New("workflow manager unavailable")
+		}
+		items, err := r.workflowPort.ListWorkflowsSummary(ctx)
+		if err != nil {
+			return toolExecOutcome{}, err
+		}
+		return toolExecOutcome{
+			ReadOnly:   true,
+			Result:     map[string]any{"workflows": r.scrubAny(items), "count": len(items)},
+			DurationMs: time.Since(start).Milliseconds(),
+		}, nil
+
 	case "ssh_exec", "multihost_exec", "workflow_run":
 		if name == "ssh_exec" && !caps.SSHExec {
 			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (sshExec)", ErrCapabilityDisabled)
@@ -884,6 +910,9 @@ func (r *CapabilityRegistry) ExecuteTool(
 			"mode":       mode,
 			"failPolicy": failPolicy,
 			"matrix":     matrix,
+		}
+		if rawInputs, ok := args["inputs"].(map[string]any); ok && len(rawInputs) > 0 {
+			payloadObj["inputs"] = rawInputs
 		}
 		payloadJSON, _ := json.Marshal(r.scrubAny(payloadObj))
 		if _, herr := r.store.UpsertHITLRequest(ctx, r.vault, store.AgentHITLRecord{

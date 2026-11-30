@@ -429,7 +429,7 @@ func TestHTTPBridgeSSEDisconnectChurnRace(t *testing.T) {
 		srv, tok := newTestBridgeServer(t, deps, nil)
 
 		cloneRes := callRPC(t, srv.URL, "WorkflowService.CloneTemplate", map[string]any{
-			"templateId":    "tpl-02-direct-proxy",
+			"templateId":    "tpl-02-batch-audit-rank",
 			"customName":    "SSE Churn Parallel Flow",
 			"targetHostIds": []string{"jp-tokyo-01", "sg-bgp-02"},
 		}, http.StatusOK)
@@ -445,19 +445,19 @@ func TestHTTPBridgeSSEDisconnectChurnRace(t *testing.T) {
 		if clonedDef.ID == "" {
 			t.Fatalf("expected cloned workflow ID, got %+v", clonedMap)
 		}
-		updatedGate := false
+		updatedBatch := false
 		for i := range clonedDef.Nodes {
-			if clonedDef.Nodes[i].ID == "gate_risk_04" {
-				if clonedDef.Nodes[i].Params == nil {
-					clonedDef.Nodes[i].Params = map[string]any{}
+			if clonedDef.Nodes[i].ID == "batch_hosts" {
+				if clonedDef.Nodes[i].Config == nil {
+					clonedDef.Nodes[i].Config = map[string]any{}
 				}
-				clonedDef.Nodes[i].Params["maxRttMs"] = 1500
-				updatedGate = true
+				clonedDef.Nodes[i].Config["strategy"] = "parallel"
+				updatedBatch = true
 				break
 			}
 		}
-		if !updatedGate {
-			t.Fatalf("expected gate_risk_04 node in cloned tpl-02-direct-proxy")
+		if !updatedBatch {
+			t.Fatalf("expected batch_hosts node in cloned tpl-02-batch-audit-rank")
 		}
 		_ = callRPC(t, srv.URL, "WorkflowService.SaveWorkflow", clonedDef, http.StatusOK)
 		clonedID := clonedDef.ID

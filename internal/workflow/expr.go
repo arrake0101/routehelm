@@ -12,6 +12,10 @@ import (
 var reMustache = regexp.MustCompile(`\{\{([\s\S]*?)\}\}`)
 
 var builtinExprRoots = map[string]bool{
+	"inputs":  true,
+	"item":    true,
+	"config":  true,
+	"vars":    true,
 	"host":    true,
 	"slot":    true,
 	"trigger": true,
@@ -528,6 +532,7 @@ func scanMustacheSpans(raw string) ([]string, error) {
 	var spans []string
 	inTag := false
 	tagStart := -1
+	braceDepth := 0
 	for i := 0; i < len(raw); {
 		if !inTag {
 			if strings.HasPrefix(raw[i:], "{{") {
@@ -536,8 +541,20 @@ func scanMustacheSpans(raw string) ([]string, error) {
 				i += 2
 				continue
 			}
-			if strings.HasPrefix(raw[i:], "}}") {
-				return nil, fmt.Errorf("%w: unmatched '}}' in %q", ErrExpressionInvalid, raw)
+			if raw[i] == '{' {
+				braceDepth++
+				i++
+				continue
+			}
+			if raw[i] == '}' {
+				if braceDepth > 0 {
+					braceDepth--
+					i++
+					continue
+				}
+				if strings.HasPrefix(raw[i:], "}}") {
+					return nil, fmt.Errorf("%w: unmatched '}}' in %q", ErrExpressionInvalid, raw)
+				}
 			}
 			i++
 			continue
@@ -584,6 +601,9 @@ func ValidateTemplateReferences(raw string, upstreamNodeIDs map[string]bool) err
 		return err
 	}
 	for _, inner := range spans {
+		if strings.HasPrefix(strings.TrimSpace(inner), "vault://") {
+			continue
+		}
 		if err := validateSingleExprRefs(inner, upstreamNodeIDs); err != nil {
 			return err
 		}
@@ -656,6 +676,9 @@ func InterpolateString(tmpl string, vars map[string]any) (string, error) {
 			return ""
 		}
 		inner := strings.TrimSpace(match[2 : len(match)-2])
+		if strings.HasPrefix(inner, "vault://") {
+			return match
+		}
 		v, err := EvalExpr(inner, vars)
 		if err != nil {
 			firstErr = err
@@ -688,8 +711,9 @@ func InterpolateParams(params map[string]any, vars map[string]any) (map[string]a
 }
 
 func interpolateAny(key string, v any, vars map[string]any) (any, error) {
-	// Skip evaluating raw expression strings stored in "expression" field so gate nodes evaluate it themselves
-	if key == "expression" {
+	// Skip evaluating raw expression strings stored in branch/batch/artifact expression fields
+	switch key {
+	case "expression", "expr", "cases", "itemsExpr", "rowsExpr", "jsonSchemaHint":
 		return v, nil
 	}
 	switch x := v.(type) {

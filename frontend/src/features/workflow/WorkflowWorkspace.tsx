@@ -2,30 +2,49 @@ import {
   BotIcon,
   CheckIcon,
   Loader2,
+  PackageCheckIcon,
   PlayIcon,
   SaveIcon,
+  TerminalIcon,
   Undo2Icon,
 } from 'lucide-react';
 import type * as React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Badge, Button } from '@/components/ui';
-import { HostsApi, LogsApi, WorkflowApi, type HostRecord } from '@/lib/bridge';
+import {
+  ConnectorsApi,
+  HostsApi,
+  LogsApi,
+  SettingsApi,
+  WorkflowApi,
+  type HostRecord,
+} from '@/lib/bridge';
+import type { ConnectorConfig } from '@/lib/settings-schema';
 import { stripCjkInMono, translate } from '@/lib/i18n';
 import { validateWorkflowClient } from '@/lib/workflow-standalone';
-import type {
-  BlockMeta,
-  OfficialTemplateMeta,
-  RunDetail,
-  ValidationIssue,
-  WorkflowDefinition,
-  WorkflowNode,
-  WorkflowSeed,
+import {
+  createDefaultNodeConfig,
+  defaultTargetForNodeType,
+  normalizeWorkflowDefinition,
+  type BlockMeta,
+  type OfficialTemplateMeta,
+  type ResolveApprovalRequest,
+  type RunDetail,
+  type ValidationIssue,
+  type WorkflowAgentHandoffPayload,
+  type WorkflowArtifact,
+  type WorkflowDefinition,
+  type WorkflowInputField,
+  type WorkflowNode,
+  type WorkflowSeed,
 } from '@/lib/workflow-types';
 import { BlockPaletteDrawer } from './BlockPaletteDrawer';
-import type { Point2D } from './canvasLayout';
 import { NodeInspector } from './NodeInspector';
-import { WorkflowCanvas, type WorkflowCanvasHandle } from './WorkflowCanvas';
+import { useWorkflowStore } from './useWorkflowStore';
+import { WorkflowArtifactsPanel } from './WorkflowArtifactsPanel';
+import { WorkflowCanvas } from './WorkflowCanvas';
 import { WorkflowHub } from './WorkflowHub';
+import { WorkflowLaunchModal } from './WorkflowLaunchModal';
 import {
   formatWorkflowText,
   isZhLocale,
@@ -34,22 +53,81 @@ import {
   sanitizeInternalIdentifiers,
 } from './workflowLocalization';
 
+export interface WorkflowAskAgentPayload {
+  hostIds: string[];
+  prompt: string;
+  workflowId?: string;
+  workflowName?: string;
+  runId?: string;
+  nodeId?: string;
+  nodeLabel?: string;
+  errorExcerpt?: string;
+  startNewChat?: boolean;
+}
+
 export interface WorkflowWorkspaceProps {
   locale: string;
   seed: WorkflowSeed | null;
   draftPreviewEvent?: { nonce: number; payload: Record<string, unknown> } | null;
   onClearSeed: () => void;
   onClearDraftPreview?: () => void;
-  onAskAgent: (payload: { hostIds: string[]; prompt: string; workflowId?: string; nodeId?: string }) => void;
+  onAskAgent: (payload: WorkflowAskAgentPayload) => void;
   onCronSessionsChanged?: () => void;
 }
 
-function normalizeRun(run: RunDetail): RunDetail {
+type RawRunEventPayload = Partial<RunDetail> & { runId?: string };
+
+function extractRunId(raw: RawRunEventPayload | null | undefined): string {
+  if (!raw || typeof raw !== 'object') return '';
+  if (typeof raw.id === 'string' && raw.id.trim()) return raw.id.trim();
+  if (typeof raw.runId === 'string' && raw.runId.trim()) return raw.runId.trim();
+  return '';
+}
+
+function isFullRunPayload(raw: RawRunEventPayload): boolean {
+  return Boolean(
+    raw.definitionSnapshot ||
+      Array.isArray(raw.steps) ||
+      Array.isArray(raw.hostIds) ||
+      (raw.hostStates && typeof raw.hostStates === 'object'),
+  );
+}
+
+function normalizeRun(run: RawRunEventPayload): RunDetail {
+  const id = extractRunId(run);
   return {
-    ...run,
+    ...(run as RunDetail),
+    id,
+    workflowId: typeof run.workflowId === 'string' ? run.workflowId : '',
+    workflowName: typeof run.workflowName === 'string' ? run.workflowName : '',
+    triggerSource: typeof run.triggerSource === 'string' ? run.triggerSource : 'manual',
+    mode: typeof run.mode === 'string' ? run.mode : 'serial',
+    failPolicy: typeof run.failPolicy === 'string' ? run.failPolicy : 'stop_on_error',
+    status: typeof run.status === 'string' && run.status ? run.status : 'running',
+    summary: typeof run.summary === 'string' ? run.summary : '',
+    zeroTokens: Boolean(run.zeroTokens),
+    startedAt: typeof run.startedAt === 'string' ? run.startedAt : '',
+    finishedAt: typeof run.finishedAt === 'string' ? run.finishedAt : '',
     steps: Array.isArray(run.steps) ? run.steps : [],
     hostIds: Array.isArray(run.hostIds) ? run.hostIds : [],
     hostStates: run.hostStates ?? {},
+    nodeStates: run.nodeStates ?? {},
+    artifacts: Array.isArray(run.artifacts) ? run.artifacts : [],
+    definitionSnapshot: run.definitionSnapshot
+      ? normalizeWorkflowDefinition(run.definitionSnapshot)
+      : (undefined as unknown as WorkflowDefinition),
+  };
+}
+
+function mergePartialRunStatus(cur: RunDetail, partial: RawRunEventPayload): RunDetail {
+  return {
+    ...cur,
+    status: typeof partial.status === 'string' && partial.status ? partial.status : cur.status,
+    summary: typeof partial.summary === 'string' && partial.summary ? partial.summary : cur.summary,
+    finishedAt:
+      typeof partial.finishedAt === 'string' && partial.finishedAt
+        ? partial.finishedAt
+        : cur.finishedAt,
   };
 }
 
@@ -62,6 +140,7 @@ function workflowSignature(wf: WorkflowDefinition | null): string {
     defaultFailPolicy: wf.defaultFailPolicy,
     cronExpr: wf.cronExpr ?? '',
     cronEnabled: Boolean(wf.cronEnabled),
+    inputsSchema: wf.inputsSchema ?? [],
     nodes: wf.nodes,
     edges: wf.edges,
   });
@@ -85,10 +164,13 @@ export function WorkflowWorkspace({
   const isZh = isZhLocale(locale);
 
   const [subView, setSubView] = useState<'hub' | 'canvas' | 'replay'>('hub');
+  const [replayRightTab, setReplayRightTab] = useState<'artifacts' | 'inspector'>('artifacts');
   const [blocks, setBlocks] = useState<BlockMeta[]>([]);
   const [templates, setTemplates] = useState<OfficialTemplateMeta[]>([]);
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>([]);
   const [hosts, setHosts] = useState<HostRecord[]>([]);
+  const [connectors, setConnectors] = useState<ConnectorConfig[]>([]);
+  const [providers, setProviders] = useState<{ id: string; models: string[] }[]>([]);
   const [runs, setRuns] = useState<RunDetail[]>([]);
 
   const [activeWorkflow, setActiveWorkflow] = useState<WorkflowDefinition | null>(null);
@@ -99,31 +181,39 @@ export function WorkflowWorkspace({
   const [selectedNodeId, setSelectedNodeId] = useState('');
   const [selectedHostIds, setSelectedHostIds] = useState<string[]>([]);
   const [selectedRun, setSelectedRun] = useState<RunDetail | null>(null);
+  const [batchRuns, setBatchRuns] = useState<RunDetail[]>([]);
   const [paletteOpen, setPaletteOpen] = useState(true);
+  const [launchModalOpen, setLaunchModalOpen] = useState(false);
+  const [launchTargetWorkflow, setLaunchTargetWorkflow] = useState<WorkflowDefinition | null>(null);
   const [validationIssues, setValidationIssues] = useState<ValidationIssue[]>([]);
   const [errorMsg, setErrorMsg] = useState('');
 
   // In-flight busy guards
   const [saving, setSaving] = useState(false);
-  const [runningCanary, setRunningCanary] = useState(false);
+  const [launchingRun, setLaunchingRun] = useState(false);
   const [cloningTemplateId, setCloningTemplateId] = useState<string | null>(null);
   const [busyCronWorkflowId, setBusyCronWorkflowId] = useState<string | null>(null);
   const [deletingWorkflowId, setDeletingWorkflowId] = useState<string | null>(null);
-  const [retryingHostKey, setRetryingHostKey] = useState<string | null>(null);
+  const [resolvingApproval, setResolvingApproval] = useState(false);
+  const [rerunningNodeId, setRerunningNodeId] = useState<string | null>(null);
 
-  const canvasHandleRef = useRef<WorkflowCanvasHandle | null>(null);
   const savedBadgeTimerRef = useRef<number | null>(null);
   const savingLockRef = useRef(false);
   const runningLockRef = useRef(false);
   const cloningLockRef = useRef(false);
   const cronLockRef = useRef<string | null>(null);
   const deleteLockRef = useRef<string | null>(null);
-  const retryLockRef = useRef<string | null>(null);
+  const approvalLockRef = useRef(false);
+  const rerunLockRef = useRef(false);
 
   const blocksRef = useRef(blocks);
   blocksRef.current = blocks;
   const templatesRef = useRef(templates);
   templatesRef.current = templates;
+  const selectedRunRef = useRef(selectedRun);
+  selectedRunRef.current = selectedRun;
+  const runsRef = useRef(runs);
+  runsRef.current = runs;
   const selectedHostIdsRef = useRef(selectedHostIds);
   selectedHostIdsRef.current = selectedHostIds;
   const onClearSeedRef = useRef(onClearSeed);
@@ -167,7 +257,7 @@ export function WorkflowWorkspace({
     (nextWf: WorkflowDefinition) => {
       clearSavedBadgeTimer();
       setJustSaved(false);
-      setActiveWorkflow(nextWf);
+      setActiveWorkflow(normalizeWorkflowDefinition(nextWf));
     },
     [clearSavedBadgeTimer],
   );
@@ -176,12 +266,11 @@ export function WorkflowWorkspace({
     async (cloned: WorkflowDefinition): Promise<WorkflowDefinition> => {
       const loc = localeRef.current;
       const localized = localizeClonedWorkflow(
-        cloned,
+        normalizeWorkflowDefinition(cloned),
         loc,
         blocksRef.current,
         templatesRef.current,
       );
-      // Persist translated clone when cloning in non-zh locales (templates store zh defaults)
       if (!isZhLocale(loc) && workflowSignature(localized) !== workflowSignature(cloned)) {
         try {
           return await WorkflowApi.saveWorkflow(localized);
@@ -196,18 +285,29 @@ export function WorkflowWorkspace({
 
   const reloadAll = useCallback(async () => {
     try {
-      const [blks, tpls, wfs, hList, rList] = await Promise.all([
+      const [blks, tpls, wfs, hList, rList, connList, settings] = await Promise.all([
         WorkflowApi.listBlocks(),
         WorkflowApi.listTemplates(),
         WorkflowApi.listWorkflows(),
         HostsApi.list(),
         WorkflowApi.listRuns('', 30),
+        ConnectorsApi.list().catch(() => [] as ConnectorConfig[]),
+        SettingsApi.get().catch(() => null),
       ]);
       const normalizedRuns = rList.map(normalizeRun);
+      const normalizedWfs = wfs.map((w) => normalizeWorkflowDefinition(w));
       setBlocks(blks);
       setTemplates(tpls);
-      setWorkflows(wfs);
+      setWorkflows(normalizedWfs);
       setHosts(hList);
+      setConnectors(connList);
+      if (settings?.agent?.providers) {
+        setProviders(
+          Object.entries(settings.agent.providers)
+            .filter(([, cfg]) => cfg && cfg.enabled !== false)
+            .map(([id, cfg]) => ({ id, models: Array.isArray(cfg.models) ? cfg.models : [] })),
+        );
+      }
       setRuns(normalizedRuns);
       setSelectedHostIds((prev) =>
         prev.length > 0 ? prev : hList.slice(0, 1).map((h) => h.id),
@@ -220,7 +320,7 @@ export function WorkflowWorkspace({
       }
       setActiveWorkflow((prev) => {
         if (prev) return prev;
-        const initial = wfs[0] ?? tpls[0]?.definition ?? null;
+        const initial = normalizedWfs[0] ?? tpls[0]?.definition ?? null;
         if (initial) {
           setSavedBaseline({ id: initial.id, sig: workflowSignature(initial) });
         }
@@ -234,19 +334,79 @@ export function WorkflowWorkspace({
   useEffect(() => {
     void reloadAll();
     const unsub = LogsApi.subscribe((ev, data) => {
-      if (ev === 'workflow:run_updated' && data) {
-        const run = normalizeRun(data as RunDetail);
-        setSelectedRun(run);
-        setRuns((prev) => [run, ...prev.filter((r) => r.id !== run.id)]);
+      if ((ev === 'workflow:run_updated' || ev === 'workflow:run') && data && typeof data === 'object') {
+        const raw = data as RawRunEventPayload;
+        const rid = extractRunId(raw);
+        if (!rid) return;
+        if (isFullRunPayload(raw)) {
+          const run = normalizeRun(raw);
+          setSelectedRun((cur) => (!cur || cur.id === run.id ? run : cur));
+          setRuns((prev) => [run, ...prev.filter((r) => r.id !== run.id)]);
+          setBatchRuns((prev) => prev.map((r) => (r.id === run.id ? run : r)));
+        } else {
+          // Partial status event (e.g. { runId, workflowId, status: 'running' }): merge into existing full RunDetail without clobbering fields; only hydrate via GetRunDetail if we don't have the full run yet
+          const alreadyHaveFull =
+            (selectedRunRef.current?.id === rid && isFullRunPayload(selectedRunRef.current)) ||
+            runsRef.current.some((r) => r.id === rid && isFullRunPayload(r));
+          setSelectedRun((cur) => (cur && cur.id === rid ? mergePartialRunStatus(cur, raw) : cur));
+          setRuns((prev) =>
+            prev.map((r) => (r.id === rid ? mergePartialRunStatus(r, raw) : r)),
+          );
+          setBatchRuns((prev) =>
+            prev.map((r) => (r.id === rid ? mergePartialRunStatus(r, raw) : r)),
+          );
+          if (!alreadyHaveFull) {
+            void WorkflowApi.getRunDetail(rid)
+              .then((fresh) => {
+                const nr = normalizeRun(fresh);
+                if (!nr.id) return;
+                setSelectedRun((cur) => (!cur || cur.id === nr.id ? nr : cur));
+                setRuns((prev) => [nr, ...prev.filter((r) => r.id !== nr.id)]);
+                setBatchRuns((prev) => prev.map((r) => (r.id === nr.id ? nr : r)));
+              })
+              .catch(() => {});
+          }
+        }
+      } else if (ev === 'workflow:artifact' && data && typeof data === 'object') {
+        const art = data as WorkflowArtifact;
+        if (art.runId) {
+          setSelectedRun((cur) =>
+            cur && cur.id === art.runId
+              ? {
+                  ...cur,
+                  artifacts: [...(cur.artifacts ?? []).filter((a) => a.id !== art.id), art],
+                }
+              : cur,
+          );
+        }
+      } else if (
+        (ev === 'workflow:step' || ev === 'workflow:approval') &&
+        data &&
+        typeof data === 'object' &&
+        'runId' in data
+      ) {
+        const rid = String((data as { runId?: string }).runId ?? '');
+        if (rid) {
+          void WorkflowApi.getRunDetail(rid)
+            .then((fresh) => {
+              const nr = normalizeRun(fresh);
+              setSelectedRun((cur) => (!cur || cur.id === nr.id ? nr : cur));
+              setRuns((prev) => [nr, ...prev.filter((r) => r.id !== nr.id)]);
+              setBatchRuns((prev) => prev.map((r) => (r.id === nr.id ? nr : r)));
+            })
+            .catch(() => {});
+        }
       } else if (ev === 'workflow:event') {
-        void WorkflowApi.listWorkflows().then(setWorkflows).catch(() => {});
+        void WorkflowApi.listWorkflows()
+          .then((list) => setWorkflows(list.map((w) => normalizeWorkflowDefinition(w))))
+          .catch(() => {});
         onCronSessionsChangedRef.current?.();
       }
     });
     return () => unsub();
   }, [reloadAll]);
 
-  // Apply external navigation / batch host / template / run seeds
+  // Apply external navigation / template / run seeds
   useEffect(() => {
     if (!seed) return;
     if (lastAppliedSeedNonceRef.current === seed.nonce) return;
@@ -284,6 +444,7 @@ export function WorkflowWorkspace({
         try {
           const run = normalizeRun(await WorkflowApi.getRunDetail(seed.runId));
           setSelectedRun(run);
+          setBatchRuns([run]);
           if (run.definitionSnapshot && run.definitionSnapshot.nodes?.length > 0) {
             setActiveWorkflow(run.definitionSnapshot);
             markCleanWorkflow(run.definitionSnapshot);
@@ -296,7 +457,7 @@ export function WorkflowWorkspace({
         }
         if (!loaded && seed.workflowId) {
           try {
-            const wf = await WorkflowApi.getWorkflow(seed.workflowId);
+            const wf = normalizeWorkflowDefinition(await WorkflowApi.getWorkflow(seed.workflowId));
             setActiveWorkflow(wf);
             markCleanWorkflow(wf);
             setSelectedNodeId(seed.nodeId || wf.nodes[0]?.id || '');
@@ -309,7 +470,7 @@ export function WorkflowWorkspace({
         }
       } else if (seed.workflowId) {
         try {
-          const wf = await WorkflowApi.getWorkflow(seed.workflowId);
+          const wf = normalizeWorkflowDefinition(await WorkflowApi.getWorkflow(seed.workflowId));
           setActiveWorkflow(wf);
           markCleanWorkflow(wf);
           setSelectedNodeId(seed.nodeId || wf.nodes[0]?.id || '');
@@ -328,7 +489,7 @@ export function WorkflowWorkspace({
     })();
   }, [seed, localizeAndPersistClone, markCleanWorkflow]);
 
-  // Apply Agent hot-preview draft event (T1-F16-04)
+  // Apply Agent hot-preview draft event
   useEffect(() => {
     if (!draftPreviewEvent || !activeWorkflow) return;
     if (lastAppliedDraftNonceRef.current === draftPreviewEvent.nonce) return;
@@ -343,19 +504,18 @@ export function WorkflowWorkspace({
     setDraftBannerText(summaryText);
 
     if (Array.isArray(payload.nodes) && payload.nodes.length > 0) {
-      const nextNodes = payload.nodes as WorkflowNode[];
-      const nextEdges = Array.isArray(payload.edges)
-        ? (payload.edges as WorkflowDefinition['edges'])
-        : cur.edges;
-      updateActiveDraft({
+      const nextWf = normalizeWorkflowDefinition({
         ...cur,
-        nodes: nextNodes,
-        edges: nextEdges,
+        nodes: payload.nodes as WorkflowNode[],
+        edges: Array.isArray(payload.edges)
+          ? (payload.edges as WorkflowDefinition['edges'])
+          : cur.edges,
       });
+      updateActiveDraft(nextWf);
     } else {
       const updated = cur.nodes.map((n) =>
-        n.blockType.startsWith('gate.')
-          ? { ...n, ruleSummary: `${summaryText.slice(0, 42)}` }
+        n.type === 'logic.branch' || n.type === 'hitl.approve'
+          ? { ...n, ruleSummary: summaryText.slice(0, 48) }
           : n,
       );
       updateActiveDraft({ ...cur, nodes: updated });
@@ -366,11 +526,68 @@ export function WorkflowWorkspace({
 
   const currentWorkflow = activeWorkflow ?? templates[0]?.definition ?? null;
 
+  /** Materialize latest canvas state from useWorkflowStore before Save or Launch. */
+  const materializeLatestWorkflow = useCallback(
+    (base: WorkflowDefinition | null): WorkflowDefinition | null => {
+      if (!base) return null;
+      const store = useWorkflowStore.getState();
+      if (store.workflowId === base.id && store.nodes.length > 0) {
+        return normalizeWorkflowDefinition(store.toDefinition(base));
+      }
+      return normalizeWorkflowDefinition(base);
+    },
+    [],
+  );
+
   const isDirty = useMemo(() => {
     if (!currentWorkflow || !savedBaseline) return false;
     if (savedBaseline.id !== currentWorkflow.id) return false;
     return workflowSignature(currentWorkflow) !== savedBaseline.sig;
   }, [currentWorkflow, savedBaseline]);
+
+  const handleCreateBlankWorkflow = () => {
+    const now = new Date().toISOString();
+    const blank = normalizeWorkflowDefinition({
+      id: `wf_${Date.now().toString(16)}_${Math.random().toString(16).slice(2, 5)}`,
+      version: 2,
+      name: isZh ? '新建自动化流程' : 'New Automation Workflow',
+      description: '',
+      isOfficial: false,
+      cronEnabled: false,
+      defaultMode: 'serial',
+      defaultFailPolicy: 'stop_on_error',
+      inputsSchema: [
+        { key: 'targetHostId', label: isZh ? '目标主机' : 'Target Host', type: 'host', required: true },
+      ],
+      nodes: [
+        {
+          id: 'trigger_form_01',
+          type: 'trigger.form',
+          label: isZh ? '表单启动触发' : 'Form Launch Trigger',
+          target: 'memory',
+          position: { x: 80, y: 140 },
+          config: {
+            inputsSchema: [
+              {
+                key: 'targetHostId',
+                label: isZh ? '目标主机' : 'Target Host',
+                type: 'host',
+                required: true,
+              },
+            ],
+          },
+        },
+      ],
+      edges: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+    setActiveWorkflow(blank);
+    setSavedBaseline(null);
+    setSelectedNodeId('trigger_form_01');
+    setValidationIssues([]);
+    setSubView('canvas');
+  };
 
   const handleCloneTemplate = async (tpl: OfficialTemplateMeta) => {
     if (cloningLockRef.current) return;
@@ -397,7 +614,7 @@ export function WorkflowWorkspace({
   };
 
   const handleSaveWorkflow = async (wfToSave?: WorkflowDefinition) => {
-    const target = wfToSave ?? currentWorkflow;
+    const target = wfToSave ?? materializeLatestWorkflow(currentWorkflow);
     if (!target || savingLockRef.current) return;
     setErrorMsg('');
     const rep = validateWorkflowClient(target);
@@ -412,16 +629,16 @@ export function WorkflowWorkspace({
       let saved: WorkflowDefinition;
       if (target.isOfficial) {
         const localizedTitle = localizeWorkflowName(target, locale, templates);
-        saved = await WorkflowApi.cloneTemplate(
+        const cloned = await WorkflowApi.cloneTemplate(
           target.id,
           `${localizedTitle} (Custom)`,
           selectedHostIds,
         );
         saved = await WorkflowApi.saveWorkflow({
           ...target,
-          id: saved.id,
+          id: cloned.id,
           isOfficial: false,
-          name: saved.name,
+          name: cloned.name,
         });
       } else {
         saved = await WorkflowApi.saveWorkflow(target);
@@ -429,6 +646,7 @@ export function WorkflowWorkspace({
       setWorkflows((prev) => [saved, ...prev.filter((w) => w.id !== saved.id)]);
       setActiveWorkflow(saved);
       markCleanWorkflow(saved, true);
+      useWorkflowStore.getState().resetDirty();
       setDraftBackup(null);
       setDraftBannerText('');
       onCronSessionsChanged?.();
@@ -450,39 +668,127 @@ export function WorkflowWorkspace({
     }
   };
 
-  const handleRunCanary = async () => {
-    if (!currentWorkflow || runningLockRef.current) return;
+  const openLaunchModal = (wf?: WorkflowDefinition | null) => {
+    const target = wf ?? materializeLatestWorkflow(currentWorkflow);
+    if (!target) return;
     setErrorMsg('');
-    if (selectedHostIds.length === 0) {
-      setErrorMsg(t('workflow.err.noHostsSelected'));
-      return;
-    }
-    const rep = validateWorkflowClient(currentWorkflow);
+    const rep = validateWorkflowClient(target);
     setValidationIssues(rep.issues ?? []);
     if (!rep.valid) {
       setErrorMsg(rep.issues?.[0]?.message || t('workflow.err.cycleDetected'));
       return;
     }
+    setLaunchTargetWorkflow(target);
+    setLaunchModalOpen(true);
+  };
+
+  const handleLaunchSingle = async (inputs: Record<string, unknown>, hostIds: string[]) => {
+    const target = launchTargetWorkflow ?? materializeLatestWorkflow(currentWorkflow);
+    if (!target || runningLockRef.current) return;
     runningLockRef.current = true;
-    setRunningCanary(true);
+    setLaunchingRun(true);
+    setErrorMsg('');
     try {
       const run = normalizeRun(
         await WorkflowApi.runWorkflow({
-          workflowId: currentWorkflow.id,
-          hostIds: selectedHostIds,
-          mode: currentWorkflow.defaultMode || 'canary',
-          failPolicy: currentWorkflow.defaultFailPolicy || 'stop_on_error',
-          definition: currentWorkflow.isOfficial ? undefined : currentWorkflow,
+          workflowId: target.id,
+          inputs,
+          hostIds,
+          mode: target.defaultMode || 'serial',
+          failPolicy: target.defaultFailPolicy || 'stop_on_error',
+          definition: target.isOfficial ? undefined : target,
         }),
       );
       setSelectedRun(run);
+      setBatchRuns([run]);
       setRuns((prev) => [run, ...prev.filter((r) => r.id !== run.id)]);
+      setReplayRightTab('artifacts');
+      setSubView('replay');
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setErrorMsg(msg);
+      throw e;
+    } finally {
+      runningLockRef.current = false;
+      setLaunchingRun(false);
+    }
+  };
+
+  const handleLaunchBatch = async (batchInputs: Record<string, unknown>[]) => {
+    const target = launchTargetWorkflow ?? materializeLatestWorkflow(currentWorkflow);
+    if (!target || runningLockRef.current) return;
+    runningLockRef.current = true;
+    setLaunchingRun(true);
+    setErrorMsg('');
+    try {
+      const res = await WorkflowApi.startBatchRun({
+        workflowId: target.id,
+        batchInputs,
+        definition: target.isOfficial ? undefined : target,
+      });
+      const normalized = (res.runs ?? []).map(normalizeRun);
+      if (normalized.length > 0) {
+        setBatchRuns(normalized);
+        setSelectedRun(normalized[0]);
+        setRuns((prev) => [
+          ...normalized,
+          ...prev.filter((r) => !normalized.some((nr) => nr.id === r.id)),
+        ]);
+        setReplayRightTab('artifacts');
+        setSubView('replay');
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setErrorMsg(msg);
+      throw e;
+    } finally {
+      runningLockRef.current = false;
+      setLaunchingRun(false);
+    }
+  };
+
+  const handleResolveApproval = async (req: ResolveApprovalRequest) => {
+    if (approvalLockRef.current) return;
+    approvalLockRef.current = true;
+    setResolvingApproval(true);
+    setErrorMsg('');
+    try {
+      const updated = normalizeRun(await WorkflowApi.resolveApproval(req));
+      setSelectedRun(updated);
+      setRuns((prev) => [updated, ...prev.filter((r) => r.id !== updated.id)]);
+      setBatchRuns((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setErrorMsg(msg);
+      throw e;
+    } finally {
+      approvalLockRef.current = false;
+      setResolvingApproval(false);
+    }
+  };
+
+  const handleRerunFromNode = async (
+    run: RunDetail,
+    nodeId: string,
+    patchedConfig?: Record<string, unknown>,
+  ) => {
+    if (rerunLockRef.current) return;
+    rerunLockRef.current = true;
+    setRerunningNodeId(nodeId);
+    setErrorMsg('');
+    try {
+      const updated = normalizeRun(
+        await WorkflowApi.rerunFromNode({ runId: run.id, nodeId, patchedConfig }),
+      );
+      setSelectedRun(updated);
+      setRuns((prev) => [updated, ...prev.filter((r) => r.id !== updated.id)]);
+      setBatchRuns((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
       setSubView('replay');
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : String(e));
     } finally {
-      runningLockRef.current = false;
-      setRunningCanary(false);
+      rerunLockRef.current = false;
+      setRerunningNodeId(null);
     }
   };
 
@@ -512,15 +818,13 @@ export function WorkflowWorkspace({
           cronEnabled: updated.cronEnabled,
           cronExpr: updated.cronExpr,
           nodes: activeWorkflow.nodes.map((n) =>
-            n.blockType === 'trigger.cron'
-              ? { ...n, params: { ...(n.params ?? {}), cronExpr: updated.cronExpr || '' } }
+            n.type === 'trigger.cron'
+              ? { ...n, config: { ...(n.config ?? {}), cronExpr: updated.cronExpr || '' } }
               : n,
           ),
         };
         setActiveWorkflow(nextActive);
-        if (wasClean) {
-          markCleanWorkflow(nextActive);
-        }
+        if (wasClean) markCleanWorkflow(nextActive);
       }
       onCronSessionsChanged?.();
     } catch (e) {
@@ -537,10 +841,11 @@ export function WorkflowWorkspace({
     setBusyCronWorkflowId(wf.id);
     setErrorMsg('');
     try {
-      const rawRun = await WorkflowApi.triggerCronNow(wf.id);
-      const run = normalizeRun(rawRun);
+      const run = normalizeRun(await WorkflowApi.triggerCronNow(wf.id));
       setSelectedRun(run);
+      setBatchRuns([run]);
       setRuns((prev) => [run, ...prev.filter((r) => r.id !== run.id)]);
+      setReplayRightTab('artifacts');
       setSubView('replay');
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : String(e));
@@ -578,129 +883,85 @@ export function WorkflowWorkspace({
     }
   };
 
-  const handleRetryRunHost = async (runId: string, hostId: string) => {
-    const key = `${runId}:${hostId}`;
-    if (retryLockRef.current === key) return;
-    retryLockRef.current = key;
-    setRetryingHostKey(key);
-    setErrorMsg('');
-    try {
-      const r = await WorkflowApi.retryRunHost(runId, hostId);
-      setSelectedRun(normalizeRun(r));
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : String(e));
-    } finally {
-      retryLockRef.current = null;
-      setRetryingHostKey(null);
-    }
-  };
-
-  const handleAddBlockToCanvas = (
-    block: BlockMeta,
-    worldPos?: Point2D,
-    materializedPositions?: Record<string, Point2D>,
-  ) => {
+  const handleAddBlockToCanvas = (block: BlockMeta) => {
     if (!currentWorkflow) return;
+    const base = materializeLatestWorkflow(currentWorkflow) ?? currentWorkflow;
     const baseId = block.type.replace('.', '_');
-    let idx = currentWorkflow.nodes.length + 1;
+    let idx = base.nodes.length + 1;
     let nodeId = `${baseId}_${idx}`;
-    const existingIds = new Set(currentWorkflow.nodes.map((n) => n.id));
+    const existingIds = new Set(base.nodes.map((n) => n.id));
     while (existingIds.has(nodeId)) {
       idx++;
       nodeId = `${baseId}_${idx}`;
     }
-    const resolvedExisting =
-      materializedPositions ?? canvasHandleRef.current?.getMaterializedPositions();
-    const updatedExistingNodes = resolvedExisting
-      ? currentWorkflow.nodes.map((n) => {
-          const p = resolvedExisting[n.id];
-          return p ? { ...n, posX: p.x, posY: p.y } : n;
-        })
-      : currentWorkflow.nodes;
-
-    const targetPos =
-      worldPos ??
-      canvasHandleRef.current?.getVisibleInsertPosition() ?? {
-        x: 80 + currentWorkflow.nodes.length * 294,
-        y: 120,
-      };
+    const lastNode = base.nodes[base.nodes.length - 1];
+    const targetPos = lastNode
+      ? { x: Math.round((lastNode.position?.x ?? 40) + 280), y: Math.round(lastNode.position?.y ?? 120) }
+      : { x: 80, y: 120 };
 
     const newNode: WorkflowNode = {
       id: nodeId,
-      blockType: block.type,
-      title: sanitizeInternalIdentifiers(isZh ? block.titleZh : block.titleEn, locale),
-      posX: Math.round(targetPos.x),
-      posY: Math.round(targetPos.y),
+      type: block.type,
+      label: sanitizeInternalIdentifiers(isZh ? block.titleZh : block.titleEn, locale),
+      target: block.target || defaultTargetForNodeType(block.type),
+      position: targetPos,
+      ...(block.type === 'logic.batch' ? { width: 340, height: 220 } : {}),
       ruleSummary: sanitizeInternalIdentifiers(isZh ? block.summaryZh : block.summaryEn, locale),
-      params: { ...(block.defaultParams ?? {}) },
+      config: block.defaultConfig
+        ? (JSON.parse(JSON.stringify(block.defaultConfig)) as Record<string, unknown>)
+        : createDefaultNodeConfig(block.type),
     };
 
     const isTriggerBlock = block.category === 'trigger' || block.type.startsWith('trigger.');
-    const prevNode = updatedExistingNodes[updatedExistingNodes.length - 1];
-    const nextEdges = [...currentWorkflow.edges];
-    // Never auto-wire an incoming pass edge into a trigger.* entry node
-    if (prevNode && !isTriggerBlock) {
+    const nextEdges = [...base.edges];
+    if (lastNode && !isTriggerBlock && lastNode.type !== 'output.artifact') {
+      const srcPort = lastNode.type === 'logic.branch' ? 'pass' : 'out';
       const alreadyWired = nextEdges.some(
-        (e) =>
-          e.fromNodeId === prevNode.id &&
-          e.fromPort === 'pass' &&
-          e.toNodeId === nodeId,
+        (e) => e.source === lastNode.id && (e.sourceHandle ?? 'out') === srcPort && e.target === nodeId,
       );
       if (!alreadyWired) {
         nextEdges.push({
           id: makeEdgeId(),
-          fromNodeId: prevNode.id,
-          fromPort: 'pass',
-          toNodeId: nodeId,
+          source: lastNode.id,
+          sourceHandle: srcPort,
+          target: nodeId,
         });
       }
     }
-    const nextWf = {
-      ...currentWorkflow,
-      nodes: [...updatedExistingNodes, newNode],
+
+    const nextWf = normalizeWorkflowDefinition({
+      ...base,
+      nodes: [...base.nodes, newNode],
       edges: nextEdges,
-    };
+    });
     updateActiveDraft(nextWf);
     setSelectedNodeId(nodeId);
     setValidationIssues(validateWorkflowClient(nextWf).issues ?? []);
     if (subView === 'hub') setSubView('canvas');
   };
 
-  const handleCommitNodePositions = (positions: Record<string, Point2D>) => {
-    if (!currentWorkflow) return;
-    const nextWf: WorkflowDefinition = {
-      ...currentWorkflow,
-      nodes: currentWorkflow.nodes.map((n) => {
-        const p = positions[n.id];
-        return p ? { ...n, posX: p.x, posY: p.y } : n;
-      }),
-    };
-    updateActiveDraft(nextWf);
-  };
-
   const handleAddEdge = (fromNodeId: string, fromPort: string, toNodeId: string) => {
-    if (!currentWorkflow) return;
+    const base = materializeLatestWorkflow(currentWorkflow);
+    if (!base) return;
     if (fromNodeId === toNodeId) {
       setErrorMsg(t('workflow.err.cycleDetected'));
       return;
     }
-    // Deduplicate identical (fromNodeId, fromPort, toNodeId) edges
-    const duplicate = currentWorkflow.edges.some(
+    const duplicate = base.edges.some(
       (e) =>
-        e.fromNodeId === fromNodeId &&
-        e.fromPort === fromPort &&
-        e.toNodeId === toNodeId,
+        e.source === fromNodeId &&
+        (e.sourceHandle ?? 'out') === fromPort &&
+        e.target === toNodeId,
     );
-    if (duplicate) {
-      return;
-    }
-    const candidate: WorkflowDefinition = {
-      ...currentWorkflow,
+    if (duplicate) return;
+
+    const candidate = normalizeWorkflowDefinition({
+      ...base,
       edges: [
-        ...currentWorkflow.edges,
-        { id: makeEdgeId(), fromNodeId, fromPort, toNodeId },
+        ...base.edges,
+        { id: makeEdgeId(), source: fromNodeId, sourceHandle: fromPort, target: toNodeId },
       ],
-    };
+    });
     const rep = validateWorkflowClient(candidate);
     setValidationIssues(rep.issues ?? []);
     if (rep.issues?.some((iss) => iss.code === 'DAG_CYCLE' || iss.code === 'SELF_LOOP')) {
@@ -712,29 +973,52 @@ export function WorkflowWorkspace({
   };
 
   const handleRemoveEdge = (edgeId: string) => {
-    if (!currentWorkflow) return;
-    const nextWf: WorkflowDefinition = {
-      ...currentWorkflow,
-      edges: currentWorkflow.edges.filter((e) => e.id !== edgeId),
-    };
+    const base = materializeLatestWorkflow(currentWorkflow);
+    if (!base) return;
+    const nextWf = normalizeWorkflowDefinition({
+      ...base,
+      edges: base.edges.filter((e) => e.id !== edgeId),
+    });
     updateActiveDraft(nextWf);
     setValidationIssues(validateWorkflowClient(nextWf).issues ?? []);
   };
 
-  const openAgentRescue = (run: RunDetail, nodeId: string) => {
+  const handleDeleteNode = (nodeId: string) => {
+    const base = materializeLatestWorkflow(currentWorkflow);
+    if (!base) return;
+    const nextWf = normalizeWorkflowDefinition({
+      ...base,
+      nodes: base.nodes
+        .filter((n) => n.id !== nodeId)
+        .map((n) => (n.parentId === nodeId ? { ...n, parentId: undefined } : n)),
+      edges: base.edges.filter((e) => e.source !== nodeId && e.target !== nodeId),
+    });
+    updateActiveDraft(nextWf);
+    setSelectedNodeId(nextWf.nodes[0]?.id ?? '');
+    setValidationIssues(validateWorkflowClient(nextWf).issues ?? []);
+  };
+
+  const handleOpenAgentRescue = (payload: WorkflowAgentHandoffPayload) => {
     const localizedName = localizeWorkflowName(
-      { name: run.workflowName, templateId: run.definitionSnapshot?.templateId },
+      { name: payload.workflowName },
       locale,
       templates,
     );
+    const errorPart = payload.error ? `\n\nError: ${payload.error}` : '';
+    const logsPart = payload.logsExcerpt ? `\n\nLogs:\n${payload.logsExcerpt.slice(-800)}` : '';
     onAskAgent({
-      hostIds: run.hostIds,
-      prompt: t('workflow.prompt.agentRescue', {
+      hostIds: payload.hostId ? [payload.hostId] : selectedHostIds,
+      prompt: `${t('workflow.prompt.agentRescue', {
         workflow: localizedName,
-        node: nodeId,
-      }),
-      workflowId: run.workflowId,
-      nodeId,
+        node: payload.nodeLabel || payload.nodeId,
+      })}${errorPart}${logsPart}`,
+      workflowId: payload.workflowId,
+      workflowName: localizedName,
+      runId: payload.runId,
+      nodeId: payload.nodeId,
+      nodeLabel: payload.nodeLabel,
+      errorExcerpt: payload.error || payload.logsExcerpt?.slice(-400),
+      startNewChat: true,
     });
   };
 
@@ -747,7 +1031,7 @@ export function WorkflowWorkspace({
     replayOrActiveNodes[0] ??
     null;
   const selectedBlockMeta =
-    blocks.find((b) => b.type === selectedNode?.blockType) ?? null;
+    blocks.find((b) => b.type === (selectedNode?.type || selectedNode?.blockType)) ?? null;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="workflow-workspace">
@@ -780,7 +1064,7 @@ export function WorkflowWorkspace({
             onClick={() => setSubView('replay')}
           >
             {t('workflow.tab.replay')}
-            {selectedRun ? ` (#${stripCjkInMono(selectedRun.id.slice(-4))})` : ''}
+            {selectedRun?.id ? ` (#${stripCjkInMono(selectedRun.id.slice(-4))})` : ''}
           </Button>
         </div>
 
@@ -788,23 +1072,12 @@ export function WorkflowWorkspace({
           {subView !== 'hub' && (
             <>
               {isDirty ? (
-                <Badge
-                  variant="warning"
-                  data-testid="wf-dirty-badge"
-                  className="gap-1"
-                >
-                  <span
-                    className="h-1.5 w-1.5 rounded-full bg-current"
-                    aria-hidden="true"
-                  />
+                <Badge variant="warning" data-testid="wf-dirty-badge" className="gap-1">
+                  <span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true" />
                   {t('workflow.status.unsaved')}
                 </Badge>
               ) : justSaved ? (
-                <Badge
-                  variant="success"
-                  data-testid="wf-saved-badge"
-                  className="gap-1"
-                >
+                <Badge variant="success" data-testid="wf-saved-badge" className="gap-1">
                   <CheckIcon className="h-3 w-3" />
                   {t('workflow.status.saved')}
                 </Badge>
@@ -828,17 +1101,17 @@ export function WorkflowWorkspace({
               <Button
                 size="xs"
                 variant="primary"
-                disabled={runningCanary || !currentWorkflow}
-                aria-label={t('workflow.action.runCanary')}
+                disabled={launchingRun || !currentWorkflow}
+                aria-label={t('workflow.action.launchRun')}
                 data-testid="wf-run-canary-btn"
-                onClick={() => void handleRunCanary()}
+                onClick={() => openLaunchModal()}
               >
-                {runningCanary ? (
+                {launchingRun ? (
                   <Loader2 className="h-3 w-3 animate-spin" />
                 ) : (
                   <PlayIcon className="h-3 w-3" />
                 )}
-                {runningCanary ? t('workflow.status.running') : t('workflow.action.runCanary')}
+                {launchingRun ? t('workflow.status.running') : t('workflow.action.launchRun')}
               </Button>
             </>
           )}
@@ -852,6 +1125,7 @@ export function WorkflowWorkspace({
                 hostIds: selectedHostIds,
                 prompt: t('workflow.prompt.askAgentGenerate'),
                 workflowId: currentWorkflow?.id,
+                workflowName: currentWorkflow ? localizeWorkflowName(currentWorkflow, locale, templates) : undefined,
               })
             }
           >
@@ -930,6 +1204,12 @@ export function WorkflowWorkspace({
                 cloningTemplateId={cloningTemplateId}
                 busyCronWorkflowId={busyCronWorkflowId}
                 deletingWorkflowId={deletingWorkflowId}
+                onCreateBlank={handleCreateBlankWorkflow}
+                onRunWorkflow={(wf) => {
+                  setActiveWorkflow(wf);
+                  markCleanWorkflow(wf);
+                  openLaunchModal(wf);
+                }}
                 onCloneTemplate={handleCloneTemplate}
                 onEditWorkflow={(wf) => {
                   setActiveWorkflow(wf);
@@ -944,11 +1224,21 @@ export function WorkflowWorkspace({
                   setSelectedNodeId(wf.nodes[0]?.id ?? '');
                   if (run) {
                     void WorkflowApi.getRunDetail(run.id)
-                      .then((d) => setSelectedRun(normalizeRun(d)))
-                      .catch(() => setSelectedRun(normalizeRun(run)));
+                      .then((d) => {
+                        const nr = normalizeRun(d);
+                        setSelectedRun(nr);
+                        setBatchRuns([nr]);
+                      })
+                      .catch(() => {
+                        const nr = normalizeRun(run);
+                        setSelectedRun(nr);
+                        setBatchRuns([nr]);
+                      });
                   } else {
                     setSelectedRun(null);
+                    setBatchRuns([]);
                   }
+                  setReplayRightTab('artifacts');
                   setSubView('replay');
                 }}
                 onToggleCron={handleToggleCron}
@@ -959,7 +1249,7 @@ export function WorkflowWorkspace({
           </div>
         ) : (
           <div className="rh-workspace">
-            {paletteOpen && (
+            {subView === 'canvas' && paletteOpen && (
               <BlockPaletteDrawer
                 locale={locale}
                 blocks={blocks}
@@ -971,75 +1261,143 @@ export function WorkflowWorkspace({
               <WorkflowCanvas
                 locale={locale}
                 subView={subView}
-                workflow={currentWorkflow}
+                workflow={
+                  subView === 'replay' && selectedRun?.definitionSnapshot?.nodes?.length
+                    ? selectedRun.definitionSnapshot
+                    : currentWorkflow
+                }
                 blocks={blocks}
                 hosts={hosts}
-                selectedHostIds={selectedHostIds}
                 selectedNodeId={selectedNode?.id ?? ''}
                 selectedRun={selectedRun}
                 validationIssues={validationIssues}
-                retryingHostKey={retryingHostKey}
-                canvasHandleRef={canvasHandleRef}
-                onSelectNode={(nid) => setSelectedNodeId(nid)}
-                onToggleTargetHost={(hid) =>
-                  setSelectedHostIds((prev) =>
-                    prev.includes(hid) ? prev.filter((x) => x !== hid) : [...prev, hid],
-                  )
-                }
-                onDropBlock={(blockType, worldPos, materializedPositions) => {
-                  const blk = blocks.find((b) => b.type === blockType);
-                  if (blk) handleAddBlockToCanvas(blk, worldPos, materializedPositions);
+                onChangeWorkflow={(nextWf) => {
+                  updateActiveDraft(nextWf);
+                  setValidationIssues(validateWorkflowClient(nextWf).issues ?? []);
                 }}
-                onCommitNodePositions={handleCommitNodePositions}
-                onAddEdge={handleAddEdge}
-                onRemoveEdge={handleRemoveEdge}
+                onSelectNode={(nid) => setSelectedNodeId(nid)}
+                onDeleteNode={handleDeleteNode}
+                onRerunFromNode={(run, nodeId) => void handleRerunFromNode(run, nodeId)}
+                onOpenAgentRescue={handleOpenAgentRescue}
                 onTogglePalette={() => setPaletteOpen((v) => !v)}
-                onRetryRunHost={(runId, hostId) => void handleRetryRunHost(runId, hostId)}
-                onOpenAgentRescue={openAgentRescue}
               />
             )}
 
-            {currentWorkflow && (
-              <NodeInspector
-                locale={locale}
-                mode={subView === 'replay' ? 'replay' : 'authoring'}
-                workflow={currentWorkflow}
-                blocks={blocks}
-                selectedNode={selectedNode}
-                blockMeta={selectedBlockMeta}
-                selectedRun={selectedRun}
-                validationIssues={validationIssues}
-                onSelectNode={(nid) => setSelectedNodeId(nid)}
-                onUpdateNode={(nextNode) => {
-                  const nextWf: WorkflowDefinition = {
-                    ...currentWorkflow,
-                    nodes: currentWorkflow.nodes.map((n) =>
-                      n.id === nextNode.id ? nextNode : n,
-                    ),
-                  };
-                  updateActiveDraft(nextWf);
-                  setValidationIssues(validateWorkflowClient(nextWf).issues ?? []);
-                }}
-                onAddEdge={handleAddEdge}
-                onRemoveEdge={handleRemoveEdge}
-                onDeleteNode={(nodeId) => {
-                  const nextWf = {
-                    ...currentWorkflow,
-                    nodes: currentWorkflow.nodes.filter((n) => n.id !== nodeId),
-                    edges: currentWorkflow.edges.filter(
-                      (e) => e.fromNodeId !== nodeId && e.toNodeId !== nodeId,
-                    ),
-                  };
-                  updateActiveDraft(nextWf);
-                  setSelectedNodeId(nextWf.nodes[0]?.id ?? '');
-                  setValidationIssues(validateWorkflowClient(nextWf).issues ?? []);
-                }}
-                onOpenAgentRescue={openAgentRescue}
-              />
+            {subView === 'replay' ? (
+              <div className="flex w-[380px] shrink-0 flex-col border-l border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)]">
+                <div className="flex items-center gap-1 border-b border-[var(--rh-border-subtle)] px-2.5 py-1.5">
+                  <Button
+                    size="xs"
+                    variant={replayRightTab === 'artifacts' ? 'primary' : 'ghost'}
+                    data-testid="wf-replay-tab-artifacts"
+                    onClick={() => setReplayRightTab('artifacts')}
+                  >
+                    <PackageCheckIcon className="h-3 w-3" />
+                    {t('workflow.artifacts.tabTitle')}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant={replayRightTab === 'inspector' ? 'primary' : 'ghost'}
+                    data-testid="wf-replay-tab-inspector"
+                    onClick={() => setReplayRightTab('inspector')}
+                  >
+                    <TerminalIcon className="h-3 w-3" />
+                    {t('workflow.inspector.replayTitle')}
+                  </Button>
+                </div>
+                {replayRightTab === 'artifacts' ? (
+                  <WorkflowArtifactsPanel
+                    locale={locale}
+                    run={selectedRun}
+                    batchRuns={batchRuns}
+                    hosts={hosts}
+                    resolvingApproval={resolvingApproval}
+                    rerunningNodeId={rerunningNodeId}
+                    onSelectRun={(r) => setSelectedRun(r)}
+                    onSelectNode={(nid) => setSelectedNodeId(nid)}
+                    onResolveApproval={handleResolveApproval}
+                    onRerunFromNode={(run, nid) => void handleRerunFromNode(run, nid)}
+                    onOpenAgentRescue={handleOpenAgentRescue}
+                  />
+                ) : (
+                  currentWorkflow && (
+                    <NodeInspector
+                      locale={locale}
+                      mode="replay"
+                      workflow={currentWorkflow}
+                      blocks={blocks}
+                      hosts={hosts}
+                      connectors={connectors}
+                      providers={providers}
+                      selectedNode={selectedNode}
+                      blockMeta={selectedBlockMeta}
+                      selectedRun={selectedRun}
+                      validationIssues={validationIssues}
+                      onSelectNode={(nid) => setSelectedNodeId(nid)}
+                      onUpdateNode={() => {}}
+                      onAddEdge={handleAddEdge}
+                      onRemoveEdge={handleRemoveEdge}
+                      onDeleteNode={handleDeleteNode}
+                      onRerunFromNode={(run, nid, cfg) => void handleRerunFromNode(run, nid, cfg)}
+                      onOpenAgentRescue={handleOpenAgentRescue}
+                    />
+                  )
+                )}
+              </div>
+            ) : (
+              currentWorkflow && (
+                <NodeInspector
+                  locale={locale}
+                  mode="authoring"
+                  workflow={currentWorkflow}
+                  blocks={blocks}
+                  hosts={hosts}
+                  connectors={connectors}
+                  providers={providers}
+                  selectedNode={selectedNode}
+                  blockMeta={selectedBlockMeta}
+                  selectedRun={selectedRun}
+                  validationIssues={validationIssues}
+                  onSelectNode={(nid) => setSelectedNodeId(nid)}
+                  onUpdateNode={(nextNode) => {
+                    const base = materializeLatestWorkflow(currentWorkflow) ?? currentWorkflow;
+                    const nextInputsSchema =
+                      nextNode.type === 'trigger.form' &&
+                      Array.isArray(nextNode.config?.inputsSchema)
+                        ? (nextNode.config.inputsSchema as WorkflowInputField[])
+                        : base.inputsSchema;
+                    const nextWf = normalizeWorkflowDefinition({
+                      ...base,
+                      inputsSchema: nextInputsSchema,
+                      nodes: base.nodes.map((n) => (n.id === nextNode.id ? nextNode : n)),
+                    });
+                    updateActiveDraft(nextWf);
+                    useWorkflowStore.getState().updateNode(nextNode.id, nextNode);
+                    setValidationIssues(validateWorkflowClient(nextWf).issues ?? []);
+                  }}
+                  onAddEdge={handleAddEdge}
+                  onRemoveEdge={handleRemoveEdge}
+                  onDeleteNode={handleDeleteNode}
+                  onRerunFromNode={(run, nid, cfg) => void handleRerunFromNode(run, nid, cfg)}
+                  onOpenAgentRescue={handleOpenAgentRescue}
+                />
+              )
             )}
           </div>
         )}
       </div>
+
+      <WorkflowLaunchModal
+        open={launchModalOpen}
+        locale={locale}
+        workflow={launchTargetWorkflow}
+        hosts={hosts}
+        defaultHostIds={selectedHostIds}
+        busy={launchingRun}
+        onOpenChange={setLaunchModalOpen}
+        onLaunchSingle={handleLaunchSingle}
+        onLaunchBatch={handleLaunchBatch}
+      />
     </div>
   );
 }

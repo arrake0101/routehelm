@@ -26,6 +26,106 @@ var (
 	reCJKPassword     = regexp.MustCompile(`(密码|口令|密钥|秘钥|令牌)(?:为|是|[:：=])\s*([^\s，。,；;"'\]}]+)`)
 )
 
+// ScrubBytesInPlace redacts any registered plaintext secrets, ephemeral secrets, PEM blocks,
+// URL credentials, Authorization/Cookie tokens, or known API tokens inside a binary buffer
+// (such as encoding/gob checkpoint bytes) using EXACT equal-byte-length '*' masks so binary
+// length-prefixed framing is never corrupted while guaranteeing zero plaintext secret bytes remain.
+func (v *Vault) ScrubBytesInPlace(data []byte, extra ...string) ([]byte, bool) {
+	if len(data) == 0 {
+		return data, false
+	}
+	out := make([]byte, len(data))
+	copy(out, data)
+	scrubbed := false
+
+	// Collect opaque vault:// / cred_* handle spans so we never corrupt handle references.
+	preservedSpans := reVaultHandle.FindAllIndex(out, -1)
+	preservedSpans = append(preservedSpans, reLegacyCred.FindAllIndex(out, -1)...)
+	overlapsPreserved := func(start, end int) bool {
+		for _, sp := range preservedSpans {
+			if start < sp[1] && end > sp[0] {
+				return true
+			}
+		}
+		return false
+	}
+
+	maskSpan := func(start, end int) {
+		if start < 0 || end <= start || end > len(out) {
+			return
+		}
+		if overlapsPreserved(start, end) {
+			return
+		}
+		seg := string(out[start:end])
+		if IsAnyVaultRef(seg) || reLegacyCred.MatchString(seg) || strings.HasPrefix(seg, "[REDACTED") {
+			return
+		}
+		for i := start; i < end; i++ {
+			out[i] = '*'
+		}
+		scrubbed = true
+	}
+
+	var dynamicSecrets []string
+	if v != nil {
+		v.mu.RLock()
+		for s := range v.activeSecrets {
+			if len(s) >= 4 {
+				dynamicSecrets = append(dynamicSecrets, s)
+			}
+		}
+		v.mu.RUnlock()
+		dynamicSecrets = append(dynamicSecrets, v.collectEphemeralScrubSecrets()...)
+	}
+	for _, ex := range extra {
+		ex = strings.TrimSpace(ex)
+		if len(ex) >= 4 && !IsAnyVaultRef(ex) && !reLegacyCred.MatchString(ex) {
+			dynamicSecrets = append(dynamicSecrets, ex)
+		}
+	}
+	if len(dynamicSecrets) > 0 {
+		sort.Slice(dynamicSecrets, func(i, j int) bool {
+			if len(dynamicSecrets[i]) != len(dynamicSecrets[j]) {
+				return len(dynamicSecrets[i]) > len(dynamicSecrets[j])
+			}
+			return dynamicSecrets[i] < dynamicSecrets[j]
+		})
+		for _, sec := range dynamicSecrets {
+			secBytes := []byte(sec)
+			searchFrom := 0
+			for searchFrom < len(out) {
+				idx := strings.Index(string(out[searchFrom:]), sec)
+				if idx < 0 {
+					break
+				}
+				absStart := searchFrom + idx
+				maskSpan(absStart, absStart+len(secBytes))
+				searchFrom = absStart + len(secBytes)
+			}
+		}
+	}
+
+	// Same-length masking for well-known secret patterns (PEM, known tokens, auth headers, URL creds)
+	for _, loc := range rePEMBlock.FindAllIndex(out, -1) {
+		maskSpan(loc[0], loc[1])
+	}
+	for _, loc := range reKnownTokens.FindAllIndex(out, -1) {
+		maskSpan(loc[0], loc[1])
+	}
+	for _, sub := range reAuthHeader.FindAllSubmatchIndex(out, -1) {
+		if len(sub) >= 6 {
+			maskSpan(sub[4], sub[5])
+		}
+	}
+	for _, sub := range reURLCreds.FindAllSubmatchIndex(out, -1) {
+		if len(sub) >= 8 {
+			maskSpan(sub[6], sub[7])
+		}
+	}
+	return out, scrubbed
+}
+
 // ScrubText removes all registered plaintext secrets, ephemeral secrets, extra secrets,
 // and common secret patterns while preserving opaque vault:// and cred_* reference handles.
 func (v *Vault) ScrubText(text string, extra ...string) string {

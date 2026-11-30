@@ -89,6 +89,17 @@ func NewConnectorRuntimeWithCacheDir(homeDir string) *ConnectorRuntime {
 	return rt
 }
 
+// SetAllowLoopbackForTest enables loopback connector targets strictly for unit tests using httptest.NewServer.
+// Never call from production code paths or expose via config/RPC.
+func (r *ConnectorRuntime) SetAllowLoopbackForTest(allow bool) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.allowLoopbackForTest = allow
+	r.mu.Unlock()
+}
+
 // ValidateSafeDocURL verifies an optional connector docUrl complies with SSRF rules.
 func (r *ConnectorRuntime) ValidateSafeDocURL(rawURL string) error {
 	allowLoopback := r != nil && r.allowLoopbackForTest

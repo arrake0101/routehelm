@@ -2869,13 +2869,14 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 	case "ssh_exec", "workflow_multihost":
 		// Validate command is non-empty when edited
 		var p struct {
-			Command        string   `json:"command"`
-			WorkflowID     string   `json:"workflowId"`
-			WorkflowRunID  string   `json:"workflowRunId"`
-			WorkflowNodeID string   `json:"workflowNodeId"`
-			HostIDs        []string `json:"hostIds"`
-			Mode           string   `json:"mode"`
-			FailPolicy     string   `json:"failPolicy"`
+			Command        string         `json:"command"`
+			WorkflowID     string         `json:"workflowId"`
+			WorkflowRunID  string         `json:"workflowRunId"`
+			WorkflowNodeID string         `json:"workflowNodeId"`
+			Inputs         map[string]any `json:"inputs"`
+			HostIDs        []string       `json:"hostIds"`
+			Mode           string         `json:"mode"`
+			FailPolicy     string         `json:"failPolicy"`
 		}
 		_ = json.Unmarshal([]byte(rec.PayloadJSON), &p)
 		if p.WorkflowID != "" && m.workflowPort != nil {
@@ -2887,7 +2888,13 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 			if effFP == "" {
 				effFP = p.FailPolicy
 			}
-			wfRes, werr := m.workflowPort.RunApprovedWorkflow(ctx, p.WorkflowID, p.HostIDs, effMode, effFP)
+			var wfRes map[string]any
+			var werr error
+			if len(p.Inputs) > 0 {
+				wfRes, werr = m.workflowPort.RunApprovedWorkflowWithInputs(ctx, p.WorkflowID, p.Inputs, p.HostIDs, effMode, effFP)
+			} else {
+				wfRes, werr = m.workflowPort.RunApprovedWorkflow(ctx, p.WorkflowID, p.HostIDs, effMode, effFP)
+			}
 			if werr != nil {
 				// Claim reverts to pending so the user can retry; keep run waiting_hitl.
 				return HITLState{}, werr
@@ -4085,4 +4092,150 @@ func (m *Manager) CreateWorkflowRescueHITL(ctx context.Context, req WorkflowResc
 	m.emit("agent:session", map[string]any{"action": "created", "session": sessionRecordToDTO(sess)})
 	m.emit("agent:hitl", st)
 	return st, nil
+}
+
+// ConnectorRuntime exposes the shared ConnectorRuntime (disk doc cache + SSRF/Vault runtime)
+// so workflow `connector.http` nodes reuse the exact same runtime guarantees as Agent tools.
+func (m *Manager) ConnectorRuntime() *ConnectorRuntime {
+	if m == nil {
+		return nil
+	}
+	return m.connectors
+}
+
+var workflowAIStepReadOnlyTools = map[string]bool{
+	"vps_facts_read": true,
+	"logs_search":    true,
+	"read_skill":     true,
+	"workflow_list":  true,
+	"updater_check":  true,
+}
+
+// RunWorkflowAIStep executes a bounded, read-only-tool-constrained LLM diagnosis/tuning step
+// inside a workflow `ai.step` node, scrubbing all inputs/outputs via Vault.
+func (m *Manager) RunWorkflowAIStep(ctx context.Context, req WorkflowAIStepRequest) (WorkflowAIStepResult, error) {
+	if m == nil || m.llm == nil || m.cfg == nil {
+		return WorkflowAIStepResult{}, errors.New("agent manager unavailable")
+	}
+	curCfg := m.cfg.Get()
+	maxSteps := req.MaxToolSteps
+	if maxSteps <= 0 {
+		maxSteps = 3
+	}
+	if maxSteps > 6 {
+		maxSteps = 6
+	}
+
+	// Intersect caller's allowedTools with strict read-only allowlist so ai.step can NEVER run mutating tools directly.
+	allowMap := make(map[string]bool)
+	for _, t := range req.AllowedTools {
+		clean := strings.TrimSpace(t)
+		if workflowAIStepReadOnlyTools[clean] {
+			allowMap[clean] = true
+		}
+	}
+	var tools []LLMToolDef
+	if len(allowMap) > 0 && m.caps != nil {
+		for _, td := range m.caps.ToolDefinitions(curCfg) {
+			if allowMap[td.Name] {
+				tools = append(tools, td)
+			}
+		}
+	}
+
+	sysPrompt := "You are RouteHelm Controlled Workflow AI Step. Analyze upstream workflow outputs, diagnose failures, or produce concise tuning advice. Follow zero-trust security: never output plaintext secrets."
+	if hint := strings.TrimSpace(req.JSONSchemaHint); hint != "" {
+		sysPrompt += " Include a valid JSON object matching this hint: " + m.scrubText(hint)
+	}
+	userText := m.scrubText(strings.TrimSpace(req.Prompt))
+	if userText == "" {
+		userText = "Analyze the workflow context and provide a concise summary and next action."
+	}
+	if len(req.ContextData) > 0 {
+		if ctxBytes, err := json.Marshal(m.scrubAny(req.ContextData)); err == nil {
+			userText += "\n\nWorkflow context (scrubbed JSON):\n" + truncateRunes(m.scrubText(string(ctxBytes)), 6000)
+		}
+	}
+
+	msgs := []LLMMessage{
+		{Role: "system", Content: sysPrompt},
+		{Role: "user", Content: userText},
+	}
+
+	var finalText, usedModel, usedProvider string
+	toolStepsUsed := 0
+	for step := 0; step <= maxSteps; step++ {
+		turnTools := tools
+		if step == maxSteps {
+			turnTools = nil
+		}
+		turnRes, err := m.llm.StreamWithFailover(ctx, curCfg, req.ProviderID, req.ModelID, "patrol", msgs, turnTools, nil, nil)
+		if err != nil {
+			return WorkflowAIStepResult{}, fmt.Errorf("workflow ai.step failed: %s", m.scrubText(err.Error()))
+		}
+		usedModel = turnRes.ModelID
+		usedProvider = turnRes.ProviderID
+		finalText = m.scrubText(strings.TrimSpace(turnRes.Text))
+
+		if len(turnRes.ToolCalls) == 0 || step == maxSteps || m.caps == nil {
+			break
+		}
+		msgs = append(msgs, LLMMessage{
+			Role:      "assistant",
+			Content:   finalText,
+			ToolCalls: turnRes.ToolCalls,
+		})
+		for _, tc := range turnRes.ToolCalls {
+			toolStepsUsed++
+			if !allowMap[tc.Name] {
+				msgs = append(msgs, LLMMessage{
+					Role:       "tool",
+					ToolCallID: tc.ID,
+					Content:    `{"error":"tool not in read-only allowlist for workflow ai.step"}`,
+				})
+				continue
+			}
+			outcome, terr := m.caps.ExecuteTool(ctx, "wf_"+req.RunID, req.RunID, nil, tc)
+			var payload any
+			if terr != nil {
+				payload = map[string]any{"error": m.scrubText(terr.Error())}
+			} else {
+				payload = outcome.Result
+			}
+			b, _ := json.Marshal(m.scrubAny(payload))
+			msgs = append(msgs, LLMMessage{
+				Role:       "tool",
+				ToolCallID: tc.ID,
+				Content:    m.scrubText(string(b)),
+			})
+		}
+	}
+
+	res := WorkflowAIStepResult{
+		Text:          finalText,
+		Summary:       truncateRunes(finalText, 320),
+		ModelID:       usedModel,
+		ProviderID:    usedProvider,
+		ToolStepsUsed: toolStepsUsed,
+	}
+	// Best-effort JSON extraction for structured output / suggestedPatch
+	raw := finalText
+	if start := strings.IndexByte(raw, '{'); start >= 0 {
+		if end := strings.LastIndexByte(raw, '}'); end > start {
+			var parsed map[string]any
+			if json.Unmarshal([]byte(raw[start:end+1]), &parsed) == nil {
+				if sc, ok := m.scrubAny(parsed).(map[string]any); ok {
+					parsed = sc
+				}
+				res.JSON = parsed
+				if sum, ok := parsed["summary"].(string); ok && strings.TrimSpace(sum) != "" {
+					res.Summary = m.scrubText(strings.TrimSpace(sum))
+				}
+				if patch, ok := parsed["suggestedPatch"].(map[string]any); ok {
+					res.SuggestedPatch = patch
+				}
+			}
+		}
+	}
+	return res, nil
 }

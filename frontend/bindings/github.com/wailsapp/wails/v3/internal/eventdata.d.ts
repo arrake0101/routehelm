@@ -29,10 +29,14 @@ declare module "@wailsio/runtime" {
             "updater:event": any;
             "vault:updated": any;
             "vps:updated": any;
+            "workflow:approval": any;
+            "workflow:artifact": any;
             "workflow:draft_preview": any;
             "workflow:event": any;
             "workflow:notification": any;
+            "workflow:run": any;
             "workflow:run_updated": any;
+            "workflow:step": any;
         }
     }
 }

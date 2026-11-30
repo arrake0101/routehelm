@@ -102,6 +102,14 @@ export function sanitizeInternalIdentifiers(text: string, locale: string): strin
 
 export function localizePortLabel(locale: string, port: string): string {
   switch (port) {
+    case 'out':
+      return translate(locale, 'workflow.port.out');
+    case 'default':
+      return translate(locale, 'workflow.port.default');
+    case 'approved':
+      return translate(locale, 'workflow.port.approved');
+    case 'rejected':
+      return translate(locale, 'workflow.port.rejected');
     case 'pass':
       return translate(locale, 'workflow.port.pass');
     case 'fail':
@@ -112,6 +120,23 @@ export function localizePortLabel(locale: string, port: string): string {
       return translate(locale, 'workflow.port.clean');
     default:
       return port;
+  }
+}
+
+export function localizeTargetLabel(locale: string, target: string): string {
+  switch (target) {
+    case 'connector':
+      return translate(locale, 'workflow.target.connector');
+    case 'host':
+      return translate(locale, 'workflow.target.host');
+    case 'local':
+      return translate(locale, 'workflow.target.local');
+    case 'ai':
+      return translate(locale, 'workflow.target.ai');
+    case 'memory':
+      return translate(locale, 'workflow.target.memory');
+    default:
+      return target;
   }
 }
 
@@ -219,6 +244,80 @@ interface BilingualEntry {
  * into natural zh-CN / en-US copy while leaving user-edited custom text untouched.
  */
 const CANONICAL_WORKFLOW_TEXT: BilingualEntry[] = [
+  // Wave 16 Official Templates (3) — covers both Go templates.go & standalone copy
+  {
+    zh: '01 · 新主机部署、探针接入与本机隔离测速交付',
+    en: '01 · New Host Deploy, Probe & Isolated Local Speedtest Delivery',
+    aliases: [
+      '01 · 新机部署、探针接入与本机隔离测速交付',
+      '01 · Host Provisioning, Probe Onboarding & Local Speedtest Delivery',
+    ],
+  },
+  {
+    zh: '02 · 多主机批量体检与横向对比排行',
+    en: '02 · Multi-Host Batch Health Check & Comparison Ranking',
+    aliases: ['02 · Multi-Host Batch Health Audit & Comparison Ranking'],
+  },
+  {
+    zh: '03 · 定时巡检、异常诊断与受控自愈',
+    en: '03 · Scheduled Patrol, AI Diagnosis & Controlled Recovery',
+    aliases: ['03 · Scheduled Patrol, AI Diagnosis & Controlled Remediation'],
+  },
+  {
+    zh: '完整覆盖外部服务查询、远端主机初始化、中转配置串行下发、人工确认微调、本机网卡独占测速、AI 调优回环与多产物交付',
+    en: 'End-to-end provisioning across connector API, remote SSH/SFTP with per-hub lock, approval tweak, exclusive local NIC speedtest, AI tuning loop, and URL/QR delivery.',
+  },
+  {
+    zh: '使用批量容器（先试跑 1 台后并行推开）对多台主机并行体检并生成横向对比指标榜',
+    en: 'Fan-out across multiple hosts with 1st-host-first strategy and aggregate a sortable comparison table.',
+  },
+  {
+    zh: '按本地计划自动巡检主机健康状态，异常时交由 AI 诊断并经人工确认后执行受控修复',
+    en: 'Scheduled local health check with AI root-cause diagnosis on anomaly and approval-gated remediation.',
+  },
+  // Wave 16 Official Template Node Titles, Form Fields & Approval Copy
+  { zh: '表单参数启动', en: 'Form Launch Trigger' },
+  { zh: '查询外部服务节点信息', en: 'Fetch External Service Info' },
+  { zh: '初始化目标主机与探针', en: 'Initialize Host & Probe' },
+  { zh: '下发中转配置并校验', en: 'Render Hub Config & Verify' },
+  { zh: '确认配置与微调参数', en: 'Confirm Config & Tweak Params' },
+  { zh: '本机独占网卡测速', en: 'Isolated Local NIC Speedtest' },
+  { zh: '测速质量判定', en: 'Speedtest Quality Gate' },
+  { zh: 'AI 参数诊断调优', en: 'AI Diagnostic & Tuning' },
+  { zh: '生成订阅链接与交付表', en: 'Emit Delivery URL & QR' },
+  { zh: '选择批量体检主机', en: 'Select Batch Audit Hosts' },
+  { zh: '多主机批量体检容器', en: 'Multi-Host Batch Container' },
+  { zh: '采集系统与网络指标', en: 'Collect System & Net Metrics' },
+  { zh: '整理多机横向对比数据', en: 'Aggregate Comparison Rows' },
+  { zh: '输出多机指标对比表', en: 'Output Metrics Comparison Table' },
+  { zh: '每小时定时巡检', en: 'Hourly Scheduled Patrol' },
+  { zh: '巡检服务运行状态', en: 'Check Service Health' },
+  { zh: '健康状态判定', en: 'Health Status Branch' },
+  { zh: '记录正常巡检结论', en: 'Record Healthy Patrol' },
+  { zh: 'AI 根因诊断', en: 'AI Root-Cause Diagnosis' },
+  { zh: '人工审批修复命令', en: 'Approve Remediation Command' },
+  { zh: '执行受控自愈', en: 'Run Controlled Remediation' },
+  { zh: '输出自愈验收报告', en: 'Output Remediation Report' },
+  { zh: '目标主机', en: 'Target Host' },
+  { zh: '目标新主机', en: 'Target New Host' },
+  { zh: '中转汇聚主机', en: 'Hub Relay Host' },
+  { zh: '外部服务连接器', en: 'External API Connector' },
+  { zh: '服务域名', en: 'Service Domain' },
+  { zh: '监听端口', en: 'Listen Port' },
+  { zh: '节点别名', en: 'Node Alias' },
+  { zh: '达标延迟上限 (ms)', en: 'Max Latency Threshold (ms)' },
+  { zh: '目标主机列表', en: 'Target Hosts' },
+  { zh: '待体检主机列表', en: 'Hosts to Audit' },
+  { zh: '巡检主机', en: 'Patrol Host' },
+  { zh: '探测目标地址', en: 'Probe Target' },
+  { zh: '修复命令', en: 'Remediation Command' },
+  { zh: '选择新上线主机', en: 'Select newly provisioned host' },
+  { zh: '选择中转主机', en: 'Select hub relay host' },
+  { zh: '可选外部 API 连接器 ID', en: 'Optional external API connector ID' },
+  { zh: '选择多台待体检主机', en: 'Select hosts to audit' },
+  { zh: '请确认目标域名与端口参数无误后启动本机隔离测速', en: 'Confirm domain and listen port before starting isolated local speedtest' },
+  { zh: 'AI 已完成异常诊断，请审阅并确认即将执行的受控修复命令', en: 'AI diagnosis completed; review and approve the controlled remediation command' },
+
   // Official template names
   {
     zh: '01 · 新主机只读体检与风险拦截',
@@ -889,6 +988,10 @@ function translateBuiltInText(raw: string, locale: string): string {
   return sanitizeInternalIdentifiers(raw, locale);
 }
 
+export function localizeWorkflowText(raw: string, locale: string): string {
+  return translateBuiltInText(raw, locale);
+}
+
 export function localizeTemplateMeta(
   tpl: OfficialTemplateMeta,
   locale: string,
@@ -939,29 +1042,31 @@ export function localizeWorkflowDescription(
 }
 
 export function localizeNodeTitle(
-  node: Pick<WorkflowNode, 'title' | 'blockType'>,
+  node: Partial<Pick<WorkflowNode, 'label' | 'type' | 'title' | 'blockType'>>,
   locale: string,
   blockMeta?: BlockMeta | null,
   isTemplateDerived = false,
 ): string {
-  const translated = translateBuiltInText(node.title, locale);
-  if (translated !== node.title) return translated;
-  if (!isZhLocale(locale) && isTemplateDerived && hasCjk(node.title) && blockMeta?.titleEn) {
+  const rawTitle = node.label ?? node.title ?? node.type ?? node.blockType ?? '';
+  const translated = translateBuiltInText(rawTitle, locale);
+  if (translated !== rawTitle) return translated;
+  if (!isZhLocale(locale) && isTemplateDerived && hasCjk(rawTitle) && blockMeta?.titleEn) {
     return translateBuiltInText(blockMeta.titleEn, locale);
   }
   return translated;
 }
 
 export function localizeNodeSummary(
-  node: Pick<WorkflowNode, 'ruleSummary' | 'blockType'>,
+  node: Partial<Pick<WorkflowNode, 'ruleSummary' | 'type' | 'blockType'>>,
   locale: string,
   blockMeta?: BlockMeta | null,
   isTemplateDerived = false,
 ): string {
   const zh = isZhLocale(locale);
   const raw = node.ruleSummary?.trim() ?? '';
+  const fallbackType = node.type ?? node.blockType ?? '';
   if (!raw) {
-    const fallback = (zh ? blockMeta?.summaryZh : blockMeta?.summaryEn) ?? blockMeta?.summaryEn ?? node.blockType;
+    const fallback = (zh ? blockMeta?.summaryZh : blockMeta?.summaryEn) ?? blockMeta?.summaryEn ?? fallbackType;
     return translateBuiltInText(fallback, locale);
   }
   const translated = translateBuiltInText(raw, locale);
@@ -985,10 +1090,12 @@ export function localizeClonedWorkflow(
     name: localizeWorkflowName(wf, locale, templates),
     description: localizeWorkflowDescription(wf, locale, templates) || wf.description,
     nodes: wf.nodes.map((n) => {
-      const meta = blockByType.get(n.blockType);
+      const meta = blockByType.get(n.type || n.blockType || '');
+      const localizedTitle = localizeNodeTitle(n, locale, meta, isTemplateDerived);
       return {
         ...n,
-        title: localizeNodeTitle(n, locale, meta, isTemplateDerived),
+        label: localizedTitle,
+        title: localizedTitle,
         ruleSummary: n.ruleSummary
           ? localizeNodeSummary(n, locale, meta, isTemplateDerived)
           : n.ruleSummary,
