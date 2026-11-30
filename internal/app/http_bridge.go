@@ -24,6 +24,7 @@ import (
 	"routehelm/internal/agent"
 	"routehelm/internal/config"
 	"routehelm/internal/netsec"
+	"routehelm/internal/probe"
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
 	"routehelm/internal/updater"
@@ -900,6 +901,43 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
 		}
 		res, err := deps.HostSvc.ListHostWorkflowRuns(in.HostID, in.Limit)
+		return wrapRes(res, err)
+	case "HostService.ListPhysicalNICs":
+		res, err := deps.HostSvc.ListPhysicalNICs()
+		return wrapRes(res, err)
+	case "HostService.ProbePhysicalDirect":
+		var in struct {
+			HostID       string `json:"hostId"`
+			PreferredNIC string `json:"preferredNic"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.HostSvc.ProbePhysicalDirect(in.HostID, in.PreferredNIC)
+		return wrapRes(res, err)
+	case "HostService.RunReadOnlyAudit":
+		var in struct {
+			HostID       string `json:"hostId"`
+			PreferredNIC string `json:"preferredNic"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.HostSvc.RunReadOnlyAudit(in.HostID, in.PreferredNIC)
+		return wrapRes(res, err)
+	case "HostService.BuildSingBoxClientBundle":
+		var in probe.SingBoxClientBundleRequest
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.HostSvc.BuildSingBoxClientBundle(in)
+		return wrapRes(res, err)
+	case "HostService.RunProtocolQuickSpeedtest":
+		var in probe.SpeedtestV1Request
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.HostSvc.RunProtocolQuickSpeedtest(in)
 		return wrapRes(res, err)
 
 	// SSHService

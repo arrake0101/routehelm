@@ -10,6 +10,9 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 import * as probe$0 from "../probe/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as ssh$0 from "../ssh/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as store$0 from "../store/models.js";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
@@ -18,6 +21,14 @@ import * as $models from "./models.js";
 
 export function AddHost(input: $models.AddHostInput): $CancellablePromise<$models.AddHostResult> {
     return $Call.ByID(1068111150, input);
+}
+
+/**
+ * BuildSingBoxClientBundle builds strict sing-box 1.12+ / 1.14.3 mobile & desktop client configs and share URIs
+ * strictly offline without persisting any private keys or credentials in SQLite.
+ */
+export function BuildSingBoxClientBundle(req: probe$0.SingBoxClientBundleRequest): $CancellablePromise<probe$0.SingBoxClientBundle> {
+    return $Call.ByID(3581401210, req);
 }
 
 export function DeleteHost(id: string): $CancellablePromise<void> {
@@ -40,12 +51,43 @@ export function ListHosts(): $CancellablePromise<store$0.HostRecord[] | null> {
     return $Call.ByID(1891201152);
 }
 
+/**
+ * ListPhysicalNICs enumerates non-TUN, non-loopback local physical adapters (WLAN / Ethernet).
+ */
+export function ListPhysicalNICs(): $CancellablePromise<ssh$0.PhysicalNICInfo[] | null> {
+    return $Call.ByID(2948852075);
+}
+
 export function ParseMerchantEmail(raw: string): $CancellablePromise<probe$0.ParsedHostEmail> {
     return $Call.ByID(3752984548, raw);
 }
 
 export function ProbeHost(id: string): $CancellablePromise<probe$0.ProbeSnapshot> {
     return $Call.ByID(3854431043, id);
+}
+
+/**
+ * ProbePhysicalDirect binds a local physical NIC (bypassing OS TUN) to test direct TCP reachability & RTT,
+ * incrementally merging ONLY the directProbe dimension into hosts.probe_json.
+ */
+export function ProbePhysicalDirect(hostID: string, preferredNIC: string): $CancellablePromise<probe$0.PhysicalDirectProbeResult> {
+    return $Call.ByID(2108120197, hostID, preferredNIC);
+}
+
+/**
+ * RunProtocolQuickSpeedtest executes Wave 17 Step ⑤ local physical-NIC isolated lightweight protocol speedtest
+ * and incrementally merges ONLY the speedtest dimension into hosts.probe_json when hostId exists.
+ */
+export function RunProtocolQuickSpeedtest(req: probe$0.SpeedtestV1Request): $CancellablePromise<probe$0.SpeedtestV1Report> {
+    return $Call.ByID(2038944676, req);
+}
+
+/**
+ * RunReadOnlyAudit runs Wave 17 Steps ① (HostFacts + Physical NIC Direct Probe) & ② (privacy-mode xykt/IPQuality)
+ * with graceful degradation and incremental probe_json merge (never clobbering protocolDeploy or speedtest).
+ */
+export function RunReadOnlyAudit(hostID: string, preferredNIC: string): $CancellablePromise<probe$0.ProbeSnapshot> {
+    return $Call.ByID(833982155, hostID, preferredNIC);
 }
 
 export function UpdateHost(input: $models.UpdateHostInput): $CancellablePromise<store$0.HostRecord> {

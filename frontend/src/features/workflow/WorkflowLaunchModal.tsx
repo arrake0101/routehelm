@@ -6,7 +6,6 @@ import {
   Badge,
   Button,
   Dialog,
-  DialogClose,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -344,12 +343,14 @@ export function WorkflowLaunchModal({
             }}
           >
             <SelectTrigger aria-label={fieldLabel} data-testid={tid}>
-              <SelectValue>{matched?.label || strVal || '-'}</SelectValue>
+              <SelectValue>
+                {matched?.label ? localizeWorkflowText(matched.label, locale) : strVal || '-'}
+              </SelectValue>
             </SelectTrigger>
             <SelectPopup>
               {opts.map((o) => (
                 <SelectItem key={o.value} value={o.value}>
-                  {o.label}
+                  {localizeWorkflowText(o.label, locale)}
                 </SelectItem>
               ))}
             </SelectPopup>
@@ -400,6 +401,18 @@ export function WorkflowLaunchModal({
           />
         );
 
+      case 'secret':
+        return (
+          <Input
+            aria-label={fieldLabel}
+            data-testid={tid}
+            className="mono"
+            placeholder={fieldPlaceholder}
+            value={val === undefined || val === null ? '' : String(val)}
+            onChange={(e) => updateSetField(setIdx, f.key, e.target.value)}
+          />
+        );
+
       default:
         return (
           <Input
@@ -421,22 +434,16 @@ export function WorkflowLaunchModal({
       }}
     >
       <DialogPopup
+        showCloseButton={!busy}
+        closeLabel={t('core.agent.drawer.close')}
         className="flex max-h-[84vh] w-[540px] max-w-[94vw] flex-col"
         data-testid="workflow-launch-modal"
       >
         <DialogHeader>
-          <div className="flex items-center justify-between gap-2">
-            <DialogTitle>
-              {t('workflow.launch.title')}
-              {workflow ? ` · ${localizeWorkflowName(workflow, locale)}` : ''}
-            </DialogTitle>
-            <DialogClose
-              aria-label={t('core.agent.drawer.close')}
-              className="cursor-pointer rounded-[var(--rh-radius-sm)] px-1.5 py-0.5 text-[14px] text-[var(--rh-text-muted)] hover:bg-[var(--rh-bg-muted)]"
-            >
-              ×
-            </DialogClose>
-          </div>
+          <DialogTitle className="pr-7">
+            {t('workflow.launch.title')}
+            {workflow ? ` · ${localizeWorkflowName(workflow, locale)}` : ''}
+          </DialogTitle>
           <DialogDescription>{t('workflow.launch.subtitle')}</DialogDescription>
         </DialogHeader>
 

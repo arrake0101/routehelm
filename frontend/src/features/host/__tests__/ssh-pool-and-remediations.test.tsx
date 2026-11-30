@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
 import { AddHostModal } from '@/features/host/AddHostModal';
@@ -1157,7 +1157,7 @@ describe('Wave 2 Remediation Regression Tests', () => {
         facts: { os: 'Debian 12', cpuUsagePct: 50, ramUsedMb: 512, ramTotalMb: 1024 },
       }),
     };
-    render(
+    const highView = render(
       <HostOverviewTab
         host={highHost}
         locale="en-US"
@@ -1166,9 +1166,12 @@ describe('Wave 2 Remediation Regression Tests', () => {
         onManageVault={vi.fn()}
       />,
     );
-    expect(await screen.findByTestId('host-probe-stale-alert')).toHaveTextContent('cache expired');
-    expect(screen.getByText('85 / 100')).toBeInTheDocument();
-    expect(screen.getByText('95%')).toBeInTheDocument();
+    const highScope = within(highView.container);
+    expect(await highScope.findByTestId('host-probe-stale-alert')).toHaveTextContent('cache expired');
+    const scamalyticsBadge = highScope.getByTestId('ipq-source-Scamalytics');
+    expect(scamalyticsBadge).toHaveTextContent('Scamalytics');
+    expect(scamalyticsBadge).toHaveTextContent('85');
+    expect(highScope.getByText('95%')).toBeInTheDocument();
 
     // sshSessionPool ws.onclose fallback & getSelectionOrTail
     const mockWs = {

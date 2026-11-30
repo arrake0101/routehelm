@@ -67,11 +67,11 @@ func TestWorkflowServiceHTTPBridgeCanQuitAndPalette(t *testing.T) {
 	}
 	tplRes := callRPC(t, ts.URL, "WorkflowService.ListTemplates", map[string]any{}, http.StatusOK)
 	tplArr, _ := tplRes["result"].([]any)
-	if len(tplArr) != 3 {
-		t.Fatalf("expected 3 official templates via HTTP RPC, got %d", len(tplArr))
+	if len(tplArr) != 4 {
+		t.Fatalf("expected 4 official Wave 17 templates via HTTP RPC, got %d", len(tplArr))
 	}
 
-	// 2. CloneTemplate + SearchCommandPalette includes cloned workflow & official templates
+	// 2. CloneTemplate + SearchCommandPalette includes cloned workflow & official templates (tpl-01 & tpl-04)
 	cloneRes := callRPC(t, ts.URL, "WorkflowService.CloneTemplate", map[string]any{
 		"templateId":    "tpl-01-deploy-speedtest",
 		"customName":    "Bridge Cloned Flow",
@@ -95,9 +95,64 @@ func TestWorkflowServiceHTTPBridgeCanQuitAndPalette(t *testing.T) {
 	if len(palItems) == 0 || !strings.HasPrefix(palItems[0].Action, "workflow:open:") {
 		t.Fatalf("expected cloned workflow in command palette, got %+v", palItems)
 	}
-	tplPal := deps.Shell.SearchCommandPalette("01 · 新机部署")
+	tplPal := deps.Shell.SearchCommandPalette("01 · 新机五步上线")
 	if len(tplPal) == 0 || tplPal[0].Action != "workflow:template:tpl-01-deploy-speedtest" {
-		t.Fatalf("expected Wave 16 template 01 in command palette, got %+v", tplPal)
+		t.Fatalf("expected Wave 17 template 01 in command palette, got %+v", tplPal)
+	}
+	tpl4Pal := deps.Shell.SearchCommandPalette("04 · 主机只读深度验机")
+	if len(tpl4Pal) == 0 || tpl4Pal[0].Action != "workflow:template:tpl-04-host-inspect" {
+		t.Fatalf("expected Wave 17 template 04 in command palette, got %+v", tpl4Pal)
+	}
+
+	// 2b. Verify Wave 17 HostService RPCs (ListPhysicalNICs, ProbePhysicalDirect, RunReadOnlyAudit, BuildSingBoxClientBundle, RunProtocolQuickSpeedtest) + SSH 4-mode route persistence
+	_ = callRPC(t, ts.URL, "HostService.ListPhysicalNICs", map[string]any{}, http.StatusOK)
+	updHostRes := callRPC(t, ts.URL, "HostService.UpdateHost", map[string]any{
+		"id":              "jp-tokyo-01",
+		"name":            "JP-Tokyo-01",
+		"host":            "127.0.0.1",
+		"port":            sshSrv.Port("jp-tokyo-01"),
+		"username":        "root",
+		"sshRouteMode":    "system",
+		"consoleUrl":      "https://panel.example.com/vm/jp-01",
+		"consoleNote":     "NAT port range 20000-20050",
+		"replaceOptional": true,
+	}, http.StatusOK)
+	updHostMap := updHostRes["result"].(map[string]any)
+	if updHostMap["sshRouteMode"] != "system" || updHostMap["consoleUrl"] != "https://panel.example.com/vm/jp-01" {
+		t.Fatalf("expected persisted sshRouteMode & consoleUrl, got %+v", updHostMap)
+	}
+	_ = callRPC(t, ts.URL, "HostService.ProbePhysicalDirect", map[string]any{"hostId": "jp-tokyo-01"}, http.StatusOK)
+	bundleRes := callRPC(t, ts.URL, "HostService.BuildSingBoxClientBundle", map[string]any{
+		"nodeName":         "JP-Tokyo-01",
+		"publicHost":       "203.0.113.88",
+		"vlessPort":        11443,
+		"anytlsPort":       10443,
+		"vlessUuid":        "11111111-2222-3333-4444-555555555555",
+		"anytlsPassword":   "anytls-pass-bridge",
+		"realityPublicKey": "PUBKEY_BRIDGE",
+		"realityShortId":   "a1b2c3d4",
+	}, http.StatusOK)
+	bundleMap := bundleRes["result"].(map[string]any)
+	if bundleMap["recommendedPrimary"] != "vless" || int(bundleMap["mobileMtu"].(float64)) != 1400 {
+		t.Fatalf("unexpected BuildSingBoxClientBundle RPC result: %+v", bundleMap)
+	}
+	if strings.Contains(bundleMap["mobileConfigJson"].(string), `"detour": "direct"`) {
+		t.Fatalf("BuildSingBoxClientBundle emitted forbidden detour:direct")
+	}
+	t.Setenv("ROUTEHELM_IPQUALITY_CMD", `echo '__RH_IPQ_START__{"Head":{"IPv4":"198.51.100.88"},"Type":{"IPType":"Native","Usage":"ISP"},"Score":{"IPPure":11,"Scamalytics":-1}}__RH_IPQ_END__'`)
+	auditRes := callRPC(t, ts.URL, "HostService.RunReadOnlyAudit", map[string]any{"hostId": "jp-tokyo-01"}, http.StatusOK)
+	auditMap := auditRes["result"].(map[string]any)
+	if auditMap["ipQuality"] == nil || auditMap["directProbe"] == nil {
+		t.Fatalf("expected RunReadOnlyAudit to return ipQuality & directProbe, got %+v", auditMap)
+	}
+	speedRes := callRPC(t, ts.URL, "HostService.RunProtocolQuickSpeedtest", map[string]any{
+		"hostId": "jp-tokyo-01",
+		"protocols": []map[string]any{
+			{"protocol": "vless", "host": "127.0.0.1", "port": sshSrv.Port("jp-tokyo-01")},
+		},
+	}, http.StatusOK)
+	if speedRes["result"].(map[string]any)["hostId"] != "jp-tokyo-01" {
+		t.Fatalf("unexpected RunProtocolQuickSpeedtest RPC result: %+v", speedRes)
 	}
 
 	// 3. StartRun -> pause at hitl.approve -> ShellService.CanQuit() Allowed=false -> ResolveApproval -> passed + GetRunArtifacts + CanQuit() Allowed=true
@@ -339,7 +394,7 @@ func TestWorkflowServiceHTTPBridgeCanQuitAndPalette(t *testing.T) {
 	if _, err := deps.I18nSvc.SetUILocale("zh-CN"); err != nil {
 		t.Fatalf("SetUILocale zh-CN: %v", err)
 	}
-	zhItems := deps.Shell.SearchCommandPalette("01 · 新机部署")
+	zhItems := deps.Shell.SearchCommandPalette("01 · 新机五步上线")
 	if len(zhItems) == 0 || zhItems[0].Action != "workflow:template:tpl-01-deploy-speedtest" || !containsCJK(zhItems[0].Subtitle) {
 		t.Fatalf("expected zh-CN template 01 with Chinese subtitle, got %+v", zhItems)
 	}

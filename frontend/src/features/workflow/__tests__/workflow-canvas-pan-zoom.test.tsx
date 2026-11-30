@@ -5,7 +5,7 @@ import type { HostRecord } from '@/lib/bridge';
 import { hasCjk } from '@/lib/i18n';
 import {
   STANDALONE_BLOCKS_12,
-  STANDALONE_TEMPLATES_3,
+  STANDALONE_TEMPLATES_4,
   createStandaloneSampleRun,
 } from '@/lib/workflow-standalone';
 import type {
@@ -197,12 +197,12 @@ describe('Wave 16 React Flow Canvas, flowAdapter, useWorkflowStore (Zundo), & Of
     expect(isValidWorkflowConnection({ source: 'n_trigger', target: 'n_ssh_child', sourceHandle: 'out', targetHandle: 'in' }, nodes, edges)).toBe(false);
     expect(isValidWorkflowConnection({ source: 'n_local_speed', target: 'n_batch', sourceHandle: 'out', targetHandle: 'in' }, nodes, edges)).toBe(false);
 
-    // Bounded ai.step loop-back IS allowed
-    const aiDef = structuredClone(STANDALONE_TEMPLATES_3[0].definition);
+    // Bounded ai.step loop-back IS allowed (tpl-01 ai_tune -> step5_speed)
+    const aiDef = structuredClone(STANDALONE_TEMPLATES_4[0].definition);
     const aiFlow = definitionToFlow(aiDef);
     expect(
       isValidWorkflowConnection(
-        { source: 'ai_tune_08', target: 'local_speed_06', sourceHandle: 'out', targetHandle: 'in' },
+        { source: 'ai_tune', target: 'step5_speed', sourceHandle: 'out', targetHandle: 'in' },
         aiFlow.nodes,
         aiFlow.edges,
       ),
@@ -282,14 +282,8 @@ describe('Wave 16 React Flow Canvas, flowAdapter, useWorkflowStore (Zundo), & Of
     expect(Number(batch.style?.width ?? 0)).toBeGreaterThanOrEqual(380);
     expect(Number(batch.style?.height ?? 0)).toBeGreaterThanOrEqual(220);
 
-    // Also verify bounded ai.step cycle template lays out without throwing
-    const tpl1 = structuredClone(STANDALONE_TEMPLATES_3[0].definition);
-    tpl1.edges.push({
-      id: 'e_loop',
-      source: 'ai_tune_08',
-      sourceHandle: 'out',
-      target: 'local_speed_06',
-    });
+    // Also verify bounded ai.step cycle template (Wave 17 tpl-01) lays out without throwing
+    const tpl1 = structuredClone(STANDALONE_TEMPLATES_4[0].definition);
     const flow1 = definitionToFlow(tpl1);
     const laidOutLoop = await layoutWorkflowGraph(flow1.nodes, flow1.edges);
     expect(laidOutLoop).toHaveLength(flow1.nodes.length);

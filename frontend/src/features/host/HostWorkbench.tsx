@@ -59,6 +59,7 @@ export interface HostWorkbenchProps {
   onRefreshVault: () => void;
   onOpenVaultSettings: () => void;
   onRunWorkflow: (hostIds: string[]) => void;
+  onLaunchFiveStepProvision?: (host: HostRecord) => void;
   onOpenWorkflowRun?: (workflowId: string, runId: string, hostId: string) => void;
   onAskAgent: (payload: {
     hostIds: string[];
@@ -85,6 +86,7 @@ export function HostWorkbench({
   onRefreshVault,
   onOpenVaultSettings,
   onRunWorkflow,
+  onLaunchFiveStepProvision,
   onOpenWorkflowRun,
   onAskAgent,
 }: HostWorkbenchProps): React.ReactElement {
@@ -112,6 +114,8 @@ export function HostWorkbench({
   const [deleteTargetHost, setDeleteTargetHost] = useState<HostRecord | null>(null);
   const [deletingHost, setDeletingHost] = useState(false);
   const [probing, setProbing] = useState(false);
+  const [auditing, setAuditing] = useState(false);
+  const [probingDirect, setProbingDirect] = useState(false);
   const [workbenchError, setWorkbenchError] = useState('');
 
   const selectedHostIdRef = useRef(selectedHostId);
@@ -189,6 +193,37 @@ export function HostWorkbench({
       setWorkbenchError(e instanceof Error ? e.message : String(e));
     } finally {
       setProbing(false);
+    }
+  };
+
+  const handleRunReadOnlyAudit = async (hostId: string) => {
+    if (auditing || probing) return;
+    setAuditing(true);
+    setWorkbenchError('');
+    try {
+      const snap = await HostsApi.runReadOnlyAudit(hostId);
+      if (snap?.stale && snap?.error) {
+        setWorkbenchError(snap.error);
+      }
+      await refreshHostsAndSessions();
+    } catch (e) {
+      setWorkbenchError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAuditing(false);
+    }
+  };
+
+  const handleProbeDirect = async (hostId: string) => {
+    if (probingDirect) return;
+    setProbingDirect(true);
+    setWorkbenchError('');
+    try {
+      await HostsApi.probePhysicalDirect(hostId);
+      await refreshHostsAndSessions();
+    } catch (e) {
+      setWorkbenchError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setProbingDirect(false);
     }
   };
 
@@ -393,7 +428,14 @@ export function HostWorkbench({
                     host={selectedHost}
                     locale={locale}
                     probing={probing}
+                    auditing={auditing}
+                    probingDirect={probingDirect}
                     onProbe={() => void handleProbe(selectedHost.id)}
+                    onRunReadOnlyAudit={() => void handleRunReadOnlyAudit(selectedHost.id)}
+                    onProbeDirect={() => void handleProbeDirect(selectedHost.id)}
+                    onLaunchFiveStepProvision={
+                      onLaunchFiveStepProvision ?? ((h) => onRunWorkflow([h.id]))
+                    }
                     onManageVault={onOpenVaultSettings}
                   />
                 </TabsPanel>
@@ -436,6 +478,7 @@ export function HostWorkbench({
         open={addModalOpen}
         locale={locale}
         credentials={credentials}
+        hosts={hosts}
         onOpenChange={setAddModalOpen}
         onHostAdded={(res) => {
           onRefreshVault();
@@ -457,6 +500,7 @@ export function HostWorkbench({
         host={editingHost}
         locale={locale}
         credentials={credentials}
+        hosts={hosts}
         onClose={() => setEditingHost(null)}
         onHostUpdated={(updated) => {
           onRefreshVault();

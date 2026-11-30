@@ -637,19 +637,20 @@ func TestWorkflowWave16BlocksTemplatesAndCoreEngine(t *testing.T) {
 		}
 	}
 
-	// 2. 3 Official Templates & immutable protection
+	// 2. 4 Official Templates (Wave 17: tpl-01..tpl-04) & immutable protection
 	var tpls []struct {
 		ID         string         `json:"id"`
 		Definition map[string]any `json:"definition"`
 	}
 	rig.rpc("WorkflowService.ListTemplates", nil, &tpls)
-	if len(tpls) != 3 {
-		t.Fatalf("expected 3 official templates, got %d", len(tpls))
+	if len(tpls) != 4 {
+		t.Fatalf("expected 4 official templates (Wave 17), got %d", len(tpls))
 	}
 	wantTplIDs := map[string]bool{
 		"tpl-01-deploy-speedtest": true,
 		"tpl-02-batch-audit-rank": true,
 		"tpl-03-cron-patrol-heal": true,
+		"tpl-04-host-inspect":     true,
 	}
 	for _, tpl := range tpls {
 		if !wantTplIDs[tpl.ID] {
@@ -790,7 +791,8 @@ func TestWorkflowWave16BlocksTemplatesAndCoreEngine(t *testing.T) {
 		t.Fatalf("expected isolated INVALID_EXPRESSION validation error for d1, got: %+v", repExpr)
 	}
 
-	// 5. Template 01 Full Lifecycle: sftp.render on hub -> hitl.approve pause + tweakParams -> local.exec approval -> 3 artifacts -> RerunFromNode
+	// 5. Template 01 (Wave 17 5-Step ①->⑤) Full Lifecycle:
+	//    step1_facts + step2_ipq -> app_deploy pause + tweakParams -> step3_cfsm + step4_singbox -> step5_speed approval -> 3 artifacts -> RerunFromNode
 	type approvalDTO struct {
 		ApprovalID string `json:"approvalId"`
 		Kind       string `json:"kind"`
@@ -807,38 +809,35 @@ func TestWorkflowWave16BlocksTemplatesAndCoreEngine(t *testing.T) {
 	var runT01Pause1 runSummary
 	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
 		"workflowId": cloneA.ID,
-		"hostIds":    []string{"jp-tokyo-01", "sg-bgp-02"},
+		"hostIds":    []string{"jp-tokyo-01"},
 		"inputs": map[string]any{
-			"targetHostId": "jp-tokyo-01",
-			"hubHostId":    "sg-bgp-02",
-			"domain":       "initial.example.test",
-			"listenPort":   8443,
+			"targetHostId":  "jp-tokyo-01",
+			"anytlsPort":    10443,
+			"vlessPort":     11443,
+			"realityServer": "www.apple.com",
 		},
 	}, &runT01Pause1)
-	if runT01Pause1.Status != "waiting_hitl" || runT01Pause1.PendingNodeID != "app_confirm" || runT01Pause1.PendingApproval == nil {
-		t.Fatalf("expected Template 01 paused at app_confirm, got: %+v", runT01Pause1)
-	}
-	hubCfgBytes, err := os.ReadFile(filepath.Join(rig.sshSrv.FSRoot("sg-bgp-02"), "etc", "sing-box", "config.json"))
-	if err != nil || !strings.Contains(string(hubCfgBytes), "initial.example.test") {
-		t.Fatalf("expected sftp.render to write /etc/sing-box/config.json on sg-bgp-02, err=%v content=%q", err, string(hubCfgBytes))
+	if runT01Pause1.Status != "waiting_hitl" || runT01Pause1.PendingNodeID != "app_deploy" || runT01Pause1.PendingApproval == nil {
+		t.Fatalf("expected Template 01 paused at app_deploy, got: %+v", runT01Pause1)
 	}
 
-	// Approve app_confirm with tweakParams -> pauses at loc_speed (local.exec requiresApproval=true)
+	// Approve app_deploy with tweaked ports & SNI -> pauses at step5_speed (local.exec requiresApproval=true)
 	var runT01Pause2 runSummary
 	rig.rpc("WorkflowService.ResolveApproval", map[string]any{
 		"runId":      runT01Pause1.ID,
 		"approvalId": runT01Pause1.PendingApproval.ApprovalID,
 		"approve":    true,
 		"tweakParams": map[string]any{
-			"domain":     "tweaked.example.test",
-			"listenPort": 9443,
+			"anytlsPort":    20443,
+			"vlessPort":     21443,
+			"realityServer": "tweaked.apple.test",
 		},
 	}, &runT01Pause2)
-	if runT01Pause2.Status != "waiting_hitl" || runT01Pause2.PendingNodeID != "loc_speed" || runT01Pause2.PendingApproval == nil {
-		t.Fatalf("expected Template 01 paused at loc_speed local.exec approval, got: %+v", runT01Pause2)
+	if runT01Pause2.Status != "waiting_hitl" || runT01Pause2.PendingNodeID != "step5_speed" || runT01Pause2.PendingApproval == nil {
+		t.Fatalf("expected Template 01 paused at step5_speed local.exec approval, got: %+v", runT01Pause2)
 	}
 
-	// Approve loc_speed -> completes passed with 3 persisted artifacts reflecting tweaked params
+	// Approve step5_speed -> completes passed with 3 persisted artifacts reflecting tweaked params
 	var runT01Done runSummary
 	rig.rpc("WorkflowService.ResolveApproval", map[string]any{
 		"runId":      runT01Pause2.ID,
@@ -846,7 +845,7 @@ func TestWorkflowWave16BlocksTemplatesAndCoreEngine(t *testing.T) {
 		"approve":    true,
 	}, &runT01Done)
 	if runT01Done.Status != "passed" {
-		t.Fatalf("expected Template 01 passed after loc_speed approval, got: %+v", runT01Done)
+		t.Fatalf("expected Template 01 passed after step5_speed approval, got: %+v", runT01Done)
 	}
 
 	var artifacts []struct {
@@ -859,15 +858,15 @@ func TestWorkflowWave16BlocksTemplatesAndCoreEngine(t *testing.T) {
 	}
 	sawTweakedURL := false
 	for _, a := range artifacts {
-		if a.Kind == "url_copy" && strings.Contains(a.Value, "https://tweaked.example.test:9443/sub/jp-tokyo-01") {
+		if a.Kind == "url_copy" && strings.Contains(a.Value, "vless://jp-tokyo-01@tweaked.apple.test:21443") {
 			sawTweakedURL = true
 		}
 	}
 	if !sawTweakedURL {
-		t.Fatalf("expected tweaked URL artifact https://tweaked.example.test:9443/sub/jp-tokyo-01, got: %+v", artifacts)
+		t.Fatalf("expected tweaked VLESS URL artifact vless://jp-tokyo-01@tweaked.apple.test:21443, got: %+v", artifacts)
 	}
 
-	// RerunFromNode from art_deliver reuses upstream checkpoint without re-running ssh_init on jp-tokyo-01
+	// RerunFromNode from art_deliver reuses upstream checkpoint without re-running step1_facts/step4_singbox on jp-tokyo-01
 	jpAuditBeforeRerun := len(rig.sshSrv.AuditLog("jp-tokyo-01"))
 	var rerunRes runSummary
 	rig.rpc("WorkflowService.RerunFromNode", map[string]any{
@@ -880,6 +879,60 @@ func TestWorkflowWave16BlocksTemplatesAndCoreEngine(t *testing.T) {
 	if len(rig.sshSrv.AuditLog("jp-tokyo-01")) != jpAuditBeforeRerun {
 		t.Fatalf("RerunFromNode unexpectedly re-executed upstream SSH on jp-tokyo-01!")
 	}
+
+	// 5b. Template 04 (Wave 17 Read-Only ①->② Deep Inspection) & HostService Wave 17 RPCs
+	var runT04 runSummary
+	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
+		"workflowId": "tpl-04-host-inspect",
+		"hostIds":    []string{"jp-tokyo-01"},
+		"inputs":     map[string]any{"targetHostId": "jp-tokyo-01", "ipVersion": "4"},
+	}, &runT04)
+	if runT04.Status != "passed" || !runT04.ZeroTokens {
+		t.Fatalf("expected tpl-04-host-inspect zero-token pass, got: %+v", runT04)
+	}
+	var nics []map[string]any
+	rig.rpc("HostService.ListPhysicalNICs", map[string]any{}, &nics)
+	var directRes struct {
+		ProbedAt string `json:"probedAt"`
+	}
+	rig.rpc("HostService.ProbePhysicalDirect", map[string]any{"hostId": "jp-tokyo-01"}, &directRes)
+	if directRes.ProbedAt == "" {
+		t.Fatalf("expected ProbePhysicalDirect probedAt populated")
+	}
+	var auditSnap struct {
+		HostID      string         `json:"hostId"`
+		DirectProbe map[string]any `json:"directProbe"`
+		IPQuality   map[string]any `json:"ipQuality"`
+	}
+	rig.rpc("HostService.RunReadOnlyAudit", map[string]any{"hostId": "jp-tokyo-01"}, &auditSnap)
+	if auditSnap.HostID != "jp-tokyo-01" || auditSnap.DirectProbe == nil || auditSnap.IPQuality == nil {
+		t.Fatalf("expected RunReadOnlyAudit directProbe+ipQuality populated, got: %+v", auditSnap)
+	}
+	var bundle struct {
+		RecommendedPrimary string `json:"recommendedPrimary"`
+		MobileMTU          int    `json:"mobileMtu"`
+		MobileConfigJSON   string `json:"mobileConfigJson"`
+	}
+	rig.rpc("HostService.BuildSingBoxClientBundle", map[string]any{
+		"nodeName":         "JP-01",
+		"publicHost":       "203.0.113.10",
+		"vlessPort":        11443,
+		"anytlsPort":       10443,
+		"vlessUuid":        "11111111-2222-3333-4444-555555555555",
+		"anytlsPassword":   "demo-anytls-pass",
+		"realityPublicKey": "demo-pub-key",
+		"realityShortId":   "a1b2c3d4",
+	}, &bundle)
+	if bundle.RecommendedPrimary != "vless" || bundle.MobileMTU != 1400 || strings.Contains(bundle.MobileConfigJSON, `"detour": "direct"`) {
+		t.Fatalf("unexpected BuildSingBoxClientBundle output: %+v", bundle)
+	}
+	// Multi-hop jump cycle A -> B -> A rejected at save time by UpdateHost
+	rig.rpc("HostService.UpdateHost", map[string]any{"id": "jp-tokyo-01", "sshRouteMode": "jump", "sshJumpHostId": "sg-bgp-02"}, nil)
+	stCycle, _, _, _ := rig.rpcRaw("HostService.UpdateHost", map[string]any{"id": "sg-bgp-02", "sshRouteMode": "jump", "sshJumpHostId": "jp-tokyo-01"})
+	if stCycle == http.StatusOK {
+		t.Fatalf("expected UpdateHost to reject mutual jump cycle jp-tokyo-01 <-> sg-bgp-02 at save time")
+	}
+	rig.rpc("HostService.UpdateHost", map[string]any{"id": "jp-tokyo-01", "sshRouteMode": "system", "replaceOptional": true}, nil)
 
 	// 6. Template 02: logic.batch canary pause (1st host first) -> approve -> parallel rollout -> metrics_table artifact
 	var cloneT02 struct {

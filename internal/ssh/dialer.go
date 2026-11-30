@@ -109,6 +109,13 @@ func (m *Manager) scrollbackBytesLimit() int {
 	return 256 * 1024
 }
 
+func (m *Manager) Vault() *vault.Vault {
+	if m == nil {
+		return nil
+	}
+	return m.vault
+}
+
 func (m *Manager) scrub(s string) string {
 	if m.vault != nil {
 		return m.vault.ScrubText(s)
@@ -145,6 +152,10 @@ func (m *Manager) logEvent(ctx context.Context, hostID, category, level, source,
 
 // GetOrDialClient returns a pooled live SSH client for hostID or establishes a new Vault-authenticated connection.
 func (m *Manager) GetOrDialClient(ctx context.Context, hostID string) (*gossh.Client, store.HostRecord, error) {
+	return m.getOrDialClientVisited(ctx, hostID, map[string]bool{})
+}
+
+func (m *Manager) getOrDialClientVisited(ctx context.Context, hostID string, visited map[string]bool) (*gossh.Client, store.HostRecord, error) {
 	host, err := m.store.GetHost(ctx, hostID)
 	if err != nil {
 		return nil, store.HostRecord{}, err
@@ -157,10 +168,16 @@ func (m *Manager) GetOrDialClient(ctx context.Context, hostID string) (*gossh.Cl
 		return existing.client, host, nil
 	}
 
-	return m.dialHost(ctx, host)
+	nextVisited := make(map[string]bool, len(visited)+1)
+	for k, v := range visited {
+		nextVisited[k] = v
+	}
+	nextVisited[hostID] = true
+
+	return m.dialHost(ctx, host, nextVisited)
 }
 
-func (m *Manager) dialHost(ctx context.Context, host store.HostRecord) (*gossh.Client, store.HostRecord, error) {
+func (m *Manager) dialHost(ctx context.Context, host store.HostRecord, visited map[string]bool) (*gossh.Client, store.HostRecord, error) {
 	if m.vault == nil {
 		return nil, host, errors.New("vault is not initialized")
 	}
@@ -225,11 +242,13 @@ func (m *Manager) dialHost(ctx context.Context, host store.HostRecord) (*gossh.C
 		dialHost = ip.String()
 	}
 	addr := net.JoinHostPort(dialHost, strconv.Itoa(port))
-	dialer := &net.Dialer{Timeout: timeout}
-	rawConn, err := dialer.DialContext(ctx, "tcp", addr)
+	rawConn, err := m.dialRawTransport(ctx, host, addr, timeout, visited)
 	if err != nil {
 		msg := m.scrub(err.Error())
 		m.logEvent(ctx, host.ID, "system", "error", "ssh.dialer", fmt.Sprintf("SSH TCP dial failed for %s (%s): %s", host.Name, addr, msg), nil)
+		if errors.Is(err, ErrJumpCycle) || errors.Is(err, ErrInvalidRoute) {
+			return nil, host, err
+		}
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, host, fmt.Errorf("%w: dial ssh %s: %w", ErrConnectionLost, addr, err)
 		}

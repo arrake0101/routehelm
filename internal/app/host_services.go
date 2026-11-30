@@ -86,11 +86,17 @@ type AddHostInput struct {
 	Region      string   `json:"region,omitempty"`
 	ExpireDate  string   `json:"expireDate,omitempty"`
 	MonthlyBwGB float64  `json:"monthlyBwGb,omitempty"`
-	NetworkMode string   `json:"networkMode,omitempty"`
-	PortRange   string   `json:"portRange,omitempty"`
-	InternalIP  string   `json:"internalIp,omitempty"`
-	Notes       string   `json:"notes,omitempty"`
-	SkipProbe   bool     `json:"skipProbe,omitempty"`
+	NetworkMode   string   `json:"networkMode,omitempty"`
+	PortRange     string   `json:"portRange,omitempty"`
+	InternalIP    string   `json:"internalIp,omitempty"`
+	SSHRouteMode  string   `json:"sshRouteMode,omitempty"` // system | proxy | jump | direct_nic
+	SSHProxyURL   string   `json:"sshProxyUrl,omitempty"`
+	SSHJumpHostID string   `json:"sshJumpHostId,omitempty"`
+	SSHBindNIC    string   `json:"sshBindNic,omitempty"`
+	ConsoleURL    string   `json:"consoleUrl,omitempty"`
+	ConsoleNote   string   `json:"consoleNote,omitempty"`
+	Notes         string   `json:"notes,omitempty"`
+	SkipProbe     bool     `json:"skipProbe,omitempty"`
 }
 
 type AddHostResult struct {
@@ -118,6 +124,12 @@ type UpdateHostInput struct {
 	NetworkMode     string   `json:"networkMode,omitempty"`
 	PortRange       string   `json:"portRange,omitempty"`
 	InternalIP      string   `json:"internalIp,omitempty"`
+	SSHRouteMode    string   `json:"sshRouteMode,omitempty"`
+	SSHProxyURL     string   `json:"sshProxyUrl,omitempty"`
+	SSHJumpHostID   string   `json:"sshJumpHostId,omitempty"`
+	SSHBindNIC      string   `json:"sshBindNic,omitempty"`
+	ConsoleURL      string   `json:"consoleUrl,omitempty"`
+	ConsoleNote     string   `json:"consoleNote,omitempty"`
 	Notes           string   `json:"notes,omitempty"`
 	ReplaceOptional bool     `json:"replaceOptional,omitempty"`
 }
@@ -150,6 +162,10 @@ func (h *HostService) AddHost(input AddHostInput) (AddHostResult, error) {
 	}
 	if err := probe.ValidateHostOptionalFields(input.ExpireDate, input.MonthlyBwGB); err != nil {
 		return AddHostResult{}, fmt.Errorf("%w: %s", ErrInvalidHost, err.Error())
+	}
+	sshRouteMode, routeErr := ssh.ValidateSSHRoute(input.ID, input.SSHRouteMode, input.SSHProxyURL, input.SSHJumpHostID, input.SSHBindNIC, input.ConsoleURL)
+	if routeErr != nil {
+		return AddHostResult{}, fmt.Errorf("%w: %s", ErrInvalidHost, routeErr.Error())
 	}
 	canonicalHost := probe.CanonicalizeHost(input.Host)
 	name := strings.TrimSpace(input.Name)
@@ -188,6 +204,19 @@ func (h *HostService) AddHost(input AddHostInput) (AddHostResult, error) {
 				hostID = hostID + "-" + uuid.NewString()[:6]
 				break
 			}
+		}
+	}
+
+	if sshRouteMode == "jump" {
+		jumpExists := false
+		for _, ex := range existing {
+			if ex.ID == strings.TrimSpace(input.SSHJumpHostID) {
+				jumpExists = true
+				break
+			}
+		}
+		if !jumpExists {
+			return AddHostResult{}, fmt.Errorf("%w: jump host %q not found", ErrInvalidHost, input.SSHJumpHostID)
 		}
 	}
 
@@ -246,27 +275,33 @@ func (h *HostService) AddHost(input AddHostInput) (AddHostResult, error) {
 	}
 
 	rec := store.HostRecord{
-		ID:          hostID,
-		Name:        name,
-		Host:        canonicalHost,
-		Port:        input.Port,
-		Username:    username,
-		CredRef:     credRef,
-		TagsJSON:    string(tagsBytes),
-		Role:        role,
-		Provider:    strings.TrimSpace(input.Provider),
-		Region:      strings.TrimSpace(input.Region),
-		ExpireDate:  strings.TrimSpace(input.ExpireDate),
-		MonthlyBwGB: input.MonthlyBwGB,
-		Status:      "unknown",
-		LastRTTMs:   -1,
-		FactsJSON:   "{}",
-		ProbeJSON:   "{}",
-		ZeroWrite:   true,
-		NetworkMode: netMode,
-		PortRange:   strings.TrimSpace(input.PortRange),
-		InternalIP:  strings.TrimSpace(input.InternalIP),
-		Notes:       strings.TrimSpace(input.Notes),
+		ID:            hostID,
+		Name:          name,
+		Host:          canonicalHost,
+		Port:          input.Port,
+		Username:      username,
+		CredRef:       credRef,
+		TagsJSON:      string(tagsBytes),
+		Role:          role,
+		Provider:      strings.TrimSpace(input.Provider),
+		Region:        strings.TrimSpace(input.Region),
+		ExpireDate:    strings.TrimSpace(input.ExpireDate),
+		MonthlyBwGB:   input.MonthlyBwGB,
+		Status:        "unknown",
+		LastRTTMs:     -1,
+		FactsJSON:     "{}",
+		ProbeJSON:     "{}",
+		ZeroWrite:     true,
+		NetworkMode:   netMode,
+		PortRange:     strings.TrimSpace(input.PortRange),
+		InternalIP:    strings.TrimSpace(input.InternalIP),
+		SSHRouteMode:  sshRouteMode,
+		SSHProxyURL:   strings.TrimSpace(input.SSHProxyURL),
+		SSHJumpHostID: strings.TrimSpace(input.SSHJumpHostID),
+		SSHBindNIC:    strings.TrimSpace(input.SSHBindNIC),
+		ConsoleURL:    strings.TrimSpace(input.ConsoleURL),
+		ConsoleNote:   strings.TrimSpace(input.ConsoleNote),
+		Notes:         strings.TrimSpace(input.Notes),
 	}
 
 	if err := h.deps.Store.UpsertHost(ctx, rec); err != nil {
@@ -434,6 +469,70 @@ func (h *HostService) UpdateHost(input UpdateHostInput) (store.HostRecord, error
 		}
 	}
 
+	nextRouteMode := cur.SSHRouteMode
+	nextProxyURL := cur.SSHProxyURL
+	nextJumpHostID := cur.SSHJumpHostID
+	nextBindNIC := cur.SSHBindNIC
+	nextConsoleURL := cur.ConsoleURL
+	nextConsoleNote := cur.ConsoleNote
+	if input.ReplaceOptional {
+		nextRouteMode = strings.TrimSpace(input.SSHRouteMode)
+		nextProxyURL = strings.TrimSpace(input.SSHProxyURL)
+		nextJumpHostID = strings.TrimSpace(input.SSHJumpHostID)
+		nextBindNIC = strings.TrimSpace(input.SSHBindNIC)
+		nextConsoleURL = strings.TrimSpace(input.ConsoleURL)
+		nextConsoleNote = strings.TrimSpace(input.ConsoleNote)
+	} else {
+		if strings.TrimSpace(input.SSHRouteMode) != "" {
+			nextRouteMode = strings.TrimSpace(input.SSHRouteMode)
+		}
+		if input.SSHProxyURL != "" {
+			nextProxyURL = strings.TrimSpace(input.SSHProxyURL)
+		}
+		if input.SSHJumpHostID != "" {
+			nextJumpHostID = strings.TrimSpace(input.SSHJumpHostID)
+		}
+		if input.SSHBindNIC != "" {
+			nextBindNIC = strings.TrimSpace(input.SSHBindNIC)
+		}
+		if input.ConsoleURL != "" {
+			nextConsoleURL = strings.TrimSpace(input.ConsoleURL)
+		}
+		if input.ConsoleNote != "" {
+			nextConsoleNote = strings.TrimSpace(input.ConsoleNote)
+		}
+	}
+	validatedRouteMode, rerr := ssh.ValidateSSHRoute(cur.ID, nextRouteMode, nextProxyURL, nextJumpHostID, nextBindNIC, nextConsoleURL)
+	if rerr != nil {
+		return store.HostRecord{}, fmt.Errorf("%w: %s", ErrInvalidHost, rerr.Error())
+	}
+	if validatedRouteMode == "jump" {
+		byID := make(map[string]store.HostRecord, len(existing))
+		for _, ex := range existing {
+			byID[ex.ID] = ex
+		}
+		if _, ok := byID[nextJumpHostID]; !ok {
+			return store.HostRecord{}, fmt.Errorf("%w: jump host %q not found", ErrInvalidHost, nextJumpHostID)
+		}
+		// Reject multi-hop jump cycles (e.g. A -> B -> A) and chains deeper than 3 at save time.
+		visited := map[string]bool{cur.ID: true}
+		walkID := nextJumpHostID
+		for hops := 1; walkID != ""; hops++ {
+			if visited[walkID] {
+				return store.HostRecord{}, fmt.Errorf("%w: %v", ErrInvalidHost, ssh.ErrJumpCycle)
+			}
+			if hops > 3 {
+				return store.HostRecord{}, fmt.Errorf("%w: %v", ErrInvalidHost, ssh.ErrJumpCycle)
+			}
+			visited[walkID] = true
+			hopHost, exists := byID[walkID]
+			if !exists || strings.ToLower(strings.TrimSpace(hopHost.SSHRouteMode)) != "jump" {
+				break
+			}
+			walkID = strings.TrimSpace(hopHost.SSHJumpHostID)
+		}
+	}
+
 	origCur := cur
 	oldCredRef := cur.CredRef
 	newCredRef := oldCredRef
@@ -490,8 +589,12 @@ func (h *HostService) UpdateHost(input UpdateHostInput) (store.HostRecord, error
 
 	targetChanged := !strings.EqualFold(probe.CanonicalizeHost(origCur.Host), targetHost) || origCur.Port != input.Port
 	authChanged := origCur.Username != targetUser || newCredRef != oldCredRef
-	if targetChanged || authChanged {
-		// Cancel any in-flight async probe before mutating target/auth so it cannot overwrite the reset state.
+	routeChanged := strings.ToLower(strings.TrimSpace(origCur.SSHRouteMode)) != validatedRouteMode ||
+		strings.TrimSpace(origCur.SSHProxyURL) != nextProxyURL ||
+		strings.TrimSpace(origCur.SSHJumpHostID) != nextJumpHostID ||
+		strings.TrimSpace(origCur.SSHBindNIC) != nextBindNIC
+	if targetChanged || authChanged || routeChanged {
+		// Cancel any in-flight async probe before mutating target/auth/route so it cannot overwrite the reset state.
 		h.cancelAsyncProbe(cur.ID)
 	}
 
@@ -550,6 +653,12 @@ func (h *HostService) UpdateHost(input UpdateHostInput) (store.HostRecord, error
 			cur.Notes = strings.TrimSpace(input.Notes)
 		}
 	}
+	cur.SSHRouteMode = validatedRouteMode
+	cur.SSHProxyURL = nextProxyURL
+	cur.SSHJumpHostID = nextJumpHostID
+	cur.SSHBindNIC = nextBindNIC
+	cur.ConsoleURL = nextConsoleURL
+	cur.ConsoleNote = nextConsoleNote
 
 	if err := h.deps.Store.UpsertHost(ctx, cur); err != nil {
 		if createdCredRef != "" {
@@ -587,7 +696,7 @@ func (h *HostService) UpdateHost(input UpdateHostInput) (store.HostRecord, error
 		h.deps.Emit("vault:updated", map[string]string{"hostId": cur.ID, "credRef": newCredRef})
 	}
 	h.deps.Emit("vps:updated", updated)
-	if targetChanged || authChanged {
+	if targetChanged || authChanged || routeChanged {
 		h.startAsyncProbe(cur.ID)
 	}
 	return updated, nil
@@ -654,6 +763,130 @@ func (h *HostService) ListHostLogs(hostID string, limit int) ([]store.HostLogRec
 
 func (h *HostService) ListHostWorkflowRuns(hostID string, limit int) ([]store.HostWorkflowRunRecord, error) {
 	return h.deps.Store.ListHostWorkflowRuns(context.Background(), hostID, limit)
+}
+
+// ListPhysicalNICs enumerates non-TUN, non-loopback local physical adapters (WLAN / Ethernet).
+func (h *HostService) ListPhysicalNICs() ([]ssh.PhysicalNICInfo, error) {
+	nics, err := probe.ListPhysicalNICs()
+	if nics == nil {
+		nics = []ssh.PhysicalNICInfo{}
+	}
+	return nics, h.deps.scrubErr(err)
+}
+
+// ProbePhysicalDirect binds a local physical NIC (bypassing OS TUN) to test direct TCP reachability & RTT,
+// incrementally merging ONLY the directProbe dimension into hosts.probe_json.
+func (h *HostService) ProbePhysicalDirect(hostID string, preferredNIC string) (probe.PhysicalDirectProbeResult, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	host, err := h.deps.Store.GetHost(ctx, hostID)
+	if err != nil {
+		return probe.PhysicalDirectProbeResult{}, h.deps.scrubErr(err)
+	}
+	nic := strings.TrimSpace(preferredNIC)
+	if nic == "" {
+		nic = strings.TrimSpace(host.SSHBindNIC)
+	}
+	res := probe.ProbePhysicalDirectTCP(ctx, host.Host, host.Port, nic)
+	if res.PhysicalDirectError != "" && h.deps.Vault != nil {
+		res.PhysicalDirectError = h.deps.Vault.ScrubText(res.PhysicalDirectError)
+	}
+	_, _ = h.deps.Store.MergeHostProbeDimensions(context.Background(), h.deps.Vault, host.ID, "", -1, "", map[string]any{
+		"directProbe": res,
+		"probedAt":    res.ProbedAt,
+	}, 0)
+	latest, _ := h.deps.Store.GetHost(context.Background(), host.ID)
+	h.deps.Emit("probe:updated", map[string]any{"hostId": host.ID, "directProbe": res, "probedAt": res.ProbedAt})
+	if latest.ID != "" {
+		h.deps.Emit("vps:updated", latest)
+	}
+	return res, nil
+}
+
+// RunReadOnlyAudit runs Wave 17 Steps ① (HostFacts + Physical NIC Direct Probe) & ② (privacy-mode xykt/IPQuality)
+// with graceful degradation and incremental probe_json merge (never clobbering protocolDeploy or speedtest).
+func (h *HostService) RunReadOnlyAudit(hostID string, preferredNIC string) (probe.ProbeSnapshot, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	snap, err := probe.RunReadOnlyAudit(ctx, h.deps.SSH, h.deps.Store, hostID, preferredNIC)
+	level := "info"
+	msg := fmt.Sprintf("Read-only audit (Steps 1-2) completed for %s (ssh=%dms)", hostID, snap.Network.AvgRTTMs)
+	if err != nil {
+		level = "warn"
+		msg = h.deps.Vault.ScrubText(fmt.Sprintf("Read-only audit degraded for %s: %v", hostID, err))
+		if snap.Error == "" {
+			snap.Error = h.deps.Vault.ScrubText(err.Error())
+		} else {
+			snap.Error = h.deps.Vault.ScrubText(snap.Error)
+		}
+	}
+	_, _ = h.deps.Store.AppendHostLog(context.Background(), h.deps.Vault, store.HostLogRecord{
+		HostID:   hostID,
+		Category: "probe",
+		Level:    level,
+		Source:   "probe.audit",
+		Message:  msg,
+	})
+	h.deps.Logs.Publish(CategorySystem, level, "probe.audit", msg, map[string]any{"hostId": hostID})
+	h.deps.Emit("probe:updated", snap)
+	if latest, gerr := h.deps.Store.GetHost(context.Background(), hostID); gerr == nil && latest.ID != "" {
+		h.deps.Emit("vps:updated", latest)
+	} else {
+		h.deps.Emit("vps:updated", map[string]string{"hostId": hostID})
+	}
+	if err != nil && snap.HostID != "" && snap.Stale {
+		return snap, nil
+	}
+	return snap, h.deps.scrubErr(err)
+}
+
+// BuildSingBoxClientBundle builds strict sing-box 1.12+ / 1.14.3 mobile & desktop client configs and share URIs
+// strictly offline without persisting any private keys or credentials in SQLite.
+func (h *HostService) BuildSingBoxClientBundle(req probe.SingBoxClientBundleRequest) (probe.SingBoxClientBundle, error) {
+	res, err := probe.BuildSingBoxClientBundle(req)
+	return res, h.deps.scrubErr(err)
+}
+
+// RunProtocolQuickSpeedtest executes Wave 17 Step ⑤ local physical-NIC isolated lightweight protocol speedtest
+// and incrementally merges ONLY the speedtest dimension into hosts.probe_json when hostId exists.
+func (h *HostService) RunProtocolQuickSpeedtest(req probe.SpeedtestV1Request) (probe.SpeedtestV1Report, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	rep, err := probe.RunProtocolQuickSpeedtest(ctx, req)
+	if h.deps.Vault != nil {
+		if rep.Error != "" {
+			rep.Error = h.deps.Vault.ScrubText(rep.Error)
+		}
+		if rep.Summary != "" {
+			rep.Summary = h.deps.Vault.ScrubText(rep.Summary)
+		}
+		if rep.Note != "" {
+			rep.Note = h.deps.Vault.ScrubText(rep.Note)
+		}
+		for i := range rep.Results {
+			if rep.Results[i].Error != "" {
+				rep.Results[i].Error = h.deps.Vault.ScrubText(rep.Results[i].Error)
+			}
+		}
+		for i := range rep.Protocols {
+			if rep.Protocols[i].Error != "" {
+				rep.Protocols[i].Error = h.deps.Vault.ScrubText(rep.Protocols[i].Error)
+			}
+		}
+	}
+	if strings.TrimSpace(req.HostID) != "" {
+		if _, gerr := h.deps.Store.GetHost(context.Background(), req.HostID); gerr == nil {
+			_, _ = h.deps.Store.MergeHostProbeDimensions(context.Background(), h.deps.Vault, req.HostID, "", -1, "", map[string]any{
+				"speedtest": rep,
+				"probedAt":  rep.ProbedAt,
+			}, 0)
+			if latest, lerr := h.deps.Store.GetHost(context.Background(), req.HostID); lerr == nil && latest.ID != "" {
+				h.deps.Emit("probe:updated", map[string]any{"hostId": req.HostID, "speedtest": rep, "probedAt": rep.ProbedAt})
+				h.deps.Emit("vps:updated", latest)
+			}
+		}
+	}
+	return rep, h.deps.scrubErr(err)
 }
 
 // --- SSHService ---

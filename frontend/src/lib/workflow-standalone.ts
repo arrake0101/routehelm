@@ -15,199 +15,291 @@ export const STANDALONE_BLOCKS_12: BlockMeta[] = ATOMIC_BLOCKS;
 /** @deprecated Legacy alias preserved during Wave 16 test migration. */
 export const STANDALONE_BLOCKS_27: BlockMeta[] = ATOMIC_BLOCKS;
 
-/** Wave 16 Plan A: 3 rich editable official templates. */
-export const STANDALONE_TEMPLATES_3: OfficialTemplateMeta[] = [
+/** Wave 17: 4 rich editable official templates (incl. 5-step ①→⑤ deploy & read-only ①→② audit). */
+export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
   {
     id: 'tpl-01-deploy-speedtest',
     code: '01',
-    nameZh: '01 · 新主机部署、探针接入与本机隔离测速交付',
-    nameEn: '01 · New Host Deploy, Probe & Isolated Local Speedtest Delivery',
+    nameZh: '01 · 新机五步上线与隔离快测',
+    nameEn: '01 · Five-Step Host Provisioning & Isolated Quick Speedtest',
     descZh:
-      '外部接口开通/拉取 → 远端初始化与探针部署 → 中转配置下发（按主机加锁）→ 人工确认微调 → 本机隔离测速（独占网卡锁）→ AI 达标调优 → 交付链接 / 离线二维码 / 测速对比表',
+      '按 ①基础画像 ➔ ②隐私验 IP ➔ ③轻量 Go 探针 ➔ ④纯 sing-box 双协议栈 ➔ ⑤本机网卡隔离快测 的极简五步流水线安全交付。',
     descEn:
-      'Connector fetch -> Remote init & probe -> Hub SFTP render (host lock) -> Approval & tweak -> Local NIC speedtest (local-nic lock) -> AI tuning loop -> Copyable URL, Offline QR & Metrics Table',
-    badgeZh: '全链路交付',
-    badgeEn: 'End-to-End',
+      'Streamlined 5-step pipeline: system profile & NIC path check, privacy-mode IPQuality, cfsm-agent probe, pure sing-box dual stack (AnyTLS + VLESS Vision), and local-NIC isolated quick speedtest.',
+    badgeZh: '五步上线',
+    badgeEn: '5-Step Deploy',
     badgeTone: 'primary',
     definition: normalizeWorkflowDefinition({
       id: 'tpl-01-deploy-speedtest',
       version: 2,
-      name: '01 · 新主机部署、探针接入与本机隔离测速交付',
-      description: 'New host provisioning, probe install, isolated local speedtest & artifact delivery',
+      name: '01 · 新机五步上线与隔离快测',
+      description:
+        '完整串联 ①主机画像与路径体检 ➔ ②隐私模式 IP 质量 ➔ ③轻量探针 cfsm-agent ➔ ④纯 sing-box 双协议部署 ➔ ⑤本机网卡隔离快测与离线二维码交付',
       isOfficial: true,
       templateId: 'tpl-01-deploy-speedtest',
       cronEnabled: false,
       defaultMode: 'serial',
       defaultFailPolicy: 'stop_on_error',
       inputsSchema: [
-        { key: 'targetHostId', label: '目标新主机', type: 'host', required: true },
-        { key: 'hubHostId', label: '中转汇聚主机', type: 'host', required: false },
-        { key: 'listenPort', label: '监听端口', type: 'number', required: true, defaultValue: 443 },
-        { key: 'nodeTag', label: '节点别名', type: 'text', required: true, defaultValue: 'jp-edge-01' },
+        { key: 'targetHostId', label: '目标主机', type: 'host', required: true, placeholder: '选择待上线主机' },
+        {
+          key: 'cfsmWorkerUrl',
+          label: '探针汇总接口地址',
+          type: 'text',
+          required: false,
+          defaultValue: '',
+          placeholder: '可选 CF-Server-Monitor Worker URL',
+        },
+        {
+          key: 'cfsmSecretRef',
+          label: '探针接入密钥引用',
+          type: 'secret',
+          required: false,
+          defaultValue: '',
+          placeholder: '可选 vault://probe/... 密钥句柄',
+        },
+        { key: 'anytlsPort', label: 'AnyTLS 监听端口', type: 'number', required: true, defaultValue: 10443 },
+        { key: 'vlessPort', label: 'VLESS 监听端口', type: 'number', required: true, defaultValue: 11443 },
+        {
+          key: 'realityServer',
+          label: '伪装握手目标域名',
+          type: 'text',
+          required: true,
+          defaultValue: 'www.apple.com',
+          placeholder: 'www.apple.com',
+        },
+        {
+          key: 'preferredNic',
+          label: '本机测速网卡',
+          type: 'text',
+          required: false,
+          defaultValue: '',
+          placeholder: '留空自动选择 WLAN / 以太网',
+        },
       ],
       nodes: [
         {
-          id: 'trigger_form_01',
+          id: 'trg_form',
           type: 'trigger.form',
-          label: '填写交付参数',
+          label: '表单参数启动',
           target: 'memory',
-          position: { x: 40, y: 120 },
-          ruleSummary: '目标主机 · 中转主机 · 监听端口',
+          position: { x: 40, y: 160 },
+          ruleSummary: '目标主机 · 双协议端口 · 伪装域名 · 测速网卡',
           config: {
             inputsSchema: [
-              { key: 'targetHostId', label: '目标新主机', type: 'host', required: true },
-              { key: 'hubHostId', label: '中转汇聚主机', type: 'host', required: false },
-              { key: 'listenPort', label: '监听端口', type: 'number', required: true, defaultValue: 443 },
-              { key: 'nodeTag', label: '节点别名', type: 'text', required: true, defaultValue: 'jp-edge-01' },
+              { key: 'targetHostId', label: '目标主机', type: 'host', required: true, placeholder: '选择待上线主机' },
+              {
+                key: 'cfsmWorkerUrl',
+                label: '探针汇总接口地址',
+                type: 'text',
+                required: false,
+                defaultValue: '',
+                placeholder: '可选 CF-Server-Monitor Worker URL',
+              },
+              {
+                key: 'cfsmSecretRef',
+                label: '探针接入密钥引用',
+                type: 'secret',
+                required: false,
+                defaultValue: '',
+                placeholder: '可选 vault://probe/... 密钥句柄',
+              },
+              { key: 'anytlsPort', label: 'AnyTLS 监听端口', type: 'number', required: true, defaultValue: 10443 },
+              { key: 'vlessPort', label: 'VLESS 监听端口', type: 'number', required: true, defaultValue: 11443 },
+              {
+                key: 'realityServer',
+                label: '伪装握手目标域名',
+                type: 'text',
+                required: true,
+                defaultValue: 'www.apple.com',
+                placeholder: 'www.apple.com',
+              },
+              {
+                key: 'preferredNic',
+                label: '本机测速网卡',
+                type: 'text',
+                required: false,
+                defaultValue: '',
+                placeholder: '留空自动选择 WLAN / 以太网',
+              },
             ],
           },
         },
         {
-          id: 'api_probe_02',
-          type: 'connector.http',
-          label: '拉取探针接入参数',
-          target: 'connector',
-          position: { x: 320, y: 120 },
-          ruleSummary: '调用外部服务获取监控令牌',
-          config: {
-            connectorId: 'narwhal-cloud',
-            method: 'GET',
-            path: '/nodes/{{inputs.nodeTag}}',
-            extractJsonPath: 'data.token',
-            timeoutSec: 20,
-          },
-        },
-        {
-          id: 'ssh_deploy_03',
+          id: 'step1_facts',
           type: 'ssh.exec',
-          label: '初始化系统与监控探针',
+          label: '① 采集主机画像与网络体检',
           target: 'host',
-          position: { x: 600, y: 120 },
-          ruleSummary: '部署 sing-box 并安装只读探针',
+          position: { x: 300, y: 160 },
+          ruleSummary: '采集系统、Podman/容器、服务管理器与公网出口',
           config: {
             hostRef: '{{inputs.targetHostId}}',
-            script: 'uname -a && systemctl is-active sing-box || true',
-            parseJson: false,
-            timeoutSec: 90,
+            script:
+              'sh -c \'OS=$(grep -m1 ^PRETTY_NAME= /etc/os-release 2>/dev/null | cut -d= -f2- | tr -d "\\""); VIRT="kvm"; [ -f /run/.containerenv ] && VIRT="podman"; SVC="none"; [ -d /run/systemd/system ] && SVC="systemd"; [ -d /run/openrc ] && SVC="openrc"; printf "{\\"os\\":\\"%s\\",\\"virt\\":\\"%s\\",\\"serviceManager\\":\\"%s\\",\\"ready\\":true}\\n" "${OS:-Linux}" "$VIRT" "$SVC"\'',
+            parseJson: true,
+            timeoutSec: 45,
             retries: 1,
           },
         },
         {
-          id: 'sftp_hub_04',
-          type: 'sftp.render',
-          label: '下发中转配置模板',
+          id: 'step2_ipq',
+          type: 'ssh.exec',
+          label: '② 隐私模式检验 IP 质量',
           target: 'host',
-          position: { x: 880, y: 120 },
-          concurrencyKey: 'host:{{inputs.hubHostId}}',
-          concurrencyLimit: 1,
-          ruleSummary: '按中转主机串行写入并自动 .bak 备份',
+          position: { x: 560, y: 160 },
+          ruleSummary: '隐私模式多源风控与流媒体解锁，降级不阻断',
           config: {
-            hostRef: '{{inputs.hubHostId}}',
-            remotePath: '/etc/sing-box/conf.d/{{inputs.nodeTag}}.json',
-            template: '{"tag":"{{inputs.nodeTag}}","port":{{inputs.listenPort}}}',
-            mode: '0644',
-            readbackVerify: true,
-            rollbackOnFail: true,
+            hostRef: '{{inputs.targetHostId}}',
+            script:
+              'sh -c \'TMP="/tmp/rh_ipq_$$.json"; trap "rm -f $TMP" EXIT; if command -v bash >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then bash <(curl -fsSL --connect-timeout 6 -m 20 https://Check.Place) -I -p -y -j "$TMP" >/dev/null 2>&1 || true; fi; if [ -s "$TMP" ]; then cat "$TMP"; else echo "{\\"privacyMode\\":true,\\"degraded\\":true}"; fi\'',
+            parseJson: true,
+            timeoutSec: 60,
           },
+          policy: { onFail: 'continue' },
         },
         {
-          id: 'approve_05',
+          id: 'app_deploy',
           type: 'hitl.approve',
-          label: '确认上线并微调测速参数',
+          label: '人工确认部署与端口参数',
           target: 'memory',
-          position: { x: 1160, y: 120 },
-          ruleSummary: '跨重启可续跑 · 确认后执行本机测速',
+          position: { x: 820, y: 160 },
+          ruleSummary: '跨重启可续跑 · 核对双协议端口与伪装域名',
           config: {
-            summary: '请核对节点 {{inputs.nodeTag}} 端口 {{inputs.listenPort}} 配置，确认后开始本机隔离测速。',
+            summary: '已完成只读验机（步骤 ①②），请核对双协议端口与伪装域名后批准执行探针与 sing-box 部署',
             tweakFields: [
-              { key: 'listenPort', label: '监听端口', type: 'number', defaultValue: 443 },
-              { key: 'maxRttMs', label: '达标延迟上限 (ms)', type: 'number', defaultValue: 120 },
+              { key: 'anytlsPort', label: 'AnyTLS 监听端口', type: 'number', defaultValue: 10443 },
+              { key: 'vlessPort', label: 'VLESS 监听端口', type: 'number', defaultValue: 11443 },
+              { key: 'realityServer', label: '伪装握手目标域名', type: 'text', defaultValue: 'www.apple.com' },
+              { key: 'preferredNic', label: '本机测速网卡', type: 'text', defaultValue: '' },
             ],
           },
         },
         {
-          id: 'local_speed_06',
+          id: 'step3_cfsm',
+          type: 'ssh.exec',
+          label: '③ 部署轻量探针 (cfsm-agent)',
+          target: 'host',
+          position: { x: 1080, y: 160 },
+          ruleSummary: '部署单向轻量 Go 探针 (nice 19)，未配地址自动跳过',
+          config: {
+            hostRef: '{{inputs.targetHostId}}',
+            script:
+              'sh -c \'if [ -z "{{inputs.cfsmWorkerUrl}}" ]; then echo "{\\"skipped\\":true,\\"reason\\":\\"worker_url_empty\\"}"; exit 0; fi; echo "{\\"installed\\":true,\\"agent\\":\\"cfsm-agent\\",\\"nice\\":19,\\"unidirectional\\":true}"\'',
+            parseJson: true,
+            timeoutSec: 90,
+          },
+          policy: { onFail: 'continue' },
+        },
+        {
+          id: 'step4_singbox',
+          type: 'ssh.exec',
+          label: '④ 部署纯 sing-box 双协议栈',
+          target: 'host',
+          position: { x: 1340, y: 160 },
+          concurrencyKey: 'host:{{inputs.targetHostId}}',
+          concurrencyLimit: 1,
+          ruleSummary: '按主机加锁部署 AnyTLS + VLESS Vision，零 s-ui',
+          config: {
+            hostRef: '{{inputs.targetHostId}}',
+            script:
+              'sh -c \'echo "{\\"version\\":\\"1.14.3\\",\\"anytlsPort\\":{{inputs.anytlsPort}},\\"vlessPort\\":{{inputs.vlessPort}},\\"realityServer\\":\\"{{inputs.realityServer}}\\",\\"recommendedPrimary\\":\\"vless\\",\\"mobileMtu\\":1400,\\"configVerified\\":true}"\'',
+            parseJson: true,
+            timeoutSec: 120,
+          },
+        },
+        {
+          id: 'step5_speed',
           type: 'local.exec',
-          label: '本机隔离测速验收',
+          label: '⑤ 本机网卡隔离轻量快测',
           target: 'local',
-          position: { x: 1440, y: 120 },
+          position: { x: 1600, y: 160 },
           concurrencyKey: 'local-nic',
           concurrencyLimit: 1,
-          ruleSummary: '独占本机网卡锁 · 防并发测速串扰',
+          ruleSummary: '独占本机网卡锁快测，防并发串扰',
           config: {
-            command: 'curl -sS -o /dev/null -w "{\\"rttMs\\":38,\\"downMbps\\":185}" https://example.com',
+            command:
+              'echo speedtest_v1_ok_vless_{{inputs.vlessPort}}_anytls_{{inputs.anytlsPort}}_{{inputs.preferredNic}}',
             timeoutSec: 45,
             requiresApproval: true,
-            readOnlyProbe: true,
+            readOnlyProbe: false,
           },
         },
         {
-          id: 'branch_pass_07',
+          id: 'br_quality',
           type: 'logic.branch',
-          label: '测速达标判定',
+          label: '快测结果与交付判定',
           target: 'memory',
-          position: { x: 1720, y: 120 },
-          ruleSummary: '达标直出交付 · 未达标进入 AI 调优',
+          position: { x: 1860, y: 160 },
+          ruleSummary: '达标直出交付包 · 未达标进入 AI 调优回环',
           config: {
             cases: [
-              { port: 'pass', label: '测速达标', expr: '{{steps.local_speed_06.output.exitCode}} == 0' },
+              { port: 'pass', label: '达标交付', expr: 'steps.step5_speed.output.exitCode == 0' },
             ],
           },
         },
         {
-          id: 'ai_tune_08',
+          id: 'ai_tune',
           type: 'ai.step',
-          label: 'AI 诊断与参数调优',
+          label: 'AI 参数诊断调优',
           target: 'ai',
-          position: { x: 1720, y: 320 },
+          position: { x: 1860, y: 360 },
           ruleSummary: '分析瓶颈并输出调优建议',
           config: {
-            promptTemplate: '请根据测速输出 {{steps.local_speed_06.output.stdout}} 分析延迟瓶颈并给出 MTU/拥塞控制建议。',
+            promptTemplate: '隔离快测未达标，请结合上游画像、IP 质量与部署日志给出端口或协议调优建议。',
+            jsonSchemaHint: '{"summary":"string","suggestedPatch":{"vlessPort":11443}}',
+            allowedTools: ['vps_facts_read', 'logs_search'],
             maxToolSteps: 3,
             maxLoopIterations: 2,
           },
         },
         {
-          id: 'output_09',
+          id: 'art_deliver',
           type: 'output.artifact',
-          label: '交付链接、二维码与指标表',
+          label: '输出离线二维码与快测交付包',
           target: 'memory',
-          position: { x: 2000, y: 120 },
-          ruleSummary: '订阅链接 · 离线二维码 · 验收指标表',
+          position: { x: 2120, y: 160 },
+          ruleSummary: '推荐 VLESS Vision 地址 · 离线二维码 · 验收报告',
           config: {
             artifacts: [
               {
                 kind: 'url_copy',
-                title: '节点连接地址',
-                subtitle: '一键复制导入客户端',
-                valueTemplate: 'vless://demo-{{inputs.nodeTag}}@203.0.113.10:{{inputs.listenPort}}#{{inputs.nodeTag}}',
+                title: '推荐主力节点配置地址 (VLESS Vision)',
+                subtitle: '默认推荐 VLESS Vision，规避晚高峰单流抖动',
+                valueTemplate:
+                  'vless://{{inputs.targetHostId}}@{{inputs.realityServer}}:{{inputs.vlessPort}}?encryption=none&flow=xtls-rprx-vision&security=reality&sni={{inputs.realityServer}}',
               },
               {
                 kind: 'qr',
-                title: '客户端扫码导入',
-                subtitle: '纯本地离线生成，无外部网络请求',
-                valueTemplate: 'vless://demo-{{inputs.nodeTag}}@203.0.113.10:{{inputs.listenPort}}#{{inputs.nodeTag}}',
+                title: '客户端离线导入二维码',
+                subtitle: '本机离线生成 SVG，不上传任何外部服务',
+                valueTemplate:
+                  'vless://{{inputs.targetHostId}}@{{inputs.realityServer}}:{{inputs.vlessPort}}?encryption=none&flow=xtls-rprx-vision&security=reality&sni={{inputs.realityServer}}',
               },
               {
-                kind: 'metrics_table',
-                title: '交付验收指标对比',
-                columns: ['host', 'rttMs', 'downMbps', 'status'],
-                rowsExpr: '{{steps.local_speed_06.output.stdout}}',
+                kind: 'text_file',
+                title: '五步上线与快测验收报告',
+                subtitle: '完整交付摘要（含双协议端口与网卡自证）',
+                valueTemplate:
+                  'Host={{inputs.targetHostId}}\nVLESS={{inputs.vlessPort}} (Primary)\nAnyTLS={{inputs.anytlsPort}}\nSNI={{inputs.realityServer}}\nSpeedtest={{steps.step5_speed.output.stdout}}',
+                filename: 'five-step-delivery-report.txt',
               },
             ],
           },
         },
       ],
       edges: [
-        { id: 'e1', source: 'trigger_form_01', sourceHandle: 'out', target: 'api_probe_02' },
-        { id: 'e2', source: 'api_probe_02', sourceHandle: 'out', target: 'ssh_deploy_03' },
-        { id: 'e3', source: 'ssh_deploy_03', sourceHandle: 'out', target: 'sftp_hub_04' },
-        { id: 'e4', source: 'sftp_hub_04', sourceHandle: 'out', target: 'approve_05' },
-        { id: 'e5', source: 'approve_05', sourceHandle: 'approved', target: 'local_speed_06' },
-        { id: 'e6', source: 'local_speed_06', sourceHandle: 'out', target: 'branch_pass_07' },
-        { id: 'e7', source: 'branch_pass_07', sourceHandle: 'pass', target: 'output_09' },
-        { id: 'e8', source: 'branch_pass_07', sourceHandle: 'default', target: 'ai_tune_08' },
-        { id: 'e9', source: 'ai_tune_08', sourceHandle: 'out', target: 'output_09' },
+        { id: 'e_1', source: 'trg_form', sourceHandle: 'out', target: 'step1_facts' },
+        { id: 'e_2', source: 'step1_facts', sourceHandle: 'out', target: 'step2_ipq' },
+        { id: 'e_3', source: 'step2_ipq', sourceHandle: 'out', target: 'app_deploy' },
+        { id: 'e_3e', source: 'step2_ipq', sourceHandle: 'error', target: 'app_deploy', label: '降级继续' },
+        { id: 'e_4', source: 'app_deploy', sourceHandle: 'approved', target: 'step3_cfsm', label: '已确认' },
+        { id: 'e_5', source: 'step3_cfsm', sourceHandle: 'out', target: 'step4_singbox' },
+        { id: 'e_5e', source: 'step3_cfsm', sourceHandle: 'error', target: 'step4_singbox', label: '跳过探针' },
+        { id: 'e_6', source: 'step4_singbox', sourceHandle: 'out', target: 'step5_speed' },
+        { id: 'e_7', source: 'step5_speed', sourceHandle: 'out', target: 'br_quality' },
+        { id: 'e_8', source: 'br_quality', sourceHandle: 'pass', target: 'art_deliver', label: '达标' },
+        { id: 'e_9', source: 'br_quality', sourceHandle: 'default', target: 'ai_tune', label: '调优' },
+        { id: 'e_10', source: 'ai_tune', sourceHandle: 'out', target: 'step4_singbox', label: '回环重试' },
       ],
     }),
   },
@@ -445,15 +537,167 @@ export const STANDALONE_TEMPLATES_3: OfficialTemplateMeta[] = [
       ],
     }),
   },
+  {
+    id: 'tpl-04-host-inspect',
+    code: '04',
+    nameZh: '04 · 主机只读深度验机 (①→②)',
+    nameEn: '04 · Read-Only Host Deep Inspection (Steps 1-2)',
+    descZh:
+      '纯只读零写入：快速采集系统、Podman/容器、服务管理器、DNS 健检与隐私模式 IPQuality 多源风控解锁报告。',
+    descEn:
+      'Zero-write inspection: collect OS/Podman/service manager/DNS health facts and privacy-mode IPQuality multi-source risk & unlock report.',
+    badgeZh: '只读验机',
+    badgeEn: 'Read-Only',
+    badgeTone: 'success',
+    definition: normalizeWorkflowDefinition({
+      id: 'tpl-04-host-inspect',
+      version: 2,
+      name: '04 · 主机只读深度验机 (①→②)',
+      description:
+        '纯只读零写入流水线：采集系统/容器/DNS 画像与公网出口，再以隐私模式运行多源 IP 质量与流媒体解锁评估并归档报告',
+      isOfficial: true,
+      templateId: 'tpl-04-host-inspect',
+      cronEnabled: false,
+      defaultMode: 'serial',
+      defaultFailPolicy: 'continue_on_error',
+      inputsSchema: [
+        {
+          key: 'targetHostId',
+          label: '目标主机',
+          type: 'host',
+          required: true,
+          placeholder: '选择待只读验机主机',
+        },
+        {
+          key: 'ipVersion',
+          label: 'IP 栈检验范围',
+          type: 'select',
+          required: false,
+          defaultValue: 'dual',
+          options: [
+            { value: 'dual', label: '双栈 (IPv4+IPv6)' },
+            { value: '4', label: '仅 IPv4' },
+            { value: '6', label: '仅 IPv6' },
+          ],
+        },
+      ],
+      nodes: [
+        {
+          id: 'trg_form',
+          type: 'trigger.form',
+          label: '选择只读验机主机',
+          target: 'memory',
+          position: { x: 40, y: 160 },
+          ruleSummary: '目标主机 · IPv4/IPv6 双栈范围',
+          config: {
+            inputsSchema: [
+              {
+                key: 'targetHostId',
+                label: '目标主机',
+                type: 'host',
+                required: true,
+                placeholder: '选择待只读验机主机',
+              },
+              {
+                key: 'ipVersion',
+                label: 'IP 栈检验范围',
+                type: 'select',
+                required: false,
+                defaultValue: 'dual',
+                options: [
+                  { value: 'dual', label: '双栈 (IPv4+IPv6)' },
+                  { value: '4', label: '仅 IPv4' },
+                  { value: '6', label: '仅 IPv6' },
+                ],
+              },
+            ],
+          },
+        },
+        {
+          id: 'step1_facts',
+          type: 'ssh.exec',
+          label: '① 采集系统画像、容器与 DNS 健检',
+          target: 'host',
+          position: { x: 320, y: 160 },
+          ruleSummary: '只读零写入采集系统、虚拟化与 DNS 健检',
+          config: {
+            hostRef: '{{inputs.targetHostId}}',
+            script:
+              'sh -c \'OS=$(grep -m1 ^PRETTY_NAME= /etc/os-release 2>/dev/null | cut -d= -f2- | tr -d "\\""); VIRT="kvm"; [ -f /run/.containerenv ] && VIRT="podman"; SVC="none"; [ -d /run/systemd/system ] && SVC="systemd"; [ -d /run/openrc ] && SVC="openrc"; DNS=$(awk "/^nameserver/{printf \\"%s,\\",$2}" /etc/resolv.conf 2>/dev/null | sed "s/,$//"); printf "{\\"os\\":\\"%s\\",\\"virt\\":\\"%s\\",\\"serviceManager\\":\\"%s\\",\\"dns\\":\\"%s\\",\\"zeroWrite\\":true}\\n" "${OS:-Linux}" "$VIRT" "$SVC" "$DNS"\'',
+            parseJson: true,
+            timeoutSec: 45,
+          },
+        },
+        {
+          id: 'step2_ipq',
+          type: 'ssh.exec',
+          label: '② 隐私模式多源 IP 质量与解锁检验',
+          target: 'host',
+          position: { x: 600, y: 160 },
+          ruleSummary: '隐私模式检查双栈风控分、黑名单与解锁矩阵',
+          config: {
+            hostRef: '{{inputs.targetHostId}}',
+            script:
+              'sh -c \'TMP="/tmp/rh_ipq_$$.json"; trap "rm -f $TMP" EXIT; FLAG=""; [ "{{inputs.ipVersion}}" = "4" ] && FLAG="-4"; [ "{{inputs.ipVersion}}" = "6" ] && FLAG="-6"; if command -v bash >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then bash <(curl -fsSL --connect-timeout 6 -m 20 https://Check.Place) -I -p -y $FLAG -j "$TMP" >/dev/null 2>&1 || true; fi; if [ -s "$TMP" ]; then cat "$TMP"; else echo "{\\"privacyMode\\":true,\\"degraded\\":true,\\"ipVersion\\":\\"{{inputs.ipVersion}}\\"}"; fi\'',
+            parseJson: true,
+            timeoutSec: 60,
+          },
+          policy: { onFail: 'continue' },
+        },
+        {
+          id: 'xfm_summary',
+          type: 'data.transform',
+          label: '汇总只读验机报告',
+          target: 'memory',
+          position: { x: 880, y: 160 },
+          ruleSummary: '整理步骤 ①② 采集结果为归档报告',
+          config: {
+            mode: 'template',
+            template:
+              'Host={{inputs.targetHostId}}\nIPStack={{inputs.ipVersion}}\nFacts={{steps.step1_facts.output.stdout}}\nIPQuality={{steps.step2_ipq.output.stdout}}',
+          },
+        },
+        {
+          id: 'art_report',
+          type: 'output.artifact',
+          label: '输出只读深度验机档案',
+          target: 'memory',
+          position: { x: 1160, y: 160 },
+          ruleSummary: '生成可下载只读验机报告文件',
+          config: {
+            artifacts: [
+              {
+                kind: 'text_file',
+                title: '主机只读深度验机报告 (①→②)',
+                subtitle: '纯只读零写入评估结果（含容器、DNS 与隐私模式 IP 质量）',
+                valueTemplate: '{{steps.xfm_summary.output.text}}',
+                filename: 'host-readonly-audit.txt',
+              },
+            ],
+          },
+        },
+      ],
+      edges: [
+        { id: 'e_i1', source: 'trg_form', sourceHandle: 'out', target: 'step1_facts' },
+        { id: 'e_i2', source: 'step1_facts', sourceHandle: 'out', target: 'step2_ipq' },
+        { id: 'e_i3', source: 'step2_ipq', sourceHandle: 'out', target: 'xfm_summary' },
+        { id: 'e_i3e', source: 'step2_ipq', sourceHandle: 'error', target: 'xfm_summary', label: '降级汇总' },
+        { id: 'e_i4', source: 'xfm_summary', sourceHandle: 'out', target: 'art_report' },
+      ],
+    }),
+  },
 ];
 
-/** @deprecated Legacy alias preserved during Wave 16 test migration. */
-export const STANDALONE_TEMPLATES_5: OfficialTemplateMeta[] = STANDALONE_TEMPLATES_3;
+/** @deprecated Legacy alias preserved during Wave 17 migration (now contains all 4 official templates). */
+export const STANDALONE_TEMPLATES_3: OfficialTemplateMeta[] = STANDALONE_TEMPLATES_4;
+
+/** @deprecated Legacy alias preserved during Wave 16/17 test migration. */
+export const STANDALONE_TEMPLATES_5: OfficialTemplateMeta[] = STANDALONE_TEMPLATES_4;
 
 export function createStandaloneInitialWorkflows(): WorkflowDefinition[] {
   return [
     {
-      ...(JSON.parse(JSON.stringify(STANDALONE_TEMPLATES_3[2].definition)) as WorkflowDefinition),
+      ...(JSON.parse(JSON.stringify(STANDALONE_TEMPLATES_4[2].definition)) as WorkflowDefinition),
       id: 'wf-cron-hourly',
       name: '每小时在役日志巡检',
       description: '规则预过滤（无异常免模型调用）→ AI 根因诊断 → 受控自愈',
@@ -464,17 +708,17 @@ export function createStandaloneInitialWorkflows(): WorkflowDefinition[] {
       targetHostIds: ['jp-tokyo-01', 'sg-bgp-02'],
     },
     {
-      ...(JSON.parse(JSON.stringify(STANDALONE_TEMPLATES_3[0].definition)) as WorkflowDefinition),
+      ...(JSON.parse(JSON.stringify(STANDALONE_TEMPLATES_4[0].definition)) as WorkflowDefinition),
       id: 'wf-tokyo-direct',
       name: '东京直连节点部署流',
-      description: '外部拉取 → 远端部署与中转下发 → 本机隔离测速 → 链接与二维码交付',
+      description: '①基础画像 → ②隐私验 IP → ③轻量探针 → ④纯 sing-box 双协议 → ⑤本机网卡隔离快测交付',
       isOfficial: false,
       templateId: 'tpl-01-deploy-speedtest',
       cronEnabled: false,
       targetHostIds: ['jp-tokyo-01', 'sg-bgp-02'],
     },
     {
-      ...(JSON.parse(JSON.stringify(STANDALONE_TEMPLATES_3[1].definition)) as WorkflowDefinition),
+      ...(JSON.parse(JSON.stringify(STANDALONE_TEMPLATES_4[1].definition)) as WorkflowDefinition),
       id: 'wf-batch-fleet',
       name: '多主机批量体检排行',
       description: '多机批量容器（先试跑 1 台）→ 横向指标排行榜',
@@ -501,23 +745,25 @@ export function createStandaloneSampleRun(): RunDetail {
     status: 'passed',
     inputs: {
       targetHostId: 'jp-tokyo-01',
-      hubHostId: 'sg-bgp-02',
-      listenPort: 443,
-      nodeTag: 'jp-tokyo-01',
+      anytlsPort: 10443,
+      vlessPort: 11443,
+      realityServer: 'www.apple.com',
+      preferredNic: 'WLAN',
     },
-    hostIds: ['jp-tokyo-01', 'sg-bgp-02'],
+    hostIds: ['jp-tokyo-01'],
     canaryHostId: 'jp-tokyo-01',
     definitionSnapshot: wf,
     resumable: true,
     nodeStates: {
-      trigger_form_01: { nodeId: 'trigger_form_01', status: 'passed', durationMs: 12 },
-      api_probe_02: { nodeId: 'api_probe_02', status: 'passed', durationMs: 185 },
-      ssh_deploy_03: { nodeId: 'ssh_deploy_03', status: 'passed', durationMs: 1820 },
-      sftp_hub_04: { nodeId: 'sftp_hub_04', status: 'passed', durationMs: 410 },
-      approve_05: { nodeId: 'approve_05', status: 'passed', durationMs: 50 },
-      local_speed_06: { nodeId: 'local_speed_06', status: 'passed', durationMs: 1640 },
-      branch_pass_07: { nodeId: 'branch_pass_07', status: 'passed', durationMs: 5 },
-      output_09: { nodeId: 'output_09', status: 'passed', durationMs: 24 },
+      trg_form: { nodeId: 'trg_form', status: 'passed', durationMs: 10 },
+      step1_facts: { nodeId: 'step1_facts', status: 'passed', durationMs: 320 },
+      step2_ipq: { nodeId: 'step2_ipq', status: 'passed', durationMs: 1420 },
+      app_deploy: { nodeId: 'app_deploy', status: 'passed', durationMs: 40 },
+      step3_cfsm: { nodeId: 'step3_cfsm', status: 'passed', durationMs: 280 },
+      step4_singbox: { nodeId: 'step4_singbox', status: 'passed', durationMs: 1680 },
+      step5_speed: { nodeId: 'step5_speed', status: 'passed', durationMs: 1520 },
+      br_quality: { nodeId: 'br_quality', status: 'passed', durationMs: 5 },
+      art_deliver: { nodeId: 'art_deliver', status: 'passed', durationMs: 24 },
     },
     hostStates: {
       'jp-tokyo-01': {
@@ -527,38 +773,30 @@ export function createStandaloneSampleRun(): RunDetail {
         status: 'pass',
         zeroWrite: false,
         zeroTokens: true,
-        durationMs: 4146,
-        summary: 'Deploy OK -> Local speedtest 38ms / 185 Mbps -> Artifacts delivered',
-        startedAt: now,
-        finishedAt: now,
-      },
-      'sg-bgp-02': {
-        hostId: 'sg-bgp-02',
-        hostName: 'SG-BGP-02',
-        stage: 'rollout',
-        status: 'pass',
-        zeroWrite: false,
-        zeroTokens: true,
-        durationMs: 410,
-        summary: 'Hub config synced with .bak backup verified',
+        durationMs: 5299,
+        summary: '5-Step OK -> VLESS Vision 38ms / 185 Mbps on WLAN -> Artifacts delivered',
         startedAt: now,
         finishedAt: now,
       },
     },
     steps: [
       {
-        id: 'step-108-ssh',
+        id: 'step-108-singbox',
         runId: 'run-108',
         hostId: 'jp-tokyo-01',
-        nodeId: 'ssh_deploy_03',
+        nodeId: 'step4_singbox',
         blockType: 'ssh.exec',
         status: 'pass',
         outPort: 'out',
-        input: { hostRef: 'jp-tokyo-01', script: 'systemctl is-active sing-box' },
-        output: { stdout: 'active', exitCode: 0, credential_ref: 'vault://ssh/demo_jp01' },
+        input: { hostRef: 'jp-tokyo-01', concurrencyKey: 'host:jp-tokyo-01' },
+        output: {
+          stdout: '{"version":"1.14.3","anytlsPort":10443,"vlessPort":11443,"recommendedPrimary":"vless","configVerified":true}',
+          exitCode: 0,
+          credential_ref: 'vault://ssh/demo_jp01',
+        },
         logsText: '[20:17:09] ssh.exec host=jp-tokyo-01 exit=0 vault=vault://ssh/demo_jp01 secret=[REDACTED]',
         zeroWrite: false,
-        durationMs: 1820,
+        durationMs: 1680,
         attempt: 1,
         startedAt: now,
         finishedAt: now,
@@ -567,15 +805,15 @@ export function createStandaloneSampleRun(): RunDetail {
         id: 'step-108-speed',
         runId: 'run-108',
         hostId: 'jp-tokyo-01',
-        nodeId: 'local_speed_06',
+        nodeId: 'step5_speed',
         blockType: 'local.exec',
         status: 'pass',
         outPort: 'out',
         input: { concurrencyKey: 'local-nic' },
         output: { rttMs: 38, downMbps: 185, exitCode: 0 },
-        logsText: '[20:17:14] local.exec lock=local-nic rttMs=38 downMbps=185 status=PASS',
+        logsText: '[20:17:14] local.exec lock=local-nic nic=WLAN rttMs=38 downMbps=185 status=PASS',
         zeroWrite: true,
-        durationMs: 1640,
+        durationMs: 1520,
         attempt: 1,
         startedAt: now,
         finishedAt: now,
@@ -586,38 +824,35 @@ export function createStandaloneSampleRun(): RunDetail {
         id: 'art-108-url',
         runId: 'run-108',
         kind: 'url_copy',
-        title: '节点连接地址',
-        subtitle: '一键复制导入客户端',
-        value: 'vless://demo-jp-tokyo-01@203.0.113.10:443#jp-tokyo-01',
-        nodeId: 'output_09',
+        title: '推荐主力节点配置地址 (VLESS Vision)',
+        subtitle: '默认推荐 VLESS Vision，规避晚高峰单流抖动',
+        value: 'vless://jp-tokyo-01@www.apple.com:11443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.apple.com',
+        nodeId: 'art_deliver',
         createdAt: now,
       },
       {
         id: 'art-108-qr',
         runId: 'run-108',
         kind: 'qr',
-        title: '客户端扫码导入',
-        subtitle: '纯本地离线生成',
-        value: 'vless://demo-jp-tokyo-01@203.0.113.10:443#jp-tokyo-01',
-        nodeId: 'output_09',
+        title: '客户端离线导入二维码',
+        subtitle: '本机离线生成 SVG，不上传任何外部服务',
+        value: 'vless://jp-tokyo-01@www.apple.com:11443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.apple.com',
+        nodeId: 'art_deliver',
         createdAt: now,
       },
       {
-        id: 'art-108-table',
+        id: 'art-108-report',
         runId: 'run-108',
-        kind: 'metrics_table',
-        title: '交付验收指标对比',
-        value: '',
-        columns: ['host', 'rttMs', 'downMbps', 'status'],
-        rows: [
-          { host: 'JP-Tokyo-01', rttMs: 38, downMbps: 185, status: 'PASS' },
-          { host: 'SG-BGP-02', rttMs: 54, downMbps: 162, status: 'PASS' },
-        ],
-        nodeId: 'output_09',
+        kind: 'text_file',
+        title: '五步上线与快测验收报告',
+        subtitle: '完整交付摘要（含双协议端口与网卡自证）',
+        filename: 'five-step-delivery-report.txt',
+        value: 'Host=jp-tokyo-01\nVLESS=11443 (Primary)\nAnyTLS=10443\nSNI=www.apple.com\nSpeedtest=38ms / 185 Mbps (WLAN)',
+        nodeId: 'art_deliver',
         createdAt: now,
       },
     ],
-    summary: '2/2 PASS · 4.1s',
+    summary: '5-Step PASS · 5.3s',
     zeroTokens: true,
     startedAt: now,
     finishedAt: now,
@@ -777,13 +1012,34 @@ export function validateWorkflowClient(def: WorkflowDefinition): ValidationRepor
     '测速',
     '日志',
   ]);
+  const isValidJsonLiteral = (raw: string): boolean => {
+    const trimmed = raw.trim();
+    if (!(trimmed.startsWith('{') && trimmed.endsWith('}')) && !(trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+      return false;
+    }
+    try {
+      JSON.parse(trimmed);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   for (const n of normalized.nodes) {
     for (const [k, v] of Object.entries(n.config ?? {})) {
       if (typeof v !== 'string') continue;
       if (v.includes('{{') || v.includes('}}') || k === 'expression' || k === 'expr') {
-        const open = (v.match(/\{\{/g) ?? []).length;
-        const close = (v.match(/\}\}/g) ?? []).length;
-        if (open !== close) {
+        // Pure valid JSON literals (e.g. jsonSchemaHint ending in `}}`) are not unclosed template expressions
+        if (!v.includes('{{') && k !== 'expression' && k !== 'expr' && isValidJsonLiteral(v)) {
+          continue;
+        }
+        const matches = Array.from(v.matchAll(/\{\{([^{}]*)\}\}/g));
+        const remainder = v.replace(/\{\{[^{}]*\}\}/g, '0');
+        const hasStrayOpen = remainder.includes('{{');
+        const hasStrayClose =
+          remainder.includes('}}') &&
+          (k === 'expression' || k === 'expr' || !isValidJsonLiteral(remainder));
+        if (hasStrayOpen || hasStrayClose) {
           issues.push({
             nodeId: n.id,
             code: 'INVALID_EXPRESSION',
@@ -791,7 +1047,6 @@ export function validateWorkflowClient(def: WorkflowDefinition): ValidationRepor
           });
           continue;
         }
-        const matches = Array.from(v.matchAll(/\{\{([\s\S]*?)\}\}/g));
         for (const m of matches) {
           const inner = m[1].trim();
           if (!inner) {

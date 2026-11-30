@@ -18,20 +18,119 @@ export interface HostFacts {
     "kernel": string;
     "arch": string;
     "virt": string;
+
+    /**
+     * systemd | openrc | none
+     */
+    "serviceManager"?: string;
     "privilegeCmd": string;
     "cpuCores": number;
+    "cpuModel"?: string;
     "cpuUsagePct": number;
     "ramUsedMb": number;
     "ramTotalMb": number;
+    "swapUsedMB": number;
+    "swapTotalMB": number;
     "diskUsedGb": number;
     "diskTotalGb": number;
     "bbrStatus": string;
     "publicIp": string;
+    "publicIPv4"?: string;
+    "publicIPv6"?: string;
+    "localIpv4"?: string;
+    "isNatEgress": boolean;
+    "dnsServers"?: string[] | null;
+    "dnsWarning"?: string;
+    "tools"?: { [_ in string]?: boolean } | null;
     "usedBwGb": number;
     "monthlyBwGb": number;
     "networkMode": string;
     "portRange"?: string;
     "collectedAt": string;
+}
+
+/**
+ * IPBlacklistSummary summarizes RBL / blacklist query checks from IPQuality.
+ */
+export interface IPBlacklistSummary {
+    "total": number;
+    "clean": number;
+    "listed": number;
+    "degraded": boolean;
+}
+
+/**
+ * IPQualityReport is the Wave 17 Step ② read-only IP quality, multi-source risk, blacklist & unlock report.
+ * Single rate-limited risk sources or missing IPv6 stack degrade ONLY that sub-field — NEVER aborting the audit.
+ */
+export interface IPQualityReport {
+    "ipv4"?: string;
+    "ipv6"?: string;
+    "asn"?: string;
+    "org"?: string;
+    "country"?: string;
+    "region"?: string;
+    "city"?: string;
+
+    /**
+     * native | broadcast | unknown
+     */
+    "ipType": string;
+
+    /**
+     * residential | isp | datacenter | hosting | unknown
+     */
+    "usageType": string;
+
+    /**
+     * true=native, false=broadcast
+     */
+    "isNative"?: boolean | null;
+
+    /**
+     * Native | Broadcast | Unknown
+     */
+    "nativeLabel"?: string;
+    "riskSources": IPRiskSource[] | null;
+    "blacklist": IPBlacklistSummary;
+    "blacklistClean": boolean;
+    "blacklistCount": number;
+    "blacklistChecked": number;
+    "unlock": UnlockStatus[] | null;
+    "degradedFields"?: string[] | null;
+    "degradedSources"?: string[] | null;
+
+    /**
+     * always true (-p: never uploads public report)
+     */
+    "privacyMode": boolean;
+
+    /**
+     * xykt/IPQuality | fallback
+     */
+    "rawSource": string;
+    "collectedAt"?: string;
+    "probedAt": string;
+    "error"?: string;
+}
+
+/**
+ * IPRiskSource captures one individual risk-scoring provider from IPQuality (or graceful fallback).
+ */
+export interface IPRiskSource {
+    "provider": string;
+
+    /**
+     * -1 when degraded/unavailable
+     */
+    "score": number;
+
+    /**
+     * low | medium | high | unknown
+     */
+    "riskLevel": string;
+    "degraded": boolean;
+    "error"?: string;
 }
 
 export interface NetworkMetrics {
@@ -65,15 +164,179 @@ export interface ParsedHostEmail {
     "valid": boolean;
 }
 
+export interface PhysicalDirectProbeResult {
+    "physicalDirectReachable": boolean;
+    "physicalDirectRttMs": number;
+    "physicalNicName"?: string;
+    "physicalLocalIp"?: string;
+    "targetHost"?: string;
+    "targetPort"?: number;
+    "tunBypassVerified": boolean;
+    "physicalDirectError"?: string;
+    "probedAt": string;
+}
+
 export interface ProbeSnapshot {
     "hostId": string;
     "facts": HostFacts;
+    "hostfacts"?: HostFacts | null;
     "network": NetworkMetrics;
+    "directProbe"?: PhysicalDirectProbeResult | null;
+    "ipQuality"?: IPQualityReport | null;
+    "protocolDeploy"?: SingBoxDeploySummary | null;
+    "speedtest"?: SpeedtestV1Report | null;
     "unlock": UnlockStatus[] | null;
     "fraud": FraudReport;
     "probedAt": string;
     "stale": boolean;
     "error"?: string;
+}
+
+/**
+ * SingBoxClientBundle holds offline-deliverable URIs and strict 1.12+ mobile/desktop JSON configs.
+ */
+export interface SingBoxClientBundle {
+    "recommendedPrimary": string;
+    "vlessUri": string;
+    "anytlsUri": string;
+    "mobileConfigJson": string;
+    "desktopConfigJson": string;
+    "protocols": string[] | null;
+    "mobileMtu": number;
+    "generatedAt": string;
+}
+
+/**
+ * SingBoxClientBundleRequest generates strict sing-box 1.12+ / 1.14.3 mobile & desktop configs + share URIs.
+ */
+export interface SingBoxClientBundleRequest {
+    "nodeName": string;
+    "publicHost": string;
+    "vlessPort": number;
+    "anytlsPort": number;
+    "vlessUuid": string;
+    "anytlsPassword": string;
+    "realityServer"?: string;
+    "realityPublicKey": string;
+    "realityShortId": string;
+
+    /**
+     * default "vless" (VLESS Vision)
+     */
+    "primaryProtocol"?: string;
+}
+
+/**
+ * SingBoxDeploySummary is persisted in hosts.probe_json.protocolDeploy.
+ * NEVER stores private_key, password, or UUID in SQLite probe_json.
+ */
+export interface SingBoxDeploySummary {
+    "version": string;
+
+    /**
+     * systemd | openrc
+     */
+    "serviceManager": string;
+    "publicHost"?: string;
+    "realityServer": string;
+    "realityPublicKey"?: string;
+    "shortId"?: string;
+    "protocols": SingBoxDeployedProtocol[] | null;
+
+    /**
+     * "vless"
+     */
+    "recommendedPrimary": string;
+    "configVerified": boolean;
+    "serviceActive": boolean;
+    "portsListening": boolean;
+    "deployedAt": string;
+}
+
+/**
+ * SingBoxDeployedProtocol summarizes one deployed protocol endpoint (strictly non-sensitive public metadata!).
+ */
+export interface SingBoxDeployedProtocol {
+    /**
+     * anytls | vless
+     */
+    "protocol": string;
+    "tag": string;
+    "internalPort": number;
+    "publicPort": number;
+    "flow"?: string;
+    "listening": boolean;
+}
+
+/**
+ * SpeedtestProtocolResult captures 1 lightweight pass result for a single deployed protocol.
+ */
+export interface SpeedtestProtocolResult {
+    "protocol": string;
+    "host": string;
+    "port": number;
+    "reachable": boolean;
+    "ttfbMs": number;
+    "singleStreamMbps": number;
+    "singleMbps": number;
+    "concurrentMbps": number;
+    "multiMbps": number;
+    "recommended": boolean;
+    "error"?: string;
+}
+
+/**
+ * SpeedtestProtocolTarget specifies one deployed protocol endpoint for Step ⑤ local physical-NIC isolated quick test.
+ */
+export interface SpeedtestProtocolTarget {
+    /**
+     * vless | anytls
+     */
+    "protocol": string;
+    "host": string;
+    "port": number;
+    "serverName"?: string;
+    "realityPublicKey"?: string;
+    "realityShortId"?: string;
+    "uuid"?: string;
+    "password"?: string;
+}
+
+/**
+ * SpeedtestV1Report is returned by RunProtocolQuickSpeedtest and merged incrementally into hosts.probe_json.speedtest.
+ */
+export interface SpeedtestV1Report {
+    "hostId": string;
+    "physicalNicName"?: string;
+    "physicalLocalIp"?: string;
+    "tunBypassVerified": boolean;
+
+    /**
+     * sing-box-isolated | tcp-direct-fallback | mock
+     */
+    "runnerMode": string;
+    "results": SpeedtestProtocolResult[] | null;
+    "protocols": SpeedtestProtocolResult[] | null;
+    "recommendedProto"?: string;
+    "degraded": boolean;
+    "note"?: string;
+    "summary": string;
+    "testedAt": string;
+    "probedAt": string;
+    "error"?: string;
+}
+
+/**
+ * SpeedtestV1Request configures the Step ⑤ v1 local physical-NIC isolated lightweight speedtest.
+ */
+export interface SpeedtestV1Request {
+    "hostId": string;
+    "preferredNic"?: string;
+    "protocols": SpeedtestProtocolTarget[] | null;
+    "probeUrl"?: string;
+    "maxSingleMb"?: number;
+    "concurrentStreams"?: number;
+    "timeoutSec"?: number;
 }
 
 export interface UnlockStatus {

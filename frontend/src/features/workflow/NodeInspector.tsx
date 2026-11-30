@@ -67,6 +67,7 @@ const NONE_SENTINEL = '__routehelm_none__';
 const INPUT_FIELD_TYPES: WorkflowInputFieldType[] = [
   'text',
   'textarea',
+  'secret',
   'host',
   'hosts',
   'select',
@@ -274,13 +275,15 @@ function InputFieldsEditor({
     const map: Record<WorkflowInputFieldType, [string, string]> = {
       text: ['单行文本', 'Text'],
       textarea: ['多行文本', 'Textarea'],
+      secret: ['密钥句柄', 'Secret Ref'],
       host: ['单台主机', 'Single Host'],
       hosts: ['多台主机', 'Multiple Hosts'],
       select: ['下拉选项', 'Select'],
       number: ['数值', 'Number'],
       boolean: ['开关', 'Boolean'],
     };
-    return isZh ? map[ft][0] : map[ft][1];
+    const pair = map[ft] ?? map.text;
+    return isZh ? pair[0] : pair[1];
   };
 
   const addField = () => {

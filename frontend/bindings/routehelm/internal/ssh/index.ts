@@ -3,6 +3,7 @@
 
 export type {
     ActiveSessionInfo,
+    PhysicalNICInfo,
     RemoteFileEntry,
     SaveFileResult,
     SessionSnapshot,

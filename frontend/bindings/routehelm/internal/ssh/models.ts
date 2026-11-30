@@ -12,6 +12,20 @@ export interface ActiveSessionInfo {
     "rows": number;
 }
 
+/**
+ * PhysicalNICInfo describes a non-TUN, non-loopback local physical network interface.
+ */
+export interface PhysicalNICInfo {
+    "name": string;
+    "displayName"?: string;
+    "ipv4": string[] | null;
+    "ipv6": string[] | null;
+    "isUp": boolean;
+    "isDefault": boolean;
+    "isWireless": boolean;
+    "mac"?: string;
+}
+
 export interface RemoteFileEntry {
     "name": string;
     "path": string;

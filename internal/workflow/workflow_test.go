@@ -205,11 +205,11 @@ func TestWave16_OfficialTemplatesValidImmutableAndLegacyV1Normalize(t *testing.T
 	ctx := context.Background()
 
 	tpls := h.mgr.ListTemplates()
-	if len(tpls) != 3 {
-		t.Fatalf("expected 3 official Wave 16 templates, got %d", len(tpls))
+	if len(tpls) != 4 {
+		t.Fatalf("expected 4 official Wave 17 templates, got %d", len(tpls))
 	}
-	wantIDs := []string{"tpl-01-deploy-speedtest", "tpl-02-batch-audit-rank", "tpl-03-cron-patrol-heal"}
-	bannedZH := []string{"VPS", "HITL", "积木", "金丝雀", "硬熔断", "Schema"}
+	wantIDs := []string{"tpl-01-deploy-speedtest", "tpl-02-batch-audit-rank", "tpl-03-cron-patrol-heal", "tpl-04-host-inspect"}
+	bannedZH := []string{"VPS", "HITL", "积木", "金丝雀", "硬熔断", "Schema", "物理网卡"}
 
 	for i, tpl := range tpls {
 		if tpl.ID != wantIDs[i] {

@@ -65,11 +65,20 @@ export interface WorkflowAskAgentPayload {
   startNewChat?: boolean;
 }
 
+export interface WorkflowPrefilledLaunch {
+  nonce: number;
+  templateId: string;
+  targetHostId: string;
+  hostName?: string;
+}
+
 export interface WorkflowWorkspaceProps {
   locale: string;
   seed: WorkflowSeed | null;
+  prefilledLaunch?: WorkflowPrefilledLaunch | null;
   draftPreviewEvent?: { nonce: number; payload: Record<string, unknown> } | null;
   onClearSeed: () => void;
+  onClearPrefilledLaunch?: () => void;
   onClearDraftPreview?: () => void;
   onAskAgent: (payload: WorkflowAskAgentPayload) => void;
   onCronSessionsChanged?: () => void;
@@ -153,8 +162,10 @@ function makeEdgeId(): string {
 export function WorkflowWorkspace({
   locale,
   seed,
+  prefilledLaunch,
   draftPreviewEvent,
   onClearSeed,
+  onClearPrefilledLaunch,
   onClearDraftPreview,
   onAskAgent,
   onCronSessionsChanged,
@@ -185,6 +196,7 @@ export function WorkflowWorkspace({
   const [paletteOpen, setPaletteOpen] = useState(true);
   const [launchModalOpen, setLaunchModalOpen] = useState(false);
   const [launchTargetWorkflow, setLaunchTargetWorkflow] = useState<WorkflowDefinition | null>(null);
+  const [launchDefaultHostIds, setLaunchDefaultHostIds] = useState<string[] | null>(null);
   const [validationIssues, setValidationIssues] = useState<ValidationIssue[]>([]);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -218,6 +230,8 @@ export function WorkflowWorkspace({
   selectedHostIdsRef.current = selectedHostIds;
   const onClearSeedRef = useRef(onClearSeed);
   onClearSeedRef.current = onClearSeed;
+  const onClearPrefilledLaunchRef = useRef(onClearPrefilledLaunch);
+  onClearPrefilledLaunchRef.current = onClearPrefilledLaunch;
   const onClearDraftPreviewRef = useRef(onClearDraftPreview);
   onClearDraftPreviewRef.current = onClearDraftPreview;
   const onCronSessionsChangedRef = useRef(onCronSessionsChanged);
@@ -225,6 +239,7 @@ export function WorkflowWorkspace({
   const localeRef = useRef(locale);
   localeRef.current = locale;
   const lastAppliedSeedNonceRef = useRef<number | null>(null);
+  const lastAppliedLaunchNonceRef = useRef<number | null>(null);
   const lastAppliedDraftNonceRef = useRef<number | null>(null);
 
   const clearSavedBadgeTimer = useCallback(() => {
@@ -489,6 +504,69 @@ export function WorkflowWorkspace({
     })();
   }, [seed, localizeAndPersistClone, markCleanWorkflow]);
 
+  // Apply Wave 17 prefilled launch handoff (Host Overview -> 5-Step Provisioning LaunchModal)
+  useEffect(() => {
+    if (!prefilledLaunch) return;
+    if (lastAppliedLaunchNonceRef.current === prefilledLaunch.nonce) return;
+    lastAppliedLaunchNonceRef.current = prefilledLaunch.nonce;
+    let cancelled = false;
+
+    const hostIds = prefilledLaunch.targetHostId ? [prefilledLaunch.targetHostId] : [];
+    if (hostIds.length > 0) {
+      setSelectedHostIds(hostIds);
+      setLaunchDefaultHostIds(hostIds);
+    } else {
+      setLaunchDefaultHostIds(null);
+    }
+
+    void (async () => {
+      let targetWf: WorkflowDefinition | null = null;
+      try {
+        const fetched = await WorkflowApi.getWorkflow(prefilledLaunch.templateId);
+        if (fetched) {
+          targetWf = normalizeWorkflowDefinition(fetched);
+        }
+      } catch {
+        // Fall back to template catalog lookup below
+      }
+      if (!targetWf) {
+        const cachedTpl = templatesRef.current.find(
+          (item) =>
+            item.id === prefilledLaunch.templateId || item.code === prefilledLaunch.templateId,
+        );
+        if (cachedTpl?.definition) {
+          targetWf = normalizeWorkflowDefinition(cachedTpl.definition);
+        } else {
+          const allTpls = await WorkflowApi.listTemplates().catch(() => []);
+          const matched = allTpls.find(
+            (item) =>
+              item.id === prefilledLaunch.templateId || item.code === prefilledLaunch.templateId,
+          );
+          if (matched?.definition) {
+            targetWf = normalizeWorkflowDefinition(matched.definition);
+          }
+        }
+      }
+      if (cancelled) return;
+
+      if (targetWf) {
+        setActiveWorkflow(targetWf);
+        markCleanWorkflow(targetWf);
+        setSelectedNodeId(targetWf.nodes[0]?.id ?? '');
+        setValidationIssues([]);
+        setErrorMsg('');
+        setSubView('canvas');
+        setLaunchTargetWorkflow(targetWf);
+        setLaunchModalOpen(true);
+      }
+      onClearPrefilledLaunchRef.current?.();
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [prefilledLaunch, markCleanWorkflow]);
+
   // Apply Agent hot-preview draft event
   useEffect(() => {
     if (!draftPreviewEvent || !activeWorkflow) return;
@@ -678,6 +756,7 @@ export function WorkflowWorkspace({
       setErrorMsg(rep.issues?.[0]?.message || t('workflow.err.cycleDetected'));
       return;
     }
+    setLaunchDefaultHostIds(null);
     setLaunchTargetWorkflow(target);
     setLaunchModalOpen(true);
   };
@@ -1392,9 +1471,14 @@ export function WorkflowWorkspace({
         locale={locale}
         workflow={launchTargetWorkflow}
         hosts={hosts}
-        defaultHostIds={selectedHostIds}
+        defaultHostIds={launchDefaultHostIds ?? selectedHostIds}
         busy={launchingRun}
-        onOpenChange={setLaunchModalOpen}
+        onOpenChange={(nextOpen) => {
+          setLaunchModalOpen(nextOpen);
+          if (!nextOpen) {
+            setLaunchDefaultHostIds(null);
+          }
+        }}
         onLaunchSingle={handleLaunchSingle}
         onLaunchBatch={handleLaunchBatch}
       />

@@ -20,6 +20,7 @@ import (
 
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
+	"routehelm/internal/vault"
 )
 
 type NetworkMetrics struct {
@@ -47,15 +48,101 @@ type FraudReport struct {
 	Error     string `json:"error,omitempty"`
 }
 
+type PhysicalDirectProbeResult struct {
+	PhysicalDirectReachable bool   `json:"physicalDirectReachable"`
+	PhysicalDirectRttMs     int    `json:"physicalDirectRttMs"`
+	PhysicalNicName         string `json:"physicalNicName,omitempty"`
+	PhysicalLocalIP         string `json:"physicalLocalIp,omitempty"`
+	TargetHost              string `json:"targetHost,omitempty"`
+	TargetPort              int    `json:"targetPort,omitempty"`
+	TunBypassVerified       bool   `json:"tunBypassVerified"`
+	PhysicalDirectError     string `json:"physicalDirectError,omitempty"`
+	ProbedAt                string `json:"probedAt"`
+}
+
 type ProbeSnapshot struct {
-	HostID   string         `json:"hostId"`
-	Facts    HostFacts      `json:"facts"`
-	Network  NetworkMetrics `json:"network"`
-	Unlock   []UnlockStatus `json:"unlock"`
-	Fraud    FraudReport    `json:"fraud"`
-	ProbedAt string         `json:"probedAt"`
-	Stale    bool           `json:"stale"`
-	Error    string         `json:"error,omitempty"`
+	HostID         string                     `json:"hostId"`
+	Facts          HostFacts                  `json:"facts"`
+	HostFacts      *HostFacts                 `json:"hostfacts,omitempty"`
+	Network        NetworkMetrics             `json:"network"`
+	DirectProbe    *PhysicalDirectProbeResult `json:"directProbe,omitempty"`
+	IPQuality      *IPQualityReport           `json:"ipQuality,omitempty"`
+	ProtocolDeploy *SingBoxDeploySummary      `json:"protocolDeploy,omitempty"`
+	Speedtest      *SpeedtestV1Report         `json:"speedtest,omitempty"`
+	Unlock         []UnlockStatus             `json:"unlock"`
+	Fraud          FraudReport                `json:"fraud"`
+	ProbedAt       string                     `json:"probedAt"`
+	Stale          bool                       `json:"stale"`
+	Error          string                     `json:"error,omitempty"`
+}
+
+// ListPhysicalNICs returns all active local non-TUN, non-loopback physical network adapters.
+func ListPhysicalNICs() ([]ssh.PhysicalNICInfo, error) {
+	return ssh.ListPhysicalNICs()
+}
+
+// ProbePhysicalDirectTCP explicitly binds a local non-TUN physical NIC to test genuine direct TCP reachability
+// and RTT to host:port — completely separated from TUN-routed or proxied SSH management channels!
+func ProbePhysicalDirectTCP(ctx context.Context, host string, port int, preferredNic string) PhysicalDirectProbeResult {
+	now := time.Now().UTC().Format(time.RFC3339)
+	if port <= 0 {
+		port = 22
+	}
+	canonical := CanonicalizeHost(host)
+	res := PhysicalDirectProbeResult{
+		PhysicalDirectRttMs: -1,
+		TargetHost:          canonical,
+		TargetPort:          port,
+		ProbedAt:            now,
+	}
+	if canonical == "" {
+		res.PhysicalDirectError = "target host is empty"
+		return res
+	}
+
+	nicName, localIP, err := ssh.ResolvePhysicalNICIP(preferredNic, canonical)
+	if err != nil {
+		res.PhysicalDirectError = err.Error()
+		return res
+	}
+	res.PhysicalNicName = nicName
+	res.PhysicalLocalIP = localIP.String()
+	res.TunBypassVerified = true
+
+	timeout := 3 * time.Second
+	if dl, ok := ctx.Deadline(); ok {
+		if rem := time.Until(dl); rem > 0 && rem < timeout {
+			timeout = rem
+		}
+	}
+	addr := net.JoinHostPort(canonical, strconv.Itoa(port))
+	dialer := &net.Dialer{Timeout: timeout}
+	network := "tcp"
+	// Bind explicit physical LocalAddr for non-loopback targets (loopback targets cannot route from LAN NIC IP on Windows/Linux)
+	if tip := net.ParseIP(strings.Trim(canonical, "[]")); tip == nil || !tip.IsLoopback() {
+		dialer.LocalAddr = &net.TCPAddr{IP: localIP}
+		if localIP.To4() != nil {
+			network = "tcp4"
+		} else {
+			network = "tcp6"
+		}
+	}
+
+	start := time.Now()
+	conn, derr := dialer.DialContext(ctx, network, addr)
+	if derr != nil {
+		res.PhysicalDirectReachable = false
+		res.PhysicalDirectError = derr.Error()
+		return res
+	}
+	_ = conn.Close()
+	ms := int(time.Since(start).Milliseconds())
+	if ms < 1 {
+		ms = 1
+	}
+	res.PhysicalDirectReachable = true
+	res.PhysicalDirectRttMs = ms
+	return res
 }
 
 // MeasureDirectRTT performs N paced sequential TCP + SSH-2.0 banner probes against host:port
@@ -598,17 +685,29 @@ func RunHostProbe(ctx context.Context, sshMgr *ssh.Manager, st *store.Store, hos
 		prevFactsJSON = "{}"
 	}
 
+	directRes := ProbePhysicalDirectTCP(ctx, host.Host, host.Port, host.SSHBindNIC)
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	// Measure SSH management reachability (or via direct TCP when route mode is system/direct_nic)
 	netMetrics := MeasureDirectRTT(ctx, host.Host, host.Port, 4)
-	if !netMetrics.Reachable {
+	if !netMetrics.Reachable && strings.ToLower(strings.TrimSpace(host.SSHRouteMode)) != "proxy" && strings.ToLower(strings.TrimSpace(host.SSHRouteMode)) != "jump" {
 		prev.HostID = host.ID
 		prev.Network = netMetrics
+		prev.DirectProbe = &directRes
 		prev.Stale = true
 		prev.Error = netMetrics.Error
 		if prev.Error == "" {
 			prev.Error = "host unreachable"
 		}
-		probeBytes, _ := json.Marshal(prev)
-		_ = st.UpdateHostProbe(ctx, host.ID, "offline", -1, prevFactsJSON, string(probeBytes), host.UsedBwGB)
+		_, _ = st.MergeHostProbeDimensions(ctx, nil, host.ID, "offline", -1, prevFactsJSON, map[string]any{
+			"hostId":      host.ID,
+			"network":     netMetrics,
+			"directProbe": directRes,
+			"fraud":       prev.Fraud,
+			"probedAt":    now,
+			"stale":       true,
+			"error":       prev.Error,
+		}, host.UsedBwGB)
 		return prev, fmt.Errorf("probe %s unreachable: %s", host.Name, prev.Error)
 	}
 
@@ -621,19 +720,36 @@ func RunHostProbe(ctx context.Context, sshMgr *ssh.Manager, st *store.Store, hos
 		errMsg   string
 	)
 	if sshMgr != nil {
+		sshStart := time.Now()
 		client, _, derr := sshMgr.GetOrDialClient(ctx, host.ID)
 		if derr != nil {
 			prev.HostID = host.ID
 			prev.Network = netMetrics
+			prev.DirectProbe = &directRes
 			prev.Stale = true
 			prev.Error = derr.Error()
 			status := "error"
 			if strings.Contains(strings.ToLower(derr.Error()), "auth") {
 				status = "auth_failed"
 			}
-			probeBytes, _ := json.Marshal(prev)
-			_ = st.UpdateHostProbe(ctx, host.ID, status, netMetrics.AvgRTTMs, prevFactsJSON, string(probeBytes), host.UsedBwGB)
+			_, _ = st.MergeHostProbeDimensions(ctx, nil, host.ID, status, netMetrics.AvgRTTMs, prevFactsJSON, map[string]any{
+				"hostId":      host.ID,
+				"network":     netMetrics,
+				"directProbe": directRes,
+				"fraud":       prev.Fraud,
+				"probedAt":    now,
+				"stale":       true,
+				"error":       prev.Error,
+			}, host.UsedBwGB)
 			return prev, derr
+		}
+		if !netMetrics.Reachable {
+			// Proxy or Jump SSH succeeded even when direct TCP wasn't reachable — record SSH management RTT cleanly!
+			ms := int(time.Since(sshStart).Milliseconds())
+			if ms < 1 {
+				ms = 1
+			}
+			netMetrics = NetworkMetrics{AvgRTTMs: ms, MinRTTMs: ms, MaxRTTMs: ms, LossPct: 0, Samples: 1, Reachable: true}
 		}
 		if f, ferr := CollectHostFacts(ctx, client); ferr == nil {
 			facts = f
@@ -671,21 +787,190 @@ func RunHostProbe(ctx context.Context, sshMgr *ssh.Manager, st *store.Store, hos
 		}
 	}
 
+	factsCopy := facts
 	snap := ProbeSnapshot{
-		HostID:   host.ID,
-		Facts:    facts,
-		Network:  netMetrics,
-		Unlock:   unlock,
-		Fraud:    fraud,
-		ProbedAt: time.Now().UTC().Format(time.RFC3339),
-		Stale:    stale,
-		Error:    errMsg,
+		HostID:         host.ID,
+		Facts:          facts,
+		HostFacts:      &factsCopy,
+		Network:        netMetrics,
+		DirectProbe:    &directRes,
+		IPQuality:      prev.IPQuality,
+		ProtocolDeploy: prev.ProtocolDeploy,
+		Speedtest:      prev.Speedtest,
+		Unlock:         unlock,
+		Fraud:          fraud,
+		ProbedAt:       now,
+		Stale:          stale,
+		Error:          errMsg,
+	}
+	var v *vault.Vault
+	if sshMgr != nil {
+		v = sshMgr.Vault()
 	}
 	factsBytes, _ := json.Marshal(facts)
-	probeBytes, _ := json.Marshal(snap)
-
-	_ = st.UpdateHostProbe(ctx, host.ID, "online", netMetrics.AvgRTTMs, string(factsBytes), string(probeBytes), facts.UsedBwGB)
+	_, _ = st.MergeHostProbeDimensions(ctx, v, host.ID, "online", netMetrics.AvgRTTMs, string(factsBytes), map[string]any{
+		"hostId":      host.ID,
+		"facts":       facts,
+		"hostfacts":   facts,
+		"network":     netMetrics,
+		"directProbe": directRes,
+		"unlock":      unlock,
+		"fraud":       fraud,
+		"probedAt":    now,
+		"stale":       stale,
+		"error":       errMsg,
+	}, facts.UsedBwGB)
 	return snap, factsErr
+}
+
+// RunReadOnlyAudit executes Wave 17 Steps ① (HostFacts + separated Physical NIC Direct Probe)
+// and ② (xykt/IPQuality privacy-mode audit with graceful degradation) and incrementally merges
+// ONLY the updated dimensions into hosts.probe_json without touching protocolDeploy or speedtest!
+func RunReadOnlyAudit(ctx context.Context, sshMgr *ssh.Manager, st *store.Store, hostID string, preferredNIC string) (ProbeSnapshot, error) {
+	host, err := st.GetHost(ctx, hostID)
+	if err != nil {
+		return ProbeSnapshot{}, err
+	}
+	nicToUse := strings.TrimSpace(preferredNIC)
+	if nicToUse == "" {
+		nicToUse = strings.TrimSpace(host.SSHBindNIC)
+	}
+
+	var prev ProbeSnapshot
+	_ = json.Unmarshal([]byte(host.ProbeJSON), &prev)
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	directRes := ProbePhysicalDirectTCP(ctx, host.Host, host.Port, nicToUse)
+
+	// Step ①b: Establish SSH management channel (honors system / proxy / jump / direct_nic!)
+	sshStart := time.Now()
+	client, _, derr := sshMgr.GetOrDialClient(ctx, host.ID)
+	if derr != nil {
+		prev.HostID = host.ID
+		prev.DirectProbe = &directRes
+		prev.Stale = true
+		prev.ProbedAt = now
+		prev.Error = derr.Error()
+		status := "error"
+		if strings.Contains(strings.ToLower(derr.Error()), "auth") {
+			status = "auth_failed"
+		}
+		var v *vault.Vault
+		if sshMgr != nil {
+			v = sshMgr.Vault()
+		}
+		_, _ = st.MergeHostProbeDimensions(ctx, v, host.ID, status, -1, "", map[string]any{
+			"hostId":      host.ID,
+			"directProbe": directRes,
+			"probedAt":    now,
+			"stale":       true,
+			"error":       prev.Error,
+		}, 0)
+		return prev, derr
+	}
+	sshRtt := int(time.Since(sshStart).Milliseconds())
+	if sshRtt < 1 {
+		sshRtt = 1
+	}
+	netMetrics := NetworkMetrics{
+		AvgRTTMs:  sshRtt,
+		MinRTTMs:  sshRtt,
+		MaxRTTMs:  sshRtt,
+		LossPct:   0,
+		Samples:   1,
+		Reachable: true,
+	}
+
+	// Step ①a: Collect zero-dependency POSIX HostFacts (Podman, serviceManager, egress IPv4/IPv6, DNS health, CPU/Swap/tools)
+	facts, ferr := CollectHostFacts(ctx, client)
+	stale := false
+	errMsg := ""
+	if ferr != nil {
+		facts = prev.Facts
+		stale = true
+		errMsg = ferr.Error()
+	}
+	if facts.MonthlyBwGB == 0 {
+		facts.MonthlyBwGB = host.MonthlyBwGB
+	}
+	if facts.UsedBwGB == 0 {
+		facts.UsedBwGB = host.UsedBwGB
+	}
+	if facts.PortRange == "" && host.PortRange != "" {
+		facts.PortRange = host.PortRange
+	}
+	if hostMode := strings.TrimSpace(host.NetworkMode); hostMode != "" && hostMode != "public_ip" {
+		facts.NetworkMode = hostMode
+	}
+
+	// Step ②: Privacy-mode xykt/IPQuality with graceful degradation (NEVER aborts on single-source rate limits!)
+	pubIPHint := facts.PublicIPv4
+	if pubIPHint == "" {
+		pubIPHint = facts.PublicIP
+	}
+	if pubIPHint == "" {
+		pubIPHint = resolvePublicIPForFraud(ctx, facts.PublicIP, host.Host)
+	}
+	ipq, _ := RunIPQuality(ctx, client, IPQualityOptions{PublicIP: pubIPHint})
+
+	// Derive backward-compatible FraudReport & Unlock slice from IPQuality
+	unlock := ipq.Unlock
+	if len(unlock) == 0 {
+		unlock = prev.Unlock
+	}
+	fraud := prev.Fraud
+	if fraud.Provider == "" {
+		fraud = FraudReport{Score: -1, RiskLevel: "unknown", Provider: "IPPure", PublicIP: pubIPHint}
+	}
+	for _, src := range ipq.RiskSources {
+		if !src.Degraded && src.Score >= 0 {
+			fraud = FraudReport{
+				Score:     src.Score,
+				RiskLevel: src.RiskLevel,
+				Provider:  src.Provider,
+				PublicIP:  pubIPHint,
+			}
+			if strings.EqualFold(src.Provider, "IPPure") {
+				break
+			}
+		}
+	}
+
+	factsCopy := facts
+	snap := ProbeSnapshot{
+		HostID:         host.ID,
+		Facts:          facts,
+		HostFacts:      &factsCopy,
+		Network:        netMetrics,
+		DirectProbe:    &directRes,
+		IPQuality:      &ipq,
+		ProtocolDeploy: prev.ProtocolDeploy,
+		Speedtest:      prev.Speedtest,
+		Unlock:         unlock,
+		Fraud:          fraud,
+		ProbedAt:       now,
+		Stale:          stale,
+		Error:          errMsg,
+	}
+	var v *vault.Vault
+	if sshMgr != nil {
+		v = sshMgr.Vault()
+	}
+	factsBytes, _ := json.Marshal(facts)
+	_, _ = st.MergeHostProbeDimensions(ctx, v, host.ID, "online", netMetrics.AvgRTTMs, string(factsBytes), map[string]any{
+		"hostId":      host.ID,
+		"facts":       facts,
+		"hostfacts":   facts,
+		"network":     netMetrics,
+		"directProbe": directRes,
+		"ipQuality":   ipq,
+		"unlock":      unlock,
+		"fraud":       fraud,
+		"probedAt":    now,
+		"stale":       stale,
+		"error":       errMsg,
+	}, facts.UsedBwGB)
+	return snap, nil
 }
 
 // resolvePublicIPForFraud chooses a publicly routable IP for Scamalytics:

@@ -123,6 +123,145 @@ export interface PaletteItem {
   shortcut?: string;
 }
 
+export type SshRouteMode = 'system' | 'proxy' | 'jump' | 'direct_nic';
+
+export interface PhysicalNICInfo {
+  name: string;
+  displayName?: string;
+  ipv4?: string[];
+  ipv6?: string[];
+  isUp?: boolean;
+  isDefault?: boolean;
+  isWireless?: boolean;
+  mac?: string;
+}
+
+export interface PhysicalDirectResult {
+  physicalDirectReachable: boolean;
+  physicalDirectRttMs: number;
+  physicalNicName?: string;
+  physicalLocalIp?: string;
+  tunBypassVerified?: boolean;
+  physicalDirectError?: string;
+  probedAt?: string;
+}
+
+export interface IPQualityRiskSource {
+  provider: string;
+  score?: number;
+  riskLevel?: string;
+  degraded?: boolean;
+  error?: string;
+}
+
+export interface IPQualityResult {
+  ipv4?: string;
+  ipv6?: string;
+  asn?: string;
+  org?: string;
+  region?: string;
+  country?: string;
+  city?: string;
+  ipType?: string;
+  usageType?: string;
+  isNative?: boolean | null;
+  nativeLabel?: string;
+  riskSources?: IPQualityRiskSource[];
+  blacklist?: {
+    total?: number;
+    clean?: number;
+    listed?: number;
+    degraded?: boolean;
+  };
+  blacklistClean?: boolean;
+  blacklistCount?: number;
+  blacklistChecked?: number;
+  unlock?: UnlockStatus[];
+  degradedFields?: string[];
+  degradedSources?: string[];
+  privacyMode?: boolean;
+  rawSource?: string;
+  error?: string;
+  collectedAt?: string;
+  probedAt?: string;
+}
+
+export interface SingBoxClientBundleRequest {
+  nodeName: string;
+  publicHost: string;
+  vlessPort: number;
+  anytlsPort: number;
+  vlessUuid: string;
+  anytlsPassword: string;
+  realityServer?: string;
+  realityPublicKey: string;
+  realityShortId: string;
+  primaryProtocol?: string;
+}
+
+export interface SingBoxClientBundle {
+  recommendedPrimary: string;
+  vlessUri: string;
+  anytlsUri: string;
+  mobileConfigJson: string;
+  desktopConfigJson: string;
+  protocols?: string[];
+  mobileMtu: number;
+  generatedAt: string;
+}
+
+export interface SpeedtestProtocolTarget {
+  protocol: string;
+  host: string;
+  port: number;
+  serverName?: string;
+  realityPublicKey?: string;
+  realityShortId?: string;
+  uuid?: string;
+  password?: string;
+}
+
+export interface SpeedtestV1Request {
+  hostId: string;
+  preferredNic?: string;
+  protocols?: SpeedtestProtocolTarget[];
+  probeUrl?: string;
+  maxSingleMb?: number;
+  concurrentStreams?: number;
+  timeoutSec?: number;
+}
+
+export interface SpeedtestProtocolMetric {
+  protocol: string;
+  host?: string;
+  port?: number;
+  reachable: boolean;
+  ttfbMs?: number;
+  singleStreamMbps?: number;
+  singleMbps?: number;
+  concurrentMbps?: number;
+  multiMbps?: number;
+  recommended?: boolean;
+  error?: string;
+}
+
+export interface SpeedtestV1Summary {
+  hostId?: string;
+  physicalNicName?: string;
+  physicalLocalIp?: string;
+  tunBypassVerified?: boolean;
+  runnerMode?: string;
+  results?: SpeedtestProtocolMetric[];
+  protocols?: SpeedtestProtocolMetric[];
+  recommendedProto?: string;
+  degraded?: boolean;
+  note?: string;
+  summary?: string;
+  testedAt?: string;
+  probedAt?: string;
+  error?: string;
+}
+
 export interface HostRecord {
   id: string;
   name: string;
@@ -149,6 +288,12 @@ export interface HostRecord {
   portRange: string;
   internalIp: string;
   notes: string;
+  sshRouteMode?: SshRouteMode | string;
+  sshProxyUrl?: string;
+  sshJumpHostId?: string;
+  sshBindNic?: string;
+  consoleUrl?: string;
+  consoleNote?: string;
   legacyId?: string;
   createdAt: string;
   updatedAt: string;
@@ -159,15 +304,25 @@ export interface HostFacts {
   kernel: string;
   arch: string;
   virt: string;
+  serviceManager?: string;
   privilegeCmd: string;
+  cpuModel?: string;
   cpuCores: number;
   cpuUsagePct: number;
   ramUsedMb: number;
   ramTotalMb: number;
+  swapUsedMB?: number;
+  swapTotalMB?: number;
   diskUsedGb: number;
   diskTotalGb: number;
   bbrStatus: string;
   publicIp: string;
+  publicIPv4?: string;
+  publicIPv6?: string;
+  isNatEgress?: boolean;
+  dnsServers?: string[];
+  dnsWarning?: string;
+  tools?: Record<string, boolean>;
   usedBwGb: number;
   monthlyBwGb: number;
   networkMode: string;
@@ -203,7 +358,12 @@ export interface FraudReport {
 export interface ProbeSnapshot {
   hostId: string;
   facts: HostFacts;
+  hostfacts?: HostFacts;
   network: NetworkMetrics;
+  directProbe?: PhysicalDirectResult;
+  ipQuality?: IPQualityResult;
+  protocolDeploy?: Record<string, unknown>;
+  speedtest?: SpeedtestV1Summary;
   unlock: UnlockStatus[];
   fraud: FraudReport;
   probedAt: string;
@@ -231,6 +391,12 @@ export interface AddHostInput {
   portRange?: string;
   internalIp?: string;
   notes?: string;
+  sshRouteMode?: SshRouteMode | string;
+  sshProxyUrl?: string;
+  sshJumpHostId?: string;
+  sshBindNic?: string;
+  consoleUrl?: string;
+  consoleNote?: string;
 }
 
 export interface AddHostResult {
@@ -255,6 +421,12 @@ export interface UpdateHostInput {
   portRange?: string;
   internalIp?: string;
   notes?: string;
+  sshRouteMode?: SshRouteMode | string;
+  sshProxyUrl?: string;
+  sshJumpHostId?: string;
+  sshBindNic?: string;
+  consoleUrl?: string;
+  consoleNote?: string;
   replaceOptional?: boolean;
   credMode?: 'keep' | 'ssh_password' | 'ssh_private_key' | 'existing';
   secret?: string;
@@ -610,15 +782,22 @@ function makeSeededProbe(
       kernel: '6.1.0-26-amd64',
       arch: 'x86_64',
       virt,
+      serviceManager: virt === 'lxc' ? 'openrc' : 'systemd',
       privilegeCmd: virt === 'lxc' ? 'doas' : 'root',
+      cpuModel: 'AMD EPYC 7763',
       cpuCores: 2,
       cpuUsagePct,
       ramUsedMb,
       ramTotalMb,
+      swapUsedMB: 0,
+      swapTotalMB: 512,
       diskUsedGb: 6.4,
       diskTotalGb: 40,
       bbrStatus,
       publicIp: '203.0.113.42',
+      publicIPv4: '203.0.113.42',
+      isNatEgress: virt === 'lxc' || virt === 'podman',
+      dnsServers: ['1.1.1.1', '8.8.8.8'],
       usedBwGb: 312,
       monthlyBwGb: 1000,
       networkMode: virt === 'lxc' ? 'nat' : 'public_ip',
@@ -630,7 +809,33 @@ function makeSeededProbe(
       maxRttMs: avgRttMs + 4,
       lossPct,
       samples: 8,
-      reachable: true,
+      reachable: avgRttMs >= 0,
+    },
+    directProbe: {
+      physicalDirectReachable: avgRttMs >= 0,
+      physicalDirectRttMs: avgRttMs >= 0 ? avgRttMs + 4 : -1,
+      physicalNicName: 'WLAN',
+      physicalLocalIp: '192.168.1.24',
+      probedAt: '2026-11-27T21:00:00Z',
+    },
+    ipQuality: {
+      ipv4: '203.0.113.42',
+      asn: 'AS24940',
+      org: 'Example Backbone',
+      region: 'Tokyo, JP',
+      ipType: fraudScore <= 50 ? 'native' : 'broadcast',
+      usageType: fraudScore > 50 ? 'datacenter' : 'isp',
+      isNative: fraudScore <= 50,
+      riskSources: [
+        { provider: 'IPPure', score: Math.max(0, fraudScore - 4), riskLevel },
+        { provider: 'Scamalytics', score: fraudScore, riskLevel },
+        { provider: 'ipapi.is', score: Math.min(100, fraudScore + 3), riskLevel },
+      ],
+      blacklistClean: fraudScore <= 70,
+      blacklistCount: fraudScore > 70 ? 2 : 0,
+      blacklistChecked: 12,
+      unlock,
+      collectedAt: '2026-11-27T21:00:00Z',
     },
     unlock,
     fraud: { score: fraudScore, riskLevel, provider: 'Scamalytics' },
@@ -2161,6 +2366,12 @@ export const HostsApi = {
       portRange: input.portRange || '',
       internalIp: input.internalIp || '',
       notes: input.notes || '',
+      sshRouteMode: input.sshRouteMode || 'system',
+      sshProxyUrl: input.sshProxyUrl || '',
+      sshJumpHostId: input.sshJumpHostId || '',
+      sshBindNic: input.sshBindNic || '',
+      consoleUrl: input.consoleUrl || '',
+      consoleNote: input.consoleNote || '',
       createdAt: now,
       updatedAt: now,
     };
@@ -2268,6 +2479,16 @@ export const HostsApi = {
       portRange: replaceOpt ? (input.portRange ?? '') : (input.portRange ?? cur.portRange),
       internalIp: replaceOpt ? (input.internalIp ?? '') : (input.internalIp ?? cur.internalIp),
       notes: replaceOpt ? (input.notes ?? '') : (input.notes ?? cur.notes),
+      sshRouteMode: input.sshRouteMode ?? cur.sshRouteMode ?? 'system',
+      sshProxyUrl: replaceOpt ? (input.sshProxyUrl ?? '') : (input.sshProxyUrl ?? cur.sshProxyUrl ?? ''),
+      sshJumpHostId: replaceOpt
+        ? (input.sshJumpHostId ?? '')
+        : (input.sshJumpHostId ?? cur.sshJumpHostId ?? ''),
+      sshBindNic: replaceOpt ? (input.sshBindNic ?? '') : (input.sshBindNic ?? cur.sshBindNic ?? ''),
+      consoleUrl: replaceOpt ? (input.consoleUrl ?? '') : (input.consoleUrl ?? cur.consoleUrl ?? ''),
+      consoleNote: replaceOpt
+        ? (input.consoleNote ?? '')
+        : (input.consoleNote ?? cur.consoleNote ?? ''),
       updatedAt: now,
     };
     standalone.hosts[idx] = updated;
@@ -2307,6 +2528,196 @@ export const HostsApi = {
     emitStandalone('probe:updated', snap);
     emitStandalone('vps:updated', host);
     return snap;
+  },
+
+  async listPhysicalNICs(): Promise<PhysicalNICInfo[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return (
+        (await callBackend<PhysicalNICInfo[] | null>('HostService.ListPhysicalNICs', {}, [])) ?? []
+      );
+    }
+    return [
+      { name: 'WLAN', ipv4: ['192.168.1.24'], isUp: true, isDefault: true },
+      { name: 'Ethernet', ipv4: ['192.168.1.10'], isUp: true, isDefault: false },
+    ];
+  },
+
+  async probePhysicalDirect(hostId: string, preferredNic = ''): Promise<PhysicalDirectResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<PhysicalDirectResult>(
+        'HostService.ProbePhysicalDirect',
+        { hostId, preferredNic },
+        [hostId, preferredNic],
+      );
+    }
+    const host = standalone.hosts.find((h) => h.id === hostId);
+    if (!host) throw new Error(`Host not found: ${hostId}`);
+    const now = new Date().toISOString();
+    const direct: PhysicalDirectResult = {
+      physicalDirectReachable: host.port !== 1,
+      physicalDirectRttMs: host.port === 1 ? -1 : Math.max(12, (host.lastRttMs > 0 ? host.lastRttMs : 36) + 3),
+      physicalNicName: preferredNic || 'WLAN',
+      physicalLocalIp: preferredNic === 'Ethernet' ? '192.168.1.10' : '192.168.1.24',
+      physicalDirectError: host.port === 1 ? 'connectex: connection refused' : '',
+      probedAt: now,
+    };
+    const prev = JSON.parse(host.probeJson || '{}') as Partial<ProbeSnapshot>;
+    // Incremental merge: preserve facts, ipQuality, protocolDeploy, speedtest
+    const merged: Partial<ProbeSnapshot> = { ...prev, hostId, directProbe: direct, probedAt: now };
+    host.probeJson = JSON.stringify(merged);
+    emitStandalone('probe:updated', merged);
+    emitStandalone('vps:updated', host);
+    return direct;
+  },
+
+  async runReadOnlyAudit(hostId: string, preferredNic = ''): Promise<ProbeSnapshot> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<ProbeSnapshot>(
+        'HostService.RunReadOnlyAudit',
+        { hostId, preferredNic },
+        [hostId, preferredNic],
+      );
+    }
+    const host = standalone.hosts.find((h) => h.id === hostId);
+    if (!host) throw new Error(`Host not found: ${hostId}`);
+    const now = new Date().toISOString();
+    const prev = JSON.parse(host.probeJson || '{}') as Partial<ProbeSnapshot>;
+    const direct = await HostsApi.probePhysicalDirect(hostId, preferredNic);
+    const updatedSnap: ProbeSnapshot = {
+      ...(prev as ProbeSnapshot),
+      hostId,
+      facts: {
+        ...(prev.facts ?? {
+          os: 'Debian GNU/Linux 12 (bookworm)',
+          kernel: '6.1.0-26-amd64',
+          arch: 'x86_64',
+          virt: 'kvm',
+          privilegeCmd: 'root',
+          cpuCores: 2,
+          cpuUsagePct: 9,
+          ramUsedMb: 280,
+          ramTotalMb: 2048,
+          diskUsedGb: 6.5,
+          diskTotalGb: 40,
+          bbrStatus: 'bbr + fq',
+          publicIp: host.host,
+          usedBwGb: host.usedBwGb,
+          monthlyBwGb: host.monthlyBwGb,
+          networkMode: host.networkMode || 'public_ip',
+          collectedAt: now,
+        }),
+        collectedAt: now,
+      },
+      directProbe: direct,
+      ipQuality: {
+        ...(prev.ipQuality ?? {
+          ipv4: host.host,
+          asn: 'AS24940',
+          org: 'Example Backbone',
+          region: host.region || 'Tokyo, JP',
+          ipType: 'isp',
+          isNative: true,
+          riskSources: [
+            { provider: 'IPPure', score: 12, riskLevel: 'low' },
+            { provider: 'Scamalytics', score: 14, riskLevel: 'low' },
+            { provider: 'ipapi.is', degraded: true, error: 'rate limited' },
+          ],
+          degradedSources: ['ipapi.is'],
+          blacklistClean: true,
+          blacklistCount: 0,
+          blacklistChecked: 12,
+          unlock: prev.unlock ?? [],
+        }),
+        collectedAt: now,
+      },
+      probedAt: now,
+      stale: false,
+    };
+    host.probeJson = JSON.stringify(updatedSnap);
+    emitStandalone('probe:updated', updatedSnap);
+    emitStandalone('vps:updated', host);
+    return updatedSnap;
+  },
+
+  async buildSingBoxClientBundle(req: SingBoxClientBundleRequest): Promise<SingBoxClientBundle> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<SingBoxClientBundle>(
+        'HostService.BuildSingBoxClientBundle',
+        req,
+        [req],
+      );
+    }
+    const serverName = req.realityServer || 'www.apple.com';
+    const tag = encodeURIComponent(req.nodeName || req.publicHost);
+    const vlessUri = `vless://${req.vlessUuid}@${req.publicHost}:${req.vlessPort}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${serverName}&pbk=${req.realityPublicKey}&sid=${req.realityShortId}#${tag}-vless`;
+    const anytlsUri = `anytls://${req.anytlsPassword}@${req.publicHost}:${req.anytlsPort}?sni=${serverName}#${tag}-anytls`;
+    const mobileCfg = {
+      log: { level: 'warn' },
+      dns: { servers: [{ tag: 'remote', type: 'https', server: '1.1.1.1' }] },
+      inbounds: [{ type: 'tun', tag: 'tun-in', mtu: 1400, auto_route: true }],
+      outbounds: [{ type: 'vless', tag: 'proxy', server: req.publicHost, server_port: req.vlessPort }],
+    };
+    return {
+      recommendedPrimary: req.primaryProtocol || 'vless',
+      vlessUri,
+      anytlsUri,
+      mobileConfigJson: JSON.stringify(mobileCfg, null, 2),
+      desktopConfigJson: JSON.stringify(mobileCfg, null, 2),
+      protocols: ['vless', 'anytls'],
+      mobileMtu: 1400,
+      generatedAt: new Date().toISOString(),
+    };
+  },
+
+  async runProtocolQuickSpeedtest(req: SpeedtestV1Request): Promise<SpeedtestV1Summary> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<SpeedtestV1Summary>(
+        'HostService.RunProtocolQuickSpeedtest',
+        req,
+        [req],
+      );
+    }
+    const now = new Date().toISOString();
+    const protocols: SpeedtestProtocolMetric[] = (
+      req.protocols?.length
+        ? req.protocols
+        : [
+            { protocol: 'vless', host: '203.0.113.10', port: 11443 },
+            { protocol: 'anytls', host: '203.0.113.10', port: 10443 },
+          ]
+    ).map((p, idx) => ({
+      protocol: p.protocol,
+      host: p.host,
+      port: p.port,
+      reachable: true,
+      ttfbMs: 42 + idx * 9,
+      singleMbps: 165 - idx * 18,
+      multiMbps: 240 - idx * 22,
+      recommended: idx === 0,
+    }));
+    const report: SpeedtestV1Summary = {
+      hostId: req.hostId,
+      physicalNicName: req.preferredNic || 'WLAN',
+      physicalLocalIp: '192.168.1.24',
+      tunBypassVerified: true,
+      runnerMode: 'mock',
+      results: protocols,
+      protocols,
+      recommendedProto: protocols[0]?.protocol || 'vless',
+      degraded: false,
+      summary: 'VLESS Vision recommended',
+      testedAt: now,
+      probedAt: now,
+    };
+    const host = standalone.hosts.find((h) => h.id === req.hostId);
+    if (host) {
+      const prev = JSON.parse(host.probeJson || '{}') as Partial<ProbeSnapshot>;
+      const merged = { ...prev, hostId: req.hostId, speedtest: report, probedAt: now };
+      host.probeJson = JSON.stringify(merged);
+      emitStandalone('probe:updated', merged);
+      emitStandalone('vps:updated', host);
+    }
+    return report;
   },
 
   async listLogs(hostId: string, limit = 100): Promise<HostLogRecord[]> {

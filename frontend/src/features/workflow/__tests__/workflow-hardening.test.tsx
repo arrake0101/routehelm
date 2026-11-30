@@ -898,4 +898,62 @@ describe('Wave 16 Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
       expect(hasCjk(monoEl.textContent ?? '')).toBe(false);
     }
   });
+
+  it('Wave 17 Review Hardening: NodeInspector renders secret & unknown input field types without crashing and WorkflowLaunchModal localizes tpl-04 select options in en-US', () => {
+    const wfWithSecret: WorkflowDefinition = {
+      ...makeWorkflow(),
+      nodes: [
+        {
+          id: 'n_trigger',
+          type: 'trigger.form',
+          label: 'Form Launch',
+          target: 'memory',
+          position: { x: 80, y: 100 },
+          config: {
+            inputsSchema: [
+              { key: 'cfsmSecretRef', label: '探针接入密钥引用', type: 'secret' },
+              { key: 'futureField', label: 'Future', type: 'future_unknown' as unknown as 'text' },
+            ],
+          },
+        },
+      ],
+      edges: [],
+    };
+    const { unmount } = render(
+      <NodeInspector
+        locale="en-US"
+        mode="authoring"
+        workflow={wfWithSecret}
+        blocks={STANDALONE_BLOCKS_12}
+        selectedNode={wfWithSecret.nodes[0]}
+        blockMeta={STANDALONE_BLOCKS_12.find((b) => b.type === 'trigger.form') ?? null}
+        selectedRun={null}
+        validationIssues={[]}
+        onUpdateNode={() => {}}
+        onAddEdge={() => {}}
+        onRemoveEdge={() => {}}
+        onDeleteNode={() => {}}
+        onOpenAgentRescue={() => {}}
+      />,
+    );
+    expect(screen.getByTestId('inspector-form-inputs-type-0').textContent).toContain('Secret Ref');
+    expect(screen.getByTestId('inspector-form-inputs-type-1').textContent).toContain('Text');
+    unmount();
+
+    const tpl04 = STANDALONE_TEMPLATES_3.find((t) => t.id === 'tpl-04-host-inspect');
+    expect(tpl04).toBeDefined();
+    render(
+      <WorkflowLaunchModal
+        open={true}
+        locale="en-US"
+        workflow={tpl04!.definition}
+        hosts={[]}
+        onOpenChange={() => {}}
+        onLaunchSingle={() => {}}
+        onLaunchBatch={() => {}}
+      />,
+    );
+    const ipVerTrigger = screen.getByTestId('launch-field-0-ipVersion');
+    expect(hasCjk(ipVerTrigger.textContent ?? '')).toBe(false);
+  });
 });

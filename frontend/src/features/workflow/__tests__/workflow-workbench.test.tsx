@@ -6,7 +6,7 @@ import { hasCjk } from '@/lib/i18n';
 import { defaultSettings } from '@/lib/settings-schema';
 import {
   STANDALONE_BLOCKS_12,
-  STANDALONE_TEMPLATES_3,
+  STANDALONE_TEMPLATES_4,
   createStandaloneSampleRun,
 } from '@/lib/workflow-standalone';
 import type { RunDetail, StepLogDTO, WorkflowDefinition } from '@/lib/workflow-types';
@@ -49,16 +49,17 @@ describe('Wave 16 Workflow Hub, React Flow Canvas, 12 Atomic Blocks, Launch Moda
     restoreMocks = null;
   });
 
-  it('renders 3 Official Templates, clones to React Flow Canvas, exposes all 12 atomic blocks across 6 categories, and validates DAG cycles', async () => {
+  it('renders 4 Official Templates, clones to React Flow Canvas, exposes all 12 atomic blocks across 6 categories, and validates DAG cycles', async () => {
     const { container } = render(<App initialRoute="workflows" />);
 
     const hub = await screen.findByTestId('workflow-hub');
     expect(hub).toBeInTheDocument();
 
-    // 3 Wave 16 Official Templates visible after async load
+    // 4 Wave 17 Official Templates visible after async load
     expect(await screen.findByTestId('wf-template-tpl-01-deploy-speedtest')).toBeInTheDocument();
     expect(screen.getByTestId('wf-template-tpl-02-batch-audit-rank')).toBeInTheDocument();
     expect(screen.getByTestId('wf-template-tpl-03-cron-patrol-heal')).toBeInTheDocument();
+    expect(screen.getByTestId('wf-template-tpl-04-host-inspect')).toBeInTheDocument();
 
     assertNoCjkInMonoElements(container);
     assertExplicitAriaLabels(container);
@@ -95,10 +96,10 @@ describe('Wave 16 Workflow Hub, React Flow Canvas, 12 Atomic Blocks, Launch Moda
       expect(canvas.querySelectorAll('.rh-rf-node-card').length).toBe(beforeNodes + 1);
     });
 
-    // Select reachable node ssh_deploy_03 and wire a back-edge to trigger_form_01 -> triggers DAG cycle alert
-    fireEvent.click(screen.getByTestId('rf-node-ssh_deploy_03'));
+    // Select reachable node step2_ipq and wire a back-edge to default non-trigger candidate step1_facts -> triggers non-AI DAG cycle alert
+    fireEvent.click(screen.getByTestId('rf-node-step2_ipq'));
     await waitFor(() => {
-      expect(screen.getByTestId('workflow-authoring-inspector').textContent).toContain('ssh_deploy_03');
+      expect(screen.getByTestId('workflow-authoring-inspector').textContent).toContain('step2_ipq');
     });
     fireEvent.click(screen.getByTestId('inspector-add-edge-btn'));
     expect(await screen.findByTestId('workflow-error-alert')).toBeInTheDocument();
@@ -109,7 +110,7 @@ describe('Wave 16 Workflow Hub, React Flow Canvas, 12 Atomic Blocks, Launch Moda
 
   it('WorkflowLaunchModal: renders dynamic inputsSchema fields and supports Single Run vs Multi-Set Batch Run submission', async () => {
     const hosts = await HostsApi.list();
-    const tpl1 = STANDALONE_TEMPLATES_3[0].definition;
+    const tpl1 = STANDALONE_TEMPLATES_4[0].definition;
     const onLaunchSingle = vi.fn();
     const onLaunchBatch = vi.fn();
     const onOpenChange = vi.fn();
@@ -128,10 +129,10 @@ describe('Wave 16 Workflow Hub, React Flow Canvas, 12 Atomic Blocks, Launch Moda
     );
 
     expect(await screen.findByTestId('workflow-launch-modal')).toBeInTheDocument();
-    // Dynamic inputsSchema fields rendered for set 0
-    const tagInput = screen.getByTestId('launch-field-0-nodeTag') as HTMLInputElement;
-    expect(tagInput.value).toBe('jp-edge-01');
-    fireEvent.change(tagInput, { target: { value: 'jp-prod-01' } });
+    // Dynamic inputsSchema fields rendered for set 0 (Wave 17 tpl-01 5-step schema)
+    const sniInput = screen.getByTestId('launch-field-0-realityServer') as HTMLInputElement;
+    expect(sniInput.value).toBe('www.apple.com');
+    fireEvent.change(sniInput, { target: { value: 'www.cloudflare.com' } });
 
     // Submit Single Run
     fireEvent.click(screen.getByTestId('launch-submit-btn'));
@@ -139,8 +140,9 @@ describe('Wave 16 Workflow Hub, React Flow Canvas, 12 Atomic Blocks, Launch Moda
       expect(onLaunchSingle).toHaveBeenCalledWith(
         expect.objectContaining({
           targetHostId: hosts[0].id,
-          nodeTag: 'jp-prod-01',
-          listenPort: 443,
+          realityServer: 'www.cloudflare.com',
+          anytlsPort: 10443,
+          vlessPort: 11443,
         }),
         expect.arrayContaining([hosts[0].id]),
       );
@@ -150,15 +152,15 @@ describe('Wave 16 Workflow Hub, React Flow Canvas, 12 Atomic Blocks, Launch Moda
     fireEvent.click(screen.getByTestId('launch-mode-batch'));
     expect(await screen.findByTestId('launch-input-set-1')).toBeInTheDocument();
 
-    fireEvent.change(screen.getByTestId('launch-field-1-nodeTag'), {
-      target: { value: 'sg-prod-02' },
+    fireEvent.change(screen.getByTestId('launch-field-1-realityServer'), {
+      target: { value: 'www.microsoft.com' },
     });
     fireEvent.click(screen.getByTestId('launch-submit-btn'));
 
     await waitFor(() => {
       expect(onLaunchBatch).toHaveBeenCalledWith([
-        expect.objectContaining({ nodeTag: 'jp-prod-01' }),
-        expect.objectContaining({ nodeTag: 'sg-prod-02' }),
+        expect.objectContaining({ realityServer: 'www.cloudflare.com' }),
+        expect.objectContaining({ realityServer: 'www.microsoft.com' }),
       ]);
     });
   });
@@ -185,13 +187,17 @@ describe('Wave 16 Workflow Hub, React Flow Canvas, 12 Atomic Blocks, Launch Moda
     sampleRun.artifacts = [
       ...(sampleRun.artifacts ?? []),
       {
-        id: 'art-108-txt',
+        id: 'art-108-table',
         runId: sampleRun.id,
-        kind: 'text_file',
-        title: 'Patrol Report',
-        filename: 'patrol.txt',
-        value: 'All checks passed\nrtt=38ms',
-        nodeId: 'output_09',
+        kind: 'metrics_table',
+        title: 'Protocol Speedtest Comparison',
+        value: '',
+        columns: ['host', 'rttMs', 'downMbps', 'status'],
+        rows: [
+          { host: 'JP-Tokyo-01', rttMs: 38, downMbps: 185, status: 'PASS' },
+          { host: 'SG-BGP-02', rttMs: 54, downMbps: 162, status: 'PASS' },
+        ],
+        nodeId: 'art_deliver',
         createdAt: sampleRun.startedAt,
       },
     ];
@@ -249,7 +255,7 @@ describe('Wave 16 Workflow Hub, React Flow Canvas, 12 Atomic Blocks, Launch Moda
     // 2. url_copy, metrics_table (sortable!), and text_file rendered cleanly
     expect(screen.getByTestId('artifact-url-art-108-url')).toBeInTheDocument();
     expect(screen.getByTestId('artifact-table-art-108-table')).toBeInTheDocument();
-    expect(screen.getByTestId('artifact-file-art-108-txt')).toBeInTheDocument();
+    expect(screen.getByTestId('artifact-file-art-108-report')).toBeInTheDocument();
 
     // Sort metrics table by rttMs descending -> SG-BGP-02 (54) moves ahead of JP-Tokyo-01 (38)
     const sortBtn = screen.getByTestId('artifact-sort-art-108-table-rttMs');
@@ -283,8 +289,8 @@ describe('Wave 16 Workflow Hub, React Flow Canvas, 12 Atomic Blocks, Launch Moda
     });
 
     // 5. Rerun-from-Node & AI rescue buttons emit exact callbacks
-    fireEvent.click(screen.getByTestId('artifacts-rerun-ssh_deploy_03'));
-    expect(onRerunFromNode).toHaveBeenCalledWith(sampleRun, 'ssh_deploy_03');
+    fireEvent.click(screen.getByTestId('artifacts-rerun-step4_singbox'));
+    expect(onRerunFromNode).toHaveBeenCalledWith(sampleRun, 'step4_singbox');
 
     fireEvent.click(screen.getByTestId('artifacts-rescue-sftp_hub_04'));
     expect(onOpenAgentRescue).toHaveBeenCalledWith(
@@ -340,20 +346,20 @@ describe('Wave 16 Workflow Hub, React Flow Canvas, 12 Atomic Blocks, Launch Moda
     failedRun.status = 'failed';
     failedRun.nodeStates = {
       ...(failedRun.nodeStates ?? {}),
-      local_speed_06: {
-        nodeId: 'local_speed_06',
+      step5_speed: {
+        nodeId: 'step5_speed',
         status: 'failed',
         durationMs: 1450,
         error: 'local speedtest timeout on local-nic',
       },
     };
     failedRun.steps = [
-      ...failedRun.steps.filter((s) => s.nodeId !== 'local_speed_06'),
+      ...failedRun.steps.filter((s) => s.nodeId !== 'step5_speed'),
       {
         id: 'step-fail-local',
         runId: failedRun.id,
         hostId: 'jp-tokyo-01',
-        nodeId: 'local_speed_06',
+        nodeId: 'step5_speed',
         blockType: 'local.exec',
         status: 'failed',
         outPort: 'error',
@@ -377,19 +383,19 @@ describe('Wave 16 Workflow Hub, React Flow Canvas, 12 Atomic Blocks, Launch Moda
     // Open Replay view
     fireEvent.click(screen.getByTestId('wf-tab-replay'));
     await screen.findByTestId('workflow-artifacts-panel');
-    await screen.findByTestId('rf-node-local_speed_06');
+    await screen.findByTestId('rf-node-step5_speed');
 
     // 1. Trigger AI rescue directly from the failed WorkflowBlockNode on Canvas
-    fireEvent.click(screen.getByTestId('node-ask-agent-btn-local_speed_06'));
+    fireEvent.click(screen.getByTestId('node-ask-agent-btn-step5_speed'));
     const drawer = await screen.findByTestId('agent-drawer');
     expect(drawer).toBeInTheDocument();
 
     const contextRow = await screen.findByTestId('agent-context-row');
     expect(
-      within(contextRow).getByTestId(`agent-context-capsule-workflow:${failedRun.workflowId}:local_speed_06`),
+      within(contextRow).getByTestId(`agent-context-capsule-workflow:${failedRun.workflowId}:step5_speed`),
     ).toBeInTheDocument();
     expect(
-      within(contextRow).getByTestId(`agent-context-capsule-workflow-log:${failedRun.id}:local_speed_06`),
+      within(contextRow).getByTestId(`agent-context-capsule-workflow-log:${failedRun.id}:step5_speed`),
     ).toBeInTheDocument();
     expect(within(contextRow).getByTestId('agent-context-capsule-host:jp-tokyo-01')).toBeInTheDocument();
 
@@ -402,7 +408,7 @@ describe('Wave 16 Workflow Hub, React Flow Canvas, 12 Atomic Blocks, Launch Moda
       expect(screen.queryByTestId('agent-drawer')).not.toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByTestId('artifacts-rescue-local_speed_06'));
+    fireEvent.click(screen.getByTestId('artifacts-rescue-step5_speed'));
     expect(await screen.findByTestId('agent-drawer')).toBeInTheDocument();
     expect(
       (screen.getByTestId('agent-composer-textarea') as HTMLTextAreaElement).value,
@@ -574,11 +580,11 @@ describe('Wave 16 Workflow Hub, React Flow Canvas, 12 Atomic Blocks, Launch Moda
     });
 
     // 3. Delete activeWorkflow from Hub requires ConfirmDialog and switches cleanly
-    const wfA: WorkflowDefinition = structuredClone(STANDALONE_TEMPLATES_3[0].definition);
+    const wfA: WorkflowDefinition = structuredClone(STANDALONE_TEMPLATES_4[0].definition);
     wfA.id = 'wf-delete-a';
     wfA.isOfficial = false;
     const wfB: WorkflowDefinition = {
-      ...structuredClone(STANDALONE_TEMPLATES_3[1].definition),
+      ...structuredClone(STANDALONE_TEMPLATES_4[1].definition),
       id: 'wf-delete-b',
       name: 'Remaining Flow B',
       isOfficial: false,
@@ -685,6 +691,6 @@ describe('Wave 16 Workflow Hub, React Flow Canvas, 12 Atomic Blocks, Launch Moda
       );
     });
     expect(screen.getByTestId('artifact-url-art-108-url')).toBeInTheDocument();
-    expect(screen.getByTestId('artifacts-step-ssh_deploy_03')).toBeInTheDocument();
+    expect(screen.getByTestId('artifacts-step-step4_singbox')).toBeInTheDocument();
   });
 });

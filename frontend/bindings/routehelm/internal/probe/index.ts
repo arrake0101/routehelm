@@ -4,8 +4,20 @@
 export type {
     FraudReport,
     HostFacts,
+    IPBlacklistSummary,
+    IPQualityReport,
+    IPRiskSource,
     NetworkMetrics,
     ParsedHostEmail,
+    PhysicalDirectProbeResult,
     ProbeSnapshot,
+    SingBoxClientBundle,
+    SingBoxClientBundleRequest,
+    SingBoxDeploySummary,
+    SingBoxDeployedProtocol,
+    SpeedtestProtocolResult,
+    SpeedtestProtocolTarget,
+    SpeedtestV1Report,
+    SpeedtestV1Request,
     UnlockStatus
 } from "./models.js";

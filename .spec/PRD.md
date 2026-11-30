@@ -1,11 +1,11 @@
 # 交付面向实际使用的 RouteHelm v1 跨平台桌面主机运维工作台与可视化流程编排器
 
-> 形态：`desktop`（Go 1.27.4 + Wails v3.1 + modernc.org/sqlite（零CGO WAL/FTS5/v8检查点）+ CloudWeGo Eino v0.9.23 + x/{crypto,sys}/sftp/websocket；React 19 + TS 5.8 + Vite 7 + Tailwind 4.3 + @base-ui/react 1.9（34项 Route A/零@radix-ui）+ MIT prompt-kit + streamdown + 纯JS @shikijs/* + @xyflow/react v13 + 懒加载 elkjs + zustand/zundo + 离线 qrcode SVG（零CDN）+ xterm 6 + 60令牌/1,033键） ｜ 本波必做进度：`24/24` 已落地 ｜ 状态真源：`.spec/state.db`
+> 形态：`desktop`（Go 1.27.4 + Wails v3.1 + modernc.org/sqlite（零CGO WAL/FTS5/v9）+ CloudWeGo Eino v0.9.23 + x/{crypto,sys}/sftp/websocket；React 19 + TS 5.8 + Vite 7 + Tailwind 4.3 + @base-ui/react 1.9（34项 Route A/零@radix-ui）+ MIT prompt-kit + streamdown + 纯JS @shikijs/* + @xyflow/react v13 + 懒加载 elkjs + zustand/zundo + 离线 qrcode SVG（零CDN）+ xterm 6 + 60令牌/1,081键） ｜ 本波必做进度：`24/24` 已落地 ｜ 状态真源：`.spec/state.db`
 
 ## 总纲 · 技术底座与不做边界
 
 - **核心目标**：交付面向实际使用的 RouteHelm v1 跨平台桌面主机运维工作台与可视化流程编排器
-- **技术底座与约束**：Go 1.27.4 + Wails v3.1 + modernc.org/sqlite（零CGO WAL/FTS5/v8检查点）+ CloudWeGo Eino v0.9.23 + x/{crypto,sys}/sftp/websocket；React 19 + TS 5.8 + Vite 7 + Tailwind 4.3 + @base-ui/react 1.9（34项 Route A/零@radix-ui）+ MIT prompt-kit + streamdown + 纯JS @shikijs/* + @xyflow/react v13 + 懒加载 elkjs + zustand/zundo + 离线 qrcode SVG（零CDN）+ xterm 6 + 60令牌/1,033键
+- **技术底座与约束**：Go 1.27.4 + Wails v3.1 + modernc.org/sqlite（零CGO WAL/FTS5/v9）+ CloudWeGo Eino v0.9.23 + x/{crypto,sys}/sftp/websocket；React 19 + TS 5.8 + Vite 7 + Tailwind 4.3 + @base-ui/react 1.9（34项 Route A/零@radix-ui）+ MIT prompt-kit + streamdown + 纯JS @shikijs/* + @xyflow/react v13 + 懒加载 elkjs + zustand/zundo + 离线 qrcode SVG（零CDN）+ xterm 6 + 60令牌/1,081键
 - **明确不做边界（Non-Goals）**：
   - 不做外部 Agent CLI 网关（Codex/AGY/Claude Code）
   - 不做独立代理链路拓扑与多端订阅分发
@@ -28,15 +28,15 @@
 - **承载需求**：1.1、1.2、1.3、1.4、1.5、1.6、1.7
 
 ### S3 主机列表树与单机四页签运维工作台 `[S_HOST_WORKSPACE]`
-- **界面职责**：承载 232px 紧凑双行主机列表树（IPv6 规范化、编辑/右键菜单与确认删机）、工作台顶栏编辑入口、中性未探测态/超额流量与双栈解锁矩阵概览、@xterm/xterm 6.0 按需点击连接且切机保活 SSH PTY 终端（就绪面板不自动拨号）、真实 SFTP 文件管理及全状态单机流程日志
-- **空间布局**：232px 独立滚动左资产树 + 居中四页签单机工作区 + 可选 376px 右侧 Agent 抽屉
+- **界面职责**：承载 232px 紧凑双行主机列表树与四页签工作区：主机概览集成快捷条（只读验机 ①② 与五步上线 ①→⑤）、独立本机网卡直连探活自证卡与 SSH 管理通道卡、Podman/systemd·OpenRC/NAT/DNS 增强画像、隐私模式 IPQuality 降级容错与解锁矩阵、Step ⑤ 隔离快测摘要，以及 @xterm/xterm 6.0 按需 SSH、真实 SFTP 与单机流程日志
+- **空间布局**：232px 独立滚动左资产树 + 居中四页签单机工作区（概览含快捷流水线栏、直连探活与 SSH 通道双卡、增强系统画像、IPQuality 风控解锁与快测卡）+ 可选 376px 右侧 Agent 抽屉
 - **参考原型**：`.spec/prototypes/host-workspace/`
 - **Figma 稿件**：https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n
 - **承载需求**：6.1、6.2、6.3、6.4、4.4
 
 ### S4 新增与编辑主机浮层（直接加密入库 / AI 智能解析引导 / 凭据轮换） `[S_HOST_ADD_MODAL]`
-- **界面职责**：新增主机直达手动表单（支持 IPv6 规范化与共享密钥输入框）并内置「让 AI 智能解析录入」一键引导；配套编辑主机浮层支持修改及显式清空全部可选元数据、联动网络模式、重置变更后的陈旧探测/指纹状态，以及保留/轮换 SSH 密码、私钥或切换已有保险箱凭据
-- **空间布局**：居中新增/编辑主机模态对话框（顶部 AI Agent 智能解析引导横幅 + 元数据表单 + 保险箱凭据模式选择 + 即时入库操作栏）
+- **界面职责**：新增主机直达手动表单（IPv6 规范化、共享密钥输入、4 模式 SSH 管理通道策略：系统路由/代理/防环跳板机/本机网卡直连，及可选控制台链接与备注）并内置 AI 智能解析引导；编辑主机浮层支持清空可选字段、切换或轮换保险箱凭据、联动网络模式、保存期跳板环路校验，并在地址/凭据或通道变更时按需重置或重探
+- **空间布局**：居中新增/编辑主机模态对话框（顶部 AI 智能解析引导横幅 + 元数据表单 + 4 模式 SSH 管理通道策略与控制台备注 + 保险箱凭据模式选择 + 即时入库操作栏）
 - **参考原型**：`.spec/prototypes/host-add-modal/`
 - **Figma 稿件**：https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n
 - **承载需求**：5.1、6.1、1.4
@@ -48,9 +48,9 @@
 - **Figma 稿件**：https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n
 - **承载需求**：8.2、8.3、8.4、4.4
 
-### S6 我的流程、Cron 调度与 3 套官方模板中心 `[S_WORKFLOW_HUB]`
-- **界面职责**：集中展示用户本地持久化流程（带新建空白流程、就地启动运行、双语运行状态徽章、受控 Cron 表达式保存与统一确认弹窗删除保护）、3 套全双语可编辑官方运维模板及 12 项多目标原子节点能力总览
-- **空间布局**：44px 顶栏（含新建空白流程）+ 我的流程卡片网格（含就地运行与 Cron 调度）+ 3 套官方模板卡片 + 12 原子节点能力总览条
+### S6 我的流程、Cron 调度与 4 套官方模板中心 `[S_WORKFLOW_HUB]`
+- **界面职责**：集中展示用户本地持久化流程（带新建空白流程、就地启动运行、双语运行状态徽章、受控 Cron 表达式保存与统一确认弹窗删除保护）、4 套全双语可编辑官方运维模板（含五步上线 tpl-01 与只读验机 tpl-04）及 12 项多目标原子节点能力总览
+- **空间布局**：44px 顶栏（含新建空白流程）+ 我的流程卡片网格（含就地运行与 Cron 调度）+ 4 套官方模板卡片 + 12 原子节点能力总览条
 - **参考原型**：`.spec/prototypes/workflow-hub/`
 - **Figma 稿件**：https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n
 - **承载需求**：8.1、8.2
@@ -218,23 +218,23 @@
 
 ### 2. 国际化与多语言引擎 `[M_I18N]`
 
-内置 zh-CN/en-US（1,033 键四文件严格一致）与 ~/.routehelm/locales/*.json 外部语言包安全回退、全界面选项与 3 套内置模板/12 项原子节点/审批产物双语化、顶栏多选项语言下拉、界面与 Agent 双语言策略分离及等宽纯 ASCII 约束
+内置 zh-CN/en-US（1,081 键四文件严格一致）与 ~/.routehelm/locales/*.json 外部语言包安全回退、全界面选项与 4 套内置模板/12 项原子节点/4 模式 SSH 通道/IPQuality 与产物双语化、顶栏语言下拉、双语言策略分离及中文网卡名与等宽纯 ASCII 安全隔离
 
 #### 2.1 多语言引擎、外部语言包回退与等宽纯 ASCII 约束
 > 状态：已落地 ｜ 波次计划：`active` ｜ 前置依赖：无 ｜ 验收命令：`go test -race -count=1 ./cmd/... ./internal/...` ｜ ID：`F_I18N_ENGINE`
 
-内置简体中文（`zh-CN`）与英文（`en-US`）完整 1,033 键双语词条，支持顶栏多选项语言下拉与 `~/.routehelm/locales/*.json` 外部语言包安全回退，提供界面与 Agent 双语言策略并全链路保障全视图双语本地化与等宽区纯 ASCII。
+内置简体中文（`zh-CN`）与英文（`en-US`）完整 1,081 键双语词条，支持顶栏多选项语言下拉与 `~/.routehelm/locales/*.json` 外部语言包安全回退，提供界面与 Agent 双语言策略并全链路保障全视图双语本地化与等宽区纯 ASCII。
 
 ### 业务场景与交互流程
 - 用户可在顶栏多选项语言下拉中切换内置 `zh-CN`/`en-US` 或外部语言包（未安装日语包时展示禁用态 `日本語` / `ja-JP` 预览项），亦可在「设置 · 通用与多语言」通过全本地化下拉选择界面显示语言、Agent 默认回复语言策略、更新检查周期、更新策略、通道与代理模式，无任何原始英文枚举键裸露。
-- 切换至 `en-US` 后，外观预设名称、凭据类型与作用域、外部服务连接器鉴权方式与已学习接口/绑定技能标签、本地 Magpie 发现来源徽章与 models.dev 目录来源/折叠空态提示、主机网络模式与 SSH 按需连接面板、命令面板分组标签、Agent 五态回复提示/撤回重发与分叉操作提示/输入区工具提示/实时单行工具调用/选模分页加载更多/代码复制/回底按钮提示、工作流 12 项原子节点、分类标签、目标徽章、分支端口、批处理容器策略、3 套内置官方模板标题/表单字段标签/审批微调字段/产物交付面板及多机运行状态均 100% 切换为自然英文，零残留硬编码中文、原始英文风险标签或内部工程术语；全应用 11 项能力风险徽章均采用非等宽本地化标签渲染。
+- 切换至 `en-US` 后，外观预设名称、凭据类型与作用域、外部服务连接器鉴权方式与已学习接口/绑定技能标签、本地 Magpie 发现来源徽章与 models.dev 目录来源/折叠空态提示、主机网络模式与 SSH 按需连接面板、命令面板分组标签、Agent 五态回复提示/撤回重发与分叉操作提示/输入区工具提示/实时单行工具调用/选模分页加载更多/代码复制/回底按钮提示、工作流 12 项原子节点、分类标签、目标徽章、分支端口、批处理容器策略、4 套内置官方模板标题/表单字段标签/下拉选项/审批微调字段/产物交付面板、4 模式 SSH 管理通道、本机网卡直连自证、IPQuality 降级风控与多机运行状态均 100% 切换为自然英文，零残留硬编码中文、原始英文风险标签或内部工程术语；全应用 11 项能力风险徽章均采用非等宽本地化标签渲染。
 
 ### 核心设计机制
-- 前后端四份中英文词条表由自动化一致性测试强制校验 1,033/1,033 键全集零差异、零缺失与零重复前缀；外部语言包遇到缺失键或非法格式时逐键安全回退至内置 `en-US` 并兼容历史配置。
-- 严格隔离自然语言文案与技术等宽区域（SSH 终端、Diff 视图、JSON 编辑器、协议标识、版本号徽章、连接器 HTTP 方法/路径、代码块、IPv6 地址与语言代码标签），移除本地化状态徽章上的等宽类并对含中文代码块自动切换安全无衬线容器，双层保障 `.mono` 容器零 CJK 字符错位。
+- 前后端四份中英文词条表由自动化一致性测试强制校验 1,081/1,081 键全集零差异、零缺失与零重复前缀；外部语言包遇到缺失键或非法格式时逐键安全回退至内置 `en-US` 并兼容历史配置。
+- 严格隔离自然语言文案与技术等宽区域（SSH 终端、Diff 视图、JSON 编辑器、协议标识、版本号徽章、连接器 HTTP 方法/路径、代码块、IPv6 地址与语言代码标签），移除本地化状态徽章上的等宽类并对含中文代码块自动切换安全无衬线容器，并将中文 Windows 本机网卡名称（如 `以太网`/`本地连接`）拆分至无衬线标签并列于 `.mono` 纯 ASCII IP 地址及 ASCII `|` 分隔符，双层保障 `.mono` 容器零 CJK 字符错位且零可见 `[non-ascii-redacted]` 占位符。
 
 ### 确定性验收规则与异常边界
-1. 前后端四份语言文件保持 `1,033/1,033` 键 100% 严格一致；加载部分覆盖的外部语言包时，已覆盖词条即时生效且缺失词条无报错回退 `en-US`。
+1. 前后端四份语言文件保持 `1,081/1,081` 键 100% 严格一致；加载部分覆盖的外部语言包时，已覆盖词条即时生效且缺失词条无报错回退 `en-US`。
 2. 在 `zh-CN` 与 `en-US` 双语全屏巡检下，所有下拉选项、Agent 五态与撤回重发/分叉/Tooltip 文案、选模加载更多、连接器已学习接口与绑定技能徽章、本地 Magpie 发现来源与 models.dev 目录来源、SSH 就绪连接面板、内置工作流模板及运行状态均无原始枚举键泄漏，全应用 `.mono` 等宽区 CJK 字符计数严格为 `0`。
 
 ### 3. 统一声明式配置与主题引擎 `[M_SETTINGS]`
@@ -290,7 +290,7 @@ Wails v3.1.0（@wailsio/runtime 3.1.0）30px 无框标题栏与 52px↔172px 导
 
 ### 核心设计机制
 - 无头 HTTP 桥接（含 `coder/websocket` 终端升级）在每次进程启动时生成 32 字节密码学随机十六进制会话令牌，经首屏 HTML `<meta name="rh-bridge-token">` 注入前端；全部 RPC、Agent、SFTP 与实时事件/WebSocket 端点强制校验 `Authorization: Bearer`（流式与下载端点兼容 `?token=`），仅健康检查保持免鉴权，CORS 响应头严格限制于本地回环与桌面协议白名单来源，并显式通过 `Access-Control-Expose-Headers` 暴露 `X-RouteHelm-Settings-Rev` 供前端读取配置版本，阻断恶意网页跨站劫持本地控制面。
-- 桌面端基于 `Wails v3.1.0`（`@wailsio/runtime 3.1.0`，暴露 11 个类型化后端服务、121 个方法与 29 项事件，涵盖 `workflow:{run,step,approval,artifact}` 实时事件）运行，无头端通过 JSON-RPC + SSE + `github.com/coder/websocket v1.8.14` 保持 100% 契约一致（注册 `agent:ui_nav` 与 `settings:preview`，无头模式终端字节流专走鉴权 WebSocket，后端命令面板按 `[ipv6]:port` 规范拼接 IPv6 目标）。前端采用 `React 19`、`TypeScript 5.8`、`Vite 7`（配置 `vendor-shiki`/`vendor-markdown`/`vendor-xterm`/`vendor-xyflow` 及按需懒加载 `vendor-elk` 无环分包）、`Tailwind CSS v4.3`、`lucide-react` 与 `ESLint 9` 扁平规则（`no-restricted-imports` 严格守卫 Route A 封装边界）。
+- 桌面端基于 `Wails v3.1.0`（`@wailsio/runtime 3.1.0`，暴露 11 个类型化后端服务、126 个方法与 29 项事件，涵盖 `workflow:{run,step,approval,artifact}` 实时事件）运行，无头端通过 JSON-RPC + SSE + `github.com/coder/websocket v1.8.14` 保持 100% 契约一致（注册 `agent:ui_nav` 与 `settings:preview`，无头模式终端字节流专走鉴权 WebSocket，后端命令面板按 `[ipv6]:port` 规范拼接 IPv6 目标）。前端采用 `React 19`、`TypeScript 5.8`、`Vite 7`（配置 `vendor-shiki`/`vendor-markdown`/`vendor-xterm`/`vendor-xyflow` 及按需懒加载 `vendor-elk` 无环分包）、`Tailwind CSS v4.3`、`lucide-react` 与 `ESLint 9` 扁平规则（`no-restricted-imports` 严格守卫 Route A 封装边界）。
 
 ### 确定性验收规则与异常边界
 1. 无头模式下未携带有效随机令牌访问任意 RPC/Agent/SFTP 接口必须返回 `401`，携带非本地第三方 `Origin` 的跨站请求不得获得通配符放行头；合法本地 Origin 预检正确暴露 `X-RouteHelm-Settings-Rev` 且页面加载控制台零异常。
@@ -340,12 +340,12 @@ Wails v3.1.0（@wailsio/runtime 3.1.0）30px 无框标题栏与 52px↔172px 导
 - 376px Agent 抽屉采用圆润浮动胶囊 `PromptInput` 与 Base UI 工具提示，在较长英文文案下底栏控件仍稳居单行，五态回复生命周期、默认折叠 `Reasoning`/`Tool` 原语、离线高亮 `CodeBlock` 复制反馈、已配置分页选模浮层、三键操作栏（复制/撤回重发/从此分叉）与回底悬浮按钮协调克制，`InlineVaultInputCard` 标题独占首行零挤压，宽 7 列 Markdown 表格具备容器内横向滚动与清晰提示，`HitlDiffModal` 底部批准栏始终留在视口内；全应用所有危险删除与回滚统一收口为精致应用内 `<ConfirmDialog>`。
 
 ### 核心设计机制
-- 扩展 Route A 薄封装层至 34 项统一 UI 原语（`@base-ui/react ^1.9.0` + 全套 MIT `prompt-kit` + `Tailwind CSS v4.3` + `lucide-react` + `class-variance-authority`，零 `@radix-ui/*`、零 WASM、零运行时 CDN、60 项 `--rh-*` 语义令牌零缺失、遵守 `prefers-reduced-motion`），83 份受限业务视图 100% 通过 `ESLint 9` 零警告、UI 边界静态门禁与 `Vitest 5.1`（23 套件 / 151 单测），画布激活批次切换标签与离线二维码静区严格满足浅/暗双主题高对比度规范。
+- 扩展 Route A 薄封装层至 34 项统一 UI 原语（`@base-ui/react ^1.9.0` + 全套 MIT `prompt-kit` + `Tailwind CSS v4.3` + `lucide-react` + `class-variance-authority`，零 `@radix-ui/*`、零 WASM、零运行时 CDN、60 项 `--rh-*` 语义令牌零缺失、遵守 `prefers-reduced-motion`），85 份受限业务视图 100% 通过 `ESLint 9` 零警告、UI 边界静态门禁与 `Vitest 5.1`（24 套件 / 156 单测），画布激活批次切换标签、单关闭按钮启动弹窗、中文网卡名无损分离与离线二维码静区严格满足浅/暗双主题高对比度规范。
 - 优化桌面字体栈、滚动容器 `minWidth: 0` 约束与等宽纯 ASCII 隔离，确保所有局部组件遵循 `.spec/tokens.css` 60 项语义变量且通过 Playwright 12 屏双主题自动化视觉审计。
 
 ### 确定性验收规则与异常边界
 1. 在 1280×800 浅/暗双主题与 `zh-CN`/`en-US` 双语下，全部 12 屏自动化视觉巡检与全流程交互验证保持 `0` 违规、`0` 横向溢出、`0` 控件重叠、`0` 缺失 CSS 变量与 `0` 控制台报错。
-2. 376px 英文 Agent 抽屉底栏控件顶边距完全齐平（单行不折行），宽表格与确认卡不撑宽抽屉，全应用确认交互 100% 经 `<ConfirmDialog>` 完成，UI 边界静态检查覆盖全部 34 项原语与 83 份业务文件 100% 通过。
+2. 376px 英文 Agent 抽屉底栏控件顶边距完全齐平（单行不折行），宽表格与确认卡不撑宽抽屉，全应用确认交互 100% 经 `<ConfirmDialog>` 完成，UI 边界静态检查覆盖全部 34 项原语与 85 份业务文件 100% 通过。
 
 ### 5. 凭据保险箱与全链路脱敏 `[M_VAULT]`
 
@@ -370,42 +370,43 @@ modernc.org/sqlite（纯 Go 零 CGO WAL）、golang.org/x/sys DPAPI 与 golang.o
 
 ### 6. 主机资产与全能运维工作台 `[M_WORKBENCH]`
 
-232px 可收缩主机列表树（IPv6 规范化、编辑/右键菜单/多选批量）、快速加密入库与 AI 智能解析、主机编辑重置探针，以及四页签工作区（@xterm/xterm 6.0 按需连接 + x/crypto/ssh + coder/websocket、pkg/sftp、双栈只读体检与单机流程日志）
+232px 可收缩主机列表树（IPv6 规范化、4 模式 SSH 管理通道策略与控制台备注、多选批量）、快速入库与 AI 解析、独立本机网卡直连探活自证、零 YABS 增强 POSIX 画像（Podman/OpenRC/NAT/DNS）、隐私模式 IPQuality 降级容错矩阵、probe_json 增量合并、一键只读验机与五步上线移交，及 @xterm/xterm 6.0 按需 SSH/SFTP 四页签工作区
 
-#### 6.1 232px 可收缩主机列表、快速入库/AI 智能解析、主机编辑与多选批量栏
+#### 6.1 232px 可收缩主机列表、4 模式 SSH 通道策略、主机编辑与多选批量栏
 > 状态：已落地 ｜ 波次计划：`active` ｜ 前置依赖：4.1、5.1 ｜ 验收命令：`npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist` ｜ ID：`F_HOST_TREE_IMPORT`
 
-提供 232px 紧凑主机列表树、IPv6 规范化存储与展示、直接加密入库与 AI Agent 智能解析引导、支持清空可选字段与变更重置探测状态的主机编辑浮层、统一确认删机及多选批量操作栏。
+提供 232px 紧凑主机列表树、IPv6 规范化存储与展示、直接加密入库与 AI Agent 智能解析引导、SQLite Migration v9 四模式 SSH 管理通道策略与控制台备注、支持清空可选字段与变更重置/重探的主机编辑浮层、统一确认删机及多选批量操作栏。
 
 ### 业务场景与交互流程
 - 左侧资产树以清爽双行条目展示主机名、地区/用途与规范化地址（IPv6 统一渲染为 `[ipv6]:port`）、延迟毫秒数与活跃 SSH 终端标识，支持关键词搜索、角色筛选、侧栏折叠、每条主机悬停快捷编辑图标与右键菜单（编辑主机 / 立即探测 / 经 `<ConfirmDialog>` 确认删除），以及勾选多机后浮现批量流程与多机送诊 Agent 操作条。
-- 点击「添加主机」呈现手动表单与「让 AI 智能解析录入」一键引导（移除过时的前端静态正则邮件假解析），通过共享 `<SecretInput>` 直接加密入库并立即关闭弹窗，后台异步派发只读探测。
-- 编辑主机浮层支持修改或显式清空任意可选元数据（厂商、地区、到期日、月流量配额、端口段、内网 IP、标签与备注）、联动调整网络模式（随端口段增删自动切换除非手动覆盖），并可选择保留、轮换或切换已有保险箱凭据；Agent 亦可经 `vps_create_host`、`vps_update_host` 与 `vps_rotate_credential` 协同完成建机与轮换。
+- 在「新增主机」与「编辑主机」浮层除常规元数据与凭据保险箱模式外，提供 **SSH 管理通道策略** 4 选 1 控件：`跟随系统路由 (system)`、`SOCKS5·HTTP 代理 (proxy)`（校验 `socks5://`/`http://`/`https://` 且拒收嵌入式明文凭据）、`SSH 跳板机 (jump)`（下拉自动排除当前主机本身并在保存期拦截多跳环路）、`绑定本机网卡直连 (direct_nic)`（实时调用 `ListPhysicalNICs` 枚举非 TUN 本机网卡及本机 IP），同时支持记录可选云商控制台链接（`consoleUrl`）与备注（`consoleNote`）。
+- 编辑主机浮层支持显式清空任意可选元数据、联动调整网络模式、保留/轮换或切换已有保险箱凭据；Agent 亦可经 `vps_create_host`、`vps_update_host` 与 `vps_rotate_credential` 协同建机与轮换。
 
 ### 核心设计机制
-- 后端统一对输入主机目标执行 IPv6 规范化（去除外层方括号存储并按规范去重），前端在资产树、工作台、SSH 终端、内联凭据卡与命令面板统一格式化为 `[2001:db8::1]:22`；校验到期日格式（`YYYY-MM-DD`）与非负月流量配额。
-- 主机更新支持 `replaceOptional` 显式清空语义（表单全量编辑传 `true` 可持久化清空可选字段，局部更新调用方省略则保留未传字段）；当主机地址、端口或鉴权凭据变更时，后端自动重置陈旧 TOFU 主机指纹、探针快照、硬件画像与流量基线，并取消旧探测任务重新触发探测。
+- **SQLite Migration v9 与 4 模式纯标准库 SSH 传输层**：向后兼容扩展主机表记录 `sshRouteMode`、`sshProxyUrl`、`sshJumpHostId`、`sshBindNic`、`consoleUrl` 与 `consoleNote`；传输拨号层实现零外部依赖 4 模式路由：`system` 走标准系统路由；`proxy` 支持 RFC 1928 SOCKS5 与带缓冲 HTTP CONNECT（对 `https://` 代理执行真实 `TLS 1.2+` 握手防明文降级、拒收 URL 内嵌 `user:pass@` 且报错全量脱敏）；`jump` 经连接池拨号并通过跳板连接转发，实施保存期与运行期双重环路检测（`ErrJumpCycle`）及最大 3 跳深度上限；`direct_nic` 经精确虚拟/TUN 适配器过滤（避免误伤 Windows `Local Area Connection` 等真实网卡）绑定指定本机网卡本地地址直连。
+- **规范化、清空语义与变更联动**：统一去除 IPv6 外层方括号存储并按规范去重，前端统一展示为 `[2001:db8::1]:22`；`replaceOptional` 支持持久化清空可选字段；修改地址、端口或鉴权凭据时重置陈旧 TOFU 指纹与探针快照并重探，而仅调整 SSH 管理通道路由时保留既有 TOFU 指纹并触发异步重探验证新链路。
 
 ### 确定性验收规则与异常边界
-1. 录入 `[2001:db8::1]` 端口 `2222` 时后端去括号规范化存储且前端各处统一渲染为 `[2001:db8::1]:2222`；编辑主机清空厂商、地区、标签或备注后刷新持久化为空，修改目标地址或端口后旧主机指纹与陈旧探测结果立即清零并重探。
-2. 删除主机强制经 `<ConfirmDialog>` 二次确认（取消保留、确认移除）；非法到期日或负数流量配额在入库前被拒绝并返回明确校验提示。
+1. 录入 `[2001:db8::1]` 端口 `2222` 规范存储并统一展示；在新增/编辑主机浮层切换 4 种 SSH 管理通道策略（含读取真实非 TUN 本机网卡列表、排除自身的跳板机选择及控制台链接/备注）可完整持久化至 SQLite；配置多跳跳板环路（如 `A -> B -> A`）或超过 3 层深度在保存期与拨号期均被硬拒绝。
+2. 删除主机强制经 `<ConfirmDialog>` 二次确认；`proxy` 模式拒收内嵌明文凭据 URL 并对 `https://` 代理强制 TLS 1.2+ 握手；仅变更管理通道路由时不破坏既有 TOFU 主机指纹。
 
-#### 6.2 主机概览、系统硬件信息与 AI/流媒体解锁矩阵
+#### 6.2 主机增强画像、本机网卡直连探活、隐私 IPQuality 与增量只读验机
 > 状态：已落地 ｜ 波次计划：`active` ｜ 前置依赖：6.1 ｜ 验收命令：`go test -race -count=1 ./cmd/... ./internal/...` ｜ ID：`F_HOST_OVERVIEW`
 
-集中呈现单台主机的核心健康指标、双列硬件与内核画像以及双栈 6 项 AI/流媒体解锁矩阵，采用命令注入防护的真实只读探测并准确表达未探测中性态与流量超额告警。
+集中呈现单台主机的双通道分离诊断、零 YABS 快速 POSIX 系统与容器画像、隐私模式 `xykt/IPQuality` 多源风控与解锁矩阵、Step ⑤ 轻量快测摘要、原子分维度增量合并，以及顶栏一键「只读验机 (①②)」与「5 步上线 (①→⑤)」工作流移交入口。
 
 ### 业务场景与交互流程
-- 选中主机进入「主机概览」页签后，首屏展示 IP 欺诈分、直连 RTT/丢包、月流量配额（进度条视觉封顶 100%，文本真实展示超额百分比与危险态高亮，并附本地化开机至今 `/proc/net/dev` 估算说明）与实时 CPU/内存/磁盘负载卡。
-- 尚未成功探测或首探不可达的主机保持中性「未探测 / Not Probed」状态与 `-- / 100` 占位，绝不误报绿色低风险 `0 / 100`；手动重新体检失败但存在历史缓存快照时，前端内联呈现已脱敏的探测错误提示同时保留上次缓存画像。
+- 选中主机进入「主机概览」页签，顶部提供快捷流水线操作条：点击 **「只读验机 (①②)」** 仅增量刷新系统画像、本机网卡直连与 IPQuality 维度，绝不覆盖或清零已有的协议部署或 Step ⑤ 测速结果；点击 **「5 步上线 (①→⑤)」** 一键跳转至工作流画布直开 `tpl-01-deploy-speedtest` 并自动弹出预填当前 `targetHostId` 的启动表单。
+- 界面将 **「本机网卡直连探活」** 卡（直连可达状态、直连 RTT、本机网卡路径自证如 `以太网 | 192.168.x.x` 及单独直连复测按钮）与 **「SSH 管理通道」** 卡（当前路由模式徽章与管理通道延迟）清晰分离，彻底杜绝将代理或 TUN 路由延迟误判为本机直连可达性。
+- **「系统与容器画像」** 卡在 1–2 秒内展示 OS/内核/架构、`Podman`/`Docker`/虚拟化环境、`systemd`/`OpenRC`/`none` 服务管理器、CPU 型号与核心/负载、内存与 Swap、磁盘、BBR/队列调度、真实双栈公网出口 IPv4/IPv6 与 `NAT` 徽章、`/etc/resolv.conf` DNS 健检（命中容器 ULA IPv6 DNS 如 `fd91::` 即显式发出琥珀告警）及控制台快捷链接/备注；**「IP 质量与风控解锁」** 卡展示双栈出口、ASN/归属地、原生/广播与住宅/机房画像、多源风控评分（IPPure、Scamalytics、ipapi.is 等，单源限流或缺失 IPv6 时仅显示温和降级标识而不中断报告）、黑名单状态（降级/未检出零误报红色危险）及 6 项 AI/流媒体解锁矩阵；存在 Step ⑤ 记录时并列呈现协议快测摘要与 TUN 绕过自证徽章。
 
 ### 核心设计机制
-- 远端探测命令全部经 POSIX 安全引号转义与 IP/URL 白名单格式校验消除命令注入风险；直连延迟采用 4 次节流探测计算真实 RTT 与丢包；AI/流媒体解锁探测采用 `HTTP_CODE` 优先的双栈解析与精确 ChatGPT/Netflix 判定启发式；硬件与流量采集基于 `/proc/meminfo`、`df -kP`、`/proc/stat` CPU 采样并排除虚拟网卡与 RFC1918 私网地址，同时保留用户配置的 `networkMode`。
-- 桌面 Wails 与无头 HTTP 模式的 `ProbeHost` 接口保持完全一致契约：主机存在且探测失败产出陈旧快照时均返回带脱敏 `error` 的快照对象，仅在主机不存在或无快照时返回调用错误。
+- **Step ① 零 YABS 快速只读画像与本机网卡直连探测**：远端采集脚本坚持纯 POSIX `sh` 零依赖（适配 Debian/Ubuntu/Alpine/Podman、全量安全引号转义消除命令注入），检测 `/run/.containerenv`、`systemd`/`OpenRC`、3 秒超时公网出口 IPv4/IPv6（对比本机网卡地址自动识别 `isNatEgress`）、DNS 异常告警与基础工具集；本机端提供 `ListPhysicalNICs` 与 `ProbePhysicalDirectTCP`，绑定非 TUN 本机网卡发起 TCP 探活并输出 `tunBypassVerified` 路径自证。
+- **Step ② 隐私模式 `xykt/IPQuality` 与原子分维度增量合并**：远端以 `-p` 隐私模式运行（严禁上传公开网页报告，配置 `trap` 确保退出清理临时 JSON 文件），单源限流（如 Scamalytics `-1`）或单栈环境仅标记局部 `degradedSources` 绝不触发整机中止；`Store.MergeHostProbeDimensions` 在持有真实保险箱脱敏器下按 `hostfacts`/`directProbe`/`ipQuality`/`protocolDeploy`/`speedtest` 维度原子合并写回 `probe_json`，新机未探测仍维持中性 `未探测` 占位与超额流量警示。
 
 ### 确定性验收规则与异常边界
-1. 新增不可达主机首次探测失败后，IP 欺诈分持久化为未知态（`-1 / unknown`）并在界面显示中性未探测占位，而非绿色低风险 `0 / 100`；流量超额（如 `140%`）时进度条不溢出且标签如实以危险态标红。
-2. 远端探测参数注入特殊 Shell 元字符时经安全引用或校验拦截；触发重探失败且存在旧缓存时，桌面与无头模式均返回陈旧快照并内联展示脱敏错误信息。
+1. 对已含 Step ⑤ 测速记录的主机点击「只读验机 (①②)」后，SQLite 与界面同步更新 `hostfacts`、`directProbe` 与 `ipQuality` 维度，同时 100% 完整保留既有 Step ⑤ 测速数据零覆盖；点击「5 步上线 (①→⑤)」直达 `tpl-01-deploy-speedtest` 并自动打开预填 `targetHostId` 的启动弹窗（关闭后清除移交态不重复重放）。
+2. 中文 Windows 本机网卡名（如 `以太网`）与等宽纯 ASCII IP 拆分展示，全页 `.mono`/`code`/`pre`/`kbd` 中文数为 `0` 且无 `[non-ascii-redacted]` 泄漏；单源风控限流或降级黑名单仅呈温和降级徽章而不阻断整份只读体检报告。
 
 #### 6.3 按需点击连接 SSH PTY 交互终端、切机后台保活与划选送诊
 > 状态：已落地 ｜ 波次计划：`active` ｜ 前置依赖：6.1 ｜ 验收命令：`go test -race -count=1 ./cmd/... ./internal/...` ｜ ID：`F_HOST_SSH_PTY`
@@ -418,7 +419,7 @@ modernc.org/sqlite（纯 Go 零 CGO WAL）、golang.org/x/sys DPAPI 与 golang.o
 
 ### 核心设计机制
 - 前端按主机跟踪活跃会话池与已挂载状态，仅在显式点击连接或主机已存在后端活跃 PTY 会话时才挂载终端并恢复回滚缓冲；从其他主机切回已活跃主机时同步恢复活跃主机标识，确保即便远端意外断开或鉴权报错也能完整保留终端回滚内容与报错横幅而不被冲刷回空面板。
-- Go SSH 拨号器强制设置握手截止时间、绑定 `ctx.Done()` 及时关闭挂起套接字并执行有界心跳保活；桌面端经 Wails 事件推送字节流，无头端专走 `coder/websocket` 鉴权通道（避免 SSE 重复广播）；鉴权凭据仅在 Go 侧按 `vault://` 句柄临时解密配合 TOFU 指纹校验。
+- Go SSH 拨号器完整支持 4 模式管理通道传输（`system`、`proxy` [SOCKS5 与 TLS 1.2+ HTTP CONNECT]、`jump` [防环与 3 层深度上限]、`direct_nic` [非 TUN 本机网卡直连]），强制设置握手截止时间、绑定 `ctx.Done()` 及时关闭挂起套接字并执行有界心跳保活；桌面端经 Wails 事件推送字节流，无头端专走 `coder/websocket` 鉴权通道（避免 SSE 重复广播）；鉴权凭据仅在 Go 侧按 `vault://` 句柄临时解密配合 TOFU 指纹校验。
 
 ### 确定性验收规则与异常边界
 1. 打开未连接主机的「SSH 终端」页签或连续切换多台未连接主机时，后端 `OpenOrAttachPTY` 调用次数严格为 `0`；点击「连接 SSH 终端」后成功建连交互，支持字号同步 PTY 尺寸与剪贴板快捷键。
@@ -481,42 +482,42 @@ modernc.org/sqlite（纯 Go 零 CGO WAL）、golang.org/x/sys DPAPI 与 golang.o
 
 ### 8. 可视化流程画布与模板中心 `[M_WORKFLOW]`
 
-CloudWeGo Eino v0.9.23 纯 Go 图引擎与 Gob 脱敏 SQLite 检查点（跨重启审批微调续跑与 RerunFromNode 上游复用）、12 项多目标原子节点（含沙箱 local.exec 审批与可重入 concurrencyKey 信号量池）、@xyflow/react v13 + 离线 elkjs + zustand/zundo 画布、离线纯 JS qrcode 交付面板、3 套官方模板与纯 Go 5 字段 Cron
+CloudWeGo Eino v0.9.23 纯 Go 图引擎与 Gob 脱敏 SQLite 检查点（跨重启审批微调续跑与 RerunFromNode 上游复用）、12 项多目标原子节点（含沙箱 local.exec 审批与可重入 concurrencyKey 锁池）、@xyflow/react v13 + 离线 elkjs/qrcode + zustand/zundo、4 套官方模板（含五步上线与只读深度验机）及纯 Go 5 字段 Cron
 
-#### 8.1 流程中心、Cron 定时调度与 3 套官方模板
+#### 8.1 流程中心、Cron 定时调度与 4 套官方模板
 > 状态：已落地 ｜ 波次计划：`active` ｜ 前置依赖：6.1 ｜ 验收命令：`go test -race -count=1 ./cmd/... ./internal/...` ｜ ID：`F_WF_HUB_CRON`
 
-提供全双语「我的流程」与「3 套官方模板中心」双区管理界面，支持新建空白流程、就地一键启动、与画布节点基线同步的纯 Go 本地时区 Cron 定时调度、统一确认删除保护、保护检查点挂起态的开机孤儿收敛及一键克隆定制。
+提供全双语「我的流程」与「4 套官方模板中心」双区管理界面，支持新建空白流程、就地一键启动、与画布节点基线同步的纯 Go 本地时区 Cron 定时调度、统一确认删除保护、保护检查点挂起态的开机孤儿收敛及一键克隆定制。
 
 ### 业务场景与交互流程
 - 进入「流程与模板」中心后，顶栏提供「新建空白流程」与 AI 草稿编排入口；「我的流程」区展示已保存流程卡片（含就地启动运行按钮、受控 Cron 表达式输入——回车与失焦自动保存、防重复点击忙态保护、全套双语运行状态徽章及带活跃 Cron 风险提示的 `<ConfirmDialog>` 删除确认），切换任意流程的 Cron 开关后直接打开画布保持干净已保存状态，不出现虚假未保存脏标。
-- 「官方模板」区提供 3 套全双语可自由编辑的高价值实战模板（`tpl-01-deploy-speedtest` 单机部署与本机测速优化闭环、`tpl-02-batch-audit-rank` 多机并发体检与延迟排名交付、`tpl-03-cron-patrol-heal` 定时巡检与 AI 诊断自愈），在 `zh-CN` 与 `en-US` 下克隆均 100% 映射为匹配当前界面语言的流程名称、描述、节点标题、表单字段与参数摘要（并保留用户自定义文本）。
+- 「官方模板」区提供 4 套全双语可自由编辑的高价值实战模板（`tpl-01-deploy-speedtest` 10 节点新机五步上线与隔离快测、`tpl-02-batch-audit-rank` 多机并发体检与延迟排名交付、`tpl-03-cron-patrol-heal` 定时巡检与 AI 诊断自愈、`tpl-04-host-inspect` 5 节点主机只读深度验机 ①→②），并支持从主机概览一键移交直开 `tpl-01-deploy-speedtest` 预填启动弹窗，在 `zh-CN` 与 `en-US` 下克隆均 100% 映射为匹配当前界面语言的流程名称、描述、节点标题、表单字段与参数摘要（并保留用户自定义文本）。
 
 ### 核心设计机制
 - 内置零外部第三方依赖的纯 Go 自研 5 字段 Cron 解析与调度器，严格同步流程中的 `trigger.cron` 节点参数与前端干净基线并按本机本地时区（`time.Local`）触发；停用触发器时立即短路跳过，快照回滚后自动从恢复后的数据库重载 Cron 任务。
 - 应用启动时执行 `ReconcileOrphanedWorkflowRuns`：仅将无持久化检查点支撑的异常残留 `running` 记录收敛为 `interrupted`，**严格保留存在 SQLite 检查点的 `waiting_hitl`/`waiting_gate`/`paused` 运行**供跨进程重启后继续审批恢复；定时巡检保留确定性规则预过滤，全部指标正常时零 Token 静默结案。
 
 ### 确定性验收规则与异常边界
-1. 全部 3 套官方模板在 `zh-CN` 与 `en-US` 下克隆、编辑与保存均 100% 本地化且跨重启持久化，历史 v1 流程定义自动平滑规范化加载；在流程中心切换 Cron 开关后打开画布零虚假脏标提示，删除流程强制经 `<ConfirmDialog>` 确认。
+1. 全部 4 套官方模板在 `zh-CN` 与 `en-US` 下克隆、编辑与保存均 100% 本地化且跨重启持久化，历史 v1 流程定义自动平滑规范化加载，主机概览移交直开模板零冗余克隆；在流程中心切换 Cron 开关后打开画布零虚假脏标提示，删除流程强制经 `<ConfirmDialog>` 确认。
 2. 启用 Cron 后按本地时区同步 `trigger.cron` 触发，停用触发器后触发次数为 `0`；进程意外重启后无检查点的幽灵 `running` 记录自动收敛为 `interrupted`，而含有效检查点的待审批运行保持 `waiting_hitl` 完整可恢复。
 
-#### 8.2 12 项多目标原子流程节点、3 套官方模板与 Agent 流程工具协同
+#### 8.2 12 项多目标原子流程节点、4 套官方模板与五步上线协议能力
 > 状态：已落地 ｜ 波次计划：`active` ｜ 前置依赖：6.4、6.3、8.3 ｜ 验收命令：`go test -race -count=1 ./cmd/... ./internal/...` ｜ ID：`F_WF_BLOCKS_27`
 
-以 12 项高内聚多目标原子流程节点全面取代旧版 27 项硬编码步骤，横跨连接器 API、远端 SSH/SFTP、本机沙箱命令、数据变换、分支/批处理编排、人工审批微调、有界 AI 诊断与离线交付产物，并打通 Agent 双向流程工具协同与凭据保险箱引用保护。
+以 12 项高内聚多目标原子流程节点全面取代旧版 27 项硬编码步骤，支撑 4 套官方可编辑运维模板（含新机五步上线 `tpl-01` 与只读深度验机 `tpl-04`），整合轻量探针 `cfsm-agent`、纯单进程 `sing-box 1.12+` 双协议部署、v1 本机网卡隔离快测、Agent 双向流程工具协同与凭据保险箱引用保护。
 
 ### 业务场景与交互流程
-- 在画布展开 248px 分类步骤库抽屉，按触发器、远端运维、本机执行、逻辑控制、AI 协同与交付产物 6 大分类浏览搜索 12 项原子节点（零命中展示空状态与一键清空），拖入画布或批处理容器即可自由组合任意复杂端到端运维链路；节点检查器全部选项、端口与官方模板标签均实现中英双语本地化。
-- 12 项原子节点完整覆盖真实运维闭环：`trigger.form`（7 类动态入参表单）、`trigger.cron`（本地时区 5 字段定时）、`connector.http`（复用外部服务连接器运行时与已学习接口快填，支持人工审批开关）、`ssh.exec`（远端执行、嵌入 JSON/正则提取与重试）、`sftp.render`（模板渲染上传、`.bak` 备份、回读校验与失败回滚）、`local.exec`（本机只读探测/测速沙箱）、`data.transform`（结构化数据变换与指标排名行生成）、`logic.branch`（多条件分支与默认出口）、`logic.batch`（父子嵌套批处理容器）、`hitl.approve`（带可微调字段的跨重启审批门）、`ai.step`（只读工具子集有界诊断循环）与 `output.artifact`（`url_copy`/`qr`/`metrics_table`/`text_file` 离线交付产物）。
-- Agent 在开启流程调度能力后可调用只读 `workflow_list` 发现已保存流程及入参定义，经 `workflow_run` 传入参数并经人工确认门控启动执行；同时支持在工作流内部通过 `ai.step` 协同诊断。
+- 在画布展开 248px 分类步骤库抽屉，按触发器、远端运维、本机执行、逻辑控制、AI 协同与交付产物 6 大分类浏览搜索 12 项原子节点（`trigger.form` 含 `secret` 密钥字段在内的 8 类入参、`trigger.cron`、`connector.http`、`ssh.exec`、`sftp.render`、`local.exec`、`data.transform`、`logic.branch`、`logic.batch`、`hitl.approve`、`ai.step`、`output.artifact`），拖入画布或批处理容器即可自由组合端到端运维链路。
+- 官方模板 `tpl-01-deploy-speedtest`（10 节点五步上线）完整串联：**① 采集主机画像与网络体检 ➔ ② 隐私模式检验 IP 质量 ➔ 人工确认部署与端口参数（支持微调端口/域名/测速网卡）➔ ③ 部署轻量探针（`cfsm-agent`）➔ ④ 部署纯 `sing-box` 双协议栈 ➔ ⑤ 本机网卡隔离轻量快测 ➔ 质量分支与有界 AI 调优回环 ➔ 离线二维码/链接/报告交付**；官方模板 `tpl-04-host-inspect`（5 节点只读验机）提供纯只读 ①→② 体检并导出结构化报告，与 `tpl-02-batch-audit-rank`、`tpl-03-cron-patrol-heal` 组成 4 套全双语官方模板。
+- Agent 开启流程调度能力后可调用只读 `workflow_list` 发现流程与入参定义，经 `workflow_run` 传参并经人工确认门控启动执行；工作流内 `ai.step` 仅调用受限只读工具子集。
 
 ### 核心设计机制
-- **本机沙箱强隔离（`local.exec`）**：彻底禁用 Shell 解释器，采用无 Shell 分词器并硬拦截管道/重定向/命令替换等元字符、路径穿越、Windows 盘符相对路径（如 `C:curl`）及非白名单二进制；对 `curl` 只读探测模式额外封堵非 HTTP/HTTPS 协议（`file://`/`dict://`）、`@file` 读盘、`--output-dir`/`--json`/`--trace*`/`--netrc*`/`--next`/`--url-query`/`-b` 及含写标志的组合短参，且默认强制人工确认门控。
-- **单次集中插值与安全校验**：表达式引擎采用括号深度感知扫描（合法嵌套 JSON 如 `{"a":{"b":1}}` 放行，畸形 `}}` 拦截）与单次集中 `{{...}}` 插值，严禁对上游输出二次求值彻底消除模板注入；历史 v1 工作流自动规范化兼容 v2 契约；向凭据保险箱注册全局引用扫描器，保护所有流程节点引用的 `vault://` 句柄不被误删。
+- **Step ③ `cfsm-agent` 轻量探针与 Step ④ 纯 `sing-box 1.12+` 双协议部署**：`cfsm-agent` 幂等安装器适配 `linux/amd64`/`arm64`、自动清理遗留 `cf-probe.sh`、配置 `Nice=19` 与 `chmod 0600 /etc/cf-probe/env`，支持 `systemd` 及采用非求值 `while IFS='=' read` 解析的 `OpenRC`/无 init 兜底（杜绝 `$(...)` 或空格引发命令注入），单向上报配 SSRF 安全心跳校验与 `[VAULT_SECRET]` 脱敏审批预览；纯单进程 `sing-box 1.14.3` 部署 `AnyTLS+REALITY`（`10443`）与 `VLESS+REALITY+xtls-rprx-vision`（`11443`），采用 `ipv4_only`、`chmod 600` 幂等保留既有凭据与可选 `fd91::` DNS 清理，彻底摒弃 `s-ui`/`3x-ui` 与私钥泄露，客户端包（`BuildSingBoxClientBundle`）严格遵守 `sing-box 1.12+` 规范（`dns.servers` 零空直连 `"detour": "direct"`、移动端 `tun-in` 锁定 `mtu: 1400`、默认主用 `vless-vision`、纯离线 URI）。
+- **Step ⑤ 本机网卡隔离快测、本机沙箱与单次插值**：`RunProtocolQuickSpeedtest` 通过 `bind_interface`/`inet4_bind_address` 绑定非 TUN 本机网卡启动临时 `0600` 配置 `sing-box` 沙箱轻量测速（对 `probeUrl` 强制 `netsec.IsDisallowedIP` SSRF 拦截、报错全量脱敏、本机未安装 `sing-box` 时优雅回退 `tcp-direct-fallback`）；`local.exec` 彻底禁用 Shell 并实施白名单与严格只读 `curl` 校验且默认强制人工确认门控；表达式引擎单次集中 `{{...}}` 插值消除二次注入并注册凭据保险箱全局引用保护。
 
 ### 确定性验收规则与异常边界
-1. 全部 12 项原子节点与 3 套官方模板（`tpl-01-deploy-speedtest`、`tpl-02-batch-audit-rank`、`tpl-03-cron-patrol-heal`）均具备真实后端执行逻辑与回归验证；当上游输出包含字面 `{{...}}` 时引擎仅执行单次插值零二次求值，`local.exec` 遇到 Shell 元字符、未授权二进制或写型 `curl` 绕过参数时强制拒绝并默认受人工审批门控。
-2. `sftp.render` 回读校验失败自动恢复 `.bak` 备份；`ai.step` 严格受限于只读工具子集与循环次数上限；Agent 调用 `workflow_run` 必须经人工确认后方可执行；被流程引用的凭据句柄无法在保险箱被误删。
+1. 全部 12 项原子节点与 4 套官方模板（`tpl-01`、`tpl-02`、`tpl-03`、`tpl-04`）均具备真实后端逻辑与回归验证；`cfsm-agent` 审批预览与日志零明文密钥且 `OpenRC` 环境读取抗命令注入；`sing-box` 客户端配置严格满足 `1.12+`（零 `"detour": "direct"`、移动端 `mtu: 1400`、主用 `vless-vision`）。
+2. `RunProtocolQuickSpeedtest` 拦截私网/元数据 SSRF 地址并支持隔离网卡自证与 `tcp-direct-fallback`；`local.exec` 阻断 Shell 元字符、未授权二进制及写型 `curl` 绕过；单次插值零二次求值且被流程引用的凭据无法误删。
 
 #### 8.3 React Flow v13 可视化画布、离线 ELK 布局、变量选择器与离线产物面板
 > 状态：已落地 ｜ 波次计划：`active` ｜ 前置依赖：4.1、8.1 ｜ 验收命令：`npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist` ｜ ID：`F_WF_CANVAS_INSPECTOR`
@@ -526,11 +527,11 @@ CloudWeGo Eino v0.9.23 纯 Go 图引擎与 Gob 脱敏 SQLite 检查点（跨重�
 ### 业务场景与交互流程
 - 画布支持从步骤库拖拽或点击添加节点、拖拽进出 `logic.batch` 批处理容器动态变更父子归属、节点边缘多端口连线（实时拦截自环、重复边、连入触发器、跨批处理边界连线与非法非 AI 环路）、一键离线 ELK 自动分层布局（兼容复合批处理容器与有界 `ai.step` 回边）、50 步撤销/重做（`Ctrl+Z`/`Ctrl+Shift+Z`）、复制/粘贴、删除、小地图开关与实时校验徽章。
 - 每个 `WorkflowBlockNode` 呈现执行目标色条与徽章（连接器/远端主机/本机/AI/内存）、纯 ASCII 等宽 `concurrencyKey` 并发锁胶囊、审批指示标、对齐多端口手柄、实时状态耗时及「从此节点重跑」「交给 AI 助手排障」快捷操作；`BatchGroupNode` 支持 `NodeResizer` 调整尺寸、顶栏一键切换串行/并行(N)/先单机试跑策略及实时 `done/total` 进度胶囊。
-- 右侧 12 节点 `NodeInspector` 为所有节点提供专用表单编辑器与光标位可视化 `VariablePicker`（一键插入 `inputs.*`、批处理内 `item.*` 与可达上游 `steps.<id>.output.*`）、连接器已学习接口快填、并发锁预设及实时 JSON/数字草稿校验；点击运行打开 `WorkflowLaunchModal`（支持 7 类动态字段校验及单次运行 / 多组参数批量运行切换）；回放侧 `WorkflowArtifactsPanel` 集中呈现纯 JS 离线 SVG 二维码、一键复制链接卡、可排序纯 ASCII 等宽指标排名表、文本文件下载、高对比度多批次切换标签、支持参数微调的跨重启审批卡片与步骤日志。
+- 右侧 12 节点 `NodeInspector` 为所有节点提供专用表单编辑器与光标位可视化 `VariablePicker`（一键插入 `inputs.*`、批处理内 `item.*` 与可达上游 `steps.<id>.output.*`）、连接器已学习接口快填、并发锁预设及实时 JSON/数字草稿校验；点击运行或经主机概览「5 步上线」移交自动打开单关闭按钮 `WorkflowLaunchModal`（支持含 `secret` 在内的全部动态字段校验、本地化下拉选项及单次运行 / 多组参数批量运行切换）；回放侧 `WorkflowArtifactsPanel` 集中呈现纯 JS 离线 SVG 二维码、一键复制链接卡、可排序纯 ASCII 等宽指标排名表、文本文件下载、高对比度多批次切换标签、支持参数微调的跨重启审批卡片与步骤日志。
 
 ### 核心设计机制
 - **防抖动历史栈与焦点安全守卫**：`useWorkflowStore` 集成 `zundo` `temporal` 历史栈（上限 50 步）与图结构语义等价比较，确保选中变化、尺寸测量、实时轮询与「编排 ↔ 回放」切换绝不污染撤销/重做栈，拖拽节点合并为单步快照；对非有限画布坐标（`NaN`/`Infinity`）施加安全兜底防止同步外部存储死循环；画布快捷键严格避让输入框、按钮、弹窗与 `AgentDrawer` 焦点零劫持。
-- **100% 离线零 CDN 与 Route A 主题同源**：`elkjs` 拆分为独立懒加载分包按需动态加载，`qrcode ^1.5.4` 在前端以纯 JS 生成带白底静区的 `data:image/svg+xml` 离线二维码（零外部网络请求、零 `dangerouslySetInnerHTML`、零 `@radix-ui/*`）；React Flow `--xy-*` 主题变量全量映射至 `.spec/tokens.css` 60 项浅/暗语义令牌；双语映射层对模板来源的表单字段与审批标签在 `en-US` 下自动本地化且不篡改用户自定义文本。
+- **100% 离线零 CDN 与 Route A 主题同源**：`elkjs` 拆分为独立懒加载分包按需动态加载，`qrcode ^1.5.4` 在前端以纯 JS 生成带白底静区的 `data:image/svg+xml` 离线二维码（零外部网络请求、零 `dangerouslySetInnerHTML`、零 `@radix-ui/*`）；React Flow `--xy-*` 主题变量全量映射至 `.spec/tokens.css` 60 项浅/暗语义令牌；双语映射层对模板来源的表单字段、下拉选项与审批标签在 `en-US` 下自动本地化且不篡改用户自定义文本；前端表达式校验器兼容以 `}}` 结尾的合法嵌套 JSON 提示串且仍准确拦截畸形未闭合占位符。
 
 ### 确定性验收规则与异常边界
 1. 12 节点步骤库、拖拽进出 `BatchGroupNode`、离线 ELK 复合布局、50 步撤销/重做、`VariablePicker` 光标位插入 `{{...}}` 与 JSON/数字草稿校验全部通过；在交互控件或 Agent 抽屉内按空格/快捷键零误触发画布操作。
@@ -565,7 +566,7 @@ CloudWeGo Eino v0.9.23 纯 Go 图引擎与 Gob 脱敏 SQLite 检查点（跨重�
 - **[凭据生命周期]** `明文录入` → `保险箱已加密`（触发：经新增/编辑主机表单、对话内阻塞式零信任凭据卡（InlineVaultInputCard）或连接器临时句柄转正生成 vault:// 句柄并落库密文） — 关联需求：1.7、6.1、5.1
 - **[凭据生命周期]** `保险箱已加密` → `保险箱已轮换` `[终态]`（触发：经真实轮换密钥弹窗或两阶段主密钥轮换更新密文，擦除前端内存明文并保持引用句柄有效） — 关联需求：5.1
 - **[凭据生命周期]** `保险箱已加密` → `保险箱已清理` `[终态]`（触发：联检主机、模型、连接器与工作流零引用并经 ConfirmDialog 确认后安全删除凭据） — 关联需求：5.1
-- **[主机SSH与SFTP生命周期]** `未连接` → `已入库并保活PTY`（触发：经手动表单直写凭据保险箱异步探测、主机编辑轮换或 Agent 内联凭据卡完成入库，在 SSH 终端就绪面板显式点击「连接 SSH 终端」建立真实 SSH PTY 会话） — 关联需求：6.2、6.3、6.1、5.1
+- **[主机SSH与SFTP生命周期]** `未连接` → `已入库并保活PTY`（触发：经手动表单（含 4 模式 SSH 管理通道策略与控制台备注）直写凭据保险箱并执行零 YABS 画像、独立本机网卡直连探活与增量只读验机（①②），在 SSH 终端就绪面板显式点击「连接 SSH 终端」建立真实 SSH PTY 会话） — 关联需求：6.2、6.3、6.1、5.1
 - **[主机SSH与SFTP生命周期]** `已入库并保活PTY` → `切机后台保活`（触发：在左侧主机列表切换选中其他主机） — 关联需求：6.3、6.1
 - **[主机SSH与SFTP生命周期]** `切机后台保活` → `已入库并保活PTY`（触发：切回原主机恢复缓冲并继续交互） — 关联需求：6.4、6.3
 - **[主机SSH与SFTP生命周期]** `已入库并保活PTY` → `SFTP安全写入`（触发：确认 .bak 备份后通过 SFTP 保存或上传文件） — 关联需求：6.4
@@ -578,9 +579,9 @@ CloudWeGo Eino v0.9.23 纯 Go 图引擎与 Gob 脱敏 SQLite 检查点（跨重�
 - **[AI助手会话与人工确认闭环]** `执行与多机进度回流` → `已完成` `[终态]`（触发：执行完毕后进入有界多步续跑工具循环并输出安全 Markdown 总结（含超时/中止清理）写入分类历史） — 关联需求：1.4、1.3、1.6
 - **[AI助手会话与人工确认闭环]** `待人工确认` → `已拒绝终止` `[终态]`（触发：人工拒绝高风险操作或关闭审批） — 关联需求：1.1、1.4
 - **[AI助手会话与人工确认闭环]** `流式推理与只读排查` → `已完成` `[终态]`（触发：无需高风险写操作直接输出安全Markdown最终答复或Abort安全中止清理） — 关联需求：1.4、1.2、1.3、1.6
-- **[多机流程编排与安全拦截恢复闭环]** `流程中心待命` → `画布编排中`（触发：克隆 3 套官方模板、新建空白流程或唤醒 Agent 草稿预览进入 React Flow v13 编排画布） — 关联需求：8.2、8.3、8.1
+- **[多机流程编排与安全拦截恢复闭环]** `流程中心待命` → `画布编排中`（触发：克隆 4 套官方模板（含五步上线 tpl-01 与只读深度验机 tpl-04）、从主机概览一键移交五步上线、新建空白流程或唤醒 Agent 草稿预览进入 React Flow v13 编排画布） — 关联需求：8.2、8.3、8.1
 - **[多机流程编排与安全拦截恢复闭环]** `画布编排中` → `流程中心待命`（触发：经二阶段 Kahn DAG 校验（仅放行有界 ai.step 回边）保存流程、离线 ELK 布局或撤销草稿） — 关联需求：8.3、8.1
-- **[多机流程编排与安全拦截恢复闭环]** `画布编排中` → `多机执行中`（触发：经 WorkflowLaunchModal 填写单次或多组批量入参表单并启动 CloudWeGo Eino 图引擎） — 关联需求：8.2、8.3、8.4
+- **[多机流程编排与安全拦截恢复闭环]** `画布编排中` → `多机执行中`（触发：经 WorkflowLaunchModal（支持手动或主机概览预填 targetHostId 及 secret 字段）填写单次或多组批量入参表单并启动 CloudWeGo Eino 图引擎） — 关联需求：8.2、8.3、8.4
 - **[多机流程编排与安全拦截恢复闭环]** `流程中心待命` → `多机执行中`（触发：在流程中心就地运行、经纯 Go 5 字段本地时区 Cron 触发或经 Agent workflow_run 人工确认调度启动） — 关联需求：8.2、8.1、8.4
 - **[多机流程编排与安全拦截恢复闭环]** `多机执行中` → `风险阈值拦截终止` `[终态]`（触发：逻辑分支或安全门控命中红线阈值，立即阻断全部下游写入与产物交付步骤） — 关联需求：8.2、8.4
 - **[多机流程编排与安全拦截恢复闭环]** `多机执行中` → `待人工介入修复`（触发：命中 hitl.approve、local.exec 默认审批、高危远程动作确认、先单机试跑断点或异常出口路由至 AI 诊断修复，写入 Gob 脱敏 SQLite 检查点（跨进程重启保持 waiting_hitl）） — 关联需求：1.4、8.2、8.4
@@ -617,5 +618,6 @@ CloudWeGo Eino v0.9.23 纯 Go 图引擎与 Gob 脱敏 SQLite 检查点（跨重�
 - **[已拍板 · Q5]** AI 对话渲染与交互技术栈：streamdown 2.8（[raw, sanitize] + O(N) 嵌套围栏修复）+ 纯 JS 离线 @shikijs/* 4.6（14 门语言，零 WASM/Oniguruma/CDN）+ use-stick-to-bottom 1.1 + 全套 MIT prompt-kit（零 @radix-ui/*）+ 原子 SQLite FTS5 撤回重发（推荐） → **结论**：已于 Wave 10–14 全量落地：streamdown ^2.8.1 + 纯 JS 离线 @shikijs/* ^4.6.0（14 门语言，零 WASM/CDN）+ use-stick-to-bottom ^1.1.6 + 全套 MIT prompt-kit（10 项 AI 原语）+ 原子 SQLite FTS5 RewindSession 截断撤回
 - **[已拍板 · Q6]** 本地模型发现与外部服务连接器网络底座：五层端口无关 Magpie 发现（Win32 GetExtendedTcpTable / Unix /proc+lsof）+ 一次学习永久复用连接器（24h 磁盘缓存 + 兼容桌面 TUN Fake-IP 198.18.0.0/15 与系统代理的零信任 SSRF + 128 槽 LRU 加密临时凭据）（推荐） → **结论**：已于 Wave 10–12 全量落地：golang.org/x/sys 原生 Win32 套接字五层端口无关 Magpie 发现、TUN Fake-IP (198.18.0.0/15 + fc00::/18) 与 Windows 注册表代理感知 SSRF 引擎，以及一次学习永久复用连接器与 24h 磁盘文档缓存
 - **[已拍板 · Q7]** 核心引擎演进与双模传输策略：Wave 16 Plan A 经用户拍板将流程引擎与画布升级为 CloudWeGo Eino v0.9.23（纯 Go 零 CGO）+ @xyflow/react v13 + 离线按需分包 elkjs + zustand/zundo + 离线纯 JS qrcode，同时保留纯 Go 5 字段本地时区 Cron、零 zod 前后端对齐配置校验器及 @xterm/xterm 6.0 按需连接 + coder/websocket 无头桥接（推荐） → **结论**：已于 Wave 16 Plan A 经用户拍板升级：工作流引擎与画布演进为 CloudWeGo Eino v0.9.23（CGO_ENABLED=0 纯 Go 图编排与 SQLite 检查点）+ @xyflow/react ^13.0.3 + 懒加载离线 elkjs ^0.12.2 + zustand ^5.1.0/zundo ^2.3.0 + 离线纯 JS qrcode ^1.5.4（零 @radix-ui/*、零 CDN）；同时保留零依赖纯 Go 5 字段本地时区 Cron、零 zod 前后端对齐配置校验器及 @xterm/xterm ^6.0.0 按需连接 + coder/websocket 无头终端通道
-- **[已拍板 · Q8]** 质量保障与自动化视觉巡检工具链：Vitest 5.1 + jsdom 31 + Testing Library、ESLint 9 扁平配置 + Route A 边界静态门禁、go test -race + 进程内纯 Go 协议夹具、Playwright 无头 Chromium 12 屏隔离临时二进制巡检 + spec ui-check（推荐） → **结论**：已固化全自动验收闭环：Vitest 5.1（23 套件/151 单测）、ESLint 9（83 份受限业务文件 / 34 项原语 Route A 边界门禁）、go test -race（纯 Go 进程内夹具与 Wave 16 跨重启/锁池/沙箱证明）、Playwright 隔离临时二进制 12 屏巡检与 spec ui-check
-- **[已拍板 · Q9]** Wave 16 Plan A 多目标可视化工作流核心架构不变量：以 12 项高内聚多目标原子节点 + 3 套可编辑官方模板替代旧版 27 项硬编码步骤；SQLite Migration v8（workflow_checkpoints 与 workflow_artifacts）配 Gob 安全等长脱敏保障跨重启审批续跑（可微调参数）与 RerunFromNode 上游检查点复用；支持嵌套 logic.batch 串行/并行/先单机试跑与可重入 concurrencyKey 命名信号量池、无 Shell 沙箱 local.exec 默认强制人工确认门控及离线纯 JS SVG 二维码交付产物（推荐） → **结论**：已于 Wave 16 全量落地并经真实隔离主目录进程重启 E2E 验证：12 项多目标原子节点与 3 套官方模板（向下兼容规范化 v1 流程）、CloudWeGo Eino v0.9.23 + SQLite Migration v8 Gob 安全等长脱敏持久化检查点（零明文、跨进程重启保留 waiting_hitl 与微调恢复、RerunFromNode 零上游重跑复用）、嵌套 logic.batch 与可重入 concurrencyKey 命名信号量池、无 Shell 白名单 local.exec 强制人工确认门控，以及零 CDN 离线纯 JS SVG 二维码/指标表/文本文件交付面板与一键 AI 排障移交
+- **[已拍板 · Q8]** 质量保障与自动化视觉巡检工具链：Vitest 5.1 + jsdom 31 + Testing Library、ESLint 9 扁平配置 + Route A 边界静态门禁、go test -race + 进程内纯 Go 协议夹具、Playwright 无头 Chromium 12 屏隔离临时二进制巡检 + spec ui-check（推荐） → **结论**：已固化全自动验收闭环：Vitest 5.1（24 套件/156 单测）、ESLint 9（85 份受限业务文件 / 34 项原语 Route A 边界门禁）、go test -race（纯 Go 进程内夹具、Wave 16 跨重启/锁池/沙箱与 Wave 17 4 模 SSH/5 步流水线证明）、Playwright 隔离临时二进制 12 屏巡检与 spec ui-check
+- **[已拍板 · Q9]** Wave 16 Plan A 多目标可视化工作流核心架构不变量：以 12 项高内聚多目标原子节点 + 官方可编辑模板替代旧版 27 项硬编码步骤；SQLite 检查点与产物持久化配 Gob 安全等长脱敏保障跨重启审批续跑（可微调参数）与 RerunFromNode 上游检查点复用；支持嵌套 logic.batch 串行/并行/先单机试跑与可重入 concurrencyKey 命名信号量池、无 Shell 沙箱 local.exec 默认强制人工确认门控及离线纯 JS SVG 二维码交付产物（推荐） → **结论**：已于 Wave 16 落地并经 Wave 17 扩展至 4 套官方模板：12 项多目标原子节点（向下兼容规范化 v1 流程）、CloudWeGo Eino v0.9.23 + SQLite Gob 安全等长脱敏持久化检查点（零明文、跨进程重启保留 waiting_hitl 与微调恢复、RerunFromNode 零上游重跑复用）、嵌套 logic.batch 与可重入 concurrencyKey 命名信号量池、无 Shell 白名单 local.exec 强制人工确认门控，以及零 CDN 离线纯 JS SVG 二维码/指标表/文本文件交付面板与一键 AI 排障移交
+- **[已拍板 · Q10]** Wave 17 五步端到端主机巡检与上线流水线架构决策：零 YABS 快速 POSIX 系统与容器画像 + 4 模式 SSH 管理通道与本机网卡直连探活严格分离 + probe_json 按维度原子增量合并 + 隐私模式 xykt/IPQuality 单源降级容错 + CF-Server-Monitor Go 轻量探针（cfsm-agent）+ 纯单进程 sing-box 1.12+ 双协议部署（AnyTLS+REALITY 与 VLESS Vision，零 s-ui/3x-ui，移动端 mtu: 1400，零空直连 detour: direct）+ v1 本机网卡隔离轻量快测（推荐） → **结论**：已于 Wave 17 落地并经隔离主目录真机 E2E 验证：SQLite Migration v9 四模式 SSH（system/SOCKS5+TLS 1.2+ 代理/防环 3 跳跳板机/非 TUN 本机网卡直连）与独立本机网卡直连探活自证、零 YABS 增强 POSIX 画像（Podman/systemd·OpenRC/NAT/fd91:: DNS）、Store.MergeHostProbeDimensions 增量合并、隐私模式 xykt/IPQuality 单源降级容错、cfsm-agent 轻量探针（非求值 OpenRC、chmod 0600）、纯 sing-box 1.12+ 双协议栈（零 s-ui、零 detour: direct、移动 mtu: 1400、主用 vless-vision）、v1 本机网卡隔离快测与 4 套官方模板（tpl-01/tpl-04）一键移交

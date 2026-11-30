@@ -19,14 +19,26 @@ import {
   SelectValue,
   Textarea,
 } from '@/components/ui';
-import { HostsApi, type AddHostResult, type CredentialMeta } from '@/lib/bridge';
+import {
+  HostsApi,
+  type AddHostResult,
+  type CredentialMeta,
+  type HostRecord,
+  type PhysicalNICInfo,
+  type SshRouteMode,
+} from '@/lib/bridge';
 import { formatHostAddress } from '@/lib/host-format';
 import { translate } from '@/lib/i18n';
+import {
+  SshRoutePolicySection,
+  validateSshRouteFields,
+} from './SshRoutePolicySection';
 
 export interface AddHostModalProps {
   open: boolean;
   locale: string;
   credentials: CredentialMeta[];
+  hosts?: HostRecord[];
   onOpenChange: (open: boolean) => void;
   onHostAdded: (res: AddHostResult) => void;
   onSmartImportWithAgent?: () => void;
@@ -51,6 +63,7 @@ export function AddHostModal({
   open,
   locale,
   credentials,
+  hosts = [],
   onOpenChange,
   onHostAdded,
   onSmartImportWithAgent,
@@ -66,6 +79,13 @@ export function AddHostModal({
   const [secret, setSecret] = useState('');
   const [passphrase, setPassphrase] = useState('');
   const [existingRef, setExistingRef] = useState('');
+  const [sshRouteMode, setSshRouteMode] = useState<SshRouteMode>('system');
+  const [sshProxyUrl, setSshProxyUrl] = useState('');
+  const [sshJumpHostId, setSshJumpHostId] = useState('');
+  const [sshBindNic, setSshBindNic] = useState('');
+  const [consoleUrl, setConsoleUrl] = useState('');
+  const [consoleNote, setConsoleNote] = useState('');
+  const [physicalNics, setPhysicalNics] = useState<PhysicalNICInfo[]>([]);
   const [monthlyBwGb, setMonthlyBwGb] = useState('1000');
   const [expireDate, setExpireDate] = useState('');
   const [provider, setProvider] = useState('');
@@ -86,6 +106,12 @@ export function AddHostModal({
     setSecret('');
     setPassphrase('');
     setExistingRef('');
+    setSshRouteMode('system');
+    setSshProxyUrl('');
+    setSshJumpHostId('');
+    setSshBindNic('');
+    setConsoleUrl('');
+    setConsoleNote('');
     setMonthlyBwGb('1000');
     setExpireDate('');
     setProvider('');
@@ -96,11 +122,21 @@ export function AddHostModal({
     setErrorMsg('');
   };
 
-  // Wipe transient secrets whenever modal closes or unmounts
+  // Wipe transient secrets whenever modal closes; load physical NICs when opened
   useEffect(() => {
     if (!open) {
       resetForm();
+      return;
     }
+    let cancelled = false;
+    void HostsApi.listPhysicalNICs()
+      .then((list) => {
+        if (!cancelled) setPhysicalNics(list);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [open]);
 
   useEffect(() => {
@@ -166,6 +202,11 @@ export function AddHostModal({
       setErrorMsg(`${t('host.add.errMissingFields')} (${formatMissingFields(missingSubmit)})`);
       return;
     }
+    const routeErr = validateSshRouteFields(locale, sshRouteMode, sshProxyUrl, sshJumpHostId);
+    if (routeErr) {
+      setErrorMsg(routeErr);
+      return;
+    }
 
     const parsedTags = tagsInput
       .split(/[,，]/)
@@ -191,6 +232,12 @@ export function AddHostModal({
         monthlyBwGb: parsedBw,
         portRange: portRange.trim(),
         notes: notes.trim(),
+        sshRouteMode,
+        sshProxyUrl: sshRouteMode === 'proxy' ? sshProxyUrl.trim() : '',
+        sshJumpHostId: sshRouteMode === 'jump' ? sshJumpHostId.trim() : '',
+        sshBindNic: sshRouteMode === 'direct_nic' ? sshBindNic.trim() : '',
+        consoleUrl: consoleUrl.trim(),
+        consoleNote: consoleNote.trim(),
       });
       // Immediately wipe secret from React state before closing
       resetForm();
@@ -443,6 +490,25 @@ export function AddHostModal({
                 )}
               </div>
             )}
+
+            <SshRoutePolicySection
+              prefix="add-host"
+              locale={locale}
+              sshRouteMode={sshRouteMode}
+              sshProxyUrl={sshProxyUrl}
+              sshJumpHostId={sshJumpHostId}
+              sshBindNic={sshBindNic}
+              consoleUrl={consoleUrl}
+              consoleNote={consoleNote}
+              hosts={hosts}
+              physicalNics={physicalNics}
+              onChangeRouteMode={setSshRouteMode}
+              onChangeProxyUrl={setSshProxyUrl}
+              onChangeJumpHostId={setSshJumpHostId}
+              onChangeBindNic={setSshBindNic}
+              onChangeConsoleUrl={setConsoleUrl}
+              onChangeConsoleNote={setConsoleNote}
+            />
 
             <div className="rh-grid-2">
               <label className="flex flex-col gap-1 text-[11.5px]">

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -54,6 +55,12 @@ type HostRecord struct {
 	NetworkMode   string  `json:"networkMode"`
 	PortRange     string  `json:"portRange"`
 	InternalIP    string  `json:"internalIp"`
+	SSHRouteMode  string  `json:"sshRouteMode"`
+	SSHProxyURL   string  `json:"sshProxyUrl,omitempty"`
+	SSHJumpHostID string  `json:"sshJumpHostId,omitempty"`
+	SSHBindNIC    string  `json:"sshBindNic,omitempty"`
+	ConsoleURL    string  `json:"consoleUrl,omitempty"`
+	ConsoleNote   string  `json:"consoleNote,omitempty"`
 	Notes         string  `json:"notes"`
 	LegacyID      string  `json:"legacyId,omitempty"`
 	CreatedAt     string  `json:"createdAt"`
@@ -697,6 +704,16 @@ ALTER TABLE workflow_runs ADD COLUMN pending_approval_json TEXT NOT NULL DEFAULT
 ALTER TABLE workflow_runs ADD COLUMN checkpoint_id TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_workflow_runs_batch ON workflow_runs(batch_id, created_at ASC);`,
 	},
+	{
+		version: 9,
+		sql: `
+ALTER TABLE hosts ADD COLUMN ssh_route_mode TEXT NOT NULL DEFAULT 'system';
+ALTER TABLE hosts ADD COLUMN ssh_proxy_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE hosts ADD COLUMN ssh_jump_host_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE hosts ADD COLUMN ssh_bind_nic TEXT NOT NULL DEFAULT '';
+ALTER TABLE hosts ADD COLUMN console_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE hosts ADD COLUMN console_note TEXT NOT NULL DEFAULT '';`,
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -832,6 +849,9 @@ func (s *Store) UpsertHost(ctx context.Context, h HostRecord) error {
 	if h.NetworkMode == "" {
 		h.NetworkMode = "public_ip"
 	}
+	if strings.TrimSpace(h.SSHRouteMode) == "" {
+		h.SSHRouteMode = "system"
+	}
 	zeroWriteInt := 1
 	if h.MutatingOps > 0 || strings.TrimSpace(h.LastMutatedAt) != "" {
 		zeroWriteInt = 0
@@ -843,8 +863,9 @@ INSERT INTO hosts (
 	provider, region, expire_date, monthly_bw_gb, used_bw_gb, status, last_rtt_ms,
 	facts_json, probe_json, zero_write, mutating_ops, last_mutated_at,
 	network_mode, port_range, internal_ip,
+	ssh_route_mode, ssh_proxy_url, ssh_jump_host_id, ssh_bind_nic, console_url, console_note,
 	notes, legacy_id, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	name = excluded.name,
 	host = excluded.host,
@@ -869,6 +890,12 @@ ON CONFLICT(id) DO UPDATE SET
 	network_mode = excluded.network_mode,
 	port_range = excluded.port_range,
 	internal_ip = excluded.internal_ip,
+	ssh_route_mode = excluded.ssh_route_mode,
+	ssh_proxy_url = excluded.ssh_proxy_url,
+	ssh_jump_host_id = excluded.ssh_jump_host_id,
+	ssh_bind_nic = excluded.ssh_bind_nic,
+	console_url = excluded.console_url,
+	console_note = excluded.console_note,
 	notes = excluded.notes,
 	legacy_id = CASE WHEN excluded.legacy_id != '' THEN excluded.legacy_id ELSE hosts.legacy_id END,
 	updated_at = excluded.updated_at
@@ -876,6 +903,7 @@ ON CONFLICT(id) DO UPDATE SET
 		h.Provider, h.Region, h.ExpireDate, h.MonthlyBwGB, h.UsedBwGB, h.Status, h.LastRTTMs,
 		h.FactsJSON, h.ProbeJSON, zeroWriteInt, h.MutatingOps, h.LastMutatedAt,
 		h.NetworkMode, h.PortRange, h.InternalIP,
+		h.SSHRouteMode, h.SSHProxyURL, h.SSHJumpHostID, h.SSHBindNIC, h.ConsoleURL, h.ConsoleNote,
 		h.Notes, h.LegacyID, h.CreatedAt, h.UpdatedAt)
 	return err
 }
@@ -890,9 +918,13 @@ func scanHostRow(scanner interface {
 		&h.Provider, &h.Region, &h.ExpireDate, &h.MonthlyBwGB, &h.UsedBwGB, &h.Status, &h.LastRTTMs,
 		&h.FactsJSON, &h.ProbeJSON, &zeroWriteInt, &h.MutatingOps, &h.LastMutatedAt,
 		&h.NetworkMode, &h.PortRange, &h.InternalIP,
+		&h.SSHRouteMode, &h.SSHProxyURL, &h.SSHJumpHostID, &h.SSHBindNIC, &h.ConsoleURL, &h.ConsoleNote,
 		&h.Notes, &h.LegacyID, &h.CreatedAt, &h.UpdatedAt,
 	); err != nil {
 		return HostRecord{}, err
+	}
+	if strings.TrimSpace(h.SSHRouteMode) == "" {
+		h.SSHRouteMode = "system"
 	}
 	h.ZeroWrite = zeroWriteInt != 0 && h.MutatingOps == 0
 	return h, nil
@@ -902,6 +934,7 @@ const hostSelectColumns = `id, name, host, port, username, cred_ref, host_key_fp
        provider, region, expire_date, monthly_bw_gb, used_bw_gb, status, last_rtt_ms,
        facts_json, probe_json, zero_write, mutating_ops, last_mutated_at,
        network_mode, port_range, internal_ip,
+       ssh_route_mode, ssh_proxy_url, ssh_jump_host_id, ssh_bind_nic, console_url, console_note,
        notes, legacy_id, created_at, updated_at`
 
 func (s *Store) ListHosts(ctx context.Context) ([]HostRecord, error) {
@@ -987,6 +1020,7 @@ func (s *Store) UpdateHostKeyFP(ctx context.Context, id, fp string) error {
 	return nil
 }
 
+
 // ResetHostProbeState explicitly clears stale TOFU fingerprint (when resetHostKey is true)
 // and cached probe/facts/bandwidth state when a host's target endpoint or credentials change.
 func (s *Store) ResetHostProbeState(ctx context.Context, id string, resetHostKey bool) error {
@@ -1022,6 +1056,7 @@ WHERE id = ?`, now, strings.TrimSpace(id))
 	}
 	return nil
 }
+
 
 func (s *Store) UpdateHostProbe(ctx context.Context, id, status string, lastRTTMs int, factsJSON, probeJSON string, usedBwGB float64) error {
 	if s == nil {
@@ -1065,6 +1100,112 @@ WHERE id = ?`,
 	return nil
 }
 
+
+// MergeHostProbeDimensions incrementally merges dimension sub-objects (e.g. hostfacts, directProbe,
+// ipQuality, protocolDeploy, speedtest) into hosts.probe_json without overwriting or zeroing unrelated
+// dimensions already stored on the host.
+func (s *Store) MergeHostProbeDimensions(
+	ctx context.Context,
+	v *vault.Vault,
+	id string,
+	status string,
+	lastRTTMs int,
+	factsJSON string,
+	dims map[string]any,
+	usedBwGB float64,
+) (string, error) {
+	if s == nil {
+		return "", errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return "", errStoreClosed
+	}
+	cleanID := strings.TrimSpace(id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var existingProbe, existingStatus, existingFacts string
+	var existingRTT int
+	var existingUsedBw float64
+	err = tx.QueryRowContext(ctx, `
+SELECT probe_json, status, last_rtt_ms, facts_json, used_bw_gb
+FROM hosts WHERE id = ?`, cleanID).Scan(&existingProbe, &existingStatus, &existingRTT, &existingFacts, &existingUsedBw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("%w: %s", ErrHostNotFound, id)
+	}
+	if err != nil {
+		return "", err
+	}
+
+	merged := make(map[string]any)
+	if strings.TrimSpace(existingProbe) != "" && existingProbe != "{}" {
+		_ = json.Unmarshal([]byte(existingProbe), &merged)
+	}
+	for k, val := range dims {
+		if strings.TrimSpace(k) == "" || val == nil {
+			continue
+		}
+		if v != nil {
+			val = v.ScrubAny(val)
+		}
+		merged[k] = val
+	}
+	if _, hasHostID := merged["hostId"]; !hasHostID {
+		merged["hostId"] = cleanID
+	}
+	mergedBytes, err := json.Marshal(merged)
+	if err != nil {
+		return "", fmt.Errorf("marshal merged probe_json: %w", err)
+	}
+	mergedJSON := string(mergedBytes)
+	if v != nil {
+		mergedJSON = v.ScrubText(mergedJSON)
+	}
+
+	nextStatus := existingStatus
+	if strings.TrimSpace(status) != "" {
+		nextStatus = strings.TrimSpace(status)
+	}
+	nextRTT := existingRTT
+	if lastRTTMs >= 0 || nextStatus == "offline" {
+		nextRTT = lastRTTMs
+	}
+	nextFacts := existingFacts
+	if strings.TrimSpace(factsJSON) != "" && strings.TrimSpace(factsJSON) != "{}" {
+		if v != nil {
+			nextFacts = v.ScrubText(factsJSON)
+		} else {
+			nextFacts = factsJSON
+		}
+	}
+	nextUsedBw := existingUsedBw
+	if usedBwGB > 0 {
+		nextUsedBw = usedBwGB
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := tx.ExecContext(ctx, `
+UPDATE hosts SET
+	status = ?,
+	last_rtt_ms = ?,
+	facts_json = ?,
+	probe_json = ?,
+	used_bw_gb = ?,
+	updated_at = ?
+WHERE id = ?`, nextStatus, nextRTT, nextFacts, mergedJSON, nextUsedBw, now, cleanID); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return mergedJSON, nil
+}
+
 func (s *Store) MarkHostMutated(ctx context.Context, id string) error {
 	if s == nil {
 		return errStoreClosed
@@ -1090,6 +1231,7 @@ WHERE id = ?`, now, now, strings.TrimSpace(id))
 	}
 	return nil
 }
+
 
 func (s *Store) HasHostMutated(ctx context.Context, id string) (bool, error) {
 	if s == nil {

@@ -17,6 +17,7 @@ import {
   type BackupSnapshotInfo,
   type CredentialMeta,
   type GuardChoice,
+  type HostRecord,
   type LogEntry,
   type QuitGuardStatus,
   type SshStreamChunk,
@@ -38,7 +39,11 @@ import { AntiKillGuardModal } from '@/features/shell/AntiKillGuardModal';
 import { LiveLogBar } from '@/features/shell/LiveLogBar';
 import { NavRail, type ActiveRoute } from '@/features/shell/NavRail';
 import { Titlebar } from '@/features/shell/Titlebar';
-import { WorkflowWorkspace, type WorkflowAskAgentPayload } from '@/features/workflow/WorkflowWorkspace';
+import {
+  WorkflowWorkspace,
+  type WorkflowAskAgentPayload,
+  type WorkflowPrefilledLaunch,
+} from '@/features/workflow/WorkflowWorkspace';
 import type { AgentContextRef, AgentContextSeed } from '@/lib/agent-types';
 import type { WorkflowSeed } from '@/lib/workflow-types';
 
@@ -140,6 +145,14 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   }, []);
   const [unreadCronCount, setUnreadCronCount] = useState(0);
   const [workflowSeed, setWorkflowSeed] = useState<WorkflowSeed | null>(null);
+  const [workflowLaunchHandoff, setWorkflowLaunchHandoff] =
+    useState<WorkflowPrefilledLaunch | null>(null);
+  const workflowLaunchNonceRef = useRef(0);
+  const nextWorkflowLaunchNonce = useCallback(() => {
+    const next = Math.max(Date.now(), workflowLaunchNonceRef.current + 1);
+    workflowLaunchNonceRef.current = next;
+    return next;
+  }, []);
   const [draftPreviewEvent, setDraftPreviewEvent] = useState<{
     nonce: number;
     payload: Record<string, unknown>;
@@ -293,6 +306,23 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const handleClearWorkflowSeed = useCallback(() => {
     setWorkflowSeed(null);
   }, []);
+
+  const handleClearWorkflowLaunchHandoff = useCallback(() => {
+    setWorkflowLaunchHandoff(null);
+  }, []);
+
+  const handleLaunchFiveStepProvision = useCallback(
+    (host: HostRecord) => {
+      setWorkflowLaunchHandoff({
+        nonce: nextWorkflowLaunchNonce(),
+        templateId: 'tpl-01-deploy-speedtest',
+        targetHostId: host.id,
+        hostName: host.name,
+      });
+      setActiveRoute('workflows');
+    },
+    [nextWorkflowLaunchNonce],
+  );
 
   const handleClearDraftPreview = useCallback(() => {
     setDraftPreviewEvent(null);
@@ -1053,6 +1083,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                     });
                     setActiveRoute('workflows');
                   }}
+                  onLaunchFiveStepProvision={handleLaunchFiveStepProvision}
                   onOpenWorkflowRun={(workflowId, runId, hostId) => {
                     setWorkflowSeed({
                       nonce: Date.now(),
@@ -1080,8 +1111,10 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                 <WorkflowWorkspace
                   locale={effectiveLocale}
                   seed={workflowSeed}
+                  prefilledLaunch={workflowLaunchHandoff}
                   draftPreviewEvent={draftPreviewEvent}
                   onClearSeed={handleClearWorkflowSeed}
+                  onClearPrefilledLaunch={handleClearWorkflowLaunchHandoff}
                   onClearDraftPreview={handleClearDraftPreview}
                   onAskAgent={handleWorkflowAskAgent}
                   onCronSessionsChanged={handleCronSessionsChanged}

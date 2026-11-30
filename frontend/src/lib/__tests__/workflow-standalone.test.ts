@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   STANDALONE_BLOCKS_12,
-  STANDALONE_TEMPLATES_3,
+  STANDALONE_TEMPLATES_4,
   validateWorkflowClient,
 } from '@/lib/workflow-standalone';
 import {
@@ -12,7 +12,7 @@ import {
 } from '@/lib/workflow-types';
 
 function baseDef(overrides: Partial<WorkflowDefinition> = {}): WorkflowDefinition {
-  const tpl = structuredClone(STANDALONE_TEMPLATES_3[0].definition);
+  const tpl = structuredClone(STANDALONE_TEMPLATES_4[0].definition);
   return { ...tpl, ...overrides };
 }
 
@@ -34,19 +34,45 @@ function makeNode(
 }
 
 describe('Wave 16 validateWorkflowClient & Standalone Catalog', () => {
-  it('exposes 12 atomic blocks across 6 categories and 3 valid v2 official templates', () => {
+  it('exposes 12 atomic blocks across 6 categories and 4 valid v2 official templates (incl. Wave 17 5-step tpl-01 & read-only tpl-04)', () => {
     expect(STANDALONE_BLOCKS_12).toHaveLength(12);
     expect(STANDALONE_BLOCKS_12.map((b) => b.type)).toEqual([...ATOMIC_NODE_TYPES]);
     expect(new Set(STANDALONE_BLOCKS_12.map((b) => b.category))).toEqual(
       new Set(['trigger', 'remote', 'local', 'logic', 'ai', 'output']),
     );
-    expect(STANDALONE_TEMPLATES_3).toHaveLength(3);
+    expect(STANDALONE_TEMPLATES_4).toHaveLength(4);
+    expect(STANDALONE_TEMPLATES_4.map((t) => t.id)).toEqual([
+      'tpl-01-deploy-speedtest',
+      'tpl-02-batch-audit-rank',
+      'tpl-03-cron-patrol-heal',
+      'tpl-04-host-inspect',
+    ]);
 
-    for (const tpl of STANDALONE_TEMPLATES_3) {
+    for (const tpl of STANDALONE_TEMPLATES_4) {
       expect(tpl.definition.version).toBe(2);
       const report = validateWorkflowClient(tpl.definition);
       expect(report.valid, `template ${tpl.id} invalid: ${JSON.stringify(report.issues)}`).toBe(true);
     }
+
+    // Verify Wave 17 5-step tpl-01 nodes & concurrency locks
+    const tpl01 = STANDALONE_TEMPLATES_4[0].definition;
+    const tpl01NodeIds = new Set(tpl01.nodes.map((n) => n.id));
+    for (const id of ['trg_form', 'step1_facts', 'step2_ipq', 'app_deploy', 'step3_cfsm', 'step4_singbox', 'step5_speed', 'br_quality', 'ai_tune', 'art_deliver']) {
+      expect(tpl01NodeIds.has(id), `tpl-01 missing node ${id}`).toBe(true);
+    }
+    expect(tpl01.nodes.find((n) => n.id === 'step4_singbox')?.concurrencyKey).toBe('host:{{inputs.targetHostId}}');
+    expect(tpl01.nodes.find((n) => n.id === 'step5_speed')?.concurrencyKey).toBe('local-nic');
+
+    // Verify Wave 17 read-only tpl-04-host-inspect nodes & inputsSchema
+    const tpl04 = STANDALONE_TEMPLATES_4[3].definition;
+    expect(tpl04.nodes.map((n) => n.id)).toEqual([
+      'trg_form',
+      'step1_facts',
+      'step2_ipq',
+      'xfm_summary',
+      'art_report',
+    ]);
+    expect((tpl04.inputsSchema ?? []).map((f) => f.key)).toEqual(['targetHostId', 'ipVersion']);
   });
 
   it('rejects empty workflow and missing trigger', () => {

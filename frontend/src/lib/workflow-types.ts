@@ -61,6 +61,7 @@ export type WorkflowRiskBadge =
 export type WorkflowInputFieldType =
   | 'text'
   | 'textarea'
+  | 'secret'
   | 'host'
   | 'hosts'
   | 'select'

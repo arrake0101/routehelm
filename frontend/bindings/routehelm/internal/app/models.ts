@@ -40,6 +40,16 @@ export interface AddHostInput {
     "networkMode"?: string;
     "portRange"?: string;
     "internalIp"?: string;
+
+    /**
+     * system | proxy | jump | direct_nic
+     */
+    "sshRouteMode"?: string;
+    "sshProxyUrl"?: string;
+    "sshJumpHostId"?: string;
+    "sshBindNic"?: string;
+    "consoleUrl"?: string;
+    "consoleNote"?: string;
     "notes"?: string;
     "skipProbe"?: boolean;
 }
@@ -132,6 +142,12 @@ export interface UpdateHostInput {
     "networkMode"?: string;
     "portRange"?: string;
     "internalIp"?: string;
+    "sshRouteMode"?: string;
+    "sshProxyUrl"?: string;
+    "sshJumpHostId"?: string;
+    "sshBindNic"?: string;
+    "consoleUrl"?: string;
+    "consoleNote"?: string;
     "notes"?: string;
     "replaceOptional"?: boolean;
 }

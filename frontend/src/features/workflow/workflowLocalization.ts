@@ -97,6 +97,7 @@ export function sanitizeInternalIdentifiers(text: string, locale: string): strin
   out = out.replace(/（只读跳过\s*patch_blocked_lxc）/gi, '（LXC 安全跳过）');
   out = out.replace(/BBR\/patch_blocked_lxc/gi, zh ? 'BBR (LXC 安全跳过)' : 'BBR (LXC safe skip)');
   out = out.replace(/patch_blocked_lxc/gi, zh ? 'LXC 安全跳过' : 'LXC safe skip');
+  out = out.replace(/\bHostFacts\b/g, zh ? '系统画像' : 'system profile');
   return out;
 }
 
@@ -244,6 +245,126 @@ interface BilingualEntry {
  * into natural zh-CN / en-US copy while leaving user-edited custom text untouched.
  */
 const CANONICAL_WORKFLOW_TEXT: BilingualEntry[] = [
+  // Wave 17 Official Templates (5-step tpl-01 & read-only tpl-04) — covers both Go templates.go & standalone copy
+  {
+    zh: '01 · 新机五步上线与隔离快测',
+    en: '01 · Five-Step Host Provisioning & Isolated Quick Speedtest',
+  },
+  {
+    zh: '04 · 主机只读深度验机 (①→②)',
+    en: '04 · Read-Only Host Deep Inspection (Steps 1-2)',
+  },
+  {
+    zh: '按 ①基础画像 ➔ ②隐私验 IP ➔ ③轻量 Go 探针 ➔ ④纯 sing-box 双协议栈 ➔ ⑤本机网卡隔离快测 的极简五步流水线安全交付。',
+    en: 'Streamlined 5-step pipeline: system profile & NIC path check, privacy-mode IPQuality, cfsm-agent probe, pure sing-box dual stack (AnyTLS + VLESS Vision), and local-NIC isolated quick speedtest.',
+    aliases: [
+      '按 ①基础画像 ➔ ②隐私验 IP ➔ ③轻量 Go 探针 ➔ ④纯 sing-box 双协议栈 ➔ ⑤物理网卡隔离快测 的极简五步流水线安全交付。',
+      'Streamlined 5-step pipeline: HostFacts & NIC path check, privacy-mode IPQuality, cfsm-agent probe, pure sing-box dual stack (AnyTLS + VLESS Vision), and physical-NIC isolated quick speedtest.',
+      'Streamlined 5-step pipeline: system profile & NIC path check, privacy-mode IPQuality, cfsm-agent probe, pure sing-box dual stack (AnyTLS + VLESS Vision), and physical-NIC isolated quick speedtest.',
+    ],
+  },
+  {
+    zh: '完整串联 ①主机画像与路径体检 ➔ ②隐私模式 IP 质量 ➔ ③轻量探针 cfsm-agent ➔ ④纯 sing-box 双协议部署 ➔ ⑤本机网卡隔离快测与离线二维码交付',
+    en: 'End-to-end 5-step pipeline: system profile & path check -> privacy-mode IPQuality -> cfsm-agent probe -> pure sing-box dual stack -> local-NIC quick speedtest & offline QR delivery',
+    aliases: [
+      '完整串联 ①主机画像与路径体检 ➔ ②隐私模式 IP 质量 ➔ ③轻量探针 cfsm-agent ➔ ④纯 sing-box 双协议部署 ➔ ⑤物理网卡隔离快测与离线二维码交付',
+    ],
+  },
+  {
+    zh: '纯只读零写入：快速采集系统、Podman/容器、服务管理器、DNS 健检与隐私模式 IPQuality 多源风控解锁报告。',
+    en: 'Zero-write inspection: collect OS/Podman/service manager/DNS health facts and privacy-mode IPQuality multi-source risk & unlock report.',
+  },
+  {
+    zh: '纯只读零写入流水线：采集系统/容器/DNS 画像与公网出口，再以隐私模式运行多源 IP 质量与流媒体解锁评估并归档报告',
+    en: 'Zero-write read-only pipeline: collect OS/container/DNS profile & public egress, run privacy-mode multi-source IP quality & streaming unlock checks, and archive the report',
+  },
+  {
+    zh: '①基础画像 → ②隐私验 IP → ③轻量探针 → ④纯 sing-box 双协议 → ⑤本机网卡隔离快测交付',
+    en: 'Step 1 profile -> Step 2 privacy IPQuality -> Step 3 cfsm-agent -> Step 4 pure sing-box dual stack -> Step 5 isolated quick speedtest delivery',
+    aliases: [
+      '①基础画像 → ②隐私验 IP → ③轻量探针 → ④纯 sing-box 双协议 → ⑤物理网卡隔离快测交付',
+    ],
+  },
+  { zh: '五步上线', en: '5-Step Deploy' },
+  { zh: '只读验机', en: 'Read-Only' },
+  // Wave 17 Official Template Node Titles
+  { zh: '① 采集主机画像与网络体检', en: '1. System Profile & Network Check' },
+  { zh: '② 隐私模式检验 IP 质量', en: '2. Privacy-Mode IPQuality Check' },
+  { zh: '人工确认部署与端口参数', en: 'Confirm Deploy & Port Settings' },
+  { zh: '③ 部署轻量探针 (cfsm-agent)', en: '3. Deploy Probe (cfsm-agent)' },
+  { zh: '④ 部署纯 sing-box 双协议栈', en: '4. Deploy Pure sing-box Dual Stack' },
+  {
+    zh: '⑤ 本机网卡隔离轻量快测',
+    en: '5. Local-NIC Isolated Quick Speedtest',
+    aliases: ['⑤ 物理网卡隔离轻量快测'],
+  },
+  { zh: '快测结果与交付判定', en: 'Speedtest Quality Gate' },
+  { zh: '输出离线二维码与快测交付包', en: 'Emit Offline QR & Delivery Bundle' },
+  { zh: '选择只读验机主机', en: 'Select Host for Read-Only Audit' },
+  { zh: '① 采集系统画像、容器与 DNS 健检', en: '1. System, Container & DNS Health Check' },
+  { zh: '② 隐私模式多源 IP 质量与解锁检验', en: '2. Privacy-Mode IPQuality & Unlock Check' },
+  { zh: '汇总只读验机报告', en: 'Compile Read-Only Audit Report' },
+  { zh: '输出只读深度验机档案', en: 'Export Read-Only Audit Report' },
+  // Wave 17 Node Rule Summaries & Approval Copy
+  { zh: '目标主机 · 双协议端口 · 伪装域名 · 测速网卡', en: 'Target host · Dual-stack ports · Reality SNI · Local NIC' },
+  { zh: '采集系统、Podman/容器、服务管理器与公网出口', en: 'Collect OS, Podman/container, service manager & public egress' },
+  { zh: '隐私模式多源风控与流媒体解锁，降级不阻断', en: 'Privacy-mode multi-source risk & unlock check, graceful degrade' },
+  { zh: '跨重启可续跑 · 核对双协议端口与伪装域名', en: 'Resumable checkpoint · Verify dual-stack ports & Reality SNI' },
+  {
+    zh: '已完成只读验机（步骤 ①②），请核对双协议端口与伪装域名后批准执行探针与 sing-box 部署',
+    en: 'Read-only checks (Steps 1-2) complete. Review dual-stack ports and Reality SNI before deploying the probe and sing-box.',
+  },
+  { zh: '部署单向轻量 Go 探针 (nice 19)，未配地址自动跳过', en: 'Deploy lightweight unidirectional Go probe (nice 19); auto-skip if unconfigured' },
+  { zh: '按主机加锁部署 AnyTLS + VLESS Vision，零 s-ui', en: 'Per-host locked AnyTLS + VLESS Vision deploy, zero s-ui' },
+  {
+    zh: '独占本机网卡锁快测，防并发串扰',
+    en: 'Exclusive local-NIC lock quick speedtest without cross-talk',
+    aliases: ['独占物理网卡锁快测，防并发串扰'],
+  },
+  { zh: '达标直出交付包 · 未达标进入 AI 调优回环', en: 'Deliver bundle when passed; enter bounded AI tuning loop otherwise' },
+  { zh: '推荐 VLESS Vision 地址 · 离线二维码 · 验收报告', en: 'VLESS Vision URI · Offline SVG QR · Delivery report' },
+  { zh: '目标主机 · IPv4/IPv6 双栈范围', en: 'Target host · IPv4/IPv6 stack scope' },
+  { zh: '只读零写入采集系统、虚拟化与 DNS 健检', en: 'Read-only OS, container/VM & DNS health check' },
+  { zh: '隐私模式检查双栈风控分、黑名单与解锁矩阵', en: 'Privacy-mode risk scores, blacklist & streaming unlock check' },
+  { zh: '整理步骤 ①② 采集结果为归档报告', en: 'Compile Step 1-2 findings into archive report' },
+  { zh: '生成可下载只读验机报告文件', en: 'Export downloadable read-only audit report' },
+  // Wave 17 Inputs, Options, Edge Labels & Artifacts
+  { zh: '探针汇总接口地址', en: 'Probe Worker Endpoint URL' },
+  { zh: '探针接入密钥引用', en: 'Probe Vault Secret Ref' },
+  { zh: 'AnyTLS 监听端口', en: 'AnyTLS Listen Port' },
+  { zh: 'VLESS 监听端口', en: 'VLESS Listen Port' },
+  { zh: '伪装握手目标域名', en: 'Reality Handshake SNI' },
+  {
+    zh: '本机测速网卡',
+    en: 'Local Speedtest NIC',
+    aliases: ['本机物理测速网卡'],
+  },
+  { zh: 'IP 栈检验范围', en: 'IP Stack Scope' },
+  { zh: '双栈 (IPv4+IPv6)', en: 'Dual Stack (IPv4+IPv6)' },
+  { zh: '仅 IPv4', en: 'IPv4 Only' },
+  { zh: '仅 IPv6', en: 'IPv6 Only' },
+  { zh: '选择待上线主机', en: 'Select host to provision' },
+  { zh: '可选 CF-Server-Monitor Worker URL', en: 'Optional CF-Server-Monitor Worker URL' },
+  { zh: '可选 vault://probe/... 密钥句柄', en: 'Optional vault://probe/... secret ref' },
+  { zh: '留空自动选择 WLAN / 以太网', en: 'Leave empty to auto-select WLAN / Ethernet' },
+  { zh: '选择待只读验机主机', en: 'Select host for read-only audit' },
+  { zh: '降级继续', en: 'Degraded Continue' },
+  { zh: '跳过探针', en: 'Skip Probe' },
+  { zh: '达标交付', en: 'Pass & Deliver' },
+  { zh: '达标', en: 'Pass' },
+  { zh: '调优', en: 'Tune' },
+  { zh: '回环重试', en: 'Loop Retry' },
+  { zh: '降级汇总', en: 'Degraded Summary' },
+  { zh: '已确认', en: 'Approved' },
+  { zh: '推荐主力节点配置地址 (VLESS Vision)', en: 'Recommended Primary Node URI (VLESS Vision)' },
+  { zh: '默认推荐 VLESS Vision，规避晚高峰单流抖动', en: 'Recommended VLESS Vision primary to avoid peak-hour single-stream jitter' },
+  { zh: '客户端离线导入二维码', en: 'Offline Client Import QR Code' },
+  { zh: '本机离线生成 SVG，不上传任何外部服务', en: 'Generated locally offline as SVG with zero external requests' },
+  { zh: '五步上线与快测验收报告', en: 'Five-Step Delivery & Speedtest Report' },
+  { zh: '完整交付摘要（含双协议端口与网卡自证）', en: 'Full delivery summary with dual-stack ports & physical NIC proof' },
+  { zh: '主机只读深度验机报告 (①→②)', en: 'Host Read-Only Deep Inspection Report (Steps 1-2)' },
+  { zh: '纯只读零写入评估结果（含容器、DNS 与隐私模式 IP 质量）', en: 'Zero-write inspection findings (container, DNS & privacy-mode IPQuality)' },
+
   // Wave 16 Official Templates (3) — covers both Go templates.go & standalone copy
   {
     zh: '01 · 新主机部署、探针接入与本机隔离测速交付',
@@ -1085,21 +1206,60 @@ export function localizeClonedWorkflow(
 ): WorkflowDefinition {
   const blockByType = new Map(blocks.map((b) => [b.type, b]));
   const isTemplateDerived = Boolean(wf.templateId || wf.isOfficial);
+  const localizeInputField = <
+    T extends { label: string; placeholder?: string; options?: { label: string; value: string }[] },
+  >(
+    field: T,
+  ): T => ({
+    ...field,
+    label: translateBuiltInText(field.label, locale),
+    ...(field.placeholder ? { placeholder: translateBuiltInText(field.placeholder, locale) } : {}),
+    ...(Array.isArray(field.options)
+      ? {
+          options: field.options.map((opt) => ({
+            ...opt,
+            label: translateBuiltInText(opt.label, locale),
+          })),
+        }
+      : {}),
+  });
+
   return {
     ...wf,
     name: localizeWorkflowName(wf, locale, templates),
     description: localizeWorkflowDescription(wf, locale, templates) || wf.description,
+    ...(Array.isArray(wf.inputsSchema)
+      ? { inputsSchema: wf.inputsSchema.map(localizeInputField) }
+      : {}),
     nodes: wf.nodes.map((n) => {
       const meta = blockByType.get(n.type || n.blockType || '');
       const localizedTitle = localizeNodeTitle(n, locale, meta, isTemplateDerived);
+      const nextConfig = n.config ? { ...n.config } : {};
+      if (Array.isArray(nextConfig.inputsSchema)) {
+        nextConfig.inputsSchema = (
+          nextConfig.inputsSchema as { label: string; placeholder?: string; options?: { label: string; value: string }[] }[]
+        ).map(localizeInputField);
+      }
+      if (Array.isArray(nextConfig.tweakFields)) {
+        nextConfig.tweakFields = (
+          nextConfig.tweakFields as { label: string; placeholder?: string; options?: { label: string; value: string }[] }[]
+        ).map(localizeInputField);
+      }
+      if (typeof nextConfig.summary === 'string' && nextConfig.summary.trim()) {
+        nextConfig.summary = translateBuiltInText(nextConfig.summary, locale);
+      }
       return {
         ...n,
         label: localizedTitle,
         title: localizedTitle,
+        config: nextConfig,
         ruleSummary: n.ruleSummary
           ? localizeNodeSummary(n, locale, meta, isTemplateDerived)
           : n.ruleSummary,
       };
     }),
+    edges: wf.edges.map((e) =>
+      e.label ? { ...e, label: translateBuiltInText(e.label, locale) } : e,
+    ),
   };
 }
