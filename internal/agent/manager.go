@@ -2419,6 +2419,9 @@ func (m *Manager) buildLLMMessages(ctx context.Context, sessionID, replyLocale s
 	sys.WriteString("You may also call session_rename(title) whenever the user asks to rename the conversation, and once proactively when a generic/default title (e.g. \"hi\", \"你好\", \"新对话\") becomes clear from the user's real topic — do not spam renames on every turn. Reply locale: ")
 	sys.WriteString(replyLocale)
 	sys.WriteString(".\n")
+	sys.WriteString("Markdown formatting rules:\n")
+	sys.WriteString("- When the user asks for formatted Markdown output (or to test Markdown rendering), output the rendered Markdown directly rather than wrapping it inside a ```markdown code block.\n")
+	sys.WriteString("- When explicitly showing raw Markdown source containing fenced code blocks, ALWAYS wrap the outer block with 4 backticks (````markdown ... ````) so nested 3-backtick blocks never break CommonMark parsing.\n")
 	if m.cfg != nil {
 		curCfg := m.cfg.Get()
 		if curCfg.Agent.Capabilities.APIConnectors {

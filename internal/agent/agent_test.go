@@ -1657,3 +1657,42 @@ func TestPostHITLContinuationTimeoutCancelAndAnthropicCoalescing(t *testing.T) {
 		}
 	})
 }
+
+func TestSystemPromptIncludesMarkdownHygieneRules(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := context.Background()
+	if err := h.httpSrv.SetMagpieRunning(true); err != nil {
+		t.Fatalf("SetMagpieRunning: %v", err)
+	}
+	h.httpSrv.ClearRequests()
+	h.httpSrv.SetLLMRules([]agenthttp.LLMRule{
+		{
+			Target:             "magpie",
+			UserPromptContains: "markdown-hygiene-check",
+			OneShot:            true,
+			Action:             "stream_script",
+			Script:             []agenthttp.ScriptStep{{Kind: "text", Text: "# Hello Markdown"}},
+		},
+	})
+	ack, err := h.mgr.SendMessage(ctx, agent.SendMessageInput{Prompt: "markdown-hygiene-check please render markdown"})
+	if err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	if err := h.mgr.WaitRun(ctx, ack.RunID); err != nil {
+		t.Fatalf("WaitRun: %v", err)
+	}
+	reqs := h.httpSrv.Requests()
+	if len(reqs) == 0 {
+		t.Fatalf("expected outbound LLM request")
+	}
+	body := reqs[0].BodyRaw
+	for _, want := range []string{
+		"Markdown formatting rules:",
+		"output the rendered Markdown directly rather than wrapping it inside a ```markdown code block",
+		"wrap the outer block with 4 backticks (````markdown ... ````)",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("expected system prompt to contain %q, got body=%s", want, body)
+		}
+	}
+}

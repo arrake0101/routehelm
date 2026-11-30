@@ -113,7 +113,7 @@
     {
       "id": "S_AGENT_DRAWER",
       "title": "全局可折叠 Agent 抽屉、能力就地弹窗与会话历史",
-      "responsibility": "承载 376px ⌘J 全局 Agent 对话流：全套原味 MIT prompt-kit 原语（34 项封装，含浮动无内分割线 PromptInput、Reasoning 思考条、Tool 默认折叠实时单行工具行、CodeBlock 离线高亮、Base UI Tooltip）、五态生命周期、三键操作栏（复制/撤回重发清空后续历史/从此分叉）、零卡顿 IME 输入与已配置点击分页选模、内联确认与零信任凭据卡、11 项能力弹窗、内联改名及四类会话历史",
+      "responsibility": "承载 376px ⌘J 全局 Agent 对话流：全套原味 MIT prompt-kit 原语（34 项封装，浮动无内分割线 PromptInput、Reasoning 思考条、Tool 默认折叠单行工具行、防断裂嵌套围栏与安全折叠卡/任务清单/离线多语言高亮 Markdown）、五态生命周期、三键操作栏（复制/撤回重发清空后续/从此分叉）、已配置分页选模、内联确认与零信任凭据卡、11 项能力弹窗及四类会话历史",
       "layout": "40px 单行顶栏（含内联标题编辑）+ 智能贴底五态防水平溢出对话/单头历史流（含快捷推荐卡、折叠 Reasoning 条、默认折叠实时单行 Tool 行、三键操作栏、内联确认与凭据卡、右下角回底悬浮按钮）+ 浮动无内分割线 PromptInput 输入卡（内置圆形 + 上下文按钮、已配置点击分页选模浮层与 2 列 11 项能力开关弹窗）",
       "prototype": ".spec/prototypes/agent-drawer/",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
@@ -127,7 +127,7 @@
         "F_AGENT_VERCEL_SDK"
       ],
       "created_at": "2026-11-27T20:53:25.315Z",
-      "updated_at": "2026-11-30T12:35:39.777Z"
+      "updated_at": "2026-11-30T13:10:18.879Z"
     },
     {
       "id": "S_HOST_WORKSPACE",
@@ -585,8 +585,8 @@
     {
       "id": "F_AGENT_UX_REFINEMENT",
       "parent_id": "M_AGENT",
-      "title": "Agent 原味 prompt-kit 全套原语、五态零卡顿交互、撤回重发与按需选模",
-      "rule": "基于全套原味自由开源 `prompt-kit` Route A 原语（34 项统一 UI 封装，含浮动 `PromptInput`、`Reasoning`、`Tool`、`CodeBlock`/`CodeBlockGroup`/`CodeBlockCode`、`Message`/`MessageActions`/`MessageAction`、`Loader`、`ChatContainer`/`ScrollButton`、`PromptSuggestion`、`TextShimmer` 与 `StepsTimeline`）全面交付现代商业级桌面 AI 对话体验：清晰五态生命周期、始终默认折叠实时单行工具行、三键操作栏（复制/撤回重发/从此分叉）、零卡顿 IME/rAF 隔离及已配置点击分页选模浮层。\n\n### 业务场景与交互流程\n- 输入区采用克制高级的 `rounded-[22px]` 浮动胶囊式 `PromptInput`（柔和双主题聚焦阴影，无刺眼双蓝描边、无内部硬水平分割线、无空白占位顶栏）：仅在存在聚焦主机胶囊或已挂载 `@` 上下文时才渲染紧凑顶栏芯片；将 `+` 上下文入口收进底栏左侧圆形图标按钮并配 Base UI `Tooltip`（展开上下文浮层时自动抑制悬浮提示避免遮挡），右侧配圆形发送/中止按钮，全底栏在 376px 英文抽屉下保持单行齐平（`Perms 9/11`）。中英文高速连打与中文 IME 组合零父级重绘且不误弹 `@` 补全，发送失败自动恢复草稿。\n- 选模浮层（`ModelPickerPopover`）仅在打开时按需挂载，**仅展示已配置且已启用的模型渠道**（本地 Magpie 与已启用提供商，绝不倾倒未配置 models.dev 目录）；每组首屏仅渲染前 10 个模型（置顶当前选中模型），点击底部「加载更多（剩余 N 个）」每次显式追加 15 项（绝不随滚动自动加载）。\n- 助手回复完整呈现五态反馈（`waiting`→`thinking`→`tool-calling`→`streaming`→`completed`）：`ThinkingBar` 基于 `prompt-kit` `Reasoning` 原语、`ToolTraceCollapsible` 基于 `prompt-kit` `Tool`+`StepsTimeline` 原语，两者均始终默认折叠且惰性挂载内容区（执行期单行展示实时工具名如「正在调用 `probe_doh`」，点击展开垂直时间线）；`MarkdownMessage` 通过 `CodeBlock`/`CodeBlockGroup`/`CodeBlockCode` 渲染纯 JS 离线 Shiki 高亮代码块与横滑 GFM 表格。已完成回复下方 `MessageActionBar` 基于 `MessageActions`/`MessageAction`（含 Base UI `Tooltip`）精简呈现 **3 项高频动作**：**复制**（带勾选反馈）、**撤回重发**（替代盲目重试；用户消息气泡悬停亦提供快捷撤回按钮，点击将当轮提示词与 `@` 上下文完整回填并聚焦输入框，同时彻底清除当轮及后续历史）、**从此分叉**（保留无损派生分支）。\n\n### 核心设计机制\n- **全套原味 `prompt-kit` 封装与零卡顿架构**：全部 34 项 Route A UI 原语基于 Base UI（零 `@radix-ui/*`、零 WASM、零运行时 CDN、0 缺失 CSS 变量、遵守 `prefers-reduced-motion`），`TooltipTrigger` 采用非按钮容器渲染杜绝按钮嵌套告警；`AgentComposer` 内部隔离 `localDraft`、rAF 合批高度/流式增量/日志、`React.memo` 冻结已完成轮次，并通过 `sendEpoch` 竞态守卫防止慢速异步会话加载覆写撤回后的消息或草稿。\n- **离线高亮与安全净化**：模块化纯 JS Shiki 运维语言子集配 64 条目 LRU 缓存、无环分包、三层 XSS/URL 净化与含中文代码块非等宽安全护栏；滚轮上滑立即让出贴底控制权并显示右下角圆形回底按钮。\n\n### 确定性验收规则与异常边界\n1. 在 376px 浅/暗双主题抽屉下，`PromptInput` 无内部水平分割线且空上下文时无冗余顶栏，悬浮操作按钮展示 Base UI Tooltip 且展开 `+` 浮层时无重叠；打开选模浮层 `<50ms`、仅展示已配置渠道、首屏 10 项/+15 点击加载且零滚底自动加载；高速输入与 IME 组合零卡顿、发送失败自动恢复草稿。\n2. 真实多轮对话点击「撤回重发」原子清除当轮及全部后续消息并将原提问与 `@` 上下文回填聚焦至输入框，修改重发后跨整页刷新零陈旧后续轮次；点击「从此分叉」完整保留原会话并创建截断新分支；五态流转、默认折叠 `Reasoning`/`Tool` 原语、离线 Shiki 与 `.mono` 零中文混排全部通过。",
+      "title": "Agent 原味 prompt-kit 全套原语、五态零卡顿交互、高鲁棒 Markdown 与撤回重发",
+      "rule": "基于全套原味自由开源 `prompt-kit` Route A 原语（34 项统一 UI 封装）交付现代商业级桌面 AI 对话体验：清晰五态生命周期、始终默认折叠实时单行工具行、三键操作栏（复制/撤回重发/从此分叉）、零卡顿 IME/rAF 隔离、已配置点击分页选模浮层，以及支持嵌套围栏自动修复、安全折叠卡、GFM 任务清单与纯 JS 离线多语言高亮的高鲁棒 Markdown 渲染。\n\n### 业务场景与交互流程\n- 输入区采用克制高级的 `rounded-[22px]` 浮动胶囊式 `PromptInput`（柔和双主题聚焦阴影，无刺眼双蓝描边、无内部硬水平分割线、无空白占位顶栏）：仅在存在聚焦主机胶囊或已挂载 `@` 上下文时才渲染紧凑顶栏芯片；将 `+` 上下文入口收进底栏左侧圆形图标按钮并配 Base UI `Tooltip`（展开上下文浮层时自动抑制悬浮提示避免遮挡），右侧配圆形发送/中止按钮，全底栏在 376px 英文抽屉下保持单行齐平（`Perms 9/11`）。中英文高速连打与中文 IME 组合零父级重绘且不误弹 `@` 补全，发送失败自动恢复草稿。\n- 选模浮层（`ModelPickerPopover`）仅在打开时按需挂载，**仅展示已配置且已启用的模型渠道**（本地 Magpie 与已启用提供商，绝不倾倒未配置 models.dev 目录）；每组首屏仅渲染前 10 个模型（置顶当前选中模型），点击底部「加载更多（剩余 N 个）」每次显式追加 15 项（绝不随滚动自动加载）。\n- 助手回复完整呈现五态反馈（`waiting`→`thinking`→`tool-calling`→`streaming`→`completed`）：`ThinkingBar` 基于 `prompt-kit` `Reasoning` 原语、`ToolTraceCollapsible` 基于 `prompt-kit` `Tool`+`StepsTimeline` 原语，两者均始终默认折叠且惰性挂载内容区（执行期单行展示实时工具名，点击展开垂直时间线）。已完成回复下方 `MessageActionBar` 基于 `MessageActions`/`MessageAction` 精简呈现 **3 项高频动作**：**复制**（带勾选反馈）、**撤回重发**（用户消息气泡悬停亦支持，回填提示词与 `@` 上下文并原子清空当轮及后续历史）、**从此分叉**。\n- Markdown 消息体高保真渲染丰富内容：支持主题化 `<details>`/`<summary>` 可折叠手风琴卡片（内部 Markdown 与纯文本均正常排版）、无冗余圆点的 GFM 任务清单（`[x]`/`[ ]` 配主题复选框）、三级嵌套列表（圆点→空心圆→方块）、删除线（`<del>`）、带横向滚动提示的 376px 宽表格，以及通过 `CodeBlock`/`CodeBlockGroup`/`CodeBlockCode` 渲染的纯 JS 离线 Shiki 代码高亮（覆盖运维脚本、配置、`markdown`/`md`、`js`/`ts` 等）；即便模型误用三反引号包裹含内层代码块的 `markdown` 示例，前端亦在流式与静默态自动修复为完整单块不撕裂。\n\n### 核心设计机制\n- **高鲁棒安全 Markdown 与系统提示词协同**：前端内置 O(N) 单遍零回溯嵌套 Markdown 围栏规范化器（`normalizeNestedMarkdownFences`），追踪外层 `markdown`/`md` 与内层带语言围栏深度（区分非 Markdown 内层 heredoc，不破坏合法四反引号块），仅对存在嵌套的 `markdown`/`md` 外层自动提升反引号数量；同时后端 Agent 系统提示词内置 Markdown 排版规范，引导模型直接输出渲染态 Markdown 并在展示嵌套源码时优先使用四反引号外围栏。\n- **零 XSS 净化与等宽安全护栏**：采用 `[raw, sanitize]` 严格顺序管线（净化在原始 HTML 解析之后运行），依据严格白名单放行 `<details>`/`<summary>`/`open`/`<del>` 与只读禁用态任务复选框，彻底剥离 `<script>`/`<iframe>`/`<svg>`/`<math>`/`<style>`/`<object>`/`<form>`/非复选框 `<input>`/`on*` 事件属性与 `javascript:`/`data:`/`vbscript:`/`file:` 链接；显式透传 `<pre>` 避免 `CodeBlock` 出现双层 `<pre>` 嵌套，并对含中文的代码块、原生 `<kbd>` 与 `<pre>` 强制回退无衬线字体维持零 `.mono` CJK 违规；离线 Shiki 扩展 `markdown`/`javascript`/`typescript` 仍保持零 WASM、零 Oniguruma 与零运行时 CDN。\n- **全套原味 `prompt-kit` 封装与零卡顿架构**：全部 34 项 Route A UI 原语基于 Base UI（零 `@radix-ui/*`、0 缺失 CSS 变量、遵守 `prefers-reduced-motion`）；`AgentComposer` 内部隔离 `localDraft`、rAF 合批、`React.memo` 冻结已完成轮次并配 `sendEpoch` 撤回竞态守卫，滚轮上滑立即让出贴底控制权并显示回底按钮。\n\n### 确定性验收规则与异常边界\n1. 在 376px 浅/暗双主题抽屉下，完整 GFM 展示（H1–H3、删除线、无多余圆点任务清单、三级嵌套列表、横滑表格、`bash`/`json`/`markdown`/`js`/`ts` 无双层 `<pre>` 离线高亮代码块、可点击展开的 `<details>`/`<summary>` 折叠卡）与模型误发嵌套三反引号 `markdown` 示例均渲染完好零撕裂；注入 `<script>`/`<img onerror>`/`<iframe>`/`<svg onload>`/`<form>`/`<details ontoggle>`/`javascript:` 与中文 `<kbd>`/`<pre>` 时触发 XSS 为 `0`、危险标签/属性残留为 `0` 且 `.mono`/`code`/`pre`/`kbd` 中文计数严格为 `0`。\n2. `PromptInput` 无内部分割线且空上下文无冗余顶栏；选模浮层 `<50ms` 响应、仅展示已配置渠道且首屏 10 项/+15 点击加载；多轮对话「撤回重发」原子清除当轮及后续历史并回填聚焦提问与 `@` 上下文，「从此分叉」无损保留原会话；五态流转与默认折叠 `Reasoning`/`Tool` 原语全部通过。",
       "deps": [
         "F_AGENT_CAPABILITIES",
         "F_AGENT_DRAWER_HITL",
@@ -595,9 +595,9 @@
       ],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "0dcbe628f821b3c6",
+      "feat_hash": "45dc946f2985ce00",
       "created_at": "2026-11-29T08:55:39.658Z",
-      "updated_at": "2026-11-30T12:35:39.781Z"
+      "updated_at": "2026-11-30T13:10:18.882Z"
     },
     {
       "id": "F_AGENT_API_CONNECTORS",

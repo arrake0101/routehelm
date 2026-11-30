@@ -7,6 +7,7 @@ import {
 } from '@/features/agent/AgentMessageList';
 import {
   MarkdownMessage,
+  normalizeNestedMarkdownFences,
   resolveOpsShikiLang,
   sanitizeMarkdownUrl,
 } from '@/features/agent/MarkdownMessage';
@@ -785,5 +786,266 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
       expect(screen.getByTestId('agent-stream-error').textContent).toContain('Magpie offline');
       expect(textarea.value).toBe('请帮我排查日本节点高延迟原因');
     });
+  });
+
+  it('Wave 14: normalizes nested 3-backtick markdown fences into 1 intact Shiki markdown code block without splitting or leaking', () => {
+    // 1. Non-nested & already-valid 4-backtick blocks are returned byte-for-byte unchanged
+    const plainBlock = '```bash\necho "ok"\n```';
+    expect(normalizeNestedMarkdownFences(plainBlock)).toBe(plainBlock);
+
+    const alreadyFourTicks = '````markdown\n# Demo\n\n```bash\necho ok\n```\n````';
+    expect(normalizeNestedMarkdownFences(alreadyFourTicks)).toBe(alreadyFourTicks);
+
+    const bashContainingMdMarker = '```bash\necho "```markdown"\necho "```"\n```';
+    expect(normalizeNestedMarkdownFences(bashContainingMdMarker)).toBe(bashContainingMdMarker);
+
+    // Streaming unclosed nested markdown block promotes opening fence cleanly
+    const streamingNested = '```markdown\n# Title\n\n```bash\necho hi';
+    expect(normalizeNestedMarkdownFences(streamingNested)).toBe(
+      '````markdown\n# Title\n\n```bash\necho hi',
+    );
+
+    // 2. Exact user-reported nested ```markdown showcase containing ```bash, ```json, <details>, and ## 提示类文本
+    const nestedShowcase = [
+      '```markdown',
+      '# Markdown 渲染测试',
+      '',
+      '## 代码块',
+      '',
+      '```bash',
+      'sing-box check -c /etc/sing-box/config.json',
+      'systemctl reload sing-box',
+      '```',
+      '',
+      '```json',
+      '{',
+      '  "host": "jp-tokyo-01",',
+      '  "ok": true',
+      '}',
+      '```',
+      '',
+      '## 折叠块',
+      '',
+      '<details>',
+      '<summary>点击展开更多说明</summary>',
+      '',
+      '- 折叠内容 1',
+      '- 折叠内容 2',
+      '',
+      '</details>',
+      '',
+      '## 提示类文本',
+      '',
+      '> 注意：这是引用提示。',
+      '```',
+    ].join('\n');
+
+    const { container } = render(<MarkdownMessage text={nestedShowcase} locale="zh-CN" />);
+
+    const codeBlocks = screen.getAllByTestId('agent-md-code-block');
+    expect(codeBlocks).toHaveLength(1);
+    expect(codeBlocks[0]).toHaveAttribute('data-language', 'markdown');
+    expect(codeBlocks[0]).toHaveAttribute('data-highlighted', 'shiki');
+    expect(codeBlocks[0].textContent).toContain('```bash');
+    expect(codeBlocks[0].textContent).toContain('```json');
+    expect(codeBlocks[0].textContent).toContain('<details>');
+    expect(codeBlocks[0].textContent).toContain('## 提示类文本');
+
+    // Zero leaked <details> or headings outside the markdown code block
+    expect(container.querySelector('details')).toBeNull();
+    expect(container.querySelector('h2')).toBeNull();
+    expect(codeBlocks[0].closest('pre')).toBeNull();
+
+    // Strict ASCII-only monospace invariant
+    for (const el of Array.from(container.querySelectorAll('.mono, .rh-term, code, pre, kbd'))) {
+      expect(hasCjk(el.textContent ?? '')).toBe(false);
+    }
+  });
+
+  it('Wave 14: renders rich GFM showcase (H1-H3, del, task lists without bullets, nested lists, table, Shiki bash/json/js/ts with 0 outer pre, and sanitized details/summary)', () => {
+    const richShowcase = [
+      '# 节点体检总览',
+      '',
+      '## 核心结论',
+      '',
+      '### 文本样式',
+      '',
+      '包含 **加粗**、*斜体*、~~删除线~~、`sing-box` 以及 [官方文档](https://docs.routehelm.dev/guide)。',
+      '',
+      '> 提示：所有写操作均受人工确认保护。',
+      '',
+      '---',
+      '',
+      '- 一级无序项',
+      '  - 二级嵌套项',
+      '    - 三级嵌套项',
+      '',
+      '1. 第一步检查连通性',
+      '2. 第二步验证配置',
+      '',
+      '- [x] 已完成节点探测',
+      '- [ ] 待重启远端服务',
+      '',
+      '| 节点 | 状态 | 延迟 |',
+      '| --- | --- | --- |',
+      '| JP-Tokyo-01 | ✅ 正常 | 38ms |',
+      '| SG-BGP-02 | ⚠️ 波动 | 145ms |',
+      '',
+      '```bash',
+      'sing-box check -c /etc/sing-box/config.json',
+      '```',
+      '',
+      '```json',
+      '{"status": "ok", "rttMs": 38}',
+      '```',
+      '',
+      '```ts',
+      'export const maxRttMs: number = 120;',
+      '```',
+      '',
+      '```js',
+      'console.log("ready");',
+      '```',
+      '',
+      '<details>',
+      '<summary>点击展开更多说明</summary>',
+      '',
+      '- 折叠条目 **加粗细节**',
+      '- 配置命令 `systemctl status sing-box`',
+      '',
+      '</details>',
+    ].join('\n');
+
+    const { container } = render(<MarkdownMessage text={richShowcase} locale="zh-CN" />);
+
+    // Headings & inline formatting
+    expect(container.querySelector('h1')?.textContent).toBe('节点体检总览');
+    expect(container.querySelector('h2')?.textContent).toBe('核心结论');
+    expect(container.querySelector('h3')?.textContent).toBe('文本样式');
+    expect(container.querySelector('strong')?.textContent).toBe('加粗');
+    expect(container.querySelector('em')?.textContent).toBe('斜体');
+    const delEl = container.querySelector('del');
+    expect(delEl?.textContent).toBe('删除线');
+    expect(delEl?.className).toContain('line-through');
+    expect(container.querySelector('blockquote')?.textContent).toContain('人工确认保护');
+    expect(container.querySelector('hr')).not.toBeNull();
+    expect(container.querySelector('ol')).not.toBeNull();
+
+    // Nested unordered list + GFM task list with ZERO list-disc bullet conflict
+    const taskList = container.querySelector('ul.contains-task-list');
+    expect(taskList).not.toBeNull();
+    expect(taskList?.className).toContain('list-none');
+    expect(taskList?.className).not.toContain('list-disc');
+    const taskCheckboxes = screen.getAllByTestId('agent-md-task-checkbox');
+    expect(taskCheckboxes).toHaveLength(2);
+    expect(taskCheckboxes[0]).toHaveAttribute('data-checked', 'true');
+    expect(taskCheckboxes[1]).toHaveAttribute('data-checked', 'false');
+
+    // Table with emoji status cells
+    expect(screen.getByTestId('agent-md-table-container').textContent).toContain('✅ 正常');
+
+    // Offline Shiki blocks (bash, json, ts, js) with ZERO outer <pre> wrapper around code-block
+    const codeBlocks = screen.getAllByTestId('agent-md-code-block');
+    expect(codeBlocks).toHaveLength(4);
+    expect(codeBlocks.map((b) => b.getAttribute('data-language'))).toEqual([
+      'bash',
+      'json',
+      'ts',
+      'js',
+    ]);
+    for (const block of codeBlocks) {
+      expect(block).toHaveAttribute('data-highlighted', 'shiki');
+      expect(block.closest('pre')).toBeNull();
+    }
+    expect(resolveOpsShikiLang('markdown')).toBe('markdown');
+    expect(resolveOpsShikiLang('md')).toBe('md');
+    expect(resolveOpsShikiLang('js')).toBe('js');
+    expect(resolveOpsShikiLang('javascript')).toBe('javascript');
+    expect(resolveOpsShikiLang('ts')).toBe('ts');
+    expect(resolveOpsShikiLang('typescript')).toBe('typescript');
+
+    // Real sanitized <details> & <summary> with rendered Markdown inside
+    const detailsEl = screen.getByTestId('agent-md-details');
+    expect(detailsEl.tagName).toBe('DETAILS');
+    const summaryEl = screen.getByTestId('agent-md-summary');
+    expect(summaryEl.tagName).toBe('SUMMARY');
+    expect(summaryEl.textContent).toContain('点击展开更多说明');
+    expect(detailsEl.querySelector('ul')).not.toBeNull();
+    expect(detailsEl.querySelector('strong')?.textContent).toBe('加粗细节');
+    expect(detailsEl.querySelector('code')?.textContent).toBe('systemctl status sing-box');
+
+    // Strict ASCII-only monospace invariant across the entire showcase
+    for (const el of Array.from(container.querySelectorAll('.mono, .rh-term, code, pre, kbd'))) {
+      expect(hasCjk(el.textContent ?? '')).toBe(false);
+    }
+  });
+
+  it('Wave 14: enforces strict XSS defense with raw + sanitize (strips script/iframe/style/object/on* handlers/javascript hrefs while keeping safe details)', () => {
+    const xssPayload = [
+      '<script>window.__xssScript = true</script>',
+      '<img src="x" onerror="window.__xssImg = true" />',
+      '<iframe src="https://evil.example/embed"></iframe>',
+      '<style>body { display: none; }</style>',
+      '<object data="https://evil.example/obj"></object>',
+      '<svg onload="alert(1)"><circle r="10" /></svg>',
+      '<math><mi>x</mi></math>',
+      '<form action="https://evil.example"><input type="text" value="phish" /></form>',
+      '<details open ontoggle="alert(1)"><summary onclick="alert(1)">Safe summary</summary><p onmouseover="alert(1)">Safe body</p></details>',
+      '<a href="javascript:alert(1)">Bad HTML link</a>',
+      '[Bad MD link](javascript:alert(1))',
+      'Press <kbd>回车</kbd> or <kbd>Enter</kbd>',
+      '<pre><b>中文日志输出</b></pre>',
+    ].join('\n\n');
+
+    const { container } = render(<MarkdownMessage text={xssPayload} locale="zh-CN" />);
+
+    expect(container.querySelector('script')).toBeNull();
+    expect(container.querySelector('iframe')).toBeNull();
+    expect(container.querySelector('style')).toBeNull();
+    expect(container.querySelector('object')).toBeNull();
+    expect(container.querySelector('svg:not(.lucide)')).toBeNull();
+    expect(container.querySelector('circle')).toBeNull();
+    expect(container.querySelector('math')).toBeNull();
+    expect(container.querySelector('form')).toBeNull();
+    expect(container.querySelector('input')).toBeNull();
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('a')).toBeNull();
+
+    // Verify ZERO inline event handler attributes (on*) survive on ANY rendered DOM node
+    for (const el of Array.from(container.querySelectorAll('*'))) {
+      for (const attr of Array.from(el.attributes)) {
+        expect(attr.name.toLowerCase().startsWith('on')).toBe(false);
+      }
+    }
+
+    // Strict ASCII-only monospace invariant covers raw HTML <kbd> and <pre> too
+    expect(container.textContent).toContain('回车');
+    expect(container.textContent).toContain('中文日志输出');
+    expect(container.querySelector('kbd')?.textContent).toBe('Enter');
+    for (const el of Array.from(container.querySelectorAll('.mono, .rh-term, code, pre, kbd'))) {
+      expect(hasCjk(el.textContent ?? '')).toBe(false);
+    }
+
+    // Already-valid 4-backtick markdown block containing bash heredoc with ```json must NOT corrupt or swallow trailing text
+    const validFourWithHeredoc = [
+      '````markdown',
+      '# Guide',
+      '```bash',
+      "cat << 'EOF' > example.md",
+      '```json',
+      '{"a": 1}',
+      'EOF',
+      '```',
+      '````',
+      '',
+      'Trailing explanation outside block.',
+    ].join('\r\n');
+    expect(normalizeNestedMarkdownFences(validFourWithHeredoc)).toBe(validFourWithHeredoc);
+
+    // Safe <details>/<summary> text still renders cleanly
+    const detailsEl = screen.getByTestId('agent-md-details');
+    expect(detailsEl).toBeInTheDocument();
+    expect(screen.getByTestId('agent-md-summary').textContent).toContain('Safe summary');
+    expect(detailsEl.textContent).toContain('Safe body');
   });
 });
