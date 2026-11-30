@@ -298,4 +298,43 @@ describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
     fireEvent.click(screen.getByTestId('hitl-approve-btn'));
     await screen.findByTestId('updater-custom-proxy-input');
   });
+
+  it('validates legacy settings.json with export.refundTicketLocale cleanly and surfaces actionable errors when invalid', async () => {
+    const legacySettings: Settings = {
+      ...defaultSettings(),
+      export: { refundTicketLocale: 'zh-CN' },
+    };
+    const getSpy = vi.spyOn(SettingsApi, 'get').mockResolvedValueOnce(legacySettings);
+
+    const { unmount } = render(<App initialRoute="settings" />);
+    await waitFor(() => {
+      expect(getSpy).toHaveBeenCalledTimes(1);
+    });
+    const validBadge = await screen.findByTestId('settings-schema-badge');
+    expect(validBadge.textContent).toMatch(/配置校验正常|Config Valid/);
+    expect(screen.queryByTestId('settings-schema-alert')).not.toBeInTheDocument();
+    unmount();
+
+    // When an invalid setting is present, Form view displays the exact failing field and jumps to JSON view on click
+    const brokenSettings = {
+      ...defaultSettings(),
+      unknownBrokenField: true,
+    } as unknown as Settings;
+    getSpy.mockResolvedValueOnce(brokenSettings);
+
+    render(<App initialRoute="settings" />);
+    await waitFor(() => {
+      expect(screen.getByTestId('settings-schema-badge').textContent).toMatch(
+        /配置格式有误|Invalid Config/,
+      );
+    });
+    expect(screen.getByTestId('settings-schema-error-hint').textContent).toContain(
+      'Unknown top-level field: unknownBrokenField',
+    );
+    const alert = screen.getByTestId('settings-schema-alert');
+    expect(alert.textContent).toContain('Unknown top-level field: unknownBrokenField');
+
+    fireEvent.click(screen.getByTestId('settings-schema-jump-json'));
+    await screen.findByTestId('settings-json-editor');
+  });
 });

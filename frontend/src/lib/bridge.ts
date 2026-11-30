@@ -1182,6 +1182,10 @@ function setByPath(target: Record<string, unknown>, path: string, value: unknown
     }
     cur = cur[p] as Record<string, unknown>;
   }
+  if (value === undefined) {
+    delete cur[parts[parts.length - 1]];
+    return;
+  }
   cur[parts[parts.length - 1]] = value;
 }
 

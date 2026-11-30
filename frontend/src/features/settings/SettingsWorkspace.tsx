@@ -440,9 +440,30 @@ export function SettingsWorkspace({
               })}
             </Badge>
           ) : null}
-          <Badge variant={jsonCheck.valid ? 'success' : 'danger'}>
-            {jsonCheck.valid ? t('core.settings.schema.valid') : t('core.settings.schema.invalid')}
-          </Badge>
+          {jsonCheck.valid ? (
+            <Badge variant="success" data-testid="settings-schema-badge">
+              {t('core.settings.schema.valid')}
+            </Badge>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setViewMode('json')}
+              title={jsonCheck.errors.join(' | ')}
+              aria-label={`${t('core.settings.schema.invalid')}: ${jsonCheck.errors.join('; ')}`}
+              data-testid="settings-schema-badge"
+              className="flex cursor-pointer flex-col items-start gap-1 rounded-[var(--rh-radius-md)] border-0 bg-transparent p-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rh-primary)]"
+            >
+              <Badge variant="danger">{t('core.settings.schema.invalid')}</Badge>
+              {jsonCheck.errors[0] && (
+                <span
+                  className="line-clamp-2 w-full break-words text-[11px] leading-[1.35] text-[var(--rh-danger)]"
+                  data-testid="settings-schema-error-hint"
+                >
+                  {jsonCheck.errors[0]}
+                </span>
+              )}
+            </button>
+          )}
           <span className="mono text-[11px] text-[var(--rh-text-muted)]">
             RouteHelm v{(updaterStatus?.currentVersion || '1.0.0').replace(/^v/i, '')}
           </span>
@@ -491,6 +512,25 @@ export function SettingsWorkspace({
                   onClick={() => setWorkspaceError('')}
                 >
                   <XIcon className="h-3.5 w-3.5" />
+                </Button>
+              </Alert>
+            </div>
+          )}
+
+          {viewMode === 'form' && !jsonCheck.valid && jsonCheck.errors.length > 0 && (
+            <div className="px-4 pt-3">
+              <Alert variant="danger" data-testid="settings-schema-alert">
+                <div className="min-w-0 flex-1">
+                  <AlertTitle>{t('core.settings.schema.invalid')}</AlertTitle>
+                  <AlertDescription>{jsonCheck.errors.join(' | ')}</AlertDescription>
+                </div>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  data-testid="settings-schema-jump-json"
+                  onClick={() => setViewMode('json')}
+                >
+                  {t('core.settings.view.json')}
                 </Button>
               </Alert>
             </div>

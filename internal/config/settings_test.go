@@ -311,6 +311,36 @@ func TestLegacyExportRefundTicketLocaleCompat(t *testing.T) {
 	if _, err := ParseAndValidateJSON([]byte(emptyExportJSON)); err != nil {
 		t.Fatalf("ParseAndValidateJSON with empty export failed: %v", err)
 	}
+
+	// 4. Removing legacy export via SaveRawJSON is RiskLow (no HITL block) and omits export on disk.
+	cleanOut, err := legacyMgr.SaveRawJSON(rawDefault, "user", "")
+	if err != nil {
+		t.Fatalf("SaveRawJSON removing legacy export failed: %v", err)
+	}
+	if !cleanOut.Applied || cleanOut.HITLCard != nil {
+		t.Fatalf("expected removing legacy export to apply directly as RiskLow, got %+v", cleanOut)
+	}
+	if legacyMgr.Get().Export != nil {
+		t.Fatalf("expected legacy export cleared after SaveRawJSON, got %+v", legacyMgr.Get().Export)
+	}
+
+	// 5. Unknown nested field inside export is still rejected by DisallowUnknownFields.
+	badExportJSON := strings.Replace(rawDefault, `"ui": {`, `"export": {"unexpected": true}, "ui": {`, 1)
+	if _, err := ParseAndValidateJSON([]byte(badExportJSON)); err == nil {
+		t.Fatalf("expected unknown field inside export to be rejected")
+	}
+
+	// 6. Null optional containers (connectors/overrides/export) and empty terminal.palette colors validate cleanly.
+	nullableJSON := strings.Replace(
+		rawDefault,
+		`"ui": {`,
+		`"connectors": null, "export": null, "ui": {`,
+		1,
+	)
+	nullableJSON = strings.Replace(nullableJSON, `"cursor": "#38bdf8"`, `"cursor": ""`, 1)
+	if _, err := ParseAndValidateJSON([]byte(nullableJSON)); err != nil {
+		t.Fatalf("expected nullable connectors/export and empty palette cursor to validate cleanly, got: %v", err)
+	}
 }
 
 func TestLegacySettingsDefaultVPSManageAndVaultInputTrue(t *testing.T) {

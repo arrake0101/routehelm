@@ -32,6 +32,12 @@ export interface UISettings {
   logBarExpanded: boolean;
 }
 
+// Preserved as an optional legacy compatibility interface matching Go config.ExportSettings
+// so existing ~/.routehelm/settings.json files containing export.refundTicketLocale stay valid.
+export interface ExportSettings {
+  refundTicketLocale?: string;
+}
+
 export interface AgentCapabilities {
   uiNav: boolean;
   settingsPatch: boolean;
@@ -108,6 +114,7 @@ export interface Settings {
   appearance: AppearanceSettings;
   terminal: TerminalSettings;
   ui: UISettings;
+  export?: ExportSettings | null;
   agent: AgentSettings;
   workflow: WorkflowSettings;
   updater: UpdaterSettings;
@@ -275,6 +282,8 @@ export function classifyPath(path: string): RiskTier {
     p.startsWith('terminal.') ||
     p === 'ui' ||
     p.startsWith('ui.') ||
+    p === 'export' ||
+    p.startsWith('export.') ||
     p === 'agent.replyLanguage'
   ) {
     return 'low';
@@ -282,7 +291,18 @@ export function classifyPath(path: string): RiskTier {
   return 'high';
 }
 
-const VAULT_REF_RE = /^vault:\/\/(ssh|providers|scripts|generic|api|proxy|secret|connector|ephemeral)\/[a-zA-Z0-9._-]+$/;
+const PROVIDER_VAULT_REF_RE =
+  /^vault:\/\/(providers|api|secret|generic)\/[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/;
+const CONNECTOR_VAULT_REF_RE = /^vault:\/\/connector\/[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/;
+const CONNECTOR_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const PROVIDER_KINDS = new Set([
+  'magpie',
+  'opencode-go',
+  'ollama-cloud',
+  'openai-compat',
+  'anthropic-compat',
+]);
+const CONNECTOR_AUTH_TYPES = new Set(['', 'bearer', 'header', 'query', 'basic', 'custom', 'none']);
 const CSS_COLOR_RE =
   /^(?:#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\))$/;
 
@@ -291,6 +311,7 @@ const TOP_LEVEL_KEYS = new Set([
   'appearance',
   'terminal',
   'ui',
+  'export',
   'agent',
   'workflow',
   'updater',
@@ -298,6 +319,25 @@ const TOP_LEVEL_KEYS = new Set([
 ]);
 
 const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+function validateHttpUrlField(fieldPath: string, raw: string, errors: string[]): void {
+  try {
+    const u = new URL(raw.trim());
+    if (!['http:', 'https:'].includes(u.protocol) || !u.host) {
+      errors.push(`${fieldPath} must be a valid http:// or https:// URL with host`);
+      return;
+    }
+    if (u.username || u.password) {
+      errors.push(`${fieldPath} cannot contain embedded credentials; store credentials in Vault`);
+    }
+  } catch {
+    errors.push(`${fieldPath} must be a valid http:// or https:// URL`);
+  }
+}
 
 export function validatePatchPath(path: string): string[] {
   const parts = path.trim().split('.');
@@ -332,7 +372,7 @@ export function validateSettingsClient(raw: unknown): {
   settings?: Settings;
 } {
   const errors: string[] = [];
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+  if (!isPlainObject(raw)) {
     return { valid: false, errors: ['Root settings must be a JSON object'] };
   }
   const badKey = hasForbiddenOwnKeys(raw);
@@ -347,117 +387,258 @@ export function validateSettingsClient(raw: unknown): {
   }
 
   const s = obj as unknown as Settings;
-  if (!s.appearance || !['light', 'dark', 'auto'].includes(s.appearance.mode)) {
-    errors.push('appearance.mode must be light, dark, or auto');
-  }
-  if (!s.appearance?.theme) {
-    errors.push('appearance.theme is required');
-  }
-  if (!s.appearance || !['compact', 'balanced', 'comfortable'].includes(s.appearance.density)) {
-    errors.push('appearance.density must be compact, balanced, or comfortable');
-  }
-  if (!s.appearance || ![6, 8, 12].includes(s.appearance.radius)) {
-    errors.push('appearance.radius must be 6, 8, or 12');
-  }
-  if (s.appearance?.overrides) {
-    for (const [k, v] of Object.entries(s.appearance.overrides)) {
-      if (!k.startsWith('--rh-') || !CSS_COLOR_RE.test(String(v))) {
-        errors.push(`appearance.overrides.${k} must be a --rh-* token with hex/rgba value`);
-      }
-    }
+  if (
+    s.$schema !== undefined &&
+    (typeof s.$schema !== 'string' || (s.$schema !== '' && s.$schema !== SETTINGS_SCHEMA_ID))
+  ) {
+    errors.push(`$schema must be ${SETTINGS_SCHEMA_ID}`);
   }
 
-  if (!s.terminal || s.terminal.fontSize < 10 || s.terminal.fontSize > 24) {
-    errors.push('terminal.fontSize must be between 10 and 24');
-  }
-  if (!s.terminal || s.terminal.heartbeatSec < 5 || s.terminal.heartbeatSec > 300) {
-    errors.push('terminal.heartbeatSec must be between 5 and 300');
-  }
-  if (!s.terminal || s.terminal.scrollback < 500 || s.terminal.scrollback > 50000) {
-    errors.push('terminal.scrollback must be between 500 and 50000');
-  }
-  if (!s.terminal?.palette) {
-    errors.push('terminal.palette is required');
+  if (!isPlainObject(s.appearance)) {
+    errors.push('appearance must be an object');
   } else {
-    for (const pk of ['background', 'foreground', 'cursor', 'selectionBackground'] as const) {
-      const val = s.terminal.palette[pk];
-      if (!val || !CSS_COLOR_RE.test(String(val).trim())) {
-        errors.push(`terminal.palette.${pk} must be a valid hex or rgb/rgba color`);
+    if (!['light', 'dark', 'auto'].includes(s.appearance.mode)) {
+      errors.push('appearance.mode must be light, dark, or auto');
+    }
+    if (typeof s.appearance.theme !== 'string' || s.appearance.theme.trim() === '') {
+      errors.push('appearance.theme is required');
+    }
+    if (!['compact', 'balanced', 'comfortable'].includes(s.appearance.density)) {
+      errors.push('appearance.density must be compact, balanced, or comfortable');
+    }
+    if (![6, 8, 12].includes(s.appearance.radius)) {
+      errors.push('appearance.radius must be 6, 8, or 12');
+    }
+    if (s.appearance.overrides !== undefined && s.appearance.overrides !== null) {
+      if (!isPlainObject(s.appearance.overrides)) {
+        errors.push('appearance.overrides must be an object');
+      } else {
+        for (const [k, v] of Object.entries(s.appearance.overrides)) {
+          if (typeof v !== 'string' || !k.startsWith('--rh-') || !CSS_COLOR_RE.test(v.trim())) {
+            errors.push(`appearance.overrides.${k} must be a --rh-* token with hex/rgba value`);
+          }
+        }
       }
     }
   }
 
-  if (!s.ui?.locale) {
+  if (!isPlainObject(s.terminal)) {
+    errors.push('terminal must be an object');
+  } else {
+    if (
+      typeof s.terminal.fontSize !== 'number' ||
+      !Number.isInteger(s.terminal.fontSize) ||
+      s.terminal.fontSize < 10 ||
+      s.terminal.fontSize > 24
+    ) {
+      errors.push('terminal.fontSize must be an integer between 10 and 24');
+    }
+    if (
+      typeof s.terminal.heartbeatSec !== 'number' ||
+      !Number.isInteger(s.terminal.heartbeatSec) ||
+      s.terminal.heartbeatSec < 5 ||
+      s.terminal.heartbeatSec > 300
+    ) {
+      errors.push('terminal.heartbeatSec must be an integer between 5 and 300');
+    }
+    if (
+      typeof s.terminal.scrollback !== 'number' ||
+      !Number.isInteger(s.terminal.scrollback) ||
+      s.terminal.scrollback < 500 ||
+      s.terminal.scrollback > 50000
+    ) {
+      errors.push('terminal.scrollback must be an integer between 500 and 50000');
+    }
+    if (s.terminal.palette !== undefined && s.terminal.palette !== null) {
+      if (!isPlainObject(s.terminal.palette)) {
+        errors.push('terminal.palette must be an object');
+      } else {
+        for (const pk of ['background', 'foreground', 'cursor', 'selectionBackground'] as const) {
+          const val = s.terminal.palette[pk];
+          if (val !== undefined && val !== '') {
+            if (typeof val !== 'string' || !CSS_COLOR_RE.test(val.trim())) {
+              errors.push(`terminal.palette.${pk} must be a valid hex or rgb/rgba color`);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (!isPlainObject(s.ui) || typeof s.ui.locale !== 'string' || s.ui.locale.trim() === '') {
     errors.push('ui.locale is required');
   }
 
-  if (!s.agent || !['controlled', 'hot-preview'].includes(s.agent.autonomy)) {
-    errors.push('agent.autonomy must be controlled or hot-preview');
-  }
-  if (s.agent?.providers) {
-    for (const [id, p] of Object.entries(s.agent.providers)) {
-      if (p.secretRef && (!VAULT_REF_RE.test(p.secretRef) || p.secretRef.includes('..'))) {
-        errors.push(
-          `agent.providers.${id}.secretRef must be a vault:// handle (plaintext keys forbidden)`,
-        );
+  if (s.export !== undefined && s.export !== null) {
+    if (!isPlainObject(s.export)) {
+      errors.push('export must be an object');
+    } else {
+      for (const ek of Object.keys(s.export)) {
+        if (ek !== 'refundTicketLocale') {
+          errors.push(`Unknown field in export: ${ek}`);
+        }
       }
-      if (p.endpoint && !/^https?:\/\/.+/.test(p.endpoint)) {
-        errors.push(`agent.providers.${id}.endpoint must be http:// or https://`);
+      if (
+        s.export.refundTicketLocale !== undefined &&
+        typeof s.export.refundTicketLocale !== 'string'
+      ) {
+        errors.push('export.refundTicketLocale must be a string');
       }
     }
   }
 
-  if (!s.updater || !['stable', 'beta'].includes(s.updater.channel)) {
-    errors.push('updater.channel must be stable or beta');
-  }
-  if (!s.updater || !['daily', 'weekly', 'startup', 'manual'].includes(s.updater.checkInterval)) {
-    errors.push('updater.checkInterval must be daily, weekly, startup, or manual');
-  }
-  if (!s.updater || !['notify-only', 'auto-download'].includes(s.updater.downloadPolicy)) {
-    errors.push('updater.downloadPolicy must be notify-only or auto-download');
-  }
-  if (!s.updater || !['system', 'direct', 'custom'].includes(s.updater.proxyMode)) {
-    errors.push('updater.proxyMode must be system, direct, or custom');
-  }
-  if (s.updater?.customProxyUrl && s.updater.customProxyUrl.trim() !== '') {
-    try {
-      const u = new URL(s.updater.customProxyUrl.trim());
-      if (!['http:', 'https:', 'socks5:', 'socks5h:'].includes(u.protocol) || !u.host) {
-        errors.push('updater.customProxyUrl must be a valid http/https/socks5/socks5h URL with host');
-      }
-    } catch {
-      errors.push('updater.customProxyUrl must be a valid URL');
+  if (!isPlainObject(s.agent)) {
+    errors.push('agent must be an object');
+  } else {
+    if (!['controlled', 'hot-preview'].includes(s.agent.autonomy)) {
+      errors.push('agent.autonomy must be controlled or hot-preview');
     }
-  }
-  if (s.updater?.mirrorUrl && s.updater.mirrorUrl.trim() !== '') {
-    try {
-      const u = new URL(s.updater.mirrorUrl.trim());
-      if (!['http:', 'https:'].includes(u.protocol) || !u.host) {
-        errors.push('updater.mirrorUrl must be a valid http:// or https:// URL with host');
+    if (typeof s.agent.replyLanguage !== 'string' || s.agent.replyLanguage.trim() === '') {
+      errors.push('agent.replyLanguage is required');
+    }
+    if (s.agent.providers !== undefined && s.agent.providers !== null) {
+      if (!isPlainObject(s.agent.providers)) {
+        errors.push('agent.providers must be an object');
+      } else {
+        for (const [id, p] of Object.entries(s.agent.providers)) {
+          if (id.trim() === '') {
+            errors.push('agent.providers id cannot be empty');
+            continue;
+          }
+          if (!isPlainObject(p)) {
+            errors.push(`agent.providers.${id} must be an object`);
+            continue;
+          }
+          if (typeof p.kind !== 'string' || !PROVIDER_KINDS.has(p.kind)) {
+            errors.push(`agent.providers.${id}.kind must be a supported provider kind`);
+          }
+          if (p.secretRef !== undefined && p.secretRef !== '') {
+            if (typeof p.secretRef !== 'string') {
+              errors.push(`agent.providers.${id}.secretRef must be a string`);
+            } else if (
+              p.secretRef.trim() !== '' &&
+              (!PROVIDER_VAULT_REF_RE.test(p.secretRef) || p.secretRef.includes('..'))
+            ) {
+              errors.push(
+                `agent.providers.${id}.secretRef must be a vault://providers/, vault://api/, vault://secret/, or vault://generic/ handle (plaintext keys forbidden)`,
+              );
+            }
+          }
+          if (p.endpoint !== undefined && p.endpoint !== '') {
+            if (typeof p.endpoint !== 'string') {
+              errors.push(`agent.providers.${id}.endpoint must be a string`);
+            } else if (p.endpoint.trim() !== '') {
+              validateHttpUrlField(`agent.providers.${id}.endpoint`, p.endpoint, errors);
+            }
+          }
+        }
       }
-    } catch {
-      errors.push('updater.mirrorUrl must be a valid URL');
     }
   }
 
-  if (s.connectors !== undefined) {
+  if (!isPlainObject(s.workflow)) {
+    errors.push('workflow must be an object');
+  } else {
+    if (!['parallel', 'serial', 'canary'].includes(s.workflow.defaultMode)) {
+      errors.push('workflow.defaultMode must be parallel, serial, or canary');
+    }
+    if (!['stop_on_error', 'continue_on_error'].includes(s.workflow.defaultFailPolicy)) {
+      errors.push('workflow.defaultFailPolicy must be stop_on_error or continue_on_error');
+    }
+  }
+
+  if (!isPlainObject(s.updater)) {
+    errors.push('updater must be an object');
+  } else {
+    if (!['stable', 'beta'].includes(s.updater.channel)) {
+      errors.push('updater.channel must be stable or beta');
+    }
+    if (!['daily', 'weekly', 'startup', 'manual'].includes(s.updater.checkInterval)) {
+      errors.push('updater.checkInterval must be daily, weekly, startup, or manual');
+    }
+    if (!['notify-only', 'auto-download'].includes(s.updater.downloadPolicy)) {
+      errors.push('updater.downloadPolicy must be notify-only or auto-download');
+    }
+    if (!['system', 'direct', 'custom'].includes(s.updater.proxyMode)) {
+      errors.push('updater.proxyMode must be system, direct, or custom');
+    }
+    if (s.updater.customProxyUrl !== undefined && s.updater.customProxyUrl !== '') {
+      if (typeof s.updater.customProxyUrl !== 'string') {
+        errors.push('updater.customProxyUrl must be a string');
+      } else if (s.updater.customProxyUrl.trim() !== '') {
+        try {
+          const u = new URL(s.updater.customProxyUrl.trim());
+          if (!['http:', 'https:', 'socks5:', 'socks5h:'].includes(u.protocol) || !u.host) {
+            errors.push('updater.customProxyUrl must be a valid http/https/socks5/socks5h URL with host');
+          } else if (u.username || u.password) {
+            errors.push('updater.customProxyUrl cannot contain embedded credentials; store credentials in Vault');
+          }
+        } catch {
+          errors.push('updater.customProxyUrl must be a valid URL');
+        }
+      }
+    }
+    if (s.updater.mirrorUrl !== undefined && s.updater.mirrorUrl !== '') {
+      if (typeof s.updater.mirrorUrl !== 'string') {
+        errors.push('updater.mirrorUrl must be a string');
+      } else if (s.updater.mirrorUrl.trim() !== '') {
+        validateHttpUrlField('updater.mirrorUrl', s.updater.mirrorUrl, errors);
+      }
+    }
+  }
+
+  if (s.connectors !== undefined && s.connectors !== null) {
     if (!Array.isArray(s.connectors)) {
       errors.push('connectors must be an array');
     } else {
-      for (const conn of s.connectors) {
-        if (!conn || typeof conn !== 'object') {
-          errors.push('each connector must be an object');
-          continue;
+      const seenConnIds = new Set<string>();
+      s.connectors.forEach((conn, idx) => {
+        const prefix = `connectors[${idx}]`;
+        if (!isPlainObject(conn)) {
+          errors.push(`${prefix} must be an object`);
+          return;
         }
-        if (conn.secretRef && (!VAULT_REF_RE.test(conn.secretRef) || conn.secretRef.includes('..'))) {
-          errors.push(
-            `connectors.${conn.id || 'unknown'}.secretRef must be a vault:// handle (plaintext keys forbidden)`,
-          );
+        const id = typeof conn.id === 'string' ? conn.id.trim().toLowerCase() : '';
+        if (!CONNECTOR_ID_RE.test(id)) {
+          errors.push(`${prefix}.id must match ^[a-z0-9][a-z0-9_-]{0,63}$`);
+        } else if (seenConnIds.has(id)) {
+          errors.push(`${prefix}.id duplicate connector id: ${id}`);
+        } else {
+          seenConnIds.add(id);
         }
-        if (conn.baseUrl && !/^https?:\/\/.+/.test(conn.baseUrl)) {
-          errors.push(`connectors.${conn.id || 'unknown'}.baseUrl must be http:// or https://`);
+        const label = id || `index ${idx}`;
+        if (typeof conn.name !== 'string' || conn.name.trim() === '') {
+          errors.push(`connectors.${label}.name is required`);
         }
-      }
+        if (typeof conn.baseUrl !== 'string' || conn.baseUrl.trim() === '') {
+          errors.push(`connectors.${label}.baseUrl is required`);
+        } else {
+          validateHttpUrlField(`connectors.${label}.baseUrl`, conn.baseUrl, errors);
+        }
+        if (
+          !Array.isArray(conn.allowedHosts) ||
+          conn.allowedHosts.length === 0 ||
+          conn.allowedHosts.some((h) => typeof h !== 'string' || h.trim() === '')
+        ) {
+          errors.push(`connectors.${label}.allowedHosts must be a non-empty list of hostnames`);
+        }
+        const authType = typeof conn.authType === 'string' ? conn.authType.trim().toLowerCase() : '';
+        if (conn.authType !== undefined && (typeof conn.authType !== 'string' || !CONNECTOR_AUTH_TYPES.has(authType))) {
+          errors.push(`connectors.${label}.authType is unsupported`);
+        }
+        if (conn.secretRef !== undefined && conn.secretRef !== '') {
+          if (typeof conn.secretRef !== 'string') {
+            errors.push(`connectors.${label}.secretRef must be a string`);
+          } else if (
+            conn.secretRef.trim() !== '' &&
+            (!CONNECTOR_VAULT_REF_RE.test(conn.secretRef) || conn.secretRef.includes('..'))
+          ) {
+            errors.push(
+              `connectors.${label}.secretRef must be a vault://connector/<id> handle (plaintext keys forbidden)`,
+            );
+          }
+        }
+      });
     }
   }
 
@@ -526,7 +707,11 @@ export function applyOpsToSettings(base: Settings, ops: PatchOp[]): Settings {
       }
       cur = cur[p] as Record<string, unknown>;
     }
-    cur[parts[parts.length - 1]] = op.value;
+    if (op.value === undefined) {
+      delete cur[parts[parts.length - 1]];
+    } else {
+      cur[parts[parts.length - 1]] = op.value;
+    }
   }
   return next;
 }
