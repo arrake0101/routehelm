@@ -1,24 +1,44 @@
-import { Handle, type NodeProps, Position } from '@xyflow/react';
+import { type NodeProps, NodeToolbar, Position } from '@xyflow/react';
 import {
   AlertTriangleIcon,
   BotIcon,
   CheckCircle2Icon,
   ClockIcon,
+  CopyIcon,
   CpuIcon,
+  FileCode2Icon,
+  FileTextIcon,
+  GitBranchIcon,
   GlobeIcon,
   LockIcon,
+  PackageCheckIcon,
   RotateCcwIcon,
   ServerIcon,
   ShieldCheckIcon,
   SparklesIcon,
   TerminalIcon,
+  Trash2Icon,
   XCircleIcon,
+  ZapIcon,
 } from 'lucide-react';
 import * as React from 'react';
 import { createContext, memo, useContext } from 'react';
-import { Badge, Button } from '@/components/ui';
+import {
+  BaseHandle,
+  BaseNode,
+  BaseNodeContent,
+  BaseNodeFooter,
+  BaseNodeHeader,
+  BaseNodeHeaderTitle,
+  Button,
+  cn,
+  LabeledHandle,
+  type NodeStatus,
+  NodeStatusIndicator,
+} from '@/components/ui';
 import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
 import type {
+  ArtifactSpec,
   BatchStrategy,
   BlockMeta,
   NodeRunState,
@@ -26,6 +46,7 @@ import type {
   StepLogDTO,
   ValidationIssue,
   WorkflowAgentHandoffPayload,
+  WorkflowInputField,
   WorkflowNode,
   WorkflowTarget,
 } from '@/lib/workflow-types';
@@ -33,7 +54,6 @@ import {
   findBlockMeta,
   getNodeOutputPorts,
   nodeHasInputPort,
-  type PortTone,
   type WorkflowBlockFlowNode,
 } from './flowAdapter';
 import {
@@ -42,6 +62,7 @@ import {
   localizeNodeTitle,
   localizePortLabel,
   localizeRunStatus,
+  localizeWorkflowText,
   sanitizeInternalIdentifiers,
 } from './workflowLocalization';
 
@@ -61,6 +82,8 @@ export interface WorkflowCanvasRuntimeContextValue {
   onRerunFromNode?: (run: RunDetail, nodeId: string) => void;
   onOpenAgentRescue?: (payload: WorkflowAgentHandoffPayload) => void;
   onChangeBatchStrategy?: (nodeId: string, strategy: BatchStrategy) => void;
+  onDuplicateNode?: (nodeId: string) => void;
+  onDeleteNode?: (nodeId: string) => void;
 }
 
 const DEFAULT_RUNTIME: WorkflowCanvasRuntimeContextValue = {
@@ -85,7 +108,7 @@ export function useWorkflowCanvasRuntime(): WorkflowCanvasRuntimeContextValue {
   return useContext(WorkflowCanvasRuntimeContext);
 }
 
-/** Translate with bilingual fallback when a Wave 16 key has not yet been merged into locale packs. */
+/** Translate with bilingual fallback when a key has not yet been merged into locale packs. */
 export function tCanvas(
   locale: string,
   key: string,
@@ -130,6 +153,24 @@ export function resolveNodeStatusBucket(
   return 'idle';
 }
 
+export function toIndicatorStatus(
+  bucket: ReturnType<typeof resolveNodeStatusBucket>,
+): NodeStatus {
+  switch (bucket) {
+    case 'running':
+      return 'loading';
+    case 'waiting':
+      return 'waiting';
+    case 'succeeded':
+      return 'success';
+    case 'failed':
+      return 'error';
+    case 'idle':
+    default:
+      return 'initial';
+  }
+}
+
 export function targetAccentColor(target: WorkflowTarget, nodeType: string): string {
   if (nodeType === 'trigger.form' || nodeType === 'trigger.cron' || nodeType.startsWith('trg_')) {
     return 'var(--rh-node-trigger)';
@@ -171,41 +212,43 @@ export function targetDisplayLabel(locale: string, target: WorkflowTarget): stri
   }
 }
 
-function TargetIcon({ target }: { target: WorkflowTarget }): React.ReactElement {
+function NodeTypeIcon({
+  nodeType,
+  target,
+}: {
+  nodeType: string;
+  target: WorkflowTarget;
+}): React.ReactElement {
+  if (nodeType === 'trigger.form') return <ZapIcon className="h-4 w-4 shrink-0" />;
+  if (nodeType === 'trigger.cron') return <ClockIcon className="h-4 w-4 shrink-0" />;
+  if (nodeType === 'sftp.render') return <FileCode2Icon className="h-4 w-4 shrink-0" />;
+  if (nodeType === 'logic.branch') return <GitBranchIcon className="h-4 w-4 shrink-0" />;
+  if (nodeType === 'hitl.approve') return <ShieldCheckIcon className="h-4 w-4 shrink-0" />;
+  if (nodeType === 'output.artifact') return <PackageCheckIcon className="h-4 w-4 shrink-0" />;
+  if (nodeType === 'data.transform') return <FileTextIcon className="h-4 w-4 shrink-0" />;
+
   switch (target) {
     case 'connector':
-      return <GlobeIcon className="h-3.5 w-3.5 shrink-0" />;
+      return <GlobeIcon className="h-4 w-4 shrink-0" />;
     case 'host':
-      return <ServerIcon className="h-3.5 w-3.5 shrink-0" />;
+      return <ServerIcon className="h-4 w-4 shrink-0" />;
     case 'local':
-      return <TerminalIcon className="h-3.5 w-3.5 shrink-0" />;
+      return <TerminalIcon className="h-4 w-4 shrink-0" />;
     case 'ai':
-      return <SparklesIcon className="h-3.5 w-3.5 shrink-0" />;
+      return <SparklesIcon className="h-4 w-4 shrink-0" />;
     case 'memory':
     default:
-      return <CpuIcon className="h-3.5 w-3.5 shrink-0" />;
-  }
-}
-
-function portToneColor(tone: PortTone): string {
-  switch (tone) {
-    case 'success':
-      return 'var(--rh-success)';
-    case 'danger':
-      return 'var(--rh-danger)';
-    case 'warning':
-      return 'var(--rh-warning)';
-    case 'agent':
-      return 'var(--rh-agent)';
-    default:
-      return 'var(--rh-primary)';
+      return <CpuIcon className="h-4 w-4 shrink-0" />;
   }
 }
 
 function resolvePortDisplayText(locale: string, portId: string, customLabel?: string): string {
   const trimmed = customLabel?.trim() ?? '';
-  if (trimmed && (isZhLocale(locale) || !hasCjk(trimmed))) {
-    return trimmed;
+  if (trimmed) {
+    const localized = localizeWorkflowText(trimmed, locale);
+    if (isZhLocale(locale) || !hasCjk(localized)) {
+      return localized;
+    }
   }
   switch (portId) {
     case 'out':
@@ -227,63 +270,155 @@ function formatDurationMs(ms?: number): string {
   return `${(ms / 1000).toFixed(ms >= 10_000 ? 0 : 1)}s`;
 }
 
-function deriveNodePreview(
+function artifactKindShortCode(kind: ArtifactSpec['kind']): string {
+  switch (kind) {
+    case 'url_copy':
+      return 'URL';
+    case 'qr':
+      return 'QR';
+    case 'metrics_table':
+      return 'TABLE';
+    case 'text_file':
+      return 'FILE';
+    default:
+      return 'OUT';
+  }
+}
+
+interface StructuredPreview {
+  summaryText: string;
+  codeChip?: { prefix?: string; value: string };
+  metaChips?: string[];
+}
+
+function deriveStructuredPreview(
   node: WorkflowNode,
   locale: string,
   isTemplateDerived: boolean,
   blockMeta?: BlockMeta,
-): { text: string; isAsciiSnippet: boolean } {
+): StructuredPreview {
   const cfg = node.config ?? {};
-  if (node.type === 'connector.http') {
-    const method = typeof cfg.method === 'string' && cfg.method.trim() ? cfg.method.trim().toUpperCase() : 'GET';
-    const path = typeof cfg.path === 'string' && cfg.path.trim() ? cfg.path.trim() : '/';
-    return { text: `${method} ${path}`, isAsciiSnippet: true };
-  }
-  if (node.type === 'sftp.render' && typeof cfg.remotePath === 'string' && cfg.remotePath.trim()) {
-    return { text: cfg.remotePath.trim(), isAsciiSnippet: true };
-  }
-  if (node.type === 'trigger.cron' && typeof cfg.cronExpr === 'string' && cfg.cronExpr.trim()) {
-    return { text: cfg.cronExpr.trim(), isAsciiSnippet: true };
-  }
   const canShowRawTemplateText = (text: string): boolean =>
     !isTemplateDerived || isZhLocale(locale) || !hasCjk(text);
 
-  if (node.type === 'ssh.exec' && typeof cfg.script === 'string' && cfg.script.trim()) {
-    const firstLine = cfg.script.trim().split(/\r?\n/)[0]?.trim() ?? '';
-    if (firstLine && !node.ruleSummary && canShowRawTemplateText(firstLine)) {
-      return { text: firstLine, isAsciiSnippet: false };
-    }
-  }
-  if (node.type === 'local.exec' && typeof cfg.command === 'string' && cfg.command.trim() && !node.ruleSummary) {
-    const cmd = cfg.command.trim();
-    if (canShowRawTemplateText(cmd)) {
-      return { text: cmd, isAsciiSnippet: false };
-    }
-  }
-  if (node.type === 'hitl.approve' && typeof cfg.summary === 'string' && cfg.summary.trim()) {
-    const summaryText = cfg.summary.trim();
-    if (canShowRawTemplateText(summaryText)) {
-      return { text: sanitizeInternalIdentifiers(summaryText, locale), isAsciiSnippet: false };
-    }
-  }
-  if (node.type === 'output.artifact' && Array.isArray(cfg.artifacts)) {
-    const count = cfg.artifacts.length;
-    if (count > 0 && !node.ruleSummary) {
-      return {
-        text: tCanvas(
-          locale,
-          'workflow.canvas.artifactsCount',
-          '{{count}} 项交付产物',
-          '{{count}} deliverable(s)',
-          { count },
-        ),
-        isAsciiSnippet: false,
-      };
-    }
+  const fallbackSummary = localizeNodeSummary(node, locale, blockMeta, isTemplateDerived);
+
+  if (node.type === 'connector.http') {
+    const method =
+      typeof cfg.method === 'string' && cfg.method.trim() ? cfg.method.trim().toUpperCase() : 'GET';
+    const path = typeof cfg.path === 'string' && cfg.path.trim() ? cfg.path.trim() : '/';
+    return {
+      summaryText: fallbackSummary,
+      codeChip: { prefix: method, value: path },
+    };
   }
 
-  const localized = localizeNodeSummary(node, locale, blockMeta, isTemplateDerived);
-  return { text: localized, isAsciiSnippet: false };
+  if (node.type === 'sftp.render') {
+    const remotePath = typeof cfg.remotePath === 'string' ? cfg.remotePath.trim() : '';
+    const hostRef = typeof cfg.hostRef === 'string' ? cfg.hostRef.trim() : '';
+    return {
+      summaryText: fallbackSummary,
+      ...(remotePath ? { codeChip: { value: remotePath } } : {}),
+      ...(hostRef ? { metaChips: [hostRef] } : {}),
+    };
+  }
+
+  if (node.type === 'ssh.exec') {
+    const hostRef = typeof cfg.hostRef === 'string' ? cfg.hostRef.trim() : '';
+    const rawScript = typeof cfg.script === 'string' ? cfg.script.trim() : '';
+    const firstLine = rawScript.split(/\r?\n/)[0]?.trim() ?? '';
+    const summaryText =
+      node.ruleSummary || !firstLine || !canShowRawTemplateText(firstLine)
+        ? fallbackSummary
+        : firstLine;
+    return {
+      summaryText,
+      ...(hostRef ? { codeChip: { prefix: 'SSH', value: hostRef } } : {}),
+    };
+  }
+
+  if (node.type === 'local.exec') {
+    const cmd = typeof cfg.command === 'string' ? cfg.command.trim() : '';
+    const hasCodeChip = Boolean(cmd && !hasCjk(cmd));
+    const summaryText =
+      node.ruleSummary || hasCodeChip || !cmd || !canShowRawTemplateText(cmd)
+        ? fallbackSummary
+        : cmd;
+    return {
+      summaryText,
+      ...(hasCodeChip ? { codeChip: { prefix: '$', value: cmd } } : {}),
+    };
+  }
+
+  if (node.type === 'trigger.cron') {
+    const cronExpr = typeof cfg.cronExpr === 'string' ? cfg.cronExpr.trim() : '';
+    return {
+      summaryText: fallbackSummary,
+      ...(cronExpr ? { codeChip: { prefix: 'CRON', value: cronExpr } } : {}),
+    };
+  }
+
+  if (node.type === 'trigger.form') {
+    const fields = Array.isArray(cfg.inputsSchema)
+      ? (cfg.inputsSchema as WorkflowInputField[])
+      : [];
+    const keys = fields
+      .map((f) => (typeof f?.key === 'string' ? f.key.trim() : ''))
+      .filter((k) => Boolean(k) && !hasCjk(k))
+      .slice(0, 3);
+    return {
+      summaryText: fallbackSummary,
+      ...(keys.length > 0 ? { metaChips: keys } : {}),
+    };
+  }
+
+  if (node.type === 'hitl.approve') {
+    const summaryRaw = typeof cfg.summary === 'string' ? cfg.summary.trim() : '';
+    const summaryText =
+      summaryRaw && canShowRawTemplateText(summaryRaw)
+        ? sanitizeInternalIdentifiers(summaryRaw, locale)
+        : fallbackSummary;
+    const tweaks = Array.isArray(cfg.tweakFields)
+      ? (cfg.tweakFields as WorkflowInputField[])
+          .map((f) => (typeof f?.key === 'string' ? f.key.trim() : ''))
+          .filter((k) => Boolean(k) && !hasCjk(k))
+          .slice(0, 3)
+      : [];
+    return {
+      summaryText,
+      ...(tweaks.length > 0 ? { metaChips: tweaks } : {}),
+    };
+  }
+
+  if (node.type === 'ai.step') {
+    const maxLoops = Number(cfg.maxLoopIterations ?? 0);
+    return {
+      summaryText: fallbackSummary,
+      ...(maxLoops > 0 ? { metaChips: [`loop<=${maxLoops}`] } : {}),
+    };
+  }
+
+  if (node.type === 'output.artifact' && Array.isArray(cfg.artifacts)) {
+    const artifacts = cfg.artifacts as ArtifactSpec[];
+    const count = artifacts.length;
+    const kinds = Array.from(new Set(artifacts.map((a) => artifactKindShortCode(a.kind))));
+    const summaryText =
+      count > 0 && !node.ruleSummary
+        ? tCanvas(
+            locale,
+            'workflow.canvas.artifactsCount',
+            '{{count}} 项交付产物',
+            '{{count}} deliverable(s)',
+            { count },
+          )
+        : fallbackSummary;
+    return {
+      summaryText,
+      ...(kinds.length > 0 ? { metaChips: kinds } : {}),
+    };
+  }
+
+  return { summaryText: fallbackSummary };
 }
 
 export const WorkflowBlockNode = memo(function WorkflowBlockNode({
@@ -295,6 +430,7 @@ export const WorkflowBlockNode = memo(function WorkflowBlockNode({
   const runtime = useWorkflowCanvasRuntime();
   const {
     locale,
+    readOnly,
     workflowId,
     workflowName,
     isTemplateDerived,
@@ -305,6 +441,8 @@ export const WorkflowBlockNode = memo(function WorkflowBlockNode({
     issuesByNodeId,
     onRerunFromNode,
     onOpenAgentRescue,
+    onDuplicateNode,
+    onDeleteNode,
   } = runtime;
 
   const node = data.node;
@@ -315,29 +453,27 @@ export const WorkflowBlockNode = memo(function WorkflowBlockNode({
 
   const statusText = runState?.status || stepLog?.status || '';
   const statusBucket = resolveNodeStatusBucket(statusText);
+  const indicatorStatus = toIndicatorStatus(statusBucket);
   const durationLabel = formatDurationMs(runState?.durationMs ?? stepLog?.durationMs);
   const hasInput = nodeHasInputPort(node.type);
   const outputPorts = getNodeOutputPorts(node, blockMeta);
   const accentColor = targetAccentColor(node.target, node.type);
   const title = localizeNodeTitle(node, locale, blockMeta, isTemplateDerived);
-  const preview = deriveNodePreview(node, locale, isTemplateDerived, blockMeta);
-  const requiresApproval =
-    node.type === 'hitl.approve' ||
-    Boolean(node.config?.requiresApproval);
+  const preview = deriveStructuredPreview(node, locale, isTemplateDerived, blockMeta);
+  const requiresApproval = node.type === 'hitl.approve' || Boolean(node.config?.requiresApproval);
   const isDisabled = Boolean(node.policy?.disabled);
 
-  const statusClass =
-    statusBucket !== 'idle' ? `is-${statusBucket}` : '';
-
-  const showQuickActions =
-    Boolean(selected) ||
-    statusBucket === 'failed' ||
-    statusBucket === 'waiting' ||
-    (Boolean(selectedRun) && statusBucket === 'succeeded');
-
   const canRerunHere = Boolean(selectedRun && onRerunFromNode);
-  const canAskAgent = Boolean(
-    onOpenAgentRescue && (statusBucket === 'failed' || statusBucket === 'waiting' || selected),
+  const canAskAgent = Boolean(onOpenAgentRescue);
+  const canDuplicate = !readOnly && Boolean(onDuplicateNode);
+  const canDelete = !readOnly && Boolean(onDeleteNode);
+
+  const showFloatingToolbar =
+    Boolean(selected || statusBucket === 'failed' || statusBucket === 'waiting') &&
+    (canRerunHere || canAskAgent || canDuplicate || canDelete);
+
+  const hasFooterContent = Boolean(
+    node.concurrencyKey || requiresApproval || statusBucket !== 'idle',
   );
 
   const handleRerunClick = (e: React.MouseEvent): void => {
@@ -369,230 +505,290 @@ export const WorkflowBlockNode = memo(function WorkflowBlockNode({
   };
 
   return (
-    <div
-      className={`rh-rf-node-card relative flex flex-col overflow-visible ${selected ? 'is-selected' : ''} ${statusClass} ${isDisabled ? 'opacity-60' : ''}`}
-      data-testid={`rf-node-${id}`}
-      data-node-type={node.type}
-      data-node-target={node.target}
-      data-node-status={statusBucket}
-    >
-      {/* Target top accent bar */}
-      <div
-        className="h-[3px] w-full rounded-t-[calc(var(--rh-radius-lg)-1px)]"
-        style={{ background: accentColor }}
-      />
-
-      {/* Input handle (omitted on trigger.* nodes) */}
-      {hasInput && (
-        <Handle
-          type="target"
-          position={Position.Left}
-          id="in"
-          isConnectable={isConnectable}
-          style={{ borderColor: accentColor }}
-          data-testid={`rf-handle-in-${id}`}
-        />
-      )}
-
-      {/* Single output handle centered on right edge */}
-      {outputPorts.length === 1 && (
-        <Handle
-          type="source"
-          position={Position.Right}
-          id={outputPorts[0].id}
-          isConnectable={isConnectable}
-          style={{ borderColor: portToneColor(outputPorts[0].tone) }}
-          data-testid={`rf-handle-out-${id}-${outputPorts[0].id}`}
-        />
-      )}
-
-      {/* Header */}
-      <div className="flex items-center justify-between gap-1.5 px-2.5 pt-2 pb-1">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span
-            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px]"
-            style={{
-              color: accentColor,
-              background: `color-mix(in srgb, ${accentColor} 12%, transparent)`,
-            }}
-          >
-            <TargetIcon target={node.target} />
-          </span>
-          <span
-            className="truncate text-[12px] font-semibold text-[var(--rh-text-primary)]"
-            title={title}
-          >
-            {title}
-          </span>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          {issues.length > 0 && (
-            <span
-              className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-[var(--rh-warning-soft)] text-[var(--rh-warning)]"
-              title={issues.map((item) => item.message).join('\n')}
-              data-testid={`rf-node-issue-${id}`}
-            >
-              <AlertTriangleIcon className="h-3 w-3" />
-            </span>
-          )}
-          <Badge variant="neutral" className="px-1.5 py-0 text-[10px]">
-            {targetDisplayLabel(locale, node.target)}
-          </Badge>
-        </div>
-      </div>
-
-      {/* Preview / Rule Summary */}
-      <div className="px-2.5 pb-1.5">
-        {preview.isAsciiSnippet ? (
-          <div className="mono truncate rounded-[4px] bg-[var(--rh-bg-subtle)] px-1.5 py-0.5 text-[10.5px] text-[var(--rh-text-secondary)]">
-            {stripCjkInMono(preview.text)}
-          </div>
-        ) : (
-          <p className="line-clamp-2 text-[11px] leading-[1.35] text-[var(--rh-text-secondary)]">
-            {preview.text}
-          </p>
-        )}
-      </div>
-
-      {/* Metadata Pills: Concurrency Lock + Approval Gate + Execution Status */}
-      {(node.concurrencyKey || requiresApproval || statusBucket !== 'idle' || blockMeta?.code) && (
-        <div className="flex flex-wrap items-center gap-1 border-t border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2.5 py-1">
-          {blockMeta?.code && (
-            <span className="mono text-[9.5px] font-semibold text-[var(--rh-text-muted)]">
-              {stripCjkInMono(blockMeta.code)}
-            </span>
-          )}
-
-          {node.concurrencyKey && (
-            <span
-              className="inline-flex max-w-[140px] items-center gap-0.5 rounded-[4px] border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] px-1 py-0 text-[9.5px] text-[var(--rh-text-secondary)]"
-              title={`${tCanvas(locale, 'workflow.canvas.concurrencyLock', '并发互斥锁', 'Concurrency lock')}: ${node.concurrencyKey}`}
-              data-testid={`rf-node-lock-${id}`}
-            >
-              <LockIcon className="h-2.5 w-2.5 shrink-0 text-[var(--rh-warning)]" />
-              <span className="mono truncate">
-                {stripCjkInMono(node.concurrencyKey)}
-                {typeof node.concurrencyLimit === 'number' && node.concurrencyLimit > 0
-                  ? `:${node.concurrencyLimit}`
-                  : ''}
-              </span>
-            </span>
-          )}
-
-          {requiresApproval && (
-            <span
-              className="inline-flex items-center gap-0.5 rounded-[4px] bg-[var(--rh-warning-soft)] px-1 py-0 text-[9.5px] font-medium text-[var(--rh-warning)]"
-              data-testid={`rf-node-approval-pill-${id}`}
-            >
-              <ShieldCheckIcon className="h-2.5 w-2.5 shrink-0" />
-              <span>{tCanvas(locale, 'core.settings.hitl.badge', '需确认', 'Approval')}</span>
-            </span>
-          )}
-
-          {statusBucket !== 'idle' && (
-            <span
-              className="ml-auto inline-flex items-center gap-1 rounded-[4px] px-1 py-0 text-[10px] font-medium"
-              style={{
-                color:
-                  statusBucket === 'succeeded'
-                    ? 'var(--rh-success)'
-                    : statusBucket === 'failed'
-                      ? 'var(--rh-danger)'
-                      : statusBucket === 'waiting'
-                        ? 'var(--rh-warning)'
-                        : 'var(--rh-primary)',
-                background:
-                  statusBucket === 'succeeded'
-                    ? 'var(--rh-success-soft)'
-                    : statusBucket === 'failed'
-                      ? 'var(--rh-danger-soft)'
-                      : statusBucket === 'waiting'
-                        ? 'var(--rh-warning-soft)'
-                        : 'var(--rh-primary-soft)',
-              }}
-              data-testid={`rf-node-status-${id}`}
-            >
-              {statusBucket === 'succeeded' && <CheckCircle2Icon className="h-2.5 w-2.5" />}
-              {statusBucket === 'failed' && <XCircleIcon className="h-2.5 w-2.5" />}
-              {statusBucket === 'waiting' && <ClockIcon className="h-2.5 w-2.5" />}
-              {statusBucket === 'running' && (
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />
-              )}
-              <span>{localizeRunStatus(locale, statusText)}</span>
-              {durationLabel && <span className="mono text-[9.5px] opacity-85">{durationLabel}</span>}
-            </span>
-          )}
-        </div>
-      )}
-
-      {/* Multi-Port Output Strip with aligned right-edge Handles */}
-      {outputPorts.length > 1 && (
-        <div className="flex flex-col border-t border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] py-0.5">
-          {outputPorts.map((port) => (
-            <div
-              key={port.id}
-              className="relative flex h-[22px] w-full items-center justify-end pr-3 pl-2.5 text-[10px]"
-            >
-              <span
-                className="truncate font-medium"
-                style={{ color: portToneColor(port.tone) }}
-              >
-                {resolvePortDisplayText(locale, port.id, port.label)}
-              </span>
-              <Handle
-                type="source"
-                position={Position.Right}
-                id={port.id}
-                isConnectable={isConnectable}
-                style={{
-                  borderColor: portToneColor(port.tone),
-                  top: '50%',
-                  right: -5,
-                }}
-                data-testid={`rf-handle-out-${id}-${port.id}`}
-              />
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Quick Actions: Rerun From Here + Ask AI Rescue */}
-      {showQuickActions && (canRerunHere || canAskAgent) && (
+    <NodeStatusIndicator status={indicatorStatus} variant="border">
+      {/* Native React Flow floating NodeToolbar above selected / attention nodes */}
+      <NodeToolbar
+        isVisible={showFloatingToolbar}
+        position={Position.Top}
+        offset={10}
+        align="center"
+      >
         <div
-          className="nodrag nopan flex items-center justify-end gap-1 rounded-b-[calc(var(--rh-radius-lg)-1px)] border-t border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-2 py-1"
+          className="nodrag nopan flex items-center gap-1 rounded-full border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)]/95 px-1.5 py-1 shadow-[0_6px_20px_rgba(15,23,42,0.12)] backdrop-blur-md dark:shadow-[0_8px_24px_rgba(0,0,0,0.5)]"
+          data-testid={`rf-node-toolbar-${id}`}
           onPointerDown={(e) => e.stopPropagation()}
         >
           {canRerunHere && (
             <Button
               size="xs"
-              variant="outline"
-              className="h-5 gap-1 px-1.5 text-[10px]"
+              variant="ghost"
+              className="h-6 gap-1 rounded-full px-2 text-[10.5px]"
+              aria-label={tCanvas(locale, 'workflow.canvas.rerunFromNode', '从此重跑', 'Rerun from this node')}
+              title={tCanvas(locale, 'workflow.canvas.rerunFromNode', '从此重跑', 'Rerun from this node')}
               data-testid={`node-rerun-btn-${id}`}
               onClick={handleRerunClick}
             >
-              <RotateCcwIcon className="h-2.5 w-2.5" />
-              <span>
-                {tCanvas(locale, 'workflow.canvas.rerunFromNode', '从此重跑', 'Rerun here')}
-              </span>
+              <RotateCcwIcon className="h-3 w-3" />
+              <span>{isZhLocale(locale) ? '重跑' : 'Rerun'}</span>
             </Button>
           )}
           {canAskAgent && (
             <Button
               size="xs"
               variant={statusBucket === 'failed' ? 'danger' : 'ghost'}
-              className="h-5 gap-1 px-1.5 text-[10px]"
+              className="h-6 gap-1 rounded-full px-2 text-[10.5px]"
+              aria-label={tCanvas(locale, 'workflow.canvas.askAgentRescue', 'AI 排障', 'Ask AI to Diagnose')}
+              title={tCanvas(locale, 'workflow.canvas.askAgentRescue', 'AI 排障', 'Ask AI to Diagnose')}
               data-testid={`node-ask-agent-btn-${id}`}
               onClick={handleAskAgentClick}
             >
-              <BotIcon className="h-2.5 w-2.5" />
-              <span>
-                {tCanvas(locale, 'workflow.canvas.askAgentRescue', 'AI 排障', 'Ask AI')}
-              </span>
+              <BotIcon className="h-3 w-3" />
+              <span>{isZhLocale(locale) ? 'AI 排障' : 'Ask AI'}</span>
+            </Button>
+          )}
+          {canDuplicate && (
+            <Button
+              size="xs"
+              variant="ghost"
+              className="h-6 w-6 rounded-full p-0"
+              aria-label={tCanvas(locale, 'workflow.canvas.copyNode', '复制节点', 'Duplicate node')}
+              title={tCanvas(locale, 'workflow.canvas.copyNode', '复制节点', 'Duplicate node')}
+              data-testid={`node-duplicate-btn-${id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onDuplicateNode?.(id);
+              }}
+            >
+              <CopyIcon className="h-3 w-3" />
+            </Button>
+          )}
+          {canDelete && (
+            <Button
+              size="xs"
+              variant="ghost"
+              className="h-6 w-6 rounded-full p-0 text-[var(--rh-danger)] hover:bg-[var(--rh-danger-soft)]"
+              aria-label={tCanvas(locale, 'workflow.action.deleteNode', '删除节点', 'Delete node')}
+              title={tCanvas(locale, 'workflow.action.deleteNode', '删除节点', 'Delete node')}
+              data-testid={`node-delete-btn-${id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onDeleteNode?.(id);
+              }}
+            >
+              <Trash2Icon className="h-3 w-3" />
             </Button>
           )}
         </div>
-      )}
-    </div>
+      </NodeToolbar>
+
+      <BaseNode
+        selected={Boolean(selected)}
+        className={cn('w-[272px]', isDisabled && 'opacity-60')}
+        data-testid={`rf-node-${id}`}
+        data-node-type={node.type}
+        data-node-target={node.target}
+        data-node-status={statusBucket}
+      >
+        {/* Left Input Handle (omitted on trigger.* nodes) */}
+        {hasInput && (
+          <BaseHandle
+            type="target"
+            position={Position.Left}
+            id="in"
+            isConnectable={isConnectable}
+            accentColor={accentColor}
+            data-testid={`rf-handle-in-${id}`}
+          />
+        )}
+
+        {/* Single Output Handle centered vertically on right edge */}
+        {outputPorts.length === 1 && (
+          <BaseHandle
+            type="source"
+            position={Position.Right}
+            id={outputPorts[0].id}
+            isConnectable={isConnectable}
+            tone={outputPorts[0].tone}
+            data-testid={`rf-handle-out-${id}-${outputPorts[0].id}`}
+          />
+        )}
+
+        {/* React Flow UI BaseNodeHeader with 28x28 colored squircle icon badge */}
+        <BaseNodeHeader>
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <span
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px] border"
+              style={{
+                color: accentColor,
+                background: `color-mix(in srgb, ${accentColor} 13%, transparent)`,
+                borderColor: `color-mix(in srgb, ${accentColor} 28%, transparent)`,
+              }}
+            >
+              <NodeTypeIcon nodeType={node.type} target={node.target} />
+            </span>
+
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <BaseNodeHeaderTitle title={title}>{title}</BaseNodeHeaderTitle>
+              <div className="flex items-center gap-1 text-[10px] leading-none text-[var(--rh-text-muted)]">
+                {blockMeta?.code && (
+                  <span className="mono font-semibold tracking-wide uppercase">
+                    {stripCjkInMono(blockMeta.code)}
+                  </span>
+                )}
+                {blockMeta?.code && <span aria-hidden="true">·</span>}
+                <span className="truncate font-medium">
+                  {targetDisplayLabel(locale, node.target)}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {issues.length > 0 && (
+            <span
+              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--rh-warning-soft)] text-[var(--rh-warning)]"
+              title={issues.map((item) => item.message).join('\n')}
+              data-testid={`rf-node-issue-${id}`}
+            >
+              <AlertTriangleIcon className="h-3.5 w-3.5" />
+            </span>
+          )}
+        </BaseNodeHeader>
+
+        {/* Structured Content Body */}
+        <BaseNodeContent>
+          {preview.codeChip && (
+            <div className="flex items-center gap-1.5 rounded-[8px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2 py-1">
+              {preview.codeChip.prefix && (
+                <span
+                  className="mono shrink-0 rounded-[4px] px-1 py-0.5 text-[9.5px] font-semibold uppercase"
+                  style={{
+                    color: accentColor,
+                    background: `color-mix(in srgb, ${accentColor} 12%, transparent)`,
+                  }}
+                >
+                  {stripCjkInMono(preview.codeChip.prefix)}
+                </span>
+              )}
+              <span
+                className="mono truncate text-[10.5px] text-[var(--rh-text-primary)]"
+                title={preview.codeChip.value}
+              >
+                {stripCjkInMono(preview.codeChip.value)}
+              </span>
+            </div>
+          )}
+
+          {preview.summaryText &&
+            (!preview.codeChip ||
+              preview.summaryText.trim() !== preview.codeChip.value.trim()) && (
+              <p className="m-0 line-clamp-2 text-[11.5px] leading-[1.42] text-[var(--rh-text-secondary)]">
+                {preview.summaryText}
+              </p>
+            )}
+
+          {preview.metaChips && preview.metaChips.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1">
+              {preview.metaChips.map((chip) => (
+                <span
+                  key={chip}
+                  className="mono max-w-[140px] truncate rounded-[6px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--rh-text-muted)]"
+                  title={chip}
+                >
+                  {stripCjkInMono(chip)}
+                </span>
+              ))}
+            </div>
+          )}
+        </BaseNodeContent>
+
+        {/* Multi-Port LabeledHandle Section */}
+        {outputPorts.length > 1 && (
+          <div className="flex flex-col gap-0.5 border-t border-[var(--rh-border-subtle)] py-1.5">
+            {outputPorts.map((port) => (
+              <LabeledHandle
+                key={port.id}
+                type="source"
+                position={Position.Right}
+                id={port.id}
+                title={resolvePortDisplayText(locale, port.id, port.label)}
+                tone={port.tone}
+                isConnectable={isConnectable}
+                handleTestId={`rf-handle-out-${id}-${port.id}`}
+                data-testid={`rf-labeled-handle-${id}-${port.id}`}
+              />
+            ))}
+          </div>
+        )}
+
+        {/* Footer Metadata & Execution Status Strip */}
+        {hasFooterContent && (
+          <BaseNodeFooter>
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              {node.concurrencyKey && (
+                <span
+                  className="inline-flex max-w-[152px] items-center gap-1 rounded-full border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] px-2 py-0.5 text-[10px] text-[var(--rh-text-secondary)]"
+                  title={`${tCanvas(locale, 'workflow.canvas.concurrencyLock', '并发互斥锁', 'Concurrency lock')}: ${node.concurrencyKey}`}
+                  data-testid={`rf-node-lock-${id}`}
+                >
+                  <LockIcon className="h-2.5 w-2.5 shrink-0 text-[var(--rh-warning)]" />
+                  <span className="mono truncate">
+                    {stripCjkInMono(node.concurrencyKey)}
+                    {typeof node.concurrencyLimit === 'number' && node.concurrencyLimit > 0
+                      ? `:${node.concurrencyLimit}`
+                      : ''}
+                  </span>
+                </span>
+              )}
+
+              {requiresApproval && (
+                <span
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--rh-warning-border)] bg-[var(--rh-warning-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--rh-warning)]"
+                  data-testid={`rf-node-approval-pill-${id}`}
+                >
+                  <ShieldCheckIcon className="h-2.5 w-2.5 shrink-0" />
+                  <span>{tCanvas(locale, 'core.settings.hitl.badge', '需确认', 'Approval')}</span>
+                </span>
+              )}
+            </div>
+
+            {statusBucket !== 'idle' && (
+              <span
+                className="ml-auto inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium"
+                style={{
+                  color:
+                    statusBucket === 'succeeded'
+                      ? 'var(--rh-success)'
+                      : statusBucket === 'failed'
+                        ? 'var(--rh-danger)'
+                        : statusBucket === 'waiting'
+                          ? 'var(--rh-warning)'
+                          : 'var(--rh-primary)',
+                  background:
+                    statusBucket === 'succeeded'
+                      ? 'var(--rh-success-soft)'
+                      : statusBucket === 'failed'
+                        ? 'var(--rh-danger-soft)'
+                        : statusBucket === 'waiting'
+                          ? 'var(--rh-warning-soft)'
+                          : 'var(--rh-primary-soft)',
+                }}
+                data-testid={`rf-node-status-${id}`}
+              >
+                {statusBucket === 'succeeded' && <CheckCircle2Icon className="h-3 w-3" />}
+                {statusBucket === 'failed' && <XCircleIcon className="h-3 w-3" />}
+                {statusBucket === 'waiting' && <ClockIcon className="h-3 w-3" />}
+                {statusBucket === 'running' && (
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />
+                )}
+                <span>{localizeRunStatus(locale, statusText)}</span>
+                {durationLabel && (
+                  <span className="mono text-[9.5px] opacity-85">{durationLabel}</span>
+                )}
+              </span>
+            )}
+          </BaseNodeFooter>
+        )}
+      </BaseNode>
+    </NodeStatusIndicator>
   );
 });

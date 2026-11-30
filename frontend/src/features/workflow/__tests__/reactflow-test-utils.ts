@@ -14,10 +14,71 @@ export function installReactFlowJsdomMocks(): () => void {
     Element.prototype.getAnimations = () => [];
   }
 
+  const measureElement = (el: HTMLElement): { w: number; h: number } | null => {
+    if (
+      el.classList?.contains('react-flow') ||
+      el.classList?.contains('react-flow__renderer') ||
+      el.classList?.contains('react-flow__pane') ||
+      el.getAttribute?.('data-testid') === 'workflow-canvas-root'
+    ) {
+      return { w: 1200, h: 760 };
+    }
+    if (el.classList?.contains('react-flow__node')) {
+      const sw = Number.parseFloat(el.style?.width || '');
+      const sh = Number.parseFloat(el.style?.height || '');
+      return {
+        w: Number.isFinite(sw) && sw > 0 ? sw : 272,
+        h: Number.isFinite(sh) && sh > 0 ? sh : 128,
+      };
+    }
+    if (el.classList?.contains('react-flow__handle')) {
+      return { w: 11, h: 11 };
+    }
+    return null;
+  };
+
   class MockResizeObserver implements ResizeObserver {
-    observe(): void {}
-    unobserve(): void {}
-    disconnect(): void {}
+    private readonly callback: ResizeObserverCallback;
+    private readonly observed = new Set<Element>();
+    private disconnected = false;
+    constructor(callback: ResizeObserverCallback) {
+      this.callback = callback;
+    }
+    observe(target: Element): void {
+      if (this.disconnected || this.observed.has(target)) return;
+      this.observed.add(target);
+      const m = target instanceof HTMLElement ? measureElement(target) : null;
+      if (!m) return;
+      const entry = {
+        target,
+        contentRect: {
+          x: 0,
+          y: 0,
+          top: 0,
+          left: 0,
+          bottom: m.h,
+          right: m.w,
+          width: m.w,
+          height: m.h,
+          toJSON: () => ({}),
+        } as DOMRectReadOnly,
+        borderBoxSize: [{ blockSize: m.h, inlineSize: m.w }],
+        contentBoxSize: [{ blockSize: m.h, inlineSize: m.w }],
+        devicePixelContentBoxSize: [{ blockSize: m.h, inlineSize: m.w }],
+      } as unknown as ResizeObserverEntry;
+      queueMicrotask(() => {
+        if (!this.disconnected && this.observed.has(target)) {
+          this.callback([entry], this);
+        }
+      });
+    }
+    unobserve(target: Element): void {
+      this.observed.delete(target);
+    }
+    disconnect(): void {
+      this.disconnected = true;
+      this.observed.clear();
+    }
   }
 
   class MockDOMMatrixReadOnly {
@@ -44,21 +105,6 @@ export function installReactFlowJsdomMocks(): () => void {
   if (typeof globalThis.DOMMatrixReadOnly === 'undefined') {
     globalThis.DOMMatrixReadOnly = MockDOMMatrixReadOnly as unknown as typeof DOMMatrixReadOnly;
   }
-
-  const measureElement = (el: HTMLElement): { w: number; h: number } | null => {
-    if (
-      el.classList?.contains('react-flow') ||
-      el.classList?.contains('react-flow__renderer') ||
-      el.classList?.contains('react-flow__pane') ||
-      el.getAttribute?.('data-testid') === 'workflow-canvas-root'
-    ) {
-      return { w: 1000, h: 700 };
-    }
-    if (el.classList?.contains('react-flow__node')) {
-      return { w: 248, h: 112 };
-    }
-    return null;
-  };
 
   Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
     configurable: true,

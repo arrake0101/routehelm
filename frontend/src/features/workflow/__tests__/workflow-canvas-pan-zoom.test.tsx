@@ -561,4 +561,188 @@ describe('Wave 16 React Flow Canvas, flowAdapter, useWorkflowStore (Zundo), & Of
       unmount();
     }
   });
+
+  it('Wave 18 React Flow UI: renders authentic BaseNode/NodeStatusIndicator/BaseHandle/LabeledHandle/ZoomSlider/ButtonEdge slots, floating NodeToolbar actions, and click-to-delete ButtonEdge', async () => {
+    const wave18Workflow: WorkflowDefinition = {
+      id: 'wf-wave18-rf-ui',
+      version: 2,
+      name: 'Wave 18 React Flow UI Verification',
+      isOfficial: false,
+      cronEnabled: false,
+      defaultMode: 'serial',
+      defaultFailPolicy: 'stop_on_error',
+      nodes: [
+        {
+          id: 'w18_trg',
+          type: 'trigger.form',
+          label: 'Trigger Form',
+          target: 'memory',
+          position: { x: 40, y: 40 },
+          config: { inputsSchema: [] },
+        },
+        {
+          id: 'w18_branch',
+          type: 'logic.branch',
+          label: 'Quality Gate',
+          target: 'memory',
+          position: { x: 380, y: 40 },
+          config: {
+            cases: [
+              { port: 'fast', label: 'Fast', expr: 'rtt < 80' },
+              { port: 'slow', label: 'Slow', expr: 'rtt >= 80' },
+            ],
+          },
+        },
+        {
+          id: 'w18_approve',
+          type: 'hitl.approve',
+          label: 'Deploy Approval',
+          target: 'memory',
+          position: { x: 720, y: 40 },
+          config: { title: 'Approve deploy' },
+        },
+        {
+          id: 'w18_ssh',
+          type: 'ssh.exec',
+          label: 'Apply Config',
+          target: 'host',
+          position: { x: 1060, y: 40 },
+          concurrencyKey: 'host:jp-01',
+          concurrencyLimit: 1,
+          config: { hostRef: 'jp-01', script: 'systemctl reload sing-box', requiresApproval: true },
+        },
+      ],
+      edges: [
+        { id: 'e_w18_1', source: 'w18_trg', sourceHandle: 'out', target: 'w18_branch' },
+        { id: 'e_w18_2', source: 'w18_branch', sourceHandle: 'fast', target: 'w18_approve', label: 'Fast' },
+        { id: 'e_w18_3', source: 'w18_approve', sourceHandle: 'approved', target: 'w18_ssh', label: 'Approved' },
+      ],
+    };
+
+    const sampleRun = createStandaloneSampleRun();
+    sampleRun.workflowId = wave18Workflow.id;
+    sampleRun.nodeStates = {
+      w18_trg: { nodeId: 'w18_trg', status: 'passed', durationMs: 12 },
+      w18_branch: { nodeId: 'w18_branch', status: 'running' },
+      w18_approve: { nodeId: 'w18_approve', status: 'waiting_hitl' },
+      w18_ssh: { nodeId: 'w18_ssh', status: 'failed', durationMs: 420, error: 'reload failed' },
+    };
+
+    const onRerunFromNode = vi.fn();
+    const onOpenAgentRescue = vi.fn<(payload: WorkflowAgentHandoffPayload) => void>();
+    const onChangeSpy = vi.fn<(next: WorkflowDefinition) => void>();
+
+    function Wave18Harness({ subView }: { subView: 'canvas' | 'replay' }) {
+      const [wf, setWf] = useState<WorkflowDefinition>(() => structuredClone(wave18Workflow));
+      const [selId, setSelId] = useState('w18_ssh');
+      return (
+        <div style={{ width: 1200, height: 760, display: 'flex' }}>
+          <WorkflowCanvas
+            locale="zh-CN"
+            subView={subView}
+            workflow={wf}
+            blocks={STANDALONE_BLOCKS_12}
+            hosts={[MOCK_HOST]}
+            selectedNodeId={selId}
+            selectedRun={sampleRun}
+            validationIssues={[]}
+            onChangeWorkflow={(next) => {
+              setWf(next);
+              onChangeSpy(next);
+            }}
+            onSelectNode={setSelId}
+            onRerunFromNode={onRerunFromNode}
+            onOpenAgentRescue={onOpenAgentRescue}
+          />
+        </div>
+      );
+    }
+
+    useWorkflowStore.getState().loadDefinition(wave18Workflow);
+    const { container, rerender } = render(<Wave18Harness subView="canvas" />);
+
+    // 1. Authentic React Flow UI DOM slots
+    await screen.findByTestId('rf-node-w18_ssh');
+    expect(container.querySelectorAll('[data-slot="base-node"]').length).toBe(4);
+    expect(container.querySelectorAll('[data-slot="base-node-header"]').length).toBe(4);
+    expect(container.querySelectorAll('[data-slot="base-node-title"]').length).toBe(4);
+    expect(container.querySelectorAll('[data-slot="base-node-content"]').length).toBe(4);
+    expect(container.querySelectorAll('[data-slot="base-node-footer"]').length).toBeGreaterThanOrEqual(4);
+    expect(container.querySelectorAll('[data-slot="base-handle"]').length).toBeGreaterThanOrEqual(4);
+
+    // Multi-port nodes (logic.branch + hitl.approve) render authentic LabeledHandle rows
+    const labeledHandles = container.querySelectorAll('[data-slot="labeled-handle"]');
+    expect(labeledHandles.length).toBeGreaterThanOrEqual(5);
+    expect(screen.getByTestId('rf-labeled-handle-w18_branch-fast')).toBeInTheDocument();
+    expect(screen.getByTestId('rf-labeled-handle-w18_approve-approved')).toBeInTheDocument();
+
+    // NodeStatusIndicator reflects live semantic states (success / loading / waiting / error)
+    const indicators = Array.from(container.querySelectorAll('[data-slot="node-status-indicator"]'));
+    const statusSet = new Set(indicators.map((el) => el.getAttribute('data-status')));
+    expect(statusSet.has('success')).toBe(true);
+    expect(statusSet.has('loading')).toBe(true);
+    expect(statusSet.has('waiting')).toBe(true);
+    expect(statusSet.has('error')).toBe(true);
+
+    // ZoomSlider replaces legacy Controls box
+    expect(container.querySelector('[data-slot="zoom-slider"]')).toBeInTheDocument();
+    expect(screen.getByTestId('rf-zoom-slider')).toBeInTheDocument();
+    expect(screen.getByTestId('rf-zoom-range')).toBeInTheDocument();
+    expect(screen.getByTestId('rf-zoom-reset-btn').textContent).toMatch(/^\d+%$/);
+    expect(screen.getByTestId('rf-zoom-fit-btn')).toBeInTheDocument();
+    expect(container.querySelector('.react-flow__controls')).toBeNull();
+
+    // 2. Floating NodeToolbar on selected node exposes Rerun, Ask AI, Duplicate, Delete
+    const toolbar = await screen.findByTestId('rf-node-toolbar-w18_ssh');
+    expect(toolbar).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('node-rerun-btn-w18_ssh'));
+    expect(onRerunFromNode).toHaveBeenCalledWith(sampleRun, 'w18_ssh');
+    fireEvent.click(screen.getByTestId('node-ask-agent-btn-w18_ssh'));
+    expect(onOpenAgentRescue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workflowId: wave18Workflow.id,
+        nodeId: 'w18_ssh',
+        nodeType: 'ssh.exec',
+        error: 'reload failed',
+      }),
+    );
+
+    const beforeDupCount = useWorkflowStore.getState().nodes.length;
+    fireEvent.click(screen.getByTestId('node-duplicate-btn-w18_ssh'));
+    await waitFor(() => {
+      expect(useWorkflowStore.getState().nodes.length).toBe(beforeDupCount + 1);
+    });
+
+    // 3. ButtonEdge slot + click-to-delete removes edge cleanly and supports Undo
+    const buttonEdge = await screen.findByTestId('rf-button-edge-e_w18_2');
+    expect(buttonEdge.getAttribute('data-slot')).toBe('button-edge');
+    expect(buttonEdge.textContent).toContain('Fast');
+
+    const beforeEdges = useWorkflowStore.getState().edges.length;
+    fireEvent.click(screen.getByTestId('rf-edge-delete-e_w18_2'));
+    await waitFor(() => {
+      expect(useWorkflowStore.getState().edges.length).toBe(beforeEdges - 1);
+      expect(useWorkflowStore.getState().edges.some((e) => e.id === 'e_w18_2')).toBe(false);
+    });
+    expect(onChangeSpy).toHaveBeenCalled();
+    const latestDef = onChangeSpy.mock.calls.at(-1)?.[0];
+    expect(latestDef?.edges.some((e) => e.id === 'e_w18_2')).toBe(false);
+
+    // Undo restores the deleted ButtonEdge cleanly
+    fireEvent.click(screen.getByTestId('workflow-undo-btn'));
+    await waitFor(() => {
+      expect(useWorkflowStore.getState().edges.some((e) => e.id === 'e_w18_2')).toBe(true);
+    });
+
+    // Zero CJK characters inside any .mono / code / pre / kbd element across Wave 18 UI slots
+    for (const monoEl of Array.from(container.querySelectorAll('.mono, code, pre, kbd'))) {
+      expect(hasCjk(monoEl.textContent ?? '')).toBe(false);
+    }
+
+    // 4. Read-only replay mode hides ButtonEdge delete buttons
+    rerender(<Wave18Harness subView="replay" />);
+    await waitFor(() => {
+      expect(screen.queryByTestId('rf-edge-delete-e_w18_2')).toBeNull();
+    });
+  });
 });

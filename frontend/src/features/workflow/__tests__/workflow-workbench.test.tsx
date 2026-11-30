@@ -90,10 +90,10 @@ describe('Wave 16 Workflow Hub, React Flow Canvas, 12 Atomic Blocks, Launch Moda
     expect(screen.queryByTestId('palette-block-trigger.form')).not.toBeInTheDocument();
     fireEvent.change(searchInput, { target: { value: '' } });
 
-    const beforeNodes = canvas.querySelectorAll('.rh-rf-node-card').length;
+    const beforeNodes = canvas.querySelectorAll('[data-slot="base-node"]').length;
     fireEvent.click(screen.getByTestId('palette-add-ssh.exec'));
     await waitFor(() => {
-      expect(canvas.querySelectorAll('.rh-rf-node-card').length).toBe(beforeNodes + 1);
+      expect(canvas.querySelectorAll('[data-slot="base-node"]').length).toBe(beforeNodes + 1);
     });
 
     // Select reachable node step2_ipq and wire a back-edge to default non-trigger candidate step1_facts -> triggers non-AI DAG cycle alert

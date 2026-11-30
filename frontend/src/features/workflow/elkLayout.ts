@@ -44,8 +44,8 @@ export async function layoutWorkflowGraph(
 
   const orderedNodes = sortFlowNodesParentFirst(rawNodes);
   const direction = config?.direction ?? 'RIGHT';
-  const nodeSpacing = String(config?.nodeSpacing ?? 44);
-  const layerSpacing = String(config?.layerSpacing ?? 76);
+  const nodeSpacing = String(config?.nodeSpacing ?? 48);
+  const layerSpacing = String(config?.layerSpacing ?? 84);
 
   const nodeMap = new Map(orderedNodes.map((n) => [n.id, n]));
   const childrenByParent = new Map<string, WorkflowFlowNode[]>();
@@ -112,9 +112,9 @@ export async function layoutWorkflowGraph(
         layoutOptions: {
           'elk.algorithm': 'layered',
           'elk.direction': direction,
-          'elk.spacing.nodeNode': '36',
-          'elk.layered.spacing.nodeNodeBetweenLayers': '64',
-          'elk.padding': `[top=${BATCH_HEADER_HEIGHT + 8},left=${BATCH_PADDING_X},bottom=${BATCH_PADDING_BOTTOM},right=${BATCH_PADDING_X}]`,
+          'elk.spacing.nodeNode': '40',
+          'elk.layered.spacing.nodeNodeBetweenLayers': '72',
+          'elk.padding': `[top=${BATCH_HEADER_HEIGHT + 12},left=${BATCH_PADDING_X},bottom=${BATCH_PADDING_BOTTOM},right=${BATCH_PADDING_X}]`,
           'elk.nodeSize.constraints': 'MINIMUM_SIZE',
           'elk.nodeSize.minimum': `(${BATCH_MIN_WIDTH},${BATCH_MIN_HEIGHT})`,
         },

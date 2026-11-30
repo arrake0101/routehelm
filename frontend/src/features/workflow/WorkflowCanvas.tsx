@@ -3,9 +3,9 @@ import {
   Background,
   BackgroundVariant,
   type Connection,
-  Controls,
   type Edge,
   EdgeChangeset,
+  type EdgeTypes,
   MarkerType,
   MiniMap,
   NodeChangeset,
@@ -20,8 +20,8 @@ import {
 } from '@xyflow/react';
 import {
   AlertTriangleIcon,
-  CopyIcon,
   ClipboardPasteIcon,
+  CopyIcon,
   LayoutGridIcon,
   MapIcon,
   PanelLeftIcon,
@@ -32,7 +32,13 @@ import {
 import * as React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from 'zustand';
-import { Badge, Button } from '@/components/ui';
+import {
+  Badge,
+  Button,
+  ButtonEdge,
+  type ButtonEdgeTone,
+  ZoomSlider,
+} from '@/components/ui';
 import type { HostRecord } from '@/lib/bridge';
 import { hasCjk } from '@/lib/i18n';
 import type {
@@ -51,6 +57,7 @@ import {
   BATCH_HEADER_HEIGHT,
   BLOCK_DRAG_MIME,
   BLOCK_DRAG_MIME_LEGACY,
+  BUTTON_EDGE_TYPE,
   computeWorkflowGraphSignature,
   estimateNodeSize,
   findBlockMeta,
@@ -72,7 +79,7 @@ import {
   WorkflowCanvasRuntimeContext,
   type WorkflowCanvasRuntimeContextValue,
 } from './WorkflowBlockNode';
-import { isZhLocale, localizePortLabel } from './workflowLocalization';
+import { isZhLocale, localizePortLabel, localizeWorkflowText } from './workflowLocalization';
 
 export interface WorkflowCanvasProps {
   locale: string;
@@ -95,6 +102,23 @@ const NODE_TYPES: NodeTypes = {
   [WORKFLOW_BLOCK_NODE_TYPE]: WorkflowBlockNode,
   [BATCH_GROUP_NODE_TYPE]: BatchGroupNode,
 };
+
+const EDGE_TYPES: EdgeTypes = {
+  [BUTTON_EDGE_TYPE]: ButtonEdge,
+};
+
+/** Fits 3-column pipelines cleanly inside 1280x800 without chopping left/right columns. */
+const INITIAL_FIT_VIEW_OPTIONS = {
+  padding: 0.1,
+  minZoom: 0.45,
+  maxZoom: 1.0,
+} as const;
+
+const FULL_FIT_VIEW_OPTIONS = {
+  padding: 0.14,
+  minZoom: 0.25,
+  maxZoom: 1.1,
+} as const;
 
 const EDITABLE_OR_ASIDE_SELECTOR = [
   'input',
@@ -133,8 +157,9 @@ function edgePortLabel(
 ): string | undefined {
   if (typeof explicitLabel === 'string' && explicitLabel.trim()) {
     const trimmed = explicitLabel.trim();
-    if (!isTemplateDerived || isZhLocale(locale) || !hasCjk(trimmed)) {
-      return trimmed;
+    const localized = localizeWorkflowText(trimmed, locale);
+    if (!isTemplateDerived || isZhLocale(locale) || !hasCjk(localized)) {
+      return localized;
     }
   }
   if (!sourceHandle || sourceHandle === 'out') return undefined;
@@ -185,7 +210,9 @@ function WorkflowCanvasInner({
   const storeSelectedNodeId = useWorkflowStore((s) => s.selectedNodeId);
   const selectedEdgeId = useWorkflowStore((s) => s.selectedEdgeId);
   const layouting = useWorkflowStore((s) => s.layouting);
-  const hasClipboard = useWorkflowStore((s) => Boolean(s.clipboard && s.clipboard.nodes.length > 0));
+  const hasClipboard = useWorkflowStore((s) =>
+    Boolean(s.clipboard && s.clipboard.nodes.length > 0),
+  );
 
   const pastCount = useStore(useWorkflowStore.temporal, (s) => s.pastStates.length);
   const futureCount = useStore(useWorkflowStore.temporal, (s) => s.futureStates.length);
@@ -226,7 +253,7 @@ function WorkflowCanvasInner({
       lastSyncedSigRef.current = incomingSig;
       store.loadDefinition(activeDefinition);
       const raf = window.requestAnimationFrame(() => {
-        reactFlow.fitView({ padding: 0.16, duration: 180 }).catch(() => {});
+        reactFlow.fitView({ ...INITIAL_FIT_VIEW_OPTIONS, duration: 180 }).catch(() => {});
       });
       return () => window.cancelAnimationFrame(raf);
     }
@@ -255,8 +282,7 @@ function WorkflowCanvasInner({
     const stateMap = new Map<string, NodeRunState>();
     const stepMap = new Map<string, StepLogDTO>();
     const relevantRun =
-      selectedRun &&
-      (subView === 'replay' || selectedRun.workflowId === workflow.id)
+      selectedRun && (subView === 'replay' || selectedRun.workflowId === workflow.id)
         ? selectedRun
         : null;
 
@@ -318,6 +344,43 @@ function WorkflowCanvasInner({
     [readOnly, emitCommittedDefinition],
   );
 
+  const handleDuplicateSingleNode = useCallback(
+    (nodeId: string) => {
+      if (readOnly) return;
+      const store = useWorkflowStore.getState();
+      store.setSelectedNodeId(nodeId);
+      if (store.copySelected()) {
+        const pasted = store.pasteClipboard();
+        if (pasted.length > 0) {
+          onSelectNodeRef.current(pasted[0].id);
+          emitCommittedDefinition();
+        }
+      }
+    },
+    [readOnly, emitCommittedDefinition],
+  );
+
+  const handleDeleteSingleNode = useCallback(
+    (nodeId: string) => {
+      if (readOnly) return;
+      const store = useWorkflowStore.getState();
+      store.removeNode(nodeId);
+      onDeleteNodeRef.current?.(nodeId);
+      onSelectNodeRef.current(useWorkflowStore.getState().selectedNodeId);
+      emitCommittedDefinition();
+    },
+    [readOnly, emitCommittedDefinition],
+  );
+
+  const handleRemoveEdgeById = useCallback(
+    (edgeId: string) => {
+      if (readOnlyRef.current) return;
+      useWorkflowStore.getState().removeEdge(edgeId);
+      emitCommittedDefinition();
+    },
+    [emitCommittedDefinition],
+  );
+
   const runtimeContextValue = useMemo<WorkflowCanvasRuntimeContextValue>(
     () => ({
       locale,
@@ -338,6 +401,8 @@ function WorkflowCanvasInner({
       onRerunFromNode,
       onOpenAgentRescue,
       onChangeBatchStrategy: handleChangeBatchStrategy,
+      onDuplicateNode: readOnly ? undefined : handleDuplicateSingleNode,
+      onDeleteNode: readOnly ? undefined : handleDeleteSingleNode,
     }),
     [
       locale,
@@ -358,11 +423,28 @@ function WorkflowCanvasInner({
       onRerunFromNode,
       onOpenAgentRescue,
       handleChangeBatchStrategy,
+      handleDuplicateSingleNode,
+      handleDeleteSingleNode,
     ],
   );
 
-  // Overlay live animated execution styling onto edges without mutating Zundo history
+  const nodePosById = useMemo(() => {
+    const map = new Map<string, { x: number; y: number }>();
+    const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+    for (const node of nodes) {
+      map.set(node.id, getAbsoluteNodePosition(node, nodeMap));
+    }
+    return map;
+  }, [nodes]);
+
+  const deleteEdgeAriaLabel = useMemo(
+    () => tCanvas(locale, 'workflow.canvas.deleteEdge', '删除连线', 'Delete edge'),
+    [locale],
+  );
+
+  // Overlay authentic ButtonEdge styling & live execution animations without mutating Zundo history
   const displayEdges = useMemo<WorkflowFlowEdge[]>(() => {
+    const isTemplateDerived = Boolean(activeDefinition.templateId || activeDefinition.isOfficial);
     return edges.map((edge) => {
       const srcState = nodeRunStateById.get(edge.source);
       const dstState = nodeRunStateById.get(edge.target);
@@ -374,6 +456,8 @@ function WorkflowCanvasInner({
       const handleId = edge.sourceHandle || edge.data?.sourceHandle || 'out';
       const isErrorBranch =
         handleId === 'error' || handleId === 'fail' || handleId === 'rejected';
+      const isSuccessBranch =
+        handleId === 'pass' || handleId === 'approved' || handleId === 'clean';
 
       const portMatched =
         !srcStep?.outPort || srcStep.outPort === handleId || handleId === 'out';
@@ -385,46 +469,58 @@ function WorkflowCanvasInner({
 
       let stroke = 'var(--rh-border-strong)';
       let strokeWidth = 1.75;
+      let tone: ButtonEdgeTone = 'default';
+
       if (isSelected) {
         stroke = 'var(--rh-primary)';
         strokeWidth = 2.4;
+        tone = 'primary';
       } else if (isAnimated) {
         stroke = 'var(--rh-primary)';
-        strokeWidth = 2.2;
+        strokeWidth = 2.25;
+        tone = 'primary';
       } else if (isTraversedSuccess) {
         stroke = 'var(--rh-success)';
         strokeWidth = 2;
+        tone = 'success';
       } else if (isLoopBack) {
         stroke = 'var(--rh-agent)';
-        strokeWidth = 1.75;
+        strokeWidth = 1.85;
+        tone = 'agent';
       } else if (isErrorBranch) {
         stroke = 'var(--rh-danger)';
         strokeWidth = 1.75;
+        tone = 'danger';
+      } else if (isSuccessBranch) {
+        stroke = 'var(--rh-success)';
+        strokeWidth = 1.75;
+        tone = 'success';
       }
 
-      const labelText = edgePortLabel(
-        locale,
-        handleId,
-        edge.label,
-        Boolean(activeDefinition.templateId || activeDefinition.isOfficial),
-      );
+      const srcPos = nodePosById.get(edge.source);
+      const dstPos = nodePosById.get(edge.target);
+      // Use rounded smoothstep for row-wrap / backward / loop-back edges, smooth bezier for left-to-right flow
+      const isWrapOrBackward =
+        isLoopBack ||
+        (srcPos && dstPos && (dstPos.x <= srcPos.x + 20 || Math.abs(dstPos.y - srcPos.y) >= 180));
+
+      const labelText = edgePortLabel(locale, handleId, edge.label, isTemplateDerived);
 
       return {
         ...edge,
+        type: BUTTON_EDGE_TYPE,
         animated: isAnimated,
         label: labelText,
-        labelStyle: {
-          fontSize: 10,
-          fontWeight: 500,
-          fill: isErrorBranch ? 'var(--rh-danger)' : 'var(--rh-text-secondary)',
+        data: {
+          ...edge.data,
+          sourceHandle: handleId,
+          isLoopBack,
+          readOnly,
+          tone,
+          pathType: isWrapOrBackward ? 'smoothstep' : 'bezier',
+          deleteLabel: deleteEdgeAriaLabel,
+          onDelete: handleRemoveEdgeById,
         },
-        labelBgStyle: {
-          fill: 'var(--rh-bg-surface)',
-          stroke: 'var(--rh-border-subtle)',
-          strokeWidth: 1,
-        },
-        labelBgPadding: [4, 2] as [number, number],
-        labelBgBorderRadius: 4,
         style: {
           stroke,
           strokeWidth,
@@ -444,6 +540,10 @@ function WorkflowCanvasInner({
     latestStepByNodeId,
     selectedEdgeId,
     locale,
+    readOnly,
+    nodePosById,
+    deleteEdgeAriaLabel,
+    handleRemoveEdgeById,
     activeDefinition.templateId,
     activeDefinition.isOfficial,
   ]);
@@ -621,7 +721,7 @@ function WorkflowCanvasInner({
               x: Math.max(16, Math.round(flowPos.x - targetGroup.position.x)),
               y: Math.max(BATCH_HEADER_HEIGHT, Math.round(flowPos.y - targetGroup.position.y)),
             },
-            { x: 24, y: BATCH_HEADER_HEIGHT + 16 },
+            { x: 28, y: BATCH_HEADER_HEIGHT + 16 },
           )
         : flowPos;
 
@@ -655,7 +755,7 @@ function WorkflowCanvasInner({
     await useWorkflowStore.getState().applyAutoLayout();
     emitCommittedDefinition();
     window.requestAnimationFrame(() => {
-      reactFlow.fitView({ padding: 0.16, duration: 220 }).catch(() => {});
+      reactFlow.fitView({ ...INITIAL_FIT_VIEW_OPTIONS, duration: 220 }).catch(() => {});
     });
   }, [readOnly, emitCommittedDefinition, reactFlow]);
 
@@ -679,10 +779,9 @@ function WorkflowCanvasInner({
     const hadSelectedEdgeOnly =
       (before.selectedEdgeId !== '' || before.edges.some((e) => e.selected)) &&
       !before.nodes.some((n) => n.selected);
-    const singleNodeId =
-      !hadSelectedEdgeOnly
-        ? (before.nodes.find((n) => n.selected)?.id ?? before.selectedNodeId)
-        : '';
+    const singleNodeId = !hadSelectedEdgeOnly
+      ? (before.nodes.find((n) => n.selected)?.id ?? before.selectedNodeId)
+      : '';
 
     if (useWorkflowStore.getState().removeSelected()) {
       const after = useWorkflowStore.getState();
@@ -793,6 +892,7 @@ function WorkflowCanvasInner({
           nodes={nodes}
           edges={displayEdges}
           nodeTypes={NODE_TYPES}
+          edgeTypes={EDGE_TYPES}
           onNodesChange={handleNodesChange}
           onEdgesChange={handleEdgesChange}
           onConnect={handleConnect}
@@ -818,13 +918,26 @@ function WorkflowCanvasInner({
           deleteKeyCode={null}
           selectionKeyCode="Shift"
           fitView
-          fitViewOptions={{ padding: 0.16 }}
+          fitViewOptions={INITIAL_FIT_VIEW_OPTIONS}
           minZoom={0.25}
-          maxZoom={2}
+          maxZoom={1.8}
           proOptions={{ hideAttribution: true }}
         >
-          <Background variant={BackgroundVariant.Dots} gap={18} size={1.2} />
-          <Controls showInteractive={false} position="bottom-left" />
+          <Background variant={BackgroundVariant.Dots} gap={20} size={1.25} />
+
+          {/* Authentic React Flow UI ZoomSlider replacing legacy Controls box */}
+          <ZoomSlider
+            position="bottom-left"
+            minZoom={0.25}
+            maxZoom={1.8}
+            fitViewOptions={FULL_FIT_VIEW_OPTIONS}
+            zoomOutLabel={tCanvas(locale, 'workflow.action.zoomOut', '缩小画布', 'Zoom out')}
+            zoomInLabel={tCanvas(locale, 'workflow.action.zoomIn', '放大画布', 'Zoom in')}
+            resetZoomLabel={isZhLocale(locale) ? '重置缩放 100%' : 'Reset zoom 100%'}
+            fitViewLabel={tCanvas(locale, 'workflow.action.fitCanvas', '自适应画布', 'Fit view')}
+            sliderLabel={isZhLocale(locale) ? '画布缩放' : 'Canvas zoom'}
+          />
+
           {showMiniMap && (
             <MiniMap
               position="bottom-right"
@@ -838,19 +951,21 @@ function WorkflowCanvasInner({
           {/* Top-Left Canvas HUD: Palette, Auto-Layout (ELK), Undo/Redo, Copy/Paste, Delete, MiniMap */}
           <Panel position="top-left" className="m-2.5">
             <div
-              className="flex flex-wrap items-center gap-1 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)]/95 p-1 shadow-[var(--rh-shadow-card)] backdrop-blur-sm"
+              className="flex flex-wrap items-center gap-1 rounded-[12px] border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)]/95 p-1 shadow-[var(--rh-shadow-card)] backdrop-blur-md"
               data-testid="workflow-canvas-toolbar"
             >
               {onTogglePalette && !readOnly && (
                 <Button
                   size="xs"
                   variant="ghost"
-                  className="h-6 gap-1 px-1.5 text-[11px]"
+                  className="h-6 gap-1 rounded-[7px] px-1.5 text-[11px]"
                   data-testid="workflow-toggle-palette-btn"
                   onClick={onTogglePalette}
                 >
                   <PanelLeftIcon className="h-3.5 w-3.5" />
-                  <span>{tCanvas(locale, 'workflow.canvas.togglePalette', '步骤库', 'Palette')}</span>
+                  <span>
+                    {tCanvas(locale, 'workflow.canvas.togglePalette', '步骤库', 'Palette')}
+                  </span>
                 </Button>
               )}
 
@@ -859,13 +974,15 @@ function WorkflowCanvasInner({
                   <Button
                     size="xs"
                     variant="outline"
-                    className="h-6 gap-1 px-1.5 text-[11px]"
+                    className="h-6 gap-1 rounded-[7px] px-2 text-[11px]"
                     disabled={layouting || nodes.length === 0}
                     data-testid="workflow-auto-layout-btn"
                     onClick={() => void handleAutoLayout()}
                   >
                     <LayoutGridIcon className="h-3.5 w-3.5" />
-                    <span>{tCanvas(locale, 'workflow.canvas.autoLayout', '自动排版', 'Auto Layout')}</span>
+                    <span>
+                      {tCanvas(locale, 'workflow.canvas.autoLayout', '自动排版', 'Auto Layout')}
+                    </span>
                   </Button>
 
                   <div className="mx-0.5 h-4 w-px bg-[var(--rh-border-subtle)]" />
@@ -873,7 +990,7 @@ function WorkflowCanvasInner({
                   <Button
                     size="xs"
                     variant="ghost"
-                    className="h-6 w-6 p-0"
+                    className="h-6 w-6 rounded-[7px] p-0"
                     disabled={pastCount === 0}
                     aria-label={tCanvas(locale, 'workflow.canvas.undo', '撤销', 'Undo')}
                     title={`${tCanvas(locale, 'workflow.canvas.undo', '撤销', 'Undo')} (Ctrl+Z)`}
@@ -885,7 +1002,7 @@ function WorkflowCanvasInner({
                   <Button
                     size="xs"
                     variant="ghost"
-                    className="h-6 w-6 p-0"
+                    className="h-6 w-6 rounded-[7px] p-0"
                     disabled={futureCount === 0}
                     aria-label={tCanvas(locale, 'workflow.canvas.redo', '重做', 'Redo')}
                     title={`${tCanvas(locale, 'workflow.canvas.redo', '重做', 'Redo')} (Ctrl+Shift+Z)`}
@@ -898,7 +1015,7 @@ function WorkflowCanvasInner({
                   <Button
                     size="xs"
                     variant="ghost"
-                    className="h-6 w-6 p-0"
+                    className="h-6 w-6 rounded-[7px] p-0"
                     disabled={nodes.length === 0}
                     aria-label={tCanvas(locale, 'workflow.canvas.copyNode', '复制节点', 'Copy node')}
                     title={`${tCanvas(locale, 'workflow.canvas.copyNode', '复制节点', 'Copy node')} (Ctrl+C)`}
@@ -910,9 +1027,14 @@ function WorkflowCanvasInner({
                   <Button
                     size="xs"
                     variant="ghost"
-                    className="h-6 w-6 p-0"
+                    className="h-6 w-6 rounded-[7px] p-0"
                     disabled={!hasClipboard}
-                    aria-label={tCanvas(locale, 'workflow.canvas.pasteNode', '粘贴节点', 'Paste node')}
+                    aria-label={tCanvas(
+                      locale,
+                      'workflow.canvas.pasteNode',
+                      '粘贴节点',
+                      'Paste node',
+                    )}
                     title={`${tCanvas(locale, 'workflow.canvas.pasteNode', '粘贴节点', 'Paste node')} (Ctrl+V)`}
                     data-testid="workflow-paste-btn"
                     onClick={handlePaste}
@@ -924,7 +1046,7 @@ function WorkflowCanvasInner({
                     <Button
                       size="xs"
                       variant="ghost"
-                      className="h-6 gap-1 px-1.5 text-[11px] text-[var(--rh-danger)] hover:bg-[var(--rh-danger-soft)]"
+                      className="h-6 gap-1 rounded-[7px] px-1.5 text-[11px] text-[var(--rh-danger)] hover:bg-[var(--rh-danger-soft)]"
                       aria-label={
                         selectedEdgeId
                           ? tCanvas(locale, 'workflow.canvas.deleteEdge', '删除选中连线', 'Delete edge')
@@ -944,7 +1066,7 @@ function WorkflowCanvasInner({
               <Button
                 size="xs"
                 variant={showMiniMap ? 'outline' : 'ghost'}
-                className="h-6 w-6 p-0"
+                className="h-6 w-6 rounded-[7px] p-0"
                 aria-label={tCanvas(locale, 'workflow.canvas.minimap', '缩略图', 'MiniMap')}
                 title={tCanvas(locale, 'workflow.canvas.minimap', '缩略图', 'MiniMap')}
                 data-testid="workflow-minimap-toggle-btn"
@@ -968,7 +1090,7 @@ function WorkflowCanvasInner({
                   type="button"
                   onClick={focusFirstValidationIssue}
                   data-testid="workflow-validation-pill"
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--rh-radius-md)] border border-[var(--rh-warning-border)] bg-[var(--rh-warning-soft)] px-2 py-1 text-[11px] font-medium text-[var(--rh-warning)] shadow-[var(--rh-shadow-card)] hover:opacity-90"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-[10px] border border-[var(--rh-warning-border)] bg-[var(--rh-warning-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--rh-warning)] shadow-[var(--rh-shadow-card)] hover:opacity-90"
                   title={validationIssues.map((i) => i.message).join('\n')}
                 >
                   <AlertTriangleIcon className="h-3.5 w-3.5 shrink-0" />
@@ -993,7 +1115,7 @@ function WorkflowCanvasInner({
             className="pointer-events-none absolute inset-0 flex items-center justify-center p-6"
             data-testid="workflow-canvas-empty"
           >
-            <div className="pointer-events-auto flex flex-col items-center gap-2 rounded-[var(--rh-radius-lg)] border border-dashed border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)]/90 px-5 py-4 text-center shadow-[var(--rh-shadow-card)]">
+            <div className="pointer-events-auto flex flex-col items-center gap-2 rounded-[14px] border border-dashed border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)]/92 px-5 py-4 text-center shadow-[var(--rh-shadow-card)] backdrop-blur-sm">
               <p className="text-[12px] text-[var(--rh-text-secondary)]">
                 {tCanvas(
                   locale,

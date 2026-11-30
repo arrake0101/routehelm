@@ -1,4 +1,5 @@
 import type { Connection, Edge, Node } from '@xyflow/react';
+import type { ButtonEdgeData, ButtonEdgeTone } from '@/components/ui';
 import {
   ATOMIC_BLOCKS,
   type BlockMeta,
@@ -14,16 +15,17 @@ import {
   type WorkflowNode,
 } from '@/lib/workflow-types';
 
-export const BLOCK_NODE_WIDTH = 248;
-export const BLOCK_NODE_HEIGHT = 112;
+export const BLOCK_NODE_WIDTH = 272;
+export const BLOCK_NODE_HEIGHT = 132;
 export const BATCH_MIN_WIDTH = 380;
-export const BATCH_MIN_HEIGHT = 220;
-export const BATCH_HEADER_HEIGHT = 56;
-export const BATCH_PADDING_X = 24;
-export const BATCH_PADDING_BOTTOM = 24;
+export const BATCH_MIN_HEIGHT = 240;
+export const BATCH_HEADER_HEIGHT = 60;
+export const BATCH_PADDING_X = 28;
+export const BATCH_PADDING_BOTTOM = 28;
 
 export const WORKFLOW_BLOCK_NODE_TYPE = 'workflowBlock' as const;
 export const BATCH_GROUP_NODE_TYPE = 'batchGroup' as const;
+export const BUTTON_EDGE_TYPE = 'button' as const;
 
 export const BLOCK_DRAG_MIME = 'application/routehelm-block';
 export const BLOCK_DRAG_MIME_LEGACY = 'application/x-routehelm-block';
@@ -44,10 +46,11 @@ export type WorkflowBlockFlowNode = Node<WorkflowFlowNodeData, typeof WORKFLOW_B
 export type BatchGroupFlowNode = Node<WorkflowFlowNodeData, typeof BATCH_GROUP_NODE_TYPE>;
 export type WorkflowFlowNode = WorkflowBlockFlowNode | BatchGroupFlowNode;
 
-export interface WorkflowFlowEdgeData extends Record<string, unknown> {
+export interface WorkflowFlowEdgeData extends ButtonEdgeData {
   sourceHandle?: string;
   targetHandle?: string;
   isLoopBack?: boolean;
+  tone?: ButtonEdgeTone;
 }
 
 export type WorkflowFlowEdge = Edge<WorkflowFlowEdgeData>;
@@ -140,7 +143,7 @@ export function estimateNodeSize(node: WorkflowFlowNode): { width: number; heigh
   }
 
   const ports = getNodeOutputPorts(node.data.node);
-  const minHeight = BLOCK_NODE_HEIGHT + Math.max(0, ports.length - 2) * 20;
+  const minHeight = BLOCK_NODE_HEIGHT + Math.max(0, ports.length - 1) * 26;
   return {
     width: measuredW ?? styleW ?? explicitW ?? BLOCK_NODE_WIDTH,
     height: Math.max(minHeight, measuredH ?? styleH ?? explicitH ?? minHeight),
@@ -422,7 +425,7 @@ export function buildFlowEdge(
     sourceHandle,
     target: edge.target,
     targetHandle,
-    type: 'smoothstep',
+    type: BUTTON_EDGE_TYPE,
     ...(edge.label ? { label: edge.label } : {}),
     data: {
       sourceHandle,
@@ -452,9 +455,11 @@ export function definitionToFlow(rawDef: WorkflowDefinition): {
       if (node.parentId) {
         const idx = childIndexByParent.get(node.parentId) ?? 0;
         childIndexByParent.set(node.parentId, idx + 1);
-        pos = { x: BATCH_PADDING_X + idx * 290, y: BATCH_HEADER_HEIGHT + 16 };
+        pos = { x: BATCH_PADDING_X + idx * 316, y: BATCH_HEADER_HEIGHT + 16 };
       } else {
-        pos = { x: 48 + topIndex * 310, y: 120 };
+        const col = topIndex % 4;
+        const row = Math.floor(topIndex / 4);
+        pos = { x: 40 + col * 340, y: 40 + row * 240 };
         topIndex++;
       }
     }

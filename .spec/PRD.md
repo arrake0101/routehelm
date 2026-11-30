@@ -1,11 +1,11 @@
 # 交付面向实际使用的 RouteHelm v1 跨平台桌面主机运维工作台与可视化流程编排器
 
-> 形态：`desktop`（Go 1.27.4 + Wails v3.1 + modernc.org/sqlite（零CGO WAL/FTS5/v9）+ CloudWeGo Eino v0.9.23 + x/{crypto,sys}/sftp/websocket；React 19 + TS 5.8 + Vite 7 + Tailwind 4.3 + @base-ui/react 1.9（34项 Route A/零@radix-ui）+ MIT prompt-kit + streamdown + 纯JS @shikijs/* + @xyflow/react v13 + 懒加载 elkjs + zustand/zundo + 离线 qrcode SVG（零CDN）+ xterm 6 + 60令牌/1,081键） ｜ 本波必做进度：`24/24` 已落地 ｜ 状态真源：`.spec/state.db`
+> 形态：`desktop`（Go 1.27.4 + Wails v3.1 + modernc.org/sqlite（零CGO WAL/FTS5/v9）+ CloudWeGo Eino v0.9.23 + x/{crypto,sys}/sftp/websocket；React 19 + TS 5.8 + Vite 7 + Tailwind 4.3 + @base-ui/react 1.9（39项 Route A/零@radix-ui）+ MIT prompt-kit + React Flow UI + streamdown + 纯JS @shikijs/* + @xyflow/react v13 + 懒加载 elkjs + zustand/zundo + 离线 qrcode SVG（零CDN）+ xterm 6 + 60令牌/1,081键） ｜ 本波必做进度：`24/24` 已落地 ｜ 状态真源：`.spec/state.db`
 
 ## 总纲 · 技术底座与不做边界
 
 - **核心目标**：交付面向实际使用的 RouteHelm v1 跨平台桌面主机运维工作台与可视化流程编排器
-- **技术底座与约束**：Go 1.27.4 + Wails v3.1 + modernc.org/sqlite（零CGO WAL/FTS5/v9）+ CloudWeGo Eino v0.9.23 + x/{crypto,sys}/sftp/websocket；React 19 + TS 5.8 + Vite 7 + Tailwind 4.3 + @base-ui/react 1.9（34项 Route A/零@radix-ui）+ MIT prompt-kit + streamdown + 纯JS @shikijs/* + @xyflow/react v13 + 懒加载 elkjs + zustand/zundo + 离线 qrcode SVG（零CDN）+ xterm 6 + 60令牌/1,081键
+- **技术底座与约束**：Go 1.27.4 + Wails v3.1 + modernc.org/sqlite（零CGO WAL/FTS5/v9）+ CloudWeGo Eino v0.9.23 + x/{crypto,sys}/sftp/websocket；React 19 + TS 5.8 + Vite 7 + Tailwind 4.3 + @base-ui/react 1.9（39项 Route A/零@radix-ui）+ MIT prompt-kit + React Flow UI + streamdown + 纯JS @shikijs/* + @xyflow/react v13 + 懒加载 elkjs + zustand/zundo + 离线 qrcode SVG（零CDN）+ xterm 6 + 60令牌/1,081键
 - **明确不做边界（Non-Goals）**：
   - 不做外部 Agent CLI 网关（Codex/AGY/Claude Code）
   - 不做独立代理链路拓扑与多端订阅分发
@@ -14,14 +14,14 @@
 ## 界面 · 界面空间契约（S1–S10）
 
 ### S1 全局桌面外壳、导航导轨与命令面板 `[S_SHELL]`
-- **界面职责**：基于 Wails v3.1.0 与无头随机 Bearer/WebSocket 桥接，承载 30px 无框标题栏（唯一主题切换与语言下拉）、52px↔172px 无障碍导轨、100vh 锁栏、方向键 ⌘K 命令面板、筛选送诊日志条、34 项 Route A 原语及 Playwright 12 屏视觉回归基线
+- **界面职责**：基于 Wails v3.1.0 与无头随机 Bearer/WebSocket 桥接，承载 30px 无框标题栏（唯一主题切换与语言下拉）、52px↔172px 无障碍导轨、100vh 锁栏、方向键 ⌘K 命令面板、筛选送诊日志条、39 项 Route A 原语及 Playwright 12 屏视觉回归基线
 - **空间布局**：桌面 >1024px 严格锁定 100vh：30px 顶栏 + 52px/172px 左导轨 + 独立滚动自适应主区 + 32px/186px 常驻底部实时日志条
 - **参考原型**：`.spec/prototypes/shell/`
 - **Figma 稿件**：https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n
 - **承载需求**：4.1、4.2、4.3、4.4
 
 ### S2 全局可折叠 Agent 抽屉、能力就地弹窗与会话历史 `[S_AGENT_DRAWER]`
-- **界面职责**：承载 376px ⌘J 对话流：全套 MIT prompt-kit 原语（34 项 Route A，浮动 PromptInput、Reasoning、Tool 默认折叠单行工具行）、streamdown + 纯 JS 离线 @shikijs/*（14 门语言）安全 Markdown、use-stick-to-bottom 贴底回底、五态生命周期、三键操作栏（复制/撤回重发/从此分叉）、已配置分页选模、内联确认与凭据卡及四类历史
+- **界面职责**：承载 376px ⌘J 对话流：全套 MIT prompt-kit 原语（39 项 Route A，浮动 PromptInput、Reasoning、Tool 默认折叠单行工具行）、streamdown + 纯 JS 离线 @shikijs/*（14 门语言）安全 Markdown、use-stick-to-bottom 贴底回底、五态生命周期、三键操作栏（复制/撤回重发/从此分叉）、已配置分页选模、内联确认与凭据卡及四类历史
 - **空间布局**：40px 单行顶栏（含内联标题编辑）+ 智能贴底五态防水平溢出对话/单头历史流（含快捷推荐卡、折叠 Reasoning 条、默认折叠实时单行 Tool 行、三键操作栏、内联确认与凭据卡、右下角回底悬浮按钮）+ 浮动无内分割线 PromptInput 输入卡（内置圆形 + 上下文按钮、已配置点击分页选模浮层与 2 列 11 项能力开关弹窗）
 - **参考原型**：`.spec/prototypes/agent-drawer/`
 - **Figma 稿件**：https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n
@@ -41,9 +41,9 @@
 - **Figma 稿件**：https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n
 - **承载需求**：5.1、6.1、1.4
 
-### S5 React Flow v13 可视化画布、12 原子节点检查器与离线产物面板 `[S_WORKFLOW_CANVAS]`
-- **界面职责**：基于 @xyflow/react v13 + 离线 elkjs 复合自动布局 + zustand/zundo 50 步撤销重做，承载 12 项多目标原子节点、BatchGroupNode 批处理容器（串行/并行/先单机试跑）、concurrencyKey 锁徽章、可视化 VariablePicker 检查器、单次/多组批量启动弹窗及离线纯 JS SVG 二维码/指标表/跨重启审批/节点重跑与 AI 排障面板
-- **空间布局**：44px 顶栏（含撤销/重做/自动布局/运行）+ 可选 248px 12 原子节点步骤库 + @xyflow/react v13 点阵画布（含 BatchGroupNode 容器、MiniMap 与校验胶囊）+ 右侧双态检查器 / 离线交付产物与跨重启审批回放面板
+### S5 React Flow UI 可视化画布、12 原子节点检查器与离线产物面板 `[S_WORKFLOW_CANVAS]`
+- **界面职责**：基于 @xyflow/react v13 + 官方 React Flow UI（BaseNode* 圆角卡片、旋转边框 NodeStatusIndicator、11px BaseHandle/LabeledHandle、跨行槽道可删 ButtonEdge、左下 ZoomSlider、浮动 NodeToolbar、磨砂 BatchGroupNode）+ 离线 elkjs + zustand/zundo 50 步撤销重做与 3 列无裁切官方模板构图，承载 12 原子节点 VariablePicker 检查器、启动弹窗与离线 SVG 二维码交付面板
+- **空间布局**：44px 顶栏（含撤销/重做/ELK 自动布局/运行）+ 可选 248px 12 原子节点步骤库 + React Flow UI 点阵画布（圆角 BaseNode、浮动 NodeToolbar、磨砂 BatchGroupNode、左下 ZoomSlider 与 MiniMap）+ 右侧双态检查器 / 离线交付产物与跨重启审批回放面板
 - **参考原型**：`.spec/prototypes/workflow-canvas/`
 - **Figma 稿件**：https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n
 - **承载需求**：8.2、8.3、8.4、4.4
@@ -171,7 +171,7 @@
 - 所有代填操作仅填充草稿字段并交由用户人工复核提交，严禁自动触发高风险提交按钮。
 
 ### 核心设计机制
-- v1 严格遵循路线 A 底座边界（保持 `@base-ui/react ^1.9.0` 与 34 项 Route A 薄封装层及全套 MIT `prompt-kit` 原语、零 `@radix-ui/*` 并完善 `aria-label`），零信任凭据保险箱解密与远端 SSH/SFTP 执行控制权永久留在 Go 后端。
+- v1 严格遵循路线 A 底座边界（保持 `@base-ui/react ^1.9.0` 与 39 项 Route A 薄封装层（含全套 MIT `prompt-kit` 与官方 React Flow UI 原语）、零 `@radix-ui/*` 并完善 `aria-label`），零信任凭据保险箱解密与远端 SSH/SFTP 执行控制权永久留在 Go 后端。
 - 后续接入 `createAgent({ allow })` 与只读 `snapshot()` 时，白名单层硬性放行低风险外观/表单值设置，硬性排除密码输入、保险箱凭据区与高风险安全开关。
 
 ### 确定性验收规则与异常边界
@@ -181,7 +181,7 @@
 #### 1.6 Agent 原味 prompt-kit 全套原语、五态零卡顿交互、高鲁棒 Markdown 与撤回重发
 > 状态：已落地 ｜ 波次计划：`active` ｜ 前置依赖：1.1、1.4、1.2、1.3 ｜ 验收命令：`go test -race -count=1 ./cmd/... ./internal/...` ｜ ID：`F_AGENT_UX_REFINEMENT`
 
-基于全套原味自由开源 `prompt-kit` Route A 原语（34 项统一 UI 封装）交付现代商业级桌面 AI 对话体验：清晰五态生命周期、始终默认折叠实时单行工具行、三键操作栏（复制/撤回重发/从此分叉）、零卡顿 IME/rAF 隔离、已配置点击分页选模浮层，以及支持嵌套围栏自动修复、安全折叠卡、GFM 任务清单与纯 JS 离线多语言高亮的高鲁棒 Markdown 渲染。
+基于全套原味自由开源 `prompt-kit` Route A 原语（纳入 39 项统一 UI 封装体系）交付现代商业级桌面 AI 对话体验：清晰五态生命周期、始终默认折叠实时单行工具行、三键操作栏（复制/撤回重发/从此分叉）、零卡顿 IME/rAF 隔离、已配置点击分页选模浮层，以及支持嵌套围栏自动修复、安全折叠卡、GFM 任务清单与纯 JS 离线多语言高亮的高鲁棒 Markdown 渲染。
 
 ### 业务场景与交互流程
 - 输入区采用克制高级的 `rounded-[22px]` 浮动胶囊式 `PromptInput`（柔和双主题聚焦阴影，无刺眼双蓝描边、无内部硬水平分割线、无空白占位顶栏）：仅在存在聚焦主机胶囊或已挂载 `@` 上下文时才渲染紧凑顶栏芯片；将 `+` 上下文入口收进底栏左侧圆形图标按钮并配 Base UI `Tooltip`（展开上下文浮层时自动抑制悬浮提示避免遮挡），右侧配圆形发送/中止按钮，全底栏在 376px 英文抽屉下保持单行齐平（`Perms 9/11`）。中英文高速连打与中文 IME 组合零父级重绘且不误弹 `@` 补全，发送失败自动恢复草稿。
@@ -192,7 +192,7 @@
 ### 核心设计机制
 - **高鲁棒安全 Markdown 与系统提示词协同**：前端内置 O(N) 单遍零回溯嵌套 Markdown 围栏规范化器（`normalizeNestedMarkdownFences`），追踪外层 `markdown`/`md` 与内层带语言围栏深度（区分非 Markdown 内层 heredoc，不破坏合法四反引号块），仅对存在嵌套的 `markdown`/`md` 外层自动提升反引号数量；同时后端 Agent 系统提示词内置 Markdown 排版规范，引导模型直接输出渲染态 Markdown 并在展示嵌套源码时优先使用四反引号外围栏。
 - **零 XSS 净化与等宽安全护栏**：采用 `[raw, sanitize]` 严格顺序管线（净化在原始 HTML 解析之后运行），依据严格白名单放行 `<details>`/`<summary>`/`open`/`<del>` 与只读禁用态任务复选框，彻底剥离 `<script>`/`<iframe>`/`<svg>`/`<math>`/`<style>`/`<object>`/`<form>`/非复选框 `<input>`/`on*` 事件属性与 `javascript:`/`data:`/`vbscript:`/`file:` 链接；显式透传 `<pre>` 避免 `CodeBlock` 出现双层 `<pre>` 嵌套，并对含中文的代码块、原生 `<kbd>` 与 `<pre>` 强制回退无衬线字体维持零 `.mono` CJK 违规；采用 `streamdown ^2.8.1` + `use-stick-to-bottom ^1.1.6` + 模块化纯 JS 离线 `@shikijs/{core,engine-javascript,langs,themes} ^4.6.0`（内嵌 `github-dark-default` 主题与 14 门离线语言：`bash/shellscript`/`json`/`yaml`/`toml`/`ini`/`nginx`/`go`/`python`/`sql`/`docker`/`diff`/`markdown`/`javascript`/`typescript`，零 WASM、零 Oniguruma 与零运行时 CDN）。
-- **全套原味 `prompt-kit` 封装与零卡顿架构**：全部 34 项 Route A UI 原语基于 `@base-ui/react ^1.9.0` 与 10 项完整 MIT `prompt-kit` AI 原语（零 `@radix-ui/*`、0 缺失 `--rh-*` CSS 变量、遵守 `prefers-reduced-motion`）；`AgentComposer` 内部隔离 `localDraft`、rAF 合批、`React.memo` 冻结已完成轮次并配 `sendEpoch` 撤回竞态守卫，滚轮上滑立即让出贴底控制权并显示回底按钮。
+- **全套原味 `prompt-kit` 封装与零卡顿架构**：全部 39 项 Route A UI 原语基于 `@base-ui/react ^1.9.0`、10 项完整 MIT `prompt-kit` AI 原语与 5 项官方 React Flow UI 原语（零 `@radix-ui/*`、0 缺失 `--rh-*` CSS 变量、遵守 `prefers-reduced-motion`）；`AgentComposer` 内部隔离 `localDraft`、rAF 合批、`React.memo` 冻结已完成轮次并配 `sendEpoch` 撤回竞态守卫，滚轮上滑立即让出贴底控制权并显示回底按钮。
 
 ### 确定性验收规则与异常边界
 1. 在 376px 浅/暗双主题抽屉下，完整 GFM 展示（H1–H3、删除线、无多余圆点任务清单、三级嵌套列表、横滑表格、`bash`/`json`/`markdown`/`js`/`ts` 无双层 `<pre>` 离线高亮代码块、可点击展开的 `<details>`/`<summary>` 折叠卡）与模型误发嵌套三反引号 `markdown` 示例均渲染完好零撕裂；注入 `<script>`/`<img onerror>`/`<iframe>`/`<svg onload>`/`<form>`/`<details ontoggle>`/`javascript:` 与中文 `<kbd>`/`<pre>` 时触发 XSS 为 `0`、危险标签/属性残留为 `0` 且 `.mono`/`code`/`pre`/`kbd` 中文计数严格为 `0`。
@@ -277,7 +277,7 @@
 
 ### 4. 桌面导航骨架与全局外壳 `[M_SHELL]`
 
-Wails v3.1.0（@wailsio/runtime 3.1.0）30px 无框标题栏与 52px↔172px 导轨、100vh 锁栏、⌘K 命令面板、底部日志条、无头随机 Bearer + coder/websocket 桥接、34 项 Route A 原语（@base-ui/react 1.9 / ESLint 9）与 Playwright 12 屏巡检
+Wails v3.1.0（@wailsio/runtime 3.1.0）30px 无框标题栏与 52px↔172px 导轨、100vh 锁栏、⌘K 命令面板、底部日志条、无头随机 Bearer + coder/websocket 桥接、39 项 Route A 原语（@base-ui/react 1.9 + MIT prompt-kit + 5 项官方 React Flow UI / ESLint 9）与 Playwright 12 屏巡检
 
 #### 4.1 30px 无框可拖拽标题栏、52px↔172px 收缩导轨与无头本地桥接鉴权
 > 状态：已落地 ｜ 波次计划：`active` ｜ 前置依赖：无 ｜ 验收命令：`npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist` ｜ ID：`F_SHELL_FRAME`
@@ -330,22 +330,22 @@ Wails v3.1.0（@wailsio/runtime 3.1.0）30px 无框标题栏与 52px↔172px 导
 1. 执行巡检命令全自动完成启动、灌数、12 屏抓图、断言与优雅退出，退出码为 `0` 且不污染工作区或用户真实配置目录。
 2. 任一界面出现横向溢出、控件碰撞、底部栏出视口或等宽区中文混排时，报告明确记录违规界面与坐标明细并以非零退出码阻断验收。
 
-#### 4.4 90+ 高保真桌面 UI 精修、全套原味 prompt-kit 原语与 React Flow v13 画布升级
+#### 4.4 90+ 高保真桌面 UI 精修、全套原味 prompt-kit 与官方 React Flow UI 原语体系
 > 状态：已落地 ｜ 波次计划：`active` ｜ 前置依赖：4.1、8.3 ｜ 验收命令：`npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist` ｜ ID：`F_UI_POLISH_V2`
 
-全面对齐 Figma v2 与 Linear 级桌面工艺质感：统一 34 项 Route A UI 封装原语（涵盖 `<ConfirmDialog>`、`<SecretInput>`、浮动无内分割线 `PromptInput`、`Reasoning`、`Tool`、可组合 `CodeBlock`、`Loader`、`Message`/`MessageActions`/`MessageAction`、`ChatContainer`/`ScrollButton`、`TextShimmer`、`StepsTimeline` 与 `PromptSuggestion`）、全视图双语本地化零枚举裸露、376px 抽屉五态零卡顿对话与单行英文底栏，以及升级为基于 `@xyflow/react v13` + 离线 `elkjs`/`qrcode` + `BatchGroupNode` 与高对比度离线产物交付面板的新一代可视化工作流画布。
+全面对齐 Figma v2 与 Linear 级桌面工艺质感：统一 39 项 Route A UI 封装原语（涵盖基础组件、全套 10 项 MIT `prompt-kit` AI 对话原语，以及 5 项官方 React Flow UI 原语 `BaseNode*`、`NodeStatusIndicator`、`BaseHandle`/`LabeledHandle`、`ButtonEdge` 与 `ZoomSlider`）、全视图双语本地化零枚举裸露、376px 抽屉五态零卡顿对话与单行英文底栏，以及基于官方 React Flow UI（`reactflow.dev/ui`）+ `@xyflow/react v13` + 离线 `elkjs`/`qrcode` + 浮动 `<NodeToolbar>` + 磨砂 `BatchGroupNode` 与高对比度离线产物交付面板的旗舰可视化工作流画布。
 
 ### 业务场景与交互流程
 - 桌面端任意视图在 `zh-CN`/`en-US` 与浅/暗双主题下保持 100vh 严丝合缝锁栏：外观预设、通用设置 6 组下拉、凭据类型与作用域、连接器鉴权与已学习接口徽章、主机网络模式、命令面板分组及工作流模板/检查器下拉全部展示精准自然语言标签，零原始枚举键与重复词前缀。
 - 376px Agent 抽屉采用圆润浮动胶囊 `PromptInput` 与 Base UI 工具提示，在较长英文文案下底栏控件仍稳居单行，五态回复生命周期、默认折叠 `Reasoning`/`Tool` 原语、离线高亮 `CodeBlock` 复制反馈、已配置分页选模浮层、三键操作栏（复制/撤回重发/从此分叉）与回底悬浮按钮协调克制，`InlineVaultInputCard` 标题独占首行零挤压，宽 7 列 Markdown 表格具备容器内横向滚动与清晰提示，`HitlDiffModal` 底部批准栏始终留在视口内；全应用所有危险删除与回滚统一收口为精致应用内 `<ConfirmDialog>`。
 
 ### 核心设计机制
-- 扩展 Route A 薄封装层至 34 项统一 UI 原语（`@base-ui/react ^1.9.0` + 全套 MIT `prompt-kit` + `Tailwind CSS v4.3` + `lucide-react` + `class-variance-authority`，零 `@radix-ui/*`、零 WASM、零运行时 CDN、60 项 `--rh-*` 语义令牌零缺失、遵守 `prefers-reduced-motion`），85 份受限业务视图 100% 通过 `ESLint 9` 零警告、UI 边界静态门禁与 `Vitest 5.1`（24 套件 / 156 单测），画布激活批次切换标签、单关闭按钮启动弹窗、中文网卡名无损分离与离线二维码静区严格满足浅/暗双主题高对比度规范。
+- 扩展 Route A 薄封装层至 39 项统一 UI 原语（`@base-ui/react ^1.9.0` + 10 项 MIT `prompt-kit` + 5 项官方 React Flow UI 原语 + `Tailwind CSS v4.3` + `lucide-react` + `class-variance-authority`，零 `@radix-ui/*`、零 WASM、零运行时 CDN、60 项 `--rh-*` 语义令牌零缺失、完整遵守 `prefers-reduced-motion`），85 份受限业务视图 100% 通过 `ESLint 9` 零警告、UI 边界静态门禁与 `Vitest 5.1`（24 套件 / 157 单测），官方模板 3 列首屏零裁切、跨行边标签沿行间槽道零重叠、激活批次标签、单关闭按钮启动弹窗、中文网卡名无损分离与离线二维码静区严格满足浅/暗双主题高对比度规范。
 - 优化桌面字体栈、滚动容器 `minWidth: 0` 约束与等宽纯 ASCII 隔离，确保所有局部组件遵循 `.spec/tokens.css` 60 项语义变量且通过 Playwright 12 屏双主题自动化视觉审计。
 
 ### 确定性验收规则与异常边界
 1. 在 1280×800 浅/暗双主题与 `zh-CN`/`en-US` 双语下，全部 12 屏自动化视觉巡检与全流程交互验证保持 `0` 违规、`0` 横向溢出、`0` 控件重叠、`0` 缺失 CSS 变量与 `0` 控制台报错。
-2. 376px 英文 Agent 抽屉底栏控件顶边距完全齐平（单行不折行），宽表格与确认卡不撑宽抽屉，全应用确认交互 100% 经 `<ConfirmDialog>` 完成，UI 边界静态检查覆盖全部 34 项原语与 85 份业务文件 100% 通过。
+2. 376px 英文 Agent 抽屉底栏控件顶边距完全齐平（单行不折行），宽表格与确认卡不撑宽抽屉，全应用确认交互 100% 经 `<ConfirmDialog>` 完成，UI 边界静态检查覆盖全部 39 项原语与 85 份业务文件 100% 通过。
 
 ### 5. 凭据保险箱与全链路脱敏 `[M_VAULT]`
 
@@ -482,7 +482,7 @@ modernc.org/sqlite（纯 Go 零 CGO WAL）、golang.org/x/sys DPAPI 与 golang.o
 
 ### 8. 可视化流程画布与模板中心 `[M_WORKFLOW]`
 
-CloudWeGo Eino v0.9.23 纯 Go 图引擎与 Gob 脱敏 SQLite 检查点（跨重启审批微调续跑与 RerunFromNode 上游复用）、12 项多目标原子节点（含沙箱 local.exec 审批与可重入 concurrencyKey 锁池）、@xyflow/react v13 + 离线 elkjs/qrcode + zustand/zundo、4 套官方模板（含五步上线与只读深度验机）及纯 Go 5 字段 Cron
+CloudWeGo Eino v0.9.23 纯 Go 图引擎与 Gob 脱敏 SQLite 检查点（跨重启审批微调续跑与 RerunFromNode 上游复用）、12 项多目标原子节点（沙箱 local.exec 与可重入 concurrencyKey 锁池）、@xyflow/react v13 + 官方 React Flow UI 原语（BaseNode*/NodeStatusIndicator/LabeledHandle/ButtonEdge/ZoomSlider/NodeToolbar）+ 离线 elkjs/qrcode + 4 套 3 列官方模板与纯 Go Cron
 
 #### 8.1 流程中心、Cron 定时调度与 4 套官方模板
 > 状态：已落地 ｜ 波次计划：`active` ｜ 前置依赖：6.1 ｜ 验收命令：`go test -race -count=1 ./cmd/... ./internal/...` ｜ ID：`F_WF_HUB_CRON`
@@ -519,23 +519,24 @@ CloudWeGo Eino v0.9.23 纯 Go 图引擎与 Gob 脱敏 SQLite 检查点（跨重�
 1. 全部 12 项原子节点与 4 套官方模板（`tpl-01`、`tpl-02`、`tpl-03`、`tpl-04`）均具备真实后端逻辑与回归验证；`cfsm-agent` 审批预览与日志零明文密钥且 `OpenRC` 环境读取抗命令注入；`sing-box` 客户端配置严格满足 `1.12+`（零 `"detour": "direct"`、移动端 `mtu: 1400`、主用 `vless-vision`）。
 2. `RunProtocolQuickSpeedtest` 拦截私网/元数据 SSRF 地址并支持隔离网卡自证与 `tcp-direct-fallback`；`local.exec` 阻断 Shell 元字符、未授权二进制及写型 `curl` 绕过；单次插值零二次求值且被流程引用的凭据无法误删。
 
-#### 8.3 React Flow v13 可视化画布、离线 ELK 布局、变量选择器与离线产物面板
+#### 8.3 React Flow UI 可视化画布、离线 ELK 布局、变量选择器与离线产物面板
 > 状态：已落地 ｜ 波次计划：`active` ｜ 前置依赖：4.1、8.1 ｜ 验收命令：`npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist` ｜ ID：`F_WF_CANVAS_INSPECTOR`
 
-基于 `@xyflow/react ^13.0.3`、按需懒加载离线 `elkjs ^0.12.2` 与 `zustand ^5.1.0`/`zundo ^2.3.0` 交付商业级桌面可视化编排体验，整合父子嵌套 `BatchGroupNode` 容器、多目标自定义节点、光标位可视化 `VariablePicker` 检查器、单次/多组批量启动弹窗及零 CDN 离线纯 JS `qrcode` 交付产物面板。
+基于 `@xyflow/react ^13.0.3`、5 项官方 React Flow UI（`reactflow.dev/ui`）Route A 原语、按需懒加载离线 `elkjs ^0.12.2` 与 `zustand ^5.1.0`/`zundo ^2.3.0` 交付旗舰级桌面可视化编排画布，整合圆角卡片 `BaseNode`、动态边框 `NodeStatusIndicator`、浮动 `<NodeToolbar>`、可交互 `ButtonEdge`、`ZoomSlider`、磨砂 `BatchGroupNode`、光标位 `VariablePicker`、单关闭按钮 `WorkflowLaunchModal` 及零 CDN 离线纯 JS `qrcode` 交付产物面板。
 
 ### 业务场景与交互流程
-- 画布支持从步骤库拖拽或点击添加节点、拖拽进出 `logic.batch` 批处理容器动态变更父子归属、节点边缘多端口连线（实时拦截自环、重复边、连入触发器、跨批处理边界连线与非法非 AI 环路）、一键离线 ELK 自动分层布局（兼容复合批处理容器与有界 `ai.step` 回边）、50 步撤销/重做（`Ctrl+Z`/`Ctrl+Shift+Z`）、复制/粘贴、删除、小地图开关与实时校验徽章。
-- 每个 `WorkflowBlockNode` 呈现执行目标色条与徽章（连接器/远端主机/本机/AI/内存）、纯 ASCII 等宽 `concurrencyKey` 并发锁胶囊、审批指示标、对齐多端口手柄、实时状态耗时及「从此节点重跑」「交给 AI 助手排障」快捷操作；`BatchGroupNode` 支持 `NodeResizer` 调整尺寸、顶栏一键切换串行/并行(N)/先单机试跑策略及实时 `done/total` 进度胶囊。
-- 右侧 12 节点 `NodeInspector` 为所有节点提供专用表单编辑器与光标位可视化 `VariablePicker`（一键插入 `inputs.*`、批处理内 `item.*` 与可达上游 `steps.<id>.output.*`）、连接器已学习接口快填、并发锁预设及实时 JSON/数字草稿校验；点击运行或经主机概览「5 步上线」移交自动打开单关闭按钮 `WorkflowLaunchModal`（支持含 `secret` 在内的全部动态字段校验、本地化下拉选项及单次运行 / 多组参数批量运行切换）；回放侧 `WorkflowArtifactsPanel` 集中呈现纯 JS 离线 SVG 二维码、一键复制链接卡、可排序纯 ASCII 等宽指标排名表、文本文件下载、高对比度多批次切换标签、支持参数微调的跨重启审批卡片与步骤日志。
+- 画布全面采用官方 React Flow UI 视觉体系：每个 `WorkflowBlockNode`（`w-[272px]`）基于高质感 `rounded-[14px]` `BaseNode` 卡片构建（彻底移除旧版扁平 3px 顶条与拥挤内联操作条），头部配置 28×28 彩色方圆图标徽章与清晰层级标题，主体以结构化纯 ASCII 等宽代码/关键参数胶囊展示核心信息（并自动去重命令文本防重复显示），多出口节点以对齐 `LabeledHandle` 端口行呈现，底栏 `BaseNodeFooter` 收纳 `concurrencyKey` 并发锁、审批标记与实时状态耗时。
+- 选中或处于故障/待审批关注态的节点上方弹出原生 `@xyflow/react` 紧凑浮动 `<NodeToolbar>`（重跑、AI 排障、复制、删除，宽度紧凑适配 272px 卡片绝不被右侧检查器裁切）；运行回放时 `NodeStatusIndicator` 以锥形渐变旋转边框醒目指示 `loading` 执行中状态，并以绿/琥珀/红语义光环清晰区分 `success`/`waiting`/`error`（遵守 `prefers-reduced-motion`）。
+- 连线统一采用 `ButtonEdge`：支持直线 `bezier` 与跨行折返 `smoothstep` 智能路由（跨行前向折返线及 `降级继续` 等胶囊沿行间空白槽道精确走线，绝不压盖下一行节点标题），悬停或选中即可就地点击 `×` 删边并接入 50 步撤销/重做，回放只读态自动隐藏并禁止删边；左下角 `ZoomSlider` 提供 `-`、平滑滑块（`0.25–1.8`）、`+`、可点 `100%` 重置胶囊与「自适应视图」；`BatchGroupNode` 升级为磨砂 `rounded-[16px]` 容器卡（含子节点计数、串行/并行/先单机试跑分段开关、`BaseHandle` 与 `NodeResizer`）。
+- 官方模板统一采用紧凑 3 列宽间距多行构图（`112px` 净间距、`1040px` 总宽），在 `1280×800` 首屏即以清晰可读比例完整呈现全部节点零左右裁切；右侧 12 节点 `NodeInspector` 提供光标位 `VariablePicker`、连接器已学习接口快填、并发锁预设与全双语模板分支/审批/产物字段映射；点击运行或经主机概览「5 步上线」移交自动打开单关闭按钮 `WorkflowLaunchModal`（含 `secret` 字段、本地化下拉与单次/多组批量运行）；回放侧 `WorkflowArtifactsPanel` 离线呈现纯 JS SVG 二维码、复制链接、可排序等宽指标表、文本文件下载、高对比度批次切换与跨重启参数微调审批卡。
 
 ### 核心设计机制
-- **防抖动历史栈与焦点安全守卫**：`useWorkflowStore` 集成 `zundo` `temporal` 历史栈（上限 50 步）与图结构语义等价比较，确保选中变化、尺寸测量、实时轮询与「编排 ↔ 回放」切换绝不污染撤销/重做栈，拖拽节点合并为单步快照；对非有限画布坐标（`NaN`/`Infinity`）施加安全兜底防止同步外部存储死循环；画布快捷键严格避让输入框、按钮、弹窗与 `AgentDrawer` 焦点零劫持。
-- **100% 离线零 CDN 与 Route A 主题同源**：`elkjs` 拆分为独立懒加载分包按需动态加载，`qrcode ^1.5.4` 在前端以纯 JS 生成带白底静区的 `data:image/svg+xml` 离线二维码（零外部网络请求、零 `dangerouslySetInnerHTML`、零 `@radix-ui/*`）；React Flow `--xy-*` 主题变量全量映射至 `.spec/tokens.css` 60 项浅/暗语义令牌；双语映射层对模板来源的表单字段、下拉选项与审批标签在 `en-US` 下自动本地化且不篡改用户自定义文本；前端表达式校验器兼容以 `}}` 结尾的合法嵌套 JSON 提示串且仍准确拦截畸形未闭合占位符。
+- **5 项官方 React Flow UI Route A 原语与零遮挡层叠**：在统一 UI 封装层沉淀 `BaseNode*`（`data-slot="base-node*"`）、`NodeStatusIndicator`（`isolate` + `-z-10` 边框层叠，确保外伸 11px `BaseHandle` 端口点（中心保位 `scale: 1.25`）与顶部 `<NodeToolbar>` 永不被裁切）、`BaseHandle`/`LabeledHandle`、`ButtonEdge`（设置 `.react-flow__edgelabel-renderer` `z-index: 1002` 彻底解决真实浏览器中 SVG 边交互热区拦截点击问题，并为跨行折返 `smoothstep` 计算行间 `centerY` 防标签遮挡）与 `ZoomSlider`，零 `@radix-ui/*` 且 100% 映射 `.spec/tokens.css` 60 项浅/暗语义令牌。
+- **防抖动历史栈、离线零 CDN 与表达式校验**：`useWorkflowStore` 集成 `zundo` `temporal` 50 步语义历史栈（选中/轮询/切换回放不污染撤销栈、拖拽合并为单步、非有限坐标兜底防死循环），画布快捷键避让输入框、按钮、弹窗与 `AgentDrawer` 零劫持；`elkjs` 懒加载分包且 `qrcode ^1.5.4` 纯 JS 生成白底静区 `data:image/svg+xml`（零外部 CDN、零 `dangerouslySetInnerHTML`）；前端表达式校验器兼容以 `}}` 结尾的合法嵌套 JSON 提示串同时精准拦截畸形占位符。
 
 ### 确定性验收规则与异常边界
-1. 12 节点步骤库、拖拽进出 `BatchGroupNode`、离线 ELK 复合布局、50 步撤销/重做、`VariablePicker` 光标位插入 `{{...}}` 与 JSON/数字草稿校验全部通过；在交互控件或 Agent 抽屉内按空格/快捷键零误触发画布操作。
-2. `WorkflowArtifactsPanel` 离线渲染 SVG 二维码且全程外部 CDN 请求数为 `0`、`dangerouslySetInnerHTML` 为 `0`、所有 `.mono`/`code`/`pre`/`kbd` 中文字符数为 `0`；激活批次标签徽章在浅/暗主题下高对比清晰可读，`en-US` 模式下画布、端口与检查器零残留中文。
+1. `1280×800` 浅/暗双主题与 `zh-CN`/`en-US` 下打开 `tpl-01-deploy-speedtest`（10 节点），首屏 0 节点裁切、0 旧版扁平 3px 顶条、0 旧版 Controls、跨行折返边胶囊沿行间空白槽道零遮挡、浮动 `NodeToolbar` 零右侧裁切，`NodeStatusIndicator` 四态与磨砂 `BatchGroupNode` 均正常渲染。
+2. 真实 Chromium 点击 `ButtonEdge` 删除按钮可即时删边并由 `Ctrl+Z` / 撤销按钮无损恢复，回放只读态边删除按钮数为 `0`；`WorkflowArtifactsPanel` 全程外部 CDN 请求数为 `0`、`dangerouslySetInnerHTML` 为 `0`，`en-US` 含输入框与分支标签在内零中文泄漏，`.mono`/`code`/`pre`/`kbd` 中文数为 `0`。
 
 #### 8.4 CloudWeGo Eino 编排引擎、跨重启检查点续跑、节点重跑与并发锁调度
 > 状态：已落地 ｜ 波次计划：`active` ｜ 前置依赖：1.4、8.2 ｜ 验收命令：`go test -race -count=1 ./cmd/... ./internal/...` ｜ ID：`F_WF_MULTIHOST_RESCUE`
@@ -612,12 +613,12 @@ CloudWeGo Eino v0.9.23 纯 Go 图引擎与 Gob 脱敏 SQLite 检查点（跨重�
 ## 拍板决策记录
 
 - **[已拍板 · Q1]** 桌面端外壳与后端运行时选型：方案 A Go 1.27.4 + Wails v3.1.0 + modernc.org/sqlite v1.62.0（Pure-Go 零 CGO，WAL/FTS5）+ 无头随机 Bearer HTTP 桥接（推荐） → **结论**：已落定采用 Go 1.27.4 + Wails v3.1.0 + modernc.org/sqlite v1.62.0（Pure-Go 零 CGO，WAL/FTS5）+ golang.org/x/{crypto,sys} + pkg/sftp + coder/websocket 及无头随机 Bearer HTTP 桥接
-- **[已拍板 · Q2]** 前端 UI 底座与产品边界：方案 1 @base-ui/react 1.9 + Tailwind CSS v4.3 + Route A 34 项统一封装（含全套 MIT prompt-kit，零 @radix-ui/*），12 项多目标原子流程节点，非破坏兼容 data/（推荐） → **结论**：已落定采用 @base-ui/react 1.9 + Tailwind CSS v4.3 + Route A 34 项统一封装层（含全套 MIT prompt-kit，零 @radix-ui/*）+ Wave 16 演进后的 12 项多目标原子流程节点 + 非破坏性兼容 data/
+- **[已拍板 · Q2]** 前端 UI 底座与产品边界：方案 1 @base-ui/react 1.9 + Tailwind CSS v4.3 + Route A 39 项统一封装（含全套 MIT prompt-kit 与 5 项官方 React Flow UI 原语，零 @radix-ui/*），12 项多目标原子流程节点，非破坏兼容 data/（推荐） → **结论**：已落定采用 @base-ui/react 1.9 + Tailwind CSS v4.3 + Route A 39 项统一封装层（含全套 MIT prompt-kit 与 5 项官方 React Flow UI 原语，零 @radix-ui/*）+ Wave 16–18 演进后的 12 项多目标原子流程节点 + 非破坏性兼容 data/
 - **[已拍板 · Q3]** UI 令牌（.spec/tokens.css）与 10 个正交原型（.spec/prototypes/**，覆盖 Figma v2 全部 15 个桌面界面，含浅色航舵晨光与暗色 obsidian-charcoal-v2）是否对齐确认并解锁编码？ → **结论**：用户已拍板确认：Wave 0 的 .spec/tokens.css 与 10 个正交原型（覆盖 Figma v2 全部 15 个桌面界面及双主题）对齐完成，解锁 Wave 1-5 编码与 E2E 测试；确认采用路线 A（v1 保持 Coss UI @base-ui/react 不动，严格经由 UI 基础封装层与语义 aria-label 调用，后续在适合局部渐进混用 Vercel ui-sdk）。
 - **[已拍板 · Q4]** Wave 6 精修范围与自动化视觉质检闭环：同时修复 5 项 UI 视觉短板 + 8 项 Agent 交互问题（含能力管理就地弹窗）+ 拉起专用 UI/UX 视觉巡检与打磨 Agent 自动迭代并固化视觉巡检脚本（推荐） → **结论**：用户已确认全量推进 Wave 6：修复 5 项 UI 视觉短板 + 8 项 Agent 交互问题（含能力就地弹窗）+ 单独拉起专用 UI/UX 视觉巡检与打磨 Agent 自动迭代，并将视觉巡检脚本固化到仓库复用于后续迭代
 - **[已拍板 · Q5]** AI 对话渲染与交互技术栈：streamdown 2.8（[raw, sanitize] + O(N) 嵌套围栏修复）+ 纯 JS 离线 @shikijs/* 4.6（14 门语言，零 WASM/Oniguruma/CDN）+ use-stick-to-bottom 1.1 + 全套 MIT prompt-kit（零 @radix-ui/*）+ 原子 SQLite FTS5 撤回重发（推荐） → **结论**：已于 Wave 10–14 全量落地：streamdown ^2.8.1 + 纯 JS 离线 @shikijs/* ^4.6.0（14 门语言，零 WASM/CDN）+ use-stick-to-bottom ^1.1.6 + 全套 MIT prompt-kit（10 项 AI 原语）+ 原子 SQLite FTS5 RewindSession 截断撤回
 - **[已拍板 · Q6]** 本地模型发现与外部服务连接器网络底座：五层端口无关 Magpie 发现（Win32 GetExtendedTcpTable / Unix /proc+lsof）+ 一次学习永久复用连接器（24h 磁盘缓存 + 兼容桌面 TUN Fake-IP 198.18.0.0/15 与系统代理的零信任 SSRF + 128 槽 LRU 加密临时凭据）（推荐） → **结论**：已于 Wave 10–12 全量落地：golang.org/x/sys 原生 Win32 套接字五层端口无关 Magpie 发现、TUN Fake-IP (198.18.0.0/15 + fc00::/18) 与 Windows 注册表代理感知 SSRF 引擎，以及一次学习永久复用连接器与 24h 磁盘文档缓存
 - **[已拍板 · Q7]** 核心引擎演进与双模传输策略：Wave 16 Plan A 经用户拍板将流程引擎与画布升级为 CloudWeGo Eino v0.9.23（纯 Go 零 CGO）+ @xyflow/react v13 + 离线按需分包 elkjs + zustand/zundo + 离线纯 JS qrcode，同时保留纯 Go 5 字段本地时区 Cron、零 zod 前后端对齐配置校验器及 @xterm/xterm 6.0 按需连接 + coder/websocket 无头桥接（推荐） → **结论**：已于 Wave 16 Plan A 经用户拍板升级：工作流引擎与画布演进为 CloudWeGo Eino v0.9.23（CGO_ENABLED=0 纯 Go 图编排与 SQLite 检查点）+ @xyflow/react ^13.0.3 + 懒加载离线 elkjs ^0.12.2 + zustand ^5.1.0/zundo ^2.3.0 + 离线纯 JS qrcode ^1.5.4（零 @radix-ui/*、零 CDN）；同时保留零依赖纯 Go 5 字段本地时区 Cron、零 zod 前后端对齐配置校验器及 @xterm/xterm ^6.0.0 按需连接 + coder/websocket 无头终端通道
-- **[已拍板 · Q8]** 质量保障与自动化视觉巡检工具链：Vitest 5.1 + jsdom 31 + Testing Library、ESLint 9 扁平配置 + Route A 边界静态门禁、go test -race + 进程内纯 Go 协议夹具、Playwright 无头 Chromium 12 屏隔离临时二进制巡检 + spec ui-check（推荐） → **结论**：已固化全自动验收闭环：Vitest 5.1（24 套件/156 单测）、ESLint 9（85 份受限业务文件 / 34 项原语 Route A 边界门禁）、go test -race（纯 Go 进程内夹具、Wave 16 跨重启/锁池/沙箱与 Wave 17 4 模 SSH/5 步流水线证明）、Playwright 隔离临时二进制 12 屏巡检与 spec ui-check
-- **[已拍板 · Q9]** Wave 16 Plan A 多目标可视化工作流核心架构不变量：以 12 项高内聚多目标原子节点 + 官方可编辑模板替代旧版 27 项硬编码步骤；SQLite 检查点与产物持久化配 Gob 安全等长脱敏保障跨重启审批续跑（可微调参数）与 RerunFromNode 上游检查点复用；支持嵌套 logic.batch 串行/并行/先单机试跑与可重入 concurrencyKey 命名信号量池、无 Shell 沙箱 local.exec 默认强制人工确认门控及离线纯 JS SVG 二维码交付产物（推荐） → **结论**：已于 Wave 16 落地并经 Wave 17 扩展至 4 套官方模板：12 项多目标原子节点（向下兼容规范化 v1 流程）、CloudWeGo Eino v0.9.23 + SQLite Gob 安全等长脱敏持久化检查点（零明文、跨进程重启保留 waiting_hitl 与微调恢复、RerunFromNode 零上游重跑复用）、嵌套 logic.batch 与可重入 concurrencyKey 命名信号量池、无 Shell 白名单 local.exec 强制人工确认门控，以及零 CDN 离线纯 JS SVG 二维码/指标表/文本文件交付面板与一键 AI 排障移交
+- **[已拍板 · Q8]** 质量保障与自动化视觉巡检工具链：Vitest 5.1 + jsdom 31 + Testing Library、ESLint 9 扁平配置 + Route A 边界静态门禁、go test -race + 进程内纯 Go 协议夹具、Playwright 无头 Chromium 12 屏隔离临时二进制巡检 + spec ui-check（推荐） → **结论**：已固化全自动验收闭环：Vitest 5.1（24 套件/157 单测）、ESLint 9（85 份受限业务文件 / 39 项原语 Route A 边界门禁）、go test -race（纯 Go 进程内夹具、Wave 16 跨重启/锁池/沙箱与 Wave 17 4 模 SSH/5 步流水线证明）、Playwright 隔离临时二进制 12 屏巡检与 spec ui-check
+- **[已拍板 · Q9]** Wave 16–18 Plan A 多目标工作流与官方 React Flow UI 架构不变量：12 项原子节点 + 4 套 3 列无裁切官方模板；SQLite Gob 安全脱敏检查点保障跨重启微调审批与 RerunFromNode 复用；嵌套 logic.batch 与可重入 concurrencyKey 锁池、沙箱 local.exec 审批、离线纯 JS SVG 二维码，以及 5 项官方 React Flow UI（reactflow.dev/ui）Route A 原语（BaseNode*/NodeStatusIndicator/BaseHandle·LabeledHandle/ButtonEdge/ZoomSlider）与浮动 NodeToolbar（推荐） → **结论**：已于 Wave 16–18 完整落地并经隔离主目录真机 E2E 验证：12 项原子节点与 4 套 3 列无裁切官方模板、CloudWeGo Eino v0.9.23 + Gob 脱敏 SQLite 跨重启检查点（微调审批与 RerunFromNode 零上游重跑）、可重入 concurrencyKey 锁池、沙箱 local.exec 审批、离线纯 JS SVG 二维码，以及 5 项官方 React Flow UI 原语（BaseNode*、旋转边框 NodeStatusIndicator、LabeledHandle、跨行槽道 ButtonEdge、ZoomSlider）+ 浮动 NodeToolbar 与磨砂 BatchGroupNode
 - **[已拍板 · Q10]** Wave 17 五步端到端主机巡检与上线流水线架构决策：零 YABS 快速 POSIX 系统与容器画像 + 4 模式 SSH 管理通道与本机网卡直连探活严格分离 + probe_json 按维度原子增量合并 + 隐私模式 xykt/IPQuality 单源降级容错 + CF-Server-Monitor Go 轻量探针（cfsm-agent）+ 纯单进程 sing-box 1.12+ 双协议部署（AnyTLS+REALITY 与 VLESS Vision，零 s-ui/3x-ui，移动端 mtu: 1400，零空直连 detour: direct）+ v1 本机网卡隔离轻量快测（推荐） → **结论**：已于 Wave 17 落地并经隔离主目录真机 E2E 验证：SQLite Migration v9 四模式 SSH（system/SOCKS5+TLS 1.2+ 代理/防环 3 跳跳板机/非 TUN 本机网卡直连）与独立本机网卡直连探活自证、零 YABS 增强 POSIX 画像（Podman/systemd·OpenRC/NAT/fd91:: DNS）、Store.MergeHostProbeDimensions 增量合并、隐私模式 xykt/IPQuality 单源降级容错、cfsm-agent 轻量探针（非求值 OpenRC、chmod 0600）、纯 sing-box 1.12+ 双协议栈（零 s-ui、零 detour: direct、移动 mtu: 1400、主用 vless-vision）、v1 本机网卡隔离快测与 4 套官方模板（tpl-01/tpl-04）一键移交

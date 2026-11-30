@@ -1496,7 +1496,7 @@ export function NodeInspector({
                     aria-label={t('workflow.inspector.fieldLabel')}
                     className="h-7 flex-1 text-[11px]"
                     placeholder={isZh ? '分支名称' : 'Branch label'}
-                    value={c.label}
+                    value={isTemplateDerived ? localizeWorkflowText(c.label, locale) : c.label}
                     onChange={(e) => updateCase(idx, { label: e.target.value })}
                   />
                   <Button
@@ -1621,7 +1621,7 @@ export function NodeInspector({
               workflow={workflow}
               nodeId={selectedNode.id}
               label={t('workflow.inspector.approvalSummary')}
-              value={summary}
+              value={isTemplateDerived ? localizeWorkflowText(summary, locale) : summary}
               multiline
               rows={3}
               placeholder={isZh ? '请确认变更内容与参数后再继续执行' : 'Confirm changes and parameters before resuming'}
@@ -1879,7 +1879,7 @@ export function NodeInspector({
                   <Input
                     className="h-7 flex-1 text-[11px]"
                     placeholder={t('workflow.inspector.artifactTitle')}
-                    value={spec.title}
+                    value={isTemplateDerived ? localizeWorkflowText(spec.title, locale) : spec.title}
                     onChange={(e) => updateSpec(idx, { title: e.target.value })}
                   />
                   <Button

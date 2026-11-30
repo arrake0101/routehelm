@@ -83,7 +83,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'trigger.form',
           label: '表单参数启动',
           target: 'memory',
-          position: { x: 40, y: 160 },
+          position: { x: 40, y: 40 },
           ruleSummary: '目标主机 · 双协议端口 · 伪装域名 · 测速网卡',
           config: {
             inputsSchema: [
@@ -130,7 +130,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'ssh.exec',
           label: '① 采集主机画像与网络体检',
           target: 'host',
-          position: { x: 300, y: 160 },
+          position: { x: 424, y: 40 },
           ruleSummary: '采集系统、Podman/容器、服务管理器与公网出口',
           config: {
             hostRef: '{{inputs.targetHostId}}',
@@ -146,7 +146,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'ssh.exec',
           label: '② 隐私模式检验 IP 质量',
           target: 'host',
-          position: { x: 560, y: 160 },
+          position: { x: 808, y: 40 },
           ruleSummary: '隐私模式多源风控与流媒体解锁，降级不阻断',
           config: {
             hostRef: '{{inputs.targetHostId}}',
@@ -162,7 +162,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'hitl.approve',
           label: '人工确认部署与端口参数',
           target: 'memory',
-          position: { x: 820, y: 160 },
+          position: { x: 40, y: 260 },
           ruleSummary: '跨重启可续跑 · 核对双协议端口与伪装域名',
           config: {
             summary: '已完成只读验机（步骤 ①②），请核对双协议端口与伪装域名后批准执行探针与 sing-box 部署',
@@ -179,7 +179,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'ssh.exec',
           label: '③ 部署轻量探针 (cfsm-agent)',
           target: 'host',
-          position: { x: 1080, y: 160 },
+          position: { x: 424, y: 260 },
           ruleSummary: '部署单向轻量 Go 探针 (nice 19)，未配地址自动跳过',
           config: {
             hostRef: '{{inputs.targetHostId}}',
@@ -195,7 +195,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'ssh.exec',
           label: '④ 部署纯 sing-box 双协议栈',
           target: 'host',
-          position: { x: 1340, y: 160 },
+          position: { x: 808, y: 260 },
           concurrencyKey: 'host:{{inputs.targetHostId}}',
           concurrencyLimit: 1,
           ruleSummary: '按主机加锁部署 AnyTLS + VLESS Vision，零 s-ui',
@@ -212,7 +212,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'local.exec',
           label: '⑤ 本机网卡隔离轻量快测',
           target: 'local',
-          position: { x: 1600, y: 160 },
+          position: { x: 40, y: 480 },
           concurrencyKey: 'local-nic',
           concurrencyLimit: 1,
           ruleSummary: '独占本机网卡锁快测，防并发串扰',
@@ -229,7 +229,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'logic.branch',
           label: '快测结果与交付判定',
           target: 'memory',
-          position: { x: 1860, y: 160 },
+          position: { x: 424, y: 480 },
           ruleSummary: '达标直出交付包 · 未达标进入 AI 调优回环',
           config: {
             cases: [
@@ -242,7 +242,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'ai.step',
           label: 'AI 参数诊断调优',
           target: 'ai',
-          position: { x: 1860, y: 360 },
+          position: { x: 424, y: 700 },
           ruleSummary: '分析瓶颈并输出调优建议',
           config: {
             promptTemplate: '隔离快测未达标，请结合上游画像、IP 质量与部署日志给出端口或协议调优建议。',
@@ -257,7 +257,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'output.artifact',
           label: '输出离线二维码与快测交付包',
           target: 'memory',
-          position: { x: 2120, y: 160 },
+          position: { x: 808, y: 480 },
           ruleSummary: '推荐 VLESS Vision 地址 · 离线二维码 · 验收报告',
           config: {
             artifacts: [
@@ -334,7 +334,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'trigger.form',
           label: '选择批量主机',
           target: 'memory',
-          position: { x: 40, y: 140 },
+          position: { x: 40, y: 120 },
           ruleSummary: '多主机批量体检入口',
           config: {
             inputsSchema: [{ key: 'hostIds', label: '待体检主机列表', type: 'hosts', required: true }],
@@ -345,9 +345,9 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'logic.batch',
           label: '多主机体检容器',
           target: 'memory',
-          position: { x: 320, y: 60 },
-          width: 340,
-          height: 220,
+          position: { x: 380, y: 60 },
+          width: 380,
+          height: 240,
           ruleSummary: '支持串行 / 并行 / 先试跑 1 台',
           config: {
             itemsExpr: '{{inputs.hostIds}}',
@@ -362,7 +362,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           label: '采集负载与连通指标',
           target: 'host',
           parentId: 'batch_hosts_02',
-          position: { x: 28, y: 76 },
+          position: { x: 44, y: 72 },
           ruleSummary: '只读采集 CPU/内存/运行时间',
           config: {
             hostRef: '{{item.hostId}}',
@@ -376,7 +376,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'data.transform',
           label: '汇总并排序多机指标',
           target: 'memory',
-          position: { x: 720, y: 140 },
+          position: { x: 820, y: 120 },
           ruleSummary: '整理各主机耗时与健康分',
           config: {
             mode: 'table',
@@ -388,7 +388,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'output.artifact',
           label: '输出横向对比排行表',
           target: 'memory',
-          position: { x: 1000, y: 140 },
+          position: { x: 820, y: 340 },
           ruleSummary: '可排序多机指标对比表',
           config: {
             artifacts: [
@@ -439,7 +439,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'trigger.cron',
           label: '定时巡检触发',
           target: 'memory',
-          position: { x: 40, y: 120 },
+          position: { x: 40, y: 40 },
           ruleSummary: '按 0 * * * * 每小时巡检',
           config: { cronExpr: '0 * * * *', defaultInputs: { targetHostId: 'jp-tokyo-01' } },
         },
@@ -448,7 +448,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'ssh.exec',
           label: '拉取脱敏服务日志',
           target: 'host',
-          position: { x: 320, y: 120 },
+          position: { x: 424, y: 40 },
           ruleSummary: '只读拉取近 1 小时日志',
           config: {
             hostRef: '{{inputs.targetHostId}}',
@@ -461,7 +461,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'logic.branch',
           label: '异常关键字检测',
           target: 'memory',
-          position: { x: 600, y: 120 },
+          position: { x: 808, y: 40 },
           ruleSummary: '无异常直接结束免模型消耗',
           config: {
             cases: [
@@ -474,7 +474,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'ai.step',
           label: 'AI 根因诊断',
           target: 'ai',
-          position: { x: 880, y: 120 },
+          position: { x: 40, y: 260 },
           ruleSummary: '分析日志定位异常并提出修复命令',
           config: {
             promptTemplate: '请诊断以下日志中的核心错误并给出安全修复建议：\n{{steps.ssh_logs_02.output.stdout}}',
@@ -486,7 +486,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'hitl.approve',
           label: '确认执行修复方案',
           target: 'memory',
-          position: { x: 1160, y: 120 },
+          position: { x: 424, y: 260 },
           ruleSummary: '人工审批确认后执行远端修复',
           config: {
             summary: 'AI 诊断建议：{{steps.ai_diag_04.output.summary}}。确认后将执行远端修复。',
@@ -500,7 +500,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'ssh.exec',
           label: '执行受控自愈',
           target: 'host',
-          position: { x: 1440, y: 120 },
+          position: { x: 808, y: 260 },
           ruleSummary: '执行已确认修复命令并复核状态',
           config: {
             hostRef: '{{inputs.targetHostId}}',
@@ -513,7 +513,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'output.artifact',
           label: '输出巡检自愈报告',
           target: 'memory',
-          position: { x: 1720, y: 120 },
+          position: { x: 808, y: 480 },
           ruleSummary: '生成可下载巡检记录',
           config: {
             artifacts: [
@@ -587,7 +587,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'trigger.form',
           label: '选择只读验机主机',
           target: 'memory',
-          position: { x: 40, y: 160 },
+          position: { x: 40, y: 40 },
           ruleSummary: '目标主机 · IPv4/IPv6 双栈范围',
           config: {
             inputsSchema: [
@@ -618,7 +618,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'ssh.exec',
           label: '① 采集系统画像、容器与 DNS 健检',
           target: 'host',
-          position: { x: 320, y: 160 },
+          position: { x: 424, y: 40 },
           ruleSummary: '只读零写入采集系统、虚拟化与 DNS 健检',
           config: {
             hostRef: '{{inputs.targetHostId}}',
@@ -633,7 +633,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'ssh.exec',
           label: '② 隐私模式多源 IP 质量与解锁检验',
           target: 'host',
-          position: { x: 600, y: 160 },
+          position: { x: 808, y: 40 },
           ruleSummary: '隐私模式检查双栈风控分、黑名单与解锁矩阵',
           config: {
             hostRef: '{{inputs.targetHostId}}',
@@ -649,7 +649,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'data.transform',
           label: '汇总只读验机报告',
           target: 'memory',
-          position: { x: 880, y: 160 },
+          position: { x: 424, y: 260 },
           ruleSummary: '整理步骤 ①② 采集结果为归档报告',
           config: {
             mode: 'template',
@@ -662,7 +662,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           type: 'output.artifact',
           label: '输出只读深度验机档案',
           target: 'memory',
-          position: { x: 1160, y: 160 },
+          position: { x: 808, y: 260 },
           ruleSummary: '生成可下载只读验机报告文件',
           config: {
             artifacts: [

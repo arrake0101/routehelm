@@ -1,8 +1,8 @@
-import { Handle, type NodeProps, NodeResizer, Position } from '@xyflow/react';
+import { type NodeProps, NodeResizer, Position } from '@xyflow/react';
 import { AlertTriangleIcon, LayersIcon } from 'lucide-react';
 import * as React from 'react';
 import { memo } from 'react';
-import { Badge } from '@/components/ui';
+import { Badge, BaseHandle, cn, NodeStatusIndicator } from '@/components/ui';
 import { stripCjkInMono } from '@/lib/i18n';
 import type { BatchStrategy } from '@/lib/workflow-types';
 import {
@@ -13,6 +13,7 @@ import {
 import {
   resolveNodeStatusBucket,
   tCanvas,
+  toIndicatorStatus,
   useWorkflowCanvasRuntime,
 } from './WorkflowBlockNode';
 import { localizeNodeTitle } from './workflowLocalization';
@@ -73,16 +74,7 @@ export const BatchGroupNode = memo(function BatchGroupNode({
   }
 
   const statusBucket = resolveNodeStatusBucket(runState?.status);
-  const statusBorderColor =
-    statusBucket === 'failed'
-      ? 'var(--rh-danger)'
-      : statusBucket === 'succeeded'
-        ? 'var(--rh-success)'
-        : statusBucket === 'waiting'
-          ? 'var(--rh-warning)'
-          : statusBucket === 'running'
-            ? 'var(--rh-primary)'
-            : undefined;
+  const indicatorStatus = toIndicatorStatus(statusBucket);
 
   const strategyLabel = (mode: BatchStrategy): string => {
     switch (mode) {
@@ -96,153 +88,185 @@ export const BatchGroupNode = memo(function BatchGroupNode({
   };
 
   return (
-    <div
-      className={`rh-rf-batch-group relative flex h-full w-full flex-col ${selected ? 'is-selected' : ''} ${isDropTarget ? 'is-drop-target' : ''}`}
-      style={statusBorderColor ? { borderColor: statusBorderColor } : undefined}
-      data-testid={`rf-batch-group-${id}`}
-      data-batch-strategy={strategy}
+    <NodeStatusIndicator
+      status={indicatorStatus}
+      variant="ring"
+      className="h-full w-full rounded-[16px]"
     >
-      {!readOnly && (
-        <NodeResizer
-          isVisible={Boolean(selected)}
-          minWidth={BATCH_MIN_WIDTH}
-          minHeight={BATCH_MIN_HEIGHT}
-          lineStyle={{ borderColor: 'var(--rh-primary)' }}
-          handleStyle={{
-            width: 8,
-            height: 8,
-            borderRadius: 2,
-            borderColor: 'var(--rh-primary)',
-            background: 'var(--rh-bg-surface)',
-          }}
-        />
-      )}
-
-      {/* Input & Output Handles for Fan-Out / Fan-In container */}
-      <Handle
-        type="target"
-        position={Position.Left}
-        id="in"
-        isConnectable={isConnectable}
-        style={{ borderColor: 'var(--rh-node-scope)' }}
-        data-testid={`rf-handle-in-${id}`}
-      />
-      <Handle
-        type="source"
-        position={Position.Right}
-        id="out"
-        isConnectable={isConnectable}
-        style={{ borderColor: 'var(--rh-node-scope)' }}
-        data-testid={`rf-handle-out-${id}-out`}
-      />
-
-      {/* Top Header Bar: Title + Strategy Toggle + Live Progress */}
-      <div className="flex min-h-[44px] flex-wrap items-center justify-between gap-2 rounded-t-[calc(var(--rh-radius-lg)-2px)] border-b border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-3 py-1.5">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span
-            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px]"
-            style={{
-              color: 'var(--rh-node-scope)',
-              background: 'color-mix(in srgb, var(--rh-node-scope) 14%, transparent)',
+      <div
+        className={cn(
+          'rh-rf-batch-group relative flex h-full w-full flex-col rounded-[16px] border-2 border-dashed border-[var(--rh-node-scope)]/65 bg-[var(--rh-bg-surface)]/75 shadow-[var(--rh-shadow-card)] backdrop-blur-[2px] transition-[border-color,box-shadow,background-color] duration-150',
+          selected &&
+            'is-selected border-solid border-[var(--rh-primary)] ring-2 ring-[var(--rh-primary)]/40',
+          isDropTarget &&
+            'is-drop-target border-solid border-[var(--rh-primary)] bg-[var(--rh-primary-soft)]/50',
+        )}
+        data-slot="batch-group-node"
+        data-testid={`rf-batch-group-${id}`}
+        data-batch-strategy={strategy}
+      >
+        {!readOnly && (
+          <NodeResizer
+            isVisible={Boolean(selected)}
+            minWidth={BATCH_MIN_WIDTH}
+            minHeight={BATCH_MIN_HEIGHT}
+            lineStyle={{ borderColor: 'var(--rh-primary)' }}
+            handleStyle={{
+              width: 9,
+              height: 9,
+              borderRadius: 3,
+              borderColor: 'var(--rh-primary)',
+              background: 'var(--rh-bg-surface)',
             }}
-          >
-            <LayersIcon className="h-3.5 w-3.5" />
-          </span>
-          <span
-            className="truncate text-[12px] font-semibold text-[var(--rh-text-primary)]"
-            title={title}
-          >
-            {title}
-          </span>
-          {itemsExpr && (
-            <span
-              className="mono hidden max-w-[140px] truncate rounded-[4px] bg-[var(--rh-bg-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--rh-text-muted)] sm:inline-block"
-              title={itemsExpr}
-            >
-              {stripCjkInMono(itemsExpr)}
-            </span>
-          )}
-          {issues.length > 0 && (
-            <span
-              className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--rh-warning-soft)] text-[var(--rh-warning)]"
-              title={issues.map((i) => i.message).join('\n')}
-            >
-              <AlertTriangleIcon className="h-3 w-3" />
-            </span>
-          )}
-        </div>
+          />
+        )}
 
-        <div className="nodrag nopan flex shrink-0 items-center gap-1.5">
-          {/* Strategy segmented toggle */}
-          <div
-            className="inline-flex items-center rounded-[6px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] p-0.5"
-            role="group"
-            aria-label={tCanvas(locale, 'workflow.canvas.batchStrategy', '批量策略', 'Batch strategy')}
-            onPointerDown={(e) => e.stopPropagation()}
-          >
-            {STRATEGY_ORDER.map((mode) => {
-              const active = strategy === mode;
-              return (
-                <button
-                  key={mode}
-                  type="button"
-                  disabled={readOnly}
-                  data-testid={`batch-strategy-${id}-${mode}`}
-                  aria-pressed={active}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (!readOnly && onChangeBatchStrategy) {
-                      onChangeBatchStrategy(id, mode);
-                    }
-                  }}
-                  className={`rounded-[4px] px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
-                    active
-                      ? 'bg-[var(--rh-primary)] text-[var(--rh-text-on-primary)]'
-                      : 'text-[var(--rh-text-secondary)] hover:bg-[var(--rh-bg-muted)] hover:text-[var(--rh-text-primary)]'
-                  } ${readOnly ? 'cursor-default opacity-80' : 'cursor-pointer'}`}
+        {/* Authentic React Flow UI BaseHandle ports for Fan-Out / Fan-In container */}
+        <BaseHandle
+          type="target"
+          position={Position.Left}
+          id="in"
+          isConnectable={isConnectable}
+          accentColor="var(--rh-node-scope)"
+          data-testid={`rf-handle-in-${id}`}
+        />
+        <BaseHandle
+          type="source"
+          position={Position.Right}
+          id="out"
+          isConnectable={isConnectable}
+          accentColor="var(--rh-node-scope)"
+          data-testid={`rf-handle-out-${id}-out`}
+        />
+
+        {/* Elevated Frosted Header Bar: Squircle Icon + Title + Item Count + Strategy Toggle + Progress */}
+        <div className="flex min-h-[50px] flex-wrap items-center justify-between gap-2 rounded-t-[14px] border-b border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)]/92 px-3.5 py-2 backdrop-blur-sm">
+          <div className="flex min-w-0 items-center gap-2">
+            <span
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px] border"
+              style={{
+                color: 'var(--rh-node-scope)',
+                background: 'color-mix(in srgb, var(--rh-node-scope) 14%, transparent)',
+                borderColor: 'color-mix(in srgb, var(--rh-node-scope) 28%, transparent)',
+              }}
+            >
+              <LayersIcon className="h-4 w-4" />
+            </span>
+
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <div className="flex items-center gap-1.5">
+                <span
+                  className="truncate text-[13px] font-semibold leading-tight text-[var(--rh-text-primary)]"
+                  title={title}
                 >
-                  {strategyLabel(mode)}
-                </button>
-              );
-            })}
-          </div>
+                  {title}
+                </span>
+                <span
+                  className="mono shrink-0 rounded-full border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--rh-text-muted)]"
+                  data-testid={`batch-child-count-${id}`}
+                >
+                  {childCount}
+                </span>
+              </div>
+              {itemsExpr && (
+                <span
+                  className="mono max-w-[160px] truncate text-[10px] text-[var(--rh-text-muted)]"
+                  title={itemsExpr}
+                >
+                  {stripCjkInMono(itemsExpr)}
+                </span>
+              )}
+            </div>
 
-          {/* Live Fan-Out/Fan-In progress pill */}
-          {batchTotal > 0 && (
-            <Badge
-              variant={
-                batchFailed > 0
-                  ? 'danger'
-                  : batchDone >= batchTotal
-                    ? 'success'
-                    : 'primary'
-              }
-              className="mono px-1.5 py-0 text-[10px]"
-              data-testid={`batch-progress-${id}`}
-            >
-              {batchDone}/{batchTotal}
-              {batchFailed > 0 ? ` (${batchFailed}!)` : ''}
-            </Badge>
-          )}
-        </div>
-      </div>
-
-      {/* Container body: empty drop hint when no child steps are nested yet */}
-      <div className="pointer-events-none flex flex-1 items-center justify-center p-4">
-        {childCount === 0 && (
-          <div
-            className="rounded-[var(--rh-radius-md)] border border-dashed border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)]/75 px-3 py-2 text-center text-[11.5px] text-[var(--rh-text-muted)]"
-            data-testid={`batch-empty-hint-${id}`}
-          >
-            {tCanvas(
-              locale,
-              'workflow.canvas.batchEmpty',
-              '拖入步骤到此批量容器',
-              'Drop steps into this batch group',
+            {issues.length > 0 && (
+              <span
+                className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--rh-warning-soft)] text-[var(--rh-warning)]"
+                title={issues.map((i) => i.message).join('\n')}
+              >
+                <AlertTriangleIcon className="h-3.5 w-3.5" />
+              </span>
             )}
           </div>
-        )}
+
+          <div className="nodrag nopan flex shrink-0 items-center gap-1.5">
+            {/* Strategy segmented toggle */}
+            <div
+              className="inline-flex items-center rounded-[8px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] p-0.5"
+              role="group"
+              aria-label={tCanvas(
+                locale,
+                'workflow.canvas.batchStrategy',
+                '批量策略',
+                'Batch strategy',
+              )}
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              {STRATEGY_ORDER.map((mode) => {
+                const active = strategy === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    disabled={readOnly}
+                    data-testid={`batch-strategy-${id}-${mode}`}
+                    aria-pressed={active}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (!readOnly && onChangeBatchStrategy) {
+                        onChangeBatchStrategy(id, mode);
+                      }
+                    }}
+                    className={cn(
+                      'rounded-[6px] px-2 py-0.5 text-[10.5px] font-medium transition-colors',
+                      active
+                        ? 'bg-[var(--rh-primary)] text-[var(--rh-text-on-primary)] shadow-xs'
+                        : 'text-[var(--rh-text-secondary)] hover:bg-[var(--rh-bg-muted)] hover:text-[var(--rh-text-primary)]',
+                      readOnly ? 'cursor-default opacity-80' : 'cursor-pointer',
+                    )}
+                  >
+                    {strategyLabel(mode)}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Live Fan-Out/Fan-In progress pill */}
+            {batchTotal > 0 && (
+              <Badge
+                variant={
+                  batchFailed > 0
+                    ? 'danger'
+                    : batchDone >= batchTotal
+                      ? 'success'
+                      : 'primary'
+                }
+                className="mono px-2 py-0.5 text-[10.5px]"
+                data-testid={`batch-progress-${id}`}
+              >
+                {batchDone}/{batchTotal}
+                {batchFailed > 0 ? ` (${batchFailed}!)` : ''}
+              </Badge>
+            )}
+          </div>
+        </div>
+
+        {/* Container body: empty drop hint when no child steps are nested yet */}
+        <div className="pointer-events-none flex flex-1 items-center justify-center p-4">
+          {childCount === 0 && (
+            <div
+              className="rounded-[10px] border border-dashed border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)]/80 px-3.5 py-2 text-center text-[11.5px] text-[var(--rh-text-muted)]"
+              data-testid={`batch-empty-hint-${id}`}
+            >
+              {tCanvas(
+                locale,
+                'workflow.canvas.batchEmpty',
+                '拖入步骤到此批量容器',
+                'Drop steps into this batch group',
+              )}
+            </div>
+          )}
+        </div>
       </div>
-    </div>
+    </NodeStatusIndicator>
   );
 });
