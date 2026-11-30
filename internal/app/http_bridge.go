@@ -1464,6 +1464,93 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		return wrapRes(res, err)
 	case "WorkflowService.ListActiveCronSessions":
 		return deps.WorkflowSvc.ListActiveCronSessions(), http.StatusOK, nil
+	case "WorkflowService.ListCustomNodes":
+		return deps.WorkflowSvc.ListCustomNodes(), http.StatusOK, nil
+	case "WorkflowService.GetCustomNode":
+		var in struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.GetCustomNode(in.ID)
+		return wrapRes(res, err)
+	case "WorkflowService.SaveCustomNode":
+		var in workflow.CustomNodeDef
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.SaveCustomNode(in)
+		return wrapRes(res, err)
+	case "WorkflowService.DeleteCustomNode":
+		var in struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		err := deps.WorkflowSvc.DeleteCustomNode(in.ID)
+		return wrapRes(map[string]any{"deleted": true}, err)
+	case "WorkflowService.DuplicateCustomNode":
+		var in struct {
+			ID      string `json:"id"`
+			NewName string `json:"newName"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.DuplicateCustomNode(in.ID, in.NewName)
+		return wrapRes(res, err)
+	case "WorkflowService.ResetOfficialCustomNode":
+		var in struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.ResetOfficialCustomNode(in.ID)
+		return wrapRes(res, err)
+	case "WorkflowService.ImportCustomNodeJSON":
+		var in struct {
+			RawJSON string `json:"rawJson"`
+			JSON    string `json:"json"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		raw := in.RawJSON
+		if strings.TrimSpace(raw) == "" {
+			raw = in.JSON
+		}
+		res, err := deps.WorkflowSvc.ImportCustomNodeJSON(raw)
+		return wrapRes(res, err)
+	case "WorkflowService.ExportCustomNodeJSON":
+		var in struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.ExportCustomNodeJSON(in.ID)
+		return wrapRes(res, err)
+	case "WorkflowService.InspectLocalScriptMeta":
+		var in struct {
+			Path  string `json:"path"`
+			IsDir bool   `json:"isDir"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		return deps.WorkflowSvc.InspectLocalScriptMeta(in.Path, in.IsDir), http.StatusOK, nil
+	case "WorkflowService.PickLocalScriptPath":
+		var in struct {
+			Mode string `json:"mode"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.PickLocalScriptPath(in.Mode)
+		return wrapRes(res, err)
 
 	// UpdaterService
 	case "UpdaterService.GetStatus":
@@ -1599,6 +1686,7 @@ func wrapRes(deps *Deps, res any, err error) (any, int, *rpcError) {
 		errors.Is(err, vault.ErrInvalidRef) || errors.Is(err, vault.ErrInvalidSecret) || errors.Is(err, vault.ErrInvalidBackup) ||
 		errors.Is(err, workflow.ErrDAGCycle) || errors.Is(err, workflow.ErrDAGInvalid) || errors.Is(err, workflow.ErrInvalidCron) ||
 		errors.Is(err, workflow.ErrMissingHost) || errors.Is(err, workflow.ErrExpressionInvalid) ||
+		errors.Is(err, workflow.ErrCustomNodeInvalid) || errors.Is(err, workflow.ErrSubflowCycle) ||
 		errors.Is(err, updater.ErrInvalidManifest) || errors.Is(err, updater.ErrMissingSignature) ||
 		errors.Is(err, updater.ErrDigestMismatch) || errors.Is(err, updater.ErrSignatureInvalid) ||
 		errors.Is(err, updater.ErrInvalidProxyConfig) || errors.Is(err, updater.ErrNoStagedUpdate) {
@@ -1637,7 +1725,7 @@ func wrapRes(deps *Deps, res any, err error) (any, int, *rpcError) {
 	}
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, vault.ErrCredentialNotFound) || errors.Is(err, config.ErrConnectorNotFound) || errors.Is(err, store.ErrHostNotFound) || errors.Is(err, store.ErrSessionNotFound) || errors.Is(err, store.ErrMessageNotFound) || errors.Is(err, store.ErrSecretPromptNotFound) || errors.Is(err, ssh.ErrSessionNotFound) ||
 		errors.Is(err, agent.ErrSessionNotFound) || errors.Is(err, agent.ErrMessageNotFound) || errors.Is(err, agent.ErrApprovalNotFound) || errors.Is(err, agent.ErrSecretPromptNotFound) || errors.Is(err, agent.ErrRunNotFound) ||
-		errors.Is(err, workflow.ErrWorkflowNotFound) || errors.Is(err, workflow.ErrApprovalNotFound) || errors.Is(err, workflow.ErrCheckpointMissing) || errors.Is(err, store.ErrWorkflowNotFound) || errors.Is(err, store.ErrWorkflowRunNotFound) || errors.Is(err, store.ErrWorkflowCheckpointNotFound) ||
+		errors.Is(err, workflow.ErrWorkflowNotFound) || errors.Is(err, workflow.ErrApprovalNotFound) || errors.Is(err, workflow.ErrCheckpointMissing) || errors.Is(err, workflow.ErrCustomNodeNotFound) || errors.Is(err, store.ErrWorkflowNotFound) || errors.Is(err, store.ErrWorkflowRunNotFound) || errors.Is(err, store.ErrWorkflowCheckpointNotFound) ||
 		errors.Is(err, updater.ErrSnapshotNotFound) {
 		return nil, http.StatusNotFound, &rpcError{Code: "not_found", Message: scrub(err.Error())}
 	}

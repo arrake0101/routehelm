@@ -44,6 +44,7 @@ import { hasCjk } from '@/lib/i18n';
 import type {
   BatchStrategy,
   BlockMeta,
+  CustomNodeDef,
   NodeRunState,
   RunDetail,
   StepLogDTO,
@@ -59,6 +60,7 @@ import {
   BLOCK_DRAG_MIME_LEGACY,
   BUTTON_EDGE_TYPE,
   computeWorkflowGraphSignature,
+  CUSTOM_NODE_DRAG_MIME,
   estimateNodeSize,
   findBlockMeta,
   findContainingBatchGroup,
@@ -86,6 +88,7 @@ export interface WorkflowCanvasProps {
   subView: 'canvas' | 'replay';
   workflow: WorkflowDefinition;
   blocks: BlockMeta[];
+  customNodes?: CustomNodeDef[];
   selectedNodeId: string;
   selectedRun: RunDetail | null;
   validationIssues: ValidationIssue[];
@@ -94,6 +97,7 @@ export interface WorkflowCanvasProps {
   onDeleteNode?: (nodeId: string) => void;
   onRerunFromNode?: (run: RunDetail, nodeId: string) => void;
   onOpenAgentRescue: (payload: WorkflowAgentHandoffPayload) => void;
+  onEditCustomNode?: (def: CustomNodeDef) => void;
   onTogglePalette?: () => void;
   hosts?: HostRecord[];
 }
@@ -180,6 +184,7 @@ function WorkflowCanvasInner({
   subView,
   workflow,
   blocks,
+  customNodes = [],
   selectedNodeId,
   selectedRun,
   validationIssues,
@@ -188,6 +193,7 @@ function WorkflowCanvasInner({
   onDeleteNode,
   onRerunFromNode,
   onOpenAgentRescue,
+  onEditCustomNode,
   onTogglePalette,
 }: WorkflowCanvasProps): React.ReactElement {
   const readOnly = subView === 'replay';
@@ -381,6 +387,11 @@ function WorkflowCanvasInner({
     [emitCommittedDefinition],
   );
 
+  const customNodesById = useMemo(
+    () => new Map(customNodes.map((item) => [item.id, item])),
+    [customNodes],
+  );
+
   const runtimeContextValue = useMemo<WorkflowCanvasRuntimeContextValue>(
     () => ({
       locale,
@@ -389,6 +400,7 @@ function WorkflowCanvasInner({
       workflowName: activeDefinition.name,
       isTemplateDerived: Boolean(activeDefinition.templateId || activeDefinition.isOfficial),
       blocks,
+      customNodesById,
       selectedRun:
         selectedRun && (subView === 'replay' || selectedRun.workflowId === workflow.id)
           ? selectedRun
@@ -403,6 +415,7 @@ function WorkflowCanvasInner({
       onChangeBatchStrategy: handleChangeBatchStrategy,
       onDuplicateNode: readOnly ? undefined : handleDuplicateSingleNode,
       onDeleteNode: readOnly ? undefined : handleDeleteSingleNode,
+      onEditCustomNode: readOnly ? undefined : onEditCustomNode,
     }),
     [
       locale,
@@ -412,6 +425,7 @@ function WorkflowCanvasInner({
       activeDefinition.templateId,
       activeDefinition.isOfficial,
       blocks,
+      customNodesById,
       selectedRun,
       subView,
       workflow.id,
@@ -425,6 +439,7 @@ function WorkflowCanvasInner({
       handleChangeBatchStrategy,
       handleDuplicateSingleNode,
       handleDeleteSingleNode,
+      onEditCustomNode,
     ],
   );
 
@@ -657,6 +672,7 @@ function WorkflowCanvasInner({
       if (readOnly) return;
       const types = Array.from(e.dataTransfer.types ?? []);
       const hasPayload =
+        types.includes(CUSTOM_NODE_DRAG_MIME) ||
         types.includes(BLOCK_DRAG_MIME) ||
         types.includes(BLOCK_DRAG_MIME_LEGACY) ||
         types.includes('text/plain');
@@ -693,16 +709,6 @@ function WorkflowCanvasInner({
       setDropTargetGroupId(null);
       if (readOnly) return;
 
-      const blockType = (
-        e.dataTransfer.getData(BLOCK_DRAG_MIME) ||
-        e.dataTransfer.getData(BLOCK_DRAG_MIME_LEGACY) ||
-        e.dataTransfer.getData('text/plain')
-      ).trim();
-      if (!blockType) return;
-
-      const block = findBlockMeta(blockType, blocks);
-      if (!block) return;
-
       let rawFlowPos: { x: number; y: number } | null = null;
       try {
         rawFlowPos = reactFlow.screenToFlowPosition({ x: e.clientX, y: e.clientY });
@@ -711,6 +717,45 @@ function WorkflowCanvasInner({
       }
       const flowPos = sanitizeFinitePoint(rawFlowPos, { x: 160, y: 120 });
       const curNodes = useWorkflowStore.getState().nodes;
+
+      // Priority 1: Custom Node drag-drop from Tier 1 library
+      const plainData = e.dataTransfer.getData('text/plain').trim();
+      const customNodeId =
+        e.dataTransfer.getData(CUSTOM_NODE_DRAG_MIME).trim() ||
+        (plainData.startsWith('custom:') ? plainData.slice('custom:'.length).trim() : '');
+      if (customNodeId) {
+        const customDef = customNodesById.get(customNodeId);
+        if (!customDef) return;
+        const targetGroup = findContainingBatchGroup(flowPos, curNodes);
+        const insertPos = targetGroup
+          ? sanitizeFinitePoint(
+              {
+                x: Math.max(16, Math.round(flowPos.x - targetGroup.position.x)),
+                y: Math.max(BATCH_HEADER_HEIGHT, Math.round(flowPos.y - targetGroup.position.y)),
+              },
+              { x: 28, y: BATCH_HEADER_HEIGHT + 16 },
+            )
+          : flowPos;
+
+        const created = useWorkflowStore
+          .getState()
+          .addCustomNode(customDef, insertPos, targetGroup?.id, locale);
+        onSelectNodeRef.current(created.id);
+        emitCommittedDefinition();
+        return;
+      }
+
+      // Priority 2: Core Engine Primitive drag-drop from Tier 2 library
+      const blockType = (
+        e.dataTransfer.getData(BLOCK_DRAG_MIME) ||
+        e.dataTransfer.getData(BLOCK_DRAG_MIME_LEGACY) ||
+        plainData
+      ).trim();
+      if (!blockType) return;
+
+      const block = findBlockMeta(blockType, blocks);
+      if (!block) return;
+
       const targetGroup = !isBatchNodeType(block.type)
         ? findContainingBatchGroup(flowPos, curNodes)
         : null;
@@ -731,7 +776,7 @@ function WorkflowCanvasInner({
       onSelectNodeRef.current(created.id);
       emitCommittedDefinition();
     },
-    [readOnly, blocks, reactFlow, locale, emitCommittedDefinition],
+    [readOnly, blocks, customNodesById, reactFlow, locale, emitCommittedDefinition],
   );
 
   const handleUndo = useCallback(() => {

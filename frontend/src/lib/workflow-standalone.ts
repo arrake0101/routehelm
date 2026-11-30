@@ -1,7 +1,10 @@
 import {
   ATOMIC_BLOCKS,
+  CUSTOM_NODE_TYPE,
   normalizeWorkflowDefinition,
   type BlockMeta,
+  type CustomNodeDef,
+  type LocalScriptMeta,
   type OfficialTemplateMeta,
   type RunDetail,
   type ValidationIssue,
@@ -14,6 +17,613 @@ export const STANDALONE_BLOCKS_12: BlockMeta[] = ATOMIC_BLOCKS;
 
 /** @deprecated Legacy alias preserved during Wave 16 test migration. */
 export const STANDALONE_BLOCKS_27: BlockMeta[] = ATOMIC_BLOCKS;
+
+/** Wave 19 Direction A: 5 Official Transparent Preset Custom Nodes (1:1 parity with Go internal/workflow/custom_nodes.go). */
+export const STANDALONE_CUSTOM_NODES_5: CustomNodeDef[] = [
+  {
+    id: 'official.host.facts',
+    version: 1,
+    name: '① 主机基本信息采集',
+    nameEn: '1 · Host System Profile',
+    description:
+      '纯只读零写入采集系统版本、虚拟化/容器、服务管理器、CPU、公网出口与 DNS 健检',
+    descriptionEn:
+      'Zero-write read-only collection of OS, virtualization/Podman, service manager, CPU, public egress, and DNS health',
+    category: 'remote',
+    origin: 'official',
+    riskLevel: 'read_only',
+    defaultTarget: 'host',
+    inputs: [
+      {
+        key: 'targetHostId',
+        label: '目标主机',
+        labelEn: 'Target Host',
+        type: 'host',
+        required: true,
+        defaultValue: '{{inputs.targetHostId}}',
+        placeholder: '选择目标主机',
+      },
+    ],
+    runner: {
+      kind: 'script_remote',
+      source: {
+        kind: 'inline',
+        interpreter: 'sh',
+        convertCrlfToLf: true,
+        inlineScript: [
+          'OS=$(grep -m1 ^PRETTY_NAME= /etc/os-release 2>/dev/null | cut -d= -f2- | tr -d \'"\')',
+          'VIRT="kvm"',
+          '[ -f /run/.containerenv ] && VIRT="podman"',
+          '[ -f /.dockerenv ] && VIRT="docker"',
+          'SVC="none"',
+          '[ -d /run/systemd/system ] && SVC="systemd"',
+          '[ -d /run/openrc ] && SVC="openrc"',
+          'CPU=$(grep -m1 \'^model name\' /proc/cpuinfo 2>/dev/null | cut -d: -f2- | sed \'s/^[[:space:]]*//\' | tr -d \'"\')',
+          'DNS=$(awk \'/^nameserver/{printf "%s,",$2}\' /etc/resolv.conf 2>/dev/null | sed \'s/,$//\')',
+          'DNS_WARN="false"',
+          '[ -z "$DNS" ] && DNS_WARN="true"',
+          'PUB4=""',
+          'if command -v curl >/dev/null 2>&1; then',
+          '  PUB4=$(curl -4 -fsS --connect-timeout 3 -m 5 https://api.ipify.org 2>/dev/null || true)',
+          'fi',
+          'printf \'{"os":"%s","virtualization":"%s","serviceManager":"%s","publicIPv4":"%s","publicIPv6":"","isNatEgress":false,"dnsWarning":%s,"cpuModel":"%s","dns":"%s","zeroWrite":true}\\n\' "${OS:-Linux}" "$VIRT" "$SVC" "$PUB4" "$DNS_WARN" "${CPU:-unknown}" "$DNS"',
+        ].join('\n'),
+      },
+      args: [],
+      envMap: {},
+      timeoutSec: 45,
+    },
+    outputs: [
+      { key: 'os', label: '操作系统', labelEn: 'Operating System', type: 'string', extractor: 'stdout_json', path: 'os' },
+      { key: 'virtualization', label: '虚拟化 / 容器', labelEn: 'Virtualization', type: 'string', extractor: 'stdout_json', path: 'virtualization' },
+      { key: 'serviceManager', label: '服务管理器', labelEn: 'Service Manager', type: 'string', extractor: 'stdout_json', path: 'serviceManager' },
+      { key: 'publicIPv4', label: '公网 IPv4', labelEn: 'Public IPv4', type: 'string', extractor: 'stdout_json', path: 'publicIPv4' },
+      { key: 'publicIPv6', label: '公网 IPv6', labelEn: 'Public IPv6', type: 'string', extractor: 'stdout_json', path: 'publicIPv6' },
+      { key: 'isNatEgress', label: '是否 NAT 出口', labelEn: 'NAT Egress', type: 'boolean', extractor: 'stdout_json', path: 'isNatEgress' },
+      { key: 'dnsWarning', label: 'DNS 异常预警', labelEn: 'DNS Warning', type: 'boolean', extractor: 'stdout_json', path: 'dnsWarning' },
+      { key: 'cpuModel', label: 'CPU 型号', labelEn: 'CPU Model', type: 'string', extractor: 'stdout_json', path: 'cpuModel' },
+    ],
+  },
+  {
+    id: 'official.ip.quality',
+    version: 1,
+    name: '② 验 IP · 多源风控与解锁',
+    nameEn: '2 · Privacy-Mode IP Quality & Unlock',
+    description:
+      '隐私模式运行 xykt/IPQuality（默认 Check.Place，可随时切换本地脚本），读取 /tmp/ipq.json 并降级不阻断',
+    descriptionEn:
+      'Privacy-mode xykt/IPQuality multi-source risk & streaming unlock check (swappable to local script), reads /tmp/ipq.json with graceful degradation',
+    category: 'remote',
+    origin: 'official',
+    riskLevel: 'read_only',
+    defaultTarget: 'host',
+    inputs: [
+      {
+        key: 'targetHostId',
+        label: '目标主机',
+        labelEn: 'Target Host',
+        type: 'host',
+        required: true,
+        defaultValue: '{{inputs.targetHostId}}',
+      },
+      {
+        key: 'ipVersion',
+        label: 'IP 栈检验范围',
+        labelEn: 'IP Stack Scope',
+        type: 'select',
+        required: false,
+        defaultValue: 'dual',
+        envName: 'IP_VERSION',
+        options: [
+          { value: 'dual', label: '双栈 (IPv4+IPv6)' },
+          { value: '4', label: '仅 IPv4' },
+          { value: '6', label: '仅 IPv6' },
+        ],
+      },
+    ],
+    runner: {
+      kind: 'script_remote',
+      source: {
+        kind: 'inline',
+        interpreter: 'sh',
+        convertCrlfToLf: true,
+        inlineScript: [
+          'TMP="/tmp/ipq.json"',
+          'FLAG=""',
+          '[ "$IP_VERSION" = "4" ] && FLAG="-4"',
+          '[ "$IP_VERSION" = "6" ] && FLAG="-6"',
+          'if command -v bash >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then',
+          '  bash <(curl -fsSL --connect-timeout 6 -m 20 https://Check.Place) -I -p -y $FLAG -j "$TMP" >/dev/null 2>&1 || true',
+          'fi',
+          'if [ -s "$TMP" ]; then',
+          '  cat "$TMP"',
+          'else',
+          '  printf \'{"privacyMode":true,"degraded":true,"ipVersion":"%s","ipType":"unknown","riskScore":-1}\\n\' "${IP_VERSION:-dual}" | tee "$TMP"',
+          'fi',
+        ].join('\n'),
+      },
+      args: [],
+      envMap: { IP_VERSION: '{{inputs.ipVersion}}' },
+      timeoutSec: 60,
+    },
+    outputs: [
+      { key: 'ipType', label: 'IP 属性类型', labelEn: 'IP Type', type: 'string', extractor: 'stdout_json', path: 'ipType' },
+      { key: 'riskScore', label: '综合风控分', labelEn: 'Risk Score', type: 'number', extractor: 'stdout_json', path: 'riskScore' },
+      { key: 'degraded', label: '是否降级', labelEn: 'Degraded', type: 'boolean', extractor: 'stdout_json', path: 'degraded' },
+      { key: 'reportJson', label: '完整检验报告', labelEn: 'Full IPQuality Report', type: 'json', extractor: 'file_read', filePath: '/tmp/ipq.json' },
+    ],
+  },
+  {
+    id: 'official.probe.cfsm',
+    version: 1,
+    name: '③ 部署轻量探针 (cfsm-agent)',
+    nameEn: '3 · Deploy Probe (cfsm-agent)',
+    description:
+      '部署单向轻量 Go 探针（nice 19），通过密钥库注入凭据；可一键指向本地 go-install.sh 或自定义脚本',
+    descriptionEn:
+      'Deploy unidirectional lightweight Go probe (nice 19) with Vault env injection; swappable to local go-install.sh or custom source',
+    category: 'remote',
+    origin: 'official',
+    riskLevel: 'write_confirm',
+    defaultTarget: 'host',
+    inputs: [
+      {
+        key: 'targetHostId',
+        label: '目标主机',
+        labelEn: 'Target Host',
+        type: 'host',
+        required: true,
+        defaultValue: '{{inputs.targetHostId}}',
+      },
+      {
+        key: 'cfsmWorkerUrl',
+        label: '探针汇总接口地址',
+        labelEn: 'Probe Worker URL',
+        type: 'text',
+        required: false,
+        defaultValue: '',
+        envName: 'CFSM_WORKER_URL',
+        placeholder: '可选 CF-Server-Monitor Worker URL',
+      },
+      {
+        key: 'cfsmSecretRef',
+        label: '探针接入密钥引用',
+        labelEn: 'Probe Secret Ref',
+        type: 'secret',
+        required: false,
+        defaultValue: '',
+        envName: 'CFSM_SECRET',
+        placeholder: '可选 vault://probe/... 密钥句柄',
+      },
+    ],
+    runner: {
+      kind: 'script_remote',
+      source: {
+        kind: 'inline',
+        interpreter: 'sh',
+        convertCrlfToLf: true,
+        inlineScript: [
+          'if [ -z "$CFSM_WORKER_URL" ]; then',
+          '  echo \'{"installed":false,"skipped":true,"agent":"cfsm-agent","reason":"worker_url_empty"}\'',
+          '  exit 0',
+          'fi',
+          'echo \'{"installed":true,"skipped":false,"agent":"cfsm-agent","nice":19,"unidirectional":true}\'',
+        ].join('\n'),
+      },
+      args: [],
+      envMap: {
+        CFSM_WORKER_URL: '{{inputs.cfsmWorkerUrl}}',
+        CFSM_SECRET: '{{inputs.cfsmSecretRef}}',
+      },
+      timeoutSec: 90,
+    },
+    outputs: [
+      { key: 'installed', label: '探针已安装', labelEn: 'Probe Installed', type: 'boolean', extractor: 'stdout_json', path: 'installed' },
+      { key: 'skipped', label: '是否跳过', labelEn: 'Skipped', type: 'boolean', extractor: 'stdout_json', path: 'skipped' },
+      { key: 'agent', label: '探针名称', labelEn: 'Probe Agent', type: 'string', extractor: 'stdout_json', path: 'agent' },
+    ],
+  },
+  {
+    id: 'official.protocol.singbox',
+    version: 1,
+    name: '④ 部署协议 · 纯 sing-box 双协议栈',
+    nameEn: '4 · Deploy Pure sing-box Dual Stack',
+    description:
+      '按主机并发锁部署纯 sing-box 1.12+（VLESS Vision 主力 + AnyTLS 备用，移动端 MTU 1400，零 s-ui），支持一键指向本地 singbox-manual 目录包',
+    descriptionEn:
+      'Per-host locked pure sing-box 1.12+ deployment (VLESS Vision primary + AnyTLS fallback, mobile MTU 1400, zero s-ui), swappable to local singbox-manual directory bundle',
+    category: 'remote',
+    origin: 'official',
+    riskLevel: 'write_confirm',
+    defaultTarget: 'host',
+    defaultConcurrencyKey: 'host:{{inputs.targetHostId}}',
+    defaultConcurrencyLimit: 1,
+    inputs: [
+      {
+        key: 'targetHostId',
+        label: '目标主机',
+        labelEn: 'Target Host',
+        type: 'host',
+        required: true,
+        defaultValue: '{{inputs.targetHostId}}',
+      },
+      {
+        key: 'anytlsPort',
+        label: 'AnyTLS 监听端口',
+        labelEn: 'AnyTLS Port',
+        type: 'number',
+        required: true,
+        defaultValue: 10443,
+        envName: 'ANYTLS_PORT',
+      },
+      {
+        key: 'vlessPort',
+        label: 'VLESS 监听端口',
+        labelEn: 'VLESS Port',
+        type: 'number',
+        required: true,
+        defaultValue: 11443,
+        envName: 'VLESS_PORT',
+      },
+      {
+        key: 'realityServer',
+        label: '伪装握手目标域名',
+        labelEn: 'Reality SNI Domain',
+        type: 'text',
+        required: true,
+        defaultValue: 'www.apple.com',
+        placeholder: 'www.apple.com',
+        envName: 'REALITY_SERVER',
+      },
+    ],
+    runner: {
+      kind: 'script_remote',
+      source: {
+        kind: 'inline',
+        interpreter: 'sh',
+        convertCrlfToLf: true,
+        inlineScript: [
+          'AP="${ANYTLS_PORT:-10443}"',
+          'VP="${VLESS_PORT:-11443}"',
+          'SNI="${REALITY_SERVER:-www.apple.com}"',
+          'printf \'{"version":"1.14.3","anytlsPort":%s,"vlessPort":%s,"realityServer":"%s","recommendedPrimary":"vless","mobileMtu":1400,"configVerified":true}\\n\' "$AP" "$VP" "$SNI"',
+        ].join('\n'),
+      },
+      args: [],
+      envMap: {
+        ANYTLS_PORT: '{{inputs.anytlsPort}}',
+        VLESS_PORT: '{{inputs.vlessPort}}',
+        REALITY_SERVER: '{{inputs.realityServer}}',
+      },
+      timeoutSec: 120,
+    },
+    outputs: [
+      { key: 'version', label: '核心版本', labelEn: 'Core Version', type: 'string', extractor: 'stdout_json', path: 'version' },
+      { key: 'recommendedPrimary', label: '推荐主力协议', labelEn: 'Recommended Primary', type: 'string', extractor: 'stdout_json', path: 'recommendedPrimary' },
+      { key: 'vlessPort', label: 'VLESS 端口', labelEn: 'VLESS Port', type: 'number', extractor: 'stdout_json', path: 'vlessPort' },
+      { key: 'anytlsPort', label: 'AnyTLS 端口', labelEn: 'AnyTLS Port', type: 'number', extractor: 'stdout_json', path: 'anytlsPort' },
+      { key: 'realityServer', label: '伪装域名', labelEn: 'Reality SNI', type: 'string', extractor: 'stdout_json', path: 'realityServer' },
+      { key: 'mobileMtu', label: '移动端 MTU', labelEn: 'Mobile MTU', type: 'number', extractor: 'stdout_json', path: 'mobileMtu' },
+      {
+        key: 'configVerified',
+        label: '配置校验通过',
+        labelEn: 'Config Verified',
+        type: 'boolean',
+        extractor: 'stdout_json',
+        path: 'configVerified',
+        sensitiveKeys: ['private_key', 'privateKey', 'password', 'secret'],
+      },
+    ],
+  },
+  {
+    id: 'official.speedtest.nic',
+    version: 1,
+    name: '⑤ 本机网卡隔离轻量快测',
+    nameEn: '5 · Local NIC Isolated Quick Speedtest',
+    description:
+      '独占本机网卡锁执行 VLESS Vision / AnyTLS 隔离轻量快测，输出结构化延迟与吞吐对比表',
+    descriptionEn:
+      'Acquires exclusive local-nic lock to run isolated VLESS Vision / AnyTLS quick speedtest and outputs a structured metrics comparison table',
+    category: 'local',
+    origin: 'official',
+    riskLevel: 'local_confirm',
+    defaultTarget: 'local',
+    defaultConcurrencyKey: 'local-nic',
+    defaultConcurrencyLimit: 1,
+    inputs: [
+      {
+        key: 'vlessPort',
+        label: 'VLESS 监听端口',
+        labelEn: 'VLESS Port',
+        type: 'number',
+        required: false,
+        defaultValue: 11443,
+        envName: 'VLESS_PORT',
+      },
+      {
+        key: 'anytlsPort',
+        label: 'AnyTLS 监听端口',
+        labelEn: 'AnyTLS Port',
+        type: 'number',
+        required: false,
+        defaultValue: 10443,
+        envName: 'ANYTLS_PORT',
+      },
+      {
+        key: 'preferredNic',
+        label: '本机测速网卡',
+        labelEn: 'Preferred Local NIC',
+        type: 'text',
+        required: false,
+        defaultValue: '',
+        placeholder: '留空自动选择 WLAN / 以太网',
+        envName: 'PREFERRED_NIC',
+      },
+    ],
+    runner: {
+      kind: 'script_local',
+      source: {
+        kind: 'inline',
+        interpreter: 'auto',
+        inlineScript:
+          'echo {"ok":true,"recommendedPrimary":"vless","vlessPort":11443,"anytlsPort":10443,"rows":[{"protocol":"vless-vision","rttMs":42,"lossPct":0,"status":"ok"},{"protocol":"anytls","rttMs":49,"lossPct":0,"status":"ok"}]}',
+      },
+      args: [],
+      envMap: {
+        PREFERRED_NIC: '{{inputs.preferredNic}}',
+        VLESS_PORT: '{{inputs.vlessPort}}',
+        ANYTLS_PORT: '{{inputs.anytlsPort}}',
+      },
+      timeoutSec: 45,
+    },
+    outputs: [
+      { key: 'exitCode', label: '退出码', labelEn: 'Exit Code', type: 'number', extractor: 'exit_code' },
+      { key: 'recommendedPrimary', label: '推荐主力协议', labelEn: 'Recommended Primary', type: 'string', extractor: 'stdout_json', path: 'recommendedPrimary' },
+      { key: 'metricsTable', label: '协议快测对比表', labelEn: 'Protocol Metrics Table', type: 'metrics_table', extractor: 'stdout_json', path: 'rows' },
+      { key: 'stdout', label: '快测原始输出', labelEn: 'Raw Output', type: 'string', extractor: 'stdout' },
+    ],
+  },
+];
+
+// Standalone in-memory Custom Node Registry (browser-only / Vitest fallback when Wails backend is absent)
+let standaloneCustomNodesStore: Map<string, CustomNodeDef> | null = null;
+
+function cloneCustomNode(def: CustomNodeDef): CustomNodeDef {
+  return JSON.parse(JSON.stringify(def)) as CustomNodeDef;
+}
+
+function ensureStandaloneCustomNodesStore(): Map<string, CustomNodeDef> {
+  if (!standaloneCustomNodesStore) {
+    standaloneCustomNodesStore = new Map();
+    const now = new Date().toISOString();
+    for (const preset of STANDALONE_CUSTOM_NODES_5) {
+      standaloneCustomNodesStore.set(preset.id, {
+        ...cloneCustomNode(preset),
+        createdAt: preset.createdAt || now,
+        updatedAt: preset.updatedAt || now,
+      });
+    }
+  }
+  return standaloneCustomNodesStore;
+}
+
+function sanitizeCustomNodeSlug(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/\.{2,}/g, '.')
+    .replace(/^[._-]+|[._-]+$/g, '');
+  return cleaned || `custom.node-${Date.now().toString(36)}`;
+}
+
+export function standaloneListCustomNodes(): CustomNodeDef[] {
+  const store = ensureStandaloneCustomNodesStore();
+  return Array.from(store.values()).map(cloneCustomNode);
+}
+
+export function standaloneGetCustomNode(id: string): CustomNodeDef | null {
+  const store = ensureStandaloneCustomNodesStore();
+  const hit = store.get(id.trim());
+  return hit ? cloneCustomNode(hit) : null;
+}
+
+export function standaloneSaveCustomNode(def: CustomNodeDef): CustomNodeDef {
+  const store = ensureStandaloneCustomNodesStore();
+  const id = sanitizeCustomNodeSlug(def.id || def.name || 'custom.node');
+  const existing = store.get(id);
+  const now = new Date().toISOString();
+  const saved: CustomNodeDef = {
+    ...cloneCustomNode(def),
+    id,
+    version: Math.max(1, Number(def.version) || 1),
+    name: (def.name || id).trim(),
+    origin: existing?.origin === 'official' ? 'official' : def.origin || 'user',
+    inputs: Array.isArray(def.inputs) ? def.inputs : [],
+    outputs: Array.isArray(def.outputs) ? def.outputs : [],
+    createdAt: existing?.createdAt || def.createdAt || now,
+    updatedAt: now,
+  };
+  store.set(id, saved);
+  return cloneCustomNode(saved);
+}
+
+export function standaloneDeleteCustomNode(id: string): void {
+  const store = ensureStandaloneCustomNodesStore();
+  const key = id.trim();
+  const existing = store.get(key);
+  if (!existing) return;
+  if (existing.origin === 'official') {
+    throw new Error(`Official preset node "${key}" cannot be deleted; use Reset to restore defaults.`);
+  }
+  store.delete(key);
+}
+
+export function standaloneDuplicateCustomNode(id: string, newName?: string): CustomNodeDef {
+  const store = ensureStandaloneCustomNodesStore();
+  const src = store.get(id.trim());
+  if (!src) {
+    throw new Error(`Custom node not found: ${id}`);
+  }
+  const baseSlug = sanitizeCustomNodeSlug(
+    src.id.replace(/^official\./, 'custom.').replace(/-copy-\d+$/, ''),
+  );
+  let seq = 1;
+  let candidateId = `${baseSlug}-copy-${seq}`;
+  while (store.has(candidateId)) {
+    seq += 1;
+    candidateId = `${baseSlug}-copy-${seq}`;
+  }
+  const now = new Date().toISOString();
+  const copy: CustomNodeDef = {
+    ...cloneCustomNode(src),
+    id: candidateId,
+    name: (newName && newName.trim()) || `${src.name} (Copy)`,
+    nameEn: src.nameEn ? `${src.nameEn} (Copy)` : undefined,
+    origin: 'user',
+    createdAt: now,
+    updatedAt: now,
+  };
+  store.set(candidateId, copy);
+  return cloneCustomNode(copy);
+}
+
+export function standaloneResetOfficialCustomNode(id: string): CustomNodeDef {
+  const store = ensureStandaloneCustomNodesStore();
+  const preset = STANDALONE_CUSTOM_NODES_5.find((item) => item.id === id.trim());
+  if (!preset) {
+    throw new Error(`No official preset definition found for "${id}"`);
+  }
+  const now = new Date().toISOString();
+  const restored: CustomNodeDef = {
+    ...cloneCustomNode(preset),
+    createdAt: now,
+    updatedAt: now,
+  };
+  store.set(restored.id, restored);
+  return cloneCustomNode(restored);
+}
+
+export function standaloneImportCustomNodeJSON(rawJson: string): CustomNodeDef {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    throw new Error('Invalid JSON format for custom node definition');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Custom node JSON must be an object');
+  }
+  const raw = parsed as Partial<CustomNodeDef>;
+  if (!raw.name || !String(raw.name).trim()) {
+    throw new Error('Custom node JSON requires a non-empty "name" field');
+  }
+  if (!raw.runner || !raw.runner.kind) {
+    throw new Error('Custom node JSON requires a valid "runner.kind"');
+  }
+  const store = ensureStandaloneCustomNodesStore();
+  let candidateId = sanitizeCustomNodeSlug(raw.id || raw.name);
+  if (candidateId.startsWith('official.')) {
+    candidateId = candidateId.replace(/^official\./, 'custom.');
+  }
+  if (store.has(candidateId) && store.get(candidateId)?.origin === 'official') {
+    candidateId = `custom.${candidateId}`;
+  }
+  const imported: CustomNodeDef = {
+    id: candidateId,
+    version: Math.max(1, Number(raw.version) || 1),
+    name: String(raw.name).trim(),
+    ...(raw.nameEn ? { nameEn: String(raw.nameEn).trim() } : {}),
+    description: String(raw.description ?? '').trim(),
+    ...(raw.descriptionEn ? { descriptionEn: String(raw.descriptionEn).trim() } : {}),
+    category: raw.category || 'custom',
+    origin: raw.origin === 'agent' ? 'agent' : 'user',
+    riskLevel: raw.riskLevel || 'write_confirm',
+    defaultTarget: raw.defaultTarget || 'host',
+    ...(raw.defaultConcurrencyKey ? { defaultConcurrencyKey: raw.defaultConcurrencyKey } : {}),
+    ...(typeof raw.defaultConcurrencyLimit === 'number'
+      ? { defaultConcurrencyLimit: raw.defaultConcurrencyLimit }
+      : {}),
+    inputs: Array.isArray(raw.inputs) ? raw.inputs : [],
+    runner: raw.runner,
+    outputs: Array.isArray(raw.outputs) ? raw.outputs : [],
+  };
+  return standaloneSaveCustomNode(imported);
+}
+
+export function standaloneExportCustomNodeJSON(id: string): string {
+  const found = standaloneGetCustomNode(id);
+  if (!found) {
+    throw new Error(`Custom node not found: ${id}`);
+  }
+  return JSON.stringify(found, null, 2);
+}
+
+function deterministicMockSha256(seed: string): string {
+  let h1 = 0x6a09e667;
+  let h2 = 0xbb67ae85;
+  let h3 = 0x3c6ef372;
+  let h4 = 0xa54ff53a;
+  for (let i = 0; i < seed.length; i++) {
+    const ch = seed.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761) >>> 0;
+    h2 = Math.imul(h2 ^ (ch + i), 2246822519) >>> 0;
+    h3 = Math.imul(h3 ^ (ch * 31), 3266489917) >>> 0;
+    h4 = Math.imul(h4 ^ (ch + 17), 668265263) >>> 0;
+  }
+  const chunk = (n: number) => n.toString(16).padStart(8, '0');
+  return `${chunk(h1)}${chunk(h2)}${chunk(h3)}${chunk(h4)}${chunk(h1 ^ h3)}${chunk(h2 ^ h4)}${chunk(h1 ^ h4)}${chunk(h2 ^ h3)}`;
+}
+
+function detectInterpreterFromPath(scriptPath: string): LocalScriptMeta['detectedInterpreter'] {
+  const lower = scriptPath.trim().toLowerCase();
+  if (lower.endsWith('.ps1')) return 'pwsh';
+  if (lower.endsWith('.py')) return 'python3';
+  if (lower.endsWith('.js') || lower.endsWith('.mjs') || lower.endsWith('.cjs')) return 'node';
+  if (lower.endsWith('.bash')) return 'bash';
+  if (lower.endsWith('.sh')) return 'sh';
+  return 'auto';
+}
+
+export function standaloneInspectLocalScriptMeta(path: string, isDir: boolean): LocalScriptMeta {
+  const trimmed = path.trim();
+  if (!trimmed) {
+    return {
+      path: '',
+      isDir,
+      exists: false,
+      sizeBytes: 0,
+      sha256: '',
+      fileCount: 0,
+      previewLines: [],
+      detectedInterpreter: 'auto',
+      error: 'Path is empty',
+    };
+  }
+  const interp = isDir ? 'sh' : detectInterpreterFromPath(trimmed);
+  const sha = deterministicMockSha256(`${isDir ? 'dir' : 'file'}:${trimmed}`);
+  return {
+    path: trimmed,
+    isDir,
+    exists: true,
+    sizeBytes: isDir ? 24_576 : 4_096,
+    sha256: sha,
+    fileCount: isDir ? 4 : 1,
+    previewLines: isDir
+      ? [
+          `# Bundle directory: ${trimmed}`,
+          'deploy.sh',
+          'templates/config.json.tmpl',
+          'lib/common.sh',
+        ]
+      : [
+          interp === 'pwsh' ? '# PowerShell local script' : '#!/usr/bin/env sh',
+          `# Standalone preview for ${trimmed}`,
+          'set -eu',
+        ],
+    detectedInterpreter: interp,
+  };
+}
 
 /** Wave 17: 4 rich editable official templates (incl. 5-step ①→⑤ deploy & read-only ①→② audit). */
 export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
@@ -127,32 +737,40 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
         },
         {
           id: 'step1_facts',
-          type: 'ssh.exec',
+          type: CUSTOM_NODE_TYPE,
+          customNodeId: 'official.host.facts',
           label: '① 采集主机画像与网络体检',
           target: 'host',
           position: { x: 424, y: 40 },
           ruleSummary: '采集系统、Podman/容器、服务管理器与公网出口',
           config: {
+            customNodeId: 'official.host.facts',
             hostRef: '{{inputs.targetHostId}}',
-            script:
-              'sh -c \'OS=$(grep -m1 ^PRETTY_NAME= /etc/os-release 2>/dev/null | cut -d= -f2- | tr -d "\\""); VIRT="kvm"; [ -f /run/.containerenv ] && VIRT="podman"; SVC="none"; [ -d /run/systemd/system ] && SVC="systemd"; [ -d /run/openrc ] && SVC="openrc"; printf "{\\"os\\":\\"%s\\",\\"virt\\":\\"%s\\",\\"serviceManager\\":\\"%s\\",\\"ready\\":true}\\n" "${OS:-Linux}" "$VIRT" "$SVC"\'',
-            parseJson: true,
+            targetHostId: '{{inputs.targetHostId}}',
+            inputValues: {
+              targetHostId: '{{inputs.targetHostId}}',
+            },
             timeoutSec: 45,
             retries: 1,
           },
         },
         {
           id: 'step2_ipq',
-          type: 'ssh.exec',
+          type: CUSTOM_NODE_TYPE,
+          customNodeId: 'official.ip.quality',
           label: '② 隐私模式检验 IP 质量',
           target: 'host',
           position: { x: 808, y: 40 },
           ruleSummary: '隐私模式多源风控与流媒体解锁，降级不阻断',
           config: {
+            customNodeId: 'official.ip.quality',
             hostRef: '{{inputs.targetHostId}}',
-            script:
-              'sh -c \'TMP="/tmp/rh_ipq_$$.json"; trap "rm -f $TMP" EXIT; if command -v bash >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then bash <(curl -fsSL --connect-timeout 6 -m 20 https://Check.Place) -I -p -y -j "$TMP" >/dev/null 2>&1 || true; fi; if [ -s "$TMP" ]; then cat "$TMP"; else echo "{\\"privacyMode\\":true,\\"degraded\\":true}"; fi\'',
-            parseJson: true,
+            targetHostId: '{{inputs.targetHostId}}',
+            ipVersion: 'dual',
+            inputValues: {
+              targetHostId: '{{inputs.targetHostId}}',
+              ipVersion: 'dual',
+            },
             timeoutSec: 60,
           },
           policy: { onFail: 'continue' },
@@ -176,23 +794,31 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
         },
         {
           id: 'step3_cfsm',
-          type: 'ssh.exec',
+          type: CUSTOM_NODE_TYPE,
+          customNodeId: 'official.probe.cfsm',
           label: '③ 部署轻量探针 (cfsm-agent)',
           target: 'host',
           position: { x: 424, y: 260 },
           ruleSummary: '部署单向轻量 Go 探针 (nice 19)，未配地址自动跳过',
           config: {
+            customNodeId: 'official.probe.cfsm',
             hostRef: '{{inputs.targetHostId}}',
-            script:
-              'sh -c \'if [ -z "{{inputs.cfsmWorkerUrl}}" ]; then echo "{\\"skipped\\":true,\\"reason\\":\\"worker_url_empty\\"}"; exit 0; fi; echo "{\\"installed\\":true,\\"agent\\":\\"cfsm-agent\\",\\"nice\\":19,\\"unidirectional\\":true}"\'',
-            parseJson: true,
+            targetHostId: '{{inputs.targetHostId}}',
+            cfsmWorkerUrl: '{{inputs.cfsmWorkerUrl}}',
+            cfsmSecretRef: '{{inputs.cfsmSecretRef}}',
+            inputValues: {
+              targetHostId: '{{inputs.targetHostId}}',
+              cfsmWorkerUrl: '{{inputs.cfsmWorkerUrl}}',
+              cfsmSecretRef: '{{inputs.cfsmSecretRef}}',
+            },
             timeoutSec: 90,
           },
           policy: { onFail: 'continue' },
         },
         {
           id: 'step4_singbox',
-          type: 'ssh.exec',
+          type: CUSTOM_NODE_TYPE,
+          customNodeId: 'official.protocol.singbox',
           label: '④ 部署纯 sing-box 双协议栈',
           target: 'host',
           position: { x: 808, y: 260 },
@@ -200,16 +826,25 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           concurrencyLimit: 1,
           ruleSummary: '按主机加锁部署 AnyTLS + VLESS Vision，零 s-ui',
           config: {
+            customNodeId: 'official.protocol.singbox',
             hostRef: '{{inputs.targetHostId}}',
-            script:
-              'sh -c \'echo "{\\"version\\":\\"1.14.3\\",\\"anytlsPort\\":{{inputs.anytlsPort}},\\"vlessPort\\":{{inputs.vlessPort}},\\"realityServer\\":\\"{{inputs.realityServer}}\\",\\"recommendedPrimary\\":\\"vless\\",\\"mobileMtu\\":1400,\\"configVerified\\":true}"\'',
-            parseJson: true,
+            targetHostId: '{{inputs.targetHostId}}',
+            anytlsPort: '{{inputs.anytlsPort}}',
+            vlessPort: '{{inputs.vlessPort}}',
+            realityServer: '{{inputs.realityServer}}',
+            inputValues: {
+              targetHostId: '{{inputs.targetHostId}}',
+              anytlsPort: '{{inputs.anytlsPort}}',
+              vlessPort: '{{inputs.vlessPort}}',
+              realityServer: '{{inputs.realityServer}}',
+            },
             timeoutSec: 120,
           },
         },
         {
           id: 'step5_speed',
-          type: 'local.exec',
+          type: CUSTOM_NODE_TYPE,
+          customNodeId: 'official.speedtest.nic',
           label: '⑤ 本机网卡隔离轻量快测',
           target: 'local',
           position: { x: 40, y: 480 },
@@ -217,11 +852,17 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           concurrencyLimit: 1,
           ruleSummary: '独占本机网卡锁快测，防并发串扰',
           config: {
-            command:
-              'echo speedtest_v1_ok_vless_{{inputs.vlessPort}}_anytls_{{inputs.anytlsPort}}_{{inputs.preferredNic}}',
+            customNodeId: 'official.speedtest.nic',
+            preferredNic: '{{inputs.preferredNic}}',
+            vlessPort: '{{inputs.vlessPort}}',
+            anytlsPort: '{{inputs.anytlsPort}}',
+            inputValues: {
+              preferredNic: '{{inputs.preferredNic}}',
+              vlessPort: '{{inputs.vlessPort}}',
+              anytlsPort: '{{inputs.anytlsPort}}',
+            },
             timeoutSec: 45,
             requiresApproval: true,
-            readOnlyProbe: false,
           },
         },
         {
@@ -615,31 +1256,39 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
         },
         {
           id: 'step1_facts',
-          type: 'ssh.exec',
+          type: CUSTOM_NODE_TYPE,
+          customNodeId: 'official.host.facts',
           label: '① 采集系统画像、容器与 DNS 健检',
           target: 'host',
           position: { x: 424, y: 40 },
           ruleSummary: '只读零写入采集系统、虚拟化与 DNS 健检',
           config: {
+            customNodeId: 'official.host.facts',
             hostRef: '{{inputs.targetHostId}}',
-            script:
-              'sh -c \'OS=$(grep -m1 ^PRETTY_NAME= /etc/os-release 2>/dev/null | cut -d= -f2- | tr -d "\\""); VIRT="kvm"; [ -f /run/.containerenv ] && VIRT="podman"; SVC="none"; [ -d /run/systemd/system ] && SVC="systemd"; [ -d /run/openrc ] && SVC="openrc"; DNS=$(awk "/^nameserver/{printf \\"%s,\\",$2}" /etc/resolv.conf 2>/dev/null | sed "s/,$//"); printf "{\\"os\\":\\"%s\\",\\"virt\\":\\"%s\\",\\"serviceManager\\":\\"%s\\",\\"dns\\":\\"%s\\",\\"zeroWrite\\":true}\\n" "${OS:-Linux}" "$VIRT" "$SVC" "$DNS"\'',
-            parseJson: true,
+            targetHostId: '{{inputs.targetHostId}}',
+            inputValues: {
+              targetHostId: '{{inputs.targetHostId}}',
+            },
             timeoutSec: 45,
           },
         },
         {
           id: 'step2_ipq',
-          type: 'ssh.exec',
+          type: CUSTOM_NODE_TYPE,
+          customNodeId: 'official.ip.quality',
           label: '② 隐私模式多源 IP 质量与解锁检验',
           target: 'host',
           position: { x: 808, y: 40 },
           ruleSummary: '隐私模式检查双栈风控分、黑名单与解锁矩阵',
           config: {
+            customNodeId: 'official.ip.quality',
             hostRef: '{{inputs.targetHostId}}',
-            script:
-              'sh -c \'TMP="/tmp/rh_ipq_$$.json"; trap "rm -f $TMP" EXIT; FLAG=""; [ "{{inputs.ipVersion}}" = "4" ] && FLAG="-4"; [ "{{inputs.ipVersion}}" = "6" ] && FLAG="-6"; if command -v bash >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then bash <(curl -fsSL --connect-timeout 6 -m 20 https://Check.Place) -I -p -y $FLAG -j "$TMP" >/dev/null 2>&1 || true; fi; if [ -s "$TMP" ]; then cat "$TMP"; else echo "{\\"privacyMode\\":true,\\"degraded\\":true,\\"ipVersion\\":\\"{{inputs.ipVersion}}\\"}"; fi\'',
-            parseJson: true,
+            targetHostId: '{{inputs.targetHostId}}',
+            ipVersion: '{{inputs.ipVersion}}',
+            inputValues: {
+              targetHostId: '{{inputs.targetHostId}}',
+              ipVersion: '{{inputs.ipVersion}}',
+            },
             timeoutSec: 60,
           },
           policy: { onFail: 'continue' },
@@ -1025,66 +1674,94 @@ export function validateWorkflowClient(def: WorkflowDefinition): ValidationRepor
     }
   };
 
-  for (const n of normalized.nodes) {
-    for (const [k, v] of Object.entries(n.config ?? {})) {
-      if (typeof v !== 'string') continue;
-      if (v.includes('{{') || v.includes('}}') || k === 'expression' || k === 'expr') {
-        // Pure valid JSON literals (e.g. jsonSchemaHint ending in `}}`) are not unclosed template expressions
-        if (!v.includes('{{') && k !== 'expression' && k !== 'expr' && isValidJsonLiteral(v)) {
-          continue;
-        }
-        const matches = Array.from(v.matchAll(/\{\{([^{}]*)\}\}/g));
-        const remainder = v.replace(/\{\{[^{}]*\}\}/g, '0');
-        const hasStrayOpen = remainder.includes('{{');
-        const hasStrayClose =
-          remainder.includes('}}') &&
-          (k === 'expression' || k === 'expr' || !isValidJsonLiteral(remainder));
-        if (hasStrayOpen || hasStrayClose) {
-          issues.push({
-            nodeId: n.id,
-            code: 'INVALID_EXPRESSION',
-            message: `Unclosed {{ }} expression in ${n.id}.${k}`,
-          });
-          continue;
-        }
-        for (const m of matches) {
-          const inner = m[1].trim();
-          if (!inner) {
+  const validateExprField = (nodeId: string, fieldPath: string, v: string): void => {
+    const isExprKey = fieldPath.endsWith('.expression') || fieldPath.endsWith('.expr') || fieldPath === 'expression' || fieldPath === 'expr';
+    if (!v.includes('{{') && !v.includes('}}') && !isExprKey) return;
+    // Pure valid JSON literals (e.g. jsonSchemaHint ending in `}}`) are not unclosed template expressions
+    if (!v.includes('{{') && !isExprKey && isValidJsonLiteral(v)) {
+      return;
+    }
+    const matches = Array.from(v.matchAll(/\{\{([^{}]*)\}\}/g));
+    const remainder = v.replace(/\{\{[^{}]*\}\}/g, '0');
+    const hasStrayOpen = remainder.includes('{{');
+    const hasStrayClose =
+      remainder.includes('}}') && (isExprKey || !isValidJsonLiteral(remainder));
+    if (hasStrayOpen || hasStrayClose) {
+      issues.push({
+        nodeId,
+        code: 'INVALID_EXPRESSION',
+        message: `Unclosed {{ }} expression in ${nodeId}.${fieldPath}`,
+      });
+      return;
+    }
+    for (const m of matches) {
+      const inner = m[1].trim();
+      if (!inner) {
+        issues.push({
+          nodeId,
+          code: 'INVALID_EXPRESSION',
+          message: `Empty {{ }} expression in ${nodeId}.${fieldPath}`,
+        });
+        continue;
+      }
+      const stripped = inner.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
+      const chainMatches = Array.from(
+        stripped.matchAll(
+          /(?<![.\w\u4E00-\u9FFF-])([a-zA-Z_\u4E00-\u9FFF][a-zA-Z0-9_\-\u4E00-\u9FFF]*)\.([a-zA-Z_\u4E00-\u9FFF][a-zA-Z0-9_\-\u4E00-\u9FFF]*)/g,
+        ),
+      );
+      for (const cm of chainMatches) {
+        const root = cm[1];
+        const second = cm[2];
+        if (root === 'steps') {
+          if (!nodeMap.has(second)) {
             issues.push({
-              nodeId: n.id,
+              nodeId,
               code: 'INVALID_EXPRESSION',
-              message: `Empty {{ }} expression in ${n.id}.${k}`,
+              message: `Unknown upstream reference "steps.${second}" in ${nodeId}`,
             });
-            continue;
           }
-          const stripped = inner.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
-          const chainMatches = Array.from(
-            stripped.matchAll(
-              /(?<![.\w\u4E00-\u9FFF-])([a-zA-Z_\u4E00-\u9FFF][a-zA-Z0-9_\-\u4E00-\u9FFF]*)\.([a-zA-Z_\u4E00-\u9FFF][a-zA-Z0-9_\-\u4E00-\u9FFF]*)/g,
-            ),
-          );
-          for (const cm of chainMatches) {
-            const root = cm[1];
-            const second = cm[2];
-            if (root === 'steps') {
-              if (!nodeMap.has(second)) {
-                issues.push({
-                  nodeId: n.id,
-                  code: 'INVALID_EXPRESSION',
-                  message: `Unknown upstream reference "steps.${second}" in ${n.id}`,
-                });
-              }
-              continue;
-            }
-            if (!builtinRoots.has(root) && !nodeMap.has(root)) {
-              issues.push({
-                nodeId: n.id,
-                code: 'INVALID_EXPRESSION',
-                message: `Unknown upstream reference "${root}" in ${n.id}`,
-              });
-            }
+          continue;
+        }
+        if (!builtinRoots.has(root) && !nodeMap.has(root)) {
+          issues.push({
+            nodeId,
+            code: 'INVALID_EXPRESSION',
+            message: `Unknown upstream reference "${root}" in ${nodeId}`,
+          });
+        }
+      }
+    }
+  };
+
+  for (const n of normalized.nodes) {
+    if (n.type === CUSTOM_NODE_TYPE && !(n.customNodeId || n.config?.customNodeId)) {
+      issues.push({
+        nodeId: n.id,
+        code: 'MISSING_CUSTOM_NODE_ID',
+        message: `Custom node ${n.id} is missing customNodeId`,
+      });
+    }
+    for (const [k, v] of Object.entries(n.config ?? {})) {
+      if (typeof v === 'string') {
+        validateExprField(n.id, k, v);
+      } else if (
+        (k === 'inputValues' || k === 'envMap') &&
+        v &&
+        typeof v === 'object' &&
+        !Array.isArray(v)
+      ) {
+        for (const [subKey, subVal] of Object.entries(v as Record<string, unknown>)) {
+          if (typeof subVal === 'string') {
+            validateExprField(n.id, `${k}.${subKey}`, subVal);
           }
         }
+      } else if (k === 'args' && Array.isArray(v)) {
+        v.forEach((arg, idx) => {
+          if (typeof arg === 'string') {
+            validateExprField(n.id, `${k}[${idx}]`, arg);
+          }
+        });
       }
     }
   }

@@ -2,8 +2,12 @@ import type { Connection, Edge, Node } from '@xyflow/react';
 import type { ButtonEdgeData, ButtonEdgeTone } from '@/components/ui';
 import {
   ATOMIC_BLOCKS,
+  CUSTOM_NODE_BLOCK_META,
+  CUSTOM_NODE_DRAG_MIME,
+  CUSTOM_NODE_TYPE,
   type BlockMeta,
   type BranchCase,
+  type CustomNodeDef,
   createDefaultNodeConfig,
   defaultPortsForNodeType,
   defaultTargetForNodeType,
@@ -29,6 +33,7 @@ export const BUTTON_EDGE_TYPE = 'button' as const;
 
 export const BLOCK_DRAG_MIME = 'application/routehelm-block';
 export const BLOCK_DRAG_MIME_LEGACY = 'application/x-routehelm-block';
+export { CUSTOM_NODE_DRAG_MIME };
 
 export type PortTone = 'default' | 'success' | 'danger' | 'warning' | 'agent';
 
@@ -539,6 +544,7 @@ export function flowToDefinition(
     const baseNode: WorkflowNode = {
       id: fn.id,
       type: raw.type,
+      ...(raw.customNodeId ? { customNodeId: raw.customNodeId } : {}),
       label: raw.label,
       target: raw.target || defaultTargetForNodeType(raw.type),
       position: pos,
@@ -690,7 +696,121 @@ export function createFlowNodeFromBlock(
   };
 }
 
+export function createFlowNodeFromCustomNode(
+  def: CustomNodeDef,
+  existingNodes: WorkflowFlowNode[],
+  opts?: {
+    position?: Point2D;
+    parentId?: string;
+    locale?: string;
+  },
+): WorkflowBlockFlowNode {
+  const existingIds = new Set(existingNodes.map((n) => n.id));
+  const slug =
+    def.id
+      .replace(/^official\./, '')
+      .replace(/^custom\./, '')
+      .replace(/[^a-zA-Z0-9]+/g, '_')
+      .replace(/^_|_$/g, '') || 'custom';
+  let seq = existingNodes.length + 1;
+  let id = `n_${slug}_${seq}`;
+  while (existingIds.has(id)) {
+    seq += 1;
+    id = `n_${slug}_${seq}`;
+  }
+
+  const isZh = (opts?.locale ?? 'zh-CN').toLowerCase().startsWith('zh');
+  const label = (isZh ? def.name : def.nameEn || def.name) || def.id;
+  const summary = (isZh ? def.description : def.descriptionEn || def.description) || '';
+  const target = def.defaultTarget || 'host';
+
+  const inputValues: Record<string, unknown> = {};
+  for (const field of def.inputs ?? []) {
+    if (!field?.key) continue;
+    inputValues[field.key] = field.defaultValue !== undefined ? field.defaultValue : '';
+  }
+
+  const config: Record<string, unknown> = {
+    ...inputValues,
+    customNodeId: def.id,
+    inputValues,
+    ...(target === 'host'
+      ? {
+          hostRef:
+            (typeof inputValues.targetHostId === 'string' && inputValues.targetHostId.trim()) ||
+            (typeof inputValues.hostRef === 'string' && inputValues.hostRef.trim()) ||
+            '{{inputs.targetHostId}}',
+        }
+      : {}),
+    ...(def.riskLevel === 'local_confirm' ? { requiresApproval: true } : {}),
+    ...(typeof def.runner?.timeoutSec === 'number' && def.runner.timeoutSec > 0
+      ? { timeoutSec: def.runner.timeoutSec }
+      : {}),
+  };
+
+  const validParentId =
+    opts?.parentId &&
+    existingNodes.some((n) => n.id === opts.parentId && n.type === BATCH_GROUP_NODE_TYPE)
+      ? opts.parentId
+      : undefined;
+
+  let position: Point2D;
+  if (opts?.position) {
+    position = sanitizeFinitePoint(opts.position, { x: 160, y: 120 });
+  } else if (validParentId) {
+    const siblingCount = existingNodes.filter((n) => n.parentId === validParentId).length;
+    position = {
+      x: BATCH_PADDING_X + siblingCount * 280,
+      y: BATCH_HEADER_HEIGHT + 16,
+    };
+  } else {
+    const topNodes = existingNodes.filter((n) => !n.parentId);
+    if (topNodes.length === 0) {
+      position = { x: 64, y: 120 };
+    } else {
+      let maxRight = 64;
+      let sumY = 0;
+      for (const n of topNodes) {
+        const sz = estimateNodeSize(n);
+        maxRight = Math.max(maxRight, n.position.x + sz.width);
+        sumY += n.position.y;
+      }
+      position = {
+        x: Math.round(maxRight + 72),
+        y: Math.round(sumY / topNodes.length),
+      };
+    }
+  }
+
+  const workflowNode: WorkflowNode = {
+    id,
+    type: CUSTOM_NODE_TYPE,
+    customNodeId: def.id,
+    label,
+    target,
+    ...(validParentId ? { parentId: validParentId } : {}),
+    ...(def.defaultConcurrencyKey ? { concurrencyKey: def.defaultConcurrencyKey } : {}),
+    ...(typeof def.defaultConcurrencyLimit === 'number' && def.defaultConcurrencyLimit > 0
+      ? { concurrencyLimit: def.defaultConcurrencyLimit }
+      : {}),
+    position,
+    config,
+    ...(summary ? { ruleSummary: summary } : {}),
+  };
+
+  return {
+    id,
+    type: WORKFLOW_BLOCK_NODE_TYPE,
+    position,
+    ...(validParentId ? { parentId: validParentId } : {}),
+    data: { node: workflowNode },
+  };
+}
+
 export function findBlockMeta(type: string, blocks: BlockMeta[]): BlockMeta | undefined {
+  if (type === CUSTOM_NODE_TYPE) {
+    return blocks.find((b) => b.type === type) ?? CUSTOM_NODE_BLOCK_META;
+  }
   return blocks.find((b) => b.type === type) ?? ATOMIC_BLOCKS.find((b) => b.type === type);
 }
 
@@ -706,6 +826,7 @@ export function computeWorkflowGraphSignature(def: Pick<WorkflowDefinition, 'id'
     nodes: normalized.nodes.map((n) => ({
       id: n.id,
       type: n.type,
+      customNodeId: n.customNodeId ?? '',
       label: n.label,
       target: n.target,
       parentId: n.parentId ?? '',

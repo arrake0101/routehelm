@@ -457,6 +457,10 @@ func (m *Manager) checkCapabilityForHITL(kind, sourceTool string, hasWorkflowID,
 		if !caps.APIConnectors {
 			return fmt.Errorf("%w: CAPABILITY_DISABLED (apiConnectors)", ErrCapabilityDisabled)
 		}
+	case "custom_node_save":
+		if !caps.WorkflowEdit {
+			return fmt.Errorf("%w: CAPABILITY_DISABLED (workflowEdit)", ErrCapabilityDisabled)
+		}
 	}
 	return nil
 }
@@ -3231,6 +3235,37 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 		m.startPostHITLContinuation(rec, st, true, "")
 		return st, nil
 
+	case "custom_node_save":
+		if m.workflowPort == nil {
+			return HITLState{}, errors.New("workflow manager unavailable")
+		}
+		var p struct {
+			Node map[string]any `json:"node"`
+		}
+		_ = json.Unmarshal([]byte(rec.PayloadJSON), &p)
+		if p.Node == nil {
+			return HITLState{}, fmt.Errorf("%w: missing custom node payload", ErrInvalidInput)
+		}
+		saved, serr := m.workflowPort.SaveAgentCustomNode(ctx, p.Node)
+		if serr != nil {
+			return HITLState{}, serr
+		}
+		revertClaim = false
+		resPayload := map[string]any{
+			"status":     "saved",
+			"customNode": m.scrubAny(saved),
+		}
+		resJSON, _ := json.Marshal(m.scrubAny(resPayload))
+		rec, _ = m.store.ResolveHITLRequest(ctx, m.vault, rec.ID, "completed", string(resJSON))
+		if rec.RunID != "" {
+			_ = m.store.UpdateAgentRunStatus(ctx, m.vault, rec.RunID, "completed", "")
+		}
+		st := hitlRecordToState(rec)
+		m.emit("agent:hitl", st)
+		m.updateApprovalPartInSession(ctx, rec.SessionID, st)
+		m.startPostHITLContinuation(rec, st, true, "")
+		return st, nil
+
 	default:
 		return HITLState{}, fmt.Errorf("%w: unsupported HITL kind %s", ErrInvalidInput, rec.Kind)
 	}
@@ -3296,7 +3331,7 @@ func (m *Manager) RejectHITL(ctx context.Context, approvalID, reason string) (HI
 		}
 	}
 	if rec.Kind == "ssh_exec" || rec.Kind == "sftp_transfer" || rec.Kind == "settings_patch" || rec.Kind == "workflow_multihost" ||
-		rec.Kind == "connector_register" || rec.Kind == "connector_http_call" || rec.Kind == "connector_save_skill" {
+		rec.Kind == "connector_register" || rec.Kind == "connector_http_call" || rec.Kind == "connector_save_skill" || rec.Kind == "custom_node_save" {
 		m.startPostHITLContinuation(rec, st, false, reason)
 	}
 	return st, nil
@@ -3529,6 +3564,11 @@ func (m *Manager) buildPostHITLFallbackSummary(
 			return fmt.Sprintf("已确认并保存复用技能文件（%s）。", m.scrubText(st.Summary))
 		}
 		return fmt.Sprintf("Approved and saved reusable playbook (%s).", m.scrubText(st.Summary))
+	case "custom_node_save":
+		if isZh {
+			return fmt.Sprintf("已确认并注册自定义工作流节点（%s）。", m.scrubText(st.Summary))
+		}
+		return fmt.Sprintf("Approved and registered custom workflow node (%s).", m.scrubText(st.Summary))
 	default:
 		if len(st.Matrix) > 0 {
 			passed, failed, skipped := 0, 0, 0

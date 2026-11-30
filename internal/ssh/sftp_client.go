@@ -396,6 +396,87 @@ func (m *Manager) UploadBytes(ctx context.Context, hostID, remotePath string, da
 	return m.Upload(ctx, hostID, remotePath, bytes.NewReader(data), int64(len(data)), nil)
 }
 
+// UploadSecretBytes uploads sensitive temporary bytes (such as a Vault-injected .env file)
+// enforcing 0600 permissions BEFORE any secret bytes are written to disk on the remote host.
+func (m *Manager) UploadSecretBytes(ctx context.Context, hostID, remotePath string, data []byte) error {
+	clean, err := CleanRemotePath(remotePath)
+	if err != nil {
+		return err
+	}
+	sc, client, err := m.openSFTP(ctx, hostID)
+	if err != nil {
+		return err
+	}
+	defer sc.Close()
+
+	dst, err := sc.OpenFile(clean, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	if err != nil {
+		return m.wrapSFTPError(hostID, client, "sftp secret upload open", clean, err)
+	}
+	// Restrict permissions to owner read/write BEFORE writing any secret bytes.
+	if cerr := sc.Chmod(clean, 0o600); cerr != nil {
+		_ = dst.Close()
+		_ = sc.Remove(clean)
+		return m.wrapSFTPError(hostID, client, "sftp secret chmod 0600", clean, cerr)
+	}
+	if len(data) > 0 {
+		if _, werr := dst.Write(data); werr != nil {
+			_ = dst.Close()
+			_ = sc.Remove(clean)
+			return m.wrapSFTPError(hostID, client, "sftp secret upload write", clean, werr)
+		}
+	}
+	if err := dst.Close(); err != nil {
+		_ = sc.Remove(clean)
+		return m.wrapSFTPError(hostID, client, "sftp secret upload close", clean, err)
+	}
+	return nil
+}
+
+// ReadBytes reads a remote file over SFTP up to maxBytes (defaults to 1 MiB, hard cap 16 MiB).
+func (m *Manager) ReadBytes(ctx context.Context, hostID, remotePath string, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = 1 << 20
+	}
+	const hardCap int64 = 16 << 20
+	if maxBytes > hardCap {
+		maxBytes = hardCap
+	}
+	clean, err := CleanRemotePath(remotePath)
+	if err != nil {
+		return nil, err
+	}
+	sc, client, err := m.openSFTP(ctx, hostID)
+	if err != nil {
+		return nil, err
+	}
+	defer sc.Close()
+
+	info, err := sc.Stat(clean)
+	if err != nil {
+		return nil, m.wrapSFTPError(hostID, client, "sftp stat", clean, err)
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("%w: %s is a directory", ErrInvalidPath, clean)
+	}
+	if info.Size() > maxBytes {
+		return nil, fmt.Errorf("%w: remote file %s (%d bytes) exceeds read limit (%d bytes)", ErrInvalidInput, clean, info.Size(), maxBytes)
+	}
+	f, err := sc.Open(clean)
+	if err != nil {
+		return nil, m.wrapSFTPError(hostID, client, "sftp open", clean, err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, m.wrapSFTPError(hostID, client, "sftp read", clean, err)
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("%w: remote file %s exceeds read limit (%d bytes)", ErrInvalidInput, clean, maxBytes)
+	}
+	return data, nil
+}
+
 func (m *Manager) DownloadToFile(ctx context.Context, hostID, remotePath, localDestPath string, onProgress func(int64, int64)) error {
 	clean, err := CleanRemotePath(remotePath)
 	if err != nil {

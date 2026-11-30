@@ -10,6 +10,7 @@ import { create } from 'zustand';
 import type {
   BatchStrategy,
   BlockMeta,
+  CustomNodeDef,
   Point2D,
   WorkflowDefinition,
   WorkflowNode,
@@ -21,6 +22,7 @@ import {
   BATCH_HEADER_HEIGHT,
   buildFlowEdge,
   createFlowNodeFromBlock,
+  createFlowNodeFromCustomNode,
   definitionToFlow,
   ensureBatchBounds,
   estimateNodeSize,
@@ -71,6 +73,12 @@ export interface WorkflowStoreState {
     parentId?: string,
     locale?: string,
   ) => WorkflowFlowNode;
+  addCustomNode: (
+    def: CustomNodeDef,
+    position?: Point2D,
+    parentId?: string,
+    locale?: string,
+  ) => WorkflowFlowNode;
   updateNode: (nodeId: string, patch: Partial<WorkflowNode>) => void;
   updateBatchStrategy: (nodeId: string, strategy: BatchStrategy) => void;
   removeNode: (nodeId: string) => void;
@@ -104,6 +112,7 @@ function serializeNodeSemantic(n: WorkflowFlowNode): string {
     h,
     node: {
       type: raw.type,
+      customNodeId: raw.customNodeId ?? '',
       label: raw.label,
       target: raw.target,
       config: raw.config,
@@ -535,6 +544,26 @@ export const useWorkflowStore = create<WorkflowStoreState>()(
       addBlockNode: (block, position, parentId, locale) => {
         const prev = get();
         const created = createFlowNodeFromBlock(block, prev.nodes, {
+          position,
+          parentId,
+          locale,
+        });
+        const nextNodes = ensureBatchBounds([
+          ...prev.nodes.map((n) => (n.selected ? { ...n, selected: false } : n)),
+          { ...created, selected: true },
+        ]);
+        set({
+          nodes: nextNodes,
+          selectedNodeId: created.id,
+          selectedEdgeId: '',
+          isDirty: true,
+        });
+        return created;
+      },
+
+      addCustomNode: (def, position, parentId, locale) => {
+        const prev = get();
+        const created = createFlowNodeFromCustomNode(def, prev.nodes, {
           position,
           parentId,
           locale,

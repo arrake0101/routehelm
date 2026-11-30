@@ -56,6 +56,7 @@ type Deps struct {
 
 	mu                  sync.RWMutex
 	emitFns             []func(event string, data any)
+	pathPickerFn        func(mode string) (string, error)
 	sseSubs             map[uint64]chan SSEEvent
 	sseClosed           bool
 	nextSub             uint64
@@ -158,6 +159,7 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 			d.Logs.Publish(LogCategory(cat), level, source, msg, meta)
 		},
 	)
+	d.Workflow.SetNodesDir(paths.NodesDir)
 	d.Workflow.StartCronLoop()
 	d.Agent.SetWorkflowPort(d.Workflow)
 	d.Agent.SetWorkflowHITLCallback(func(ctx context.Context, approvalID, workflowRunID, workflowNodeID string, approved bool, editedCommand, reason string) {
@@ -286,6 +288,23 @@ func (d *Deps) AddEmitter(fn func(event string, data any)) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.emitFns = append(d.emitFns, fn)
+}
+
+func (d *Deps) SetLocalPathPicker(fn func(mode string) (string, error)) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.pathPickerFn = fn
+}
+
+func (d *Deps) PickLocalPath(mode string) (string, error) {
+	d.mu.RLock()
+	fn := d.pathPickerFn
+	d.mu.RUnlock()
+	if fn == nil {
+		// Graceful fallback in headless HTTP mode: empty string tells UI to use manual path input
+		return "", nil
+	}
+	return fn(strings.ToLower(strings.TrimSpace(mode)))
 }
 
 func (d *Deps) SubscribeEvents() (<-chan SSEEvent, func()) {

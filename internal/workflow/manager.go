@@ -42,10 +42,11 @@ type Manager struct {
 	i18nEng    *i18n.Engine
 	sshMgr     *ssh.Manager
 	agentMgr   *agent.Manager
-	httpClient *http.Client
-	reg        *blocks.Registry
-	lockPool   *ResourceLockPool
-	emitFn     func(event string, data any)
+	httpClient  *http.Client
+	reg         *blocks.Registry
+	customNodes *CustomNodeRegistry
+	lockPool    *ResourceLockPool
+	emitFn      func(event string, data any)
 	logFn      func(category, level, source, message string, meta map[string]any)
 
 	mu          sync.Mutex
@@ -85,6 +86,7 @@ func NewManager(
 		agentMgr:    agentMgr,
 		httpClient:  httpClient,
 		reg:         blocks.NewRegistry(),
+		customNodes: NewCustomNodeRegistry(""),
 		lockPool:    NewResourceLockPool(),
 		emitFn:      emitFn,
 		logFn:       logFn,
@@ -127,8 +129,140 @@ func (m *Manager) VaultRefScanner() vault.SettingsRefScanner {
 				collectWorkflowVaultRefs(out, def.ID, n.ID, "", n.Config, r.UpdatedAt)
 			}
 		}
+		if cnReg := m.CustomNodes(); cnReg != nil {
+			for _, cn := range cnReg.List() {
+				for _, inp := range cn.Inputs {
+					if s, ok := inp.DefaultValue.(string); ok {
+						collectWorkflowVaultRefs(out, "custom_node:"+cn.ID, inp.Key, "defaultValue", s, cn.UpdatedAt)
+					}
+				}
+				for envK, envV := range cn.Runner.EnvMap {
+					collectWorkflowVaultRefs(out, "custom_node:"+cn.ID, envK, "envMap", envV, cn.UpdatedAt)
+				}
+				for idx, arg := range cn.Runner.Args {
+					collectWorkflowVaultRefs(out, "custom_node:"+cn.ID, fmt.Sprintf("args[%d]", idx), "args", arg, cn.UpdatedAt)
+				}
+			}
+		}
 		return out, nil
 	}
+}
+
+// SetNodesDir configures persistent local JSON storage (<homeDir>/nodes/*.json) for CustomNodeRegistry.
+func (m *Manager) SetNodesDir(nodesDir string) {
+	if m == nil {
+		return
+	}
+	reg := NewCustomNodeRegistry(nodesDir)
+	m.mu.Lock()
+	m.customNodes = reg
+	m.mu.Unlock()
+}
+
+func (m *Manager) CustomNodes() *CustomNodeRegistry {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.customNodes
+}
+
+func (m *Manager) ListCustomNodes() []CustomNodeDef {
+	if cn := m.CustomNodes(); cn != nil {
+		return cn.List()
+	}
+	return OfficialCustomNodes()
+}
+
+func (m *Manager) GetCustomNode(id string) (CustomNodeDef, error) {
+	cn := m.CustomNodes()
+	if cn == nil {
+		return CustomNodeDef{}, ErrCustomNodeNotFound
+	}
+	return cn.Get(id)
+}
+
+func (m *Manager) SaveCustomNode(def CustomNodeDef) (CustomNodeDef, error) {
+	cn := m.CustomNodes()
+	if cn == nil {
+		return CustomNodeDef{}, errors.New("custom node registry unavailable")
+	}
+	saved, err := cn.Save(def)
+	if err != nil {
+		return CustomNodeDef{}, err
+	}
+	payload := map[string]any{"action": "saved", "customNode": saved}
+	m.emit("workflow:custom_node", payload)
+	m.emit("workflow:event", map[string]any{"action": "custom_node_saved", "customNode": saved})
+	return saved, nil
+}
+
+func (m *Manager) DeleteCustomNode(id string) error {
+	cn := m.CustomNodes()
+	if cn == nil {
+		return errors.New("custom node registry unavailable")
+	}
+	if err := cn.Delete(id); err != nil {
+		return err
+	}
+	m.emit("workflow:custom_node", map[string]any{"action": "deleted", "customNodeId": id})
+	m.emit("workflow:event", map[string]any{"action": "custom_node_deleted", "customNodeId": id})
+	return nil
+}
+
+func (m *Manager) DuplicateCustomNode(id, newName string) (CustomNodeDef, error) {
+	cn := m.CustomNodes()
+	if cn == nil {
+		return CustomNodeDef{}, errors.New("custom node registry unavailable")
+	}
+	cloned, err := cn.Duplicate(id, newName)
+	if err != nil {
+		return CustomNodeDef{}, err
+	}
+	m.emit("workflow:custom_node", map[string]any{"action": "saved", "customNode": cloned})
+	m.emit("workflow:event", map[string]any{"action": "custom_node_saved", "customNode": cloned})
+	return cloned, nil
+}
+
+func (m *Manager) ResetOfficialCustomNode(id string) (CustomNodeDef, error) {
+	cn := m.CustomNodes()
+	if cn == nil {
+		return CustomNodeDef{}, errors.New("custom node registry unavailable")
+	}
+	reset, err := cn.ResetOfficial(id)
+	if err != nil {
+		return CustomNodeDef{}, err
+	}
+	m.emit("workflow:custom_node", map[string]any{"action": "saved", "customNode": reset})
+	m.emit("workflow:event", map[string]any{"action": "custom_node_saved", "customNode": reset})
+	return reset, nil
+}
+
+func (m *Manager) ImportCustomNodeJSON(rawJSON string) (CustomNodeDef, error) {
+	cn := m.CustomNodes()
+	if cn == nil {
+		return CustomNodeDef{}, errors.New("custom node registry unavailable")
+	}
+	saved, err := cn.ImportJSON(rawJSON)
+	if err != nil {
+		return CustomNodeDef{}, err
+	}
+	m.emit("workflow:custom_node", map[string]any{"action": "saved", "customNode": saved})
+	m.emit("workflow:event", map[string]any{"action": "custom_node_saved", "customNode": saved})
+	return saved, nil
+}
+
+func (m *Manager) ExportCustomNodeJSON(id string) (string, error) {
+	cn := m.CustomNodes()
+	if cn == nil {
+		return "", ErrCustomNodeNotFound
+	}
+	return cn.ExportJSON(id)
+}
+
+func (m *Manager) InspectLocalScriptMeta(targetPath string, isDir bool) LocalScriptMeta {
+	return InspectLocalScriptMeta(targetPath, isDir, m.scrubStr)
 }
 
 func collectWorkflowVaultRefs(out map[string][]vault.CredentialRefUsage, wfID, nodeID, path string, val any, updatedAt string) {
@@ -503,7 +637,7 @@ func (m *Manager) SetCronEnabled(ctx context.Context, id, cronExpr string, enabl
 }
 
 func (m *Manager) ValidateWorkflow(def Definition) ValidationReport {
-	return ValidateDAG(def, m.reg)
+	return ValidateDAGWithCustomNodes(def, m.reg, m.CustomNodes())
 }
 
 // --- Agent WorkflowPort Integration ---
@@ -517,12 +651,63 @@ func (m *Manager) ValidateDraft(draft map[string]any) (bool, []string, error) {
 	if err := json.Unmarshal(b, &def); err != nil {
 		return false, []string{err.Error()}, err
 	}
-	rep := ValidateDAG(def, m.reg)
+	rep := ValidateDAGWithCustomNodes(def, m.reg, m.CustomNodes())
 	var msgs []string
 	for _, iss := range rep.Issues {
 		msgs = append(msgs, iss.Message)
 	}
 	return rep.Valid, msgs, nil
+}
+
+func (m *Manager) ListCustomNodesSummary(_ context.Context) ([]map[string]any, error) {
+	items := m.ListCustomNodes()
+	out := make([]map[string]any, 0, len(items))
+	for _, cn := range items {
+		sourceKind := ""
+		if cn.Runner.Source != nil {
+			sourceKind = cn.Runner.Source.Kind
+		}
+		out = append(out, map[string]any{
+			"id":            cn.ID,
+			"name":          cn.Name,
+			"nameEn":        cn.NameEN,
+			"description":   cn.Description,
+			"category":      cn.Category,
+			"origin":        cn.Origin,
+			"riskLevel":     cn.RiskLevel,
+			"defaultTarget": cn.DefaultTarget,
+			"runnerKind":    cn.Runner.Kind,
+			"sourceKind":    sourceKind,
+			"inputs":        cn.Inputs,
+			"outputs":       cn.Outputs,
+		})
+	}
+	return out, nil
+}
+
+func (m *Manager) SaveAgentCustomNode(_ context.Context, raw map[string]any) (map[string]any, error) {
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrCustomNodeInvalid, err)
+	}
+	var def CustomNodeDef
+	if err := json.Unmarshal(b, &def); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrCustomNodeInvalid, err)
+	}
+	if def.Origin == "" || def.Origin == "official" {
+		def.Origin = "agent"
+	}
+	if isOfficialCustomNodeID(strings.TrimSpace(def.ID)) {
+		return nil, fmt.Errorf("%w: agent cannot overwrite official preset node %q", ErrOfficialImmutable, def.ID)
+	}
+	saved, err := m.SaveCustomNode(def)
+	if err != nil {
+		return nil, err
+	}
+	sb, _ := json.Marshal(saved)
+	var out map[string]any
+	_ = json.Unmarshal(sb, &out)
+	return out, nil
 }
 
 func (m *Manager) ListWorkflowsSummary(ctx context.Context) ([]map[string]any, error) {

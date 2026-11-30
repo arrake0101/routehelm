@@ -71,6 +71,12 @@ describe('Wave 16 Workflow Hub, React Flow Canvas, 12 Atomic Blocks, Launch Moda
     expect(screen.getByTestId('workflow-palette-drawer')).toBeInTheDocument();
     expect(screen.getByTestId('workflow-authoring-inspector')).toBeInTheDocument();
 
+    // Expand Wave 19 collapsible Core Primitives tier (defaults collapsed when official custom nodes are loaded)
+    const coreToggle = screen.getByTestId('palette-core-primitives-toggle');
+    expect(coreToggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(coreToggle);
+    expect(coreToggle).toHaveAttribute('aria-expanded', 'true');
+
     // Verify all 6 categories & 12 atomic blocks are present in BlockPaletteDrawer
     expect(STANDALONE_BLOCKS_12).toHaveLength(12);
     expect(screen.getByTestId('palette-cat-trigger')).toBeInTheDocument();
@@ -96,11 +102,15 @@ describe('Wave 16 Workflow Hub, React Flow Canvas, 12 Atomic Blocks, Launch Moda
       expect(canvas.querySelectorAll('[data-slot="base-node"]').length).toBe(beforeNodes + 1);
     });
 
-    // Select reachable node step2_ipq and wire a back-edge to default non-trigger candidate step1_facts -> triggers non-AI DAG cycle alert
+    // Select reachable node step2_ipq, open Advanced Settings, and wire a back-edge to default non-trigger candidate step1_facts -> triggers non-AI DAG cycle alert
     fireEvent.click(screen.getByTestId('rf-node-step2_ipq'));
     await waitFor(() => {
       expect(screen.getByTestId('workflow-authoring-inspector').textContent).toContain('step2_ipq');
     });
+    const advToggle = screen.getByTestId('inspector-advanced-toggle');
+    if (advToggle.getAttribute('aria-expanded') !== 'true') {
+      fireEvent.click(advToggle);
+    }
     fireEvent.click(screen.getByTestId('inspector-add-edge-btn'));
     expect(await screen.findByTestId('workflow-error-alert')).toBeInTheDocument();
 

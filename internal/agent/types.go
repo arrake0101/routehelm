@@ -318,6 +318,8 @@ type WorkflowPort interface {
 	ListWorkflowsSummary(ctx context.Context) ([]map[string]any, error)
 	RunApprovedWorkflow(ctx context.Context, workflowID string, hostIDs []string, mode, failPolicy string) (map[string]any, error)
 	RunApprovedWorkflowWithInputs(ctx context.Context, workflowID string, inputs map[string]any, hostIDs []string, mode, failPolicy string) (map[string]any, error)
+	ListCustomNodesSummary(ctx context.Context) ([]map[string]any, error)
+	SaveAgentCustomNode(ctx context.Context, raw map[string]any) (map[string]any, error)
 }
 
 type WorkflowAIStepRequest struct {

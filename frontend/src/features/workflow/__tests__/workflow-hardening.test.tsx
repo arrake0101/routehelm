@@ -242,8 +242,11 @@ describe('Wave 16 Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
     fireEvent.blur(rttInput);
     expect(rttInput.value).toBe('85');
 
-    // Policy tab: clearing timeoutSec stays empty while editing, restores fallback 60 on empty blur
-    fireEvent.click(screen.getByRole('tab', { name: /Policy/i }));
+    // Wave 19 Advanced Settings collapsible: starts collapsed, expanding exposes timeoutSec with fallback 60 on empty blur
+    const advToggle = screen.getByTestId('inspector-advanced-toggle');
+    expect(advToggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(advToggle);
+    expect(advToggle).toHaveAttribute('aria-expanded', 'true');
     const timeoutInput = screen.getByTestId('inspector-policy-timeout') as HTMLInputElement;
     expect(timeoutInput.value).toBe('45');
     fireEvent.focus(timeoutInput);
@@ -324,6 +327,11 @@ describe('Wave 16 Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
     expect(netTrigger.textContent).toContain('公网 IP');
     expect(netTrigger.textContent).not.toContain('public_ip');
 
+    // Expand Wave 19 default-collapsed Advanced Settings to inspect outgoing edges & concurrency presets
+    const advToggle = screen.getByTestId('inspector-advanced-toggle');
+    expect(advToggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(advToggle);
+
     // Edge port select shows localized label, not raw 'pass'
     const portTrigger = screen.getByTestId('inspector-edge-port-select');
     expect(portTrigger.textContent).toContain('通过');
@@ -341,8 +349,7 @@ describe('Wave 16 Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
     expect(optionTexts).not.toContain('Form Launch');
     expect(optionTexts).not.toContain('Schema Filter');
 
-    // Policy tab concurrency lock preset writes `local-nic` with limit 1
-    fireEvent.click(screen.getByRole('tab', { name: /策略|Policy/i }));
+    // Concurrency lock preset inside Advanced Settings writes `local-nic` with limit 1
     fireEvent.click(screen.getByTestId('inspector-lock-preset-local-nic'));
     expect(onUpdateNode).toHaveBeenCalledWith(
       expect.objectContaining({

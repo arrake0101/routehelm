@@ -12,6 +12,98 @@ export interface BatchRunResult {
     "runs": RunDetail[] | null;
 }
 
+export interface CustomNodeDef {
+    "id": string;
+    "version": number;
+    "name": string;
+    "nameEn"?: string;
+    "description": string;
+    "descriptionEn"?: string;
+
+    /**
+     * "trigger" | "remote" | "local" | "logic" | "ai" | "output" | "custom"
+     */
+    "category": string;
+
+    /**
+     * "official" | "user" | "agent"
+     */
+    "origin": string;
+
+    /**
+     * "read_only" | "write_confirm" | "local_confirm"
+     */
+    "riskLevel": string;
+
+    /**
+     * "host" | "local" | "connector" | "ai" | "memory"
+     */
+    "defaultTarget": string;
+    "defaultConcurrencyKey"?: string;
+    "defaultConcurrencyLimit"?: number;
+    "inputs": CustomNodeInputField[] | null;
+    "runner": CustomNodeRunner;
+    "outputs": CustomNodeOutputSpec[] | null;
+    "createdAt"?: string;
+    "updatedAt"?: string;
+}
+
+export interface CustomNodeInputField {
+    "key": string;
+    "label": string;
+    "labelEn"?: string;
+
+    /**
+     * "text" | "textarea" | "secret" | "host" | "hosts" | "select" | "number" | "boolean"
+     */
+    "type": string;
+    "required"?: boolean;
+    "defaultValue"?: any;
+    "options"?: WorkflowInputOption[] | null;
+    "placeholder"?: string;
+    "description"?: string;
+    "envName"?: string;
+    "cliFlag"?: string;
+}
+
+export interface CustomNodeOutputSpec {
+    "key": string;
+    "label": string;
+    "labelEn"?: string;
+
+    /**
+     * "string" | "number" | "boolean" | "json" | "metrics_table"
+     */
+    "type": string;
+
+    /**
+     * "stdout_json" | "stdout_regex" | "file_read" | "stdout" | "exit_code"
+     */
+    "extractor": string;
+    "path"?: string;
+    "pattern"?: string;
+    "filePath"?: string;
+    "sensitiveKeys"?: string[] | null;
+}
+
+export interface CustomNodeRunner {
+    /**
+     * "script_remote" | "script_local" | "connector_http" | "sftp_render" | "subflow"
+     */
+    "kind": string;
+    "source"?: ScriptSource | null;
+    "args"?: string[] | null;
+    "envMap"?: { [_ in string]?: string } | null;
+    "timeoutSec"?: number;
+    "subflowWorkflowId"?: string;
+    "subflowInputMap"?: { [_ in string]?: string } | null;
+    "connectorId"?: string;
+    "httpMethod"?: string;
+    "httpPath"?: string;
+    "remotePath"?: string;
+    "template"?: string;
+}
+
 export interface Definition {
     "id": string;
     "version": number;
@@ -93,9 +185,22 @@ export interface HostRunState {
     "finishedAt"?: string;
 }
 
+export interface LocalScriptMeta {
+    "path": string;
+    "isDir": boolean;
+    "exists": boolean;
+    "sizeBytes": number;
+    "sha256": string;
+    "fileCount": number;
+    "previewLines": string[] | null;
+    "detectedInterpreter": string;
+    "error"?: string;
+}
+
 export interface Node {
     "id": string;
     "type": string;
+    "customNodeId"?: string;
     "label": string;
 
     /**
@@ -219,6 +324,34 @@ export interface RunRequest {
     "definition"?: Definition | null;
 }
 
+export interface ScriptSource {
+    /**
+     * "local_bundle" | "local_file" | "remote_url" | "inline"
+     */
+    "kind": string;
+    "localDir"?: string;
+    "entryCommand"?: string;
+    "ignorePatterns"?: string[] | null;
+    "keepRemoteTempDir"?: boolean;
+    "convertCrlfToLf"?: boolean | null;
+    "localPath"?: string;
+    "trustedSha256"?: string;
+    "url"?: string;
+
+    /**
+     * "script" | "git_repo"
+     */
+    "remoteKind"?: string;
+    "gitRef"?: string;
+    "expectedSha256"?: string;
+    "inlineScript"?: string;
+
+    /**
+     * "auto" | "sh" | "bash" | "python3" | "pwsh" | "node"
+     */
+    "interpreter"?: string;
+}
+
 export interface StepLogDTO {
     "id": string;
     "runId": string;
@@ -264,11 +397,16 @@ export interface WorkflowApprovalRequest {
     "nodeLabel"?: string;
 
     /**
-     * "hitl.approve" | "logic.batch" | "local.exec" | "ssh.exec" | "sftp.render"
+     * "hitl.approve" | "logic.batch" | "local.exec" | "ssh.exec" | "sftp.render" | "custom.node"
      */
     "kind": string;
     "summary": string;
     "command"?: string;
+    "scriptPath"?: string;
+    "scriptSha256"?: string;
+    "interpreter"?: string;
+    "scriptSourceKind"?: string;
+    "envKeys"?: string[] | null;
     "canaryResult"?: { [_ in string]?: any } | null;
     "tweakFields"?: WorkflowInputField[] | null;
     "currentValues"?: { [_ in string]?: any } | null;

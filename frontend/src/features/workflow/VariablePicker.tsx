@@ -10,15 +10,18 @@ import {
   PopoverTrigger,
   ScrollArea,
 } from '@/components/ui';
-import { stripCjkInMono, translate } from '@/lib/i18n';
+import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
 import {
+  ATOMIC_BLOCKS,
   NODE_OUTPUT_HINTS,
   collectUpstreamNodes,
+  isCustomNode,
   type AtomicNodeType,
+  type CustomNodeDef,
   type WorkflowDefinition,
   type WorkflowInputField,
 } from '@/lib/workflow-types';
-import { isZhLocale, localizeNodeTitle } from './workflowLocalization';
+import { isZhLocale, localizeNodeTitle, localizeWorkflowText } from './workflowLocalization';
 
 export interface VariableCandidate {
   token: string;
@@ -31,6 +34,7 @@ export interface VariablePickerProps {
   locale: string;
   workflow: WorkflowDefinition;
   currentNodeId: string;
+  customNodes?: CustomNodeDef[];
   onInsert: (token: string) => void;
   disabled?: boolean;
   testId?: string;
@@ -87,6 +91,7 @@ export function VariablePicker({
   locale,
   workflow,
   currentNodeId,
+  customNodes = [],
   onInsert,
   disabled,
   testId,
@@ -99,14 +104,39 @@ export function VariablePicker({
   const candidates = useMemo<VariableCandidate[]>(() => {
     const out: VariableCandidate[] = [];
     const currentNode = workflow.nodes.find((n) => n.id === currentNodeId) ?? null;
+    const isTemplateDerived = Boolean(workflow.templateId || workflow.isOfficial);
+    const blockByType = new Map(ATOMIC_BLOCKS.map((b) => [b.type, b]));
+    const customById = new Map(customNodes.map((c) => [c.id, c]));
+
+    const resolveNodeDisplayTitle = (node: WorkflowDefinition['nodes'][number]): string => {
+      if (isCustomNode(node)) {
+        const cid =
+          node.customNodeId ||
+          (typeof node.config?.customNodeId === 'string' ? node.config.customNodeId : '');
+        const customDef = cid ? customById.get(cid) : undefined;
+        const localized = localizeNodeTitle(node, locale, null, isTemplateDerived);
+        if (!isZh && customDef?.nameEn && (hasCjk(localized) || node.label === customDef.name)) {
+          return customDef.nameEn;
+        }
+        if (isZh && customDef?.name && node.label === customDef.nameEn) {
+          return customDef.name;
+        }
+        return localized;
+      }
+      return localizeNodeTitle(node, locale, blockByType.get(node.type) ?? null, isTemplateDerived);
+    };
 
     // 1. Launch inputs (inputs.*)
     const fields = collectInputFields(workflow);
     if (fields.length > 0) {
       for (const f of fields) {
+        const labelEn = (f as WorkflowInputField & { labelEn?: string }).labelEn;
+        const localizedLabel = !isZh && labelEn
+          ? labelEn
+          : localizeWorkflowText(f.label || f.key, locale);
         out.push({
           token: `{{inputs.${f.key}}}`,
-          label: f.label || f.key,
+          label: !isZh && hasCjk(localizedLabel) ? f.key : localizedLabel,
           group: 'inputs',
           sourceLabel: t('workflow.var.groupInputs'),
         });
@@ -133,7 +163,7 @@ export function VariablePicker({
       ? workflow.nodes.find((n) => n.id === currentNode.parentId)
       : null;
     if (parentNode?.type === 'logic.batch') {
-      const parentTitle = localizeNodeTitle(parentNode, locale, null, false);
+      const parentTitle = resolveNodeDisplayTitle(parentNode);
       out.push(
         {
           token: '{{item.hostId}}',
@@ -159,10 +189,35 @@ export function VariablePicker({
     // 3. Upstream ancestor outputs (steps.<id>.output.*)
     const upstream = collectUpstreamNodes(workflow, currentNodeId);
     for (const up of upstream) {
+      const upTitle = resolveNodeDisplayTitle(up);
+      if (isCustomNode(up)) {
+        const cid =
+          up.customNodeId ||
+          (typeof up.config?.customNodeId === 'string' ? up.config.customNodeId : '');
+        const customDef = cid ? customById.get(cid) : undefined;
+        const declared = customDef?.outputs ?? [];
+        if (declared.length > 0) {
+          for (const spec of declared) {
+            if (!spec.key) continue;
+            const localizedOut = isZh
+              ? spec.label || spec.key
+              : spec.labelEn || localizeWorkflowText(spec.label || spec.key, locale);
+            const friendlyLabel = !isZh && hasCjk(localizedOut) ? spec.key : localizedOut;
+            out.push({
+              token: `{{steps.${up.id}.output.${spec.key}}}`,
+              label: friendlyLabel,
+              group: 'steps',
+              sourceLabel: upTitle,
+            });
+          }
+          continue;
+        }
+      }
+
       const hints = NODE_OUTPUT_HINTS[up.type as AtomicNodeType] ?? [
         { key: 'stdout', labelZh: '输出文本', labelEn: 'Output text' },
+        { key: 'exitCode', labelZh: '退出码', labelEn: 'Exit code' },
       ];
-      const upTitle = localizeNodeTitle(up, locale, null, false);
       for (const h of hints) {
         out.push({
           token: `{{steps.${up.id}.output.${h.key}}}`,
@@ -173,7 +228,7 @@ export function VariablePicker({
       }
     }
     return out;
-  }, [workflow, currentNodeId, locale, isZh]);
+  }, [workflow, currentNodeId, customNodes, locale, isZh]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

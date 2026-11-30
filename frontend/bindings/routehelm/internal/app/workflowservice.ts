@@ -16,8 +16,24 @@ export function CloneTemplate(templateID: string, customName: string, targetHost
     return $Call.ByID(2898159529, templateID, customName, targetHostIDs);
 }
 
+export function DeleteCustomNode(id: string): $CancellablePromise<void> {
+    return $Call.ByID(1100420862, id);
+}
+
 export function DeleteWorkflow(id: string): $CancellablePromise<void> {
     return $Call.ByID(3650042812, id);
+}
+
+export function DuplicateCustomNode(id: string, newName: string): $CancellablePromise<workflow$0.CustomNodeDef> {
+    return $Call.ByID(136160440, id, newName);
+}
+
+export function ExportCustomNodeJSON(id: string): $CancellablePromise<string> {
+    return $Call.ByID(3099514525, id);
+}
+
+export function GetCustomNode(id: string): $CancellablePromise<workflow$0.CustomNodeDef> {
+    return $Call.ByID(4125256185, id);
 }
 
 export function GetRunArtifacts(runID: string): $CancellablePromise<workflow$0.WorkflowArtifact[] | null> {
@@ -32,12 +48,24 @@ export function GetWorkflow(id: string): $CancellablePromise<workflow$0.Definiti
     return $Call.ByID(2371248587, id);
 }
 
+export function ImportCustomNodeJSON(rawJSON: string): $CancellablePromise<workflow$0.CustomNodeDef> {
+    return $Call.ByID(2684066798, rawJSON);
+}
+
+export function InspectLocalScriptMeta(path: string, isDir: boolean): $CancellablePromise<workflow$0.LocalScriptMeta> {
+    return $Call.ByID(2974398539, path, isDir);
+}
+
 export function ListActiveCronSessions(): $CancellablePromise<({ [_ in string]?: string } | null)[] | null> {
     return $Call.ByID(3681037973);
 }
 
 export function ListBlocks(): $CancellablePromise<blocks$0.BlockMeta[] | null> {
     return $Call.ByID(2024951412);
+}
+
+export function ListCustomNodes(): $CancellablePromise<workflow$0.CustomNodeDef[] | null> {
+    return $Call.ByID(1437617950);
 }
 
 export function ListRuns(workflowID: string, limit: number): $CancellablePromise<workflow$0.RunDetail[] | null> {
@@ -52,8 +80,16 @@ export function ListWorkflows(): $CancellablePromise<workflow$0.Definition[] | n
     return $Call.ByID(2614016328);
 }
 
+export function PickLocalScriptPath(mode: string): $CancellablePromise<string> {
+    return $Call.ByID(3722245326, mode);
+}
+
 export function RerunFromNode(req: workflow$0.RerunFromNodeRequest): $CancellablePromise<workflow$0.RunDetail> {
     return $Call.ByID(3751174008, req);
+}
+
+export function ResetOfficialCustomNode(id: string): $CancellablePromise<workflow$0.CustomNodeDef> {
+    return $Call.ByID(2976670631, id);
 }
 
 export function ResolveApproval(req: workflow$0.ResolveApprovalRequest): $CancellablePromise<workflow$0.RunDetail> {
@@ -70,6 +106,10 @@ export function RetryRunHost(runID: string, hostID: string): $CancellablePromise
 
 export function RunWorkflow(req: workflow$0.RunRequest): $CancellablePromise<workflow$0.RunDetail> {
     return $Call.ByID(4041795870, req);
+}
+
+export function SaveCustomNode(def: workflow$0.CustomNodeDef): $CancellablePromise<workflow$0.CustomNodeDef> {
+    return $Call.ByID(4292800180, def);
 }
 
 export function SaveWorkflow(def: workflow$0.Definition): $CancellablePromise<workflow$0.Definition> {

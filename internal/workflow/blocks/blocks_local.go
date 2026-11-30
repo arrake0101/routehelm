@@ -5,11 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -344,6 +346,15 @@ func (localExecBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeD
 	// Built-in pure-Go cross-platform echo so Windows & Linux tests/probes never need cmd.exe!
 	if strings.EqualFold(strings.TrimSuffix(bin, ".exe"), "echo") {
 		stdout := scrub(deps, strings.Join(args, " ")+"\n")
+		if deps != nil {
+			deps.Emit("workflow:step_log", map[string]any{
+				"runId":  ec.RunID,
+				"nodeId": ec.NodeID,
+				"stream": "stdout",
+				"chunk":  stdout,
+				"ts":     time.Now().UTC().Format(time.RFC3339Nano),
+			})
+		}
 		return StepOutput{
 			Status:    "pass",
 			OutPort:   "out",
@@ -383,10 +394,128 @@ func (localExecBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeD
 
 	stdoutBuf := &limitedBuffer{maxBytes: 256 * 1024}
 	stderrBuf := &limitedBuffer{maxBytes: 256 * 1024}
-	cmd.Stdout = stdoutBuf
-	cmd.Stderr = stderrBuf
+	stdoutPipe, errOut := cmd.StdoutPipe()
+	stderrPipe, errErr := cmd.StderrPipe()
+	if errOut != nil || errErr != nil {
+		cmd.Stdout = stdoutBuf
+		cmd.Stderr = stderrBuf
+	}
 
-	runErr := cmd.Run()
+	var runErr error
+	if errOut == nil && errErr == nil {
+		if startErr := cmd.Start(); startErr != nil {
+			runErr = startErr
+		} else {
+			var wg sync.WaitGroup
+			pump := func(r io.Reader, buf *limitedBuffer, streamName string) {
+				defer wg.Done()
+				var (
+					pending      bytes.Buffer
+					inPEM        bool
+					pemTruncated bool
+					pemBuffer    bytes.Buffer
+					readBuf      = make([]byte, 4096)
+				)
+				emit := func(chunk string) {
+					if chunk == "" || deps == nil {
+						return
+					}
+					deps.Emit("workflow:step_log", map[string]any{
+						"runId":  ec.RunID,
+						"nodeId": ec.NodeID,
+						"stream": streamName,
+						"chunk":  scrub(deps, chunk),
+						"ts":     time.Now().UTC().Format(time.RFC3339Nano),
+					})
+				}
+				for {
+					n, rerr := r.Read(readBuf)
+					if n > 0 {
+						p := readBuf[:n]
+						_, _ = buf.Write(p)
+						pending.Write(p)
+						for {
+							data := pending.Bytes()
+							idx := bytes.IndexByte(data, '\n')
+							if idx < 0 {
+								if inPEM && pending.Len() >= 16384 {
+									pending.Reset()
+									if !pemTruncated {
+										emit("[REDACTED_SECRET]\n")
+										pemTruncated = true
+									}
+									pemBuffer.Reset()
+								} else if !inPEM && pending.Len() >= 2048 {
+									chunk := pending.String()
+									pending.Reset()
+									if strings.Contains(chunk, "-----BEGIN ") {
+										inPEM = true
+										pemTruncated = false
+										pemBuffer.Reset()
+										pemBuffer.WriteString(chunk)
+									} else {
+										emit(chunk)
+									}
+								}
+								break
+							}
+							line := string(data[:idx+1])
+							pending.Next(idx + 1)
+							if !inPEM && strings.Contains(line, "-----BEGIN ") {
+								inPEM = true
+								pemTruncated = false
+								pemBuffer.Reset()
+								pemBuffer.WriteString(line)
+								continue
+							}
+							if inPEM {
+								if strings.Contains(line, "-----END ") {
+									if !pemTruncated {
+										pemBuffer.WriteString(line)
+										emit(pemBuffer.String())
+									}
+									pemBuffer.Reset()
+									inPEM = false
+									pemTruncated = false
+								} else if !pemTruncated {
+									pemBuffer.WriteString(line)
+									if pemBuffer.Len() >= 16384 {
+										emit("[REDACTED_SECRET]\n")
+										pemBuffer.Reset()
+										pemTruncated = true
+									}
+								}
+								continue
+							}
+							emit(line)
+						}
+					}
+					if rerr != nil {
+						if inPEM {
+							if !pemTruncated {
+								if pending.Len() > 0 {
+									pemBuffer.Write(pending.Bytes())
+								}
+								if pemBuffer.Len() > 0 {
+									emit(pemBuffer.String())
+								}
+							}
+						} else if pending.Len() > 0 {
+							emit(pending.String())
+						}
+						return
+					}
+				}
+			}
+			wg.Add(2)
+			go pump(stdoutPipe, stdoutBuf, "stdout")
+			go pump(stderrPipe, stderrBuf, "stderr")
+			wg.Wait()
+			runErr = cmd.Wait()
+		}
+	} else {
+		runErr = cmd.Run()
+	}
 	exitCode := 0
 	if runErr != nil {
 		var ee *exec.ExitError

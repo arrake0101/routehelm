@@ -17,6 +17,7 @@ type HomePaths struct {
 	LocalesDir   string `json:"localesDir"`
 	BackupsDir   string `json:"backupsDir"`
 	LogsDir      string `json:"logsDir"`
+	NodesDir     string `json:"nodesDir"`
 	WebView2Dir  string `json:"webView2Dir"`
 }
 
@@ -57,12 +58,16 @@ func ResolveHomePathsAt(root string) (HomePaths, error) {
 		LocalesDir:   filepath.Join(absRoot, "locales"),
 		BackupsDir:   filepath.Join(absRoot, "backups"),
 		LogsDir:      filepath.Join(absRoot, "logs"),
+		NodesDir:     filepath.Join(absRoot, "nodes"),
 		WebView2Dir:  filepath.Join(absRoot, "webview2"),
 	}, nil
 }
 
 func (p HomePaths) EnsureDirs() error {
-	for _, dir := range []string{p.HomeDir, p.LocalesDir, p.BackupsDir, p.LogsDir, p.WebView2Dir} {
+	for _, dir := range []string{p.HomeDir, p.LocalesDir, p.BackupsDir, p.LogsDir, p.NodesDir, p.WebView2Dir} {
+		if strings.TrimSpace(dir) == "" {
+			continue
+		}
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("ensure dir %s: %w", dir, err)
 		}

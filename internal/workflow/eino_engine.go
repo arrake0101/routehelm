@@ -670,6 +670,45 @@ func (m *Manager) executeEinoNode(
 		st = saved.State
 	}
 
+	// Pre-resolve custom.node definition so default concurrency locks & approval metadata apply cleanly!
+	var (
+		hasCustomDef bool
+		customDef    CustomNodeDef
+		customPrep   customNodePrepared
+	)
+	if n.Type == CustomNodeType {
+		cid := strings.TrimSpace(n.CustomNodeID)
+		if cid == "" {
+			if rawCID, ok := n.Config["customNodeId"].(string); ok {
+				cid = strings.TrimSpace(rawCID)
+			}
+		}
+		cnReg := m.CustomNodes()
+		if cnReg == nil {
+			return m.recordStepResult(ctx, n, st, cpStore, blocks.StepOutput{
+				Status:  "error",
+				OutPort: "error",
+				Error:   "custom node registry unavailable",
+			}, 0, n.Config, ""), nil
+		}
+		cdef, cerr := cnReg.Get(cid)
+		if cerr != nil {
+			return m.recordStepResult(ctx, n, st, cpStore, blocks.StepOutput{
+				Status:  "error",
+				OutPort: "error",
+				Error:   fmt.Sprintf("custom node %q not found", cid),
+			}, 0, n.Config, ""), nil
+		}
+		customDef = cdef
+		hasCustomDef = true
+		if n.ConcurrencyKey == "" && strings.TrimSpace(cdef.DefaultConcurrencyKey) != "" {
+			n.ConcurrencyKey = strings.TrimSpace(cdef.DefaultConcurrencyKey)
+		}
+		if n.ConcurrencyLimit == 0 && cdef.DefaultConcurrencyLimit > 0 {
+			n.ConcurrencyLimit = cdef.DefaultConcurrencyLimit
+		}
+	}
+
 	// Build vars & resolve concurrencyKey BEFORE locking
 	vars := m.buildVarsFromState(st, n.Config)
 	if n.ConcurrencyKey != "" {
@@ -693,7 +732,7 @@ func (m *Manager) executeEinoNode(
 		return m.executeEinoBatchNode(ctx, def, n, st, cpStore)
 	}
 
-	// 3. Special Eino interrupt nodes: hitl.approve, local.exec (mandatory gate), ssh.exec/sftp.render (requiresApproval)
+	// 3. Special Eino interrupt nodes: hitl.approve, local.exec (mandatory gate), ssh.exec/sftp.render/custom.node
 	interpCfg, interpErr := InterpolateParams(n.Config, vars)
 	if interpErr != nil {
 		// Keep raw config on branch/approval if interpolation fails on an optional field
@@ -703,6 +742,13 @@ func (m *Manager) executeEinoNode(
 	needsApproval := false
 	approvalKind := n.Type
 	approvalCmd := ""
+	approvalSummaryOverride := ""
+	approvalScriptPath := ""
+	approvalScriptSHA := ""
+	approvalInterp := ""
+	approvalSourceKind := ""
+	var approvalEnvKeys []string
+
 	switch n.Type {
 	case "hitl.approve":
 		needsApproval = true
@@ -721,6 +767,27 @@ func (m *Manager) executeEinoNode(
 	case "connector.http":
 		needsApproval = boolFromMap(interpCfg, "requiresApproval", false)
 		approvalCmd = strings.TrimSpace(strAnyParam(interpCfg, "method") + " " + strAnyParam(interpCfg, "path"))
+	case CustomNodeType:
+		if hasCustomDef {
+			p, perr := m.prepareCustomNode(customDef, n, st, vars, decodeStringSliceJSON(st.HostIDsJSON))
+			if perr != nil {
+				return m.recordStepResult(ctx, n, st, cpStore, blocks.StepOutput{
+					Status:  "error",
+					OutPort: "error",
+					Error:   m.scrubStr(perr.Error()),
+				}, 0, interpCfg, ""), nil
+			}
+			customPrep = p
+			needsApproval = p.NeedsApproval
+			approvalKind = CustomNodeType
+			approvalCmd = p.ApprovalCmd
+			approvalSummaryOverride = p.ApprovalSummary
+			approvalScriptPath = p.ScriptPath
+			approvalScriptSHA = p.ScriptSHA256
+			approvalInterp = p.Interpreter
+			approvalSourceKind = p.SourceKind
+			approvalEnvKeys = p.EnvKeys
+		}
 	}
 
 	var resumeDecision einoResumeDecision
@@ -730,6 +797,9 @@ func (m *Manager) executeEinoNode(
 		if !wasInt {
 			approvalID := "wfa_app_" + uuid.NewString()[:12]
 			summary := strAnyParam(interpCfg, "summary")
+			if strings.TrimSpace(summary) == "" && strings.TrimSpace(approvalSummaryOverride) != "" {
+				summary = approvalSummaryOverride
+			}
 			if strings.TrimSpace(summary) == "" {
 				if approvalCmd != "" {
 					summary = fmt.Sprintf("Confirm %s (%s): %s", n.Label, n.Type, m.scrubStr(approvalCmd))
@@ -753,18 +823,23 @@ func (m *Manager) executeEinoNode(
 				}
 			}
 			appReq := WorkflowApprovalRequest{
-				ApprovalID:    approvalID,
-				RunID:         st.RunID,
-				WorkflowID:    st.WorkflowID,
-				NodeID:        n.ID,
-				NodeLabel:     n.Label,
-				Kind:          approvalKind,
-				Summary:       m.scrubStr(summary),
-				Command:       m.scrubStr(approvalCmd),
-				TweakFields:   tweakFields,
-				CurrentValues: m.scrubAnyMap(curVals),
-				Status:        "pending",
-				CreatedAt:     time.Now().UTC().Format(time.RFC3339Nano),
+				ApprovalID:       approvalID,
+				RunID:            st.RunID,
+				WorkflowID:       st.WorkflowID,
+				NodeID:           n.ID,
+				NodeLabel:        n.Label,
+				Kind:             approvalKind,
+				Summary:          m.scrubStr(summary),
+				Command:          m.scrubStr(approvalCmd),
+				ScriptPath:       m.scrubStr(approvalScriptPath),
+				ScriptSHA256:     approvalScriptSHA,
+				Interpreter:      approvalInterp,
+				ScriptSourceKind: approvalSourceKind,
+				EnvKeys:          approvalEnvKeys,
+				TweakFields:      tweakFields,
+				CurrentValues:    m.scrubAnyMap(curVals),
+				Status:           "pending",
+				CreatedAt:        time.Now().UTC().Format(time.RFC3339Nano),
 			}
 			nodeStates := decodeNodeStatesJSON(st.NodeStatesJSON)
 			nodeStates[n.ID] = NodeRunState{
@@ -801,6 +876,26 @@ func (m *Manager) executeEinoNode(
 			hasResume = true
 		}
 
+		// TOCTOU defense: if the operator approved a specific script SHA-256 fingerprint,
+		// verify the live script on disk has NOT changed before resuming execution!
+		if n.Type == CustomNodeType && hasCustomDef && resumeDecision.Approve && strings.TrimSpace(saved.ApprovalJSON) != "" {
+			var approvedReq WorkflowApprovalRequest
+			if json.Unmarshal([]byte(saved.ApprovalJSON), &approvedReq) == nil {
+				approvedSHA := strings.TrimSpace(approvedReq.ScriptSHA256)
+				liveSHA := strings.TrimSpace(customPrep.ScriptSHA256)
+				if approvedSHA != "" && liveSHA != "" && !strings.EqualFold(approvedSHA, liveSHA) {
+					return m.recordStepResult(ctx, n, st, cpStore, blocks.StepOutput{
+						Status:    "error",
+						OutPort:   "error",
+						Output:    map[string]any{"approvedSha256": approvedSHA, "liveSha256": liveSHA},
+						Logs:      fmt.Sprintf("custom.node[%s] aborted: script SHA-256 changed after approval", customDef.ID),
+						Error:     fmt.Sprintf("script SHA-256 changed while awaiting approval (approved=%s live=%s); re-run required", shortSHA(approvedSHA), shortSHA(liveSHA)),
+						ZeroWrite: true,
+					}, 0, interpCfg, customPrep.HostID), nil
+				}
+			}
+		}
+
 		// Merge any tweakParams into st.Inputs so ALL downstream nodes see updated values!
 		if hasResume && strings.TrimSpace(resumeDecision.TweakParamsJSON) != "" && strings.TrimSpace(resumeDecision.TweakParamsJSON) != "{}" {
 			tweaks := decodeMapJSON(resumeDecision.TweakParamsJSON)
@@ -814,10 +909,15 @@ func (m *Manager) executeEinoNode(
 				if reInterp, err := InterpolateParams(n.Config, vars); err == nil {
 					interpCfg = reInterp
 				}
+				if hasCustomDef {
+					if rePrep, perr := m.prepareCustomNode(customDef, n, st, vars, decodeStringSliceJSON(st.HostIDsJSON)); perr == nil {
+						customPrep = rePrep
+					}
+				}
 			}
 		}
 
-		// If non-hitl.approve node (local.exec / ssh.exec / sftp.render) was REJECTED, stop cleanly without executing!
+		// If non-hitl.approve node (local.exec / ssh.exec / sftp.render / custom.node) was REJECTED, stop cleanly without executing!
 		if n.Type != "hitl.approve" && !resumeDecision.Approve {
 			return m.recordStepResult(ctx, n, st, cpStore, blocks.StepOutput{
 				Status:    "fail",
@@ -830,7 +930,28 @@ func (m *Manager) executeEinoNode(
 		}
 	}
 
-	// 4. Execute atomic block
+	// 4. Execute custom.node OR atomic block
+	if n.Type == CustomNodeType && hasCustomDef {
+		start := time.Now()
+		stepOut, execErr := m.executeCustomNode(ctx, def, n, st, customPrep, resumeDecision.EditedCommand)
+		durMs := time.Since(start).Milliseconds()
+		if execErr != nil {
+			stepOut = blocks.StepOutput{
+				Status:  "error",
+				OutPort: "error",
+				Error:   m.scrubStr(execErr.Error()),
+			}
+		}
+		prevErrText := st.ErrorText
+		nextSt := m.recordStepResult(ctx, n, st, cpStore, stepOut, durMs, interpCfg, customPrep.HostID)
+		if (stepOut.Status == "error" || stepOut.Status == "fail") && prevErrText == "" && hasHandledErrorRoute(def, n) {
+			nextSt.ErrorText = ""
+			if cpStore != nil {
+				cpStore.setSnapshot(n.ID, nextSt)
+			}
+		}
+		return nextSt, nil
+	}
 	exec, ok := m.reg.Get(n.Type)
 	if !ok {
 		return st, fmt.Errorf("unknown atomic node type %q", n.Type)

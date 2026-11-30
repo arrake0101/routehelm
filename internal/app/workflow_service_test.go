@@ -398,6 +398,35 @@ func TestWorkflowServiceHTTPBridgeCanQuitAndPalette(t *testing.T) {
 	if len(zhItems) == 0 || zhItems[0].Action != "workflow:template:tpl-01-deploy-speedtest" || !containsCJK(zhItems[0].Subtitle) {
 		t.Fatalf("expected zh-CN template 01 with Chinese subtitle, got %+v", zhItems)
 	}
+
+	// 8. Wave 19 CustomNode RPCs + InspectLocalScriptMeta + PickLocalScriptPath (headless fallback)
+	cnListRes := callRPC(t, ts.URL, "WorkflowService.ListCustomNodes", map[string]any{}, http.StatusOK)
+	cnArr := cnListRes["result"].([]any)
+	if len(cnArr) < 5 {
+		t.Fatalf("expected >= 5 seeded official custom nodes via HTTP RPC, got %d", len(cnArr))
+	}
+	cnGetRes := callRPC(t, ts.URL, "WorkflowService.GetCustomNode", map[string]any{"id": "official.protocol.singbox"}, http.StatusOK)
+	if cnGetRes["result"].(map[string]any)["id"] != "official.protocol.singbox" {
+		t.Fatalf("unexpected GetCustomNode RPC result: %+v", cnGetRes)
+	}
+	cnDupRes := callRPC(t, ts.URL, "WorkflowService.DuplicateCustomNode", map[string]any{"id": "official.host.facts", "newName": "Bridge Copy"}, http.StatusOK)
+	dupID := cnDupRes["result"].(map[string]any)["id"].(string)
+	cnExpRes := callRPC(t, ts.URL, "WorkflowService.ExportCustomNodeJSON", map[string]any{"id": dupID}, http.StatusOK)
+	exportedStr := cnExpRes["result"].(string)
+	cnImpRes := callRPC(t, ts.URL, "WorkflowService.ImportCustomNodeJSON", map[string]any{"rawJson": exportedStr}, http.StatusOK)
+	impID := cnImpRes["result"].(map[string]any)["id"].(string)
+	_ = callRPC(t, ts.URL, "WorkflowService.ResetOfficialCustomNode", map[string]any{"id": "official.protocol.singbox"}, http.StatusOK)
+	_ = callRPC(t, ts.URL, "WorkflowService.DeleteCustomNode", map[string]any{"id": dupID}, http.StatusOK)
+	_ = callRPC(t, ts.URL, "WorkflowService.DeleteCustomNode", map[string]any{"id": impID}, http.StatusOK)
+	_ = callRPC(t, ts.URL, "WorkflowService.DeleteCustomNode", map[string]any{"id": "official.host.facts"}, http.StatusForbidden)
+	inspRes := callRPC(t, ts.URL, "WorkflowService.InspectLocalScriptMeta", map[string]any{"path": paths.NodesDir, "isDir": true}, http.StatusOK)
+	if !inspRes["result"].(map[string]any)["exists"].(bool) {
+		t.Fatalf("expected InspectLocalScriptMeta on nodes dir to exist: %+v", inspRes)
+	}
+	pickRes := callRPC(t, ts.URL, "WorkflowService.PickLocalScriptPath", map[string]any{"mode": "file"}, http.StatusOK)
+	if pickRes["result"].(string) != "" {
+		t.Fatalf("expected empty fallback string in headless PickLocalScriptPath, got %+v", pickRes)
+	}
 }
 
 func containsCJK(s string) bool {

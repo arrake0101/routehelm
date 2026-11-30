@@ -21,6 +21,11 @@ func SetAllowLoopbackHTTPForTest(allow bool) {
 	allowLoopbackHTTP.Store(allow)
 }
 
+// AllowLoopbackHTTPForTest reports whether the test-only loopback HTTP toggle is enabled.
+func AllowLoopbackHTTPForTest() bool {
+	return allowLoopbackHTTP.Load()
+}
+
 // ============================================================
 // 3. connector.http — External Service HTTP Connector Node
 // ============================================================
@@ -291,11 +296,23 @@ func (sshExecBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeDep
 
 	var res ssh.ExecResult
 	var execErr error
+	streamCb := func(stream, chunk string) {
+		if deps == nil || chunk == "" {
+			return
+		}
+		deps.Emit("workflow:step_log", map[string]any{
+			"runId":  ec.RunID,
+			"nodeId": ec.NodeID,
+			"stream": stream,
+			"chunk":  scrub(deps, chunk),
+			"ts":     time.Now().UTC().Format(time.RFC3339Nano),
+		})
+	}
 	for attempt := 0; attempt <= retries; attempt++ {
-		res, execErr = deps.SSH().ExecCommand(ctx, hostID, script, ssh.ExecOptions{
+		res, execErr = deps.SSH().ExecStream(ctx, hostID, script, ssh.ExecOptions{
 			Timeout:  time.Duration(timeoutSec) * time.Second,
 			Mutating: true,
-		})
+		}, streamCb)
 		if execErr == nil && res.ExitCode == 0 {
 			break
 		}

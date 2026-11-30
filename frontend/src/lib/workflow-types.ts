@@ -41,12 +41,135 @@ export type WorkflowCategory =
   | 'logic'
   | 'ai'
   | 'output'
+  | 'custom'
   // Legacy v1 categories preserved for graceful migration
   | 'scope'
   | 'inspect'
   | 'gate'
   | 'action'
   | 'agent';
+
+export const CUSTOM_NODE_TYPE = 'custom.node' as const;
+export const CUSTOM_NODE_DRAG_MIME = 'application/routehelm-custom-node';
+
+export type CustomNodeCategory =
+  | 'trigger'
+  | 'remote'
+  | 'local'
+  | 'logic'
+  | 'ai'
+  | 'output'
+  | 'custom';
+
+export type CustomNodeOrigin = 'official' | 'user' | 'agent';
+export type CustomNodeRiskLevel = 'read_only' | 'write_confirm' | 'local_confirm';
+export type CustomNodeRunnerKind =
+  | 'script_remote'
+  | 'script_local'
+  | 'connector_http'
+  | 'sftp_render'
+  | 'subflow';
+export type ScriptSourceKind = 'local_bundle' | 'local_file' | 'remote_url' | 'inline';
+export type ScriptInterpreter = 'auto' | 'sh' | 'bash' | 'python3' | 'pwsh' | 'node';
+export type RemoteScriptKind = 'script' | 'git_repo';
+export type CustomNodeOutputType = 'string' | 'number' | 'boolean' | 'json' | 'metrics_table';
+export type CustomNodeOutputExtractor =
+  | 'stdout_json'
+  | 'stdout_regex'
+  | 'file_read'
+  | 'stdout'
+  | 'exit_code';
+
+export interface CustomNodeInputField extends WorkflowInputField {
+  labelEn?: string;
+  envName?: string;
+  cliFlag?: string;
+}
+
+export interface ScriptSource {
+  kind: ScriptSourceKind;
+  localDir?: string;
+  entryCommand?: string;
+  ignorePatterns?: string[];
+  keepRemoteTempDir?: boolean;
+  convertCrlfToLf?: boolean;
+  localPath?: string;
+  trustedSha256?: string;
+  url?: string;
+  remoteKind?: RemoteScriptKind;
+  gitRef?: string;
+  expectedSha256?: string;
+  inlineScript?: string;
+  interpreter?: ScriptInterpreter;
+}
+
+export interface CustomNodeRunner {
+  kind: CustomNodeRunnerKind;
+  source?: ScriptSource;
+  args?: string[];
+  envMap?: Record<string, string>;
+  timeoutSec?: number;
+  subflowWorkflowId?: string;
+  subflowInputMap?: Record<string, string>;
+  connectorId?: string;
+  httpMethod?: string;
+  httpPath?: string;
+  remotePath?: string;
+  template?: string;
+}
+
+export interface CustomNodeOutputSpec {
+  key: string;
+  label: string;
+  labelEn?: string;
+  type: CustomNodeOutputType;
+  extractor: CustomNodeOutputExtractor;
+  path?: string;
+  pattern?: string;
+  filePath?: string;
+  sensitiveKeys?: string[];
+}
+
+export interface CustomNodeDef {
+  id: string;
+  version: number;
+  name: string;
+  nameEn?: string;
+  description: string;
+  descriptionEn?: string;
+  category: CustomNodeCategory;
+  origin: CustomNodeOrigin;
+  riskLevel: CustomNodeRiskLevel;
+  defaultTarget: WorkflowTarget;
+  defaultConcurrencyKey?: string;
+  defaultConcurrencyLimit?: number;
+  inputs: CustomNodeInputField[];
+  runner: CustomNodeRunner;
+  outputs: CustomNodeOutputSpec[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface StepLogStreamChunk {
+  runId: string;
+  nodeId: string;
+  stepId?: string;
+  stream: 'stdout' | 'stderr' | 'system';
+  chunk: string;
+  ts: string;
+}
+
+export interface LocalScriptMeta {
+  path: string;
+  isDir: boolean;
+  exists: boolean;
+  sizeBytes: number;
+  sha256: string;
+  fileCount: number;
+  previewLines: string[];
+  detectedInterpreter: ScriptInterpreter | string;
+  error?: string;
+}
 
 export type WorkflowRiskBadge =
   | 'trigger'
@@ -124,9 +247,14 @@ export interface WorkflowApprovalRequest {
   workflowId: string;
   nodeId: string;
   nodeLabel?: string;
-  kind: 'hitl.approve' | 'logic.batch' | 'local.exec' | 'ssh.exec' | 'sftp.render' | string;
+  kind: 'hitl.approve' | 'logic.batch' | 'local.exec' | 'ssh.exec' | 'sftp.render' | 'custom.node' | string;
   summary: string;
   command?: string;
+  scriptPath?: string;
+  scriptSha256?: string;
+  interpreter?: string;
+  scriptSourceKind?: ScriptSourceKind | string;
+  envKeys?: string[];
   canaryResult?: Record<string, unknown>;
   tweakFields?: WorkflowInputField[];
   currentValues?: Record<string, unknown>;
@@ -180,7 +308,8 @@ export interface Point2D {
 
 export interface WorkflowNode {
   id: string;
-  type: AtomicNodeType | string;
+  type: AtomicNodeType | typeof CUSTOM_NODE_TYPE | string;
+  customNodeId?: string;
   label: string;
   target: WorkflowTarget;
   parentId?: string;
@@ -729,7 +858,109 @@ export const ATOMIC_BLOCKS: BlockMeta[] = [
   },
 ];
 
+export const CUSTOM_NODE_BLOCK_META: BlockMeta = {
+  type: CUSTOM_NODE_TYPE,
+  code: 'CUSTOM',
+  category: 'custom',
+  target: 'host',
+  riskBadge: 'remote-write',
+  titleZh: '自定义能力节点',
+  titleEn: 'Custom Capability Node',
+  summaryZh: '绑定本地目录包、本地单文件、远程脚本或子流程的可复用能力节点',
+  summaryEn: 'Reusable capability node backed by a local bundle, local script, remote URL, or subflow',
+  ports: ['out', 'error'],
+  zeroWrite: false,
+  defaultConfig: {
+    customNodeId: '',
+    hostRef: '{{inputs.targetHostId}}',
+    inputValues: {},
+  },
+};
+
+export function isCustomNode(node: Pick<WorkflowNode, 'type' | 'customNodeId'> | null | undefined): boolean {
+  if (!node) return false;
+  return node.type === CUSTOM_NODE_TYPE || Boolean(node.customNodeId);
+}
+
+export function createDefaultCustomNodeDef(id = ''): CustomNodeDef {
+  return {
+    id,
+    version: 1,
+    name: '',
+    nameEn: '',
+    description: '',
+    descriptionEn: '',
+    category: 'custom',
+    origin: 'user',
+    riskLevel: 'write_confirm',
+    defaultTarget: 'host',
+    inputs: [],
+    runner: {
+      kind: 'script_remote',
+      source: {
+        kind: 'local_file',
+        localPath: '',
+        interpreter: 'auto',
+        convertCrlfToLf: true,
+      },
+      args: [],
+      envMap: {},
+      timeoutSec: 90,
+    },
+    outputs: [
+      {
+        key: 'stdout',
+        label: '标准输出',
+        labelEn: 'Standard Output',
+        type: 'string',
+        extractor: 'stdout',
+      },
+    ],
+  };
+}
+
+/** Normalize Go-serialized CustomNodeDef so nil slices never arrive as null in UI code. */
+export function normalizeCustomNodeDef(raw: CustomNodeDef): CustomNodeDef {
+  const src = raw.runner?.source;
+  return {
+    ...raw,
+    inputs: Array.isArray(raw.inputs) ? raw.inputs : [],
+    outputs: Array.isArray(raw.outputs)
+      ? raw.outputs.map((o) => ({
+          ...o,
+          ...(o.sensitiveKeys ? { sensitiveKeys: Array.isArray(o.sensitiveKeys) ? o.sensitiveKeys : [] } : {}),
+        }))
+      : [],
+    runner: {
+      ...(raw.runner ?? { kind: 'script_remote' }),
+      args: Array.isArray(raw.runner?.args) ? raw.runner.args : [],
+      envMap: raw.runner?.envMap && typeof raw.runner.envMap === 'object' ? raw.runner.envMap : {},
+      ...(src
+        ? {
+            source: {
+              ...src,
+              ...(src.ignorePatterns !== undefined
+                ? { ignorePatterns: Array.isArray(src.ignorePatterns) ? src.ignorePatterns : [] }
+                : {}),
+            },
+          }
+        : {}),
+    },
+  };
+}
+
+/** Normalize Go-serialized LocalScriptMeta so nil previewLines never arrives as null. */
+export function normalizeLocalScriptMeta(raw: LocalScriptMeta): LocalScriptMeta {
+  return {
+    ...raw,
+    previewLines: Array.isArray(raw.previewLines) ? raw.previewLines : [],
+  };
+}
+
 export function defaultTargetForNodeType(type: string): WorkflowTarget {
+  if (type === CUSTOM_NODE_TYPE) {
+    return 'host';
+  }
   if (type in DEFAULT_TARGET_BY_NODE_TYPE) {
     return DEFAULT_TARGET_BY_NODE_TYPE[type as AtomicNodeType];
   }
@@ -743,6 +974,9 @@ export function defaultTargetForNodeType(type: string): WorkflowTarget {
 }
 
 export function defaultPortsForNodeType(type: string, config?: Record<string, unknown>): string[] {
+  if (type === CUSTOM_NODE_TYPE) {
+    return ['out', 'error'];
+  }
   if (type === 'logic.branch') {
     const cases = Array.isArray(config?.cases) ? (config.cases as BranchCase[]) : [];
     const ports = cases.map((c) => (c?.port || '').trim()).filter(Boolean);
@@ -755,12 +989,15 @@ export function defaultPortsForNodeType(type: string, config?: Record<string, un
 }
 
 export function createDefaultNodeConfig(type: AtomicNodeType | string): Record<string, unknown> {
+  if (type === CUSTOM_NODE_TYPE) {
+    return JSON.parse(JSON.stringify(CUSTOM_NODE_BLOCK_META.defaultConfig)) as Record<string, unknown>;
+  }
   const found = ATOMIC_BLOCKS.find((b) => b.type === type);
   if (!found?.defaultConfig) return {};
   return JSON.parse(JSON.stringify(found.defaultConfig)) as Record<string, unknown>;
 }
 
-/** Normalize a raw v1 or v2 node into clean Wave 16 v2 shape. */
+/** Normalize a raw v1 or v2 node into clean Wave 16/19 v2 shape. */
 export function normalizeWorkflowNode(raw: Partial<WorkflowNode> & { id: string }): WorkflowNode {
   const type = (raw.type || raw.blockType || 'ssh.exec').trim();
   const label = raw.label ?? raw.title ?? type;
@@ -772,10 +1009,15 @@ export function normalizeWorkflowNode(raw: Partial<WorkflowNode> & { id: string 
       : raw.params && typeof raw.params === 'object'
         ? { ...raw.params }
         : createDefaultNodeConfig(type);
+  const customNodeId =
+    (typeof raw.customNodeId === 'string' && raw.customNodeId.trim()) ||
+    (typeof config.customNodeId === 'string' && config.customNodeId.trim()) ||
+    undefined;
   const target = raw.target || defaultTargetForNodeType(type);
   return {
     id: raw.id,
     type,
+    ...(customNodeId ? { customNodeId } : {}),
     label,
     target,
     ...(raw.parentId ? { parentId: raw.parentId } : {}),

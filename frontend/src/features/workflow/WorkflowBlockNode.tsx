@@ -8,10 +8,13 @@ import {
   CpuIcon,
   FileCode2Icon,
   FileTextIcon,
+  FolderIcon,
   GitBranchIcon,
   GlobeIcon,
+  LayersIcon,
   LockIcon,
   PackageCheckIcon,
+  PackageIcon,
   RotateCcwIcon,
   ServerIcon,
   ShieldCheckIcon,
@@ -37,18 +40,21 @@ import {
   NodeStatusIndicator,
 } from '@/components/ui';
 import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
-import type {
-  ArtifactSpec,
-  BatchStrategy,
-  BlockMeta,
-  NodeRunState,
-  RunDetail,
-  StepLogDTO,
-  ValidationIssue,
-  WorkflowAgentHandoffPayload,
-  WorkflowInputField,
-  WorkflowNode,
-  WorkflowTarget,
+import {
+  CUSTOM_NODE_TYPE,
+  isCustomNode,
+  type ArtifactSpec,
+  type BatchStrategy,
+  type BlockMeta,
+  type CustomNodeDef,
+  type NodeRunState,
+  type RunDetail,
+  type StepLogDTO,
+  type ValidationIssue,
+  type WorkflowAgentHandoffPayload,
+  type WorkflowInputField,
+  type WorkflowNode,
+  type WorkflowTarget,
 } from '@/lib/workflow-types';
 import {
   findBlockMeta,
@@ -73,6 +79,7 @@ export interface WorkflowCanvasRuntimeContextValue {
   workflowName: string;
   isTemplateDerived: boolean;
   blocks: BlockMeta[];
+  customNodesById: Map<string, CustomNodeDef>;
   selectedRun: RunDetail | null;
   nodeRunStateById: Map<string, NodeRunState>;
   latestStepByNodeId: Map<string, StepLogDTO>;
@@ -84,6 +91,7 @@ export interface WorkflowCanvasRuntimeContextValue {
   onChangeBatchStrategy?: (nodeId: string, strategy: BatchStrategy) => void;
   onDuplicateNode?: (nodeId: string) => void;
   onDeleteNode?: (nodeId: string) => void;
+  onEditCustomNode?: (def: CustomNodeDef) => void;
 }
 
 const DEFAULT_RUNTIME: WorkflowCanvasRuntimeContextValue = {
@@ -93,6 +101,7 @@ const DEFAULT_RUNTIME: WorkflowCanvasRuntimeContextValue = {
   workflowName: '',
   isTemplateDerived: false,
   blocks: [],
+  customNodesById: new Map(),
   selectedRun: null,
   nodeRunStateById: new Map(),
   latestStepByNodeId: new Map(),
@@ -212,13 +221,151 @@ export function targetDisplayLabel(locale: string, target: WorkflowTarget): stri
   }
 }
 
+export interface CustomNodeSourceDisplay {
+  kind:
+    | 'local_bundle'
+    | 'local_file'
+    | 'remote_url'
+    | 'git_repo'
+    | 'inline'
+    | 'subflow'
+    | 'connector_http'
+    | 'sftp_render';
+  label: string;
+  detail?: string;
+}
+
+function extractPathBasename(rawPath?: string): string {
+  const trimmed = (rawPath ?? '').trim().replace(/[\\/]+$/, '');
+  if (!trimmed) return '';
+  const parts = trimmed.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? trimmed;
+}
+
+function extractUrlTail(rawUrl?: string): string {
+  const trimmed = (rawUrl ?? '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    const segs = parsed.pathname.split('/').filter(Boolean);
+    const last = segs[segs.length - 1];
+    return last ? `${parsed.hostname}/${last}` : parsed.hostname;
+  } catch {
+    return extractPathBasename(trimmed);
+  }
+}
+
+export function describeCustomNodeSource(
+  def: CustomNodeDef,
+  locale: string,
+): CustomNodeSourceDisplay {
+  const runner = def.runner;
+  if (runner?.kind === 'subflow') {
+    return {
+      kind: 'subflow',
+      label: tCanvas(locale, 'workflow.custom.source.subflow', '子流程', 'Subflow'),
+      detail: runner.subflowWorkflowId?.trim() || undefined,
+    };
+  }
+  if (runner?.kind === 'connector_http') {
+    const method = runner.httpMethod?.trim().toUpperCase();
+    const path = runner.httpPath?.trim();
+    const detail = [method, path].filter(Boolean).join(' ') || undefined;
+    return {
+      kind: 'connector_http',
+      label: tCanvas(locale, 'workflow.custom.source.connectorHttp', '外部接口', 'HTTP API'),
+      detail,
+    };
+  }
+  if (runner?.kind === 'sftp_render') {
+    return {
+      kind: 'sftp_render',
+      label: tCanvas(locale, 'workflow.custom.source.sftpRender', '配置下发', 'SFTP Render'),
+      detail: extractPathBasename(runner.remotePath) || undefined,
+    };
+  }
+
+  const source = runner?.source;
+  if (source?.kind === 'local_bundle') {
+    return {
+      kind: 'local_bundle',
+      label: tCanvas(locale, 'workflow.custom.source.localBundle', '目录包', 'Bundle'),
+      detail:
+        extractPathBasename(source.localDir) ||
+        source.entryCommand?.trim().split(/\s+/)[0] ||
+        undefined,
+    };
+  }
+  if (source?.kind === 'local_file') {
+    return {
+      kind: 'local_file',
+      label: tCanvas(locale, 'workflow.custom.source.localFile', '本地脚本', 'Local File'),
+      detail: extractPathBasename(source.localPath) || undefined,
+    };
+  }
+  if (source?.kind === 'remote_url') {
+    if (source.remoteKind === 'git_repo') {
+      return {
+        kind: 'git_repo',
+        label: tCanvas(locale, 'workflow.custom.source.gitRepo', 'Git 仓库', 'Git Repo'),
+        detail: extractUrlTail(source.url) || undefined,
+      };
+    }
+    return {
+      kind: 'remote_url',
+      label: tCanvas(locale, 'workflow.custom.source.remoteUrl', '远程脚本', 'Remote URL'),
+      detail: extractUrlTail(source.url) || undefined,
+    };
+  }
+
+  const interp = source?.interpreter && source.interpreter !== 'auto' ? source.interpreter : undefined;
+  return {
+    kind: 'inline',
+    label: tCanvas(locale, 'workflow.custom.source.inline', '透明脚本', 'Inline'),
+    detail: interp,
+  };
+}
+
+export function CustomSourceKindIcon({
+  kind,
+  className = 'h-3 w-3 shrink-0',
+}: {
+  kind: CustomNodeSourceDisplay['kind'];
+  className?: string;
+}): React.ReactElement {
+  switch (kind) {
+    case 'local_bundle':
+      return <FolderIcon className={className} />;
+    case 'local_file':
+    case 'sftp_render':
+      return <FileCode2Icon className={className} />;
+    case 'remote_url':
+    case 'git_repo':
+    case 'connector_http':
+      return <GlobeIcon className={className} />;
+    case 'subflow':
+      return <LayersIcon className={className} />;
+    case 'inline':
+    default:
+      return <TerminalIcon className={className} />;
+  }
+}
+
 function NodeTypeIcon({
   nodeType,
   target,
+  customSourceKind,
 }: {
   nodeType: string;
   target: WorkflowTarget;
+  customSourceKind?: CustomNodeSourceDisplay['kind'];
 }): React.ReactElement {
+  if (nodeType === CUSTOM_NODE_TYPE) {
+    if (customSourceKind) {
+      return <CustomSourceKindIcon kind={customSourceKind} className="h-4 w-4 shrink-0" />;
+    }
+    return <PackageIcon className="h-4 w-4 shrink-0" />;
+  }
   if (nodeType === 'trigger.form') return <ZapIcon className="h-4 w-4 shrink-0" />;
   if (nodeType === 'trigger.cron') return <ClockIcon className="h-4 w-4 shrink-0" />;
   if (nodeType === 'sftp.render') return <FileCode2Icon className="h-4 w-4 shrink-0" />;
@@ -289,6 +436,9 @@ interface StructuredPreview {
   summaryText: string;
   codeChip?: { prefix?: string; value: string };
   metaChips?: string[];
+  sourcePill?: CustomNodeSourceDisplay;
+  inputCount?: number;
+  extraOutputCount?: number;
 }
 
 function deriveStructuredPreview(
@@ -296,12 +446,41 @@ function deriveStructuredPreview(
   locale: string,
   isTemplateDerived: boolean,
   blockMeta?: BlockMeta,
+  customDef?: CustomNodeDef,
 ): StructuredPreview {
   const cfg = node.config ?? {};
   const canShowRawTemplateText = (text: string): boolean =>
     !isTemplateDerived || isZhLocale(locale) || !hasCjk(text);
 
   const fallbackSummary = localizeNodeSummary(node, locale, blockMeta, isTemplateDerived);
+
+  if (isCustomNode(node)) {
+    const zh = isZhLocale(locale);
+    const defDesc = customDef
+      ? sanitizeInternalIdentifiers(
+          zh ? customDef.description : customDef.descriptionEn || customDef.description,
+          locale,
+        )
+      : '';
+    const summaryText =
+      node.ruleSummary && canShowRawTemplateText(fallbackSummary)
+        ? fallbackSummary
+        : defDesc || fallbackSummary;
+    const sourcePill = customDef ? describeCustomNodeSource(customDef, locale) : undefined;
+    const inputCount = customDef?.inputs?.length ?? 0;
+    const rawOutputs = (customDef?.outputs ?? [])
+      .map((o) => (typeof o?.key === 'string' ? o.key.trim() : ''))
+      .filter((k) => Boolean(k) && !hasCjk(k));
+    const metaChips = rawOutputs.slice(0, 3);
+    const extraOutputCount = Math.max(0, rawOutputs.length - metaChips.length);
+    return {
+      summaryText,
+      ...(sourcePill ? { sourcePill } : {}),
+      ...(inputCount > 0 ? { inputCount } : {}),
+      ...(metaChips.length > 0 ? { metaChips } : {}),
+      ...(extraOutputCount > 0 ? { extraOutputCount } : {}),
+    };
+  }
 
   if (node.type === 'connector.http') {
     const method =
@@ -435,6 +614,7 @@ export const WorkflowBlockNode = memo(function WorkflowBlockNode({
     workflowName,
     isTemplateDerived,
     blocks,
+    customNodesById,
     selectedRun,
     nodeRunStateById,
     latestStepByNodeId,
@@ -447,6 +627,11 @@ export const WorkflowBlockNode = memo(function WorkflowBlockNode({
 
   const node = data.node;
   const blockMeta = findBlockMeta(node.type, blocks);
+  const resolvedCustomId =
+    node.customNodeId ||
+    (typeof node.config?.customNodeId === 'string' ? node.config.customNodeId.trim() : '');
+  const customDef = resolvedCustomId ? customNodesById.get(resolvedCustomId) : undefined;
+  const isCustom = isCustomNode(node);
   const runState = nodeRunStateById.get(id);
   const stepLog = latestStepByNodeId.get(id);
   const issues = issuesByNodeId.get(id) ?? [];
@@ -458,10 +643,28 @@ export const WorkflowBlockNode = memo(function WorkflowBlockNode({
   const hasInput = nodeHasInputPort(node.type);
   const outputPorts = getNodeOutputPorts(node, blockMeta);
   const accentColor = targetAccentColor(node.target, node.type);
-  const title = localizeNodeTitle(node, locale, blockMeta, isTemplateDerived);
-  const preview = deriveStructuredPreview(node, locale, isTemplateDerived, blockMeta);
-  const requiresApproval = node.type === 'hitl.approve' || Boolean(node.config?.requiresApproval);
+  const rawTitle = localizeNodeTitle(node, locale, blockMeta, isTemplateDerived);
+  const title =
+    isCustom &&
+    customDef &&
+    !isZhLocale(locale) &&
+    customDef.nameEn &&
+    (hasCjk(rawTitle) || node.label === customDef.name)
+      ? customDef.nameEn
+      : rawTitle;
+  const preview = deriveStructuredPreview(node, locale, isTemplateDerived, blockMeta, customDef);
+  const requiresApproval =
+    node.type === 'hitl.approve' ||
+    Boolean(node.config?.requiresApproval) ||
+    customDef?.riskLevel === 'local_confirm';
   const isDisabled = Boolean(node.policy?.disabled);
+  const headerCode = isCustom
+    ? customDef?.origin === 'official'
+      ? 'PRESET'
+      : customDef?.origin === 'agent'
+        ? 'AI-NODE'
+        : 'CUSTOM'
+    : blockMeta?.code;
 
   const canRerunHere = Boolean(selectedRun && onRerunFromNode);
   const canAskAgent = Boolean(onOpenAgentRescue);
@@ -586,6 +789,7 @@ export const WorkflowBlockNode = memo(function WorkflowBlockNode({
         className={cn('w-[272px]', isDisabled && 'opacity-60')}
         data-testid={`rf-node-${id}`}
         data-node-type={node.type}
+        data-custom-node-id={resolvedCustomId || undefined}
         data-node-target={node.target}
         data-node-status={statusBucket}
       >
@@ -624,18 +828,22 @@ export const WorkflowBlockNode = memo(function WorkflowBlockNode({
                 borderColor: `color-mix(in srgb, ${accentColor} 28%, transparent)`,
               }}
             >
-              <NodeTypeIcon nodeType={node.type} target={node.target} />
+              <NodeTypeIcon
+                nodeType={node.type}
+                target={node.target}
+                customSourceKind={preview.sourcePill?.kind}
+              />
             </span>
 
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
               <BaseNodeHeaderTitle title={title}>{title}</BaseNodeHeaderTitle>
               <div className="flex items-center gap-1 text-[10px] leading-none text-[var(--rh-text-muted)]">
-                {blockMeta?.code && (
+                {headerCode && (
                   <span className="mono font-semibold tracking-wide uppercase">
-                    {stripCjkInMono(blockMeta.code)}
+                    {stripCjkInMono(headerCode)}
                   </span>
                 )}
-                {blockMeta?.code && <span aria-hidden="true">·</span>}
+                {headerCode && <span aria-hidden="true">·</span>}
                 <span className="truncate font-medium">
                   {targetDisplayLabel(locale, node.target)}
                 </span>
@@ -656,6 +864,43 @@ export const WorkflowBlockNode = memo(function WorkflowBlockNode({
 
         {/* Structured Content Body */}
         <BaseNodeContent>
+          {preview.sourcePill && (
+            <div
+              className="flex items-center gap-1.5 rounded-[8px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2 py-1 text-[10.5px]"
+              data-testid={`rf-node-source-pill-${id}`}
+              title={
+                preview.sourcePill.detail
+                  ? `${preview.sourcePill.label} · ${preview.sourcePill.detail}`
+                  : preview.sourcePill.label
+              }
+            >
+              <span
+                className="inline-flex shrink-0 items-center gap-1 font-medium"
+                style={{ color: accentColor }}
+              >
+                <CustomSourceKindIcon kind={preview.sourcePill.kind} className="h-3 w-3 shrink-0" />
+                <span>{preview.sourcePill.label}</span>
+              </span>
+              {preview.sourcePill.detail && (
+                <>
+                  <span aria-hidden="true" className="text-[var(--rh-text-muted)]">
+                    ·
+                  </span>
+                  <span
+                    className={cn(
+                      'truncate text-[var(--rh-text-primary)]',
+                      !hasCjk(preview.sourcePill.detail) && 'mono text-[10px]',
+                    )}
+                  >
+                    {!hasCjk(preview.sourcePill.detail)
+                      ? stripCjkInMono(preview.sourcePill.detail)
+                      : preview.sourcePill.detail}
+                  </span>
+                </>
+              )}
+            </div>
+          )}
+
           {preview.codeChip && (
             <div className="flex items-center gap-1.5 rounded-[8px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2 py-1">
               {preview.codeChip.prefix && (
@@ -686,9 +931,24 @@ export const WorkflowBlockNode = memo(function WorkflowBlockNode({
               </p>
             )}
 
-          {preview.metaChips && preview.metaChips.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1">
-              {preview.metaChips.map((chip) => (
+          {((preview.metaChips && preview.metaChips.length > 0) ||
+            (typeof preview.inputCount === 'number' && preview.inputCount > 0)) && (
+            <div
+              className="flex flex-wrap items-center gap-1"
+              data-testid={isCustom ? `rf-node-io-meta-${id}` : undefined}
+            >
+              {typeof preview.inputCount === 'number' && preview.inputCount > 0 && (
+                <span className="rounded-[6px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--rh-text-secondary)]">
+                  {tCanvas(
+                    locale,
+                    'workflow.custom.inputsCount',
+                    '{{count}} 项参数',
+                    '{{count}} inputs',
+                    { count: preview.inputCount },
+                  )}
+                </span>
+              )}
+              {(preview.metaChips ?? []).map((chip) => (
                 <span
                   key={chip}
                   className="mono max-w-[140px] truncate rounded-[6px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--rh-text-muted)]"
@@ -697,6 +957,11 @@ export const WorkflowBlockNode = memo(function WorkflowBlockNode({
                   {stripCjkInMono(chip)}
                 </span>
               ))}
+              {typeof preview.extraOutputCount === 'number' && preview.extraOutputCount > 0 && (
+                <span className="mono rounded-[6px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-1.5 py-0.5 text-[9.5px] text-[var(--rh-text-muted)]">
+                  +{preview.extraOutputCount}
+                </span>
+              )}
             </div>
           )}
         </BaseNodeContent>

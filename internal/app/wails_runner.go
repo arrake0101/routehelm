@@ -31,6 +31,8 @@ func init() {
 	application.RegisterEvent[any]("workflow:event")
 	application.RegisterEvent[any]("workflow:run")
 	application.RegisterEvent[any]("workflow:step")
+	application.RegisterEvent[any]("workflow:step_log")
+	application.RegisterEvent[any]("workflow:custom_node")
 	application.RegisterEvent[any]("workflow:approval")
 	application.RegisterEvent[any]("workflow:artifact")
 	application.RegisterEvent[any]("workflow:run_updated")
@@ -76,6 +78,25 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 
 	var winMu sync.Mutex
 	var mainWin *application.WebviewWindow
+	deps.SetLocalPathPicker(func(mode string) (string, error) {
+		dlg := wailsApp.Dialog.OpenFile()
+		if mode == "dir" {
+			dlg.SetTitle("Select Local Script Directory / Bundle")
+			dlg.CanChooseFiles(false)
+			dlg.CanChooseDirectories(true)
+		} else {
+			dlg.SetTitle("Select Local Script File")
+			dlg.CanChooseFiles(true)
+			dlg.CanChooseDirectories(false)
+		}
+		winMu.Lock()
+		win := mainWin
+		winMu.Unlock()
+		if win != nil {
+			dlg.AttachToWindow(win)
+		}
+		return dlg.PromptForSingleSelection()
+	})
 	openMainWindow := func() {
 		winMu.Lock()
 		defer winMu.Unlock()

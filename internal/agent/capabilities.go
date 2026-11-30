@@ -117,7 +117,7 @@ func (r *CapabilityRegistry) ListCapabilities(cfg config.Settings) []CapabilityM
 		{Key: "vpsManage", ToolNames: []string{"vps_create_host", "vps_update_host", "vps_rotate_credential"}, Enabled: caps.VPSManage, RiskTier: "medium", ManualOnly: true},
 		{Key: "vaultInput", ToolNames: []string{"vault_request_secret"}, Enabled: caps.VaultInput, RiskTier: "low", ManualOnly: true},
 		{Key: "logSearch", ToolNames: []string{"logs_search"}, Enabled: caps.LogSearch, RiskTier: "read-only", ManualOnly: true},
-		{Key: "workflowEdit", ToolNames: []string{"workflow_draft"}, Enabled: caps.WorkflowEdit, RiskTier: "medium", ManualOnly: true},
+		{Key: "workflowEdit", ToolNames: []string{"workflow_draft", "custom_node_list", "custom_node_save"}, Enabled: caps.WorkflowEdit, RiskTier: "medium", ManualOnly: true},
 		{Key: "workflowDispatch", ToolNames: []string{"workflow_list", "workflow_run", "multihost_exec"}, Enabled: caps.WorkflowDispatch, RiskTier: "high", ManualOnly: true},
 		{Key: "sshExec", ToolNames: []string{"ssh_exec"}, Enabled: caps.SSHExec, RiskTier: "high", ManualOnly: true},
 		{Key: "sftpTransfer", ToolNames: []string{"sftp_read", "sftp_write"}, Enabled: caps.SFTPTransfer, RiskTier: "high", ManualOnly: true},
@@ -284,19 +284,52 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 			},
 		})
 	}
-	if caps.WorkflowEdit {
+	if caps.WorkflowEdit || caps.WorkflowDispatch {
 		defs = append(defs, LLMToolDef{
-			Name:        "workflow_draft",
-			Description: "Create or update an unsaved workflow canvas hot-preview draft",
+			Name:        "custom_node_list",
+			Description: "Read-only list of official preset custom nodes and user/agent custom nodes in the Step Library (including their inputs, script source kind, and declared outputs)",
 			Parameters: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"workflowId": map[string]any{"type": "string"},
-					"summary":    map[string]any{"type": "string"},
-					"nodes":      map[string]any{"type": "array"},
-				},
+				"type":       "object",
+				"properties": map[string]any{},
 			},
 		})
+	}
+	if caps.WorkflowEdit {
+		defs = append(defs,
+			LLMToolDef{
+				Name:        "workflow_draft",
+				Description: "Create or update an unsaved workflow canvas hot-preview draft",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"workflowId": map[string]any{"type": "string"},
+						"summary":    map[string]any{"type": "string"},
+						"nodes":      map[string]any{"type": "array"},
+					},
+				},
+			},
+			LLMToolDef{
+				Name:        "custom_node_save",
+				Description: "Author and save a reusable Custom Node definition into ~/.routehelm/nodes/<id>.json (write/local/file/bundle/remote nodes require mandatory human approval before saving; never embed plaintext secrets — use vault:// handles in envMap/inputs)",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"id":            map[string]any{"type": "string", "description": "Safe slug ID such as custom.my-check"},
+						"name":          map[string]any{"type": "string"},
+						"nameEn":        map[string]any{"type": "string"},
+						"description":   map[string]any{"type": "string"},
+						"descriptionEn": map[string]any{"type": "string"},
+						"category":      map[string]any{"type": "string", "enum": []string{"trigger", "remote", "local", "logic", "ai", "output", "custom"}},
+						"riskLevel":     map[string]any{"type": "string", "enum": []string{"read_only", "write_confirm", "local_confirm"}},
+						"defaultTarget": map[string]any{"type": "string", "enum": []string{"host", "local", "connector", "ai", "memory"}},
+						"inputs":        map[string]any{"type": "array"},
+						"runner":        map[string]any{"type": "object"},
+						"outputs":       map[string]any{"type": "array"},
+					},
+					"required": []string{"name", "runner"},
+				},
+			},
+		)
 	}
 	if caps.WorkflowDispatch {
 		defs = append(defs,
@@ -731,6 +764,129 @@ func (r *CapabilityRegistry) ExecuteTool(
 			Result:     map[string]any{"ok": true, "hotPreview": true, "valid": valid, "issues": issues, "draft": draft},
 			ReadOnly:   false,
 			DurationMs: time.Since(start).Milliseconds(),
+		}, nil
+
+	case "custom_node_list":
+		if !caps.WorkflowEdit && !caps.WorkflowDispatch {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (workflowEdit)", ErrCapabilityDisabled)
+		}
+		if r.workflowPort == nil {
+			return toolExecOutcome{}, errors.New("workflow manager unavailable")
+		}
+		items, err := r.workflowPort.ListCustomNodesSummary(ctx)
+		if err != nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, err
+		}
+		return toolExecOutcome{
+			Result:     map[string]any{"customNodes": r.scrubAny(items), "count": len(items)},
+			ReadOnly:   true,
+			DurationMs: time.Since(start).Milliseconds(),
+		}, nil
+
+	case "custom_node_save":
+		if !caps.WorkflowEdit {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (workflowEdit)", ErrCapabilityDisabled)
+		}
+		if r.workflowPort == nil {
+			return toolExecOutcome{}, errors.New("workflow manager unavailable")
+		}
+		nodeDef, _ := r.scrubAny(args).(map[string]any)
+		if nodeDef == nil {
+			return toolExecOutcome{}, errors.New("INVALID_ARGS: custom_node_save requires a custom node definition object")
+		}
+		nodeDef["origin"] = "agent"
+		nodeName := strings.TrimSpace(stringArg(nodeDef, "name"))
+		if nodeName == "" {
+			return toolExecOutcome{}, errors.New("INVALID_ARGS: custom_node_save requires name")
+		}
+		riskLevel := strings.ToLower(strings.TrimSpace(stringArg(nodeDef, "riskLevel")))
+		runnerMap, _ := nodeDef["runner"].(map[string]any)
+		runnerKind := strings.ToLower(strings.TrimSpace(stringArg(runnerMap, "kind")))
+		if runnerKind == "" {
+			runnerKind = "script_remote"
+		}
+		sourceMap, _ := runnerMap["source"].(map[string]any)
+		sourceKind := strings.ToLower(strings.TrimSpace(stringArg(sourceMap, "kind")))
+		httpMethod := strings.ToUpper(strings.TrimSpace(stringArg(runnerMap, "httpMethod")))
+		if httpMethod == "" {
+			httpMethod = "GET"
+		}
+		nodeID := strings.TrimSpace(stringArg(nodeDef, "id"))
+		if strings.HasPrefix(strings.ToLower(nodeID), "official.") {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+				fmt.Errorf("INVALID_ARGS: agent cannot overwrite official preset custom node %q", nodeID)
+		}
+
+		// Write, local, file, bundle, remote URL, SFTP write, subflow, or mutating HTTP custom nodes
+		// MUST pass HITL approval before registration regardless of claimed riskLevel!
+		needsHITL := riskLevel != "read_only" ||
+			runnerKind == "script_local" ||
+			runnerKind == "sftp_render" ||
+			runnerKind == "subflow" ||
+			(runnerKind == "connector_http" && httpMethod != "GET" && httpMethod != "HEAD" && httpMethod != "OPTIONS") ||
+			sourceKind == "local_file" ||
+			sourceKind == "local_bundle" ||
+			sourceKind == "remote_url"
+		if !needsHITL {
+			saved, serr := r.workflowPort.SaveAgentCustomNode(ctx, nodeDef)
+			if serr != nil {
+				return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, serr
+			}
+			return toolExecOutcome{
+				Result:     map[string]any{"status": "saved", "customNode": r.scrubAny(saved)},
+				ReadOnly:   false,
+				DurationMs: time.Since(start).Milliseconds(),
+			}, nil
+		}
+
+		approvalID := "hitl_" + uuid.NewString()[:12]
+		summary := fmt.Sprintf("Save custom node %q (%s / %s)", nodeName, runnerKind, riskLevel)
+		previewCmd := buildCustomNodeApprovalPreview(runnerKind, sourceKind, runnerMap, sourceMap)
+		payloadBytes, _ := json.Marshal(map[string]any{
+			"node":    nodeDef,
+			"command": r.scrubText(previewCmd),
+		})
+		if _, err := r.store.UpsertHITLRequest(ctx, r.vault, store.AgentHITLRecord{
+			ID:          approvalID,
+			SessionID:   sessionID,
+			RunID:       runID,
+			Kind:        "custom_node_save",
+			Status:      "pending",
+			Summary:     r.scrubText(summary),
+			PayloadJSON: string(payloadBytes),
+			ExpiresAt:   time.Now().UTC().Add(30 * time.Minute).Format(time.RFC3339),
+		}); err != nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, err
+		}
+		state := &HITLState{
+			ApprovalID: approvalID,
+			RunID:      runID,
+			SessionID:  sessionID,
+			Kind:       "custom_node_save",
+			Status:     "pending",
+			Summary:    r.scrubText(summary),
+			Command:    r.scrubText(previewCmd),
+		}
+		part := &UIMessagePart{
+			Type:           "approval-request",
+			ApprovalID:     approvalID,
+			ApprovalKind:   "custom_node_save",
+			Summary:        r.scrubText(summary),
+			Command:        r.scrubText(previewCmd),
+			Risk:           "high",
+			ApprovalStatus: "pending",
+		}
+		return toolExecOutcome{
+			Result: r.scrubAny(map[string]any{
+				"status":     "awaiting_approval",
+				"approvalId": approvalID,
+				"name":       nodeName,
+				"runnerKind": runnerKind,
+				"riskLevel":  riskLevel,
+			}),
+			PendingHITL:  state,
+			ApprovalPart: part,
+			DurationMs:   time.Since(start).Milliseconds(),
 		}, nil
 
 	case "settings_patch":
@@ -2715,4 +2871,41 @@ func (r *CapabilityRegistry) execConnectorUpdateEndpoints(_ context.Context, arg
 		ReadOnly:   false,
 		DurationMs: time.Since(start).Milliseconds(),
 	}, nil
+}
+
+func buildCustomNodeApprovalPreview(runnerKind, sourceKind string, runnerMap, sourceMap map[string]any) string {
+	switch runnerKind {
+	case "subflow":
+		return "subflow -> " + strings.TrimSpace(stringArg(runnerMap, "subflowWorkflowId"))
+	case "sftp_render":
+		return "sftp_render -> " + strings.TrimSpace(stringArg(runnerMap, "remotePath"))
+	case "connector_http":
+		method := strings.ToUpper(strings.TrimSpace(stringArg(runnerMap, "httpMethod")))
+		if method == "" {
+			method = "GET"
+		}
+		return strings.TrimSpace(method + " " + stringArg(runnerMap, "httpPath"))
+	}
+	switch sourceKind {
+	case "local_bundle":
+		dir := strings.TrimSpace(stringArg(sourceMap, "localDir"))
+		entry := strings.TrimSpace(stringArg(sourceMap, "entryCommand"))
+		return strings.TrimSpace(fmt.Sprintf("[local_bundle] %s | %s", dir, entry))
+	case "local_file":
+		return strings.TrimSpace("[local_file] " + stringArg(sourceMap, "localPath"))
+	case "remote_url":
+		rk := strings.TrimSpace(stringArg(sourceMap, "remoteKind"))
+		if rk == "" {
+			rk = "script"
+		}
+		return strings.TrimSpace(fmt.Sprintf("[remote_url:%s] %s", rk, stringArg(sourceMap, "url")))
+	case "inline":
+		snippet := strings.Join(strings.Fields(stringArg(sourceMap, "inlineScript")), " ")
+		if len(snippet) > 180 {
+			snippet = snippet[:180] + "..."
+		}
+		return strings.TrimSpace("[inline] " + snippet)
+	default:
+		return runnerKind
+	}
 }

@@ -115,3 +115,52 @@ func (w *WorkflowService) GetRunDetail(runID string) (workflow.RunDetail, error)
 func (w *WorkflowService) ListActiveCronSessions() []map[string]string {
 	return w.deps.Workflow.ListActiveCronSessions()
 }
+
+// --- Wave 19: Custom Node Registry & Local Script Inspector ---
+
+func (w *WorkflowService) ListCustomNodes() []workflow.CustomNodeDef {
+	return w.deps.Workflow.ListCustomNodes()
+}
+
+func (w *WorkflowService) GetCustomNode(id string) (workflow.CustomNodeDef, error) {
+	res, err := w.deps.Workflow.GetCustomNode(strings.TrimSpace(id))
+	return res, w.deps.scrubErr(err)
+}
+
+func (w *WorkflowService) SaveCustomNode(def workflow.CustomNodeDef) (workflow.CustomNodeDef, error) {
+	res, err := w.deps.Workflow.SaveCustomNode(def)
+	return res, w.deps.scrubErr(err)
+}
+
+func (w *WorkflowService) DeleteCustomNode(id string) error {
+	return w.deps.scrubErr(w.deps.Workflow.DeleteCustomNode(strings.TrimSpace(id)))
+}
+
+func (w *WorkflowService) DuplicateCustomNode(id, newName string) (workflow.CustomNodeDef, error) {
+	res, err := w.deps.Workflow.DuplicateCustomNode(strings.TrimSpace(id), newName)
+	return res, w.deps.scrubErr(err)
+}
+
+func (w *WorkflowService) ResetOfficialCustomNode(id string) (workflow.CustomNodeDef, error) {
+	res, err := w.deps.Workflow.ResetOfficialCustomNode(strings.TrimSpace(id))
+	return res, w.deps.scrubErr(err)
+}
+
+func (w *WorkflowService) ImportCustomNodeJSON(rawJSON string) (workflow.CustomNodeDef, error) {
+	res, err := w.deps.Workflow.ImportCustomNodeJSON(rawJSON)
+	return res, w.deps.scrubErr(err)
+}
+
+func (w *WorkflowService) ExportCustomNodeJSON(id string) (string, error) {
+	res, err := w.deps.Workflow.ExportCustomNodeJSON(strings.TrimSpace(id))
+	return res, w.deps.scrubErr(err)
+}
+
+func (w *WorkflowService) InspectLocalScriptMeta(path string, isDir bool) workflow.LocalScriptMeta {
+	return w.deps.Workflow.InspectLocalScriptMeta(path, isDir)
+}
+
+func (w *WorkflowService) PickLocalScriptPath(mode string) (string, error) {
+	p, err := w.deps.PickLocalPath(mode)
+	return p, w.deps.scrubErr(err)
+}

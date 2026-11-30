@@ -245,6 +245,78 @@ interface BilingualEntry {
  * into natural zh-CN / en-US copy while leaving user-edited custom text untouched.
  */
 const CANONICAL_WORKFLOW_TEXT: BilingualEntry[] = [
+  // Wave 19 Official Transparent Preset Custom Nodes (5) — 1:1 parity with Go internal/workflow/custom_nodes.go
+  {
+    zh: '① 主机基本信息采集',
+    en: '1 · Host System Profile',
+    aliases: ['1. Host Basic Facts & Health Check'],
+  },
+  {
+    zh: '纯只读零写入采集系统版本、虚拟化/容器、服务管理器、CPU、公网出口与 DNS 健检',
+    en: 'Zero-write read-only collection of OS, virtualization/Podman, service manager, CPU, public egress, and DNS health',
+  },
+  {
+    zh: '② 验 IP · 多源风控与解锁',
+    en: '2 · Privacy-Mode IP Quality & Unlock',
+    aliases: ['② 验 IP · xykt/IPQuality', '2. IP Quality · xykt/IPQuality'],
+  },
+  {
+    zh: '隐私模式运行 xykt/IPQuality（默认 Check.Place，可随时切换本地脚本），读取 /tmp/ipq.json 并降级不阻断',
+    en: 'Privacy-mode xykt/IPQuality multi-source risk & streaming unlock check (swappable to local script), reads /tmp/ipq.json with graceful degradation',
+  },
+  {
+    zh: '③ 部署轻量探针 (cfsm-agent)',
+    en: '3 · Deploy Probe (cfsm-agent)',
+    aliases: ['③ 部署探针 · cfsm-agent', '3. Deploy Probe · cfsm-agent', '3. Deploy Probe (cfsm-agent)'],
+  },
+  {
+    zh: '部署单向轻量 Go 探针（nice 19），通过密钥库注入凭据；可一键指向本地 go-install.sh 或自定义脚本',
+    en: 'Deploy unidirectional lightweight Go probe (nice 19) with Vault env injection; swappable to local go-install.sh or custom source',
+  },
+  {
+    zh: '④ 部署协议 · 纯 sing-box 双协议栈',
+    en: '4 · Deploy Pure sing-box Dual Stack',
+    aliases: ['④ 部署协议 · 纯 sing-box 多协议', '4. Deploy Protocol · Pure sing-box Multi-Protocol'],
+  },
+  {
+    zh: '按主机并发锁部署纯 sing-box 1.12+（VLESS Vision 主力 + AnyTLS 备用，移动端 MTU 1400，零 s-ui），支持一键指向本地 singbox-manual 目录包',
+    en: 'Per-host locked pure sing-box 1.12+ deployment (VLESS Vision primary + AnyTLS fallback, mobile MTU 1400, zero s-ui), swappable to local singbox-manual directory bundle',
+  },
+  {
+    zh: '⑤ 本机网卡隔离轻量快测',
+    en: '5 · Local NIC Isolated Quick Speedtest',
+    aliases: ['⑤ 物理网卡隔离轻量快测', '⑤ v1 本机网卡隔离快测', '5. Local-NIC Isolated Quick Speedtest'],
+  },
+  {
+    zh: '独占本机网卡锁执行 VLESS Vision / AnyTLS 隔离轻量快测，输出结构化延迟与吞吐对比表',
+    en: 'Acquires exclusive local-nic lock to run isolated VLESS Vision / AnyTLS quick speedtest and outputs a structured metrics comparison table',
+  },
+  { zh: '操作系统', en: 'Operating System' },
+  { zh: '虚拟化 / 容器', en: 'Virtualization' },
+  { zh: '服务管理器', en: 'Service Manager' },
+  { zh: '公网 IPv4', en: 'Public IPv4' },
+  { zh: '公网 IPv6', en: 'Public IPv6' },
+  { zh: '是否 NAT 出口', en: 'NAT Egress' },
+  { zh: 'DNS 异常预警', en: 'DNS Warning' },
+  { zh: 'CPU 型号', en: 'CPU Model' },
+  { zh: 'IP 属性类型', en: 'IP Type' },
+  { zh: '综合风控分', en: 'Risk Score' },
+  { zh: '是否降级', en: 'Degraded' },
+  { zh: '完整检验报告', en: 'Full IPQuality Report' },
+  { zh: '探针已安装', en: 'Probe Installed' },
+  { zh: '是否跳过', en: 'Skipped' },
+  { zh: '探针名称', en: 'Probe Agent' },
+  { zh: '核心版本', en: 'Core Version' },
+  { zh: '推荐主力协议', en: 'Recommended Primary' },
+  { zh: 'VLESS 端口', en: 'VLESS Port' },
+  { zh: 'AnyTLS 端口', en: 'AnyTLS Port' },
+  { zh: '伪装域名', en: 'Reality SNI' },
+  { zh: '移动端 MTU', en: 'Mobile MTU' },
+  { zh: '配置校验通过', en: 'Config Verified' },
+  { zh: '退出码', en: 'Exit Code' },
+  { zh: '协议快测对比表', en: 'Protocol Metrics Table' },
+  { zh: '快测原始输出', en: 'Raw Output' },
+
   // Wave 17 Official Templates (5-step tpl-01 & read-only tpl-04) — covers both Go templates.go & standalone copy
   {
     zh: '01 · 新机五步上线与隔离快测',
@@ -291,13 +363,7 @@ const CANONICAL_WORKFLOW_TEXT: BilingualEntry[] = [
   { zh: '① 采集主机画像与网络体检', en: '1. System Profile & Network Check' },
   { zh: '② 隐私模式检验 IP 质量', en: '2. Privacy-Mode IPQuality Check' },
   { zh: '人工确认部署与端口参数', en: 'Confirm Deploy & Port Settings' },
-  { zh: '③ 部署轻量探针 (cfsm-agent)', en: '3. Deploy Probe (cfsm-agent)' },
   { zh: '④ 部署纯 sing-box 双协议栈', en: '4. Deploy Pure sing-box Dual Stack' },
-  {
-    zh: '⑤ 本机网卡隔离轻量快测',
-    en: '5. Local-NIC Isolated Quick Speedtest',
-    aliases: ['⑤ 物理网卡隔离轻量快测'],
-  },
   { zh: '快测结果与交付判定', en: 'Speedtest Quality Gate' },
   { zh: '输出离线二维码与快测交付包', en: 'Emit Offline QR & Delivery Bundle' },
   { zh: '选择只读验机主机', en: 'Select Host for Read-Only Audit' },

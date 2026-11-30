@@ -23,13 +23,16 @@ import type { ConnectorConfig } from '@/lib/settings-schema';
 import { stripCjkInMono, translate } from '@/lib/i18n';
 import { validateWorkflowClient } from '@/lib/workflow-standalone';
 import {
+  CUSTOM_NODE_TYPE,
   createDefaultNodeConfig,
   defaultTargetForNodeType,
   normalizeWorkflowDefinition,
   type BlockMeta,
+  type CustomNodeDef,
   type OfficialTemplateMeta,
   type ResolveApprovalRequest,
   type RunDetail,
+  type StepLogStreamChunk,
   type ValidationIssue,
   type WorkflowAgentHandoffPayload,
   type WorkflowArtifact,
@@ -39,6 +42,7 @@ import {
   type WorkflowSeed,
 } from '@/lib/workflow-types';
 import { BlockPaletteDrawer } from './BlockPaletteDrawer';
+import { CustomNodeEditorModal } from './CustomNodeEditorModal';
 import { NodeInspector } from './NodeInspector';
 import { useWorkflowStore } from './useWorkflowStore';
 import { WorkflowArtifactsPanel } from './WorkflowArtifactsPanel';
@@ -177,12 +181,18 @@ export function WorkflowWorkspace({
   const [subView, setSubView] = useState<'hub' | 'canvas' | 'replay'>('hub');
   const [replayRightTab, setReplayRightTab] = useState<'artifacts' | 'inspector'>('artifacts');
   const [blocks, setBlocks] = useState<BlockMeta[]>([]);
+  const [customNodes, setCustomNodes] = useState<CustomNodeDef[]>([]);
   const [templates, setTemplates] = useState<OfficialTemplateMeta[]>([]);
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>([]);
   const [hosts, setHosts] = useState<HostRecord[]>([]);
   const [connectors, setConnectors] = useState<ConnectorConfig[]>([]);
   const [providers, setProviders] = useState<{ id: string; models: string[] }[]>([]);
   const [runs, setRuns] = useState<RunDetail[]>([]);
+  const [liveStepLogs, setLiveStepLogs] = useState<Record<string, StepLogStreamChunk[]>>({});
+
+  const [customNodeModalOpen, setCustomNodeModalOpen] = useState(false);
+  const [editingCustomNode, setEditingCustomNode] = useState<CustomNodeDef | null>(null);
+  const [savingCustomNode, setSavingCustomNode] = useState(false);
 
   const [activeWorkflow, setActiveWorkflow] = useState<WorkflowDefinition | null>(null);
   const [savedBaseline, setSavedBaseline] = useState<{ id: string; sig: string } | null>(null);
@@ -300,8 +310,9 @@ export function WorkflowWorkspace({
 
   const reloadAll = useCallback(async () => {
     try {
-      const [blks, tpls, wfs, hList, rList, connList, settings] = await Promise.all([
+      const [blks, cNodes, tpls, wfs, hList, rList, connList, settings] = await Promise.all([
         WorkflowApi.listBlocks(),
+        WorkflowApi.listCustomNodes().catch(() => [] as CustomNodeDef[]),
         WorkflowApi.listTemplates(),
         WorkflowApi.listWorkflows(),
         HostsApi.list(),
@@ -312,6 +323,7 @@ export function WorkflowWorkspace({
       const normalizedRuns = rList.map(normalizeRun);
       const normalizedWfs = wfs.map((w) => normalizeWorkflowDefinition(w));
       setBlocks(blks);
+      setCustomNodes(cNodes);
       setTemplates(tpls);
       setWorkflows(normalizedWfs);
       setHosts(hList);
@@ -382,6 +394,29 @@ export function WorkflowWorkspace({
               .catch(() => {});
           }
         }
+      } else if (ev === 'workflow:step_log' && data && typeof data === 'object') {
+        const raw = data as Partial<StepLogStreamChunk>;
+        const rid = typeof raw.runId === 'string' ? raw.runId.trim() : '';
+        const chunkText = typeof raw.chunk === 'string' ? raw.chunk : '';
+        if (!rid || !chunkText) return;
+        const entry: StepLogStreamChunk = {
+          runId: rid,
+          nodeId: typeof raw.nodeId === 'string' ? raw.nodeId : 'step',
+          stepId: typeof raw.stepId === 'string' ? raw.stepId : undefined,
+          stream:
+            raw.stream === 'stderr' || raw.stream === 'system' ? raw.stream : 'stdout',
+          chunk: chunkText,
+          ts: typeof raw.ts === 'string' && raw.ts ? raw.ts : new Date().toISOString(),
+        };
+        setLiveStepLogs((prev) => {
+          const existing = prev[rid] ?? [];
+          const nextList = [...existing, entry].slice(-400);
+          return { ...prev, [rid]: nextList };
+        });
+      } else if (ev === 'workflow:custom_node') {
+        void WorkflowApi.listCustomNodes()
+          .then((list) => setCustomNodes(list))
+          .catch(() => {});
       } else if (ev === 'workflow:artifact' && data && typeof data === 'object') {
         const art = data as WorkflowArtifact;
         if (art.runId) {
@@ -962,6 +997,179 @@ export function WorkflowWorkspace({
     }
   };
 
+  const handleAddCustomNodeToCanvas = (def: CustomNodeDef) => {
+    if (!currentWorkflow) return;
+    const base = materializeLatestWorkflow(currentWorkflow) ?? currentWorkflow;
+    const slug = def.id.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '') || 'custom';
+    let idx = base.nodes.length + 1;
+    let nodeId = `${slug}_${idx}`;
+    const existingIds = new Set(base.nodes.map((n) => n.id));
+    while (existingIds.has(nodeId)) {
+      idx++;
+      nodeId = `${slug}_${idx}`;
+    }
+    const lastNode = base.nodes[base.nodes.length - 1];
+    const targetPos = lastNode
+      ? {
+          x: Math.round((lastNode.position?.x ?? 40) + 340),
+          y: Math.round(lastNode.position?.y ?? 120),
+        }
+      : { x: 80, y: 120 };
+
+    const defaultInputValues: Record<string, unknown> = {};
+    for (const inp of def.inputs ?? []) {
+      if (inp.defaultValue !== undefined) {
+        defaultInputValues[inp.key] = inp.defaultValue;
+      }
+    }
+
+    const newNode: WorkflowNode = {
+      id: nodeId,
+      type: CUSTOM_NODE_TYPE,
+      customNodeId: def.id,
+      label: sanitizeInternalIdentifiers(isZh ? def.name : def.nameEn || def.name, locale),
+      target: def.defaultTarget || 'host',
+      position: targetPos,
+      ...(def.defaultConcurrencyKey
+        ? {
+            concurrencyKey: def.defaultConcurrencyKey,
+            concurrencyLimit: def.defaultConcurrencyLimit ?? 1,
+          }
+        : {}),
+      ruleSummary: sanitizeInternalIdentifiers(
+        isZh ? def.description : def.descriptionEn || def.description,
+        locale,
+      ),
+      config: {
+        customNodeId: def.id,
+        ...(def.defaultTarget === 'host' ? { hostRef: '{{inputs.targetHostId}}' } : {}),
+        inputValues: defaultInputValues,
+      },
+    };
+
+    const nextEdges = [...base.edges];
+    if (lastNode && lastNode.type !== 'output.artifact') {
+      const srcPort = lastNode.type === 'logic.branch' ? 'pass' : 'out';
+      const alreadyWired = nextEdges.some(
+        (e) =>
+          e.source === lastNode.id && (e.sourceHandle ?? 'out') === srcPort && e.target === nodeId,
+      );
+      if (!alreadyWired) {
+        nextEdges.push({
+          id: makeEdgeId(),
+          source: lastNode.id,
+          sourceHandle: srcPort,
+          target: nodeId,
+        });
+      }
+    }
+
+    const nextWf = normalizeWorkflowDefinition({
+      ...base,
+      nodes: [...base.nodes, newNode],
+      edges: nextEdges,
+    });
+    updateActiveDraft(nextWf);
+    setSelectedNodeId(nodeId);
+    setValidationIssues(validateWorkflowClient(nextWf).issues ?? []);
+    if (subView === 'hub') setSubView('canvas');
+  };
+
+  const handleOpenNewCustomNode = () => {
+    setEditingCustomNode(null);
+    setCustomNodeModalOpen(true);
+  };
+
+  const handleEditCustomNode = (def: CustomNodeDef) => {
+    setEditingCustomNode(def);
+    setCustomNodeModalOpen(true);
+  };
+
+  const handleSaveCustomNode = async (def: CustomNodeDef) => {
+    setSavingCustomNode(true);
+    setErrorMsg('');
+    try {
+      const saved = await WorkflowApi.saveCustomNode(def);
+      setCustomNodes((prev) => {
+        const exists = prev.some((c) => c.id === saved.id);
+        return exists ? prev.map((c) => (c.id === saved.id ? saved : c)) : [saved, ...prev];
+      });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setErrorMsg(msg);
+      throw e;
+    } finally {
+      setSavingCustomNode(false);
+    }
+  };
+
+  const handleDuplicateCustomNode = async (def: CustomNodeDef) => {
+    setErrorMsg('');
+    try {
+      const dup = await WorkflowApi.duplicateCustomNode(def.id);
+      setCustomNodes((prev) => [dup, ...prev.filter((c) => c.id !== dup.id)]);
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleExportCustomNode = async (def: CustomNodeDef) => {
+    setErrorMsg('');
+    try {
+      const rawJson = await WorkflowApi.exportCustomNodeJSON(def.id);
+      if (typeof document !== 'undefined' && typeof URL !== 'undefined' && URL.createObjectURL) {
+        const blob = new Blob([rawJson], { type: 'application/json;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${def.id}.json`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleDeleteCustomNode = async (def: CustomNodeDef) => {
+    setErrorMsg('');
+    try {
+      await WorkflowApi.deleteCustomNode(def.id);
+      setCustomNodes((prev) => prev.filter((c) => c.id !== def.id));
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleResetOfficialCustomNode = async (def: CustomNodeDef) => {
+    setErrorMsg('');
+    try {
+      const restored = await WorkflowApi.resetOfficialCustomNode(def.id);
+      setCustomNodes((prev) => prev.map((c) => (c.id === restored.id ? restored : c)));
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleImportCustomNodeJson = async (rawJson: string) => {
+    setErrorMsg('');
+    try {
+      const imported = await WorkflowApi.importCustomNodeJSON(rawJson);
+      setCustomNodes((prev) => {
+        const exists = prev.some((c) => c.id === imported.id);
+        return exists
+          ? prev.map((c) => (c.id === imported.id ? imported : c))
+          : [imported, ...prev];
+      });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setErrorMsg(msg);
+      throw e;
+    }
+  };
+
   const handleAddBlockToCanvas = (block: BlockMeta) => {
     if (!currentWorkflow) return;
     const base = materializeLatestWorkflow(currentWorkflow) ?? currentWorkflow;
@@ -1332,7 +1540,16 @@ export function WorkflowWorkspace({
               <BlockPaletteDrawer
                 locale={locale}
                 blocks={blocks}
+                customNodes={customNodes}
                 onAddBlock={handleAddBlockToCanvas}
+                onAddCustomNode={handleAddCustomNodeToCanvas}
+                onCreateCustomNode={handleOpenNewCustomNode}
+                onEditCustomNode={handleEditCustomNode}
+                onDuplicateCustomNode={(def) => void handleDuplicateCustomNode(def)}
+                onExportCustomNode={(def) => void handleExportCustomNode(def)}
+                onDeleteCustomNode={(def) => void handleDeleteCustomNode(def)}
+                onResetOfficialCustomNode={(def) => void handleResetOfficialCustomNode(def)}
+                onImportCustomNodeJson={handleImportCustomNodeJson}
               />
             )}
 
@@ -1346,6 +1563,7 @@ export function WorkflowWorkspace({
                     : currentWorkflow
                 }
                 blocks={blocks}
+                customNodes={customNodes}
                 hosts={hosts}
                 selectedNodeId={selectedNode?.id ?? ''}
                 selectedRun={selectedRun}
@@ -1358,6 +1576,7 @@ export function WorkflowWorkspace({
                 onDeleteNode={handleDeleteNode}
                 onRerunFromNode={(run, nodeId) => void handleRerunFromNode(run, nodeId)}
                 onOpenAgentRescue={handleOpenAgentRescue}
+                onEditCustomNode={handleEditCustomNode}
                 onTogglePalette={() => setPaletteOpen((v) => !v)}
               />
             )}
@@ -1388,6 +1607,7 @@ export function WorkflowWorkspace({
                   <WorkflowArtifactsPanel
                     locale={locale}
                     run={selectedRun}
+                    liveLogChunks={selectedRun ? (liveStepLogs[selectedRun.id] ?? []) : []}
                     batchRuns={batchRuns}
                     hosts={hosts}
                     resolvingApproval={resolvingApproval}
@@ -1405,6 +1625,7 @@ export function WorkflowWorkspace({
                       mode="replay"
                       workflow={currentWorkflow}
                       blocks={blocks}
+                      customNodes={customNodes}
                       hosts={hosts}
                       connectors={connectors}
                       providers={providers}
@@ -1414,6 +1635,7 @@ export function WorkflowWorkspace({
                       validationIssues={validationIssues}
                       onSelectNode={(nid) => setSelectedNodeId(nid)}
                       onUpdateNode={() => {}}
+                      onEditCustomNode={handleEditCustomNode}
                       onAddEdge={handleAddEdge}
                       onRemoveEdge={handleRemoveEdge}
                       onDeleteNode={handleDeleteNode}
@@ -1430,6 +1652,7 @@ export function WorkflowWorkspace({
                   mode="authoring"
                   workflow={currentWorkflow}
                   blocks={blocks}
+                  customNodes={customNodes}
                   hosts={hosts}
                   connectors={connectors}
                   providers={providers}
@@ -1454,6 +1677,7 @@ export function WorkflowWorkspace({
                     useWorkflowStore.getState().updateNode(nextNode.id, nextNode);
                     setValidationIssues(validateWorkflowClient(nextWf).issues ?? []);
                   }}
+                  onEditCustomNode={handleEditCustomNode}
                   onAddEdge={handleAddEdge}
                   onRemoveEdge={handleRemoveEdge}
                   onDeleteNode={handleDeleteNode}
@@ -1481,6 +1705,23 @@ export function WorkflowWorkspace({
         }}
         onLaunchSingle={handleLaunchSingle}
         onLaunchBatch={handleLaunchBatch}
+      />
+
+      <CustomNodeEditorModal
+        open={customNodeModalOpen}
+        locale={locale}
+        initialNode={editingCustomNode}
+        workflows={workflows}
+        saving={savingCustomNode}
+        onOpenChange={(nextOpen) => {
+          setCustomNodeModalOpen(nextOpen);
+          if (!nextOpen) {
+            setEditingCustomNode(null);
+          }
+        }}
+        onSave={handleSaveCustomNode}
+        onInspectLocalPath={(path, isDir) => WorkflowApi.inspectLocalScriptMeta(path, isDir)}
+        onPickLocalPath={(mode) => WorkflowApi.pickLocalScriptPath(mode)}
       />
     </div>
   );

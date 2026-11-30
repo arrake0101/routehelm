@@ -7,15 +7,18 @@ import (
 )
 
 var (
-	ErrDAGCycle          = errors.New("workflow DAG contains a cycle")
-	ErrDAGInvalid        = errors.New("workflow DAG validation failed")
-	ErrOfficialImmutable = errors.New("official workflow templates are immutable")
-	ErrWorkflowNotFound  = errors.New("workflow not found")
-	ErrMissingHost       = errors.New("target host does not exist")
-	ErrInvalidCron       = errors.New("invalid cron expression")
-	ErrExpressionInvalid = errors.New("invalid template expression")
-	ErrApprovalNotFound  = errors.New("workflow approval not found or already resolved")
-	ErrCheckpointMissing = errors.New("workflow checkpoint not found")
+	ErrDAGCycle           = errors.New("workflow DAG contains a cycle")
+	ErrDAGInvalid         = errors.New("workflow DAG validation failed")
+	ErrOfficialImmutable  = errors.New("official workflow templates are immutable")
+	ErrWorkflowNotFound   = errors.New("workflow not found")
+	ErrMissingHost        = errors.New("target host does not exist")
+	ErrInvalidCron        = errors.New("invalid cron expression")
+	ErrExpressionInvalid  = errors.New("invalid template expression")
+	ErrApprovalNotFound   = errors.New("workflow approval not found or already resolved")
+	ErrCheckpointMissing  = errors.New("workflow checkpoint not found")
+	ErrCustomNodeNotFound = errors.New("custom node not found")
+	ErrCustomNodeInvalid  = errors.New("custom node validation failed")
+	ErrSubflowCycle       = errors.New("subflow recursion or max depth exceeded")
 )
 
 type Point2D struct {
@@ -71,20 +74,25 @@ type WorkflowArtifact struct {
 }
 
 type WorkflowApprovalRequest struct {
-	ApprovalID    string               `json:"approvalId"`
-	InterruptID   string               `json:"interruptId,omitempty"`
-	RunID         string               `json:"runId"`
-	WorkflowID    string               `json:"workflowId"`
-	NodeID        string               `json:"nodeId"`
-	NodeLabel     string               `json:"nodeLabel,omitempty"`
-	Kind          string               `json:"kind"` // "hitl.approve" | "logic.batch" | "local.exec" | "ssh.exec" | "sftp.render"
-	Summary       string               `json:"summary"`
-	Command       string               `json:"command,omitempty"`
-	CanaryResult  map[string]any       `json:"canaryResult,omitempty"`
-	TweakFields   []WorkflowInputField `json:"tweakFields,omitempty"`
-	CurrentValues map[string]any       `json:"currentValues,omitempty"`
-	Status        string               `json:"status"` // "pending" | "approved" | "rejected" | "cancelled"
-	CreatedAt     string               `json:"createdAt,omitempty"`
+	ApprovalID       string               `json:"approvalId"`
+	InterruptID      string               `json:"interruptId,omitempty"`
+	RunID            string               `json:"runId"`
+	WorkflowID       string               `json:"workflowId"`
+	NodeID           string               `json:"nodeId"`
+	NodeLabel        string               `json:"nodeLabel,omitempty"`
+	Kind             string               `json:"kind"` // "hitl.approve" | "logic.batch" | "local.exec" | "ssh.exec" | "sftp.render" | "custom.node"
+	Summary          string               `json:"summary"`
+	Command          string               `json:"command,omitempty"`
+	ScriptPath       string               `json:"scriptPath,omitempty"`
+	ScriptSHA256     string               `json:"scriptSha256,omitempty"`
+	Interpreter      string               `json:"interpreter,omitempty"`
+	ScriptSourceKind string               `json:"scriptSourceKind,omitempty"`
+	EnvKeys          []string             `json:"envKeys,omitempty"`
+	CanaryResult     map[string]any       `json:"canaryResult,omitempty"`
+	TweakFields      []WorkflowInputField `json:"tweakFields,omitempty"`
+	CurrentValues    map[string]any       `json:"currentValues,omitempty"`
+	Status           string               `json:"status"` // "pending" | "approved" | "rejected" | "cancelled"
+	CreatedAt        string               `json:"createdAt,omitempty"`
 }
 
 type ExecPolicy struct {
@@ -99,6 +107,7 @@ type ExecPolicy struct {
 type Node struct {
 	ID               string         `json:"id"`
 	Type             string         `json:"type"`
+	CustomNodeID     string         `json:"customNodeId,omitempty"`
 	Label            string         `json:"label"`
 	Target           string         `json:"target"` // "connector" | "host" | "local" | "ai" | "memory"
 	ParentID         string         `json:"parentId,omitempty"`
@@ -292,12 +301,12 @@ type RunDetail struct {
 	FinishedAt         string                   `json:"finishedAt"`
 }
 
-// DefaultTargetForNodeType returns the Wave 16 execution target for a node type.
+// DefaultTargetForNodeType returns the Wave 16/19 execution target for a node type.
 func DefaultTargetForNodeType(tp string) string {
 	switch strings.TrimSpace(tp) {
 	case "connector.http":
 		return "connector"
-	case "ssh.exec", "sftp.render":
+	case "ssh.exec", "sftp.render", CustomNodeType:
 		return "host"
 	case "local.exec":
 		return "local"
@@ -373,6 +382,16 @@ func NormalizeNode(n Node) Node {
 	}
 	n.Params = nil
 
+	n.CustomNodeID = strings.TrimSpace(n.CustomNodeID)
+	if n.CustomNodeID == "" {
+		if cid, ok := n.Config["customNodeId"].(string); ok && strings.TrimSpace(cid) != "" {
+			n.CustomNodeID = strings.TrimSpace(cid)
+		}
+	}
+	if n.CustomNodeID != "" && (tp == "" || tp == CustomNodeType) {
+		n.Type = CustomNodeType
+		tp = CustomNodeType
+	}
 	if strings.TrimSpace(n.Target) == "" {
 		n.Target = DefaultTargetForNodeType(tp)
 	}

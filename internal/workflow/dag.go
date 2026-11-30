@@ -9,6 +9,10 @@ import (
 )
 
 func ValidateDAG(rawDef Definition, reg *blocks.Registry) ValidationReport {
+	return ValidateDAGWithCustomNodes(rawDef, reg, nil)
+}
+
+func ValidateDAGWithCustomNodes(rawDef Definition, reg *blocks.Registry, customReg *CustomNodeRegistry) ValidationReport {
 	def := NormalizeDefinition(rawDef)
 	var issues []ValidationIssue
 
@@ -42,6 +46,38 @@ func ValidateDAG(rawDef Definition, reg *blocks.Registry) ValidationReport {
 			continue
 		}
 		nodeMap[id] = n
+
+		if n.Type == CustomNodeType {
+			cid := strings.TrimSpace(n.CustomNodeID)
+			if cid == "" {
+				if rawCID, ok := n.Config["customNodeId"].(string); ok {
+					cid = strings.TrimSpace(rawCID)
+				}
+			}
+			if cid == "" {
+				issues = append(issues, ValidationIssue{
+					NodeID:  id,
+					Code:    "INVALID_BLOCK_PARAMS",
+					Message: "custom.node requires customNodeId",
+				})
+			} else if customReg != nil {
+				cdef, cerr := customReg.Get(cid)
+				if cerr != nil {
+					issues = append(issues, ValidationIssue{
+						NodeID:  id,
+						Code:    "UNKNOWN_CUSTOM_NODE",
+						Message: fmt.Sprintf("custom node %q not found", cid),
+					})
+				} else if cdef.Category == "trigger" {
+					triggers = append(triggers, id)
+				}
+			}
+			metaMap[id] = blocks.BlockMeta{
+				Type:  CustomNodeType,
+				Ports: []string{"out", "error"},
+			}
+			continue
+		}
 
 		if reg != nil {
 			ex, ok := reg.Get(n.Type)

@@ -1,12 +1,15 @@
 package sshserver
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -15,9 +18,120 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 )
 
+var (
+	reTarExtract = regexp.MustCompile(`tar -xzf '([^']+)' -C '([^']+)'`)
+	reEnvSource  = regexp.MustCompile(`\. '([^']+\.env)'`)
+	reSingleQuot = regexp.MustCompile(`'([^']+)'`)
+)
+
 func (s *Server) handleExec(rt *profileRuntime, cmd string, ch gossh.Channel, cancelCh <-chan struct{}) uint32 {
 	trimmed := strings.TrimSpace(cmd)
 	low := strings.ToLower(trimmed)
+
+	// 0a. Wave 19 multi-chunk live streaming proof command
+	if strings.Contains(trimmed, "RH_STREAM_TEST") {
+		rt.recordAudit("exec:stream_test", trimmed, false)
+		_, _ = io.WriteString(ch, "stream-chunk-1-before-exit\n")
+		select {
+		case <-time.After(150 * time.Millisecond):
+		case <-cancelCh:
+			return 137
+		}
+		_, _ = io.WriteString(ch, "stream-chunk-2-secret=sk-test-secret-TOKEN12345\n")
+		_, _ = io.WriteString(ch.Stderr(), "stream-stderr-line-3\n")
+		return 0
+	}
+
+	// 0b. Wave 19 real SFTP bundle extraction + remote execution simulation
+	if m := reTarExtract.FindStringSubmatch(trimmed); len(m) == 3 {
+		rt.recordAudit("exec:bundle", trimmed, true)
+		tarRemote := m[1]
+		dirRemote := m[2]
+		tarDisk, _, err1 := resolveJailedPath(rt.fsRoot, tarRemote)
+		dirDisk, _, err2 := resolveJailedPath(rt.fsRoot, dirRemote)
+		if err1 != nil || err2 != nil {
+			_, _ = io.WriteString(ch.Stderr(), "invalid bundle path\n")
+			return 1
+		}
+		if err := extractTarGzJailed(tarDisk, dirDisk); err != nil {
+			_, _ = fmt.Fprintf(ch.Stderr(), "tar extract failed: %v\n", err)
+			return 1
+		}
+		_ = os.Remove(tarDisk)
+
+		envMap := map[string]string{}
+		if em := reEnvSource.FindStringSubmatch(trimmed); len(em) == 2 {
+			if envDisk, _, eerr := resolveJailedPath(rt.fsRoot, em[1]); eerr == nil {
+				if rawEnv, rerr := os.ReadFile(envDisk); rerr == nil {
+					for _, line := range strings.Split(string(rawEnv), "\n") {
+						line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "export "))
+						if eq := strings.IndexByte(line, '='); eq > 0 {
+							k := line[:eq]
+							v := strings.Trim(line[eq+1:], "'")
+							envMap[k] = v
+						}
+					}
+				}
+				_ = os.Remove(envDisk)
+			}
+		}
+
+		// Verify extracted files exist and emit live streaming progress + write generated/client.json for file_read proof
+		var extractedFiles []string
+		var sawLF bool
+		_ = filepath.WalkDir(dirDisk, func(p string, d os.DirEntry, werr error) error {
+			if werr != nil || d.IsDir() {
+				return nil
+			}
+			rel, _ := filepath.Rel(dirDisk, p)
+			extractedFiles = append(extractedFiles, filepath.ToSlash(rel))
+			if strings.HasSuffix(rel, ".sh") {
+				if b, rerr := os.ReadFile(p); rerr == nil && !strings.Contains(string(b), "\r\n") {
+					sawLF = true
+				}
+			}
+			return nil
+		})
+		_, _ = fmt.Fprintf(ch, "bundle-step-1 extracted=%d lf=%v\n", len(extractedFiles), sawLF)
+
+		genDir := filepath.Join(dirDisk, "generated")
+		_ = os.MkdirAll(genDir, 0o755)
+		clientObj := map[string]any{
+			"version":            "1.14.3",
+			"recommendedPrimary": "vless",
+			"vlessPort":          envMap["VLESS_PORT"],
+			"anytlsPort":         envMap["ANYTLS_PORT"],
+			"realityServer":      envMap["REALITY_SERVER"],
+			"private_key":        "SUPER_SECRET_REALITY_PRIVKEY_999",
+			"pem":                "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ==\n-----END PRIVATE KEY-----",
+			"secretEcho":         envMap["API_SECRET"],
+			"files":              extractedFiles,
+		}
+		clientBytes, _ := json.MarshalIndent(clientObj, "", "  ")
+		_ = os.WriteFile(filepath.Join(genDir, "client.json"), clientBytes, 0o600)
+
+		outJSON, _ := json.Marshal(map[string]any{
+			"ok":         true,
+			"files":      extractedFiles,
+			"lfVerified": sawLF,
+			"vlessPort":  envMap["VLESS_PORT"],
+		})
+		_, _ = fmt.Fprintf(ch, "%s\n", string(outJSON))
+		return 0
+	}
+
+	// 0c. Wave 19 remote cleanup `rm -rf '/tmp/rh-...'`
+	if strings.HasPrefix(trimmed, "rm -rf ") && strings.Contains(trimmed, "/tmp/rh-") {
+		rt.recordAudit("exec:cleanup", trimmed, false)
+		for _, sub := range reSingleQuot.FindAllStringSubmatch(trimmed, -1) {
+			if len(sub) == 2 && strings.HasPrefix(sub[1], "/tmp/rh-") {
+				if disk, _, err := resolveJailedPath(rt.fsRoot, sub[1]); err == nil {
+					_ = os.RemoveAll(disk)
+				}
+			}
+		}
+		return 0
+	}
 
 	// 1. HostFacts read-only probe script
 	if strings.Contains(trimmed, "uname -srm") && strings.Contains(trimmed, "tcp_congestion_control") {
@@ -486,4 +600,51 @@ func mapOSErr(err error) error {
 		return sftp.ErrSSHFxNoSuchFile
 	}
 	return sftp.ErrSSHFxFailure
+}
+
+func extractTarGzJailed(tarPath, destDir string) error {
+	f, err := os.Open(tarPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gzr, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer gzr.Close()
+	tr := tar.NewReader(gzr)
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return err
+	}
+	absDest, _ := filepath.Abs(destDir)
+	for {
+		hdr, herr := tr.Next()
+		if herr == io.EOF {
+			break
+		}
+		if herr != nil {
+			return herr
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		cleanRel := filepath.FromSlash(path.Clean("/" + hdr.Name))
+		outPath := filepath.Join(absDest, strings.TrimPrefix(cleanRel, string(filepath.Separator)))
+		absOut, _ := filepath.Abs(outPath)
+		if !strings.HasPrefix(absOut, absDest+string(filepath.Separator)) {
+			return fmt.Errorf("tar entry escapes dest: %s", hdr.Name)
+		}
+		if err := os.MkdirAll(filepath.Dir(absOut), 0o755); err != nil {
+			return err
+		}
+		data, rerr := io.ReadAll(io.LimitReader(tr, 8<<20))
+		if rerr != nil {
+			return rerr
+		}
+		if err := os.WriteFile(absOut, data, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
 }

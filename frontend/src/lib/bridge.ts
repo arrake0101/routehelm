@@ -44,14 +44,27 @@ import {
   STANDALONE_TEMPLATES_3,
   createStandaloneInitialWorkflows,
   createStandaloneSampleRun,
+  standaloneDeleteCustomNode,
+  standaloneDuplicateCustomNode,
+  standaloneExportCustomNodeJSON,
+  standaloneGetCustomNode,
+  standaloneImportCustomNodeJSON,
+  standaloneInspectLocalScriptMeta,
+  standaloneListCustomNodes,
+  standaloneResetOfficialCustomNode,
+  standaloneSaveCustomNode,
   validateWorkflowClient,
 } from './workflow-standalone';
 import {
+  normalizeCustomNodeDef,
+  normalizeLocalScriptMeta,
   normalizeWorkflowDefinition,
   type ArtifactSpec,
   type BatchRunRequest,
   type BatchRunResult,
   type BlockMeta,
+  type CustomNodeDef,
+  type LocalScriptMeta,
   type NodeRunState,
   type OfficialTemplateMeta,
   type RerunFromNodeRequest,
@@ -2179,11 +2192,13 @@ export const LogsApi = {
       'workflow:event',
       'workflow:run',
       'workflow:step',
+      'workflow:step_log',
       'workflow:approval',
       'workflow:artifact',
       'workflow:run_updated',
       'workflow:draft_preview',
       'workflow:notification',
+      'workflow:custom_node',
       'updater:event',
       'shell:quit_blocked',
     ];
@@ -4321,6 +4336,117 @@ export const WorkflowApi = {
         cronExpr: w.cronExpr || '0 * * * *',
         kind: 'CRON',
       }));
+  },
+
+  async listCustomNodes(): Promise<CustomNodeDef[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const list =
+        (await callBackend<CustomNodeDef[] | null>('WorkflowService.ListCustomNodes', {}, [])) ?? [];
+      return list.map(normalizeCustomNodeDef);
+    }
+    return standaloneListCustomNodes().map(normalizeCustomNodeDef);
+  },
+
+  async getCustomNode(id: string): Promise<CustomNodeDef> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeCustomNodeDef(
+        await callBackend<CustomNodeDef>('WorkflowService.GetCustomNode', { id }, [id]),
+      );
+    }
+    const found = standaloneGetCustomNode(id);
+    if (!found) throw new Error(`Custom node not found: ${id}`);
+    return normalizeCustomNodeDef(found);
+  },
+
+  async saveCustomNode(def: CustomNodeDef): Promise<CustomNodeDef> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeCustomNodeDef(
+        await callBackend<CustomNodeDef>('WorkflowService.SaveCustomNode', def, [def]),
+      );
+    }
+    const saved = normalizeCustomNodeDef(standaloneSaveCustomNode(def));
+    emitStandalone('workflow:custom_node', { action: 'saved', node: saved });
+    return saved;
+  },
+
+  async deleteCustomNode(id: string): Promise<void> {
+    if (detectRuntimeMode() !== 'standalone') {
+      await callBackend<void>('WorkflowService.DeleteCustomNode', { id }, [id]);
+      return;
+    }
+    standaloneDeleteCustomNode(id);
+    emitStandalone('workflow:custom_node', { action: 'deleted', id });
+  },
+
+  async duplicateCustomNode(id: string, newName = ''): Promise<CustomNodeDef> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeCustomNodeDef(
+        await callBackend<CustomNodeDef>(
+          'WorkflowService.DuplicateCustomNode',
+          { id, newName },
+          [id, newName],
+        ),
+      );
+    }
+    const dup = normalizeCustomNodeDef(standaloneDuplicateCustomNode(id, newName || undefined));
+    emitStandalone('workflow:custom_node', { action: 'saved', node: dup });
+    return dup;
+  },
+
+  async resetOfficialCustomNode(id: string): Promise<CustomNodeDef> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeCustomNodeDef(
+        await callBackend<CustomNodeDef>('WorkflowService.ResetOfficialCustomNode', { id }, [id]),
+      );
+    }
+    const restored = normalizeCustomNodeDef(standaloneResetOfficialCustomNode(id));
+    emitStandalone('workflow:custom_node', { action: 'saved', node: restored });
+    return restored;
+  },
+
+  async importCustomNodeJSON(rawJson: string): Promise<CustomNodeDef> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeCustomNodeDef(
+        await callBackend<CustomNodeDef>(
+          'WorkflowService.ImportCustomNodeJSON',
+          { rawJson },
+          [rawJson],
+        ),
+      );
+    }
+    const imported = normalizeCustomNodeDef(standaloneImportCustomNodeJSON(rawJson));
+    emitStandalone('workflow:custom_node', { action: 'saved', node: imported });
+    return imported;
+  },
+
+  async exportCustomNodeJSON(id: string): Promise<string> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<string>('WorkflowService.ExportCustomNodeJSON', { id }, [id]);
+    }
+    return standaloneExportCustomNodeJSON(id);
+  },
+
+  async inspectLocalScriptMeta(path: string, isDir = false): Promise<LocalScriptMeta> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeLocalScriptMeta(
+        await callBackend<LocalScriptMeta>(
+          'WorkflowService.InspectLocalScriptMeta',
+          { path, isDir },
+          [path, isDir],
+        ),
+      );
+    }
+    return normalizeLocalScriptMeta(standaloneInspectLocalScriptMeta(path, isDir));
+  },
+
+  async pickLocalScriptPath(mode: 'file' | 'dir' = 'file'): Promise<string> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return (
+        (await callBackend<string | null>('WorkflowService.PickLocalScriptPath', { mode }, [mode])) ??
+        ''
+      );
+    }
+    return '';
   },
 };
 

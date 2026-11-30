@@ -6,6 +6,7 @@ import {
   CheckIcon,
   CopyIcon,
   DownloadIcon,
+  FileCode2Icon,
   FileTextIcon,
   Link2Icon,
   Loader2,
@@ -13,11 +14,12 @@ import {
   RotateCcwIcon,
   ShieldCheckIcon,
   TableIcon,
+  TerminalIcon,
   XCircleIcon,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import type * as React from 'react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Badge,
@@ -42,12 +44,14 @@ import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
 import type {
   ResolveApprovalRequest,
   RunDetail,
+  StepLogStreamChunk,
   WorkflowAgentHandoffPayload,
   WorkflowApprovalRequest,
   WorkflowArtifact,
   WorkflowInputField,
 } from '@/lib/workflow-types';
 import {
+  isZhLocale,
   localizeRunStatus,
   localizeWorkflowText,
   runStatusBadgeVariant,
@@ -487,13 +491,79 @@ function ResumableApprovalCard({
         {localizeWorkflowText(approval.summary, locale)}
       </p>
 
-      {approval.command && (
-        <CodeBlock
-          code={stripCjkInMono(approval.command)}
-          className="mb-2 max-h-[120px]"
-          data-testid="workflow-approval-command"
-        />
+      {(approval.scriptPath || approval.scriptSha256 || approval.interpreter) && (
+        <div
+          className="mb-2 flex flex-col gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] p-2 text-[11px]"
+          data-testid="workflow-approval-script-meta"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <span className="flex items-center gap-1 font-semibold text-[var(--rh-text-primary)]">
+              <FileCode2Icon className="h-3.5 w-3.5 text-[var(--rh-primary)]" />
+              <span>
+                {isZhLocale(locale) ? '脚本来源与完整性校验' : 'Script Source & Integrity'}
+              </span>
+            </span>
+            {approval.interpreter && (
+              <Badge variant="neutral" className="mono px-1.5 py-0 text-[10px]">
+                {stripCjkInMono(approval.interpreter)}
+              </Badge>
+            )}
+          </div>
+          {approval.scriptPath && (
+            <div className="flex items-start gap-1.5 text-[var(--rh-text-secondary)]">
+              <span className="shrink-0 text-[var(--rh-text-muted)]">
+                {isZhLocale(locale) ? '路径:' : 'Path:'}
+              </span>
+              <span
+                className={`${hasCjk(approval.scriptPath) ? '' : 'mono '}break-all text-[var(--rh-text-primary)]`}
+                data-testid="workflow-approval-script-path"
+              >
+                {hasCjk(approval.scriptPath)
+                  ? approval.scriptPath
+                  : stripCjkInMono(approval.scriptPath)}
+              </span>
+            </div>
+          )}
+          {approval.scriptSha256 && (
+            <div className="flex items-start gap-1.5 text-[var(--rh-text-secondary)]">
+              <span className="shrink-0 text-[var(--rh-text-muted)]">SHA-256:</span>
+              <span
+                className="mono break-all text-[10.5px] text-[var(--rh-brand-text)]"
+                data-testid="workflow-approval-sha256"
+              >
+                {stripCjkInMono(approval.scriptSha256)}
+              </span>
+            </div>
+          )}
+          {Array.isArray(approval.envKeys) && approval.envKeys.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+              <span className="text-[10.5px] text-[var(--rh-text-muted)]">ENV:</span>
+              {approval.envKeys.map((ek) => (
+                <Badge key={ek} variant="neutral" className="mono px-1 py-0 text-[9.5px]">
+                  {stripCjkInMono(ek)}
+                </Badge>
+              ))}
+            </div>
+          )}
+        </div>
       )}
+
+      {approval.command &&
+        (hasCjk(approval.command) ? (
+          <div
+            className="mb-2 max-h-[120px] overflow-auto rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] p-2 text-[11px] whitespace-pre-wrap break-all text-[var(--rh-text-primary)]"
+            style={{ fontFamily: 'var(--rh-font-sans)' }}
+            data-testid="workflow-approval-command"
+          >
+            {approval.command}
+          </div>
+        ) : (
+          <CodeBlock
+            code={stripCjkInMono(approval.command)}
+            className="mb-2 max-h-[120px]"
+            data-testid="workflow-approval-command"
+          />
+        ))}
 
       {approval.canaryResult && (
         <div className="mb-2">
@@ -637,9 +707,127 @@ function ResumableApprovalCard({
   );
 }
 
+function LiveStepLogCard({
+  chunks,
+  isRunning,
+  locale,
+}: {
+  chunks: StepLogStreamChunk[];
+  isRunning: boolean;
+  locale: string;
+}): React.ReactElement {
+  const isZh = isZhLocale(locale);
+  const t = (k: string) => translate(locale, k);
+  const [copied, setCopied] = useState(false);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [chunks.length]);
+
+  const fullText = useMemo(
+    () => chunks.map((c) => `[${c.nodeId}] ${c.chunk}`).join('\n'),
+    [chunks],
+  );
+
+  const handleCopy = () => {
+    void copyTextSafe(fullText);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
+  };
+
+  const titleText = (() => {
+    const k = 'workflow.liveLog.title';
+    const val = t(k);
+    return val !== k ? val : isZh ? '实时步骤输出流' : 'Live Step Output';
+  })();
+
+  const waitingText = (() => {
+    const k = 'workflow.liveLog.waiting';
+    const val = t(k);
+    return val !== k ? val : isZh ? '等待步骤实时输出...' : 'Waiting for live step output...';
+  })();
+
+  return (
+    <Card className="overflow-hidden p-0" data-testid="workflow-live-step-log">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-3 py-2">
+        <div className="flex min-w-0 items-center gap-1.5 text-[12px] font-semibold text-[var(--rh-text-primary)]">
+          <TerminalIcon className="h-3.5 w-3.5 text-[var(--rh-primary)]" />
+          <span className="truncate">{titleText}</span>
+          {isRunning && (
+            <span
+              className="inline-flex h-2 w-2 animate-pulse rounded-full bg-[var(--rh-success)]"
+              aria-hidden="true"
+            />
+          )}
+          <Badge variant="neutral" className="mono px-1.5 py-0 text-[10px]">
+            {chunks.length}
+          </Badge>
+        </div>
+        {chunks.length > 0 && (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            data-testid="workflow-live-log-copy-btn"
+            onClick={handleCopy}
+          >
+            {copied ? (
+              <CheckIcon className="h-3 w-3 text-[var(--rh-success)]" />
+            ) : (
+              <CopyIcon className="h-3 w-3" />
+            )}
+            {copied ? t('core.agent.action.copied') : t('core.agent.action.copy')}
+          </Button>
+        )}
+      </div>
+      <div
+        ref={viewportRef}
+        className="max-h-[210px] overflow-y-auto bg-[var(--rh-bg-terminal)] px-3 py-2 text-[11px] leading-[1.45] text-[var(--rh-term-fg)]"
+      >
+        {chunks.length === 0 ? (
+          <div className="py-2 text-[var(--rh-term-muted)]">{waitingText}</div>
+        ) : (
+          <div className="flex flex-col gap-0.5">
+            {chunks.map((c, idx) => {
+              const streamColor =
+                c.stream === 'stderr'
+                  ? 'text-[var(--rh-term-red)]'
+                  : c.stream === 'system'
+                    ? 'text-[var(--rh-term-cyan)]'
+                    : 'text-[var(--rh-term-fg)]';
+              const chunkHasCjk = hasCjk(c.chunk);
+              return (
+                <div
+                  key={`${c.ts}-${idx}`}
+                  data-testid="workflow-live-log-line"
+                  className={`break-words whitespace-pre-wrap ${streamColor}`}
+                >
+                  <span className="mono mr-1.5 text-[10px] text-[var(--rh-term-muted)]">
+                    [{stripCjkInMono(c.nodeId || 'step')}]
+                  </span>
+                  <span
+                    className={chunkHasCjk ? '' : 'mono'}
+                    style={chunkHasCjk ? { fontFamily: 'var(--rh-font-sans)' } : undefined}
+                  >
+                    {chunkHasCjk ? c.chunk : stripCjkInMono(c.chunk)}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </Card>
+  );
+}
+
 export interface WorkflowArtifactsPanelProps {
   locale: string;
   run: RunDetail | null;
+  liveLogChunks?: StepLogStreamChunk[];
   batchRuns?: RunDetail[];
   hosts?: HostRecord[];
   resolvingApproval?: boolean;
@@ -654,6 +842,7 @@ export interface WorkflowArtifactsPanelProps {
 export function WorkflowArtifactsPanel({
   locale,
   run,
+  liveLogChunks = [],
   batchRuns = [],
   hosts = [],
   resolvingApproval = false,
@@ -803,6 +992,15 @@ export function WorkflowArtifactsPanel({
               hosts={hosts}
               busy={resolvingApproval}
               onResolve={onResolveApproval}
+            />
+          )}
+
+          {/* Real-Time Streaming Step Log Output */}
+          {(liveLogChunks.length > 0 || run.status === 'running') && (
+            <LiveStepLogCard
+              chunks={liveLogChunks}
+              isRunning={run.status === 'running'}
+              locale={locale}
             />
           )}
 

@@ -124,6 +124,11 @@ export const WorkflowApproval = "workflow:approval";
 export const WorkflowArtifact = "workflow:artifact";
 
 /**
+ * Name of the custom event "workflow:custom_node".
+ */
+export const WorkflowCustomNode = "workflow:custom_node";
+
+/**
  * Name of the custom event "workflow:draft_preview".
  */
 export const WorkflowDraftPreview = "workflow:draft_preview";
@@ -152,4 +157,9 @@ export const WorkflowRunUpdated = "workflow:run_updated";
  * Name of the custom event "workflow:step".
  */
 export const WorkflowStep = "workflow:step";
+
+/**
+ * Name of the custom event "workflow:step_log".
+ */
+export const WorkflowStepLog = "workflow:step_log";
 
