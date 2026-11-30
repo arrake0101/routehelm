@@ -146,6 +146,28 @@ export function getOrCreateEntry(hostId: string): HostTerminalEntry {
   return entry;
 }
 
+export function hasHostTerminalEntry(hostId: string): boolean {
+  return pool.has(hostId);
+}
+
+export function getHostTerminalSnapshot(hostId: string): {
+  state: PtyConnectionState;
+  error?: string;
+  hasActiveSession: boolean;
+} {
+  const entry = pool.get(hostId);
+  if (!entry) {
+    return { state: 'idle', error: undefined, hasActiveSession: false };
+  }
+  const hasActiveSession =
+    entry.state === 'connecting' || (entry.state === 'connected' && Boolean(entry.sessionId));
+  return {
+    state: entry.state,
+    error: entry.error,
+    hasActiveSession,
+  };
+}
+
 export async function attachHostTerminal(
   hostId: string,
   mountEl: HTMLElement,

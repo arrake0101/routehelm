@@ -1,17 +1,22 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PromptSuggestion, PromptSuggestionGroup } from '@/components/ui';
 import { AgentCapabilitiesModal } from '@/features/agent/AgentCapabilitiesModal';
 import { AgentComposer } from '@/features/agent/AgentComposer';
+import { AgentMessageList } from '@/features/agent/AgentMessageList';
 import { HitlApprovalCard } from '@/features/agent/HitlApprovalCard';
 import { InlineVaultInputCard } from '@/features/agent/InlineVaultInputCard';
 import { MarkdownMessage } from '@/features/agent/MarkdownMessage';
+import { MessageActionBar } from '@/features/agent/MessageActionBar';
 import { ToolTraceCollapsible } from '@/features/agent/ToolTraceCollapsible';
 import { EditHostModal } from '@/features/host/EditHostModal';
 import { HostFlowsLogsTab } from '@/features/host/HostFlowsLogsTab';
 import { HostOverviewTab } from '@/features/host/HostOverviewTab';
 import { HostWorkbench } from '@/features/host/HostWorkbench';
 import { SftpFilesTab } from '@/features/host/SftpFilesTab';
+import { SshTerminalTab } from '@/features/host/SshTerminalTab';
+import { handleSshChunk, resetHostTerminal } from '@/features/host/sshSessionPool';
 import { AgentSettingsTab } from '@/features/settings/AgentSettingsTab';
 import { GeneralI18nTab } from '@/features/settings/GeneralI18nTab';
 import { HitlDiffModal } from '@/features/settings/HitlDiffModal';
@@ -23,6 +28,7 @@ import {
   HostsApi,
   SftpApi,
   ShellApi,
+  SshApi,
   VaultApi,
   getHttpAuthHeaders,
   getHttpBridgeToken,
@@ -514,7 +520,9 @@ describe('P0/P1 UI Hardening Regressions', () => {
     expect(toggle.textContent).not.toContain('read-only checks');
     expect(toggle.textContent).toContain('1 read-only');
     expect(toggle.textContent).toContain('1 action');
-    // isOlderTurn=false starts expanded, so read_skill badge row is immediately visible
+    // Completed trace starts collapsed by default; expanding reveals read_skill badge row
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(toggle);
     expect(screen.getByTestId('agent-trace-skill-read-row')).toBeInTheDocument();
 
     // 2. AgentComposer preserves \n\n newlines when selecting @ mention
@@ -969,5 +977,491 @@ describe('P0/P1 UI Hardening Regressions', () => {
       />,
     );
     expect(screen.getByTestId('host-overview-tab').textContent).not.toMatch(/\bVPS\b/);
+  });
+
+  it('keeps Agent Reasoning collapsed by default during streaming and completion, and toggles cleanly on user click (#166)', () => {
+    const baseMsg = {
+      id: 'msg-reason-1',
+      sessionId: 'sess-reason-1',
+      seq: 1,
+      role: 'assistant' as const,
+      plainText: '检查完成。',
+      createdAt: '2026-11-30T10:00:00Z',
+      parts: [
+        { type: 'reasoning' as const, text: '先读取节点画像，再核验端口与服务状态。' },
+        { type: 'text' as const, text: '检查完成。' },
+      ],
+    };
+
+    const { rerender } = render(
+      <AgentMessageList
+        sessionId="sess-reason-1"
+        messages={[baseMsg]}
+        streaming={true}
+        locale="zh-CN"
+        onCopy={vi.fn()}
+        onRetry={vi.fn()}
+        onFork={vi.fn()}
+        onApproveHitl={vi.fn().mockResolvedValue(undefined)}
+        onRejectHitl={vi.fn().mockResolvedValue(undefined)}
+        onRetryHost={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    // Default collapsed while streaming
+    const toggle = screen.getByTestId('agent-reasoning-toggle-msg-reason-1');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('agent-reasoning-body-msg-reason-1')).not.toBeInTheDocument();
+
+    // Still collapsed once finished
+    rerender(
+      <AgentMessageList
+        sessionId="sess-reason-1"
+        messages={[baseMsg]}
+        streaming={false}
+        locale="zh-CN"
+        onCopy={vi.fn()}
+        onRetry={vi.fn()}
+        onFork={vi.fn()}
+        onApproveHitl={vi.fn().mockResolvedValue(undefined)}
+        onRejectHitl={vi.fn().mockResolvedValue(undefined)}
+        onRetryHost={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(screen.getByTestId('agent-reasoning-toggle-msg-reason-1')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('agent-reasoning-body-msg-reason-1')).not.toBeInTheDocument();
+
+    // Manual click expands & collapses cleanly
+    fireEvent.click(screen.getByTestId('agent-reasoning-toggle-msg-reason-1'));
+    expect(screen.getByTestId('agent-reasoning-toggle-msg-reason-1')).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('agent-reasoning-body-msg-reason-1').textContent).toContain('先读取节点画像');
+
+    fireEvent.click(screen.getByTestId('agent-reasoning-toggle-msg-reason-1'));
+    expect(screen.getByTestId('agent-reasoning-toggle-msg-reason-1')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('agent-reasoning-body-msg-reason-1')).not.toBeInTheDocument();
+  });
+
+  it('auto-expands ToolTraceCollapsible while running, auto-collapses when finished, and respects manual user overrides (#166)', () => {
+    const runningCall = {
+      type: 'tool-call' as const,
+      toolCallId: 'tc-run-1',
+      toolName: 'vps_facts_read',
+      status: 'running' as const,
+      readOnly: true,
+      args: { hostId: 'jp-01' },
+    };
+
+    // 1. Starts expanded when a tool is actively running
+    const { rerender, unmount } = render(
+      <ToolTraceCollapsible
+        locale="zh-CN"
+        isOlderTurn={false}
+        isStreaming={true}
+        toolCalls={[runningCall]}
+        toolResults={[]}
+      />,
+    );
+    const trigger = screen.getByTestId('agent-tool-trace-trigger');
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+
+    // 2. Manual collapse while still running is respected across further running tool updates
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    rerender(
+      <ToolTraceCollapsible
+        locale="zh-CN"
+        isOlderTurn={false}
+        isStreaming={true}
+        toolCalls={[
+          runningCall,
+          {
+            type: 'tool-call',
+            toolCallId: 'tc-run-2',
+            toolName: 'probe_doh',
+            status: 'running',
+            readOnly: true,
+            args: { hostId: 'jp-01' },
+          },
+        ]}
+        toolResults={[]}
+      />,
+    );
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    unmount();
+
+    // 3. Running -> Finished automatically collapses; manual expand after completion stays open; continuation auto-expands
+    const { rerender: rerender2, unmount: unmount2 } = render(
+      <ToolTraceCollapsible
+        locale="en-US"
+        isOlderTurn={false}
+        isStreaming={true}
+        toolCalls={[runningCall]}
+        toolResults={[]}
+      />,
+    );
+    const trigger2 = screen.getByTestId('agent-tool-trace-trigger');
+    expect(trigger2).toHaveAttribute('aria-expanded', 'true');
+
+    // Finish tool -> auto-collapses immediately
+    rerender2(
+      <ToolTraceCollapsible
+        locale="en-US"
+        isOlderTurn={false}
+        isStreaming={true}
+        toolCalls={[{ ...runningCall, status: 'ok', durationMs: 180 }]}
+        toolResults={[
+          {
+            type: 'tool-result',
+            toolCallId: 'tc-run-1',
+            toolName: 'vps_facts_read',
+            status: 'ok',
+            result: { ok: true },
+          },
+        ]}
+      />,
+    );
+    expect(trigger2).toHaveAttribute('aria-expanded', 'false');
+
+    // User manually expands settled trace -> stays open when streaming ends
+    fireEvent.click(trigger2);
+    expect(trigger2).toHaveAttribute('aria-expanded', 'true');
+    rerender2(
+      <ToolTraceCollapsible
+        locale="en-US"
+        isOlderTurn={false}
+        isStreaming={false}
+        toolCalls={[{ ...runningCall, status: 'ok', durationMs: 180 }]}
+        toolResults={[
+          {
+            type: 'tool-result',
+            toolCallId: 'tc-run-1',
+            toolName: 'vps_facts_read',
+            status: 'ok',
+            result: { ok: true },
+          },
+        ]}
+      />,
+    );
+    expect(trigger2).toHaveAttribute('aria-expanded', 'true');
+
+    // Continuation round starts a new running tool -> auto-expands, then aborting (isStreaming=false) auto-collapses
+    rerender2(
+      <ToolTraceCollapsible
+        locale="en-US"
+        isOlderTurn={false}
+        isStreaming={true}
+        toolCalls={[
+          { ...runningCall, status: 'ok', durationMs: 180 },
+          {
+            type: 'tool-call',
+            toolCallId: 'tc-run-3',
+            toolName: 'ssh_exec',
+            status: 'running',
+            readOnly: false,
+            args: { cmd: 'uptime' },
+          },
+        ]}
+        toolResults={[
+          {
+            type: 'tool-result',
+            toolCallId: 'tc-run-1',
+            toolName: 'vps_facts_read',
+            status: 'ok',
+            result: { ok: true },
+          },
+        ]}
+      />,
+    );
+    expect(trigger2).toHaveAttribute('aria-expanded', 'true');
+
+    rerender2(
+      <ToolTraceCollapsible
+        locale="en-US"
+        isOlderTurn={false}
+        isStreaming={false}
+        toolCalls={[
+          { ...runningCall, status: 'ok', durationMs: 180 },
+          {
+            type: 'tool-call',
+            toolCallId: 'tc-run-3',
+            toolName: 'ssh_exec',
+            status: 'running',
+            readOnly: false,
+            args: { cmd: 'uptime' },
+          },
+        ]}
+        toolResults={[
+          {
+            type: 'tool-result',
+            toolCallId: 'tc-run-1',
+            toolName: 'vps_facts_read',
+            status: 'ok',
+            result: { ok: true },
+          },
+        ]}
+      />,
+    );
+    expect(trigger2).toHaveAttribute('aria-expanded', 'false');
+    unmount2();
+  });
+
+  it('requires explicit Connect click in SshTerminalTab, re-attaches live sessions on return, and returns to idle on Disconnect (#167)', async () => {
+    const hostA = makeHost({
+      id: 'ssh-click-a',
+      name: '东京节点-A',
+      host: '203.0.113.55',
+      port: 2222,
+      username: 'ops',
+      credRef: 'vault://ssh/click_a',
+    });
+    const hostB = makeHost({
+      id: 'ssh-click-b',
+      name: '新加坡节点-B',
+      host: '2001:db8::99',
+      port: 22,
+      username: 'root',
+      credRef: 'vault://ssh/click_b',
+    });
+
+    resetHostTerminal(hostA.id);
+    resetHostTerminal(hostB.id);
+
+    const openSpy = vi.spyOn(SshApi, 'openOrAttach').mockImplementation(async (hid) => ({
+      sessionId: `pty_${hid}`,
+      hostId: hid,
+      hostName: hid,
+      state: 'connected',
+      reused: false,
+      scrollback: 'Welcome\n',
+      seq: 1,
+      cols: 100,
+      rows: 30,
+    }));
+    const closeSpy = vi.spyOn(SshApi, 'closeSession').mockResolvedValue();
+    const onStateChanged = vi.fn();
+
+    try {
+      // 1. Initial render shows Ready-to-Connect idle panel and does NOT call OpenOrAttachPTY
+      const { rerender, unmount } = render(
+        <SshTerminalTab
+          host={hostA}
+          locale="zh-CN"
+          mode="dark"
+          fontSize={12}
+          scrollback={5000}
+          onSessionStateChanged={onStateChanged}
+          onOpenVaultSettings={vi.fn()}
+          onAskAgent={vi.fn()}
+        />,
+      );
+      const idlePanel = screen.getByTestId('ssh-idle-connect-panel');
+      expect(idlePanel.textContent).toContain('东京节点-A');
+      expect(idlePanel.textContent).toContain('ops@203.0.113.55:2222');
+      expect(idlePanel.textContent).toContain('vault://ssh/click_a');
+      for (const monoEl of Array.from(idlePanel.querySelectorAll('.mono'))) {
+        expect(hasCjk(monoEl.textContent ?? '')).toBe(false);
+      }
+      expect(screen.queryByTestId(`ssh-xterm-${hostA.id}`)).not.toBeInTheDocument();
+      expect(openSpy).toHaveBeenCalledTimes(0);
+
+      // 2. Clicking Connect SSH opens PTY once and mounts xterm
+      fireEvent.click(screen.getByTestId('ssh-connect-btn'));
+      await screen.findByTestId(`ssh-xterm-${hostA.id}`);
+      await waitFor(() => {
+        expect(openSpy).toHaveBeenCalledTimes(1);
+      });
+      expect(screen.queryByTestId('ssh-idle-connect-panel')).not.toBeInTheDocument();
+
+      // 3. Switching to unconnected hostB shows hostB Ready-to-Connect (IPv6 bracketed, 0 openOrAttach for hostB)
+      rerender(
+        <SshTerminalTab
+          host={hostB}
+          locale="zh-CN"
+          mode="dark"
+          fontSize={12}
+          scrollback={5000}
+          onSessionStateChanged={onStateChanged}
+          onOpenVaultSettings={vi.fn()}
+          onAskAgent={vi.fn()}
+        />,
+      );
+      const idlePanelB = await screen.findByTestId('ssh-idle-connect-panel');
+      expect(idlePanelB.textContent).toContain('root@[2001:db8::99]:22');
+      expect(openSpy).toHaveBeenCalledTimes(1);
+
+      // 4. Switching back in-place (hostB -> hostA) re-attaches live PTY AND preserves terminal + alert on remote disconnect
+      rerender(
+        <SshTerminalTab
+          host={hostA}
+          locale="zh-CN"
+          mode="dark"
+          fontSize={12}
+          scrollback={5000}
+          onSessionStateChanged={onStateChanged}
+          onOpenVaultSettings={vi.fn()}
+          onAskAgent={vi.fn()}
+        />,
+      );
+      await screen.findByTestId(`ssh-xterm-${hostA.id}`);
+      expect(screen.queryByTestId('ssh-idle-connect-panel')).not.toBeInTheDocument();
+      expect(openSpy).toHaveBeenCalledTimes(1);
+
+      // Remote server disconnect while viewing re-attached hostA must keep terminal & disconnected alert visible (not snap to idle panel)
+      handleSshChunk({
+        hostId: hostA.id,
+        sessionId: `pty_${hostA.id}`,
+        type: 'state',
+        state: 'disconnected',
+        error: 'remote peer closed session',
+      });
+      await screen.findByTestId('ssh-disconnected-alert');
+      expect(screen.getByTestId(`ssh-xterm-${hostA.id}`)).toBeInTheDocument();
+      expect(screen.queryByTestId('ssh-idle-connect-panel')).not.toBeInTheDocument();
+
+      // Reconnecting from disconnected banner opens a new PTY
+      fireEvent.click(screen.getByTestId('ssh-reconnect-btn'));
+      await waitFor(() => {
+        expect(openSpy).toHaveBeenCalledTimes(2);
+      });
+
+      // Unmounting & remounting tab on connected hostA re-attaches without calling openOrAttach again
+      unmount();
+      const { unmount: unmount2 } = render(
+        <SshTerminalTab
+          host={hostA}
+          locale="zh-CN"
+          mode="dark"
+          fontSize={12}
+          scrollback={5000}
+          onSessionStateChanged={onStateChanged}
+          onOpenVaultSettings={vi.fn()}
+          onAskAgent={vi.fn()}
+        />,
+      );
+      await screen.findByTestId(`ssh-xterm-${hostA.id}`);
+      expect(screen.queryByTestId('ssh-idle-connect-panel')).not.toBeInTheDocument();
+      expect(openSpy).toHaveBeenCalledTimes(2);
+
+      // 5. Clicking Disconnect closes session and returns cleanly to Ready-to-Connect idle panel
+      fireEvent.click(await screen.findByTestId('ssh-disconnect-btn'));
+      await screen.findByTestId('ssh-idle-connect-panel');
+      await waitFor(() => {
+        expect(closeSpy).toHaveBeenCalledWith(`pty_${hostA.id}`);
+      });
+      expect(screen.queryByTestId(`ssh-xterm-${hostA.id}`)).not.toBeInTheDocument();
+      expect(openSpy).toHaveBeenCalledTimes(2);
+      unmount2();
+    } finally {
+      resetHostTerminal(hostA.id);
+      resetHostTerminal(hostB.id);
+    }
+  });
+
+  it('Wave 10 Track 3: renders PromptSuggestion cards/pills with highlight, MessageActionBar transient Copy checkmark feedback, and strict ASCII .mono', () => {
+    vi.useFakeTimers();
+    try {
+      const onPick = vi.fn();
+      const { container: suggestContainer, unmount: unmountSuggest } = render(
+        <PromptSuggestionGroup data-testid="test-prompt-group">
+          <PromptSuggestion
+            variant="card"
+            highlight="sing-box"
+            data-testid="test-suggest-card"
+            onClick={() => onPick('card')}
+          >
+            检查 sing-box 延迟与节点状态
+          </PromptSuggestion>
+          <PromptSuggestion
+            variant="pill"
+            size="sm"
+            data-testid="test-suggest-pill"
+            onClick={() => onPick('pill')}
+          >
+            Inspect DNS latency
+          </PromptSuggestion>
+        </PromptSuggestionGroup>,
+      );
+
+      const cardBtn = screen.getByTestId('test-suggest-card');
+      expect(cardBtn).toHaveAttribute('data-variant', 'card');
+      expect(cardBtn.className).toContain('motion-reduce:transition-none');
+      expect(cardBtn.textContent).toBe('检查 sing-box 延迟与节点状态');
+      fireEvent.click(cardBtn);
+      fireEvent.click(screen.getByTestId('test-suggest-pill'));
+      expect(onPick).toHaveBeenNthCalledWith(1, 'card');
+      expect(onPick).toHaveBeenNthCalledWith(2, 'pill');
+      expect(suggestContainer.querySelector('[data-slot="prompt-suggestion-group"]')).toBeInTheDocument();
+      unmountSuggest();
+
+      // MessageActionBar Copy feedback + Retry/Fork streaming guards + strict ASCII .mono
+      const onCopy = vi.fn();
+      const onRetry = vi.fn();
+      const onFork = vi.fn();
+      const msg = {
+        id: 'msg-act-1',
+        sessionId: 'sess-act-1',
+        seq: 2,
+        role: 'assistant' as const,
+        plainText: '巡检已完成，未发现异常。',
+        providerId: 'magpie',
+        modelId: 'qwen3-32b 中文测试',
+        latencyMs: 1460,
+        createdAt: '2026-11-30T10:00:00Z',
+        parts: [{ type: 'text' as const, text: '巡检已完成，未发现异常。' }],
+      };
+
+      const { container: barContainer, rerender } = render(
+        <MessageActionBar
+          message={msg}
+          locale="zh-CN"
+          streaming={true}
+          isOlderTurn={false}
+          onCopy={onCopy}
+          onRetry={onRetry}
+          onFork={onFork}
+        />,
+      );
+
+      // Retry & Fork are disabled while streaming; Copy remains usable
+      expect(screen.getByTestId('agent-msg-retry-msg-act-1')).toBeDisabled();
+      expect(screen.getByTestId('agent-msg-fork-msg-act-1')).toBeDisabled();
+
+      const copyBtn = screen.getByTestId('agent-msg-copy-msg-act-1');
+      expect(copyBtn.textContent).toContain('复制');
+      fireEvent.click(copyBtn);
+      expect(onCopy).toHaveBeenCalledWith('巡检已完成，未发现异常。');
+      expect(copyBtn.textContent).toContain('已复制');
+
+      // Transient copied label resets cleanly after 1.5s
+      act(() => {
+        vi.advanceTimersByTime(1600);
+      });
+      rerender(
+        <MessageActionBar
+          message={msg}
+          locale="zh-CN"
+          streaming={false}
+          isOlderTurn={false}
+          onCopy={onCopy}
+          onRetry={onRetry}
+          onFork={onFork}
+        />,
+      );
+      expect(screen.getByTestId('agent-msg-copy-msg-act-1').textContent).toContain('复制');
+      expect(screen.getByTestId('agent-msg-retry-msg-act-1')).not.toBeDisabled();
+      expect(screen.getByTestId('agent-msg-fork-msg-act-1')).not.toBeDisabled();
+      fireEvent.click(screen.getByTestId('agent-msg-retry-msg-act-1'));
+      fireEvent.click(screen.getByTestId('agent-msg-fork-msg-act-1'));
+      expect(onRetry).toHaveBeenCalledWith(msg);
+      expect(onFork).toHaveBeenCalledWith('msg-act-1');
+
+      // Strict ASCII inside .mono metadata
+      for (const monoEl of Array.from(barContainer.querySelectorAll('.mono'))) {
+        expect(hasCjk(monoEl.textContent ?? '')).toBe(false);
+      }
+      expect(barContainer.textContent).toContain('1.5s');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

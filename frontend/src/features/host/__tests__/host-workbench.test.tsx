@@ -100,24 +100,34 @@ describe('Wave 2 Host Workbench, Email Import, SSH PTY & SFTP', () => {
   it('keeps SSH PTY alive across host switches, exposes live session in expanded NavRail, and enforces SFTP .bak & readonly guard', { timeout: 15000 }, async () => {
     render(<App />);
 
-    // Open SSH terminal on jp-tokyo-01
+    // Open SSH tab on jp-tokyo-01 -> must NOT auto-connect; shows Ready-to-Connect panel first
     fireEvent.click(await screen.findByTestId('vps-item-jp-tokyo-01'));
     fireEvent.click(screen.getByTestId('host-tab-ssh'));
+    await screen.findByTestId('ssh-idle-connect-panel');
+    expect(screen.queryByTestId('ssh-xterm-jp-tokyo-01')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('vps-pty-badge-jp-tokyo-01')).not.toBeInTheDocument();
+
+    // Explicit click on Connect SSH starts PTY session
+    fireEvent.click(screen.getByTestId('ssh-connect-btn'));
     await screen.findByTestId('ssh-xterm-jp-tokyo-01');
 
     // Wait for PTY badge >_ and live session in expanded NavRail
     await screen.findByTestId('vps-pty-badge-jp-tokyo-01');
 
-    // Switch to sg-bgp-02 -> jp-tokyo-01 retains >_ badge!
+    // Switch to sg-bgp-02 -> jp-tokyo-01 retains >_ badge, while sg-bgp-02 stays idle (no auto-connect)
     fireEvent.click(screen.getByTestId('vps-item-sg-bgp-02'));
     expect(screen.getByTestId('vps-pty-badge-jp-tokyo-01')).toBeInTheDocument();
+    await screen.findByTestId('ssh-idle-connect-panel');
+    expect(screen.queryByTestId('ssh-xterm-sg-bgp-02')).not.toBeInTheDocument();
 
     // Expand NavRail -> active session button appears for JP-Tokyo-01
     const toggleRailBtn = screen.getByTestId('titlebar-rail-toggle');
     fireEvent.click(toggleRailBtn);
     await screen.findByTestId('rail-session-jp-tokyo-01');
 
-    // Send SSH diagnostic to Agent
+    // Connect sg-bgp-02 explicitly, then send SSH diagnostic to Agent
+    fireEvent.click(screen.getByTestId('ssh-connect-btn'));
+    await screen.findByTestId('ssh-xterm-sg-bgp-02');
     fireEvent.click(screen.getByTestId('ssh-send-agent-btn'));
     await screen.findByTestId('agent-drawer');
     await waitFor(() => {

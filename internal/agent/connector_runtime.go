@@ -701,34 +701,34 @@ func (r *ConnectorRuntime) ExecuteHTTPCall(
 	return res, nil
 }
 
+type ssrfWrapTransport struct {
+	base http.RoundTripper
+}
+
+func (t *ssrfWrapTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err != nil && errors.Is(err, netsec.ErrSSRFBlocked) && !errors.Is(err, ErrSSRFBlocked) {
+		return nil, fmt.Errorf("%w: %w", ErrSSRFBlocked, err)
+	}
+	return resp, err
+}
+
+func (t *ssrfWrapTransport) CloseIdleConnections() {
+	type closeIdler interface {
+		CloseIdleConnections()
+	}
+	if ci, ok := t.base.(closeIdler); ok {
+		ci.CloseIdleConnections()
+	}
+}
+
 func (r *ConnectorRuntime) newSafeHTTPClient(allowedHosts []string, extraStripHeaders []string) *http.Client {
 	allowLoopback := r != nil && r.allowLoopbackForTest
-	dialer := &net.Dialer{
-		Timeout:   10 * time.Second,
-		KeepAlive: 30 * time.Second,
-	}
-	safeDial := netsec.SafeDialContext(allowLoopback, dialer)
-	tr := &http.Transport{
-		Proxy:             nil, // Never leak SSRF-checked requests through an unintended local proxy
-		DisableKeepAlives: true,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := safeDial(ctx, network, addr)
-			if err != nil {
-				if errors.Is(err, netsec.ErrSSRFBlocked) {
-					return nil, fmt.Errorf("%w: %w", ErrSSRFBlocked, err)
-				}
-				return nil, err
-			}
-			return conn, nil
-		},
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 20 * time.Second,
-	}
-
-	return &http.Client{
-		Transport: tr,
-		Timeout:   connectorHTTPTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+	client := netsec.NewSafeHTTPClient(
+		connectorHTTPTimeout,
+		allowLoopback,
+		extraStripHeaders,
+		func(req *http.Request, via []*http.Request) error {
 			if len(via) >= connectorHTTPMaxRedirects {
 				return fmt.Errorf("%w: exceeded %d redirects", ErrSSRFBlocked, connectorHTTPMaxRedirects)
 			}
@@ -738,11 +738,21 @@ func (r *ConnectorRuntime) newSafeHTTPClient(allowedHosts []string, extraStripHe
 			if len(allowedHosts) > 0 && !config.HostMatchesAllowed(req.URL.Host, allowedHosts) {
 				return fmt.Errorf("redirect blocked: %w: %q not in allowedHosts", ErrHostNotAllowed, req.URL.Host)
 			}
-			// Strip default auth headers AND ALL Vault-injected headers on cross-host redirects or https->http downgrades!
-			netsec.StripSensitiveHeadersOnRedirect(req, via, extraStripHeaders)
 			return nil
 		},
+	)
+	baseCheckRedirect := client.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if err := baseCheckRedirect(req, via); err != nil {
+			if errors.Is(err, netsec.ErrSSRFBlocked) && !errors.Is(err, ErrSSRFBlocked) {
+				return fmt.Errorf("%w: %w", ErrSSRFBlocked, err)
+			}
+			return err
+		}
+		return nil
 	}
+	client.Transport = &ssrfWrapTransport{base: client.Transport}
+	return client
 }
 
 func validateSafeURL(raw string, allowLoopback bool) (*url.URL, error) {

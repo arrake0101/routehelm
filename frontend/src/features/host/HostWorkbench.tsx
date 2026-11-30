@@ -404,6 +404,7 @@ export function HostWorkbench({
                     mode={effectiveMode}
                     fontSize={settings.terminal.fontSize}
                     scrollback={settings.terminal.scrollback}
+                    hasBackendActiveSession={activeSshHostIds.has(selectedHost.id)}
                     onSessionStateChanged={handleSessionStateChanged}
                     onOpenVaultSettings={onOpenVaultSettings}
                     onAskAgent={onAskAgent}

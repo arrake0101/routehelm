@@ -48,6 +48,31 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    chunkSizeWarningLimit: 1000,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('@shikijs/')) return 'vendor-shiki';
+          if (
+            id.includes('streamdown') ||
+            id.includes('remend') ||
+            id.includes('remark-') ||
+            id.includes('rehype-') ||
+            id.includes('unified') ||
+            id.includes('micromark') ||
+            id.includes('mdast-') ||
+            id.includes('hast-') ||
+            id.includes('unist-') ||
+            id.includes('marked')
+          ) {
+            return 'vendor-markdown';
+          }
+          if (id.includes('@xterm/')) return 'vendor-xterm';
+          return undefined;
+        },
+      },
+    },
   },
   plugins: [
     react(),

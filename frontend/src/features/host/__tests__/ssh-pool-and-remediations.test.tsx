@@ -268,6 +268,12 @@ describe('Wave 2 Remediation Regression Tests', () => {
       />,
     );
 
+    // Opening SSH tab must NOT auto-connect before clicking Connect SSH
+    await screen.findByTestId('ssh-idle-connect-panel');
+    expect(openPtySpy).toHaveBeenCalledTimes(0);
+
+    // Explicit click on Connect SSH starts PTY once with zero re-attach loop
+    fireEvent.click(screen.getByTestId('ssh-connect-btn'));
     await screen.findByTestId('ssh-xterm-loop-host-1');
     await waitFor(() => {
       expect(openPtySpy).toHaveBeenCalledTimes(1);
@@ -279,14 +285,14 @@ describe('Wave 2 Remediation Regression Tests', () => {
     expect(listHostsSpy.mock.calls.length).toBeLessThanOrEqual(3);
     expect(listSessionsSpy.mock.calls.length).toBeLessThanOrEqual(3);
 
-    // Explicit disconnect must stay disconnected without auto-reconnecting
+    // Explicit disconnect returns to Ready-to-Connect idle state without auto-reconnecting
     fireEvent.click(await screen.findByTestId('ssh-disconnect-btn'));
-    await screen.findByTestId('ssh-disconnected-alert');
+    await screen.findByTestId('ssh-idle-connect-panel');
     await new Promise((r) => setTimeout(r, 60));
     expect(openPtySpy).toHaveBeenCalledTimes(1);
 
-    // Explicit click on Reconnect button DOES trigger a new openOrAttach
-    fireEvent.click(screen.getByTestId('ssh-reconnect-btn'));
+    // Explicit click on Connect SSH button DOES trigger a new openOrAttach
+    fireEvent.click(screen.getByTestId('ssh-connect-btn'));
     await waitFor(() => {
       expect(openPtySpy).toHaveBeenCalledTimes(2);
     });

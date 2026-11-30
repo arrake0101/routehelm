@@ -1090,7 +1090,11 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
         ]}
       />,
     );
-    expect(trace.getByTestId('agent-trace-vault-created-row').textContent).toContain('vault://ssh/hk-new-02');
+    // Completed trace defaults collapsed; clicking trigger reveals Vault stored badge row
+    const vaultTraceTrigger = within(trace.container).getByTestId('agent-tool-trace-trigger');
+    expect(vaultTraceTrigger).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(vaultTraceTrigger);
+    expect(within(trace.container).getByTestId('agent-trace-vault-created-row').textContent).toContain('vault://ssh/hk-new-02');
     for (const el of trace.container.querySelectorAll('.mono')) {
       expect(hasCjk(el.textContent || '')).toBe(false);
     }
@@ -1201,7 +1205,10 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
         ]}
       />,
     );
-    expect(trace.getByTestId('agent-trace-session-renamed-row').textContent).toContain('新加坡 sing-box 巡检');
+    const renameTraceTrigger = within(trace.container).getByTestId('agent-tool-trace-trigger');
+    expect(renameTraceTrigger).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(renameTraceTrigger);
+    expect(within(trace.container).getByTestId('agent-trace-session-renamed-row').textContent).toContain('新加坡 sing-box 巡检');
     for (const el of trace.container.querySelectorAll('.mono')) {
       expect(hasCjk(el.textContent || '')).toBe(false);
     }
@@ -1411,7 +1418,10 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
     expect(screen.getByTestId('agent-hitl-skill-path-hitl-conn-skill').textContent).toContain('narwhal-cloud/SKILL.md');
     expect(screen.getByTestId('agent-hitl-skill-preview-hitl-conn-skill').textContent).toContain('独角鲸云技能');
 
-    // 3. ToolTraceCollapsible rows render cleanly
+    // 3. ToolTraceCollapsible starts collapsed when all tools completed; expanding renders rows cleanly
+    const batchTraceTrigger = screen.getByTestId('agent-tool-trace-trigger');
+    expect(batchTraceTrigger).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(batchTraceTrigger);
     expect(screen.getByTestId('agent-trace-doc-fetch-row').textContent).toContain('openapi.yaml');
     expect(screen.getByTestId('agent-trace-connector-reg-row').textContent).toContain('vault://connector/narwhal');
     expect(screen.getByTestId('agent-trace-http-call-row').textContent).toContain('GET 200');

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"routehelm/internal/config"
+	"routehelm/internal/netsec"
 	"routehelm/internal/vault"
 )
 
@@ -427,7 +428,7 @@ func loopbackBypassProxy(req *http.Request) (*url.URL, error) {
 	if req != nil && req.URL != nil && isLoopbackHost(req.URL.Hostname()) {
 		return nil, nil
 	}
-	return http.ProxyFromEnvironment(req)
+	return netsec.ResolveDesktopProxy(req)
 }
 
 func newLoopbackDirectTransport(dialTimeout time.Duration) *http.Transport {

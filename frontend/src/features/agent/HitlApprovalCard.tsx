@@ -151,23 +151,35 @@ export function HitlApprovalCard({
   return (
     <HitlCard
       tone="agent"
-      className="min-w-0 w-full max-w-full overflow-hidden text-[12px]"
+      className="min-w-0 w-full max-w-full gap-2.5 overflow-hidden p-3 text-[12px] shadow-[var(--rh-shadow-card)]"
       data-testid={`agent-hitl-card-${approvalId}`}
       data-hitl-status={status}
       data-hitl-kind={part.approvalKind}
     >
-      <div className="flex min-w-0 flex-wrap items-start justify-between gap-1.5">
-        <div className="flex min-w-0 flex-1 items-start gap-1.5">
-          {isConnectorRegister ? (
-            <PlugIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--rh-agent-text)]" />
-          ) : isConnectorHttp ? (
-            <GlobeIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--rh-warning)]" />
-          ) : isConnectorSkill ? (
-            <BookOpenIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--rh-primary)]" />
-          ) : (
-            <ShieldAlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--rh-agent-text)]" />
-          )}
-          <span className="min-w-0 flex-1 break-words font-semibold leading-snug text-[var(--rh-text-primary)] [overflow-wrap:anywhere]">
+      {/* AI Elements Confirmation Header */}
+      <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-start gap-2">
+          <span
+            aria-hidden="true"
+            className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-[var(--rh-radius-sm)] ${
+              isConnectorHttp
+                ? 'bg-[var(--rh-warning-soft)] text-[var(--rh-warning)]'
+                : isConnectorSkill
+                  ? 'bg-[var(--rh-primary-soft)] text-[var(--rh-primary)]'
+                  : 'bg-[var(--rh-agent-soft)] text-[var(--rh-agent-text)]'
+            }`}
+          >
+            {isConnectorRegister ? (
+              <PlugIcon className="h-3 w-3" />
+            ) : isConnectorHttp ? (
+              <GlobeIcon className="h-3 w-3" />
+            ) : isConnectorSkill ? (
+              <BookOpenIcon className="h-3 w-3" />
+            ) : (
+              <ShieldAlertIcon className="h-3 w-3" />
+            )}
+          </span>
+          <span className="min-w-0 flex-1 break-words pt-0.5 text-[12px] font-semibold leading-snug text-[var(--rh-text-primary)] [overflow-wrap:anywhere]">
             {headerTitle}
           </span>
         </div>
@@ -469,13 +481,16 @@ export function HitlApprovalCard({
 
       {part.matrix && part.matrix.length > 0 && (
         <div
-          className="flex flex-col gap-1 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] p-1.5"
+          className="flex flex-col gap-1.5 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/80 p-2"
           data-testid={`agent-hitl-matrix-${approvalId}`}
         >
           {part.matrix.map((row, idx) => {
             const isExp = expandedHosts.has(row.hostId);
             return (
-              <div key={row.hostId} className="flex flex-col gap-1 rounded bg-[var(--rh-bg-surface)] px-2 py-1">
+              <div
+                key={row.hostId}
+                className="flex flex-col gap-1 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/70 bg-[var(--rh-bg-surface)] px-2 py-1.5"
+              >
                 <div className="flex items-center justify-between gap-2">
                   <button
                     type="button"
@@ -554,7 +569,7 @@ export function HitlApprovalCard({
       )}
 
       {isActionable && (
-        <div className="flex flex-wrap items-center justify-end gap-1.5 pt-0.5">
+        <div className="mt-0.5 flex flex-wrap items-center justify-end gap-1.5 border-t border-[var(--rh-border-subtle)]/75 pt-2">
           {isSsh && (
             <Button
               size="xs"

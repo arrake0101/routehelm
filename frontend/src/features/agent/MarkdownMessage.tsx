@@ -1,252 +1,280 @@
+import { createHighlighterCoreSync, type HighlighterCore, type ThemedToken } from '@shikijs/core';
+import { createJavaScriptRegexEngine } from '@shikijs/engine-javascript';
+import langDiff from '@shikijs/langs/diff';
+import langDocker from '@shikijs/langs/docker';
+import langGo from '@shikijs/langs/go';
+import langIni from '@shikijs/langs/ini';
+import langJson from '@shikijs/langs/json';
+import langNginx from '@shikijs/langs/nginx';
+import langPython from '@shikijs/langs/python';
+import langBash from '@shikijs/langs/shellscript';
+import langSql from '@shikijs/langs/sql';
+import langToml from '@shikijs/langs/toml';
+import langYaml from '@shikijs/langs/yaml';
+import themeGithubDarkDefault from '@shikijs/themes/github-dark-default';
 import { CheckIcon, CopyIcon } from 'lucide-react';
 import type * as React from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { isValidElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type Components,
+  defaultRehypePlugins,
+  Streamdown,
+} from 'streamdown';
 import { Button } from '@/components/ui';
 import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
 
 export interface MarkdownMessageProps {
   text: string;
   locale: string;
+  isStreaming?: boolean;
 }
 
-type MdBlock =
-  | { type: 'code'; lang: string; content: string }
-  | { type: 'heading'; level: number; content: string }
-  | { type: 'blockquote'; lines: string[] }
-  | { type: 'ul'; items: string[] }
-  | { type: 'ol'; items: string[] }
-  | { type: 'table'; headers: string[]; rows: string[][] }
-  | { type: 'paragraph'; content: string };
+const SHIKI_THEME_NAME = 'github-dark-default';
 
-function parseMarkdownBlocks(raw: string): MdBlock[] {
-  const lines = raw.replace(/\r\n/g, '\n').split('\n');
-  const blocks: MdBlock[] = [];
-  let i = 0;
+const OPS_LANG_ALIASES: Record<string, string> = {
+  bash: 'bash',
+  sh: 'sh',
+  shell: 'shell',
+  zsh: 'zsh',
+  shellscript: 'shellscript',
+  json: 'json',
+  jsonc: 'json',
+  yaml: 'yaml',
+  yml: 'yml',
+  toml: 'toml',
+  ini: 'ini',
+  conf: 'ini',
+  properties: 'properties',
+  nginx: 'nginx',
+  go: 'go',
+  golang: 'go',
+  python: 'python',
+  py: 'py',
+  sql: 'sql',
+  dockerfile: 'dockerfile',
+  docker: 'docker',
+  diff: 'diff',
+  patch: 'diff',
+};
 
-  while (i < lines.length) {
-    const line = lines[i];
+let cachedOpsHighlighter: HighlighterCore | null = null;
+let highlighterInitFailed = false;
 
-    // Fenced code block ```lang
-    const fenceMatch = line.match(/^```([A-Za-z0-9_+-]*)\s*$/);
-    if (fenceMatch) {
-      const lang = fenceMatch[1] || 'text';
-      const codeLines: string[] = [];
-      i++;
-      while (i < lines.length && !lines[i].startsWith('```')) {
-        codeLines.push(lines[i]);
-        i++;
-      }
-      if (i < lines.length && lines[i].startsWith('```')) i++;
-      blocks.push({ type: 'code', lang, content: codeLines.join('\n') });
-      continue;
-    }
-
-    if (!line.trim()) {
-      i++;
-      continue;
-    }
-
-    // Heading (# / ## / ###)
-    const headingMatch = line.match(/^(#{1,4})\s+(.+)$/);
-    if (headingMatch) {
-      blocks.push({
-        type: 'heading',
-        level: headingMatch[1].length,
-        content: headingMatch[2].trim(),
-      });
-      i++;
-      continue;
-    }
-
-    // Blockquote
-    if (line.startsWith('>')) {
-      const qLines: string[] = [];
-      while (i < lines.length && lines[i].startsWith('>')) {
-        qLines.push(lines[i].replace(/^>\s?/, ''));
-        i++;
-      }
-      blocks.push({ type: 'blockquote', lines: qLines });
-      continue;
-    }
-
-    // Markdown Table (| a | b | followed by |---|---|)
-    if (
-      line.includes('|') &&
-      i + 1 < lines.length &&
-      /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])
-    ) {
-      const splitRow = (row: string) =>
-        row
-          .trim()
-          .replace(/^\|/, '')
-          .replace(/\|$/, '')
-          .split('|')
-          .map((c) => c.trim());
-      const headers = splitRow(line);
-      i += 2;
-      const rows: string[][] = [];
-      while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
-        rows.push(splitRow(lines[i]));
-        i++;
-      }
-      blocks.push({ type: 'table', headers, rows });
-      continue;
-    }
-
-    // Unordered list
-    if (/^\s*[-*•]\s+/.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
-        items.push(lines[i].replace(/^\s*[-*•]\s+/, ''));
-        i++;
-      }
-      blocks.push({ type: 'ul', items });
-      continue;
-    }
-
-    // Ordered list
-    if (/^\s*\d+\.\s+/.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-        items.push(lines[i].replace(/^\s*\d+\.\s+/, ''));
-        i++;
-      }
-      blocks.push({ type: 'ol', items });
-      continue;
-    }
-
-    // Paragraph (coalesce contiguous non-special lines)
-    const paraLines: string[] = [line];
-    i++;
-    while (
-      i < lines.length &&
-      lines[i].trim() !== '' &&
-      !lines[i].startsWith('```') &&
-      !lines[i].startsWith('>') &&
-      !/^#{1,4}\s+/.test(lines[i]) &&
-      !/^\s*[-*•]\s+/.test(lines[i]) &&
-      !/^\s*\d+\.\s+/.test(lines[i])
-    ) {
-      paraLines.push(lines[i]);
-      i++;
-    }
-    blocks.push({ type: 'paragraph', content: paraLines.join('\n') });
+function getOpsHighlighter(): HighlighterCore | null {
+  if (cachedOpsHighlighter) return cachedOpsHighlighter;
+  if (highlighterInitFailed) return null;
+  try {
+    cachedOpsHighlighter = createHighlighterCoreSync({
+      themes: [themeGithubDarkDefault],
+      langs: [
+        langBash,
+        langJson,
+        langYaml,
+        langToml,
+        langIni,
+        langNginx,
+        langGo,
+        langPython,
+        langSql,
+        langDocker,
+        langDiff,
+      ],
+      engine: createJavaScriptRegexEngine({ forgiving: true }),
+    });
+    return cachedOpsHighlighter;
+  } catch {
+    highlighterInitFailed = true;
+    return null;
   }
-
-  return blocks;
 }
 
-function renderInline(text: string): React.ReactNode[] {
-  const nodes: React.ReactNode[] = [];
-  const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\n]+\*)/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let keyIdx = 0;
-
-  while ((match = tokenRe.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      nodes.push(text.slice(lastIndex, match.index));
-    }
-    const token = match[0];
-    if (token.startsWith('`') && token.endsWith('`')) {
-      const inner = token.slice(1, -1);
-      // Enforce strict ASCII-only monospace invariant: use sans-styled inline pill if CJK is present
-      if (hasCjk(inner)) {
-        nodes.push(
-          <span
-            key={`ic-${keyIdx++}`}
-            className="rounded bg-[var(--rh-bg-muted)] px-1 py-0.5 text-[11.5px] text-[var(--rh-text-primary)]"
-            style={{ fontFamily: 'var(--rh-font-sans)' }}
-          >
-            {inner}
-          </span>,
-        );
-      } else {
-        nodes.push(
-          <code
-            key={`ic-${keyIdx++}`}
-            className="mono rounded bg-[var(--rh-bg-muted)] px-1 py-0.5 text-[11.5px] text-[var(--rh-text-primary)]"
-          >
-            {inner}
-          </code>,
-        );
-      }
-    } else if (token.startsWith('**') && token.endsWith('**')) {
-      nodes.push(
-        <strong key={`b-${keyIdx++}`} className="font-semibold text-[var(--rh-text-primary)]">
-          {token.slice(2, -2)}
-        </strong>,
-      );
-    } else if (token.startsWith('*') && token.endsWith('*')) {
-      nodes.push(
-        <em key={`i-${keyIdx++}`} className="italic">
-          {token.slice(1, -1)}
-        </em>,
-      );
-    }
-    lastIndex = tokenRe.lastIndex;
+export function resolveOpsShikiLang(rawLang: string): string | null {
+  const normalized = rawLang.trim().toLowerCase();
+  if (!normalized || normalized === 'text' || normalized === 'plaintext' || normalized === 'txt') {
+    return null;
   }
-
-  if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex));
-  }
-  return nodes;
+  return OPS_LANG_ALIASES[normalized] ?? null;
 }
 
-function CopyableFenceBlock({
+function highlightOpsCode(code: string, rawLang: string): ThemedToken[][] | null {
+  const lang = resolveOpsShikiLang(rawLang);
+  if (!lang || !code) return null;
+  const hl = getOpsHighlighter();
+  if (!hl) return null;
+  try {
+    const result = hl.codeToTokens(code, {
+      lang,
+      theme: SHIKI_THEME_NAME,
+    });
+    return result.tokens;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Strict URL sanitizer for Agent Markdown links.
+ * Permits only https://, http://, mailto:, and in-page # anchors.
+ * Blocks javascript:, data:, vbscript:, file:, blob:, protocol-relative //, and control-char obfuscation.
+ */
+export function sanitizeMarkdownUrl(rawUrl: string | undefined | null): string {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  // Strip ASCII control characters and surrounding whitespace that can disguise dangerous schemes
+  const cleaned = rawUrl.replace(/[\u0000-\u001f\u007f]+/g, '').trim();
+  if (!cleaned || cleaned === 'streamdown:incomplete-link') return '';
+  if (cleaned.startsWith('//')) return '';
+  if (cleaned.startsWith('#')) return cleaned;
+
+  const lower = cleaned.toLowerCase();
+  if (lower.startsWith('https://') || lower.startsWith('http://')) {
+    try {
+      const parsed = new URL(cleaned);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return cleaned;
+      }
+    } catch {
+      return '';
+    }
+    return '';
+  }
+
+  if (lower.startsWith('mailto:')) {
+    return cleaned.length > 'mailto:'.length ? cleaned : '';
+  }
+
+  return '';
+}
+
+function extractNodeText(node: React.ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') {
+    return String(node);
+  }
+  if (Array.isArray(node)) {
+    return node.map(extractNodeText).join('');
+  }
+  if (isValidElement<{ children?: React.ReactNode }>(node)) {
+    return extractNodeText(node.props.children);
+  }
+  return '';
+}
+
+function CopyableShikiCodeBlock({
   lang,
-  content,
+  code,
   locale,
 }: {
   lang: string;
-  content: string;
+  code: string;
   locale: string;
 }): React.ReactElement {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const t = (k: string) => translate(locale, k);
-  const safeLang = stripCjkInMono(lang || 'text') || 'text';
-  const containsCjk = hasCjk(content);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  // Trim single trailing newline appended by markdown fenced blocks
+  const normalizedCode = code.endsWith('\n') ? code.slice(0, -1) : code;
+  const safeLang = /^[A-Za-z0-9_+-]+$/.test(lang) ? lang : stripCjkInMono(lang || 'text') || 'text';
+  const containsCjk = hasCjk(normalizedCode);
+
+  const tokens = useMemo(
+    () => highlightOpsCode(normalizedCode, lang),
+    [normalizedCode, lang],
+  );
 
   const handleCopy = () => {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(content).catch(() => {});
+      void navigator.clipboard.writeText(normalizedCode).catch(() => {});
     }
     setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+    }
+    timerRef.current = setTimeout(() => {
+      setCopied(false);
+      timerRef.current = null;
+    }, 1500);
   };
+
+  const renderedBody = tokens ? (
+    tokens.map((line, lineIdx) => (
+      <span key={lineIdx} className="block">
+        {line.length === 0 ? (
+          '\n'
+        ) : (
+          line.map((tok, tokIdx) => (
+            <span
+              key={tokIdx}
+              style={tok.color ? { color: tok.color } : undefined}
+            >
+              {tok.content}
+            </span>
+          ))
+        )}
+      </span>
+    ))
+  ) : (
+    normalizedCode
+  );
 
   return (
     <div
       className="min-w-0 max-w-full overflow-hidden rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-terminal)] text-[var(--rh-term-fg)]"
       data-testid="agent-md-code-block"
+      data-language={safeLang}
+      data-highlighted={tokens ? 'shiki' : 'plain'}
     >
-      <div className="flex items-center justify-between border-b border-white/10 bg-white/[0.04] px-2.5 py-1">
-        <span className="mono text-[10.5px] text-[var(--rh-term-muted)]">{safeLang}</span>
+      <div className="flex items-center justify-between gap-2 border-b border-white/10 bg-white/[0.04] px-2.5 py-1">
+        <span className="mono truncate text-[10.5px] text-[var(--rh-term-fg)]/75">
+          {safeLang}
+        </span>
         <Button
           size="xs"
           variant="ghost"
-          aria-label={copied ? t('core.agent.action.copied') : t('core.agent.markdown.copyCode')}
+          data-testid="agent-md-code-copy-btn"
+          aria-label={copied ? t('core.agent.code.copied') : t('core.agent.code.copy')}
           onClick={handleCopy}
-          className="h-5 gap-1 px-1.5 text-[10.5px] text-[var(--rh-term-muted)] hover:bg-white/10 hover:text-[var(--rh-term-fg)]"
+          className="h-5 shrink-0 gap-1 px-1.5 text-[10.5px] text-[var(--rh-term-fg)]/80 hover:bg-white/10 hover:text-[var(--rh-term-fg)]"
         >
           {copied ? (
-            <CheckIcon className="h-3 w-3 text-[var(--rh-term-green)]" />
+            <CheckIcon className="h-3 w-3 text-[#4ade80]" aria-hidden="true" />
           ) : (
-            <CopyIcon className="h-3 w-3" />
+            <CopyIcon className="h-3 w-3" aria-hidden="true" />
           )}
-          <span>{copied ? t('core.agent.action.copied') : t('core.agent.action.copy')}</span>
+          <span>{copied ? t('core.agent.code.copied') : t('core.agent.action.copy')}</span>
         </Button>
       </div>
       {containsCjk ? (
+        // Strict ASCII-only monospace invariant: keep Shiki token colors in sans-serif container when CJK is present
         <div
-          className="overflow-x-auto whitespace-pre-wrap break-words px-3 py-2 text-[11.5px] leading-[1.55]"
+          className="overflow-x-auto whitespace-pre-wrap break-words px-3 py-2 text-[11.5px] leading-[1.55] [scrollbar-width:thin]"
           style={{ fontFamily: 'var(--rh-font-sans)' }}
         >
-          {content}
+          {renderedBody}
         </div>
       ) : (
-        <pre className="mono m-0 overflow-x-auto whitespace-pre-wrap break-words px-3 py-2 text-[11.5px] leading-[1.55]">
-          {content}
+        <pre
+          className="mono m-0 overflow-x-auto whitespace-pre-wrap break-words px-3 py-2 text-[11.5px] leading-[1.55] [scrollbar-width:thin]"
+          style={{
+            background: 'transparent',
+            border: 'none',
+            borderRadius: 0,
+            fontFamily: 'var(--rh-font-mono)',
+          }}
+        >
+          <code
+            className="mono block bg-transparent p-0 text-inherit"
+            style={{ fontFamily: 'var(--rh-font-mono)' }}
+          >
+            {renderedBody}
+          </code>
         </pre>
       )}
     </div>
@@ -254,25 +282,23 @@ function CopyableFenceBlock({
 }
 
 function ScrollableMarkdownTable({
-  headers,
-  rows,
+  children,
   locale,
 }: {
-  headers: string[];
-  rows: string[][];
+  children?: React.ReactNode;
   locale: string;
 }): React.ReactElement {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [canScrollRight, setCanScrollRight] = useState(false);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
 
-  const updateScrollCue = () => {
+  const updateScrollCue = useCallback(() => {
     const el = wrapRef.current;
     if (!el) return;
     const maxScroll = el.scrollWidth - el.clientWidth;
     setCanScrollLeft(el.scrollLeft > 2);
     setCanScrollRight(maxScroll > 2 && el.scrollLeft < maxScroll - 2);
-  };
+  }, []);
 
   useEffect(() => {
     updateScrollCue();
@@ -281,11 +307,11 @@ function ScrollableMarkdownTable({
     const ro = new ResizeObserver(() => updateScrollCue());
     ro.observe(el);
     return () => ro.disconnect();
-  }, [headers, rows]);
+  }, [children, updateScrollCue]);
 
   return (
     <div
-      className="relative min-w-0 max-w-full overflow-hidden rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]"
+      className="relative min-w-0 max-w-full overflow-hidden rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)]"
       data-testid="agent-md-table-container"
     >
       <div
@@ -293,28 +319,7 @@ function ScrollableMarkdownTable({
         onScroll={updateScrollCue}
         className="min-w-0 max-w-full overflow-x-auto [scrollbar-width:thin]"
       >
-        <table className="w-full border-collapse text-left text-[11.5px]">
-          <thead>
-            <tr className="border-b border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]">
-              {headers.map((h, hi) => (
-                <th key={hi} className="whitespace-nowrap px-2 py-1 font-medium text-[var(--rh-text-secondary)]">
-                  {renderInline(h)}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r, ri) => (
-              <tr key={ri} className="border-t border-[var(--rh-border-subtle)]">
-                {r.map((c, ci) => (
-                  <td key={ci} className="px-2 py-1 text-[var(--rh-text-primary)]">
-                    {renderInline(c)}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <table className="w-full border-collapse text-left text-[11.5px]">{children}</table>
       </div>
       {canScrollLeft && (
         <div
@@ -340,90 +345,160 @@ function ScrollableMarkdownTable({
   );
 }
 
-export function MarkdownMessage({ text, locale }: MarkdownMessageProps): React.ReactElement {
-  const blocks = parseMarkdownBlocks(text);
+const SAFE_REHYPE_PLUGINS = [defaultRehypePlugins.sanitize];
+
+export function MarkdownMessage({
+  text,
+  locale,
+  isStreaming = false,
+}: MarkdownMessageProps): React.ReactElement {
+  const components = useMemo<Components>(
+    () => ({
+      h1: ({ children }) => (
+        <h1 className="m-0 text-[14px] font-semibold leading-snug tracking-tight text-[var(--rh-text-primary)]">
+          {children}
+        </h1>
+      ),
+      h2: ({ children }) => (
+        <h2 className="m-0 text-[13px] font-semibold leading-snug tracking-tight text-[var(--rh-text-primary)]">
+          {children}
+        </h2>
+      ),
+      h3: ({ children }) => (
+        <h3 className="m-0 text-[12.5px] font-semibold leading-snug tracking-tight text-[var(--rh-text-primary)]">
+          {children}
+        </h3>
+      ),
+      h4: ({ children }) => (
+        <h4 className="m-0 text-[12px] font-semibold leading-snug text-[var(--rh-text-primary)]">
+          {children}
+        </h4>
+      ),
+      p: ({ children }) => (
+        <p className="m-0 whitespace-pre-wrap break-words leading-[1.6] [overflow-wrap:anywhere]">
+          {children}
+        </p>
+      ),
+      strong: ({ children }) => (
+        <strong className="font-semibold text-[var(--rh-text-primary)]">{children}</strong>
+      ),
+      em: ({ children }) => <em className="italic">{children}</em>,
+      ul: ({ children }) => (
+        <ul className="m-0 flex list-disc flex-col gap-1 pl-4 leading-[1.6]">{children}</ul>
+      ),
+      ol: ({ children }) => (
+        <ol className="m-0 flex list-decimal flex-col gap-1 pl-4 leading-[1.6]">{children}</ol>
+      ),
+      li: ({ children }) => (
+        <li className="min-w-0 break-words [overflow-wrap:anywhere]">{children}</li>
+      ),
+      blockquote: ({ children }) => (
+        <blockquote className="m-0 flex flex-col gap-1 rounded-r-[var(--rh-radius-sm)] border-l-2 border-[var(--rh-agent-border)] bg-[var(--rh-bg-subtle)]/70 py-1.5 pl-2.5 pr-2 text-[12px] text-[var(--rh-text-secondary)]">
+          {children}
+        </blockquote>
+      ),
+      hr: () => <hr className="my-1 border-0 border-t border-[var(--rh-border-subtle)]" />,
+      a: ({ href, children }) => {
+        const safeHref = sanitizeMarkdownUrl(href);
+        if (!safeHref) {
+          return (
+            <span
+              data-testid="agent-md-unsafe-link"
+              className="text-[var(--rh-text-muted)] underline decoration-dotted underline-offset-2"
+            >
+              {children}
+            </span>
+          );
+        }
+        const isHash = safeHref.startsWith('#');
+        return (
+          <a
+            href={safeHref}
+            target={isHash ? undefined : '_blank'}
+            rel={isHash ? undefined : 'noopener noreferrer'}
+            className="break-all font-medium text-[var(--rh-brand-text)] underline underline-offset-2 transition-opacity hover:opacity-85"
+          >
+            {children}
+          </a>
+        );
+      },
+      img: ({ alt }) => {
+        const label = typeof alt === 'string' && alt.trim() ? alt.trim() : '';
+        if (!label) return null;
+        return (
+          <span className="inline-block rounded bg-[var(--rh-bg-muted)] px-1.5 py-0.5 text-[11px] text-[var(--rh-text-secondary)]">
+            [{label}]
+          </span>
+        );
+      },
+      table: ({ children }) => (
+        <ScrollableMarkdownTable locale={locale}>{children}</ScrollableMarkdownTable>
+      ),
+      thead: ({ children }) => <thead>{children}</thead>,
+      tbody: ({ children }) => <tbody>{children}</tbody>,
+      tr: ({ children }) => (
+        <tr className="border-t border-[var(--rh-border-subtle)] first:border-t-0">{children}</tr>
+      ),
+      th: ({ children }) => (
+        <th className="whitespace-nowrap border-b border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2 py-1 font-medium text-[var(--rh-text-secondary)]">
+          {children}
+        </th>
+      ),
+      td: ({ children }) => (
+        <td className="px-2 py-1 align-top text-[var(--rh-text-primary)]">{children}</td>
+      ),
+      code: ({ className, children, ...rest }) => {
+        const isBlock = 'data-block' in (rest as Record<string, unknown>);
+        const codeText = extractNodeText(children);
+
+        if (isBlock) {
+          const langMatch = className?.match(/language-([A-Za-z0-9_+-]+)/);
+          const lang = langMatch?.[1] || 'text';
+          return <CopyableShikiCodeBlock lang={lang} code={codeText} locale={locale} />;
+        }
+
+        // Inline code: strict ASCII-only monospace invariant
+        if (hasCjk(codeText)) {
+          return (
+            <span
+              className="rounded bg-[var(--rh-bg-muted)] px-1 py-0.5 text-[11.5px] text-[var(--rh-text-primary)]"
+              style={{ fontFamily: 'var(--rh-font-sans)' }}
+            >
+              {children}
+            </span>
+          );
+        }
+
+        return (
+          <code className="mono rounded bg-[var(--rh-bg-muted)] px-1 py-0.5 text-[11.5px] text-[var(--rh-text-primary)]">
+            {children}
+          </code>
+        );
+      },
+    }),
+    [locale],
+  );
 
   return (
     <div
-      className="flex min-w-0 max-w-full flex-col gap-2 break-words text-[12.5px] leading-[1.6] text-[var(--rh-text-primary)] [overflow-wrap:anywhere]"
+      className="rh-streamdown flex min-w-0 max-w-full flex-col gap-2 break-words text-[12.5px] leading-[1.6] text-[var(--rh-text-primary)] [overflow-wrap:anywhere]"
       style={{ fontFamily: 'var(--rh-font-sans)' }}
       data-testid="agent-markdown-body"
+      data-streaming={isStreaming ? 'true' : 'false'}
     >
-      {blocks.map((block, idx) => {
-        switch (block.type) {
-          case 'code':
-            return (
-              <CopyableFenceBlock
-                key={idx}
-                lang={block.lang}
-                content={block.content}
-                locale={locale}
-              />
-            );
-          case 'heading': {
-            const sz =
-              block.level === 1
-                ? 'text-[14px]'
-                : block.level === 2
-                  ? 'text-[13px]'
-                  : 'text-[12.5px]';
-            return (
-              <div
-                key={idx}
-                className={`${sz} font-semibold tracking-tight text-[var(--rh-text-primary)]`}
-              >
-                {renderInline(block.content)}
-              </div>
-            );
-          }
-          case 'blockquote':
-            return (
-              <blockquote
-                key={idx}
-                className="m-0 border-l-2 border-[var(--rh-agent-border)] bg-[var(--rh-bg-subtle)]/70 py-1 pl-2.5 pr-2 text-[12px] text-[var(--rh-text-secondary)]"
-              >
-                {block.lines.map((l, li) => (
-                  <div key={li}>{renderInline(l)}</div>
-                ))}
-              </blockquote>
-            );
-          case 'ul':
-            return (
-              <ul key={idx} className="m-0 flex list-disc flex-col gap-1 pl-4">
-                {block.items.map((it, ii) => (
-                  <li key={ii} className="break-words">
-                    {renderInline(it)}
-                  </li>
-                ))}
-              </ul>
-            );
-          case 'ol':
-            return (
-              <ol key={idx} className="m-0 flex list-decimal flex-col gap-1 pl-4">
-                {block.items.map((it, ii) => (
-                  <li key={ii} className="break-words">
-                    {renderInline(it)}
-                  </li>
-                ))}
-              </ol>
-            );
-          case 'table':
-            return (
-              <ScrollableMarkdownTable
-                key={idx}
-                headers={block.headers}
-                rows={block.rows}
-                locale={locale}
-              />
-            );
-          default:
-            return (
-              <p key={idx} className="m-0 whitespace-pre-wrap break-words">
-                {renderInline(block.content)}
-              </p>
-            );
-        }
-      })}
+      <Streamdown
+        mode="streaming"
+        parseIncompleteMarkdown={true}
+        isAnimating={false}
+        controls={false}
+        linkSafety={{ enabled: false }}
+        rehypePlugins={SAFE_REHYPE_PLUGINS}
+        urlTransform={(url) => sanitizeMarkdownUrl(url)}
+        components={components}
+        className="flex min-w-0 max-w-full flex-col gap-2"
+      >
+        {text}
+      </Streamdown>
     </div>
   );
 }

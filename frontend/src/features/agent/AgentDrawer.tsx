@@ -1258,9 +1258,10 @@ function mergeStreamPart(existing: UIMessagePart[], incoming: UIMessagePart): UI
     }
   }
   if (incoming.type === 'tool-result' && incoming.toolCallId) {
+    const resolvedStatus: 'ok' | 'error' = incoming.status === 'error' ? 'error' : 'ok';
     const next = existing.map((p) =>
       p.type === 'tool-call' && p.toolCallId === incoming.toolCallId
-        ? { ...p, status: 'ok' as const, durationMs: incoming.durationMs ?? p.durationMs }
+        ? { ...p, status: resolvedStatus, durationMs: incoming.durationMs ?? p.durationMs }
         : p,
     );
     return [...next, incoming];

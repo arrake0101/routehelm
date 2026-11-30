@@ -9,11 +9,22 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
 
 var ErrSSRFBlocked = errors.New("ssrf blocked: target host or IP is not a public routable address")
+
+// LookupIPAddrFunc matches net.Resolver.LookupIPAddr for testable DNS resolution.
+type LookupIPAddrFunc func(ctx context.Context, host string) ([]net.IPAddr, error)
+
+// Desktop TUN Fake-IP pools used by Clash, Mihomo, sing-box, and Surge when resolving
+// validated public domain names. Literal IP targets in these ranges remain blocked.
+var (
+	fakeIPv4Prefix = netip.MustParsePrefix("198.18.0.0/15")
+	fakeIPv6Prefix = netip.MustParsePrefix("fc00::/18")
+)
 
 var disallowedPrefixes = mustParsePrefixes(
 	"0.0.0.0/8",          // RFC 1122 "this network"
@@ -25,7 +36,7 @@ var disallowedPrefixes = mustParsePrefixes(
 	"192.0.0.0/24",       // IETF protocol assignments
 	"192.0.2.0/24",       // TEST-NET-1
 	"192.168.0.0/16",     // RFC 1918 private
-	"198.18.0.0/15",      // Benchmarking
+	"198.18.0.0/15",      // Benchmarking (blocked as literal IP; allowed only for validated public-domain TUN Fake-IP resolution)
 	"198.51.100.0/24",    // TEST-NET-2
 	"203.0.113.0/24",     // TEST-NET-3
 	"224.0.0.0/4",        // Multicast
@@ -41,11 +52,19 @@ var disallowedPrefixes = mustParsePrefixes(
 	"2001:2::/48",        // Benchmarking
 	"2001:db8::/32",      // Documentation
 	"2002::/16",          // RFC 3056 6to4 tunneling
-	"fc00::/7",           // Unique local IPv6
+	"fc00::/7",           // Unique local IPv6 (standalone always blocked; fc00::/18 skipped only when paired with 198.18/15 Fake-IP v4)
 	"fe80::/10",          // Link-local IPv6
 	"fec0::/10",          // Deprecated site-local IPv6
 	"ff00::/8",           // Multicast IPv6
 )
+
+var forbiddenHostSuffixes = []string{
+	".local",
+	".internal",
+	".lan",
+	".home.arpa",
+	".localdomain",
+}
 
 func mustParsePrefixes(cidrs ...string) []netip.Prefix {
 	out := make([]netip.Prefix, 0, len(cidrs))
@@ -55,8 +74,35 @@ func mustParsePrefixes(cidrs ...string) []netip.Prefix {
 	return out
 }
 
+// IsFakeIPv4 reports whether ip falls within the 198.18.0.0/15 desktop TUN Fake-IP v4 range.
+func IsFakeIPv4(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+	addr = addr.Unmap()
+	return addr.Is4() && fakeIPv4Prefix.Contains(addr)
+}
+
+// IsFakeIPv6 reports whether ip falls within the fc00::/18 desktop TUN Fake-IP v6 pool.
+func IsFakeIPv6(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+	addr = addr.Unmap()
+	return addr.Is6() && fakeIPv6Prefix.Contains(addr)
+}
+
 // IsDisallowedIP returns true for loopback, private, link-local, metadata, reserved,
-// multicast, CGNAT, and IPv6 transition/encapsulation prefixes (NAT64, 6to4, Teredo, IPv4-compat).
+// multicast, CGNAT, benchmarking/Fake-IP literals, and IPv6 transition/encapsulation prefixes
+// (NAT64, 6to4, Teredo, IPv4-compat).
 func IsDisallowedIP(ip net.IP) bool {
 	if ip == nil {
 		return true
@@ -84,25 +130,94 @@ func IsDisallowedAddr(addr netip.Addr) bool {
 			return true
 		}
 	}
-	// Check embedded IPv4 inside IPv6 transition schemes just in case.
-	if addr.Is6() {
-		b := addr.As16()
-		// 64:ff9b::/96 (already blocked above) and 2002::/16 (already blocked above)
-		_ = b
-	}
 	return !addr.IsGlobalUnicast()
 }
 
-// ValidatePublicHost rejects wildcards, localhost/internal suffixes, and non-public IP literals.
-func ValidatePublicHost(rawHost string, allowLoopback bool) error {
+func normalizeHost(rawHost string) string {
 	h := strings.ToLower(strings.TrimSpace(rawHost))
-	h = strings.TrimPrefix(h, "[")
-	h = strings.TrimSuffix(h, "]")
+	if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		h = h[1 : len(h)-1]
+	}
 	h = strings.TrimSuffix(h, ".")
-	if h == "" {
+	return h
+}
+
+// isValidatedPublicDomain returns true only for syntactically valid multi-label DNS hostnames
+// with an alphabetic/IDN TLD and no local/private suffixes (rejects IP literals, single-label
+// hosts, octal/hex/short IPv4 forms such as 0177.0.0.1 or 127.1, and local suffixes).
+func isValidatedPublicDomain(h string) bool {
+	if h == "" || len(h) > 253 {
+		return false
+	}
+	if strings.ContainsAny(h, "* \t\r\n/\\@?#%:") {
+		return false
+	}
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return false
+	}
+	for _, suf := range forbiddenHostSuffixes {
+		if strings.HasSuffix(h, suf) || h == strings.TrimPrefix(suf, ".") {
+			return false
+		}
+	}
+	if net.ParseIP(h) != nil {
+		return false
+	}
+	if strings.HasPrefix(h, ".") || strings.HasSuffix(h, ".") || strings.Contains(h, "..") {
+		return false
+	}
+	labels := strings.Split(h, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, lbl := range labels {
+		if len(lbl) == 0 || len(lbl) > 63 {
+			return false
+		}
+		if lbl[0] == '-' || lbl[len(lbl)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(lbl); i++ {
+			c := lbl[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+				return false
+			}
+		}
+	}
+	tld := labels[len(labels)-1]
+	// Valid public TLDs are always alphabetic (e.g. com, me, io) or punycode (xn--...).
+	// Rejecting numeric/0x-prefixed/alphanumeric non-IDN TLDs blocks alternate IPv4 notations
+	// like 0177.0.0.1 and 127.1 as well as synthetic non-public hostnames.
+	if len(tld) < 2 {
+		return false
+	}
+	if strings.HasPrefix(tld, "xn--") {
+		if len(tld) <= 4 {
+			return false
+		}
+	} else {
+		for i := 0; i < len(tld); i++ {
+			if tld[i] < 'a' || tld[i] > 'z' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// ValidatePublicHost rejects wildcards, localhost/internal/local suffixes, single-label
+// hostnames, IPv6 zone IDs, and non-public IP literals (including literal 198.18.0.0/15
+// and fc00::/7 addresses).
+func ValidatePublicHost(rawHost string, allowLoopback bool) error {
+	trimmed := strings.TrimSpace(rawHost)
+	if trimmed == "" {
 		return fmt.Errorf("%w: host cannot be empty", ErrSSRFBlocked)
 	}
-	if strings.ContainsAny(h, "* \t\r\n/\\@?#%") {
+	if strings.ContainsAny(trimmed, "* \t\r\n/\\@?#%") {
+		return fmt.Errorf("%w: invalid host %q", ErrSSRFBlocked, rawHost)
+	}
+	h := normalizeHost(trimmed)
+	if h == "" || strings.HasPrefix(h, ".") || strings.HasSuffix(h, ".") || strings.Contains(h, "..") {
 		return fmt.Errorf("%w: invalid host %q", ErrSSRFBlocked, rawHost)
 	}
 	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
@@ -111,8 +226,10 @@ func ValidatePublicHost(rawHost string, allowLoopback bool) error {
 		}
 		return fmt.Errorf("%w: localhost is forbidden", ErrSSRFBlocked)
 	}
-	if strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".internal") || strings.HasSuffix(h, ".home.arpa") {
-		return fmt.Errorf("%w: private/local hostname %q is forbidden", ErrSSRFBlocked, rawHost)
+	for _, suf := range forbiddenHostSuffixes {
+		if strings.HasSuffix(h, suf) || h == strings.TrimPrefix(suf, ".") {
+			return fmt.Errorf("%w: private/local hostname %q is forbidden", ErrSSRFBlocked, rawHost)
+		}
 	}
 	if ip := net.ParseIP(h); ip != nil {
 		if allowLoopback && ip.IsLoopback() {
@@ -121,6 +238,10 @@ func ValidatePublicHost(rawHost string, allowLoopback bool) error {
 		if IsDisallowedIP(ip) {
 			return fmt.Errorf("%w: IP address %s is forbidden", ErrSSRFBlocked, ip.String())
 		}
+		return nil
+	}
+	if !isValidatedPublicDomain(h) {
+		return fmt.Errorf("%w: non-public or invalid hostname %q is forbidden", ErrSSRFBlocked, rawHost)
 	}
 	return nil
 }
@@ -192,10 +313,85 @@ func StripSensitiveHeadersOnRedirect(req *http.Request, via []*http.Request, ext
 	}
 }
 
-// SafeDialContext resolves DNS, rejects disallowed IPs (preventing DNS rebinding), and connects to the validated IP.
+// filterResolvedIPs inspects every IP returned by DNS for host (which must already have passed
+// ValidatePublicHost). It enforces:
+//   - If ANY resolved IP is a hard-blocked private/loopback/metadata/CGNAT/link-local/transition/
+//     non-FakeIP-ULA address, the entire resolution is rejected immediately.
+//   - For validated multi-label public domains (not IP literals, not local/internal/single-label),
+//     desktop TUN Fake-IP v4 (198.18.0.0/15) is permitted.
+//   - Dual-stack TUN Fake-IP v6 (fc00::/18) is skipped (not fatal) ONLY when accompanied by at
+//     least one 198.18.0.0/15 Fake-IP v4 entry; standalone fc00::/7 remains strictly blocked.
+func filterResolvedIPs(host string, ips []net.IP, allowLoopback bool) ([]netip.Addr, error) {
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("%w: host %q resolved to no IP addresses", ErrSSRFBlocked, host)
+	}
+	cleanHost := normalizeHost(host)
+	isLiteral := net.ParseIP(cleanHost) != nil
+	allowFakeIP := !isLiteral && isValidatedPublicDomain(cleanHost)
+
+	var publicAddrs []netip.Addr
+	var fakeV4Addrs []netip.Addr
+	var fakeV6Addrs []netip.Addr
+
+	for _, rawIP := range ips {
+		if rawIP == nil {
+			return nil, fmt.Errorf("%w: host %q resolved to nil IP", ErrSSRFBlocked, host)
+		}
+		addr, ok := netip.AddrFromSlice(rawIP)
+		if !ok {
+			return nil, fmt.Errorf("%w: host %q resolved to invalid IP %q", ErrSSRFBlocked, host, rawIP.String())
+		}
+		addr = addr.Unmap()
+		if allowLoopback && addr.IsLoopback() {
+			publicAddrs = append(publicAddrs, addr)
+			continue
+		}
+		if !IsDisallowedAddr(addr) {
+			publicAddrs = append(publicAddrs, addr)
+			continue
+		}
+		if allowFakeIP && addr.Is4() && fakeIPv4Prefix.Contains(addr) {
+			fakeV4Addrs = append(fakeV4Addrs, addr)
+			continue
+		}
+		if allowFakeIP && addr.Is6() && fakeIPv6Prefix.Contains(addr) {
+			fakeV6Addrs = append(fakeV6Addrs, addr)
+			continue
+		}
+		return nil, fmt.Errorf("%w: host %q resolved to disallowed IP %s", ErrSSRFBlocked, host, addr.String())
+	}
+
+	// Standalone fc00::/18 (without a paired 198.18.0.0/15 Fake-IP v4) could be a local ULA host -> block!
+	if len(fakeV6Addrs) > 0 && len(fakeV4Addrs) == 0 {
+		return nil, fmt.Errorf("%w: host %q resolved to disallowed IP %s", ErrSSRFBlocked, host, fakeV6Addrs[0].String())
+	}
+
+	valid := make([]netip.Addr, 0, len(publicAddrs)+len(fakeV4Addrs))
+	valid = append(valid, publicAddrs...)
+	valid = append(valid, fakeV4Addrs...)
+	if len(valid) == 0 {
+		return nil, fmt.Errorf("%w: host %q resolved to no routable IP addresses", ErrSSRFBlocked, host)
+	}
+	return valid, nil
+}
+
+// SafeDialContext resolves DNS, rejects disallowed IPs (preventing DNS rebinding) while
+// permitting desktop TUN Fake-IP (198.18.0.0/15, skipping paired dual-stack fc00::/18) ONLY
+// for validated multi-label public domains, and dials the validated IP directly.
 func SafeDialContext(allowLoopback bool, dialer *net.Dialer) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return safeDialContextWithLookup(allowLoopback, dialer, nil)
+}
+
+func safeDialContextWithLookup(
+	allowLoopback bool,
+	dialer *net.Dialer,
+	lookup LookupIPAddrFunc,
+) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	if dialer == nil {
 		dialer = &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
+	}
+	if lookup == nil {
+		lookup = net.DefaultResolver.LookupIPAddr
 	}
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(addr)
@@ -205,26 +401,24 @@ func SafeDialContext(allowLoopback bool, dialer *net.Dialer) func(ctx context.Co
 		if err := ValidatePublicHost(host, allowLoopback); err != nil {
 			return nil, err
 		}
-		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		cleanHost := normalizeHost(host)
+		if litIP := net.ParseIP(cleanHost); litIP != nil {
+			return dialer.DialContext(ctx, network, net.JoinHostPort(cleanHost, port))
+		}
+		ipAddrs, err := lookup(ctx, cleanHost)
 		if err != nil {
 			return nil, err
 		}
-		if len(ips) == 0 {
-			return nil, fmt.Errorf("%w: host %q resolved to no IP addresses", ErrSSRFBlocked, host)
+		rawIPs := make([]net.IP, 0, len(ipAddrs))
+		for _, ipa := range ipAddrs {
+			rawIPs = append(rawIPs, ipa.IP)
 		}
-		var validIPs []net.IP
-		for _, ipAddr := range ips {
-			if allowLoopback && ipAddr.IP.IsLoopback() {
-				validIPs = append(validIPs, ipAddr.IP)
-				continue
-			}
-			if IsDisallowedIP(ipAddr.IP) {
-				return nil, fmt.Errorf("%w: host %q resolved to disallowed IP %s", ErrSSRFBlocked, host, ipAddr.IP.String())
-			}
-			validIPs = append(validIPs, ipAddr.IP)
+		validAddrs, err := filterResolvedIPs(cleanHost, rawIPs, allowLoopback)
+		if err != nil {
+			return nil, err
 		}
 		var lastErr error
-		for _, ip := range validIPs {
+		for _, ip := range validAddrs {
 			conn, derr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
 			if derr == nil {
 				return conn, nil
@@ -238,9 +432,122 @@ func SafeDialContext(allowLoopback bool, dialer *net.Dialer) func(ctx context.Co
 	}
 }
 
+type safeTransport struct {
+	allowLoopback bool
+	proxyFn       func(*http.Request) (*url.URL, error)
+	lookup        LookupIPAddrFunc
+	directTr      *http.Transport
+	proxyDialer   *net.Dialer
+	headerTimeout time.Duration
+
+	mu        sync.Mutex
+	proxyPool map[string]*http.Transport
+}
+
+func (st *safeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req == nil || req.URL == nil {
+		return nil, fmt.Errorf("%w: missing request URL", ErrSSRFBlocked)
+	}
+	if _, err := ValidatePublicURL(req.URL.String(), st.allowLoopback); err != nil {
+		return nil, err
+	}
+
+	var proxyURL *url.URL
+	if !st.allowLoopback && st.proxyFn != nil {
+		pu, perr := st.proxyFn(req)
+		if perr != nil {
+			return nil, perr
+		}
+		if pu != nil && !strings.EqualFold(req.URL.Host, pu.Host) {
+			proxyURL = pu
+		}
+	}
+
+	if proxyURL == nil {
+		return st.directTr.RoundTrip(req)
+	}
+
+	// Proxy forwarding selected for a validated public target: pre-check local DNS so a public
+	// domain resolving to hard-blocked internal/loopback/metadata/standalone-ULA IPs is blocked
+	// BEFORE forwarding to the proxy. If local DNS returns 198.18/15 Fake-IP (or fails locally in
+	// proxy-only environments), allow forwarding through the trusted desktop proxy.
+	cleanHost := normalizeHost(req.URL.Hostname())
+	if net.ParseIP(cleanHost) == nil {
+		lookup := st.lookup
+		if lookup == nil {
+			lookup = net.DefaultResolver.LookupIPAddr
+		}
+		dnsCtx, cancel := context.WithTimeout(req.Context(), 1*time.Second)
+		ipAddrs, derr := lookup(dnsCtx, cleanHost)
+		cancel()
+		if req.Context().Err() != nil {
+			return nil, req.Context().Err()
+		}
+		if derr == nil && len(ipAddrs) > 0 {
+			rawIPs := make([]net.IP, 0, len(ipAddrs))
+			for _, ipa := range ipAddrs {
+				rawIPs = append(rawIPs, ipa.IP)
+			}
+			if _, ferr := filterResolvedIPs(cleanHost, rawIPs, false); ferr != nil {
+				return nil, ferr
+			}
+		}
+	}
+
+	proxyTr := st.getOrCreateProxyTransport(proxyURL)
+	return proxyTr.RoundTrip(req)
+}
+
+func (st *safeTransport) getOrCreateProxyTransport(proxyURL *url.URL) *http.Transport {
+	key := proxyURL.String()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.proxyPool == nil {
+		st.proxyPool = make(map[string]*http.Transport)
+	}
+	if existing, ok := st.proxyPool[key]; ok {
+		return existing
+	}
+	tr := &http.Transport{
+		Proxy:                 http.ProxyURL(proxyURL),
+		DialContext:           st.proxyDialer.DialContext,
+		DisableKeepAlives:     true,
+		IdleConnTimeout:       15 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: st.headerTimeout,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+	st.proxyPool[key] = tr
+	return tr
+}
+
+func (st *safeTransport) CloseIdleConnections() {
+	if st.directTr != nil {
+		st.directTr.CloseIdleConnections()
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for _, tr := range st.proxyPool {
+		tr.CloseIdleConnections()
+	}
+}
+
 // NewSafeHTTPClient builds a short-lived SSRF-hardened *http.Client with DisableKeepAlives=true
-// (preventing idle transport socket leaks) and cross-host/downgrade header stripping on redirects.
+// (preventing idle transport socket leaks), desktop TUN Fake-IP & system/env proxy support for
+// validated public domains (never proxying when allowLoopback is true), and cross-host/downgrade
+// sensitive header stripping on redirects.
 func NewSafeHTTPClient(timeout time.Duration, allowLoopback bool, extraSensitiveHeaders []string, extraCheckRedirect func(req *http.Request, via []*http.Request) error) *http.Client {
+	return newSafeHTTPClientWithHooks(timeout, allowLoopback, extraSensitiveHeaders, extraCheckRedirect, ResolveDesktopProxy, nil)
+}
+
+func newSafeHTTPClientWithHooks(
+	timeout time.Duration,
+	allowLoopback bool,
+	extraSensitiveHeaders []string,
+	extraCheckRedirect func(req *http.Request, via []*http.Request) error,
+	proxyFn func(*http.Request) (*url.URL, error),
+	lookup LookupIPAddrFunc,
+) *http.Client {
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
@@ -248,17 +555,26 @@ func NewSafeHTTPClient(timeout time.Duration, allowLoopback bool, extraSensitive
 	if headerTimeout > 30*time.Second {
 		headerTimeout = 30 * time.Second
 	}
-	tr := &http.Transport{
+	directDialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
+	directTr := &http.Transport{
 		Proxy:                 nil,
-		DialContext:           SafeDialContext(allowLoopback, &net.Dialer{Timeout: 10 * time.Second}),
+		DialContext:           safeDialContextWithLookup(allowLoopback, directDialer, lookup),
 		DisableKeepAlives:     true,
 		IdleConnTimeout:       15 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: headerTimeout,
 		ExpectContinueTimeout: 1 * time.Second,
 	}
+	st := &safeTransport{
+		allowLoopback: allowLoopback,
+		proxyFn:       proxyFn,
+		lookup:        lookup,
+		directTr:      directTr,
+		proxyDialer:   &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second},
+		headerTimeout: headerTimeout,
+	}
 	return &http.Client{
-		Transport: tr,
+		Transport: st,
 		Timeout:   timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {

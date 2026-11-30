@@ -3,6 +3,7 @@ package agent_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -169,10 +170,20 @@ func TestConnectorSSRFGuardAndCapabilityGating(t *testing.T) {
 		"http://10.0.0.1/secret",
 		"http://192.168.1.1/admin",
 		"http://172.16.0.5/internal",
+		"https://198.19.0.13/openapi.yaml",
+		"http://[::ffff:198.19.0.13]/openapi.yaml",
+		"http://[fc00::13]/openapi.yaml",
 		"http://localhost/swagger",
+		"http://foo.local/openapi.yaml",
+		"http://foo.internal/openapi.yaml",
+		"http://foo.lan/openapi.yaml",
+		"http://foo.localdomain/openapi.yaml",
+		"http://intranet/openapi.yaml",
+		"http://0177.0.0.1/openapi.yaml",
 		"file:///etc/passwd",
 		"https://user:pass@api.example.com/openapi.yaml",
 		"https://petstore.swagger.io/?url=http://169.254.169.254/latest/meta-data",
+		"https://petstore.swagger.io/?url=https://198.19.0.13/openapi.yaml",
 	}
 	for _, target := range ssrfTargets {
 		if _, err := rt.DocFetch(ctx, target, "", "", 0, 1000); err == nil {
@@ -180,12 +191,25 @@ func TestConnectorSSRFGuardAndCapabilityGating(t *testing.T) {
 		}
 	}
 
-	// Wildcard / private / mismatched allowedHosts rejected
+	// Wildcard / private / literal Fake-IP / local / mismatched allowedHosts rejected
 	if err := rt.ValidateConnectorNetworkPolicy("https://api.example.com", []string{"*.example.com"}); err == nil {
 		t.Fatalf("expected wildcard allowedHosts rejected")
 	}
 	if err := rt.ValidateConnectorNetworkPolicy("http://127.0.0.1:9000", []string{"127.0.0.1:9000"}); err == nil {
 		t.Fatalf("expected loopback connector rejected under production SSRF guard")
+	}
+	for _, badPolicy := range []struct {
+		base string
+		host string
+	}{
+		{"https://198.19.0.13", "198.19.0.13"},
+		{"http://[fc00::13]", "fc00::13"},
+		{"https://foo.local", "foo.local"},
+		{"https://intranet", "intranet"},
+	} {
+		if err := rt.ValidateConnectorNetworkPolicy(badPolicy.base, []string{badPolicy.host}); !errors.Is(err, agent.ErrSSRFBlocked) {
+			t.Fatalf("expected ErrSSRFBlocked for connector policy (%s, %s), got %v", badPolicy.base, badPolicy.host, err)
+		}
 	}
 	if err := rt.ValidateConnectorNetworkPolicy("https://api.example.com", []string{"other.example.com"}); err == nil {
 		t.Fatalf("expected mismatched baseUrl vs allowedHosts rejected")
@@ -785,4 +809,183 @@ func TestNarwhalCloudEndToEndConnectorWorkflowZeroTrust(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestConnectorDocFetchAndHTTPCallThroughProxyWithSSRFProtection(t *testing.T) {
+	ctx := context.Background()
+	const apiSecret = "sk-proxy-connector-secret-445566"
+
+	var mu sync.Mutex
+	var seenAuthOnHop1 string
+	var seenAuthOnHop2 string
+	var proxyHits int
+
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		proxyHits++
+		mu.Unlock()
+		switch r.URL.Host + r.URL.Path {
+		case "api.example.invalid/openapi.yaml":
+			w.Header().Set("Content-Type", "application/yaml")
+			_, _ = w.Write([]byte("openapi: 3.0.3\ninfo:\n  title: ProxyTestAPI\npaths:\n  /v1/servers:\n    get:\n      summary: List servers\n"))
+		case "api.example.invalid/redir-metadata":
+			http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+		case "api.example.invalid/redir-fakeip":
+			http.Redirect(w, r, "https://198.19.0.13/secret", http.StatusFound)
+		case "api.example.invalid/v1/servers":
+			mu.Lock()
+			seenAuthOnHop1 = r.Header.Get("Authorization")
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"servers":[{"id":"srv-1","name":"JP-01"}]}`))
+		case "api.example.invalid/v1/redir-allowed-b":
+			http.Redirect(w, r, "http://cdn.example.invalid/v1/final", http.StatusFound)
+		case "cdn.example.invalid/v1/final":
+			mu.Lock()
+			seenAuthOnHop2 = r.Header.Get("Authorization")
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "api.example.invalid/v1/redir-outside":
+			http.Redirect(w, r, "http://evil.example.invalid/steal", http.StatusFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer proxySrv.Close()
+
+	t.Setenv("HTTP_PROXY", proxySrv.URL)
+	t.Setenv("HTTPS_PROXY", proxySrv.URL)
+	t.Setenv("NO_PROXY", "")
+
+	// Production ConnectorRuntime (allowLoopbackForTest=false!)
+	rt := agent.NewConnectorRuntime()
+
+	// 1. Swagger ?url= unwrap + doc_fetch succeeds through desktop HTTP_PROXY
+	docRes, err := rt.DocFetch(ctx, "http://petstore.swagger.io/?url=http://api.example.invalid/openapi.yaml", "", "", 0, 4000)
+	if err != nil {
+		t.Fatalf("expected DocFetch via HTTP_PROXY to succeed, got %v", err)
+	}
+	content, _ := docRes["content"].(string)
+	if !strings.Contains(content, "ProxyTestAPI") {
+		t.Fatalf("unexpected proxied doc_fetch content: %q", content)
+	}
+
+	// 2. Redirects from proxied public URL to metadata IP or literal Fake-IP MUST be blocked!
+	for _, target := range []string{
+		"http://api.example.invalid/redir-metadata",
+		"http://api.example.invalid/redir-fakeip",
+	} {
+		if _, err := rt.DocFetch(ctx, target, "", "", 0, 2000); !errors.Is(err, agent.ErrSSRFBlocked) {
+			t.Fatalf("DocFetch(%s): expected agent.ErrSSRFBlocked, got %v", target, err)
+		}
+	}
+
+	// 3. Literal Fake-IP MUST be blocked BEFORE contacting proxy
+	mu.Lock()
+	hitsBefore := proxyHits
+	mu.Unlock()
+	if _, err := rt.DocFetch(ctx, "https://198.19.0.13/openapi.yaml", "", "", 0, 2000); !errors.Is(err, agent.ErrSSRFBlocked) {
+		t.Fatalf("expected literal Fake-IP blocked with agent.ErrSSRFBlocked, got %v", err)
+	}
+	mu.Lock()
+	hitsAfter := proxyHits
+	mu.Unlock()
+	if hitsAfter != hitsBefore {
+		t.Fatalf("literal Fake-IP should not have contacted proxy (before=%d after=%d)", hitsBefore, hitsAfter)
+	}
+
+	// 4. ExecuteHTTPCall via HTTP_PROXY: injects Vault secret on hop 1, strips on cross-host redirect, blocks outside allowedHosts
+	homeDir := t.TempDir()
+	stDB, err := store.Open(filepath.Join(homeDir, "routehelm.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer stDB.Close()
+	v, err := vault.OpenWithKey(stDB.DB(), []byte("223344556677889900aabbccddeeff11"))
+	if err != nil {
+		t.Fatalf("vault.OpenWithKey: %v", err)
+	}
+	meta, err := v.Store(ctx, vault.ScopeConnector, "Proxy Test Key", vault.KindAPIKey, vault.SecretPayload{
+		Secret: apiSecret,
+	})
+	if err != nil {
+		t.Fatalf("vault.Store: %v", err)
+	}
+	conn := config.ConnectorConfig{
+		ID:           "proxy-test",
+		Name:         "Proxy Test",
+		Enabled:      true,
+		BaseURL:      "http://api.example.invalid",
+		AllowedHosts: []string{"api.example.invalid", "cdn.example.invalid"},
+		AuthType:     "bearer",
+		SecretRef:    meta.Ref,
+	}
+
+	prep1, err := rt.PrepareHTTPCall(v, "sess-1", conn, "GET", "/v1/servers", nil, map[string]string{
+		"Authorization": "Bearer {{" + meta.Ref + "}}",
+	}, nil)
+	if err != nil {
+		t.Fatalf("PrepareHTTPCall /v1/servers: %v", err)
+	}
+	res1, err := rt.ExecuteHTTPCall(ctx, v, conn, prep1)
+	if err != nil || res1["ok"] != true {
+		t.Fatalf("ExecuteHTTPCall /v1/servers failed: res=%+v err=%v", res1, err)
+	}
+	mu.Lock()
+	gotH1 := seenAuthOnHop1
+	mu.Unlock()
+	if gotH1 != "Bearer "+apiSecret {
+		t.Fatalf("expected Vault Authorization injected on hop 1, got %q", gotH1)
+	}
+
+	// Cross-host redirect within allowedHosts MUST strip Vault Authorization header!
+	prep2, err := rt.PrepareHTTPCall(v, "sess-1", conn, "GET", "/v1/redir-allowed-b", nil, map[string]string{
+		"Authorization": "Bearer {{" + meta.Ref + "}}",
+	}, nil)
+	if err != nil {
+		t.Fatalf("PrepareHTTPCall /v1/redir-allowed-b: %v", err)
+	}
+	res2, err := rt.ExecuteHTTPCall(ctx, v, conn, prep2)
+	if err != nil || res2["ok"] != true {
+		t.Fatalf("ExecuteHTTPCall /v1/redir-allowed-b failed: res=%+v err=%v", res2, err)
+	}
+	mu.Lock()
+	gotH2 := seenAuthOnHop2
+	mu.Unlock()
+	if gotH2 != "" {
+		t.Fatalf("expected Authorization stripped on cross-host proxied redirect, got %q", gotH2)
+	}
+
+	// Redirect outside allowedHosts MUST be blocked!
+	prep3, err := rt.PrepareHTTPCall(v, "sess-1", conn, "GET", "/v1/redir-outside", nil, nil, nil)
+	if err != nil {
+		t.Fatalf("PrepareHTTPCall /v1/redir-outside: %v", err)
+	}
+	if _, err := rt.ExecuteHTTPCall(ctx, v, conn, prep3); err == nil {
+		t.Fatalf("expected redirect outside allowedHosts to be blocked")
+	}
+}
+
+func TestLiveDocFetchThroughTUNFakeIP(t *testing.T) {
+	if strings.TrimSpace(os.Getenv("ROUTEHELM_LIVE_DOC_FETCH_TEST")) != "1" {
+		t.Skip("set ROUTEHELM_LIVE_DOC_FETCH_TEST=1 to run live network doc_fetch verification")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	rt := agent.NewConnectorRuntime()
+	res, err := rt.DocFetch(ctx, "https://petstore.swagger.io/?url=https://api.fuckip.me/openapi.yaml", "", "", 0, 1200)
+	if err != nil {
+		t.Fatalf("live DocFetch failed: %v", err)
+	}
+	resolved, _ := res["resolvedUrl"].(string)
+	content, _ := res["content"].(string)
+	if !strings.Contains(resolved, "api.fuckip.me/openapi.yaml") {
+		t.Fatalf("unexpected resolvedUrl: %q", resolved)
+	}
+	if !strings.Contains(strings.ToLower(content), "openapi") {
+		t.Fatalf("expected OpenAPI document content, got: %q", content)
+	}
+	t.Logf("live doc_fetch succeeded: resolvedUrl=%s totalChars=%v", resolved, res["totalChars"])
 }

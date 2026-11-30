@@ -230,7 +230,7 @@ export function AgentComposer({
                       e.preventDefault();
                       applyMention(cand);
                     }}
-                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] px-2 py-1.5 text-left text-[11.5px] transition-colors ${
+                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] px-2.5 py-1.5 text-left text-[11.5px] transition-colors motion-reduce:transition-none ${
                       highlighted
                         ? 'bg-[var(--rh-primary-soft)] text-[var(--rh-brand-text)]'
                         : 'text-[var(--rh-text-primary)] hover:bg-[var(--rh-bg-subtle)]'
@@ -248,28 +248,28 @@ export function AgentComposer({
         </div>
       )}
 
-      {/* Unified Figma v2 Rounded Composer Card */}
-      <div className="flex flex-col rounded-[12px] border border-[var(--rh-border-default)] bg-[var(--rh-bg-input)] shadow-[var(--rh-shadow-card)] transition-colors focus-within:border-[var(--rh-primary)]">
+      {/* Unified AI Elements PromptInput Rounded Composer Surface */}
+      <div className="flex flex-col rounded-[14px] border border-[var(--rh-border-default)] bg-[var(--rh-bg-input)] shadow-[var(--rh-shadow-card)] transition-[border-color,box-shadow] duration-150 focus-within:border-[var(--rh-primary)] focus-within:ring-2 focus-within:ring-[var(--rh-primary-soft)] motion-reduce:transition-none">
         {/* Layer 1: @ Context Capsules + + Context trigger */}
         <div
-          className="flex flex-wrap items-center gap-1 px-2.5 pt-2 pb-1"
+          className="flex flex-wrap items-center gap-1.5 px-2.5 pt-2 pb-1"
           data-testid="agent-context-row"
         >
           {showActiveHostPill && activeHost && (
             <Badge
               variant="primary"
-              className="gap-1 pr-1 text-[11px]"
+              className="max-w-[216px] gap-1 rounded-full py-0.5 pr-1 pl-2 text-[11px]"
               style={{ fontFamily: 'var(--rh-font-sans)' }}
               data-testid="agent-context-capsule-active-host"
             >
-              <span>
+              <span className="truncate">
                 @{activeHost.name} · {t('core.agent.composer.activeHostTag')}
               </span>
               {onDismissActiveHost && (
                 <button
                   type="button"
                   aria-label={`${t('core.agent.composer.removeContext')} ${activeHost.name}`}
-                  className="inline-flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-full hover:bg-black/10"
+                  className="inline-flex h-3.5 w-3.5 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-black/10 motion-reduce:transition-none"
                   onClick={() => onDismissActiveHost(activeHost.id)}
                 >
                   <XIcon className="h-2.5 w-2.5" />
@@ -282,15 +282,15 @@ export function AgentComposer({
             <Badge
               key={ref.id}
               variant="neutral"
-              className="gap-1 pr-1 text-[11px]"
+              className="max-w-[216px] gap-1 rounded-full py-0.5 pr-1 pl-2 text-[11px]"
               style={{ fontFamily: 'var(--rh-font-sans)' }}
               data-testid={`agent-context-capsule-${ref.id}`}
             >
-              <span>@{ref.label}</span>
+              <span className="truncate">@{ref.label}</span>
               <button
                 type="button"
                 aria-label={`${t('core.agent.composer.removeContext')} ${ref.label}`}
-                className="inline-flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-full hover:bg-[var(--rh-bg-muted)]"
+                className="inline-flex h-3.5 w-3.5 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-[var(--rh-bg-muted)] motion-reduce:transition-none"
                 onClick={() => onRemoveContextRef(ref.id)}
               >
                 <XIcon className="h-2.5 w-2.5" />
@@ -306,7 +306,7 @@ export function AgentComposer({
                 <Button
                   size="xs"
                   variant="ghost"
-                  className="h-5 gap-0.5 rounded-full px-1.5 text-[11px] font-normal text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]"
+                  className="h-5 gap-0.5 rounded-full border border-dashed border-[var(--rh-border-subtle)] px-2 text-[10.5px] font-normal text-[var(--rh-text-muted)] hover:border-[var(--rh-border-default)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)]"
                 >
                   <PlusIcon className="h-3 w-3" />
                   <span>{addCtxLabel}</span>
@@ -453,7 +453,7 @@ export function AgentComposer({
         </div>
 
         {/* Layer 3: Compact Pill Controls + Circular Send / Stop (guaranteed single row in 376px drawer) */}
-        <div className="flex items-center justify-between gap-1 px-2 pt-1 pb-2">
+        <div className="flex items-center justify-between gap-1 border-t border-[var(--rh-border-subtle)]/55 px-2 py-1.5">
           <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1">
             <ModelPickerPopover
               settings={settings}
@@ -518,7 +518,7 @@ export function AgentComposer({
               aria-label={t('core.agent.composer.stop')}
               data-testid="agent-composer-stop-btn"
               onClick={onStop}
-              className="h-7 w-7 shrink-0 rounded-full"
+              className="h-7 w-7 shrink-0 rounded-full shadow-[var(--rh-shadow-card)]"
             >
               <SquareIcon className="h-3 w-3" />
             </Button>
@@ -530,7 +530,7 @@ export function AgentComposer({
               aria-label={t('core.agent.composer.send')}
               data-testid="agent-composer-send-btn"
               onClick={onSend}
-              className="h-7 w-7 shrink-0 rounded-full"
+              className="h-7 w-7 shrink-0 rounded-full shadow-[var(--rh-shadow-card)]"
             >
               <ArrowUpIcon className="h-3.5 w-3.5" />
             </Button>

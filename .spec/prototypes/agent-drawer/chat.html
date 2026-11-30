@@ -3,41 +3,159 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>RouteHelm — Agent Drawer (Chat, Tool Trace, 人工确认 &amp; Model Popover)</title>
+  <title>RouteHelm — Agent 抽屉（流式对话、垂直执行轨迹、人工确认与选模浮层）</title>
   <link rel="stylesheet" href="../../tokens.css" />
   <link rel="stylesheet" href="../proto-base.css" />
   <style>
+    .chat-viewport-wrap {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+    }
     .chat-stream {
       flex: 1;
       overflow-y: auto;
       padding: 12px;
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 12px;
     }
     .user-bubble {
       align-self: flex-end;
-      max-width: 90%;
-      background: var(--rh-primary-soft);
-      border: 1px solid var(--rh-primary-border);
-      border-radius: var(--rh-radius-md);
-      padding: 8px 10px;
+      max-width: 92%;
+      background: var(--rh-bg-subtle);
+      border: 1px solid var(--rh-border-subtle);
+      border-radius: 10px;
+      padding: 9px 11px;
+    }
+    .thinking-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: var(--rh-radius-sm);
+      border: 1px solid var(--rh-border-subtle);
+      background: var(--rh-bg-subtle);
+      font-size: 11.5px;
+      color: var(--rh-text-muted);
+    }
+    @keyframes proto-shimmer {
+      0% { background-position: 100% center; }
+      100% { background-position: -100% center; }
+    }
+    .shimmer-text {
+      background-image: linear-gradient(90deg, var(--rh-text-muted) 0%, var(--rh-text-muted) 38%, var(--rh-text-primary) 50%, var(--rh-text-muted) 62%, var(--rh-text-muted) 100%);
+      background-size: 250% 100%;
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+      animation: proto-shimmer 2.2s linear infinite;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .shimmer-text {
+        animation: none;
+        background-image: none;
+        -webkit-text-fill-color: currentColor;
+        color: var(--rh-text-secondary);
+      }
     }
     .trace-box {
       border: 1px solid var(--rh-border-subtle);
       background: var(--rh-bg-subtle);
       border-radius: var(--rh-radius-md);
-      padding: 8px 10px;
-      font-size: 12px;
+      overflow: hidden;
+      font-size: 11.5px;
     }
-    .composer-dock {
-      border-top: 1px solid var(--rh-border-default);
-      padding: 10px 12px;
-      background: var(--rh-bg-surface);
+    .trace-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      font-weight: 600;
+      color: var(--rh-text-secondary);
+      border-bottom: 1px solid var(--rh-border-subtle);
+    }
+    .steps-rail {
+      position: relative;
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 6px;
+      padding: 8px 10px 8px 22px;
+    }
+    .steps-rail::before {
+      content: '';
+      position: absolute;
+      left: 12px;
+      top: 14px;
+      bottom: 14px;
+      width: 1px;
+      background: var(--rh-border-default);
+    }
+    .step-item {
       position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .step-dot {
+      position: absolute;
+      left: -13px;
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--rh-success);
+      box-shadow: 0 0 0 2px var(--rh-bg-subtle);
+    }
+    .md-code-card {
+      border: 1px solid var(--rh-border-subtle);
+      border-radius: var(--rh-radius-sm);
+      overflow: hidden;
+      background: var(--rh-bg-subtle);
+    }
+    .md-code-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 8px;
+      border-bottom: 1px solid var(--rh-border-subtle);
+      font-size: 10.5px;
+      color: var(--rh-text-muted);
+    }
+    .scroll-bottom-fab {
+      position: absolute;
+      right: 12px;
+      bottom: 10px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      border-radius: 999px;
+      border: 1px solid var(--rh-border-default);
+      background: var(--rh-bg-surface);
+      color: var(--rh-text-secondary);
+      box-shadow: var(--rh-shadow-card);
+      cursor: pointer;
+    }
+    .composer-dock {
+      border-top: 1px solid var(--rh-border-subtle);
+      padding: 10px;
+      background: var(--rh-bg-surface);
+      position: relative;
+    }
+    .composer-surface {
+      border: 1px solid var(--rh-border-default);
+      border-radius: 14px;
+      background: var(--rh-bg-input);
+      box-shadow: var(--rh-shadow-card);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
     }
     .model-popover {
       position: fixed;
@@ -60,7 +178,7 @@
   <div class="rh-app">
     <header class="rh-titlebar">
       <div class="rh-titlebar-left">
-        <span class="rh-titlebar-crumb">Agent 抽屉 · 现代对话与多机审批流</span>
+        <span class="rh-titlebar-crumb">Agent 抽屉 · 流式对话与垂直执行时间线</span>
       </div>
       <div class="rh-titlebar-drag" aria-hidden="true"></div>
       <div class="rh-titlebar-actions">
@@ -101,10 +219,10 @@
                 <div class="rh-row-wrap">
                   <span class="rh-badge rh-badge-success mono">@JP-Tokyo-01</span>
                   <span class="rh-badge rh-badge-success mono">@SG-BGP-02</span>
-                  <span class="rh-badge">策略：先单机试跑先试 1 台</span>
+                  <span class="rh-badge">策略：先单机试跑 1 台</span>
                 </div>
                 <p class="rh-muted" style="margin: 0; font-size: 12px;">
-                  右侧 376px Agent 抽屉保留 >= 85% 垂直阅读区：40px 单行顶栏、可折叠只读轨迹、3px 左侧色条内联 人工确认/矩阵进度卡、3 层复合输入区及 models.dev 选模气泡。
+                  Wave 10 376px 抽屉排版：默认折叠的思考过程栏、垂直步骤时间线（运行自动展开 / 完成自动折叠）、离线代码高亮与一键复制、底部悬浮回底按钮、清晰分级的人工确认卡与复合输入区。
                 </p>
               </div>
             </div>
@@ -124,70 +242,103 @@
               </div>
             </div>
 
-            <div class="chat-stream">
-              <div class="user-bubble">
-                <div class="rh-row-wrap" style="margin-bottom: 4px;">
-                  <span class="rh-badge rh-badge-primary mono">@JP-Tokyo-01</span>
-                  <span class="rh-badge rh-badge-primary mono">@SG-BGP-02</span>
+            <div class="chat-viewport-wrap">
+              <div class="chat-stream">
+                <div class="user-bubble">
+                  <div style="font-size: 12.5px;">帮我给这两台主机先校验并重启 sing-box，优先单机试跑第 1 台。</div>
+                  <div class="rh-row-wrap" style="margin-top: 6px;">
+                    <span class="rh-badge rh-badge-primary mono">@JP-Tokyo-01</span>
+                    <span class="rh-badge rh-badge-primary mono">@SG-BGP-02</span>
+                  </div>
                 </div>
-                <div style="font-size: 12.5px;">帮我给这两台主机先校验并重启 sing-box，优先先单机试跑试跑第 1 台。</div>
+
+                <!-- Collapsed ThinkingBar (default collapsed per #166) -->
+                <div class="thinking-bar" aria-expanded="false">
+                  <span class="shimmer-text">▸ 思考过程</span>
+                  <span class="mono" style="font-size: 10px;">0.6s</span>
+                </div>
+
+                <!-- Vertical Steps Tool-Call Timeline -->
+                <div class="trace-box">
+                  <div class="trace-head">
+                    <span>▾ 已完成 3 项只读排查</span>
+                    <span class="mono rh-muted" style="font-weight: 400;">2.4s</span>
+                  </div>
+                  <div class="steps-rail">
+                    <div class="step-item">
+                      <span class="step-dot" aria-hidden="true"></span>
+                      <span class="mono">vps_facts_read</span>
+                      <span class="rh-badge rh-badge-success mono">OK 0.4s</span>
+                    </div>
+                    <div class="step-item">
+                      <span class="step-dot" aria-hidden="true"></span>
+                      <span class="mono">logs_search</span>
+                      <span class="rh-badge rh-badge-success mono">OK 1.1s</span>
+                    </div>
+                    <div class="step-item">
+                      <span class="step-dot" aria-hidden="true"></span>
+                      <span class="mono">probe_doh</span>
+                      <span class="rh-badge rh-badge-success mono">OK 0.9s</span>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Streamdown Markdown + Copyable Code Block -->
+                <div class="md-code-card">
+                  <div class="md-code-head">
+                    <span class="mono">bash</span>
+                    <button class="rh-btn rh-btn-sm rh-btn-ghost" type="button" style="height: 20px; padding: 0 6px; font-size: 10px;">复制代码</button>
+                  </div>
+                  <pre class="mono" style="margin: 0; padding: 8px 10px; font-size: 11px; overflow-x: auto;">sing-box check -c /etc/sing-box/config.json
+systemctl restart sing-box</pre>
+                </div>
+
+                <!-- AI Elements Confirmation Card -->
+                <div class="rh-hitl-card is-agent" style="gap: 8px; padding: 10px;">
+                  <div class="rh-row" style="justify-content: space-between;">
+                    <strong>多机执行计划确认</strong>
+                    <span class="rh-badge rh-badge-warning">高风险写入</span>
+                  </div>
+                  <div style="font-size: 11.5px;" class="rh-secondary">策略：单机试跑 · 失败策略：单台报错即停</div>
+                  <div class="rh-col" style="gap: 4px; font-size: 11.5px;">
+                    <div class="rh-row" style="justify-content: space-between;"><span class="mono">1. JP-Tokyo-01</span><span class="rh-badge rh-badge-success mono">PASS 4.2s</span></div>
+                    <div class="rh-row" style="justify-content: space-between;"><span class="mono">2. SG-BGP-02</span><span class="rh-badge rh-badge-warning">等待确认</span></div>
+                  </div>
+                  <div class="rh-row" style="justify-content: flex-end; border-top: 1px solid var(--rh-border-subtle); padding-top: 8px;">
+                    <button class="rh-btn rh-btn-sm" type="button">拒绝</button>
+                    <button class="rh-btn rh-btn-sm rh-btn-agent" type="button">批准继续第 2 台</button>
+                  </div>
+                </div>
+
+                <!-- Restrained MessageActionBar -->
+                <div class="rh-row" style="justify-content: space-between; font-size: 10.5px;">
+                  <div class="rh-row" style="gap: 4px;">
+                    <button class="rh-btn rh-btn-sm rh-btn-ghost" type="button">复制</button>
+                    <button class="rh-btn rh-btn-sm rh-btn-ghost" type="button">重试</button>
+                    <button class="rh-btn rh-btn-sm rh-btn-ghost" type="button">从此分叉</button>
+                  </div>
+                  <span class="mono rh-muted">magpie/qwen3-32b · 2.4s</span>
+                </div>
               </div>
 
-              <div class="trace-box">
-                <div class="rh-row" style="justify-content: space-between;">
-                  <strong>已完成 3 项只读排查</strong>
-                  <span class="mono rh-muted">2.4s</span>
-                </div>
-                <div class="rh-col" style="gap: 3px; margin-top: 6px; font-size: 11.5px;">
-                  <div class="rh-row" style="justify-content: space-between;"><span class="mono">vps.facts.read</span><span class="rh-badge rh-badge-success mono">OK 0.4s</span></div>
-                  <div class="rh-row" style="justify-content: space-between;"><span class="mono">logs.tail.redacted</span><span class="rh-badge rh-badge-success mono">OK 1.1s</span></div>
-                  <div class="rh-row" style="justify-content: space-between;"><span class="mono">vault.refs.check</span><span class="rh-badge rh-badge-success mono">OK 0.9s</span></div>
-                </div>
-              </div>
-
-              <div class="rh-hitl-card is-agent">
-                <div class="rh-row" style="justify-content: space-between;">
-                  <strong>多机执行计划审批卡</strong>
-                  <span class="rh-badge rh-badge-warning">高风险写入</span>
-                </div>
-                <div style="font-size: 12px;" class="rh-secondary">策略：先单机试跑先试 1 台 · 失败策略：单台报错即停</div>
-                <div class="rh-term" style="padding: 8px;">
-                  <pre class="mono">+ sing-box check -c /etc/sing-box/config.json
-+ systemctl restart sing-box</pre>
-                </div>
-                <div class="rh-col" style="gap: 4px; font-size: 11.5px;">
-                  <div class="rh-row" style="justify-content: space-between;"><span class="mono">1. JP-Tokyo-01</span><span class="rh-badge rh-badge-success mono">PASS 4.2s</span></div>
-                  <div class="rh-row" style="justify-content: space-between;"><span class="mono">2. SG-BGP-02</span><span class="rh-badge rh-badge-warning">等待确认</span></div>
-                </div>
-                <div class="rh-row" style="justify-content: flex-end;">
-                  <button class="rh-btn rh-btn-sm" type="button">拒绝</button>
-                  <button class="rh-btn rh-btn-sm rh-btn-primary" type="button">批准继续第 2 台</button>
-                </div>
-              </div>
-
-              <div class="rh-row" style="justify-content: space-between; font-size: 11px;">
-                <span class="mono rh-muted">magpie/qwen3-32b · 2.4s</span>
-                <div class="rh-row" style="gap: 4px;">
-                  <button class="rh-btn rh-btn-sm rh-btn-ghost" type="button">复制</button>
-                  <button class="rh-btn rh-btn-sm rh-btn-ghost" type="button">重试</button>
-                  <button class="rh-btn rh-btn-sm rh-btn-ghost" type="button">从此分叉</button>
-                </div>
-              </div>
+              <button class="scroll-bottom-fab" type="button" title="回到底部" aria-label="回到底部">↓</button>
             </div>
 
             <div class="composer-dock">
-              <div class="rh-row-wrap">
-                <span class="rh-badge rh-badge-primary mono">@JP-Tokyo-01</span>
-                <button class="rh-btn rh-btn-sm" type="button">+ 上下文</button>
-              </div>
-              <textarea class="rh-textarea" rows="2" aria-label="Agent 输入框">确认 SG-BGP-02 延迟正常后继续执行</textarea>
-              <div class="rh-row" style="justify-content: space-between;">
-                <div class="rh-row-wrap" style="gap: 4px;">
-                  <button class="rh-btn rh-btn-sm" type="button" id="btnModelChip">Magpie 本地</button>
-                  <span class="rh-badge">安全确认</span>
-                  <a class="rh-badge" href="./capabilities-modal.html">能力 9/11</a>
+              <div class="composer-surface">
+                <div class="rh-row-wrap" style="padding: 8px 10px 4px; gap: 6px;">
+                  <span class="rh-badge rh-badge-primary mono">@JP-Tokyo-01</span>
+                  <button class="rh-btn rh-btn-sm rh-btn-ghost" type="button" style="border: 1px dashed var(--rh-border-subtle); border-radius: 999px;">+ 上下文</button>
                 </div>
-                <button class="rh-btn rh-btn-sm rh-btn-agent" type="button">发送</button>
+                <textarea class="rh-textarea" rows="2" aria-label="Agent 输入框" style="border: 0; background: transparent; padding: 4px 10px;">确认 SG-BGP-02 延迟正常后继续执行</textarea>
+                <div class="rh-row" style="justify-content: space-between; padding: 6px 8px; border-top: 1px solid var(--rh-border-subtle);">
+                  <div class="rh-row" style="gap: 4px;">
+                    <button class="rh-btn rh-btn-sm" type="button" id="btnModelChip">Magpie 本地</button>
+                    <span class="rh-badge">安全确认</span>
+                    <a class="rh-badge" href="./capabilities-modal.html">权限 9/11</a>
+                  </div>
+                  <button class="rh-btn rh-btn-sm rh-btn-primary" type="button" style="border-radius: 999px; width: 28px; height: 28px; padding: 0;">↑</button>
+                </div>
               </div>
             </div>
           </aside>
