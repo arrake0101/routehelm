@@ -1,4 +1,4 @@
-import { KeyRoundIcon, Loader2, ShieldCheckIcon } from 'lucide-react';
+import { KeyRoundIcon, Loader2, RotateCcwIcon, ShieldCheckIcon, SparklesIcon, XIcon } from 'lucide-react';
 import type * as React from 'react';
 import { useEffect, useState } from 'react';
 import {
@@ -22,6 +22,9 @@ import {
 } from '@/components/ui';
 import {
   HostsApi,
+  getAllAutoTags,
+  parseHostAutoTags,
+  type AutoTagTone,
   type CredentialMeta,
   type HostRecord,
   type PhysicalNICInfo,
@@ -72,6 +75,29 @@ function isValidYmdDate(raw: string): boolean {
   );
 }
 
+function editAutoTagClasses(tone: AutoTagTone): string {
+  switch (tone) {
+    case 'success':
+      return 'border-[var(--rh-success)]/35 bg-[var(--rh-success-soft)]/75 text-[var(--rh-success)]';
+    case 'primary':
+      return 'border-[var(--rh-primary)]/35 bg-[var(--rh-primary-soft)]/75 text-[var(--rh-brand-text)]';
+    case 'warn':
+      return 'border-[var(--rh-warning)]/40 bg-[var(--rh-warning-soft)]/75 text-[var(--rh-warning)]';
+    case 'danger':
+      return 'border-[var(--rh-danger)]/40 bg-[var(--rh-danger-soft)]/75 text-[var(--rh-danger)]';
+    case 'neutral':
+    default:
+      return 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] text-[var(--rh-text-secondary)]';
+  }
+}
+
+function formatEditTagTs(raw?: string): string {
+  if (!raw) return '';
+  const dt = new Date(raw);
+  if (Number.isNaN(dt.getTime())) return raw;
+  return dt.toISOString().replace('T', ' ').slice(0, 16);
+}
+
 export function EditHostModal({
   host,
   locale,
@@ -107,6 +133,7 @@ export function EditHostModal({
   const [networkModeTouched, setNetworkModeTouched] = useState(false);
   const [portRange, setPortRange] = useState('');
   const [tagsInput, setTagsInput] = useState('');
+  const [mutedDimsDraft, setMutedDimsDraft] = useState<string[]>([]);
   const [notes, setNotes] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -145,6 +172,7 @@ export function EditHostModal({
     setNetworkModeTouched(false);
     setPortRange(host.portRange || '');
     setTagsInput(parseTagsJson(host.tagsJson));
+    setMutedDimsDraft(parseHostAutoTags(host.autoTagsJson).muted);
     setNotes(host.notes || '');
     setErrorMsg('');
     let cancelled = false;
@@ -269,8 +297,14 @@ export function EditHostModal({
         passphrase: effectiveCredMode === 'ssh_private_key' && passphrase ? passphrase : undefined,
         credRef: effectiveCredMode === 'existing' ? existingRef.trim() : undefined,
       });
+      const prevMutedSorted = [...parseHostAutoTags(host.autoTagsJson).muted].sort().join(',');
+      const nextMutedSorted = [...mutedDimsDraft].sort().join(',');
+      const finalHost =
+        prevMutedSorted !== nextMutedSorted
+          ? await HostsApi.setHostMutedAutoTags(host.id, mutedDimsDraft)
+          : updated;
       wipeTransientSecrets();
-      onHostUpdated(updated);
+      onHostUpdated(finalHost);
       onClose();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -617,6 +651,9 @@ export function EditHostModal({
                   onChange={(e) => setTagsInput(e.target.value)}
                   data-testid="edit-host-tags-input"
                 />
+                <span className="text-[10.5px] text-[var(--rh-text-muted)]">
+                  {t('host.tags.manualOnlyHint')}
+                </span>
               </label>
               <label className="flex flex-col gap-1 text-[11.5px]">
                 <span className="text-[var(--rh-text-secondary)]">{t('host.add.notes')}</span>
@@ -628,6 +665,144 @@ export function EditHostModal({
                 />
               </label>
             </div>
+
+            {/* Wave 26 Auto-Detected Tags Visibility & Mute/Restore Panel */}
+            {(() => {
+              const allAuto = getAllAutoTags(host?.autoTagsJson, locale);
+              const mutedSet = new Set(mutedDimsDraft);
+              const activeItems = allAuto.filter((item) => !mutedSet.has(item.dim));
+              const mutedItems = allAuto.filter((item) => mutedSet.has(item.dim));
+              const orphanMuted = mutedDimsDraft.filter(
+                (dim) => !allAuto.some((item) => item.dim === dim),
+              );
+              return (
+                <div
+                  className="flex flex-col gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/55 p-3 text-[11.5px]"
+                  data-testid="edit-host-autotags-section"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-[var(--rh-text-primary)]">
+                      <SparklesIcon className="h-3.5 w-3.5 text-[var(--rh-primary)]" />
+                      <span>{t('host.tags.autoGroup')}</span>
+                    </span>
+                    {mutedDimsDraft.length > 0 && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        disabled={submitting}
+                        aria-label={t('host.tags.restoreAllBtn')}
+                        data-testid="edit-host-autotags-restore-all-btn"
+                        onClick={() => setMutedDimsDraft([])}
+                        className="h-6 gap-1 px-2 text-[11px]"
+                      >
+                        <RotateCcwIcon className="h-3 w-3" />
+                        <span>{t('host.tags.restoreAllBtn')}</span>
+                      </Button>
+                    )}
+                  </div>
+
+                  {activeItems.length === 0 && mutedItems.length === 0 && orphanMuted.length === 0 ? (
+                    <span className="text-[11px] text-[var(--rh-text-muted)]">
+                      {t('host.tags.emptyAuto')}
+                    </span>
+                  ) : (
+                    <>
+                      {activeItems.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {activeItems.map((item) => {
+                            const ts = formatEditTagTs(item.entry.updatedAt);
+                            const tip = [
+                              item.label,
+                              item.entry.source ? `${t('host.tags.sourceLabel')}: ${item.entry.source}` : '',
+                              ts ? `${t('host.tags.updatedLabel')}: ${ts}` : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ');
+                            return (
+                              <span
+                                key={item.dim}
+                                title={tip}
+                                data-testid={`edit-host-autotag-${item.dim}`}
+                                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${editAutoTagClasses(item.entry.tone)}`}
+                              >
+                                <SparklesIcon className="h-2.5 w-2.5 shrink-0 opacity-80" aria-hidden="true" />
+                                <span>{item.label}</span>
+                                <button
+                                  type="button"
+                                  disabled={submitting}
+                                  title={t('host.tags.muteBtn')}
+                                  aria-label={`${t('host.tags.muteBtn')} ${item.label}`}
+                                  data-testid={`edit-host-autotag-mute-${item.dim}`}
+                                  onClick={() =>
+                                    setMutedDimsDraft((prev) =>
+                                      prev.includes(item.dim) ? prev : [...prev, item.dim],
+                                    )
+                                  }
+                                  className="ml-0.5 inline-flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-full opacity-70 hover:bg-black/10 hover:opacity-100"
+                                >
+                                  <XIcon className="h-2.5 w-2.5" />
+                                </button>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {(mutedItems.length > 0 || orphanMuted.length > 0) && (
+                        <div className="flex flex-wrap items-center gap-1.5 border-t border-dashed border-[var(--rh-border-subtle)] pt-1.5">
+                          <span className="text-[10.5px] text-[var(--rh-text-muted)]">
+                            {t('host.tags.mutedGroup')}:
+                          </span>
+                          {mutedItems.map((item) => (
+                            <span
+                              key={item.dim}
+                              data-testid={`edit-host-muted-tag-${item.dim}`}
+                              className="inline-flex items-center gap-1 rounded-full border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-base)] px-2 py-0.5 text-[10.5px] text-[var(--rh-text-muted)]"
+                            >
+                              <span className="line-through">{item.label}</span>
+                              <button
+                                type="button"
+                                disabled={submitting}
+                                aria-label={`${t('host.tags.restoreBtn')} ${item.label}`}
+                                data-testid={`edit-host-autotag-restore-${item.dim}`}
+                                onClick={() =>
+                                  setMutedDimsDraft((prev) => prev.filter((d) => d !== item.dim))
+                                }
+                                className="cursor-pointer font-medium text-[var(--rh-primary)] hover:underline"
+                              >
+                                {t('host.tags.restoreBtn')}
+                              </button>
+                            </span>
+                          ))}
+                          {orphanMuted.map((dim) => (
+                            <span
+                              key={dim}
+                              data-testid={`edit-host-muted-tag-${dim}`}
+                              className="inline-flex items-center gap-1 rounded-full border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-base)] px-2 py-0.5 text-[10.5px] text-[var(--rh-text-muted)]"
+                            >
+                              <span className="mono line-through">{stripCjkInMono(dim)}</span>
+                              <button
+                                type="button"
+                                disabled={submitting}
+                                aria-label={`${t('host.tags.restoreBtn')} ${dim}`}
+                                data-testid={`edit-host-autotag-restore-${dim}`}
+                                onClick={() =>
+                                  setMutedDimsDraft((prev) => prev.filter((d) => d !== dim))
+                                }
+                                className="cursor-pointer font-medium text-[var(--rh-primary)] hover:underline"
+                              >
+                                {t('host.tags.restoreBtn')}
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           <DialogFooter className="flex-wrap justify-between gap-2">

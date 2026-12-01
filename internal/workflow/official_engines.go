@@ -137,6 +137,7 @@ func (m *Manager) execOfficialHostFacts(
 
 	facts := probe.ParseHostFactsOutput(res.Stdout)
 	facts.CollectedAt = time.Now().UTC().Format(time.RFC3339)
+	m.persistHostFactsAndAutoTags(ctx, hostID, facts, "official.host.facts")
 
 	pubV4 := facts.PublicIPv4
 	if pubV4 == "" {
@@ -245,6 +246,7 @@ func (m *Manager) execOfficialIPQuality(
 			ZeroTokens: true,
 		}, nil
 	}
+	m.persistHostIPQualityAndAutoTags(ctx, hostID, rep, "official.ip.quality")
 
 	riskScore := -1
 	for _, src := range rep.RiskSources {
@@ -301,17 +303,25 @@ func (m *Manager) execOfficialProbeCFSM(
 		return blocks.StepOutput{Status: "error", OutPort: "error", Error: "official.probe.cfsm: target host is required", ZeroWrite: true}, nil
 	}
 	var hostRec store.HostRecord
+	hasHostRec := false
 	if m.store != nil {
 		h, gerr := m.store.GetHost(ctx, hostID)
 		if gerr != nil {
 			return blocks.StepOutput{Status: "error", OutPort: "error", Error: fmt.Sprintf("official.probe.cfsm: host %q not found", hostID), ZeroWrite: true}, nil
 		}
 		hostRec = h
+		hasHostRec = true
 	}
+
+	skipIfUnready := boolFromAny(prep.InputValues["skipProbeIfUnready"]) ||
+		boolFromMap(n.Config, "skipProbeIfUnready", false) ||
+		boolFromAny(decodeMapJSON(st.InputsJSON)["skipProbeIfUnready"])
+	hbTimeoutOverride := intFromAny(prep.InputValues["heartbeatTimeoutSec"], intFromMap(n.Config, "heartbeatTimeoutSec", 0))
 
 	workerURL := strings.TrimSpace(stringifyAnyValue(prep.InputValues["cfsmWorkerUrl"]))
 	secretRefOrVal := strings.TrimSpace(stringifyAnyValue(prep.InputValues["cfsmSecretRef"]))
 	workerSecret := ""
+	hubInjected := false
 	var extraSecrets []string
 	defer func() {
 		workerSecret = ""
@@ -345,10 +355,12 @@ func (m *Manager) execOfficialProbeCFSM(
 			if ep, tok, ok := pp.ResolveHostProbeInjection(ctx, hostID); ok {
 				if workerURL == "" {
 					workerURL = strings.TrimSpace(ep)
+					hubInjected = true
 				}
 				if workerSecret == "" && strings.TrimSpace(tok) != "" {
 					workerSecret = strings.TrimSpace(tok)
 					extraSecrets = append(extraSecrets, workerSecret)
+					hubInjected = true
 				}
 			}
 		}
@@ -359,23 +371,61 @@ func (m *Manager) execOfficialProbeCFSM(
 		if workerURL != "" && workerSecret == "" {
 			reason = "probe_secret_missing"
 		}
-		msg := fmt.Sprintf("[cfsm] skipped on %s (%s)\n", hostID, reason)
-		m.emitStepLog(st.RunID, n.ID, "system", msg, extraSecrets)
-		out := map[string]any{
-			"hostId":       hostID,
-			"customNodeId": prep.Def.ID,
-			"exitCode":     0,
-			"installed":    false,
-			"skipped":      true,
-			"agent":        "cfsm-agent",
-			"reason":       reason,
-			"stdout":       fmt.Sprintf(`{"installed":false,"skipped":true,"agent":"cfsm-agent","reason":%q}`, reason),
+		// Wave 26: Abolish silent fake pass! Only skip when operator explicitly selected skipProbeIfUnready=true!
+		if skipIfUnready {
+			m.applyHostAutoTags(ctx, hostID, map[string]store.AutoTagEntry{
+				store.AutoTagDimProbe: probe.BuildProbeAutoTag("needs_probe", "official.probe.cfsm"),
+			}, nil)
+			msg := fmt.Sprintf("[cfsm] explicitly skipped on %s (%s); tagged 待装探针\n", hostID, reason)
+			m.emitStepLog(st.RunID, n.ID, "system", msg, extraSecrets)
+			out := map[string]any{
+				"hostId":             hostID,
+				"customNodeId":       prep.Def.ID,
+				"exitCode":           0,
+				"installed":          false,
+				"skipped":            true,
+				"skipProbeIfUnready": true,
+				"probeStatus":        "skipped_pending_probe",
+				"autoTag":            "待装探针",
+				"agent":              "cfsm-agent",
+				"reason":             reason,
+				"stdout":             fmt.Sprintf(`{"installed":false,"skipped":true,"probeStatus":"skipped_pending_probe","autoTag":"待装探针","agent":"cfsm-agent","reason":%q}`, reason),
+			}
+			return blocks.StepOutput{
+				Status:     "pass",
+				OutPort:    "out",
+				Output:     out,
+				Logs:       strings.TrimSpace(msg),
+				ZeroWrite:  true,
+				ZeroTokens: true,
+			}, nil
 		}
+
+		pfChecks, _, fallbackEligible, fallbackHostID := m.buildProbePreFlightChecks(
+			ctx, hostRec, hasHostRec, workerURL, workerSecret != "", false, "zh-CN",
+		)
+		errMsg := "探针中枢未就绪：请先前往配置探针中枢、以当前公网主机初始化兜底中枢，或选择本次跳过装探针并标记「待装探针」"
+		m.emitStepLog(st.RunID, n.ID, "stderr", "[cfsm] blocked: "+errMsg+"\n", extraSecrets)
+		out := m.scrubAnyMap(map[string]any{
+			"hostId":                hostID,
+			"customNodeId":          prep.Def.ID,
+			"exitCode":              1,
+			"installed":             false,
+			"skipped":               false,
+			"probeHubUnready":       true,
+			"probeStatus":           "hub_unready",
+			"probeFallbackEligible": fallbackEligible,
+			"probeFallbackHostId":   fallbackHostID,
+			"preFlightChecks":       pfChecks,
+			"agent":                 "cfsm-agent",
+			"reason":                reason,
+		})
 		return blocks.StepOutput{
-			Status:     "pass",
-			OutPort:    "out",
+			Status:     "error",
+			OutPort:    "error",
 			Output:     out,
-			Logs:       strings.TrimSpace(msg),
+			Logs:       fmt.Sprintf("official.probe.cfsm host=%s blocked: %s (%s)", hostID, errMsg, reason),
+			Error:      errMsg,
 			ZeroWrite:  true,
 			ZeroTokens: true,
 		}, nil
@@ -403,6 +453,7 @@ func (m *Manager) execOfficialProbeCFSM(
 		}, nil
 	}
 
+	installStartedAt := time.Now().UTC()
 	m.emitStepLog(st.RunID, n.ID, "system", fmt.Sprintf("[cfsm] deploying cfsm-agent (nice=%d, unidirectional) to %s\n", probe.DefaultCFSMNiceLevel, hostLabel), extraSecrets)
 	res, execErr := m.sshMgr.ExecStream(ctx, hostID, script, ssh.ExecOptions{
 		Timeout:  time.Duration(prep.TimeoutSec) * time.Second,
@@ -433,7 +484,7 @@ func (m *Manager) execOfficialProbeCFSM(
 		}, nil
 	}
 
-	// Best-effort post-install SSH service check (zero external network needed)
+	// 1. Verify remote cf-probe service status over SSH
 	serviceActive := strings.Contains(stdout, "CFSM_INSTALLED=ok")
 	serviceMgr := ""
 	verifyCtx, cancelVerify := context.WithTimeout(ctx, 12*time.Second)
@@ -445,24 +496,82 @@ func (m *Manager) execOfficialProbeCFSM(
 		}
 	}
 
+	// 2. Wave 26: Real heartbeat closure against HubManager (verifies fresh frame ReportedAt >= installStartedAt)
+	probeStatus := "pending_report"
+	heartbeatVerified := false
+	var cpuPct, memPct float64
+	var reportLatencyMs int64
+	reportedAt := ""
+	var troubleshootHints []string
+
+	if pp := m.ProbeHubPort(); pp != nil {
+		if w26Hub, ok := pp.(ProbeHubWave26Port); ok {
+			hbTimeout := m.getProbeHeartbeatTimeout(hbTimeoutOverride)
+			m.emitStepLog(st.RunID, n.ID, "system", fmt.Sprintf("[cfsm] waiting up to %s for fresh heartbeat from %s...\n", hbTimeout, hostID), extraSecrets)
+			if frame, fresh := w26Hub.WaitForFreshHostTelemetry(ctx, hostID, installStartedAt, hbTimeout); fresh && frame != nil {
+				heartbeatVerified = true
+				probeStatus = "online"
+				cpuPct = frame.CPUPct
+				if frame.MemTotalMB > 0 {
+					memPct = float64(frame.MemUsedMB) * 100.0 / float64(frame.MemTotalMB)
+				}
+				reportLatencyMs = time.Since(installStartedAt).Milliseconds()
+				if reportLatencyMs < 1 {
+					reportLatencyMs = 1
+				}
+				reportedAt = frame.ReportedAt
+				m.emitStepLog(st.RunID, n.ID, "system", fmt.Sprintf("[cfsm] fresh heartbeat verified (CPU %.1f%%, Mem %.1f%%, latency %dms)\n", cpuPct, memPct, reportLatencyMs), extraSecrets)
+			} else {
+				probeStatus = "pending_report"
+				heartbeatVerified = false
+				troubleshootHints = []string{
+					"确认目标主机可正常访问探针中枢上报地址（HTTPS 出站连通与 DNS 解析）",
+					"确认目标主机防火墙 / 安全组未拦截 443 出站连接",
+					"确认探针中枢写入密钥与当前主机令牌匹配，且中枢服务正常运行",
+					"核对目标主机系统时间是否存在明显偏差（NTP 同步）",
+				}
+				m.emitStepLog(st.RunID, n.ID, "stderr", "[cfsm] warning: cfsm-agent process started, but no fresh heartbeat arrived within timeout; tagged 探针待上报\n", extraSecrets)
+			}
+		} else if hubInjected && serviceActive {
+			// Minimal legacy test stub without WaitForFreshHostTelemetry
+			probeStatus = "pending_report"
+			troubleshootHints = []string{"探针进程已启动，等待探针中枢首条遥测上报"}
+		}
+	} else {
+		troubleshootHints = []string{"探针已指向自定义上报地址，等待远程面板确认首条心跳"}
+	}
+
+	// Persist canonical `probe` auto-tag (`探针在线` vs `探针待上报`) and broadcast vps:updated!
+	m.applyHostAutoTags(ctx, hostID, map[string]store.AutoTagEntry{
+		store.AutoTagDimProbe: probe.BuildProbeAutoTag(probeStatus, "official.probe.cfsm"),
+	}, nil)
+
 	out := m.scrubAnyMap(map[string]any{
-		"hostId":         hostID,
-		"customNodeId":   prep.Def.ID,
-		"exitCode":       0,
-		"installed":      true,
-		"skipped":        false,
-		"agent":          "cfsm-agent",
-		"serviceActive":  serviceActive,
-		"serviceManager": serviceMgr,
-		"nice":           probe.DefaultCFSMNiceLevel,
-		"unidirectional": true,
-		"stdout":         stdout,
+		"hostId":            hostID,
+		"customNodeId":      prep.Def.ID,
+		"exitCode":          0,
+		"installed":         true,
+		"skipped":           false,
+		"agent":             "cfsm-agent",
+		"serviceActive":     serviceActive,
+		"serviceManager":    serviceMgr,
+		"probeStatus":       probeStatus,
+		"heartbeatVerified": heartbeatVerified,
+		"warning":           !heartbeatVerified,
+		"cpuPct":            cpuPct,
+		"memPct":            memPct,
+		"reportLatencyMs":   reportLatencyMs,
+		"reportedAt":        reportedAt,
+		"troubleshootHints": troubleshootHints,
+		"nice":              probe.DefaultCFSMNiceLevel,
+		"unidirectional":    true,
+		"stdout":            stdout,
 	})
 	return blocks.StepOutput{
 		Status:     "pass",
 		OutPort:    "out",
 		Output:     out,
-		Logs:       m.scrubWithExtras(fmt.Sprintf("official.probe.cfsm host=%s installed=true serviceActive=%v serviceManager=%s", hostID, serviceActive, serviceMgr), extraSecrets),
+		Logs:       m.scrubWithExtras(fmt.Sprintf("official.probe.cfsm host=%s installed=true serviceActive=%v probeStatus=%s heartbeatVerified=%v serviceManager=%s", hostID, serviceActive, probeStatus, heartbeatVerified, serviceMgr), extraSecrets),
 		ZeroWrite:  false,
 		ZeroTokens: true,
 	}, nil
@@ -725,6 +834,9 @@ func (m *Manager) execOfficialSpeedtestNIC(
 	repBytes, _ := json.Marshal(report)
 	stdout := m.scrubStr(string(repBytes)) + "\n"
 	m.emitStepLog(st.RunID, n.ID, "stdout", stdout, nil)
+	if hostID != "" {
+		m.persistHostSpeedtestAndAutoTags(ctx, hostID, report, "official.speedtest.nic")
+	}
 
 	out := m.scrubAnyMap(map[string]any{
 		"hostId":             hostID,
@@ -873,4 +985,111 @@ func minInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func (m *Manager) applyHostAutoTags(ctx context.Context, hostID string, patch map[string]store.AutoTagEntry, removeDims []string) {
+	if m == nil || m.store == nil || strings.TrimSpace(hostID) == "" {
+		return
+	}
+	if len(patch) == 0 && len(removeDims) == 0 {
+		return
+	}
+	updated, err := m.store.UpsertHostAutoTags(ctx, hostID, patch, removeDims)
+	if err != nil {
+		return
+	}
+	m.notifyHostUpdated(updated)
+}
+
+func (m *Manager) persistHostFactsAndAutoTags(ctx context.Context, hostID string, facts probe.HostFacts, source string) {
+	if m == nil || m.store == nil || strings.TrimSpace(hostID) == "" {
+		return
+	}
+	rec, err := m.store.GetHost(ctx, hostID)
+	if err != nil {
+		return
+	}
+	factsRaw, _ := json.Marshal(facts)
+	usedBw := facts.UsedBwGB
+	if usedBw <= 0 {
+		usedBw = rec.UsedBwGB
+	}
+	status := rec.Status
+	if status == "" || status == "unknown" {
+		status = "online"
+	}
+	_ = m.store.UpdateHostProbe(ctx, hostID, status, rec.LastRTTMs, string(factsRaw), rec.ProbeJSON, usedBw)
+
+	patch, removeDims := probe.ExtractHostFactsAutoTags(facts, source)
+	if len(patch) > 0 || len(removeDims) > 0 {
+		if updated, uerr := m.store.UpsertHostAutoTags(ctx, hostID, patch, removeDims); uerr == nil {
+			m.notifyHostUpdated(updated)
+			return
+		}
+	}
+	if refreshed, rerr := m.store.GetHost(ctx, hostID); rerr == nil {
+		m.notifyHostUpdated(refreshed)
+	}
+}
+
+func (m *Manager) persistHostIPQualityAndAutoTags(ctx context.Context, hostID string, rep probe.IPQualityReport, source string) {
+	if m == nil || m.store == nil || strings.TrimSpace(hostID) == "" {
+		return
+	}
+	rec, err := m.store.GetHost(ctx, hostID)
+	if err != nil {
+		return
+	}
+	probeMap := decodeMapJSON(rec.ProbeJSON)
+	repBytes, _ := json.Marshal(rep)
+	var repAny any
+	if json.Unmarshal(repBytes, &repAny) == nil {
+		probeMap["ipQuality"] = repAny
+	}
+	mergedRaw, _ := json.Marshal(probeMap)
+	status := rec.Status
+	if status == "" || status == "unknown" {
+		status = "online"
+	}
+	_ = m.store.UpdateHostProbe(ctx, hostID, status, rec.LastRTTMs, rec.FactsJSON, string(mergedRaw), rec.UsedBwGB)
+
+	patch, removeDims := probe.ExtractIPQualityAutoTags(rep, source)
+	if len(patch) > 0 || len(removeDims) > 0 {
+		if updated, uerr := m.store.UpsertHostAutoTags(ctx, hostID, patch, removeDims); uerr == nil {
+			m.notifyHostUpdated(updated)
+			return
+		}
+	}
+	if refreshed, rerr := m.store.GetHost(ctx, hostID); rerr == nil {
+		m.notifyHostUpdated(refreshed)
+	}
+}
+
+func (m *Manager) persistHostSpeedtestAndAutoTags(ctx context.Context, hostID string, rep probe.SpeedtestV1Report, source string) {
+	if m == nil || m.store == nil || strings.TrimSpace(hostID) == "" {
+		return
+	}
+	rec, err := m.store.GetHost(ctx, hostID)
+	if err != nil {
+		return
+	}
+	probeMap := decodeMapJSON(rec.ProbeJSON)
+	repBytes, _ := json.Marshal(rep)
+	var repAny any
+	if json.Unmarshal(repBytes, &repAny) == nil {
+		probeMap["speedtest"] = repAny
+	}
+	mergedRaw, _ := json.Marshal(probeMap)
+	_ = m.store.UpdateHostProbe(ctx, hostID, rec.Status, rec.LastRTTMs, rec.FactsJSON, string(mergedRaw), rec.UsedBwGB)
+
+	patch, removeDims := probe.ExtractSpeedtestAutoTags(rep, source)
+	if len(patch) > 0 || len(removeDims) > 0 {
+		if updated, uerr := m.store.UpsertHostAutoTags(ctx, hostID, patch, removeDims); uerr == nil {
+			m.notifyHostUpdated(updated)
+			return
+		}
+	}
+	if refreshed, rerr := m.store.GetHost(ctx, hostID); rerr == nil {
+		m.notifyHostUpdated(refreshed)
+	}
 }

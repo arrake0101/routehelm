@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"path"
@@ -771,14 +772,25 @@ func (m *Manager) populateOfficialNativePlan(
 
 		hostID := ""
 		hostLabel := "target-host"
+		var hostRec store.HostRecord
+		hasHostRec := false
 		if len(hosts) > 0 {
 			hostID = hosts[0].ID
 			if hosts[0].Name != "" {
 				hostLabel = hosts[0].Name
 			}
+			if m.store != nil && hostID != "" {
+				if h, err := m.store.GetHost(ctx, hostID); err == nil {
+					hostRec = h
+					hasHostRec = true
+				}
+			}
 		}
 		workerURL := strings.TrimSpace(stringifyAnyValue(prep.InputValues["cfsmWorkerUrl"]))
 		secretRef := strings.TrimSpace(stringifyAnyValue(prep.InputValues["cfsmSecretRef"]))
+		skipIfUnready := boolFromAny(prep.InputValues["skipProbeIfUnready"]) ||
+			boolFromMap(node.Config, "skipProbeIfUnready", false) ||
+			boolFromAny(inputs["skipProbeIfUnready"])
 		hubInjected := false
 		hasSecret := secretRef != ""
 		if (workerURL == "" || !hasSecret) && m.ProbeHubPort() != nil {
@@ -792,11 +804,27 @@ func (m *Manager) populateOfficialNativePlan(
 				}
 			}
 		}
+
+		pfChecks, hubUnready, fallbackEligible, fallbackHostID := m.buildProbePreFlightChecks(
+			ctx, hostRec, hasHostRec, workerURL, hasSecret, skipIfUnready, locale,
+		)
+		plan.PreFlightChecks = pfChecks
+		plan.ProbeHubUnready = hubUnready
+		plan.ProbeFallbackEligible = fallbackEligible
+		plan.ProbeFallbackHostID = fallbackHostID
+
 		if workerURL == "" {
-			plan.Warnings = append(plan.Warnings, locStr(locale,
-				"未配置探针上报地址或探针中心，执行本步骤时将自动跳过",
-				"Probe endpoint / Probe Hub is not configured; this step will skip on execution",
-			))
+			if skipIfUnready {
+				plan.Warnings = append(plan.Warnings, locStr(locale,
+					"探针中枢未就绪：已勾选本次跳过装探针，执行后将自动为主机标记「待装探针」",
+					"Probe Hub unready: skipProbeIfUnready enabled; host will be tagged Needs Probe",
+				))
+			} else if hubUnready {
+				plan.Warnings = append(plan.Warnings, locStr(locale,
+					"探针中枢尚未配置，请先选择：前往配置探针中枢 / 以公网主机初始化兜底中枢 / 本次跳过并标记「待装探针」",
+					"Probe Hub is not configured. Choose to configure Probe Hub, initialize a fallback public host hub, or skip and tag Needs Probe",
+				))
+			}
 			_, previewScript, _ := probe.BuildCFSMInstallScript(probe.CFSMInstallConfig{
 				WorkerURL: "https://probe-hub.unconfigured.example/api/report",
 				HostLabel: hostLabel,
@@ -806,10 +834,17 @@ func (m *Manager) populateOfficialNativePlan(
 			plan.ExactContent = previewScript
 		} else {
 			if !hasSecret {
-				plan.Warnings = append(plan.Warnings, locStr(locale,
-					"未配置探针写入密钥或探针中心令牌，执行本步骤时将自动跳过",
-					"Probe write secret / Probe Hub token is missing; this step will skip on execution",
-				))
+				if skipIfUnready {
+					plan.Warnings = append(plan.Warnings, locStr(locale,
+						"探针接入密钥缺失：已选择本次跳过装探针并标记「待装探针」",
+						"Probe write secret missing: skipProbeIfUnready enabled; host will be tagged Needs Probe",
+					))
+				} else {
+					plan.Warnings = append(plan.Warnings, locStr(locale,
+						"探针接入密钥缺失或无效，请先在探针中枢补齐凭据，或选择本次跳过并标记「待装探针」",
+						"Probe write secret is missing; configure hub credentials or skip and tag Needs Probe",
+					))
+				}
 			}
 			_, previewScript, berr := probe.BuildCFSMInstallScript(probe.CFSMInstallConfig{
 				WorkerURL: workerURL,
@@ -825,15 +860,20 @@ func (m *Manager) populateOfficialNativePlan(
 			}
 		}
 		hostDisp := formatPlanHostsDisplay(hosts, locale)
-		if hubInjected {
+		if skipIfUnready && (workerURL == "" || !hasSecret) {
 			plan.ActionSummary = locStr(locale,
-				fmt.Sprintf("在主机 %s 上部署轻量单向 Go 探针 (cfsm-agent，Nice=19)，自动注入当前探针中心地址与加密凭据", hostDisp),
-				fmt.Sprintf("Deploy lightweight unidirectional Go probe (cfsm-agent, Nice=19) to %s with active Probe Hub endpoint and Vault secret", hostDisp),
+				fmt.Sprintf("探针中枢未就绪，将在主机 %s 上跳过装探针并自动打标「待装探针」", hostDisp),
+				fmt.Sprintf("Probe Hub unready; will skip probe installation on %s and tag Needs Probe", hostDisp),
+			)
+		} else if hubInjected {
+			plan.ActionSummary = locStr(locale,
+				fmt.Sprintf("在主机 %s 上部署轻量单向 Go 探针 (cfsm-agent，Nice=19) 并验证真实心跳闭环，自动注入当前探针中枢凭据", hostDisp),
+				fmt.Sprintf("Deploy lightweight unidirectional Go probe (cfsm-agent, Nice=19) to %s with active Probe Hub credentials and verify live heartbeat", hostDisp),
 			)
 		} else {
 			plan.ActionSummary = locStr(locale,
-				fmt.Sprintf("在主机 %s 上部署轻量单向 Go 探针 (cfsm-agent，Nice=19)，凭据由密钥库加密注入", hostDisp),
-				fmt.Sprintf("Deploy lightweight unidirectional Go probe (cfsm-agent, Nice=19) to %s with Vault-injected credentials", hostDisp),
+				fmt.Sprintf("在主机 %s 上部署轻量单向 Go 探针 (cfsm-agent，Nice=19) 并验证真实心跳闭环", hostDisp),
+				fmt.Sprintf("Deploy lightweight unidirectional Go probe (cfsm-agent, Nice=19) to %s and verify live heartbeat", hostDisp),
 			)
 		}
 
@@ -1423,4 +1463,336 @@ func localizeOfficialPlanText(locale, raw string) string {
 		return en
 	}
 	return trimmed
+}
+
+func boolFromAny(v any) bool {
+	switch tv := v.(type) {
+	case bool:
+		return tv
+	case string:
+		s := strings.ToLower(strings.TrimSpace(tv))
+		return s == "true" || s == "1" || s == "yes"
+	case int:
+		return tv != 0
+	case int64:
+		return tv != 0
+	case float64:
+		return tv != 0
+	}
+	return false
+}
+
+// buildProbePreFlightChecks evaluates both server-side Probe Hub readiness and target-host
+// readiness (reusing persisted HostFacts) for Step ⑤ (`official.probe.cfsm`) pre-flight lights.
+func (m *Manager) buildProbePreFlightChecks(
+	ctx context.Context,
+	hostRec store.HostRecord,
+	hasHostRec bool,
+	workerURL string,
+	hasSecret bool,
+	skipIfUnready bool,
+	locale string,
+) (checks []PreFlightCheckItem, hubUnready bool, fallbackEligible bool, fallbackHostID string) {
+	checks = make([]PreFlightCheckItem, 0, 8)
+
+	// --- Server-side checks ---
+	var hubHealth probe.HubPreFlightHealth
+	hasW26Hub := false
+	if pp := m.ProbeHubPort(); pp != nil {
+		if w26, ok := pp.(ProbeHubWave26Port); ok {
+			hubHealth = w26.CheckHubHealthForPreFlight(ctx)
+			hasW26Hub = true
+		}
+	}
+
+	if strings.TrimSpace(workerURL) != "" {
+		detail := m.scrubStr(probe.RedactEndpointForDisplay(workerURL))
+		if hasW26Hub && hubHealth.Configured && hubHealth.Backend != "none" {
+			detail = fmt.Sprintf("%s · %s", hubHealth.Backend, detail)
+		}
+		checks = append(checks, PreFlightCheckItem{
+			Key:    "hub_endpoint",
+			Scope:  "server",
+			Status: "ready",
+			Title:  locStr(locale, "探针中枢上报地址", "Probe Hub Endpoint"),
+			Detail: detail,
+		})
+	} else {
+		st := "blocked"
+		title := locStr(locale, "探针中枢未配置", "Probe Hub Not Configured")
+		detail := locStr(locale, "尚未配置 Cloudflare 或自托管探针中枢，无法接收探针上报", "No Cloudflare or self-hosted Probe Hub configured yet")
+		rem := locStr(locale, "请选择：前往配置探针中枢 / 以公网主机初始化兜底中枢 / 本次跳过并标记待装探针", "Configure Probe Hub, initialize a fallback public host hub, or skip and tag Needs Probe")
+		if skipIfUnready {
+			st = "warn"
+			title = locStr(locale, "已选择跳过装探针", "Skip Probe Selected")
+			detail = locStr(locale, "探针中枢未就绪，本次运行将跳过步骤 ⑤ 并自动为主机打标「待装探针」", "Probe Hub unready; Step 5 will be skipped and host tagged Needs Probe")
+			rem = ""
+		} else {
+			hubUnready = true
+		}
+		checks = append(checks, PreFlightCheckItem{
+			Key:         "hub_endpoint",
+			Scope:       "server",
+			Status:      st,
+			Title:       title,
+			Detail:      detail,
+			Remediation: rem,
+		})
+	}
+
+	if hasSecret {
+		checks = append(checks, PreFlightCheckItem{
+			Key:    "hub_credentials",
+			Scope:  "server",
+			Status: "ready",
+			Title:  locStr(locale, "探针接入密钥", "Probe Write Credentials"),
+			Detail: locStr(locale, "密钥库凭据完整，运行时将按主机派生加密写入令牌", "Vault probe credentials present; per-host token derived in memory"),
+		})
+	} else {
+		st := "blocked"
+		if skipIfUnready {
+			st = "warn"
+		} else {
+			hubUnready = true
+		}
+		checks = append(checks, PreFlightCheckItem{
+			Key:         "hub_credentials",
+			Scope:       "server",
+			Status:      st,
+			Title:       locStr(locale, "探针接入密钥缺失", "Probe Credentials Missing"),
+			Detail:      locStr(locale, "缺少探针中枢写入密钥或自定义密钥引用", "Missing vault://probe/* write secret or explicit secret reference"),
+			Remediation: locStr(locale, "请在设置 → 探针中枢重新保存或初始化中枢凭据", "Save or initialize credentials in Settings -> Probe Hub"),
+		})
+	}
+
+	if hasW26Hub && hubHealth.Configured {
+		if hubHealth.Healthy {
+			detail := locStr(locale,
+				fmt.Sprintf("中枢 /healthz 连通正常（%dms）", hubHealth.LatencyMs),
+				fmt.Sprintf("Hub /healthz reachable (%dms)", hubHealth.LatencyMs),
+			)
+			checks = append(checks, PreFlightCheckItem{
+				Key:    "hub_healthz",
+				Scope:  "server",
+				Status: "ready",
+				Title:  locStr(locale, "探针中枢健康检查", "Probe Hub Health"),
+				Detail: detail,
+			})
+		} else {
+			checks = append(checks, PreFlightCheckItem{
+				Key:         "hub_healthz",
+				Scope:       "server",
+				Status:      "warn",
+				Title:       locStr(locale, "探针中枢健康检查异常", "Probe Hub Health Warning"),
+				Detail:      m.scrubStr(fallbackStr(hubHealth.Error, locStr(locale, "中枢 /healthz 暂不可达", "Hub /healthz unreachable"))),
+				Remediation: locStr(locale, "请检查探针中枢域名解析、TLS 证书或网络代理设置", "Check Probe Hub DNS, TLS certificate, or proxy settings"),
+			})
+		}
+	}
+
+	// --- Target-host checks (reusing persisted HostFacts) ---
+	var facts probe.HostFacts
+	hasFacts := false
+	if hasHostRec && strings.TrimSpace(hostRec.FactsJSON) != "" && strings.TrimSpace(hostRec.FactsJSON) != "{}" {
+		if json.Unmarshal([]byte(hostRec.FactsJSON), &facts) == nil {
+			if facts.OS != "" || facts.Arch != "" || facts.ServiceManager != "" || facts.PublicIP != "" || facts.PublicIPv4 != "" || len(facts.Tools) > 0 {
+				hasFacts = true
+			}
+		}
+	}
+
+	fallbackEligible = hasHostRec && isHostPublicFallbackEligible(hostRec, facts)
+	if fallbackEligible {
+		fallbackHostID = hostRec.ID
+	}
+
+	if !hasHostRec {
+		checks = append(checks, PreFlightCheckItem{
+			Key:         "target_host",
+			Scope:       "target",
+			Status:      "warn",
+			Title:       locStr(locale, "目标主机待绑定", "Target Host Unbound"),
+			Detail:      locStr(locale, "尚未选定目标主机，绑定主机后将自动核查架构与网络环境", "Bind a target host to run architecture and egress pre-flight checks"),
+			Remediation: locStr(locale, "请在流程顶部目标主机栏选择主机", "Select a target host in the playbook target bar"),
+		})
+		return checks, hubUnready, fallbackEligible, fallbackHostID
+	}
+
+	if !hasFacts {
+		checks = append(checks, PreFlightCheckItem{
+			Key:    "target_facts",
+			Scope:  "target",
+			Status: "warn",
+			Title:  locStr(locale, "目标机环境待步骤 ① 采集", "Target Profile Pending Step 1"),
+			Detail: locStr(locale, "尚未缓存该主机基础信息，将在步骤 ① 验机后自动核查架构、下载工具与 DNS", "No cached profile yet; Step 1 will inspect arch, downloader, and DNS automatically"),
+		})
+		return checks, hubUnready, fallbackEligible, fallbackHostID
+	}
+
+	// 1. Arch whitelist (amd64 / arm64)
+	archLow := strings.ToLower(strings.TrimSpace(facts.Arch))
+	switch {
+	case archLow == "x86_64" || archLow == "amd64" || archLow == "aarch64" || archLow == "arm64":
+		checks = append(checks, PreFlightCheckItem{
+			Key:    "target_arch",
+			Scope:  "target",
+			Status: "ready",
+			Title:  locStr(locale, "处理器架构兼容", "CPU Architecture Supported"),
+			Detail: fmt.Sprintf("linux/%s", archLow),
+		})
+	case archLow == "":
+		checks = append(checks, PreFlightCheckItem{
+			Key:    "target_arch",
+			Scope:  "target",
+			Status: "warn",
+			Title:  locStr(locale, "处理器架构待确认", "CPU Architecture Unknown"),
+			Detail: locStr(locale, "请先执行一次验机以确认目标机为 amd64 或 arm64", "Run host inspection to confirm amd64 or arm64"),
+		})
+	default:
+		checks = append(checks, PreFlightCheckItem{
+			Key:         "target_arch",
+			Scope:       "target",
+			Status:      "blocked",
+			Title:       locStr(locale, "不支持的处理器架构", "Unsupported CPU Architecture"),
+			Detail:      locStr(locale, fmt.Sprintf("检测到架构 %s，轻量探针仅提供 linux/amd64 与 linux/arm64 二进制", facts.Arch), fmt.Sprintf("Detected %s; cfsm-agent only supports linux/amd64 and linux/arm64", facts.Arch)),
+			Remediation: locStr(locale, "请改用自定义脚本或跳过本机探针安装", "Use a custom probe script or skip probe installation on this host"),
+		})
+	}
+
+	// 2. Downloader & certs (curl / wget)
+	if len(facts.Tools) > 0 {
+		hasCurl := facts.Tools["curl"]
+		hasWget := facts.Tools["wget"]
+		if hasCurl || hasWget {
+			tools := []string{}
+			if hasCurl {
+				tools = append(tools, "curl")
+			}
+			if hasWget {
+				tools = append(tools, "wget")
+			}
+			checks = append(checks, PreFlightCheckItem{
+				Key:    "target_downloader",
+				Scope:  "target",
+				Status: "ready",
+				Title:  locStr(locale, "下载工具与证书链", "Downloader & TLS Tools"),
+				Detail: locStr(locale, fmt.Sprintf("已检测到 %s", strings.Join(tools, " / ")), fmt.Sprintf("Detected %s", strings.Join(tools, " / "))),
+			})
+		} else {
+			checks = append(checks, PreFlightCheckItem{
+				Key:         "target_downloader",
+				Scope:       "target",
+				Status:      "warn",
+				Title:       locStr(locale, "缺少 curl / wget", "Missing curl / wget"),
+				Detail:      locStr(locale, "目标机未检测到 curl 或 wget，下载探针可能失败", "Neither curl nor wget found on target host"),
+				Remediation: locStr(locale, "请先在目标机安装 curl 与 ca-certificates", "Install curl and ca-certificates on the target host"),
+			})
+		}
+	}
+
+	// 3. Abnormal DNS check
+	hasBadDNS := strings.TrimSpace(facts.DNSWarning) != ""
+	if !hasBadDNS {
+		for _, srv := range facts.DNSServers {
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(srv)), "fd91:") {
+				hasBadDNS = true
+				break
+			}
+		}
+	}
+	if hasBadDNS {
+		checks = append(checks, PreFlightCheckItem{
+			Key:         "target_dns",
+			Scope:       "target",
+			Status:      "warn",
+			Title:       locStr(locale, "检测到异常 DNS 配置", "Abnormal DNS Detected"),
+			Detail:      fallbackStr(strings.TrimSpace(facts.DNSWarning), locStr(locale, "存在可能不可用的本地 DNS（如 fd91::），可能导致探针域名解析失败", "Unreliable local DNS (e.g. fd91::) may break hub domain resolution")),
+			Remediation: locStr(locale, "建议先修复 /etc/resolv.conf（如 1.1.1.1 / 8.8.8.8）后再安装探针", "Repair /etc/resolv.conf (e.g. 1.1.1.1 / 8.8.8.8) before installing probe"),
+		})
+	} else {
+		checks = append(checks, PreFlightCheckItem{
+			Key:    "target_dns",
+			Scope:  "target",
+			Status: "ready",
+			Title:  locStr(locale, "目标机 DNS 正常", "Target DNS Healthy"),
+			Detail: locStr(locale, "未发现异常 DNS 拦截或失效记录", "No abnormal DNS resolvers detected"),
+		})
+	}
+
+	// 4. Service manager check
+	svcMgr := strings.ToLower(strings.TrimSpace(facts.ServiceManager))
+	switch svcMgr {
+	case "systemd", "openrc":
+		checks = append(checks, PreFlightCheckItem{
+			Key:    "target_service_mgr",
+			Scope:  "target",
+			Status: "ready",
+			Title:  locStr(locale, "服务常驻托管", "Service Supervision"),
+			Detail: locStr(locale, fmt.Sprintf("将由 %s 托管开机自启与保活", svcMgr), fmt.Sprintf("Managed via %s with auto-restart", svcMgr)),
+		})
+	default:
+		checks = append(checks, PreFlightCheckItem{
+			Key:         "target_service_mgr",
+			Scope:       "target",
+			Status:      "warn",
+			Title:       locStr(locale, "无标准服务管理器（降级托管）", "No Standard Service Manager"),
+			Detail:      locStr(locale, "未检测到 systemd 或 OpenRC，将降级为后台守护进程运行", "Neither systemd nor OpenRC detected; will fall back to background daemon"),
+			Remediation: locStr(locale, "主机重启后可能需要重新启动探针进程", "Probe daemon may need restarting after host reboot"),
+		})
+	}
+
+	// 5. Egress reachability prediction
+	if facts.IsNatEgress || strings.EqualFold(strings.TrimSpace(hostRec.NetworkMode), "nat") || (strings.TrimSpace(facts.PublicIPv4) == "" && strings.TrimSpace(facts.PublicIPv6) != "") {
+		checks = append(checks, PreFlightCheckItem{
+			Key:         "target_egress",
+			Scope:       "target",
+			Status:      "warn",
+			Title:       locStr(locale, "出口连通性提醒", "Outbound Egress Advisory"),
+			Detail:      locStr(locale, "目标机处于 NAT 或纯 IPv6 出口环境，请确认可访问探针中枢 HTTPS 地址", "Target uses NAT or IPv6-only egress; verify outbound HTTPS access to Probe Hub"),
+			Remediation: locStr(locale, "若探针中枢为纯 IPv4 地址，纯 IPv6 主机需配置双栈中枢或 Cloudflare 中枢", "Use dual-stack or Cloudflare Probe Hub for IPv6-only hosts"),
+		})
+	} else {
+		checks = append(checks, PreFlightCheckItem{
+			Key:    "target_egress",
+			Scope:  "target",
+			Status: "ready",
+			Title:  locStr(locale, "公网出口就绪", "Public Outbound Ready"),
+			Detail: locStr(locale, "具备公网出口，可向探针中枢发起单向 HTTPS 心跳上报", "Public egress available for unidirectional HTTPS heartbeat reporting"),
+		})
+	}
+
+	return checks, hubUnready, fallbackEligible, fallbackHostID
+}
+
+func isHostPublicFallbackEligible(h store.HostRecord, facts probe.HostFacts) bool {
+	if strings.TrimSpace(h.ID) == "" {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(h.Status), "offline") {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(h.NetworkMode), "nat") || strings.TrimSpace(h.PortRange) != "" || facts.IsNatEgress {
+		return false
+	}
+	for _, cand := range []string{facts.PublicIPv4, facts.PublicIP, h.Host} {
+		s := strings.TrimSpace(cand)
+		if s == "" {
+			continue
+		}
+		if ip := net.ParseIP(s); ip != nil {
+			if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+				// RFC 6598 CGNAT (100.64.0.0/10) is not directly reachable from the public internet.
+				continue
+			}
+			if !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast() && !ip.IsMulticast() && !ip.IsUnspecified() {
+				return true
+			}
+			continue
+		}
+		// Non-IP hostname (public domain)
+		if !strings.EqualFold(s, "localhost") && !strings.HasSuffix(strings.ToLower(s), ".local") {
+			return true
+		}
+	}
+	return false
 }

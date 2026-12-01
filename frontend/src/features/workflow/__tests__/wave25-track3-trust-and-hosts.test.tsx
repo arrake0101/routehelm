@@ -2,8 +2,12 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import {
   AgentApi,
+  HostsApi,
   LogsApi,
   WorkflowApi,
+  getActiveAutoTags,
+  getAllAutoTags,
+  getHostMergedTagTokens,
   normalizeAgentAutonomy,
   type HostRecord,
 } from '@/lib/bridge';
@@ -404,5 +408,178 @@ describe('Wave 25 Track 3 + D8 Verification', () => {
       expect(enVal).not.toBe(key);
       expect(hasCjk(enVal)).toBe(false);
     }
+  });
+
+  it('Wave 26: HostSelectorModal merges manual + unmuted auto tags and excludes muted dims', async () => {
+    const hostsWithAuto: HostRecord[] = [
+      {
+        ...SAMPLE_HOSTS[0],
+        autoTagsJson: JSON.stringify({
+          dims: {
+            ip_type: { value: 'native', labelZh: '原生IP', labelEn: 'Native IP', tone: 'success', source: 'official.ip.quality', updatedAt: '2026-12-02T03:00:00Z' },
+            probe: { value: 'needs_probe', labelZh: '待装探针', labelEn: 'Needs Probe', tone: 'warn', source: 'official.probe.cfsm', updatedAt: '2026-12-02T03:00:00Z' },
+          },
+          muted: [],
+        }),
+      },
+      {
+        ...SAMPLE_HOSTS[2],
+        autoTagsJson: JSON.stringify({
+          dims: {
+            ip_type: { value: 'native', labelZh: '原生IP', labelEn: 'Native IP', tone: 'success', source: 'official.ip.quality', updatedAt: '2026-12-02T03:00:00Z' },
+            probe: { value: 'needs_probe', labelZh: '待装探针', labelEn: 'Needs Probe', tone: 'warn', source: 'official.probe.cfsm', updatedAt: '2026-12-02T03:00:00Z' },
+          },
+          muted: ['probe'],
+        }),
+      },
+    ];
+
+    expect(getActiveAutoTags(hostsWithAuto[1].autoTagsJson, 'zh-CN').map((i) => i.dim)).toEqual(['ip_type']);
+    expect(getAllAutoTags(hostsWithAuto[1].autoTagsJson, 'zh-CN').find((i) => i.dim === 'probe')?.muted).toBe(true);
+    expect(getHostMergedTagTokens(hostsWithAuto[1].tagsJson, hostsWithAuto[1].autoTagsJson)).not.toContain('待装探针');
+
+    const onApply = vi.fn();
+    render(
+      <HostSelectorModal
+        open={true}
+        onOpenChange={() => {}}
+        locale="zh-CN"
+        hosts={hostsWithAuto}
+        mode="playbook"
+        selectedHostIds={['jp-01']}
+        onApplySelector={onApply}
+      />,
+    );
+
+    const modal = await screen.findByTestId('host-selector-modal');
+    fireEvent.click(screen.getByTestId('host-selector-mode-dynamic'));
+    const autoBtn = screen.getByTestId('host-selector-tag-待装探针');
+    expect(autoBtn.getAttribute('data-tag-source')).toBe('auto');
+    fireEvent.click(autoBtn);
+
+    fireEvent.click(screen.getByTestId('host-selector-apply-btn'));
+    await waitFor(() => expect(onApply).toHaveBeenCalledTimes(1));
+    // Only jp-01 matched; sg-01 had 'probe' muted so it must NOT match!
+    expect(onApply.mock.calls[0][1].map((h: { id: string }) => h.id)).toEqual(['jp-01']);
+    assertNoCjkInMono(modal);
+  });
+
+  it('Wave 26: TrustOverviewModal renders Step 5 pre-flight checks and wires 3-way fallback with ConfirmDialog', async () => {
+    const overview: TrustOverview = {
+      workflowId: 'wf-5step',
+      workflowName: '01 · 新机五步上线与隔离快测',
+      currentDigest: 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
+      isTrusted: false,
+      requiresTrust: true,
+      hasMutatingSteps: true,
+      hasLocalSteps: true,
+      reason: 'never_trusted',
+      resolvedHosts: [
+        { id: 'jp-01', name: 'JP-Tokyo-01', address: '203.0.113.11:22', sshRouteMode: 'system' },
+      ],
+      mutatingStepCount: 2,
+      preFlightChecks: [
+        {
+          key: 'probe_hub',
+          scope: 'server',
+          status: 'blocked',
+          title: '探针中枢配置与连通状态',
+          detail: '尚未配置可用探针中枢',
+          remediation: '请先配置探针中枢或初始化兜底中枢',
+        },
+        {
+          key: 'target_arch',
+          scope: 'target',
+          status: 'ready',
+          title: '目标机 CPU 架构',
+          detail: '检测到架构 amd64',
+        },
+      ],
+      probeHubUnready: true,
+      probeFallbackEligible: true,
+      probeFallbackHostId: 'jp-01',
+      steps: [
+        {
+          nodeId: 'step5_cfsm',
+          label: '⑤ 安装轻量探针并验收心跳',
+          type: 'custom.script',
+          targetKind: 'host',
+          riskLevel: 'write_confirm',
+          summary: '安装 cfsm-agent 并验收心跳',
+        },
+      ],
+    };
+
+    const onOpenProbeHubSettings = vi.fn();
+    const onInitFallbackProbeHub = vi.fn().mockResolvedValue(undefined);
+    const onConfirmAndRun = vi.fn().mockResolvedValue(undefined);
+    const onOpenChange = vi.fn();
+
+    render(
+      <TrustOverviewModal
+        open={true}
+        onOpenChange={onOpenChange}
+        locale="zh-CN"
+        overview={overview}
+        onConfirmAndRun={onConfirmAndRun}
+        onOpenProbeHubSettings={onOpenProbeHubSettings}
+        onInitFallbackProbeHub={onInitFallbackProbeHub}
+      />,
+    );
+
+    const modal = await screen.findByTestId('trust-overview-modal');
+    expect(screen.getByTestId('trust-overview-preflight-card')).toBeInTheDocument();
+    expect(screen.getByTestId('trust-overview-preflight-item-probe_hub')).toBeInTheDocument();
+    expect(screen.getByTestId('trust-overview-preflight-item-target_arch')).toBeInTheDocument();
+    expect(screen.getByTestId('trust-overview-probe-unready-panel')).toBeInTheDocument();
+    assertNoCjkInMono(modal);
+
+    // Choice 2: fallback init opens Route A ConfirmDialog first
+    fireEvent.click(screen.getByTestId('trust-overview-init-fallback-hub-btn'));
+    const confirmDlg = await screen.findByTestId('trust-overview-fallback-confirm-dialog');
+    expect(confirmDlg).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('trust-overview-fallback-confirm-dialog-confirm'));
+    await waitFor(() => expect(onInitFallbackProbeHub).toHaveBeenCalledWith('jp-01'));
+
+    // Choice 3: explicit skip & tag Needs Probe
+    fireEvent.click(screen.getByTestId('trust-overview-skip-probe-run-btn'));
+    await waitFor(() =>
+      expect(onConfirmAndRun).toHaveBeenCalledWith(true, { skipProbeIfUnready: true }),
+    );
+
+    // Choice 1: jump to Probe Hub settings
+    fireEvent.click(screen.getByTestId('trust-overview-goto-probe-hub-btn'));
+    expect(onOpenProbeHubSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('Wave 26: HostsApi.setHostMutedAutoTags isolates manual tags and standalone tpl-01 skipProbeIfUnready tags host Needs Probe', async () => {
+    const originalHosts = await HostsApi.list();
+    const jp = originalHosts.find((h) => h.id === 'jp-tokyo-01');
+    expect(jp).toBeTruthy();
+
+    const muted = await HostsApi.setHostMutedAutoTags('jp-tokyo-01', ['probe']);
+    expect(muted.tagsJson).toBe(jp?.tagsJson);
+    expect(getActiveAutoTags(muted.autoTagsJson, 'zh-CN').some((t) => t.dim === 'probe')).toBe(false);
+
+    // Restore muted dims cleanly
+    const restored = await HostsApi.setHostMutedAutoTags('jp-tokyo-01', []);
+    expect(getActiveAutoTags(restored.autoTagsJson, 'zh-CN').some((t) => t.dim === 'probe')).toBe(true);
+
+    // Standalone tpl-01 preview + skipProbeIfUnready run
+    const tpl01 = await WorkflowApi.getWorkflow('tpl-01-deploy-speedtest');
+    const overview = await WorkflowApi.getTrustOverview(tpl01, 'zh-CN');
+    expect(overview.preFlightChecks?.some((c) => c.key === 'probe_hub')).toBe(true);
+    expect(overview.probeHubUnready).toBe(true);
+
+    const run = await WorkflowApi.runWorkflow({
+      workflowId: tpl01.id,
+      definition: tpl01,
+      hostIds: ['jp-tokyo-01'],
+      trustAndRun: true,
+      skipProbeIfUnready: true,
+    });
+    const probeStep = run.steps.find((s) => s.nodeId === 'step5_cfsm');
+    expect(probeStep?.output?.probeStatus).toBe('skipped_pending_probe');
+    expect(probeStep?.output?.autoTag).toBe('待装探针');
   });
 });

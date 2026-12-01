@@ -210,16 +210,17 @@ type ValidationReport struct {
 }
 
 type RunRequest struct {
-	WorkflowID     string         `json:"workflowId"`
-	Inputs         map[string]any `json:"inputs,omitempty"`
-	HostIDs        []string       `json:"hostIds,omitempty"`
-	Mode           string         `json:"mode,omitempty"`
-	FailPolicy     string         `json:"failPolicy,omitempty"`
-	TriggerSource  string         `json:"triggerSource,omitempty"` // "manual" | "cron" | "agent" | "batch" | "rerun"
-	TriggerPayload map[string]any `json:"triggerPayload,omitempty"`
-	Definition     *Definition    `json:"definition,omitempty"`
-	TrustAndRun    bool           `json:"trustAndRun,omitempty"`
-	ExpectedDigest string         `json:"expectedDigest,omitempty"`
+	WorkflowID         string         `json:"workflowId"`
+	Inputs             map[string]any `json:"inputs,omitempty"`
+	HostIDs            []string       `json:"hostIds,omitempty"`
+	Mode               string         `json:"mode,omitempty"`
+	FailPolicy         string         `json:"failPolicy,omitempty"`
+	TriggerSource      string         `json:"triggerSource,omitempty"` // "manual" | "cron" | "agent" | "batch" | "rerun"
+	TriggerPayload     map[string]any `json:"triggerPayload,omitempty"`
+	Definition         *Definition    `json:"definition,omitempty"`
+	TrustAndRun        bool           `json:"trustAndRun,omitempty"`
+	ExpectedDigest     string         `json:"expectedDigest,omitempty"`
+	SkipProbeIfUnready bool           `json:"skipProbeIfUnready,omitempty"`
 }
 
 type BatchRunRequest struct {
@@ -285,23 +286,38 @@ type ResolvedHostTarget struct {
 	Inherited    bool     `json:"inherited,omitempty"`
 }
 
+// PreFlightCheckItem represents a server-side or target-host pre-flight check displayed
+// in StepDetailModal and TrustOverviewModal before executing sensitive/probe steps.
+type PreFlightCheckItem struct {
+	Key         string `json:"key"`
+	Scope       string `json:"scope"`  // "server" | "target"
+	Status      string `json:"status"` // "ready" | "warn" | "blocked"
+	Title       string `json:"title"`
+	Detail      string `json:"detail"`
+	Remediation string `json:"remediation,omitempty"`
+}
+
 // StepExecutionPlan describes the exact, secret-scrubbed action, target host(s), and command/file/request
 // payload that a playbook step will execute ("what you see = 100% what runs").
 type StepExecutionPlan struct {
-	NodeID           string               `json:"nodeId"`
-	TargetKind       string               `json:"targetKind"` // "host" | "local" | "connector" | "ai" | "control"
-	ResolvedHosts    []ResolvedHostTarget `json:"resolvedHosts"`
-	ActionSummary    string               `json:"actionSummary"`
-	ExactContentKind string               `json:"exactContentKind"` // "shell_script" | "file_write" | "http_request" | "local_action" | "subscription_publish" | "approval" | "branch" | "ai_prompt"
-	ExactContent     string               `json:"exactContent"`
-	ContentLang      string               `json:"contentLang"`
-	TargetPath       string               `json:"targetPath,omitempty"`
-	HTTPMethod       string               `json:"httpMethod,omitempty"`
-	HTTPURL          string               `json:"httpUrl,omitempty"`
-	RiskLevel        string               `json:"riskLevel"`
-	RequiresApproval bool                 `json:"requiresApproval"`
-	EngineMode       string               `json:"engineMode"`
-	Warnings         []string             `json:"warnings,omitempty"`
+	NodeID                string               `json:"nodeId"`
+	TargetKind            string               `json:"targetKind"` // "host" | "local" | "connector" | "ai" | "control"
+	ResolvedHosts         []ResolvedHostTarget `json:"resolvedHosts"`
+	ActionSummary         string               `json:"actionSummary"`
+	ExactContentKind      string               `json:"exactContentKind"` // "shell_script" | "file_write" | "http_request" | "local_action" | "subscription_publish" | "approval" | "branch" | "ai_prompt"
+	ExactContent          string               `json:"exactContent"`
+	ContentLang           string               `json:"contentLang"`
+	TargetPath            string               `json:"targetPath,omitempty"`
+	HTTPMethod            string               `json:"httpMethod,omitempty"`
+	HTTPURL               string               `json:"httpUrl,omitempty"`
+	RiskLevel             string               `json:"riskLevel"`
+	RequiresApproval      bool                 `json:"requiresApproval"`
+	EngineMode            string               `json:"engineMode"`
+	Warnings              []string             `json:"warnings,omitempty"`
+	PreFlightChecks       []PreFlightCheckItem `json:"preFlightChecks,omitempty"`
+	ProbeHubUnready       bool                 `json:"probeHubUnready,omitempty"`
+	ProbeFallbackEligible bool                 `json:"probeFallbackEligible,omitempty"`
+	ProbeFallbackHostID   string               `json:"probeFallbackHostId,omitempty"`
 }
 
 type PreviewStepPlanRequest struct {
@@ -337,21 +353,25 @@ type TrustStepSummary struct {
 
 // TrustOverview reports the canonical TrustDigest evaluation for a workflow version.
 type TrustOverview struct {
-	WorkflowID        string               `json:"workflowId"`
-	WorkflowName      string               `json:"workflowName"`
-	CurrentDigest     string               `json:"currentDigest"`
-	TrustedDigest     string               `json:"trustedDigest,omitempty"`
-	TrustedAt         string               `json:"trustedAt,omitempty"`
-	IsTrusted         bool                 `json:"isTrusted"`
-	RequiresTrust     bool                 `json:"requiresTrust"`
-	HasMutatingSteps  bool                 `json:"hasMutatingSteps"`
-	HasLocalSteps     bool                 `json:"hasLocalSteps"`
-	ScriptDrifted     bool                 `json:"scriptDrifted,omitempty"`
-	Reason            string               `json:"reason"` // "trusted" | "read_only" | "untrusted_new" | "draft_from_chat" | "definition_changed" | "script_file_changed"
-	ResolvedHosts     []ResolvedHostTarget `json:"resolvedHosts"`
-	Steps             []TrustStepSummary   `json:"steps"`
-	MutatingStepCount int                  `json:"mutatingStepCount"`
-	Warnings          []string             `json:"warnings,omitempty"`
+	WorkflowID          string               `json:"workflowId"`
+	WorkflowName        string               `json:"workflowName"`
+	CurrentDigest       string               `json:"currentDigest"`
+	TrustedDigest       string               `json:"trustedDigest,omitempty"`
+	TrustedAt           string               `json:"trustedAt,omitempty"`
+	IsTrusted           bool                 `json:"isTrusted"`
+	RequiresTrust       bool                 `json:"requiresTrust"`
+	HasMutatingSteps    bool                 `json:"hasMutatingSteps"`
+	HasLocalSteps       bool                 `json:"hasLocalSteps"`
+	ScriptDrifted       bool                 `json:"scriptDrifted,omitempty"`
+	Reason              string               `json:"reason"` // "trusted" | "read_only" | "untrusted_new" | "draft_from_chat" | "definition_changed" | "script_file_changed"
+	ResolvedHosts       []ResolvedHostTarget `json:"resolvedHosts"`
+	Steps               []TrustStepSummary   `json:"steps"`
+	MutatingStepCount   int                  `json:"mutatingStepCount"`
+	Warnings              []string             `json:"warnings,omitempty"`
+	PreFlightChecks       []PreFlightCheckItem `json:"preFlightChecks,omitempty"`
+	ProbeHubUnready       bool                 `json:"probeHubUnready,omitempty"`
+	ProbeFallbackEligible bool                 `json:"probeFallbackEligible,omitempty"`
+	ProbeFallbackHostID   string               `json:"probeFallbackHostId,omitempty"`
 }
 
 // GenerateStepRequest asks RouteHelm to synthesize a single transparent playbook step from plain language.

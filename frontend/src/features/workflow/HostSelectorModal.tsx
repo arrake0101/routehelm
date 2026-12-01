@@ -5,6 +5,7 @@ import {
   RotateCcwIcon,
   SearchIcon,
   ServerIcon,
+  SparklesIcon,
   TagIcon,
 } from 'lucide-react';
 import type * as React from 'react';
@@ -23,7 +24,13 @@ import {
   ScrollArea,
   Switch,
 } from '@/components/ui';
-import { WorkflowApi, detectRuntimeMode, type HostRecord } from '@/lib/bridge';
+import {
+  WorkflowApi,
+  detectRuntimeMode,
+  getActiveAutoTags,
+  getHostMergedTagTokens,
+  type HostRecord,
+} from '@/lib/bridge';
 import { formatHostPort } from '@/lib/host-format';
 import { stripCjkInMono, translate } from '@/lib/i18n';
 import { standaloneResolveHostSelector } from '@/lib/workflow-standalone';
@@ -153,18 +160,49 @@ export function HostSelectorModal({
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [hosts]);
 
-  const availableTags = useMemo(() => {
-    const set = new Set<string>();
+  const availableTagChips = useMemo(() => {
+    const byKey = new Map<
+      string,
+      { label: string; isAuto: boolean; count: number }
+    >();
+    const bump = (rawLabel: string, isAuto: boolean) => {
+      const label = rawLabel.trim();
+      const key = label.toLowerCase();
+      if (!label) return;
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.count += 1;
+        if (isAuto) existing.isAuto = true;
+      } else {
+        byKey.set(key, { label, isAuto, count: 1 });
+      }
+    };
     for (const h of hosts) {
+      const seenOnHost = new Set<string>();
+      for (const item of getActiveAutoTags(h.autoTagsJson, locale)) {
+        const key = item.label.trim().toLowerCase();
+        if (!key || seenOnHost.has(key)) continue;
+        seenOnHost.add(key);
+        bump(item.label, true);
+      }
       for (const tag of parseHostTags(h.tagsJson)) {
-        set.add(tag);
+        const key = tag.trim().toLowerCase();
+        if (!key || seenOnHost.has(key)) continue;
+        seenOnHost.add(key);
+        bump(tag, false);
       }
       if (h.role && h.role.trim()) {
-        set.add(h.role.trim());
+        const key = h.role.trim().toLowerCase();
+        if (!seenOnHost.has(key)) {
+          seenOnHost.add(key);
+          bump(h.role.trim(), false);
+        }
       }
     }
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [hosts]);
+    return Array.from(byKey.values()).sort(
+      (a, b) => b.count - a.count || a.label.localeCompare(b.label),
+    );
+  }, [hosts, locale]);
 
   const filteredStaticHosts = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -173,8 +211,8 @@ export function HostSelectorModal({
         return false;
       }
       if (!q) return true;
-      const tags = parseHostTags(h.tagsJson).join(' ');
-      const haystack = `${h.name} ${h.host} ${h.port} ${h.region || ''} ${h.role || ''} ${h.provider || ''} ${tags}`.toLowerCase();
+      const mergedTags = getHostMergedTagTokens(h.tagsJson, h.autoTagsJson).join(' ');
+      const haystack = `${h.name} ${h.host} ${h.port} ${h.region || ''} ${h.role || ''} ${h.provider || ''} ${mergedTags}`.toLowerCase();
       return haystack.includes(q);
     });
   }, [hosts, search, regionFilter]);
@@ -258,8 +296,11 @@ export function HostSelectorModal({
 
   const toggleDynamicTag = (tag: string) => {
     setError(null);
+    const lower = tag.toLowerCase();
     setDraftTags((prev) =>
-      prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag],
+      prev.some((item) => item.toLowerCase() === lower)
+        ? prev.filter((item) => item.toLowerCase() !== lower)
+        : [...prev, tag],
     );
   };
 
@@ -397,34 +438,57 @@ export function HostSelectorModal({
 
           {!isStepOverride && selectorMode === 'dynamic' ? (
             <div className="flex flex-col gap-3" data-testid="host-selector-dynamic-panel">
-              {/* Tag selector pills */}
+              {/* Tag selector pills (merged manual + unmuted auto-tags) */}
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--rh-text-secondary)]">
                   <TagIcon className="h-3.5 w-3.5 text-[var(--rh-primary)]" />
                   <span>{t('workflow.hostModal.dynamicTagsLabel')}</span>
                 </div>
+                <p className="text-[11px] text-[var(--rh-text-muted)]">
+                  {t('workflow.hostModal.dynamicAutoTagsHint')}
+                </p>
                 <div className="flex flex-wrap gap-1.5">
-                  {availableTags.length === 0 ? (
+                  {availableTagChips.length === 0 ? (
                     <span className="text-[11.5px] text-[var(--rh-text-muted)]">
                       {isZh ? '当前主机尚未配置标签，将按区域与在线状态匹配。' : 'No host tags configured yet; matching by region and online status.'}
                     </span>
                   ) : (
-                    availableTags.map((tag) => {
-                      const active = draftTags.includes(tag);
+                    availableTagChips.map((chip) => {
+                      const active = draftTags.some(
+                        (item) => item.toLowerCase() === chip.label.toLowerCase(),
+                      );
                       return (
                         <button
-                          key={tag}
+                          key={chip.label}
                           type="button"
-                          data-testid={`host-selector-tag-${tag}`}
+                          data-testid={`host-selector-tag-${chip.label}`}
+                          data-tag-source={chip.isAuto ? 'auto' : 'manual'}
                           aria-pressed={active}
-                          onClick={() => toggleDynamicTag(tag)}
-                          className={`cursor-pointer rounded-[var(--rh-radius-md)] border px-2.5 py-1 text-[12px] font-medium transition-colors ${
+                          onClick={() => toggleDynamicTag(chip.label)}
+                          className={`inline-flex cursor-pointer items-center gap-1 rounded-[var(--rh-radius-md)] border px-2.5 py-1 text-[12px] font-medium transition-colors ${
                             active
                               ? 'border-[var(--rh-primary)] bg-[var(--rh-primary)] text-[var(--rh-primary-fg)]'
-                              : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-elevated)] text-[var(--rh-text-primary)] hover:border-[var(--rh-primary)]'
+                              : chip.isAuto
+                                ? 'border-[var(--rh-primary)]/35 bg-[var(--rh-primary-soft)]/45 text-[var(--rh-text-primary)] hover:border-[var(--rh-primary)]'
+                                : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-elevated)] text-[var(--rh-text-primary)] hover:border-[var(--rh-primary)]'
                           }`}
                         >
-                          {tag}
+                          {chip.isAuto && (
+                            <SparklesIcon
+                              aria-hidden="true"
+                              className={`h-3 w-3 shrink-0 ${
+                                active ? 'text-[var(--rh-primary-fg)]' : 'text-[var(--rh-primary)]'
+                              }`}
+                            />
+                          )}
+                          <span>{chip.label}</span>
+                          <span
+                            className={`mono text-[10px] ${
+                              active ? 'opacity-85' : 'text-[var(--rh-text-muted)]'
+                            }`}
+                          >
+                            {chip.count}
+                          </span>
                         </button>
                       );
                     })

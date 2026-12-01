@@ -279,6 +279,30 @@ export function RunbookFlowView({
                         </div>
 
                         <div className="flex shrink-0 items-center gap-2">
+                          {(() => {
+                            const checks = plan?.preFlightChecks ?? [];
+                            if (checks.length === 0) return null;
+                            const hasBlocked =
+                              Boolean(plan?.probeHubUnready) ||
+                              checks.some((c) => c.status === 'blocked');
+                            const hasWarn = checks.some((c) => c.status === 'warn');
+                            if (!hasBlocked && !hasWarn) return null;
+                            return (
+                              <Badge
+                                variant={hasBlocked ? 'danger' : 'warning'}
+                                className="gap-1 px-1.5 py-0 text-[10px]"
+                                data-testid={`runbook-step-preflight-${node.id}`}
+                                data-preflight-status={hasBlocked ? 'blocked' : 'warn'}
+                              >
+                                <AlertTriangleIcon className="h-2.5 w-2.5" />
+                                <span>
+                                  {hasBlocked
+                                    ? t('workflow.preflight.blocked')
+                                    : t('workflow.preflight.warn')}
+                                </span>
+                              </Badge>
+                            );
+                          })()}
                           {nodeIssues.length > 0 && (
                             <Badge variant="danger" className="gap-0.5 px-1.5 py-0 text-[10px]">
                               <AlertTriangleIcon className="h-2.5 w-2.5" />

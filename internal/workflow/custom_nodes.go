@@ -336,10 +336,10 @@ func officialNodeProbeCFSM() CustomNodeDef {
 	return CustomNodeDef{
 		ID:            "official.probe.cfsm",
 		Version:       1,
-		Name:          "③ 部署轻量探针 (cfsm-agent)",
-		NameEN:        "3 · Deploy Probe (cfsm-agent)",
-		Description:   "部署单向轻量 Go 探针（nice 19），通过密钥库注入凭据；可一键指向本地 go-install.sh 或自定义脚本",
-		DescriptionEN: "Deploy unidirectional lightweight Go probe (nice 19) with Vault env injection; swappable to local go-install.sh or custom source",
+		Name:          "⑤ 安装轻量探针 (cfsm-agent)",
+		NameEN:        "5 · Install Lightweight Probe (cfsm-agent)",
+		Description:   "部署单向轻量 Go 探针（nice 19），通过密钥库注入凭据并验证真实首条心跳；可一键指向本地 go-install.sh 或自定义脚本",
+		DescriptionEN: "Deploy unidirectional lightweight Go probe (nice 19) with Vault env injection and live heartbeat verification; swappable to local go-install.sh or custom source",
 		Category:      "remote",
 		Origin:        "official",
 		RiskLevel:     "write_confirm",
@@ -359,7 +359,7 @@ func officialNodeProbeCFSM() CustomNodeDef {
 				Type:         "text",
 				Required:     false,
 				DefaultValue: "",
-				Placeholder:  "可选 CF-Server-Monitor Worker URL",
+				Placeholder:  "可选探针中枢上报地址（留空自动使用已配置的探针中枢）",
 				EnvName:      "CFSM_WORKER_URL",
 			},
 			{
@@ -371,6 +371,14 @@ func officialNodeProbeCFSM() CustomNodeDef {
 				DefaultValue: "",
 				Placeholder:  "可选 vault://probe/... 密钥句柄",
 				EnvName:      "CFSM_SECRET",
+			},
+			{
+				Key:          "skipProbeIfUnready",
+				Label:        "探针中枢未就绪时跳过并打标待装探针",
+				LabelEN:      "Skip and Tag Needs Probe if Hub Unready",
+				Type:         "boolean",
+				Required:     false,
+				DefaultValue: false,
 			},
 		},
 		Runner: CustomNodeRunner{
@@ -385,6 +393,8 @@ func officialNodeProbeCFSM() CustomNodeDef {
 		Outputs: []CustomNodeOutputSpec{
 			{Key: "installed", Label: "探针已安装", LabelEN: "Probe Installed", Type: "boolean", Extractor: "stdout_json", Path: "installed"},
 			{Key: "skipped", Label: "是否跳过", LabelEN: "Skipped", Type: "boolean", Extractor: "stdout_json", Path: "skipped"},
+			{Key: "probeStatus", Label: "探针状态", LabelEN: "Probe Status", Type: "string", Extractor: "stdout_json", Path: "probeStatus"},
+			{Key: "heartbeatVerified", Label: "心跳已验证", LabelEN: "Heartbeat Verified", Type: "boolean", Extractor: "stdout_json", Path: "heartbeatVerified"},
 			{Key: "agent", Label: "探针名称", LabelEN: "Probe Agent", Type: "string", Extractor: "stdout_json", Path: "agent"},
 		},
 	}
@@ -400,8 +410,8 @@ func officialNodeProtocolSingbox() CustomNodeDef {
 	return CustomNodeDef{
 		ID:                      "official.protocol.singbox",
 		Version:                 1,
-		Name:                    "④ 部署协议 · 纯 sing-box 双协议栈",
-		NameEN:                  "4 · Deploy Pure sing-box Dual Stack",
+		Name:                    "③ 部署纯 sing-box 双协议栈",
+		NameEN:                  "3 · Deploy Pure sing-box Dual Stack",
 		Description:             "按主机并发锁部署纯 sing-box 1.12+（VLESS Vision 主力 + AnyTLS 备用，移动端 MTU 1400，零 s-ui），支持一键指向本地 singbox-manual 目录包",
 		DescriptionEN:           "Per-host locked pure sing-box 1.12+ deployment (VLESS Vision primary + AnyTLS fallback, mobile MTU 1400, zero s-ui), swappable to local singbox-manual directory bundle",
 		Category:                "remote",
@@ -472,8 +482,8 @@ func officialNodeSpeedtestNIC() CustomNodeDef {
 	return CustomNodeDef{
 		ID:                      "official.speedtest.nic",
 		Version:                 1,
-		Name:                    "⑤ 本机网卡隔离轻量快测",
-		NameEN:                  "5 · Local NIC Isolated Quick Speedtest",
+		Name:                    "④ 本机网卡隔离轻量快测",
+		NameEN:                  "4 · Local NIC Isolated Quick Speedtest",
 		Description:             "独占本机网卡锁执行 VLESS Vision / AnyTLS 隔离轻量快测，输出结构化延迟与吞吐对比表",
 		DescriptionEN:           "Acquires exclusive local-nic lock to run isolated VLESS Vision / AnyTLS quick speedtest and outputs a structured metrics comparison table",
 		Category:                "local",

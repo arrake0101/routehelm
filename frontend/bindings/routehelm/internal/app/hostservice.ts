@@ -90,6 +90,14 @@ export function RunReadOnlyAudit(hostID: string, preferredNIC: string): $Cancell
     return $Call.ByID(833982155, hostID, preferredNIC);
 }
 
+/**
+ * SetHostMutedAutoTags updates the muted auto-tag dimension list on hosts.auto_tags_json
+ * without modifying manual tags_json, and emits vps:updated so host sidebar & details refresh immediately.
+ */
+export function SetHostMutedAutoTags(hostID: string, mutedDims: string[] | null): $CancellablePromise<store$0.HostRecord> {
+    return $Call.ByID(808547386, hostID, mutedDims);
+}
+
 export function UpdateHost(input: $models.UpdateHostInput): $CancellablePromise<store$0.HostRecord> {
     return $Call.ByID(3511307070, input);
 }

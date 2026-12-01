@@ -1,8 +1,10 @@
 import {
+  ActivityIcon,
   AlertTriangleIcon,
   ArrowDownIcon,
   ArrowUpIcon,
   BotIcon,
+  CheckCircle2Icon,
   CheckIcon,
   Code2Icon,
   EyeIcon,
@@ -16,13 +18,16 @@ import {
   PlusIcon,
   RotateCcwIcon,
   ServerIcon,
+  SettingsIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
+  SkipForwardIcon,
   SparklesIcon,
   StarIcon,
   TerminalIcon,
   Trash2Icon,
   WorkflowIcon,
+  XCircleIcon,
 } from 'lucide-react';
 import type * as React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -31,6 +36,7 @@ import {
   Badge,
   Button,
   CodeBlock,
+  ConfirmDialog,
   Dialog,
   DialogFooter,
   DialogPopup,
@@ -48,7 +54,7 @@ import {
   cn,
 } from '@/components/ui';
 import { WorkflowApi, type HostRecord } from '@/lib/bridge';
-import { resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
+import { hasCjk, resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
 import {
   DEFAULT_TERMINAL_SNIPPETS,
   type ConnectorConfig,
@@ -71,6 +77,7 @@ import {
   type GenerateStepDraft,
   type GenerateStepRequest,
   type LocalScriptMeta,
+  type PreFlightCheckItem,
   type PreviewStepPlanRequest,
   type ResolvedHostTarget,
   type RunDetail,
@@ -128,6 +135,16 @@ export interface StepDetailModalProps {
   onInspectLocalPath?: (path: string, isDir: boolean) => Promise<LocalScriptMeta>;
   onPickLocalPath?: (mode: 'file' | 'dir') => Promise<string>;
   onGenerateStepFromPrompt?: (req: GenerateStepRequest) => Promise<GenerateStepDraft>;
+  /** Wave 26: Navigate directly to Settings -> Probe Hub when Probe Hub is unready */
+  onOpenProbeHubSettings?: () => void;
+  /** Wave 26: Initialize a fallback Probe Hub on an eligible public-IP host (guarded by ConfirmDialog) */
+  onInitFallbackProbeHub?: (hostId: string) => Promise<void> | void;
+  /** Wave 26: Loading flag while initializing fallback Probe Hub */
+  initFallbackHubBusy?: boolean;
+  /** Wave 26: Explicitly skip probe installation for this run and tag host 待装探针 */
+  onSkipProbeIfUnready?: (nodeId: string) => void;
+  /** Wave 26: Attach optional stop-loss gate (AI stop-early or manual pause) after Step 2 or Step 4 */
+  onAttachStopLossGate?: (afterNodeId: string, kind: 'ai_stop_early' | 'manual_pause') => void;
 }
 
 type CustomActionTab = 'ai' | 'snippet' | 'local' | 'manual';
@@ -188,7 +205,7 @@ function tFallback(
   let out = isZh ? zhFallback : enFallback;
   if (vars) {
     for (const [k, v] of Object.entries(vars)) {
-      out = out.replaceAll(`{${k}}`, String(v));
+      out = out.replaceAll(`{{${k}}}`, String(v)).replaceAll(`{${k}}`, String(v));
     }
   }
   return out;
@@ -196,6 +213,15 @@ function tFallback(
 
 function isPureAscii(text: string): boolean {
   return Array.from(text).every((ch) => ch.charCodeAt(0) <= 0x7f);
+}
+
+function isTruthyConfigFlag(val: unknown): boolean {
+  if (val === true) return true;
+  if (typeof val === 'string') {
+    const low = val.trim().toLowerCase();
+    return low === 'true' || low === '1' || low === 'yes';
+  }
+  return false;
 }
 
 function deepClone<T>(v: T): T {
@@ -488,6 +514,11 @@ export function StepDetailModal({
   onInspectLocalPath,
   onPickLocalPath,
   onGenerateStepFromPrompt,
+  onOpenProbeHubSettings,
+  onInitFallbackProbeHub,
+  initFallbackHubBusy = false,
+  onSkipProbeIfUnready,
+  onAttachStopLossGate,
 }: StepDetailModalProps): React.ReactElement {
   const isZh = isZhLocale(locale);
   const t = (k: string) => translate(locale, k);
@@ -496,6 +527,13 @@ export function StepDetailModal({
   const [internalSampleHostId, setInternalSampleHostId] = useState('');
   const [localPlan, setLocalPlan] = useState<StepExecutionPlan | null>(null);
   const [localPlanLoading, setLocalPlanLoading] = useState(false);
+  const [planRefreshNonce, setPlanRefreshNonce] = useState(0);
+
+  // Wave 26: Probe Hub fallback initialization ConfirmDialog state
+  const [fallbackConfirmOpen, setFallbackConfirmOpen] = useState(false);
+  const [localFallbackBusy, setLocalFallbackBusy] = useState(false);
+  const [fallbackError, setFallbackError] = useState('');
+  const [fallbackReadyNotice, setFallbackReadyNotice] = useState(false);
 
   // Custom host action 4-tab state (AI 1-sentence [default] / Terminal Snippets / Local Script / Manual Edit)
   const [customTab, setCustomTab] = useState<CustomActionTab>('ai');
@@ -538,6 +576,9 @@ export function StepDetailModal({
     setLocalMeta(null);
     setShowOfficialSourceEditor(false);
     setInternalSampleHostId('');
+    setFallbackConfirmOpen(false);
+    setFallbackError('');
+    setFallbackReadyNotice(false);
 
     const cfg = (node.config ?? {}) as Record<string, unknown>;
     const existingPrompt = typeof cfg.aiPrompt === 'string' ? cfg.aiPrompt : '';
@@ -602,10 +643,10 @@ export function StepDetailModal({
     return resolvedHosts[0] ?? null;
   }, [resolvedHosts, effectiveSampleHostId]);
 
-  // Re-fetch StepExecutionPlan locally when user switches sample host and parent doesn't supply controlled sampleHostId
+  // Re-fetch StepExecutionPlan locally when user switches sample host locally, or after fallback init when unmanaged
   useEffect(() => {
     if (!open || !node) return;
-    if (!effectiveSampleHostId) {
+    if (!effectiveSampleHostId && (planRefreshNonce === 0 || Boolean(externalPlan))) {
       setLocalPlan(null);
       return;
     }
@@ -618,7 +659,7 @@ export function StepDetailModal({
     const req: PreviewStepPlanRequest = {
       workflow,
       nodeId: node.id,
-      sampleHostId: effectiveSampleHostId,
+      sampleHostId: effectiveSampleHostId || activeSampleHost?.id || undefined,
       locale,
     };
     void WorkflowApi.previewStepPlan(req)
@@ -634,10 +675,50 @@ export function StepDetailModal({
     return () => {
       cancelled = true;
     };
-  }, [open, node, workflow, effectiveSampleHostId, controlledSampleHostId, externalPlan, locale]);
+  }, [
+    open,
+    node,
+    workflow,
+    effectiveSampleHostId,
+    activeSampleHost?.id,
+    controlledSampleHostId,
+    externalPlan,
+    locale,
+    planRefreshNonce,
+  ]);
 
   const activePlan = localPlan ?? externalPlan;
   const isPlanLoading = localPlanLoading || externalPlanLoading;
+
+  const effectiveCustomId = effectiveCustomDef?.id || node?.customNodeId || '';
+  const isStopLossEligibleStep = Boolean(
+    node &&
+      (effectiveCustomId === 'official.ip.quality' ||
+        effectiveCustomId === 'official.speedtest.nic' ||
+        node.id === 'step2_ipq' ||
+        node.id === 'step4_speed'),
+  );
+
+  const hasFollowingStopLossGate = useMemo(() => {
+    if (!node || !isStopLossEligibleStep) return false;
+    const nodeById = new Map(workflow.nodes.map((n) => [n.id, n]));
+    const outEdges = (workflow.edges ?? []).filter((e) => e.source === node.id);
+    if (outEdges.length > 0) {
+      for (const e of outEdges) {
+        const next = nodeById.get(e.target);
+        if (next && (next.type === 'ai.step' || next.type === 'hitl.approve')) {
+          return true;
+        }
+      }
+      return false;
+    }
+    const execNodes = workflow.nodes.filter(
+      (n) => n.type !== 'trigger.form' && n.type !== 'trigger.cron',
+    );
+    const idx = execNodes.findIndex((n) => n.id === node.id);
+    const next = idx >= 0 ? execNodes[idx + 1] : undefined;
+    return Boolean(next && (next.type === 'ai.step' || next.type === 'hitl.approve'));
+  }, [node, isStopLossEligibleStep, workflow.nodes, workflow.edges]);
 
   const snippetsList = useMemo<TerminalSnippet[]>(
     () => (terminalSnippets && terminalSnippets.length > 0 ? terminalSnippets : DEFAULT_TERMINAL_SNIPPETS),
@@ -2360,7 +2441,164 @@ export function StepDetailModal({
     }
   };
 
+  // Wave 26: Step 5 Pre-Flight Checks & 3-way Probe Hub remediation derivations
+  const nodeInputValues =
+    nodeConfig.inputValues &&
+    typeof nodeConfig.inputValues === 'object' &&
+    !Array.isArray(nodeConfig.inputValues)
+      ? (nodeConfig.inputValues as Record<string, unknown>)
+      : {};
+  const skipProbeEnabled =
+    isTruthyConfigFlag(nodeConfig.skipProbeIfUnready) ||
+    isTruthyConfigFlag(nodeInputValues.skipProbeIfUnready);
+  const preFlightChecks: PreFlightCheckItem[] = Array.isArray(activePlan?.preFlightChecks)
+    ? activePlan.preFlightChecks
+    : [];
+  const serverPreFlightChecks = preFlightChecks.filter((c) => c.scope === 'server');
+  const targetPreFlightChecks = preFlightChecks.filter((c) => c.scope === 'target');
+  const isProbeStep =
+    effectiveCustomId === 'official.probe.cfsm' ||
+    node.id === 'step5_cfsm' ||
+    preFlightChecks.length > 0 ||
+    Boolean(activePlan?.probeHubUnready);
+  const hasBlockedServerCheck = serverPreFlightChecks.some((c) => c.status === 'blocked');
+  const probeHubUnready = Boolean(activePlan?.probeHubUnready || hasBlockedServerCheck);
+  const showPreFlightCard =
+    preFlightChecks.length > 0 ||
+    probeHubUnready ||
+    (isProbeStep && skipProbeEnabled) ||
+    fallbackReadyNotice;
+
+  const overallPreFlightStatus: 'ready' | 'warn' | 'blocked' = preFlightChecks.some(
+    (c) => c.status === 'blocked',
+  ) || (probeHubUnready && !skipProbeEnabled)
+    ? 'blocked'
+    : preFlightChecks.some((c) => c.status === 'warn') || skipProbeEnabled
+      ? 'warn'
+      : 'ready';
+
+  const candidateFallbackHostId =
+    activePlan?.probeFallbackHostId ||
+    node.hostId ||
+    activeSampleHost?.id ||
+    workflow.targetHostIds?.[0] ||
+    '';
+  const fallbackHostRec = candidateFallbackHostId
+    ? hosts.find((h) => h.id === candidateFallbackHostId)
+    : undefined;
+  const fallbackResolvedRec = candidateFallbackHostId
+    ? resolvedHosts.find((h) => h.id === candidateFallbackHostId)
+    : undefined;
+  const fallbackEligible =
+    activePlan?.probeFallbackEligible !== undefined
+      ? Boolean(activePlan.probeFallbackEligible && candidateFallbackHostId)
+      : Boolean(
+          fallbackHostRec &&
+            fallbackHostRec.networkMode !== 'nat' &&
+            fallbackHostRec.status !== 'offline',
+        );
+  const fallbackHostName =
+    fallbackHostRec?.name || fallbackResolvedRec?.name || candidateFallbackHostId;
+
+  const handleToggleSkipProbe = (nextSkip: boolean) => {
+    if (readOnly) return;
+    updateConfig({
+      skipProbeIfUnready: nextSkip,
+      inputValues: {
+        ...nodeInputValues,
+        skipProbeIfUnready: nextSkip,
+      },
+    });
+    if (nextSkip) {
+      onSkipProbeIfUnready?.(node.id);
+    }
+  };
+
+  const handleConfirmInitFallbackHub = async () => {
+    if (!onInitFallbackProbeHub || !candidateFallbackHostId) return;
+    setLocalFallbackBusy(true);
+    setFallbackError('');
+    try {
+      await onInitFallbackProbeHub(candidateFallbackHostId);
+      setFallbackConfirmOpen(false);
+      setFallbackReadyNotice(true);
+      setPlanRefreshNonce((n) => n + 1);
+    } catch (e) {
+      setFallbackError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLocalFallbackBusy(false);
+    }
+  };
+
+  const renderPreFlightCheckRow = (item: PreFlightCheckItem) => {
+    const isReady = item.status === 'ready';
+    const isBlocked = item.status === 'blocked';
+    const displayTitle =
+      !isZh && hasCjk(item.title || '')
+        ? item.scope === 'server'
+          ? 'Probe Hub Check'
+          : 'Target Host Check'
+        : item.title;
+    const displayDetail =
+      !isZh && hasCjk(item.detail || '')
+        ? isReady
+          ? 'Ready'
+          : isBlocked
+            ? 'Blocked — configure Probe Hub or select a fallback action below.'
+            : 'Warning — review target host readiness before running.'
+        : item.detail;
+    const displayRemediation =
+      !isZh && item.remediation && hasCjk(item.remediation)
+        ? item.scope === 'server'
+          ? 'Configure Probe Hub in Settings or initialize a fallback hub on an eligible public host.'
+          : 'Check target host architecture, downloader tools, DNS, and outbound connectivity.'
+        : item.remediation;
+    return (
+      <div
+        key={`${item.scope}-${item.key}`}
+        data-testid={`step-modal-preflight-item-${item.key}`}
+        className="flex items-start gap-2 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-2.5 py-2 text-[11.5px]"
+      >
+        <span className="mt-0.5 shrink-0">
+          {isReady ? (
+            <CheckCircle2Icon className="h-3.5 w-3.5 text-[var(--rh-success)]" />
+          ) : isBlocked ? (
+            <XCircleIcon className="h-3.5 w-3.5 text-[var(--rh-danger)]" />
+          ) : (
+            <AlertTriangleIcon className="h-3.5 w-3.5 text-[var(--rh-warning)]" />
+          )}
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <span className="font-medium text-[var(--rh-text-primary)]">{displayTitle}</span>
+            <Badge
+              variant={isReady ? 'success' : isBlocked ? 'danger' : 'warning'}
+              className="shrink-0 text-[10px]"
+            >
+              {isReady
+                ? t('workflow.preflight.ready')
+                : isBlocked
+                  ? t('workflow.preflight.blocked')
+                  : t('workflow.preflight.warn')}
+            </Badge>
+          </div>
+          {displayDetail && (
+            <p className="m-0 break-words leading-relaxed text-[11px] text-[var(--rh-text-secondary)]">
+              {displayDetail}
+            </p>
+          )}
+          {displayRemediation && !isReady && (
+            <p className="m-0 break-words text-[10.5px] text-[var(--rh-text-muted)]">
+              {displayRemediation}
+            </p>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   return (
+    <>
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogPopup
         className="max-w-[660px]"
@@ -2592,6 +2830,218 @@ export function StepDetailModal({
 
           {/* 2. Step Body (Plain-language form / AI Judge / 4-Tab Custom Action) */}
           {renderStepBody()}
+
+          {/* 2A. Wave 26: Step 5 Pre-Flight Checks & Explicit 3-Choice Probe Hub Remediation */}
+          {showPreFlightCard && (
+            <div
+              data-testid="step-modal-preflight-card"
+              className="flex flex-col gap-2.5 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/45 p-3 text-[12px]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-semibold text-[var(--rh-text-primary)]">
+                  <ActivityIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-primary)]" />
+                  <span>{t('workflow.preflight.title')}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {skipProbeEnabled ? (
+                    <>
+                      <Badge
+                        variant="primary"
+                        className="text-[10px]"
+                        data-testid="step-modal-probe-skip-badge"
+                      >
+                        {t('workflow.preflight.skipEnabledBadge')}
+                      </Badge>
+                      {!readOnly && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          data-testid="step-modal-probe-clear-skip-btn"
+                          onClick={() => handleToggleSkipProbe(false)}
+                        >
+                          {t('workflow.preflight.clearSkipBtn')}
+                        </Button>
+                      )}
+                    </>
+                  ) : (
+                    <Badge
+                      variant={
+                        overallPreFlightStatus === 'ready'
+                          ? 'success'
+                          : overallPreFlightStatus === 'blocked'
+                            ? 'danger'
+                            : 'warning'
+                      }
+                      className="text-[10px]"
+                      data-testid="step-modal-preflight-status-badge"
+                    >
+                      {overallPreFlightStatus === 'ready'
+                        ? t('workflow.preflight.ready')
+                        : overallPreFlightStatus === 'blocked'
+                          ? t('workflow.preflight.blocked')
+                          : t('workflow.preflight.warn')}
+                    </Badge>
+                  )}
+                </div>
+              </div>
+
+              {fallbackReadyNotice && (
+                <Alert
+                  variant="success"
+                  className="py-1.5 text-[11.5px]"
+                  data-testid="step-modal-fallback-ready-notice"
+                >
+                  <CheckCircle2Icon className="h-3.5 w-3.5 shrink-0" />
+                  <span>{t('workflow.preflight.fallbackReadyNotice')}</span>
+                </Alert>
+              )}
+
+              {serverPreFlightChecks.length > 0 && (
+                <div className="flex flex-col gap-1.5" data-testid="step-modal-preflight-server-group">
+                  <div className="text-[11px] font-medium text-[var(--rh-text-muted)]">
+                    {t('workflow.preflight.serverGroup')}
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    {serverPreFlightChecks.map(renderPreFlightCheckRow)}
+                  </div>
+                </div>
+              )}
+
+              {targetPreFlightChecks.length > 0 && (
+                <div className="flex flex-col gap-1.5" data-testid="step-modal-preflight-target-group">
+                  <div className="text-[11px] font-medium text-[var(--rh-text-muted)]">
+                    {t('workflow.preflight.targetGroup')}
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    {targetPreFlightChecks.map(renderPreFlightCheckRow)}
+                  </div>
+                </div>
+              )}
+
+              {probeHubUnready && !skipProbeEnabled && (
+                <div
+                  data-testid="step-modal-probe-unready-actions"
+                  className="flex flex-col gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-warning-border)] bg-[var(--rh-warning-soft)]/35 p-2.5 text-[11.5px]"
+                >
+                  <div className="flex items-start gap-1.5 font-semibold text-[var(--rh-text-primary)]">
+                    <AlertTriangleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--rh-warning)]" />
+                    <span>{t('workflow.preflight.unreadyBannerTitle')}</span>
+                  </div>
+                  <p className="m-0 leading-relaxed text-[11px] text-[var(--rh-text-secondary)]">
+                    {t('workflow.preflight.unreadyBannerDesc')}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {onOpenProbeHubSettings && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        data-testid="step-modal-probe-goto-settings-btn"
+                        onClick={() => {
+                          onOpenChange(false);
+                          onOpenProbeHubSettings();
+                        }}
+                      >
+                        <SettingsIcon className="h-3 w-3" />
+                        <span>{t('workflow.preflight.gotoHubSettingsBtn')}</span>
+                      </Button>
+                    )}
+                    {fallbackEligible && candidateFallbackHostId && onInitFallbackProbeHub && !readOnly && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="primary"
+                        disabled={Boolean(initFallbackHubBusy || localFallbackBusy)}
+                        data-testid="step-modal-probe-init-fallback-btn"
+                        onClick={() => {
+                          setFallbackError('');
+                          setFallbackConfirmOpen(true);
+                        }}
+                      >
+                        {initFallbackHubBusy || localFallbackBusy ? (
+                          <Loader2Icon className="h-3 w-3 animate-spin motion-reduce:animate-none" />
+                        ) : (
+                          <ServerIcon className="h-3 w-3" />
+                        )}
+                        <span>{t('workflow.preflight.initFallbackHubBtn')}</span>
+                      </Button>
+                    )}
+                    {!readOnly && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        data-testid="step-modal-probe-skip-btn"
+                        onClick={() => handleToggleSkipProbe(true)}
+                      >
+                        <SkipForwardIcon className="h-3 w-3" />
+                        <span>{t('workflow.preflight.skipAndTagBtn')}</span>
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 2B. Wave 26: Optional Stop-Loss Gate Bar (ONLY on Step 2 IP Quality or Step 4 NIC Speedtest) */}
+          {isStopLossEligibleStep &&
+            (hasFollowingStopLossGate || (!readOnly && Boolean(onAttachStopLossGate))) && (
+              <div
+                data-testid="step-modal-stoploss-bar"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/40 px-3 py-2 text-[11.5px]"
+              >
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <div className="flex items-center gap-1.5 font-medium text-[var(--rh-text-primary)]">
+                    <ShieldCheckIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-primary)]" />
+                    <span>{t('workflow.stoploss.title')}</span>
+                  </div>
+                  <p className="m-0 text-[11px] leading-snug text-[var(--rh-text-muted)]">
+                    {t('workflow.stoploss.desc')}
+                  </p>
+                </div>
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                  {hasFollowingStopLossGate ? (
+                    <Badge
+                      variant="success"
+                      className="text-[10px]"
+                      data-testid="step-modal-stoploss-attached-badge"
+                    >
+                      {t('workflow.stoploss.attachedBadge')}
+                    </Badge>
+                  ) : (
+                    onAttachStopLossGate &&
+                    !readOnly && (
+                      <>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          data-testid="step-modal-attach-ai-stoploss-btn"
+                          onClick={() => onAttachStopLossGate(node.id, 'ai_stop_early')}
+                        >
+                          <BotIcon className="h-3 w-3" />
+                          <span className="whitespace-nowrap">{t('workflow.stoploss.attachAiBtn')}</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          data-testid="step-modal-attach-manual-stoploss-btn"
+                          onClick={() => onAttachStopLossGate(node.id, 'manual_pause')}
+                        >
+                          <ShieldAlertIcon className="h-3 w-3" />
+                          <span className="whitespace-nowrap">
+                            {t('workflow.stoploss.attachManualBtn')}
+                          </span>
+                        </Button>
+                      </>
+                    )
+                  )}
+                </div>
+              </div>
+            )}
 
           {/* 3. One-Row Failure Policy */}
           <div
@@ -2836,5 +3286,24 @@ export function StepDetailModal({
         </DialogFooter>
       </DialogPopup>
     </Dialog>
+    <ConfirmDialog
+      open={fallbackConfirmOpen}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) setFallbackError('');
+        setFallbackConfirmOpen(nextOpen);
+      }}
+      title={t('workflow.preflight.initFallbackConfirmTitle')}
+      description={translate(locale, 'workflow.preflight.initFallbackConfirmDesc', {
+        host: fallbackHostName,
+      })}
+      confirmLabel={t('workflow.preflight.initFallbackConfirmBtn')}
+      cancelLabel={t('core.confirm.cancel')}
+      confirmVariant="primary"
+      busy={Boolean(initFallbackHubBusy || localFallbackBusy)}
+      error={fallbackError || null}
+      testId="step-modal-fallback-hub-confirm"
+      onConfirm={handleConfirmInitFallbackHub}
+    />
+    </>
   );
 }

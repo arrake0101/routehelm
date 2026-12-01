@@ -111,8 +111,8 @@ func TestWave24ZeroFakeOfficialScriptsAndRealEngineExecution(t *testing.T) {
 		t.Fatalf("expected privacyMode=true from real probe.RunIPQuality, got %+v", ipqRes.Output)
 	}
 
-	// 4. official.probe.cfsm: unconfigured ProbeHub skips cleanly (never lies installed:true),
-	//    and configured ProbeHub executes real probe.BuildCFSMInstallScript with zero secret leak!
+	// 4. Wave 26: official.probe.cfsm with unconfigured ProbeHub MUST block explicitly unless skipProbeIfUnready=true,
+	//    with skipProbeIfUnready=true skips & tags 待装探针, and with configured ProbeHub executes real script with zero secret leak!
 	cfsmNode := workflow.Node{
 		ID:           "s_cfsm",
 		Type:         workflow.CustomNodeType,
@@ -124,16 +124,27 @@ func TestWave24ZeroFakeOfficialScriptsAndRealEngineExecution(t *testing.T) {
 	if err != nil || cfsmGate.Status != "waiting_approval" || cfsmGate.Approval == nil {
 		t.Fatalf("expected waiting_approval for write_confirm official.probe.cfsm, got %+v (%v)", cfsmGate, err)
 	}
-	cfsmSkipped, err := mgr.TestStep(ctx, workflow.TestStepRequest{
+	cfsmBlocked, err := mgr.TestStep(ctx, workflow.TestStepRequest{
 		Node:       cfsmNode,
 		Confirmed:  true,
 		ApprovalID: cfsmGate.Approval.ApprovalID,
 	})
-	if err != nil || cfsmSkipped.Status != "completed" {
-		t.Fatalf("cfsm unconfigured skip failed: %+v (%v)", cfsmSkipped, err)
+	if err != nil || cfsmBlocked.Status != "failed" || cfsmBlocked.Output["probeHubUnready"] != true {
+		t.Fatalf("expected unconfigured cfsm without skipProbeIfUnready to block explicitly, got %+v (%v)", cfsmBlocked, err)
 	}
-	if cfsmSkipped.Output["installed"] != false || cfsmSkipped.Output["skipped"] != true {
-		t.Fatalf("expected unconfigured cfsm to report installed=false, skipped=true, got %+v", cfsmSkipped.Output)
+	cfsmSkipNode := cfsmNode
+	cfsmSkipNode.Config = map[string]any{"skipProbeIfUnready": true}
+	cfsmSkipGate, _ := mgr.TestStep(ctx, workflow.TestStepRequest{Node: cfsmSkipNode})
+	cfsmSkipped, err := mgr.TestStep(ctx, workflow.TestStepRequest{
+		Node:       cfsmSkipNode,
+		Confirmed:  true,
+		ApprovalID: cfsmSkipGate.Approval.ApprovalID,
+	})
+	if err != nil || cfsmSkipped.Status != "completed" {
+		t.Fatalf("cfsm explicit skipProbeIfUnready failed: %+v (%v)", cfsmSkipped, err)
+	}
+	if cfsmSkipped.Output["installed"] != false || cfsmSkipped.Output["skipped"] != true || cfsmSkipped.Output["probeStatus"] != "skipped_pending_probe" {
+		t.Fatalf("expected explicit skip cfsm to report installed=false, skipped=true, probeStatus=skipped_pending_probe, got %+v", cfsmSkipped.Output)
 	}
 
 	const rawHubSecret = "rh-cfsm-super-secret-write-token-8888"
@@ -394,9 +405,9 @@ func TestWave24PreviewStepAndWorkflowPlanZeroTrustAndHostInheritance(t *testing.
 				t.Fatalf("cloned node %s still has {{inputs.targetHostId}} hostRef boilerplate", n.ID)
 			}
 		}
-		if n.ID == "step4_singbox" {
+		if n.ID == "step3_singbox" {
 			if n.Config["realityServer"] != "www.apple.com" {
-				t.Fatalf("expected concrete realityServer on cloned step4_singbox, got %v", n.Config["realityServer"])
+				t.Fatalf("expected concrete realityServer on cloned step3_singbox, got %v", n.Config["realityServer"])
 			}
 		}
 	}
@@ -422,27 +433,27 @@ func TestWave24PreviewStepAndWorkflowPlanZeroTrustAndHostInheritance(t *testing.
 		t.Fatalf("expected inherited host %s on step1_facts, got %+v", host1ID, pFacts.ResolvedHosts)
 	}
 
-	// Verify step3_cfsm uses real Probe Hub endpoint & scrubs token to [VAULT_SECRET]
-	pCFSM := plansZH["step3_cfsm"]
+	// Verify step5_cfsm uses real Probe Hub endpoint & scrubs token to [VAULT_SECRET]
+	pCFSM := plansZH["step5_cfsm"]
 	if !strings.Contains(pCFSM.ExactContent, "https://probe.routehelm.example/api/report") ||
 		!strings.Contains(pCFSM.ExactContent, "CFSM_SECRET=[VAULT_SECRET]") ||
 		strings.Contains(pCFSM.ExactContent, rawHubSecret) {
-		t.Fatalf("unexpected step3_cfsm plan scrubbing: %s", pCFSM.ExactContent)
+		t.Fatalf("unexpected step5_cfsm plan scrubbing: %s", pCFSM.ExactContent)
 	}
 
-	// Verify step4_singbox uses real BuildSingBoxInstallScript with concrete ports
-	pSB := plansZH["step4_singbox"]
+	// Verify step3_singbox uses real BuildSingBoxInstallScript with concrete ports
+	pSB := plansZH["step3_singbox"]
 	if !strings.Contains(pSB.ExactContent, "ANYTLS_PORT=10443") ||
 		!strings.Contains(pSB.ExactContent, "VLESS_PORT=11443") ||
 		!strings.Contains(pSB.ExactContent, "REALITY_SERVER='www.apple.com'") {
-		t.Fatalf("unexpected step4_singbox exact script preview: %s", pSB.ExactContent)
+		t.Fatalf("unexpected step3_singbox exact script preview: %s", pSB.ExactContent)
 	}
 
-	// Verify step5_speed shows real host address & ports (zero fake rttMs:42)
-	pSpd := plansZH["step5_speed"]
+	// Verify step4_speed shows real host address & ports (zero fake rttMs:42)
+	pSpd := plansZH["step4_speed"]
 	if pSpd.TargetKind != "local" || pSpd.ExactContentKind != "local_action" ||
 		!strings.Contains(pSpd.ExactContent, "127.0.0.1:11443") || strings.Contains(pSpd.ExactContent, "42") {
-		t.Fatalf("unexpected step5_speed preview: %+v", pSpd)
+		t.Fatalf("unexpected step4_speed preview: %+v", pSpd)
 	}
 
 	// Verify ZERO banned jargon, ZERO CJK in en-US across ALL 4 official templates & non-nil ResolvedHosts

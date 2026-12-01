@@ -798,18 +798,19 @@ func TestWorkflowWave16BlocksTemplatesAndCoreEngine(t *testing.T) {
 		t.Fatalf("expected isolated INVALID_EXPRESSION validation error for d1, got: %+v", repExpr)
 	}
 
-	// 5. Template 01 (Wave 17 5-Step ①->⑤) Full Lifecycle:
-	//    step1_facts + step2_ipq -> app_deploy pause + tweakParams -> step3_cfsm + step4_singbox -> step5_speed approval -> 3 artifacts -> RerunFromNode
+	// 5. Template 01 (Wave 26 Linear 5-Step ①->⑤) Full Lifecycle:
+	//    step1_facts -> step2_ipq -> step3_singbox -> step4_speed -> step5_cfsm (with explicit skipProbeIfUnready) -> 3 artifacts -> RerunFromNode
 	type approvalDTO struct {
 		ApprovalID string `json:"approvalId"`
 		Kind       string `json:"kind"`
 		NodeID     string `json:"nodeId"`
 	}
 	type trustOverviewDTO struct {
-		CurrentDigest string `json:"currentDigest"`
-		RequiresTrust bool   `json:"requiresTrust"`
-		IsTrusted     bool   `json:"isTrusted"`
-		Reason        string `json:"reason"`
+		CurrentDigest   string `json:"currentDigest"`
+		RequiresTrust   bool   `json:"requiresTrust"`
+		IsTrusted       bool   `json:"isTrusted"`
+		Reason          string `json:"reason"`
+		ProbeHubUnready bool   `json:"probeHubUnready"`
 	}
 	type runSummary struct {
 		ID              string            `json:"id"`
@@ -820,43 +821,7 @@ func TestWorkflowWave16BlocksTemplatesAndCoreEngine(t *testing.T) {
 		ZeroTokens      bool              `json:"zeroTokens"`
 	}
 
-	// Wave 25: untrusted cloneA (has mutating/local steps) blocks in waiting_trust first,
-	// then after TrustWorkflow runs with 0 per-step popups (pausing ONLY at explicit hitl.approve app_deploy)!
-	var runT01Untrusted runSummary
-	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
-		"workflowId": cloneA.ID,
-		"hostIds":    []string{"jp-tokyo-01"},
-		"inputs": map[string]any{
-			"targetHostId":  "jp-tokyo-01",
-			"anytlsPort":    10443,
-			"vlessPort":     11443,
-			"realityServer": "www.apple.com",
-		},
-	}, &runT01Untrusted)
-	if runT01Untrusted.Status != "waiting_trust" || runT01Untrusted.TrustOverview == nil || runT01Untrusted.TrustOverview.CurrentDigest == "" {
-		t.Fatalf("expected untrusted Template 01 to return waiting_trust with CurrentDigest, got: %+v", runT01Untrusted)
-	}
-	rig.rpc("WorkflowService.TrustWorkflow", map[string]any{
-		"workflowId":     cloneA.ID,
-		"expectedDigest": runT01Untrusted.TrustOverview.CurrentDigest,
-	}, nil)
-
-	var runT01Pause1 runSummary
-	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
-		"workflowId": cloneA.ID,
-		"hostIds":    []string{"jp-tokyo-01"},
-		"inputs": map[string]any{
-			"targetHostId":  "jp-tokyo-01",
-			"anytlsPort":    10443,
-			"vlessPort":     11443,
-			"realityServer": "www.apple.com",
-		},
-	}, &runT01Pause1)
-	if runT01Pause1.Status != "waiting_hitl" || runT01Pause1.PendingNodeID != "app_deploy" || runT01Pause1.PendingApproval == nil {
-		t.Fatalf("expected trusted Template 01 paused at explicit app_deploy, got: %+v", runT01Pause1)
-	}
-
-	// Wave 24: step5_speed executes the real probe.RunProtocolQuickSpeedtest engine inside the routehelm-e2e subprocess.
+	// Wave 24/26: step4_speed executes the real probe.RunProtocolQuickSpeedtest engine inside the routehelm-e2e subprocess.
 	// Bind real ephemeral loopback TCP listeners so the subprocess completes genuine TCP handshakes on tweaked ports!
 	anytlsLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -895,25 +860,86 @@ func TestWorkflowWave16BlocksTemplatesAndCoreEngine(t *testing.T) {
 		}
 	}()
 
-	// Wave 25: Approve explicit app_deploy with tweaked ports & SNI -> trusted flow runs step3_cfsm + step4_singbox + step5_speed with 0 extra popups!
+	// Update concrete step3_singbox & step4_speed ports on cloned playbook (v6.1 materialized step config)
+	var cloneADef map[string]any
+	rig.rpc("WorkflowService.GetWorkflow", map[string]string{"id": cloneA.ID}, &cloneADef)
+	if nodes, ok := cloneADef["nodes"].([]any); ok {
+		for _, rawN := range nodes {
+			if nm, ok := rawN.(map[string]any); ok {
+				nid, _ := nm["id"].(string)
+				if nid == "step3_singbox" || nid == "step4_speed" {
+					cfgMap, _ := nm["config"].(map[string]any)
+					if cfgMap == nil {
+						cfgMap = map[string]any{}
+						nm["config"] = cfgMap
+					}
+					cfgMap["anytlsPort"] = anytlsPort
+					cfgMap["vlessPort"] = vlessPort
+					cfgMap["realityServer"] = "tweaked.apple.test"
+				}
+			}
+		}
+	}
+	rig.rpc("WorkflowService.SaveWorkflow", cloneADef, nil)
+
+	// Wave 25 + 26: untrusted cloneA blocks in waiting_trust with ProbeHubUnready=true,
+	// then after TrustWorkflow runs all 5 linear steps smoothly with skipProbeIfUnready=true & tags 待装探针!
+	var runT01Untrusted runSummary
+	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
+		"workflowId": cloneA.ID,
+		"hostIds":    []string{"jp-tokyo-01"},
+		"inputs": map[string]any{
+			"targetHostId":  "jp-tokyo-01",
+			"anytlsPort":    anytlsPort,
+			"vlessPort":     vlessPort,
+			"realityServer": "tweaked.apple.test",
+		},
+	}, &runT01Untrusted)
+	if runT01Untrusted.Status != "waiting_trust" || runT01Untrusted.TrustOverview == nil || runT01Untrusted.TrustOverview.CurrentDigest == "" || !runT01Untrusted.TrustOverview.ProbeHubUnready {
+		t.Fatalf("expected untrusted Template 01 waiting_trust with ProbeHubUnready=true, got: %+v", runT01Untrusted)
+	}
+	rig.rpc("WorkflowService.TrustWorkflow", map[string]any{
+		"workflowId":     cloneA.ID,
+		"expectedDigest": runT01Untrusted.TrustOverview.CurrentDigest,
+	}, nil)
+
 	var runT01Done runSummary
-	rig.rpc("WorkflowService.ResolveApproval", map[string]any{
-		"runId":      runT01Pause1.ID,
-		"approvalId": runT01Pause1.PendingApproval.ApprovalID,
-		"approve":    true,
-		"tweakParams": map[string]any{
+	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
+		"workflowId":         cloneA.ID,
+		"hostIds":            []string{"jp-tokyo-01"},
+		"skipProbeIfUnready": true,
+		"inputs": map[string]any{
+			"targetHostId":  "jp-tokyo-01",
 			"anytlsPort":    anytlsPort,
 			"vlessPort":     vlessPort,
 			"realityServer": "tweaked.apple.test",
 		},
 	}, &runT01Done)
 	if runT01Done.Status != "passed" {
-		t.Fatalf("expected trusted Template 01 passed directly after app_deploy approval, got: %+v", runT01Done)
+		t.Fatalf("expected trusted 5-step Template 01 passed with skipProbeIfUnready=true, got: %+v", runT01Done)
 	}
 	if vlessHits.Load() == 0 || anytlsHits.Load() == 0 {
-		t.Fatalf("expected real step5_speed TCP probe against tweaked ports (anytls=%d hits=%d, vless=%d hits=%d)",
+		t.Fatalf("expected real step4_speed TCP probe against ports (anytls=%d hits=%d, vless=%d hits=%d)",
 			anytlsPort, anytlsHits.Load(), vlessPort, vlessHits.Load())
 	}
+	// Verify Wave 26 auto-tags persisted (including 待装探针) and SetHostMutedAutoTags works over HTTP bridge!
+	var hostAfterT01 struct {
+		ID           string `json:"id"`
+		AutoTagsJSON string `json:"autoTagsJson"`
+	}
+	rig.rpc("HostService.GetHost", map[string]string{"id": "jp-tokyo-01"}, &hostAfterT01)
+	if !strings.Contains(hostAfterT01.AutoTagsJSON, "待装探针") {
+		t.Fatalf("expected jp-tokyo-01 autoTagsJson to contain 待装探针 after skipProbeIfUnready, got %s", hostAfterT01.AutoTagsJSON)
+	}
+	var mutedHost struct {
+		ID           string `json:"id"`
+		AutoTagsJSON string `json:"autoTagsJson"`
+	}
+	rig.rpc("HostService.SetHostMutedAutoTags", map[string]any{"hostId": "jp-tokyo-01", "mutedDims": []string{"probe"}}, &mutedHost)
+	if !strings.Contains(mutedHost.AutoTagsJSON, `"muted":["probe"]`) {
+		t.Fatalf("expected SetHostMutedAutoTags to persist muted=[probe], got %s", mutedHost.AutoTagsJSON)
+	}
+	rig.rpc("HostService.SetHostMutedAutoTags", map[string]any{"hostId": "jp-tokyo-01", "mutedDims": []string{}}, &mutedHost)
 
 	var artifacts []struct {
 		Kind  string `json:"kind"`

@@ -274,9 +274,10 @@ describe('Wave 25 Ultimate Ops Playbook (v6.1 Zone Layout, Dynamic Host Selector
       storedWf = { ...structuredClone(wf), trustedDigest: '', isTrusted: false };
       return structuredClone(storedWf);
     });
-    vi.spyOn(bridge.WorkflowApi, 'getTrustOverview').mockImplementation(async (def, loc) =>
-      standaloneGetTrustOverview(def, { hosts: FLEET_HOSTS, connectors: [] }, loc || 'zh-CN'),
-    );
+    vi.spyOn(bridge.WorkflowApi, 'getTrustOverview').mockImplementation(async (def, loc) => ({
+      ...standaloneGetTrustOverview(def, { hosts: FLEET_HOSTS, connectors: [] }, loc || 'zh-CN'),
+      probeHubUnready: false,
+    }));
     vi.spyOn(bridge.WorkflowApi, 'listRuns').mockResolvedValue([]);
 
     const runWorkflowSpy = vi
@@ -493,9 +494,10 @@ describe('Wave 25 Ultimate Ops Playbook (v6.1 Zone Layout, Dynamic Host Selector
       draftWf = structuredClone(wf);
       return structuredClone(draftWf);
     });
-    vi.spyOn(bridge.WorkflowApi, 'getTrustOverview').mockImplementation(async (def, loc) =>
-      standaloneGetTrustOverview(def, { hosts: FLEET_HOSTS, connectors: [] }, loc || 'zh-CN'),
-    );
+    vi.spyOn(bridge.WorkflowApi, 'getTrustOverview').mockImplementation(async (def, loc) => ({
+      ...standaloneGetTrustOverview(def, { hosts: FLEET_HOSTS, connectors: [] }, loc || 'zh-CN'),
+      probeHubUnready: false,
+    }));
     const trustSpy = vi.spyOn(bridge.WorkflowApi, 'trustWorkflow').mockImplementation(async (_id, digest) => {
       draftWf = { ...draftWf, isDraftFromChat: false, trustedDigest: digest, isTrusted: true };
       return structuredClone(draftWf);

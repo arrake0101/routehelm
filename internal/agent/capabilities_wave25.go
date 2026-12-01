@@ -636,16 +636,18 @@ func (r *CapabilityRegistry) execTrustAwareWorkflowRun(
 	// Note: TrustOverview.RequiresTrust stays true for trusted mutating workflows (meaning "contains write/local steps"),
 	// so trusted versions (isTrusted=true && !scriptDrifted) MUST proceed directly to RunTrustedWorkflow.
 	if (!isTrusted && (requiresTrust || hasWrite)) || boolArg(overview, "scriptDrifted") {
+		resOut := map[string]any{
+			"status":        "waiting_trust",
+			"trustRequired": true,
+			"workflowId":    workflowID,
+			"workflowName":  wfName,
+			"trustReason":   trustReason,
+			"currentDigest": stringArg(overview, "currentDigest"),
+			"trustOverview": overview,
+		}
+		copyPreFlightFields(resOut, overview)
 		return toolExecOutcome{
-			Result: r.sanitizeAgentResult(map[string]any{
-				"status":        "waiting_trust",
-				"trustRequired": true,
-				"workflowId":    workflowID,
-				"workflowName":  wfName,
-				"trustReason":   trustReason,
-				"currentDigest": stringArg(overview, "currentDigest"),
-				"trustOverview": overview,
-			}),
+			Result:     r.sanitizeAgentResult(resOut),
 			ReadOnly:   true,
 			DurationMs: time.Since(start).Milliseconds(),
 		}, nil
@@ -663,6 +665,12 @@ func (r *CapabilityRegistry) execTrustAwareWorkflowRun(
 	if rawInputs, ok := args["inputs"].(map[string]any); ok && len(rawInputs) > 0 {
 		inputs = cloneAgentJSONMap(rawInputs)
 	}
+	if boolArg(args, "skipProbeIfUnready") {
+		if inputs == nil {
+			inputs = map[string]any{}
+		}
+		inputs["skipProbeIfUnready"] = true
+	}
 
 	runRes, rerr := w25.RunTrustedWorkflow(ctx, workflowID, inputs, explicitHostIDs, mode, failPolicy)
 	if rerr != nil {
@@ -675,14 +683,16 @@ func (r *CapabilityRegistry) execTrustAwareWorkflowRun(
 		if nested, ok := runRes["trustOverview"].(map[string]any); ok && nested != nil {
 			ov = nested
 		}
+		resOut := map[string]any{
+			"status":        "waiting_trust",
+			"trustRequired": true,
+			"workflowId":    workflowID,
+			"workflowName":  nonEmptyStr(stringArg(runRes, "workflowName"), wfName),
+			"trustOverview": ov,
+		}
+		copyPreFlightFields(resOut, ov)
 		return toolExecOutcome{
-			Result: r.sanitizeAgentResult(map[string]any{
-				"status":        "waiting_trust",
-				"trustRequired": true,
-				"workflowId":    workflowID,
-				"workflowName":  nonEmptyStr(stringArg(runRes, "workflowName"), wfName),
-				"trustOverview": ov,
-			}),
+			Result:     r.sanitizeAgentResult(resOut),
 			ReadOnly:   true,
 			DurationMs: time.Since(start).Milliseconds(),
 		}, nil
@@ -696,6 +706,11 @@ func (r *CapabilityRegistry) execTrustAwareWorkflowRun(
 		"runId":        nonEmptyStr(stringArg(runRes, "runId"), stringArg(runRes, "id")),
 		"run":          runRes,
 	}
+	if inputs != nil && boolArg(inputs, "skipProbeIfUnready") {
+		out["skipProbeIfUnready"] = true
+	}
+	copyPreFlightFields(out, overview)
+	copyPreFlightFields(out, runRes)
 	for _, k := range []string{"durationMs", "hostCount", "passedHosts", "failedHosts", "failedHostIds", "summary", "stoppedEarlyByAi", "stoppedEarlyByAI"} {
 		if v, ok := runRes[k]; ok {
 			out[k] = v

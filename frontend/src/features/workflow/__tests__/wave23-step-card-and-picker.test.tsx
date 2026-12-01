@@ -631,4 +631,802 @@ describe('Wave 25 Track 4: Modal E InlineStepPicker, Modal B StepDetailModal & M
     expect(screen.getByTestId('exec-modal-status-badge').textContent).toContain('试跑通过');
     assertStrictAsciiMono(screen.getByTestId('execution-modal'));
   });
+
+  it('Wave 26: StepDetailModal renders Step 5 PreFlightChecks, ConfirmDialog-gated 3-choice remediation, and Step 2/4-only Stop-Loss Gate', async () => {
+    const customNodes = standaloneListCustomNodes();
+    const tpl01 = STANDALONE_TEMPLATES_3.find((t) => t.id === 'tpl-01-deploy-speedtest')!.definition;
+    const step1 = tpl01.nodes.find((n) => n.id === 'step1_facts')!;
+    const step2 = tpl01.nodes.find((n) => n.id === 'step2_ipq')!;
+    const step4 = tpl01.nodes.find((n) => n.id === 'step4_speed')!;
+    const step5 = tpl01.nodes.find((n) => n.id === 'step5_cfsm')!;
+
+    const unreadyPlan: StepExecutionPlan = {
+      nodeId: step5.id,
+      targetKind: 'host',
+      resolvedHosts: [RESOLVED_HOSTS[0]],
+      actionSummary: '部署轻量探针到 JP-Tokyo-01',
+      exactContentKind: 'shell_script',
+      exactContent: 'curl -fsSL https://example.invalid/install.sh | sh',
+      contentLang: 'bash',
+      riskLevel: 'write_confirm',
+      requiresApproval: true,
+      engineMode: 'native_probe_install',
+      probeHubUnready: true,
+      probeFallbackEligible: true,
+      probeFallbackHostId: 'jp-tokyo-01',
+      preFlightChecks: [
+        {
+          key: 'probe_hub',
+          scope: 'server',
+          status: 'blocked',
+          title: '探针中枢配置与连通状态',
+          detail: '尚未配置可用探针中枢',
+          remediation: '请配置探针中枢或初始化兜底中枢',
+        },
+        {
+          key: 'target_arch',
+          scope: 'target',
+          status: 'ready',
+          title: '目标主机架构与初始化系统',
+          detail: 'linux/amd64 · systemd 就绪',
+        },
+        {
+          key: 'target_dns',
+          scope: 'target',
+          status: 'warn',
+          title: '目标主机出站与时钟检查',
+          detail: '建议确认防火墙放行 HTTPS 出站',
+        },
+      ],
+    };
+
+    const onOpenChange = vi.fn();
+    const onUpdateNode = vi.fn();
+    const onOpenProbeHubSettings = vi.fn();
+    const onInitFallbackProbeHub = vi.fn().mockResolvedValue(undefined);
+    const onSkipProbeIfUnready = vi.fn();
+
+    const { rerender } = render(
+      <StepDetailModal
+        open={true}
+        onOpenChange={onOpenChange}
+        locale="zh-CN"
+        workflow={tpl01}
+        node={step5}
+        stepIndex={4}
+        totalCount={6}
+        hosts={MOCK_HOSTS}
+        customNodes={customNodes}
+        plan={unreadyPlan}
+        onUpdateNode={onUpdateNode}
+        onDeleteNode={vi.fn()}
+        onOpenProbeHubSettings={onOpenProbeHubSettings}
+        onInitFallbackProbeHub={onInitFallbackProbeHub}
+        onSkipProbeIfUnready={onSkipProbeIfUnready}
+      />,
+    );
+
+    const modal = screen.getByTestId('step-detail-modal');
+    expect(screen.getByTestId('step-modal-preflight-card')).toBeInTheDocument();
+    expect(screen.getByTestId('step-modal-preflight-server-group')).toBeInTheDocument();
+    expect(screen.getByTestId('step-modal-preflight-target-group')).toBeInTheDocument();
+    expect(screen.getByTestId('step-modal-preflight-item-probe_hub')).toBeInTheDocument();
+    expect(screen.getByTestId('step-modal-preflight-item-target_arch')).toBeInTheDocument();
+    expect(screen.getByTestId('step-modal-preflight-item-target_dns')).toBeInTheDocument();
+    expect(screen.getByTestId('step-modal-probe-unready-actions')).toBeInTheDocument();
+    // Stop-loss bar MUST NOT clutter Step 5
+    expect(screen.queryByTestId('step-modal-stoploss-bar')).toBeNull();
+    // Zero raw i18n keys
+    expect(modal.textContent).not.toContain('workflow.preflight.');
+    assertStrictAsciiMono(modal);
+
+    // Choice 2: Initialize fallback hub MUST open ConfirmDialog first (not immediately invoke callback)
+    fireEvent.click(screen.getByTestId('step-modal-probe-init-fallback-btn'));
+    expect(onInitFallbackProbeHub).not.toHaveBeenCalled();
+    expect(screen.getByTestId('step-modal-fallback-hub-confirm')).toBeInTheDocument();
+    expect(screen.getByTestId('step-modal-fallback-hub-confirm').textContent).toContain('JP-Tokyo-01');
+    fireEvent.click(screen.getByTestId('step-modal-fallback-hub-confirm-confirm'));
+    await waitFor(() => {
+      expect(onInitFallbackProbeHub).toHaveBeenCalledWith('jp-tokyo-01');
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('step-modal-fallback-ready-notice')).toBeInTheDocument();
+    });
+
+    // Choice 3: Explicit skip sets skipProbeIfUnready on config + invokes onSkipProbeIfUnready
+    fireEvent.click(screen.getByTestId('step-modal-probe-skip-btn'));
+    expect(onUpdateNode).toHaveBeenCalledWith(
+      expect.objectContaining({
+        config: expect.objectContaining({
+          skipProbeIfUnready: true,
+        }),
+      }),
+    );
+    expect(onSkipProbeIfUnready).toHaveBeenCalledWith('step5_cfsm');
+
+    // Choice 1: Go to Probe Hub settings
+    fireEvent.click(screen.getByTestId('step-modal-probe-goto-settings-btn'));
+    expect(onOpenProbeHubSettings).toHaveBeenCalledTimes(1);
+
+    // NAT host (probeFallbackEligible: false) MUST hide Choice 2 fallback button
+    rerender(
+      <StepDetailModal
+        open={true}
+        onOpenChange={onOpenChange}
+        locale="en-US"
+        workflow={tpl01}
+        node={step5}
+        stepIndex={4}
+        totalCount={6}
+        hosts={MOCK_HOSTS}
+        customNodes={customNodes}
+        plan={{ ...unreadyPlan, probeFallbackEligible: false, probeFallbackHostId: undefined }}
+        onUpdateNode={onUpdateNode}
+        onDeleteNode={vi.fn()}
+        onOpenProbeHubSettings={onOpenProbeHubSettings}
+        onInitFallbackProbeHub={onInitFallbackProbeHub}
+        onSkipProbeIfUnready={onSkipProbeIfUnready}
+      />,
+    );
+    expect(screen.queryByTestId('step-modal-probe-init-fallback-btn')).toBeNull();
+    expect(screen.getByTestId('step-modal-probe-goto-settings-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('step-modal-probe-skip-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('step-detail-modal').textContent).not.toContain('workflow.preflight.');
+
+    // When skipProbeIfUnready is enabled on step config, shows skip badge + clear button
+    const step5Skipped: WorkflowNode = {
+      ...step5,
+      config: { ...(step5.config ?? {}), skipProbeIfUnready: true },
+    };
+    rerender(
+      <StepDetailModal
+        open={true}
+        onOpenChange={onOpenChange}
+        locale="zh-CN"
+        workflow={tpl01}
+        node={step5Skipped}
+        stepIndex={4}
+        totalCount={6}
+        hosts={MOCK_HOSTS}
+        customNodes={customNodes}
+        plan={unreadyPlan}
+        onUpdateNode={onUpdateNode}
+        onDeleteNode={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('step-modal-probe-skip-badge')).toBeInTheDocument();
+    expect(screen.queryByTestId('step-modal-probe-unready-actions')).toBeNull();
+    fireEvent.click(screen.getByTestId('step-modal-probe-clear-skip-btn'));
+    expect(onUpdateNode).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        config: expect.objectContaining({ skipProbeIfUnready: false }),
+      }),
+    );
+
+    // Optional Stop-Loss Gate Bar: shown on Step 2 and Step 4, hidden on Step 1
+    const onAttachStopLossGate = vi.fn();
+    rerender(
+      <StepDetailModal
+        open={true}
+        onOpenChange={onOpenChange}
+        locale="zh-CN"
+        workflow={tpl01}
+        node={step2}
+        stepIndex={1}
+        totalCount={6}
+        hosts={MOCK_HOSTS}
+        customNodes={customNodes}
+        onUpdateNode={onUpdateNode}
+        onDeleteNode={vi.fn()}
+        onAttachStopLossGate={onAttachStopLossGate}
+      />,
+    );
+    expect(screen.getByTestId('step-modal-stoploss-bar')).toBeInTheDocument();
+    expect(screen.getByTestId('step-detail-modal').textContent).not.toContain('workflow.stoploss.');
+    fireEvent.click(screen.getByTestId('step-modal-attach-ai-stoploss-btn'));
+    expect(onAttachStopLossGate).toHaveBeenCalledWith('step2_ipq', 'ai_stop_early');
+    fireEvent.click(screen.getByTestId('step-modal-attach-manual-stoploss-btn'));
+    expect(onAttachStopLossGate).toHaveBeenCalledWith('step2_ipq', 'manual_pause');
+
+    // Step 4 also shows Stop-Loss Gate Bar
+    rerender(
+      <StepDetailModal
+        open={true}
+        onOpenChange={onOpenChange}
+        locale="zh-CN"
+        workflow={tpl01}
+        node={step4}
+        stepIndex={3}
+        totalCount={6}
+        hosts={MOCK_HOSTS}
+        customNodes={customNodes}
+        onUpdateNode={onUpdateNode}
+        onDeleteNode={vi.fn()}
+        onAttachStopLossGate={onAttachStopLossGate}
+      />,
+    );
+    expect(screen.getByTestId('step-modal-stoploss-bar')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('step-modal-attach-ai-stoploss-btn'));
+    expect(onAttachStopLossGate).toHaveBeenCalledWith('step4_speed', 'ai_stop_early');
+
+    // When a stop-loss gate already follows Step 2, shows attached badge
+    const wfWithGate: WorkflowDefinition = {
+      ...tpl01,
+      nodes: [
+        ...tpl01.nodes,
+        {
+          id: 'ai_stoploss_1',
+          type: 'ai.step',
+          label: 'AI 止损判断',
+          target: 'ai',
+          position: { x: 0, y: 0 },
+          config: { stopOnFalse: true },
+        },
+      ],
+      edges: [
+        ...tpl01.edges.filter((e) => e.source !== 'step2_ipq'),
+        { id: 'e_gate_1', source: 'step2_ipq', target: 'ai_stoploss_1' },
+        { id: 'e_gate_2', source: 'ai_stoploss_1', target: 'step3_singbox' },
+      ],
+    };
+    rerender(
+      <StepDetailModal
+        open={true}
+        onOpenChange={onOpenChange}
+        locale="zh-CN"
+        workflow={wfWithGate}
+        node={step2}
+        stepIndex={1}
+        totalCount={7}
+        hosts={MOCK_HOSTS}
+        customNodes={customNodes}
+        onUpdateNode={onUpdateNode}
+        onDeleteNode={vi.fn()}
+        onAttachStopLossGate={onAttachStopLossGate}
+      />,
+    );
+    expect(screen.getByTestId('step-modal-stoploss-attached-badge')).toBeInTheDocument();
+    expect(screen.queryByTestId('step-modal-attach-ai-stoploss-btn')).toBeNull();
+
+    // Step 1 MUST NOT show Stop-Loss Gate Bar
+    rerender(
+      <StepDetailModal
+        open={true}
+        onOpenChange={onOpenChange}
+        locale="zh-CN"
+        workflow={tpl01}
+        node={step1}
+        stepIndex={0}
+        totalCount={6}
+        hosts={MOCK_HOSTS}
+        customNodes={customNodes}
+        onUpdateNode={onUpdateNode}
+        onDeleteNode={vi.fn()}
+        onAttachStopLossGate={onAttachStopLossGate}
+      />,
+    );
+    expect(screen.queryByTestId('step-modal-stoploss-bar')).toBeNull();
+  });
+
+  it('Wave 26: ExecutionModal renders Step 5 hub-unready 3-choice banner (with ConfirmDialog) and 3 explicit probe outcomes (online, pending_report, skipped_pending_probe)', async () => {
+    const tpl01 = STANDALONE_TEMPLATES_3.find((t) => t.id === 'tpl-01-deploy-speedtest')!.definition;
+    const onOpenProbeHubSettings = vi.fn();
+    const onInitFallbackProbeHub = vi.fn().mockResolvedValue(undefined);
+    const onRunSkipProbeIfUnready = vi.fn().mockResolvedValue(undefined);
+
+    // 1. Hub unready blocked run
+    const unreadyRun: RunDetail = {
+      id: 'run_w26_unready',
+      workflowId: tpl01.id,
+      workflowName: tpl01.name,
+      triggerSource: 'manual',
+      status: 'failed',
+      mode: 'serial',
+      failPolicy: 'fail_fast',
+      startedAt: '2026-12-02T04:40:00Z',
+      finishedAt: '2026-12-02T04:40:05Z',
+      summary: '步骤 5 因探针中枢未就绪中止',
+      definitionSnapshot: tpl01,
+      hostStates: {},
+      hostIds: ['jp-tokyo-01'],
+      zeroTokens: true,
+      nodeStates: {
+        step1_facts: { nodeId: 'step1_facts', status: 'passed', durationMs: 320 },
+        step2_ipq: { nodeId: 'step2_ipq', status: 'passed', durationMs: 850 },
+        step3_singbox: { nodeId: 'step3_singbox', status: 'passed', durationMs: 1400 },
+        step4_speed: { nodeId: 'step4_speed', status: 'passed', durationMs: 2100 },
+        step5_cfsm: {
+          nodeId: 'step5_cfsm',
+          status: 'failed',
+          error: '探针中枢尚未就绪',
+          durationMs: 40,
+        },
+      },
+      steps: [
+        {
+          id: 'log_w26_1',
+          runId: 'run_w26_unready',
+          nodeId: 'step5_cfsm',
+          blockType: 'custom.node',
+          hostId: 'jp-tokyo-01',
+          status: 'failed',
+          outPort: 'error',
+          input: {},
+          logsText: '',
+          zeroWrite: false,
+          attempt: 1,
+          startedAt: '2026-12-02T04:40:00Z',
+          finishedAt: '2026-12-02T04:40:01Z',
+          errorText: '探针中枢尚未就绪',
+          output: {
+            probeHubUnready: true,
+            probeStatus: 'hub_unready',
+            probeFallbackEligible: true,
+            probeFallbackHostId: 'jp-tokyo-01',
+            preFlightChecks: [
+              {
+                key: 'probe_hub',
+                scope: 'server',
+                status: 'blocked',
+                title: '探针中枢配置与连通状态',
+                detail: '未配置探针中枢地址',
+              },
+            ],
+          },
+          durationMs: 40,
+        },
+      ],
+    };
+
+    const { rerender } = render(
+      <ExecutionModal
+        open={true}
+        onOpenChange={vi.fn()}
+        locale="zh-CN"
+        workflow={tpl01}
+        hosts={MOCK_HOSTS}
+        runDetail={unreadyRun}
+        onOpenProbeHubSettings={onOpenProbeHubSettings}
+        onInitFallbackProbeHub={onInitFallbackProbeHub}
+        onRunSkipProbeIfUnready={onRunSkipProbeIfUnready}
+      />,
+    );
+
+    expect(screen.getByTestId('exec-modal-probe-unready-banner')).toBeInTheDocument();
+    expect(screen.getByTestId('exec-modal-probe-goto-settings-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('exec-modal-probe-init-fallback-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('exec-modal-probe-skip-rerun-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('execution-modal').textContent).not.toContain('workflow.preflight.');
+    assertStrictAsciiMono(screen.getByTestId('execution-modal'));
+
+    // Choice 2 gated by Route A ConfirmDialog
+    fireEvent.click(screen.getByTestId('exec-modal-probe-init-fallback-btn'));
+    expect(onInitFallbackProbeHub).not.toHaveBeenCalled();
+    expect(screen.getByTestId('exec-modal-fallback-hub-confirm')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('exec-modal-fallback-hub-confirm-confirm'));
+    await waitFor(() => {
+      expect(onInitFallbackProbeHub).toHaveBeenCalledWith('jp-tokyo-01');
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('exec-modal-fallback-ready-notice')).toBeInTheDocument();
+    });
+
+    // Choice 3 invokes skip-and-rerun
+    fireEvent.click(screen.getByTestId('exec-modal-probe-skip-rerun-btn'));
+    await waitFor(() => {
+      expect(onRunSkipProbeIfUnready).toHaveBeenCalledTimes(1);
+    });
+
+    // Choice 1 invokes settings nav
+    fireEvent.click(screen.getByTestId('exec-modal-probe-goto-settings-btn'));
+    expect(onOpenProbeHubSettings).toHaveBeenCalledTimes(1);
+
+    // 2. Step 5 Probe Online (real first heartbeat verified + telemetry metrics)
+    const onlineRun: RunDetail = {
+      ...unreadyRun,
+      id: 'run_w26_online',
+      status: 'passed',
+      nodeStates: {
+        ...unreadyRun.nodeStates,
+        step5_cfsm: { nodeId: 'step5_cfsm', status: 'passed', durationMs: 3200 },
+        art_deliver: { nodeId: 'art_deliver', status: 'passed', durationMs: 10 },
+      },
+      steps: [
+        {
+          id: 'log_w26_2',
+          runId: 'run_w26_online',
+          nodeId: 'step5_cfsm',
+          blockType: 'custom.node',
+          hostId: 'jp-tokyo-01',
+          status: 'passed',
+          outPort: 'out',
+          input: {},
+          logsText: 'cfsm-agent online',
+          zeroWrite: false,
+          attempt: 1,
+          startedAt: '2026-12-02T04:41:00Z',
+          finishedAt: '2026-12-02T04:41:03Z',
+          output: {
+            probeStatus: 'online',
+            heartbeatVerified: true,
+            cpuPct: 12.4,
+            memPct: 38.2,
+            reportLatencyMs: 42,
+            reportedAt: '2026-12-02T04:41:10Z',
+          },
+          durationMs: 3200,
+        },
+      ],
+    };
+
+    rerender(
+      <ExecutionModal
+        open={true}
+        onOpenChange={vi.fn()}
+        locale="zh-CN"
+        workflow={tpl01}
+        hosts={MOCK_HOSTS}
+        runDetail={onlineRun}
+      />,
+    );
+    expect(screen.queryByTestId('exec-modal-probe-unready-banner')).toBeNull();
+    expect(screen.getByTestId('exec-modal-probe-status-card')).toBeInTheDocument();
+    expect(screen.getByTestId('exec-modal-probe-badge-online').textContent).toContain('探针在线');
+    const metricsEl = screen.getByTestId('exec-modal-probe-metrics');
+    expect(metricsEl.textContent).toContain('12.4%');
+    expect(metricsEl.textContent).toContain('38.2%');
+    expect(metricsEl.textContent).toContain('42ms');
+    expect(screen.getByTestId('execution-modal').textContent).not.toContain('workflow.probeStatus.');
+    assertStrictAsciiMono(screen.getByTestId('execution-modal'));
+
+    // 3. Step 5 Probe Pending Report (process up, heartbeat timed out -> troubleshooting checklist)
+    const pendingRun: RunDetail = {
+      ...onlineRun,
+      id: 'run_w26_pending',
+      steps: [
+        {
+          id: 'log_w26_3',
+          runId: 'run_w26_pending',
+          nodeId: 'step5_cfsm',
+          blockType: 'custom.node',
+          hostId: 'jp-tokyo-01',
+          status: 'passed',
+          outPort: 'out',
+          input: {},
+          logsText: 'cfsm-agent started, awaiting heartbeat',
+          zeroWrite: false,
+          attempt: 1,
+          startedAt: '2026-12-02T04:42:00Z',
+          finishedAt: '2026-12-02T04:42:15Z',
+          output: {
+            probeStatus: 'pending_report',
+            heartbeatVerified: false,
+            troubleshootHints: [
+              '检查出站 443 端口防火墙放行情况',
+              '核对探针密钥是否与中枢一致',
+            ],
+          },
+          durationMs: 15000,
+        },
+      ],
+    };
+    rerender(
+      <ExecutionModal
+        open={true}
+        onOpenChange={vi.fn()}
+        locale="zh-CN"
+        workflow={tpl01}
+        hosts={MOCK_HOSTS}
+        runDetail={pendingRun}
+      />,
+    );
+    expect(screen.getByTestId('exec-modal-probe-badge-pending').textContent).toContain('探针待上报');
+    const hintsEl = screen.getByTestId('exec-modal-probe-troubleshoot-list');
+    expect(hintsEl.textContent).toContain('检查出站 443 端口防火墙放行情况');
+    expect(hintsEl.textContent).toContain('核对探针密钥是否与中枢一致');
+    assertStrictAsciiMono(screen.getByTestId('execution-modal'));
+
+    // 4. Step 5 Explicit Skip -> 已跳过 · 已打标待装探针 (also verify en-US)
+    const skippedRun: RunDetail = {
+      ...onlineRun,
+      id: 'run_w26_skipped',
+      nodeStates: {
+        ...onlineRun.nodeStates,
+        step5_cfsm: { nodeId: 'step5_cfsm', status: 'skipped', durationMs: 5 },
+      },
+      steps: [
+        {
+          id: 'log_w26_4',
+          runId: 'run_w26_skipped',
+          nodeId: 'step5_cfsm',
+          blockType: 'custom.node',
+          hostId: 'jp-tokyo-01',
+          status: 'skipped',
+          outPort: 'out',
+          input: {},
+          logsText: 'skipped by user choice',
+          zeroWrite: true,
+          attempt: 1,
+          startedAt: '2026-12-02T04:43:00Z',
+          finishedAt: '2026-12-02T04:43:01Z',
+          output: {
+            probeStatus: 'skipped_pending_probe',
+            skipped: true,
+            skipProbeIfUnready: true,
+            autoTag: '待装探针',
+          },
+          durationMs: 5,
+        },
+      ],
+    };
+    rerender(
+      <ExecutionModal
+        open={true}
+        onOpenChange={vi.fn()}
+        locale="zh-CN"
+        workflow={tpl01}
+        hosts={MOCK_HOSTS}
+        runDetail={skippedRun}
+      />,
+    );
+    expect(screen.getByTestId('exec-modal-probe-badge-skipped').textContent).toContain(
+      '已跳过 · 已打标待装探针',
+    );
+    assertStrictAsciiMono(screen.getByTestId('execution-modal'));
+
+    rerender(
+      <ExecutionModal
+        open={true}
+        onOpenChange={vi.fn()}
+        locale="en-US"
+        workflow={tpl01}
+        hosts={MOCK_HOSTS}
+        runDetail={skippedRun}
+      />,
+    );
+    expect(screen.getByTestId('exec-modal-probe-badge-skipped').textContent).toContain(
+      'Skipped · Tagged Needs Probe',
+    );
+    expect(screen.getByTestId('execution-modal').textContent).not.toContain('workflow.probeStatus.');
+    expect(hasCjk(screen.getByTestId('execution-modal').textContent || '')).toBe(false);
+    assertStrictAsciiMono(screen.getByTestId('execution-modal'));
+  });
+
+  it('Wave 26 P1 regression (#565): ExecutionModal & StepDetailModal leak ZERO CJK in en-US when Go emits raw Chinese Step 5 troubleshootHints, autoTag, errorText, and preFlightChecks', () => {
+    const customNodes = standaloneListCustomNodes();
+    const tpl01 = STANDALONE_TEMPLATES_3.find((t) => t.id === 'tpl-01-deploy-speedtest')!.definition;
+    const step5 = tpl01.nodes.find((n) => n.id === 'step5_cfsm')!;
+
+    // 1. ExecutionModal: Go pending_report with exact 4 hardcoded Chinese troubleshootHints
+    const goPendingRun: RunDetail = {
+      id: 'run_w26_en_pending',
+      workflowId: tpl01.id,
+      workflowName: tpl01.name,
+      triggerSource: 'manual',
+      status: 'passed',
+      mode: 'serial',
+      failPolicy: 'fail_fast',
+      startedAt: '2026-12-02T05:50:00Z',
+      finishedAt: '2026-12-02T05:50:15Z',
+      summary: 'completed',
+      definitionSnapshot: tpl01,
+      hostStates: {},
+      hostIds: ['jp-tokyo-01'],
+      zeroTokens: true,
+      nodeStates: {
+        step5_cfsm: {
+          nodeId: 'step5_cfsm',
+          status: 'passed',
+          summary: '探针进程已启动，但超时未收到心跳',
+          durationMs: 15000,
+        },
+      },
+      steps: [
+        {
+          id: 'log_en_1',
+          runId: 'run_w26_en_pending',
+          nodeId: 'step5_cfsm',
+          blockType: 'custom.node',
+          hostId: 'jp-tokyo-01',
+          status: 'passed',
+          outPort: 'out',
+          input: {},
+          logsText: '[cfsm] waiting for heartbeat',
+          zeroWrite: false,
+          attempt: 1,
+          startedAt: '2026-12-02T05:50:00Z',
+          finishedAt: '2026-12-02T05:50:15Z',
+          output: {
+            probeStatus: 'pending_report',
+            heartbeatVerified: false,
+            troubleshootHints: [
+              '确认目标主机可正常访问探针中枢上报地址（HTTPS 出站连通与 DNS 解析）',
+              '确认目标主机防火墙 / 安全组未拦截 443 出站连接',
+              '确认探针中枢写入密钥与当前主机令牌匹配，且中枢服务正常运行',
+              '核对目标主机系统时间是否存在明显偏差（NTP 同步）',
+            ],
+          },
+          durationMs: 15000,
+        },
+      ],
+    };
+
+    const { rerender } = render(
+      <ExecutionModal
+        open={true}
+        onOpenChange={vi.fn()}
+        locale="en-US"
+        workflow={tpl01}
+        hosts={MOCK_HOSTS}
+        runDetail={goPendingRun}
+      />,
+    );
+    const modalPending = screen.getByTestId('execution-modal');
+    const hintsEl = screen.getByTestId('exec-modal-probe-troubleshoot-list');
+    expect(hintsEl.textContent).toContain('Probe Hub URL');
+    expect(hintsEl.textContent).toContain('443');
+    expect(hintsEl.textContent).toContain('NTP');
+    expect(hasCjk(modalPending.textContent || '')).toBe(false);
+    assertStrictAsciiMono(modalPending);
+
+    // 2. ExecutionModal: Go skipped_pending_probe with autoTag="待装探针" and Chinese stdout JSON
+    const goSkippedRun: RunDetail = {
+      ...goPendingRun,
+      id: 'run_w26_en_skipped',
+      nodeStates: {
+        step5_cfsm: { nodeId: 'step5_cfsm', status: 'passed', durationMs: 5 },
+      },
+      steps: [
+        {
+          ...goPendingRun.steps![0],
+          id: 'log_en_2',
+          runId: 'run_w26_en_skipped',
+          output: {
+            probeStatus: 'skipped_pending_probe',
+            skipped: true,
+            skipProbeIfUnready: true,
+            autoTag: '待装探针',
+            stdout: '{"installed":false,"skipped":true,"probeStatus":"skipped_pending_probe","autoTag":"待装探针"}',
+          },
+        },
+      ],
+    };
+    rerender(
+      <ExecutionModal
+        open={true}
+        onOpenChange={vi.fn()}
+        locale="en-US"
+        workflow={tpl01}
+        hosts={MOCK_HOSTS}
+        runDetail={goSkippedRun}
+      />,
+    );
+    const modalSkipped = screen.getByTestId('execution-modal');
+    expect(modalSkipped.textContent).toContain('Needs Probe');
+    expect(hasCjk(modalSkipped.textContent || '')).toBe(false);
+    assertStrictAsciiMono(modalSkipped);
+
+    // 3. ExecutionModal: Go hub_unready with hardcoded Chinese errorText & zh-CN preFlightChecks
+    const goUnreadyRun: RunDetail = {
+      ...goPendingRun,
+      id: 'run_w26_en_unready',
+      status: 'failed',
+      nodeStates: {
+        step5_cfsm: {
+          nodeId: 'step5_cfsm',
+          status: 'failed',
+          error:
+            '探针中枢未就绪：请先前往配置探针中枢、以当前公网主机初始化兜底中枢，或选择本次跳过装探针并标记「待装探针」',
+          durationMs: 25,
+        },
+      },
+      steps: [
+        {
+          ...goPendingRun.steps![0],
+          id: 'log_en_3',
+          runId: 'run_w26_en_unready',
+          status: 'failed',
+          errorText:
+            '探针中枢未就绪：请先前往配置探针中枢、以当前公网主机初始化兜底中枢，或选择本次跳过装探针并标记「待装探针」',
+          output: {
+            probeHubUnready: true,
+            probeStatus: 'hub_unready',
+            probeFallbackEligible: true,
+            probeFallbackHostId: 'jp-tokyo-01',
+            preFlightChecks: [
+              {
+                key: 'hub_endpoint',
+                scope: 'server',
+                status: 'blocked',
+                title: '探针中枢未配置',
+                detail: '尚未配置可用探针中枢上报地址',
+                remediation: '请前往设置配置中枢',
+              },
+              {
+                key: 'hub_credentials',
+                scope: 'server',
+                status: 'blocked',
+                title: '探针接入密钥缺失',
+                detail: '缺少探针中枢写入密钥或自定义密钥引用',
+              },
+              {
+                key: 'target_arch',
+                scope: 'target',
+                status: 'ready',
+                title: '处理器架构兼容',
+                detail: 'linux/amd64',
+              },
+            ],
+          },
+        },
+      ],
+    };
+    rerender(
+      <ExecutionModal
+        open={true}
+        onOpenChange={vi.fn()}
+        locale="en-US"
+        workflow={tpl01}
+        hosts={MOCK_HOSTS}
+        runDetail={goUnreadyRun}
+        onOpenProbeHubSettings={vi.fn()}
+        onInitFallbackProbeHub={vi.fn()}
+        onRunSkipProbeIfUnready={vi.fn()}
+      />,
+    );
+    const modalUnready = screen.getByTestId('execution-modal');
+    expect(screen.getByTestId('exec-modal-probe-unready-banner')).toBeInTheDocument();
+    expect(modalUnready.textContent).toContain('Probe Hub Not Configured');
+    expect(modalUnready.textContent).toContain('Probe Credentials Missing');
+    expect(modalUnready.textContent).toContain('CPU Architecture Supported');
+    expect(hasCjk(modalUnready.textContent || '')).toBe(false);
+    assertStrictAsciiMono(modalUnready);
+
+    // 4. StepDetailModal: Chinese preFlightChecks rendered under locale="en-US" leaks ZERO CJK
+    render(
+      <StepDetailModal
+        open={true}
+        onOpenChange={vi.fn()}
+        locale="en-US"
+        workflow={tpl01}
+        node={step5}
+        stepIndex={4}
+        totalCount={6}
+        hosts={MOCK_HOSTS}
+        customNodes={customNodes}
+        plan={{
+          nodeId: step5.id,
+          targetKind: 'host',
+          resolvedHosts: [RESOLVED_HOSTS[0]],
+          actionSummary: 'Deploy lightweight probe to JP-Tokyo-01',
+          exactContentKind: 'shell_script',
+          exactContent: 'curl -fsSL https://example.invalid/install.sh | sh',
+          contentLang: 'bash',
+          riskLevel: 'write_confirm',
+          requiresApproval: true,
+          engineMode: 'native_probe_install',
+          probeHubUnready: true,
+          probeFallbackEligible: true,
+          probeFallbackHostId: 'jp-tokyo-01',
+          preFlightChecks: [
+            {
+              key: 'hub_endpoint',
+              scope: 'server',
+              status: 'blocked',
+              title: '探针中枢未配置',
+              detail: '尚未配置可用探针中枢上报地址',
+              remediation: '请前往设置配置中枢',
+            },
+          ],
+        }}
+        onUpdateNode={vi.fn()}
+        onDeleteNode={vi.fn()}
+        onOpenProbeHubSettings={vi.fn()}
+        onInitFallbackProbeHub={vi.fn()}
+      />,
+    );
+    const stepModal = screen.getByTestId('step-detail-modal');
+    expect(hasCjk(screen.getByTestId('step-modal-preflight-card').textContent || '')).toBe(false);
+    assertStrictAsciiMono(stepModal);
+  });
 });

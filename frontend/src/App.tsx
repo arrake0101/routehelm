@@ -1355,6 +1355,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                     onClearDraftPreview={handleClearDraftPreview}
                     onAskAgent={handleWorkflowAskAgent}
                     onCronSessionsChanged={handleCronSessionsChanged}
+                    onOpenProbeHubSettings={handleOpenProbeHubSettings}
                   />
                 </Suspense>
               )}

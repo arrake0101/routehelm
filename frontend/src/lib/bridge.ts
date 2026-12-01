@@ -151,6 +151,7 @@ import {
   normalizeTestStepResult,
   normalizeTrustOverview,
   normalizeWorkflowDefinition,
+  parseHostAutoTags,
   type ArtifactSpec,
   type BatchRunRequest,
   type BatchRunResult,
@@ -182,13 +183,30 @@ import {
   type WorkflowInputField,
 } from './workflow-types';
 
+export {
+  AUTO_TAG_DIM_ORDER,
+  getActiveAutoTags,
+  getAllAutoTags,
+  getHostDisplayTags,
+  getHostMergedTagTokens,
+  parseHostAutoTags,
+} from './workflow-types';
 export type {
+  ActiveAutoTagItem,
+  AutoTagDim,
+  AutoTagEntry,
+  AutoTagTone,
   DistillWorkflowRequest,
   DistillWorkflowResult,
   GenerateStepDraft,
   GenerateStepRequest,
+  HostAutoTags,
+  HostDisplayTag,
   HostSelector,
   HostSelectorMode,
+  PreFlightCheckItem,
+  PreFlightScope,
+  PreFlightStatus,
   PreviewStepPlanRequest,
   PreviewWorkflowPlanRequest,
   ResolvedHostTarget,
@@ -410,6 +428,8 @@ export interface HostRecord {
   credRef: string;
   hostKeyFp: string;
   tagsJson: string;
+  /** Wave 26: Dimension-keyed system auto-tags (`{ dims, muted }`), strictly isolated from manual `tagsJson`. */
+  autoTagsJson?: string;
   role: string;
   provider: string;
   region: string;
@@ -1079,6 +1099,17 @@ const standalone: StandaloneState = {
       credRef: 'vault://ssh/demo_jp01',
       hostKeyFp: 'SHA256:DemoTokyoFingerprint01',
       tagsJson: '["直连","日本"]',
+      autoTagsJson: JSON.stringify({
+        dims: {
+          net_env: { value: 'dual_stack', labelZh: '公网双栈', labelEn: 'Dual Stack', tone: 'primary', source: 'official.host.facts', updatedAt: '2026-12-02T02:00:00Z' },
+          ip_type: { value: 'native', labelZh: '原生IP', labelEn: 'Native IP', tone: 'success', source: 'official.ip.quality', updatedAt: '2026-12-02T02:00:00Z' },
+          ip_risk: { value: 'low', labelZh: '低风控', labelEn: 'Low Risk', tone: 'success', source: 'official.ip.quality', updatedAt: '2026-12-02T02:00:00Z' },
+          unlock: { value: 'full', labelZh: '全解锁', labelEn: 'Full Unlock', tone: 'primary', source: 'official.ip.quality', updatedAt: '2026-12-02T02:00:00Z' },
+          speed: { value: 'fast', labelZh: '高速', labelEn: 'Fast', tone: 'success', source: 'official.speedtest.nic', updatedAt: '2026-12-02T02:00:00Z' },
+          probe: { value: 'online', labelZh: '探针在线', labelEn: 'Probe Online', tone: 'success', source: 'probe.hub', updatedAt: '2026-12-02T02:00:00Z' },
+        },
+        muted: [],
+      }),
       role: 'direct',
       provider: 'TokyoKVM',
       region: 'JP-TYO',
@@ -1128,6 +1159,16 @@ const standalone: StandaloneState = {
       credRef: 'vault://ssh/demo_jp01',
       hostKeyFp: 'SHA256:DemoSGFingerprint02',
       tagsJson: '["中转","新加坡"]',
+      autoTagsJson: JSON.stringify({
+        dims: {
+          net_env: { value: 'ipv4_only', labelZh: '仅IPv4', labelEn: 'IPv4 Only', tone: 'neutral', source: 'official.host.facts', updatedAt: '2026-12-02T02:00:00Z' },
+          ip_type: { value: 'native', labelZh: '原生IP', labelEn: 'Native IP', tone: 'success', source: 'official.ip.quality', updatedAt: '2026-12-02T02:00:00Z' },
+          ip_risk: { value: 'low', labelZh: '低风控', labelEn: 'Low Risk', tone: 'success', source: 'official.ip.quality', updatedAt: '2026-12-02T02:00:00Z' },
+          unlock: { value: 'ai_only', labelZh: 'AI解锁', labelEn: 'AI Unlock', tone: 'primary', source: 'official.ip.quality', updatedAt: '2026-12-02T02:00:00Z' },
+          probe: { value: 'needs_probe', labelZh: '待装探针', labelEn: 'Needs Probe', tone: 'warn', source: 'official.probe.cfsm', updatedAt: '2026-12-02T02:00:00Z' },
+        },
+        muted: [],
+      }),
       role: 'relay',
       provider: 'CloudRelay',
       region: 'SG-SIN',
@@ -2687,6 +2728,39 @@ export const HostsApi = {
     }
   },
 
+  async setHostMutedAutoTags(hostId: string, mutedDims: string[]): Promise<HostRecord> {
+    const cleanMuted = Array.from(
+      new Set(
+        (mutedDims ?? [])
+          .map((d) => String(d).trim())
+          .filter(Boolean),
+      ),
+    );
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<HostRecord>(
+        'HostService.SetHostMutedAutoTags',
+        { hostId, mutedDims: cleanMuted },
+        [hostId, cleanMuted],
+      );
+    }
+    const idx = standalone.hosts.findIndex((h) => h.id === hostId);
+    if (idx < 0) throw new Error(`Host not found: ${hostId}`);
+    const cur = standalone.hosts[idx];
+    const parsed = parseHostAutoTags(cur.autoTagsJson);
+    const nextAutoTags = {
+      dims: parsed.dims,
+      muted: cleanMuted,
+    };
+    const updated: HostRecord = {
+      ...cur,
+      autoTagsJson: JSON.stringify(nextAutoTags),
+      updatedAt: new Date().toISOString(),
+    };
+    standalone.hosts[idx] = updated;
+    emitStandalone('vps:updated', updated);
+    return { ...updated };
+  },
+
   async probe(id: string): Promise<ProbeSnapshot> {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<ProbeSnapshot>('HostService.ProbeHost', { id }, [id]);
@@ -4148,12 +4222,19 @@ export const AgentApi = {
 };
 
 function getStandalonePlanContext() {
+  const probeHubUrl = (
+    standalone.settings.probeHub?.cfWorkerUrl ||
+    standalone.settings.probeHub?.fallbackPublicBaseUrl ||
+    ''
+  ).trim();
+  const configured =
+    Boolean(probeHubUrl) && standalone.settings.probeHub?.mode !== 'disabled';
   return {
     hosts: standalone.hosts,
     connectors: standalone.settings.connectors ?? [],
-    probeHubUrl:
-      standalone.settings.probeHub?.cfWorkerUrl ||
-      standalone.settings.probeHub?.fallbackPublicBaseUrl,
+    probeHubUrl,
+    probeHubConfigured: configured,
+    probeHubHealthy: configured,
   };
 }
 
@@ -4351,17 +4432,27 @@ export const WorkflowApi = {
   },
 
   async runWorkflow(req: RunRequest): Promise<RunDetail> {
+    const normalizedReq: RunRequest =
+      req.skipProbeIfUnready !== undefined
+        ? {
+            ...req,
+            inputs: {
+              ...(req.inputs ?? {}),
+              skipProbeIfUnready: Boolean(req.skipProbeIfUnready),
+            },
+          }
+        : req;
     if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<RunDetail>('WorkflowService.RunWorkflow', req, [req]);
+      return callBackend<RunDetail>('WorkflowService.RunWorkflow', normalizedReq, [normalizedReq]);
     }
     const def = normalizeWorkflowDefinition(
-      req.definition ?? (await WorkflowApi.getWorkflow(req.workflowId)),
+      normalizedReq.definition ?? (await WorkflowApi.getWorkflow(normalizedReq.workflowId)),
     );
     const rep = validateWorkflowClient(def);
     if (!rep.valid) {
       throw new Error(rep.issues?.[0]?.message || 'Invalid DAG');
     }
-    const inputs = req.inputs ?? {};
+    const inputs = normalizedReq.inputs ?? {};
     const hostIdsFromInputs = Array.isArray(inputs.hostIds)
       ? (inputs.hostIds as string[])
       : typeof inputs.targetHostId === 'string' && inputs.targetHostId
@@ -4465,6 +4556,9 @@ export const WorkflowApi = {
     }
 
     const primaryHost = hostIds[0] || 'local';
+    const skipProbeIfUnready = Boolean(inputs.skipProbeIfUnready);
+    const planCtx = getStandalonePlanContext();
+    let failedOnUnreadyProbe = false;
     for (const n of def.nodes) {
       if (approvalNode && n.id === approvalNode.id) {
         nodeStates[n.id] = {
@@ -4474,9 +4568,100 @@ export const WorkflowApi = {
         };
         break;
       }
+      const isProbeStep =
+        n.customNodeId === 'official.probe.cfsm' ||
+        n.inlineDef?.id === 'official.probe.cfsm';
+      const stepSkippedForProbe =
+        isProbeStep && skipProbeIfUnready && !planCtx.probeHubConfigured;
+      const stepBlockedForProbe =
+        isProbeStep && !skipProbeIfUnready && !planCtx.probeHubConfigured;
+      const stepSkipped = Boolean(n.policy?.disabled) || stepSkippedForProbe;
+
+      let stepOutput: Record<string, unknown> = {
+        node: n.id,
+        type: n.type,
+        status: stepBlockedForProbe ? 'FAIL' : stepSkipped ? 'SKIPPED' : 'PASS',
+        secret_exposure: 'REDACTED',
+      };
+      if (isProbeStep) {
+        const targetHostRec = standalone.hosts.find((h) => h.id === primaryHost);
+        if (stepBlockedForProbe) {
+          const fallbackEligible = Boolean(
+            targetHostRec &&
+              targetHostRec.networkMode !== 'nat' &&
+              targetHostRec.status !== 'offline',
+          );
+          failedOnUnreadyProbe = true;
+          stepOutput = {
+            ...stepOutput,
+            exitCode: 1,
+            installed: false,
+            skipped: false,
+            probeHubUnready: true,
+            probeStatus: 'hub_unready',
+            probeFallbackEligible: fallbackEligible,
+            ...(fallbackEligible && targetHostRec ? { probeFallbackHostId: targetHostRec.id } : {}),
+            reason: 'worker_url_or_probe_hub_not_configured',
+          };
+          if (hostStates[primaryHost]) {
+            hostStates[primaryHost] = {
+              ...hostStates[primaryHost],
+              status: 'fail',
+              summary: 'Probe Hub not configured',
+            };
+          }
+        } else if (stepSkippedForProbe) {
+          stepOutput = {
+            ...stepOutput,
+            probeStatus: 'skipped_pending_probe',
+            skipped: true,
+            skipProbeIfUnready: true,
+            autoTag: '待装探针',
+          };
+          if (targetHostRec) {
+            const parsedTags = parseHostAutoTags(targetHostRec.autoTagsJson);
+            parsedTags.dims.probe = {
+              value: 'needs_probe',
+              labelZh: '待装探针',
+              labelEn: 'Needs Probe',
+              tone: 'warn',
+              source: 'official.probe.cfsm',
+              updatedAt: now,
+            };
+            targetHostRec.autoTagsJson = JSON.stringify(parsedTags);
+            targetHostRec.updatedAt = now;
+            emitStandalone('vps:updated', { ...targetHostRec });
+          }
+        } else {
+          stepOutput = {
+            ...stepOutput,
+            probeStatus: 'online',
+            heartbeatVerified: true,
+            cpuPct: 12.4,
+            memPct: 28.1,
+            reportLatencyMs: 36,
+            reportedAt: now,
+          };
+          if (targetHostRec) {
+            const parsedTags = parseHostAutoTags(targetHostRec.autoTagsJson);
+            parsedTags.dims.probe = {
+              value: 'online',
+              labelZh: '探针在线',
+              labelEn: 'Probe Online',
+              tone: 'success',
+              source: 'official.probe.cfsm',
+              updatedAt: now,
+            };
+            targetHostRec.autoTagsJson = JSON.stringify(parsedTags);
+            targetHostRec.updatedAt = now;
+            emitStandalone('vps:updated', { ...targetHostRec });
+          }
+        }
+      }
+
       nodeStates[n.id] = {
         nodeId: n.id,
-        status: n.policy?.disabled ? 'skipped' : 'passed',
+        status: stepBlockedForProbe ? 'failed' : stepSkipped ? 'skipped' : 'passed',
         durationMs: 120,
         attempt: 1,
       };
@@ -4486,22 +4671,25 @@ export const WorkflowApi = {
         hostId: primaryHost,
         nodeId: n.id,
         blockType: n.type,
-        status: n.policy?.disabled ? 'skipped' : 'pass',
-        outPort: 'out',
+        status: stepBlockedForProbe ? 'fail' : stepSkipped ? 'skipped' : 'pass',
+        outPort: stepBlockedForProbe ? 'error' : 'out',
         input: { ...(n.config ?? {}), inputs },
-        output: {
-          node: n.id,
-          type: n.type,
-          status: 'PASS',
-          secret_exposure: 'REDACTED',
-        },
-        logsText: `[${now.slice(11, 19)}] ${n.type} node=${n.id} lock=${n.concurrencyKey || 'none'} secret=[REDACTED]`,
-        zeroWrite: n.type !== 'ssh.exec' && n.type !== 'sftp.render',
+        output: stepOutput,
+        logsText: stepBlockedForProbe
+          ? `[${now.slice(11, 19)}] [cfsm] blocked: Probe Hub is not configured`
+          : `[${now.slice(11, 19)}] ${n.type} node=${n.id} lock=${n.concurrencyKey || 'none'} secret=[REDACTED]`,
+        ...(stepBlockedForProbe
+          ? { errorText: '探针中枢未就绪：请先配置探针中枢、初始化兜底中枢，或选择本次跳过装探针' }
+          : {}),
+        zeroWrite: stepBlockedForProbe || (n.type !== 'ssh.exec' && n.type !== 'sftp.render'),
         durationMs: 120,
         attempt: 1,
         startedAt: now,
         finishedAt: now,
       });
+      if (stepBlockedForProbe) {
+        break;
+      }
 
       if (n.type === 'output.artifact' && Array.isArray(n.config?.artifacts)) {
         const specs = n.config.artifacts as ArtifactSpec[];
@@ -4559,7 +4747,7 @@ export const WorkflowApi = {
       triggerSource: req.triggerSource || 'manual',
       mode,
       failPolicy,
-      status: approvalNode ? 'waiting_hitl' : 'passed',
+      status: failedOnUnreadyProbe ? 'failed' : approvalNode ? 'waiting_hitl' : 'passed',
       inputs,
       hostIds,
       canaryHostId: mode === 'canary' ? hostIds[0] : undefined,
@@ -4572,9 +4760,11 @@ export const WorkflowApi = {
       steps,
       artifacts,
       resumable: true,
-      summary: approvalNode
-        ? `Waiting approval at ${approvalNode.label}`
-        : `${hostIds.length}/${hostIds.length} PASS`,
+      summary: failedOnUnreadyProbe
+        ? 'Blocked at Step 5: Probe Hub not configured'
+        : approvalNode
+          ? `Waiting approval at ${approvalNode.label}`
+          : `${hostIds.length}/${hostIds.length} PASS`,
       zeroTokens: !def.nodes.some((n) => n.type === 'ai.step'),
       startedAt: now,
       finishedAt: approvalNode ? '' : now,

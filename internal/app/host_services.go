@@ -394,6 +394,9 @@ func (h *HostService) startAsyncProbe(hostID string) {
 		if pctx.Err() != nil || parentCtx.Err() != nil {
 			return
 		}
+		if patch, rem := probe.ExtractProbeSnapshotAutoTags(snap, "host.probe"); len(patch) > 0 || len(rem) > 0 {
+			_, _ = h.deps.Store.UpsertHostAutoTags(parentCtx, hostID, patch, rem)
+		}
 		latest, gerr := h.deps.Store.GetHost(parentCtx, hostID)
 		if errors.Is(gerr, store.ErrHostNotFound) {
 			return
@@ -661,6 +664,10 @@ func (h *HostService) UpdateHost(input UpdateHostInput) (store.HostRecord, error
 	cur.ConsoleURL = nextConsoleURL
 	cur.ConsoleNote = nextConsoleNote
 
+	// Preserve live SQLite hosts.auto_tags_json on metadata/manual-tag updates so concurrent
+	// probe/heartbeat/workflow auto-tag writes are never clobbered by a stale snapshot.
+	cur.AutoTagsJSON = ""
+	origCur.AutoTagsJSON = ""
 	if err := h.deps.Store.UpsertHost(ctx, cur); err != nil {
 		if createdCredRef != "" {
 			_ = h.deps.Vault.Delete(ctx, createdCredRef)
@@ -740,6 +747,9 @@ func (h *HostService) ProbeHost(id string) (probe.ProbeSnapshot, error) {
 			snap.Error = h.deps.Vault.ScrubText(snap.Error)
 		}
 	}
+	if patch, rem := probe.ExtractProbeSnapshotAutoTags(snap, "host.probe"); len(patch) > 0 || len(rem) > 0 {
+		_, _ = h.deps.Store.UpsertHostAutoTags(context.Background(), id, patch, rem)
+	}
 	_, _ = h.deps.Store.AppendHostLog(context.Background(), h.deps.Vault, store.HostLogRecord{
 		HostID:   id,
 		Category: "probe",
@@ -749,13 +759,35 @@ func (h *HostService) ProbeHost(id string) (probe.ProbeSnapshot, error) {
 	})
 	h.deps.Logs.Publish(CategorySystem, level, "probe.network", msg, map[string]any{"hostId": id})
 	h.deps.Emit("probe:updated", snap)
-	h.deps.Emit("vps:updated", map[string]string{"hostId": id})
+	if latest, gerr := h.deps.Store.GetHost(context.Background(), id); gerr == nil && latest.ID != "" {
+		h.deps.Emit("vps:updated", latest)
+	} else {
+		h.deps.Emit("vps:updated", map[string]string{"hostId": id})
+	}
 	// Wails & HTTP bridge parity: when host exists and RunHostProbe returns a stale snapshot with scrubbed Error,
 	// return (snap, nil) so both Wails and HTTP callers receive the exact same resolved ProbeSnapshot DTO.
 	if err != nil && snap.HostID != "" && snap.Stale {
 		return snap, nil
 	}
 	return snap, h.deps.scrubErr(err)
+}
+
+// SetHostMutedAutoTags updates the muted auto-tag dimension list on hosts.auto_tags_json
+// without modifying manual tags_json, and emits vps:updated so host sidebar & details refresh immediately.
+func (h *HostService) SetHostMutedAutoTags(hostID string, mutedDims []string) (store.HostRecord, error) {
+	ctx := context.Background()
+	for _, raw := range mutedDims {
+		dim := strings.ToLower(strings.TrimSpace(raw))
+		if dim == "" || !store.IsValidAutoTagDim(dim) {
+			return store.HostRecord{}, fmt.Errorf("%w: unsupported auto-tag dimension %q (must be net_env|ip_type|ip_risk|unlock|speed|probe)", ErrInvalidHost, raw)
+		}
+	}
+	updated, err := h.deps.Store.SetHostMutedAutoTags(ctx, hostID, mutedDims)
+	if err != nil {
+		return store.HostRecord{}, h.deps.scrubErr(err)
+	}
+	h.deps.Emit("vps:updated", updated)
+	return updated, nil
 }
 
 func (h *HostService) ListHostLogs(hostID string, limit int) ([]store.HostLogRecord, error) {
@@ -821,6 +853,9 @@ func (h *HostService) RunReadOnlyAudit(hostID string, preferredNIC string) (prob
 			snap.Error = h.deps.Vault.ScrubText(snap.Error)
 		}
 	}
+	if patch, rem := probe.ExtractProbeSnapshotAutoTags(snap, "host.audit"); len(patch) > 0 || len(rem) > 0 {
+		_, _ = h.deps.Store.UpsertHostAutoTags(context.Background(), hostID, patch, rem)
+	}
 	_, _ = h.deps.Store.AppendHostLog(context.Background(), h.deps.Vault, store.HostLogRecord{
 		HostID:   hostID,
 		Category: "probe",
@@ -881,6 +916,9 @@ func (h *HostService) RunProtocolQuickSpeedtest(req probe.SpeedtestV1Request) (p
 				"speedtest": rep,
 				"probedAt":  rep.ProbedAt,
 			}, 0)
+			if patch, rem := probe.ExtractSpeedtestAutoTags(rep, "official.speedtest.nic"); len(patch) > 0 || len(rem) > 0 {
+				_, _ = h.deps.Store.UpsertHostAutoTags(context.Background(), req.HostID, patch, rem)
+			}
 			if latest, lerr := h.deps.Store.GetHost(context.Background(), req.HostID); lerr == nil && latest.ID != "" {
 				h.deps.Emit("probe:updated", map[string]any{"hostId": req.HostID, "speedtest": rep, "probedAt": rep.ProbedAt})
 				h.deps.Emit("vps:updated", latest)

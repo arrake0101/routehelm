@@ -24,26 +24,48 @@ import (
 // SubscriptionHealthUpdater links probe offline / monthly traffic quota alerts to self-hosted proxy nodes.
 type SubscriptionHealthUpdater func(ctx context.Context, hostID, healthStatus, reason string) (int, error)
 
+// HostAutoTagUpdatedHook notifies app services (e.g. to emit vps:updated) whenever telemetry updates a host's auto-tags.
+type HostAutoTagUpdatedHook func(host store.HostRecord)
+
+// HubPreFlightHealth reports server-side probe hub readiness for Step ⑤ pre-flight lights.
+type HubPreFlightHealth struct {
+	Configured     bool
+	Backend        string
+	Endpoint       string
+	HasWriteSecret bool
+	HasReadToken   bool
+	Healthy        bool
+	LatencyMs      int64
+	Error          string
+}
+
 // HubManager manages the desktop passive WebSocket receiver, SQLite telemetry cache,
 // dual-mode deployment, token rotation, batch host probe rollout, and subscription health linkage.
 type HubManager struct {
-	cfgMgr     *config.Manager
-	store      *store.Store
-	vault      *vault.Vault
-	sshMgr     *ssh.Manager
-	emitFn     func(event string, data any)
-	logFn      func(category, level, source, msg string, meta map[string]any)
-	subLinkFn  SubscriptionHealthUpdater
-	httpClient *http.Client
-	cfAPIBase  string
+	cfgMgr        *config.Manager
+	store         *store.Store
+	vault         *vault.Vault
+	sshMgr        *ssh.Manager
+	emitFn        func(event string, data any)
+	logFn         func(category, level, source, msg string, meta map[string]any)
+	subLinkFn     SubscriptionHealthUpdater
+	hostUpdatedFn HostAutoTagUpdatedHook
+	httpClient    *http.Client
+	cfAPIBase     string
 
-	mu               sync.RWMutex
-	frames           map[string]HostTelemetryFrame
-	connectionState  string
-	lastPushAt       string
-	lastError        string
-	wsReconnectCount int
-	running          bool
+	mu                sync.RWMutex
+	frames            map[string]HostTelemetryFrame
+	connectionState   string
+	connectedEndpoint string
+	lastPushAt        string
+	lastError         string
+	wsReconnectCount  int
+	running           bool
+	cachedHealthAt    time.Time
+	cachedHealthEP    string
+	cachedHealthOK    bool
+	cachedHealthLatMs int64
+	cachedHealthErr   string
 
 	loopCancel context.CancelFunc
 	reconnect  chan struct{}
@@ -79,6 +101,207 @@ func (m *HubManager) SetSubscriptionHealthUpdater(fn SubscriptionHealthUpdater) 
 	m.mu.Lock()
 	m.subLinkFn = fn
 	m.mu.Unlock()
+}
+
+func (m *HubManager) SetHostUpdatedHook(fn HostAutoTagUpdatedHook) {
+	m.mu.Lock()
+	m.hostUpdatedFn = fn
+	m.mu.Unlock()
+}
+
+// CheckHubHealthForPreFlight inspects active Probe Hub configuration, Vault probe credentials,
+// and cached/bounded `/healthz` reachability for Step ⑤ pre-flight lights without blocking UI renders.
+func (m *HubManager) CheckHubHealthForPreFlight(ctx context.Context) HubPreFlightHealth {
+	if m == nil || m.cfgMgr == nil {
+		return HubPreFlightHealth{Backend: "none", Error: "probe hub manager unavailable"}
+	}
+	cfg := m.cfgMgr.Get().ProbeHub
+	backend, endpoint := ResolveActiveHub(cfg)
+	if backend == "none" || endpoint == "" {
+		return HubPreFlightHealth{
+			Configured: false,
+			Backend:    "none",
+			Error:      ErrProbeHubDisabled.Error(),
+		}
+	}
+	res := HubPreFlightHealth{
+		Configured: true,
+		Backend:    backend,
+		Endpoint:   RedactEndpointForDisplay(endpoint),
+	}
+	if _, err := m.resolveWriteMasterSecret(ctx, cfg); err == nil {
+		res.HasWriteSecret = true
+	}
+	if _, err := m.resolveReadToken(ctx, cfg); err == nil {
+		res.HasReadToken = true
+	}
+	if _, err := netsec.ValidatePublicURL(endpoint, allowLoopbackProbeHub()); err != nil {
+		res.Error = err.Error()
+		return res
+	}
+
+	// Fast path: if passive WS is currently connected to the SAME endpoint, hub is known healthy!
+	m.mu.RLock()
+	connState := m.connectionState
+	connEP := m.connectedEndpoint
+	cacheHit := m.cachedHealthEP == endpoint && time.Since(m.cachedHealthAt) < 15*time.Second
+	cacheOK := m.cachedHealthOK
+	cacheLat := m.cachedHealthLatMs
+	cacheErr := m.cachedHealthErr
+	m.mu.RUnlock()
+
+	if connState == "connected" && connEP == endpoint {
+		res.Healthy = true
+		res.LatencyMs = cacheLat
+		return res
+	}
+	if cacheHit {
+		res.Healthy = cacheOK
+		res.LatencyMs = cacheLat
+		res.Error = cacheErr
+		return res
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+	client := m.deployDeps().httpClient()
+	start := time.Now()
+	err := checkHubHealthz(probeCtx, client, endpoint+"/healthz")
+	lat := time.Since(start).Milliseconds()
+
+	errMsg := ""
+	if err != nil {
+		errMsg = err.Error()
+		if m.vault != nil {
+			errMsg = m.vault.ScrubText(errMsg)
+		}
+	}
+
+	m.mu.Lock()
+	m.cachedHealthAt = time.Now()
+	m.cachedHealthEP = endpoint
+	m.cachedHealthOK = err == nil
+	m.cachedHealthLatMs = lat
+	m.cachedHealthErr = errMsg
+	m.mu.Unlock()
+
+	res.Healthy = err == nil
+	res.LatencyMs = lat
+	res.Error = errMsg
+	return res
+}
+
+// WaitForFreshHostTelemetry waits within `timeout` for a genuine fresh telemetry frame from hostID
+// whose ReportedAt is strictly after `since` (checking live WS frames AND performing bounded
+// HTTP /v1/snapshot polls if WS has not pushed yet). Never fakes online status!
+func (m *HubManager) WaitForFreshHostTelemetry(ctx context.Context, hostID string, since time.Time, timeout time.Duration) (*HostTelemetryFrame, bool) {
+	if m == nil {
+		return nil, false
+	}
+	cleanID := strings.TrimSpace(hostID)
+	if cleanID == "" {
+		return nil, false
+	}
+	if timeout <= 0 {
+		timeout = 20 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+
+	isFresh := func(f *HostTelemetryFrame) bool {
+		if f == nil || !f.Online {
+			return false
+		}
+		ts := parseTelemetryReportedAt(f.ReportedAt)
+		if ts.IsZero() {
+			return false
+		}
+		return !ts.Before(since.Add(-1 * time.Second))
+	}
+
+	checkNow := func(pollHTTP bool) (*HostTelemetryFrame, bool) {
+		if f := m.GetHostTelemetry(cleanID); isFresh(f) {
+			return f, true
+		}
+		if !pollHTTP || m.cfgMgr == nil {
+			return nil, false
+		}
+		cfg := m.cfgMgr.Get().ProbeHub
+		backend, endpoint := ResolveActiveHub(cfg)
+		if backend == "none" || endpoint == "" {
+			return nil, false
+		}
+		tok, err := m.resolveReadToken(ctx, cfg)
+		if err != nil || tok == "" {
+			return nil, false
+		}
+		defer func() { tok = "" }()
+		snapCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+		defer cancel()
+		frames, ferr := m.fetchSnapshotHTTP(snapCtx, m.deployDeps().httpClient(), endpoint, tok)
+		if ferr != nil || len(frames) == 0 {
+			return nil, false
+		}
+		// Never apply a stale frame for cleanID during post-install heartbeat wait, so stale
+		// Hub frames cannot transiently flicker the host auto-tag to 探针在线 before timeout.
+		filtered := make([]HostTelemetryFrame, 0, len(frames))
+		for _, fr := range frames {
+			if strings.TrimSpace(fr.HostID) == cleanID {
+				cp := fr
+				if !isFresh(&cp) {
+					continue
+				}
+			}
+			filtered = append(filtered, fr)
+		}
+		if len(filtered) > 0 {
+			m.applySnapshotFrames(ctx, filtered, "snapshot_init")
+		}
+		if f := m.GetHostTelemetry(cleanID); isFresh(f) {
+			return f, true
+		}
+		return nil, false
+	}
+
+	if f, ok := checkNow(true); ok {
+		return f, true
+	}
+
+	pollInterval := 250 * time.Millisecond
+	if timeout < 2*time.Second {
+		pollInterval = 50 * time.Millisecond
+	}
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+	ticks := 0
+	for {
+		if time.Now().After(deadline) {
+			return nil, false
+		}
+		select {
+		case <-ctx.Done():
+			return nil, false
+		case <-ticker.C:
+			ticks++
+			// Poll HTTP snapshot every 4 ticks (~1s in prod, ~200ms in fast tests) as WS fallback
+			if f, ok := checkNow(ticks%4 == 0); ok {
+				return f, true
+			}
+		}
+	}
+}
+
+func parseTelemetryReportedAt(raw string) time.Time {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t.UTC()
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t.UTC()
+	}
+	return time.Time{}
 }
 
 // SetTestOverrides injects custom HTTP client / Cloudflare API base URL strictly for unit tests.
@@ -179,6 +402,11 @@ func (m *HubManager) Close() {
 
 // Reconnect wakes the passive WS receiver to immediately connect/reconnect using current Settings.ProbeHub.
 func (m *HubManager) Reconnect() ProbeHubStatus {
+	m.mu.Lock()
+	m.cachedHealthAt = time.Time{}
+	m.cachedHealthEP = ""
+	m.connectedEndpoint = ""
+	m.mu.Unlock()
 	m.Start()
 	select {
 	case m.reconnect <- struct{}{}:
@@ -823,6 +1051,9 @@ func (m *HubManager) runSingleWSConnection(ctx context.Context, endpoint, readTo
 	conn.SetReadLimit(4 << 20)
 	defer conn.CloseNow()
 
+	m.mu.Lock()
+	m.connectedEndpoint = endpoint
+	m.mu.Unlock()
 	m.setConnState("connected", "")
 	m.emit("probe:telemetry", ProbeTelemetryEvent{
 		Status:    m.GetHubStatus(),
@@ -914,6 +1145,9 @@ func (m *HubManager) setConnState(state, lastErr string) {
 	m.mu.Lock()
 	changed := m.connectionState != state || m.lastError != lastErr
 	m.connectionState = state
+	if state != "connected" {
+		m.connectedEndpoint = ""
+	}
 	m.lastError = lastErr
 	m.mu.Unlock()
 	if changed {
@@ -945,6 +1179,7 @@ func (m *HubManager) applySnapshotFrames(ctx context.Context, frames []HostTelem
 			continue
 		}
 		m.persistFrameToCache(ctx, f)
+		m.syncHostProbeAutoTag(ctx, f.HostID, f.Online)
 		m.evaluateSubscriptionLink(ctx, f)
 	}
 
@@ -969,6 +1204,7 @@ func (m *HubManager) applyDeltaFrame(ctx context.Context, frame HostTelemetryFra
 	m.mu.Unlock()
 
 	m.persistFrameToCache(ctx, frame)
+	m.syncHostProbeAutoTag(ctx, frame.HostID, frame.Online)
 	m.evaluateSubscriptionLink(ctx, frame)
 
 	m.emit("probe:telemetry", ProbeTelemetryEvent{
@@ -991,6 +1227,7 @@ func (m *HubManager) markLocalHostOffline(ctx context.Context, hostID string) {
 	m.mu.Unlock()
 	if ok {
 		m.persistFrameToCache(ctx, f)
+		m.syncHostProbeAutoTag(ctx, clean, false)
 		m.evaluateSubscriptionLink(ctx, f)
 		m.emit("probe:telemetry", ProbeTelemetryEvent{
 			Status:      m.GetHubStatus(),
@@ -998,6 +1235,46 @@ func (m *HubManager) markLocalHostOffline(ctx context.Context, hostID string) {
 			DeltaHostID: clean,
 			EventType:   "host_offline",
 		})
+	}
+}
+
+func (m *HubManager) syncHostProbeAutoTag(ctx context.Context, hostID string, online bool) {
+	if m == nil || m.store == nil || strings.TrimSpace(hostID) == "" {
+		return
+	}
+	rec, err := m.store.GetHost(ctx, hostID)
+	if err != nil {
+		return
+	}
+	cur := store.ParseHostAutoTags(rec.AutoTagsJSON)
+	curVal := strings.TrimSpace(cur.Dims[store.AutoTagDimProbe].Value)
+
+	targetState := ""
+	if online {
+		if curVal != "online" {
+			targetState = "online"
+		}
+	} else {
+		// Only transition to "offline" if host was previously online (or untracked with a telemetry frame),
+		// never stomping explicit "needs_probe" or "pending_report".
+		if curVal == "online" || curVal == "" {
+			targetState = "offline"
+		}
+	}
+	if targetState == "" {
+		return
+	}
+	updated, err := m.store.UpsertHostAutoTags(ctx, hostID, map[string]store.AutoTagEntry{
+		store.AutoTagDimProbe: BuildProbeAutoTag(targetState, "probe.hub"),
+	}, nil)
+	if err != nil {
+		return
+	}
+	m.mu.RLock()
+	hook := m.hostUpdatedFn
+	m.mu.RUnlock()
+	if hook != nil {
+		hook(updated)
 	}
 }
 

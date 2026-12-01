@@ -346,6 +346,27 @@ export interface Point2D {
     "y": number;
 }
 
+/**
+ * PreFlightCheckItem represents a server-side or target-host pre-flight check displayed
+ * in StepDetailModal and TrustOverviewModal before executing sensitive/probe steps.
+ */
+export interface PreFlightCheckItem {
+    "key": string;
+
+    /**
+     * "server" | "target"
+     */
+    "scope": string;
+
+    /**
+     * "ready" | "warn" | "blocked"
+     */
+    "status": string;
+    "title": string;
+    "detail": string;
+    "remediation"?: string;
+}
+
 export interface PreviewStepPlanRequest {
     "workflow": Definition;
     "nodeId": string;
@@ -442,6 +463,7 @@ export interface RunRequest {
     "definition"?: Definition | null;
     "trustAndRun"?: boolean;
     "expectedDigest"?: string;
+    "skipProbeIfUnready"?: boolean;
 }
 
 export interface ScriptSource {
@@ -499,6 +521,10 @@ export interface StepExecutionPlan {
     "requiresApproval": boolean;
     "engineMode": string;
     "warnings"?: string[] | null;
+    "preFlightChecks"?: PreFlightCheckItem[] | null;
+    "probeHubUnready"?: boolean;
+    "probeFallbackEligible"?: boolean;
+    "probeFallbackHostId"?: string;
 }
 
 export interface StepLogDTO {
@@ -576,6 +602,10 @@ export interface TrustOverview {
     "steps": TrustStepSummary[] | null;
     "mutatingStepCount": number;
     "warnings"?: string[] | null;
+    "preFlightChecks"?: PreFlightCheckItem[] | null;
+    "probeHubUnready"?: boolean;
+    "probeFallbackEligible"?: boolean;
+    "probeFallbackHostId"?: string;
 }
 
 /**

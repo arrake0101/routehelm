@@ -54,14 +54,19 @@ describe('Wave 16 validateWorkflowClient & Standalone Catalog', () => {
       expect(report.valid, `template ${tpl.id} invalid: ${JSON.stringify(report.issues)}`).toBe(true);
     }
 
-    // Verify Wave 17 5-step tpl-01 nodes & concurrency locks
+    // Verify Wave 26 clean linear 5-step tpl-01 nodes & concurrency locks
     const tpl01 = STANDALONE_TEMPLATES_4[0].definition;
-    const tpl01NodeIds = new Set(tpl01.nodes.map((n) => n.id));
-    for (const id of ['trg_form', 'step1_facts', 'step2_ipq', 'app_deploy', 'step3_cfsm', 'step4_singbox', 'step5_speed', 'br_quality', 'ai_tune', 'art_deliver']) {
-      expect(tpl01NodeIds.has(id), `tpl-01 missing node ${id}`).toBe(true);
-    }
-    expect(tpl01.nodes.find((n) => n.id === 'step4_singbox')?.concurrencyKey).toBe('host:{{inputs.targetHostId}}');
-    expect(tpl01.nodes.find((n) => n.id === 'step5_speed')?.concurrencyKey).toBe('local-nic');
+    expect(tpl01.nodes.map((n) => n.id)).toEqual([
+      'trg_form',
+      'step1_facts',
+      'step2_ipq',
+      'step3_singbox',
+      'step4_speed',
+      'step5_cfsm',
+      'art_deliver',
+    ]);
+    expect(tpl01.nodes.find((n) => n.id === 'step3_singbox')?.concurrencyKey).toBe('host:{{inputs.targetHostId}}');
+    expect(tpl01.nodes.find((n) => n.id === 'step4_speed')?.concurrencyKey).toBe('local-nic');
 
     // Verify Wave 17 read-only tpl-04-host-inspect nodes & inputsSchema
     const tpl04 = STANDALONE_TEMPLATES_4[3].definition;

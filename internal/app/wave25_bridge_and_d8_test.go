@@ -220,3 +220,90 @@ func TestWave25WorkflowRPCsTrustGateDistillAndD8Bridge(t *testing.T) {
 		"grantSessionHost": true,
 	}, http.StatusNotFound)
 }
+
+func TestWave26HostAutoTagsValidationAndUpdateHostIsolation(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ROUTEHELM_HOME", home)
+	paths, err := config.ResolveHomePathsAt(home)
+	if err != nil {
+		t.Fatalf("ResolveHomePathsAt: %v", err)
+	}
+	deps, err := NewDeps(paths)
+	if err != nil {
+		t.Fatalf("NewDeps: %v", err)
+	}
+	defer deps.Close()
+
+	ctx := context.Background()
+	pwMeta, err := deps.Vault.Store(ctx, vault.ScopeSSH, "SSH PW", vault.KindSSHPassword, vault.SecretPayload{
+		Secret:   "wave26-test-pw",
+		Username: "root",
+	})
+	if err != nil {
+		t.Fatalf("Vault.Store: %v", err)
+	}
+	if err := deps.Store.UpsertHost(ctx, store.HostRecord{
+		ID:       "h-w26-iso",
+		Name:     "Tokyo-W26",
+		Host:     "203.0.113.55",
+		Port:     22,
+		Username: "root",
+		CredRef:  pwMeta.Ref,
+		Role:     "direct",
+		TagsJSON: `["manual-keep"]`,
+		Status:   "online",
+	}); err != nil {
+		t.Fatalf("UpsertHost: %v", err)
+	}
+	if _, err := deps.Store.UpsertHostAutoTags(ctx, "h-w26-iso", map[string]store.AutoTagEntry{
+		store.AutoTagDimProbe:  {Value: "online", LabelZh: "探针在线", LabelEn: "Probe Online", Tone: "success", Source: "probe.hub"},
+		store.AutoTagDimIPType: {Value: "native", LabelZh: "原生IP", LabelEn: "Native IP", Tone: "success", Source: "official.ip.quality"},
+	}, nil); err != nil {
+		t.Fatalf("UpsertHostAutoTags: %v", err)
+	}
+
+	ts, _ := newTestBridgeServer(t, deps, nil)
+
+	// 1. Invalid auto-tag dimension on HostService.SetHostMutedAutoTags MUST return HTTP 400!
+	_ = callRPC(t, ts.URL, "HostService.SetHostMutedAutoTags", map[string]any{
+		"hostId":    "h-w26-iso",
+		"mutedDims": []string{"not_a_real_dim"},
+	}, http.StatusBadRequest)
+
+	// 2. Valid mute + restore preserve manual tags_json 100%!
+	mutedRes := callRPC(t, ts.URL, "HostService.SetHostMutedAutoTags", map[string]any{
+		"hostId":    "h-w26-iso",
+		"mutedDims": []string{"probe"},
+	}, http.StatusOK)
+	mutedBytes, _ := json.Marshal(mutedRes["result"])
+	var mutedHost store.HostRecord
+	if err := json.Unmarshal(mutedBytes, &mutedHost); err != nil {
+		t.Fatalf("unmarshal mutedHost: %v", err)
+	}
+	if mutedHost.TagsJSON != `["manual-keep"]` || !strings.Contains(mutedHost.AutoTagsJSON, `"muted":["probe"]`) {
+		t.Fatalf("unexpected mutedHost: tags=%s autoTags=%s", mutedHost.TagsJSON, mutedHost.AutoTagsJSON)
+	}
+
+	// 3. HostService.UpdateHost modifying manual tags & notes MUST preserve auto_tags_json (including muted)!
+	updated, err := deps.HostSvc.UpdateHost(UpdateHostInput{
+		ID:       "h-w26-iso",
+		Name:     "Tokyo-W26-Edited",
+		Host:     "203.0.113.55",
+		Port:     22,
+		Username: "root",
+		CredMode: "keep",
+		Role:     "direct",
+		Tags:     []string{"manual-keep", "manual-added"},
+		Notes:    "updated notes",
+	})
+	if err != nil {
+		t.Fatalf("UpdateHost: %v", err)
+	}
+	if updated.TagsJSON != `["manual-keep","manual-added"]` {
+		t.Fatalf("expected updated manual tags, got %s", updated.TagsJSON)
+	}
+	at := store.ParseHostAutoTags(updated.AutoTagsJSON)
+	if at.Dims[store.AutoTagDimIPType].Value != "native" || len(at.Muted) != 1 || at.Muted[0] != "probe" {
+		t.Fatalf("UpdateHost clobbered auto_tags_json! got %+v", at)
+	}
+}

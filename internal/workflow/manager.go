@@ -18,6 +18,7 @@ import (
 	"routehelm/internal/config"
 	"routehelm/internal/i18n"
 	"routehelm/internal/netsec"
+	"routehelm/internal/probe"
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
 	"routehelm/internal/vault"
@@ -43,16 +44,26 @@ type ProbeHubInjectionPort interface {
 	ResolveHostProbeInjection(ctx context.Context, hostID string) (endpoint, hostWriteToken string, ok bool)
 }
 
+// ProbeHubWave26Port extends ProbeHubInjectionPort with Wave 26 pre-flight hub health inspection
+// and post-install real telemetry heartbeat verification. *probe.HubManager implements it directly.
+type ProbeHubWave26Port interface {
+	ProbeHubInjectionPort
+	CheckHubHealthForPreFlight(ctx context.Context) probe.HubPreFlightHealth
+	WaitForFreshHostTelemetry(ctx context.Context, hostID string, since time.Time, timeout time.Duration) (*probe.HostTelemetryFrame, bool)
+}
+
 type Manager struct {
-	store       *store.Store
-	vault       *vault.Vault
-	cfg         *config.Manager
-	i18nEng     *i18n.Engine
-	sshMgr      *ssh.Manager
-	agentMgr    *agent.Manager
-	subPort     SubscriptionSyncPort
-	probePort   ProbeHubInjectionPort
-	httpClient  *http.Client
+	store                 *store.Store
+	vault                 *vault.Vault
+	cfg                   *config.Manager
+	i18nEng               *i18n.Engine
+	sshMgr                *ssh.Manager
+	agentMgr              *agent.Manager
+	subPort               SubscriptionSyncPort
+	probePort             ProbeHubInjectionPort
+	hostUpdatedFn         func(host store.HostRecord)
+	probeHeartbeatTimeout time.Duration
+	httpClient            *http.Client
 	reg         *blocks.Registry
 	customNodes *CustomNodeRegistry
 	lockPool    *ResourceLockPool
@@ -256,6 +267,54 @@ func (m *Manager) ProbeHubPort() ProbeHubInjectionPort {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.probePort
+}
+
+func (m *Manager) SetHostUpdatedHook(fn func(host store.HostRecord)) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.hostUpdatedFn = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) notifyHostUpdated(rec store.HostRecord) {
+	if m == nil || strings.TrimSpace(rec.ID) == "" {
+		return
+	}
+	m.mu.Lock()
+	hook := m.hostUpdatedFn
+	m.mu.Unlock()
+	if hook != nil {
+		hook(rec)
+		return
+	}
+	m.emit("vps:updated", rec)
+}
+
+func (m *Manager) SetProbeHeartbeatTimeoutForTest(d time.Duration) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.probeHeartbeatTimeout = d
+	m.mu.Unlock()
+}
+
+func (m *Manager) getProbeHeartbeatTimeout(overrideSec int) time.Duration {
+	if overrideSec > 0 {
+		if overrideSec > 60 {
+			overrideSec = 60
+		}
+		return time.Duration(overrideSec) * time.Second
+	}
+	m.mu.Lock()
+	d := m.probeHeartbeatTimeout
+	m.mu.Unlock()
+	if d > 0 {
+		return d
+	}
+	return 20 * time.Second
 }
 
 func (m *Manager) ListCustomNodes() []CustomNodeDef {
@@ -1171,6 +1230,9 @@ func (m *Manager) executeGraphRun(
 	}
 	for k, v := range req.Inputs {
 		inputs[k] = v
+	}
+	if req.SkipProbeIfUnready {
+		inputs["skipProbeIfUnready"] = true
 	}
 	hostIDs := append([]string(nil), req.HostIDs...)
 	if len(hostIDs) == 0 {

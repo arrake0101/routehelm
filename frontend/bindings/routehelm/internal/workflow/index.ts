@@ -23,6 +23,7 @@ export type {
     NodeRunState,
     OfficialTemplateMeta,
     Point2D,
+    PreFlightCheckItem,
     PreviewStepPlanRequest,
     PreviewWorkflowPlanRequest,
     RerunFromNodeRequest,

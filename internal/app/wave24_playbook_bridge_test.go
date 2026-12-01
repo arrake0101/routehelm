@@ -143,13 +143,13 @@ func TestWave24PlaybookPlanHTTPBridgeAndAgentToolWiring(t *testing.T) {
 					Kind:       "tool_call",
 					ToolCallID: "c_wf_preview",
 					ToolName:   "workflow_preview_plan",
-					Arguments:  `{"workflowId":"` + clonedDef.ID + `","nodeId":"step4_singbox","locale":"en-US"}`,
+					Arguments:  `{"workflowId":"` + clonedDef.ID + `","nodeId":"step3_singbox","locale":"en-US"}`,
 				},
 			},
 		},
 	})
 	ack, err := deps.Agent.SendMessage(ctx, agent.SendMessageInput{
-		Prompt:  "Preview playbook execution plan for step4_singbox",
+		Prompt:  "Preview playbook execution plan for step3_singbox",
 		HostIDs: []string{"jp-tokyo-01"},
 	})
 	if err != nil {

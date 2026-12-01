@@ -3,6 +3,7 @@ import {
   CUSTOM_NODE_TYPE,
   extractOutputValueByPath,
   flattenOutputKeys,
+  getHostMergedTagTokens,
   normalizeWorkflowDefinition,
   normalizeWorkflowNode,
   type ArtifactSpec,
@@ -15,6 +16,7 @@ import {
   type HostSelector,
   type LocalScriptMeta,
   type OfficialTemplateMeta,
+  type PreFlightCheckItem,
   type PreviewStepPlanRequest,
   type PreviewWorkflowPlanRequest,
   type ResolvedHostTarget,
@@ -751,9 +753,9 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
     nameZh: '01 · 新机五步上线与隔离快测',
     nameEn: '01 · Five-Step Host Provisioning & Isolated Quick Speedtest',
     descZh:
-      '按 ①基础画像 ➔ ②隐私验 IP ➔ ③轻量 Go 探针 ➔ ④纯 sing-box 双协议栈 ➔ ⑤本机网卡隔离快测 的极简五步流水线安全交付。',
+      '按 ①基础验机 ➔ ②隐私验 IP ➔ ③纯 sing-box 双协议栈 ➔ ④本机网卡隔离快测 ➔ ⑤安装轻量探针与心跳验收 的极简线性五步流水线安全交付。',
     descEn:
-      'Streamlined 5-step pipeline: system profile & NIC path check, privacy-mode IPQuality, cfsm-agent probe, pure sing-box dual stack (AnyTLS + VLESS Vision), and local-NIC isolated quick speedtest.',
+      'Clean linear 5-step pipeline: host inspection, privacy-mode IPQuality, pure sing-box dual stack (AnyTLS + VLESS Vision), local-NIC isolated quick speedtest, and lightweight cfsm-agent probe with live heartbeat verification.',
     badgeZh: '五步上线',
     badgeEn: '5-Step Deploy',
     badgeTone: 'primary',
@@ -762,7 +764,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
       version: 2,
       name: '01 · 新机五步上线与隔离快测',
       description:
-        '完整串联 ①主机画像与路径体检 ➔ ②隐私模式 IP 质量 ➔ ③轻量探针 cfsm-agent ➔ ④纯 sing-box 双协议部署 ➔ ⑤本机网卡隔离快测与离线二维码交付',
+        '清晰线性五步上线：①主机画像体检 ➔ ②隐私模式 IP 质量 ➔ ③纯 sing-box 双协议部署 ➔ ④本机网卡隔离快测 ➔ ⑤轻量探针安装与真实心跳验收（每步实时刷新主机自动标签）',
       isOfficial: true,
       templateId: 'tpl-01-deploy-speedtest',
       cronEnabled: false,
@@ -770,22 +772,6 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
       defaultFailPolicy: 'stop_on_error',
       inputsSchema: [
         { key: 'targetHostId', label: '目标主机', type: 'host', required: true, placeholder: '选择待上线主机' },
-        {
-          key: 'cfsmWorkerUrl',
-          label: '探针汇总接口地址',
-          type: 'text',
-          required: false,
-          defaultValue: '',
-          placeholder: '可选 CF-Server-Monitor Worker URL',
-        },
-        {
-          key: 'cfsmSecretRef',
-          label: '探针接入密钥引用',
-          type: 'secret',
-          required: false,
-          defaultValue: '',
-          placeholder: '可选 vault://probe/... 密钥句柄',
-        },
         { key: 'anytlsPort', label: 'AnyTLS 监听端口', type: 'number', required: true, defaultValue: 10443 },
         { key: 'vlessPort', label: 'VLESS 监听端口', type: 'number', required: true, defaultValue: 11443 },
         {
@@ -804,6 +790,29 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           defaultValue: '',
           placeholder: '留空自动选择 WLAN / 以太网',
         },
+        {
+          key: 'cfsmWorkerUrl',
+          label: '探针汇总接口地址',
+          type: 'text',
+          required: false,
+          defaultValue: '',
+          placeholder: '可选探针中枢 URL（默认复用全局探针中枢）',
+        },
+        {
+          key: 'cfsmSecretRef',
+          label: '探针接入密钥引用',
+          type: 'secret',
+          required: false,
+          defaultValue: '',
+          placeholder: '可选 vault://probe/... 密钥句柄',
+        },
+        {
+          key: 'skipProbeIfUnready',
+          label: '中枢未就绪时跳过装探针',
+          type: 'boolean',
+          required: false,
+          defaultValue: false,
+        },
       ],
       nodes: [
         {
@@ -812,26 +821,10 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           label: '表单参数启动',
           target: 'memory',
           position: { x: 40, y: 40 },
-          ruleSummary: '目标主机 · 双协议端口 · 伪装域名 · 测速网卡',
+          ruleSummary: '目标主机 · 双协议端口 · 伪装域名 · 测速网卡 · 探针选项',
           config: {
             inputsSchema: [
               { key: 'targetHostId', label: '目标主机', type: 'host', required: true, placeholder: '选择待上线主机' },
-              {
-                key: 'cfsmWorkerUrl',
-                label: '探针汇总接口地址',
-                type: 'text',
-                required: false,
-                defaultValue: '',
-                placeholder: '可选 CF-Server-Monitor Worker URL',
-              },
-              {
-                key: 'cfsmSecretRef',
-                label: '探针接入密钥引用',
-                type: 'secret',
-                required: false,
-                defaultValue: '',
-                placeholder: '可选 vault://probe/... 密钥句柄',
-              },
               { key: 'anytlsPort', label: 'AnyTLS 监听端口', type: 'number', required: true, defaultValue: 10443 },
               { key: 'vlessPort', label: 'VLESS 监听端口', type: 'number', required: true, defaultValue: 11443 },
               {
@@ -850,6 +843,29 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
                 defaultValue: '',
                 placeholder: '留空自动选择 WLAN / 以太网',
               },
+              {
+                key: 'cfsmWorkerUrl',
+                label: '探针汇总接口地址',
+                type: 'text',
+                required: false,
+                defaultValue: '',
+                placeholder: '可选探针中枢 URL（默认复用全局探针中枢）',
+              },
+              {
+                key: 'cfsmSecretRef',
+                label: '探针接入密钥引用',
+                type: 'secret',
+                required: false,
+                defaultValue: '',
+                placeholder: '可选 vault://probe/... 密钥句柄',
+              },
+              {
+                key: 'skipProbeIfUnready',
+                label: '中枢未就绪时跳过装探针',
+                type: 'boolean',
+                required: false,
+                defaultValue: false,
+              },
             ],
           },
         },
@@ -857,10 +873,10 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           id: 'step1_facts',
           type: CUSTOM_NODE_TYPE,
           customNodeId: 'official.host.facts',
-          label: '① 采集主机画像与网络体检',
+          label: '① 验机获取基本信息',
           target: 'host',
           position: { x: 424, y: 40 },
-          ruleSummary: '采集系统、Podman/容器、服务管理器与公网出口',
+          ruleSummary: '探测架构、服务管理器、公网出口、NAT 与 DNS，自动更新网络环境标签',
           config: {
             customNodeId: 'official.host.facts',
             hostRef: '{{inputs.targetHostId}}',
@@ -879,7 +895,7 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           label: '② 隐私模式检验 IP 质量',
           target: 'host',
           position: { x: 808, y: 40 },
-          ruleSummary: '隐私模式多源风控与流媒体解锁，降级不阻断',
+          ruleSummary: '隐私模式多源风控与流媒体/AI 解锁，自动写入 IP 属性/风控/解锁标签',
           config: {
             customNodeId: 'official.ip.quality',
             hostRef: '{{inputs.targetHostId}}',
@@ -894,55 +910,15 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           policy: { onFail: 'continue' },
         },
         {
-          id: 'app_deploy',
-          type: 'hitl.approve',
-          label: '人工确认部署与端口参数',
-          target: 'memory',
-          position: { x: 40, y: 260 },
-          ruleSummary: '跨重启可续跑 · 核对双协议端口与伪装域名',
-          config: {
-            summary: '已完成只读验机（步骤 ①②），请核对双协议端口与伪装域名后批准执行探针与 sing-box 部署',
-            tweakFields: [
-              { key: 'anytlsPort', label: 'AnyTLS 监听端口', type: 'number', defaultValue: 10443 },
-              { key: 'vlessPort', label: 'VLESS 监听端口', type: 'number', defaultValue: 11443 },
-              { key: 'realityServer', label: '伪装握手目标域名', type: 'text', defaultValue: 'www.apple.com' },
-              { key: 'preferredNic', label: '本机测速网卡', type: 'text', defaultValue: '' },
-            ],
-          },
-        },
-        {
-          id: 'step3_cfsm',
-          type: CUSTOM_NODE_TYPE,
-          customNodeId: 'official.probe.cfsm',
-          label: '③ 部署轻量探针 (cfsm-agent)',
-          target: 'host',
-          position: { x: 424, y: 260 },
-          ruleSummary: '部署单向轻量 Go 探针 (nice 19)，未配地址自动跳过',
-          config: {
-            customNodeId: 'official.probe.cfsm',
-            hostRef: '{{inputs.targetHostId}}',
-            targetHostId: '{{inputs.targetHostId}}',
-            cfsmWorkerUrl: '{{inputs.cfsmWorkerUrl}}',
-            cfsmSecretRef: '{{inputs.cfsmSecretRef}}',
-            inputValues: {
-              targetHostId: '{{inputs.targetHostId}}',
-              cfsmWorkerUrl: '{{inputs.cfsmWorkerUrl}}',
-              cfsmSecretRef: '{{inputs.cfsmSecretRef}}',
-            },
-            timeoutSec: 90,
-          },
-          policy: { onFail: 'continue' },
-        },
-        {
-          id: 'step4_singbox',
+          id: 'step3_singbox',
           type: CUSTOM_NODE_TYPE,
           customNodeId: 'official.protocol.singbox',
-          label: '④ 部署纯 sing-box 双协议栈',
+          label: '③ 部署纯 sing-box 双协议栈',
           target: 'host',
-          position: { x: 808, y: 260 },
+          position: { x: 40, y: 260 },
           concurrencyKey: 'host:{{inputs.targetHostId}}',
           concurrencyLimit: 1,
-          ruleSummary: '按主机加锁部署 AnyTLS + VLESS Vision，零 s-ui',
+          ruleSummary: '按主机加锁幂等部署 AnyTLS + VLESS Vision，校验端口与配置有效',
           config: {
             customNodeId: 'official.protocol.singbox',
             hostRef: '{{inputs.targetHostId}}',
@@ -960,15 +936,15 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
           },
         },
         {
-          id: 'step5_speed',
+          id: 'step4_speed',
           type: CUSTOM_NODE_TYPE,
           customNodeId: 'official.speedtest.nic',
-          label: '⑤ 本机网卡隔离轻量快测',
+          label: '④ 本机网卡隔离快测',
           target: 'local',
-          position: { x: 40, y: 480 },
+          position: { x: 424, y: 260 },
           concurrencyKey: 'local-nic',
           concurrencyLimit: 1,
-          ruleSummary: '独占本机网卡锁快测，防并发串扰',
+          ruleSummary: '绕过本机代理直连测速，自动写入高速/可用/偏慢档位标签',
           config: {
             customNodeId: 'official.speedtest.nic',
             preferredNic: '{{inputs.preferredNic}}',
@@ -980,41 +956,36 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
               anytlsPort: '{{inputs.anytlsPort}}',
             },
             timeoutSec: 45,
-            requiresApproval: true,
           },
         },
         {
-          id: 'br_quality',
-          type: 'logic.branch',
-          label: '快测结果与交付判定',
-          target: 'memory',
-          position: { x: 424, y: 480 },
-          ruleSummary: '达标直出交付包 · 未达标进入 AI 调优回环',
+          id: 'step5_cfsm',
+          type: CUSTOM_NODE_TYPE,
+          customNodeId: 'official.probe.cfsm',
+          label: '⑤ 安装轻量探针并验收心跳',
+          target: 'host',
+          position: { x: 808, y: 260 },
+          ruleSummary: '前置亮灯检核中枢与目标机，部署 cfsm-agent 并等待首条真实心跳上线',
           config: {
-            cases: [
-              { port: 'pass', label: '达标交付', expr: 'steps.step5_speed.output.exitCode == 0' },
-            ],
-          },
-        },
-        {
-          id: 'ai_tune',
-          type: 'ai.step',
-          label: 'AI 参数诊断调优',
-          target: 'ai',
-          position: { x: 424, y: 700 },
-          ruleSummary: '分析瓶颈并输出调优建议',
-          config: {
-            promptTemplate: '隔离快测未达标，请结合上游画像、IP 质量与部署日志给出端口或协议调优建议。',
-            jsonSchemaHint: '{"summary":"string","suggestedPatch":{"vlessPort":11443}}',
-            allowedTools: ['vps_facts_read', 'logs_search'],
-            maxToolSteps: 3,
-            maxLoopIterations: 2,
+            customNodeId: 'official.probe.cfsm',
+            hostRef: '{{inputs.targetHostId}}',
+            targetHostId: '{{inputs.targetHostId}}',
+            cfsmWorkerUrl: '{{inputs.cfsmWorkerUrl}}',
+            cfsmSecretRef: '{{inputs.cfsmSecretRef}}',
+            skipProbeIfUnready: '{{inputs.skipProbeIfUnready}}',
+            inputValues: {
+              targetHostId: '{{inputs.targetHostId}}',
+              cfsmWorkerUrl: '{{inputs.cfsmWorkerUrl}}',
+              cfsmSecretRef: '{{inputs.cfsmSecretRef}}',
+              skipProbeIfUnready: '{{inputs.skipProbeIfUnready}}',
+            },
+            timeoutSec: 90,
           },
         },
         {
           id: 'art_deliver',
           type: 'output.artifact',
-          label: '输出离线二维码与快测交付包',
+          label: '输出离线二维码与上线交付包',
           target: 'memory',
           position: { x: 808, y: 480 },
           ruleSummary: '推荐 VLESS Vision 地址 · 离线二维码 · 验收报告',
@@ -1037,9 +1008,9 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
               {
                 kind: 'text_file',
                 title: '五步上线与快测验收报告',
-                subtitle: '完整交付摘要（含双协议端口与网卡自证）',
+                subtitle: '完整交付摘要（含双协议端口、快测与探针心跳状态）',
                 valueTemplate:
-                  'Host={{inputs.targetHostId}}\nVLESS={{inputs.vlessPort}} (Primary)\nAnyTLS={{inputs.anytlsPort}}\nSNI={{inputs.realityServer}}\nSpeedtest={{steps.step5_speed.output.stdout}}',
+                  'Host={{inputs.targetHostId}}\nVLESS={{inputs.vlessPort}} (Primary)\nAnyTLS={{inputs.anytlsPort}}\nSNI={{inputs.realityServer}}\nSpeedtest={{steps.step4_speed.output.stdout}}\nProbe={{steps.step5_cfsm.output.probeStatus}}',
                 filename: 'five-step-delivery-report.txt',
               },
             ],
@@ -1049,16 +1020,11 @@ export const STANDALONE_TEMPLATES_4: OfficialTemplateMeta[] = [
       edges: [
         { id: 'e_1', source: 'trg_form', sourceHandle: 'out', target: 'step1_facts' },
         { id: 'e_2', source: 'step1_facts', sourceHandle: 'out', target: 'step2_ipq' },
-        { id: 'e_3', source: 'step2_ipq', sourceHandle: 'out', target: 'app_deploy' },
-        { id: 'e_3e', source: 'step2_ipq', sourceHandle: 'error', target: 'app_deploy', label: '降级继续' },
-        { id: 'e_4', source: 'app_deploy', sourceHandle: 'approved', target: 'step3_cfsm', label: '已确认' },
-        { id: 'e_5', source: 'step3_cfsm', sourceHandle: 'out', target: 'step4_singbox' },
-        { id: 'e_5e', source: 'step3_cfsm', sourceHandle: 'error', target: 'step4_singbox', label: '跳过探针' },
-        { id: 'e_6', source: 'step4_singbox', sourceHandle: 'out', target: 'step5_speed' },
-        { id: 'e_7', source: 'step5_speed', sourceHandle: 'out', target: 'br_quality' },
-        { id: 'e_8', source: 'br_quality', sourceHandle: 'pass', target: 'art_deliver', label: '达标' },
-        { id: 'e_9', source: 'br_quality', sourceHandle: 'default', target: 'ai_tune', label: '调优' },
-        { id: 'e_10', source: 'ai_tune', sourceHandle: 'out', target: 'step4_singbox', label: '回环重试' },
+        { id: 'e_3', source: 'step2_ipq', sourceHandle: 'out', target: 'step3_singbox' },
+        { id: 'e_3e', source: 'step2_ipq', sourceHandle: 'error', target: 'step3_singbox', label: '降级继续' },
+        { id: 'e_4', source: 'step3_singbox', sourceHandle: 'out', target: 'step4_speed' },
+        { id: 'e_5', source: 'step4_speed', sourceHandle: 'out', target: 'step5_cfsm' },
+        { id: 'e_6', source: 'step5_cfsm', sourceHandle: 'out', target: 'art_deliver' },
       ],
     }),
   },
@@ -2332,6 +2298,9 @@ export interface StandalonePlanContext {
     sshRouteMode?: string;
     region?: string;
     tagsJson?: string;
+    autoTagsJson?: string;
+    networkMode?: string;
+    factsJson?: string;
     status?: string;
     role?: string;
   }>;
@@ -2342,6 +2311,8 @@ export interface StandalonePlanContext {
     authType?: string;
   }>;
   probeHubUrl?: string;
+  probeHubConfigured?: boolean;
+  probeHubHealthy?: boolean;
 }
 
 function parseHostTagsSafe(tagsJson?: string): string[] {
@@ -2387,7 +2358,7 @@ function buildStandaloneHostTarget(
   };
 }
 
-/** Wave 25: Unified static/dynamic HostSelector resolver shared by plans, trust overview, and runs. */
+/** Wave 25/26: Unified static/dynamic HostSelector resolver (merges manual tags + unmuted auto tags 1:1 with Go). */
 export function standaloneResolveHostSelector(
   selector: HostSelector | undefined,
   hosts: StandalonePlanContext['hosts'],
@@ -2401,7 +2372,7 @@ export function standaloneResolveHostSelector(
     return hosts
       .filter((h) => {
         if (onlineOnly && h.status === 'offline') return false;
-        const hTags = parseHostTagsSafe(h.tagsJson).map((t) => t.toLowerCase());
+        const hTags = getHostMergedTagTokens(h.tagsJson, h.autoTagsJson);
         if (h.role) hTags.push(h.role.toLowerCase());
         const hRegion = (h.region || '').toLowerCase();
         if (reqTags.length > 0 && !reqTags.some((t) => hTags.includes(t) || hRegion.includes(t))) {
@@ -2615,14 +2586,135 @@ export function standalonePreviewStepPlan(
     }
 
     if (isNativeEngine && cid === 'official.probe.cfsm') {
-      const hubUrl =
-        resolveConcreteParam(node, 'cfsmWorkerUrl', '', inputs, prior) ||
-        ctx.probeHubUrl ||
-        'https://probe-hub.routehelm.workers.dev';
+      const rawWorkerUrl = resolveConcreteParam(node, 'cfsmWorkerUrl', '', inputs, prior).trim();
+      const effectiveHubUrl = (rawWorkerUrl || ctx.probeHubUrl || '').trim();
+      const skipIfUnreadyRaw = resolveConcreteParam(node, 'skipProbeIfUnready', '', inputs, prior)
+        .trim()
+        .toLowerCase();
+      const cfgSkip = node.config?.skipProbeIfUnready;
+      const skipProbeIfUnready =
+        skipIfUnreadyRaw === 'true' ||
+        inputs.skipProbeIfUnready === true ||
+        cfgSkip === true ||
+        cfgSkip === 'true';
+      const hubReady = Boolean(effectiveHubUrl) && ctx.probeHubHealthy !== false;
+      const probeHubUnready = !hubReady && !skipProbeIfUnready;
+      const primaryRecord = primaryHost
+        ? ctx.hosts.find((h) => h.id === primaryHost.id)
+        : undefined;
+      const probeFallbackEligible = Boolean(
+        primaryRecord &&
+          primaryRecord.networkMode !== 'nat' &&
+          primaryRecord.status !== 'offline',
+      );
+      const probeFallbackHostId = probeFallbackEligible ? primaryRecord?.id : undefined;
+
+      let facts: {
+        arch?: string;
+        serviceManager?: string;
+        dnsWarning?: string;
+        tools?: Record<string, boolean>;
+        isNatEgress?: boolean;
+      } = {};
+      if (primaryRecord?.factsJson) {
+        try {
+          facts = JSON.parse(primaryRecord.factsJson) as typeof facts;
+        } catch {
+          facts = {};
+        }
+      }
+
+      const preFlightChecks: PreFlightCheckItem[] = [
+        {
+          key: 'probe_hub',
+          scope: 'server',
+          status: hubReady ? 'ready' : skipProbeIfUnready ? 'warn' : 'blocked',
+          title: isZh ? '探针中枢配置与连通状态' : 'Probe Hub Configuration & Reachability',
+          detail: hubReady
+            ? isZh
+              ? `已就绪 · 上报地址 ${effectiveHubUrl}`
+              : `Ready · reporting to ${effectiveHubUrl}`
+            : skipProbeIfUnready
+              ? isZh
+                ? '中枢未配置，已设为本次跳过并自动打标「待装探针」'
+                : 'Hub unconfigured; set to skip this run and tag host "Needs Probe"'
+              : isZh
+                ? '尚未配置可用探针中枢，请选择配置中枢、启用当前公网主机兜底或本次跳过'
+                : 'No active Probe Hub configured; configure a hub, initialize a fallback hub, or explicitly skip',
+          ...(hubReady
+            ? {}
+            : {
+                remediation: isZh
+                  ? '前往「设置 → 探针中枢」配置，或一键使用当前公网主机初始化兜底中枢'
+                  : 'Open Settings -> Probe Hub or initialize a fallback hub on this public host',
+              }),
+        },
+        {
+          key: 'target_arch',
+          scope: 'target',
+          status:
+            facts.arch && !/^(x86_64|amd64|aarch64|arm64)$/i.test(facts.arch)
+              ? 'blocked'
+              : 'ready',
+          title: isZh ? '目标机 CPU 架构' : 'Target CPU Architecture',
+          detail: facts.arch
+            ? isZh
+              ? `检测到架构 ${facts.arch}`
+              : `Detected arch ${facts.arch}`
+            : isZh
+              ? '默认支持 amd64 / arm64（运行步骤 ① 后自动校验）'
+              : 'Supports amd64 / arm64 (verified during Step 1)',
+        },
+        {
+          key: 'target_dns',
+          scope: 'target',
+          status: facts.dnsWarning ? 'warn' : 'ready',
+          title: isZh ? '目标机 DNS 与证书链' : 'Target DNS & CA Certificates',
+          detail: facts.dnsWarning
+            ? facts.dnsWarning
+            : isZh
+              ? 'DNS 与下载器预检正常'
+              : 'DNS and downloader pre-check OK',
+          ...(facts.dnsWarning
+            ? {
+                remediation: isZh
+                  ? '建议先修复 /etc/resolv.conf 异常 DNS，避免拉取探针二进制或上报超时'
+                  : 'Fix /etc/resolv.conf DNS warning before probe install to avoid timeouts',
+              }
+            : {}),
+        },
+        {
+          key: 'target_service_mgr',
+          scope: 'target',
+          status:
+            facts.serviceManager &&
+            !/^(systemd|openrc)$/i.test(facts.serviceManager)
+              ? 'warn'
+              : 'ready',
+          title: isZh ? '服务管理器与守护方式' : 'Service Manager & Supervision',
+          detail: facts.serviceManager
+            ? isZh
+              ? `使用 ${facts.serviceManager} 托管 cfsm-agent`
+              : `Managed via ${facts.serviceManager}`
+            : isZh
+              ? '自动识别 systemd / OpenRC 或降级守护模式'
+              : 'Auto-detects systemd / OpenRC or background daemon fallback',
+        },
+      ];
+
+      if (probeHubUnready) {
+        warnings.push(
+          isZh
+            ? '探针中枢尚未就绪：请先配置探针中枢、启用当前公网主机作兜底中枢，或显式选择本次跳过并标记「待装探针」。'
+            : 'Probe Hub is not ready: configure a hub, initialize a fallback hub on this host, or explicitly skip and tag Needs Probe.',
+        );
+      }
+
+      const displayUrl = effectiveHubUrl || 'https://<probe-hub-unconfigured>';
       const script = [
         'set -eu',
-        '# RouteHelm native cfsm-agent deployment (nice 19, unidirectional WebSocket)',
-        `export CFSM_SERVER_URL="${scrubStandaloneTestText(hubUrl)}"`,
+        '# RouteHelm native cfsm-agent deployment (nice 19, unidirectional WebSocket + live heartbeat verify)',
+        `export CFSM_SERVER_URL="${scrubStandaloneTestText(displayUrl)}"`,
         'export CFSM_WRITE_TOKEN="[VAULT_SECRET]"',
         'install -d -m 0755 /etc/cfsm-agent /usr/local/bin',
         'printf "CFSM_SERVER_URL=%s\\nCFSM_WRITE_TOKEN=%s\\n" "$CFSM_SERVER_URL" "[VAULT_SECRET]" >/etc/cfsm-agent/env',
@@ -2634,9 +2726,13 @@ export function standalonePreviewStepPlan(
         nodeId: node.id,
         targetKind: 'host',
         resolvedHosts,
-        actionSummary: isZh
-          ? `在 ${hostLabel} 安装并启动轻量探针 cfsm-agent，上报至 ${hubUrl}`
-          : `Install & start lightweight cfsm-agent on ${hostLabel}, reporting to ${hubUrl}`,
+        actionSummary: skipProbeIfUnready && !hubReady
+          ? isZh
+            ? `探针中枢未就绪，已设为本次跳过并为 ${hostLabel} 标记「待装探针」`
+            : `Probe Hub unready; set to skip and tag ${hostLabel} as "Needs Probe"`
+          : isZh
+            ? `在 ${hostLabel} 安装轻量探针 cfsm-agent 并等待首条真实心跳上报至 ${displayUrl}`
+            : `Install lightweight cfsm-agent on ${hostLabel} and verify live heartbeat to ${displayUrl}`,
         exactContentKind: 'shell_script',
         exactContent: script,
         contentLang: 'bash',
@@ -2645,6 +2741,10 @@ export function standalonePreviewStepPlan(
         requiresApproval: true,
         engineMode: 'native_cfsm_probe',
         warnings,
+        preFlightChecks,
+        probeHubUnready,
+        probeFallbackEligible,
+        ...(probeFallbackHostId ? { probeFallbackHostId } : {}),
       };
     }
 
@@ -3206,6 +3306,10 @@ export function standaloneGetTrustOverview(
 
   const steps: TrustStepSummary[] = [];
   const warnings: string[] = [];
+  const preFlightChecks: PreFlightCheckItem[] = [];
+  let probeHubUnready = false;
+  let probeFallbackEligible = false;
+  let probeFallbackHostId: string | undefined;
   let hasMutatingSteps = false;
   let hasLocalSteps = false;
   let scriptDrifted = false;
@@ -3214,6 +3318,18 @@ export function standaloneGetTrustOverview(
   for (const node of normalized.nodes) {
     if (node.type.startsWith('trigger.') || node.policy?.disabled) continue;
     const plan = plans[node.id];
+    if (plan?.preFlightChecks?.length) {
+      for (const item of plan.preFlightChecks) {
+        if (!preFlightChecks.some((existing) => existing.key === item.key)) {
+          preFlightChecks.push(item);
+        }
+      }
+    }
+    if (plan?.probeHubUnready) probeHubUnready = true;
+    if (plan?.probeFallbackEligible) probeFallbackEligible = true;
+    if (plan?.probeFallbackHostId && !probeFallbackHostId) {
+      probeFallbackHostId = plan.probeFallbackHostId;
+    }
     const riskLevel = plan?.riskLevel || 'read_only';
     const isLocal = plan?.targetKind === 'local' || node.type === 'local.exec';
     const isMutating = riskLevel !== 'read_only' || Boolean(plan?.requiresApproval) || isLocal;
@@ -3291,6 +3407,10 @@ export function standaloneGetTrustOverview(
     steps,
     mutatingStepCount,
     warnings,
+    ...(preFlightChecks.length > 0 ? { preFlightChecks } : {}),
+    ...(probeHubUnready ? { probeHubUnready: true } : {}),
+    ...(probeFallbackEligible ? { probeFallbackEligible: true } : {}),
+    ...(probeFallbackHostId ? { probeFallbackHostId } : {}),
   };
 }
 

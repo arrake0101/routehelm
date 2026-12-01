@@ -346,10 +346,10 @@ async function seedDemoData(baseUrl) {
     await rpc(baseUrl, 'HostService.AddHost', h);
   }
 
-  // 2. Clone Wave 16 Official Template 01 (9 atomic nodes with branches, concurrencyKey, approval & AI loop-back)
+  // 2. Clone Wave 26 Official Template 01 (clean linear 5-step onboarding: facts -> ipq -> singbox -> speed -> cfsm)
   const cloned = await rpc(baseUrl, 'WorkflowService.CloneTemplate', {
     templateId: 'tpl-01-deploy-speedtest',
-    customName: '新主机部署与本机隔离测速交付',
+    customName: '新主机五步上线与隔离快测',
     targetHostIds: ['jp-tokyo-01', 'sg-bgp-02'],
   });
 
@@ -366,7 +366,7 @@ async function seedDemoData(baseUrl) {
     hostIds: ['sg-bgp-02'],
   });
   await rpc(baseUrl, 'AgentService.CreateSession', {
-    title: '全量 BBR 与防火墙金丝雀加固',
+    title: '全量 BBR 与防火墙分批加固',
     category: 'multihost',
     hostIds: ['jp-tokyo-01', 'sg-bgp-02', 'hk-cn2-relay'],
   });
@@ -654,6 +654,12 @@ async function main() {
       await seededItem.click();
     }
     await page.locator('[data-testid^="runbook-step-row-"]').first().waitFor({ state: 'visible' });
+    for (const stepId of ['step1_facts', 'step2_ipq', 'step3_singbox', 'step4_speed', 'step5_cfsm']) {
+      const visible = await page.getByTestId(`runbook-step-row-${stepId}`).isVisible().catch(() => false);
+      if (!visible) {
+        customViolations.push(`07-light-workflow-hub.png: Wave 26 5-step tpl-01 missing row runbook-step-row-${stepId}`);
+      }
+    }
     const strayOutlineLight = await page.getByTestId('runbook-outline').count();
     if (strayOutlineLight > 0) {
       customViolations.push('07-light-workflow-hub.png: removed runbook-outline rail still rendered');

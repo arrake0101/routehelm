@@ -39,6 +39,7 @@ type HostRecord struct {
 	CredRef       string  `json:"credRef"`
 	HostKeyFP     string  `json:"hostKeyFp"`
 	TagsJSON      string  `json:"tagsJson"`
+	AutoTagsJSON  string  `json:"autoTagsJson"`
 	Role          string  `json:"role"`
 	Provider      string  `json:"provider"`
 	Region        string  `json:"region"`
@@ -837,6 +838,11 @@ ALTER TABLE workflows ADD COLUMN host_selector_json TEXT NOT NULL DEFAULT '';
 ALTER TABLE workflows ADD COLUMN is_draft_from_chat INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE workflows ADD COLUMN batch_first_guard INTEGER NOT NULL DEFAULT 0;`,
 	},
+	{
+		version: 13,
+		sql: `
+ALTER TABLE hosts ADD COLUMN auto_tags_json TEXT NOT NULL DEFAULT '{}';`,
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -957,6 +963,9 @@ func (s *Store) UpsertHost(ctx context.Context, h HostRecord) error {
 	if h.TagsJSON == "" {
 		h.TagsJSON = "[]"
 	}
+	if strings.TrimSpace(h.AutoTagsJSON) == "" {
+		h.AutoTagsJSON = "{}"
+	}
 	if h.FactsJSON == "" {
 		h.FactsJSON = "{}"
 	}
@@ -982,13 +991,13 @@ func (s *Store) UpsertHost(ctx context.Context, h HostRecord) error {
 
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO hosts (
-	id, name, host, port, username, cred_ref, host_key_fp, tags_json, role,
+	id, name, host, port, username, cred_ref, host_key_fp, tags_json, auto_tags_json, role,
 	provider, region, expire_date, monthly_bw_gb, used_bw_gb, status, last_rtt_ms,
 	facts_json, probe_json, zero_write, mutating_ops, last_mutated_at,
 	network_mode, port_range, internal_ip,
 	ssh_route_mode, ssh_proxy_url, ssh_jump_host_id, ssh_bind_nic, console_url, console_note,
 	notes, legacy_id, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	name = excluded.name,
 	host = excluded.host,
@@ -997,6 +1006,7 @@ ON CONFLICT(id) DO UPDATE SET
 	cred_ref = excluded.cred_ref,
 	host_key_fp = CASE WHEN excluded.host_key_fp != '' THEN excluded.host_key_fp ELSE hosts.host_key_fp END,
 	tags_json = excluded.tags_json,
+	auto_tags_json = CASE WHEN excluded.auto_tags_json != '{}' AND excluded.auto_tags_json != '' THEN excluded.auto_tags_json ELSE hosts.auto_tags_json END,
 	role = excluded.role,
 	provider = excluded.provider,
 	region = excluded.region,
@@ -1022,7 +1032,7 @@ ON CONFLICT(id) DO UPDATE SET
 	notes = excluded.notes,
 	legacy_id = CASE WHEN excluded.legacy_id != '' THEN excluded.legacy_id ELSE hosts.legacy_id END,
 	updated_at = excluded.updated_at
-`, h.ID, h.Name, h.Host, h.Port, h.Username, h.CredRef, h.HostKeyFP, h.TagsJSON, h.Role,
+`, h.ID, h.Name, h.Host, h.Port, h.Username, h.CredRef, h.HostKeyFP, h.TagsJSON, h.AutoTagsJSON, h.Role,
 		h.Provider, h.Region, h.ExpireDate, h.MonthlyBwGB, h.UsedBwGB, h.Status, h.LastRTTMs,
 		h.FactsJSON, h.ProbeJSON, zeroWriteInt, h.MutatingOps, h.LastMutatedAt,
 		h.NetworkMode, h.PortRange, h.InternalIP,
@@ -1037,7 +1047,7 @@ func scanHostRow(scanner interface {
 	var h HostRecord
 	var zeroWriteInt int
 	if err := scanner.Scan(
-		&h.ID, &h.Name, &h.Host, &h.Port, &h.Username, &h.CredRef, &h.HostKeyFP, &h.TagsJSON, &h.Role,
+		&h.ID, &h.Name, &h.Host, &h.Port, &h.Username, &h.CredRef, &h.HostKeyFP, &h.TagsJSON, &h.AutoTagsJSON, &h.Role,
 		&h.Provider, &h.Region, &h.ExpireDate, &h.MonthlyBwGB, &h.UsedBwGB, &h.Status, &h.LastRTTMs,
 		&h.FactsJSON, &h.ProbeJSON, &zeroWriteInt, &h.MutatingOps, &h.LastMutatedAt,
 		&h.NetworkMode, &h.PortRange, &h.InternalIP,
@@ -1046,6 +1056,9 @@ func scanHostRow(scanner interface {
 	); err != nil {
 		return HostRecord{}, err
 	}
+	if strings.TrimSpace(h.AutoTagsJSON) == "" {
+		h.AutoTagsJSON = "{}"
+	}
 	if strings.TrimSpace(h.SSHRouteMode) == "" {
 		h.SSHRouteMode = "system"
 	}
@@ -1053,7 +1066,7 @@ func scanHostRow(scanner interface {
 	return h, nil
 }
 
-const hostSelectColumns = `id, name, host, port, username, cred_ref, host_key_fp, tags_json, role,
+const hostSelectColumns = `id, name, host, port, username, cred_ref, host_key_fp, tags_json, auto_tags_json, role,
        provider, region, expire_date, monthly_bw_gb, used_bw_gb, status, last_rtt_ms,
        facts_json, probe_json, zero_write, mutating_ops, last_mutated_at,
        network_mode, port_range, internal_ip,
@@ -1163,12 +1176,12 @@ func (s *Store) ResetHostProbeState(ctx context.Context, id string, resetHostKey
 	if resetHostKey {
 		res, err = s.db.ExecContext(ctx, `
 UPDATE hosts
-SET host_key_fp = '', status = 'unknown', last_rtt_ms = -1, facts_json = '{}', probe_json = '{}', used_bw_gb = 0, updated_at = ?
+SET host_key_fp = '', status = 'unknown', last_rtt_ms = -1, facts_json = '{}', probe_json = '{}', auto_tags_json = '{}', used_bw_gb = 0, updated_at = ?
 WHERE id = ?`, now, strings.TrimSpace(id))
 	} else {
 		res, err = s.db.ExecContext(ctx, `
 UPDATE hosts
-SET status = 'unknown', last_rtt_ms = -1, facts_json = '{}', probe_json = '{}', used_bw_gb = 0, updated_at = ?
+SET status = 'unknown', last_rtt_ms = -1, facts_json = '{}', probe_json = '{}', auto_tags_json = '{}', used_bw_gb = 0, updated_at = ?
 WHERE id = ?`, now, strings.TrimSpace(id))
 	}
 	if err != nil {

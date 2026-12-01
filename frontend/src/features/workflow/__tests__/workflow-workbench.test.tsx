@@ -65,7 +65,7 @@ describe('Workflow Ultimate Playbook, Templates, Launch Modal, Offline-QR Artifa
 
     // Clone Template 01 -> opens v6.1 zone-grouped Playbook (0 topology canvas!)
     fireEvent.click(screen.getByTestId('new-playbook-starter-tpl-01-deploy-speedtest'));
-    expect(await screen.findByTestId('runbook-step-row-step4_singbox')).toBeInTheDocument();
+    expect(await screen.findByTestId('runbook-step-row-step3_singbox')).toBeInTheDocument();
     expect(screen.queryByTestId('workflow-canvas-root')).not.toBeInTheDocument();
 
     // Open bottom Add Step Modal (Modal E), search & insert ssh.exec -> immediately opens StepDetailModal
@@ -326,20 +326,20 @@ describe('Workflow Ultimate Playbook, Templates, Launch Modal, Offline-QR Artifa
     failedRun.status = 'failed';
     failedRun.nodeStates = {
       ...(failedRun.nodeStates ?? {}),
-      step5_speed: {
-        nodeId: 'step5_speed',
+      step4_speed: {
+        nodeId: 'step4_speed',
         status: 'failed',
         durationMs: 1450,
         error: 'local speedtest timeout on local-nic',
       },
     };
     failedRun.steps = [
-      ...failedRun.steps.filter((s) => s.nodeId !== 'step5_speed'),
+      ...failedRun.steps.filter((s) => s.nodeId !== 'step4_speed'),
       {
         id: 'step-fail-local',
         runId: failedRun.id,
         hostId: 'jp-tokyo-01',
-        nodeId: 'step5_speed',
+        nodeId: 'step4_speed',
         blockType: 'local.exec',
         status: 'failed',
         outPort: 'error',
@@ -367,7 +367,7 @@ describe('Workflow Ultimate Playbook, Templates, Launch Modal, Offline-QR Artifa
     const { container } = render(<App initialRoute="workflows" />);
     await screen.findByTestId('runbook-flow-view', undefined, { timeout: 5000 });
 
-    // Open ExecutionModal -> click AI rescue on failed step5_speed
+    // Open ExecutionModal -> click AI rescue on failed step4_speed
     fireEvent.click(await screen.findByTestId('wf-exec-history-btn'));
     await screen.findByTestId('execution-modal');
 
@@ -377,10 +377,10 @@ describe('Workflow Ultimate Playbook, Templates, Launch Modal, Offline-QR Artifa
 
     const contextRow = await screen.findByTestId('agent-context-row');
     expect(
-      within(contextRow).getByTestId(`agent-context-capsule-workflow:${failedRun.workflowId}:step5_speed`),
+      within(contextRow).getByTestId(`agent-context-capsule-workflow:${failedRun.workflowId}:step4_speed`),
     ).toBeInTheDocument();
     expect(
-      within(contextRow).getByTestId(`agent-context-capsule-workflow-log:${failedRun.id}:step5_speed`),
+      within(contextRow).getByTestId(`agent-context-capsule-workflow-log:${failedRun.id}:step4_speed`),
     ).toBeInTheDocument();
     expect(within(contextRow).getByTestId('agent-context-capsule-host:jp-tokyo-01')).toBeInTheDocument();
 
@@ -659,6 +659,6 @@ describe('Workflow Ultimate Playbook, Templates, Launch Modal, Offline-QR Artifa
       expect(screen.getByTestId('exec-modal-status-badge').textContent).toContain('等待人工确认');
     });
     expect(screen.getByTestId('exec-artifact-url-art-108-url')).toBeInTheDocument();
-    expect(screen.getByTestId('exec-modal-step-step4_singbox')).toBeInTheDocument();
+    expect(screen.getByTestId('exec-modal-step-step3_singbox')).toBeInTheDocument();
   });
 });

@@ -5,10 +5,12 @@ import {
   PlusIcon,
   RefreshCwIcon,
   SearchIcon,
+  SparklesIcon,
   TerminalIcon,
   Trash2Icon,
 } from 'lucide-react';
 import type * as React from 'react';
+import { useMemo, useState } from 'react';
 import {
   Badge,
   Button,
@@ -22,12 +24,19 @@ import {
   Tree,
   TreeItem,
 } from '@/components/ui';
-import type { HostRecord } from '@/lib/bridge';
+import {
+  getHostDisplayTags,
+  getHostMergedTagTokens,
+  type AutoTagTone,
+  type HostDisplayTag,
+  type HostRecord,
+} from '@/lib/bridge';
 import { formatHostPort } from '@/lib/host-format';
 import { translate } from '@/lib/i18n';
 import { formatBps, type HostTelemetryFrame } from '@/lib/probe-types';
 
-export type TagFilter = 'all' | 'direct' | 'relay' | 'landing' | 'general';
+export type RoleTagFilter = 'all' | 'direct' | 'relay' | 'landing' | 'general';
+export type TagFilter = RoleTagFilter | string;
 
 export interface VpsTreeSidebarProps {
   hosts: HostRecord[];
@@ -54,22 +63,76 @@ export interface VpsTreeSidebarProps {
   onBatchAgent: (hostIds: string[]) => void;
 }
 
-const TAG_CHIPS: Array<{ id: TagFilter; key: string }> = [
-  { id: 'all', key: 'host.tree.tag.all' },
-  { id: 'direct', key: 'host.tree.tag.direct' },
-  { id: 'relay', key: 'host.tree.tag.relay' },
-  { id: 'landing', key: 'host.tree.tag.landing' },
-  { id: 'general', key: 'host.tree.tag.general' },
+const ROLE_CHIPS: Array<{ id: Exclude<RoleTagFilter, 'all'>; key: string; aliases: string[] }> = [
+  { id: 'direct', key: 'host.tree.tag.direct', aliases: ['直连', 'direct'] },
+  { id: 'relay', key: 'host.tree.tag.relay', aliases: ['中转', 'relay'] },
+  { id: 'landing', key: 'host.tree.tag.landing', aliases: ['落地', 'landing'] },
+  { id: 'general', key: 'host.tree.tag.general', aliases: ['通用', '通用运维', 'general'] },
 ];
 
+const ROLE_FILTER_IDS = new Set<string>(['direct', 'relay', 'landing', 'general']);
+const MAX_INLINE_DYNAMIC_TAGS = 6;
+const MAX_CARD_TAGS_COLLAPSED = 3;
+
+function autoTagToneClasses(tone: AutoTagTone): string {
+  switch (tone) {
+    case 'success':
+      return 'border-[var(--rh-success)]/30 bg-[var(--rh-success-soft)]/70 text-[var(--rh-success)]';
+    case 'primary':
+      return 'border-[var(--rh-primary)]/30 bg-[var(--rh-primary-soft)]/70 text-[var(--rh-brand-text)]';
+    case 'warn':
+      return 'border-[var(--rh-warning)]/35 bg-[var(--rh-warning-soft)]/75 text-[var(--rh-warning)]';
+    case 'danger':
+      return 'border-[var(--rh-danger)]/35 bg-[var(--rh-danger-soft)]/75 text-[var(--rh-danger)]';
+    case 'neutral':
+    default:
+      return 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] text-[var(--rh-text-secondary)]';
+  }
+}
+
+function formatShortUpdatedAt(raw?: string): string {
+  if (!raw) return '';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw;
+  return d.toISOString().replace('T', ' ').slice(0, 16);
+}
+
+function tagChipTestIdSlug(label: string): string {
+  return label
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '-')
+    .replace(/[^a-z0-9\u4e00-\u9fff_-]/g, '');
+}
+
 export function matchesTagFilter(h: HostRecord, filter: TagFilter): boolean {
-  if (filter === 'all') return true;
-  if (h.role === filter) return true;
-  const tags = h.tagsJson.toLowerCase();
-  if (filter === 'direct') return tags.includes('直连') || tags.includes('direct');
-  if (filter === 'relay') return tags.includes('中转') || tags.includes('relay');
-  if (filter === 'landing') return tags.includes('落地') || tags.includes('landing');
-  return tags.includes('通用') || tags.includes('general') || tags.includes('nat');
+  if (!filter || filter === 'all') return true;
+  if (ROLE_FILTER_IDS.has(filter)) {
+    if (h.role === filter) return true;
+    const tokens = getHostMergedTagTokens(h.tagsJson, h.autoTagsJson);
+    const rawTags = (h.tagsJson || '').toLowerCase();
+    if (filter === 'direct') {
+      return tokens.includes('直连') || tokens.includes('direct') || rawTags.includes('直连') || rawTags.includes('direct');
+    }
+    if (filter === 'relay') {
+      return tokens.includes('中转') || tokens.includes('relay') || rawTags.includes('中转') || rawTags.includes('relay');
+    }
+    if (filter === 'landing') {
+      return tokens.includes('落地') || tokens.includes('landing') || rawTags.includes('落地') || rawTags.includes('landing');
+    }
+    return (
+      tokens.includes('通用') ||
+      tokens.includes('general') ||
+      tokens.includes('nat') ||
+      rawTags.includes('通用') ||
+      rawTags.includes('general') ||
+      rawTags.includes('nat')
+    );
+  }
+  const wanted = (filter.startsWith('tag:') ? filter.slice(4) : filter).trim().toLowerCase();
+  if (!wanted) return true;
+  const tokens = getHostMergedTagTokens(h.tagsJson, h.autoTagsJson);
+  return tokens.includes(wanted);
 }
 
 export function VpsTreeSidebar({
@@ -97,6 +160,93 @@ export function VpsTreeSidebar({
   onBatchAgent,
 }: VpsTreeSidebarProps): React.ReactElement {
   const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
+  const [expandedTagHostIds, setExpandedTagHostIds] = useState<Set<string>>(() => new Set());
+  const [showAllFilterTags, setShowAllFilterTags] = useState(false);
+
+  const toggleHostTagExpand = (hostId: string) => {
+    setExpandedTagHostIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(hostId)) next.delete(hostId);
+      else next.add(hostId);
+      return next;
+    });
+  };
+
+  // Dynamic role + auto/manual tag aggregation sorted by frequency (zero empty-tag noise)
+  const { activeRoleChips, dynamicTagChips } = useMemo(() => {
+    const roleCounts = new Map<Exclude<RoleTagFilter, 'all'>, number>();
+    for (const rc of ROLE_CHIPS) {
+      let count = 0;
+      for (const h of hosts) {
+        if (h.role === rc.id) count += 1;
+      }
+      if (count > 0 || tagFilter === rc.id) {
+        roleCounts.set(rc.id, count);
+      }
+    }
+    const roles = ROLE_CHIPS.filter((rc) => roleCounts.has(rc.id)).sort(
+      (a, b) => (roleCounts.get(b.id) ?? 0) - (roleCounts.get(a.id) ?? 0),
+    );
+
+    const roleAliasSet = new Set<string>();
+    for (const rc of roles) {
+      roleAliasSet.add(translate(locale, rc.key).trim().toLowerCase());
+      for (const alias of rc.aliases) roleAliasSet.add(alias.toLowerCase());
+    }
+
+    const agg = new Map<
+      string,
+      { filterValue: string; label: string; count: number; isAuto: boolean; tone: AutoTagTone }
+    >();
+    for (const h of hosts) {
+      const tags = getHostDisplayTags(h.tagsJson, h.autoTagsJson, locale);
+      const seenPerHost = new Set<string>();
+      for (const tag of tags) {
+        const key = tag.label.trim().toLowerCase();
+        if (!key || seenPerHost.has(key) || roleAliasSet.has(key)) continue;
+        seenPerHost.add(key);
+        const filterValue = `tag:${key}`;
+        const existing = agg.get(key);
+        if (existing) {
+          existing.count += 1;
+          if (tag.isAuto && !existing.isAuto) {
+            existing.isAuto = true;
+            existing.tone = tag.tone;
+          }
+        } else {
+          agg.set(key, {
+            filterValue,
+            label: tag.label,
+            count: 1,
+            isAuto: tag.isAuto,
+            tone: tag.tone,
+          });
+        }
+      }
+    }
+
+    // Keep currently active dynamic tag filter visible even if count dropped to 0
+    if (tagFilter.startsWith('tag:')) {
+      const activeKey = tagFilter.slice(4).trim().toLowerCase();
+      if (activeKey && !agg.has(activeKey)) {
+        agg.set(activeKey, {
+          filterValue: tagFilter,
+          label: tagFilter.slice(4),
+          count: 0,
+          isAuto: false,
+          tone: 'neutral',
+        });
+      }
+    }
+
+    const sortedTags = Array.from(agg.values()).sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      if (a.isAuto !== b.isAuto) return a.isAuto ? -1 : 1;
+      return a.label.localeCompare(b.label);
+    });
+
+    return { activeRoleChips: roles, dynamicTagChips: sortedTags };
+  }, [hosts, locale, tagFilter]);
 
   if (collapsed) {
     return (
@@ -118,7 +268,8 @@ export function VpsTreeSidebar({
   const visibleHosts = hosts.filter((h) => {
     if (!matchesTagFilter(h, tagFilter)) return false;
     if (!q) return true;
-    const hay = `${h.name} ${h.host} ${h.provider} ${h.region} ${h.tagsJson}`.toLowerCase();
+    const mergedTokens = getHostMergedTagTokens(h.tagsJson, h.autoTagsJson).join(' ');
+    const hay = `${h.name} ${h.host} ${h.provider} ${h.region} ${h.tagsJson} ${mergedTokens}`.toLowerCase();
     return hay.includes(q);
   });
 
@@ -126,6 +277,20 @@ export function VpsTreeSidebar({
   const checkedVisibleCount = visibleIds.filter((id) => checkedHostIds.has(id)).length;
   const allVisibleChecked = visibleIds.length > 0 && checkedVisibleCount === visibleIds.length;
   const someVisibleChecked = checkedVisibleCount > 0 && !allVisibleChecked;
+
+  const displayedDynamicTags = showAllFilterTags
+    ? dynamicTagChips
+    : dynamicTagChips.slice(0, MAX_INLINE_DYNAMIC_TAGS);
+  const hiddenDynamicTagCount = Math.max(0, dynamicTagChips.length - displayedDynamicTags.length);
+
+  const renderTagTooltip = (tag: HostDisplayTag): string => {
+    if (!tag.isAuto) return `${t('host.tags.manualGroup')}: ${tag.label}`;
+    const parts = [tag.label];
+    if (tag.source) parts.push(`${t('host.tags.sourceLabel')}: ${tag.source}`);
+    const ts = formatShortUpdatedAt(tag.updatedAt);
+    if (ts) parts.push(`${t('host.tags.updatedLabel')}: ${ts}`);
+    return parts.join(' · ');
+  };
 
   return (
     <aside className="rh-tree" aria-label={t('host.tree.title')} data-testid="vps-tree">
@@ -170,8 +335,25 @@ export function VpsTreeSidebar({
             data-testid="vps-search-input"
           />
         </div>
-        <div className="flex flex-wrap items-center gap-1">
-          {TAG_CHIPS.map((chip) => {
+
+        {/* Dynamic Role + Active Auto/Manual Tag Filter Bar (Zero Empty-Tag Noise) */}
+        <div className="flex flex-wrap items-center gap-1" data-testid="vps-dynamic-filter-bar">
+          <button
+            type="button"
+            aria-pressed={tagFilter === 'all'}
+            aria-label={t('host.tree.tag.all')}
+            data-testid="vps-tag-all"
+            onClick={() => onTagFilterChange('all')}
+            className={`cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
+              tagFilter === 'all'
+                ? 'bg-[var(--rh-primary-soft)] text-[var(--rh-brand-text)]'
+                : 'bg-transparent text-[var(--rh-text-muted)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)]'
+            }`}
+          >
+            {t('host.tree.tag.all')}
+          </button>
+
+          {activeRoleChips.map((chip) => {
             const active = tagFilter === chip.id;
             return (
               <button
@@ -180,7 +362,7 @@ export function VpsTreeSidebar({
                 aria-pressed={active}
                 aria-label={t(chip.key)}
                 data-testid={`vps-tag-${chip.id}`}
-                onClick={() => onTagFilterChange(chip.id)}
+                onClick={() => onTagFilterChange(active ? 'all' : chip.id)}
                 className={`cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
                   active
                     ? 'bg-[var(--rh-primary-soft)] text-[var(--rh-brand-text)]'
@@ -191,7 +373,54 @@ export function VpsTreeSidebar({
               </button>
             );
           })}
+
+          {displayedDynamicTags.map((chip) => {
+            const active = tagFilter === chip.filterValue;
+            return (
+              <button
+                key={chip.filterValue}
+                type="button"
+                aria-pressed={active}
+                aria-label={chip.label}
+                data-testid={`vps-tag-dyn-${tagChipTestIdSlug(chip.label)}`}
+                data-tag-auto={chip.isAuto ? 'true' : 'false'}
+                onClick={() => onTagFilterChange(active ? 'all' : chip.filterValue)}
+                className={`inline-flex max-w-[116px] cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+                  active
+                    ? 'border-[var(--rh-primary)] bg-[var(--rh-primary-soft)] text-[var(--rh-brand-text)]'
+                    : chip.isAuto
+                      ? `${autoTagToneClasses(chip.tone)} hover:brightness-95`
+                      : 'border-[var(--rh-border-subtle)] bg-transparent text-[var(--rh-text-muted)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)]'
+                }`}
+              >
+                {chip.isAuto && <SparklesIcon className="h-2.5 w-2.5 shrink-0 opacity-80" aria-hidden="true" />}
+                <span className="truncate">{chip.label}</span>
+              </button>
+            );
+          })}
+
+          {hiddenDynamicTagCount > 0 && (
+            <button
+              type="button"
+              data-testid="vps-tag-more-btn"
+              onClick={() => setShowAllFilterTags(true)}
+              className="cursor-pointer rounded-full px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--rh-text-muted)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)]"
+            >
+              {t('host.tree.filterMore')} ({hiddenDynamicTagCount})
+            </button>
+          )}
+          {showAllFilterTags && dynamicTagChips.length > MAX_INLINE_DYNAMIC_TAGS && (
+            <button
+              type="button"
+              data-testid="vps-tag-collapse-btn"
+              onClick={() => setShowAllFilterTags(false)}
+              className="cursor-pointer rounded-full px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--rh-text-muted)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)]"
+            >
+              {t('host.tags.collapseTags')}
+            </button>
+          )}
         </div>
+
         {visibleHosts.length > 0 && (
           <div className="flex items-center gap-1.5 px-0.5 pt-0.5">
             <Checkbox
@@ -254,6 +483,13 @@ export function VpsTreeSidebar({
               const teleCompact = isTeleOnline && tele
                 ? `${Math.round(tele.cpuPct)}% | ${formatBps(tele.netRxBps + tele.netTxBps)}`
                 : '';
+
+              const displayTags = getHostDisplayTags(h.tagsJson, h.autoTagsJson, locale);
+              const tagsExpanded = expandedTagHostIds.has(h.id);
+              const shownTags = tagsExpanded
+                ? displayTags
+                : displayTags.slice(0, MAX_CARD_TAGS_COLLAPSED);
+              const overflowCount = Math.max(0, displayTags.length - shownTags.length);
 
               return (
                 <ContextMenu key={h.id}>
@@ -325,6 +561,60 @@ export function VpsTreeSidebar({
                               </span>
                             ) : null}
                           </div>
+                          {displayTags.length > 0 && (
+                            <div
+                              className="mt-1 flex flex-wrap items-center gap-1 pl-3"
+                              data-testid={`vps-host-tags-${h.id}`}
+                            >
+                              {shownTags.map((tag, idx) => (
+                                <span
+                                  key={`${tag.isAuto ? 'auto' : 'man'}-${tag.dim ?? idx}-${tag.label}`}
+                                  title={renderTagTooltip(tag)}
+                                  data-testid={`vps-host-tag-${h.id}-${tag.isAuto ? (tag.dim || idx) : `manual-${idx}`}`}
+                                  data-tag-kind={tag.isAuto ? 'auto' : 'manual'}
+                                  className={`inline-flex max-w-[92px] items-center gap-0.5 rounded-[var(--rh-radius-sm)] border px-1.5 py-0 text-[9.5px] leading-[15px] ${
+                                    tag.isAuto
+                                      ? autoTagToneClasses(tag.tone)
+                                      : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-elevated)]/80 text-[var(--rh-text-muted)]'
+                                  }`}
+                                >
+                                  {tag.isAuto && (
+                                    <SparklesIcon className="h-2 w-2 shrink-0 opacity-75" aria-hidden="true" />
+                                  )}
+                                  <span className="truncate">{tag.label}</span>
+                                </span>
+                              ))}
+                              {overflowCount > 0 && (
+                                <button
+                                  type="button"
+                                  title={`${t('host.tags.expandAll')}: ${displayTags.map((d) => d.label).join(' · ')}`}
+                                  aria-label={t('host.tags.expandAll')}
+                                  data-testid={`vps-host-tags-more-${h.id}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleHostTagExpand(h.id);
+                                  }}
+                                  className="cursor-pointer rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-1 py-0 text-[9.5px] leading-[15px] font-medium text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text-primary)]"
+                                >
+                                  {t('host.tags.moreCount', { count: overflowCount })}
+                                </button>
+                              )}
+                              {tagsExpanded && displayTags.length > MAX_CARD_TAGS_COLLAPSED && (
+                                <button
+                                  type="button"
+                                  aria-label={t('host.tags.collapseTags')}
+                                  data-testid={`vps-host-tags-collapse-${h.id}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleHostTagExpand(h.id);
+                                  }}
+                                  className="cursor-pointer rounded-[var(--rh-radius-sm)] px-1 py-0 text-[9.5px] leading-[15px] text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]"
+                                >
+                                  {t('host.tags.collapseTags')}
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </TreeItem>
                         <button
                           type="button"

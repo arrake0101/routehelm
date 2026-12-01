@@ -886,6 +886,21 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		}
 		res, err := deps.HostSvc.ProbeHost(in.ID)
 		return wrapRes(res, err)
+	case "HostService.SetHostMutedAutoTags":
+		var in struct {
+			HostID    string   `json:"hostId"`
+			ID        string   `json:"id"`
+			MutedDims []string `json:"mutedDims"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		targetID := strings.TrimSpace(in.HostID)
+		if targetID == "" {
+			targetID = strings.TrimSpace(in.ID)
+		}
+		res, err := deps.HostSvc.SetHostMutedAutoTags(targetID, in.MutedDims)
+		return wrapRes(res, err)
 	case "HostService.ListHostLogs":
 		var in struct {
 			HostID string `json:"hostId"`

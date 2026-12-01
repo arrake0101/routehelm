@@ -9,13 +9,19 @@ import {
   KeyRoundIcon,
   Loader2,
   NetworkIcon,
+  PlusIcon,
   RadioIcon,
   RefreshCwIcon,
   RocketIcon,
+  RotateCcwIcon,
   SettingsIcon,
   ShieldCheckIcon,
+  SparklesIcon,
+  TagIcon,
+  XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
+import { useState } from 'react';
 import {
   Alert,
   Badge,
@@ -24,16 +30,21 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
+  Input,
   Progress,
 } from '@/components/ui';
-import type {
-  HostFacts,
-  HostRecord,
-  IPQualityResult,
-  IPQualityRiskSource,
-  PhysicalDirectResult,
-  ProbeSnapshot,
-  UnlockStatus,
+import {
+  HostsApi,
+  getAllAutoTags,
+  parseHostAutoTags,
+  type AutoTagTone,
+  type HostFacts,
+  type HostRecord,
+  type IPQualityResult,
+  type IPQualityRiskSource,
+  type PhysicalDirectResult,
+  type ProbeSnapshot,
+  type UnlockStatus,
 } from '@/lib/bridge';
 import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
 import {
@@ -61,6 +72,7 @@ export interface HostOverviewTabProps {
   onLaunchFiveStepProvision?: (host: HostRecord) => void;
   onManageVault: () => void;
   onOpenProbeHubSettings?: () => void;
+  onHostUpdated?: (updated: HostRecord) => void;
 }
 
 function parseJsonSafe<T>(raw: string, fallback: T): T {
@@ -70,6 +82,44 @@ function parseJsonSafe<T>(raw: string, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+function parseManualTagsList(tagsJson: string | undefined): string[] {
+  if (!tagsJson) return [];
+  try {
+    const arr = JSON.parse(tagsJson) as unknown;
+    if (Array.isArray(arr)) {
+      return arr
+        .filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+        .map((s) => s.trim());
+    }
+  } catch {
+    // ignore malformed json
+  }
+  return [];
+}
+
+function autoTagPillClasses(tone: AutoTagTone): string {
+  switch (tone) {
+    case 'success':
+      return 'border-[var(--rh-success)]/35 bg-[var(--rh-success-soft)]/75 text-[var(--rh-success)]';
+    case 'primary':
+      return 'border-[var(--rh-primary)]/35 bg-[var(--rh-primary-soft)]/75 text-[var(--rh-brand-text)]';
+    case 'warn':
+      return 'border-[var(--rh-warning)]/40 bg-[var(--rh-warning-soft)]/75 text-[var(--rh-warning)]';
+    case 'danger':
+      return 'border-[var(--rh-danger)]/40 bg-[var(--rh-danger-soft)]/75 text-[var(--rh-danger)]';
+    case 'neutral':
+    default:
+      return 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] text-[var(--rh-text-secondary)]';
+  }
+}
+
+function formatTagUpdatedAt(raw?: string): string {
+  if (!raw) return '';
+  const dt = new Date(raw);
+  if (Number.isNaN(dt.getTime())) return raw;
+  return dt.toISOString().replace('T', ' ').slice(0, 16);
 }
 
 export function HostOverviewTab({
@@ -87,8 +137,83 @@ export function HostOverviewTab({
   onLaunchFiveStepProvision,
   onManageVault,
   onOpenProbeHubSettings,
+  onHostUpdated,
 }: HostOverviewTabProps): React.ReactElement {
   const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
+  const [manualTagDraft, setManualTagDraft] = useState('');
+  const [tagBusy, setTagBusy] = useState(false);
+  const [tagError, setTagError] = useState('');
+
+  const parsedAutoTags = parseHostAutoTags(host.autoTagsJson);
+  const allAutoTags = getAllAutoTags(host.autoTagsJson, locale);
+  const activeAutoTags = allAutoTags.filter((item) => !item.muted);
+  const mutedAutoTags = allAutoTags.filter((item) => item.muted);
+  const mutedOrphanDims = parsedAutoTags.muted.filter(
+    (dim) => !allAutoTags.some((item) => item.dim === dim),
+  );
+  const manualTags = parseManualTagsList(host.tagsJson);
+
+  const handleUpdateMutedAutoTags = async (nextMuted: string[]) => {
+    if (tagBusy) return;
+    setTagBusy(true);
+    setTagError('');
+    try {
+      const updated = await HostsApi.setHostMutedAutoTags(host.id, nextMuted);
+      onHostUpdated?.(updated);
+    } catch (e) {
+      setTagError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTagBusy(false);
+    }
+  };
+
+  const handleSaveManualTags = async (nextManualTags: string[]) => {
+    if (tagBusy) return;
+    setTagBusy(true);
+    setTagError('');
+    try {
+      const updated = await HostsApi.update({
+        id: host.id,
+        name: host.name,
+        host: host.host,
+        port: host.port,
+        username: host.username,
+        role: host.role,
+        tags: nextManualTags,
+        provider: host.provider,
+        region: host.region,
+        expireDate: host.expireDate,
+        monthlyBwGb: host.monthlyBwGb,
+        networkMode: host.networkMode,
+        portRange: host.portRange,
+        internalIp: host.internalIp,
+        notes: host.notes,
+        sshRouteMode: host.sshRouteMode,
+        sshProxyUrl: host.sshProxyUrl,
+        sshJumpHostId: host.sshJumpHostId,
+        sshBindNic: host.sshBindNic,
+        consoleUrl: host.consoleUrl,
+        consoleNote: host.consoleNote,
+        credMode: 'keep',
+      });
+      onHostUpdated?.(updated);
+    } catch (e) {
+      setTagError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTagBusy(false);
+    }
+  };
+
+  const handleAddManualTag = async () => {
+    const clean = manualTagDraft.trim();
+    if (!clean) return;
+    if (manualTags.some((tag) => tag.toLowerCase() === clean.toLowerCase())) {
+      setManualTagDraft('');
+      return;
+    }
+    setManualTagDraft('');
+    await handleSaveManualTags([...manualTags, clean]);
+  };
 
   const snap = parseJsonSafe<Partial<ProbeSnapshot>>(host.probeJson, {});
   const factsFallback = parseJsonSafe<Partial<HostFacts>>(host.factsJson, {});
@@ -288,6 +413,224 @@ export function HostOverviewTab({
           </div>
         </div>
       )}
+
+      {/* Wave 26 Unified Host Tags Card (Auto-Detected + Mute/Restore + Independent Manual Tags) */}
+      <Card data-testid="host-tags-card">
+        <CardHeader className="flex-nowrap items-center justify-between gap-2 py-2">
+          <CardTitle className="flex min-w-0 items-center gap-1.5 truncate text-[12px]">
+            <TagIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-primary)]" />
+            <span className="truncate">{t('host.tags.sectionTitle')}</span>
+          </CardTitle>
+          {parsedAutoTags.muted.length > 0 && (
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={tagBusy}
+              aria-label={t('host.tags.restoreAllBtn')}
+              data-testid="host-autotags-restore-all-btn"
+              onClick={() => void handleUpdateMutedAutoTags([])}
+              className="shrink-0 gap-1 text-[11px]"
+            >
+              <RotateCcwIcon className="h-3 w-3" />
+              <span>{t('host.tags.restoreAllBtn')}</span>
+            </Button>
+          )}
+        </CardHeader>
+        <CardContent className="flex flex-col gap-2 pt-1 text-[11.5px]">
+          {tagError && (
+            <Alert variant="danger" className="py-1 text-[11px]" data-testid="host-tags-error">
+              {tagError}
+            </Alert>
+          )}
+
+          {/* Active Auto-Detected Tags */}
+          <div className="flex flex-wrap items-center gap-1.5" data-testid="host-overview-auto-tags">
+            <span className="shrink-0 text-[11px] font-medium text-[var(--rh-text-muted)]">
+              {t('host.tags.autoGroup')}:
+            </span>
+            {activeAutoTags.length === 0 ? (
+              <span className="text-[11px] text-[var(--rh-text-muted)]">
+                {t('host.tags.emptyAuto')}
+              </span>
+            ) : (
+              activeAutoTags.map((item) => {
+                const ts = formatTagUpdatedAt(item.entry.updatedAt);
+                const hoverDetail = [
+                  item.label,
+                  item.entry.source ? `${t('host.tags.sourceLabel')}: ${item.entry.source}` : '',
+                  ts ? `${t('host.tags.updatedLabel')}: ${ts}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
+                return (
+                  <span
+                    key={item.dim}
+                    title={hoverDetail}
+                    data-testid={`host-overview-autotag-${item.dim}`}
+                    data-tag-source={item.entry.source}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${autoTagPillClasses(item.entry.tone)}`}
+                  >
+                    <SparklesIcon className="h-2.5 w-2.5 shrink-0 opacity-80" aria-hidden="true" />
+                    <span>{item.label}</span>
+                    <button
+                      type="button"
+                      disabled={tagBusy}
+                      title={t('host.tags.muteBtn')}
+                      aria-label={`${t('host.tags.muteBtn')} ${item.label}`}
+                      data-testid={`host-overview-autotag-mute-${item.dim}`}
+                      onClick={() =>
+                        void handleUpdateMutedAutoTags(
+                          Array.from(new Set([...parsedAutoTags.muted, item.dim])),
+                        )
+                      }
+                      className="ml-0.5 inline-flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-full opacity-70 transition-opacity hover:bg-black/10 hover:opacity-100 disabled:cursor-not-allowed"
+                    >
+                      <XIcon className="h-2.5 w-2.5" />
+                    </button>
+                  </span>
+                );
+              })
+            )}
+          </div>
+
+          {/* Muted Auto Tags (1-click Restore) */}
+          {(mutedAutoTags.length > 0 || mutedOrphanDims.length > 0) && (
+            <div
+              className="flex flex-wrap items-center gap-1.5 rounded-[var(--rh-radius-sm)] border border-dashed border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/50 px-2 py-1"
+              data-testid="host-overview-muted-tags"
+            >
+              <span className="shrink-0 text-[10.5px] text-[var(--rh-text-muted)]">
+                {t('host.tags.mutedGroup')}:
+              </span>
+              {mutedAutoTags.map((item) => {
+                const ts = formatTagUpdatedAt(item.entry.updatedAt);
+                const hoverDetail = [
+                  item.label,
+                  item.entry.source ? `${t('host.tags.sourceLabel')}: ${item.entry.source}` : '',
+                  ts ? `${t('host.tags.updatedLabel')}: ${ts}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
+                return (
+                  <span
+                    key={item.dim}
+                    title={hoverDetail}
+                    data-testid={`host-overview-muted-tag-${item.dim}`}
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-base)] px-2 py-0.5 text-[10.5px] text-[var(--rh-text-muted)]"
+                  >
+                    <span className="line-through">{item.label}</span>
+                    <button
+                      type="button"
+                      disabled={tagBusy}
+                      aria-label={`${t('host.tags.restoreBtn')} ${item.label}`}
+                      data-testid={`host-overview-autotag-restore-${item.dim}`}
+                      onClick={() =>
+                        void handleUpdateMutedAutoTags(
+                          parsedAutoTags.muted.filter((d) => d !== item.dim),
+                        )
+                      }
+                      className="cursor-pointer font-medium text-[var(--rh-primary)] hover:underline disabled:cursor-not-allowed"
+                    >
+                      {t('host.tags.restoreBtn')}
+                    </button>
+                  </span>
+                );
+              })}
+              {mutedOrphanDims.map((dim) => (
+                <span
+                  key={dim}
+                  data-testid={`host-overview-muted-tag-${dim}`}
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-base)] px-2 py-0.5 text-[10.5px] text-[var(--rh-text-muted)]"
+                >
+                  <span className="mono line-through">{stripCjkInMono(dim)}</span>
+                  <button
+                    type="button"
+                    disabled={tagBusy}
+                    aria-label={`${t('host.tags.restoreBtn')} ${dim}`}
+                    data-testid={`host-overview-autotag-restore-${dim}`}
+                    onClick={() =>
+                      void handleUpdateMutedAutoTags(
+                        parsedAutoTags.muted.filter((d) => d !== dim),
+                      )
+                    }
+                    className="cursor-pointer font-medium text-[var(--rh-primary)] hover:underline disabled:cursor-not-allowed"
+                  >
+                    {t('host.tags.restoreBtn')}
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
+          {/* Manual Tags (100% independent of auto tags) */}
+          <div
+            className="flex flex-wrap items-center gap-1.5 border-t border-[var(--rh-border-subtle)] pt-2"
+            data-testid="host-overview-manual-tags"
+          >
+            <span className="shrink-0 text-[11px] font-medium text-[var(--rh-text-muted)]">
+              {t('host.tags.manualGroup')}:
+            </span>
+            {manualTags.length === 0 ? (
+              <span className="text-[11px] text-[var(--rh-text-muted)]">
+                {t('host.tags.emptyManual')}
+              </span>
+            ) : (
+              manualTags.map((tag, idx) => (
+                <span
+                  key={`${tag}-${idx}`}
+                  data-testid={`host-overview-manual-tag-${idx}`}
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2 py-0.5 text-[11px] text-[var(--rh-text-primary)]"
+                >
+                  <span>{tag}</span>
+                  <button
+                    type="button"
+                    disabled={tagBusy}
+                    title={t('host.tags.removeManualBtn')}
+                    aria-label={`${t('host.tags.removeManualBtn')} ${tag}`}
+                    data-testid={`host-overview-manual-tag-remove-${idx}`}
+                    onClick={() =>
+                      void handleSaveManualTags(manualTags.filter((_, i) => i !== idx))
+                    }
+                    className="ml-0.5 inline-flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-full text-[var(--rh-text-muted)] hover:bg-black/10 hover:text-[var(--rh-text-primary)] disabled:cursor-not-allowed"
+                  >
+                    <XIcon className="h-2.5 w-2.5" />
+                  </button>
+                </span>
+              ))
+            )}
+            <div className="ml-auto flex items-center gap-1">
+              <Input
+                value={manualTagDraft}
+                onChange={(e) => setManualTagDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleAddManualTag();
+                  }
+                }}
+                placeholder={t('host.tags.manualPlaceholder')}
+                aria-label={t('host.tags.manualPlaceholder')}
+                disabled={tagBusy}
+                data-testid="host-overview-manual-tag-input"
+                className="h-6 w-[160px] px-2 text-[11px]"
+              />
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={tagBusy || !manualTagDraft.trim()}
+                aria-label={t('host.tags.addManualBtn')}
+                data-testid="host-overview-manual-tag-add-btn"
+                onClick={() => void handleAddManualTag()}
+                className="h-6 px-2 text-[11px]"
+              >
+                <PlusIcon className="h-3 w-3" />
+                <span>{t('host.tags.addManualBtn')}</span>
+              </Button>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
 
       {/* Row 1: Physical Direct NIC Probe | SSH Management Channel | Bandwidth & Load */}
       <div className="rh-grid-3">

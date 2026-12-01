@@ -204,7 +204,7 @@ describe('Custom Node Library, StepDetailModal 4-Tab Script Engine, Live Variabl
       <VariablePicker
         locale="zh-CN"
         workflow={tpl1}
-        currentNodeId="step5_speed"
+        currentNodeId="step4_speed"
         customNodes={STANDALONE_CUSTOM_NODES_5}
         onInsert={onInsert}
       />,
@@ -217,23 +217,23 @@ describe('Custom Node Library, StepDetailModal 4-Tab Script Engine, Live Variabl
       screen.getByTestId('var-option-{{steps.step1_facts.output.publicIPv4}}'),
     ).toBeInTheDocument();
     expect(
-      screen.getByTestId('var-option-{{steps.step4_singbox.output.recommendedPrimary}}'),
+      screen.getByTestId('var-option-{{steps.step3_singbox.output.recommendedPrimary}}'),
     ).toBeInTheDocument();
     expect(
-      screen.getByTestId('var-option-{{steps.step4_singbox.output.vlessPort}}'),
+      screen.getByTestId('var-option-{{steps.step3_singbox.output.vlessPort}}'),
     ).toBeInTheDocument();
 
     fireEvent.click(
-      screen.getByTestId('var-option-{{steps.step4_singbox.output.recommendedPrimary}}'),
+      screen.getByTestId('var-option-{{steps.step3_singbox.output.recommendedPrimary}}'),
     );
-    expect(onInsert).toHaveBeenCalledWith('{{steps.step4_singbox.output.recommendedPrimary}}');
+    expect(onInsert).toHaveBeenCalledWith('{{steps.step3_singbox.output.recommendedPrimary}}');
     unmount();
 
     render(
       <VariablePicker
         locale="en-US"
         workflow={tpl1}
-        currentNodeId="step5_speed"
+        currentNodeId="step4_speed"
         customNodes={STANDALONE_CUSTOM_NODES_5}
         onInsert={vi.fn()}
       />,
@@ -242,7 +242,7 @@ describe('Custom Node Library, StepDetailModal 4-Tab Script Engine, Live Variabl
     const enPopover = await screen.findByTestId('variable-picker-popover');
     expect(hasCjk(enPopover.textContent ?? '')).toBe(false);
     expect(
-      screen.getByTestId('var-option-{{steps.step4_singbox.output.recommendedPrimary}}'),
+      screen.getByTestId('var-option-{{steps.step3_singbox.output.recommendedPrimary}}'),
     ).toBeInTheDocument();
   });
 
@@ -296,27 +296,27 @@ describe('Custom Node Library, StepDetailModal 4-Tab Script Engine, Live Variabl
     });
     fireEvent.click(screen.getByTestId('wf-exec-history-btn'));
     const execModal = await screen.findByTestId('execution-modal');
-    fireEvent.click(await screen.findByTestId('exec-modal-step-step4_singbox'));
+    fireEvent.click(await screen.findByTestId('exec-modal-step-step3_singbox'));
     fireEvent.click(screen.getByTestId('exec-modal-tab-logs'));
 
     const chunks: StepLogStreamChunk[] = [
       {
         runId: runningRun.id,
-        nodeId: 'step4_singbox',
+        nodeId: 'step3_singbox',
         stream: 'system',
         chunk: 'Uploading bundle tar.gz (7 files)...',
         ts: '2026-12-01T03:40:01Z',
       },
       {
         runId: runningRun.id,
-        nodeId: 'step4_singbox',
+        nodeId: 'step3_singbox',
         stream: 'stdout',
         chunk: '正在启动 sing-box 服务并验证 10443/11443 监听端口...',
         ts: '2026-12-01T03:40:02Z',
       },
       {
         runId: runningRun.id,
-        nodeId: 'step4_singbox',
+        nodeId: 'step3_singbox',
         stream: 'stderr',
         chunk: 'WARN: fallback DNS probe skipped',
         ts: '2026-12-01T03:40:03Z',
@@ -420,7 +420,7 @@ describe('Custom Node Library, StepDetailModal 4-Tab Script Engine, Live Variabl
       />,
     );
 
-    const singboxRow = await screen.findByTestId('runbook-step-row-step4_singbox');
+    const singboxRow = await screen.findByTestId('runbook-step-row-step3_singbox');
     expect(singboxRow).toBeInTheDocument();
     expect(hasCjk(container.textContent ?? '')).toBe(false);
     assertNoCjkInMono(container);
@@ -448,7 +448,7 @@ describe('Custom Node Library, StepDetailModal 4-Tab Script Engine, Live Variabl
     };
     const tpl1 = structuredClone(STANDALONE_TEMPLATES_4[0].definition);
     const bundleNode = {
-      ...tpl1.nodes.find((n) => n.id === 'step4_singbox')!,
+      ...tpl1.nodes.find((n) => n.id === 'step3_singbox')!,
       customNodeId: bundleDef.id,
       inlineDef: bundleDef,
       config: { customNodeId: bundleDef.id, targetHostId: '{{inputs.targetHostId}}' },

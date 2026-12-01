@@ -1,4 +1,5 @@
 import {
+  ActivityIcon,
   AlertTriangleIcon,
   ArrowDownIcon,
   ArrowUpIcon,
@@ -15,7 +16,9 @@ import {
   QrCodeIcon,
   RotateCcwIcon,
   ServerIcon,
+  SettingsIcon,
   ShieldCheckIcon,
+  SkipForwardIcon,
   SquareIcon,
   TableIcon,
   TerminalIcon,
@@ -30,6 +33,7 @@ import {
   Button,
   Card,
   CodeBlock,
+  ConfirmDialog,
   Dialog,
   DialogFooter,
   DialogPopup,
@@ -49,6 +53,7 @@ import {
   flattenOutputKeys,
   extractOutputValueByPath,
   type HostRunState,
+  type PreFlightCheckItem,
   type ResolveApprovalRequest,
   type RunDetail,
   type StepLogDTO,
@@ -101,6 +106,14 @@ export interface ExecutionModalProps {
   onResolveApproval?: (req: ResolveApprovalRequest) => Promise<void> | void;
   onCancelRun?: (runId: string) => Promise<void> | void;
   onAskAgentRescue?: (payload: WorkflowAgentHandoffPayload) => void;
+  /** Wave 26: Navigate to Settings -> Probe Hub when Step 5 blocks on an unready Probe Hub */
+  onOpenProbeHubSettings?: () => void;
+  /** Wave 26: Initialize a fallback Probe Hub on an eligible public-IP host (guarded by ConfirmDialog) */
+  onInitFallbackProbeHub?: (hostId: string) => Promise<void> | void;
+  /** Wave 26: Loading flag while initializing fallback Probe Hub */
+  initFallbackHubBusy?: boolean;
+  /** Wave 26: Re-run workflow with skipProbeIfUnready: true so Steps 1-4 succeed and Step 5 tags 待装探针 */
+  onRunSkipProbeIfUnready?: () => Promise<void> | void;
 }
 
 function tFallback(
@@ -116,7 +129,7 @@ function tFallback(
   let out = isZh ? zhFallback : enFallback;
   if (vars) {
     for (const [k, v] of Object.entries(vars)) {
-      out = out.replaceAll(`{${k}}`, String(v));
+      out = out.replaceAll(`{{${k}}}`, String(v)).replaceAll(`{${k}}`, String(v));
     }
   }
   return out;
@@ -649,8 +662,383 @@ function ApprovalPauseBanner({
   );
 }
 
+interface ParsedProbeOutcome {
+  kind: 'hub_unready' | 'online' | 'pending_report' | 'skipped_pending_probe';
+  cpuPct?: number;
+  memPct?: number;
+  reportLatencyMs?: number;
+  reportedAt?: string;
+  troubleshootHints: string[];
+  probeFallbackEligible: boolean;
+  probeFallbackHostId?: string;
+  preFlightChecks: PreFlightCheckItem[];
+  autoTag?: string;
+}
+
+function parseFiniteNum(v: unknown): number | undefined {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v);
+    if (Number.isFinite(n)) return n;
+  }
+  return undefined;
+}
+
+const DEFAULT_EN_PROBE_TROUBLESHOOT_HINTS: readonly string[] = [
+  'Verify the target host can reach the Probe Hub URL (outbound HTTPS connectivity & DNS resolution).',
+  'Confirm target host firewall / security group allows outbound port 443 connections.',
+  'Confirm the Probe Hub write secret matches the host token and the Probe Hub service is running.',
+  'Check the target host system clock for drift (NTP sync).',
+];
+
+const DEFAULT_ZH_PROBE_TROUBLESHOOT_HINTS: readonly string[] = [
+  '确认目标主机可正常访问探针中枢上报地址（HTTPS 出站连通与 DNS 解析）',
+  '确认目标主机防火墙 / 安全组未拦截 443 出站连接',
+  '确认探针中枢写入密钥与当前主机令牌匹配，且中枢服务正常运行',
+  '核对目标主机系统时间是否存在明显偏差（NTP 同步）',
+];
+
+function localizeProbeAutoTag(raw: unknown, isZh: boolean): string {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  if (isZh) {
+    if (!s) return '待装探针';
+    if (s === 'needs_probe' || s.toLowerCase() === 'needs probe') return '待装探针';
+    if (s === 'online' || s.toLowerCase() === 'probe online') return '探针在线';
+    if (s === 'pending_report' || s.toLowerCase() === 'awaiting heartbeat') return '探针待上报';
+    if (s === 'offline' || s.toLowerCase() === 'probe offline') return '探针离线';
+    return s;
+  }
+  if (!s || s === '待装探针' || s === 'needs_probe') return 'Needs Probe';
+  if (s === '探针在线' || s === 'online') return 'Probe Online';
+  if (s === '探针待上报' || s === 'pending_report') return 'Awaiting Heartbeat';
+  if (s === '探针离线' || s === 'offline') return 'Probe Offline';
+  return hasCjk(s) ? 'Needs Probe' : s;
+}
+
+function localizeProbeTroubleshootHints(raw: unknown, isZh: boolean): string[] {
+  const rawHints = Array.isArray(raw)
+    ? raw.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean)
+    : [];
+  if (isZh) {
+    return rawHints.length > 0 ? rawHints : [...DEFAULT_ZH_PROBE_TROUBLESHOOT_HINTS];
+  }
+  if (rawHints.length === 0) {
+    return [...DEFAULT_EN_PROBE_TROUBLESHOOT_HINTS];
+  }
+  const translated: string[] = [];
+  for (const h of rawHints) {
+    if (!hasCjk(h)) {
+      translated.push(h);
+      continue;
+    }
+    if (/DNS|上报地址|HTTPS/i.test(h)) {
+      translated.push(DEFAULT_EN_PROBE_TROUBLESHOOT_HINTS[0]);
+    } else if (/防火墙|安全组|443/.test(h)) {
+      translated.push(DEFAULT_EN_PROBE_TROUBLESHOOT_HINTS[1]);
+    } else if (/密钥|令牌/.test(h)) {
+      translated.push(DEFAULT_EN_PROBE_TROUBLESHOOT_HINTS[2]);
+    } else if (/时间|NTP/i.test(h)) {
+      translated.push(DEFAULT_EN_PROBE_TROUBLESHOOT_HINTS[3]);
+    } else if (/自定义上报地址/.test(h)) {
+      translated.push(
+        'Probe is pointed at a custom reporting endpoint; awaiting first heartbeat confirmation.',
+      );
+    } else if (/进程已启动/.test(h)) {
+      translated.push(
+        'Probe service started; awaiting first live telemetry frame from Probe Hub.',
+      );
+    }
+  }
+  const deduped = Array.from(new Set(translated));
+  return deduped.length > 0 ? deduped : [...DEFAULT_EN_PROBE_TROUBLESHOOT_HINTS];
+}
+
+function localizePreFlightCheckItem(
+  item: PreFlightCheckItem,
+  isZh: boolean,
+): PreFlightCheckItem {
+  if (isZh) return item;
+  const key = (item.key || '').trim();
+  const st = item.status;
+
+  let title = item.title || '';
+  if (!title || hasCjk(title)) {
+    const titleMap: Record<string, { ready: string; warn: string; blocked: string }> = {
+      hub_endpoint: {
+        ready: 'Probe Hub Endpoint',
+        warn: 'Probe Hub Not Configured (Skip Enabled)',
+        blocked: 'Probe Hub Not Configured',
+      },
+      hub_credentials: {
+        ready: 'Probe Write Credentials',
+        warn: 'Probe Credentials Missing',
+        blocked: 'Probe Credentials Missing',
+      },
+      hub_healthz: {
+        ready: 'Probe Hub Health',
+        warn: 'Probe Hub Health Warning',
+        blocked: 'Probe Hub Health Warning',
+      },
+      probe_hub: {
+        ready: 'Probe Hub Configuration & Reachability',
+        warn: 'Probe Hub Configuration & Reachability',
+        blocked: 'Probe Hub Configuration & Reachability',
+      },
+      target_host: {
+        ready: 'Target Host Ready',
+        warn: 'Target Host Unbound',
+        blocked: 'Target Host Unbound',
+      },
+      target_facts: {
+        ready: 'Target Profile Ready',
+        warn: 'Target Profile Pending Step 1',
+        blocked: 'Target Profile Pending Step 1',
+      },
+      target_arch: {
+        ready: 'CPU Architecture Supported',
+        warn: 'CPU Architecture Unknown',
+        blocked: 'Unsupported CPU Architecture',
+      },
+      target_downloader: {
+        ready: 'Downloader & TLS Tools',
+        warn: 'Missing curl / wget',
+        blocked: 'Missing curl / wget',
+      },
+      target_dns: {
+        ready: 'Target DNS Healthy',
+        warn: 'Abnormal DNS Detected',
+        blocked: 'Abnormal DNS Detected',
+      },
+      target_service_mgr: {
+        ready: 'Service Supervision',
+        warn: 'No Standard Service Manager',
+        blocked: 'No Standard Service Manager',
+      },
+      target_egress: {
+        ready: 'Public Outbound Ready',
+        warn: 'Outbound Egress Advisory',
+        blocked: 'Outbound Egress Advisory',
+      },
+    };
+    const hit = titleMap[key];
+    title = hit
+      ? hit[st === 'ready' ? 'ready' : st === 'blocked' ? 'blocked' : 'warn']
+      : item.scope === 'server'
+        ? 'Probe Hub Check'
+        : 'Target Host Check';
+  }
+
+  let detail = item.detail || '';
+  if (detail && hasCjk(detail)) {
+    const detailMap: Record<string, { ready: string; warn: string; blocked: string }> = {
+      hub_endpoint: {
+        ready: 'Probe Hub reporting URL is configured and ready.',
+        warn: 'Probe Hub unconfigured; set to skip this run and tag host "Needs Probe".',
+        blocked: 'No Probe Hub URL configured; configure a hub, initialize a fallback hub, or skip explicitly.',
+      },
+      hub_credentials: {
+        ready: 'Vault probe credentials present; per-host token derived in memory.',
+        warn: 'Missing vault://probe/* write secret or explicit secret reference.',
+        blocked: 'Missing vault://probe/* write secret or explicit secret reference.',
+      },
+      hub_healthz: {
+        ready: 'Probe Hub /healthz reachable.',
+        warn: 'Probe Hub /healthz is currently unreachable.',
+        blocked: 'Probe Hub /healthz is currently unreachable.',
+      },
+      probe_hub: {
+        ready: 'Probe Hub configured and reachable.',
+        warn: 'Hub unconfigured; set to skip this run and tag host "Needs Probe".',
+        blocked: 'No active Probe Hub configured; configure a hub, initialize a fallback hub, or explicitly skip.',
+      },
+      target_host: {
+        ready: 'Target host bound.',
+        warn: 'Bind a target host to run architecture and egress pre-flight checks.',
+        blocked: 'Bind a target host to run architecture and egress pre-flight checks.',
+      },
+      target_facts: {
+        ready: 'Target profile cached.',
+        warn: 'No cached profile yet; Step 1 will inspect arch, downloader, and DNS automatically.',
+        blocked: 'No cached profile yet; Step 1 will inspect arch, downloader, and DNS automatically.',
+      },
+      target_arch: {
+        ready: 'Supported Linux architecture detected (amd64 / arm64).',
+        warn: 'Run host inspection to confirm amd64 or arm64.',
+        blocked: 'cfsm-agent only supports linux/amd64 and linux/arm64.',
+      },
+      target_downloader: {
+        ready: 'Required downloader and TLS tools detected.',
+        warn: 'Neither curl nor wget found on target host.',
+        blocked: 'Neither curl nor wget found on target host.',
+      },
+      target_dns: {
+        ready: 'No abnormal DNS resolvers detected.',
+        warn: 'Unreliable local DNS may break Probe Hub domain resolution.',
+        blocked: 'Unreliable local DNS may break Probe Hub domain resolution.',
+      },
+      target_service_mgr: {
+        ready: 'Managed by host service manager with auto-restart.',
+        warn: 'Neither systemd nor OpenRC detected; will fall back to background daemon.',
+        blocked: 'Neither systemd nor OpenRC detected; will fall back to background daemon.',
+      },
+      target_egress: {
+        ready: 'Public egress available for unidirectional HTTPS heartbeat reporting.',
+        warn: 'Target uses NAT or IPv6-only egress; verify outbound HTTPS access to Probe Hub.',
+        blocked: 'Target uses NAT or IPv6-only egress; verify outbound HTTPS access to Probe Hub.',
+      },
+    };
+    const hit = detailMap[key];
+    detail = hit
+      ? hit[st === 'ready' ? 'ready' : st === 'blocked' ? 'blocked' : 'warn']
+      : '';
+  }
+
+  let remediation = item.remediation;
+  if (remediation && hasCjk(remediation)) {
+    const remMap: Record<string, string> = {
+      hub_endpoint: 'Open Settings -> Probe Hub or initialize a fallback hub on an eligible public host.',
+      hub_credentials: 'Save or initialize credentials in Settings -> Probe Hub.',
+      hub_healthz: 'Check Probe Hub DNS, TLS certificate, or network proxy settings.',
+      probe_hub: 'Open Settings -> Probe Hub or initialize a fallback hub on this public host.',
+      target_host: 'Select a target host in the playbook target bar.',
+      target_arch: 'Use a custom probe script or skip probe installation on this host.',
+      target_downloader: 'Install curl and ca-certificates on the target host.',
+      target_dns: 'Repair /etc/resolv.conf (e.g. 1.1.1.1 / 8.8.8.8) before installing probe.',
+      target_service_mgr: 'Probe daemon may need restarting after host reboot.',
+      target_egress: 'Use a dual-stack or Cloudflare Probe Hub for IPv6-only hosts.',
+    };
+    remediation = remMap[key] ?? undefined;
+  }
+
+  return {
+    ...item,
+    title,
+    detail,
+    ...(remediation ? { remediation } : { remediation: undefined }),
+  };
+}
+
+function sanitizeEnglishProbeText(text: string): string {
+  return text
+    .replaceAll('待装探针', 'Needs Probe')
+    .replaceAll('探针在线', 'Probe Online')
+    .replaceAll('探针待上报', 'Awaiting Heartbeat')
+    .replaceAll('探针离线', 'Probe Offline');
+}
+
+function parseStepProbeOutcome(
+  step: {
+    nodeId: string;
+    customNodeId?: string;
+    status: string;
+    error?: string;
+    output?: Record<string, unknown>;
+    hostId?: string;
+  },
+  hosts: HostRecord[],
+  workflow: WorkflowDefinition,
+  isZh: boolean,
+): ParsedProbeOutcome | null {
+  const out = step.output && typeof step.output === 'object' ? step.output : {};
+  const isProbeStep =
+    step.customNodeId === 'official.probe.cfsm' || step.nodeId === 'step5_cfsm';
+  const probeStatus =
+    typeof out.probeStatus === 'string' ? out.probeStatus.trim().toLowerCase() : '';
+  const hasExplicitProbeOutput =
+    Boolean(probeStatus) ||
+    out.probeHubUnready !== undefined ||
+    out.heartbeatVerified !== undefined ||
+    (isProbeStep && out.skipped !== undefined);
+
+  const stLow = step.status.toLowerCase();
+  const isFailed = stLow === 'failed' || stLow === 'fail' || stLow === 'error';
+  const errorMatchesHubUnready = Boolean(
+    isProbeStep &&
+      isFailed &&
+      /probe_hub_unready|探针中枢尚未就绪|探针中枢未就绪|probe hub not ready|hub unready/i.test(
+        step.error || '',
+      ),
+  );
+
+  if (!hasExplicitProbeOutput && !errorMatchesHubUnready) {
+    return null;
+  }
+
+  const candidateHostId =
+    (typeof out.probeFallbackHostId === 'string' && out.probeFallbackHostId.trim()) ||
+    step.hostId ||
+    workflow.targetHostIds?.[0] ||
+    '';
+  const candidateHost = candidateHostId ? hosts.find((h) => h.id === candidateHostId) : undefined;
+  const fallbackEligible =
+    typeof out.probeFallbackEligible === 'boolean'
+      ? Boolean(out.probeFallbackEligible && candidateHostId)
+      : Boolean(
+          candidateHost &&
+            candidateHost.networkMode !== 'nat' &&
+            candidateHost.status !== 'offline',
+        );
+  const preFlightChecks: PreFlightCheckItem[] = Array.isArray(out.preFlightChecks)
+    ? (out.preFlightChecks as PreFlightCheckItem[]).map((item) =>
+        localizePreFlightCheckItem(item, isZh),
+      )
+    : [];
+
+  if (Boolean(out.probeHubUnready) || probeStatus === 'hub_unready' || errorMatchesHubUnready) {
+    return {
+      kind: 'hub_unready',
+      troubleshootHints: [],
+      probeFallbackEligible: fallbackEligible,
+      probeFallbackHostId: candidateHostId || undefined,
+      preFlightChecks,
+    };
+  }
+
+  if (probeStatus === 'online' || out.heartbeatVerified === true) {
+    return {
+      kind: 'online',
+      cpuPct: parseFiniteNum(out.cpuPct),
+      memPct: parseFiniteNum(out.memPct),
+      reportLatencyMs: parseFiniteNum(out.reportLatencyMs),
+      reportedAt: typeof out.reportedAt === 'string' ? out.reportedAt : undefined,
+      troubleshootHints: [],
+      probeFallbackEligible: false,
+      preFlightChecks,
+    };
+  }
+
+  if (
+    probeStatus === 'skipped_pending_probe' ||
+    Boolean(out.skipped && out.skipProbeIfUnready) ||
+    (isProbeStep && Boolean(out.skipped))
+  ) {
+    return {
+      kind: 'skipped_pending_probe',
+      troubleshootHints: [],
+      probeFallbackEligible: false,
+      preFlightChecks,
+      autoTag: localizeProbeAutoTag(out.autoTag, isZh),
+    };
+  }
+
+  if (
+    probeStatus === 'pending_report' ||
+    (isProbeStep && out.heartbeatVerified === false && !out.skipped)
+  ) {
+    return {
+      kind: 'pending_report',
+      troubleshootHints: localizeProbeTroubleshootHints(out.troubleshootHints, isZh),
+      probeFallbackEligible: false,
+      preFlightChecks,
+    };
+  }
+
+  return null;
+}
+
 interface ExecStepViewItem {
   nodeId: string;
+  customNodeId?: string;
   title: string;
   nodeType: string;
   status: string;
@@ -660,6 +1048,7 @@ interface ExecStepViewItem {
   output?: Record<string, unknown>;
   logsText: string;
   hostId?: string;
+  probeOutcome?: ParsedProbeOutcome | null;
 }
 
 export function ExecutionModal({
@@ -686,6 +1075,10 @@ export function ExecutionModal({
   onResolveApproval,
   onCancelRun,
   onAskAgentRescue,
+  onOpenProbeHubSettings,
+  onInitFallbackProbeHub,
+  initFallbackHubBusy = false,
+  onRunSkipProbeIfUnready,
 }: ExecutionModalProps): React.ReactElement {
   const isZh = isZhLocale(locale);
   const t = (k: string) => translate(locale, k);
@@ -693,6 +1086,19 @@ export function ExecutionModal({
   const [focusedStepId, setFocusedStepId] = useState<string>('');
   const [localRetryingHosts, setLocalRetryingHosts] = useState(false);
   const [copiedLogs, setCopiedLogs] = useState(false);
+  const [fallbackConfirmOpen, setFallbackConfirmOpen] = useState(false);
+  const [localFallbackBusy, setLocalFallbackBusy] = useState(false);
+  const [fallbackError, setFallbackError] = useState('');
+  const [fallbackReadyNotice, setFallbackReadyNotice] = useState(false);
+  const [skipRerunning, setSkipRerunning] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setFallbackConfirmOpen(false);
+    setFallbackError('');
+    setFallbackReadyNotice(false);
+    setSkipRerunning(false);
+  }, [open, runDetail?.id, testStepNode?.id]);
 
   const isSingleStepMode = Boolean(testStepNode && !runDetail);
   const isRunning = running || testStepRunning || runDetail?.status === 'running';
@@ -733,18 +1139,44 @@ export function ExecutionModal({
               : isZh
                 ? '等待试跑'
                 : 'Ready to test';
+      const customNodeId = testStepNode.inlineDef?.id || testStepNode.customNodeId;
+      const probeOutcome = parseStepProbeOutcome(
+        {
+          nodeId: testStepNode.id,
+          customNodeId,
+          status,
+          error: testStepResult?.error,
+          output: testStepResult?.output,
+          hostId: testStepNode.hostId || workflow.targetHostIds?.[0],
+        },
+        hosts,
+        workflow,
+        isZh,
+      );
+      const displaySummary =
+        !isZh && probeOutcome?.kind === 'hub_unready' && hasCjk(summary)
+          ? t('workflow.preflight.unreadyBannerTitle')
+          : !isZh && probeOutcome?.kind === 'online' && hasCjk(summary)
+            ? t('workflow.probeStatus.onlineDesc')
+            : !isZh && probeOutcome?.kind === 'pending_report' && hasCjk(summary)
+              ? t('workflow.probeStatus.pendingDesc')
+              : !isZh && probeOutcome?.kind === 'skipped_pending_probe' && hasCjk(summary)
+                ? t('workflow.probeStatus.skippedDesc')
+                : summary;
       return [
         {
           nodeId: testStepNode.id,
+          customNodeId,
           title,
           nodeType: testStepNode.type,
           status,
           durationMs: testStepResult?.durationMs,
-          summary,
+          summary: displaySummary,
           error: testStepResult?.error,
           output: testStepResult?.output,
           logsText: testStepResult?.logsExcerpt || '',
           hostId: testStepNode.hostId || workflow.targetHostIds?.[0],
+          probeOutcome,
         },
       ];
     }
@@ -797,9 +1229,39 @@ export function ExecutionModal({
         .filter(Boolean)
         .join('\n');
       const error = ns?.error || latestLog?.errorText;
+      const customNodeId = n?.inlineDef?.id || n?.customNodeId;
+      const stepHostId = latestLog?.hostId || n?.hostId;
+      const probeOutcome = parseStepProbeOutcome(
+        {
+          nodeId: nid,
+          customNodeId,
+          status,
+          error,
+          output: latestLog?.output,
+          hostId: stepHostId,
+        },
+        hosts,
+        workflow,
+        isZh,
+      );
+      const probeSummaryFallback =
+        probeOutcome?.kind === 'hub_unready'
+          ? t('workflow.preflight.unreadyBannerTitle')
+          : probeOutcome?.kind === 'online'
+            ? t('workflow.probeStatus.onlineDesc')
+            : probeOutcome?.kind === 'pending_report'
+              ? t('workflow.probeStatus.pendingDesc')
+              : probeOutcome?.kind === 'skipped_pending_probe'
+                ? t('workflow.probeStatus.skippedDesc')
+                : '';
+      const localizedNsSummary =
+        ns?.summary && !(!isZh && probeOutcome && hasCjk(ns.summary)) ? ns.summary : '';
+      const localizedError =
+        error && !(!isZh && probeOutcome && hasCjk(error)) ? error : '';
       const summary =
-        ns?.summary ||
-        error ||
+        localizedNsSummary ||
+        localizedError ||
+        probeSummaryFallback ||
         (status === 'skipped' && runDetail.stoppedEarlyByAi
           ? isZh
             ? '由 AI 判断无需执行，已安全跳过'
@@ -815,6 +1277,7 @@ export function ExecutionModal({
               : localizeRunStatus(locale, status));
       return {
         nodeId: nid,
+        customNodeId,
         title,
         nodeType: n?.type || latestLog?.blockType || '',
         status,
@@ -823,10 +1286,11 @@ export function ExecutionModal({
         error,
         output: latestLog?.output,
         logsText: mergedLogs,
-        hostId: latestLog?.hostId || n?.hostId,
+        hostId: stepHostId,
+        probeOutcome,
       };
     });
-  }, [isSingleStepMode, testStepNode, testStepRunning, testStepResult, runDetail, snapshotNodes, locale, workflow, isZh]);
+  }, [isSingleStepMode, testStepNode, testStepRunning, testStepResult, runDetail, snapshotNodes, locale, workflow, isZh, hosts]);
 
   // Auto-focus failed, running, or first step when modal opens or active run changes
   useEffect(() => {
@@ -916,12 +1380,28 @@ export function ExecutionModal({
 
   const structuredKvRows = useMemo(() => {
     if (!focusedStep?.output) return [];
-    const keys = flattenOutputKeys(focusedStep.output, 2);
-    return keys.slice(0, 16).map((k) => ({
-      key: k,
-      val: formatOutputValue(extractOutputValueByPath(focusedStep.output, k)),
-    }));
-  }, [focusedStep]);
+    const isProbe = Boolean(focusedStep.probeOutcome);
+    const keys = flattenOutputKeys(focusedStep.output, 2).filter((k) => {
+      if (!isProbe) return true;
+      return (
+        k !== 'preFlightChecks' &&
+        !k.startsWith('preFlightChecks.') &&
+        k !== 'troubleshootHints' &&
+        !k.startsWith('troubleshootHints.')
+      );
+    });
+    return keys.slice(0, 16).map((k) => {
+      const rawVal = extractOutputValueByPath(focusedStep.output, k);
+      if (isProbe && k === 'autoTag') {
+        return { key: k, val: localizeProbeAutoTag(rawVal, isZh) };
+      }
+      let formatted = formatOutputValue(rawVal);
+      if (!isZh && isProbe && hasCjk(formatted)) {
+        formatted = sanitizeEnglishProbeText(formatted);
+      }
+      return { key: k, val: formatted };
+    });
+  }, [focusedStep, isZh]);
 
   const statusDotClass = (() => {
     const st = effectiveStatus.toLowerCase();
@@ -984,12 +1464,63 @@ export function ExecutionModal({
     });
   };
 
+  const hubUnreadyStep = useMemo(
+    () => stepItems.find((s) => s.probeOutcome?.kind === 'hub_unready') ?? null,
+    [stepItems],
+  );
+
+  const activeProbeStatusStep = useMemo(() => {
+    if (focusedStep?.probeOutcome && focusedStep.probeOutcome.kind !== 'hub_unready') {
+      return focusedStep;
+    }
+    return (
+      stepItems.find(
+        (s) => s.probeOutcome && s.probeOutcome.kind !== 'hub_unready',
+      ) ?? null
+    );
+  }, [focusedStep, stepItems]);
+
+  const execFallbackHostId = hubUnreadyStep?.probeOutcome?.probeFallbackHostId || '';
+  const execFallbackHostRec = execFallbackHostId
+    ? hosts.find((h) => h.id === execFallbackHostId)
+    : undefined;
+  const execFallbackHostName = execFallbackHostRec?.name || execFallbackHostId;
+  const execFallbackEligible = Boolean(
+    hubUnreadyStep?.probeOutcome?.probeFallbackEligible && execFallbackHostId,
+  );
+
+  const handleConfirmExecFallbackHub = async () => {
+    if (!onInitFallbackProbeHub || !execFallbackHostId) return;
+    setLocalFallbackBusy(true);
+    setFallbackError('');
+    try {
+      await onInitFallbackProbeHub(execFallbackHostId);
+      setFallbackConfirmOpen(false);
+      setFallbackReadyNotice(true);
+    } catch (e) {
+      setFallbackError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLocalFallbackBusy(false);
+    }
+  };
+
+  const handleRunSkipProbe = async () => {
+    if (!onRunSkipProbeIfUnready || skipRerunning) return;
+    setSkipRerunning(true);
+    try {
+      await onRunSkipProbeIfUnready();
+    } finally {
+      setSkipRerunning(false);
+    }
+  };
+
   const headerTitle =
     isSingleStepMode && testStepNode
       ? `${tFallback(locale, 'workflow.execModal.titleSingle', '单步试跑窗口', 'Step Test')} · ${localizeNodeTitle(testStepNode, locale, null, Boolean(workflow.templateId || workflow.isOfficial))}`
       : `${tFallback(locale, 'workflow.execModal.titleRun', '执行窗口', 'Execution')} · ${localizeWorkflowName(workflow, locale)}`;
 
   return (
+    <>
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogPopup
         className="max-w-[740px]"
@@ -1195,6 +1726,269 @@ export function ExecutionModal({
                 </div>
               )}
 
+              {/* 1D-Probe. Wave 26: Probe Hub Unready Blocked 3-Choice Banner */}
+              {hubUnreadyStep?.probeOutcome && !isRunning && (
+                <div
+                  data-testid="exec-modal-probe-unready-banner"
+                  className="flex flex-col gap-2.5 rounded-[var(--rh-radius-md)] border border-[var(--rh-warning-border)] bg-[var(--rh-warning-soft)]/35 p-3 text-[12px]"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-semibold text-[var(--rh-text-primary)]">
+                      <AlertTriangleIcon className="h-4 w-4 shrink-0 text-[var(--rh-warning)]" />
+                      <span>{t('workflow.preflight.unreadyBannerTitle')}</span>
+                    </div>
+                    <Badge variant="danger" className="text-[10px]">
+                      {t('workflow.preflight.blocked')}
+                    </Badge>
+                  </div>
+                  <p className="m-0 leading-relaxed text-[11.5px] text-[var(--rh-text-secondary)]">
+                    {t('workflow.preflight.unreadyBannerDesc')}
+                  </p>
+                  {hubUnreadyStep.probeOutcome.preFlightChecks.length > 0 && (
+                    <div className="flex flex-col gap-1">
+                      {hubUnreadyStep.probeOutcome.preFlightChecks.map((chk) => (
+                        <div
+                          key={`${chk.scope}-${chk.key}`}
+                          className="flex items-start justify-between gap-2 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-2.5 py-1.5 text-[11px]"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <span className="font-medium text-[var(--rh-text-primary)]">
+                              {chk.title}
+                            </span>
+                            {chk.detail && (
+                              <span className="ml-1.5 text-[var(--rh-text-secondary)]">
+                                {chk.detail}
+                              </span>
+                            )}
+                          </div>
+                          <Badge
+                            variant={
+                              chk.status === 'ready'
+                                ? 'success'
+                                : chk.status === 'blocked'
+                                  ? 'danger'
+                                  : 'warning'
+                            }
+                            className="shrink-0 text-[10px]"
+                          >
+                            {chk.status === 'ready'
+                              ? t('workflow.preflight.ready')
+                              : chk.status === 'blocked'
+                                ? t('workflow.preflight.blocked')
+                                : t('workflow.preflight.warn')}
+                          </Badge>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {fallbackReadyNotice && (
+                    <Alert
+                      variant="success"
+                      className="py-1.5 text-[11.5px]"
+                      data-testid="exec-modal-fallback-ready-notice"
+                    >
+                      <CheckCircle2Icon className="h-3.5 w-3.5 shrink-0" />
+                      <span>{t('workflow.preflight.fallbackReadyNotice')}</span>
+                    </Alert>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onOpenProbeHubSettings && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        data-testid="exec-modal-probe-goto-settings-btn"
+                        onClick={() => {
+                          onOpenChange(false);
+                          onOpenProbeHubSettings();
+                        }}
+                      >
+                        <SettingsIcon className="h-3.5 w-3.5" />
+                        <span>{t('workflow.preflight.gotoHubSettingsBtn')}</span>
+                      </Button>
+                    )}
+                    {execFallbackEligible && onInitFallbackProbeHub && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="primary"
+                        disabled={Boolean(initFallbackHubBusy || localFallbackBusy)}
+                        data-testid="exec-modal-probe-init-fallback-btn"
+                        onClick={() => {
+                          setFallbackError('');
+                          setFallbackConfirmOpen(true);
+                        }}
+                      >
+                        {initFallbackHubBusy || localFallbackBusy ? (
+                          <Loader2Icon className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+                        ) : (
+                          <ServerIcon className="h-3.5 w-3.5" />
+                        )}
+                        <span>{t('workflow.preflight.initFallbackHubBtn')}</span>
+                      </Button>
+                    )}
+                    {onRunSkipProbeIfUnready && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={skipRerunning}
+                        data-testid="exec-modal-probe-skip-rerun-btn"
+                        onClick={() => void handleRunSkipProbe()}
+                      >
+                        {skipRerunning ? (
+                          <Loader2Icon className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+                        ) : (
+                          <SkipForwardIcon className="h-3.5 w-3.5" />
+                        )}
+                        <span>{t('workflow.preflight.skipAndTagBtn')}</span>
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* 1E. Wave 26: Step 5 Probe Real Heartbeat & Explicit Skip Status Card */}
+              {activeProbeStatusStep?.probeOutcome &&
+                activeProbeStatusStep.probeOutcome.kind !== 'hub_unready' && (() => {
+                  const po = activeProbeStatusStep.probeOutcome;
+                  const isOnline = po.kind === 'online';
+                  const isPending = po.kind === 'pending_report';
+                  const isSkipped = po.kind === 'skipped_pending_probe';
+                  const formattedReportedAt = po.reportedAt
+                    ? formatRunTimestamp(po.reportedAt)
+                    : '';
+                  return (
+                    <div
+                      data-testid="exec-modal-probe-status-card"
+                      data-probe-status={po.kind}
+                      className={cn(
+                        'flex flex-col gap-2.5 rounded-[var(--rh-radius-md)] border p-3 text-[12px]',
+                        isOnline
+                          ? 'border-[var(--rh-success-border)] bg-[var(--rh-success-soft)]/30'
+                          : isPending
+                            ? 'border-[var(--rh-warning-border)] bg-[var(--rh-warning-soft)]/30'
+                            : 'border-[var(--rh-primary-border)] bg-[var(--rh-primary-soft)]/25',
+                      )}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5 font-semibold text-[var(--rh-text-primary)]">
+                          {isOnline ? (
+                            <ActivityIcon className="h-4 w-4 shrink-0 text-[var(--rh-success)]" />
+                          ) : isPending ? (
+                            <AlertTriangleIcon className="h-4 w-4 shrink-0 text-[var(--rh-warning)]" />
+                          ) : (
+                            <SkipForwardIcon className="h-4 w-4 shrink-0 text-[var(--rh-primary)]" />
+                          )}
+                          <span className="truncate">{activeProbeStatusStep.title}</span>
+                        </div>
+                        <Badge
+                          variant={isOnline ? 'success' : isPending ? 'warning' : 'primary'}
+                          className="shrink-0 text-[10.5px]"
+                          data-testid={
+                            isOnline
+                              ? 'exec-modal-probe-badge-online'
+                              : isPending
+                                ? 'exec-modal-probe-badge-pending'
+                                : 'exec-modal-probe-badge-skipped'
+                          }
+                        >
+                          {isOnline
+                            ? t('workflow.probeStatus.onlineBadge')
+                            : isPending
+                              ? t('workflow.probeStatus.pendingBadge')
+                              : t('workflow.probeStatus.skippedBadge')}
+                        </Badge>
+                      </div>
+
+                      <p className="m-0 leading-relaxed text-[11.5px] text-[var(--rh-text-secondary)]">
+                        {isOnline
+                          ? t('workflow.probeStatus.onlineDesc')
+                          : isPending
+                            ? t('workflow.probeStatus.pendingDesc')
+                            : t('workflow.probeStatus.skippedDesc')}
+                      </p>
+
+                      {isOnline &&
+                        (po.cpuPct !== undefined ||
+                          po.memPct !== undefined ||
+                          po.reportLatencyMs !== undefined ||
+                          formattedReportedAt) && (
+                          <div
+                            data-testid="exec-modal-probe-metrics"
+                            className="grid grid-cols-2 gap-2 sm:grid-cols-4"
+                          >
+                            {po.cpuPct !== undefined && (
+                              <div className="rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-2.5 py-1.5">
+                                <div className="text-[10.5px] text-[var(--rh-text-muted)]">
+                                  {t('workflow.probeStatus.cpuLabel')}
+                                </div>
+                                <div className="mono mt-0.5 text-[12px] font-semibold text-[var(--rh-text-primary)]">
+                                  {po.cpuPct.toFixed(1)}%
+                                </div>
+                              </div>
+                            )}
+                            {po.memPct !== undefined && (
+                              <div className="rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-2.5 py-1.5">
+                                <div className="text-[10.5px] text-[var(--rh-text-muted)]">
+                                  {t('workflow.probeStatus.memLabel')}
+                                </div>
+                                <div className="mono mt-0.5 text-[12px] font-semibold text-[var(--rh-text-primary)]">
+                                  {po.memPct.toFixed(1)}%
+                                </div>
+                              </div>
+                            )}
+                            {po.reportLatencyMs !== undefined && (
+                              <div className="rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-2.5 py-1.5">
+                                <div className="text-[10.5px] text-[var(--rh-text-muted)]">
+                                  {t('workflow.probeStatus.latencyLabel')}
+                                </div>
+                                <div className="mono mt-0.5 text-[12px] font-semibold text-[var(--rh-text-primary)]">
+                                  {Math.round(po.reportLatencyMs)}ms
+                                </div>
+                              </div>
+                            )}
+                            {formattedReportedAt && isPureAscii(formattedReportedAt) && (
+                              <div className="rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-2.5 py-1.5">
+                                <div className="text-[10.5px] text-[var(--rh-text-muted)]">
+                                  {isZh ? '首条心跳' : 'First Heartbeat'}
+                                </div>
+                                <div className="mono mt-0.5 text-[12px] font-semibold text-[var(--rh-text-primary)]">
+                                  {formattedReportedAt}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                      {isPending && po.troubleshootHints.length > 0 && (
+                        <div
+                          data-testid="exec-modal-probe-troubleshoot-list"
+                          className="rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-3 py-2"
+                        >
+                          <div className="mb-1 text-[11px] font-semibold text-[var(--rh-text-primary)]">
+                            {t('workflow.probeStatus.troubleshootTitle')}
+                          </div>
+                          <ul className="m-0 flex list-disc flex-col gap-1 pl-4 text-[11px] leading-relaxed text-[var(--rh-text-secondary)]">
+                            {po.troubleshootHints.map((hint, idx) => (
+                              <li key={idx}>{hint}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {isSkipped && po.autoTag && (
+                        <div className="flex items-center gap-1.5 text-[11px] text-[var(--rh-text-secondary)]">
+                          <span>{isZh ? '已写入自动标签：' : 'Auto-tag applied:'}</span>
+                          <Badge variant="primary" className="text-[10px]">
+                            {po.autoTag}
+                          </Badge>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
               {/* 2. Multi-Host Isolated Status Matrix */}
               {!isSingleStepMode && hostEntries.length > 1 && (
                 <div
@@ -1325,6 +2119,29 @@ export function ExecutionModal({
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
+                        {st.probeOutcome && (
+                          <Badge
+                            variant={
+                              st.probeOutcome.kind === 'online'
+                                ? 'success'
+                                : st.probeOutcome.kind === 'pending_report'
+                                  ? 'warning'
+                                  : st.probeOutcome.kind === 'hub_unready'
+                                    ? 'danger'
+                                    : 'primary'
+                            }
+                            className="text-[10px]"
+                            data-testid={`exec-modal-step-probe-badge-${st.nodeId}`}
+                          >
+                            {st.probeOutcome.kind === 'online'
+                              ? t('workflow.probeStatus.onlineBadge')
+                              : st.probeOutcome.kind === 'pending_report'
+                                ? t('workflow.probeStatus.pendingBadge')
+                                : st.probeOutcome.kind === 'hub_unready'
+                                  ? t('workflow.preflight.blocked')
+                                  : t('workflow.probeStatus.skippedBadge')}
+                          </Badge>
+                        )}
                         {dur && <span className="mono text-[10.5px] text-[var(--rh-text-muted)]">{dur}</span>}
                         <span className="text-[11px] text-[var(--rh-text-muted)]">›</span>
                       </div>
@@ -1522,5 +2339,24 @@ export function ExecutionModal({
         </DialogFooter>
       </DialogPopup>
     </Dialog>
+    <ConfirmDialog
+      open={fallbackConfirmOpen}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) setFallbackError('');
+        setFallbackConfirmOpen(nextOpen);
+      }}
+      title={t('workflow.preflight.initFallbackConfirmTitle')}
+      description={translate(locale, 'workflow.preflight.initFallbackConfirmDesc', {
+        host: execFallbackHostName,
+      })}
+      confirmLabel={t('workflow.preflight.initFallbackConfirmBtn')}
+      cancelLabel={t('core.confirm.cancel')}
+      confirmVariant="primary"
+      busy={Boolean(initFallbackHubBusy || localFallbackBusy)}
+      error={fallbackError || null}
+      testId="exec-modal-fallback-hub-confirm"
+      onConfirm={handleConfirmExecFallbackHub}
+    />
+    </>
   );
 }

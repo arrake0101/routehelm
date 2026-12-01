@@ -1,9 +1,14 @@
 import {
   AlertTriangleIcon,
+  CheckCircle2Icon,
   Loader2,
   PlayIcon,
+  ServerIcon,
+  SettingsIcon,
   ShieldCheckIcon,
   ShieldOffIcon,
+  SkipForwardIcon,
+  XCircleIcon,
 } from 'lucide-react';
 import type * as React from 'react';
 import { useEffect, useMemo, useState } from 'react';
@@ -11,6 +16,7 @@ import {
   Alert,
   Badge,
   Button,
+  ConfirmDialog,
   Dialog,
   DialogDescription,
   DialogFooter,
@@ -21,7 +27,11 @@ import {
   Switch,
 } from '@/components/ui';
 import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
-import type { TrustOverview, TrustStepSummary } from '@/lib/workflow-types';
+import type {
+  PreFlightCheckItem,
+  TrustOverview,
+  TrustStepSummary,
+} from '@/lib/workflow-types';
 import { formatWorkflowText, isZhLocale } from './workflowLocalization';
 
 export interface TrustOverviewModalProps {
@@ -31,9 +41,17 @@ export interface TrustOverviewModalProps {
   overview: TrustOverview | null;
   busy?: boolean;
   error?: string | null;
-  onConfirmAndRun: (trustVersion: boolean) => void | Promise<void>;
+  onConfirmAndRun: (
+    trustVersion: boolean,
+    opts?: { skipProbeIfUnready?: boolean },
+  ) => void | Promise<void>;
   onTrustOnly?: () => void | Promise<void>;
   onRevokeTrust?: () => void | Promise<void>;
+  /** Wave 26: 3-way fallback actions when Step 5 Probe Hub is unready. */
+  onOpenProbeHubSettings?: () => void;
+  onInitFallbackProbeHub?: (hostId: string) => void | Promise<void>;
+  initFallbackHubBusy?: boolean;
+  onConfirmSkipProbeAndRun?: (trustVersion: boolean) => void | Promise<void>;
 }
 
 function stepRiskLabel(step: TrustStepSummary, isZh: boolean): {
@@ -68,25 +86,54 @@ export function TrustOverviewModal({
   onConfirmAndRun,
   onTrustOnly,
   onRevokeTrust,
+  onOpenProbeHubSettings,
+  onInitFallbackProbeHub,
+  initFallbackHubBusy = false,
+  onConfirmSkipProbeAndRun,
 }: TrustOverviewModalProps): React.ReactElement {
   const isZh = isZhLocale(locale);
   const t = (k: string, vars?: Record<string, string | number>) =>
     vars ? formatWorkflowText(translate(locale, k, vars), vars) : translate(locale, k);
 
   const [rememberTrust, setRememberTrust] = useState(true);
-  const [submitting, setSubmitting] = useState<'run' | 'trust' | 'revoke' | null>(null);
+  const [submitting, setSubmitting] = useState<'run' | 'skip_run' | 'trust' | 'revoke' | 'fallback' | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [confirmFallbackOpen, setConfirmFallbackOpen] = useState(false);
 
   useEffect(() => {
     if (open) {
       setRememberTrust(true);
       setSubmitting(null);
       setLocalError(null);
+      setConfirmFallbackOpen(false);
     }
   }, [open, overview?.currentDigest]);
 
-  const effectiveBusy = busy || submitting !== null;
+  const effectiveBusy = busy || initFallbackHubBusy || submitting !== null;
   const effectiveError = error || localError;
+  const preFlightChecks = overview?.preFlightChecks ?? [];
+  const serverChecks = useMemo(
+    () => preFlightChecks.filter((c) => c.scope === 'server'),
+    [preFlightChecks],
+  );
+  const targetChecks = useMemo(
+    () => preFlightChecks.filter((c) => c.scope !== 'server'),
+    [preFlightChecks],
+  );
+  const fallbackHostId = overview?.probeFallbackHostId || '';
+  const fallbackHostName = useMemo(() => {
+    if (!fallbackHostId) return '';
+    return (
+      overview?.resolvedHosts.find((h) => h.id === fallbackHostId)?.name ||
+      fallbackHostId
+    );
+  }, [overview?.resolvedHosts, fallbackHostId]);
+  const showFallbackInitBtn = Boolean(
+    overview?.probeHubUnready &&
+      fallbackHostId &&
+      overview?.probeFallbackEligible !== false &&
+      onInitFallbackProbeHub,
+  );
 
   const mutatingSteps = useMemo(() => {
     if (!overview) return [];
@@ -137,6 +184,94 @@ export function TrustOverviewModal({
     }
   };
 
+  const handleConfirmSkipProbeAndRun = async () => {
+    if (effectiveBusy || !overview) return;
+    setLocalError(null);
+    setSubmitting('skip_run');
+    try {
+      if (onConfirmSkipProbeAndRun) {
+        await onConfirmSkipProbeAndRun(rememberTrust);
+      } else {
+        await onConfirmAndRun(rememberTrust, { skipProbeIfUnready: true });
+      }
+      onOpenChange(false);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(null);
+    }
+  };
+
+  const handleConfirmInitFallbackHub = async () => {
+    if (!fallbackHostId || !onInitFallbackProbeHub) return;
+    setLocalError(null);
+    setSubmitting('fallback');
+    try {
+      await onInitFallbackProbeHub(fallbackHostId);
+      setConfirmFallbackOpen(false);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : String(err));
+      setConfirmFallbackOpen(false);
+    } finally {
+      setSubmitting(null);
+    }
+  };
+
+  const renderPreFlightRow = (item: PreFlightCheckItem) => {
+    const badgeVariant =
+      item.status === 'ready'
+        ? 'success'
+        : item.status === 'warn'
+          ? 'warning'
+          : 'danger';
+    const badgeLabel =
+      item.status === 'ready'
+        ? t('workflow.preflight.ready')
+        : item.status === 'warn'
+          ? t('workflow.preflight.warn')
+          : t('workflow.preflight.blocked');
+    const Icon =
+      item.status === 'ready'
+        ? CheckCircle2Icon
+        : item.status === 'warn'
+          ? AlertTriangleIcon
+          : XCircleIcon;
+    const iconColor =
+      item.status === 'ready'
+        ? 'text-[var(--rh-success)]'
+        : item.status === 'warn'
+          ? 'text-[var(--rh-warning)]'
+          : 'text-[var(--rh-danger)]';
+
+    return (
+      <div
+        key={`${item.scope}:${item.key}`}
+        data-testid={`trust-overview-preflight-item-${item.key}`}
+        className="flex flex-col gap-0.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-elevated)] px-2.5 py-2 text-[11.5px]"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Icon className={`h-3.5 w-3.5 shrink-0 ${iconColor}`} />
+            <span className="truncate font-medium text-[var(--rh-text-primary)]">
+              {item.title}
+            </span>
+          </div>
+          <Badge variant={badgeVariant} className="shrink-0 px-1.5 py-0 text-[10px]">
+            {badgeLabel}
+          </Badge>
+        </div>
+        <p className="pl-5 text-[11px] leading-snug text-[var(--rh-text-secondary)]">
+          {item.detail}
+        </p>
+        {item.remediation && (
+          <p className="pl-5 text-[11px] leading-snug text-[var(--rh-text-muted)]">
+            {item.remediation}
+          </p>
+        )}
+      </div>
+    );
+  };
+
   const handleTrustOnly = async () => {
     if (effectiveBusy || !overview || !onTrustOnly) return;
     setLocalError(null);
@@ -166,7 +301,8 @@ export function TrustOverviewModal({
   };
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !effectiveBusy && onOpenChange(next)}>
+    <>
+      <Dialog open={open} onOpenChange={(next) => !effectiveBusy && onOpenChange(next)}>
       <DialogPopup
         className="flex max-h-[86vh] w-[min(600px,94vw)] flex-col overflow-hidden"
         data-testid="trust-overview-modal"
@@ -225,6 +361,120 @@ export function TrustOverviewModal({
               {hostSummaryText}
             </div>
           </div>
+
+          {/* Wave 26: Step 5 Pre-Flight Checks (Server Probe Hub + Target Host) */}
+          {preFlightChecks.length > 0 && (
+            <div
+              className="flex flex-col gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/45 p-3"
+              data-testid="trust-overview-preflight-card"
+            >
+              <div className="flex items-center justify-between gap-2 text-[12px] font-semibold text-[var(--rh-text-primary)]">
+                <span>{t('workflow.preflight.title')}</span>
+                <Badge
+                  variant={
+                    overview?.probeHubUnready
+                      ? 'danger'
+                      : preFlightChecks.some((c) => c.status === 'blocked')
+                        ? 'danger'
+                        : preFlightChecks.some((c) => c.status === 'warn')
+                          ? 'warning'
+                          : 'success'
+                  }
+                  className="px-1.5 py-0 text-[10px]"
+                >
+                  {overview?.probeHubUnready || preFlightChecks.some((c) => c.status === 'blocked')
+                    ? t('workflow.preflight.blocked')
+                    : preFlightChecks.some((c) => c.status === 'warn')
+                      ? t('workflow.preflight.warn')
+                      : t('workflow.preflight.ready')}
+                </Badge>
+              </div>
+
+              {serverChecks.length > 0 && (
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[11px] font-medium text-[var(--rh-text-muted)]">
+                    {t('workflow.preflight.serverGroup')}
+                  </span>
+                  {serverChecks.map(renderPreFlightRow)}
+                </div>
+              )}
+
+              {targetChecks.length > 0 && (
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[11px] font-medium text-[var(--rh-text-muted)]">
+                    {t('workflow.preflight.targetGroup')}
+                  </span>
+                  {targetChecks.map(renderPreFlightRow)}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Wave 26: Explicit 3-Way Fallback when Probe Hub is unready */}
+          {overview?.probeHubUnready && (
+            <Alert variant="warning" data-testid="trust-overview-probe-unready-panel">
+              <div className="flex flex-col gap-2.5">
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-[12px] font-semibold">
+                    {t('workflow.preflight.unreadyBannerTitle')}
+                  </span>
+                  <span className="text-[11.5px] leading-relaxed opacity-90">
+                    {t('workflow.preflight.unreadyBannerDesc')}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {onOpenProbeHubSettings && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={effectiveBusy}
+                      data-testid="trust-overview-goto-probe-hub-btn"
+                      onClick={() => {
+                        onOpenChange(false);
+                        onOpenProbeHubSettings();
+                      }}
+                    >
+                      <SettingsIcon className="h-3 w-3" />
+                      <span>{t('workflow.preflight.gotoHubSettingsBtn')}</span>
+                    </Button>
+                  )}
+                  {showFallbackInitBtn && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={effectiveBusy}
+                      data-testid="trust-overview-init-fallback-hub-btn"
+                      onClick={() => setConfirmFallbackOpen(true)}
+                    >
+                      {submitting === 'fallback' || initFallbackHubBusy ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <ServerIcon className="h-3 w-3" />
+                      )}
+                      <span>{t('workflow.preflight.initFallbackHubBtn')}</span>
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="primary"
+                    disabled={effectiveBusy}
+                    data-testid="trust-overview-skip-probe-run-btn"
+                    onClick={() => void handleConfirmSkipProbeAndRun()}
+                  >
+                    {submitting === 'skip_run' ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <SkipForwardIcon className="h-3 w-3" />
+                    )}
+                    <span>{t('workflow.preflight.skipAndTagBtn')}</span>
+                  </Button>
+                </div>
+              </div>
+            </Alert>
+          )}
 
           {/* Mutating / Local Steps List */}
           <div className="flex flex-col gap-2">
@@ -360,5 +610,24 @@ export function TrustOverviewModal({
         </DialogFooter>
       </DialogPopup>
     </Dialog>
+
+    <ConfirmDialog
+      testId="trust-overview-fallback-confirm-dialog"
+      open={confirmFallbackOpen}
+      onOpenChange={(next) => {
+        if (submitting !== 'fallback' && !initFallbackHubBusy) {
+          setConfirmFallbackOpen(next);
+        }
+      }}
+      title={t('workflow.preflight.initFallbackConfirmTitle')}
+      description={t('workflow.preflight.initFallbackConfirmDesc', {
+        host: fallbackHostName || fallbackHostId,
+      })}
+      confirmLabel={t('workflow.preflight.initFallbackConfirmBtn')}
+      cancelLabel={t('core.confirm.cancel')}
+      busy={submitting === 'fallback' || initFallbackHubBusy}
+      onConfirm={handleConfirmInitFallbackHub}
+    />
+    </>
   );
 }

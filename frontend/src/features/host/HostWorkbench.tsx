@@ -459,6 +459,9 @@ export function HostWorkbench({
                     }
                     onManageVault={onOpenVaultSettings}
                     onOpenProbeHubSettings={onOpenProbeHubSettings}
+                    onHostUpdated={(updated) => {
+                      setHosts((prev) => prev.map((h) => (h.id === updated.id ? updated : h)));
+                    }}
                   />
                 </TabsPanel>
                 <TabsPanel value="ssh" className="flex flex-1 flex-col">

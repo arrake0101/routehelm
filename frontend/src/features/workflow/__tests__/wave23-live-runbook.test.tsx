@@ -74,18 +74,20 @@ describe('Wave 23–25 Runbook Adapter, Minimalist Zone Flow, Single-Step Test v
     vi.restoreAllMocks();
   });
 
-  it('runbookAdapter: losslessly projects all 4 official templates (incl. tpl-01 retry_loop & tpl-02 batch), round-trips, supports Copy-on-Insert, reorder & extractToSubflow', () => {
+  it('runbookAdapter: losslessly projects all 4 official templates (incl. Wave 26 linear 5-step tpl-01 & tpl-02 batch), round-trips, supports Copy-on-Insert, reorder & extractToSubflow', () => {
     const tpl1 = structuredClone(STANDALONE_TEMPLATES_4[0].definition);
     const tree1 = definitionToRunbook(tpl1, { locale: 'zh-CN' });
-    const loopItem = tree1.items.find((it) => it.kind === 'retry_loop');
-    expect(loopItem).toBeDefined();
-    if (loopItem?.kind === 'retry_loop') {
-      expect(loopItem.entryNodeId).toBe('step4_singbox');
-      expect(loopItem.bodyItems.map((b) => (b.kind === 'step' ? b.nodeId : ''))).toContain(
-        'step5_speed',
-      );
-      expect(loopItem.maxIterations).toBeGreaterThan(0);
-    }
+    const tpl1StepIds = tree1.items
+      .filter((it): it is Extract<typeof it, { kind: 'step' }> => it.kind === 'step')
+      .map((it) => it.nodeId);
+    expect(tpl1StepIds.slice(0, 5)).toEqual([
+      'step1_facts',
+      'step2_ipq',
+      'step3_singbox',
+      'step4_speed',
+      'step5_cfsm',
+    ]);
+    expect(tree1.items.some((it) => it.kind === 'retry_loop')).toBe(false);
 
     const roundTripped1 = runbookToDefinition(tpl1, tree1);
     expect(validateWorkflowClient(roundTripped1).valid).toBe(true);
@@ -126,7 +128,7 @@ describe('Wave 23–25 Runbook Adapter, Minimalist Zone Flow, Single-Step Test v
     expect(parentValidation.valid).toBe(true);
     expect(MAX_RUNBOOK_NESTING_DEPTH).toBe(2);
 
-    const sum = summarizeRunbookStep(tpl1.nodes.find((n) => n.id === 'step4_singbox')!, {
+    const sum = summarizeRunbookStep(tpl1.nodes.find((n) => n.id === 'step3_singbox')!, {
       locale: 'zh-CN',
       hosts: MOCK_HOSTS,
       customNodes: STANDALONE_CUSTOM_NODES_5,
@@ -335,8 +337,8 @@ describe('Wave 23–25 Runbook Adapter, Minimalist Zone Flow, Single-Step Test v
     expect(execModal1.textContent).toContain('Debian 12');
     fireEvent.click(screen.getByTestId('exec-modal-close-btn'));
 
-    // 3. Click step4_singbox -> Test Step -> hits zero-trust waiting_approval inside ExecutionModal -> approve!
-    fireEvent.click(screen.getByTestId('runbook-step-row-step4_singbox'));
+    // 3. Click step3_singbox -> Test Step -> hits zero-trust waiting_approval inside ExecutionModal -> approve!
+    fireEvent.click(screen.getByTestId('runbook-step-row-step3_singbox'));
     expect(await screen.findByTestId('step-detail-modal')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('step-modal-test-btn'));
     expect(await screen.findByTestId('exec-modal-approval-banner')).toBeInTheDocument();
@@ -344,7 +346,7 @@ describe('Wave 23–25 Runbook Adapter, Minimalist Zone Flow, Single-Step Test v
     await waitFor(() => {
       expect(testStepSpy).toHaveBeenCalledWith(
         expect.objectContaining({
-          node: expect.objectContaining({ id: 'step4_singbox' }),
+          node: expect.objectContaining({ id: 'step3_singbox' }),
           confirmed: true,
           approvalId: 'wft_app_sb_99',
         }),

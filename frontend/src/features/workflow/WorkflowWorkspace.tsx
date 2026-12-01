@@ -34,6 +34,7 @@ import {
   ConnectorsApi,
   HostsApi,
   LogsApi,
+  ProbeApi,
   SettingsApi,
   WorkflowApi,
   type HostRecord,
@@ -133,6 +134,7 @@ export interface WorkflowWorkspaceProps {
   onClearDraftPreview?: () => void;
   onAskAgent: (payload: WorkflowAskAgentPayload) => void;
   onCronSessionsChanged?: () => void;
+  onOpenProbeHubSettings?: () => void;
 }
 
 type RawRunEventPayload = Partial<RunDetail> & { runId?: string };
@@ -361,6 +363,7 @@ export function WorkflowWorkspace({
   onClearDraftPreview,
   onAskAgent,
   onCronSessionsChanged,
+  onOpenProbeHubSettings,
 }: WorkflowWorkspaceProps): React.ReactElement {
   const t = (k: string, vars?: Record<string, string | number>) =>
     vars ? formatWorkflowText(translate(locale, k, vars), vars) : translate(locale, k);
@@ -395,6 +398,8 @@ export function WorkflowWorkspace({
   const [trustOverview, setTrustOverview] = useState<TrustOverview | null>(null);
   const [trustBusy, setTrustBusy] = useState(false);
   const [trustError, setTrustError] = useState<string | null>(null);
+  const [initFallbackHubBusy, setInitFallbackHubBusy] = useState(false);
+  const [probeRefreshTick, setProbeRefreshTick] = useState(0);
 
   // Single-step test state (rendered inside ExecutionModal)
   const [stepTestResults, setStepTestResults] = useState<Record<string, TestStepResult>>({});
@@ -787,6 +792,15 @@ export function WorkflowWorkspace({
           .then((list) => setWorkflows(list.map((w) => normalizeWorkflowDefinition(w))))
           .catch(() => {});
         onCronSessionsChangedRef.current?.();
+      } else if (ev === 'vps:updated') {
+        void HostsApi.list()
+          .then((list) => setHosts(list))
+          .catch(() => {});
+      } else if (ev === 'probe:telemetry' && data && typeof data === 'object') {
+        const evtType = (data as { eventType?: string }).eventType;
+        if (evtType === 'status_change') {
+          setProbeRefreshTick((v) => v + 1);
+        }
       }
     });
     return () => unsub();
@@ -998,7 +1012,7 @@ export function WorkflowWorkspace({
   // Resolve primary hosts (supports both static multi-host and dynamic tag/region rules)
   const selectorSig = useMemo(
     () =>
-      `${JSON.stringify(effectiveSelector)}|${hosts.map((h) => `${h.id}:${h.status}:${h.region}:${h.tagsJson}:${h.host}:${h.port}`).join(',')}`,
+      `${JSON.stringify(effectiveSelector)}|${hosts.map((h) => `${h.id}:${h.status}:${h.region}:${h.tagsJson}:${h.autoTagsJson ?? ''}:${h.host}:${h.port}`).join(',')}`,
     [effectiveSelector, hosts],
   );
 
@@ -1047,10 +1061,13 @@ export function WorkflowWorkspace({
       .map(([nid, r]) => `${nid}:${JSON.stringify(r.output)}`)
       .join('|');
     const hostsSig = hosts
-      .map((h) => `${h.id}:${h.host}:${h.port}:${h.sshRouteMode ?? ''}:${h.status ?? ''}`)
+      .map(
+        (h) =>
+          `${h.id}:${h.host}:${h.port}:${h.sshRouteMode ?? ''}:${h.status ?? ''}:${h.autoTagsJson ?? ''}:${h.factsJson?.length ?? 0}`,
+      )
       .join(',');
-    return `${currentWorkflow.id}|${workflowSignature(currentWorkflow)}|${locale}|${hostsSig}|${testOutputSig}`;
-  }, [currentWorkflow, locale, hosts, stepTestResults]);
+    return `${currentWorkflow.id}|${workflowSignature(currentWorkflow)}|${locale}|${hostsSig}|${testOutputSig}|probe:${probeRefreshTick}`;
+  }, [currentWorkflow, locale, hosts, stepTestResults, probeRefreshTick]);
 
   useEffect(() => {
     if (!currentWorkflow || currentWorkflow.nodes.length === 0) {
@@ -1163,7 +1180,7 @@ export function WorkflowWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [stepModalNodeId, sampleHostId, currentWorkflow, boundHostIds, locale]);
+  }, [stepModalNodeId, sampleHostId, currentWorkflow, boundHostIds, locale, probeRefreshTick]);
 
   // Live TrustDigest overview computation (drives topbar Trust Badge & Run CTA label)
   useEffect(() => {
@@ -1581,11 +1598,26 @@ export function WorkflowWorkspace({
     }
   };
 
-  // --- TrustDigest & Playbook Execution ---
+  // --- TrustDigest, Wave 26 Pre-Flight 3-Way Fallback & Playbook Execution ---
+
+  const isExplicitTruthyFlag = (val: unknown): boolean =>
+    val === true || (typeof val === 'string' && val.trim().toLowerCase() === 'true');
+
+  const workflowHasExplicitSkipProbe = (wf: WorkflowDefinition): boolean =>
+    wf.nodes.some((n) => {
+      const cfg = (n.config ?? {}) as Record<string, unknown>;
+      const cid = n.customNodeId || n.inlineDef?.id || (typeof cfg.customNodeId === 'string' ? cfg.customNodeId : '');
+      if (cid !== 'official.probe.cfsm' && n.id !== 'step5_cfsm') return false;
+      const iv =
+        cfg.inputValues && typeof cfg.inputValues === 'object'
+          ? (cfg.inputValues as Record<string, unknown>)
+          : {};
+      return isExplicitTruthyFlag(cfg.skipProbeIfUnready) || isExplicitTruthyFlag(iv.skipProbeIfUnready);
+    });
 
   const executeWorkflowNow = async (
     wf: WorkflowDefinition,
-    opts?: { trustAndRun?: boolean; expectedDigest?: string },
+    opts?: { trustAndRun?: boolean; expectedDigest?: string; skipProbeIfUnready?: boolean },
   ) => {
     if (launchingLockRef.current) return;
     launchingLockRef.current = true;
@@ -1604,6 +1636,7 @@ export function WorkflowWorkspace({
         wf.batchFirstGuard && hostIds.length > 1
           ? 'canary'
           : wf.defaultMode || (hostIds.length > 1 ? 'parallel' : 'serial');
+      const skipProbe = Boolean(opts?.skipProbeIfUnready || workflowHasExplicitSkipProbe(wf));
       const run = normalizeRun(
         await WorkflowApi.runWorkflow({
           workflowId: wf.id,
@@ -1612,12 +1645,14 @@ export function WorkflowWorkspace({
           inputs: {
             ...(firstHostId ? { targetHostId: firstHostId } : {}),
             hostIds,
+            ...(skipProbe ? { skipProbeIfUnready: true } : {}),
           },
           mode,
           failPolicy: wf.defaultFailPolicy || 'stop_on_error',
           triggerSource: 'manual',
           trustAndRun: opts?.trustAndRun,
           expectedDigest: opts?.expectedDigest,
+          ...(skipProbe ? { skipProbeIfUnready: true } : {}),
         }),
       );
       if (run.status === 'waiting_trust' && run.trustOverview) {
@@ -1679,11 +1714,15 @@ export function WorkflowWorkspace({
         await WorkflowApi.getTrustOverview(wfToRun, locale),
       );
       setTrustOverview(freshOverview);
-      if (freshOverview.requiresTrust && (!freshOverview.isTrusted || freshOverview.scriptDrifted)) {
+      const explicitSkip = workflowHasExplicitSkipProbe(wfToRun);
+      if (
+        (freshOverview.requiresTrust && (!freshOverview.isTrusted || freshOverview.scriptDrifted)) ||
+        (freshOverview.probeHubUnready && !explicitSkip)
+      ) {
         setTrustModalOpen(true);
         return;
       }
-      await executeWorkflowNow(wfToRun);
+      await executeWorkflowNow(wfToRun, explicitSkip ? { skipProbeIfUnready: true } : undefined);
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : String(e));
     }
@@ -1703,7 +1742,10 @@ export function WorkflowWorkspace({
     }
   };
 
-  const handleConfirmTrustAndRun = async (rememberTrust: boolean) => {
+  const handleConfirmTrustAndRun = async (
+    rememberTrust: boolean,
+    opts?: { skipProbeIfUnready?: boolean },
+  ) => {
     if (!currentWorkflow || !trustOverview) return;
     // Capture the exact digest reviewed by the operator BEFORE saving/running to preserve TOCTOU defense!
     const reviewedDigest = trustOverview.currentDigest;
@@ -1718,10 +1760,175 @@ export function WorkflowWorkspace({
       await executeWorkflowNow(wfToRun, {
         trustAndRun: rememberTrust,
         expectedDigest: reviewedDigest,
+        skipProbeIfUnready: opts?.skipProbeIfUnready,
       });
     } finally {
       setTrustBusy(false);
     }
+  };
+
+  const handleConfirmSkipProbeAndRun = async (rememberTrust: boolean) => {
+    await handleConfirmTrustAndRun(rememberTrust, { skipProbeIfUnready: true });
+  };
+
+  const handleOpenProbeHubSettingsFromWorkflow = () => {
+    setTrustModalOpen(false);
+    setStepModalNodeId(null);
+    setExecModalOpen(false);
+    onOpenProbeHubSettings?.();
+  };
+
+  const handleInitFallbackProbeHub = async (hostId: string) => {
+    if (!hostId || initFallbackHubBusy) return;
+    setInitFallbackHubBusy(true);
+    setTrustError(null);
+    setErrorMsg('');
+    try {
+      const res = await ProbeApi.deployHostHub({
+        hostId,
+        confirmCaddyInit: true,
+      });
+      if (!res.ok) {
+        const msg = res.message || (isZh ? '兜底探针中枢初始化失败' : 'Failed to initialize fallback probe hub');
+        setTrustError(msg);
+        setErrorMsg(msg);
+        throw new Error(msg);
+      }
+      const freshHosts = await HostsApi.list().catch(() => []);
+      if (freshHosts.length > 0) setHosts(freshHosts);
+      setProbeRefreshTick((v) => v + 1);
+      if (currentWorkflow) {
+        try {
+          const freshOverview = normalizeTrustOverview(
+            await WorkflowApi.getTrustOverview(currentWorkflow, locale),
+          );
+          setTrustOverview(freshOverview);
+        } catch {
+          // secondary refresh handled by probeRefreshTick effect
+        }
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setTrustError(msg);
+      setErrorMsg(msg);
+      throw e instanceof Error ? e : new Error(msg);
+    } finally {
+      setInitFallbackHubBusy(false);
+    }
+  };
+
+  const handleSkipProbeIfUnreadyOnNode = (nodeId: string) => {
+    if (!currentWorkflow) return;
+    const target = currentWorkflow.nodes.find((n) => n.id === nodeId);
+    if (target) {
+      const cfg = (target.config ?? {}) as Record<string, unknown>;
+      const iv =
+        cfg.inputValues && typeof cfg.inputValues === 'object'
+          ? (cfg.inputValues as Record<string, unknown>)
+          : {};
+      if (!isExplicitTruthyFlag(cfg.skipProbeIfUnready) || !isExplicitTruthyFlag(iv.skipProbeIfUnready)) {
+        handleUpdateNode(nodeId, {
+          config: {
+            ...cfg,
+            skipProbeIfUnready: true,
+            inputValues: {
+              ...iv,
+              skipProbeIfUnready: true,
+            },
+          },
+        });
+      }
+    }
+    setProbeRefreshTick((v) => v + 1);
+  };
+
+  const handleRunSkipProbeIfUnreadyFromExec = async () => {
+    if (!currentWorkflow) return;
+    await executeWorkflowNow(currentWorkflow, { skipProbeIfUnready: true });
+  };
+
+  const handleAttachStopLossGate = (
+    afterNodeId: string,
+    kind: 'ai_stop_early' | 'manual_pause',
+  ) => {
+    if (!currentWorkflow) return;
+    const afterNode = currentWorkflow.nodes.find((n) => n.id === afterNodeId);
+    const isSpeedStep =
+      afterNode?.id === 'step4_speed' ||
+      afterNode?.customNodeId === 'official.speedtest.nic' ||
+      afterNode?.inlineDef?.id === 'official.speedtest.nic';
+    const existingIds = new Set(currentWorkflow.nodes.map((n) => n.id));
+    let nextId = kind === 'ai_stop_early' ? `ai_stoploss_${afterNodeId}` : `pause_stoploss_${afterNodeId}`;
+    let suffix = 2;
+    while (existingIds.has(nextId)) {
+      nextId = `${kind === 'ai_stop_early' ? 'ai_stoploss' : 'pause_stoploss'}_${afterNodeId}_${suffix++}`;
+    }
+
+    const gateNode: WorkflowNode =
+      kind === 'ai_stop_early'
+        ? {
+            id: nextId,
+            type: 'ai.step',
+            label: isZh
+              ? isSpeedStep
+                ? 'AI 测速止损判断'
+                : 'AI IP 质量止损判断'
+              : isSpeedStep
+                ? 'AI Speed Stop-Loss Check'
+                : 'AI IP Quality Stop-Loss Check',
+            target: 'ai',
+            position: { x: 48, y: 40 },
+            ruleSummary: isZh
+              ? isSpeedStep
+                ? '速率偏慢时提前终止并跳过装探针'
+                : '高风控或受限时提前终止并跳过后续部署'
+              : isSpeedStep
+                ? 'Stop early and skip probe install when speed is slow'
+                : 'Stop early when IP risk is high or streaming is restricted',
+            config: {
+              stopOnFalse: true,
+              prompt: isSpeedStep
+                ? isZh
+                  ? '评估上一步本机网卡快测结果。如速率偏慢或连接不可达，返回 decision="stop_early" 建议弃用并跳过装探针；否则继续执行。'
+                  : 'Evaluate the previous isolated speedtest output. If speed is slow or unreachable, return decision="stop_early" to skip probe installation; otherwise continue.'
+                : isZh
+                  ? '评估上一步隐私 IP 检验结果。如风控偏高或严重受限，返回 decision="stop_early" 建议弃用并跳过后续部署与装探针；否则继续执行。'
+                  : 'Evaluate the previous IP quality output. If risk is high or heavily restricted, return decision="stop_early" to stop before deployment; otherwise continue.',
+            },
+          }
+        : {
+            id: nextId,
+            type: 'hitl.approve',
+            label: isZh
+              ? isSpeedStep
+                ? '测速结果人工确认'
+                : 'IP 质量人工确认'
+              : isSpeedStep
+                ? 'Speed Result Review'
+                : 'IP Quality Review',
+            target: 'memory',
+            position: { x: 48, y: 40 },
+            ruleSummary: isZh
+              ? '人工确认结果后再继续后续部署与装探针'
+              : 'Pause for operator review before continuing',
+            config: {
+              prompt: isZh
+                ? isSpeedStep
+                  ? '请确认本机网卡测速结果是否达标；不满意可直接取消并跳过安装探针。'
+                  : '请确认 IP 类型、风控与解锁结果是否满意；不满意可直接取消跳过后续步骤。'
+                : isSpeedStep
+                  ? 'Review isolated speedtest metrics before installing the probe.'
+                  : 'Review IP quality, risk score, and unlock matrix before deploying.',
+            },
+          };
+
+    const nextWf = insertStepIntoWorkflow(
+      currentWorkflow,
+      gateNode,
+      { kind: 'root', afterNodeId },
+      locale,
+    );
+    updateActiveDraft(nextWf);
   };
 
   const handleTrustOnly = async () => {
@@ -2754,6 +2961,11 @@ export function WorkflowWorkspace({
           onInspectLocalPath={(path, isDir) => WorkflowApi.inspectLocalScriptMeta(path, isDir)}
           onPickLocalPath={(mode) => WorkflowApi.pickLocalScriptPath(mode)}
           onGenerateStepFromPrompt={handleGenerateStepFromPrompt}
+          onOpenProbeHubSettings={handleOpenProbeHubSettingsFromWorkflow}
+          onInitFallbackProbeHub={handleInitFallbackProbeHub}
+          initFallbackHubBusy={initFallbackHubBusy}
+          onSkipProbeIfUnready={handleSkipProbeIfUnreadyOnNode}
+          onAttachStopLossGate={handleAttachStopLossGate}
         />
       )}
 
@@ -2774,6 +2986,10 @@ export function WorkflowWorkspace({
             ? handleRevokeTrust
             : undefined
         }
+        onOpenProbeHubSettings={handleOpenProbeHubSettingsFromWorkflow}
+        onInitFallbackProbeHub={handleInitFallbackProbeHub}
+        initFallbackHubBusy={initFallbackHubBusy}
+        onConfirmSkipProbeAndRun={handleConfirmSkipProbeAndRun}
       />
 
       {/* MODAL D: Dedicated Execution Window (Full Run, Single-Step Test & History) */}
@@ -2808,6 +3024,10 @@ export function WorkflowWorkspace({
           onRerunFromNode={(rid, nid) => void handleRerunFromNode(rid, nid)}
           onResolveApproval={(req) => void handleResolveRunApproval(req)}
           onAskAgentRescue={handleOpenAgentRescue}
+          onOpenProbeHubSettings={handleOpenProbeHubSettingsFromWorkflow}
+          onInitFallbackProbeHub={handleInitFallbackProbeHub}
+          initFallbackHubBusy={initFallbackHubBusy}
+          onRunSkipProbeIfUnready={handleRunSkipProbeIfUnreadyFromExec}
         />
       )}
 

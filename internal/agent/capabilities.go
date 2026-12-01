@@ -235,7 +235,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 			},
 			LLMToolDef{
 				Name:        "vps_update_host",
-				Description: "Update metadata and SSH route settings of an existing host record (name, host, port, username, role, tags, provider, region, expireDate, monthlyBwGb, networkMode, portRange, internalIp, sshRouteMode, sshRouteConfig, sshProxyUrl, sshJumpHostId, sshBindNic, consoleUrl, consoleNote, notes). Set rotateCredential=true to open the blocking inline Vault credential update card.",
+				Description: "Update metadata, mutedAutoTags (mute/unmute 6-dim automatic host tags without touching manual tags), and SSH route settings of an existing host record (name, host, port, username, role, tags, mutedAutoTags, provider, region, expireDate, monthlyBwGb, networkMode, portRange, internalIp, sshRouteMode, sshRouteConfig, sshProxyUrl, sshJumpHostId, sshBindNic, consoleUrl, consoleNote, notes). Set rotateCredential=true to open the blocking inline Vault credential update card.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -245,7 +245,8 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 						"port":             map[string]any{"type": "integer"},
 						"username":         map[string]any{"type": "string"},
 						"role":             map[string]any{"type": "string"},
-						"tags":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"tags":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Manual user tags only (never overwrites automatic tags)"},
+						"mutedAutoTags":    map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"net_env", "ip_type", "ip_risk", "unlock", "speed", "probe"}}, "description": "Optional list of automatic tag dimensions to mute on this host (pass [] to restore all auto tags; never modifies manual tags)"},
 						"provider":         map[string]any{"type": "string"},
 						"region":           map[string]any{"type": "string"},
 						"expireDate":       map[string]any{"type": "string"},
@@ -373,15 +374,16 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 			},
 			LLMToolDef{
 				Name:        "workflow_run",
-				Description: "Run a saved workflow by workflowId (with optional inputs matching inputsSchema and optional hostIds override). Trusted versions and read-only workflows auto-execute with zero popups and return a compact result summary with runId; untrusted write workflows return trustRequired=true + trustOverview for one-time user trust confirmation.",
+				Description: "Run a saved workflow by workflowId (with optional inputs matching inputsSchema, optional hostIds override, and optional skipProbeIfUnready=true to explicitly skip Step 5 probe installation and tag 待装探针 when Probe Hub is unready). Trusted versions and read-only workflows auto-execute with zero popups and return a compact result summary with runId and any preFlightChecks diagnostics; untrusted write workflows return trustRequired=true + trustOverview (including preFlightChecks & probeHubUnready) for one-time user trust confirmation.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"workflowId": map[string]any{"type": "string"},
-						"inputs":     map[string]any{"type": "object"},
-						"hostIds":    map[string]any{"type": "array"},
-						"strategy":   map[string]any{"type": "string"},
-						"failPolicy": map[string]any{"type": "string"},
+						"workflowId":         map[string]any{"type": "string"},
+						"inputs":             map[string]any{"type": "object"},
+						"hostIds":            map[string]any{"type": "array"},
+						"strategy":           map[string]any{"type": "string"},
+						"failPolicy":         map[string]any{"type": "string"},
+						"skipProbeIfUnready": map[string]any{"type": "boolean", "description": "When true, explicitly skips Step 5 probe installation and tags 待装探针 if Probe Hub is not configured"},
 					},
 					"required": []string{"workflowId"},
 				},
@@ -669,19 +671,26 @@ func (r *CapabilityRegistry) ExecuteTool(
 				pr, perr := r.sshPort.RunProbe(ctx, hostID)
 				if perr == nil {
 					probeRes = pr
+					if refreshed, rerr := r.store.GetHost(ctx, hostID); rerr == nil && refreshed.ID != "" {
+						h = refreshed
+					}
 				}
 			}
+			autoTagsView, mutedAutoTags := buildAgentAutoTagsView(h.AutoTagsJSON)
 			out := map[string]any{
-				"hostId":    h.ID,
-				"name":      h.Name,
-				"status":    h.Status,
-				"lastRttMs": h.LastRTTMs,
-				"zeroWrite": h.ZeroWrite,
-				"facts":     json.RawMessage(nonEmptyJSON(h.FactsJSON)),
-				"probe":     probeRes,
+				"hostId":        h.ID,
+				"name":          h.Name,
+				"status":        h.Status,
+				"lastRttMs":     h.LastRTTMs,
+				"zeroWrite":     h.ZeroWrite,
+				"tags":          parseManualTagsJSON(h.TagsJSON),
+				"autoTags":      autoTagsView,
+				"mutedAutoTags": mutedAutoTags,
+				"facts":         json.RawMessage(nonEmptyJSON(h.FactsJSON)),
+				"probe":         probeRes,
 			}
 			return toolExecOutcome{
-				Result:     r.scrubAny(out),
+				Result:     r.sanitizeAgentResult(out),
 				ReadOnly:   true,
 				DurationMs: time.Since(start).Milliseconds(),
 			}, nil
@@ -692,16 +701,20 @@ func (r *CapabilityRegistry) ExecuteTool(
 		}
 		summaries := make([]map[string]any, 0, len(hosts))
 		for _, h := range hosts {
+			autoTagsView, mutedAutoTags := buildAgentAutoTagsView(h.AutoTagsJSON)
 			summaries = append(summaries, map[string]any{
-				"hostId":    h.ID,
-				"name":      h.Name,
-				"status":    h.Status,
-				"lastRttMs": h.LastRTTMs,
-				"zeroWrite": h.ZeroWrite,
+				"hostId":        h.ID,
+				"name":          h.Name,
+				"status":        h.Status,
+				"lastRttMs":     h.LastRTTMs,
+				"zeroWrite":     h.ZeroWrite,
+				"tags":          parseManualTagsJSON(h.TagsJSON),
+				"autoTags":      autoTagsView,
+				"mutedAutoTags": mutedAutoTags,
 			})
 		}
 		return toolExecOutcome{
-			Result:     r.scrubAny(map[string]any{"hosts": summaries}),
+			Result:     r.sanitizeAgentResult(map[string]any{"hosts": summaries}),
 			ReadOnly:   true,
 			DurationMs: time.Since(start).Milliseconds(),
 		}, nil
@@ -1269,7 +1282,13 @@ func (r *CapabilityRegistry) ExecuteTool(
 			"canGrantSessionHost": sshDecision.CanGrantSessionHost,
 		}
 		if rawInputs, ok := args["inputs"].(map[string]any); ok && len(rawInputs) > 0 {
-			payloadObj["inputs"] = rawInputs
+			inputsCopy := cloneAgentJSONMap(rawInputs)
+			if boolArg(args, "skipProbeIfUnready") {
+				inputsCopy["skipProbeIfUnready"] = true
+			}
+			payloadObj["inputs"] = inputsCopy
+		} else if boolArg(args, "skipProbeIfUnready") {
+			payloadObj["inputs"] = map[string]any{"skipProbeIfUnready": true}
 		}
 		payloadJSON, _ := json.Marshal(r.scrubAny(payloadObj))
 		if _, herr := r.store.UpsertHITLRequest(ctx, r.vault, store.AgentHITLRecord{
@@ -2024,6 +2043,43 @@ func (r *CapabilityRegistry) execVPSUpdateHost(
 			errors.New("INVALID_ARGS: hostId is required")
 	}
 
+	mutedDims, hasMutedAutoTags, merr := validateMutedAutoTagDims(args["mutedAutoTags"])
+	if merr != nil {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, merr
+	}
+
+	// Support updating ONLY mutedAutoTags without touching manual tags or host metadata!
+	if hasMutedAutoTags && !hasOtherHostUpdateFields(args) {
+		if r.store == nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New("host store unavailable")
+		}
+		rec, serr := r.store.SetHostMutedAutoTags(ctx, hostID, mutedDims)
+		if serr != nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New(r.scrubText(serr.Error()))
+		}
+		if r.emitFn != nil {
+			r.emitFn("vps:updated", map[string]any{"action": "auto_tags_muted", "hostId": rec.ID})
+		}
+		autoTagsView, nextMuted := buildAgentAutoTagsView(rec.AutoTagsJSON)
+		return toolExecOutcome{
+			Result: r.sanitizeAgentResult(map[string]any{
+				"status":        "updated",
+				"hostId":        rec.ID,
+				"name":          rec.Name,
+				"host":          rec.Host,
+				"port":          rec.Port,
+				"username":      rec.Username,
+				"credRef":       rec.CredRef,
+				"sshRouteMode":  rec.SSHRouteMode,
+				"tags":          parseManualTagsJSON(rec.TagsJSON),
+				"autoTags":      autoTagsView,
+				"mutedAutoTags": nextMuted,
+			}),
+			ReadOnly:   false,
+			DurationMs: time.Since(start).Milliseconds(),
+		}, nil
+	}
+
 	in := UpdateHostPortInput{
 		ID:          hostID,
 		Name:        stringArg(args, "name"),
@@ -2101,17 +2157,31 @@ func (r *CapabilityRegistry) execVPSUpdateHost(
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
 			errors.New(r.scrubText(err.Error()))
 	}
+	resMap := map[string]any{
+		"status":       "updated",
+		"hostId":       updated.HostID,
+		"name":         updated.Name,
+		"host":         updated.Host,
+		"port":         updated.Port,
+		"username":     updated.Username,
+		"credRef":      updated.CredRef,
+		"sshRouteMode": nonEmptyStr(updated.SSHRouteMode, in.SSHRouteMode),
+	}
+	if hasMutedAutoTags && r.store != nil {
+		rec, serr := r.store.SetHostMutedAutoTags(ctx, updated.HostID, mutedDims)
+		if serr != nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New(r.scrubText(serr.Error()))
+		}
+		if r.emitFn != nil {
+			r.emitFn("vps:updated", map[string]any{"action": "auto_tags_muted", "hostId": rec.ID})
+		}
+		autoTagsView, nextMuted := buildAgentAutoTagsView(rec.AutoTagsJSON)
+		resMap["tags"] = parseManualTagsJSON(rec.TagsJSON)
+		resMap["autoTags"] = autoTagsView
+		resMap["mutedAutoTags"] = nextMuted
+	}
 	return toolExecOutcome{
-		Result: r.scrubAny(map[string]any{
-			"status":       "updated",
-			"hostId":       updated.HostID,
-			"name":         updated.Name,
-			"host":         updated.Host,
-			"port":         updated.Port,
-			"username":     updated.Username,
-			"credRef":      updated.CredRef,
-			"sshRouteMode": nonEmptyStr(updated.SSHRouteMode, in.SSHRouteMode),
-		}),
+		Result:     r.sanitizeAgentResult(resMap),
 		ReadOnly:   false,
 		DurationMs: time.Since(start).Milliseconds(),
 	}, nil
@@ -2452,6 +2522,10 @@ func (r *CapabilityRegistry) updateHostFallback(ctx context.Context, in UpdateHo
 	}
 	cur.CredRef = newCredRef
 
+	// Preserve live SQLite hosts.auto_tags_json on metadata/manual-tag updates so concurrent
+	// probe/heartbeat/workflow auto-tag writes are never clobbered by a stale snapshot.
+	cur.AutoTagsJSON = ""
+	origCur.AutoTagsJSON = ""
 	if err := r.store.UpsertHost(ctx, cur); err != nil {
 		if createdNewVaultEntry {
 			_ = r.vault.Delete(ctx, newCredRef)

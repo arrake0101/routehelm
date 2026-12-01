@@ -24,9 +24,10 @@ func (r *CapabilityRegistry) appendWave24ToolDefs(defs []LLMToolDef, caps config
 					"workflowId":       map[string]any{"type": "string", "description": "Optional saved workflow ID when previewing an existing workflow"},
 					"nodeId":           map[string]any{"type": "string", "description": "Optional node ID to preview a single step; omit to preview all steps"},
 					"targetHostIds":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional override list of real managed host IDs merged into workflow.targetHostIds"},
-					"inputs":           map[string]any{"type": "object", "description": "Optional workflow inputs map"},
-					"priorStepOutputs": map[string]any{"type": "object", "description": "Optional upstream step outputs for {{steps.<id>.*}} preview"},
-					"locale":           map[string]any{"type": "string", "enum": []string{"zh-CN", "en-US"}, "description": "Optional output locale (defaults to UI locale)"},
+					"inputs":             map[string]any{"type": "object", "description": "Optional workflow inputs map"},
+					"priorStepOutputs":   map[string]any{"type": "object", "description": "Optional upstream step outputs for {{steps.<id>.*}} preview"},
+					"skipProbeIfUnready": map[string]any{"type": "boolean", "description": "Optional explicit flag to preview Step 5 probe install in skip-and-tag mode when Probe Hub is unready"},
+					"locale":             map[string]any{"type": "string", "enum": []string{"zh-CN", "en-US"}, "description": "Optional output locale (defaults to UI locale)"},
 				},
 			},
 		})
@@ -321,7 +322,13 @@ func (r *CapabilityRegistry) execWorkflowPreviewPlan(ctx context.Context, args m
 		"locale":   locale,
 	}
 	if inputsMap, ok := args["inputs"].(map[string]any); ok && len(inputsMap) > 0 {
-		reqMap["inputs"] = cloneAgentJSONMap(inputsMap)
+		inputsCopy := cloneAgentJSONMap(inputsMap)
+		if boolArg(args, "skipProbeIfUnready") {
+			inputsCopy["skipProbeIfUnready"] = true
+		}
+		reqMap["inputs"] = inputsCopy
+	} else if boolArg(args, "skipProbeIfUnready") {
+		reqMap["inputs"] = map[string]any{"skipProbeIfUnready": true}
 	}
 	if priorMap, ok := args["priorStepOutputs"].(map[string]any); ok && len(priorMap) > 0 {
 		reqMap["priorStepOutputs"] = cloneAgentJSONMap(priorMap)
@@ -338,12 +345,14 @@ func (r *CapabilityRegistry) execWorkflowPreviewPlan(ctx context.Context, args m
 			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New(r.scrubText(err.Error()))
 		}
 		redactLocalFileBodyInAgentPlan(plan)
+		out := map[string]any{
+			"mode":   "step",
+			"nodeId": nodeID,
+			"plan":   plan,
+		}
+		attachStepPlanPreFlight(out, plan)
 		return toolExecOutcome{
-			Result: r.sanitizeAgentResult(map[string]any{
-				"mode":   "step",
-				"nodeId": nodeID,
-				"plan":   plan,
-			}),
+			Result:     r.sanitizeAgentResult(out),
 			ReadOnly:   true,
 			DurationMs: time.Since(start).Milliseconds(),
 		}, nil
@@ -358,12 +367,14 @@ func (r *CapabilityRegistry) execWorkflowPreviewPlan(ctx context.Context, args m
 			redactLocalFileBodyInAgentPlan(pm)
 		}
 	}
+	out := map[string]any{
+		"mode":      "workflow",
+		"stepCount": len(plans),
+		"plans":     plans,
+	}
+	attachWorkflowPlansPreFlight(out, plans)
 	return toolExecOutcome{
-		Result: r.sanitizeAgentResult(map[string]any{
-			"mode":      "workflow",
-			"stepCount": len(plans),
-			"plans":     plans,
-		}),
+		Result:     r.sanitizeAgentResult(out),
 		ReadOnly:   true,
 		DurationMs: time.Since(start).Milliseconds(),
 	}, nil

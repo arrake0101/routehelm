@@ -21,6 +21,7 @@ export interface HostRecord {
     "credRef": string;
     "hostKeyFp": string;
     "tagsJson": string;
+    "autoTagsJson": string;
     "role": string;
     "provider": string;
     "region": string;

@@ -197,7 +197,13 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 		},
 	)
 	d.ProbeHub.SetSubscriptionHealthUpdater(d.Subscription.UpdateSelfHostedNodesHealthByHost)
+	d.ProbeHub.SetHostUpdatedHook(func(rec store.HostRecord) {
+		d.Emit("vps:updated", rec)
+	})
 	d.Workflow.SetProbeHubPort(d.ProbeHub)
+	d.Workflow.SetHostUpdatedHook(func(rec store.HostRecord) {
+		d.Emit("vps:updated", rec)
+	})
 	d.ProbeHub.Start()
 
 	d.Shell = NewShellService(d)

@@ -54,7 +54,7 @@ func (m *Manager) ResolveHostSelector(ctx context.Context, sel HostSelector) ([]
 					continue
 				}
 			}
-			hTags := parseHostTagsJSON(h.TagsJSON)
+			hTags := collectHostMatchableTags(h)
 			if len(wantTags) > 0 {
 				matched := false
 				for _, t := range hTags {
@@ -357,6 +357,11 @@ func (m *Manager) GetTrustOverview(ctx context.Context, rawDef Definition, local
 
 	steps := make([]TrustStepSummary, 0, len(def.Nodes))
 	warnings := append([]string(nil), hostWarns...)
+	var preFlightChecks []PreFlightCheckItem
+	seenPreFlight := make(map[string]bool)
+	probeHubUnready := false
+	probeFallbackEligible := false
+	probeFallbackHostID := ""
 	hasMutating := false
 	hasLocal := false
 	mutatingCount := 0
@@ -369,6 +374,25 @@ func (m *Manager) GetTrustOverview(ctx context.Context, rawDef Definition, local
 			continue
 		}
 		pl := plans[n.ID]
+		if len(pl.PreFlightChecks) > 0 {
+			for _, chk := range pl.PreFlightChecks {
+				ck := chk.Scope + ":" + chk.Key
+				if !seenPreFlight[ck] {
+					seenPreFlight[ck] = true
+					preFlightChecks = append(preFlightChecks, chk)
+				}
+				if chk.Scope == "server" && chk.Status == "blocked" {
+					probeHubUnready = true
+				}
+			}
+		}
+		if pl.ProbeHubUnready {
+			probeHubUnready = true
+		}
+		if probeFallbackHostID == "" && pl.ProbeFallbackEligible && strings.TrimSpace(pl.ProbeFallbackHostID) != "" {
+			probeFallbackEligible = true
+			probeFallbackHostID = strings.TrimSpace(pl.ProbeFallbackHostID)
+		}
 		risk := strings.TrimSpace(pl.RiskLevel)
 		if risk == "" {
 			risk = "read_only"
@@ -467,22 +491,46 @@ func (m *Manager) GetTrustOverview(ctx context.Context, rawDef Definition, local
 	}
 
 	return TrustOverview{
-		WorkflowID:        def.ID,
-		WorkflowName:      def.Name,
-		CurrentDigest:     currentDigest,
-		TrustedDigest:     trustedDigest,
-		TrustedAt:         strings.TrimSpace(def.TrustedAt),
-		IsTrusted:         isTrusted,
-		RequiresTrust:     requiresTrust,
-		HasMutatingSteps:  hasMutating,
-		HasLocalSteps:     hasLocal,
-		ScriptDrifted:     scriptDrifted,
-		Reason:            reason,
-		ResolvedHosts:     resolvedHosts,
-		Steps:             steps,
-		MutatingStepCount: mutatingCount,
-		Warnings:          dedupeTrimmedStrings(warnings),
+		WorkflowID:            def.ID,
+		WorkflowName:          def.Name,
+		CurrentDigest:         currentDigest,
+		TrustedDigest:         trustedDigest,
+		TrustedAt:             strings.TrimSpace(def.TrustedAt),
+		IsTrusted:             isTrusted,
+		RequiresTrust:         requiresTrust,
+		HasMutatingSteps:      hasMutating,
+		HasLocalSteps:         hasLocal,
+		ScriptDrifted:         scriptDrifted,
+		Reason:                reason,
+		ResolvedHosts:         resolvedHosts,
+		Steps:                 steps,
+		MutatingStepCount:     mutatingCount,
+		Warnings:              dedupeTrimmedStrings(warnings),
+		PreFlightChecks:       preFlightChecks,
+		ProbeHubUnready:       probeHubUnready,
+		ProbeFallbackEligible: probeFallbackEligible,
+		ProbeFallbackHostID:   probeFallbackHostID,
 	}, nil
+}
+
+func collectHostMatchableTags(h store.HostRecord) []string {
+	out := parseHostTagsJSON(h.TagsJSON)
+	if role := strings.TrimSpace(h.Role); role != "" {
+		out = append(out, role)
+	}
+	active := store.ActiveAutoTags(h.AutoTagsJSON)
+	for _, entry := range active {
+		if v := strings.TrimSpace(entry.Value); v != "" {
+			out = append(out, v)
+		}
+		if zh := strings.TrimSpace(entry.LabelZh); zh != "" {
+			out = append(out, zh)
+		}
+		if en := strings.TrimSpace(entry.LabelEn); en != "" {
+			out = append(out, en)
+		}
+	}
+	return dedupeTrimmedStrings(out)
 }
 
 func hasMissingLocalScript(meta map[string]trustNodeDigestMeta) bool {
