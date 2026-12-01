@@ -84,6 +84,11 @@ export const SettingsUpdated = "settings:updated";
 export const SftpProgress = "sftp:progress";
 
 /**
+ * Name of the custom event "shell:minimized_to_tray".
+ */
+export const ShellMinimizedToTray = "shell:minimized_to_tray";
+
+/**
  * Name of the custom event "shell:quit_blocked".
  */
 export const ShellQuitBlocked = "shell:quit_blocked";

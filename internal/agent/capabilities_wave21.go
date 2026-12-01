@@ -33,10 +33,14 @@ var wave21SecretFieldKeys = map[string]bool{
 	"read_token":       true,
 	"rawurl":           true,
 	"raw_url":          true,
-	"subscribeurl":     true,
-	"subscribe_url":    true,
-	"singboximporturl": true,
-	"cfapitoken":       true,
+	"subscribeurl":        true,
+	"subscribe_url":       true,
+	"singboximporturl":    true,
+	"clashimporturl":      true,
+	"clash_import_url":    true,
+	"importurl":           true,
+	"import_url":          true,
+	"cfapitoken":          true,
 	"cf_api_token":     true,
 	"apitoken":         true,
 	"api_token":        true,
@@ -208,7 +212,7 @@ func (r *CapabilityRegistry) appendWave21ToolDefs(defs []LLMToolDef, caps config
 			},
 			LLMToolDef{
 				Name:        "sub_preview_compile",
-				Description: "Read-only pre-flight sing-box compilation & 3-gate check (strict_guard, validator status, slot distribution, and 100% redacted JSON/URI preview) for a subscription profile",
+				Description: "Read-only pre-flight compilation & 3-gate check (strict_guard, validator status, slot distribution, and 100% redacted sing-box JSON / Clash Mihomo YAML / URI list preview) for a subscription profile (supports targetFormat singbox_mobile, singbox_desktop, clash_mihomo, uri_list)",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -266,7 +270,7 @@ func (r *CapabilityRegistry) appendWave21ToolDefs(defs []LLMToolDef, caps config
 			},
 			LLMToolDef{
 				Name:        "sub_routing_save",
-				Description: "HITL-gated creation, update, or deletion of L0/L1/L2 sing-box tiered routing profiles",
+				Description: "HITL-gated creation, update, or deletion of L0/L1/L2 tiered routing profiles (L1 matchType supports domain, domain_suffix, domain_keyword, ip_cidr, and process_name for desktop sing-box & Clash Mihomo)",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -284,13 +288,14 @@ func (r *CapabilityRegistry) appendWave21ToolDefs(defs []LLMToolDef, caps config
 			},
 			LLMToolDef{
 				Name:        "sub_profile_publish",
-				Description: "HITL-gated subscription profile persistence & publishing lifecycle: save, delete, init_host, publish (compile + SFTP push + origin SHA-256 verify), rotate_token, revoke, or export_local",
+				Description: "HITL-gated subscription profile persistence & publishing lifecycle: save (targetFormat supports singbox_mobile, singbox_desktop, clash_mihomo [.yaml], uri_list), delete, init_host, publish (compile + SFTP push + origin SHA-256 verify), rotate_token, revoke, or export_local",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"action":        map[string]any{"type": "string", "enum": []string{"save", "delete", "init_host", "publish", "rotate_token", "revoke", "export_local"}},
 						"profileId":     map[string]any{"type": "string"},
 						"profile":       map[string]any{"type": "object"},
+						"targetFormat":  map[string]any{"type": "string", "enum": []string{"singbox_mobile", "singbox_desktop", "clash_mihomo", "uri_list"}},
 						"hostId":        map[string]any{"type": "string"},
 						"remoteDir":     map[string]any{"type": "string"},
 						"publicBaseUrl": map[string]any{"type": "string"},
@@ -1019,6 +1024,20 @@ func (r *CapabilityRegistry) execSubProfilePublish(
 		}
 		if stringArg(profObj, "name") == "" && stringArg(profObj, "id") == "" {
 			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New("INVALID_ARGS: save requires profile.name")
+		}
+		if stringArg(profObj, "targetFormat") == "" {
+			if topTF := stringArg(args, "targetFormat"); topTF != "" {
+				profObj["targetFormat"] = topTF
+			}
+		}
+		if tf := strings.ToLower(strings.TrimSpace(stringArg(profObj, "targetFormat"))); tf != "" {
+			switch tf {
+			case "singbox_mobile", "singbox_desktop", "clash_mihomo", "uri_list":
+				profObj["targetFormat"] = tf
+			default:
+				return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+					fmt.Errorf("INVALID_ARGS: unsupported targetFormat %q (must be singbox_mobile|singbox_desktop|clash_mihomo|uri_list)", tf)
+			}
 		}
 		// Never allow plaintext token injection
 		delete(profObj, "token")

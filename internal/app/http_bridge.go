@@ -575,6 +575,9 @@ func dispatchRPCWithRev(deps *Deps, name string, raw []byte) (any, int, uint64, 
 		return deps.Shell.CanQuit(), http.StatusOK, 0, nil
 	case "ShellService.RequestQuit":
 		return deps.Shell.RequestQuit(), http.StatusOK, 0, nil
+	case "ShellService.MinimizeToTray":
+		err := deps.Shell.MinimizeToTray()
+		return wrap(map[string]bool{"ok": err == nil}, err)
 
 	// SettingsService
 	case "SettingsService.GetSettings":
@@ -1090,6 +1093,17 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		}
 		err := deps.SFTPSvc.Rename(in.HostID, in.OldPath, in.NewPath)
 		return wrapRes(map[string]bool{"ok": err == nil}, err)
+	case "SFTPService.Chmod":
+		var in struct {
+			HostID     string `json:"hostId"`
+			RemotePath string `json:"remotePath"`
+			ModeOctal  string `json:"modeOctal"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.SFTPSvc.Chmod(in.HostID, in.RemotePath, in.ModeOctal)
+		return wrapRes(res, err)
 
 	// AgentService
 	case "AgentService.ProbeMagpie":
@@ -1793,6 +1807,13 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		}
 		res, err := deps.SubscriptionSvc.ListPublishLogs(in.ProfileID, in.Limit)
 		return wrapRes(res, err)
+	case "SubscriptionService.SimulateRoute":
+		var in subscription.SimulateRouteInput
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.SubscriptionSvc.SimulateRoute(in)
+		return wrapRes(res, err)
 
 	// ProbeService (Wave 21: Dual-Mode Probe Hub & Real-Time Telemetry)
 	case "ProbeService.GetHubStatus":
@@ -2031,7 +2052,7 @@ func wrapRes(deps *Deps, res any, err error) (any, int, *rpcError) {
 	if errors.Is(err, config.ErrNothingUndo) {
 		return nil, http.StatusBadRequest, &rpcError{Code: "nothing_to_undo", Message: scrub(err.Error())}
 	}
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, vault.ErrCredentialNotFound) || errors.Is(err, config.ErrConnectorNotFound) || errors.Is(err, store.ErrHostNotFound) || errors.Is(err, store.ErrSessionNotFound) || errors.Is(err, store.ErrMessageNotFound) || errors.Is(err, store.ErrSecretPromptNotFound) || errors.Is(err, ssh.ErrSessionNotFound) ||
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, vault.ErrCredentialNotFound) || errors.Is(err, config.ErrConnectorNotFound) || errors.Is(err, config.ErrSnippetNotFound) || errors.Is(err, store.ErrHostNotFound) || errors.Is(err, store.ErrSessionNotFound) || errors.Is(err, store.ErrMessageNotFound) || errors.Is(err, store.ErrSecretPromptNotFound) || errors.Is(err, ssh.ErrSessionNotFound) ||
 		errors.Is(err, agent.ErrSessionNotFound) || errors.Is(err, agent.ErrMessageNotFound) || errors.Is(err, agent.ErrApprovalNotFound) || errors.Is(err, agent.ErrSecretPromptNotFound) || errors.Is(err, agent.ErrRunNotFound) ||
 		errors.Is(err, workflow.ErrWorkflowNotFound) || errors.Is(err, workflow.ErrApprovalNotFound) || errors.Is(err, workflow.ErrCheckpointMissing) || errors.Is(err, workflow.ErrCustomNodeNotFound) || errors.Is(err, store.ErrWorkflowNotFound) || errors.Is(err, store.ErrWorkflowRunNotFound) || errors.Is(err, store.ErrWorkflowCheckpointNotFound) ||
 		errors.Is(err, store.ErrSubscriptionSourceNotFound) || errors.Is(err, store.ErrProxyNodeNotFound) || errors.Is(err, store.ErrRoutingProfileNotFound) || errors.Is(err, store.ErrSubscriptionProfileNotFound) ||

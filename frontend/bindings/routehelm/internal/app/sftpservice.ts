@@ -9,6 +9,10 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // @ts-ignore: Unused imports
 import * as ssh$0 from "../ssh/models.js";
 
+export function Chmod(hostID: string, remotePath: string, modeOctal: string): $CancellablePromise<ssh$0.RemoteFileEntry> {
+    return $Call.ByID(789039631, hostID, remotePath, modeOctal);
+}
+
 export function DownloadBase64(hostID: string, remotePath: string): $CancellablePromise<string> {
     return $Call.ByID(331033533, hostID, remotePath);
 }

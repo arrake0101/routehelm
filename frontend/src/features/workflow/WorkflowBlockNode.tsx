@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { createContext, memo, useContext } from 'react';
+import { Button, cn } from '@/components/ui';
 import {
   BaseHandle,
   BaseNode,
@@ -33,12 +34,10 @@ import {
   BaseNodeFooter,
   BaseNodeHeader,
   BaseNodeHeaderTitle,
-  Button,
-  cn,
   LabeledHandle,
   type NodeStatus,
   NodeStatusIndicator,
-} from '@/components/ui';
+} from '@/components/ui/flow';
 import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
 import {
   CUSTOM_NODE_TYPE,

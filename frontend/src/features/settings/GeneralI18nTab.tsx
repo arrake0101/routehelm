@@ -286,53 +286,75 @@ export function GeneralI18nTab({
             {t('core.i18n.reloadExternal')}
           </Button>
         </CardHeader>
-        <CardContent className="rh-grid-2">
-          <label className="flex flex-col gap-1 text-[11.5px] text-[var(--rh-text-secondary)]">
-            <span>{t('core.i18n.uiLocale')}</span>
-            <Select
-              value={settings.ui.locale}
-              onValueChange={(val) => val && onLowRiskPatch([{ path: 'ui.locale', value: val }])}
-            >
-              <SelectTrigger aria-label={t('core.i18n.uiLocale')} data-testid="ui-locale-select">
-                <SelectValue>{uiLocaleLabel(settings.ui.locale)}</SelectValue>
-              </SelectTrigger>
-              <SelectPopup>
-                <SelectItem value="zh-CN">简体中文 (zh-CN)</SelectItem>
-                <SelectItem value="en-US">English (en-US)</SelectItem>
-                <SelectItem value="auto">{t('core.i18n.localeAuto')}</SelectItem>
-                {locales
-                  .filter((l) => !l.builtIn && l.valid)
-                  .map((l) => (
-                    <SelectItem key={l.code} value={l.code}>
-                      {l.name || l.code} ({l.coverage.toFixed(0)}%)
-                    </SelectItem>
-                  ))}
-              </SelectPopup>
-            </Select>
-          </label>
-
-          <label className="flex flex-col gap-1 text-[11.5px] text-[var(--rh-text-secondary)]">
-            <span>{t('core.agent.replyLanguage')}</span>
-            <Select
-              value={settings.agent.replyLanguage}
-              onValueChange={(val) =>
-                val && onLowRiskPatch([{ path: 'agent.replyLanguage', value: val }])
-              }
-            >
-              <SelectTrigger
-                aria-label={t('core.agent.replyLanguage')}
-                data-testid="agent-reply-language-select"
+        <CardContent className="flex flex-col gap-3">
+          <div className="rh-grid-2">
+            <label className="flex flex-col gap-1 text-[11.5px] text-[var(--rh-text-secondary)]">
+              <span>{t('core.i18n.uiLocale')}</span>
+              <Select
+                value={settings.ui.locale}
+                onValueChange={(val) => val && onLowRiskPatch([{ path: 'ui.locale', value: val }])}
               >
-                <SelectValue>{replyLangLabel(settings.agent.replyLanguage)}</SelectValue>
-              </SelectTrigger>
-              <SelectPopup>
-                <SelectItem value="follow-prompt">{t('core.agent.replyLang.followPrompt')}</SelectItem>
-                <SelectItem value="follow-ui">{t('core.agent.replyLang.followUi')}</SelectItem>
-                <SelectItem value="zh-CN">简体中文 (zh-CN)</SelectItem>
-                <SelectItem value="en-US">English (en-US)</SelectItem>
-              </SelectPopup>
-            </Select>
-          </label>
+                <SelectTrigger aria-label={t('core.i18n.uiLocale')} data-testid="ui-locale-select">
+                  <SelectValue>{uiLocaleLabel(settings.ui.locale)}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="zh-CN">简体中文 (zh-CN)</SelectItem>
+                  <SelectItem value="en-US">English (en-US)</SelectItem>
+                  <SelectItem value="auto">{t('core.i18n.localeAuto')}</SelectItem>
+                  {locales
+                    .filter((l) => !l.builtIn && l.valid)
+                    .map((l) => (
+                      <SelectItem key={l.code} value={l.code}>
+                        {l.name || l.code} ({l.coverage.toFixed(0)}%)
+                      </SelectItem>
+                    ))}
+                </SelectPopup>
+              </Select>
+            </label>
+
+            <label className="flex flex-col gap-1 text-[11.5px] text-[var(--rh-text-secondary)]">
+              <span>{t('core.agent.replyLanguage')}</span>
+              <Select
+                value={settings.agent.replyLanguage}
+                onValueChange={(val) =>
+                  val && onLowRiskPatch([{ path: 'agent.replyLanguage', value: val }])
+                }
+              >
+                <SelectTrigger
+                  aria-label={t('core.agent.replyLanguage')}
+                  data-testid="agent-reply-language-select"
+                >
+                  <SelectValue>{replyLangLabel(settings.agent.replyLanguage)}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="follow-prompt">{t('core.agent.replyLang.followPrompt')}</SelectItem>
+                  <SelectItem value="follow-ui">{t('core.agent.replyLang.followUi')}</SelectItem>
+                  <SelectItem value="zh-CN">简体中文 (zh-CN)</SelectItem>
+                  <SelectItem value="en-US">English (en-US)</SelectItem>
+                </SelectPopup>
+              </Select>
+            </label>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-3 py-2">
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <span className="text-[12px] font-medium text-[var(--rh-text-primary)]">
+                {t('core.general.closeToTrayLabel')}
+              </span>
+              <span className="text-[11px] leading-snug text-[var(--rh-text-muted)]">
+                {t('core.general.closeToTrayHint')}
+              </span>
+            </div>
+            <Switch
+              checked={Boolean(settings.ui.closeToTray)}
+              aria-label={t('core.general.closeToTrayLabel')}
+              data-risk-tier="low"
+              data-testid="ui-close-to-tray-switch"
+              onCheckedChange={(checked) =>
+                onLowRiskPatch([{ path: 'ui.closeToTray', value: checked }])
+              }
+            />
+          </div>
         </CardContent>
       </Card>
 

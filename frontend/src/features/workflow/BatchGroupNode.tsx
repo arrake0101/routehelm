@@ -2,7 +2,8 @@ import { type NodeProps, NodeResizer, Position } from '@xyflow/react';
 import { AlertTriangleIcon, LayersIcon } from 'lucide-react';
 import * as React from 'react';
 import { memo } from 'react';
-import { Badge, BaseHandle, cn, NodeStatusIndicator } from '@/components/ui';
+import { Badge, cn } from '@/components/ui';
+import { BaseHandle, NodeStatusIndicator } from '@/components/ui/flow';
 import { stripCjkInMono } from '@/lib/i18n';
 import type { BatchStrategy } from '@/lib/workflow-types';
 import {

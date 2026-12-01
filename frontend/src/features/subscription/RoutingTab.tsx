@@ -3,10 +3,12 @@ import {
   ArrowUpIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  CompassIcon,
   CopyIcon,
   FileCode2Icon,
   LayersIcon,
   Loader2,
+  PlayIcon,
   PlusIcon,
   SaveIcon,
   ShieldCheckIcon,
@@ -36,13 +38,16 @@ import {
   SelectValue,
   Switch,
 } from '@/components/ui';
-import { resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
+import { SubscriptionsApi } from '@/lib/bridge';
+import { hasCjk, resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
 import {
   ROUTING_SLOTS,
+  type RouteQueryType,
   type RoutingProfile,
   type RoutingRule,
   type RoutingRuleMatchType,
   type RoutingSlot,
+  type SimulateRouteResult,
 } from '@/lib/subscription-types';
 
 const MATCH_TYPES: RoutingRuleMatchType[] = [
@@ -52,7 +57,10 @@ const MATCH_TYPES: RoutingRuleMatchType[] = [
   'ip_cidr',
   'geosite',
   'geoip',
+  'process_name',
 ];
+
+const QUERY_TYPES: RouteQueryType[] = ['A', 'AAAA', 'HTTPS'];
 
 export interface RoutingTabProps {
   locale: string;
@@ -110,6 +118,8 @@ function localizeMatchType(locale: string, mt: RoutingRuleMatchType): string {
       return translate(locale, 'sub.routing.match.geosite');
     case 'geoip':
       return translate(locale, 'sub.routing.match.geoip');
+    case 'process_name':
+      return translate(locale, 'sub.routing.match.processName');
   }
 }
 
@@ -146,6 +156,13 @@ export function RoutingTab({
   const [deleteError, setDeleteError] = useState('');
   const [ruleValueDrafts, setRuleValueDrafts] = useState<Record<string, string>>({});
 
+  // Interactive Routing Match Simulator state
+  const [testTarget, setTestTarget] = useState('');
+  const [testQueryType, setTestQueryType] = useState<RouteQueryType>('A');
+  const [testingRoute, setTestingRoute] = useState(false);
+  const [testError, setTestError] = useState('');
+  const [testResult, setTestResult] = useState<SimulateRouteResult | null>(null);
+
   useEffect(() => {
     if (profiles.length === 0) {
       setSelectedId('');
@@ -168,7 +185,34 @@ export function RoutingTab({
     setRuleValueDrafts({});
     setSaveError('');
     setSaveNotice('');
+    setTestResult(null);
+    setTestError('');
     setJsoncOpen(Boolean(p.customTemplatePath));
+  };
+
+  const handleSimulateRoute = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!draft) return;
+    const cleanTarget = testTarget.trim();
+    if (!cleanTarget) {
+      setTestError(t('sub.routing.testerErrTargetRequired'));
+      return;
+    }
+    setTestingRoute(true);
+    setTestError('');
+    try {
+      const res = await SubscriptionsApi.simulateRoute({
+        routingProfileId: draft.id,
+        target: cleanTarget,
+        queryType: testQueryType,
+      });
+      setTestResult(res);
+    } catch (err) {
+      setTestError(err instanceof Error ? err.message : String(err));
+      setTestResult(null);
+    } finally {
+      setTestingRoute(false);
+    }
   };
 
   const handleCloneSelected = async () => {
@@ -493,6 +537,159 @@ export function RoutingTab({
                     <AlertDescription>{saveNotice}</AlertDescription>
                   </Alert>
                 )}
+
+                {/* Interactive Routing Match Simulator Card */}
+                <Card data-testid="sub-routing-tester-card">
+                  <CardHeader className="px-3.5 py-2.5">
+                    <CardTitle className="flex items-center gap-1.5 text-[12.5px]">
+                      <CompassIcon className="h-3.5 w-3.5 text-[var(--rh-primary)]" />
+                      <span>{t('sub.routing.testerTitle')}</span>
+                    </CardTitle>
+                    <p className="m-0 text-[11px] text-[var(--rh-text-muted)]">
+                      {t('sub.routing.testerSubtitle')}
+                    </p>
+                  </CardHeader>
+                  <CardContent className="flex flex-col gap-2.5 px-3.5 pb-3.5">
+                    <form
+                      onSubmit={(e) => void handleSimulateRoute(e)}
+                      className="flex flex-wrap items-center gap-2"
+                    >
+                      <Input
+                        aria-label={t('sub.routing.testerTargetLabel')}
+                        data-testid="sub-routing-tester-target"
+                        placeholder={t('sub.routing.testerTargetPlaceholder')}
+                        value={testTarget}
+                        onChange={(e) => setTestTarget(e.target.value)}
+                        className="h-8 min-w-[200px] flex-1 text-[12px]"
+                      />
+                      <div className="w-[96px]">
+                        <Select
+                          value={testQueryType}
+                          onValueChange={(v) => v && setTestQueryType(v as RouteQueryType)}
+                        >
+                          <SelectTrigger
+                            aria-label={t('sub.routing.testerQueryTypeLabel')}
+                            data-testid="sub-routing-tester-query-type"
+                            className="h-8 text-[11.5px]"
+                          >
+                            <SelectValue>{testQueryType}</SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup>
+                            {QUERY_TYPES.map((qt) => (
+                              <SelectItem key={qt} value={qt}>
+                                {qt}
+                              </SelectItem>
+                            ))}
+                          </SelectPopup>
+                        </Select>
+                      </div>
+                      <Button
+                        type="submit"
+                        size="sm"
+                        variant="primary"
+                        disabled={testingRoute}
+                        data-testid="sub-routing-tester-run-btn"
+                      >
+                        {testingRoute ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <PlayIcon className="h-3.5 w-3.5" />
+                        )}
+                        {t('sub.routing.testerRunBtn')}
+                      </Button>
+                    </form>
+
+                    {testError && (
+                      <Alert variant="warning" data-testid="sub-routing-tester-error" className="py-1.5 text-[11px]">
+                        <AlertDescription>{testError}</AlertDescription>
+                      </Alert>
+                    )}
+
+                    {testResult && (
+                      <div
+                        className="flex flex-col gap-2 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/70 p-2.5 text-[11.5px]"
+                        data-testid="sub-routing-tester-result"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[var(--rh-text-muted)]">
+                            {t('sub.routing.testerLayerLabel')}:
+                          </span>
+                          <Badge
+                            variant="neutral"
+                            className="mono px-1.5 py-0 text-[10.5px]"
+                            data-testid="sub-routing-tester-layer"
+                          >
+                            {stripCjkInMono(testResult.matchedLayer)}
+                          </Badge>
+
+                          <span className="text-[var(--rh-text-muted)]">
+                            {t('sub.routing.testerSlotLabel')}:
+                          </span>
+                          <Badge
+                            variant={slotBadgeVariant(testResult.targetSlot)}
+                            data-testid="sub-routing-tester-slot"
+                          >
+                            {localizeSlotLabel(locale, testResult.targetSlot)}
+                          </Badge>
+
+                          <span className="text-[var(--rh-text-muted)]">
+                            {t('sub.routing.testerCandidatesLabel')}:
+                          </span>
+                          <Badge
+                            variant="neutral"
+                            className="mono px-1.5 py-0 text-[10.5px]"
+                            data-testid="sub-routing-tester-candidates"
+                          >
+                            {testResult.candidateNodeCount}
+                          </Badge>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[var(--rh-text-muted)]">
+                              {t('sub.routing.testerRuleLabel')}:
+                            </span>
+                            <span
+                              className={
+                                hasCjk(testResult.matchedRule)
+                                  ? 'font-medium text-[var(--rh-text-primary)]'
+                                  : 'mono font-medium text-[var(--rh-text-primary)]'
+                              }
+                              data-testid="sub-routing-tester-rule"
+                            >
+                              {testResult.matchedRule}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[var(--rh-text-muted)]">
+                              {t('sub.routing.testerDnsLabel')}:
+                            </span>
+                            <span
+                              className={
+                                hasCjk(testResult.dnsRouteNote)
+                                  ? 'text-[var(--rh-text-secondary)]'
+                                  : 'mono text-[var(--rh-text-secondary)]'
+                              }
+                              data-testid="sub-routing-tester-dns"
+                            >
+                              {testResult.dnsRouteNote}
+                            </span>
+                          </div>
+                        </div>
+
+                        {testResult.candidateSample.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1">
+                            {testResult.candidateSample.map((name) => (
+                              <Badge key={name} variant="neutral" className="px-1.5 py-0 text-[10px]">
+                                {name}
+                              </Badge>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
 
                 {/* L0 Baseline Card */}
                 <Card data-testid="sub-routing-l0">

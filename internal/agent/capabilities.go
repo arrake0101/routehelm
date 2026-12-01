@@ -83,9 +83,12 @@ type CapabilityRegistry struct {
 	hostCreator        HostCreatorPort
 	workflowPort       WorkflowPort
 	workflowManagePort WorkflowManagePort
-	subscriptionPort   SubscriptionPort
-	probeHubPort       ProbeHubPort
-	directNICPort      DirectNICPort
+	subscriptionPort    SubscriptionPort
+	subRouteTestPort    SubscriptionRouteTestPort
+	probeHubPort        ProbeHubPort
+	directNICPort       DirectNICPort
+	sftpChmodPort       SFTPChmodPort
+	terminalSnippetPort TerminalSnippetPort
 	updaterPort        UpdaterPort
 	connectors         *ConnectorRuntime
 	renameSessionFn    func(ctx context.Context, sessionID, title, source string) (SessionDTO, error)
@@ -118,15 +121,15 @@ func (r *CapabilityRegistry) ListCapabilities(cfg config.Settings) []CapabilityM
 		{Key: "uiNav", ToolNames: []string{"ui_nav"}, Enabled: caps.UINav, RiskTier: "low", ManualOnly: true},
 		{Key: "settingsPatch", ToolNames: []string{"settings_patch"}, Enabled: caps.SettingsPatch, RiskTier: "tiered", ManualOnly: true},
 		{Key: "vpsRead", ToolNames: []string{"vps_facts_read", "probe_doh", "probe_telemetry_read", "vps_direct_nic_probe"}, Enabled: caps.VPSRead, RiskTier: "read-only", ManualOnly: true},
-		{Key: "vpsManage", ToolNames: []string{"vps_create_host", "vps_update_host", "vps_rotate_credential", "probe_hub_manage"}, Enabled: caps.VPSManage, RiskTier: "medium", ManualOnly: true},
+		{Key: "vpsManage", ToolNames: []string{"vps_create_host", "vps_update_host", "vps_rotate_credential", "probe_hub_manage", "terminal_snippet_manage"}, Enabled: caps.VPSManage, RiskTier: "medium", ManualOnly: true},
 		{Key: "vaultInput", ToolNames: []string{"vault_request_secret"}, Enabled: caps.VaultInput, RiskTier: "low", ManualOnly: true},
 		{Key: "logSearch", ToolNames: []string{"logs_search"}, Enabled: caps.LogSearch, RiskTier: "read-only", ManualOnly: true},
 		{Key: "workflowEdit", ToolNames: []string{"workflow_draft", "workflow_save", "custom_node_list", "custom_node_save", "custom_node_manage"}, Enabled: caps.WorkflowEdit, RiskTier: "medium", ManualOnly: true},
 		{Key: "workflowDispatch", ToolNames: []string{"workflow_list", "workflow_run", "multihost_exec"}, Enabled: caps.WorkflowDispatch, RiskTier: "high", ManualOnly: true},
 		{Key: "sshExec", ToolNames: []string{"ssh_exec"}, Enabled: caps.SSHExec, RiskTier: "high", ManualOnly: true},
-		{Key: "sftpTransfer", ToolNames: []string{"sftp_read", "sftp_write"}, Enabled: caps.SFTPTransfer, RiskTier: "high", ManualOnly: true},
+		{Key: "sftpTransfer", ToolNames: []string{"sftp_read", "sftp_write", "sftp_chmod"}, Enabled: caps.SFTPTransfer, RiskTier: "high", ManualOnly: true},
 		{Key: "apiConnectors", ToolNames: []string{"doc_fetch", "connector_register", "connector_http_call", "connector_save_skill", "connector_update_endpoints"}, Enabled: caps.APIConnectors, RiskTier: "high", ManualOnly: true},
-		{Key: "subscriptionRead", ToolNames: []string{"sub_overview_read", "sub_preview_compile"}, Enabled: caps.SubscriptionRead, RiskTier: "read-only", ManualOnly: true},
+		{Key: "subscriptionRead", ToolNames: []string{"sub_overview_read", "sub_preview_compile", "sub_route_test"}, Enabled: caps.SubscriptionRead, RiskTier: "read-only", ManualOnly: true},
 		{Key: "subscriptionManage", ToolNames: []string{"sub_source_manage", "sub_node_manage", "sub_routing_save", "sub_profile_publish"}, Enabled: caps.SubscriptionManage, RiskTier: "high", ManualOnly: true},
 	}
 }
@@ -548,6 +551,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 	}
 
 	defs = r.appendWave21ToolDefs(defs, caps)
+	defs = r.appendWave22ToolDefs(defs, caps)
 
 	defs = append(defs,
 		LLMToolDef{
@@ -791,6 +795,24 @@ func (r *CapabilityRegistry) ExecuteTool(
 			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (subscriptionRead)", ErrCapabilityDisabled)
 		}
 		return r.execSubPreviewCompile(ctx, args, start)
+
+	case "sub_route_test":
+		if !caps.SubscriptionRead {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (subscriptionRead)", ErrCapabilityDisabled)
+		}
+		return r.execSubRouteTest(ctx, args, start)
+
+	case "terminal_snippet_manage":
+		if !caps.VPSManage {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (vpsManage)", ErrCapabilityDisabled)
+		}
+		return r.execTerminalSnippetManage(ctx, sessionID, runID, args, start)
+
+	case "sftp_chmod":
+		if !caps.SFTPTransfer {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (sftpTransfer)", ErrCapabilityDisabled)
+		}
+		return r.execSFTPChmod(ctx, sessionID, runID, defaultHostIDs, args, start)
 
 	case "sub_source_manage":
 		if !caps.SubscriptionManage {

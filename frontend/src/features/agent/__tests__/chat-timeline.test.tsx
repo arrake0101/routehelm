@@ -12,6 +12,7 @@ import { AgentDrawer, type AgentUiNavDirective } from '@/features/agent/AgentDra
 import { HitlApprovalCard } from '@/features/agent/HitlApprovalCard';
 import { ThinkingBar } from '@/features/agent/ThinkingBar';
 import { ToolTraceCollapsible } from '@/features/agent/ToolTraceCollapsible';
+import type { UIMessagePart } from '@/lib/agent-types';
 import { LogsApi } from '@/lib/bridge';
 import { hasCjk } from '@/lib/i18n';
 import { defaultSettings } from '@/lib/settings-schema';
@@ -540,5 +541,159 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
     );
     expect(screen.getByTestId('agent-hitl-card-hitl-w21-probe').textContent).toContain('Manage probe hub');
     assertStrictAsciiMono(hitlContainer);
+  });
+
+  it('renders Wave 22 tool traces (sub_route_test, terminal_snippet_manage, sftp_chmod, clash_mihomo) and HITL cards cleanly with strict ASCII mono', () => {
+    const toolCalls: UIMessagePart[] = [
+      {
+        type: 'tool-call',
+        toolCallId: 'w22-tc-1',
+        toolName: 'sub_route_test',
+        status: 'ok',
+        durationMs: 120,
+        args: { profileId: 'default-routing', target: 'claude.ai', queryType: 'domain' },
+      },
+      {
+        type: 'tool-call',
+        toolCallId: 'w22-tc-2',
+        toolName: 'terminal_snippet_manage',
+        status: 'ok',
+        durationMs: 180,
+        args: { action: 'save', id: 'snip-mem', label: '查看内存', command: 'free -h' },
+      },
+      {
+        type: 'tool-call',
+        toolCallId: 'w22-tc-3',
+        toolName: 'sftp_chmod',
+        status: 'ok',
+        durationMs: 260,
+        args: { hostId: 'jp-tokyo-01', remotePath: '/etc/sing-box/config.json', modeOctal: '0600' },
+      },
+      {
+        type: 'tool-call',
+        toolCallId: 'w22-tc-4',
+        toolName: 'sub_preview_compile',
+        status: 'ok',
+        durationMs: 310,
+        args: { profileId: 'default-sub', targetFormat: 'clash_mihomo' },
+      },
+    ];
+    const toolResults: UIMessagePart[] = [
+      {
+        type: 'tool-result',
+        toolCallId: 'w22-tc-1',
+        toolName: 'sub_route_test',
+        status: 'ok',
+        result: {
+          target: 'claude.ai',
+          matchedLayer: 'L1',
+          targetSlot: 'strict',
+          matchedRule: 'domain_suffix:claude.ai',
+        },
+      },
+      {
+        type: 'tool-result',
+        toolCallId: 'w22-tc-2',
+        toolName: 'terminal_snippet_manage',
+        status: 'ok',
+        result: { action: 'save', status: 'saved', id: 'snip-mem', label: '查看内存', count: 5 },
+      },
+      {
+        type: 'tool-result',
+        toolCallId: 'w22-tc-3',
+        toolName: 'sftp_chmod',
+        status: 'ok',
+        result: {
+          status: 'ok',
+          hostId: 'jp-tokyo-01',
+          remotePath: '/etc/sing-box/config.json',
+          modeOctal: '0600',
+        },
+      },
+      {
+        type: 'tool-result',
+        toolCallId: 'w22-tc-4',
+        toolName: 'sub_preview_compile',
+        status: 'ok',
+        result: { ok: true, profileId: 'default-sub', targetFormat: 'clash_mihomo', nodeCount: 6 },
+      },
+    ];
+
+    const { container: traceContainer } = render(
+      <ToolTraceCollapsible
+        toolCalls={toolCalls}
+        toolResults={toolResults}
+        locale="zh-CN"
+        isOlderTurn={false}
+        isStreaming={false}
+      />,
+    );
+
+    const trigger = screen.getByTestId('agent-tool-trace-trigger');
+    expect(trigger.textContent).toContain('分流命中测试');
+    fireEvent.click(trigger);
+
+    const routeRow = screen.getByTestId('agent-trace-sub-route-test-row');
+    expect(routeRow.textContent).toContain('命中测试');
+    expect(routeRow.textContent).toContain('claude.ai | L1 -> strict | domain_suffix:claude.ai');
+
+    const snippetRow = screen.getByTestId('agent-trace-snippet-row');
+    expect(snippetRow.textContent).toContain('快捷指令');
+    expect(snippetRow.textContent).toContain('查看内存');
+    expect(snippetRow.textContent).toContain('save | saved | snip-mem | 5 snippets');
+
+    const chmodRow = screen.getByTestId('agent-trace-sftp-chmod-row');
+    expect(chmodRow.textContent).toContain('权限变更');
+    expect(chmodRow.textContent).toContain('chmod 0600 | /etc/sing-box/config.json | jp-tokyo-01 | ok');
+
+    const compileRow = screen.getByTestId('agent-trace-sub-compile-row');
+    expect(compileRow.textContent).toContain('clash_mihomo');
+
+    assertStrictAsciiMono(traceContainer);
+
+    // HitlApprovalCard for Wave 22 terminal_snippet_manage & sftp_chmod
+    const { container: hitlW22 } = render(
+      <>
+        <HitlApprovalCard
+          locale="zh-CN"
+          part={{
+            type: 'approval-request',
+            approvalId: 'hitl-w22-snippet',
+            approvalKind: 'terminal_snippet_manage' as never,
+            approvalStatus: 'pending',
+            command: 'free -h',
+          }}
+          onApprove={vi.fn().mockResolvedValue(undefined)}
+          onReject={vi.fn().mockResolvedValue(undefined)}
+          onRetryHost={vi.fn().mockResolvedValue(undefined)}
+        />
+        <HitlApprovalCard
+          locale="zh-CN"
+          part={{
+            type: 'approval-request',
+            approvalId: 'hitl-w22-chmod',
+            approvalKind: 'sftp_chmod' as never,
+            approvalStatus: 'pending',
+            remotePath: '/etc/sing-box/config.json',
+            command: 'chmod 0600 /etc/sing-box/config.json',
+          }}
+          onApprove={vi.fn().mockResolvedValue(undefined)}
+          onReject={vi.fn().mockResolvedValue(undefined)}
+          onRetryHost={vi.fn().mockResolvedValue(undefined)}
+        />
+      </>,
+    );
+
+    const snippetCard = screen.getByTestId('agent-hitl-card-hitl-w22-snippet');
+    expect(snippetCard.textContent).toContain('管理终端快捷指令');
+    expect(screen.getByTestId('agent-hitl-snippet-cmd-hitl-w22-snippet').textContent).toContain('free -h');
+
+    const chmodCard = screen.getByTestId('agent-hitl-card-hitl-w22-chmod');
+    expect(chmodCard.textContent).toContain('修改远端文件权限');
+    expect(screen.getByTestId('agent-hitl-sftp-chmod-hitl-w22-chmod').textContent).toContain(
+      '$ chmod 0600 /etc/sing-box/config.json',
+    );
+    expect(chmodCard.textContent).not.toContain('SFTP write ->');
+    assertStrictAsciiMono(hitlW22);
   });
 });

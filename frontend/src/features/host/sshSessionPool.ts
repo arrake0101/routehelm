@@ -1,8 +1,13 @@
-import { FitAddon } from '@xterm/addon-fit';
-import { Terminal } from '@xterm/xterm';
+import type { FitAddon } from '@xterm/addon-fit';
+import type { Terminal } from '@xterm/xterm';
 import { SshApi, type SshStreamChunk } from '@/lib/bridge';
 
 export type PtyConnectionState = 'idle' | 'connecting' | 'connected' | 'disconnected' | 'auth_failed';
+
+export interface TerminalEngineModules {
+  Terminal: typeof Terminal;
+  FitAddon: typeof FitAddon;
+}
 
 export interface HostTerminalEntry {
   hostId: string;
@@ -12,6 +17,7 @@ export interface HostTerminalEntry {
   error?: string;
   term: Terminal | null;
   fitAddon: FitAddon | null;
+  visualInitPromise: Promise<void> | null;
   innerEl: HTMLDivElement;
   fallbackPre: HTMLPreElement | null;
   ws: WebSocket | null;
@@ -27,6 +33,63 @@ export interface HostTerminalEntry {
 const pool = new Map<string, HostTerminalEntry>();
 const MAX_RETIRED_SESSION_IDS = 512;
 const retiredSessionIds = new Set<string>();
+
+let terminalEngineModules: TerminalEngineModules | null = null;
+let terminalEnginePromise: Promise<TerminalEngineModules> | null = null;
+let broadcastHostIds: string[] = [];
+
+export function isTerminalEngineLoaded(): boolean {
+  return terminalEngineModules !== null;
+}
+
+export function preloadTerminalEngine(): Promise<TerminalEngineModules> {
+  if (terminalEngineModules) {
+    return Promise.resolve(terminalEngineModules);
+  }
+  if (!terminalEnginePromise) {
+    terminalEnginePromise = Promise.all([
+      import('@xterm/xterm'),
+      import('@xterm/addon-fit'),
+    ])
+      .then(([xtermMod, fitMod]) => {
+        const loaded: TerminalEngineModules = {
+          Terminal: xtermMod.Terminal,
+          FitAddon: fitMod.FitAddon,
+        };
+        terminalEngineModules = loaded;
+        return loaded;
+      })
+      .catch((err) => {
+        terminalEnginePromise = null;
+        throw err;
+      });
+  }
+  return terminalEnginePromise;
+}
+
+export function setBroadcastHostGroup(hostIds: string[]): void {
+  const unique = Array.from(new Set(hostIds.map((id) => id.trim()).filter(Boolean)));
+  broadcastHostIds = unique.length >= 2 ? unique : [];
+}
+
+export function getBroadcastHostGroup(): string[] {
+  return [...broadcastHostIds];
+}
+
+function removeHostFromBroadcastGroup(hostId: string): void {
+  if (!broadcastHostIds.includes(hostId)) return;
+  const next = broadcastHostIds.filter((id) => id !== hostId);
+  broadcastHostIds = next.length >= 2 ? next : [];
+}
+
+function sendInteractiveInput(originHostId: string, data: string): void {
+  if (!data) return;
+  if (broadcastHostIds.length >= 2 && broadcastHostIds.includes(originHostId)) {
+    sendRawInputToHosts(broadcastHostIds, data);
+    return;
+  }
+  sendRawInput(originHostId, data);
+}
 
 function retireSessionId(sessionId: string): void {
   if (!sessionId) return;
@@ -55,67 +118,106 @@ function appendTextToEntry(entry: HostTerminalEntry, text: string) {
   }
 }
 
-function createTerminalVisual(entry: HostTerminalEntry, fontSize: number, scrollback: number, mode: 'light' | 'dark') {
-  const bg = mode === 'dark' ? '#080a0d' : '#0b1220';
-  const fg = '#e2e8f0';
+function hasCanvas2dSupport(): boolean {
   try {
     // jsdom lacks real canvas 2d context unless mocked; guard cleanly so Vitest never crashes.
     const testCanvas = document.createElement('canvas');
     const ctx = typeof testCanvas.getContext === 'function' ? testCanvas.getContext('2d') : null;
-    if (!ctx) {
-      throw new Error('canvas 2d unavailable');
-    }
-    const term = new Terminal({
-      fontFamily: '"JetBrains Mono", "Cascadia Code", Consolas, monospace',
-      fontSize: fontSize || 12,
-      scrollback: scrollback || 5000,
-      cursorBlink: true,
-      theme: {
-        background: bg,
-        foreground: fg,
-        cursor: '#38bdf8',
-      },
-    });
-    const fitAddon = new FitAddon();
-    term.loadAddon(fitAddon);
-    term.open(entry.innerEl);
-    fitAddon.fit();
-    term.attachCustomKeyEventHandler((ev) => {
-      if (ev.type !== 'keydown') return true;
-      const mod = ev.ctrlKey || ev.metaKey;
-      if (mod && ev.shiftKey && ev.key.toLowerCase() === 'c') {
-        const sel = term.getSelection();
-        if (sel && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-          void navigator.clipboard.writeText(sel).catch(() => {});
-        }
-        return false;
-      }
-      if (mod && ev.shiftKey && ev.key.toLowerCase() === 'v') {
-        if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
-          void navigator.clipboard
-            .readText()
-            .then((txt) => {
-              if (txt) sendRawInput(entry.hostId, txt);
-            })
-            .catch(() => {});
-        }
-        return false;
-      }
-      return true;
-    });
-    term.onData((data) => {
-      sendRawInput(entry.hostId, data);
-    });
-    entry.term = term;
-    entry.fitAddon = fitAddon;
+    return Boolean(ctx);
   } catch {
-    const pre = document.createElement('pre');
-    pre.className = 'mono m-0 whitespace-pre-wrap break-all text-[12px] text-[var(--rh-term-fg)]';
-    pre.textContent = entry.rawTail;
-    entry.innerEl.innerHTML = '';
-    entry.innerEl.appendChild(pre);
-    entry.fallbackPre = pre;
+    return false;
   }
+}
+
+function createFallbackVisual(entry: HostTerminalEntry): void {
+  if (entry.term || entry.fallbackPre) return;
+  const pre = document.createElement('pre');
+  pre.className = 'mono m-0 whitespace-pre-wrap break-all text-[12px] text-[var(--rh-term-fg)]';
+  pre.textContent = entry.rawTail;
+  entry.innerEl.innerHTML = '';
+  entry.innerEl.appendChild(pre);
+  entry.fallbackPre = pre;
+}
+
+async function ensureTerminalVisual(
+  entry: HostTerminalEntry,
+  fontSize: number,
+  scrollback: number,
+  mode: 'light' | 'dark',
+): Promise<void> {
+  if (entry.term || entry.fallbackPre) return;
+  if (entry.visualInitPromise) {
+    await entry.visualInitPromise;
+    return;
+  }
+  const initPromise = (async () => {
+    const bg = mode === 'dark' ? '#080a0d' : '#0b1220';
+    const fg = '#e2e8f0';
+    try {
+      const { Terminal: XtermTerminal, FitAddon: XtermFitAddon } = await preloadTerminalEngine();
+      // Abort cleanly if entry was disposed or already initialized while chunk was loading.
+      if (pool.get(entry.hostId) !== entry || entry.term || entry.fallbackPre) {
+        return;
+      }
+      const term = new XtermTerminal({
+        fontFamily: '"JetBrains Mono", "Cascadia Code", Consolas, monospace',
+        fontSize: fontSize || 12,
+        scrollback: scrollback || 5000,
+        cursorBlink: true,
+        theme: {
+          background: bg,
+          foreground: fg,
+          cursor: '#38bdf8',
+        },
+      });
+      const fitAddon = new XtermFitAddon();
+      term.loadAddon(fitAddon);
+      entry.innerEl.innerHTML = '';
+      term.open(entry.innerEl);
+      fitAddon.fit();
+      term.attachCustomKeyEventHandler((ev) => {
+        if (ev.type !== 'keydown') return true;
+        const mod = ev.ctrlKey || ev.metaKey;
+        if (mod && ev.shiftKey && ev.key.toLowerCase() === 'c') {
+          const sel = term.getSelection();
+          if (sel && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+            void navigator.clipboard.writeText(sel).catch(() => {});
+          }
+          return false;
+        }
+        if (mod && ev.shiftKey && ev.key.toLowerCase() === 'v') {
+          if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+            void navigator.clipboard
+              .readText()
+              .then((txt) => {
+                if (txt) sendInteractiveInput(entry.hostId, txt);
+              })
+              .catch(() => {});
+          }
+          return false;
+        }
+        return true;
+      });
+      term.onData((data) => {
+        sendInteractiveInput(entry.hostId, data);
+      });
+      if (entry.rawTail) {
+        term.write(entry.rawTail);
+      }
+      entry.term = term;
+      entry.fitAddon = fitAddon;
+    } catch {
+      if (pool.get(entry.hostId) === entry) {
+        createFallbackVisual(entry);
+      }
+    }
+  })().finally(() => {
+    if (entry.visualInitPromise === initPromise) {
+      entry.visualInitPromise = null;
+    }
+  });
+  entry.visualInitPromise = initPromise;
+  await initPromise;
 }
 
 export function getOrCreateEntry(hostId: string): HostTerminalEntry {
@@ -130,6 +232,7 @@ export function getOrCreateEntry(hostId: string): HostTerminalEntry {
       state: 'idle',
       term: null,
       fitAddon: null,
+      visualInitPromise: null,
       innerEl,
       fallbackPre: null,
       ws: null,
@@ -177,6 +280,7 @@ export async function attachHostTerminal(
     mode: 'light' | 'dark';
     forceReconnect?: boolean;
     onState?: (state: PtyConnectionState, error?: string) => void;
+    onEngineLoading?: (loading: boolean) => void;
   },
 ): Promise<() => void> {
   const entry = getOrCreateEntry(hostId);
@@ -188,7 +292,24 @@ export async function attachHostTerminal(
   mountEl.appendChild(entry.innerEl);
 
   if (!entry.term && !entry.fallbackPre) {
-    createTerminalVisual(entry, opts.fontSize, opts.scrollback, opts.mode);
+    if (hasCanvas2dSupport()) {
+      const needsLoad = !isTerminalEngineLoaded();
+      if (needsLoad) opts.onEngineLoading?.(true);
+      try {
+        await ensureTerminalVisual(entry, opts.fontSize, opts.scrollback, opts.mode);
+      } finally {
+        if (needsLoad) opts.onEngineLoading?.(false);
+      }
+      if (pool.get(hostId) !== entry) {
+        return () => {
+          if (opts.onState) {
+            entry.listeners.delete(opts.onState);
+          }
+        };
+      }
+    } else {
+      createFallbackVisual(entry);
+    }
   } else if (entry.fitAddon) {
     try {
       entry.fitAddon.fit();
@@ -292,29 +413,7 @@ export async function attachHostTerminal(
   let ro: ResizeObserver | null = null;
   if (typeof ResizeObserver !== 'undefined') {
     ro = new ResizeObserver(() => {
-      if (!entry.fitAddon || !entry.term) return;
-      try {
-        entry.fitAddon.fit();
-        const nextCols = entry.term.cols;
-        const nextRows = entry.term.rows;
-        if (
-          entry.sessionId &&
-          entry.state === 'connected' &&
-          nextCols > 0 &&
-          nextRows > 0 &&
-          (nextCols !== entry.lastCols || nextRows !== entry.lastRows)
-        ) {
-          entry.lastCols = nextCols;
-          entry.lastRows = nextRows;
-          if (entry.ws && entry.ws.readyState === WebSocket.OPEN) {
-            entry.ws.send(JSON.stringify({ type: 'resize', cols: nextCols, rows: nextRows }));
-          } else {
-            void SshApi.resize(entry.sessionId, nextCols, nextRows).catch(() => {});
-          }
-        }
-      } catch {
-        // ignore hidden container fit errors
-      }
+      syncTerminalSize(entry);
     });
     ro.observe(mountEl);
   }
@@ -395,9 +494,11 @@ export function handleSshDataFromWsOrEvent(chunk: SshStreamChunk, fromWs = false
 }
 
 export function resetHostTerminal(hostId: string): void {
+  removeHostFromBroadcastGroup(hostId);
   const entry = pool.get(hostId);
   if (!entry) return;
   entry.connectToken += 1;
+  entry.visualInitPromise = null;
   if (entry.sessionId) {
     retireSessionId(entry.sessionId);
   }
@@ -490,7 +591,16 @@ export function sendRawInput(hostId: string, data: string): void {
   entry.inputDrainPromise = drainPromise;
 }
 
+export function sendRawInputToHosts(hostIds: string[], data: string): void {
+  if (!data) return;
+  const unique = Array.from(new Set(hostIds.map((id) => id.trim()).filter(Boolean)));
+  for (const id of unique) {
+    sendRawInput(id, data);
+  }
+}
+
 export async function disconnectHostTerminal(hostId: string): Promise<void> {
+  removeHostFromBroadcastGroup(hostId);
   const entry = pool.get(hostId);
   if (!entry) return;
   entry.connectToken += 1;
@@ -557,6 +667,12 @@ function syncTerminalSize(entry: HostTerminalEntry): void {
   } catch {
     // ignore hidden container fit errors
   }
+}
+
+export function fitHostTerminal(hostId: string): void {
+  const entry = pool.get(hostId);
+  if (!entry) return;
+  syncTerminalSize(entry);
 }
 
 export function updateAllTerminalsTheme(mode: 'light' | 'dark', fontSize: number): void {

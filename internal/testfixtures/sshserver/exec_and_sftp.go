@@ -594,6 +594,17 @@ func (h *jailedHandler) Filecmd(r *sftp.Request) error {
 	}
 	switch r.Method {
 	case "Setstat":
+		if isReadOnlyPath(clean) {
+			return sftp.ErrSSHFxPermissionDenied
+		}
+		if _, serr := os.Stat(disk); serr != nil {
+			return mapOSErr(serr)
+		}
+		if r.AttrFlags().Permissions {
+			perm := r.Attributes().FileMode().Perm()
+			h.rt.setFileMode(clean, perm)
+			h.rt.recordAudit("sftp:chmod", fmt.Sprintf("%s %04o", clean, perm), true)
+		}
 		return nil
 	case "Rename":
 		targetDisk, targetClean, err := resolveJailedPath(h.rt.fsRoot, r.Target)
@@ -637,6 +648,10 @@ func (h *jailedHandler) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 		infos := make([]os.FileInfo, 0, len(entries))
 		for _, e := range entries {
 			if info, ierr := e.Info(); ierr == nil {
+				entryClean := path.Join(clean, info.Name())
+				if m, ok := h.rt.getFileMode(entryClean); ok {
+					info = modeOverrideFileInfo{FileInfo: info, mode: (info.Mode() &^ os.ModePerm) | m}
+				}
 				infos = append(infos, info)
 			}
 		}
@@ -647,10 +662,22 @@ func (h *jailedHandler) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 		if err != nil {
 			return nil, mapOSErr(err)
 		}
+		if m, ok := h.rt.getFileMode(clean); ok {
+			info = modeOverrideFileInfo{FileInfo: info, mode: (info.Mode() &^ os.ModePerm) | m}
+		}
 		return listerAt([]os.FileInfo{info}), nil
 	default:
 		return nil, sftp.ErrSSHFxOpUnsupported
 	}
+}
+
+type modeOverrideFileInfo struct {
+	os.FileInfo
+	mode os.FileMode
+}
+
+func (m modeOverrideFileInfo) Mode() os.FileMode {
+	return m.mode
 }
 
 type listerAt []os.FileInfo

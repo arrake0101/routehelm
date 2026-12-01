@@ -178,6 +178,15 @@ export interface TerminalSettings {
     "heartbeatSec": number;
     "scrollback": number;
     "palette": TerminalPalette;
+    "snippets": TerminalSnippet[] | null;
+}
+
+export interface TerminalSnippet {
+    "id": string;
+    "label": string;
+    "command": string;
+    "category"?: string;
+    "autoRun": boolean;
 }
 
 export interface ThemeImportResult {
@@ -212,6 +221,7 @@ export interface UISettings {
     "locale": string;
     "railExpanded": boolean;
     "logBarExpanded": boolean;
+    "closeToTray": boolean;
 }
 
 export interface UpdaterSettings {

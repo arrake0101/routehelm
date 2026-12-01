@@ -10,7 +10,7 @@ import {
   XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Badge,
@@ -31,15 +31,23 @@ import {
 import { formatHostPort, formatUserHostPort } from '@/lib/host-format';
 import { stripCjkInMono, translate } from '@/lib/i18n';
 import type { HostTelemetryFrame, ProbeHubStatus } from '@/lib/probe-types';
-import type { Settings } from '@/lib/settings-schema';
+import type { Settings, TerminalSnippet } from '@/lib/settings-schema';
 import { AddHostModal } from './AddHostModal';
 import { EditHostModal } from './EditHostModal';
 import { HostFlowsLogsTab } from './HostFlowsLogsTab';
 import { HostOverviewTab } from './HostOverviewTab';
 import { SftpFilesTab } from './SftpFilesTab';
 import { resetHostTerminal } from './sshSessionPool';
-import { SshTerminalTab } from './SshTerminalTab';
 import { VpsTreeSidebar, type TagFilter } from './VpsTreeSidebar';
+
+const loadSshTerminalTab = () =>
+  import('./SshTerminalTab').then((m) => ({ default: m.SshTerminalTab }));
+
+const LazySshTerminalTab = lazy(loadSshTerminalTab);
+
+export function prefetchSshTerminalTab(): void {
+  void loadSshTerminalTab().catch(() => {});
+}
 
 export type HostTabId = 'overview' | 'ssh' | 'sftp' | 'logs';
 
@@ -62,6 +70,7 @@ export interface HostWorkbenchProps {
   onRefreshVault: () => void;
   onOpenVaultSettings: () => void;
   onOpenProbeHubSettings?: () => void;
+  onSaveTerminalSnippets?: (snippets: TerminalSnippet[]) => Promise<void> | void;
   onRunWorkflow: (hostIds: string[]) => void;
   onLaunchFiveStepProvision?: (host: HostRecord) => void;
   onOpenWorkflowRun?: (workflowId: string, runId: string, hostId: string) => void;
@@ -92,6 +101,7 @@ export function HostWorkbench({
   onRefreshVault,
   onOpenVaultSettings,
   onOpenProbeHubSettings,
+  onSaveTerminalSnippets,
   onRunWorkflow,
   onLaunchFiveStepProvision,
   onOpenWorkflowRun,
@@ -452,17 +462,32 @@ export function HostWorkbench({
                   />
                 </TabsPanel>
                 <TabsPanel value="ssh" className="flex flex-1 flex-col">
-                  <SshTerminalTab
-                    host={selectedHost}
-                    locale={locale}
-                    mode={effectiveMode}
-                    fontSize={settings.terminal.fontSize}
-                    scrollback={settings.terminal.scrollback}
-                    hasBackendActiveSession={activeSshHostIds.has(selectedHost.id)}
-                    onSessionStateChanged={handleSessionStateChanged}
-                    onOpenVaultSettings={onOpenVaultSettings}
-                    onAskAgent={onAskAgent}
-                  />
+                  <Suspense
+                    fallback={
+                      <div
+                        className="flex flex-1 items-center justify-center p-6 text-[12px] text-[var(--rh-text-muted)]"
+                        data-testid="ssh-lazy-fallback"
+                      >
+                        {t('core.shell.lazyLoading')}
+                      </div>
+                    }
+                  >
+                    <LazySshTerminalTab
+                      host={selectedHost}
+                      hosts={hosts}
+                      snippets={settings.terminal.snippets}
+                      activeSshHostIds={Array.from(activeSshHostIds)}
+                      locale={locale}
+                      mode={effectiveMode}
+                      fontSize={settings.terminal.fontSize}
+                      scrollback={settings.terminal.scrollback}
+                      hasBackendActiveSession={activeSshHostIds.has(selectedHost.id)}
+                      onSessionStateChanged={handleSessionStateChanged}
+                      onOpenVaultSettings={onOpenVaultSettings}
+                      onAskAgent={onAskAgent}
+                      onSaveSnippets={onSaveTerminalSnippets}
+                    />
+                  </Suspense>
                 </TabsPanel>
                 <TabsPanel value="sftp" className="flex flex-1 flex-col">
                   <SftpFilesTab

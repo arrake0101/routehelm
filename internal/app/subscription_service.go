@@ -131,3 +131,8 @@ func (s *SubscriptionService) ListPublishLogs(profileID string, limit int) ([]su
 	res, err := s.deps.Subscription.ListPublishLogs(context.Background(), strings.TrimSpace(profileID), limit)
 	return res, s.deps.scrubErr(err)
 }
+
+func (s *SubscriptionService) SimulateRoute(in subscription.SimulateRouteInput) (subscription.SimulateRouteResult, error) {
+	res, err := s.deps.Subscription.SimulateRoute(context.Background(), in)
+	return res, s.deps.scrubErr(err)
+}

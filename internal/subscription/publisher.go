@@ -126,10 +126,14 @@ func generatePublishToken() (string, error) {
 }
 
 func fileExtensionForFormat(format string) string {
-	if strings.EqualFold(strings.TrimSpace(format), "uri_list") {
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "uri_list":
 		return ".txt"
+	case "clash_mihomo":
+		return ".yaml"
+	default:
+		return ".json"
 	}
-	return ".json"
 }
 
 func buildPublishedFileName(fileSlug, targetFormat string) string {
@@ -163,7 +167,14 @@ func (m *Manager) pushRemoteAtomic(ctx context.Context, hostID, remoteDir, token
 	if !rePublishToken.MatchString(token) {
 		return "", fmt.Errorf("%w: invalid publish token format", ErrInvalidInput)
 	}
-	if _, err := ValidateFileSlug(strings.TrimSuffix(strings.TrimSuffix(fileName, ".json"), ".txt")); err != nil {
+	slugBase := fileName
+	for _, ext := range []string{".json", ".txt", ".yaml", ".yml"} {
+		if strings.HasSuffix(strings.ToLower(slugBase), ext) {
+			slugBase = slugBase[:len(slugBase)-len(ext)]
+			break
+		}
+	}
+	if _, err := ValidateFileSlug(slugBase); err != nil {
 		return "", err
 	}
 

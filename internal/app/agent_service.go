@@ -55,6 +55,14 @@ func (b sshPortBridge) RunProbe(ctx context.Context, hostID string) (any, error)
 	return probe.RunHostProbe(ctx, b.deps.SSH, b.deps.Store, hostID)
 }
 
+func (b sshPortBridge) Chmod(ctx context.Context, hostID, remotePath, modeOctal string) (map[string]any, error) {
+	entry, err := b.deps.SSH.Chmod(ctx, hostID, remotePath, modeOctal)
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMap(entry)
+}
+
 type agentHostCreatorBridge struct {
 	deps *Deps
 }

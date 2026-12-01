@@ -115,7 +115,7 @@ type RoutingBaseline struct {
 type RoutingRule struct {
 	ID        string   `json:"id"`
 	Enabled   bool     `json:"enabled"`
-	MatchType string   `json:"matchType"` // "domain" | "domain_suffix" | "domain_keyword" | "ip_cidr" | "geosite" | "geoip"
+	MatchType string   `json:"matchType"` // "domain" | "domain_suffix" | "domain_keyword" | "ip_cidr" | "geosite" | "geoip" | "process_name"
 	Values    []string `json:"values"`
 	Slot      string   `json:"slot"` // "strict" | "quality" | "proxy" | "download" | "direct" | "block"
 	Comment   string   `json:"comment,omitempty"`
@@ -152,7 +152,7 @@ type RoutingProfile struct {
 type SubscriptionProfile struct {
 	ID               string                 `json:"id"`
 	Name             string                 `json:"name"`
-	TargetFormat     string                 `json:"targetFormat"` // "singbox_mobile" | "singbox_desktop" | "uri_list"
+	TargetFormat     string                 `json:"targetFormat"` // "singbox_mobile" | "singbox_desktop" | "clash_mihomo" | "uri_list"
 	RoutingProfileID string                 `json:"routingProfileId"`
 	NodeFilter       SubscriptionNodeFilter `json:"nodeFilter"`
 	StrictGuard      bool                   `json:"strictGuard"`
@@ -234,8 +234,30 @@ type PublishHostProbeResult struct {
 type RevealedPublishURL struct {
 	SubscribeURL     string `json:"subscribeUrl"`
 	SingboxImportURL string `json:"singboxImportUrl"`
+	ClashImportURL   string `json:"clashImportUrl,omitempty"`
 	FileName         string `json:"fileName"`
 	SHA256           string `json:"sha256,omitempty"`
+}
+
+type SimulateRouteInput struct {
+	RoutingProfileID string `json:"routingProfileId"`
+	Target           string `json:"target"`
+	QueryType        string `json:"queryType,omitempty"` // "A" | "AAAA" | "HTTPS" (default "A")
+}
+
+type SimulateRouteResult struct {
+	RoutingProfileID   string   `json:"routingProfileId"`
+	Target             string   `json:"target"`
+	TargetKind         string   `json:"targetKind"`   // "domain" | "ipv4" | "ipv6" | "process"
+	QueryType          string   `json:"queryType"`    // "A" | "AAAA" | "HTTPS"
+	MatchedLayer       string   `json:"matchedLayer"` // "L0" | "L1" | "L2" | "FINAL"
+	MatchedRule        string   `json:"matchedRule"`
+	MatchedRuleID      string   `json:"matchedRuleId,omitempty"`
+	MatchedPresetID    string   `json:"matchedPresetId,omitempty"`
+	TargetSlot         string   `json:"targetSlot"` // "strict" | "quality" | "proxy" | "download" | "direct" | "block"
+	DNSRouteNote       string   `json:"dnsRouteNote"`
+	CandidateNodeCount int      `json:"candidateNodeCount"`
+	CandidateSample    []string `json:"candidateSample"`
 }
 
 type ImportNodesInput struct {
@@ -335,10 +357,20 @@ func ValidateProtocol(proto string) (string, error) {
 func ValidateTargetFormat(f string) (string, error) {
 	tf := strings.ToLower(strings.TrimSpace(f))
 	switch tf {
-	case "singbox_mobile", "singbox_desktop", "uri_list":
+	case "singbox_mobile", "singbox_desktop", "clash_mihomo", "uri_list":
 		return tf, nil
 	default:
 		return "", fmt.Errorf("%w: unsupported targetFormat %q", ErrInvalidInput, f)
+	}
+}
+
+func ValidateRoutingMatchType(mt string) (string, error) {
+	m := strings.ToLower(strings.TrimSpace(mt))
+	switch m {
+	case "domain", "domain_suffix", "domain_keyword", "ip_cidr", "geosite", "geoip", "process_name":
+		return m, nil
+	default:
+		return "", fmt.Errorf("%w: unsupported routing matchType %q", ErrInvalidInput, mt)
 	}
 }
 

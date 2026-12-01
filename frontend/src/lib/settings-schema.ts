@@ -25,17 +25,46 @@ export interface TerminalPalette {
   selectionBackground: string;
 }
 
+export interface TerminalSnippet {
+  id: string;
+  label: string;
+  command: string;
+  category?: string;
+  autoRun: boolean;
+}
+
+export const DEFAULT_TERMINAL_SNIPPETS: TerminalSnippet[] = [
+  { id: 'snip-ports', label: 'Listening Ports', command: 'ss -tulnp', category: 'network', autoRun: false },
+  {
+    id: 'snip-singbox-logs',
+    label: 'sing-box Recent Logs',
+    command: 'journalctl -u sing-box -n 30',
+    category: 'proxy',
+    autoRun: false,
+  },
+  { id: 'snip-disk', label: 'Disk Usage', command: 'df -h', category: 'system', autoRun: false },
+  {
+    id: 'snip-sysinfo',
+    label: 'Kernel & User',
+    command: 'uname -r && echo $USER',
+    category: 'system',
+    autoRun: false,
+  },
+];
+
 export interface TerminalSettings {
   fontSize: number;
   heartbeatSec: number;
   scrollback: number;
   palette: TerminalPalette;
+  snippets?: TerminalSnippet[];
 }
 
 export interface UISettings {
   locale: string;
   railExpanded: boolean;
   logBarExpanded: boolean;
+  closeToTray?: boolean;
 }
 
 // Preserved as an optional legacy compatibility interface matching Go config.ExportSettings
@@ -232,11 +261,13 @@ export function defaultSettings(): Settings {
         cursor: '#38bdf8',
         selectionBackground: '#1e3a5f',
       },
+      snippets: DEFAULT_TERMINAL_SNIPPETS.map((s) => ({ ...s })),
     },
     ui: {
       locale: 'zh-CN',
       railExpanded: false,
       logBarExpanded: false,
+      closeToTray: false,
     },
     agent: {
       autonomy: 'controlled',
@@ -298,6 +329,9 @@ export function defaultSettings(): Settings {
 
 export function classifyPath(path: string): RiskTier {
   const p = path.trim();
+  if (p === 'terminal.snippets' || p.startsWith('terminal.snippets.')) {
+    return 'high';
+  }
   if (
     p === 'appearance' ||
     p.startsWith('appearance.') ||
@@ -491,10 +525,51 @@ export function validateSettingsClient(raw: unknown): {
         }
       }
     }
+    if (s.terminal.snippets !== undefined && s.terminal.snippets !== null) {
+      if (!Array.isArray(s.terminal.snippets)) {
+        errors.push('terminal.snippets must be an array');
+      } else if (s.terminal.snippets.length > 64) {
+        errors.push('terminal.snippets exceeds max 64 entries');
+      } else {
+        const seenSnippetIds = new Set<string>();
+        s.terminal.snippets.forEach((snip, idx) => {
+          const sp = `terminal.snippets[${idx}]`;
+          if (!isPlainObject(snip)) {
+            errors.push(`${sp} must be an object`);
+            return;
+          }
+          const sid = typeof snip.id === 'string' ? snip.id.trim() : '';
+          if (!sid) {
+            errors.push(`${sp}.id is required`);
+          } else if (seenSnippetIds.has(sid)) {
+            errors.push(`${sp}.id duplicate snippet id: ${sid}`);
+          } else {
+            seenSnippetIds.add(sid);
+          }
+          if (typeof snip.label !== 'string' || snip.label.trim() === '') {
+            errors.push(`${sp}.label is required`);
+          }
+          if (
+            typeof snip.command !== 'string' ||
+            snip.command.trim() === '' ||
+            snip.command.length > 1024 ||
+            snip.command.includes('\0')
+          ) {
+            errors.push(`${sp}.command must be 1..1024 chars without NUL bytes`);
+          } else if (
+            /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|sk-[A-Za-z0-9_-]{20,}/.test(snip.command)
+          ) {
+            errors.push(`${sp}.command cannot contain hardcoded plaintext secrets`);
+          }
+        });
+      }
+    }
   }
 
   if (!isPlainObject(s.ui) || typeof s.ui.locale !== 'string' || s.ui.locale.trim() === '') {
     errors.push('ui.locale is required');
+  } else if (s.ui.closeToTray !== undefined && typeof s.ui.closeToTray !== 'boolean') {
+    errors.push('ui.closeToTray must be a boolean');
   }
 
   if (s.export !== undefined && s.export !== null) {

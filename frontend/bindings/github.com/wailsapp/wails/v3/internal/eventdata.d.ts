@@ -23,6 +23,7 @@ declare module "@wailsio/runtime" {
             "settings:preview": any;
             "settings:updated": any;
             "sftp:progress": any;
+            "shell:minimized_to_tray": any;
             "shell:quit_blocked": any;
             "shell:updated": any;
             "ssh:data": any;

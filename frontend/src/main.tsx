@@ -1,6 +1,5 @@
 import { Component, StrictMode, type ErrorInfo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import '@xterm/xterm/css/xterm.css';
 import './styles/app.css';
 import './styles/shell.css';
 import { App } from './App';

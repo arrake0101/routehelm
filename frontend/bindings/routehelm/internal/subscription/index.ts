@@ -16,6 +16,8 @@ export type {
     RoutingRule,
     RuleSetPreset,
     SaveSourceInput,
+    SimulateRouteInput,
+    SimulateRouteResult,
     SubscriptionNodeFilter,
     SubscriptionProfile,
     SubscriptionSource,

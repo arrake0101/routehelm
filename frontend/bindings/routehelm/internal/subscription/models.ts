@@ -147,6 +147,7 @@ export interface PublishResult {
 export interface RevealedPublishURL {
     "subscribeUrl": string;
     "singboxImportUrl": string;
+    "clashImportUrl"?: string;
     "fileName": string;
     "sha256"?: string;
 }
@@ -183,7 +184,7 @@ export interface RoutingRule {
     "enabled": boolean;
 
     /**
-     * "domain" | "domain_suffix" | "domain_keyword" | "ip_cidr" | "geosite" | "geoip"
+     * "domain" | "domain_suffix" | "domain_keyword" | "ip_cidr" | "geosite" | "geoip" | "process_name"
      */
     "matchType": string;
     "values": string[] | null;
@@ -232,6 +233,47 @@ export interface SaveSourceInput {
     "defaultTier": string;
 }
 
+export interface SimulateRouteInput {
+    "routingProfileId": string;
+    "target": string;
+
+    /**
+     * "A" | "AAAA" | "HTTPS" (default "A")
+     */
+    "queryType"?: string;
+}
+
+export interface SimulateRouteResult {
+    "routingProfileId": string;
+    "target": string;
+
+    /**
+     * "domain" | "ipv4" | "ipv6" | "process"
+     */
+    "targetKind": string;
+
+    /**
+     * "A" | "AAAA" | "HTTPS"
+     */
+    "queryType": string;
+
+    /**
+     * "L0" | "L1" | "L2" | "FINAL"
+     */
+    "matchedLayer": string;
+    "matchedRule": string;
+    "matchedRuleId"?: string;
+    "matchedPresetId"?: string;
+
+    /**
+     * "strict" | "quality" | "proxy" | "download" | "direct" | "block"
+     */
+    "targetSlot": string;
+    "dnsRouteNote": string;
+    "candidateNodeCount": number;
+    "candidateSample": string[] | null;
+}
+
 export interface SubscriptionNodeFilter {
     "sourceTypes"?: string[] | null;
     "tiers"?: string[] | null;
@@ -246,7 +288,7 @@ export interface SubscriptionProfile {
     "name": string;
 
     /**
-     * "singbox_mobile" | "singbox_desktop" | "uri_list"
+     * "singbox_mobile" | "singbox_desktop" | "clash_mihomo" | "uri_list"
      */
     "targetFormat": string;
     "routingProfileId": string;

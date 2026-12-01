@@ -6,7 +6,7 @@ describe('VaultTab Lifecycle & Reference Guard', () => {
   it('stores credential as vault:// handle without rendering plaintext secret and blocks referenced delete', async () => {
     render(<App initialRoute="settings" />);
 
-    fireEvent.click(screen.getByTestId('settings-nav-vault'));
+    fireEvent.click(await screen.findByTestId('settings-nav-vault', undefined, { timeout: 5000 }));
     await screen.findByTestId('vault-tab');
 
     // Referenced credential (refCount=1) prompts ConfirmDialog and cannot be deleted

@@ -26,6 +26,7 @@ export interface AntiKillGuardModalProps {
   onClose: () => void;
   onChoose: (choice: Exclude<GuardChoice, ''>) => void;
   onCancelWait: () => void;
+  onMinimizeToTray?: () => void;
 }
 
 export function AntiKillGuardModal({
@@ -38,6 +39,7 @@ export function AntiKillGuardModal({
   onClose,
   onChoose,
   onCancelWait,
+  onMinimizeToTray,
 }: AntiKillGuardModalProps): React.ReactElement {
   const t = (k: string) => translate(locale, k);
   const counts = guardStatus?.counts;
@@ -134,7 +136,19 @@ export function AntiKillGuardModal({
           )}
         </div>
 
-        <DialogFooter>
+        <DialogFooter className="flex-wrap">
+          {onMinimizeToTray && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              aria-label={t('core.updater.guardMinimizeTrayBtn')}
+              data-testid="guard-minimize-tray-btn"
+              onClick={onMinimizeToTray}
+            >
+              {t('core.updater.guardMinimizeTrayBtn')}
+            </Button>
+          )}
           <Button
             size="sm"
             variant="danger"

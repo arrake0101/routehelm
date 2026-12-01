@@ -1009,6 +1009,13 @@ func (s *SFTPService) Rename(hostID, oldPath, newPath string) error {
 	return s.deps.scrubErr(s.deps.SSH.Rename(ctx, hostID, oldPath, newPath))
 }
 
+func (s *SFTPService) Chmod(hostID, remotePath, modeOctal string) (ssh.RemoteFileEntry, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	entry, err := s.deps.SSH.Chmod(ctx, hostID, remotePath, modeOctal)
+	return entry, s.deps.scrubErr(err)
+}
+
 var reSlug = regexp.MustCompile(`[^a-z0-9-]+`)
 
 func makeHostSlug(name string) string {

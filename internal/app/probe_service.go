@@ -259,6 +259,66 @@ func (b agentSubscriptionPortBridge) PublishSubscription(ctx context.Context, pr
 	return toJSONMap(res)
 }
 
+func (b agentSubscriptionPortBridge) SimulateRoute(ctx context.Context, raw map[string]any) (map[string]any, error) {
+	var in subscription.SimulateRouteInput
+	if err := decodeFromMap(raw, &in); err != nil {
+		return nil, err
+	}
+	res, err := b.deps.Subscription.SimulateRoute(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMap(res)
+}
+
+type agentTerminalSnippetPortBridge struct {
+	deps *Deps
+}
+
+func (b agentTerminalSnippetPortBridge) ListSnippets(_ context.Context) ([]map[string]any, error) {
+	if b.deps == nil || b.deps.Config == nil {
+		return []map[string]any{}, nil
+	}
+	list := b.deps.Config.ListTerminalSnippets()
+	out := make([]map[string]any, 0, len(list))
+	for _, sn := range list {
+		m, err := toJSONMap(sn)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+func (b agentTerminalSnippetPortBridge) SaveSnippets(_ context.Context, snippets []map[string]any) ([]map[string]any, error) {
+	if b.deps == nil || b.deps.Config == nil {
+		return []map[string]any{}, nil
+	}
+	typed := make([]config.TerminalSnippet, 0, len(snippets))
+	for _, raw := range snippets {
+		var sn config.TerminalSnippet
+		if err := decodeFromMap(raw, &sn); err != nil {
+			return nil, err
+		}
+		typed = append(typed, sn)
+	}
+	settings, saved, rev, err := b.deps.Config.SaveTerminalSnippetsWithRev(typed)
+	if err != nil {
+		return nil, err
+	}
+	b.deps.emitSettingsUpdated(rev, settings)
+	out := make([]map[string]any, 0, len(saved))
+	for _, sn := range saved {
+		m, merr := toJSONMap(sn)
+		if merr != nil {
+			return nil, merr
+		}
+		out = append(out, m)
+	}
+	return out, nil
+}
+
 func (b agentSubscriptionPortBridge) RotatePublishToken(ctx context.Context, profileID string) (map[string]any, error) {
 	res, err := b.deps.Subscription.RotatePublishToken(ctx, strings.TrimSpace(profileID))
 	if err != nil {

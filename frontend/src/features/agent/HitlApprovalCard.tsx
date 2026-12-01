@@ -5,11 +5,13 @@ import {
   ChevronRightIcon,
   Edit3Icon,
   GlobeIcon,
+  LockIcon,
   PlugIcon,
   RadioIcon,
   RotateCcwIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
+  TerminalIcon,
   WorkflowIcon,
   XIcon,
 } from 'lucide-react';
@@ -143,16 +145,18 @@ export function HitlApprovalCard({
     kindStr === 'sub_profile_publish';
   const isProbeHubKind = kindStr === 'probe_hub_manage';
   const isWorkflowManageKind = kindStr === 'workflow_save' || kindStr === 'custom_node_manage';
+  const isSnippetManageKind = kindStr === 'terminal_snippet_manage';
+  const isSftpChmodKind = kindStr === 'sftp_chmod';
   const cp = part.connectorPreview;
   const httpMethod = (cp?.method || 'POST').toUpperCase();
   const httpMethodTone =
     httpMethod === 'DELETE' ? 'danger' : httpMethod === 'GET' || httpMethod === 'HEAD' ? 'primary' : 'warning';
 
-  const wave21FallbackKey =
-    isSubscriptionKind || isProbeHubKind || isWorkflowManageKind
+  const toolFallbackKey =
+    isSubscriptionKind || isProbeHubKind || isWorkflowManageKind || isSnippetManageKind || isSftpChmodKind
       ? `core.agent.trace.tool.${kindStr}`
       : '';
-  const wave21FallbackTitle = wave21FallbackKey ? t(wave21FallbackKey) : '';
+  const toolFallbackTitle = toolFallbackKey ? t(toolFallbackKey) : '';
 
   const headerTitle =
     part.summary ||
@@ -162,8 +166,8 @@ export function HitlApprovalCard({
         ? t('core.agent.hitl.connectorHttpTitle')
         : isConnectorSkill
           ? t('core.agent.hitl.connectorSaveSkillTitle')
-          : wave21FallbackTitle && wave21FallbackTitle !== wave21FallbackKey
-            ? wave21FallbackTitle
+          : toolFallbackTitle && toolFallbackTitle !== toolFallbackKey
+            ? toolFallbackTitle
             : approvalId);
 
   return (
@@ -180,9 +184,9 @@ export function HitlApprovalCard({
           <span
             aria-hidden="true"
             className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-[var(--rh-radius-sm)] ${
-              isConnectorHttp
+              isConnectorHttp || isSftpChmodKind
                 ? 'bg-[var(--rh-warning-soft)] text-[var(--rh-warning)]'
-                : isConnectorSkill || isProbeHubKind || isWorkflowManageKind
+                : isConnectorSkill || isProbeHubKind || isWorkflowManageKind || isSnippetManageKind
                   ? 'bg-[var(--rh-primary-soft)] text-[var(--rh-primary)]'
                   : 'bg-[var(--rh-agent-soft)] text-[var(--rh-agent-text)]'
             }`}
@@ -197,6 +201,10 @@ export function HitlApprovalCard({
               <RadioIcon className="h-3 w-3" />
             ) : isWorkflowManageKind ? (
               <WorkflowIcon className="h-3 w-3" />
+            ) : isSnippetManageKind ? (
+              <TerminalIcon className="h-3 w-3" />
+            ) : isSftpChmodKind ? (
+              <LockIcon className="h-3 w-3" />
             ) : (
               <ShieldAlertIcon className="h-3 w-3" />
             )}
@@ -315,7 +323,25 @@ export function HitlApprovalCard({
         </div>
       )}
 
-      {part.remotePath && !isSsh && (
+      {isSftpChmodKind && (part.command || part.remotePath) && (
+        <CodeBlock
+          code={
+            part.command
+              ? `$ ${stripCjkInMono(part.command)}`
+              : `chmod ${stripCjkInMono(part.remotePath || '')}`
+          }
+          data-testid={`agent-hitl-sftp-chmod-${approvalId}`}
+        />
+      )}
+
+      {isSnippetManageKind && part.command && !isSsh && (
+        <CodeBlock
+          code={stripCjkInMono(part.command)}
+          data-testid={`agent-hitl-snippet-cmd-${approvalId}`}
+        />
+      )}
+
+      {part.remotePath && !isSsh && !isSftpChmodKind && (
         <CodeBlock code={`SFTP write -> ${part.remotePath} (.bak)`} />
       )}
 

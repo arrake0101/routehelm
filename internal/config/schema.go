@@ -66,6 +66,9 @@ func ParseAndValidateJSON(raw []byte) (Settings, error) {
 	if dec.More() {
 		return Settings{}, &ValidationError{Path: "$", Code: "trailing_json", Message: "unexpected trailing tokens"}
 	}
+	if s.Terminal.Snippets == nil {
+		s.Terminal.Snippets = DefaultTerminalSnippets()
+	}
 	if strings.TrimSpace(s.ProbeHub.Mode) == "" {
 		s.ProbeHub.Mode = "auto"
 	}
@@ -136,6 +139,9 @@ func ValidateSettings(s Settings) error {
 		if colorVal != "" && !IsValidCSSColor(colorVal) {
 			return &ValidationError{Path: field, Code: "invalid_color", Message: "invalid CSS color"}
 		}
+	}
+	if err := validateTerminalSnippets(s.Terminal.Snippets); err != nil {
+		return err
 	}
 
 	if strings.TrimSpace(s.UI.Locale) == "" {
@@ -662,4 +668,89 @@ func HostMatchesAllowed(targetHostPort string, allowedHosts []string) bool {
 		}
 	}
 	return false
+}
+
+var (
+	reSnippetSecretCLI = regexp.MustCompile(`(?i)(?:\bsshpass\s+-p\s*\S+|\bmysql\b[^\r\n]*\s-p[^\s-]+|\bPGPASSWORD\s*=\s*\S+)`)
+)
+
+func validateTerminalSnippets(snippets []TerminalSnippet) error {
+	if len(snippets) > MaxTerminalSnippets {
+		return &ValidationError{
+			Path:    "terminal.snippets",
+			Code:    "too_many_items",
+			Message: fmt.Sprintf("terminal snippets cannot exceed %d entries", MaxTerminalSnippets),
+		}
+	}
+	seen := make(map[string]struct{}, len(snippets))
+	scrubber := &vault.Vault{}
+	for i, sn := range snippets {
+		prefix := fmt.Sprintf("terminal.snippets[%d]", i)
+		id := strings.TrimSpace(sn.ID)
+		if id == "" || utf8.RuneCountInString(id) > 64 || strings.ContainsAny(id, " \t\r\n\x00") {
+			return &ValidationError{
+				Path:    prefix + ".id",
+				Code:    "invalid_id",
+				Message: "snippet id must be non-empty, <=64 chars, and contain no whitespace or control characters",
+			}
+		}
+		key := strings.ToLower(id)
+		if _, dup := seen[key]; dup {
+			return &ValidationError{
+				Path:    prefix + ".id",
+				Code:    "duplicate_id",
+				Message: "duplicate snippet id: " + id,
+			}
+		}
+		seen[key] = struct{}{}
+
+		label := strings.TrimSpace(sn.Label)
+		if label == "" || utf8.RuneCountInString(label) > 120 || strings.ContainsAny(sn.Label, "\r\n\x00") {
+			return &ValidationError{
+				Path:    prefix + ".label",
+				Code:    "required",
+				Message: "snippet label must be non-empty (<=120 chars, single-line)",
+			}
+		}
+
+		cmd := strings.TrimSpace(sn.Command)
+		if cmd == "" {
+			return &ValidationError{
+				Path:    prefix + ".command",
+				Code:    "required",
+				Message: "snippet command cannot be empty",
+			}
+		}
+		if strings.ContainsRune(sn.Command, 0) {
+			return &ValidationError{
+				Path:    prefix + ".command",
+				Code:    "invalid_command",
+				Message: "snippet command cannot contain NUL bytes",
+			}
+		}
+		if utf8.RuneCountInString(sn.Command) > MaxTerminalSnippetCmdLen {
+			return &ValidationError{
+				Path:    prefix + ".command",
+				Code:    "too_long",
+				Message: fmt.Sprintf("snippet command cannot exceed %d characters", MaxTerminalSnippetCmdLen),
+			}
+		}
+		if scrubber.ScrubText(sn.Command) != sn.Command || reSnippetSecretCLI.MatchString(sn.Command) {
+			return &ValidationError{
+				Path:    prefix + ".command",
+				Code:    "plaintext_secret_forbidden",
+				Message: "terminal snippet command must not contain hardcoded plaintext secrets",
+			}
+		}
+		if cat := strings.TrimSpace(sn.Category); cat != "" {
+			if utf8.RuneCountInString(cat) > 64 || strings.ContainsAny(sn.Category, "\r\n\x00") {
+				return &ValidationError{
+					Path:    prefix + ".category",
+					Code:    "invalid_category",
+					Message: "snippet category must be <=64 chars and single-line",
+				}
+			}
+		}
+	}
+	return nil
 }

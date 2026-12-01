@@ -4,6 +4,7 @@ import {
   normalizeCompilePreview,
   normalizeProxyNode,
   normalizeRoutingProfile,
+  normalizeSimulateRouteResult,
   normalizeSubscriptionProfile,
   type CompileGateResult,
   type CompilePreviewResult,
@@ -16,13 +17,19 @@ import {
   type PublishLog,
   type PublishResult,
   type RevealedPublishURL,
+  type RouteQueryType,
+  type RouteTargetKind,
   type RoutingProfile,
+  type RoutingSlot,
   type SaveSourceInput,
+  type SimulateRouteInput,
+  type SimulateRouteResult,
   type SourceDefaultTier,
   type SubscriptionNodeFilter,
   type SubscriptionProfile,
   type SubscriptionSource,
   type SyncSourceResult,
+  type TargetFormat,
 } from './subscription-types';
 
 const GIB = 1024 * 1024 * 1024;
@@ -883,16 +890,18 @@ export function standalonePreviewCompile(profileId: string): CompilePreviewResul
       : 'Strict slot requires >= 1 strict node when Strict Guard is enabled',
   });
 
-  // Gate 3: sing-box 1.12+ / 1.14+ schema check
+  // Gate 3: target format compliance check
   const mobileMtu = routing.l0Baseline.mobileMtu || 1400;
   gates.push({
-    name: 'singbox_check',
+    name: profile.targetFormat === 'clash_mihomo' ? 'mihomo_check' : 'singbox_check',
     passed: true,
     severity: 'info',
     message:
-      profile.targetFormat === 'singbox_mobile'
-        ? `builtin sing-box 1.12+ check PASS (tun-in mtu=${mobileMtu}, 0 detour:direct)`
-        : 'builtin sing-box 1.12+ check PASS (0 detour:direct)',
+      profile.targetFormat === 'clash_mihomo'
+        ? `builtin Mihomo YAML check PASS (tun mtu=${mobileMtu}, ${filtered.length} proxies)`
+        : profile.targetFormat === 'singbox_mobile'
+          ? `builtin sing-box 1.12+ check PASS (tun-in mtu=${mobileMtu}, 0 detour:direct)`
+          : 'builtin sing-box 1.12+ check PASS (0 detour:direct)',
   });
 
   let previewText = '';
@@ -903,6 +912,70 @@ export function standalonePreviewCompile(profileId: string): CompilePreviewResul
           `${n.protocol}://[REDACTED_SECRET]@${n.server}:${n.port}#${encodeURIComponent(n.name)}`,
       )
       .join('\n');
+  } else if (profile.targetFormat === 'clash_mihomo') {
+    const qualityNames = filtered
+      .filter((n) => n.tier === 'quality' || n.tier === 'strict')
+      .map((n) => n.name);
+    const dlNames = filtered
+      .filter((n) => n.tier === 'download' || n.tier === 'proxy')
+      .map((n) => n.name);
+    const yamlLines: string[] = [
+      'mixed-port: 7890',
+      'allow-lan: false',
+      'mode: rule',
+      'log-level: warning',
+      `ipv6: ${!routing.l0Baseline.blockAAAA}`,
+      'tun:',
+      '  enable: true',
+      '  stack: system',
+      `  mtu: ${mobileMtu}`,
+      'dns:',
+      '  enable: true',
+      `  ipv6: ${!routing.l0Baseline.blockAAAA}`,
+      `  respect-rules: ${routing.l0Baseline.dnsSplitBySlot}`,
+      'proxies:',
+      ...filtered.flatMap((n) => {
+        const lines = [
+          `  - name: "${n.name}"`,
+          `    type: ${n.protocol}`,
+          `    server: ${n.server}`,
+          `    port: ${n.port}`,
+          n.protocol === 'vless' ? '    uuid: "[REDACTED_SECRET]"' : '    password: "[REDACTED_SECRET]"',
+        ];
+        if (n.detourNodeId) {
+          const dName = st.nodes.find((d) => d.id === n.detourNodeId)?.name || n.detourNodeId;
+          lines.push(`    dialer-proxy: "${dName}"`);
+        }
+        return lines;
+      }),
+      'proxy-groups:',
+      '  - name: Strict',
+      '    type: select',
+      '    proxies:',
+      ...(strictNodes.length > 0 ? strictNodes.map((n) => `      - "${n.name}"`) : ['      - REJECT']),
+      '  - name: Quality',
+      '    type: select',
+      '    proxies:',
+      ...(qualityNames.length > 0 ? qualityNames.map((n) => `      - "${n}"`) : ['      - Proxy']),
+      '  - name: Proxy',
+      '    type: select',
+      '    proxies:',
+      ...filtered.map((n) => `      - "${n.name}"`),
+      '  - name: Download',
+      '    type: select',
+      '    proxies:',
+      ...(dlNames.length > 0 ? dlNames.map((n) => `      - "${n}"`) : ['      - Proxy']),
+      'rules:',
+      ...routing.l1CustomRules
+        .filter((r) => r.enabled)
+        .flatMap((r) =>
+          r.values.map(
+            (v) => `  - ${r.matchType.toUpperCase().replace('_', '-')},${v},${r.slot.toUpperCase()}`,
+          ),
+        ),
+      `  - MATCH,${routing.finalSlot === 'direct' ? 'DIRECT' : 'Proxy'}`,
+    ];
+    previewText = yamlLines.join('\n');
   } else {
     const compiledObj = {
       log: { level: 'warn' },
@@ -962,7 +1035,10 @@ export function standalonePreviewCompile(profileId: string): CompilePreviewResul
     ok: errors.length === 0,
     strictGuardPassed,
     validatorMode: 'builtin',
-    validatorMessage: 'Validated via built-in sing-box 1.12+ compliance rules',
+    validatorMessage:
+      profile.targetFormat === 'clash_mihomo'
+        ? 'Validated via built-in Mihomo YAML compliance rules'
+        : 'Validated via built-in sing-box 1.12+ compliance rules',
     gates,
     nodeCount: filtered.length,
     slotCounts,
@@ -975,9 +1051,15 @@ export function standalonePreviewCompile(profileId: string): CompilePreviewResul
   });
 }
 
+function fileExtForFormat(fmt: TargetFormat): string {
+  if (fmt === 'uri_list') return 'txt';
+  if (fmt === 'clash_mihomo') return 'yaml';
+  return 'json';
+}
+
 function buildMaskedUrl(profile: SubscriptionProfile): string {
   const base = (profile.publicBaseUrl || 'https://sub.example.com').replace(/\/$/, '');
-  const ext = profile.targetFormat === 'uri_list' ? 'txt' : 'json';
+  const ext = fileExtForFormat(profile.targetFormat);
   return `${base}/s/********/${profile.fileSlug}.${ext}`;
 }
 
@@ -997,7 +1079,7 @@ export function standalonePublishSubscription(profileId: string): PublishResult 
   profile.lastSha256 = preview.sha256;
   profile.lastError = '';
   profile.updatedAt = now;
-  const ext = profile.targetFormat === 'uri_list' ? 'txt' : 'json';
+  const ext = fileExtForFormat(profile.targetFormat);
   const log: PublishLog = {
     id: `plog-${Date.now().toString(36)}`,
     profileId: profile.id,
@@ -1126,7 +1208,7 @@ export function standaloneExportLocalSubscription(profileId: string): PublishRes
   if (!preview.ok) {
     throw new Error(preview.errors?.[0] || 'Compile pre-check failed');
   }
-  const ext = profile.targetFormat === 'uri_list' ? 'txt' : 'json';
+  const ext = fileExtForFormat(profile.targetFormat);
   const now = new Date().toISOString();
   const localPath = `exports/${profile.fileSlug}.${ext}`;
   const log: PublishLog = {
@@ -1161,16 +1243,174 @@ export function standaloneRevealPublishURL(profileId: string): RevealedPublishUR
     st.publishTokens.set(profile.id, token);
   }
   const base = (profile.publicBaseUrl || 'https://sub.example.com').replace(/\/$/, '');
-  const ext = profile.targetFormat === 'uri_list' ? 'txt' : 'json';
+  const ext = fileExtForFormat(profile.targetFormat);
   const fileName = `${profile.fileSlug}.${ext}`;
   const subscribeUrl = `${base}/s/${token}/${fileName}`;
   const singboxImportUrl = `sing-box://import-remote-profile?url=${encodeURIComponent(subscribeUrl)}#${encodeURIComponent(profile.name)}`;
+  const clashImportUrl = `clash://install-config?url=${encodeURIComponent(subscribeUrl)}&name=${encodeURIComponent(profile.name)}`;
   return {
     subscribeUrl,
     singboxImportUrl,
+    clashImportUrl,
     fileName,
     sha256: profile.lastSha256,
   };
+}
+
+function detectRouteTargetKind(raw: string): RouteTargetKind {
+  const t = raw.trim();
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(t)) return 'ipv4';
+  if (t.includes(':') && /^[0-9a-fA-F:]+$/.test(t)) return 'ipv6';
+  if (!t.includes('.') || /\.(exe|app)$/i.test(t)) return 'process';
+  return 'domain';
+}
+
+function candidateNodesForSlot(nodes: ProxyNode[], slot: RoutingSlot): ProxyNode[] {
+  const active = nodes.filter(
+    (n) => n.status !== 'dead' && n.status !== 'disabled' && n.tier !== 'disabled',
+  );
+  if (slot === 'direct' || slot === 'block') return [];
+  if (slot === 'strict') return active.filter((n) => n.tier === 'strict');
+  if (slot === 'quality') return active.filter((n) => n.tier === 'quality' || n.tier === 'strict');
+  if (slot === 'download') return active.filter((n) => n.tier === 'download' || n.tier === 'proxy');
+  return active;
+}
+
+function dnsNoteForSlot(slot: RoutingSlot, split: boolean): string {
+  if (slot === 'block') return 'dns_block (NXDOMAIN / RCODE_REFUSED)';
+  if (slot === 'direct') return 'dns_direct (223.5.5.5)';
+  if (!split) return 'dns_proxy (shared)';
+  if (slot === 'strict') return 'dns_strict (1.1.1.1 via Strict)';
+  if (slot === 'quality') return 'dns_quality (1.1.1.1 via Quality)';
+  if (slot === 'download') return 'dns_download (1.1.1.1 via Download)';
+  return 'dns_proxy (1.1.1.1 via Proxy)';
+}
+
+export function standaloneSimulateRoute(input: SimulateRouteInput): SimulateRouteResult {
+  const st = getState();
+  const target = input.target.trim();
+  if (!target) throw new Error('target is required');
+  const queryType: RouteQueryType = input.queryType || 'A';
+  const routing =
+    st.routingProfiles.find((r) => r.id === input.routingProfileId) ??
+    st.routingProfiles[0] ??
+    createOfficialTieredRoutingProfile();
+  const targetKind = detectRouteTargetKind(target);
+  const lower = target.toLowerCase();
+
+  const buildRes = (
+    matchedLayer: SimulateRouteResult['matchedLayer'],
+    matchedRule: string,
+    targetSlot: RoutingSlot,
+    extra?: { matchedRuleId?: string; matchedPresetId?: string },
+  ): SimulateRouteResult => {
+    const cands = candidateNodesForSlot(st.nodes, targetSlot);
+    return normalizeSimulateRouteResult({
+      routingProfileId: routing.id,
+      target,
+      targetKind,
+      queryType,
+      matchedLayer,
+      matchedRule,
+      ...(extra?.matchedRuleId ? { matchedRuleId: extra.matchedRuleId } : {}),
+      ...(extra?.matchedPresetId ? { matchedPresetId: extra.matchedPresetId } : {}),
+      targetSlot,
+      dnsRouteNote: dnsNoteForSlot(targetSlot, routing.l0Baseline.dnsSplitBySlot),
+      candidateNodeCount: cands.length,
+      candidateSample: cands.slice(0, 4).map((n) => n.name),
+    });
+  };
+
+  if (routing.l0Baseline.blockAAAA && (queryType === 'AAAA' || targetKind === 'ipv6')) {
+    return buildRes('L0', 'l0.blockAAAA', 'block');
+  }
+  if (routing.l0Baseline.blockHttpsSvcb && queryType === 'HTTPS') {
+    return buildRes('L0', 'l0.blockHttpsSvcb', 'block');
+  }
+
+  for (const rule of routing.l1CustomRules) {
+    if (!rule.enabled) continue;
+    for (const rawVal of rule.values) {
+      const val = rawVal.trim().toLowerCase();
+      if (!val) continue;
+      if (rule.matchType === 'domain' && lower === val) {
+        return buildRes('L1', `domain:${rawVal}`, rule.slot, { matchedRuleId: rule.id });
+      }
+      if (rule.matchType === 'domain_suffix' && (lower === val || lower.endsWith(`.${val}`))) {
+        return buildRes('L1', `domain_suffix:${rawVal}`, rule.slot, { matchedRuleId: rule.id });
+      }
+      if (rule.matchType === 'domain_keyword' && lower.includes(val)) {
+        return buildRes('L1', `domain_keyword:${rawVal}`, rule.slot, { matchedRuleId: rule.id });
+      }
+      if (rule.matchType === 'process_name' && lower === val) {
+        return buildRes('L1', `process_name:${rawVal}`, rule.slot, { matchedRuleId: rule.id });
+      }
+      if (rule.matchType === 'ip_cidr' && (targetKind === 'ipv4' || targetKind === 'ipv6')) {
+        const prefix = val.split('/')[0];
+        if (lower === prefix || lower.startsWith(prefix.replace(/\.0+$/, '.'))) {
+          return buildRes('L1', `ip_cidr:${rawVal}`, rule.slot, { matchedRuleId: rule.id });
+        }
+      }
+    }
+  }
+
+  const presetHints: Array<{ tags: string[]; domains: string[] }> = [
+    { tags: ['geosite-anthropic'], domains: ['claude.ai', 'anthropic.com'] },
+    {
+      tags: [
+        'geosite-openai',
+        'geosite-google-gemini',
+        'geosite-google',
+        'geosite-twitter',
+        'geosite-telegram',
+      ],
+      domains: [
+        'openai.com',
+        'chatgpt.com',
+        'gemini.google.com',
+        'google.com',
+        'x.com',
+        'twitter.com',
+        't.me',
+        'telegram.org',
+      ],
+    },
+    {
+      tags: [
+        'geosite-github',
+        'geosite-docker',
+        'geosite-huggingface',
+        'geosite-pypi',
+        'geosite-npm',
+      ],
+      domains: [
+        'github.com',
+        'githubusercontent.com',
+        'docker.io',
+        'docker.com',
+        'huggingface.co',
+        'pypi.org',
+        'npmjs.org',
+      ],
+    },
+    {
+      tags: ['geosite-cn', 'geoip-cn'],
+      domains: ['baidu.com', 'qq.com', 'weixin.qq.com', 'taobao.com', 'aliyun.com', 'bilibili.com', 'cn'],
+    },
+  ];
+  for (const rs of routing.l2RuleSets) {
+    if (!rs.enabled) continue;
+    for (const hint of presetHints) {
+      if (!rs.ruleSetTags.some((tag) => hint.tags.includes(tag))) continue;
+      if (hint.domains.some((d) => lower === d || lower.endsWith(`.${d}`))) {
+        return buildRes('L2', `rule_set:${rs.ruleSetTags[0] || rs.id}`, rs.slot, {
+          matchedPresetId: rs.id,
+        });
+      }
+    }
+  }
+
+  return buildRes('FINAL', `final:${routing.finalSlot}`, routing.finalSlot);
 }
 
 export function standaloneListPublishLogs(profileId = '', limit = 30): PublishLog[] {

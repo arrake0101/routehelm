@@ -5,24 +5,30 @@ import { AddHostModal } from '@/features/host/AddHostModal';
 import { HostOverviewTab } from '@/features/host/HostOverviewTab';
 import { HostWorkbench } from '@/features/host/HostWorkbench';
 import { SftpFilesTab } from '@/features/host/SftpFilesTab';
+import { SshTerminalTab } from '@/features/host/SshTerminalTab';
 import {
   attachHostTerminal,
   disconnectHostTerminal,
+  getBroadcastHostGroup,
   getOrCreateEntry,
   getSelectionOrTail,
   handleSshChunk,
   handleSshDataFromWsOrEvent,
+  isTerminalEngineLoaded,
+  preloadTerminalEngine,
   resetHostTerminal,
   sendRawInput,
+  setBroadcastHostGroup,
 } from '@/features/host/sshSessionPool';
 import { MarkdownMessage } from '@/features/agent/MarkdownMessage';
-import { HostsApi, SftpApi, SshApi, type HostRecord, type RemoteFileEntry } from '@/lib/bridge';
+import { HostsApi, SettingsApi, SftpApi, SshApi, type HostRecord, type RemoteFileEntry } from '@/lib/bridge';
 import { hasCjk } from '@/lib/i18n';
-import { defaultSettings } from '@/lib/settings-schema';
+import { defaultSettings, type TerminalSnippet } from '@/lib/settings-schema';
 
 describe('Wave 2 Remediation Regression Tests', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    setBroadcastHostGroup([]);
     for (const id of [
       'ws-host-1',
       'loop-host-1',
@@ -37,6 +43,8 @@ describe('Wave 2 Remediation Regression Tests', () => {
       'race-disc-host',
       'race-reset-host',
       'race-reject-host',
+      'w22-host-a',
+      'w22-host-b',
     ]) {
       resetHostTerminal(id);
     }
@@ -1209,5 +1217,190 @@ describe('Wave 2 Remediation Regression Tests', () => {
     sendRawInput('ws-host-1', 'uptime\n');
     await waitFor(() => expect(sendInputSpy).toHaveBeenCalledWith('pty_tail_1', 'uptime\n'));
     unsub();
+  });
+
+  it('Wave 22: lazy-loads xterm engine on demand, supports dynamic snippets (autoRun/insert-only + CRUD), split dual-host view, and broadcast input mirroring', async () => {
+    // 1. Lazy engine check: cold startup / jsdom fallback does not eagerly load xterm until preloadTerminalEngine()
+    expect(isTerminalEngineLoaded()).toBe(false);
+    const engine = await preloadTerminalEngine();
+    expect(typeof engine.Terminal).toBe('function');
+    expect(typeof engine.FitAddon).toBe('function');
+    expect(isTerminalEngineLoaded()).toBe(true);
+
+    const baseHosts = await HostsApi.list();
+    const hostA: HostRecord = { ...baseHosts[0], id: 'w22-host-a', name: '东京主节点' };
+    const hostB: HostRecord = { ...baseHosts[1], id: 'w22-host-b', name: '新加坡备节点' };
+
+    vi.spyOn(SshApi, 'openWebSocket').mockReturnValue(null);
+    vi.spyOn(SshApi, 'openOrAttach').mockImplementation(async (hostId) => ({
+      sessionId: hostId === hostA.id ? 'pty_w22_a' : 'pty_w22_b',
+      hostId,
+      hostName: hostId === hostA.id ? hostA.name : hostB.name,
+      state: 'connected',
+      reused: false,
+      scrollback: `welcome ${hostId}\n`,
+      seq: 1,
+      cols: 100,
+      rows: 30,
+    }));
+    const sentInputs: Array<{ sid: string; data: string }> = [];
+    vi.spyOn(SshApi, 'sendInput').mockImplementation(async (sid, data) => {
+      sentInputs.push({ sid, data });
+    });
+
+    const initialSnippets: TerminalSnippet[] = [
+      { id: 'snip-run', label: '查看内存', command: 'free -h', category: 'system', autoRun: true },
+      { id: 'snip-ins', label: '跟踪日志', command: 'journalctl -fu ', category: 'service', autoRun: false },
+    ];
+    const savedPayloads: TerminalSnippet[][] = [];
+    const onSaveSnippets = vi.fn(async (next: TerminalSnippet[]) => {
+      savedPayloads.push(next);
+    });
+
+    const { container, rerender, unmount } = render(
+      <SshTerminalTab
+        host={hostA}
+        hosts={[hostA, hostB]}
+        snippets={initialSnippets}
+        locale="zh-CN"
+        mode="dark"
+        fontSize={12}
+        scrollback={5000}
+        onSessionStateChanged={vi.fn()}
+        onOpenVaultSettings={vi.fn()}
+        onAskAgent={vi.fn()}
+        onSaveSnippets={onSaveSnippets}
+      />,
+    );
+
+    // Connect primary host A (#167 click-to-connect preserved)
+    fireEvent.click(screen.getByTestId('ssh-connect-btn'));
+    await screen.findByTestId('ssh-xterm-w22-host-a');
+    await waitFor(() =>
+      expect(screen.getByTestId('ssh-pty-state-badge')).toHaveAttribute('data-pty-state', 'connected'),
+    );
+
+    // Dynamic snippets: autoRun=true sends newline, autoRun=false inserts without newline
+    fireEvent.click(screen.getByTestId('ssh-snippet-btn-snip-run'));
+    fireEvent.click(screen.getByTestId('ssh-snippet-btn-snip-ins'));
+    await waitFor(() => {
+      expect(sentInputs).toContainEqual({ sid: 'pty_w22_a', data: 'free -h\n' });
+      expect(sentInputs).toContainEqual({ sid: 'pty_w22_a', data: 'journalctl -fu ' });
+    });
+
+    // Strict ASCII check inside .mono / code / pre despite Chinese snippet labels & Chinese host names
+    for (const el of Array.from(container.querySelectorAll('.mono, pre, code'))) {
+      expect(hasCjk(el.textContent ?? '')).toBe(false);
+    }
+
+    // Manage Snippets Dialog: reject secret, add valid snippet, reorder, delete, and save
+    fireEvent.click(screen.getByTestId('ssh-manage-snippets-btn'));
+    await screen.findByTestId('ssh-snippets-dialog');
+
+    fireEvent.change(screen.getByTestId('ssh-snippet-form-label'), { target: { value: 'Leak Test' } });
+    fireEvent.change(screen.getByTestId('ssh-snippet-form-command'), {
+      target: { value: 'export KEY=sk-abcdefghijklmnopqrstuvwxyz1234' },
+    });
+    fireEvent.click(screen.getByTestId('ssh-snippet-form-submit'));
+    expect(await screen.findByTestId('ssh-snippets-error')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId('ssh-snippet-form-label'), { target: { value: '网络接口' } });
+    fireEvent.change(screen.getByTestId('ssh-snippet-form-command'), { target: { value: 'ip a' } });
+    fireEvent.click(screen.getByTestId('ssh-snippet-form-submit'));
+    expect(screen.queryByTestId('ssh-snippets-error')).not.toBeInTheDocument();
+
+    // Move newly added 3rd item up to 2nd position and save
+    fireEvent.click(screen.getByTestId('ssh-snippet-up-2'));
+    fireEvent.click(screen.getByTestId('ssh-snippets-save-btn'));
+    await waitFor(() => expect(onSaveSnippets).toHaveBeenCalledTimes(1));
+    expect(savedPayloads[0].map((s) => s.command)).toEqual(['free -h', 'ip a', 'journalctl -fu ']);
+
+    // Split View: open dual-host pane for host B (click-to-connect idle panel first)
+    fireEvent.click(screen.getByTestId('ssh-split-toggle-btn'));
+    expect(await screen.findByTestId('ssh-split-pane')).toHaveAttribute('data-split-host-id', hostB.id);
+    expect(screen.getByTestId('ssh-split-idle-connect-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('ssh-xterm-w22-host-a')).toBeInTheDocument();
+
+    // Connect secondary host B
+    fireEvent.click(screen.getByTestId('ssh-split-connect-btn'));
+    await screen.findByTestId('ssh-xterm-w22-host-b');
+    await waitFor(() =>
+      expect(screen.getByTestId('ssh-split-pty-state-badge')).toHaveAttribute('data-pty-state', 'connected'),
+    );
+
+    // Broadcast Input defaults OFF -> snippet goes ONLY to host A
+    expect(screen.queryByTestId('ssh-broadcast-banner')).not.toBeInTheDocument();
+    expect(getBroadcastHostGroup()).toEqual([]);
+    sentInputs.length = 0;
+    fireEvent.click(screen.getByTestId('ssh-snippet-btn-snip-run'));
+    await waitFor(() => expect(sentInputs).toEqual([{ sid: 'pty_w22_a', data: 'free -h\n' }]));
+
+    // Toggle Broadcast ON -> banner shown, pool group synced, snippet & Ctrl+C mirror to BOTH hosts
+    fireEvent.click(screen.getByTestId('ssh-broadcast-toggle-btn'));
+    expect(await screen.findByTestId('ssh-broadcast-banner')).toBeInTheDocument();
+    expect(getBroadcastHostGroup()).toEqual([hostA.id, hostB.id]);
+
+    sentInputs.length = 0;
+    fireEvent.click(screen.getByTestId('ssh-snippet-btn-snip-run'));
+    await waitFor(() => {
+      expect(sentInputs).toContainEqual({ sid: 'pty_w22_a', data: 'free -h\n' });
+      expect(sentInputs).toContainEqual({ sid: 'pty_w22_b', data: 'free -h\n' });
+    });
+
+    // Switching primary host to host B resets broadcast OFF and switches secondary pane away from host B
+    rerender(
+      <SshTerminalTab
+        host={hostB}
+        hosts={[hostA, hostB]}
+        snippets={initialSnippets}
+        locale="zh-CN"
+        mode="dark"
+        fontSize={12}
+        scrollback={5000}
+        onSessionStateChanged={vi.fn()}
+        onOpenVaultSettings={vi.fn()}
+        onAskAgent={vi.fn()}
+        onSaveSnippets={onSaveSnippets}
+      />,
+    );
+    await waitFor(() => expect(getBroadcastHostGroup()).toEqual([]));
+    expect(screen.queryByTestId('ssh-broadcast-banner')).not.toBeInTheDocument();
+    expect(screen.getByTestId('ssh-split-pane')).toHaveAttribute('data-split-host-id', hostA.id);
+
+    // Closing split view hides split pane cleanly
+    fireEvent.click(screen.getByTestId('ssh-split-close-btn'));
+    expect(screen.queryByTestId('ssh-split-pane')).not.toBeInTheDocument();
+
+    // Verify SettingsApi.patch fallback when onSaveSnippets is not supplied
+    const patchSpy = vi.spyOn(SettingsApi, 'patch').mockResolvedValue({
+      applied: true,
+      settings: defaultSettings(),
+    });
+    rerender(
+      <SshTerminalTab
+        host={hostB}
+        hosts={[hostA, hostB]}
+        locale="zh-CN"
+        mode="dark"
+        fontSize={12}
+        scrollback={5000}
+        onSessionStateChanged={vi.fn()}
+        onOpenVaultSettings={vi.fn()}
+        onAskAgent={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('ssh-manage-snippets-btn'));
+    await screen.findByTestId('ssh-snippets-dialog');
+    fireEvent.click(screen.getByTestId('ssh-snippets-save-btn'));
+    await waitFor(() =>
+      expect(patchSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          caller: 'user',
+          ops: [expect.objectContaining({ path: 'terminal.snippets' })],
+        }),
+      ),
+    );
+    unmount();
+    expect(getBroadcastHostGroup()).toEqual([]);
   });
 });

@@ -102,6 +102,10 @@ export function SetHostPrimaryNode(hostID: string, nodeID: string): $Cancellable
     return $Call.ByID(2747675566, hostID, nodeID);
 }
 
+export function SimulateRoute($in: subscription$0.SimulateRouteInput): $CancellablePromise<subscription$0.SimulateRouteResult> {
+    return $Call.ByID(1730132925, $in);
+}
+
 export function SyncSource(id: string): $CancellablePromise<subscription$0.SyncSourceResult> {
     return $Call.ByID(1116025212, id);
 }

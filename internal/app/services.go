@@ -63,6 +63,7 @@ type Deps struct {
 	mu                  sync.RWMutex
 	emitFns             []func(event string, data any)
 	pathPickerFn        func(mode string) (string, error)
+	minimizeToTrayFn    func() error
 	sseSubs             map[uint64]chan SSEEvent
 	sseClosed           bool
 	nextSub             uint64
@@ -213,6 +214,9 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	d.SubscriptionSvc = NewSubscriptionService(d)
 	d.ProbeSvc = NewProbeService(d)
 	d.Agent.SetSubscriptionPort(agentSubscriptionPortBridge{deps: d})
+	d.Agent.SetSubscriptionRouteTestPort(agentSubscriptionPortBridge{deps: d})
+	d.Agent.SetSFTPChmodPort(sshPortBridge{deps: d})
+	d.Agent.SetTerminalSnippetPort(agentTerminalSnippetPortBridge{deps: d})
 	d.Agent.SetProbeHubPort(agentProbeHubPortBridge{deps: d})
 	d.Agent.SetDirectNICPort(agentDirectNICPortBridge{deps: d})
 	d.Agent.SetWorkflowManagePort(agentWorkflowManagePortBridge{deps: d})
@@ -342,6 +346,28 @@ func (d *Deps) SetLocalPathPicker(fn func(mode string) (string, error)) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.pathPickerFn = fn
+}
+
+func (d *Deps) SetMinimizeToTray(fn func() error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.minimizeToTrayFn = fn
+}
+
+func (d *Deps) MinimizeToTray() error {
+	if d == nil {
+		return nil
+	}
+	d.mu.RLock()
+	fn := d.minimizeToTrayFn
+	d.mu.RUnlock()
+	if fn != nil {
+		if err := fn(); err != nil {
+			return err
+		}
+	}
+	d.Emit("shell:minimized_to_tray", map[string]bool{"ok": true})
+	return nil
 }
 
 func (d *Deps) PickLocalPath(mode string) (string, error) {
@@ -834,6 +860,13 @@ func (s *ShellService) RequestQuit() QuitGuardStatus {
 		s.deps.Emit("shell:quit_blocked", st)
 	}
 	return st
+}
+
+func (s *ShellService) MinimizeToTray() error {
+	if s == nil || s.deps == nil {
+		return nil
+	}
+	return s.deps.scrubErr(s.deps.MinimizeToTray())
 }
 
 // --- SettingsService ---

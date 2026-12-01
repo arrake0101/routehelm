@@ -39,9 +39,12 @@ type Manager struct {
 	sshPort            SSHPort
 	workflowPort       WorkflowPort
 	workflowManagePort WorkflowManagePort
-	subscriptionPort   SubscriptionPort
-	probeHubPort       ProbeHubPort
-	directNICPort      DirectNICPort
+	subscriptionPort    SubscriptionPort
+	subRouteTestPort    SubscriptionRouteTestPort
+	probeHubPort        ProbeHubPort
+	directNICPort       DirectNICPort
+	sftpChmodPort       SFTPChmodPort
+	terminalSnippetPort TerminalSnippetPort
 	workflowHITLCb     WorkflowHITLCallback
 	emitFn         func(event string, data any)
 	logFn          func(category, level, source, message string, meta map[string]any)
@@ -432,7 +435,7 @@ func (m *Manager) checkCapabilityForHITL(kind, sourceTool string, hasWorkflowID,
 		if !caps.SettingsPatch {
 			return fmt.Errorf("%w: CAPABILITY_DISABLED (settingsPatch)", ErrCapabilityDisabled)
 		}
-	case "sftp_transfer":
+	case "sftp_transfer", "sftp_chmod":
 		if !caps.SFTPTransfer {
 			return fmt.Errorf("%w: CAPABILITY_DISABLED (sftpTransfer)", ErrCapabilityDisabled)
 		}
@@ -469,7 +472,7 @@ func (m *Manager) checkCapabilityForHITL(kind, sourceTool string, hasWorkflowID,
 		if !caps.SubscriptionManage {
 			return fmt.Errorf("%w: CAPABILITY_DISABLED (subscriptionManage)", ErrCapabilityDisabled)
 		}
-	case "probe_hub_manage":
+	case "probe_hub_manage", "terminal_snippet_manage":
 		if !caps.VPSManage {
 			return fmt.Errorf("%w: CAPABILITY_DISABLED (vpsManage)", ErrCapabilityDisabled)
 		}
@@ -2460,8 +2463,8 @@ func (m *Manager) buildLLMMessages(ctx context.Context, sessionID, replyLocale s
 	sys.WriteString("You are RouteHelm v1 Operations Agent. Follow zero-trust security: never print or request plaintext secrets in chat; rely on read-only tools for diagnostics, HITL approvals for mutating commands, and blocking inline Vault input cards whenever sensitive credentials are needed. ")
 	sys.WriteString("Host & Vault tools: (1) When adding a new VPS host via vps_create_host, prefer omitting secret so RouteHelm pauses the turn and renders an inline local Vault credential card directly inside chat; if the user already pasted a password/key or provider snippet, pass secret and/or rawText so RouteHelm encrypts it directly into Vault without echoing plaintext; if an external connector returned an intercepted password handle vault://ephemeral/<uuid>, pass credRef=\"vault://ephemeral/<uuid>\" directly to vps_create_host so Go promotes it into permanent vault://ssh/<id> with zero plaintext exposure. (2) Use vps_update_host to edit existing host metadata and vps_rotate_credential (or vps_update_host with rotateCredential=true) to open the inline Vault card for rotating a host's SSH password/key. (3) Use vault_request_secret(kind, label, description) whenever you need ANY other sensitive secret (API key, proxy secret, SSH password/key, generic token) so the user enters it locally into Vault and you receive only an opaque vault:// handle. ")
 	sys.WriteString("External API Connector tools (when apiConnectors capability is manually enabled): Follow a 'Learn Once, Reuse Forever' workflow: (1) On first-time onboarding of a brand-new provider, use doc_fetch(url, query, offset, limit) to inspect Swagger/OpenAPI YAML/JSON or HTML API docs (cached 24h on disk). (2) Call connector_register(name, baseUrl, allowedHosts, authType, authDescription, secretPaths, docUrl, endpoints, playbook) — ALWAYS populate docUrl, key learned endpoints (method, path, summary, paramsHint, responseHint), and an optional concise Markdown playbook so future sessions reuse them directly without re-fetching docs; HITL approves allowedHosts and captures the API key via an inline Vault card (vault://connector/<id>). (3) Call connector_http_call(connectorId, method, path, query, headers, body) with {{vault://connector/<id>}} placeholders for Go-side auth injection; GET/HEAD/OPTIONS auto-run while POST/PUT/PATCH/DELETE require HITL approval; sensitive response fields are intercepted automatically into vault://ephemeral/<uuid>. Never attempt to bypass CAPTCHA/Turnstile challenges — relay them verbatim to the user. (4) Use connector_update_endpoints(connectorId, endpoints, docUrl, playbookSkill) to incrementally save newly discovered endpoints onto an ALREADY-registered connector without re-registering or touching allowedHosts/Vault secrets. (5) Use connector_save_skill(slug, title, description, content, connectorId) to save & auto-link a reusable provider playbook to ~/.routehelm/skills/<slug>/SKILL.md (HITL required, zero plaintext secrets). ")
-	sys.WriteString("Nodes & Subscriptions tools (when subscriptionRead / subscriptionManage capabilities are enabled): Use sub_overview_read to inspect the proxy node pool, external subscription source quotas, routing profiles, and publish profiles (100% redacted), and sub_preview_compile(profileId) to run pre-flight 3-gate sing-box compilation checks. All mutating actions (sub_source_manage, sub_node_manage, sub_routing_save, sub_profile_publish) require HITL approval: never pass plaintext subscription URLs or tokens — collect external URLs via vault_request_secret(kind=\"subscription_url\") to obtain vault://sub/*; external sources can only default to proxy or download (never strict); promoting a node to strict requires confirmStrict=true and guards against external source contamination. ")
-	sys.WriteString("Probe Hub, Live Telemetry, Host Routing & Workflow Persistence tools: Use probe_telemetry_read for zero-SSH live CPU/RAM/network/monthly-traffic & CT/CU/CM latency sparklines and Probe Hub status; use probe_hub_manage (HITL-gated; collect Cloudflare API token via vault_request_secret(kind=\"probe_secret\") -> vault://probe/*) to configure/deploy Cloudflare Worker+DO or fallback host Caddy /probe/*, push host probes, or rotate probe tokens. Use vps_create_host/vps_update_host with sshRouteMode (system|proxy|jump|direct_nic) & sshRouteConfig for SSH routing, vps_direct_nic_probe to inspect local NICs and run direct-NIC TCP reachability tests, workflow_save to clone/save persistent workflows & Cron schedules (HITL), custom_node_manage to delete custom nodes or reset official presets (HITL), and ui_nav to jump to route=\"subscriptions\" (tab: nodes|sources|routing|publish) or route=\"settings\" (tab: probeHub). ")
+	sys.WriteString("Nodes & Subscriptions tools (when subscriptionRead / subscriptionManage capabilities are enabled): Use sub_overview_read to inspect the proxy node pool, external subscription source quotas, routing profiles, and publish profiles (100% redacted), sub_preview_compile(profileId) to run pre-flight 3-gate sing-box JSON / Clash Mihomo YAML (clash_mihomo) / URI list compilation checks, and sub_route_test(routingProfileId, target, queryType) to simulate deterministic L0 -> L1 -> L2 -> FINAL routing hits for domains, IPv4/IPv6, or process names. All mutating actions (sub_source_manage, sub_node_manage, sub_routing_save [L1 supports process_name], sub_profile_publish [targetFormat supports singbox_mobile|singbox_desktop|clash_mihomo|uri_list]) require HITL approval: never pass plaintext subscription URLs or tokens — collect external URLs via vault_request_secret(kind=\"subscription_url\") to obtain vault://sub/*; external sources can only default to proxy or download (never strict); promoting a node to strict requires confirmStrict=true and guards against external source contamination. ")
+	sys.WriteString("Probe Hub, Live Telemetry, Host Routing, SSH Snippets, SFTP Chmod & Workflow Persistence tools: Use probe_telemetry_read for zero-SSH live CPU/RAM/network/monthly-traffic & CT/CU/CM latency sparklines and Probe Hub status; use probe_hub_manage (HITL-gated; collect Cloudflare API token via vault_request_secret(kind=\"probe_secret\") -> vault://probe/*) to configure/deploy Cloudflare Worker+DO or fallback host Caddy /probe/*, push host probes, or rotate probe tokens. Use terminal_snippet_manage (vpsManage: action=list is read-only; save/delete require HITL approval and strictly forbid plaintext secrets) to manage SSH terminal command snippets, and sftp_chmod (sftpTransfer: high-risk HITL; strict ^0?[0-7]{3}$ octal mode, no '/' or '..') to update remote file permissions. Use vps_create_host/vps_update_host with sshRouteMode (system|proxy|jump|direct_nic) & sshRouteConfig for SSH routing, vps_direct_nic_probe to inspect local NICs and run direct-NIC TCP reachability tests, workflow_save to clone/save persistent workflows & Cron schedules (HITL), custom_node_manage to delete custom nodes or reset official presets (HITL), and ui_nav to jump to route=\"subscriptions\" (tab: nodes|sources|routing|publish) or route=\"settings\" (tab: probeHub). ")
 	sys.WriteString("You may also call session_rename(title) whenever the user asks to rename the conversation, and once proactively when a generic/default title (e.g. \"hi\", \"你好\", \"新对话\") becomes clear from the user's real topic — do not spam renames on every turn. Reply locale: ")
 	sys.WriteString(replyLocale)
 	sys.WriteString(".\n")
@@ -3326,6 +3329,23 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 		m.startPostHITLContinuation(rec, st, true, "")
 		return st, nil
 
+	case "terminal_snippet_manage", "sftp_chmod":
+		resPayload, werr := m.executeApprovedWave22HITL(ctx, rec)
+		if werr != nil {
+			return HITLState{}, werr
+		}
+		revertClaim = false
+		resJSON, _ := json.Marshal(m.sanitizeAgentResult(resPayload))
+		rec, _ = m.store.ResolveHITLRequest(ctx, m.vault, rec.ID, "completed", string(resJSON))
+		if rec.RunID != "" {
+			_ = m.store.UpdateAgentRunStatus(ctx, m.vault, rec.RunID, "completed", "")
+		}
+		st := hitlRecordToState(rec)
+		m.emit("agent:hitl", st)
+		m.updateApprovalPartInSession(ctx, rec.SessionID, st)
+		m.startPostHITLContinuation(rec, st, true, "")
+		return st, nil
+
 	default:
 		return HITLState{}, fmt.Errorf("%w: unsupported HITL kind %s", ErrInvalidInput, rec.Kind)
 	}
@@ -3395,7 +3415,7 @@ func (m *Manager) RejectHITL(ctx context.Context, approvalID, reason string) (HI
 	}
 	if rec.Kind == "ssh_exec" || rec.Kind == "sftp_transfer" || rec.Kind == "settings_patch" || rec.Kind == "workflow_multihost" ||
 		rec.Kind == "connector_register" || rec.Kind == "connector_http_call" || rec.Kind == "connector_save_skill" || rec.Kind == "custom_node_save" ||
-		isWave21HITLKind(rec.Kind) {
+		isWave21HITLKind(rec.Kind) || isWave22HITLKind(rec.Kind) {
 		m.startPostHITLContinuation(rec, st, false, reason)
 	}
 	return st, nil
@@ -3653,6 +3673,17 @@ func (m *Manager) buildPostHITLFallbackSummary(
 			return fmt.Sprintf("已确认并更新步骤库自定义节点（%s）。", m.scrubText(st.Summary))
 		}
 		return fmt.Sprintf("Approved and updated Step Library custom node (%s).", m.scrubText(st.Summary))
+	case "terminal_snippet_manage":
+		if isZh {
+			return fmt.Sprintf("已确认并更新 SSH 终端快捷指令库（%s）。", m.scrubText(st.Summary))
+		}
+		return fmt.Sprintf("Approved and updated SSH terminal snippets (%s).", m.scrubText(st.Summary))
+	case "sftp_chmod":
+		target := m.scrubText(st.RemotePath)
+		if isZh {
+			return fmt.Sprintf("已确认并修改远端路径 `%s` 的文件权限（%s）。", target, m.scrubText(st.Command))
+		}
+		return fmt.Sprintf("Approved and updated permissions for `%s` (%s).", target, m.scrubText(st.Command))
 	default:
 		if len(st.Matrix) > 0 {
 			passed, failed, skipped := 0, 0, 0

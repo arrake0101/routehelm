@@ -94,9 +94,17 @@ function localizeFormat(locale: string, fmt: TargetFormat): string {
       return translate(locale, 'sub.format.singboxMobile');
     case 'singbox_desktop':
       return translate(locale, 'sub.format.singboxDesktop');
+    case 'clash_mihomo':
+      return translate(locale, 'sub.format.clashMihomo');
     case 'uri_list':
       return translate(locale, 'sub.format.uriList');
   }
+}
+
+function fileExtensionForFormat(fmt: TargetFormat): string {
+  if (fmt === 'uri_list') return 'txt';
+  if (fmt === 'clash_mihomo') return 'yaml';
+  return 'json';
 }
 
 function localizePublishMode(locale: string, mode: PublishMode): string {
@@ -166,7 +174,7 @@ export function PublishTab({
   const [revealed, setRevealed] = useState<RevealedPublishURL | null>(null);
   const [qrSvgDataUri, setQrSvgDataUri] = useState('');
   const [qrOpen, setQrOpen] = useState(false);
-  const [copiedWhich, setCopiedWhich] = useState<'url' | 'singbox' | null>(null);
+  const [copiedWhich, setCopiedWhich] = useState<'url' | 'singbox' | 'clash' | null>(null);
 
   // Confirm dialogs
   const [initHostProbe, setInitHostProbe] = useState<PublishHostProbeResult | null>(null);
@@ -210,7 +218,13 @@ export function PublishTab({
   // Offline SVG QR generation when QR panel is open and revealed URL is present
   useEffect(() => {
     let cancelled = false;
-    const qrTarget = revealed?.singboxImportUrl || revealed?.subscribeUrl || '';
+    const isClash = draft?.targetFormat === 'clash_mihomo';
+    const clashFallback = revealed?.subscribeUrl
+      ? `clash://install-config?url=${encodeURIComponent(revealed.subscribeUrl)}&name=${encodeURIComponent(draft?.name || 'RouteHelm')}`
+      : '';
+    const qrTarget = isClash
+      ? revealed?.clashImportUrl || clashFallback || revealed?.subscribeUrl || ''
+      : revealed?.singboxImportUrl || revealed?.subscribeUrl || '';
     if (!qrOpen || !qrTarget) {
       setQrSvgDataUri('');
       return;
@@ -233,7 +247,7 @@ export function PublishTab({
     return () => {
       cancelled = true;
     };
-  }, [qrOpen, revealed]);
+  }, [qrOpen, revealed, draft?.targetFormat, draft?.name]);
 
   const selectProfile = (p: SubscriptionProfile) => {
     setSelectedId(p.id);
@@ -283,6 +297,7 @@ export function PublishTab({
       const saved = await onSaveProfile(draft);
       setDraft(cloneSubProfile(saved));
       setSelectedId(saved.id);
+      setRevealed(null);
       setStatusMsg(t('sub.publish.savedNotice'));
       return saved;
     } catch (err) {
@@ -395,10 +410,19 @@ export function PublishTab({
     }
   };
 
-  const handleCopyUrl = async (kind: 'url' | 'singbox') => {
+  const handleCopyUrl = async (kind: 'url' | 'singbox' | 'clash') => {
     const data = await ensureRevealed();
     if (!data) return;
-    await copyTextSafe(kind === 'singbox' ? data.singboxImportUrl : data.subscribeUrl);
+    const clashUrl =
+      data.clashImportUrl ||
+      `clash://install-config?url=${encodeURIComponent(data.subscribeUrl)}&name=${encodeURIComponent(draft?.name || 'RouteHelm')}`;
+    const value =
+      kind === 'singbox'
+        ? data.singboxImportUrl
+        : kind === 'clash'
+          ? clashUrl
+          : data.subscribeUrl;
+    await copyTextSafe(value);
     setCopiedWhich(kind);
     window.setTimeout(() => setCopiedWhich(null), 1600);
   };
@@ -459,7 +483,7 @@ export function PublishTab({
 
   const profileLogs = publishLogs.filter((l) => !draft || l.profileId === draft.id);
   const maskedUrl = draft
-    ? `${(draft.publicBaseUrl || 'https://sub.example.com').replace(/\/$/, '')}/s/********/${draft.fileSlug}.${draft.targetFormat === 'uri_list' ? 'txt' : 'json'}`
+    ? `${(draft.publicBaseUrl || 'https://sub.example.com').replace(/\/$/, '')}/s/********/${draft.fileSlug}.${fileExtensionForFormat(draft.targetFormat)}`
     : '';
   const selectedRouting = routingProfiles.find((r) => r.id === draft?.routingProfileId);
   const selectedHost = hosts.find((h) => h.id === draft?.publishHostId);
@@ -676,9 +700,13 @@ export function PublishTab({
                         <span>{t('sub.publish.formatLabel')}</span>
                         <Select
                           value={draft.targetFormat}
-                          onValueChange={(v) =>
-                            v && setDraft({ ...draft, targetFormat: v as TargetFormat })
-                          }
+                          onValueChange={(v) => {
+                            if (!v) return;
+                            setDraft({ ...draft, targetFormat: v as TargetFormat });
+                            setRevealed(null);
+                            setQrOpen(false);
+                            setQrSvgDataUri('');
+                          }}
                         >
                           <SelectTrigger
                             aria-label={t('sub.publish.formatLabel')}
@@ -979,23 +1007,43 @@ export function PublishTab({
                               ? t('sub.publish.copiedBtn')
                               : t('sub.publish.copyHttpsBtn')}
                           </Button>
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="outline"
-                            disabled={Boolean(busyAction)}
-                            data-testid="sub-copy-singbox-btn"
-                            onClick={() => void handleCopyUrl('singbox')}
-                          >
-                            {copiedWhich === 'singbox' ? (
-                              <CheckIcon className="h-3 w-3 text-[var(--rh-success)]" />
-                            ) : (
-                              <CopyIcon className="h-3 w-3" />
-                            )}
-                            {copiedWhich === 'singbox'
-                              ? t('sub.publish.copiedBtn')
-                              : t('sub.publish.copySingboxBtn')}
-                          </Button>
+                          {draft.targetFormat === 'clash_mihomo' ? (
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              disabled={Boolean(busyAction)}
+                              data-testid="sub-copy-clash-btn"
+                              onClick={() => void handleCopyUrl('clash')}
+                            >
+                              {copiedWhich === 'clash' ? (
+                                <CheckIcon className="h-3 w-3 text-[var(--rh-success)]" />
+                              ) : (
+                                <CopyIcon className="h-3 w-3" />
+                              )}
+                              {copiedWhich === 'clash'
+                                ? t('sub.publish.copiedBtn')
+                                : t('sub.publish.copyClashBtn')}
+                            </Button>
+                          ) : (
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              disabled={Boolean(busyAction)}
+                              data-testid="sub-copy-singbox-btn"
+                              onClick={() => void handleCopyUrl('singbox')}
+                            >
+                              {copiedWhich === 'singbox' ? (
+                                <CheckIcon className="h-3 w-3 text-[var(--rh-success)]" />
+                              ) : (
+                                <CopyIcon className="h-3 w-3" />
+                              )}
+                              {copiedWhich === 'singbox'
+                                ? t('sub.publish.copiedBtn')
+                                : t('sub.publish.copySingboxBtn')}
+                            </Button>
+                          )}
                           <Button
                             type="button"
                             size="xs"

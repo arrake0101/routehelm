@@ -76,6 +76,8 @@ func ClassifyPath(path string) RiskTier {
 	switch {
 	case p == "appearance" || strings.HasPrefix(p, "appearance."):
 		return RiskLow
+	case p == "terminal.snippets" || strings.HasPrefix(p, "terminal.snippets."):
+		return RiskHigh
 	case p == "terminal" || strings.HasPrefix(p, "terminal."):
 		return RiskLow
 	case p == "ui" || strings.HasPrefix(p, "ui."):

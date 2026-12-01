@@ -23,6 +23,7 @@ export type {
     Settings,
     TerminalPalette,
     TerminalSettings,
+    TerminalSnippet,
     ThemeImportResult,
     ThemePreset,
     ThemeSlice,

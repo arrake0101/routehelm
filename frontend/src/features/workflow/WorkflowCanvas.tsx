@@ -32,13 +32,8 @@ import {
 import * as React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from 'zustand';
-import {
-  Badge,
-  Button,
-  ButtonEdge,
-  type ButtonEdgeTone,
-  ZoomSlider,
-} from '@/components/ui';
+import { Badge, Button } from '@/components/ui';
+import { ButtonEdge, type ButtonEdgeTone, ZoomSlider } from '@/components/ui/flow';
 import type { HostRecord } from '@/lib/bridge';
 import { hasCjk } from '@/lib/i18n';
 import type {

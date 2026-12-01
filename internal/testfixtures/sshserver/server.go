@@ -59,6 +59,28 @@ type profileRuntime struct {
 
 	connMu      sync.Mutex
 	activeConns map[net.Conn]struct{}
+
+	modeMu    sync.RWMutex
+	fileModes map[string]os.FileMode
+}
+
+func (rt *profileRuntime) setFileMode(cleanPath string, perm os.FileMode) {
+	rt.modeMu.Lock()
+	defer rt.modeMu.Unlock()
+	if rt.fileModes == nil {
+		rt.fileModes = make(map[string]os.FileMode)
+	}
+	rt.fileModes[cleanPath] = perm.Perm()
+}
+
+func (rt *profileRuntime) getFileMode(cleanPath string) (os.FileMode, bool) {
+	rt.modeMu.RLock()
+	defer rt.modeMu.RUnlock()
+	if rt.fileModes == nil {
+		return 0, false
+	}
+	m, ok := rt.fileModes[cleanPath]
+	return m, ok
 }
 
 func (rt *profileRuntime) recordAudit(op, detail string, mutating bool) {

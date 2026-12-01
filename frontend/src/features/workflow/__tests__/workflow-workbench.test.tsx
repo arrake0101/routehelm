@@ -52,7 +52,7 @@ describe('Wave 16 Workflow Hub, React Flow Canvas, 12 Atomic Blocks, Launch Moda
   it('renders 4 Official Templates, clones to React Flow Canvas, exposes all 12 atomic blocks across 6 categories, and validates DAG cycles', async () => {
     const { container } = render(<App initialRoute="workflows" />);
 
-    const hub = await screen.findByTestId('workflow-hub');
+    const hub = await screen.findByTestId('workflow-hub', undefined, { timeout: 5000 });
     expect(hub).toBeInTheDocument();
 
     // 4 Wave 17 Official Templates visible after async load

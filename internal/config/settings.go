@@ -16,7 +16,15 @@ import (
 	"routehelm/internal/vault"
 )
 
-var ErrConnectorNotFound = errors.New("connector not found")
+var (
+	ErrConnectorNotFound = errors.New("connector not found")
+	ErrSnippetNotFound   = errors.New("terminal snippet not found")
+)
+
+const (
+	MaxTerminalSnippets      = 64
+	MaxTerminalSnippetCmdLen = 1024
+)
 
 const (
 	SettingsSchemaID      = "routehelm://schemas/settings.v1.json"
@@ -99,11 +107,53 @@ type AppearanceSettings struct {
 	Overrides map[string]string `json:"overrides,omitempty"`
 }
 
+type TerminalSnippet struct {
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	Command  string `json:"command"`
+	Category string `json:"category,omitempty"`
+	AutoRun  bool   `json:"autoRun"`
+}
+
+func DefaultTerminalSnippets() []TerminalSnippet {
+	return []TerminalSnippet{
+		{
+			ID:       "snip-ports",
+			Label:    "Listening Ports",
+			Command:  "ss -tulnp",
+			Category: "network",
+			AutoRun:  false,
+		},
+		{
+			ID:       "snip-singbox-logs",
+			Label:    "sing-box Recent Logs",
+			Command:  "journalctl -u sing-box -n 30",
+			Category: "proxy",
+			AutoRun:  false,
+		},
+		{
+			ID:       "snip-disk",
+			Label:    "Disk Usage",
+			Command:  "df -h",
+			Category: "system",
+			AutoRun:  false,
+		},
+		{
+			ID:       "snip-sysinfo",
+			Label:    "Kernel & User",
+			Command:  "uname -r && echo $USER",
+			Category: "system",
+			AutoRun:  false,
+		},
+	}
+}
+
 type TerminalSettings struct {
-	FontSize     int             `json:"fontSize"`
-	HeartbeatSec int             `json:"heartbeatSec"`
-	Scrollback   int             `json:"scrollback"`
-	Palette      TerminalPalette `json:"palette"`
+	FontSize     int               `json:"fontSize"`
+	HeartbeatSec int               `json:"heartbeatSec"`
+	Scrollback   int               `json:"scrollback"`
+	Palette      TerminalPalette   `json:"palette"`
+	Snippets     []TerminalSnippet `json:"snippets"`
 }
 
 type TerminalPalette struct {
@@ -117,6 +167,7 @@ type UISettings struct {
 	Locale         string `json:"locale"`
 	RailExpanded   bool   `json:"railExpanded"`
 	LogBarExpanded bool   `json:"logBarExpanded"`
+	CloseToTray    bool   `json:"closeToTray"`
 }
 
 // ExportSettings is preserved as an optional legacy compatibility struct so existing
@@ -201,11 +252,13 @@ func DefaultSettings() Settings {
 				Cursor:              "#38bdf8",
 				SelectionBackground: "#1e3a5f",
 			},
+			Snippets: DefaultTerminalSnippets(),
 		},
 		UI: UISettings{
 			Locale:         "zh-CN",
 			RailExpanded:   false,
 			LogBarExpanded: false,
+			CloseToTray:    false,
 		},
 		Agent: AgentSettings{
 			Autonomy:      "controlled",
@@ -788,6 +841,104 @@ func (m *Manager) DeleteConnectorWithRev(id string) (Settings, ConnectorConfig, 
 	next.Connectors = append(next.Connectors[:idx], next.Connectors[idx+1:]...)
 	if err := m.persistLocked(next); err != nil {
 		return cloneSettings(m.current), ConnectorConfig{}, m.rev, err
+	}
+	m.current = next
+	m.rev++
+	return cloneSettings(next), removed, m.rev, nil
+}
+
+func (m *Manager) ListTerminalSnippets() []TerminalSnippet {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]TerminalSnippet, len(m.current.Terminal.Snippets))
+	copy(out, m.current.Terminal.Snippets)
+	return out
+}
+
+func (m *Manager) SaveTerminalSnippetsWithRev(snippets []TerminalSnippet) (Settings, []TerminalSnippet, uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	next := cloneSettings(m.current)
+	clean := make([]TerminalSnippet, 0, len(snippets))
+	for _, sn := range snippets {
+		clean = append(clean, TerminalSnippet{
+			ID:       strings.TrimSpace(sn.ID),
+			Label:    strings.TrimSpace(sn.Label),
+			Command:  strings.TrimSpace(sn.Command),
+			Category: strings.TrimSpace(sn.Category),
+			AutoRun:  sn.AutoRun,
+		})
+	}
+	next.Terminal.Snippets = clean
+	if err := m.persistLocked(next); err != nil {
+		return cloneSettings(m.current), nil, m.rev, err
+	}
+	m.current = next
+	m.rev++
+	res := make([]TerminalSnippet, len(next.Terminal.Snippets))
+	copy(res, next.Terminal.Snippets)
+	return cloneSettings(next), res, m.rev, nil
+}
+
+func (m *Manager) UpsertTerminalSnippetWithRev(in TerminalSnippet) (Settings, TerminalSnippet, uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	clean := TerminalSnippet{
+		ID:       strings.TrimSpace(in.ID),
+		Label:    strings.TrimSpace(in.Label),
+		Command:  strings.TrimSpace(in.Command),
+		Category: strings.TrimSpace(in.Category),
+		AutoRun:  in.AutoRun,
+	}
+	next := cloneSettings(m.current)
+	if next.Terminal.Snippets == nil {
+		next.Terminal.Snippets = []TerminalSnippet{}
+	}
+	idx := -1
+	for i, sn := range next.Terminal.Snippets {
+		if strings.EqualFold(sn.ID, clean.ID) {
+			idx = i
+			break
+		}
+	}
+	if idx >= 0 {
+		next.Terminal.Snippets[idx] = clean
+	} else {
+		next.Terminal.Snippets = append(next.Terminal.Snippets, clean)
+	}
+	if err := m.persistLocked(next); err != nil {
+		return cloneSettings(m.current), TerminalSnippet{}, m.rev, err
+	}
+	m.current = next
+	m.rev++
+	return cloneSettings(next), clean, m.rev, nil
+}
+
+func (m *Manager) DeleteTerminalSnippetWithRev(id string) (Settings, TerminalSnippet, uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	cleanID := strings.TrimSpace(id)
+	next := cloneSettings(m.current)
+	idx := -1
+	for i, sn := range next.Terminal.Snippets {
+		if strings.EqualFold(sn.ID, cleanID) {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return cloneSettings(m.current), TerminalSnippet{}, m.rev, fmt.Errorf("%w: %s", ErrSnippetNotFound, id)
+	}
+	removed := next.Terminal.Snippets[idx]
+	next.Terminal.Snippets = append(next.Terminal.Snippets[:idx], next.Terminal.Snippets[idx+1:]...)
+	if next.Terminal.Snippets == nil {
+		next.Terminal.Snippets = []TerminalSnippet{}
+	}
+	if err := m.persistLocked(next); err != nil {
+		return cloneSettings(m.current), TerminalSnippet{}, m.rev, err
 	}
 	m.current = next
 	m.rev++

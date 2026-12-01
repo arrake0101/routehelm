@@ -10,6 +10,7 @@ import {
   GlobeIcon,
   LayersIcon,
   Loader2Icon,
+  LockIcon,
   NetworkIcon,
   PencilIcon,
   PlugIcon,
@@ -17,6 +18,7 @@ import {
   SendIcon,
   ShieldCheckIcon,
   SlidersHorizontalIcon,
+  TerminalIcon,
   WorkflowIcon,
 } from 'lucide-react';
 import type * as React from 'react';
@@ -47,23 +49,26 @@ export interface ToolTraceCollapsibleProps {
   isStreaming?: boolean;
 }
 
-const WAVE21_FRIENDLY_TOOL_KEYS: Record<string, string> = {
+const FRIENDLY_TOOL_KEYS: Record<string, string> = {
   sub_overview_read: 'core.agent.trace.tool.sub_overview_read',
   sub_preview_compile: 'core.agent.trace.tool.sub_preview_compile',
   sub_source_manage: 'core.agent.trace.tool.sub_source_manage',
   sub_node_manage: 'core.agent.trace.tool.sub_node_manage',
   sub_routing_save: 'core.agent.trace.tool.sub_routing_save',
   sub_profile_publish: 'core.agent.trace.tool.sub_profile_publish',
+  sub_route_test: 'core.agent.trace.tool.sub_route_test',
   probe_telemetry_read: 'core.agent.trace.tool.probe_telemetry_read',
   probe_hub_manage: 'core.agent.trace.tool.probe_hub_manage',
   vps_direct_nic_probe: 'core.agent.trace.tool.vps_direct_nic_probe',
   workflow_save: 'core.agent.trace.tool.workflow_save',
   custom_node_manage: 'core.agent.trace.tool.custom_node_manage',
+  terminal_snippet_manage: 'core.agent.trace.tool.terminal_snippet_manage',
+  sftp_chmod: 'core.agent.trace.tool.sftp_chmod',
 };
 
 function resolveFriendlyToolLabel(toolName: string | undefined, locale: string): string {
   const name = (toolName || '').trim();
-  const key = WAVE21_FRIENDLY_TOOL_KEYS[name];
+  const key = FRIENDLY_TOOL_KEYS[name];
   if (!key) return '';
   const resolved = translate(locale, key);
   return resolved === key ? '' : resolved;
@@ -169,7 +174,25 @@ function extractArgPreview(call: UIMessagePart): string {
     return [action, target].filter(Boolean).join(' · ');
   }
   if (name === 'sub_preview_compile') {
-    return strField(args, 'profileId');
+    const profileId = strField(args, 'profileId');
+    const fmt = strField(args, 'targetFormat');
+    return [profileId, fmt].filter(Boolean).join(' · ');
+  }
+  if (name === 'sub_route_test') {
+    const qType = strField(args, 'queryType');
+    const target = strField(args, 'target');
+    return [qType, target].filter(Boolean).join(' · ');
+  }
+  if (name === 'terminal_snippet_manage') {
+    const action = strField(args, 'action');
+    const target = strField(args, 'label', 'id', 'command');
+    return [action, target].filter(Boolean).join(' · ');
+  }
+  if (name === 'sftp_chmod') {
+    const modeOctal = strField(args, 'modeOctal', 'mode');
+    const remotePath = strField(args, 'remotePath', 'path');
+    const hostId = strField(args, 'hostId');
+    return [modeOctal, remotePath, hostId].filter(Boolean).join(' · ');
   }
   if (name === 'workflow_save' || name === 'custom_node_manage') {
     const action = strField(args, 'action');
@@ -556,8 +579,10 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
                 resRec.singBoxValid === true;
               const nodeCount = numField(resRec, 'nodeCount', 'totalNodes');
               const profileId = strField(resRec, 'profileId') || strField(asRecord(call.args), 'profileId');
+              const targetFmt = strField(resRec, 'targetFormat') || strField(asRecord(call.args), 'targetFormat');
               return [
                 profileId,
+                targetFmt,
                 passed ? 'PASS' : strField(resRec, 'status').toUpperCase() || 'CHECKED',
                 nodeCount !== null ? `${nodeCount} nodes` : '',
               ]
@@ -634,6 +659,48 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
               return [actionStr, stStr, idStr].filter(Boolean).join(' | ');
             })();
 
+            // Wave 22 structured trace summaries
+            const routeTestSummary = (() => {
+              if (toolName !== 'sub_route_test' || !resRec) return '';
+              const inner = asRecord(resRec.result) ?? resRec;
+              const argsRec = asRecord(call.args);
+              const target = strField(inner, 'target') || strField(argsRec, 'target');
+              const layer = strField(inner, 'matchedLayer');
+              const slot = strField(inner, 'targetSlot');
+              const rule = strField(inner, 'matchedRule');
+              const hit = layer && slot ? `${layer} -> ${slot}` : layer || slot;
+              return [target, hit, rule].filter(Boolean).join(' | ');
+            })();
+
+            const snippetManageInfo = (() => {
+              if (toolName !== 'terminal_snippet_manage' || !resRec) return null;
+              const argsRec = asRecord(call.args);
+              const actionStr = strField(resRec, 'action') || strField(argsRec, 'action');
+              const stStr = strField(resRec, 'status');
+              const labelStr = strField(resRec, 'label') || strField(argsRec, 'label');
+              const idStr = strField(resRec, 'id', 'snippetId') || strField(argsRec, 'id');
+              const count = Array.isArray(resRec.snippets)
+                ? resRec.snippets.length
+                : numField(resRec, 'count', 'total');
+              const meta = [actionStr, stStr, idStr, count !== null ? `${count} snippets` : '']
+                .filter(Boolean)
+                .join(' | ');
+              if (!labelStr && !meta) return null;
+              return { label: labelStr, meta };
+            })();
+
+            const sftpChmodSummary = (() => {
+              if (toolName !== 'sftp_chmod' || !resRec) return '';
+              const argsRec = asRecord(call.args);
+              const modeOctal = strField(resRec, 'modeOctal', 'mode') || strField(argsRec, 'modeOctal', 'mode');
+              const remotePath = strField(resRec, 'remotePath', 'path') || strField(argsRec, 'remotePath', 'path');
+              const hostId = strField(resRec, 'hostId') || strField(argsRec, 'hostId');
+              const stStr = strField(resRec, 'status');
+              return [modeOctal ? `chmod ${modeOctal}` : '', remotePath, hostId, stStr]
+                .filter(Boolean)
+                .join(' | ');
+            })();
+
             const errorText =
               status === 'error'
                 ? (typeof resRec?.error === 'string' && resRec.error.trim()) ||
@@ -659,7 +726,10 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
                 subGeneralSummary ||
                 directNicSummary ||
                 workflowSavedInfo ||
-                customNodeSummary,
+                customNodeSummary ||
+                routeTestSummary ||
+                snippetManageInfo ||
+                sftpChmodSummary,
             );
             const argPreview =
               status === 'running' || !hasStructuredSummary ? extractArgPreview(call) : '';
@@ -957,6 +1027,67 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
                         </Badge>
                         <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-secondary)]">
                           {stripCjkInMono(customNodeSummary)}
+                        </span>
+                      </div>
+                    )}
+
+                    {routeTestSummary && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-sub-route-test-row"
+                      >
+                        <Badge
+                          variant="primary"
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <CompassIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.trace.routeSimulated')}</span>
+                        </Badge>
+                        <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-secondary)]">
+                          {stripCjkInMono(routeTestSummary)}
+                        </span>
+                      </div>
+                    )}
+
+                    {snippetManageInfo && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-snippet-row"
+                      >
+                        <Badge
+                          variant="primary"
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <TerminalIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.trace.snippetUpdated')}</span>
+                        </Badge>
+                        {snippetManageInfo.label && (
+                          <span className="min-w-0 max-w-full break-words text-[11px] font-medium text-[var(--rh-text-primary)]">
+                            {snippetManageInfo.label}
+                          </span>
+                        )}
+                        {snippetManageInfo.meta && (
+                          <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-muted)]">
+                            {stripCjkInMono(snippetManageInfo.meta)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {sftpChmodSummary && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-sftp-chmod-row"
+                      >
+                        <Badge
+                          variant={status === 'ok' ? 'success' : 'warning'}
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <LockIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.trace.sftpChmod')}</span>
+                        </Badge>
+                        <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-secondary)]">
+                          {stripCjkInMono(sftpChmodSummary)}
                         </span>
                       </div>
                     )}

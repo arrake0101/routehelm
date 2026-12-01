@@ -994,6 +994,16 @@ func (m *Manager) SaveRoutingProfile(ctx context.Context, in RoutingProfile) (Ro
 		return RoutingProfile{}, err
 	}
 	for i := range in.L1CustomRules {
+		mt, mterr := ValidateRoutingMatchType(in.L1CustomRules[i].MatchType)
+		if mterr != nil {
+			return RoutingProfile{}, mterr
+		}
+		in.L1CustomRules[i].MatchType = mt
+		for _, rawVal := range in.L1CustomRules[i].Values {
+			if strings.ContainsAny(rawVal, ",\r\n\x00") {
+				return RoutingProfile{}, fmt.Errorf("%w: routing rule value %q cannot contain commas or control characters", ErrInvalidInput, rawVal)
+			}
+		}
 		s, serr := ValidateRoutingSlot(in.L1CustomRules[i].Slot)
 		if serr != nil {
 			return RoutingProfile{}, serr
@@ -1001,6 +1011,11 @@ func (m *Manager) SaveRoutingProfile(ctx context.Context, in RoutingProfile) (Ro
 		in.L1CustomRules[i].Slot = s
 	}
 	for i := range in.L2RuleSets {
+		for _, rawTag := range in.L2RuleSets[i].RuleSetTags {
+			if strings.ContainsAny(rawTag, ",\r\n\x00") {
+				return RoutingProfile{}, fmt.Errorf("%w: rule-set tag %q cannot contain commas or control characters", ErrInvalidInput, rawTag)
+			}
+		}
 		s, serr := ValidateRoutingSlot(in.L2RuleSets[i].Slot)
 		if serr != nil {
 			return RoutingProfile{}, serr
@@ -1512,8 +1527,8 @@ func validateLocalExportPath(rawPath, homeDir string) (string, error) {
 		return "", fmt.Errorf("%w: export path must be a local file path", ErrInvalidInput)
 	}
 	ext := strings.ToLower(filepath.Ext(p))
-	if ext != ".json" && ext != ".txt" {
-		return "", fmt.Errorf("%w: export path must end with .json or .txt", ErrInvalidInput)
+	if ext != ".json" && ext != ".txt" && ext != ".yaml" && ext != ".yml" {
+		return "", fmt.Errorf("%w: export path must end with .json, .yaml, .yml, or .txt", ErrInvalidInput)
 	}
 	absPath, err := filepath.Abs(p)
 	if err != nil {
@@ -1634,9 +1649,14 @@ func (m *Manager) RevealPublishURL(ctx context.Context, profileID string) (Revea
 	fileName := buildPublishedFileName(rec.FileSlug, rec.TargetFormat)
 	subURL := strings.TrimRight(rec.PublicBaseURL, "/") + "/s/" + token + "/" + fileName
 	sbImport := fmt.Sprintf("sing-box://import-remote-profile?url=%s#%s", url.QueryEscape(subURL), url.QueryEscape(rec.Name))
+	clashImport := ""
+	if strings.EqualFold(rec.TargetFormat, "clash_mihomo") {
+		clashImport = fmt.Sprintf("clash://install-config?url=%s&name=%s", url.QueryEscape(subURL), url.QueryEscape(rec.Name))
+	}
 	return RevealedPublishURL{
 		SubscribeURL:     subURL,
 		SingboxImportURL: sbImport,
+		ClashImportURL:   clashImport,
 		FileName:         fileName,
 		SHA256:           rec.LastSHA256,
 	}, nil

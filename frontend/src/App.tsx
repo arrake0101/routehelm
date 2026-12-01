@@ -1,6 +1,6 @@
-import { XIcon } from 'lucide-react';
+import { Loader2, XIcon } from 'lucide-react';
 import type * as React from 'react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, TooltipProvider } from '@/components/ui';
 import {
   AgentApi,
@@ -26,29 +26,35 @@ import {
   type UpdaterStatus,
 } from '@/lib/bridge';
 import { resolveEffectiveLocale, translate, type LocaleInfo } from '@/lib/i18n';
-import { defaultSettings, type HITLApprovalCard, type Settings } from '@/lib/settings-schema';
+import {
+  defaultSettings,
+  type HITLApprovalCard,
+  type Settings,
+  type TerminalSnippet,
+} from '@/lib/settings-schema';
 import { applyThemeState, resolveEffectiveMode } from '@/lib/theme';
 import { AgentDrawer } from '@/features/agent/AgentDrawer';
-import { HostWorkbench, type HostTabId } from '@/features/host/HostWorkbench';
+import {
+  HostWorkbench,
+  prefetchSshTerminalTab,
+  type HostTabId,
+} from '@/features/host/HostWorkbench';
 import {
   handleSshDataFromWsOrEvent,
+  preloadTerminalEngine,
   updateAllTerminalsTheme,
 } from '@/features/host/sshSessionPool';
 import { HitlDiffModal } from '@/features/settings/HitlDiffModal';
-import { SettingsWorkspace, type SettingsTabId } from '@/features/settings/SettingsWorkspace';
+import type { SettingsTabId } from '@/features/settings/SettingsWorkspace';
 import { CommandPalette } from '@/features/shell/CommandPalette';
 import { AntiKillGuardModal } from '@/features/shell/AntiKillGuardModal';
 import { LiveLogBar } from '@/features/shell/LiveLogBar';
 import { NavRail, type ActiveRoute } from '@/features/shell/NavRail';
 import { Titlebar } from '@/features/shell/Titlebar';
-import {
-  SubscriptionWorkbench,
-  type SubscriptionTabKey,
-} from '@/features/subscription/SubscriptionWorkbench';
-import {
-  WorkflowWorkspace,
-  type WorkflowAskAgentPayload,
-  type WorkflowPrefilledLaunch,
+import type { SubscriptionTabKey } from '@/features/subscription/SubscriptionWorkbench';
+import type {
+  WorkflowAskAgentPayload,
+  WorkflowPrefilledLaunch,
 } from '@/features/workflow/WorkflowWorkspace';
 import type { AgentContextRef, AgentContextSeed } from '@/lib/agent-types';
 import {
@@ -58,6 +64,27 @@ import {
   type ProbeTelemetryEvent,
 } from '@/lib/probe-types';
 import type { WorkflowSeed } from '@/lib/workflow-types';
+
+const loadWorkflowWorkspace = () =>
+  import('@/features/workflow/WorkflowWorkspace').then((m) => ({ default: m.WorkflowWorkspace }));
+const loadSubscriptionWorkbench = () =>
+  import('@/features/subscription/SubscriptionWorkbench').then((m) => ({
+    default: m.SubscriptionWorkbench,
+  }));
+const loadSettingsWorkspace = () =>
+  import('@/features/settings/SettingsWorkspace').then((m) => ({ default: m.SettingsWorkspace }));
+
+const LazyWorkflowWorkspace = lazy(loadWorkflowWorkspace);
+const LazySubscriptionWorkbench = lazy(loadSubscriptionWorkbench);
+const LazySettingsWorkspace = lazy(loadSettingsWorkspace);
+
+export function prefetchLazyWorkspaces(): void {
+  void loadWorkflowWorkspace().catch(() => {});
+  void loadSubscriptionWorkbench().catch(() => {});
+  void loadSettingsWorkspace().catch(() => {});
+  prefetchSshTerminalTab();
+  void preloadTerminalEngine().catch(() => {});
+}
 
 export function buildWorkflowAgentSeed(
   payload: WorkflowAskAgentPayload,
@@ -464,6 +491,39 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const handleOpenProbeHubSettings = useCallback(() => {
     setActiveRoute('settings');
     setSettingsTab('probeHub');
+  }, []);
+
+  const handleSaveTerminalSnippets = useCallback(
+    async (nextSnippets: TerminalSnippet[]) => {
+      await enqueueSettingsMutation(async () => {
+        const res = await SettingsApi.patch({
+          caller: 'user',
+          ops: [{ path: 'terminal.snippets', value: nextSnippets }],
+        });
+        if (res.settings) {
+          userCommittedSettingsRef.current = true;
+          userDirtyPreviewRef.current = false;
+          applyCommittedSettings(res.settings);
+        }
+      });
+    },
+    [applyCommittedSettings, enqueueSettingsMutation],
+  );
+
+  // Silent idle prefetch of secondary routes & terminal engine after first paint
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(() => prefetchLazyWorkspaces(), { timeout: 2500 });
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(() => prefetchLazyWorkspaces(), 750);
+    return () => window.clearTimeout(timer);
   }, []);
 
   useEffect(() => {
@@ -1017,8 +1077,23 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     }
   }, [applyCommittedSettings, enqueueSettingsMutation]);
 
+  const handleMinimizeToTray = useCallback(async () => {
+    setQuitWaiting(false);
+    setGuardError('');
+    try {
+      await ShellApi.minimizeToTray();
+      setGuardModalOpen(false);
+    } catch (e) {
+      setGuardError(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+
   const handleRequestClose = useCallback(async () => {
     try {
+      if (settingsRef.current.ui.closeToTray) {
+        await ShellApi.minimizeToTray();
+        return;
+      }
       const guard = await ShellApi.canQuit();
       if (!guard.allowed) {
         setGuardStatus(guard);
@@ -1203,6 +1278,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                     setSettingsTab('vault');
                   }}
                   onOpenProbeHubSettings={handleOpenProbeHubSettings}
+                  onSaveTerminalSnippets={handleSaveTerminalSnippets}
                   onRunWorkflow={(hostIds) => {
                     setWorkflowSeed({
                       nonce: Date.now(),
@@ -1236,83 +1312,119 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                 />
               )}
               {activeRoute === 'workflows' && (
-                <WorkflowWorkspace
-                  locale={effectiveLocale}
-                  seed={workflowSeed}
-                  prefilledLaunch={workflowLaunchHandoff}
-                  draftPreviewEvent={draftPreviewEvent}
-                  onClearSeed={handleClearWorkflowSeed}
-                  onClearPrefilledLaunch={handleClearWorkflowLaunchHandoff}
-                  onClearDraftPreview={handleClearDraftPreview}
-                  onAskAgent={handleWorkflowAskAgent}
-                  onCronSessionsChanged={handleCronSessionsChanged}
-                />
+                <Suspense
+                  fallback={
+                    <div
+                      className="flex flex-1 items-center justify-center gap-2 p-6 text-[12px] text-[var(--rh-text-muted)]"
+                      data-testid="workspace-lazy-fallback"
+                    >
+                      <Loader2 className="h-4 w-4 animate-spin text-[var(--rh-primary)]" />
+                      <span>{translate(effectiveLocale, 'core.shell.lazyLoading')}</span>
+                    </div>
+                  }
+                >
+                  <LazyWorkflowWorkspace
+                    locale={effectiveLocale}
+                    seed={workflowSeed}
+                    prefilledLaunch={workflowLaunchHandoff}
+                    draftPreviewEvent={draftPreviewEvent}
+                    onClearSeed={handleClearWorkflowSeed}
+                    onClearPrefilledLaunch={handleClearWorkflowLaunchHandoff}
+                    onClearDraftPreview={handleClearDraftPreview}
+                    onAskAgent={handleWorkflowAskAgent}
+                    onCronSessionsChanged={handleCronSessionsChanged}
+                  />
+                </Suspense>
               )}
               {activeRoute === 'subscriptions' && (
-                <SubscriptionWorkbench
-                  key={`sub-${subscriptionTabNonce}`}
-                  locale={effectiveLocale}
-                  hosts={subscriptionHosts}
-                  initialTab={subscriptionTab}
-                  onJumpToHost={handleJumpToHost}
-                />
+                <Suspense
+                  fallback={
+                    <div
+                      className="flex flex-1 items-center justify-center gap-2 p-6 text-[12px] text-[var(--rh-text-muted)]"
+                      data-testid="workspace-lazy-fallback"
+                    >
+                      <Loader2 className="h-4 w-4 animate-spin text-[var(--rh-primary)]" />
+                      <span>{translate(effectiveLocale, 'core.shell.lazyLoading')}</span>
+                    </div>
+                  }
+                >
+                  <LazySubscriptionWorkbench
+                    key={`sub-${subscriptionTabNonce}`}
+                    locale={effectiveLocale}
+                    hosts={subscriptionHosts}
+                    initialTab={subscriptionTab}
+                    onJumpToHost={handleJumpToHost}
+                  />
+                </Suspense>
               )}
               {activeRoute === 'settings' && (
-                <SettingsWorkspace
-                  settings={settings}
-                  savedSettings={savedSettings}
-                  dirtyPreview={dirtyPreview}
-                  externalHitlCard={pendingHitlCard}
-                  hitlManagedByParent={true}
-                  activeTab={settingsTab}
-                  effectiveLocale={effectiveLocale}
-                  locales={locales}
-                  credentials={credentials}
-                  hosts={subscriptionHosts}
-                  probeHubStatus={probeHubStatus}
-                  updaterStatus={updaterStatus}
-                  snapshots={snapshots}
-                  updaterBusy={updaterBusy}
-                  updaterError={updaterError}
-                  onClearUpdaterError={() => setUpdaterError('')}
-                  onChangeTab={setSettingsTab}
-                  runCommittedSettingsMutation={enqueueSettingsMutation}
-                  onSettingsUpdated={(next, previewOnly) => {
-                    if (previewOnly) {
-                      userDirtyPreviewRef.current = true;
-                      settingsRef.current = next;
-                      dirtyPreviewRef.current = true;
-                      setSettings(next);
-                      setDirtyPreview(true);
-                    } else {
-                      userCommittedSettingsRef.current = true;
-                      userDirtyPreviewRef.current = false;
-                      applyCommittedSettings(next);
-                    }
-                  }}
-                  onRequestHitlCard={(card, onRejectCleanup) => {
-                    setHitlError('');
-                    if (onRejectCleanup) {
-                      hitlRejectCleanupRef.current.set(card.token, onRejectCleanup);
-                    }
-                    setPendingHitlCard(card);
-                  }}
-                  onClearExternalHitlCard={() => {
-                    setHitlError('');
-                    setPendingHitlCard(null);
-                  }}
-                  onRefreshVault={() => void refreshVault()}
-                  onLocalesReloaded={setLocales}
-                  onCheckUpdates={() => void handleCheckUpdates()}
-                  onDownloadUpdate={() => void handleDownloadUpdate()}
-                  onCancelDownload={() => void handleCancelDownload()}
-                  onSkipVersion={(ver) => void handleSkipVersion(ver)}
-                  onToggleInstallOnQuit={(enabled) => void handleToggleInstallOnQuit(enabled)}
-                  onRestartAndUpdate={() => void handleRestartAndUpdate()}
-                  onCancelWait={() => void handleCancelWait()}
-                  onCreateSnapshot={() => void handleCreateSnapshot()}
-                  onRollbackSnapshot={(id) => handleRollbackSnapshot(id)}
-                />
+                <Suspense
+                  fallback={
+                    <div
+                      className="flex flex-1 items-center justify-center gap-2 p-6 text-[12px] text-[var(--rh-text-muted)]"
+                      data-testid="workspace-lazy-fallback"
+                    >
+                      <Loader2 className="h-4 w-4 animate-spin text-[var(--rh-primary)]" />
+                      <span>{translate(effectiveLocale, 'core.shell.lazyLoading')}</span>
+                    </div>
+                  }
+                >
+                  <LazySettingsWorkspace
+                    settings={settings}
+                    savedSettings={savedSettings}
+                    dirtyPreview={dirtyPreview}
+                    externalHitlCard={pendingHitlCard}
+                    hitlManagedByParent={true}
+                    activeTab={settingsTab}
+                    effectiveLocale={effectiveLocale}
+                    locales={locales}
+                    credentials={credentials}
+                    hosts={subscriptionHosts}
+                    probeHubStatus={probeHubStatus}
+                    updaterStatus={updaterStatus}
+                    snapshots={snapshots}
+                    updaterBusy={updaterBusy}
+                    updaterError={updaterError}
+                    onClearUpdaterError={() => setUpdaterError('')}
+                    onChangeTab={setSettingsTab}
+                    runCommittedSettingsMutation={enqueueSettingsMutation}
+                    onSettingsUpdated={(next, previewOnly) => {
+                      if (previewOnly) {
+                        userDirtyPreviewRef.current = true;
+                        settingsRef.current = next;
+                        dirtyPreviewRef.current = true;
+                        setSettings(next);
+                        setDirtyPreview(true);
+                      } else {
+                        userCommittedSettingsRef.current = true;
+                        userDirtyPreviewRef.current = false;
+                        applyCommittedSettings(next);
+                      }
+                    }}
+                    onRequestHitlCard={(card, onRejectCleanup) => {
+                      setHitlError('');
+                      if (onRejectCleanup) {
+                        hitlRejectCleanupRef.current.set(card.token, onRejectCleanup);
+                      }
+                      setPendingHitlCard(card);
+                    }}
+                    onClearExternalHitlCard={() => {
+                      setHitlError('');
+                      setPendingHitlCard(null);
+                    }}
+                    onRefreshVault={() => void refreshVault()}
+                    onLocalesReloaded={setLocales}
+                    onCheckUpdates={() => void handleCheckUpdates()}
+                    onDownloadUpdate={() => void handleDownloadUpdate()}
+                    onCancelDownload={() => void handleCancelDownload()}
+                    onSkipVersion={(ver) => void handleSkipVersion(ver)}
+                    onToggleInstallOnQuit={(enabled) => void handleToggleInstallOnQuit(enabled)}
+                    onRestartAndUpdate={() => void handleRestartAndUpdate()}
+                    onCancelWait={() => void handleCancelWait()}
+                    onCreateSnapshot={() => void handleCreateSnapshot()}
+                    onRollbackSnapshot={(id) => handleRollbackSnapshot(id)}
+                  />
+                </Suspense>
               )}
 
               <AgentDrawer
@@ -1431,6 +1543,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           }}
           onChoose={(choice) => void handleGuardChoice(choice)}
           onCancelWait={() => void handleCancelWait()}
+          onMinimizeToTray={() => void handleMinimizeToTray()}
         />
       </div>
     </TooltipProvider>

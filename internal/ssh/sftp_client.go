@@ -6,10 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -43,12 +47,58 @@ type SaveFileResult struct {
 }
 
 type SFTPProgress struct {
+	TransferID string `json:"transferId"`
 	HostID     string `json:"hostId"`
 	Direction  string `json:"direction"` // upload | download
 	RemotePath string `json:"remotePath"`
-	Done       int64  `json:"done"`
-	Total      int64  `json:"total"`
-	DoneFlag   bool   `json:"doneFlag"`
+	FileName   string `json:"fileName"`
+	BytesSent  int64  `json:"bytesSent"`
+	TotalBytes int64  `json:"totalBytes"`
+	Percent    int    `json:"percent"`
+	Done       bool   `json:"done"`
+	Error      string `json:"error,omitempty"`
+}
+
+var (
+	sftpTransferSeq atomic.Uint64
+	reChmodOctal    = regexp.MustCompile(`^0?[0-7]{3}$`)
+)
+
+func nextSFTPTransferID(direction string) string {
+	seq := sftpTransferSeq.Add(1)
+	return fmt.Sprintf("sftp-%s-%d-%d", direction, time.Now().UnixMilli(), seq)
+}
+
+func sftpProgressPercent(sent, total int64, done bool) int {
+	if done {
+		return 100
+	}
+	if total <= 0 {
+		return 0
+	}
+	pct := int((sent * 100) / total)
+	if pct < 0 {
+		return 0
+	}
+	if pct > 100 {
+		return 100
+	}
+	return pct
+}
+
+// ValidateChmodMode strictly validates a 3-digit (optional leading '0') POSIX permission string
+// matching ^0?[0-7]{3}$, forbidding SUID/SGID/sticky special bits (4xxx/2xxx/1xxx).
+func ValidateChmodMode(modeOctal string) (fs.FileMode, string, error) {
+	clean := strings.TrimSpace(modeOctal)
+	if !reChmodOctal.MatchString(clean) {
+		return 0, "", fmt.Errorf("%w: modeOctal %q must match ^0?[0-7]{3}$ (special bits SUID/SGID/sticky are forbidden)", ErrInvalidInput, modeOctal)
+	}
+	parsed, err := strconv.ParseUint(clean, 8, 32)
+	if err != nil {
+		return 0, "", fmt.Errorf("%w: invalid octal mode %q", ErrInvalidInput, modeOctal)
+	}
+	perm := fs.FileMode(parsed & 0o777)
+	return perm, fmt.Sprintf("%04o", perm), nil
 }
 
 // CleanRemotePath strictly validates and normalizes a POSIX remote path,
@@ -335,12 +385,30 @@ func (m *Manager) Upload(ctx context.Context, hostID, remotePath string, r io.Re
 	}
 
 	buf := make([]byte, 32*1024)
+	transferID := nextSFTPTransferID("upload")
+	fileName := path.Base(clean)
 	var written int64
+	emitErr := func(e error) {
+		m.emit("sftp:progress", SFTPProgress{
+			TransferID: transferID,
+			HostID:     hostID,
+			Direction:  "upload",
+			RemotePath: clean,
+			FileName:   fileName,
+			BytesSent:  written,
+			TotalBytes: total,
+			Percent:    sftpProgressPercent(written, total, false),
+			Done:       true,
+			Error:      m.scrub(e.Error()),
+		})
+	}
 	var lastEmit time.Time
 	for {
 		if err := ctx.Err(); err != nil {
 			_ = dst.Close()
-			return m.wrapSFTPError(hostID, client, "sftp upload", clean, err)
+			wrapped := m.wrapSFTPError(hostID, client, "sftp upload", clean, err)
+			emitErr(wrapped)
+			return wrapped
 		}
 		n, rerr := r.Read(buf)
 		if n > 0 {
@@ -348,19 +416,40 @@ func (m *Manager) Upload(ctx context.Context, hostID, remotePath string, r io.Re
 			written += int64(wn)
 			if werr != nil {
 				_ = dst.Close()
-				return m.wrapSFTPError(hostID, client, "sftp upload write", clean, werr)
+				wrapped := m.wrapSFTPError(hostID, client, "sftp upload write", clean, werr)
+				m.emit("sftp:progress", SFTPProgress{
+					TransferID: transferID,
+					HostID:     hostID,
+					Direction:  "upload",
+					RemotePath: clean,
+					FileName:   fileName,
+					BytesSent:  written,
+					TotalBytes: total,
+					Percent:    sftpProgressPercent(written, total, false),
+					Done:       true,
+					Error:      m.scrub(wrapped.Error()),
+				})
+				return wrapped
 			}
 			if onProgress != nil {
 				onProgress(written, total)
 			}
 			if lastEmit.IsZero() || time.Since(lastEmit) >= 100*time.Millisecond {
 				lastEmit = time.Now()
+				effTotal := total
+				if effTotal < written {
+					effTotal = written
+				}
 				m.emit("sftp:progress", SFTPProgress{
+					TransferID: transferID,
 					HostID:     hostID,
 					Direction:  "upload",
 					RemotePath: clean,
-					Done:       written,
-					Total:      total,
+					FileName:   fileName,
+					BytesSent:  written,
+					TotalBytes: effTotal,
+					Percent:    sftpProgressPercent(written, effTotal, false),
+					Done:       false,
 				})
 			}
 		}
@@ -369,20 +458,53 @@ func (m *Manager) Upload(ctx context.Context, hostID, remotePath string, r io.Re
 		}
 		if rerr != nil {
 			_ = dst.Close()
-			return m.wrapSFTPError(hostID, client, "sftp upload read", clean, rerr)
+			wrapped := m.wrapSFTPError(hostID, client, "sftp upload read", clean, rerr)
+			m.emit("sftp:progress", SFTPProgress{
+				TransferID: transferID,
+				HostID:     hostID,
+				Direction:  "upload",
+				RemotePath: clean,
+				FileName:   fileName,
+				BytesSent:  written,
+				TotalBytes: total,
+				Percent:    sftpProgressPercent(written, total, false),
+				Done:       true,
+				Error:      m.scrub(wrapped.Error()),
+			})
+			return wrapped
 		}
 	}
 	if err := dst.Close(); err != nil {
-		return m.wrapSFTPError(hostID, client, "sftp upload close", clean, err)
+		wrapped := m.wrapSFTPError(hostID, client, "sftp upload close", clean, err)
+		m.emit("sftp:progress", SFTPProgress{
+			TransferID: transferID,
+			HostID:     hostID,
+			Direction:  "upload",
+			RemotePath: clean,
+			FileName:   fileName,
+			BytesSent:  written,
+			TotalBytes: total,
+			Percent:    sftpProgressPercent(written, total, false),
+			Done:       true,
+			Error:      m.scrub(wrapped.Error()),
+		})
+		return wrapped
 	}
 
+	finalTotal := total
+	if finalTotal <= 0 || finalTotal < written {
+		finalTotal = written
+	}
 	m.emit("sftp:progress", SFTPProgress{
+		TransferID: transferID,
 		HostID:     hostID,
 		Direction:  "upload",
 		RemotePath: clean,
-		Done:       written,
-		Total:      total,
-		DoneFlag:   true,
+		FileName:   fileName,
+		BytesSent:  written,
+		TotalBytes: finalTotal,
+		Percent:    100,
+		Done:       true,
 	})
 	if m.store != nil {
 		_ = m.store.MarkHostMutated(ctx, hostID)
@@ -521,17 +643,36 @@ func (m *Manager) DownloadToFile(ctx context.Context, hostID, remotePath, localD
 	}()
 
 	buf := make([]byte, 32*1024)
+	transferID := nextSFTPTransferID("download")
+	fileName := path.Base(clean)
 	var copied int64
 	var lastEmit time.Time
+	emitDownloadErr := func(e error) {
+		m.emit("sftp:progress", SFTPProgress{
+			TransferID: transferID,
+			HostID:     hostID,
+			Direction:  "download",
+			RemotePath: clean,
+			FileName:   fileName,
+			BytesSent:  copied,
+			TotalBytes: total,
+			Percent:    sftpProgressPercent(copied, total, false),
+			Done:       true,
+			Error:      m.scrub(e.Error()),
+		})
+	}
 	for {
 		if err := ctx.Err(); err != nil {
-			return m.wrapSFTPError(hostID, client, "sftp download", clean, err)
+			wrapped := m.wrapSFTPError(hostID, client, "sftp download", clean, err)
+			emitDownloadErr(wrapped)
+			return wrapped
 		}
 		n, rerr := src.Read(buf)
 		if n > 0 {
 			wn, werr := dst.Write(buf[:n])
 			copied += int64(wn)
 			if werr != nil {
+				emitDownloadErr(werr)
 				return werr
 			}
 			if onProgress != nil {
@@ -540,11 +681,15 @@ func (m *Manager) DownloadToFile(ctx context.Context, hostID, remotePath, localD
 			if lastEmit.IsZero() || time.Since(lastEmit) >= 100*time.Millisecond {
 				lastEmit = time.Now()
 				m.emit("sftp:progress", SFTPProgress{
+					TransferID: transferID,
 					HostID:     hostID,
 					Direction:  "download",
 					RemotePath: clean,
-					Done:       copied,
-					Total:      total,
+					FileName:   fileName,
+					BytesSent:  copied,
+					TotalBytes: total,
+					Percent:    sftpProgressPercent(copied, total, false),
+					Done:       false,
 				})
 			}
 		}
@@ -552,28 +697,37 @@ func (m *Manager) DownloadToFile(ctx context.Context, hostID, remotePath, localD
 			break
 		}
 		if rerr != nil {
-			return m.wrapSFTPError(hostID, client, "sftp download read", clean, rerr)
+			wrapped := m.wrapSFTPError(hostID, client, "sftp download read", clean, rerr)
+			emitDownloadErr(wrapped)
+			return wrapped
 		}
 	}
 	if copied != total {
 		m.evictStaleClient(hostID, client, "sftp incomplete download")
-		return fmt.Errorf("%w: incomplete download for %s: got %d of %d bytes", ErrConnectionLost, clean, copied, total)
+		err := fmt.Errorf("%w: incomplete download for %s: got %d of %d bytes", ErrConnectionLost, clean, copied, total)
+		emitDownloadErr(err)
+		return err
 	}
 	if err := dst.Close(); err != nil {
+		emitDownloadErr(err)
 		return err
 	}
 	if err := os.Rename(partPath, localDestPath); err != nil {
+		emitDownloadErr(err)
 		return err
 	}
 	completed = true
 
 	m.emit("sftp:progress", SFTPProgress{
+		TransferID: transferID,
 		HostID:     hostID,
 		Direction:  "download",
 		RemotePath: clean,
-		Done:       copied,
-		Total:      total,
-		DoneFlag:   true,
+		FileName:   fileName,
+		BytesSent:  copied,
+		TotalBytes: total,
+		Percent:    100,
+		Done:       true,
 	})
 	return nil
 }
@@ -610,18 +764,139 @@ func (m *Manager) DownloadBytes(ctx context.Context, hostID, remotePath string) 
 		return nil, m.wrapSFTPError(hostID, client, "sftp download open", clean, err)
 	}
 	defer src.Close()
-	data, err := io.ReadAll(io.LimitReader(src, maxDownloadBytes+1))
-	if err != nil {
-		return nil, m.wrapSFTPError(hostID, client, "sftp read", clean, err)
+
+	total := info.Size()
+	transferID := nextSFTPTransferID("download")
+	fileName := path.Base(clean)
+	var out bytes.Buffer
+	if total > 0 && total <= 4<<20 {
+		out.Grow(int(total))
 	}
-	if int64(len(data)) > maxDownloadBytes {
-		return nil, fmt.Errorf("%w: remote file %s exceeds download limit (%d bytes)", ErrInvalidInput, clean, maxDownloadBytes)
+	buf := make([]byte, 32*1024)
+	var copied int64
+	var lastEmit time.Time
+	emitErr := func(e error) {
+		m.emit("sftp:progress", SFTPProgress{
+			TransferID: transferID,
+			HostID:     hostID,
+			Direction:  "download",
+			RemotePath: clean,
+			FileName:   fileName,
+			BytesSent:  copied,
+			TotalBytes: total,
+			Percent:    sftpProgressPercent(copied, total, false),
+			Done:       true,
+			Error:      m.scrub(e.Error()),
+		})
 	}
-	if int64(len(data)) < info.Size() {
+	for {
+		if err := ctx.Err(); err != nil {
+			wrapped := m.wrapSFTPError(hostID, client, "sftp download", clean, err)
+			emitErr(wrapped)
+			return nil, wrapped
+		}
+		n, rerr := src.Read(buf)
+		if n > 0 {
+			copied += int64(n)
+			if copied > maxDownloadBytes {
+				limErr := fmt.Errorf("%w: remote file %s exceeds download limit (%d bytes)", ErrInvalidInput, clean, maxDownloadBytes)
+				emitErr(limErr)
+				return nil, limErr
+			}
+			_, _ = out.Write(buf[:n])
+			if lastEmit.IsZero() || time.Since(lastEmit) >= 100*time.Millisecond {
+				lastEmit = time.Now()
+				effTotal := total
+				if effTotal < copied {
+					effTotal = copied
+				}
+				m.emit("sftp:progress", SFTPProgress{
+					TransferID: transferID,
+					HostID:     hostID,
+					Direction:  "download",
+					RemotePath: clean,
+					FileName:   fileName,
+					BytesSent:  copied,
+					TotalBytes: effTotal,
+					Percent:    sftpProgressPercent(copied, effTotal, false),
+					Done:       false,
+				})
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			wrapped := m.wrapSFTPError(hostID, client, "sftp read", clean, rerr)
+			emitErr(wrapped)
+			return nil, wrapped
+		}
+	}
+	if copied < total {
 		m.evictStaleClient(hostID, client, "sftp incomplete download")
-		return nil, fmt.Errorf("%w: incomplete download for %s: got %d of %d bytes", ErrConnectionLost, clean, len(data), info.Size())
+		incErr := fmt.Errorf("%w: incomplete download for %s: got %d of %d bytes", ErrConnectionLost, clean, copied, total)
+		emitErr(incErr)
+		return nil, incErr
 	}
-	return data, nil
+	finalTotal := total
+	if finalTotal < copied {
+		finalTotal = copied
+	}
+	m.emit("sftp:progress", SFTPProgress{
+		TransferID: transferID,
+		HostID:     hostID,
+		Direction:  "download",
+		RemotePath: clean,
+		FileName:   fileName,
+		BytesSent:  copied,
+		TotalBytes: finalTotal,
+		Percent:    100,
+		Done:       true,
+	})
+	return out.Bytes(), nil
+}
+
+// Chmod updates POSIX permissions on a remote file or directory via SFTP after strictly
+// validating the octal mode (^0?[0-7]{3}$, forbidding SUID/SGID/sticky) and rejecting '/' or '..'.
+func (m *Manager) Chmod(ctx context.Context, hostID, remotePath, modeOctal string) (RemoteFileEntry, error) {
+	clean, err := CleanRemotePath(remotePath)
+	if err != nil {
+		return RemoteFileEntry{}, err
+	}
+	if clean == "/" {
+		return RemoteFileEntry{}, fmt.Errorf("%w: refusing to chmod root directory '/'", ErrInvalidPath)
+	}
+	perm, formattedMode, err := ValidateChmodMode(modeOctal)
+	if err != nil {
+		return RemoteFileEntry{}, err
+	}
+	sc, client, err := m.openSFTP(ctx, hostID)
+	if err != nil {
+		return RemoteFileEntry{}, err
+	}
+	defer sc.Close()
+
+	if err := sc.Chmod(clean, perm); err != nil {
+		return RemoteFileEntry{}, m.wrapSFTPError(hostID, client, "sftp chmod", clean, err)
+	}
+	info, err := sc.Stat(clean)
+	if err != nil {
+		return RemoteFileEntry{}, m.wrapSFTPError(hostID, client, "sftp stat after chmod", clean, err)
+	}
+	entry := RemoteFileEntry{
+		Name:    info.Name(),
+		Path:    clean,
+		IsDir:   info.IsDir(),
+		Size:    info.Size(),
+		Mode:    fmt.Sprintf("%04o", info.Mode().Perm()),
+		ModTime: info.ModTime().UTC().Format(time.RFC3339),
+	}
+	if m.store != nil {
+		_ = m.store.MarkHostMutated(ctx, hostID)
+	}
+	m.logEvent(ctx, hostID, "system", "info", "sftp.chmod", fmt.Sprintf("Changed remote permissions on %s to %s", clean, formattedMode), nil)
+	m.emit("vps:updated", map[string]string{"hostId": hostID})
+	return entry, nil
 }
 
 func (m *Manager) Mkdir(ctx context.Context, hostID, remoteDir string) error {

@@ -21,6 +21,10 @@ export function GetBootstrapState(): $CancellablePromise<$models.BootstrapState>
     return $Call.ByID(3246656484);
 }
 
+export function MinimizeToTray(): $CancellablePromise<void> {
+    return $Call.ByID(707245204);
+}
+
 export function RequestQuit(): $CancellablePromise<$models.QuitGuardStatus> {
     return $Call.ByID(3945634673);
 }

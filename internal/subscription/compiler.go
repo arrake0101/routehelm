@@ -49,6 +49,8 @@ var reservedOutboundTags = map[string]bool{
 	"Proxy":    true,
 	"Download": true,
 	"Direct":   true,
+	"DIRECT":   true,
+	"REJECT":   true,
 	"direct":   true,
 	"block":    true,
 	"dns":      true,
@@ -64,6 +66,8 @@ func compilerForFormat(format, homeDir string) (Compiler, error) {
 		return singBoxCompiler{mobile: true, homeDir: homeDir}, nil
 	case "singbox_desktop":
 		return singBoxCompiler{mobile: false, homeDir: homeDir}, nil
+	case "clash_mihomo":
+		return mihomoCompiler{}, nil
 	case "uri_list":
 		return uriListCompiler{}, nil
 	default:
@@ -756,7 +760,7 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 		case "domain", "domain_suffix", "domain_keyword":
 			ruleObj[r.MatchType] = cleanVals
 			dnsRuleObj = map[string]any{r.MatchType: cleanVals}
-		case "ip_cidr":
+		case "ip_cidr", "process_name":
 			ruleObj[r.MatchType] = cleanVals
 		case "geosite":
 			tags := make([]string, 0, len(cleanVals))

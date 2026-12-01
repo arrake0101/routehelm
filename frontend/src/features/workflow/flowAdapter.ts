@@ -1,5 +1,5 @@
 import type { Connection, Edge, Node } from '@xyflow/react';
-import type { ButtonEdgeData, ButtonEdgeTone } from '@/components/ui';
+import type { ButtonEdgeData, ButtonEdgeTone } from '@/components/ui/flow';
 import {
   ATOMIC_BLOCKS,
   CUSTOM_NODE_BLOCK_META,

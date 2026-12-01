@@ -21,7 +21,7 @@ export type NodeStatus = 'active' | 'degraded' | 'dead' | 'disabled';
 
 export type RoutingSlot = 'strict' | 'quality' | 'proxy' | 'download' | 'direct' | 'block';
 
-export type TargetFormat = 'singbox_mobile' | 'singbox_desktop' | 'uri_list';
+export type TargetFormat = 'singbox_mobile' | 'singbox_desktop' | 'clash_mihomo' | 'uri_list';
 
 export type PublishMode = 'sftp_static' | 'local_export';
 
@@ -35,7 +35,14 @@ export type RoutingRuleMatchType =
   | 'domain_keyword'
   | 'ip_cidr'
   | 'geosite'
-  | 'geoip';
+  | 'geoip'
+  | 'process_name';
+
+export type RouteQueryType = 'A' | 'AAAA' | 'HTTPS';
+
+export type RouteTargetKind = 'domain' | 'ipv4' | 'ipv6' | 'process';
+
+export type RouteMatchedLayer = 'L0' | 'L1' | 'L2' | 'FINAL';
 
 export const NODE_SOURCE_TYPES: NodeSourceType[] = ['self_hosted', 'subscription', 'manual'];
 
@@ -62,7 +69,12 @@ export const ROUTING_SLOTS: RoutingSlot[] = [
   'block',
 ];
 
-export const TARGET_FORMATS: TargetFormat[] = ['singbox_mobile', 'singbox_desktop', 'uri_list'];
+export const TARGET_FORMATS: TargetFormat[] = [
+  'singbox_mobile',
+  'singbox_desktop',
+  'clash_mihomo',
+  'uri_list',
+];
 
 export const DEFAULT_SOURCE_EXCLUDE_REGEX = '剩余流量|到期|官网|重置|套餐|过期';
 
@@ -280,8 +292,30 @@ export interface PublishHostProbeResult {
 export interface RevealedPublishURL {
   subscribeUrl: string;
   singboxImportUrl: string;
+  clashImportUrl?: string;
   fileName: string;
   sha256?: string;
+}
+
+export interface SimulateRouteInput {
+  routingProfileId: string;
+  target: string;
+  queryType?: RouteQueryType;
+}
+
+export interface SimulateRouteResult {
+  routingProfileId: string;
+  target: string;
+  targetKind: RouteTargetKind;
+  queryType: RouteQueryType | string;
+  matchedLayer: RouteMatchedLayer;
+  matchedRule: string;
+  matchedRuleId?: string;
+  matchedPresetId?: string;
+  targetSlot: RoutingSlot;
+  dnsRouteNote: string;
+  candidateNodeCount: number;
+  candidateSample: string[];
 }
 
 export interface ImportNodesInput {
@@ -368,6 +402,15 @@ export function normalizeCompilePreview(raw: CompilePreviewResult): CompilePrevi
     removedTags: Array.isArray(raw.removedTags) ? raw.removedTags : [],
     errors: Array.isArray(raw.errors) ? raw.errors : [],
     warnings: Array.isArray(raw.warnings) ? raw.warnings : [],
+  };
+}
+
+/** Normalize Go-serialized SimulateRouteResult so nil candidateSample never arrives as null. */
+export function normalizeSimulateRouteResult(raw: SimulateRouteResult): SimulateRouteResult {
+  return {
+    ...raw,
+    candidateNodeCount: typeof raw.candidateNodeCount === 'number' ? raw.candidateNodeCount : 0,
+    candidateSample: Array.isArray(raw.candidateSample) ? raw.candidateSample : [],
   };
 }
 

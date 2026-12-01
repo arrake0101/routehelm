@@ -3,54 +3,54 @@
   "charter": {
     "goal": "交付面向实际使用的 RouteHelm v1 跨平台桌面主机运维工作台与可视化流程编排器",
     "form": "desktop",
-    "form_note": "Go 1.27.4 + Wails v3.1（13服务/170方法/34事件）+ sqlite（零CGO WAL/FTS5/v11）+ Eino v0.9.23 + yaml.v3（订阅中台/sing-box编译器）+ 双模探针中枢（CF/主机+被动WS）；React 19 + TS 5.8 + Vite 7 + Tailwind 4.3 + @base-ui/react 1.9（39项Route A/零@radix-ui）+ prompt-kit + React Flow UI + streamdown + @shikijs/* + @xyflow/react 13 + elkjs/qrcode + xterm 6 + 13项能力/60令牌/1,481键",
+    "form_note": "Go 1.27.4 + Wails v3.1（13服务/173方法/35事件+托盘）+ sqlite（零CGO WAL/FTS5/v11）+ Eino v0.9.23 + yaml.v3（sing-box+Clash/Mihomo双格式编译与分流模拟）+ 双模探针中枢；React 19 + TS 5.8 + Vite 7（路由懒加载/0重型首屏）+ Tailwind 4.3 + @base-ui/react 1.9（40项Route A/零@radix-ui）+ prompt-kit + React Flow UI + @shikijs/* + @xterm/xterm 6（分屏广播）+ 13能力/60令牌/1,555键",
     "non_goals": [
       "不做外部 Agent CLI 网关（Codex/AGY/Claude Code）",
       "不做第三方外部 Sub-Store 后端、多租户 SaaS 或外部云数据库",
       "不用假数据或桩实现替代真实协议客户端"
     ],
-    "updated_at": "2026-12-01T00:05:43.860Z"
+    "updated_at": "2026-12-01T01:17:23.728Z"
   },
   "modules": [
     {
       "id": "M_AGENT",
       "title": "通用 Agent 底座与能力总线",
       "kind": "module",
-      "responsibility": "五层端口无关本地 Magpie 发现、双协议 SSE 降级路由、SQLite FTS5 四类会话与原子撤回重发、13 项能力开关（默认 11/13，含订阅读写管理与全模块 11 个新工具覆盖主机/订阅/探针/工作流/节点沉淀）、MIT prompt-kit + streamdown + 纯 JS @shikijs/* 五态对话、一次学习连接器、TUN Fake-IP SSRF 与排障移交",
+      "responsibility": "五层端口无关本地 Magpie 发现、双协议 SSE 降级路由、SQLite FTS5 四类会话与原子撤回重发、13 项能力开关（默认 11/13，覆盖主机/订阅含 clash_mihomo 与分流模拟/探针/工作流/节点沉淀/终端快捷指令与受控 SFTP 权限）、MIT prompt-kit + streamdown + 纯 JS @shikijs/* 五态对话、一次学习连接器与 TUN Fake-IP SSRF",
       "layout": "",
       "prototype": "",
       "created_at": "2026-11-27T20:53:25.312Z",
-      "updated_at": "2026-12-01T00:05:43.863Z"
+      "updated_at": "2026-12-01T01:17:23.731Z"
     },
     {
       "id": "M_I18N",
       "title": "国际化与多语言引擎",
       "kind": "module",
-      "responsibility": "内置 zh-CN/en-US（1,481 键四文件严格一致）与 ~/.routehelm/locales/*.json 外部语言包安全回退、全界面选项与探针中枢/三网折线/13 项能力/节点与订阅四标签/4 套模板/6 套官方预设/4 源编辑器/4 模式 SSH 与 IPQuality 双语化、顶栏语言下拉、双语言策略分离及中文路径网卡与等宽纯 ASCII 安全隔离",
+      "responsibility": "内置 zh-CN/en-US（1,555 键四文件严格一致）与 ~/.routehelm/locales/*.json 外部语言包安全回退、全界面选项与动态双语系统托盘/Clash Mihomo 与分流模拟/SSH 快捷指令与广播/SFTP 权限校验/探针中枢/13 项能力/4 套模板/6 套预设双语化、顶栏下拉、双语言策略分离及中文路径网卡与等宽纯 ASCII 隔离",
       "layout": "",
       "prototype": "",
       "created_at": "2026-11-27T20:53:25.312Z",
-      "updated_at": "2026-12-01T00:05:43.864Z"
+      "updated_at": "2026-12-01T01:17:23.731Z"
     },
     {
       "id": "M_SETTINGS",
       "title": "统一声明式配置与主题引擎",
       "kind": "module",
-      "responsibility": "~/.routehelm/settings.json 零 zod 前后端 100% 对齐配置校验（含 probeHub.* 双模探针中枢、13 项能力默认兼容、连接器安全校验与高风险撤回门控）、表单与 JSON 源码双向同步、探针中枢一键部署/轮换/批量下发设置页、.spec/tokens.css 60 项语义令牌主题切片与分级安全确认拦截",
+      "responsibility": "~/.routehelm/settings.json 零 zod 前后端 100% 对齐校验（含 probeHub.*、13 项能力、ui.closeToTray 托盘开关与 terminal.snippets 快捷指令库校验）、表单与 JSON 源码双向同步、探针中枢一键部署设置页、60 项语义令牌主题切片与分级安全确认拦截",
       "layout": "",
       "prototype": "",
       "created_at": "2026-11-27T20:53:25.312Z",
-      "updated_at": "2026-12-01T00:05:43.863Z"
+      "updated_at": "2026-12-01T01:17:23.731Z"
     },
     {
       "id": "M_SHELL",
       "title": "桌面导航骨架与全局外壳",
       "kind": "module",
-      "responsibility": "Wails v3.1.0（13 服务/170 方法/34 项事件，含 ProbeService 与 SubscriptionService）30px 无框标题栏与 52px↔172px 导轨、100vh 锁栏、⌘K 命令面板（含节点与订阅、探针中枢设置直达）、底部日志条、无头随机 Bearer + coder/websocket 桥接、39 项 Route A 原语（ESLint 9）与 Playwright 12 屏巡检",
+      "responsibility": "Wails v3.1.0（13 服务/173 方法/35 项事件，含同步关闭钩子系统托盘常驻与动态双语托盘菜单）30px 无框标题栏与 52px↔172px 导轨、100vh 锁栏、⌘K 命令面板、底部日志条、无头随机 Bearer 桥接、路由级 React.lazy 与空闲预取（首屏 0 重型分包）、40 项 Route A 原语（ESLint 9）与 Playwright 12 屏巡检",
       "layout": "",
       "prototype": "",
       "created_at": "2026-11-27T20:53:25.312Z",
-      "updated_at": "2026-12-01T00:05:43.863Z"
+      "updated_at": "2026-12-01T01:17:23.731Z"
     },
     {
       "id": "M_VAULT",
@@ -66,11 +66,11 @@
       "id": "M_WORKBENCH",
       "title": "主机资产与全能运维工作台",
       "kind": "module",
-      "responsibility": "232px 可收缩主机树（IPv6、4 模 SSH 策略、实时 WS 在线呼吸态与微负载）、双模探针中枢（CF Worker+DO 优先 / 指定主机 /probe/* 兜底 + HMAC 读写分权与纯被动加密 WS 推送）、主机概览三网纯 SVG 延迟折线与月流量超阈联动节点健康、本机网卡直连自证、增强 POSIX/IPQuality 增量合并及 @xterm/xterm 6.0 按需 SSH/SFTP 工作区",
+      "responsibility": "232px 可收缩主机树（4 模 SSH、实时 WS 呼吸态微负载）、双模探针中枢与三网纯 SVG 折线、增强 POSIX/IPQuality 增量合并、@xterm/xterm 6.0 按需 SSH 终端（持久化快捷指令库、双机分屏与断开自动复位安全广播）、以及 SFTP 拖拽上传/分块进度/受限八进制 chmod/纯 JS 离线语法预览与 JSON·YAML 保存前校验",
       "layout": "",
       "prototype": "",
       "created_at": "2026-11-27T20:53:25.312Z",
-      "updated_at": "2026-12-01T00:05:43.863Z"
+      "updated_at": "2026-12-01T01:17:23.731Z"
     },
     {
       "id": "M_UPDATER",
@@ -96,18 +96,18 @@
       "id": "M_SUBSCRIPTION",
       "title": "节点与订阅中台",
       "kind": "module",
-      "responsibility": "一级导航「节点与订阅」工作台：纯 Go（gopkg.in/yaml.v3）三格式订阅解析与指纹差分同步、SQLite v10 五表与三域密钥强隔离防删、外部源硬锁普通/下载与严选二次确认、sing-box 1.12+/1.14+ 分级编译与三重门禁、公网主机 SFTP 原子发布与源站验活、探针离线/超流量自动健康联动、Agent 6 工具覆盖及离线 SVG 二维码交付",
+      "responsibility": "一级导航「节点与订阅」工作台：纯 Go 三格式解析与差分同步、SQLite 与三域密钥强隔离防删、外部源硬锁普通/下载与严选二次确认、sing-box 1.12+/1.14+ 与 Clash/Mihomo (.yaml) 双格式分级编译（CSV/环路校验、L1 process_name、四层分流命中测试器、clash:// 直导）、公网主机 SFTP 原子发布与源站验活、探针联动与离线 SVG 二维码",
       "layout": "",
       "prototype": "",
       "created_at": "2026-11-30T22:37:50.037Z",
-      "updated_at": "2026-12-01T00:05:43.863Z"
+      "updated_at": "2026-12-01T01:17:23.730Z"
     }
   ],
   "screens": [
     {
       "id": "S_SHELL",
       "title": "全局桌面外壳、导航导轨与命令面板",
-      "responsibility": "基于 Wails v3.1.0（13 服务/170 方法/34 事件）与无头随机 Bearer/WebSocket 桥接，承载 30px 无框标题栏（唯一主题切换与语言下拉）、52px↔172px 无障碍导轨（含「节点与订阅」一级入口）、100vh 锁栏、方向键 ⌘K 命令面板（含「探针中枢设置」直达）、筛选送诊日志条、39 项 Route A 原语及 Playwright 12 屏视觉回归基线",
+      "responsibility": "基于 Wails v3.1.0（13 服务/173 方法/35 事件，含系统托盘常驻、防误关收起至托盘与动态双语托盘菜单）与无头随机 Bearer/WebSocket 桥接，承载 30px 无框标题栏、52px↔172px 无障碍导轨、100vh 锁栏、方向键 ⌘K 命令面板、筛选送诊日志条、路由级懒加载、40 项 Route A 原语及 Playwright 12 屏视觉回归基线",
       "layout": "桌面 >1024px 严格锁定 100vh：30px 顶栏 + 52px/172px 左导轨 + 独立滚动自适应主区 + 32px/186px 常驻底部实时日志条",
       "prototype": ".spec/prototypes/shell/",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
@@ -118,12 +118,12 @@
         "F_VISUAL_AUDIT_PIPELINE"
       ],
       "created_at": "2026-11-27T20:53:25.314Z",
-      "updated_at": "2026-12-01T00:05:43.865Z"
+      "updated_at": "2026-12-01T01:17:23.732Z"
     },
     {
       "id": "S_AGENT_DRAWER",
       "title": "全局可折叠 Agent 抽屉、能力就地弹窗与会话历史",
-      "responsibility": "承载 376px ⌘J 对话流：全套 MIT prompt-kit 原语（39 项 Route A，浮动 PromptInput、Reasoning、Tool 默认折叠单行工具行）、streamdown + 纯 JS 离线 @shikijs/* 安全 Markdown、use-stick-to-bottom、五态生命周期、三键操作栏、已配置分页选模、13 项能力弹窗（默认 11/13）与全模块安全确认卡、内联凭据卡及四类历史",
+      "responsibility": "承载 376px ⌘J 对话流：全套 MIT prompt-kit 原语（40 项 Route A，浮动 PromptInput、Reasoning、Tool 默认折叠单行工具行）、streamdown + 纯 JS 离线 @shikijs/* 安全 Markdown、use-stick-to-bottom、五态生命周期、三键操作栏、已配置分页选模、13 项能力弹窗（默认 11/13）与全模块安全确认卡、内联凭据卡及四类历史",
       "layout": "40px 单行顶栏（含内联标题编辑）+ 智能贴底五态防水平溢出对话/单头历史流（含快捷推荐卡、折叠 Reasoning/Tool 行、三键操作栏、全模块安全确认与凭据卡、回底按钮）+ 浮动无内分割线 PromptInput 输入卡（内置圆形 + 上下文按钮、已配置分页选模浮层与 2 列 13 项能力开关弹窗）",
       "prototype": ".spec/prototypes/agent-drawer/",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
@@ -138,12 +138,12 @@
         "F_AGENT_VERCEL_SDK"
       ],
       "created_at": "2026-11-27T20:53:25.315Z",
-      "updated_at": "2026-12-01T00:05:43.866Z"
+      "updated_at": "2026-12-01T01:17:23.733Z"
     },
     {
       "id": "S_HOST_WORKSPACE",
       "title": "主机列表树与单机四页签运维工作台",
-      "responsibility": "承载 232px 紧凑主机树（实时 WS 在线呼吸态与微负载/网速）与四页签工作区：概览集成快捷条（只读验机 ①② 与五步上线 ①→⑤）、实时上下行与月流量超阈告警及 CT/CU/CM 三网纯 SVG 延迟折线、独立本机网卡直连自证卡与 SSH 通道卡、Podman/OpenRC/NAT/DNS 画像、IPQuality 矩阵，以及 @xterm/xterm 6.0 按需 SSH、真实 SFTP 与单机日志",
+      "responsibility": "承载 232px 紧凑主机树（实时 WS 呼吸态微负载）与四页签工作区：概览含快捷流水线栏、三网纯 SVG 折线与配额告警、本机网卡直连自证、增强画像与 IPQuality；按需懒加载 @xterm/xterm 6.0 SSH 终端（快捷指令库、双机分屏与安全广播）；SFTP 拖拽上传/进度/八进制权限/离线 Shiki 预览与保存前语法校验；以及单机日志",
       "layout": "232px 独立滚动左资产树（含实时在线呼吸绿灯与微负载）+ 居中四页签单机工作区（概览含快捷流水线栏、实时速率/配额告警与三网纯 SVG 折线、直连探活与 SSH 双卡、增强画像与 IPQuality）+ 可选 376px 右侧 Agent 抽屉",
       "prototype": ".spec/prototypes/host-workspace/",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
@@ -156,7 +156,7 @@
         "F_UI_POLISH_V2"
       ],
       "created_at": "2026-11-27T20:53:25.315Z",
-      "updated_at": "2026-12-01T00:05:43.865Z"
+      "updated_at": "2026-12-01T01:17:23.734Z"
     },
     {
       "id": "S_HOST_ADD_MODAL",
@@ -253,7 +253,7 @@
     {
       "id": "S_SETTINGS_GENERAL",
       "title": "设置 · 通用、多语言、软件自动更新与探针中枢",
-      "responsibility": "管理全本地化界面与 Agent 双语言策略及外部语言包、静默启动与默认 notify-only 的软件更新器及快照回滚保护，并承载「探针中枢」设置页签（auto/Cloudflare/指定主机/停用模式、CF Worker+DO 一键部署、兜底主机 /probe/* Caddy 初始化确认、实时 WS 状态、批量下发与密钥轮换确认）",
+      "responsibility": "管理全本地化界面与 Agent 双语言策略、关闭窗口最小化至系统托盘保持后台运行开关（ui.closeToTray）、静默启动与默认 notify-only 的软件更新器及快照回滚保护，并承载「探针中枢」设置页签（CF Worker+DO 部署、兜底主机 /probe/* 初始化确认、实时 WS 状态、批量下发与密钥轮换）",
       "layout": "204px 设置子导航 + i18n 双语言策略卡 + 软件自动更新与快照回滚卡 + 探针中枢双模部署与连接状态页签",
       "prototype": ".spec/prototypes/settings-general/",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
@@ -264,12 +264,12 @@
         "F_UPDATER_VERIFY_GUARD"
       ],
       "created_at": "2026-11-27T20:53:25.320Z",
-      "updated_at": "2026-12-01T00:05:43.867Z"
+      "updated_at": "2026-12-01T01:17:23.735Z"
     },
     {
       "id": "S_SUBSCRIPTION_HUB",
       "title": "节点与订阅四标签工作台（节点池 / 订阅源 / 分流策略 / 发布与二维码）",
-      "responsibility": "一级导航「节点与订阅」100vh 四标签工作台：节点池（筛选、主协议星标、自建主机跳转、链式出站、手动 URI 导入、探针离线/超流量自动健康降级与严选二次确认）、外部订阅源（密钥输入框与普通/下载安全锁定、差分同步）、分流策略（L0/L1/L2 与折叠 JSONC）及发布与二维码（三重门禁、SFTP 推送、离线 SVG 二维码与轮换撤销）",
+      "responsibility": "一级导航「节点与订阅」100vh 四标签工作台：节点池（筛选、主协议星标、自建主机跳转、链式出站、手动 URI 导入、探针联动降级与严选二次确认）、外部订阅源（密钥输入框与普通/下载安全锁定、差分同步）、分流策略（L0/L1 含 process_name/L2、折叠 JSONC 与四层分流命中测试器）及发布与二维码（sing-box/Clash Mihomo 双格式、clash:// 直导与离线 SVG 二维码）",
       "layout": "顶部四标签栏（节点池 | 外部订阅源 | 分流策略 | 发布与二维码）+ 100vh 独立滚动内容区（左右分栏策略/发布工作区 + 右侧脱敏交付卡、离线 SVG 二维码与发布历史）",
       "prototype": "",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
@@ -280,7 +280,7 @@
         "F_UI_POLISH_V2"
       ],
       "created_at": "2026-11-30T22:37:50.039Z",
-      "updated_at": "2026-12-01T00:05:43.867Z"
+      "updated_at": "2026-12-01T01:17:23.734Z"
     }
   ],
   "features": [
@@ -288,25 +288,25 @@
       "id": "F_SHELL_FRAME",
       "parent_id": "M_SHELL",
       "title": "30px 无框可拖拽标题栏、52px↔172px 收缩导轨与无头本地桥接鉴权",
-      "rule": "构建跨平台桌面应用核心外壳与安全本地通信底座，包含 30px 无框可拖拽标题栏、52px↔172px 无障碍收缩导轨、顶层渲染错误边界、含统一确认/密钥输入原语的 Route A 封装层，以及无头模式逐次随机 Bearer 令牌鉴权与严格本地 Origin 防护。\n\n### 业务场景与交互流程\n- 启动后直接呈现 30px 极简标题栏，集成面包屑、居中拖拽区、唯一主题切换按钮（支持浅色/暗色及 `auto` 实时跟随系统配色变化）、多选项语言下拉选择器与窗口控制按钮；左侧导轨在 52px 纯图标态与 172px 展开态间平滑切换，补齐 `aria-current` 与 `aria-expanded` 语义且快捷键提示不被裁切。\n- 所有破坏性删除、回滚与高风险动作（删除主机、删除/放弃 SFTP 修改、删除保险箱凭据、删除连接器、删除模型提供商、删除工作流、回滚快照，节点晋升严选、初始化发布主机、轮换或撤销订阅链接、删除订阅源/分流方案，以及探针中枢兜底主机 `/probe/*` 初始化与探针密钥轮换）统一弹出应用内 `<ConfirmDialog>` 确认；左侧导轨与 `⌘K` 全局命令面板完整集成「主机管理 / 工作流 / 节点与订阅 / 设置」四大一级入口及「探针中枢设置」一键直达，所有密钥字段统一使用带显隐切换与关闭擦除能力的 `<SecretInput>`，彻底消除浏览器原生阻塞弹窗。\n\n### 核心设计机制\n- 无头 HTTP 桥接（含 `coder/websocket` 终端升级）在每次进程启动时生成 32 字节密码学随机十六进制会话令牌，经首屏 HTML `<meta name=\"rh-bridge-token\">` 注入前端；全部 RPC、Agent、SFTP 与实时事件/WebSocket 端点强制校验 `Authorization: Bearer`（流式与下载端点兼容 `?token=`），仅健康检查保持免鉴权，CORS 响应头严格限制于本地回环与桌面协议白名单来源，并显式通过 `Access-Control-Expose-Headers` 暴露 `X-RouteHelm-Settings-Rev` 供前端读取配置版本，阻断恶意网页跨站劫持本地控制面。\n- 桌面端基于 `Wails v3.1.0`（`@wailsio/runtime 3.1.0`，暴露 13 个类型化后端服务、170 个方法、153 个模型与 34 项事件（含 `ProbeService` 10 个方法与 `probe:telemetry`、`SubscriptionService` 24 个方法与 `subscription:{updated,published}`、`workflow:{run,step,approval,artifact,step_log,custom_node}` 实时事件））运行，无头端通过 JSON-RPC + SSE + `github.com/coder/websocket v1.8.14` 保持 100% 契约一致（注册 `agent:ui_nav` 与 `settings:preview`，无头模式终端字节流专走鉴权 WebSocket，后端命令面板按 `[ipv6]:port` 规范拼接 IPv6 目标）。前端采用 `React 19`、`TypeScript 5.8`、`Vite 7`（配置 `vendor-shiki`/`vendor-markdown`/`vendor-xterm`/`vendor-xyflow` 及按需懒加载 `vendor-elk` 无环分包）、`Tailwind CSS v4.3`、`lucide-react` 与 `ESLint 9` 扁平规则（`no-restricted-imports` 严格守卫 Route A 封装边界）。\n\n### 确定性验收规则与异常边界\n1. 无头模式下未携带有效随机令牌访问任意 RPC/Agent/SFTP 接口必须返回 `401`，携带非本地第三方 `Origin` 的跨站请求不得获得通配符放行头；合法本地 Origin 预检正确暴露 `X-RouteHelm-Settings-Rev` 且页面加载控制台零异常。\n2. 仅顶栏存在全局主题入口且 `auto` 主题随系统配色即时联动；UI 边界静态扫描 100% 通过，在 `1280x800`、`720x800` 与 `390x844` 视口下零横向溢出、零控件重叠。",
+      "rule": "构建跨平台桌面应用核心外壳与安全本地通信底座，包含 30px 无框可拖拽标题栏、52px↔172px 无障碍收缩导轨、顶层渲染错误边界、含统一确认/密钥输入原语的 Route A 封装层，以及无头模式逐次随机 Bearer 令牌鉴权与严格本地 Origin 防护。\n\n### 业务场景与交互流程\n- 启动后直接呈现 30px 极简标题栏，集成面包屑、居中拖拽区、唯一主题切换按钮（支持浅色/暗色及 `auto` 实时跟随系统配色变化）、多选项语言下拉选择器与窗口控制按钮；左侧导轨在 52px 纯图标态与 172px 展开态间平滑切换，补齐 `aria-current` 与 `aria-expanded` 语义且快捷键提示不被裁切。\n- 所有破坏性删除、回滚与高风险动作（删除主机、删除/放弃 SFTP 修改、删除保险箱凭据、删除连接器、删除模型提供商、删除工作流、回滚快照，节点晋升严选、初始化发布主机、轮换或撤销订阅链接、删除订阅源/分流方案，以及探针中枢兜底主机 `/probe/*` 初始化与探针密钥轮换）统一弹出应用内 `<ConfirmDialog>` 确认；左侧导轨与 `⌘K` 全局命令面板完整集成「主机管理 / 工作流 / 节点与订阅 / 设置」四大一级入口及「探针中枢设置」一键直达，所有密钥字段统一使用带显隐切换与关闭擦除能力的 `<SecretInput>`，彻底消除浏览器原生阻塞弹窗。\n\n### 核心设计机制\n- 无头 HTTP 桥接（含 `coder/websocket` 终端升级）在每次进程启动时生成 32 字节密码学随机十六进制会话令牌，经首屏 HTML `<meta name=\"rh-bridge-token\">` 注入前端；全部 RPC、Agent、SFTP 与实时事件/WebSocket 端点强制校验 `Authorization: Bearer`（流式与下载端点兼容 `?token=`），仅健康检查保持免鉴权，CORS 响应头严格限制于本地回环与桌面协议白名单来源，并显式通过 `Access-Control-Expose-Headers` 暴露 `X-RouteHelm-Settings-Rev` 供前端读取配置版本，阻断恶意网页跨站劫持本地控制面。\n- 桌面端基于 `Wails v3.1.0`（`@wailsio/runtime 3.1.0`，暴露 13 个类型化后端服务、173 个方法与 35 项事件（含 `SimulateRoute`、`Chmod`、`MinimizeToTray` 与 `shell:minimized_to_tray`，以及 `ProbeService`、`SubscriptionService` 与实时流式事件））运行，无头端通过 JSON-RPC + SSE + `github.com/coder/websocket v1.8.14` 保持 100% 契约一致（注册 `agent:ui_nav` 与 `settings:preview`，无头模式终端字节流专走鉴权 WebSocket，后端命令面板按 `[ipv6]:port` 规范拼接 IPv6 目标）。前端采用 `React 19`、`TypeScript 5.8`、`Vite 7` 路由级 `React.lazy` + 独立 React Flow UI 封装出口（`40` 项 Route A 原语）+ `requestIdleCallback` 空闲静默预取，使冷启动首屏 `index.html` 零引用 `vendor-xterm`/`vendor-xyflow`/`vendor-elk` 重型分包；桌面端通过 Wails 原生同步前置钩子 `RegisterHook(WindowClosing)` 与 `quitting` 原子标记实现 `ui.closeToTray` 窗口隐藏至系统托盘（不中断后台探针 WS 与定时工作流）、防误关弹窗「后台继续运行（收起至托盘）」及随语言实时刷新的动态双语托盘菜单、`Tailwind CSS v4.3`、`lucide-react` 与 `ESLint 9` 扁平规则（`no-restricted-imports` 严格守卫 Route A 封装边界）。\n\n### 确定性验收规则与异常边界\n1. 无头模式下未携带有效随机令牌访问任意 RPC/Agent/SFTP 接口必须返回 `401`，携带非本地第三方 `Origin` 的跨站请求不得获得通配符放行头；合法本地 Origin 预检正确暴露 `X-RouteHelm-Settings-Rev` 且页面加载控制台零异常。\n2. 仅顶栏存在全局主题入口且 `auto` 主题随系统配色即时联动；UI 边界静态扫描（`101` 受控文件 / `40` UI 封装）100% 通过，冷启动首屏加载重型终端/画布分包数为 `0`，托盘最小化与双语菜单切换无竞态，在 `1280x800`、`720x800` 与 `390x844` 视口下零横向溢出、零控件重叠。",
       "deps": [],
       "plan": "active",
       "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
-      "feat_hash": "99eea2736dae1c44",
+      "feat_hash": "adc410ebb1262132",
       "created_at": "2026-11-27T20:53:25.322Z",
-      "updated_at": "2026-12-01T00:05:43.872Z"
+      "updated_at": "2026-12-01T01:17:23.736Z"
     },
     {
       "id": "F_I18N_ENGINE",
       "parent_id": "M_I18N",
       "title": "多语言引擎、外部语言包回退与等宽纯 ASCII 约束",
-      "rule": "内置简体中文（`zh-CN`）与英文（`en-US`）完整 1,481 键双语词条，支持顶栏多选项语言下拉与 `~/.routehelm/locales/*.json` 外部语言包安全回退，提供界面与 Agent 双语言策略并全链路保障全视图双语本地化与等宽区纯 ASCII。\n\n### 业务场景与交互流程\n- 用户可在顶栏多选项语言下拉中切换内置 `zh-CN`/`en-US` 或外部语言包（未安装日语包时展示禁用态 `日本語` / `ja-JP` 预览项），亦可在「设置 · 通用与多语言」通过全本地化下拉选择界面显示语言、Agent 默认回复语言策略、更新检查周期、更新策略、通道与代理模式，无任何原始英文枚举键裸露。\n- 切换至 `en-US` 后，外观预设名称、凭据类型与作用域、外部服务连接器鉴权方式与已学习接口/绑定技能标签、本地 Magpie 发现来源徽章与 models.dev 目录来源/折叠空态提示、主机网络模式与 SSH 按需连接面板、命令面板分组标签、Agent 五态回复提示/撤回重发与分叉操作提示/输入区工具提示/实时单行工具调用/选模分页加载更多/代码复制/回底按钮提示、工作流 12 项原子节点、分类标签、目标徽章、分支端口、批处理容器策略、探针中枢设置页与三网折线/配额告警、13 项 Agent 能力开关与新工具轨迹、节点与订阅四标签工作台（节点池/外部订阅源/分流策略/发布与二维码及全部安全确认弹窗）、4 套内置官方模板、6 套官方透明预设节点、两层步骤库、4 源自定义节点编辑器（含底部取消/保存按钮）、减负检查器、VariablePicker 上游自定义节点输出与实时流式日志、4 模式 SSH 管理通道、本机网卡直连自证、IPQuality 降级风控与多机运行状态均 100% 切换为自然英文，零残留硬编码中文、原始英文风险标签或内部工程术语；全应用 13 项能力风险徽章均采用非等宽本地化标签渲染。\n\n### 核心设计机制\n- 前后端四份中英文词条表由自动化一致性测试强制校验 1,481/1,481 键全集零差异、零缺失与零重复前缀；外部语言包遇到缺失键或非法格式时逐键安全回退至内置 `en-US` 并兼容历史配置。\n- 严格隔离自然语言文案与技术等宽区域（SSH 终端、Diff 视图、JSON 编辑器、协议标识、版本号徽章、连接器 HTTP 方法/路径、代码块、IPv6 地址与语言代码标签），移除本地化状态徽章上的等宽类并对含中文代码块自动切换安全无衬线容器，并将中文 Windows 本机网卡名称（如 `以太网`/`本地连接`）拆分至无衬线标签并列于 `.mono` 纯 ASCII IP 地址及 ASCII `|` 分隔符，双层保障 `.mono` 容器零 CJK 字符错位且零可见 `[non-ascii-redacted]` 占位符。\n\n### 确定性验收规则与异常边界\n1. 前后端四份语言文件保持 `1,481/1,481` 键 100% 严格一致；加载部分覆盖的外部语言包时，已覆盖词条即时生效且缺失词条无报错回退 `en-US`。\n2. 在 `zh-CN` 与 `en-US` 双语全屏巡检下，所有下拉选项、Agent 五态与撤回重发/分叉/Tooltip 文案、选模加载更多、连接器已学习接口与绑定技能徽章、本地 Magpie 发现来源与 models.dev 目录来源、SSH 就绪连接面板、内置工作流模板及运行状态均无原始枚举键泄漏，全应用 `.mono` 等宽区 CJK 字符计数严格为 `0`。",
+      "rule": "内置简体中文（`zh-CN`）与英文（`en-US`）完整 1,555 键双语词条，支持顶栏多选项语言下拉与 `~/.routehelm/locales/*.json` 外部语言包安全回退，提供界面与 Agent 双语言策略并全链路保障全视图双语本地化与等宽区纯 ASCII。\n\n### 业务场景与交互流程\n- 用户可在顶栏多选项语言下拉中切换内置 `zh-CN`/`en-US` 或外部语言包（未安装日语包时展示禁用态 `日本語` / `ja-JP` 预览项），亦可在「设置 · 通用与多语言」通过全本地化下拉选择界面显示语言、Agent 默认回复语言策略、更新检查周期、更新策略、通道与代理模式，无任何原始英文枚举键裸露。\n- 切换至 `en-US` 后，外观预设名称、凭据类型与作用域、外部服务连接器鉴权方式与已学习接口/绑定技能标签、本地 Magpie 发现来源徽章与 models.dev 目录来源/折叠空态提示、主机网络模式与 SSH 按需连接面板、命令面板分组标签、Agent 五态回复提示/撤回重发与分叉操作提示/输入区工具提示/实时单行工具调用/选模分页加载更多/代码复制/回底按钮提示、工作流 12 项原子节点、分类标签、目标徽章、分支端口、批处理容器策略、动态双语系统托盘菜单与关闭至托盘设置、Clash/Mihomo 编译与四层分流命中测试器、SSH 快捷指令与双机安全广播、SFTP 权限弹窗与离线高亮语法报错、探针中枢设置页与三网折线/配额告警、13 项 Agent 能力开关与新工具轨迹、节点与订阅四标签工作台（节点池/外部订阅源/分流策略/发布与二维码及全部安全确认弹窗）、4 套内置官方模板、6 套官方透明预设节点、两层步骤库、4 源自定义节点编辑器（含底部取消/保存按钮）、减负检查器、VariablePicker 上游自定义节点输出与实时流式日志、4 模式 SSH 管理通道、本机网卡直连自证、IPQuality 降级风控与多机运行状态均 100% 切换为自然英文，零残留硬编码中文、原始英文风险标签或内部工程术语；全应用 13 项能力风险徽章均采用非等宽本地化标签渲染。\n\n### 核心设计机制\n- 前后端四份中英文词条表由自动化一致性测试强制校验 1,555/1,555 键全集零差异、零缺失与零重复前缀；外部语言包遇到缺失键或非法格式时逐键安全回退至内置 `en-US` 并兼容历史配置。\n- 严格隔离自然语言文案与技术等宽区域（SSH 终端、Diff 视图、JSON 编辑器、协议标识、版本号徽章、连接器 HTTP 方法/路径、代码块、IPv6 地址与语言代码标签），移除本地化状态徽章上的等宽类并对含中文代码块自动切换安全无衬线容器，并将中文 Windows 本机网卡名称（如 `以太网`/`本地连接`）拆分至无衬线标签并列于 `.mono` 纯 ASCII IP 地址及 ASCII `|` 分隔符，双层保障 `.mono` 容器零 CJK 字符错位且零可见 `[non-ascii-redacted]` 占位符。\n\n### 确定性验收规则与异常边界\n1. 前后端四份语言文件保持 `1,555/1,555` 键 100% 严格一致；加载部分覆盖的外部语言包时，已覆盖词条即时生效且缺失词条无报错回退 `en-US`。\n2. 在 `zh-CN` 与 `en-US` 双语全屏巡检下，所有下拉选项、Agent 五态与撤回重发/分叉/Tooltip 文案、选模加载更多、连接器已学习接口与绑定技能徽章、本地 Magpie 发现来源与 models.dev 目录来源、SSH 就绪连接面板、内置工作流模板及运行状态均无原始枚举键泄漏，全应用 `.mono` 等宽区 CJK 字符计数严格为 `0`。",
       "deps": [],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "54cac486cc942a2b",
+      "feat_hash": "d18e021fd05f2435",
       "created_at": "2026-11-27T20:53:25.323Z",
-      "updated_at": "2026-12-01T00:05:43.871Z"
+      "updated_at": "2026-12-01T01:17:23.737Z"
     },
     {
       "id": "F_SHELL_PALETTE_LOG",
@@ -353,16 +353,16 @@
       "id": "F_SETTINGS_SCHEMA",
       "parent_id": "M_SETTINGS",
       "title": "统一声明式 settings.json 配置校验与分级变更拦截",
-      "rule": "以 `~/.routehelm/settings.json` 为全局配置单一真源，提供表单与 JSON 源码双向同步、前后端完全对齐的配置格式与安全校验（含外部连接器已学习接口与绑定技能元数据）、历史旧版配置向后兼容、可定位跳转的异常提示，以及高风险撤回门控与低/高风险配置项分级确认。\n\n### 业务场景与交互流程\n- 用户既可在各设置页（外观、模型与能力、外部服务连接器、凭据、探针中枢、通用与更新）通过表单控件修改配置，也可在「设置 · 凭据与源码」直接编辑 `settings.json` 原文并即时查看结构化校验结果与受保护字段标注；加载包含历史旧版 `export` 字段（如 `export.refundTicketLocale`）或缺失新增字段的既有用户配置时直接显示绿色「配置校验正常」，在 JSON 编辑器中清理移除旧 `export` 字段按低风险平滑保存，不触发多余确认弹窗。\n- 当配置存在语法错误或非法字段时，左侧状态徽章切换为「配置格式有误」并在悬浮提示与下方明细行直接显示首个出错字段路径与原因，表单视图同步展示醒目异常横幅与「前往 JSON 源码」按钮；点击侧栏错误徽章或横幅按钮均可一键跳转至 JSON 源码编辑器定位修复；修改高风险安全键仍弹出带可滚动 Diff 正文与固定底部按钮的变更确认弹窗。\n\n### 核心设计机制\n- 后端维护配置版本号与原子写入锁，采用零外部校验库（零 `zod`）的手写 Go 与 TypeScript 100% 对齐双向配置校验器，全字段规则严格一致：兼容历史可选 `export` 顶层键（同时严格拦截其内部未知子键）、兼容 `connectors: null` 空切片与空 `terminal.palette.*` 配色项、防御 `agent.providers` 项为 `null` 的空指针风险，并对齐校验 `$schema`、`agent.replyLanguage`、`workflow.{defaultMode,defaultFailPolicy}`、`terminal.*` 整数边界、禁止明文凭据与嵌入式 `user:pass@` URL 凭据、连接器唯一 ID/请求头/SSRF 安全地址/`allowedHosts` 匹配、`probeHub.*` 双模探针配置（`mode`、`cfCustomDomain` 同步支持裸主机名与 `https://` URL、SSRF 拦截回环/私网地址、`fallbackPort` `[1024..65535]`、`monthlyQuotaWarnPct` `[50..100]`、`vault://probe/*` 凭据作用域与引用扫描）、旧版配置缺省 `subscriptionRead`/`subscriptionManage` 自动预置 `true`、`settings_patch` 放行 `probeHub.*`（安全确认）且严锁 `agent.capabilities.*`，以及全部 `vault://` 作用域格式。\n- 针对一次学习连接器元数据前后端同步校验：`docUrl` 必须为合法 HTTP/HTTPS SSRF 安全地址且禁止嵌入式凭据、明文密钥或脱敏占位符；`playbookSkill` 遵循大小写无关规范化后的严格 slug 规则（`^[a-z0-9][a-z0-9_-]{1,48}$`，允许为空）；`endpoints` 上限 64 条、校验 HTTP 方法白名单、相对路径长度 `<= 256`、多字节 Unicode 安全的 300 字符（rune 计数）摘要/参数/响应提示上限与无破坏截断；路径风险分级器在前后端均将 `export` 及 `export.*` 归类为低风险，配置撤回（`UndoLast`）强制高风险审批与悬空 `secretRef` 防护，备份恢复前执行数据库完整性校验。\n\n### 确定性验收规则与异常边界\n1. 加载含历史 `export.refundTicketLocale`、缺失新增字段或含 `connectors: null` 与空终端调色板项的旧版 `settings.json` 时前后端均校验通过，移除 `export` 保存不触发多余高风险弹窗；提交语法错误、未知嵌套键、含明文密钥/非法地址的 `docUrl`、越界 `endpoints`（>64 条或超 300 字符）或非法 `playbookSkill` 时立即拒绝，含多字节中文的接口说明在前后端字符长度校验与截断下零 UTF-8 损坏，侧栏与表单视图明确给出错误路径及一键跳转入口。\n2. 未获人工批准或令牌失效时高风险配置严禁保存；试图通过一键撤回绕过高风险门控或留下悬空 `vault://` 引用时必须被后端拒绝。",
+      "rule": "以 `~/.routehelm/settings.json` 为全局配置单一真源，提供表单与 JSON 源码双向同步、前后端完全对齐的配置格式与安全校验（含外部连接器已学习接口与绑定技能元数据）、历史旧版配置向后兼容、可定位跳转的异常提示，以及高风险撤回门控与低/高风险配置项分级确认。\n\n### 业务场景与交互流程\n- 用户既可在各设置页（外观、模型与能力、外部服务连接器、凭据、探针中枢、通用与更新）通过表单控件修改配置，也可在「设置 · 凭据与源码」直接编辑 `settings.json` 原文并即时查看结构化校验结果与受保护字段标注；加载包含历史旧版 `export` 字段（如 `export.refundTicketLocale`）或缺失新增字段的既有用户配置时直接显示绿色「配置校验正常」，在 JSON 编辑器中清理移除旧 `export` 字段按低风险平滑保存，不触发多余确认弹窗。\n- 当配置存在语法错误或非法字段时，左侧状态徽章切换为「配置格式有误」并在悬浮提示与下方明细行直接显示首个出错字段路径与原因，表单视图同步展示醒目异常横幅与「前往 JSON 源码」按钮；点击侧栏错误徽章或横幅按钮均可一键跳转至 JSON 源码编辑器定位修复；修改高风险安全键仍弹出带可滚动 Diff 正文与固定底部按钮的变更确认弹窗。\n\n### 核心设计机制\n- 后端维护配置版本号与原子写入锁，采用零外部校验库（零 `zod`）的手写 Go 与 TypeScript 100% 对齐双向配置校验器，全字段规则严格一致：兼容历史可选 `export` 顶层键（同时严格拦截其内部未知子键）、兼容 `connectors: null` 空切片与空 `terminal.palette.*` 配色项、防御 `agent.providers` 项为 `null` 的空指针风险，并对齐校验 `$schema`、`agent.replyLanguage`、`workflow.{defaultMode,defaultFailPolicy}`、`terminal.*` 整数边界、禁止明文凭据与嵌入式 `user:pass@` URL 凭据、连接器唯一 ID/请求头/SSRF 安全地址/`allowedHosts` 匹配、`probeHub.*` 双模探针配置（`mode`、`cfCustomDomain` 同步支持裸主机名与 `https://` URL、SSRF 拦截回环/私网地址、`fallbackPort` `[1024..65535]`、`monthlyQuotaWarnPct` `[50..100]`、`vault://probe/*` 凭据作用域与引用扫描）、旧版配置缺省 `subscriptionRead`/`subscriptionManage` 自动预置 `true`、`terminal.snippets` 快捷指令库（缺省预置 4 条只读排查指令、最多 64 条、单条命令 `<= 1024` 字符、无 NUL、禁止硬编码明文密钥、显式清空 `[]` 不复活默认项）、`ui.closeToTray`（默认 `false`）、`settings_patch` 对 `ui.closeToTray` 合法放行、对 `probeHub.*` 与 `terminal.snippets` 按高风险走安全确认且继续严锁 `agent.capabilities.*`，以及全部 `vault://` 作用域格式。\n- 针对一次学习连接器元数据前后端同步校验：`docUrl` 必须为合法 HTTP/HTTPS SSRF 安全地址且禁止嵌入式凭据、明文密钥或脱敏占位符；`playbookSkill` 遵循大小写无关规范化后的严格 slug 规则（`^[a-z0-9][a-z0-9_-]{1,48}$`，允许为空）；`endpoints` 上限 64 条、校验 HTTP 方法白名单、相对路径长度 `<= 256`、多字节 Unicode 安全的 300 字符（rune 计数）摘要/参数/响应提示上限与无破坏截断；路径风险分级器在前后端均将 `export` 及 `export.*` 归类为低风险，配置撤回（`UndoLast`）强制高风险审批与悬空 `secretRef` 防护，备份恢复前执行数据库完整性校验。\n\n### 确定性验收规则与异常边界\n1. 加载含历史 `export.refundTicketLocale`、缺失新增字段或含 `connectors: null` 与空终端调色板项的旧版 `settings.json` 时前后端均校验通过，移除 `export` 保存不触发多余高风险弹窗；提交语法错误、未知嵌套键、含明文密钥/非法地址的 `docUrl`、越界 `endpoints`（>64 条或超 300 字符）或非法 `playbookSkill` 时立即拒绝，含多字节中文的接口说明在前后端字符长度校验与截断下零 UTF-8 损坏，侧栏与表单视图明确给出错误路径及一键跳转入口。\n2. 未获人工批准或令牌失效时高风险配置严禁保存；试图通过一键撤回绕过高风险门控或留下悬空 `vault://` 引用时必须被后端拒绝。",
       "deps": [
         "F_I18N_ENGINE",
         "F_VAULT_STORE"
       ],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "a183f411e89275a3",
+      "feat_hash": "48ee5ef710747f25",
       "created_at": "2026-11-27T20:53:25.324Z",
-      "updated_at": "2026-12-01T00:05:43.871Z"
+      "updated_at": "2026-12-01T01:17:23.738Z"
     },
     {
       "id": "F_SETTINGS_THEME_SLICE",
@@ -395,16 +395,16 @@
     {
       "id": "F_HOST_SSH_PTY",
       "parent_id": "M_WORKBENCH",
-      "title": "按需点击连接 SSH PTY 交互终端、切机后台保活与划选送诊",
-      "rule": "基于 `golang.org/x/crypto/ssh v0.59.0` 真实 SSH 客户端、前端 `@xterm/xterm ^6.0.0` + `@xterm/addon-fit ^0.11.0` 与无头 `github.com/coder/websocket v1.8.14` 提供按需点击连接的加固型交互式 PTY 终端，默认打开页签不自动拨号，支持显式连接、切机后台不断连保活、剪贴板快捷键、字号热更新缩放及划选报错一键送诊 Agent。\n\n### 业务场景与交互流程\n- 首次打开单机「SSH 终端」页签或切换至尚未建立连接的主机时，系统绝不自动发起 SSH 拨号，而是呈现居中的「SSH 终端未连接 / Ready」就绪面板，清晰展示主机名称、纯 ASCII 等宽 `user@host:port`（IPv6 规范为 `[ipv6]:port`）、绑定 `vault://ssh/...` 句柄徽章与主按钮「连接 SSH 终端 / Connect SSH」。\n- 用户主动点击「连接 SSH 终端」后建立真实 PTY 会话并呈现交互终端与工具条（重连、断开、发送给 Agent、字号缩放与 `Ctrl+Shift+C`/`Ctrl+Shift+V` 复制粘贴）；切换至其他主机（已连接主机→未连接主机→回到已连接主机）或切换至概览/SFTP 页签后返回时，已建立的活跃 PTY 会话立即无缝恢复挂载且绝不触发未连接主机的自动拨号；点击「断开」干净关闭连接并回到就绪连接面板。\n\n### 核心设计机制\n- 前端按主机跟踪活跃会话池与已挂载状态，仅在显式点击连接或主机已存在后端活跃 PTY 会话时才挂载终端并恢复回滚缓冲；从其他主机切回已活跃主机时同步恢复活跃主机标识，确保即便远端意外断开或鉴权报错也能完整保留终端回滚内容与报错横幅而不被冲刷回空面板。\n- Go SSH 拨号器完整支持 4 模式管理通道传输（`system`、`proxy` [SOCKS5 与 TLS 1.2+ HTTP CONNECT]、`jump` [防环与 3 层深度上限]、`direct_nic` [非 TUN 本机网卡直连]），强制设置握手截止时间、绑定 `ctx.Done()` 及时关闭挂起套接字并执行有界心跳保活；桌面端经 Wails 事件推送字节流，无头端专走 `coder/websocket` 鉴权通道（避免 SSE 重复广播）；鉴权凭据仅在 Go 侧按 `vault://` 句柄临时解密配合 TOFU 指纹校验。\n\n### 确定性验收规则与异常边界\n1. 打开未连接主机的「SSH 终端」页签或连续切换多台未连接主机时，后端 `OpenOrAttachPTY` 调用次数严格为 `0`；点击「连接 SSH 终端」后成功建连交互，支持字号同步 PTY 尺寸与剪贴板快捷键。\n2. 已连接主机 A 切至未连接主机 B 再切回主机 A 时，主机 B 零自动拨号且主机 A 保持活跃不断连（远端断开时完整保留终态报错与回滚缓冲）；主动点击「断开」后回到就绪连接面板且切回页签不再自动重连。",
+      "title": "按需点击连接 SSH PTY 终端、快捷指令库、双机分屏安全广播与划选送诊",
+      "rule": "基于 `golang.org/x/crypto/ssh v0.59.0` 真实 SSH 客户端、前端 `@xterm/xterm ^6.0.0` + `@xterm/addon-fit ^0.11.0` 与无头 `github.com/coder/websocket v1.8.14` 提供按需点击连接的加固型交互式 PTY 终端，默认打开页签不自动拨号，支持显式连接、切机后台不断连保活、持久化快捷指令库、双机分屏对比与断开即复位的安全广播输入、剪贴板快捷键、字号热更新缩放及划选报错一键送诊 Agent。\n\n### 业务场景与交互流程\n- 首次打开单机「SSH 终端」页签或切换至尚未建立连接的主机时，系统绝不自动发起 SSH 拨号，而是呈现居中的「SSH 终端未连接 / Ready」就绪面板，清晰展示主机名称、纯 ASCII 等宽 `user@host:port`（IPv6 规范为 `[ipv6]:port`）、绑定 `vault://ssh/...` 句柄徽章与主按钮「连接 SSH 终端 / Connect SSH」。\n- 用户主动点击「连接 SSH 终端」后按需懒加载 `@xterm/xterm` 建立真实 PTY 会话并呈现交互终端、持久化快捷指令栏（缺省预置 4 条只读指令，点击「管理快捷指令」增删改并经高风险确认保存至 `settings.json`，清空为空数组 `[]` 不复活默认项）与工具条（重连、断开、双机分屏挂载第二台主机、默认关闭的同步广播输入开关及醒目安全警示条、发送给 Agent、字号缩放与 `Ctrl+Shift+C`/`Ctrl+Shift+V` 复制粘贴）；切换至其他主机（已连接主机→未连接主机→回到已连接主机）或切换至概览/SFTP 页签后返回时，已建立的活跃 PTY 会话立即无缝恢复挂载且绝不触发未连接主机的自动拨号；点击「断开」干净关闭连接并回到就绪连接面板。\n\n### 核心设计机制\n- 前端按主机跟踪活跃会话池与已挂载状态，仅在显式点击连接或主机已存在后端活跃 PTY 会话时才挂载终端并恢复回滚缓冲；从其他主机切回已活跃主机时同步恢复活跃主机标识，确保即便远端意外断开或鉴权报错也能完整保留终端回滚内容与报错横幅而不被冲刷回空面板。\n- Go SSH 拨号器完整支持 4 模式管理通道传输（`system`、`proxy` [SOCKS5 与 TLS 1.2+ HTTP CONNECT]、`jump` [防环与 3 层深度上限]、`direct_nic` [非 TUN 本机网卡直连]），强制设置握手截止时间、绑定 `ctx.Done()` 及时关闭挂起套接字并执行有界心跳保活；桌面端经 Wails 事件推送字节流，无头端专走 `coder/websocket` 鉴权通道（避免 SSE 重复广播）；鉴权凭据仅在 Go 侧按 `vault://` 句柄临时解密配合 TOFU 指纹校验。\n\n### 确定性验收规则与异常边界\n1. 打开未连接主机的「SSH 终端」页签或连续切换多台未连接主机时，后端 `OpenOrAttachPTY` 调用次数严格为 `0`；点击「连接 SSH 终端」后成功建连交互，支持字号同步 PTY 尺寸与剪贴板快捷键。\n2. 已连接主机 A 切至未连接主机 B 再切回主机 A 时，主机 B 零自动拨号且主机 A 保持活跃不断连（远端断开时完整保留终态报错与回滚缓冲）；主动点击「断开」、关闭分屏、切换主机或卸载终端时同步广播输入强制自动复位关闭并移出广播组（杜绝误广播串台），回到就绪连接面板且切回页签不再自动重连。",
       "deps": [
         "F_HOST_TREE_IMPORT"
       ],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "bf8e024e0964313e",
+      "feat_hash": "222b942852ef3216",
       "created_at": "2026-11-27T20:53:25.325Z",
-      "updated_at": "2026-11-30T17:05:01.628Z"
+      "updated_at": "2026-12-01T01:17:23.739Z"
     },
     {
       "id": "F_AGENT_CAPABILITIES",
@@ -452,16 +452,16 @@
     {
       "id": "F_HOST_SFTP_LOGS",
       "parent_id": "M_WORKBENCH",
-      "title": "真实 SFTP 文件管理、在线编辑 .bak 备份与单机流程日志",
-      "rule": "提供受速率与体量保护的真实 SFTP 远端文件管理（含新建目录、上传下载、`.bak` 自动备份在线编辑与确认弹窗保护），并配套全运行状态本地化的单机流程与风险阈值拦截日志视图。\n\n### 业务场景与交互流程\n- 在单机「SFTP 文件」页签默认从安全 `/` 根目录起步，支持浏览目录、弹窗新建远端文件夹、上传本地文件、下载远端文件、在线编辑文本配置并自动生成 `.bak` 备份；删除远端文件或放弃未保存编辑均经共享 `<ConfirmDialog>` 二次确认。\n- 在单机「流程与日志」页签集中查看该主机的历史工作流执行记录（含 `passed`/`succeeded`/`partial`/`aborted`/`failed`/`circuit_broken`/`rolled_back`/`interrupted` 全量本地化状态徽章）与脱敏操作日志，并在接口异常时清晰展示行内错误提示。\n\n### 核心设计机制\n- 基于 `github.com/pkg/sftp v1.13.1` 的 Go SFTP 客户端对文件读写强制施加 `io.LimitReader` 体积上限保护与 100ms 进度事件节流，防止大文件撑爆内存或高频事件拖垮界面；前端目录切换与文件预览内置陈旧响应防竞态守卫，避免快速切换目录时旧请求覆盖新目录内容。\n- 单机流程记录与操作日志按 `hostId` 索引隔离查询，无头下载接口强制校验会话令牌，全部日志片段经全局脱敏器清洗。\n\n### 确定性验收规则与异常边界\n1. 对接本地测试 SFTP 服务端完整验证根目录浏览、新建文件夹、限额上传下载、在线编辑生成 `.bak` 备份及删除/放弃修改 `<ConfirmDialog>` 守卫，快速连续切换目录无陈旧响应串台。\n2. 单机「流程与日志」准确渲染 `partial`/`aborted`/`rolled_back`/`interrupted`/`succeeded` 等全部运行状态并显式暴露请求错误，点击记录精准回跳工作流回放视图。",
+      "title": "真实 SFTP 文件管理、拖拽进度、受限权限、离线高亮语法预检与单机日志",
+      "rule": "提供受速率与体量保护的真实 SFTP 远端文件管理（含新建目录、拖拽上传与分块实时进度条、受限八进制权限修改、带行号与纯 JS 离线语法高亮预览的 `.bak` 自动备份编辑器及保存前 JSON/YAML 语法阻断），并配套全运行状态本地化的单机流程与风险阈值拦截日志视图。\n\n### 业务场景与交互流程\n- 在单机「SFTP 文件」页签默认从安全 `/` 根目录起步，支持浏览目录、弹窗新建远端文件夹、点击或拖拽本地文件上传（呈现拖放遮罩与实时分块 `sftp:progress` 进度条，取消时准确上报已传字节）、下载远端文件、打开「修改权限」弹窗（八进制与 9 位 `r/w/x` 双向联动并调用 `SFTPService.Chmod`）、带行号槽与纯 JS 离线 Shiki 语法高亮预览的在线文本编辑（保存 JSON/JSONC/YAML 前自动执行语法校验，存在语法错误直接展示行号错误条并阻断保存）及 `.bak` 自动备份；删除远端文件或放弃未保存编辑均经共享 `<ConfirmDialog>` 二次确认。\n- 在单机「流程与日志」页签集中查看该主机的历史工作流执行记录（含 `passed`/`succeeded`/`partial`/`aborted`/`failed`/`circuit_broken`/`rolled_back`/`interrupted` 全量本地化状态徽章）与脱敏操作日志，并在接口异常时清晰展示行内错误提示。\n\n### 核心设计机制\n- 基于 `github.com/pkg/sftp v1.13.1` 的 Go SFTP 客户端对文件读写强制施加 `io.LimitReader` 体积上限保护与 100ms 分块 `sftp:progress` 节流；`SFTPService.Chmod` 严格校验 `^0?[0-7]{3}提供受速率与体量保护的真实 SFTP 远端文件管理（含新建目录、拖拽上传与分块实时进度条、受限八进制权限修改、带行号与纯 JS 离线语法高亮预览的 `.bak` 自动备份编辑器及保存前 JSON/YAML 语法阻断），并配套全运行状态本地化的单机流程与风险阈值拦截日志视图。\n\n### 业务场景与交互流程\n- 在单机「SFTP 文件」页签默认从安全 `/` 根目录起步，支持浏览目录、弹窗新建远端文件夹、点击或拖拽本地文件上传（呈现拖放遮罩与实时分块 `sftp:progress` 进度条，取消时准确上报已传字节）、下载远端文件、打开「修改权限」弹窗（八进制与 9 位 `r/w/x` 双向联动并调用 `SFTPService.Chmod`）、带行号槽与纯 JS 离线 Shiki 语法高亮预览的在线文本编辑（保存 JSON/JSONC/YAML 前自动执行语法校验，存在语法错误直接展示行号错误条并阻断保存）及 `.bak` 自动备份；删除远端文件或放弃未保存编辑均经共享 `<ConfirmDialog>` 二次确认。\n- 在单机「流程与日志」页签集中查看该主机的历史工作流执行记录（含 `passed`/`succeeded`/`partial`/`aborted`/`failed`/`circuit_broken`/`rolled_back`/`interrupted` 全量本地化状态徽章）与脱敏操作日志，并在接口异常时清晰展示行内错误提示。\n\n### 核心设计机制\n- （拒止 `4755`/`2755`/`1777` 等 SUID/SGID/Sticky 特殊位、`/` 根目录、`..` 路径穿越与控制字符）并写入脱敏操作日志；前端离线高亮零 `dangerouslySetInnerHTML`/零 WASM/零 CDN，YAML 保存前校验采用跨行花括号/方括号深度跟踪与引号外注释剥离以完整兼容合法多行流式结构（如 Clash/Mihomo 节点）；前端目录切换与文件预览内置陈旧响应防竞态守卫，避免快速切换目录时旧请求覆盖新目录内容。\n- 单机流程记录与操作日志按 `hostId` 索引隔离查询，无头下载接口强制校验会话令牌，全部日志片段经全局脱敏器清洗。\n\n### 确定性验收规则与异常边界\n1. 对接本地测试 SFTP 服务端完整验证根目录浏览、新建文件夹、限额上传下载、在线编辑生成 `.bak` 备份及删除/放弃修改 `<ConfirmDialog>` 守卫，快速连续切换目录无陈旧响应串台。\n2. 单机「流程与日志」准确渲染 `partial`/`aborted`/`rolled_back`/`interrupted`/`succeeded` 等全部运行状态并显式暴露请求错误，点击记录精准回跳工作流回放视图。",
       "deps": [
         "F_HOST_TREE_IMPORT"
       ],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "18b3b960c4de3031",
+      "feat_hash": "a8ed8277b72e6aab",
       "created_at": "2026-11-27T20:53:25.326Z",
-      "updated_at": "2026-11-30T13:43:08.245Z"
+      "updated_at": "2026-12-01T01:17:23.740Z"
     },
     {
       "id": "F_AGENT_DRAWER_HITL",
@@ -483,15 +483,15 @@
       "id": "F_AGENT_VERCEL_SDK",
       "parent_id": "M_AGENT",
       "title": "Vercel ui-sdk 权限受控前端 UI 操控桥接（后续规划）",
-      "rule": "在 v1 结构化分片与 Route A UI 薄封装层之上，后续阶段局部渐进引入 Vercel ui-sdk（`@ui-sdk/react` + `createAgent/allow` + WebMCP）实现权限受控的界面感知与代填协同。\n\n### 业务场景与交互流程\n- 聚焦五类高价值局部场景：填表不代提的人工确认协同（主机表单与节点检查器参数代填）、只读实时界面上下文感知、低风险外观/终端预览调参、复杂桌面键盘/拖拽原语增强以及基于 WebMCP 的语义化 UI 回归测试。\n- 所有代填操作仅填充草稿字段并交由用户人工复核提交，严禁自动触发高风险提交按钮。\n\n### 核心设计机制\n- v1 严格遵循路线 A 底座边界（保持 `@base-ui/react ^1.9.0` 与 39 项 Route A 薄封装层（含全套 MIT `prompt-kit` 与官方 React Flow UI 原语）、零 `@radix-ui/*` 并完善 `aria-label`），零信任凭据保险箱解密与远端 SSH/SFTP 执行控制权永久留在 Go 后端。\n- 后续接入 `createAgent({ allow })` 与只读 `snapshot()` 时，白名单层硬性放行低风险外观/表单值设置，硬性排除密码输入、保险箱凭据区与高风险安全开关。\n\n### 确定性验收规则与异常边界\n1. `createAgent`、`allow` 与 `snapshot()` 严格服从 13 项能力开关与零信任边界，越权操控高风险开关或读取敏感输入区在白名单层硬拒绝。\n2. 局部混用新原语时完全复用 `.spec/tokens.css` 语义变量并通过 `1280x800 / 720x800 / 390x844` 多视口无溢出校验。",
+      "rule": "在 v1 结构化分片与 Route A UI 薄封装层之上，后续阶段局部渐进引入 Vercel ui-sdk（`@ui-sdk/react` + `createAgent/allow` + WebMCP）实现权限受控的界面感知与代填协同。\n\n### 业务场景与交互流程\n- 聚焦五类高价值局部场景：填表不代提的人工确认协同（主机表单与节点检查器参数代填）、只读实时界面上下文感知、低风险外观/终端预览调参、复杂桌面键盘/拖拽原语增强以及基于 WebMCP 的语义化 UI 回归测试。\n- 所有代填操作仅填充草稿字段并交由用户人工复核提交，严禁自动触发高风险提交按钮。\n\n### 核心设计机制\n- v1 严格遵循路线 A 底座边界（保持 `@base-ui/react ^1.9.0` 与 40 项 Route A 薄封装层（含全套 MIT `prompt-kit` 与官方 React Flow UI 原语）、零 `@radix-ui/*` 并完善 `aria-label`），零信任凭据保险箱解密与远端 SSH/SFTP 执行控制权永久留在 Go 后端。\n- 后续接入 `createAgent({ allow })` 与只读 `snapshot()` 时，白名单层硬性放行低风险外观/表单值设置，硬性排除密码输入、保险箱凭据区与高风险安全开关。\n\n### 确定性验收规则与异常边界\n1. `createAgent`、`allow` 与 `snapshot()` 严格服从 13 项能力开关与零信任边界，越权操控高风险开关或读取敏感输入区在白名单层硬拒绝。\n2. 局部混用新原语时完全复用 `.spec/tokens.css` 语义变量并通过 `1280x800 / 720x800 / 390x844` 多视口无溢出校验。",
       "deps": [
         "F_AGENT_DRAWER_HITL"
       ],
       "plan": "later",
       "verify_cmd": "npm --prefix frontend run typecheck && npm --prefix frontend test",
-      "feat_hash": "5cde390ffea7ff86",
+      "feat_hash": "aab2ee39011aa898",
       "created_at": "2026-11-27T20:53:25.327Z",
-      "updated_at": "2026-12-01T00:05:43.875Z"
+      "updated_at": "2026-12-01T01:17:23.743Z"
     },
     {
       "id": "F_WF_HUB_CRON",
@@ -527,16 +527,16 @@
       "id": "F_WF_CANVAS_INSPECTOR",
       "parent_id": "M_WORKFLOW",
       "title": "React Flow UI 画布、两层自定义节点库、减负检查器与实时日志面板",
-      "rule": "基于 `@xyflow/react ^13.0.3`、5 项官方 React Flow UI（`reactflow.dev/ui`）Route A 原语、懒加载离线 `elkjs ^0.12.2` 与 `zustand ^5.1.0`/`zundo ^2.3.0` 交付低认知负担桌面编排体验，整合两层步骤库、4 源 `CustomNodeEditorModal`、默认折叠高级设置的减负检查器、上游输出 `VariablePicker`、浮动 `<NodeToolbar>`、可交互 `ButtonEdge`、`ZoomSlider` 及实时流式日志与离线纯 JS `qrcode` 交付面板。\n\n### 业务场景与交互流程\n- 左侧 248px `BlockPaletteDrawer` 采用 **两层步骤库**：顶部「官方与自定义节点库」集中展示 6 套官方透明预设节点（含 `official.sub.sync_and_publish`）与用户/AI 自定义节点，配备 `+ 新建节点`、文件/文本导入 JSON、来源/风险徽章及逐项添加/拖拽/编辑/复制/导出/重置或删除快捷操作；底部「底层通用原语」收纳于默认折叠的 Base UI `Collapsible`（搜索时自动展开），让用户直奔业务能力而不被底层原语淹没。\n- 点击 `+ 新建节点` 或「查看/切换脚本来源」打开 `CustomNodeEditorModal`：自由切换 `本地目录包`（浏览/即时探测文件数并自动跳过 `.git`/`node_modules`）、`本地大脚本`（实时展示 64 位 SHA-256 指纹、一键「固定信任」与自动识别解释器）、`远程 URL / Git`（脚本或仓库 + `gitRef` + 期望 SHA-256）、`内联短脚本` 与 `子流程`，并可视化配置输入参数（`envName`/`cliFlag`）与声明式输出提取器；画布上的 `custom.node` 卡片基于圆角 `BaseNode*` 展示清晰脚本来源胶囊、输入数与最多 3 个等宽输出变量标签。\n- 右侧 `NodeInspector` 完成 **认知减负重构**：选中自定义节点时主视图仅呈现节点标题、脚本来源摘要卡（含一键查看/切换来源按钮）、目标主机、已声明输入参数（配 `VariablePicker`）与输出变量预览；所有底层工程参数（目标类型、`concurrencyKey`/上限、失败策略、重试、超时、父批处理、禁用态、出边配置与原始 JSON）全部收纳至默认折叠的「高级设置」（`aria-expanded=\"false\"`）。上游 `custom.node` 声明的 `outputs[]` 自动注入下游 `VariablePicker` 并附带双语友好标签。\n- 画布延续 Wave 18 官方 React Flow UI 体系（`NodeStatusIndicator` 旋转边框与语义光环、11px `BaseHandle`/`LabeledHandle`、紧凑浮动 `<NodeToolbar>`、行间空白槽道 `ButtonEdge` 悬停删边与回放只读护栏、左下 `ZoomSlider`、磨砂 `BatchGroupNode` 与 3 列无裁切官方模板构图）；回放侧 `WorkflowArtifactsPanel` 新增实时滚动日志盒（订阅 `workflow:step_log`，上限 400 分片/运行，中文路径/输出安全无衬线回退）并在脚本审批卡显式展示脚本路径、64 位实时 SHA-256 与环境变量名（零明文密钥），同时保留离线纯 JS SVG 二维码、复制链接、可排序等宽指标表与高对比度多批次切换。\n\n### 核心设计机制\n- **Route A 39 项原语与零遮挡交互层叠**：全部 UI 严格经由 39 项 Route A 原语（零 `@radix-ui/*`、60 项 `.spec/tokens.css` 令牌、遵守 `prefers-reduced-motion`）；`NodeStatusIndicator` 隔离 `-z-10` 边框防裁切端口与工具栏；`.react-flow__edgelabel-renderer` `z-index: 1002` 保障真实浏览器 `ButtonEdge` 点击删除命中，跨行折返 `smoothstep` 精确计算行间 `centerY` 消除标签重叠；桌面模式 `PickLocalScriptPath` 调用 Wails 原生系统文件对话框，无头模式平滑退化为空字符串由手工输入接管。\n- **离线零 CDN、中文无损分离与防抖动历史栈**：`elkjs` 按需懒加载、`qrcode ^1.5.4` 纯 JS 生成白底静区 `data:image/svg+xml`（零 CDN、零 `dangerouslySetInnerHTML`）；`local_bundle` 摘要、实时日志与自定义节点标签对非 ASCII 路径/文案使用无衬线渲染与 ASCII `|` 分隔，彻底消除 `[non-ascii-redacted]` 且保持 `.mono`/`code`/`pre`/`kbd` 中文数为 `0`；`useWorkflowStore` 保留 50 步 `zundo` 语义撤销并完整序列化 `customNodeId`。\n\n### 确定性验收规则与异常边界\n1. `1280×800` 浅/暗双主题与 `zh-CN`/`en-US` 下：两层步骤库默认展开自定义节点并折叠底层原语；减负 `NodeInspector` 默认折叠「高级设置」（`aria-expanded=\"false\"`）；`CustomNodeEditorModal` 验证 4 类脚本来源 + 子流程 + 实时 SHA-256 固定信任 + 自动同步解释器 + 本地化取消按钮（零原始 i18n 键泄漏）并持久化到 `nodes/`；`VariablePicker` 准确列出上游自定义节点输出且 `en-US` 零中文泄漏。\n2. 真实 Chromium 验证脚本审批卡清晰展示路径与 64 位 SHA-256、批准后 `workflow-live-step-log` 实时逐块渲染脱敏流式日志、`ButtonEdge` 删边与撤销恢复无损、`WorkflowArtifactsPanel` 外部 CDN 请求数为 `0` 且全界面零 `[non-ascii-redacted]` 与零 `.mono` CJK。",
+      "rule": "基于 `@xyflow/react ^13.0.3`、5 项官方 React Flow UI（`reactflow.dev/ui`）Route A 原语、懒加载离线 `elkjs ^0.12.2` 与 `zustand ^5.1.0`/`zundo ^2.3.0` 交付低认知负担桌面编排体验，整合两层步骤库、4 源 `CustomNodeEditorModal`、默认折叠高级设置的减负检查器、上游输出 `VariablePicker`、浮动 `<NodeToolbar>`、可交互 `ButtonEdge`、`ZoomSlider` 及实时流式日志与离线纯 JS `qrcode` 交付面板。\n\n### 业务场景与交互流程\n- 左侧 248px `BlockPaletteDrawer` 采用 **两层步骤库**：顶部「官方与自定义节点库」集中展示 6 套官方透明预设节点（含 `official.sub.sync_and_publish`）与用户/AI 自定义节点，配备 `+ 新建节点`、文件/文本导入 JSON、来源/风险徽章及逐项添加/拖拽/编辑/复制/导出/重置或删除快捷操作；底部「底层通用原语」收纳于默认折叠的 Base UI `Collapsible`（搜索时自动展开），让用户直奔业务能力而不被底层原语淹没。\n- 点击 `+ 新建节点` 或「查看/切换脚本来源」打开 `CustomNodeEditorModal`：自由切换 `本地目录包`（浏览/即时探测文件数并自动跳过 `.git`/`node_modules`）、`本地大脚本`（实时展示 64 位 SHA-256 指纹、一键「固定信任」与自动识别解释器）、`远程 URL / Git`（脚本或仓库 + `gitRef` + 期望 SHA-256）、`内联短脚本` 与 `子流程`，并可视化配置输入参数（`envName`/`cliFlag`）与声明式输出提取器；画布上的 `custom.node` 卡片基于圆角 `BaseNode*` 展示清晰脚本来源胶囊、输入数与最多 3 个等宽输出变量标签。\n- 右侧 `NodeInspector` 完成 **认知减负重构**：选中自定义节点时主视图仅呈现节点标题、脚本来源摘要卡（含一键查看/切换来源按钮）、目标主机、已声明输入参数（配 `VariablePicker`）与输出变量预览；所有底层工程参数（目标类型、`concurrencyKey`/上限、失败策略、重试、超时、父批处理、禁用态、出边配置与原始 JSON）全部收纳至默认折叠的「高级设置」（`aria-expanded=\"false\"`）。上游 `custom.node` 声明的 `outputs[]` 自动注入下游 `VariablePicker` 并附带双语友好标签。\n- 画布延续 Wave 18 官方 React Flow UI 体系（`NodeStatusIndicator` 旋转边框与语义光环、11px `BaseHandle`/`LabeledHandle`、紧凑浮动 `<NodeToolbar>`、行间空白槽道 `ButtonEdge` 悬停删边与回放只读护栏、左下 `ZoomSlider`、磨砂 `BatchGroupNode` 与 3 列无裁切官方模板构图）；回放侧 `WorkflowArtifactsPanel` 新增实时滚动日志盒（订阅 `workflow:step_log`，上限 400 分片/运行，中文路径/输出安全无衬线回退）并在脚本审批卡显式展示脚本路径、64 位实时 SHA-256 与环境变量名（零明文密钥），同时保留离线纯 JS SVG 二维码、复制链接、可排序等宽指标表与高对比度多批次切换。\n\n### 核心设计机制\n- **Route A 40 项原语与零遮挡交互层叠**：全部 UI 严格经由 40 项 Route A 原语（React Flow UI 独立出口按需懒加载不拖慢首屏）（零 `@radix-ui/*`、60 项 `.spec/tokens.css` 令牌、遵守 `prefers-reduced-motion`）；`NodeStatusIndicator` 隔离 `-z-10` 边框防裁切端口与工具栏；`.react-flow__edgelabel-renderer` `z-index: 1002` 保障真实浏览器 `ButtonEdge` 点击删除命中，跨行折返 `smoothstep` 精确计算行间 `centerY` 消除标签重叠；桌面模式 `PickLocalScriptPath` 调用 Wails 原生系统文件对话框，无头模式平滑退化为空字符串由手工输入接管。\n- **离线零 CDN、中文无损分离与防抖动历史栈**：`elkjs` 按需懒加载、`qrcode ^1.5.4` 纯 JS 生成白底静区 `data:image/svg+xml`（零 CDN、零 `dangerouslySetInnerHTML`）；`local_bundle` 摘要、实时日志与自定义节点标签对非 ASCII 路径/文案使用无衬线渲染与 ASCII `|` 分隔，彻底消除 `[non-ascii-redacted]` 且保持 `.mono`/`code`/`pre`/`kbd` 中文数为 `0`；`useWorkflowStore` 保留 50 步 `zundo` 语义撤销并完整序列化 `customNodeId`。\n\n### 确定性验收规则与异常边界\n1. `1280×800` 浅/暗双主题与 `zh-CN`/`en-US` 下：两层步骤库默认展开自定义节点并折叠底层原语；减负 `NodeInspector` 默认折叠「高级设置」（`aria-expanded=\"false\"`）；`CustomNodeEditorModal` 验证 4 类脚本来源 + 子流程 + 实时 SHA-256 固定信任 + 自动同步解释器 + 本地化取消按钮（零原始 i18n 键泄漏）并持久化到 `nodes/`；`VariablePicker` 准确列出上游自定义节点输出且 `en-US` 零中文泄漏。\n2. 真实 Chromium 验证脚本审批卡清晰展示路径与 64 位 SHA-256、批准后 `workflow-live-step-log` 实时逐块渲染脱敏流式日志、`ButtonEdge` 删边与撤销恢复无损、`WorkflowArtifactsPanel` 外部 CDN 请求数为 `0` 且全界面零 `[non-ascii-redacted]` 与零 `.mono` CJK。",
       "deps": [
         "F_SHELL_FRAME",
         "F_WF_HUB_CRON"
       ],
       "plan": "active",
       "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
-      "feat_hash": "37353d0a4a72be20",
+      "feat_hash": "636431ed77de5459",
       "created_at": "2026-11-27T20:53:25.328Z",
-      "updated_at": "2026-11-30T22:37:50.045Z"
+      "updated_at": "2026-12-01T01:17:23.741Z"
     },
     {
       "id": "F_UPDATER_POLICY",
@@ -601,22 +601,22 @@
       "id": "F_UI_POLISH_V2",
       "parent_id": "M_SHELL",
       "title": "90+ 高保真桌面 UI 精修、全套原味 prompt-kit 与官方 React Flow UI 原语体系",
-      "rule": "全面对齐 Figma v2 与 Linear 级桌面工艺质感：统一 39 项 Route A UI 封装原语（涵盖基础组件、全套 10 项 MIT `prompt-kit` AI 对话原语，以及 5 项官方 React Flow UI 原语 `BaseNode*`、`NodeStatusIndicator`、`BaseHandle`/`LabeledHandle`、`ButtonEdge` 与 `ZoomSlider`）、全视图双语本地化零枚举裸露、376px 抽屉五态零卡顿对话与单行英文底栏，以及基于官方 React Flow UI（`reactflow.dev/ui`）+ `@xyflow/react v13` + 离线 `elkjs`/`qrcode` + 浮动 `<NodeToolbar>` + 磨砂 `BatchGroupNode` 与高对比度离线产物交付面板的旗舰可视化工作流画布。\n\n### 业务场景与交互流程\n- 桌面端任意视图在 `zh-CN`/`en-US` 与浅/暗双主题下保持 100vh 严丝合缝锁栏：外观预设、通用设置 6 组下拉、凭据类型与作用域、连接器鉴权与已学习接口徽章、主机网络模式、命令面板分组及工作流模板/检查器下拉全部展示精准自然语言标签，零原始枚举键与重复词前缀。\n- 376px Agent 抽屉采用圆润浮动胶囊 `PromptInput` 与 Base UI 工具提示，在较长英文文案下底栏控件仍稳居单行，五态回复生命周期、默认折叠 `Reasoning`/`Tool` 原语、离线高亮 `CodeBlock` 复制反馈、已配置分页选模浮层、三键操作栏（复制/撤回重发/从此分叉）与回底悬浮按钮协调克制，`InlineVaultInputCard` 标题独占首行零挤压，宽 7 列 Markdown 表格具备容器内横向滚动与清晰提示，`HitlDiffModal` 底部批准栏始终留在视口内；全应用所有危险删除与回滚统一收口为精致应用内 `<ConfirmDialog>`。\n\n### 核心设计机制\n- 扩展 Route A 薄封装层至 39 项统一 UI 原语（`@base-ui/react ^1.9.0` + 10 项 MIT `prompt-kit` + 5 项官方 React Flow UI 原语 + `Tailwind CSS v4.3` + `lucide-react` + `class-variance-authority`，零 `@radix-ui/*`、零 WASM、零运行时 CDN、60 项 `--rh-*` 语义令牌零缺失、完整遵守 `prefers-reduced-motion`），100 份受限业务视图 100% 通过 `ESLint 9` 零警告、UI 边界静态门禁与 `Vitest 5.1`（27 套件 / 177 单测），探针中枢设置页与主机树实时呼吸态/三网纯 SVG 折线、13 项 Agent 能力弹窗、节点与订阅四标签工作台（含亮暗双语与纯 ASCII 掩码 `********`）、两层步骤库、默认折叠高级设置的减负检查器、官方模板 3 列首屏零裁切、跨行边标签沿行间槽道零重叠、激活批次标签、单关闭按钮启动弹窗、中文网卡名/地区与本地路径无损分离（零 `[non-ascii-redacted]`）及离线二维码静区严格满足浅/暗双主题高对比度规范。\n- 优化桌面字体栈、滚动容器 `minWidth: 0` 约束与等宽纯 ASCII 隔离，确保所有局部组件遵循 `.spec/tokens.css` 60 项语义变量且通过 Playwright 12 屏双主题自动化视觉审计。\n\n### 确定性验收规则与异常边界\n1. 在 1280×800 浅/暗双主题与 `zh-CN`/`en-US` 双语下，全部 12 屏自动化视觉巡检与全流程交互验证保持 `0` 违规、`0` 横向溢出、`0` 控件重叠、`0` 缺失 CSS 变量与 `0` 控制台报错。\n2. 376px 英文 Agent 抽屉底栏控件顶边距完全齐平（单行不折行），宽表格与确认卡不撑宽抽屉，全应用确认交互 100% 经 `<ConfirmDialog>` 完成，UI 边界静态检查覆盖全部 39 项原语与 100 份业务文件 100% 通过。",
+      "rule": "全面对齐 Figma v2 与 Linear 级桌面工艺质感：统一 40 项 Route A UI 封装原语（涵盖基础组件、全套 10 项 MIT `prompt-kit` AI 对话原语，以及 5 项官方 React Flow UI 原语 `BaseNode*`、`NodeStatusIndicator`、`BaseHandle`/`LabeledHandle`、`ButtonEdge` 与 `ZoomSlider`）、全视图双语本地化零枚举裸露、376px 抽屉五态零卡顿对话与单行英文底栏，以及基于官方 React Flow UI（`reactflow.dev/ui`）+ `@xyflow/react v13` + 离线 `elkjs`/`qrcode` + 浮动 `<NodeToolbar>` + 磨砂 `BatchGroupNode` 与高对比度离线产物交付面板的旗舰可视化工作流画布。\n\n### 业务场景与交互流程\n- 桌面端任意视图在 `zh-CN`/`en-US` 与浅/暗双主题下保持 100vh 严丝合缝锁栏：外观预设、通用设置 6 组下拉、凭据类型与作用域、连接器鉴权与已学习接口徽章、主机网络模式、命令面板分组及工作流模板/检查器下拉全部展示精准自然语言标签，零原始枚举键与重复词前缀。\n- 376px Agent 抽屉采用圆润浮动胶囊 `PromptInput` 与 Base UI 工具提示，在较长英文文案下底栏控件仍稳居单行，五态回复生命周期、默认折叠 `Reasoning`/`Tool` 原语、离线高亮 `CodeBlock` 复制反馈、已配置分页选模浮层、三键操作栏（复制/撤回重发/从此分叉）与回底悬浮按钮协调克制，`InlineVaultInputCard` 标题独占首行零挤压，宽 7 列 Markdown 表格具备容器内横向滚动与清晰提示，`HitlDiffModal` 底部批准栏始终留在视口内；全应用所有危险删除与回滚统一收口为精致应用内 `<ConfirmDialog>`。\n\n### 核心设计机制\n- 扩展 Route A 薄封装层至 40 项统一 UI 原语（独立拆分 React Flow UI 懒加载出口）（`@base-ui/react ^1.9.0` + 10 项 MIT `prompt-kit` + 5 项官方 React Flow UI 原语 + `Tailwind CSS v4.3` + `lucide-react` + `class-variance-authority`，零 `@radix-ui/*`、零 WASM、零运行时 CDN、60 项 `--rh-*` 语义令牌零缺失、完整遵守 `prefers-reduced-motion`），101 份受限业务视图 100% 通过 `ESLint 9` 零警告、UI 边界静态门禁与 `Vitest 5.1`（28 套件 / 184 单测），路由级懒加载冷启动首屏 0 引用重型终端/画布分包，Clash/Mihomo 与分流模拟器、SSH 分屏广播与 SFTP 权限/Shiki 预览、系统托盘设置、探针中枢与 13 项 Agent 能力、节点与订阅四标签工作台（含亮暗双语与纯 ASCII 掩码 `********`）、两层步骤库、默认折叠高级设置的减负检查器、官方模板 3 列首屏零裁切、跨行边标签沿行间槽道零重叠、激活批次标签、单关闭按钮启动弹窗、中文网卡名/地区与本地路径无损分离（零 `[non-ascii-redacted]`）及离线二维码静区严格满足浅/暗双主题高对比度规范。\n- 优化桌面字体栈、滚动容器 `minWidth: 0` 约束与等宽纯 ASCII 隔离，确保所有局部组件遵循 `.spec/tokens.css` 60 项语义变量且通过 Playwright 12 屏双主题自动化视觉审计。\n\n### 确定性验收规则与异常边界\n1. 在 1280×800 浅/暗双主题与 `zh-CN`/`en-US` 双语下，全部 12 屏自动化视觉巡检与全流程交互验证保持 `0` 违规、`0` 横向溢出、`0` 控件重叠、`0` 缺失 CSS 变量与 `0` 控制台报错。\n2. 376px 英文 Agent 抽屉底栏控件顶边距完全齐平（单行不折行），宽表格与确认卡不撑宽抽屉，全应用确认交互 100% 经 `<ConfirmDialog>` 完成，UI 边界静态检查覆盖全部 40 项原语与 101 份业务文件 100% 通过。",
       "deps": [
         "F_SHELL_FRAME",
         "F_WF_CANVAS_INSPECTOR"
       ],
       "plan": "active",
       "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
-      "feat_hash": "5d4e2c613dc74901",
+      "feat_hash": "e6ae3d49aeaf2c47",
       "created_at": "2026-11-29T08:55:39.355Z",
-      "updated_at": "2026-12-01T00:05:43.875Z"
+      "updated_at": "2026-12-01T01:17:23.742Z"
     },
     {
       "id": "F_AGENT_UX_REFINEMENT",
       "parent_id": "M_AGENT",
       "title": "Agent 原味 prompt-kit 全套原语、五态零卡顿交互、高鲁棒 Markdown 与撤回重发",
-      "rule": "基于全套原味自由开源 `prompt-kit` Route A 原语（纳入 39 项统一 UI 封装体系）交付现代商业级桌面 AI 对话体验：清晰五态生命周期、始终默认折叠实时单行工具行、三键操作栏（复制/撤回重发/从此分叉）、零卡顿 IME/rAF 隔离、已配置点击分页选模浮层，以及支持嵌套围栏自动修复、安全折叠卡、GFM 任务清单与纯 JS 离线多语言高亮的高鲁棒 Markdown 渲染。\n\n### 业务场景与交互流程\n- 输入区采用克制高级的 `rounded-[22px]` 浮动胶囊式 `PromptInput`（柔和双主题聚焦阴影，无刺眼双蓝描边、无内部硬水平分割线、无空白占位顶栏）：仅在存在聚焦主机胶囊或已挂载 `@` 上下文时才渲染紧凑顶栏芯片；将 `+` 上下文入口收进底栏左侧圆形图标按钮并配 Base UI `Tooltip`（展开上下文浮层时自动抑制悬浮提示避免遮挡），右侧配圆形发送/中止按钮，全底栏在 376px 英文抽屉下保持单行齐平（`Perms 11/13`）。中英文高速连打与中文 IME 组合零父级重绘且不误弹 `@` 补全，发送失败自动恢复草稿。\n- 选模浮层（`ModelPickerPopover`）仅在打开时按需挂载，**仅展示已配置且已启用的模型渠道**（本地 Magpie 与已启用提供商，绝不倾倒未配置 models.dev 目录）；每组首屏仅渲染前 10 个模型（置顶当前选中模型），点击底部「加载更多（剩余 N 个）」每次显式追加 15 项（绝不随滚动自动加载）。\n- 助手回复完整呈现五态反馈（`waiting`→`thinking`→`tool-calling`→`streaming`→`completed`）：`ThinkingBar` 基于 `prompt-kit` `Reasoning` 原语、`ToolTraceCollapsible` 基于 `prompt-kit` `Tool`+`StepsTimeline` 原语，两者均始终默认折叠且惰性挂载内容区（执行期单行展示实时工具名，点击展开垂直时间线）。已完成回复下方 `MessageActionBar` 基于 `MessageActions`/`MessageAction` 精简呈现 **3 项高频动作**：**复制**（带勾选反馈）、**撤回重发**（用户消息气泡悬停亦支持，回填提示词与 `@` 上下文并原子清空当轮及后续历史）、**从此分叉**。\n- Markdown 消息体高保真渲染丰富内容：支持主题化 `<details>`/`<summary>` 可折叠手风琴卡片（内部 Markdown 与纯文本均正常排版）、无冗余圆点的 GFM 任务清单（`[x]`/`[ ]` 配主题复选框）、三级嵌套列表（圆点→空心圆→方块）、删除线（`<del>`）、带横向滚动提示的 376px 宽表格，以及通过 `CodeBlock`/`CodeBlockGroup`/`CodeBlockCode` 渲染的纯 JS 离线 Shiki 代码高亮（覆盖运维脚本、配置、`markdown`/`md`、`js`/`ts` 等）；即便模型误用三反引号包裹含内层代码块的 `markdown` 示例，前端亦在流式与静默态自动修复为完整单块不撕裂。\n\n### 核心设计机制\n- **高鲁棒安全 Markdown 与系统提示词协同**：前端内置 O(N) 单遍零回溯嵌套 Markdown 围栏规范化器（`normalizeNestedMarkdownFences`），追踪外层 `markdown`/`md` 与内层带语言围栏深度（区分非 Markdown 内层 heredoc，不破坏合法四反引号块），仅对存在嵌套的 `markdown`/`md` 外层自动提升反引号数量；同时后端 Agent 系统提示词内置 Markdown 排版规范，引导模型直接输出渲染态 Markdown 并在展示嵌套源码时优先使用四反引号外围栏。\n- **零 XSS 净化与等宽安全护栏**：采用 `[raw, sanitize]` 严格顺序管线（净化在原始 HTML 解析之后运行），依据严格白名单放行 `<details>`/`<summary>`/`open`/`<del>` 与只读禁用态任务复选框，彻底剥离 `<script>`/`<iframe>`/`<svg>`/`<math>`/`<style>`/`<object>`/`<form>`/非复选框 `<input>`/`on*` 事件属性与 `javascript:`/`data:`/`vbscript:`/`file:` 链接；显式透传 `<pre>` 避免 `CodeBlock` 出现双层 `<pre>` 嵌套，并对含中文的代码块、原生 `<kbd>` 与 `<pre>` 强制回退无衬线字体维持零 `.mono` CJK 违规；采用 `streamdown ^2.8.1` + `use-stick-to-bottom ^1.1.6` + 模块化纯 JS 离线 `@shikijs/{core,engine-javascript,langs,themes} ^4.6.0`（内嵌 `github-dark-default` 主题与 14 门离线语言：`bash/shellscript`/`json`/`yaml`/`toml`/`ini`/`nginx`/`go`/`python`/`sql`/`docker`/`diff`/`markdown`/`javascript`/`typescript`，零 WASM、零 Oniguruma 与零运行时 CDN）。\n- **全套原味 `prompt-kit` 封装与零卡顿架构**：全部 39 项 Route A UI 原语基于 `@base-ui/react ^1.9.0`、10 项完整 MIT `prompt-kit` AI 原语与 5 项官方 React Flow UI 原语（零 `@radix-ui/*`、0 缺失 `--rh-*` CSS 变量、遵守 `prefers-reduced-motion`）；`AgentComposer` 内部隔离 `localDraft`、rAF 合批、`React.memo` 冻结已完成轮次并配 `sendEpoch` 撤回竞态守卫，滚轮上滑立即让出贴底控制权并显示回底按钮。\n\n### 确定性验收规则与异常边界\n1. 在 376px 浅/暗双主题抽屉下，完整 GFM 展示（H1–H3、删除线、无多余圆点任务清单、三级嵌套列表、横滑表格、`bash`/`json`/`markdown`/`js`/`ts` 无双层 `<pre>` 离线高亮代码块、可点击展开的 `<details>`/`<summary>` 折叠卡）与模型误发嵌套三反引号 `markdown` 示例均渲染完好零撕裂；注入 `<script>`/`<img onerror>`/`<iframe>`/`<svg onload>`/`<form>`/`<details ontoggle>`/`javascript:` 与中文 `<kbd>`/`<pre>` 时触发 XSS 为 `0`、危险标签/属性残留为 `0` 且 `.mono`/`code`/`pre`/`kbd` 中文计数严格为 `0`。\n2. `PromptInput` 无内部分割线且空上下文无冗余顶栏；选模浮层 `<50ms` 响应、仅展示已配置渠道且首屏 10 项/+15 点击加载；多轮对话「撤回重发」原子清除当轮及后续历史并回填聚焦提问与 `@` 上下文，「从此分叉」无损保留原会话；五态流转与默认折叠 `Reasoning`/`Tool` 原语全部通过。",
+      "rule": "基于全套原味自由开源 `prompt-kit` Route A 原语（纳入 40 项统一 UI 封装体系）交付现代商业级桌面 AI 对话体验：清晰五态生命周期、始终默认折叠实时单行工具行、三键操作栏（复制/撤回重发/从此分叉）、零卡顿 IME/rAF 隔离、已配置点击分页选模浮层，以及支持嵌套围栏自动修复、安全折叠卡、GFM 任务清单与纯 JS 离线多语言高亮的高鲁棒 Markdown 渲染。\n\n### 业务场景与交互流程\n- 输入区采用克制高级的 `rounded-[22px]` 浮动胶囊式 `PromptInput`（柔和双主题聚焦阴影，无刺眼双蓝描边、无内部硬水平分割线、无空白占位顶栏）：仅在存在聚焦主机胶囊或已挂载 `@` 上下文时才渲染紧凑顶栏芯片；将 `+` 上下文入口收进底栏左侧圆形图标按钮并配 Base UI `Tooltip`（展开上下文浮层时自动抑制悬浮提示避免遮挡），右侧配圆形发送/中止按钮，全底栏在 376px 英文抽屉下保持单行齐平（`Perms 11/13`）。中英文高速连打与中文 IME 组合零父级重绘且不误弹 `@` 补全，发送失败自动恢复草稿。\n- 选模浮层（`ModelPickerPopover`）仅在打开时按需挂载，**仅展示已配置且已启用的模型渠道**（本地 Magpie 与已启用提供商，绝不倾倒未配置 models.dev 目录）；每组首屏仅渲染前 10 个模型（置顶当前选中模型），点击底部「加载更多（剩余 N 个）」每次显式追加 15 项（绝不随滚动自动加载）。\n- 助手回复完整呈现五态反馈（`waiting`→`thinking`→`tool-calling`→`streaming`→`completed`）：`ThinkingBar` 基于 `prompt-kit` `Reasoning` 原语、`ToolTraceCollapsible` 基于 `prompt-kit` `Tool`+`StepsTimeline` 原语，两者均始终默认折叠且惰性挂载内容区（执行期单行展示实时工具名，点击展开垂直时间线）。已完成回复下方 `MessageActionBar` 基于 `MessageActions`/`MessageAction` 精简呈现 **3 项高频动作**：**复制**（带勾选反馈）、**撤回重发**（用户消息气泡悬停亦支持，回填提示词与 `@` 上下文并原子清空当轮及后续历史）、**从此分叉**。\n- Markdown 消息体高保真渲染丰富内容：支持主题化 `<details>`/`<summary>` 可折叠手风琴卡片（内部 Markdown 与纯文本均正常排版）、无冗余圆点的 GFM 任务清单（`[x]`/`[ ]` 配主题复选框）、三级嵌套列表（圆点→空心圆→方块）、删除线（`<del>`）、带横向滚动提示的 376px 宽表格，以及通过 `CodeBlock`/`CodeBlockGroup`/`CodeBlockCode` 渲染的纯 JS 离线 Shiki 代码高亮（覆盖运维脚本、配置、`markdown`/`md`、`js`/`ts` 等）；即便模型误用三反引号包裹含内层代码块的 `markdown` 示例，前端亦在流式与静默态自动修复为完整单块不撕裂。\n\n### 核心设计机制\n- **高鲁棒安全 Markdown 与系统提示词协同**：前端内置 O(N) 单遍零回溯嵌套 Markdown 围栏规范化器（`normalizeNestedMarkdownFences`），追踪外层 `markdown`/`md` 与内层带语言围栏深度（区分非 Markdown 内层 heredoc，不破坏合法四反引号块），仅对存在嵌套的 `markdown`/`md` 外层自动提升反引号数量；同时后端 Agent 系统提示词内置 Markdown 排版规范，引导模型直接输出渲染态 Markdown 并在展示嵌套源码时优先使用四反引号外围栏。\n- **零 XSS 净化与等宽安全护栏**：采用 `[raw, sanitize]` 严格顺序管线（净化在原始 HTML 解析之后运行），依据严格白名单放行 `<details>`/`<summary>`/`open`/`<del>` 与只读禁用态任务复选框，彻底剥离 `<script>`/`<iframe>`/`<svg>`/`<math>`/`<style>`/`<object>`/`<form>`/非复选框 `<input>`/`on*` 事件属性与 `javascript:`/`data:`/`vbscript:`/`file:` 链接；显式透传 `<pre>` 避免 `CodeBlock` 出现双层 `<pre>` 嵌套，并对含中文的代码块、原生 `<kbd>` 与 `<pre>` 强制回退无衬线字体维持零 `.mono` CJK 违规；采用 `streamdown ^2.8.1` + `use-stick-to-bottom ^1.1.6` + 模块化纯 JS 离线 `@shikijs/{core,engine-javascript,langs,themes} ^4.6.0`（内嵌 `github-dark-default` 主题与 14 门离线语言：`bash/shellscript`/`json`/`yaml`/`toml`/`ini`/`nginx`/`go`/`python`/`sql`/`docker`/`diff`/`markdown`/`javascript`/`typescript`，零 WASM、零 Oniguruma 与零运行时 CDN）。\n- **全套原味 `prompt-kit` 封装与零卡顿架构**：全部 40 项 Route A UI 原语基于 `@base-ui/react ^1.9.0`、10 项完整 MIT `prompt-kit` AI 原语与 5 项官方 React Flow UI 原语（零 `@radix-ui/*`、0 缺失 `--rh-*` CSS 变量、遵守 `prefers-reduced-motion`）；`AgentComposer` 内部隔离 `localDraft`、rAF 合批、`React.memo` 冻结已完成轮次并配 `sendEpoch` 撤回竞态守卫，滚轮上滑立即让出贴底控制权并显示回底按钮。\n\n### 确定性验收规则与异常边界\n1. 在 376px 浅/暗双主题抽屉下，完整 GFM 展示（H1–H3、删除线、无多余圆点任务清单、三级嵌套列表、横滑表格、`bash`/`json`/`markdown`/`js`/`ts` 无双层 `<pre>` 离线高亮代码块、可点击展开的 `<details>`/`<summary>` 折叠卡）与模型误发嵌套三反引号 `markdown` 示例均渲染完好零撕裂；注入 `<script>`/`<img onerror>`/`<iframe>`/`<svg onload>`/`<form>`/`<details ontoggle>`/`javascript:` 与中文 `<kbd>`/`<pre>` 时触发 XSS 为 `0`、危险标签/属性残留为 `0` 且 `.mono`/`code`/`pre`/`kbd` 中文计数严格为 `0`。\n2. `PromptInput` 无内部分割线且空上下文无冗余顶栏；选模浮层 `<50ms` 响应、仅展示已配置渠道且首屏 10 项/+15 点击加载；多轮对话「撤回重发」原子清除当轮及后续历史并回填聚焦提问与 `@` 上下文，「从此分叉」无损保留原会话；五态流转与默认折叠 `Reasoning`/`Tool` 原语全部通过。",
       "deps": [
         "F_AGENT_CAPABILITIES",
         "F_AGENT_DRAWER_HITL",
@@ -625,9 +625,9 @@
       ],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "9996882156ac2a80",
+      "feat_hash": "40c51d3d265ab9ca",
       "created_at": "2026-11-29T08:55:39.658Z",
-      "updated_at": "2026-12-01T00:05:43.874Z"
+      "updated_at": "2026-12-01T01:17:23.743Z"
     },
     {
       "id": "F_AGENT_API_CONNECTORS",
@@ -664,22 +664,22 @@
     {
       "id": "F_SUB_ROUTING_COMPILER",
       "parent_id": "M_SUBSCRIPTION",
-      "title": "sing-box 1.12+/1.14+ 分级分流编译器、三层策略编辑器与三重预检门禁",
-      "rule": "提供可扩展的多格式分级分流编译器（支持 `singbox_mobile`、`singbox_desktop` 与 `uri_list`）及可视化三层策略工作台，严格遵守 `sing-box 1.12+ / 1.14+` 语法规范并在发布前强制执行「严选隔离 + 真实本机校验 + 100% 脱敏预览」三重门禁。\n\n### 业务场景与交互流程\n- 用户在「节点与订阅 · 分流策略」管理内置「官方分级推荐方案」（`rp_official_tiered`）及克隆/自定义方案（删除方案时事务自动将关联发布配置安全切回官方内置方案），按三层结构直观调配：\n  - **L0 基线层**：移动端 TUN `mtu`（默认 `1400`，允许范围 `1280..1500`）、屏蔽 AAAA、屏蔽 HTTPS/SVCB 与按槽位分流 DNS 开关；\n  - **L1 自定义规则层**：可视化增删改、启停与上下排序自定义域名/IP/规则集条目（编辑逗号分隔域名时保留输入草稿不吞末尾逗号）；\n  - **L2 业务规则集层**：开箱即用的 `.srs` 业务卡片（`Claude -> 严选`、`OpenAI/Gemini/Google/X/Telegram -> 优质`、`GitHub/Docker/HuggingFace/PyPI/npm -> 下载`、`CN -> 直连`、`Final -> 普通`），以及默认折叠的本地 `.jsonc` 模板路径高级逃生舱。\n- 点击「预检编译 & 预览」即时输出三重门禁结果、各槽位节点分布统计及 100% 脱敏后的配置预览。\n\n### 核心设计机制\n- **`sing-box 1.12+/1.14+` 严格合规与防环编译**：编译器生成 `Strict`/`Quality`/`Proxy`/`Download` 独立选择器与分流 DNS，并将 L1 自定义 `geosite`/`geoip` 规则自动注册至 `route.rule_set` 及对应分流 DNS 规则；严格杜绝空直连出站 `\"detour\": \"direct\"` 与已废弃 `block`/`dns` 出站，移动端 `tun-in` 锁定安全 MTU 边界，支持链式出站并执行环路检测（`ErrDetourCycle`）与节点标签自动去重；读取本地 `.jsonc` 自定义模板时剥离注释并硬拦截 UNC 网络路径、非安全扩展名及 RouteHelm 内部状态文件（`vault.key`、数据库、配置文件与备份目录）。\n- **发布前三重预检门禁**：1）`strict_guard` 严选隔离门禁——硬拦截任何非严选节点或直连出站混入 `Strict` 槽位；2）真实本机 `sing-box check -c` 门禁——以 `0600` 权限写入临时校验文件并及时清理，本机未安装二进制时无缝启用内置 `1.12+` 结构校验器兜底；3）100% 脱敏预览门禁——全部 UUID、密码、私钥与订阅令牌替换为 `[REDACTED]`，且非 ASCII 节点标题/地区分离展示绝不出现 `[non-ascii-redacted]`。\n\n### 确定性验收规则与异常边界\n1. 编译 `singbox_mobile` 产出严格包含 `mtu: 1400`、零 `\"detour\": \"direct\"`、零废弃出站、完整 L1 `rule_set` 与分流 DNS；链式出站环路触发 `ErrDetourCycle`；开启 `strict_guard` 且严选槽位混入非严选节点或无合法严选节点时阻断发布。\n2. 真实本机 `sing-box check -c` 与内置回退校验均通过；`.jsonc` 逃生舱指向 UNC 路径或 RouteHelm 内部敏感文件时被硬拒绝；预检预览 JSON 中明文密钥数与 `[non-ascii-redacted]` 计数严格为 `0`。",
+      "title": "sing-box 与 Clash/Mihomo 双格式分级编译器、四层命中测试器与三重门禁",
+      "rule": "提供可扩展的多格式分级分流编译器（支持 `singbox_mobile`、`singbox_desktop`、`clash_mihomo` YAML 与 `uri_list`）、确定性四层分流命中测试器（`SimulateRoute`）及可视化三层策略工作台，让 `sing-box 1.12+/1.14+` 与 `Clash/Mihomo` 共享同一套节点池与 L0/L1/L2 分级策略并在发布前强制执行三重门禁。\n\n### 业务场景与交互流程\n- 用户在「节点与订阅 · 分流策略」管理内置「官方分级推荐方案」（`rp_official_tiered`）及克隆/自定义方案（删除方案时事务自动将关联发布配置安全切回官方内置方案），按三层结构直观调配：\n  - **L0 基线层**：移动端 TUN `mtu`（默认 `1400`，允许范围 `1280..1500`）、屏蔽 AAAA、屏蔽 HTTPS/SVCB 与按槽位分流 DNS 开关；\n  - **L1 自定义规则层**：可视化增删改、启停与上下排序自定义域名/IP/规则集与进程名（`process_name`）条目（编辑逗号分隔域名时保留输入草稿不吞末尾逗号）；\n  - **交互式分流命中测试器**：在分流策略页输入域名、IPv4/IPv6、进程名或 `AAAA`/`HTTPS` 查询类型并回车，即时呈现命中层级（`L0`/`L1`/`L2`/`FINAL`）、命中规则、目标槽位徽章、DNS 路由说明与候选节点数；\n  - **L2 业务规则集层**：开箱即用的 `.srs` 业务卡片（`Claude -> 严选`、`OpenAI/Gemini/Google/X/Telegram -> 优质`、`GitHub/Docker/HuggingFace/PyPI/npm -> 下载`、`CN -> 直连`、`Final -> 普通`），以及默认折叠的本地 `.jsonc` 模板路径高级逃生舱。\n- 点击「预检编译 & 预览」即时输出三重门禁结果、各槽位节点分布统计及 100% 脱敏后的配置预览。\n\n### 核心设计机制\n- **`sing-box 1.12+/1.14+` 严格合规与防环编译**：编译器生成 `Strict`/`Quality`/`Proxy`/`Download` 独立选择器与分流 DNS，并将 L1 自定义 `geosite`/`geoip` 规则自动注册至 `route.rule_set` 及对应分流 DNS 规则；严格杜绝空直连出站 `\"detour\": \"direct\"` 与已废弃 `block`/`dns` 出站，移动端 `tun-in` 锁定安全 MTU 边界，支持链式出站并执行环路检测（`ErrDetourCycle`）与节点标签自动去重；同步提供纯 Go `clash_mihomo` 编译器（复用现有 YAML 引擎安全序列化防注入），在入库保存与 Mihomo 组装双层拦截 L1/L2 逗号 `,` 及换行控制字符消除 CSV 规则注入，并在 `ValidateMihomoConfig` 中检查 `dialer-proxy` 自环/多跳环路与 `proxies`/`proxy-groups` 跨表重名碰撞；`SimulateRoute` 严格按 `L0 -> L1 -> L2 -> FINAL` 确定性求值，拒止空 `process:` 并在 `process_name` 匹配时排除 IPv4/IPv6 目标；读取本地 `.jsonc` 自定义模板时剥离注释并硬拦截 UNC 网络路径、非安全扩展名及 RouteHelm 内部状态文件（`vault.key`、数据库、配置文件与备份目录）。\n- **发布前三重预检门禁**：1）`strict_guard` 严选隔离门禁——硬拦截任何非严选节点或直连出站混入 `Strict` 槽位；2）真实本机 `sing-box check -c` 门禁——以 `0600` 权限写入临时校验文件并及时清理，本机未安装二进制时无缝启用内置 `1.12+` 结构校验器兜底；3）100% 脱敏预览门禁——全部 UUID、密码、私钥与订阅令牌替换为 `[REDACTED]`，且非 ASCII 节点标题/地区分离展示绝不出现 `[non-ascii-redacted]`。\n\n### 确定性验收规则与异常边界\n1. 编译 `singbox_mobile` 产出严格包含 `mtu: 1400`、零 `\"detour\": \"direct\"`、零废弃出站、完整 L1 `rule_set` 与分流 DNS；链式出站环路触发 `ErrDetourCycle`；开启 `strict_guard` 且严选槽位混入非严选节点或无合法严选节点时阻断发布。\n2. 真实本机 `sing-box check -c`、内置回退校验与 `ValidateMihomoConfig`（拦截 `dialer-proxy` 环路、跨表重名与 CSV 规则注入）均通过；`SimulateRoute` 准确命中 `L0`/`L1`/`L2`/`FINAL` 且拦截异常空进程目标；`.jsonc` 逃生舱指向 UNC 路径或 RouteHelm 内部敏感文件时被硬拒绝；预检预览中明文密钥数与 `[non-ascii-redacted]` 计数严格为 `0`。",
       "deps": [
         "F_SUB_STORE_PARSER"
       ],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "2c62b6d12e8f21c6",
+      "feat_hash": "ee25147fb36f688f",
       "created_at": "2026-11-30T22:37:50.044Z",
-      "updated_at": "2026-11-30T22:37:50.044Z"
+      "updated_at": "2026-12-01T01:17:23.738Z"
     },
     {
       "id": "F_SUB_PUBLISH_DELIVERY",
       "parent_id": "M_SUBSCRIPTION",
       "title": "纳管公网主机 SFTP 原子发布、源站验活、令牌轮换撤销与离线二维码交付",
-      "rule": "复用用户已纳管公网主机实现零额外中台依赖的订阅托管发布，支持原子 SFTP 推送、经安全确认的只读托管目录初始化、发布后源站 HTTP `200 OK` + SHA-256 验活、令牌轮换与即时撤销（旧链返回 `404`）、受限本地 `0600` 导出、纯 JS 离线 SVG 二维码交付及工作流一键定时同步发布。\n\n### 业务场景与交互流程\n- 用户在「节点与订阅 · 订阅发布与二维码」管理多份发布配置（如「手机主力」「Windows 桌面」），勾选「同主机仅取主协议」与「严选隔离门控」，绑定目标公网发布主机并可先「探测主机」再经 `<ConfirmDialog>` 确认执行「初始化发布主机」配置只读静态目录；点击「推送发布」执行编译、门禁校验、SFTP 原子写入与源站验活。\n- 发布成功后交付卡以纯 ASCII 掩码（`********`）展示安全托管链接，支持一键复制 HTTPS 链接或 `sing-box://` 直连导入链接、展开**纯本地离线 SVG 二维码**（白底静区、零外部网络请求）、经 `<ConfirmDialog>` 执行「轮换链接」（新链接即时 `200 OK`、旧链接立即 `404`）或「撤销下线」（远端文件立即删除返回 `404`）、点击「导出本地文件」保存至受控目录，并可在底部审计表中追溯每次发布/轮换/撤销/导出的节点数、摘要与验活状态；同时可在工作流中编排第 6 套官方透明预设节点 `official.sub.sync_and_publish` 自动串联同步与发布，亦支持由 Agent 通过受安全确认保护的 `sub_profile_publish` 等 6 项订阅工具协同操作。\n\n### 核心设计机制\n- **安全 SFTP 原子发布与强化只读托管**：严格校验 `remoteDir`、`fileSlug` 与随机 32 字节令牌格式（拦截路径穿越与 Shell 元字符），`ValidatePublicBaseURL` 实施 RFC 1123 主机名/IP 与端口校验并阻断查询串/片段/大括号以彻底消除 Caddyfile 指令注入；SFTP 推送按 `.tmp -> chmod 0644 -> .bak -> mv -f` 原子替换并在失败时清理 `.tmp`；`InitPublishHost` 强制 `confirmed: true` 且不吞掉写文件或 SSH 错误，生成仅允许只读 `/s/*`、关闭目录浏览、显式 `file_server { hide *.tmp *.bak }`、`Cache-Control: no-store`、`X-Robots-Tag: noindex` 与隐藏 `Server` 头的托管配置。\n- **源站闭环验活、受限导出与 100% 离线二维码**：发布后真实发起公网 HTTPS 请求校验状态码 `200 OK` 与完整响应体 SHA-256 一致性；`RotatePublishToken` 在新路径验活通过后立即删除远端旧文件并回收旧密钥（失败则回滚清理远端新文件）；`ExportLocalSubscription` 强制限定输出在用户目录 `exports/`（权限 `0600`，HTTP RPC 移除任意外部路径覆盖参数）；`RevealPublishURL` 按需解密且严禁写入任何日志；前端基于纯 JS `qrcode` 渲染 `data:image/svg+xml` 离线二维码（零外部 CDN、零 `dangerouslySetInnerHTML`）。\n\n### 确定性验收规则与异常边界\n1. 对接进程内 SFTP/SSH 与 HTTP 源站夹具完整验证：原子推送 + 源站 `200 OK` SHA-256 验活 -> 轮换令牌后新链接 `200 OK` 且旧链接立即 `404` 且旧密钥回收 -> 撤销下线后立即 `404` -> 本地导出写入受控 `exports/` 目录（`0600`）。\n2. 全四标签工作台在 `1280×800` 浅/暗双主题与 `zh-CN`/`en-US` 下零横向溢出、零 `en-US` 中文泄漏、零 `.mono` 中文与 `[non-ascii-redacted]`、离线二维码外部网络请求数为 `0`；未经确认的 `InitPublishHost` 与非法主机名/路径穿越参数全部被后端拒绝。",
+      "rule": "复用用户已纳管公网主机实现零额外中台依赖的订阅托管发布，支持原子 SFTP 推送、经安全确认的只读托管目录初始化、发布后源站 HTTP `200 OK` + SHA-256 验活、令牌轮换与即时撤销（旧链返回 `404`）、受限本地 `0600` 导出、纯 JS 离线 SVG 二维码交付及工作流一键定时同步发布。\n\n### 业务场景与交互流程\n- 用户在「节点与订阅 · 订阅发布与二维码」管理多份发布配置（如「手机主力」「Windows 桌面」），勾选「同主机仅取主协议」与「严选隔离门控」，绑定目标公网发布主机并可先「探测主机」再经 `<ConfirmDialog>` 确认执行「初始化发布主机」配置只读静态目录；点击「推送发布」执行编译、门禁校验、SFTP 原子写入与源站验活。\n- 发布成功后交付卡以纯 ASCII 掩码（`********`）展示安全托管链接，支持针对 `sing-box`（`.json`）与 `Clash/Mihomo`（`.yaml`）格式一键复制 HTTPS 链接、`sing-box://` 或 `clash://install-config?url=...` 直连导入链接（含真实令牌的直导链接绝不写入日志/SQLite/Agent 输出）、展开**纯本地离线 SVG 二维码**（白底静区、零外部网络请求）、经 `<ConfirmDialog>` 执行「轮换链接」（新链接即时 `200 OK`、旧链接立即 `404`）或「撤销下线」（远端文件立即删除返回 `404`）、点击「导出本地文件」保存至受控目录，并可在底部审计表中追溯每次发布/轮换/撤销/导出的节点数、摘要与验活状态；同时可在工作流中编排第 6 套官方透明预设节点 `official.sub.sync_and_publish` 自动串联同步与发布，亦支持由 Agent 通过受安全确认保护的 `sub_profile_publish` 等 6 项订阅工具协同操作。\n\n### 核心设计机制\n- **安全 SFTP 原子发布与强化只读托管**：严格校验 `remoteDir`、`fileSlug` 与随机 32 字节令牌格式（拦截路径穿越与 Shell 元字符），`ValidatePublicBaseURL` 实施 RFC 1123 主机名/IP 与端口校验并阻断查询串/片段/大括号以彻底消除 Caddyfile 指令注入；SFTP 推送按 `.tmp -> chmod 0644 -> .bak -> mv -f` 原子替换并在失败时清理 `.tmp`；`InitPublishHost` 强制 `confirmed: true` 且不吞掉写文件或 SSH 错误，生成仅允许只读 `/s/*`、关闭目录浏览、显式 `file_server { hide *.tmp *.bak }`、`Cache-Control: no-store`、`X-Robots-Tag: noindex` 与隐藏 `Server` 头的托管配置。\n- **源站闭环验活、受限导出与 100% 离线二维码**：发布后真实发起公网 HTTPS 请求校验状态码 `200 OK` 与完整响应体 SHA-256 一致性；`RotatePublishToken` 在新路径验活通过后立即删除远端旧文件并回收旧密钥（失败则回滚清理远端新文件）；`ExportLocalSubscription` 强制限定输出在用户目录 `exports/`（权限 `0600`，HTTP RPC 移除任意外部路径覆盖参数）；`RevealPublishURL` 按需解密生成 HTTPS / `sing-box://` / `clash://` 链接且严禁写入任何日志、SQLite 或 Agent 上下文；前端基于纯 JS `qrcode` 渲染 `data:image/svg+xml` 离线二维码（零外部 CDN、零 `dangerouslySetInnerHTML`）。\n\n### 确定性验收规则与异常边界\n1. 对接进程内 SFTP/SSH 与 HTTP 源站夹具完整验证：原子推送 + 源站 `200 OK` SHA-256 验活 -> 轮换令牌后新链接 `200 OK` 且旧链接立即 `404` 且旧密钥回收 -> 撤销下线后立即 `404` -> 本地导出写入受控 `exports/` 目录（`0600`）。\n2. 全四标签工作台在 `1280×800` 浅/暗双主题与 `zh-CN`/`en-US` 下零横向溢出、零 `en-US` 中文泄漏、零 `.mono` 中文与 `[non-ascii-redacted]`、离线二维码外部网络请求数为 `0`；未经确认的 `InitPublishHost` 与非法主机名/路径穿越参数全部被后端拒绝。",
       "deps": [
         "F_SHELL_FRAME",
         "F_SUB_ROUTING_COMPILER",
@@ -687,9 +687,9 @@
       ],
       "plan": "active",
       "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
-      "feat_hash": "78dc23938ba3dbd6",
+      "feat_hash": "c522abac2b584abf",
       "created_at": "2026-11-30T22:37:50.047Z",
-      "updated_at": "2026-12-01T00:05:43.873Z"
+      "updated_at": "2026-12-01T01:17:23.739Z"
     },
     {
       "id": "F_PROBE_HUB_TELEMETRY",
@@ -710,8 +710,8 @@
     {
       "id": "F_AGENT_FULL_MODULE_COVERAGE",
       "parent_id": "M_AGENT",
-      "title": "13 项细粒度 Agent 能力与全模块 11 个新工具零信任闭环",
-      "rule": "全面补齐 Wave 16–21 新增模块的 Agent 可操作与可配置能力，将能力开关扩展至 13 项（默认开启 `11/13`）并交付 11 个跨模块新工具与全链路升级，确保 Agent 在主机、节点与订阅、探针中枢、工作流编排与系统配置全域零盲区、零明文回流且所有写操作均受安全确认门控。\n\n### 业务场景与交互流程\n- 用户在 Agent 抽屉底部「权限 11/13」就地弹窗与「设置 · 模型与 AI 助手」页签均可统一管理全部 13 项能力开关，新增 `读取节点与订阅 (subscriptionRead)`（默认开启，放行只读查询与脱敏预检编译）与 `管理与发布订阅 (subscriptionManage)`（默认开启，全部写/发布/轮换/撤销操作强制人工安全确认）；`sftpTransfer` 与 `apiConnectors` 保持默认关闭。\n- Agent 可在单一对话中跨模块协同闭环：通过 6 个订阅工具（只读 `sub_overview_read` / `sub_preview_compile`；受控写 `sub_source_manage` / `sub_node_manage` / `sub_routing_save` / `sub_profile_publish`）、2 个探针中枢工具（只读 `probe_telemetry_read`；受控写 `probe_hub_manage` 支持 CF/主机部署、轮换与批量下发）、主机工具（只读 `vps_direct_nic_probe` 与升级支持 4 模式 SSH 通道的 `vps_create_host`/`vps_update_host`）及工作流工具（受控写 `workflow_save` / `custom_node_manage`）完成端到端排查与编排，并经 `ui_nav` 直达订阅四标签或探针中枢设置页、经 `settings_patch` 提出受安全确认保护的 `probeHub.*` 配置变更。\n\n### 核心设计机制\n- **三层全链路权限与零信任防线**：全部 11 个新工具及升级入口在工具暴露（`ToolDefinitions`）、执行分发与 `ApproveHITL` 审批兑现三层均严格复核对应能力开关；所有只读工具严格剥离明文订阅链接、节点 UUID、密码、私钥与探针令牌绝不回流模型上下文；所有写工具强制生成结构化安全确认卡，禁止将 `import_uri` 等敏感明文留在审批载荷或 SQLite，`sub_source_manage` 硬禁止外部源入 `strict` 档位，`sub_node_manage` 拒绝明文密钥键并强校验 `vault://node/` 归属。\n- **元数据保护、协议键对齐与纵深校验**：`vps_update_host` 仅更新 SSH 通道字段时通过独立 `replaceSSHRoute` 通道避免清空既有厂商/地区/标签/流量/备注等可选元数据，并统一执行 `<= 3` 跳跳板链环路与深度校验；`probe_hub_manage` 与后端部署请求 JSON 键名 1:1 严格对齐；`settings_patch` 放行 `probeHub.*` 走人工安全确认的同时继续硬锁 `agent.capabilities.*` 阻断模型自我提权；旧版 `settings.json` 缺省新能力字段时前后端自动兼容预置 `true`。\n\n### 确定性验收规则与异常边界\n1. 抽屉能力弹窗与设置页一致渲染 13 项能力开关（默认 `11/13` 启用）；关闭 `subscriptionRead`、`subscriptionManage`、`workflowEdit` 或 `vpsManage` 后对应工具即刻从注册表移除，且旧挂起确认卡二次复核被拒绝；所有 11 个新工具与端口桥接通过 Go `-race` 与前端回归验证。\n2. `vps_update_host` 切换 `sshRouteMode` 完整保留全部既有可选元数据且拒收超过 3 跳或成环跳板链；`settings_patch` 企图修改 `agent.capabilities.*` 被硬拒绝，而修改 `probeHub.*` 正常进入人工安全确认；审批载荷与只读返回中明文密钥数为 `0`。",
+      "title": "13 项细粒度 Agent 能力与全模块跨领域零信任工具闭环",
+      "rule": "全面补齐 Wave 16–22 新增模块的 Agent 可操作与可配置能力，保持 13 项细粒度能力开关（默认开启 `11/13`）并交付 14 个跨模块新工具与全链路升级，确保 Agent 在主机、节点与订阅、探针中枢、工作流编排与系统配置全域零盲区、零明文回流且所有写操作均受安全确认门控。\n\n### 业务场景与交互流程\n- 用户在 Agent 抽屉底部「权限 11/13」就地弹窗与「设置 · 模型与 AI 助手」页签均可统一管理全部 13 项能力开关，新增 `读取节点与订阅 (subscriptionRead)`（默认开启，放行只读查询与脱敏预检编译）与 `管理与发布订阅 (subscriptionManage)`（默认开启，全部写/发布/轮换/撤销操作强制人工安全确认）；`sftpTransfer` 与 `apiConnectors` 保持默认关闭。\n- Agent 可在单一对话中跨模块协同闭环：通过 7 个订阅工具（只读 `sub_overview_read` / `sub_preview_compile` / `sub_route_test`；受控写 `sub_source_manage` / `sub_node_manage` / `sub_routing_save` / `sub_profile_publish` 全面支持 `sing-box` 与 `clash_mihomo` 及顶层 `targetFormat` 透传）、2 个探针中枢工具（只读 `probe_telemetry_read`；受控写 `probe_hub_manage`）、主机与终端/SFTP 工具（只读 `vps_direct_nic_probe`、升级支持 4 模式 SSH 通道的 `vps_create_host`/`vps_update_host`、`terminal_snippet_manage` [`list` 只读、`save`/`delete` 强制安全确认] 与默认关闭的高危 `sftp_chmod`）及工作流工具（受控写 `workflow_save` / `custom_node_manage`）完成端到端排查与编排，并经 `ui_nav` 直达订阅四标签或探针中枢设置页、经 `settings_patch` 放行 `ui.closeToTray` 并对 `probeHub.*`/`terminal.snippets` 执行安全确认门控。\n\n### 核心设计机制\n- **三层全链路权限与零信任防线**：全部 11 个新工具及升级入口在工具暴露（`ToolDefinitions`）、执行分发与 `ApproveHITL` 审批兑现三层均严格复核对应能力开关；所有只读工具严格剥离明文订阅链接、节点 UUID、密码、私钥与探针令牌绝不回流模型上下文；所有写工具强制生成结构化安全确认卡，禁止将 `import_uri` 等敏感明文留在审批载荷或 SQLite，`sub_source_manage` 硬禁止外部源入 `strict` 档位，`sub_node_manage` 拒绝明文密钥键并强校验 `vault://node/` 归属。\n- **元数据保护、协议键对齐与纵深校验**：`vps_update_host` 仅更新 SSH 通道字段时通过独立 `replaceSSHRoute` 通道避免清空既有厂商/地区/标签/流量/备注等可选元数据，并统一执行 `<= 3` 跳跳板链环路与深度校验；`probe_hub_manage` 与后端部署请求 JSON 键名 1:1 严格对齐；`settings_patch` 放行 `probeHub.*` 走人工安全确认的同时继续硬锁 `agent.capabilities.*` 阻断模型自我提权；旧版 `settings.json` 缺省新能力字段时前后端自动兼容预置 `true`。\n\n### 确定性验收规则与异常边界\n1. 抽屉能力弹窗与设置页一致渲染 13 项能力开关（默认 `11/13` 启用）；关闭 `subscriptionRead`、`subscriptionManage`、`workflowEdit` 或 `vpsManage` 后对应工具即刻从注册表移除，且旧挂起确认卡二次复核被拒绝；所有 14 个跨模块工具（含 Wave 22 `sub_route_test`、`terminal_snippet_manage`、`sftp_chmod`、`clash_mihomo` 支持）与端口桥接均通过三层权限复核、Go `-race` 与前端回归验证。\n2. `vps_update_host` 切换 `sshRouteMode` 完整保留全部既有可选元数据且拒收超过 3 跳或成环跳板链；`settings_patch` 企图修改 `agent.capabilities.*` 被硬拒绝，而修改 `probeHub.*` 正常进入人工安全确认；审批载荷与只读返回中明文密钥数为 `0`。",
       "deps": [
         "F_AGENT_CAPABILITIES",
         "F_PROBE_HUB_TELEMETRY",
@@ -720,9 +720,9 @@
       ],
       "plan": "active",
       "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
-      "feat_hash": "0d0a9b4dbf1a860a",
+      "feat_hash": "e38dcb6e711c7f8f",
       "created_at": "2026-12-01T00:05:43.874Z",
-      "updated_at": "2026-12-01T00:05:43.874Z"
+      "updated_at": "2026-12-01T01:17:23.741Z"
     }
   ],
   "flows": [
@@ -897,13 +897,13 @@
       "scene": "主机SSH与SFTP生命周期",
       "from_state": "已入库并保活PTY",
       "to_state": "SFTP安全写入",
-      "trigger_event": "确认 .bak 备份后通过 SFTP 保存或上传文件",
+      "trigger_event": "支持拖拽上传与分块进度条、受限八进制 chmod（拦截特殊位与根目录）、纯 JS 离线语法高亮预览与 JSON/YAML 保存前语法校验，确认 .bak 备份后通过 SFTP 安全保存或上传文件",
       "features": [
         "F_HOST_SFTP_LOGS"
       ],
       "is_terminal": false,
       "created_at": "2026-11-27T22:31:43.485Z",
-      "updated_at": "2026-11-30T06:19:02.534Z"
+      "updated_at": "2026-12-01T01:17:23.745Z"
     },
     {
       "id": "FL_HOST_5",
@@ -953,7 +953,7 @@
       "scene": "AI助手会话与人工确认闭环",
       "from_state": "流式推理与只读排查",
       "to_state": "流式推理与只读排查",
-      "trigger_event": "能力总线放行只读工具、session_rename、只读 read_skill、只读 workflow_list/custom_node_list、只读 sub_overview_read/sub_preview_compile/probe_telemetry_read/vps_direct_nic_probe、只读外部服务连接器 GET 请求或低风险预览并回传脱敏结果",
+      "trigger_event": "能力总线放行只读工具（含 workflow_list/custom_node_list、sub_overview_read/sub_preview_compile/sub_route_test、probe_telemetry_read、vps_direct_nic_probe、terminal_snippet_manage(list)、read_skill 与只读 GET）并回传脱敏结果",
       "features": [
         "F_AGENT_API_CONNECTORS",
         "F_AGENT_CAPABILITIES",
@@ -963,14 +963,14 @@
       ],
       "is_terminal": false,
       "created_at": "2026-11-27T23:38:00.553Z",
-      "updated_at": "2026-12-01T00:05:43.877Z"
+      "updated_at": "2026-12-01T01:17:23.745Z"
     },
     {
       "id": "FL_AGT_3",
       "scene": "AI助手会话与人工确认闭环",
       "from_state": "流式推理与只读排查",
       "to_state": "待人工确认",
-      "trigger_event": "拦截 ssh_exec、sftp_transfer、workflow_run/workflow_save、custom_node_save/custom_node_manage、sub_source_manage/sub_node_manage/sub_routing_save/sub_profile_publish、probe_hub_manage、外部服务连接器写请求或 probeHub.* 等高风险配置修改",
+      "trigger_event": "拦截 ssh_exec、sftp_transfer/sftp_chmod、流程与自定义节点写操作、订阅与探针管理发布、terminal_snippet_manage(save/delete)、连接器写请求及 probeHub.*/terminal.snippets 等高风险配置修改",
       "features": [
         "F_AGENT_API_CONNECTORS",
         "F_AGENT_CAPABILITIES",
@@ -979,7 +979,7 @@
       ],
       "is_terminal": false,
       "created_at": "2026-11-27T23:38:00.553Z",
-      "updated_at": "2026-12-01T00:05:43.877Z"
+      "updated_at": "2026-12-01T01:17:23.747Z"
     },
     {
       "id": "FL_AGT_4",
@@ -1470,27 +1470,27 @@
       "scene": "节点入池、分级编译与订阅发布闭环",
       "from_state": "节点已入池分级",
       "to_state": "编译预检通过",
-      "trigger_event": "选定 L0/L1/L2 分级分流方案编译 sing-box 1.12+/1.14+ 配置并通过三重门禁（严选隔离、本机 sing-box check -c 校验、100% 脱敏预览）",
+      "trigger_event": "选定 L0/L1（含 process_name）/L2 分级分流方案并可先经四层分流命中测试器验证，编译 sing-box 1.12+/1.14+ 或 Clash/Mihomo (.yaml) 配置并通过三重门禁（严选隔离、本机校验或 Mihomo 结构/环路/CSV 校验、100% 脱敏预览）",
       "features": [
         "F_SUB_ROUTING_COMPILER"
       ],
       "is_terminal": false,
       "created_at": "2026-11-30T22:37:50.050Z",
-      "updated_at": "2026-11-30T22:37:50.050Z"
+      "updated_at": "2026-12-01T01:17:23.745Z"
     },
     {
       "id": "FL_SUB_3",
       "scene": "节点入池、分级编译与订阅发布闭环",
       "from_state": "编译预检通过",
       "to_state": "公网已发布并验活",
-      "trigger_event": "向经安全确认初始化的纳管公网主机执行 SFTP 原子写入并完成源站 HTTP 200 OK 与 SHA-256 验活，输出掩码链接与本地离线纯 JS SVG 二维码",
+      "trigger_event": "向经安全确认初始化的纳管公网主机执行 SFTP 原子写入（.json/.yaml）并完成源站 HTTP 200 OK 与 SHA-256 验活，输出掩码链接、sing-box:// 或 clash:// 客户端直导链接与本地离线纯 JS SVG 二维码",
       "features": [
         "F_SUB_PUBLISH_DELIVERY",
         "F_WF_BLOCKS_27"
       ],
       "is_terminal": false,
       "created_at": "2026-11-30T22:37:50.050Z",
-      "updated_at": "2026-11-30T22:37:50.050Z"
+      "updated_at": "2026-12-01T01:17:23.745Z"
     },
     {
       "id": "FL_SUB_4",
@@ -1605,14 +1605,14 @@
     },
     {
       "id": "Q2",
-      "ask": "前端 UI 底座与产品边界：方案 1 @base-ui/react 1.9 + Tailwind CSS v4.3 + Route A 39 项统一封装（含全套 MIT prompt-kit 与 5 项官方 React Flow UI 原语，零 @radix-ui/*），12 项多目标原子流程节点，非破坏兼容 data/（推荐）",
+      "ask": "前端 UI 底座与产品边界：方案 1 @base-ui/react 1.9 + Tailwind CSS v4.3 + Route A 40 项统一封装（含全套 MIT prompt-kit 与独立懒加载 React Flow UI 原语，零 @radix-ui/*），12 项多目标原子流程节点，非破坏兼容 data/（推荐）",
       "blocks": [
         "*"
       ],
       "status": "resolved",
-      "answer": "已落定采用 @base-ui/react 1.9 + Tailwind CSS v4.3 + Route A 39 项统一封装层（含全套 MIT prompt-kit 与 5 项官方 React Flow UI 原语，零 @radix-ui/*）+ Wave 16–18 演进后的 12 项多目标原子流程节点 + 非破坏性兼容 data/",
+      "answer": "已落定采用 @base-ui/react 1.9 + Tailwind CSS v4.3 + Route A 40 项统一封装层（含全套 MIT prompt-kit 与独立懒加载 React Flow UI 原语，零 @radix-ui/*）+ Wave 16–22 演进后的两层工作流体系 + 非破坏性兼容 data/",
       "created_at": "2026-11-27T20:53:25.333Z",
-      "resolved_at": "2026-11-30T18:32:26.724Z"
+      "resolved_at": "2026-12-01T01:17:23.752Z"
     },
     {
       "id": "Q3",
@@ -1686,14 +1686,14 @@
     },
     {
       "id": "Q8",
-      "ask": "质量保障与自动化视觉巡检工具链：Vitest 5.1 + jsdom 31 + Testing Library、ESLint 9 扁平配置 + Route A 边界静态门禁、go test -race + 进程内纯 Go 协议夹具、Playwright 无头 Chromium 12 屏隔离临时二进制巡检 + spec ui-check（推荐）",
+      "ask": "质量保障与自动化视觉巡检工具链：Vitest 5.1 + jsdom 31 + Testing Library、ESLint 9 扁平配置 + Route A 边界静态门禁、go test -race + 进程内纯 Go 协议夹具、Playwright 无头 Chromium 12 屏隔离临时二进制巡检 + 首屏分包核验 + spec ui-check（推荐）",
       "blocks": [
         "M_SHELL"
       ],
       "status": "resolved",
-      "answer": "已固化全自动验收闭环：Vitest 5.1（27 套件/177 单测，含 1,481/1,481 四文件词条对齐）、ESLint 9（100 份受限业务文件 / 39 项 Route A 原语门禁）、go test -race（17/17 内部包 + tests/e2e 共 18/18 包全绿）、Playwright 隔离临时二进制 12 屏巡检与 spec ui-check",
+      "answer": "已固化全自动验收闭环：Vitest 5.1（28 套件/184 单测，含 1,555/1,555 四文件词条对齐）、ESLint 9（101 份受限业务文件 / 40 项 Route A 原语门禁）、go test -race（17/17 内部包 + tests/e2e 共 18/18 包全绿）、Playwright 12 屏巡检、冷启动首屏 0 引用 vendor-xterm/vendor-xyflow/vendor-elk 核验与 spec ui-check",
       "created_at": "2026-11-30T13:43:08.256Z",
-      "resolved_at": "2026-12-01T00:05:43.880Z"
+      "resolved_at": "2026-12-01T01:17:23.752Z"
     },
     {
       "id": "Q9",
@@ -1769,6 +1769,21 @@
       "answer": "已于 Wave 21 全量落地并经安全审查与隔离 HOME 实机 WebSocket 推送 E2E 验证：SQLite v11 遥测缓存、CF Worker+DO 与指定主机纯 Go --probe-hub（127.0.0.1 回环监听、systemd/OpenRC、锚定 Caddy /probe/* 与 /s/* 共存）双模自动切换、HMAC-SHA256 严格读写分权（越权 403）、单条加密 WS 被动推送驱动主机树微负载/三网纯 SVG 折线/超流量自动联动自建节点降级，以及 13 项能力开关（默认 11/13）与 11 个跨模块新工具全链路安全确认闭环",
       "created_at": "2026-12-01T00:05:43.880Z",
       "resolved_at": "2026-12-01T00:05:43.880Z"
+    },
+    {
+      "id": "Q14",
+      "ask": "Wave 22 三大高频生产力方向与全量 Agent 操控拍板：① 纯 Go 复用现有 YAML 引擎实现 clash_mihomo（.yaml）编译器与 sing-box 共享节点池和 L0/L1/L2 分级策略（dialer-proxy 环路与跨表重名校验、CSV 注入防护、clash:// 直导与确定性四层分流命中测试器）；② SSH 持久化快捷指令库、双机分屏与默认关闭且断开即复位的安全广播输入，SFTP 拖拽上传、分块进度、受限八进制 chmod（拒止特殊位与根目录）、纯 JS 离线语法预览与保存前 JSON/YAML 拦截；③ 路由级懒加载与独立 UI 出口实现首屏 0 重型分包 + Wails 同步关闭钩子托盘常驻；④ 补齐 sub_route_test/terminal_snippet_manage/sftp_chmod 等工具与安全确认门控（推荐）",
+      "blocks": [
+        "M_AGENT",
+        "M_SETTINGS",
+        "M_SHELL",
+        "M_SUBSCRIPTION",
+        "M_WORKBENCH"
+      ],
+      "status": "resolved",
+      "answer": "已于 Wave 22 全量落地并经安全审查与双语亮暗实机 E2E 验证：纯 Go clash_mihomo（.yaml）编译与三重门禁/CSV 与 dialer-proxy 环路防护/clash:// 直导/四层 SimulateRoute 模拟器；SSH 快捷指令库、双机分屏与断开自动复位广播输入；SFTP 拖拽进度、受限 0?[0-7]{3} chmod、离线 Shiki 高亮与多行 JSON/YAML 保存前拦截；路由级 React.lazy + 空闲预取（首屏 0 重型分包）+ Wails RegisterHook(WindowClosing) 系统托盘常驻与动态双语菜单；以及 sub_route_test/terminal_snippet_manage/sftp_chmod 全量 Agent 工具闭环",
+      "created_at": "2026-12-01T01:17:23.752Z",
+      "resolved_at": "2026-12-01T01:17:23.753Z"
     }
   ]
 }
