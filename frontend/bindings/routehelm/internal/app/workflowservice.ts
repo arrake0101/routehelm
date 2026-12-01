@@ -88,6 +88,14 @@ export function PickLocalScriptPath(mode: string): $CancellablePromise<string> {
     return $Call.ByID(3722245326, mode);
 }
 
+export function PreviewStepPlan(req: workflow$0.PreviewStepPlanRequest): $CancellablePromise<workflow$0.StepExecutionPlan> {
+    return $Call.ByID(1367158275, req);
+}
+
+export function PreviewWorkflowPlan(req: workflow$0.PreviewWorkflowPlanRequest): $CancellablePromise<{ [_ in string]?: workflow$0.StepExecutionPlan } | null> {
+    return $Call.ByID(2793683660, req);
+}
+
 export function RerunFromNode(req: workflow$0.RerunFromNodeRequest): $CancellablePromise<workflow$0.RunDetail> {
     return $Call.ByID(3751174008, req);
 }

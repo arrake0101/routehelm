@@ -110,6 +110,7 @@ type Node struct {
 	CustomNodeID     string         `json:"customNodeId,omitempty"`
 	InlineDef        *CustomNodeDef `json:"inlineDef,omitempty"`
 	Section          string         `json:"section,omitempty"`
+	HostID           string         `json:"hostId,omitempty"`
 	Label            string         `json:"label"`
 	Target           string         `json:"target"` // "connector" | "host" | "local" | "ai" | "memory"
 	ParentID         string         `json:"parentId,omitempty"`
@@ -249,6 +250,50 @@ type TestStepResult struct {
 	Error            string                   `json:"error,omitempty"`
 	ApprovalRequired bool                     `json:"approvalRequired,omitempty"`
 	Approval         *WorkflowApprovalRequest `json:"approval,omitempty"`
+}
+
+// ResolvedHostTarget describes a concrete target host resolved for a playbook step.
+type ResolvedHostTarget struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Address      string `json:"address"`
+	SSHRouteMode string `json:"sshRouteMode"`
+	Missing      bool   `json:"missing,omitempty"`
+	Inherited    bool   `json:"inherited,omitempty"`
+}
+
+// StepExecutionPlan describes the exact, secret-scrubbed action, target host(s), and command/file/request
+// payload that a playbook step will execute ("what you see = 100% what runs").
+type StepExecutionPlan struct {
+	NodeID           string               `json:"nodeId"`
+	TargetKind       string               `json:"targetKind"` // "host" | "local" | "connector" | "ai" | "control"
+	ResolvedHosts    []ResolvedHostTarget `json:"resolvedHosts"`
+	ActionSummary    string               `json:"actionSummary"`
+	ExactContentKind string               `json:"exactContentKind"` // "shell_script" | "file_write" | "http_request" | "local_action" | "subscription_publish" | "approval" | "branch" | "ai_prompt"
+	ExactContent     string               `json:"exactContent"`
+	ContentLang      string               `json:"contentLang"`
+	TargetPath       string               `json:"targetPath,omitempty"`
+	HTTPMethod       string               `json:"httpMethod,omitempty"`
+	HTTPURL          string               `json:"httpUrl,omitempty"`
+	RiskLevel        string               `json:"riskLevel"`
+	RequiresApproval bool                 `json:"requiresApproval"`
+	EngineMode       string               `json:"engineMode"`
+	Warnings         []string             `json:"warnings,omitempty"`
+}
+
+type PreviewStepPlanRequest struct {
+	Workflow         Definition                `json:"workflow"`
+	NodeID           string                    `json:"nodeId"`
+	Inputs           map[string]any            `json:"inputs,omitempty"`
+	PriorStepOutputs map[string]map[string]any `json:"priorStepOutputs,omitempty"`
+	Locale           string                    `json:"locale,omitempty"`
+}
+
+type PreviewWorkflowPlanRequest struct {
+	Workflow         Definition                `json:"workflow"`
+	Inputs           map[string]any            `json:"inputs,omitempty"`
+	PriorStepOutputs map[string]map[string]any `json:"priorStepOutputs,omitempty"`
+	Locale           string                    `json:"locale,omitempty"`
 }
 
 type StepLogDTO struct {
@@ -410,6 +455,7 @@ func NormalizeNode(n Node) Node {
 	n.Params = nil
 
 	n.Section = strings.TrimSpace(n.Section)
+	n.HostID = strings.TrimSpace(n.HostID)
 	n.CustomNodeID = strings.TrimSpace(n.CustomNodeID)
 	if n.CustomNodeID == "" {
 		if cid, ok := n.Config["customNodeId"].(string); ok && strings.TrimSpace(cid) != "" {

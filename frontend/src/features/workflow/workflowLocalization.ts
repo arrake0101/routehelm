@@ -400,6 +400,30 @@ const CANONICAL_WORKFLOW_TEXT: BilingualEntry[] = [
     zh: '已完成只读验机（步骤 ①②），请核对双协议端口与伪装域名后批准执行探针与 sing-box 部署',
     en: 'Read-only checks (Steps 1-2) complete. Review dual-stack ports and Reality SNI before deploying the probe and sing-box.',
   },
+  {
+    zh: '隔离快测未达标，请结合上游画像、IP 质量与部署日志给出端口或协议调优建议。',
+    en: 'Quick speedtest missed target; inspect upstream host profile, IP quality, and deploy logs to propose port or protocol tuning.',
+  },
+  {
+    zh: '请诊断以下日志中的核心错误并给出安全修复建议：\n{{steps.ssh_logs_02.output.stdout}}',
+    en: 'Diagnose core errors in the following logs and suggest a safe recovery plan:\n{{steps.ssh_logs_02.output.stdout}}',
+  },
+  {
+    zh: '请诊断以下日志中的核心错误并给出安全修复建议：',
+    en: 'Diagnose core errors in the following logs and suggest a safe recovery plan:',
+  },
+  {
+    zh: 'AI 诊断建议：{{steps.ai_diag_04.output.summary}}。确认后将执行远端修复。',
+    en: 'AI diagnosis: {{steps.ai_diag_04.output.summary}}. Confirm to apply the remote recovery step.',
+  },
+  {
+    zh: '请确认变更内容与参数后再继续执行',
+    en: 'Review the planned changes and parameters before continuing.',
+  },
+  {
+    zh: '请结合上游步骤结果分析异常原因并给出清晰建议。',
+    en: 'Analyze upstream step results to diagnose anomalies and provide clear recommendations.',
+  },
   { zh: '部署单向轻量 Go 探针 (nice 19)，未配地址自动跳过', en: 'Deploy lightweight unidirectional Go probe (nice 19); auto-skip if unconfigured' },
   { zh: '按主机加锁部署 AnyTLS + VLESS Vision，零 s-ui', en: 'Per-host locked AnyTLS + VLESS Vision deploy, zero s-ui' },
   {

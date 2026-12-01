@@ -770,4 +770,61 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
     );
     assertStrictAsciiMono(hitlW23);
   });
+
+  it('renders Wave 24 workflow_preview_plan tool trace row with strict ASCII mono', () => {
+    const toolCalls: UIMessagePart[] = [
+      {
+        type: 'tool-call',
+        toolCallId: 'w24-tc-1',
+        toolName: 'workflow_preview_plan',
+        status: 'ok',
+        durationMs: 95,
+        args: { workflowId: 'wf-deploy-1', nodeId: 'step_singbox' },
+      },
+    ];
+    const toolResults: UIMessagePart[] = [
+      {
+        type: 'tool-result',
+        toolCallId: 'w24-tc-1',
+        toolName: 'workflow_preview_plan',
+        status: 'ok',
+        result: {
+          mode: 'step',
+          nodeId: 'step_singbox',
+          plan: {
+            nodeId: 'step_singbox',
+            targetKind: 'host',
+            resolvedHosts: [{ id: 'jp-tokyo-01', name: 'JP-Tokyo-01', address: '203.0.113.42:22', sshRouteMode: 'system' }],
+            actionSummary: '在 JP-Tokyo-01 上部署 AnyTLS + VLESS Reality',
+            exactContentKind: 'shell_script',
+            exactContent: 'install sing-box [已加密注入]',
+            contentLang: 'sh',
+            riskLevel: 'write_confirm',
+            requiresApproval: true,
+            engineMode: 'native_engine',
+          },
+        },
+      },
+    ];
+
+    const { container } = render(
+      <ToolTraceCollapsible
+        toolCalls={toolCalls}
+        toolResults={toolResults}
+        locale="zh-CN"
+        isOlderTurn={false}
+        isStreaming={false}
+      />,
+    );
+
+    const trigger = screen.getByTestId('agent-tool-trace-trigger');
+    expect(trigger.textContent).toContain('预览剧本执行计划');
+    fireEvent.click(trigger);
+
+    const row = screen.getByTestId('agent-trace-workflow-preview-plan-row');
+    expect(row.textContent).toContain('执行计划');
+    expect(row.textContent).toContain('在 JP-Tokyo-01 上部署 AnyTLS + VLESS Reality');
+    expect(row.textContent).toContain('step_singbox | host | shell_script | 1 host');
+    assertStrictAsciiMono(container);
+  });
 });

@@ -2,10 +2,13 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -825,6 +828,45 @@ func TestWorkflowWave16BlocksTemplatesAndCoreEngine(t *testing.T) {
 		t.Fatalf("expected Template 01 paused at app_deploy, got: %+v", runT01Pause1)
 	}
 
+	// Wave 24: step5_speed executes the real probe.RunProtocolQuickSpeedtest engine inside the routehelm-e2e subprocess.
+	// Bind real ephemeral loopback TCP listeners so the subprocess completes genuine TCP handshakes on tweaked ports!
+	anytlsLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen ephemeral anytls port: %v", err)
+	}
+	vlessLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		_ = anytlsLn.Close()
+		t.Fatalf("listen ephemeral vless port: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = anytlsLn.Close()
+		_ = vlessLn.Close()
+	})
+	anytlsPort := anytlsLn.Addr().(*net.TCPAddr).Port
+	vlessPort := vlessLn.Addr().(*net.TCPAddr).Port
+	var anytlsHits, vlessHits atomic.Int64
+	go func() {
+		for {
+			c, aErr := anytlsLn.Accept()
+			if aErr != nil {
+				return
+			}
+			anytlsHits.Add(1)
+			_ = c.Close()
+		}
+	}()
+	go func() {
+		for {
+			c, aErr := vlessLn.Accept()
+			if aErr != nil {
+				return
+			}
+			vlessHits.Add(1)
+			_ = c.Close()
+		}
+	}()
+
 	// Approve app_deploy with tweaked ports & SNI -> pauses at step5_speed (local.exec requiresApproval=true)
 	var runT01Pause2 runSummary
 	rig.rpc("WorkflowService.ResolveApproval", map[string]any{
@@ -832,8 +874,8 @@ func TestWorkflowWave16BlocksTemplatesAndCoreEngine(t *testing.T) {
 		"approvalId": runT01Pause1.PendingApproval.ApprovalID,
 		"approve":    true,
 		"tweakParams": map[string]any{
-			"anytlsPort":    20443,
-			"vlessPort":     21443,
+			"anytlsPort":    anytlsPort,
+			"vlessPort":     vlessPort,
 			"realityServer": "tweaked.apple.test",
 		},
 	}, &runT01Pause2)
@@ -851,6 +893,10 @@ func TestWorkflowWave16BlocksTemplatesAndCoreEngine(t *testing.T) {
 	if runT01Done.Status != "passed" {
 		t.Fatalf("expected Template 01 passed after step5_speed approval, got: %+v", runT01Done)
 	}
+	if vlessHits.Load() == 0 || anytlsHits.Load() == 0 {
+		t.Fatalf("expected real step5_speed TCP probe against tweaked ports (anytls=%d hits=%d, vless=%d hits=%d)",
+			anytlsPort, anytlsHits.Load(), vlessPort, vlessHits.Load())
+	}
 
 	var artifacts []struct {
 		Kind  string `json:"kind"`
@@ -860,14 +906,15 @@ func TestWorkflowWave16BlocksTemplatesAndCoreEngine(t *testing.T) {
 	if len(artifacts) != 3 {
 		t.Fatalf("expected 3 artifacts (url_copy, qr, text_file) from Template 01, got: %+v", artifacts)
 	}
+	expectedTweakedURL := fmt.Sprintf("vless://jp-tokyo-01@tweaked.apple.test:%d", vlessPort)
 	sawTweakedURL := false
 	for _, a := range artifacts {
-		if a.Kind == "url_copy" && strings.Contains(a.Value, "vless://jp-tokyo-01@tweaked.apple.test:21443") {
+		if a.Kind == "url_copy" && strings.Contains(a.Value, expectedTweakedURL) {
 			sawTweakedURL = true
 		}
 	}
 	if !sawTweakedURL {
-		t.Fatalf("expected tweaked VLESS URL artifact vless://jp-tokyo-01@tweaked.apple.test:21443, got: %+v", artifacts)
+		t.Fatalf("expected tweaked VLESS URL artifact %s, got: %+v", expectedTweakedURL, artifacts)
 	}
 
 	// RerunFromNode from art_deliver reuses upstream checkpoint without re-running step1_facts/step4_singbox on jp-tokyo-01

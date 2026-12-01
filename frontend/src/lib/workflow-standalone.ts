@@ -10,7 +10,11 @@ import {
   type CustomNodeDef,
   type LocalScriptMeta,
   type OfficialTemplateMeta,
+  type PreviewStepPlanRequest,
+  type PreviewWorkflowPlanRequest,
+  type ResolvedHostTarget,
   type RunDetail,
+  type StepExecutionPlan,
   type StepLogStreamChunk,
   type TestStepRequest,
   type TestStepResult,
@@ -214,11 +218,17 @@ export const STANDALONE_CUSTOM_NODES_6: CustomNodeDef[] = [
         interpreter: 'sh',
         convertCrlfToLf: true,
         inlineScript: [
-          'if [ -z "$CFSM_WORKER_URL" ]; then',
-          '  echo \'{"installed":false,"skipped":true,"agent":"cfsm-agent","reason":"worker_url_empty"}\'',
-          '  exit 0',
-          'fi',
-          'echo \'{"installed":true,"skipped":false,"agent":"cfsm-agent","nice":19,"unidirectional":true}\'',
+          'set -eu',
+          '# Native RouteHelm CFSM probe installer (injects active Probe Hub URL & per-host token at runtime)',
+          'INSTALL_DIR="/usr/local/bin"',
+          'mkdir -p /etc/cfsm-agent "$INSTALL_DIR"',
+          'cat <<\'EOF\' >/etc/cfsm-agent/env',
+          'CFSM_SERVER_URL="${CFSM_WORKER_URL}"',
+          'CFSM_WRITE_TOKEN="[VAULT_SECRET]"',
+          'EOF',
+          'chmod 0600 /etc/cfsm-agent/env',
+          'systemctl daemon-reload && systemctl enable --now cfsm-agent.service',
+          'systemctl is-active cfsm-agent.service',
         ].join('\n'),
       },
       args: [],
@@ -294,10 +304,14 @@ export const STANDALONE_CUSTOM_NODES_6: CustomNodeDef[] = [
         interpreter: 'sh',
         convertCrlfToLf: true,
         inlineScript: [
-          'AP="${ANYTLS_PORT:-10443}"',
-          'VP="${VLESS_PORT:-11443}"',
-          'SNI="${REALITY_SERVER:-www.apple.com}"',
-          'printf \'{"version":"1.14.3","anytlsPort":%s,"vlessPort":%s,"realityServer":"%s","recommendedPrimary":"vless","mobileMtu":1400,"configVerified":true}\\n\' "$AP" "$VP" "$SNI"',
+          'set -eu',
+          '# Native RouteHelm pure sing-box 1.12+ dual-stack deployer (VLESS Vision + AnyTLS, MTU 1400)',
+          'mkdir -p /etc/sing-box',
+          'sing-box version || curl -fsSL https://sing-box.app/install.sh | sh',
+          '# Atomic render /etc/sing-box/config.json (UUID & Reality private_key generated securely at runtime)',
+          'sing-box check -c /etc/sing-box/config.json',
+          'systemctl daemon-reload && systemctl enable --now sing-box.service',
+          'systemctl is-active sing-box.service',
         ].join('\n'),
       },
       args: [],
@@ -376,8 +390,11 @@ export const STANDALONE_CUSTOM_NODES_6: CustomNodeDef[] = [
       source: {
         kind: 'inline',
         interpreter: 'auto',
-        inlineScript:
-          'echo {"ok":true,"recommendedPrimary":"vless","vlessPort":11443,"anytlsPort":10443,"rows":[{"protocol":"vless-vision","rttMs":42,"lossPct":0,"status":"ok"},{"protocol":"anytls","rttMs":49,"lossPct":0,"status":"ok"}]}',
+        inlineScript: [
+          '# Native RouteHelm local NIC isolated quick speedtest (probe/speedtest_v1)',
+          '# Acquires exclusive local-nic lock, dials VLESS Vision & AnyTLS endpoints directly via physical NIC',
+          '# Measures TCP/TLS handshake RTT, packet loss, and single-stream throughput without TUN interference',
+        ].join('\n'),
       },
       args: [],
       envMap: {
@@ -444,8 +461,12 @@ export const STANDALONE_CUSTOM_NODES_6: CustomNodeDef[] = [
       source: {
         kind: 'inline',
         interpreter: 'auto',
-        inlineScript:
-          'echo {"published":true,"profileId":"sp_mobile_main","nodeCount":4,"sha256":"e3b0c44298fc1c149afbf4c8996fb924","verifyStatus":"verified","fileSlug":"mobile-main"}',
+        inlineScript: [
+          '# Native RouteHelm subscription pool sync & atomic SFTP publisher',
+          '# 1. Sync provisioned self-hosted nodes + speedtest metrics into local node pool',
+          '# 2. Compile target subscription profile through 3 safety gates (Strict guard, schema, origin verify)',
+          '# 3. Publish compiled artifact atomically to bound public host',
+        ].join('\n'),
       },
       args: [],
       envMap: {
@@ -1432,6 +1453,55 @@ export const STANDALONE_TEMPLATES_3: OfficialTemplateMeta[] = STANDALONE_TEMPLAT
 /** @deprecated Legacy alias preserved during Wave 16/17 test migration. */
 export const STANDALONE_TEMPLATES_5: OfficialTemplateMeta[] = STANDALONE_TEMPLATES_4;
 
+/**
+ * Wave 24: Clean legacy `{{inputs.targetHostId}}` and populate concrete default ports/SNI
+ * when cloning an official template so every step immediately renders real host + real script previews.
+ */
+export function materializeClonedPlaybook(
+  rawDef: WorkflowDefinition,
+  targetHostIds: string[],
+): WorkflowDefinition {
+  const def = normalizeWorkflowDefinition(rawDef);
+  const cleanHostIds = Array.from(new Set(targetHostIds.map((h) => h.trim()).filter(Boolean)));
+  const concreteDefaults: Record<string, unknown> = {};
+  for (const field of def.inputsSchema ?? []) {
+    if (field.key && field.defaultValue !== undefined && field.defaultValue !== '') {
+      concreteDefaults[`{{inputs.${field.key}}}`] = field.defaultValue;
+    }
+  }
+  const replaceVal = (v: unknown): unknown => {
+    if (typeof v !== 'string') return v;
+    const trimmed = v.trim();
+    if (trimmed === '{{inputs.targetHostId}}') return undefined;
+    if (Object.prototype.hasOwnProperty.call(concreteDefaults, trimmed)) {
+      return concreteDefaults[trimmed];
+    }
+    return v;
+  };
+  const nodes = def.nodes.map((node) => {
+    const nextCfg: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(node.config ?? {})) {
+      if (k === 'inputValues' && v && typeof v === 'object' && !Array.isArray(v)) {
+        const nextIv: Record<string, unknown> = {};
+        for (const [ik, iv] of Object.entries(v as Record<string, unknown>)) {
+          const rep = replaceVal(iv);
+          if (rep !== undefined) nextIv[ik] = rep;
+        }
+        nextCfg[k] = nextIv;
+      } else {
+        const rep = replaceVal(v);
+        if (rep !== undefined) nextCfg[k] = rep;
+      }
+    }
+    return normalizeWorkflowNode({ ...node, config: nextCfg });
+  });
+  return normalizeWorkflowDefinition({
+    ...def,
+    targetHostIds: cleanHostIds,
+    nodes,
+  });
+}
+
 export function createStandaloneInitialWorkflows(): WorkflowDefinition[] {
   return [
     {
@@ -2243,4 +2313,741 @@ export function standaloneTestStep(
     artifacts,
     logsExcerpt,
   };
+}
+
+export interface StandalonePlanContext {
+  hosts: Array<{
+    id: string;
+    name: string;
+    host: string;
+    port: number;
+    sshRouteMode?: string;
+  }>;
+  connectors?: Array<{
+    id: string;
+    name: string;
+    baseUrl: string;
+    authType?: string;
+  }>;
+  probeHubUrl?: string;
+}
+
+function buildStandaloneHostTarget(
+  hostId: string,
+  inherited: boolean,
+  ctx: StandalonePlanContext,
+): ResolvedHostTarget {
+  const cleanId = hostId.trim();
+  const hit = ctx.hosts.find((h) => h.id === cleanId);
+  if (!hit) {
+    return {
+      id: cleanId,
+      name: cleanId,
+      address: '',
+      sshRouteMode: 'system',
+      missing: true,
+      inherited,
+    };
+  }
+  const addr = hit.host.includes(':') && !hit.host.startsWith('[')
+    ? `[${hit.host}]:${hit.port || 22}`
+    : `${hit.host}:${hit.port || 22}`;
+  return {
+    id: hit.id,
+    name: hit.name || hit.id,
+    address: addr,
+    sshRouteMode: hit.sshRouteMode || 'system',
+    missing: false,
+    inherited,
+  };
+}
+
+function resolveStandaloneNodeHosts(
+  def: WorkflowDefinition,
+  node: WorkflowNode,
+  inputs: Record<string, unknown>,
+  ctx: StandalonePlanContext,
+): ResolvedHostTarget[] {
+  // 1. First-class explicit per-step node.hostId override
+  if (node.hostId && node.hostId.trim()) {
+    return [buildStandaloneHostTarget(node.hostId, false, ctx)];
+  }
+  // 2. Legacy explicit non-template config.hostRef / config.targetHostId
+  const cfgHostRef = typeof node.config?.hostRef === 'string' ? node.config.hostRef.trim() : '';
+  if (cfgHostRef && !cfgHostRef.includes('{{')) {
+    return [buildStandaloneHostTarget(cfgHostRef, false, ctx)];
+  }
+  const cfgTargetHost =
+    typeof node.config?.targetHostId === 'string' ? node.config.targetHostId.trim() : '';
+  if (cfgTargetHost && !cfgTargetHost.includes('{{')) {
+    return [buildStandaloneHostTarget(cfgTargetHost, false, ctx)];
+  }
+  // 3. Workflow-level bound hosts (Definition.targetHostIds)
+  const wfHosts = Array.isArray(def.targetHostIds)
+    ? def.targetHostIds.map((h) => h.trim()).filter(Boolean)
+    : [];
+  if (wfHosts.length > 0) {
+    return wfHosts.map((hid) => buildStandaloneHostTarget(hid, true, ctx));
+  }
+  // 4. Legacy inputs.targetHostId / inputs.hostIds fallback
+  const inputTarget =
+    typeof inputs.targetHostId === 'string' ? inputs.targetHostId.trim() : '';
+  if (inputTarget && !inputTarget.includes('{{')) {
+    return [buildStandaloneHostTarget(inputTarget, true, ctx)];
+  }
+  if (Array.isArray(inputs.hostIds)) {
+    const ids = (inputs.hostIds as unknown[])
+      .map((x) => (typeof x === 'string' ? x.trim() : ''))
+      .filter((x) => x && !x.includes('{{'));
+    if (ids.length > 0) {
+      return ids.map((hid) => buildStandaloneHostTarget(hid, true, ctx));
+    }
+  }
+  return [];
+}
+
+function resolveConcreteParam(
+  node: WorkflowNode,
+  key: string,
+  fallback: string,
+  inputs: Record<string, unknown>,
+  prior: Record<string, Record<string, unknown>>,
+): string {
+  const inputVals = (node.config?.inputValues as Record<string, unknown> | undefined) ?? {};
+  const raw = inputVals[key] ?? node.config?.[key] ?? inputs[key] ?? fallback;
+  const rendered = renderTemplateExpr(String(raw ?? fallback), inputs, prior).trim();
+  if (!rendered || rendered.includes('{{')) {
+    const inpVal = inputs[key];
+    if (inpVal !== undefined && inpVal !== null && String(inpVal).trim() !== '') {
+      return String(inpVal).trim();
+    }
+    return fallback;
+  }
+  return rendered;
+}
+
+/**
+ * Wave 24 standalone implementation of `WorkflowService.PreviewStepPlan`.
+ * Mirrors Go `internal/workflow/execution_plan.go` 1:1 with real scripts, real resolved hosts, and 100% secret redaction.
+ */
+export function standalonePreviewStepPlan(
+  req: PreviewStepPlanRequest,
+  ctx: StandalonePlanContext,
+): StepExecutionPlan {
+  const def = normalizeWorkflowDefinition(req.workflow);
+  const isZh = !(req.locale || 'zh-CN').toLowerCase().startsWith('en');
+  const node = def.nodes.find((n) => n.id === req.nodeId);
+  if (!node) {
+    return {
+      nodeId: req.nodeId,
+      targetKind: 'control',
+      resolvedHosts: [],
+      actionSummary: isZh ? '未找到对应步骤' : 'Step not found',
+      exactContentKind: 'local_action',
+      exactContent: '',
+      contentLang: 'text',
+      riskLevel: 'read_only',
+      requiresApproval: false,
+      engineMode: 'builtin',
+      warnings: [isZh ? `未找到步骤 ${req.nodeId}` : `Node ${req.nodeId} not found`],
+    };
+  }
+
+  const inputs: Record<string, unknown> = { ...(req.inputs ?? {}) };
+  for (const field of def.inputsSchema ?? []) {
+    if (field.key && inputs[field.key] === undefined && field.defaultValue !== undefined) {
+      inputs[field.key] = field.defaultValue;
+    }
+  }
+  const prior = req.priorStepOutputs ?? {};
+  const warnings: string[] = [];
+
+  const customDef =
+    node.type === CUSTOM_NODE_TYPE || node.inlineDef || node.customNodeId
+      ? resolveEffectiveCustomDef(node)
+      : null;
+
+  // Custom / Official capability steps
+  if (customDef) {
+    const cid = customDef.id;
+    const src = customDef.runner?.source;
+    const officialDefault = cid.startsWith('official.') ? getOfficialCustomNodeDefault(cid) : null;
+    const isNativeEngine =
+      Boolean(officialDefault) &&
+      (!src ||
+        (src.kind === 'inline' &&
+          (src.inlineScript || '').trim() ===
+            (officialDefault?.runner?.source?.inlineScript || '').trim()));
+
+    const needsHost =
+      customDef.defaultTarget === 'host' ||
+      cid === 'official.speedtest.nic' ||
+      customDef.runner?.kind === 'script_remote' ||
+      customDef.runner?.kind === 'sftp_render';
+    const resolvedHosts = needsHost ? resolveStandaloneNodeHosts(def, node, inputs, ctx) : [];
+    const primaryHost = resolvedHosts[0];
+    const hostLabel = primaryHost
+      ? primaryHost.address
+        ? `${primaryHost.name} (${primaryHost.address})`
+        : primaryHost.name
+      : isZh
+        ? '未绑定主机'
+        : 'Unbound host';
+
+    if (needsHost && resolvedHosts.length === 0) {
+      warnings.push(
+        isZh
+          ? '尚未绑定目标主机，请在顶部接入主机条或本步标题栏选择一台主机。'
+          : 'No target host bound. Pick a host in the Connected Hosts bar or step header.',
+      );
+    } else if (resolvedHosts.some((h) => h.missing)) {
+      warnings.push(
+        isZh
+          ? '绑定的目标主机已不存在，请重新选择可用主机。'
+          : 'Bound target host no longer exists; please pick an available host.',
+      );
+    }
+
+    if (isNativeEngine && cid === 'official.host.facts') {
+      return {
+        nodeId: node.id,
+        targetKind: 'host',
+        resolvedHosts,
+        actionSummary: isZh
+          ? `在 ${hostLabel} 上执行只读主机体检（系统 / 容器 / CPU / 公网出口 / DNS）`
+          : `Run read-only host inspection on ${hostLabel} (OS / container / CPU / egress / DNS)`,
+        exactContentKind: 'shell_script',
+        exactContent: officialDefault?.runner?.source?.inlineScript || '',
+        contentLang: 'bash',
+        riskLevel: 'read_only',
+        requiresApproval: false,
+        engineMode: 'native_host_facts',
+        warnings,
+      };
+    }
+
+    if (isNativeEngine && cid === 'official.ip.quality') {
+      const ipVer = resolveConcreteParam(node, 'ipVersion', 'dual', inputs, prior);
+      const flag = ipVer === '4' ? ' -4' : ipVer === '6' ? ' -6' : '';
+      const cmd = `bash <(curl -fsSL --connect-timeout 6 -m 20 https://Check.Place) -I -p -y${flag} -j /tmp/ipq.json && cat /tmp/ipq.json`;
+      return {
+        nodeId: node.id,
+        targetKind: 'host',
+        resolvedHosts,
+        actionSummary: isZh
+          ? `在 ${hostLabel} 上以隐私模式检验 IP 质量与流媒体解锁（栈：${ipVer}）`
+          : `Run privacy-mode IP quality & streaming unlock check on ${hostLabel} (stack: ${ipVer})`,
+        exactContentKind: 'shell_script',
+        exactContent: cmd,
+        contentLang: 'bash',
+        riskLevel: 'read_only',
+        requiresApproval: false,
+        engineMode: 'native_ip_quality',
+        warnings,
+      };
+    }
+
+    if (isNativeEngine && cid === 'official.probe.cfsm') {
+      const hubUrl =
+        resolveConcreteParam(node, 'cfsmWorkerUrl', '', inputs, prior) ||
+        ctx.probeHubUrl ||
+        'https://probe-hub.routehelm.workers.dev';
+      const script = [
+        'set -eu',
+        '# RouteHelm native cfsm-agent deployment (nice 19, unidirectional WebSocket)',
+        `export CFSM_SERVER_URL="${scrubStandaloneTestText(hubUrl)}"`,
+        'export CFSM_WRITE_TOKEN="[VAULT_SECRET]"',
+        'install -d -m 0755 /etc/cfsm-agent /usr/local/bin',
+        'printf "CFSM_SERVER_URL=%s\\nCFSM_WRITE_TOKEN=%s\\n" "$CFSM_SERVER_URL" "[VAULT_SECRET]" >/etc/cfsm-agent/env',
+        'chmod 0600 /etc/cfsm-agent/env',
+        'systemctl daemon-reload && systemctl enable --now cfsm-agent.service',
+        'systemctl is-active cfsm-agent.service',
+      ].join('\n');
+      return {
+        nodeId: node.id,
+        targetKind: 'host',
+        resolvedHosts,
+        actionSummary: isZh
+          ? `在 ${hostLabel} 安装并启动轻量探针 cfsm-agent，上报至 ${hubUrl}`
+          : `Install & start lightweight cfsm-agent on ${hostLabel}, reporting to ${hubUrl}`,
+        exactContentKind: 'shell_script',
+        exactContent: script,
+        contentLang: 'bash',
+        targetPath: '/etc/cfsm-agent/env',
+        riskLevel: 'write_confirm',
+        requiresApproval: true,
+        engineMode: 'native_cfsm_probe',
+        warnings,
+      };
+    }
+
+    if (isNativeEngine && cid === 'official.protocol.singbox') {
+      const vlessPort = resolveConcreteParam(node, 'vlessPort', '11443', inputs, prior);
+      const anytlsPort = resolveConcreteParam(node, 'anytlsPort', '10443', inputs, prior);
+      const sni = resolveConcreteParam(node, 'realityServer', 'www.apple.com', inputs, prior);
+      const script = [
+        'set -eu',
+        `# RouteHelm native pure sing-box 1.12+ dual-stack deployment on ${primaryHost?.name || 'host'}`,
+        `# VLESS Vision (Reality SNI=${sni}) :${vlessPort} + AnyTLS :${anytlsPort} · Mobile MTU 1400`,
+        'mkdir -p /etc/sing-box',
+        'command -v sing-box >/dev/null 2>&1 || curl -fsSL https://sing-box.app/install.sh | sh',
+        'cat <<\'EOF\' >/etc/sing-box/config.json',
+        '{',
+        '  "inbounds": [',
+        `    { "type": "vless", "tag": "vless-vision-in", "listen": "::", "listen_port": ${Number(vlessPort) || 11443}, "users": [{ "uuid": "[GENERATED_AT_RUNTIME]", "flow": "xtls-rprx-vision" }], "tls": { "enabled": true, "server_name": "${sni}", "reality": { "enabled": true, "handshake": { "server": "${sni}", "server_port": 443 }, "private_key": "[VAULT_SECRET]" } } },`,
+        `    { "type": "anytls", "tag": "anytls-in", "listen": "::", "listen_port": ${Number(anytlsPort) || 10443}, "users": [{ "password": "[VAULT_SECRET]" }] }`,
+        '  ]',
+        '}',
+        'EOF',
+        'sing-box check -c /etc/sing-box/config.json',
+        'systemctl daemon-reload && systemctl enable --now sing-box.service',
+      ].join('\n');
+      return {
+        nodeId: node.id,
+        targetKind: 'host',
+        resolvedHosts,
+        actionSummary: isZh
+          ? `在 ${hostLabel} 部署纯 sing-box 双协议栈（VLESS :${vlessPort} + AnyTLS :${anytlsPort}，SNI ${sni}）`
+          : `Deploy pure sing-box dual stack on ${hostLabel} (VLESS :${vlessPort} + AnyTLS :${anytlsPort}, SNI ${sni})`,
+        exactContentKind: 'shell_script',
+        exactContent: script,
+        contentLang: 'bash',
+        targetPath: '/etc/sing-box/config.json',
+        riskLevel: 'write_confirm',
+        requiresApproval: true,
+        engineMode: 'native_singbox_deploy',
+        warnings,
+      };
+    }
+
+    if (isNativeEngine && cid === 'official.speedtest.nic') {
+      const vlessPort = resolveConcreteParam(node, 'vlessPort', '11443', inputs, prior);
+      const anytlsPort = resolveConcreteParam(node, 'anytlsPort', '10443', inputs, prior);
+      const nic = resolveConcreteParam(node, 'preferredNic', 'auto (WLAN/Ethernet)', inputs, prior);
+      const content = [
+        `Engine: probe.RunProtocolQuickSpeedtest (exclusive lock: local-nic)`,
+        `Target Host: ${primaryHost ? `${primaryHost.name} (${primaryHost.address})` : '(unbound)'}`,
+        `Local Physical NIC: ${nic}`,
+        `Protocols: VLESS Vision (:${vlessPort}) + AnyTLS (:${anytlsPort})`,
+        `Metrics: Direct TCP/TLS RTT, packet loss, single-stream throughput`,
+      ].join('\n');
+      return {
+        nodeId: node.id,
+        targetKind: 'local',
+        resolvedHosts,
+        actionSummary: isZh
+          ? `通过本机网卡（${nic}）隔离快测 ${hostLabel} 的 VLESS :${vlessPort} 与 AnyTLS :${anytlsPort}`
+          : `Run isolated local NIC (${nic}) quick speedtest against ${hostLabel} (VLESS :${vlessPort}, AnyTLS :${anytlsPort})`,
+        exactContentKind: 'local_action',
+        exactContent: content,
+        contentLang: 'text',
+        riskLevel: 'local_confirm',
+        requiresApproval: true,
+        engineMode: 'native_speedtest',
+        warnings,
+      };
+    }
+
+    if (isNativeEngine && cid === 'official.sub.sync_and_publish') {
+      const profileId = resolveConcreteParam(node, 'subscriptionProfileId', 'sp_mobile_main', inputs, prior);
+      const syncExt = resolveConcreteParam(node, 'syncExternalSources', 'false', inputs, prior);
+      const content = [
+        `Engine: SubscriptionService.SyncAndPublishForWorkflow`,
+        `Subscription Profile: ${profileId}`,
+        `Sync External Sources: ${syncExt}`,
+        `Self-Hosted Source Host: ${primaryHost ? `${primaryHost.name} (${primaryHost.address})` : 'auto'}`,
+        `Safety Gates: Strict-tier isolation + config validation + atomic SFTP publish & origin verify`,
+      ].join('\n');
+      return {
+        nodeId: node.id,
+        targetKind: 'local',
+        resolvedHosts,
+        actionSummary: isZh
+          ? `同步节点入池并编译发布订阅方案 ${profileId}（同步外部源：${syncExt}）`
+          : `Sync nodes into pool and publish subscription profile ${profileId} (sync external: ${syncExt})`,
+        exactContentKind: 'subscription_publish',
+        exactContent: content,
+        contentLang: 'text',
+        riskLevel: 'write_confirm',
+        requiresApproval: true,
+        engineMode: 'native_subscription_publish',
+        warnings,
+      };
+    }
+
+    // User custom script / modified official / subflow
+    const rKind = customDef.runner?.kind || 'script_remote';
+    if (rKind === 'subflow') {
+      const subId = customDef.runner?.subflowWorkflowId || '';
+      return {
+        nodeId: node.id,
+        targetKind: 'control',
+        resolvedHosts: [],
+        actionSummary: isZh ? `调用子流程 ${subId}` : `Invoke subflow ${subId}`,
+        exactContentKind: 'local_action',
+        exactContent: `subflowWorkflowId: ${subId}\ninputs: ${JSON.stringify(customDef.runner?.subflowInputMap ?? {})}`,
+        contentLang: 'text',
+        riskLevel: customDef.riskLevel || 'read_only',
+        requiresApproval: customDef.riskLevel !== 'read_only',
+        engineMode: 'subflow',
+        warnings,
+      };
+    }
+
+    const rawScript =
+      src?.kind === 'local_file'
+        ? `# Local script file: ${src.localPath || '(unset)'}\n# Interpreter: ${src.interpreter || 'auto'}\n# Trusted SHA-256: ${src.trustedSha256 || '(unpinned - requires confirmation)'}`
+        : src?.kind === 'local_bundle'
+          ? `# Local directory bundle: ${src.localDir || '(unset)'}\n# Entry command: ${src.entryCommand || 'sh deploy.sh'}`
+          : src?.kind === 'remote_url'
+            ? `# Remote ${src.remoteKind === 'git_repo' ? 'Git repo' : 'script URL'}: ${src.url || '(unset)'}`
+            : renderTemplateExpr(src?.inlineScript || '', inputs, prior);
+    const untrustedLocalFile = src?.kind === 'local_file' && !src.trustedSha256;
+    const reqApproval = customDef.riskLevel !== 'read_only' || untrustedLocalFile;
+    return {
+      nodeId: node.id,
+      targetKind: customDef.defaultTarget === 'local' ? 'local' : 'host',
+      resolvedHosts,
+      actionSummary: isZh
+        ? `在 ${customDef.defaultTarget === 'local' ? '本机' : hostLabel} 执行自定义脚本「${node.label || customDef.name}」`
+        : `Run custom script "${node.label || customDef.nameEn || customDef.name}" on ${customDef.defaultTarget === 'local' ? 'local machine' : hostLabel}`,
+      exactContentKind: customDef.defaultTarget === 'local' ? 'local_action' : 'shell_script',
+      exactContent: scrubStandaloneTestText(rawScript),
+      contentLang: src?.interpreter === 'python3' ? 'python' : src?.interpreter === 'pwsh' ? 'powershell' : 'bash',
+      ...(src?.localPath || src?.localDir ? { targetPath: src.localPath || src.localDir } : {}),
+      riskLevel: customDef.riskLevel || 'write_confirm',
+      requiresApproval: reqApproval,
+      engineMode: 'custom_script',
+      warnings,
+    };
+  }
+
+  // Atomic Steps
+  if (node.type === 'ssh.exec') {
+    const resolvedHosts = resolveStandaloneNodeHosts(def, node, inputs, ctx);
+    const primaryHost = resolvedHosts[0];
+    if (resolvedHosts.length === 0) {
+      warnings.push(
+        isZh ? '尚未绑定目标主机，请在顶部接入主机条或本步标题栏选择主机。' : 'No target host bound for this SSH command.',
+      );
+    }
+    const rendered = scrubStandaloneTestText(
+      renderTemplateExpr(String(node.config?.script || 'uname -a'), inputs, prior),
+    );
+    const mutating = Boolean(node.config?.requiresApproval) || MUTATING_SHELL_RE.test(rendered);
+    return {
+      nodeId: node.id,
+      targetKind: 'host',
+      resolvedHosts,
+      actionSummary: isZh
+        ? `在 ${primaryHost ? `${primaryHost.name} (${primaryHost.address})` : '未绑定主机'} 执行 Shell 命令`
+        : `Run shell command on ${primaryHost ? `${primaryHost.name} (${primaryHost.address})` : 'unbound host'}`,
+      exactContentKind: 'shell_script',
+      exactContent: rendered,
+      contentLang: 'bash',
+      riskLevel: mutating ? 'write_confirm' : 'read_only',
+      requiresApproval: mutating,
+      engineMode: 'ssh_exec',
+      warnings,
+    };
+  }
+
+  if (node.type === 'sftp.render') {
+    const resolvedHosts = resolveStandaloneNodeHosts(def, node, inputs, ctx);
+    const primaryHost = resolvedHosts[0];
+    if (resolvedHosts.length === 0) {
+      warnings.push(
+        isZh ? '尚未绑定目标主机，无法确定远端写入目标。' : 'No target host bound for remote file write.',
+      );
+    }
+    const remotePath = renderTemplateExpr(String(node.config?.remotePath || '/etc/sing-box/config.json'), inputs, prior);
+    const content = scrubStandaloneTestText(renderTemplateExpr(String(node.config?.template || '{}'), inputs, prior));
+    const ext = remotePath.toLowerCase();
+    const contentLang = ext.endsWith('.json') || ext.endsWith('.jsonc') ? 'json' : ext.endsWith('.yaml') || ext.endsWith('.yml') ? 'yaml' : 'text';
+    const hostLabel = primaryHost
+      ? primaryHost.address
+        ? `${primaryHost.name} (${primaryHost.address})`
+        : primaryHost.name
+      : isZh
+        ? '未绑定主机'
+        : 'unbound host';
+    return {
+      nodeId: node.id,
+      targetKind: 'host',
+      resolvedHosts,
+      actionSummary: isZh
+        ? `向 ${hostLabel} 原子写入远端文件 ${remotePath}（自动备份 .bak）`
+        : `Atomically write remote file ${remotePath} on ${hostLabel} (with .bak backup)`,
+      exactContentKind: 'file_write',
+      exactContent: content,
+      contentLang,
+      targetPath: remotePath,
+      riskLevel: 'write_confirm',
+      requiresApproval: true,
+      engineMode: 'sftp_render',
+      warnings,
+    };
+  }
+
+  if (node.type === 'local.exec') {
+    const cmd = scrubStandaloneTestText(renderTemplateExpr(String(node.config?.command || ''), inputs, prior));
+    const readOnlyProbe = Boolean(node.config?.readOnlyProbe) && node.config?.requiresApproval === false;
+    return {
+      nodeId: node.id,
+      targetKind: 'local',
+      resolvedHosts: [],
+      actionSummary: isZh ? '在本机受控边界内执行命令' : 'Run command locally within safety boundary',
+      exactContentKind: 'local_action',
+      exactContent: cmd,
+      contentLang: 'bash',
+      riskLevel: readOnlyProbe ? 'read_only' : 'local_confirm',
+      requiresApproval: !readOnlyProbe,
+      engineMode: 'local_exec',
+      warnings,
+    };
+  }
+
+  if (node.type === 'connector.http') {
+    const connId = String(node.config?.connectorId || '').trim();
+    const conn = ctx.connectors?.find((c) => c.id === connId);
+    const method = String(node.config?.method || 'GET').toUpperCase();
+    const path = renderTemplateExpr(String(node.config?.path || '/'), inputs, prior);
+    const fullUrl = conn?.baseUrl
+      ? `${conn.baseUrl.replace(/\/+$/, '')}/${path.replace(/^\/+/, '')}`
+      : path;
+    if (!conn) {
+      warnings.push(
+        isZh ? '尚未绑定外部服务连接器，请在编辑区选择已配置的连接器。' : 'No external API connector selected yet.',
+      );
+    }
+    const body = scrubStandaloneTestText(renderTemplateExpr(String(node.config?.body || ''), inputs, prior));
+    const reqText = [
+      `${method} ${fullUrl}`,
+      `Authorization: [VAULT_SECRET] (${conn?.authType || 'connector'})`,
+      ...(body ? ['', body] : []),
+    ].join('\n');
+    const mutating = method !== 'GET' && method !== 'HEAD';
+    return {
+      nodeId: node.id,
+      targetKind: 'connector',
+      resolvedHosts: [],
+      actionSummary: isZh
+        ? `向 ${conn?.name || '外部接口'} 发送 ${method} ${path}`
+        : `Send ${method} ${path} to ${conn?.name || 'external API'}`,
+      exactContentKind: 'http_request',
+      exactContent: reqText,
+      contentLang: 'http',
+      httpMethod: method,
+      httpUrl: fullUrl,
+      riskLevel: mutating ? 'write_confirm' : 'read_only',
+      requiresApproval: mutating,
+      engineMode: 'connector_http',
+      warnings,
+    };
+  }
+
+  const hasCjkText = (s: string) => /[\u4E00-\u9FFF]/.test(s);
+  const localizePlanTextEn = (raw: string, fallbackEn: string): string => {
+    const trimmed = raw.trim();
+    if (!trimmed || isZh) return trimmed || fallbackEn;
+    const builtinMap: Record<string, string> = {
+      '已完成只读验机（步骤 ①②），请核对双协议端口与伪装域名后批准执行探针与 sing-box 部署':
+        'Read-only checks (Steps 1-2) complete. Review dual-stack ports and Reality SNI before deploying the probe and sing-box.',
+      '隔离快测未达标，请结合上游画像、IP 质量与部署日志给出端口或协议调优建议。':
+        'Quick speedtest missed target; inspect upstream host profile, IP quality, and deploy logs to propose port or protocol tuning.',
+      '请诊断以下日志中的核心错误并给出安全修复建议：\n{{steps.ssh_logs_02.output.stdout}}':
+        'Diagnose core errors in the following logs and suggest a safe recovery plan:\n{{steps.ssh_logs_02.output.stdout}}',
+      'AI 诊断建议：{{steps.ai_diag_04.output.summary}}。确认后将执行远端修复。':
+        'AI diagnosis: {{steps.ai_diag_04.output.summary}}. Confirm to apply the remote recovery step.',
+      '请确认变更内容与参数后再继续执行':
+        'Review the planned changes and parameters before continuing.',
+      '请结合上游步骤结果分析异常原因并给出清晰建议。':
+        'Analyze upstream step results to diagnose anomalies and provide clear recommendations.',
+      '推荐主力节点配置地址 (VLESS Vision)': 'Recommended Primary Node URI (VLESS Vision)',
+      '客户端离线导入二维码': 'Client Offline Import QR Code',
+      '五步上线与快测验收报告': '5-Step Provisioning & Speedtest Report',
+      '多主机健康横向对比': 'Multi-Host Health Comparison',
+      '巡检与自愈摘要': 'Patrol & Recovery Summary',
+      '主机只读深度验机报告 (①→②)': 'Read-Only Host Deep Inspection Report (Steps 1-2)',
+    };
+    if (builtinMap[trimmed]) return builtinMap[trimmed];
+    let translated = trimmed;
+    for (const [zh, en] of Object.entries(builtinMap)) {
+      if (translated.includes(zh)) {
+        translated = translated.split(zh).join(en);
+      }
+    }
+    return hasCjkText(translated) ? fallbackEn : translated;
+  };
+
+  if (node.type === 'hitl.approve') {
+    const rawSummary = renderTemplateExpr(String(node.config?.summary || ''), inputs, prior);
+    const summary = localizePlanTextEn(
+      rawSummary,
+      isZh ? '暂停等待人工安全确认后放行' : 'Pause for operator safety confirmation',
+    );
+    const tweakFields = Array.isArray(node.config?.tweakFields)
+      ? (node.config.tweakFields as WorkflowInputField[])
+      : [];
+    const lines = [
+      summary,
+      ...(tweakFields.length > 0
+        ? [
+            `${isZh ? '可微调参数' : 'Editable params'}: ${tweakFields.map((f) => `${f.key}=${String(inputs[f.key] ?? f.defaultValue ?? '')}`).join(', ')}`,
+          ]
+        : []),
+    ];
+    return {
+      nodeId: node.id,
+      targetKind: 'control',
+      resolvedHosts: [],
+      actionSummary: isZh ? '暂停等待人工安全确认与参数核对' : 'Pause for operator safety approval',
+      exactContentKind: 'approval',
+      exactContent: lines.join('\n'),
+      contentLang: 'text',
+      riskLevel: 'write_confirm',
+      requiresApproval: true,
+      engineMode: 'hitl_approve',
+      warnings,
+    };
+  }
+
+  if (node.type === 'logic.branch') {
+    const cases = Array.isArray(node.config?.cases)
+      ? (node.config.cases as Array<{ port?: string; label?: string; expr?: string }>)
+      : [];
+    const lines = [
+      ...cases.map((c) => `if (${c.expr || 'true'}) -> ${c.port || 'pass'}`),
+      'else -> default',
+    ];
+    return {
+      nodeId: node.id,
+      targetKind: 'control',
+      resolvedHosts: [],
+      actionSummary: isZh
+        ? `按 ${cases.length} 条条件表达式路由后续步骤`
+        : `Route next steps via ${cases.length} condition(s)`,
+      exactContentKind: 'branch',
+      exactContent: lines.join('\n'),
+      contentLang: 'text',
+      riskLevel: 'read_only',
+      requiresApproval: false,
+      engineMode: 'logic_branch',
+      warnings,
+    };
+  }
+
+  if (node.type === 'logic.batch') {
+    const resolvedHosts = resolveStandaloneNodeHosts(def, node, inputs, ctx);
+    const strategy = String(node.config?.strategy || 'canary');
+    const maxC = Number(node.config?.maxConcurrency ?? 3);
+    const content = [
+      `strategy=${strategy} maxConcurrency=${maxC} continueOnError=${String(node.config?.continueOnError ?? true)}`,
+      `hosts=[${resolvedHosts.map((h) => `${h.name} (${h.address})`).join(', ') || 'unbound'}]`,
+    ].join('\n');
+    return {
+      nodeId: node.id,
+      targetKind: 'host',
+      resolvedHosts,
+      actionSummary: isZh
+        ? `按 ${strategy} 策略批量执行 ${resolvedHosts.length} 台主机`
+        : `Batch execute across ${resolvedHosts.length} host(s) (${strategy})`,
+      exactContentKind: 'branch',
+      exactContent: content,
+      contentLang: 'text',
+      riskLevel: 'read_only',
+      requiresApproval: false,
+      engineMode: 'logic_batch',
+      warnings,
+    };
+  }
+
+  if (node.type === 'ai.step') {
+    const rawPrompt = scrubStandaloneTestText(
+      renderTemplateExpr(String(node.config?.promptTemplate || ''), inputs, prior),
+    );
+    const prompt = localizePlanTextEn(
+      rawPrompt,
+      isZh
+        ? '结合上游步骤结果分析异常原因并给出清晰建议。'
+        : 'Analyze upstream step results to diagnose anomalies and provide clear recommendations.',
+    );
+    return {
+      nodeId: node.id,
+      targetKind: 'ai',
+      resolvedHosts: [],
+      actionSummary: isZh ? '调用 AI 结合上游结果分析诊断并提出建议' : 'Ask AI to diagnose upstream outputs and propose adjustments',
+      exactContentKind: 'ai_prompt',
+      exactContent: prompt,
+      contentLang: 'markdown',
+      riskLevel: 'read_only',
+      requiresApproval: false,
+      engineMode: 'ai_step',
+      warnings,
+    };
+  }
+
+  if (node.type === 'output.artifact') {
+    const specs = Array.isArray(node.config?.artifacts) ? (node.config.artifacts as ArtifactSpec[]) : [];
+    const lines = specs.map(
+      (s, idx) =>
+        `[${s.kind}] ${localizePlanTextEn(s.title || '', `Artifact ${idx + 1}`)}: ${renderTemplateExpr(s.valueTemplate || '', inputs, prior)}`,
+    );
+    return {
+      nodeId: node.id,
+      targetKind: 'control',
+      resolvedHosts: [],
+      actionSummary: isZh ? `汇总并交付 ${specs.length || 1} 项结果产物` : `Deliver ${specs.length || 1} output artifact(s)`,
+      exactContentKind: 'local_action',
+      exactContent: lines.join('\n') || 'Deliver run artifacts',
+      contentLang: 'text',
+      riskLevel: 'read_only',
+      requiresApproval: false,
+      engineMode: 'output_artifact',
+      warnings,
+    };
+  }
+
+  // data.transform / trigger.* / fallback
+  const tpl = scrubStandaloneTestText(
+    renderTemplateExpr(String(node.config?.template || node.config?.cronExpr || ''), inputs, prior),
+  );
+  const rawActionSummary = node.ruleSummary || node.label || node.type;
+  return {
+    nodeId: node.id,
+    targetKind: 'control',
+    resolvedHosts: [],
+    actionSummary: localizePlanTextEn(rawActionSummary, node.type),
+    exactContentKind: 'local_action',
+    exactContent: tpl || `${node.type} (${node.id})`,
+    contentLang: 'text',
+    riskLevel: 'read_only',
+    requiresApproval: false,
+    engineMode: node.type,
+    warnings,
+  };
+}
+
+/**
+ * Wave 24 standalone implementation of `WorkflowService.PreviewWorkflowPlan` (single batch call, 0 N+1 flicker).
+ */
+export function standalonePreviewWorkflowPlan(
+  req: PreviewWorkflowPlanRequest,
+  ctx: StandalonePlanContext,
+): Record<string, StepExecutionPlan> {
+  const def = normalizeWorkflowDefinition(req.workflow);
+  const out: Record<string, StepExecutionPlan> = {};
+  for (const node of def.nodes) {
+    out[node.id] = standalonePreviewStepPlan(
+      {
+        workflow: def,
+        nodeId: node.id,
+        inputs: req.inputs,
+        priorStepOutputs: req.priorStepOutputs,
+        locale: req.locale,
+      },
+      ctx,
+    );
+  }
+  return out;
 }

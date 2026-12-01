@@ -39,9 +39,10 @@ type WorkflowState struct {
 	BatchID         string
 	BatchIndex      int
 	BatchTotal      int
-	FailPolicy      string
-	InputsJSON      string
-	HostIDsJSON     string
+	FailPolicy        string
+	InputsJSON        string
+	TweakedInputsJSON string
+	HostIDsJSON       string
 	StepsJSON       string
 	NodeStatesJSON  string
 	HostStatesJSON  string
@@ -891,10 +892,13 @@ func (m *Manager) executeEinoNode(
 			tweaks := decodeMapJSON(resumeDecision.TweakParamsJSON)
 			if len(tweaks) > 0 {
 				inputs := decodeMapJSON(st.InputsJSON)
+				mergedTweaks := decodeMapJSON(st.TweakedInputsJSON)
 				for k, v := range tweaks {
 					inputs[k] = v
+					mergedTweaks[k] = v
 				}
 				st.InputsJSON = marshalJSONDefault(inputs, "{}")
+				st.TweakedInputsJSON = marshalJSONDefault(mergedTweaks, "{}")
 				vars = m.buildVarsFromState(st, n.Config)
 				if reInterp, err := InterpolateParams(n.Config, vars); err == nil {
 					interpCfg = reInterp
@@ -961,7 +965,7 @@ func (m *Manager) executeEinoNode(
 	}
 
 	var hostRec store.HostRecord
-	targetHostID := resolveNodeTargetHostID(interpCfg, item, inputs, hostIDs)
+	targetHostID := resolveTargetHostForNode(n, interpCfg, item, inputs, hostIDs)
 	if targetHostID != "" && m.store != nil {
 		if h, gerr := m.store.GetHost(ctx, targetHostID); gerr == nil {
 			hostRec = h
@@ -1574,9 +1578,19 @@ func (m *Manager) recordStepResult(
 	return st
 }
 
+func resolveTargetHostForNode(n Node, cfg, item, inputs map[string]any, hostIDs []string) string {
+	if nh := strings.TrimSpace(n.HostID); nh != "" && !strings.Contains(nh, "{{") {
+		return nh
+	}
+	return resolveNodeTargetHostID(cfg, item, inputs, hostIDs)
+}
+
 func resolveNodeTargetHostID(cfg, item, inputs map[string]any, hostIDs []string) string {
 	if hr := strings.TrimSpace(strAnyParam(cfg, "hostRef")); hr != "" && !strings.Contains(hr, "{{") {
 		return hr
+	}
+	if th := strings.TrimSpace(strAnyParam(cfg, "targetHostId")); th != "" && !strings.Contains(th, "{{") {
+		return th
 	}
 	if item != nil {
 		if h, ok := item["hostId"].(string); ok && strings.TrimSpace(h) != "" {

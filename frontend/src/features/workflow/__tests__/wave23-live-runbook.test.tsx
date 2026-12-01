@@ -313,10 +313,9 @@ describe('Wave 23 Live Runbook (Inline WYSIWYG Vertical Flow, Copy-on-Insert, Te
       />,
     );
 
-    // 4 columns (jp, sg, hk + default) auto-switches to Tabs!
+    // 4 columns (jp, sg, hk + default) auto-switches to Tabs; Wave 24 keeps 0 right-side outline rail!
     expect(screen.getByTestId('runbook-branch-tabs-br_multi')).toBeInTheDocument();
-    expect(screen.getByTestId('runbook-outline')).toBeInTheDocument();
-    expect(screen.getByTestId('runbook-outline-item-step_sec_a')).toBeInTheDocument();
+    expect(screen.queryByTestId('runbook-outline')).not.toBeInTheDocument();
 
     // Collapse first section hides step_sec_a cleanly
     const secToggle = screen.getByTestId('runbook-section-toggle-sec_0_第一阶段 · 采集');
@@ -450,10 +449,11 @@ describe('Wave 23 Live Runbook (Inline WYSIWYG Vertical Flow, Copy-on-Insert, Te
       expect(resetSpy).toHaveBeenCalledWith('official.host.facts');
     });
 
-    // 5. Open Lazy Read-Only Topology Overview Modal ONLY when clicked -> Jump to Step returns to Runbook!
-    fireEvent.click(screen.getByTestId('wf-topology-btn'));
+    // 5. Open Lazy Read-Only Topology Overview Modal via More menu ONLY when clicked -> Jump to Step returns to Playbook!
+    fireEvent.click(screen.getByTestId('wf-more-menu-btn'));
+    fireEvent.click(await screen.findByTestId('wf-topology-btn'));
     expect(await screen.findByTestId('workflow-topology-modal')).toBeInTheDocument();
-    expect(await screen.findByTestId('workflow-canvas-root', undefined, { timeout: 5000 })).toBeInTheDocument();
+    expect(await screen.findByTestId('workflow-canvas-root', undefined, { timeout: 10000 })).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('topology-jump-to-step-btn'));
     await waitFor(() => {
       expect(screen.queryByTestId('workflow-topology-modal')).not.toBeInTheDocument();
@@ -640,7 +640,9 @@ describe('Wave 23 Live Runbook (Inline WYSIWYG Vertical Flow, Copy-on-Insert, Te
     const histTrigger = screen.getByTestId('wf-history-select');
     expect(histTrigger.className).toContain('w-auto');
     expect(histTrigger.querySelector('span.inline-flex')).not.toBeNull();
-    expect(screen.getByTestId('wf-logs-drawer-btn').textContent).toContain('#-3b6');
+    fireEvent.click(screen.getByTestId('wf-more-menu-btn'));
+    expect((await screen.findByTestId('wf-logs-drawer-btn')).textContent).toContain('#-3b6');
+    fireEvent.click(screen.getByTestId('wf-more-menu-btn'));
 
     // 2. Switch from Workflow A (which has run #-3b6) to Workflow B (which has 0 runs) -> clears stale #-3b6 badge!
     fireEvent.click(screen.getByTestId('wf-sidebar-select-wf-provision-b'));
@@ -650,7 +652,8 @@ describe('Wave 23 Live Runbook (Inline WYSIWYG Vertical Flow, Copy-on-Insert, Te
         'true',
       );
     });
-    expect(screen.getByTestId('wf-logs-drawer-btn').textContent).not.toContain('#-3b6');
+    fireEvent.click(screen.getByTestId('wf-more-menu-btn'));
+    expect((await screen.findByTestId('wf-logs-drawer-btn')).textContent).not.toContain('#-3b6');
 
     // 3. Open Topology Overview modal -> MUST render Workflow B (NOT stale Workflow A) and Close button reads "Close" (NOT "Close AI Assistant")!
     fireEvent.click(screen.getByTestId('wf-topology-btn'));

@@ -123,10 +123,10 @@ describe('Custom Node Library, 4-Source Inline Script Engine, Live VariablePicke
       }),
     );
 
-    // Switch to Reuse tab -> shows user favorite & inline delete
+    // Open lightweight Favorites reuse section -> shows user favorite & inline delete
     fireEvent.click(screen.getByTestId('inline-step-picker-trigger'));
     await screen.findByTestId('inline-step-picker-popup');
-    fireEvent.click(screen.getByTestId('inline-picker-tab-reuse'));
+    fireEvent.click(screen.getByTestId('inline-picker-reuse-fav-btn'));
     expect(await screen.findByTestId('inline-picker-fav-user.my-script')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('inline-picker-delete-fav-user.my-script'));
     expect(onDeleteFavorite).toHaveBeenCalledWith('user.my-script');
@@ -268,9 +268,12 @@ describe('Custom Node Library, 4-Source Inline Script Engine, Live VariablePicke
       artifacts: [],
     };
     vi.spyOn(bridge.WorkflowApi, 'listRuns').mockResolvedValue([runningRun]);
-    vi.spyOn(bridge.WorkflowApi, 'getRunDetail').mockResolvedValue(runningRun);
+    const getRunDetailSpy = vi.spyOn(bridge.WorkflowApi, 'getRunDetail').mockResolvedValue(runningRun);
     vi.spyOn(bridge.WorkflowApi, 'listWorkflows').mockResolvedValue([
-      structuredClone(STANDALONE_TEMPLATES_4[0].definition),
+      {
+        ...structuredClone(STANDALONE_TEMPLATES_4[0].definition),
+        id: runningRun.workflowId,
+      },
     ]);
     vi.spyOn(bridge.WorkflowApi, 'listTemplates').mockResolvedValue(
       structuredClone(STANDALONE_TEMPLATES_4),
@@ -290,11 +293,14 @@ describe('Custom Node Library, 4-Source Inline Script Engine, Live VariablePicke
       </div>,
     );
 
-    // Open on-demand Logs & Artifacts Drawer once running run is hydrated
-    const logsBtn = await screen.findByTestId('wf-logs-drawer-btn');
+    // Open on-demand Logs & Artifacts Drawer via More menu once running run is hydrated
+    await screen.findByTestId('runbook-flow-view');
     await waitFor(() => {
-      expect(logsBtn.textContent).toContain('#am-1');
+      expect(getRunDetailSpy).toHaveBeenCalledWith(runningRun.id);
     });
+    fireEvent.click(screen.getByTestId('wf-more-menu-btn'));
+    const logsBtn = await screen.findByTestId('wf-logs-drawer-btn');
+    expect(logsBtn.textContent).toContain('#am-1');
     fireEvent.click(logsBtn);
     const liveCard = await screen.findByTestId('workflow-live-step-log');
     expect(liveCard).toBeInTheDocument();

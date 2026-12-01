@@ -123,6 +123,7 @@ import {
   createStandaloneInitialWorkflows,
   createStandaloneSampleRun,
   getOfficialCustomNodeDefault,
+  materializeClonedPlaybook,
   standaloneDeleteCustomNode,
   standaloneDuplicateCustomNode,
   standaloneExportCustomNodeJSON,
@@ -130,6 +131,8 @@ import {
   standaloneImportCustomNodeJSON,
   standaloneInspectLocalScriptMeta,
   standaloneListCustomNodes,
+  standalonePreviewStepPlan,
+  standalonePreviewWorkflowPlan,
   standaloneResetOfficialCustomNode,
   standaloneSaveCustomNode,
   standaloneTestStep,
@@ -138,6 +141,7 @@ import {
 import {
   normalizeCustomNodeDef,
   normalizeLocalScriptMeta,
+  normalizeStepExecutionPlan,
   normalizeTestStepResult,
   normalizeWorkflowDefinition,
   type ArtifactSpec,
@@ -148,10 +152,13 @@ import {
   type LocalScriptMeta,
   type NodeRunState,
   type OfficialTemplateMeta,
+  type PreviewStepPlanRequest,
+  type PreviewWorkflowPlanRequest,
   type RerunFromNodeRequest,
   type ResolveApprovalRequest,
   type RunDetail,
   type RunRequest,
+  type StepExecutionPlan,
   type StepLogDTO,
   type TestStepRequest,
   type TestStepResult,
@@ -161,7 +168,17 @@ import {
   type WorkflowInputField,
 } from './workflow-types';
 
-export type { TestStepRequest, TestStepResult, TestStepStatus } from './workflow-types';
+export type {
+  PreviewStepPlanRequest,
+  PreviewWorkflowPlanRequest,
+  ResolvedHostTarget,
+  StepExecutionPlan,
+  StepPlanContentKind,
+  StepPlanTargetKind,
+  TestStepRequest,
+  TestStepResult,
+  TestStepStatus,
+} from './workflow-types';
 
 export type RuntimeMode = 'wails' | 'http' | 'standalone';
 
@@ -3343,7 +3360,7 @@ export const AgentApi = {
       { key: 'vpsManage', toolNames: ['vps_create_host', 'vps_update_host', 'vps_rotate_credential', 'probe_hub_manage', 'terminal_snippet_manage'], enabled: c.vpsManage, riskTier: 'medium', manualOnly: true },
       { key: 'vaultInput', toolNames: ['vault_request_secret'], enabled: c.vaultInput, riskTier: 'zero-trust', manualOnly: true },
       { key: 'logSearch', toolNames: ['logs_search'], enabled: c.logSearch, riskTier: 'read-only', manualOnly: true },
-      { key: 'workflowEdit', toolNames: ['workflow_draft', 'workflow_save', 'custom_node_list', 'custom_node_save', 'custom_node_manage'], enabled: c.workflowEdit, riskTier: 'medium', manualOnly: true },
+      { key: 'workflowEdit', toolNames: ['workflow_draft', 'workflow_save', 'workflow_preview_plan', 'custom_node_list', 'custom_node_save', 'custom_node_manage'], enabled: c.workflowEdit, riskTier: 'medium', manualOnly: true },
       { key: 'workflowDispatch', toolNames: ['workflow_run', 'multihost_exec', 'workflow_test_step'], enabled: c.workflowDispatch, riskTier: 'high', manualOnly: true },
       { key: 'sshExec', toolNames: ['ssh_exec'], enabled: c.sshExec, riskTier: 'high', manualOnly: true },
       { key: 'sftpTransfer', toolNames: ['sftp_read', 'sftp_write', 'sftp_chmod'], enabled: c.sftpTransfer, riskTier: 'high', manualOnly: true },
@@ -4091,16 +4108,25 @@ export const WorkflowApi = {
     while (existingNames.has(finalName)) {
       finalName = `${baseName} (${idx++})`;
     }
-    const cloned = normalizeWorkflowDefinition({
-      ...(JSON.parse(JSON.stringify(tpl.definition)) as WorkflowDefinition),
-      id: `wf_${Date.now().toString(16)}_${Math.random().toString(16).slice(2, 6)}`,
-      name: finalName,
-      isOfficial: false,
-      templateId: tpl.id,
-      targetHostIds: targetHostIds.length > 0 ? [...targetHostIds] : ['jp-tokyo-01'],
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    });
+    const resolvedHosts =
+      targetHostIds.length > 0
+        ? [...targetHostIds]
+        : standalone.hosts[0]
+          ? [standalone.hosts[0].id]
+          : [];
+    const cloned = materializeClonedPlaybook(
+      {
+        ...(JSON.parse(JSON.stringify(tpl.definition)) as WorkflowDefinition),
+        id: `wf_${Date.now().toString(16)}_${Math.random().toString(16).slice(2, 6)}`,
+        name: finalName,
+        isOfficial: false,
+        templateId: tpl.id,
+        targetHostIds: resolvedHosts,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      resolvedHosts,
+    );
     standalone.workflows = [cloned, ...standalone.workflows];
     emitStandalone('workflow:event', { action: 'saved', workflow: cloned });
     return JSON.parse(JSON.stringify(cloned)) as WorkflowDefinition;
@@ -4528,6 +4554,42 @@ export const WorkflowApi = {
     const found = getOfficialCustomNodeDefault(id);
     if (!found) throw new Error(`No official preset definition found for "${id}"`);
     return found;
+  },
+
+  async previewStepPlan(req: PreviewStepPlanRequest): Promise<StepExecutionPlan> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeStepExecutionPlan(
+        await callBackend<StepExecutionPlan>('WorkflowService.PreviewStepPlan', req, [req]),
+      );
+    }
+    return standalonePreviewStepPlan(req, {
+      hosts: standalone.hosts,
+      connectors: standalone.settings.connectors ?? [],
+      probeHubUrl: standalone.settings.probeHub?.cfWorkerUrl || standalone.settings.probeHub?.fallbackPublicBaseUrl,
+    });
+  },
+
+  async previewWorkflowPlan(
+    req: PreviewWorkflowPlanRequest,
+  ): Promise<Record<string, StepExecutionPlan>> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const raw =
+        (await callBackend<Record<string, StepExecutionPlan> | null>(
+          'WorkflowService.PreviewWorkflowPlan',
+          req,
+          [req],
+        )) ?? {};
+      const out: Record<string, StepExecutionPlan> = {};
+      for (const [k, v] of Object.entries(raw)) {
+        if (v) out[k] = normalizeStepExecutionPlan(v);
+      }
+      return out;
+    }
+    return standalonePreviewWorkflowPlan(req, {
+      hosts: standalone.hosts,
+      connectors: standalone.settings.connectors ?? [],
+      probeHubUrl: standalone.settings.probeHub?.cfWorkerUrl || standalone.settings.probeHub?.fallbackPublicBaseUrl,
+    });
   },
 
   async listActiveCronSessions(): Promise<Array<{ workflowId: string; name: string; cronExpr: string; kind: string }>> {

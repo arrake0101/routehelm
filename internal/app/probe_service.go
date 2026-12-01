@@ -510,3 +510,27 @@ func (b agentWorkflowManagePortBridge) TestStep(ctx context.Context, raw map[str
 	}
 	return toJSONMap(res)
 }
+
+func (b agentWorkflowManagePortBridge) PreviewStepPlan(ctx context.Context, raw map[string]any) (map[string]any, error) {
+	var req workflow.PreviewStepPlanRequest
+	if err := decodeFromMap(raw, &req); err != nil {
+		return nil, err
+	}
+	res, err := b.deps.Workflow.PreviewStepPlan(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMap(res)
+}
+
+func (b agentWorkflowManagePortBridge) PreviewWorkflowPlan(ctx context.Context, raw map[string]any) (map[string]any, error) {
+	var req workflow.PreviewWorkflowPlanRequest
+	if err := decodeFromMap(raw, &req); err != nil {
+		return nil, err
+	}
+	res, err := b.deps.Workflow.PreviewWorkflowPlan(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMap(res)
+}

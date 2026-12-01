@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"routehelm/internal/probe"
 	"routehelm/internal/store"
 	"routehelm/internal/workflow/blocks"
 )
@@ -76,7 +77,9 @@ func (m *Manager) TestStep(ctx context.Context, req TestStepRequest) (TestStepRe
 	}
 
 	var hostIDs []string
-	if th := strings.TrimSpace(req.TargetHostID); th != "" {
+	if nh := strings.TrimSpace(node.HostID); nh != "" {
+		hostIDs = []string{nh}
+	} else if th := strings.TrimSpace(req.TargetHostID); th != "" {
 		hostIDs = []string{th}
 	}
 
@@ -160,7 +163,15 @@ func (m *Manager) TestStep(ctx context.Context, req TestStepRequest) (TestStepRe
 
 	// Evaluate strict Wave 23 Zero-Trust Gate
 	needsApproval, approvalMeta := m.evaluateTestStepApproval(ctx, node, hasCustomDef, customDef, customPrep, interpCfg, inputs, runID, req.WorkflowID)
-	nodeDigest := m.digestTestStepRequest(ctx, node, hasCustomDef, customDef, req.TargetHostID, rawInputs, req.PriorStepOutputs)
+	effectiveHostID := strings.TrimSpace(req.TargetHostID)
+	if hasCustomDef && strings.TrimSpace(customPrep.HostID) != "" {
+		effectiveHostID = strings.TrimSpace(customPrep.HostID)
+	} else if !hasCustomDef {
+		if resolved := resolveTargetHostForNode(node, interpCfg, map[string]any{}, inputs, hostIDs); resolved != "" {
+			effectiveHostID = resolved
+		}
+	}
+	nodeDigest := m.digestTestStepRequest(ctx, node, hasCustomDef, customDef, effectiveHostID, rawInputs, req.PriorStepOutputs)
 
 	if needsApproval {
 		if !req.Confirmed || strings.TrimSpace(req.ApprovalID) == "" {
@@ -273,7 +284,7 @@ func (m *Manager) TestStep(ctx context.Context, req TestStepRequest) (TestStepRe
 		}
 
 		var hostRec store.HostRecord
-		targetHostID := resolveNodeTargetHostID(interpCfg, map[string]any{}, inputs, hostIDs)
+		targetHostID := resolveTargetHostForNode(node, interpCfg, map[string]any{}, inputs, hostIDs)
 		if targetHostID == "" {
 			targetHostID = strings.TrimSpace(req.TargetHostID)
 		}
@@ -415,6 +426,46 @@ func (m *Manager) evaluateTestStepApproval(
 		cmd = customPrep.ApprovalCmd
 		if summary == "" {
 			summary = customPrep.ApprovalSummary
+		}
+		// Wave 24: when testing an unmodified official native capability, surface the exact real
+		// scrubbed execution command/parameters on the approval card instead of static defaults.
+		if IsUsingOfficialNativeEngine(customDef, "") {
+			switch strings.TrimSpace(customDef.ID) {
+			case "official.protocol.singbox":
+				opts := resolveSingBoxOptionsFromInputs(customPrep.InputValues)
+				if realScript, berr := probe.BuildSingBoxInstallScript(opts); berr == nil {
+					cmd = realScript
+				}
+				summary = fmt.Sprintf("确认在主机 %s 上部署 sing-box %s (VLESS:%d + AnyTLS:%d, SNI=%s)", fallbackStr(customPrep.HostID, "target-host"), opts.Version, opts.VLESSPort, opts.AnyTLSPort, opts.RealityServer)
+			case "official.probe.cfsm":
+				workerURL := strings.TrimSpace(stringifyAnyValue(customPrep.InputValues["cfsmWorkerUrl"]))
+				if workerURL == "" && m.ProbeHubPort() != nil {
+					if ep, _, ok := m.ProbeHubPort().ResolveHostProbeInjection(ctx, customPrep.HostID); ok && strings.TrimSpace(ep) != "" {
+						workerURL = strings.TrimSpace(ep)
+					}
+				}
+				if workerURL == "" {
+					workerURL = "https://probe-hub.unconfigured.example/api/report"
+				}
+				if _, previewScript, berr := probe.BuildCFSMInstallScript(probe.CFSMInstallConfig{
+					WorkerURL: workerURL,
+					HostLabel: fallbackStr(customPrep.HostID, "target-host"),
+					HostID:    customPrep.HostID,
+					NiceLevel: probe.DefaultCFSMNiceLevel,
+				}, "[VAULT_SECRET]"); berr == nil {
+					cmd = previewScript
+				}
+				summary = fmt.Sprintf("确认在主机 %s 上部署轻量单向 Go 探针 (cfsm-agent)", fallbackStr(customPrep.HostID, "target-host"))
+			case "official.speedtest.nic":
+				vp := intFromAny(customPrep.InputValues["vlessPort"], probe.DefaultVLESSInternalPort)
+				ap := intFromAny(customPrep.InputValues["anytlsPort"], probe.DefaultAnyTLSInternalPort)
+				cmd = fmt.Sprintf("probe.RunProtocolQuickSpeedtest host=%s vless=%d anytls=%d", fallbackStr(customPrep.HostID, "unbound"), vp, ap)
+				summary = fmt.Sprintf("确认绑定本机网卡对 %s 执行隔离快测 (VLESS:%d / AnyTLS:%d)", fallbackStr(customPrep.HostID, "target-host"), vp, ap)
+			case "official.sub.sync_and_publish":
+				profID := fallbackStr(strings.TrimSpace(stringifyAnyValue(customPrep.InputValues["subscriptionProfileId"])), "sp_mobile_main")
+				cmd = fmt.Sprintf("subscription.SyncAndPublishForWorkflow profile=%s", profID)
+				summary = fmt.Sprintf("确认同步节点池并发布订阅方案「%s」", profID)
+			}
 		}
 		scriptPath = customPrep.ScriptPath
 		scriptSHA = customPrep.ScriptSHA256
@@ -665,9 +716,9 @@ func isPristineOfficialScript(def CustomNodeDef) bool {
 	if !ok || strings.TrimSpace(orig.RiskLevel) != "read_only" || orig.Runner.Source == nil {
 		return false
 	}
-	return orig.Runner.Kind == def.Runner.Kind &&
-		orig.Runner.Source.Kind == def.Runner.Source.Kind &&
-		orig.Runner.Source.InlineScript == def.Runner.Source.InlineScript
+	return strings.TrimSpace(orig.Runner.Kind) == strings.TrimSpace(def.Runner.Kind) &&
+		strings.TrimSpace(orig.Runner.Source.Kind) == strings.TrimSpace(def.Runner.Source.Kind) &&
+		normalizeScriptNewlines(orig.Runner.Source.InlineScript) == normalizeScriptNewlines(def.Runner.Source.InlineScript)
 }
 
 // subflowNeedsTestApproval recursively inspects a child workflow for TestStep zero-trust gating.
@@ -793,6 +844,7 @@ func (m *Manager) digestTestStepRequest(
 		Type             string                    `json:"type"`
 		CustomNodeID     string                    `json:"customNodeId"`
 		InlineDef        *CustomNodeDef            `json:"inlineDef,omitempty"`
+		HostID           string                    `json:"hostId,omitempty"`
 		Target           string                    `json:"target"`
 		TargetHostID     string                    `json:"targetHostId"`
 		Config           map[string]any            `json:"config"`
@@ -804,6 +856,7 @@ func (m *Manager) digestTestStepRequest(
 		Type:             n.Type,
 		CustomNodeID:     n.CustomNodeID,
 		InlineDef:        n.InlineDef,
+		HostID:           strings.TrimSpace(n.HostID),
 		Target:           n.Target,
 		TargetHostID:     strings.TrimSpace(targetHostID),
 		Config:           n.Config,

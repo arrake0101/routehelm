@@ -170,7 +170,7 @@ func (r *CapabilityRegistry) appendWave21ToolDefs(defs []LLMToolDef, caps config
 		defs = append(defs,
 			LLMToolDef{
 				Name:        "workflow_save",
-				Description: "HITL-gated persistence for live runbook workflows: clone an official template (action=\"clone_template\"), save a workflow definition (action=\"save\"; nodes support self-contained inlineDef with vault:// secret handles only and optional section phase headers), or update Cron schedule (action=\"set_cron\")",
+				Description: "HITL-gated persistence for transparent ops playbooks: clone an official template (action=\"clone_template\"), save a workflow definition (action=\"save\"; bind real managed host IDs via definition.targetHostIds and optional per-step node.hostId overrides, plus self-contained inlineDef with vault:// secret handles only and optional section phase headers), or update Cron schedule (action=\"set_cron\")",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -178,8 +178,8 @@ func (r *CapabilityRegistry) appendWave21ToolDefs(defs []LLMToolDef, caps config
 						"templateId":    map[string]any{"type": "string"},
 						"workflowId":    map[string]any{"type": "string"},
 						"name":          map[string]any{"type": "string"},
-						"targetHostIds": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-						"definition":    map[string]any{"type": "object", "description": "Workflow definition (nodes may carry self-contained inlineDef and optional section; zero plaintext secrets)"},
+						"targetHostIds": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Real managed host IDs bound to this workflow"},
+						"definition":    map[string]any{"type": "object", "description": "Workflow definition (supports targetHostIds, per-step node.hostId, self-contained inlineDef, and optional section; zero plaintext secrets)"},
 						"cronExpr":      map[string]any{"type": "string"},
 						"cronEnabled":   map[string]any{"type": "boolean"},
 					},
@@ -1461,7 +1461,10 @@ func (r *CapabilityRegistry) execWorkflowSave(
 			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New("INVALID_ARGS: clone_template requires templateId")
 		}
 		customName := stringArg(args, "name")
-		targetHostIDs := stringSliceArg(args, "targetHostIds")
+		targetHostIDs, _, herr := normalizeAndValidateHostIDList(ctx, r.store, r.scrubText, args["targetHostIds"], "targetHostIds", true)
+		if herr != nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, herr
+		}
 		summary := fmt.Sprintf("Clone official workflow template %q into saved workflows", tplID)
 		if customName != "" {
 			summary = fmt.Sprintf("Clone template %q as saved workflow %q", tplID, customName)
@@ -1491,8 +1494,14 @@ func (r *CapabilityRegistry) execWorkflowSave(
 		if _, hasCronEn := args["cronEnabled"]; hasCronEn {
 			defObj["cronEnabled"] = boolArg(args, "cronEnabled")
 		}
+		if rawTH, hasTH := args["targetHostIds"]; hasTH && rawTH != nil && defObj["targetHostIds"] == nil {
+			defObj["targetHostIds"] = rawTH
+		}
 		if verr := validateRunbookNodesInDefinition(r.scrubText, defObj); verr != nil {
 			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, verr
+		}
+		if herr := validateWorkflowHostBindings(ctx, r.store, r.scrubText, defObj, true); herr != nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, herr
 		}
 		if r.workflowPort != nil {
 			if valid, issues, verr := r.workflowPort.ValidateDraft(defObj); !valid || verr != nil {
@@ -1821,6 +1830,9 @@ func (m *Manager) executeApprovedWave21HITL(ctx context.Context, rec store.Agent
 			defObj, _ := payload["definition"].(map[string]any)
 			if verr := validateRunbookNodesInDefinition(m.scrubText, defObj); verr != nil {
 				return nil, verr
+			}
+			if herr := validateWorkflowHostBindings(ctx, m.store, m.scrubText, defObj, true); herr != nil {
+				return nil, herr
 			}
 			res, err := m.workflowManagePort.SaveWorkflow(ctx, defObj)
 			if err != nil {

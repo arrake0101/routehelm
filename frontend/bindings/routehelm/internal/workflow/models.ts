@@ -203,6 +203,7 @@ export interface Node {
     "customNodeId"?: string;
     "inlineDef"?: CustomNodeDef | null;
     "section"?: string;
+    "hostId"?: string;
     "label": string;
 
     /**
@@ -264,6 +265,21 @@ export interface Point2D {
     "y": number;
 }
 
+export interface PreviewStepPlanRequest {
+    "workflow": Definition;
+    "nodeId": string;
+    "inputs"?: { [_ in string]?: any } | null;
+    "priorStepOutputs"?: { [_ in string]?: { [_ in string]?: any } | null } | null;
+    "locale"?: string;
+}
+
+export interface PreviewWorkflowPlanRequest {
+    "workflow": Definition;
+    "inputs"?: { [_ in string]?: any } | null;
+    "priorStepOutputs"?: { [_ in string]?: { [_ in string]?: any } | null } | null;
+    "locale"?: string;
+}
+
 export interface RerunFromNodeRequest {
     "runId": string;
     "nodeId": string;
@@ -276,6 +292,18 @@ export interface ResolveApprovalRequest {
     "approve": boolean;
     "tweakParams"?: { [_ in string]?: any } | null;
     "editedCommand"?: string;
+}
+
+/**
+ * ResolvedHostTarget describes a concrete target host resolved for a playbook step.
+ */
+export interface ResolvedHostTarget {
+    "id": string;
+    "name": string;
+    "address": string;
+    "sshRouteMode": string;
+    "missing"?: boolean;
+    "inherited"?: boolean;
 }
 
 export interface RunDetail {
@@ -352,6 +380,35 @@ export interface ScriptSource {
      * "auto" | "sh" | "bash" | "python3" | "pwsh" | "node"
      */
     "interpreter"?: string;
+}
+
+/**
+ * StepExecutionPlan describes the exact, secret-scrubbed action, target host(s), and command/file/request
+ * payload that a playbook step will execute ("what you see = 100% what runs").
+ */
+export interface StepExecutionPlan {
+    "nodeId": string;
+
+    /**
+     * "host" | "local" | "connector" | "ai" | "control"
+     */
+    "targetKind": string;
+    "resolvedHosts": ResolvedHostTarget[] | null;
+    "actionSummary": string;
+
+    /**
+     * "shell_script" | "file_write" | "http_request" | "local_action" | "subscription_publish" | "approval" | "branch" | "ai_prompt"
+     */
+    "exactContentKind": string;
+    "exactContent": string;
+    "contentLang": string;
+    "targetPath"?: string;
+    "httpMethod"?: string;
+    "httpUrl"?: string;
+    "riskLevel": string;
+    "requiresApproval": boolean;
+    "engineMode": string;
+    "warnings"?: string[] | null;
 }
 
 export interface StepLogDTO {

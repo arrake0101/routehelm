@@ -422,6 +422,23 @@ func (r *CapabilityRegistry) execWorkflowTestStep(
 
 	workflowID := strings.TrimSpace(stringArg(args, "workflowId"))
 	targetHostID := strings.TrimSpace(stringArg(args, "targetHostId"))
+	if targetHostID != "" {
+		cleanTargetHost, verr := validateHostIDToken(r.scrubText, targetHostID, "targetHostId")
+		if verr != nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, verr
+		}
+		targetHostID = cleanTargetHost
+	}
+	if rawNodeHost := strings.TrimSpace(stringArg(nodeCopy, "hostId")); rawNodeHost != "" {
+		cleanNodeHost, verr := validateHostIDToken(r.scrubText, rawNodeHost, "node.hostId")
+		if verr != nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, verr
+		}
+		nodeCopy["hostId"] = cleanNodeHost
+		if targetHostID == "" {
+			targetHostID = cleanNodeHost
+		}
+	}
 	if targetHostID == "" && len(defaultHostIDs) > 0 {
 		targetHostID = strings.TrimSpace(defaultHostIDs[0])
 	}

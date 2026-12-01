@@ -314,6 +314,8 @@ export interface WorkflowNode {
   inlineDef?: CustomNodeDef;
   /** Wave 23: Optional runbook section/phase header label for collapsible grouping & outline jump. */
   section?: string;
+  /** Wave 24: First-class per-step target host override (empty = inherit Definition.targetHostIds). */
+  hostId?: string;
   label: string;
   target: WorkflowTarget;
   parentId?: string;
@@ -463,6 +465,74 @@ export interface TestStepResult {
   error?: string;
   approvalRequired?: boolean;
   approval?: WorkflowApprovalRequest;
+}
+
+export type StepPlanTargetKind = 'host' | 'local' | 'connector' | 'ai' | 'control';
+
+export type StepPlanContentKind =
+  | 'shell_script'
+  | 'file_write'
+  | 'http_request'
+  | 'local_action'
+  | 'subscription_publish'
+  | 'approval'
+  | 'branch'
+  | 'ai_prompt';
+
+export interface ResolvedHostTarget {
+  id: string;
+  name: string;
+  address: string;
+  sshRouteMode: string;
+  missing?: boolean;
+  inherited?: boolean;
+}
+
+export interface StepExecutionPlan {
+  nodeId: string;
+  targetKind: StepPlanTargetKind;
+  resolvedHosts: ResolvedHostTarget[];
+  actionSummary: string;
+  exactContentKind: StepPlanContentKind;
+  exactContent: string;
+  contentLang: string;
+  targetPath?: string;
+  httpMethod?: string;
+  httpUrl?: string;
+  riskLevel: string;
+  requiresApproval: boolean;
+  engineMode: string;
+  warnings?: string[];
+}
+
+export interface PreviewStepPlanRequest {
+  workflow: WorkflowDefinition;
+  nodeId: string;
+  inputs?: Record<string, unknown>;
+  priorStepOutputs?: Record<string, Record<string, unknown>>;
+  locale?: string;
+}
+
+export interface PreviewWorkflowPlanRequest {
+  workflow: WorkflowDefinition;
+  inputs?: Record<string, unknown>;
+  priorStepOutputs?: Record<string, Record<string, unknown>>;
+  locale?: string;
+}
+
+/** Normalize Go-serialized StepExecutionPlan so nil slices never arrive as null in UI code. */
+export function normalizeStepExecutionPlan(raw: StepExecutionPlan): StepExecutionPlan {
+  return {
+    ...raw,
+    resolvedHosts: Array.isArray(raw.resolvedHosts) ? raw.resolvedHosts : [],
+    actionSummary: raw.actionSummary || '',
+    exactContent: raw.exactContent || '',
+    contentLang: raw.contentLang || 'text',
+    riskLevel: raw.riskLevel || 'read_only',
+    requiresApproval: Boolean(raw.requiresApproval),
+    engineMode: raw.engineMode || 'custom_script',
+    warnings: Array.isArray(raw.warnings) ? raw.warnings : [],
+  };
 }
 
 /** Flatten nested output object keys into dotted paths (maxDepth prevents huge/cyclic dumps). */
@@ -1128,6 +1198,8 @@ export function normalizeWorkflowNode(raw: Partial<WorkflowNode> & { id: string 
       : undefined;
   const section =
     typeof raw.section === 'string' && raw.section.trim() ? raw.section.trim() : undefined;
+  const hostId =
+    typeof raw.hostId === 'string' && raw.hostId.trim() ? raw.hostId.trim() : undefined;
   const target = raw.target || defaultTargetForNodeType(type);
   return {
     id: raw.id,
@@ -1135,6 +1207,7 @@ export function normalizeWorkflowNode(raw: Partial<WorkflowNode> & { id: string 
     ...(customNodeId ? { customNodeId } : {}),
     ...(inlineDef ? { inlineDef } : {}),
     ...(section ? { section } : {}),
+    ...(hostId ? { hostId } : {}),
     label,
     target,
     ...(raw.parentId ? { parentId: raw.parentId } : {}),

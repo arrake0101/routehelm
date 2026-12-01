@@ -176,3 +176,15 @@ func (w *WorkflowService) GetOfficialCustomNodeDefault(id string) (workflow.Cust
 	res, err := w.deps.Workflow.GetOfficialCustomNodeDefault(strings.TrimSpace(id))
 	return res, w.deps.scrubErr(err)
 }
+
+// --- Wave 24: Transparent Ops Playbook Execution Plan Preview ---
+
+func (w *WorkflowService) PreviewStepPlan(req workflow.PreviewStepPlanRequest) (workflow.StepExecutionPlan, error) {
+	res, err := w.deps.Workflow.PreviewStepPlan(context.Background(), req)
+	return res, w.deps.scrubErr(err)
+}
+
+func (w *WorkflowService) PreviewWorkflowPlan(req workflow.PreviewWorkflowPlanRequest) (map[string]workflow.StepExecutionPlan, error) {
+	res, err := w.deps.Workflow.PreviewWorkflowPlan(context.Background(), req)
+	return res, w.deps.scrubErr(err)
+}

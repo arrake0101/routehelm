@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"routehelm/internal/probe"
 )
 
 const CustomNodeType = "custom.node"
@@ -254,24 +256,9 @@ func officialNodeHostFacts() CustomNodeDef {
 			Kind:       "script_remote",
 			TimeoutSec: 45,
 			Source: &ScriptSource{
-				Kind:        "inline",
-				Interpreter: "sh",
-				InlineScript: `OS=$(grep -m1 ^PRETTY_NAME= /etc/os-release 2>/dev/null | cut -d= -f2- | tr -d '"')
-VIRT="kvm"
-[ -f /run/.containerenv ] && VIRT="podman"
-[ -f /.dockerenv ] && VIRT="docker"
-SVC="none"
-[ -d /run/systemd/system ] && SVC="systemd"
-[ -d /run/openrc ] && SVC="openrc"
-CPU=$(grep -m1 '^model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2- | sed 's/^[[:space:]]*//' | tr -d '"')
-DNS=$(awk '/^nameserver/{printf "%s,",$2}' /etc/resolv.conf 2>/dev/null | sed 's/,$//')
-DNS_WARN="false"
-[ -z "$DNS" ] && DNS_WARN="true"
-PUB4=""
-if command -v curl >/dev/null 2>&1; then
-  PUB4=$(curl -4 -fsS --connect-timeout 3 -m 5 https://api.ipify.org 2>/dev/null || true)
-fi
-printf '{"os":"%s","virtualization":"%s","serviceManager":"%s","publicIPv4":"%s","publicIPv6":"","isNatEgress":false,"dnsWarning":%s,"cpuModel":"%s","dns":"%s","zeroWrite":true}\n' "${OS:-Linux}" "$VIRT" "$SVC" "$PUB4" "$DNS_WARN" "${CPU:-unknown}" "$DNS"`,
+				Kind:         "inline",
+				Interpreter:  "sh",
+				InlineScript: probe.HostFactsProbeScript(),
 			},
 		},
 		Outputs: []CustomNodeOutputSpec{
@@ -326,20 +313,9 @@ func officialNodeIPQuality() CustomNodeDef {
 			Kind:       "script_remote",
 			TimeoutSec: 60,
 			Source: &ScriptSource{
-				Kind:        "inline",
-				Interpreter: "sh",
-				InlineScript: `TMP="/tmp/ipq.json"
-FLAG=""
-[ "$IP_VERSION" = "4" ] && FLAG="-4"
-[ "$IP_VERSION" = "6" ] && FLAG="-6"
-if command -v bash >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
-  bash <(curl -fsSL --connect-timeout 6 -m 20 https://Check.Place) -I -p -y $FLAG -j "$TMP" >/dev/null 2>&1 || true
-fi
-if [ -s "$TMP" ]; then
-  cat "$TMP"
-else
-  printf '{"privacyMode":true,"degraded":true,"ipVersion":"%s","ipType":"unknown","riskScore":-1}\n' "${IP_VERSION:-dual}" | tee "$TMP"
-fi`,
+				Kind:         "inline",
+				Interpreter:  "sh",
+				InlineScript: probe.BuildIPQualityCommand(probe.IPQualityOptions{}),
 			},
 		},
 		Outputs: []CustomNodeOutputSpec{
@@ -352,6 +328,11 @@ fi`,
 }
 
 func officialNodeProbeCFSM() CustomNodeDef {
+	_, previewScript, _ := probe.BuildCFSMInstallScript(probe.CFSMInstallConfig{
+		WorkerURL: "https://probe-hub.example/api/report",
+		HostLabel: "target-host",
+		NiceLevel: probe.DefaultCFSMNiceLevel,
+	}, "[VAULT_SECRET]")
 	return CustomNodeDef{
 		ID:            "official.probe.cfsm",
 		Version:       1,
@@ -396,13 +377,9 @@ func officialNodeProbeCFSM() CustomNodeDef {
 			Kind:       "script_remote",
 			TimeoutSec: 90,
 			Source: &ScriptSource{
-				Kind:        "inline",
-				Interpreter: "sh",
-				InlineScript: `if [ -z "$CFSM_WORKER_URL" ]; then
-  echo '{"installed":false,"skipped":true,"agent":"cfsm-agent","reason":"worker_url_empty"}'
-  exit 0
-fi
-echo '{"installed":true,"skipped":false,"agent":"cfsm-agent","nice":19,"unidirectional":true}'`,
+				Kind:         "inline",
+				Interpreter:  "sh",
+				InlineScript: previewScript,
 			},
 		},
 		Outputs: []CustomNodeOutputSpec{
@@ -414,6 +391,12 @@ echo '{"installed":true,"skipped":false,"agent":"cfsm-agent","nice":19,"unidirec
 }
 
 func officialNodeProtocolSingbox() CustomNodeDef {
+	singboxScript, _ := probe.BuildSingBoxInstallScript(probe.SingBoxDeployOptions{
+		Version:       probe.DefaultSingBoxVersion,
+		AnyTLSPort:    probe.DefaultAnyTLSInternalPort,
+		VLESSPort:     probe.DefaultVLESSInternalPort,
+		RealityServer: probe.DefaultRealityServer,
+	})
 	return CustomNodeDef{
 		ID:                      "official.protocol.singbox",
 		Version:                 1,
@@ -468,12 +451,9 @@ func officialNodeProtocolSingbox() CustomNodeDef {
 			Kind:       "script_remote",
 			TimeoutSec: 120,
 			Source: &ScriptSource{
-				Kind:        "inline",
-				Interpreter: "sh",
-				InlineScript: `AP="${ANYTLS_PORT:-10443}"
-VP="${VLESS_PORT:-11443}"
-SNI="${REALITY_SERVER:-www.apple.com}"
-printf '{"version":"1.14.3","anytlsPort":%s,"vlessPort":%s,"realityServer":"%s","recommendedPrimary":"vless","mobileMtu":1400,"configVerified":true}\n' "$AP" "$VP" "$SNI"`,
+				Kind:         "inline",
+				Interpreter:  "sh",
+				InlineScript: singboxScript,
 			},
 		},
 		Outputs: []CustomNodeOutputSpec{
@@ -503,6 +483,13 @@ func officialNodeSpeedtestNIC() CustomNodeDef {
 		DefaultConcurrencyKey:   "local-nic",
 		DefaultConcurrencyLimit: 1,
 		Inputs: []CustomNodeInputField{
+			{
+				Key:      "targetHostId",
+				Label:    "目标主机",
+				LabelEN:  "Target Host",
+				Type:     "host",
+				Required: false,
+			},
 			{
 				Key:          "vlessPort",
 				Label:        "VLESS 监听端口",
@@ -538,7 +525,7 @@ func officialNodeSpeedtestNIC() CustomNodeDef {
 			Source: &ScriptSource{
 				Kind:         "inline",
 				Interpreter:  "auto",
-				InlineScript: `echo {"ok":true,"recommendedPrimary":"vless","vlessPort":11443,"anytlsPort":10443,"rows":[{"protocol":"vless-vision","rttMs":42,"lossPct":0,"status":"ok"},{"protocol":"anytls","rttMs":49,"lossPct":0,"status":"ok"}]}`,
+				InlineScript: officialNativeSpeedtestScript,
 			},
 		},
 		Outputs: []CustomNodeOutputSpec{
@@ -590,7 +577,7 @@ func officialNodeSubSyncAndPublish() CustomNodeDef {
 				LabelEN:      "Self-Hosted Node Host",
 				Type:         "host",
 				Required:     false,
-				DefaultValue: "{{inputs.targetHostId}}",
+				DefaultValue: "",
 				EnvName:      "TARGET_HOST_ID",
 			},
 		},
@@ -600,7 +587,7 @@ func officialNodeSubSyncAndPublish() CustomNodeDef {
 			Source: &ScriptSource{
 				Kind:         "inline",
 				Interpreter:  "auto",
-				InlineScript: `echo {"published":true,"profileId":"sp_mobile_main","nodeCount":4,"sha256":"e3b0c44298fc1c149afbf4c8996fb924","verifyStatus":"verified","fileSlug":"mobile-main"}`,
+				InlineScript: officialNativeSubPublishScript,
 			},
 		},
 		Outputs: []CustomNodeOutputSpec{

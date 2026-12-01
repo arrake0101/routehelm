@@ -1582,6 +1582,20 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		}
 		res, err := deps.WorkflowSvc.GetOfficialCustomNodeDefault(in.ID)
 		return wrapRes(res, err)
+	case "WorkflowService.PreviewStepPlan":
+		var in workflow.PreviewStepPlanRequest
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.PreviewStepPlan(in)
+		return wrapRes(res, err)
+	case "WorkflowService.PreviewWorkflowPlan":
+		var in workflow.PreviewWorkflowPlanRequest
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.PreviewWorkflowPlan(in)
+		return wrapRes(res, err)
 
 	// SubscriptionService (Wave 20: Nodes & Subscriptions)
 	case "SubscriptionService.ListSources":

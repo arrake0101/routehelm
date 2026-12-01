@@ -248,13 +248,20 @@ func (m *Manager) prepareCustomNode(
 	}
 
 	wfInputs := decodeMapJSON(st.InputsJSON)
+	tweakedInputs := decodeMapJSON(st.TweakedInputsJSON)
 	item := decodeMapJSON(st.ItemJSON)
 
 	// Resolve declared input values (only input params, CLI args, and env mappings are interpolated — NEVER script bodies!)
+	// Priority: explicit upstream HITL tweakParams > node.config.inputValues > node.config > wfInputs > schema default.
 	nestedInputs, _ := n.Config["inputValues"].(map[string]any)
 	for _, inp := range def.Inputs {
 		var val any
-		if nestedInputs != nil {
+		if tweakedInputs != nil {
+			if rawV, ok := tweakedInputs[inp.Key]; ok && rawV != nil && fmt.Sprintf("%v", rawV) != "" {
+				val = rawV
+			}
+		}
+		if val == nil && nestedInputs != nil {
 			if rawV, ok := nestedInputs[inp.Key]; ok && rawV != nil && fmt.Sprintf("%v", rawV) != "" {
 				val = rawV
 			}
@@ -314,14 +321,18 @@ func (m *Manager) prepareCustomNode(
 	}
 	sort.Strings(prep.EnvKeys)
 
-	// Target host resolution
+	// Target host resolution (Wave 24 Priority 1: explicit Node.HostID > step config/input > batch item > inputs > workflow TargetHostIDs)
 	cfgForHost := cloneAnyMap(n.Config)
-	if th, ok := prep.InputValues["targetHostId"].(string); ok && strings.TrimSpace(th) != "" {
-		cfgForHost["hostRef"] = th
-	}
-	if hr, ok := cfgForHost["hostRef"].(string); ok && strings.Contains(hr, "{{") {
-		if interp, err := InterpolateString(hr, vars); err == nil {
-			cfgForHost["hostRef"] = interp
+	if nh := strings.TrimSpace(n.HostID); nh != "" && !strings.Contains(nh, "{{") {
+		cfgForHost["hostRef"] = nh
+	} else {
+		if th, ok := prep.InputValues["targetHostId"].(string); ok && strings.TrimSpace(th) != "" && !strings.Contains(th, "{{") {
+			cfgForHost["hostRef"] = th
+		}
+		if hr, ok := cfgForHost["hostRef"].(string); ok && strings.Contains(hr, "{{") {
+			if interp, err := InterpolateString(hr, vars); err == nil {
+				cfgForHost["hostRef"] = interp
+			}
 		}
 	}
 	prep.HostID = resolveNodeTargetHostID(cfgForHost, item, wfInputs, hostIDs)
@@ -490,48 +501,12 @@ func (m *Manager) executeCustomNode(
 	prep customNodePrepared,
 	editedCmd string,
 ) (blocks.StepOutput, error) {
-	// Native Go integration for the 6th official preset node (official.sub.sync_and_publish)
-	// when running its built-in inline source; if the user swaps source to local_file/local_bundle/remote_url,
-	// it transparently runs their custom script instead.
-	if prep.Def.ID == "official.sub.sync_and_publish" && m.SubscriptionPort() != nil &&
-		(prep.Def.Runner.Source == nil || strings.TrimSpace(prep.Def.Runner.Source.Kind) == "inline") {
-		profileID := strings.TrimSpace(stringifyAnyValue(prep.InputValues["subscriptionProfileId"]))
-		syncExt := false
-		switch sv := prep.InputValues["syncExternalSources"].(type) {
-		case bool:
-			syncExt = sv
-		case string:
-			syncExt = strings.EqualFold(strings.TrimSpace(sv), "true") || strings.TrimSpace(sv) == "1"
-		}
-		m.emitStepLog(st.RunID, n.ID, "system", fmt.Sprintf("[subscription] syncing & publishing profile %q (syncExternalSources=%v)\n", profileID, syncExt), nil)
-		outMap, perr := m.SubscriptionPort().SyncAndPublishForWorkflow(ctx, profileID, syncExt)
-		if perr != nil {
-			errMsg := m.scrubStr(perr.Error())
-			m.emitStepLog(st.RunID, n.ID, "stderr", "[subscription] failed: "+errMsg+"\n", nil)
-			return blocks.StepOutput{
-				Status:     "error",
-				OutPort:    "error",
-				Error:      errMsg,
-				Logs:       "official.sub.sync_and_publish failed: " + errMsg,
-				ZeroTokens: true,
-			}, nil
-		}
-		if outMap == nil {
-			outMap = map[string]any{}
-		}
-		outMap["customNodeId"] = prep.Def.ID
-		outMap["exitCode"] = 0
-		outBytes, _ := json.Marshal(outMap)
-		stdout := m.scrubStr(string(outBytes)) + "\n"
-		outMap["stdout"] = stdout
-		m.emitStepLog(st.RunID, n.ID, "stdout", stdout, nil)
-		return blocks.StepOutput{
-			Status:     "pass",
-			OutPort:    "out",
-			Output:     m.scrubAnyMap(outMap),
-			Logs:       "official.sub.sync_and_publish completed: " + strings.TrimSpace(stdout),
-			ZeroTokens: true,
-		}, nil
+	// Wave 24: when running a built-in official capability whose source/script has NOT been
+	// overridden by the user, dispatch directly to the real production internal/probe or
+	// Subscription engine (zero fake echo/printf scripts!). If the user swaps source to
+	// local_file/local_bundle/remote_url or edits the inline script, seamlessly run their script!
+	if IsUsingOfficialNativeEngine(prep.Def, editedCmd) {
+		return m.executeOfficialNativeNode(ctx, def, n, st, prep)
 	}
 
 	runner := prep.Def.Runner

@@ -117,6 +117,12 @@ echo "NETDEV=$(awk -F "[: ]+" "NR>2{iface=\$1; if(iface==\"\") iface=\$2; if(ifa
 echo "NAT=$(cat /etc/routehelm-nat-range 2>/dev/null || true)"
 '`
 
+// HostFactsProbeScript returns the exact strictly read-only POSIX shell inspection script
+// executed by CollectHostFacts so workflows and execution plan previews share a single source of truth.
+func HostFactsProbeScript() string {
+	return hostFactsProbeScript
+}
+
 // CollectHostFacts executes a strictly read-only POSIX shell inspection over an active SSH connection.
 func CollectHostFacts(ctx context.Context, client *gossh.Client) (HostFacts, error) {
 	if client == nil {

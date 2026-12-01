@@ -10,17 +10,21 @@ import {
   Code2Icon,
   CopyIcon,
   DownloadIcon,
+  EyeIcon,
   FileCode2Icon,
   FileTextIcon,
   FolderOpenIcon,
   GlobeIcon,
   GripVerticalIcon,
+  LaptopIcon,
   Link2Icon,
   Loader2Icon,
+  PencilIcon,
   PlayIcon,
   PlusIcon,
   QrCodeIcon,
   RotateCcwIcon,
+  ServerIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
   SlidersHorizontalIcon,
@@ -44,6 +48,9 @@ import {
   CollapsiblePanel,
   CollapsibleTrigger,
   Input,
+  Popover,
+  PopoverPopup,
+  PopoverTrigger,
   Select,
   SelectItem,
   SelectPopup,
@@ -78,10 +85,13 @@ import {
   type LocalScriptMeta,
   type NodeRunState,
   type ResolveApprovalRequest,
+  type ResolvedHostTarget,
   type RunDetail,
   type ScriptInterpreter,
   type ScriptSourceKind,
+  type StepExecutionPlan,
   type StepLogStreamChunk,
+  type StepPlanTargetKind,
   type TestStepResult,
   type ValidationIssue,
   type WorkflowAgentHandoffPayload,
@@ -93,7 +103,7 @@ import {
   type WorkflowNode,
   type WorkflowTarget,
 } from '@/lib/workflow-types';
-import { summarizeRunbookStep } from './runbookAdapter';
+import { resolveStepHostTargets, summarizeRunbookStep } from './runbookAdapter';
 import { VariablePicker, insertVariableAtCursor } from './VariablePicker';
 import {
   isZhLocale,
@@ -115,10 +125,13 @@ export interface WorkflowStepCardProps {
   canMoveDown?: boolean;
   blocks?: BlockMeta[];
   hosts?: HostRecord[];
+  workflowTargetHostIds?: string[];
   connectors?: ConnectorConfig[];
   customNodes?: CustomNodeDef[];
   allWorkflows?: WorkflowDefinition[];
   providers?: Array<{ id: string; models: string[] }>;
+  plan?: StepExecutionPlan | null;
+  planLoading?: boolean;
   stepTestResults?: Record<string, TestStepResult>;
   latestRun?: RunDetail | null;
   testResult?: TestStepResult | null;
@@ -134,6 +147,7 @@ export interface WorkflowStepCardProps {
   onDuplicateNode?: () => void;
   onMoveUp?: () => void;
   onMoveDown?: () => void;
+  onOpenHostPicker?: () => void;
   onTestStep?: (
     node: WorkflowNode,
     opts?: {
@@ -156,6 +170,7 @@ export interface WorkflowStepCardProps {
 }
 
 const NONE_SENTINEL = '__routehelm_none__';
+const PREVIEW_MAX_LINES = 4;
 const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
 const ARTIFACT_KINDS: ArtifactKind[] = ['url_copy', 'qr', 'metrics_table', 'text_file'];
 const TARGET_OPTIONS: WorkflowTarget[] = ['host', 'connector', 'local', 'ai', 'memory'];
@@ -221,6 +236,82 @@ function formatOutputSample(val: unknown): string {
   } catch {
     return String(val);
   }
+}
+
+function inferTargetKind(
+  node: WorkflowNode,
+  effectiveCustomDef: CustomNodeDef | null,
+): StepPlanTargetKind {
+  if (node.type === 'ssh.exec' || node.type === 'sftp.render') return 'host';
+  if (node.type === 'local.exec') return 'local';
+  if (node.type === 'connector.http') return 'connector';
+  if (node.type === 'ai.step') return 'ai';
+  if (isCustomNode(node)) {
+    const rk = effectiveCustomDef?.runner.kind;
+    if (rk === 'script_local') return 'local';
+    if (rk === 'connector_http') return 'connector';
+    if (rk === 'subflow') return 'control';
+    if (node.target === 'local' || effectiveCustomDef?.defaultTarget === 'local') return 'local';
+    if (node.target === 'memory' || effectiveCustomDef?.defaultTarget === 'memory') return 'control';
+    return 'host';
+  }
+  if (node.target === 'host') return 'host';
+  if (node.target === 'local') return 'local';
+  if (node.target === 'connector') return 'connector';
+  if (node.target === 'ai') return 'ai';
+  return 'control';
+}
+
+function deriveFallbackExactContent(
+  node: WorkflowNode,
+  effectiveCustomDef: CustomNodeDef | null,
+  locale: string,
+): { content: string; targetPath?: string; httpMethod?: string; httpUrl?: string } {
+  const cfg = (node.config ?? {}) as Record<string, unknown>;
+  if (node.type === 'ssh.exec') {
+    return { content: String(cfg.script ?? cfg.command ?? '').trim() };
+  }
+  if (node.type === 'sftp.render') {
+    return {
+      content: String(cfg.template ?? cfg.content ?? '').trim(),
+      targetPath: String(cfg.remotePath ?? '').trim() || undefined,
+    };
+  }
+  if (node.type === 'connector.http') {
+    const method = String(cfg.method ?? 'GET').toUpperCase();
+    const path = String(cfg.path ?? '/');
+    const body = typeof cfg.body === 'string' ? cfg.body.trim() : '';
+    return { content: body, httpMethod: method, httpUrl: path };
+  }
+  if (node.type === 'local.exec') {
+    return { content: String(cfg.command ?? '').trim() };
+  }
+  if (node.type === 'ai.step') {
+    const rawPrompt = String(cfg.promptTemplate ?? '').trim();
+    return { content: rawPrompt ? localizeWorkflowText(rawPrompt, locale) : '' };
+  }
+  if (node.type === 'hitl.approve') {
+    const rawSummary = String(cfg.summary ?? '').trim();
+    return { content: rawSummary ? localizeWorkflowText(rawSummary, locale) : '' };
+  }
+  if (isCustomNode(node) && effectiveCustomDef) {
+    const src = effectiveCustomDef.runner.source;
+    if (src?.kind === 'inline' && src.inlineScript?.trim()) {
+      return { content: src.inlineScript.trim() };
+    }
+    if (src?.kind === 'local_file' && src.localPath?.trim()) {
+      return { content: `${src.interpreter || 'sh'} ${src.localPath.trim()}` };
+    }
+    if (src?.kind === 'local_bundle' && src.localDir?.trim()) {
+      return {
+        content: [src.localDir.trim(), src.entryCommand?.trim()].filter(Boolean).join(' -> '),
+      };
+    }
+    if (src?.kind === 'remote_url' && src.url?.trim()) {
+      return { content: src.url.trim() };
+    }
+  }
+  return { content: '' };
 }
 
 interface InlineVarFieldProps {
@@ -310,7 +401,7 @@ function InlineVarField({
   );
 }
 
-/** Pure-JS offline SVG QR artifact card (0 CDN, Light/Dark quiet zone). */
+/** Pure-JS offline SVG QR & delivery artifact card (0 CDN, Light/Dark quiet zone). */
 function InlineArtifactCard({
   artifact,
   locale,
@@ -444,9 +535,7 @@ function InlineArtifactCard({
             ) : (
               <CopyIcon className="h-3 w-3" />
             )}
-            <span>
-              {copied ? t('core.agent.action.copied') : t('workflow.artifact.copyUrl')}
-            </span>
+            <span>{copied ? t('core.agent.action.copied') : t('workflow.artifact.copyUrl')}</span>
           </Button>
         </div>
       </div>
@@ -480,7 +569,7 @@ function InlineArtifactCard({
   );
 }
 
-/** Inline Zero-Trust approval gate shown inside the step card for TestStep or full-run pause. */
+/** Inline Zero-Trust approval gate shown inside Block 3 for TestStep or full-run pause. */
 function InlineStepApprovalGate({
   nodeId,
   approval,
@@ -546,24 +635,16 @@ function InlineStepApprovalGate({
       </div>
 
       {approval.command && (
-        isPureAscii(approval.command) ? (
-          <CodeBlock
-            code={approval.command}
-            className="max-h-[140px] overflow-auto text-[11px]"
-            data-testid={`runbook-step-approval-cmd-${nodeId}`}
-          />
-        ) : (
-          <div
-            data-testid={`runbook-step-approval-cmd-${nodeId}`}
-            className="max-h-[140px] overflow-auto rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-terminal)] px-2.5 py-2 text-[11px] leading-[1.45] whitespace-pre-wrap break-all text-[var(--rh-term-fg)]"
-            style={{ fontFamily: 'var(--rh-font-sans)' }}
-          >
-            {approval.command}
-          </div>
-        )
+        <CodeBlock
+          code={stripCjkInMono(approval.command)}
+          className="max-h-[140px] overflow-auto text-[11px]"
+          data-testid={`runbook-step-approval-cmd-${nodeId}`}
+        />
       )}
 
-      {(approval.scriptPath || approval.scriptSha256 || (approval.envKeys && approval.envKeys.length > 0)) && (
+      {(approval.scriptPath ||
+        approval.scriptSha256 ||
+        (approval.envKeys && approval.envKeys.length > 0)) && (
         <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
           {approval.scriptPath && (
             <Badge variant="neutral" className={cn(isPureAscii(approval.scriptPath) && 'mono')}>
@@ -774,10 +855,13 @@ export function WorkflowStepCard({
   canMoveDown,
   blocks = ATOMIC_BLOCKS,
   hosts = [],
+  workflowTargetHostIds,
   connectors = [],
   customNodes = [],
   allWorkflows = [],
   providers = [],
+  plan = null,
+  planLoading = false,
   stepTestResults,
   latestRun = null,
   testResult = null,
@@ -793,6 +877,7 @@ export function WorkflowStepCard({
   onDuplicateNode,
   onMoveUp,
   onMoveDown,
+  onOpenHostPicker,
   onTestStep,
   onClearTestResult,
   onRejectStepApproval,
@@ -805,10 +890,12 @@ export function WorkflowStepCard({
   onAskAgentRescue,
   dragHandleProps,
 }: WorkflowStepCardProps): React.ReactElement {
-  const t = (k: string) => translate(locale, k);
+  const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
   const isZh = isZhLocale(locale);
   const isTemplateDerived = Boolean(workflow.templateId || workflow.isOfficial);
 
+  const [hostPopoverOpen, setHostPopoverOpen] = useState(false);
+  const [fullScriptOpen, setFullScriptOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [testTab, setTestTab] = useState<'logs' | 'output' | 'artifacts'>('output');
   const [favoritedNotice, setFavoritedNotice] = useState(false);
@@ -819,18 +906,7 @@ export function WorkflowStepCard({
   const [inspectError, setInspectError] = useState('');
   const [copiedVarKey, setCopiedVarKey] = useState('');
 
-  const summary = useMemo(
-    () =>
-      summarizeRunbookStep(node, {
-        locale,
-        hosts,
-        connectors,
-        customNodes,
-        isTemplateDerived,
-      }),
-    [node, locale, hosts, connectors, customNodes, isTemplateDerived],
-  );
-
+  const effectiveWorkflowHostIds = workflowTargetHostIds ?? workflow.targetHostIds ?? [];
   const nodeConfig = (node.config ?? {}) as Record<string, unknown>;
   const customNodeId =
     node.customNodeId ||
@@ -844,6 +920,40 @@ export function WorkflowStepCard({
     }
     return null;
   }, [node, customNodeId, customNodes]);
+
+  const summary = useMemo(
+    () =>
+      summarizeRunbookStep(node, {
+        locale,
+        hosts,
+        connectors,
+        customNodes,
+        isTemplateDerived,
+        workflowTargetHostIds: effectiveWorkflowHostIds,
+        plan,
+      }),
+    [node, locale, hosts, connectors, customNodes, isTemplateDerived, effectiveWorkflowHostIds, plan],
+  );
+
+  const targetKind: StepPlanTargetKind =
+    plan?.targetKind ?? inferTargetKind(node, effectiveCustomDef);
+
+  const resolvedHosts = useMemo<ResolvedHostTarget[]>(() => {
+    if (plan && plan.resolvedHosts.length > 0) {
+      return plan.resolvedHosts;
+    }
+    if (targetKind !== 'host') return [];
+    return resolveStepHostTargets({ targetHostIds: effectiveWorkflowHostIds }, node, hosts);
+  }, [plan, targetKind, effectiveWorkflowHostIds, node, hosts]);
+
+  const primaryHost = resolvedHosts.find((h) => !h.missing) ?? resolvedHosts[0] ?? null;
+  const isHostOverridden = Boolean(node.hostId?.trim());
+
+  const inheritedHostNames = useMemo(() => {
+    return effectiveWorkflowHostIds
+      .map((id) => hosts.find((h) => h.id === id)?.name || id)
+      .filter(Boolean);
+  }, [effectiveWorkflowHostIds, hosts]);
 
   const updateConfig = (patch: Record<string, unknown>) => {
     const nextCfg = { ...nodeConfig, ...patch };
@@ -859,7 +969,34 @@ export function WorkflowStepCard({
     });
   };
 
-  /** Copy-on-Insert mutation helper: always edits node.inlineDef without touching global presets. */
+  /** Single-source host binding via Block 1 badge (clears legacy targetHostId/hostRef noise). */
+  const handleSelectTargetHost = (nextHostId: string | undefined) => {
+    const nextCfg = { ...nodeConfig };
+    delete nextCfg.targetHostId;
+    if (
+      nextCfg.inputValues &&
+      typeof nextCfg.inputValues === 'object' &&
+      !Array.isArray(nextCfg.inputValues) &&
+      'targetHostId' in (nextCfg.inputValues as Record<string, unknown>)
+    ) {
+      const cleanedInputs = { ...(nextCfg.inputValues as Record<string, unknown>) };
+      delete cleanedInputs.targetHostId;
+      nextCfg.inputValues = cleanedInputs;
+    }
+    if (nextHostId) {
+      nextCfg.hostRef = nextHostId;
+    } else {
+      delete nextCfg.hostRef;
+    }
+    onUpdateNode({
+      hostId: nextHostId || undefined,
+      config: nextCfg,
+      params: nextCfg,
+    });
+    setHostPopoverOpen(false);
+  };
+
+  /** Copy-on-Insert mutation helper: edits node.inlineDef directly without mutating global presets. */
   const updateInlineDef = (updater: (prev: CustomNodeDef) => CustomNodeDef) => {
     const base: CustomNodeDef = effectiveCustomDef
       ? normalizeCustomNodeDef(deepClone(effectiveCustomDef))
@@ -901,27 +1038,28 @@ export function WorkflowStepCard({
     }
   }, [testResult?.runId, testResult?.status]);
 
-  // Resolve visual status light across live TestStep & full Run state
-  const activeStatus = useMemo<
-    'running' | 'passed' | 'failed' | 'waiting_approval' | 'idle'
-  >(() => {
-    if (testRunning) return 'running';
-    if (testResult?.status === 'waiting_approval' || pendingApproval?.status === 'pending') {
-      return 'waiting_approval';
-    }
-    if (testResult?.status === 'failed') return 'failed';
-    if (testResult?.status === 'completed') return 'passed';
-    const rs = (nodeRunState?.status || '').toLowerCase();
-    if (rs === 'running') return 'running';
-    if (rs === 'waiting_hitl' || rs === 'waiting_gate' || rs === 'waiting_approval') {
-      return 'waiting_approval';
-    }
-    if (rs === 'failed' || rs === 'fail' || rs === 'error') return 'failed';
-    if (rs === 'passed' || rs === 'pass' || rs === 'succeeded' || rs === 'completed') {
-      return 'passed';
-    }
-    return 'idle';
-  }, [testRunning, testResult, pendingApproval, nodeRunState]);
+  // Visual status dot across live TestStep & Run state
+  const activeStatus = useMemo<'running' | 'passed' | 'failed' | 'waiting_approval' | 'idle'>(
+    () => {
+      if (testRunning) return 'running';
+      if (testResult?.status === 'waiting_approval' || pendingApproval?.status === 'pending') {
+        return 'waiting_approval';
+      }
+      if (testResult?.status === 'failed') return 'failed';
+      if (testResult?.status === 'completed') return 'passed';
+      const rs = (nodeRunState?.status || '').toLowerCase();
+      if (rs === 'running') return 'running';
+      if (rs === 'waiting_hitl' || rs === 'waiting_gate' || rs === 'waiting_approval') {
+        return 'waiting_approval';
+      }
+      if (rs === 'failed' || rs === 'fail' || rs === 'error') return 'failed';
+      if (rs === 'passed' || rs === 'pass' || rs === 'succeeded' || rs === 'completed') {
+        return 'passed';
+      }
+      return 'idle';
+    },
+    [testRunning, testResult, pendingApproval, nodeRunState],
+  );
 
   const statusDotClass =
     activeStatus === 'passed'
@@ -934,12 +1072,12 @@ export function WorkflowStepCard({
             ? 'bg-[var(--rh-warning)]'
             : 'bg-[var(--rh-border-strong)]';
 
-  // Active approval gate (prioritize TestStep approval if waiting, else full-run pendingApproval)
   const testApproval: WorkflowApprovalRequest | null =
     testResult?.status === 'waiting_approval' && testResult.approval
       ? testResult.approval
       : null;
-  const activeApproval = testApproval ?? (pendingApproval?.status === 'pending' ? pendingApproval : null);
+  const activeApproval =
+    testApproval ?? (pendingApproval?.status === 'pending' ? pendingApproval : null);
   const isTestApproval = Boolean(testApproval);
 
   const showUp = canMoveUp !== undefined ? canMoveUp : index > 0;
@@ -957,6 +1095,42 @@ export function WorkflowStepCard({
       value: formatOutputSample(extractOutputValueByPath(testResult.output, k)),
     }));
   }, [testResult, node.id]);
+
+  // Block 2 transparent execution preview calculation
+  const fallbackPreview = useMemo(
+    () => deriveFallbackExactContent(node, effectiveCustomDef, locale),
+    [node, effectiveCustomDef, locale],
+  );
+  const rawPlanExactContent = plan?.exactContent?.trim() ?? '';
+  const exactContent = (
+    rawPlanExactContent
+      ? plan?.exactContentKind === 'approval' || plan?.exactContentKind === 'ai_prompt'
+        ? localizeWorkflowText(rawPlanExactContent, locale)
+        : rawPlanExactContent
+      : fallbackPreview.content ?? ''
+  ).trim();
+  const previewTargetPath = plan?.targetPath ?? fallbackPreview.targetPath;
+  const previewHttpMethod = plan?.httpMethod ?? fallbackPreview.httpMethod;
+  const previewHttpUrl = plan?.httpUrl ?? fallbackPreview.httpUrl;
+  const previewSummary = plan?.actionSummary?.trim() || summary.primaryLine;
+  const previewWarnings = plan?.warnings ?? [];
+  const exactLines = useMemo(() => (exactContent ? exactContent.split(/\r?\n/) : []), [exactContent]);
+  const hiddenLineCount = Math.max(0, exactLines.length - PREVIEW_MAX_LINES);
+  const visibleContent =
+    fullScriptOpen || hiddenLineCount === 0
+      ? exactContent
+      : exactLines.slice(0, PREVIEW_MAX_LINES).join('\n');
+  const hasRedactedMarker =
+    exactContent.includes('[已加密注入]') ||
+    exactContent.includes('[VAULT_SECRET]') ||
+    exactContent.includes('[REDACTED]');
+
+  const requiresConfirm = plan ? plan.requiresApproval : summary.requiresConfirm;
+  const connectorName = useMemo(() => {
+    const cid = String(nodeConfig.connectorId ?? '');
+    if (!cid) return '';
+    return connectors.find((c) => c.id === cid)?.name || cid;
+  }, [nodeConfig.connectorId, connectors]);
 
   const handleSaveFavoriteClick = async () => {
     if (!onSaveAsFavorite) return;
@@ -1004,7 +1178,10 @@ export function WorkflowStepCard({
       setLocalMeta(meta);
       if (meta.error) {
         setInspectError(meta.error);
-      } else if (meta.detectedInterpreter && INTERPRETERS.includes(meta.detectedInterpreter as ScriptInterpreter)) {
+      } else if (
+        meta.detectedInterpreter &&
+        INTERPRETERS.includes(meta.detectedInterpreter as ScriptInterpreter)
+      ) {
         const curNode = latestNodeRef.current;
         const curDef = latestCustomDefRef.current;
         const base: CustomNodeDef = curDef
@@ -1021,7 +1198,11 @@ export function WorkflowStepCard({
               inputs: [],
               runner: {
                 kind: 'script_remote',
-                source: { kind: isDir ? 'local_bundle' : 'local_file', interpreter: 'sh', convertCrlfToLf: true },
+                source: {
+                  kind: isDir ? 'local_bundle' : 'local_file',
+                  interpreter: 'sh',
+                  convertCrlfToLf: true,
+                },
                 timeoutSec: 90,
               },
               outputs: [],
@@ -1054,6 +1235,185 @@ export function WorkflowStepCard({
     }
   };
 
+  // Block 1 Target Badge renderer (clickable real host selector for host steps!)
+  const renderTargetBadge = (): React.ReactNode => {
+    if (targetKind === 'host') {
+      const missingHost = !primaryHost || primaryHost.missing;
+      const safeAddr = primaryHost?.address ? stripCjkInMono(primaryHost.address) : '';
+      return (
+        <Popover open={hostPopoverOpen} onOpenChange={setHostPopoverOpen}>
+          <PopoverTrigger
+            disabled={readOnly}
+            data-testid={`runbook-step-target-badge-${node.id}`}
+            aria-label={
+              missingHost
+                ? t('workflow.card.hostMissing')
+                : `${primaryHost.name}${safeAddr ? ` ${safeAddr}` : ''}`
+            }
+            className={cn(
+              'inline-flex max-w-[300px] cursor-pointer items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[var(--rh-primary)] disabled:cursor-default',
+              missingHost
+                ? 'border-[var(--rh-warning-border)] bg-[var(--rh-warning-soft)] text-[var(--rh-warning)] hover:bg-[var(--rh-warning-soft)]/80'
+                : isHostOverridden
+                  ? 'border-[var(--rh-primary)]/50 bg-[var(--rh-primary-soft)]/60 text-[var(--rh-primary)] hover:bg-[var(--rh-primary-soft)]'
+                  : 'border-[var(--rh-border-default)] bg-[var(--rh-bg-subtle)] text-[var(--rh-text-primary)] hover:border-[var(--rh-primary)]/60',
+            )}
+          >
+            {missingHost ? (
+              <>
+                <AlertTriangleIcon className="h-3 w-3 shrink-0" />
+                <span className="truncate">{t('workflow.card.hostMissing')}</span>
+              </>
+            ) : (
+              <>
+                <ServerIcon className="h-3 w-3 shrink-0 text-[var(--rh-primary)]" />
+                <span className="truncate">{primaryHost.name}</span>
+                {safeAddr && (
+                  <>
+                    <span aria-hidden="true" className="text-[var(--rh-text-muted)]">
+                      ·
+                    </span>
+                    <span className="mono shrink-0 text-[10.5px] text-[var(--rh-text-secondary)]">
+                      {safeAddr}
+                    </span>
+                  </>
+                )}
+                {resolvedHosts.length > 1 && (
+                  <span className="mono shrink-0 text-[10px] text-[var(--rh-text-muted)]">
+                    +{resolvedHosts.length - 1}
+                  </span>
+                )}
+                <span className="shrink-0 rounded bg-[var(--rh-bg-surface)]/80 px-1 text-[9.5px] text-[var(--rh-text-muted)]">
+                  {isHostOverridden ? t('workflow.card.overrideTag') : t('workflow.card.inheritedTag')}
+                </span>
+              </>
+            )}
+          </PopoverTrigger>
+
+          <PopoverPopup
+            side="bottom"
+            align="start"
+            className="w-[290px] p-1.5"
+            data-testid={`runbook-step-host-picker-popup-${node.id}`}
+          >
+            <div className="flex flex-col gap-1">
+              <button
+                type="button"
+                data-testid={`runbook-step-host-follow-${node.id}`}
+                onClick={() => handleSelectTargetHost(undefined)}
+                className={cn(
+                  'flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] px-2.5 py-1.5 text-left text-[12px] transition-colors',
+                  !isHostOverridden
+                    ? 'bg-[var(--rh-primary-soft)]/70 font-medium text-[var(--rh-primary)]'
+                    : 'text-[var(--rh-text-primary)] hover:bg-[var(--rh-bg-subtle)]',
+                )}
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate">{t('workflow.card.followFlowHost')}</span>
+                  {inheritedHostNames.length > 0 && (
+                    <span className="block truncate text-[10.5px] text-[var(--rh-text-muted)]">
+                      {inheritedHostNames.join(', ')}
+                    </span>
+                  )}
+                </span>
+                {!isHostOverridden && <CheckIcon className="h-3.5 w-3.5 shrink-0" />}
+              </button>
+
+              <div className="border-t border-[var(--rh-border-subtle)] px-2 pt-1.5 text-[10.5px] font-medium text-[var(--rh-text-muted)]">
+                {t('workflow.card.overrideHost')}
+              </div>
+
+              {hosts.length === 0 ? (
+                <div className="px-2.5 py-2 text-[11px] text-[var(--rh-text-muted)]">
+                  {t('workflow.hostsBar.unbound')}
+                </div>
+              ) : (
+                <div className="flex max-h-[210px] flex-col gap-0.5 overflow-y-auto">
+                  {hosts.map((h) => {
+                    const selected = isHostOverridden && node.hostId === h.id;
+                    const addr = stripCjkInMono(`${h.host}${h.port && h.port !== 22 ? `:${h.port}` : ''}`);
+                    return (
+                      <button
+                        key={h.id}
+                        type="button"
+                        data-testid={`runbook-step-host-pick-${node.id}-${h.id}`}
+                        onClick={() => handleSelectTargetHost(h.id)}
+                        className={cn(
+                          'flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] px-2.5 py-1.5 text-left text-[12px] transition-colors',
+                          selected
+                            ? 'bg-[var(--rh-primary-soft)]/70 font-medium text-[var(--rh-primary)]'
+                            : 'text-[var(--rh-text-primary)] hover:bg-[var(--rh-bg-subtle)]',
+                        )}
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate">{h.name}</span>
+                          {addr && (
+                            <span className="mono block truncate text-[10px] text-[var(--rh-text-muted)]">
+                              {addr}
+                            </span>
+                          )}
+                        </span>
+                        {selected && <CheckIcon className="h-3.5 w-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </PopoverPopup>
+        </Popover>
+      );
+    }
+
+    if (targetKind === 'local') {
+      return (
+        <Badge
+          variant="warning"
+          className="gap-1 px-2 py-0.5 text-[10.5px]"
+          data-testid={`runbook-step-target-badge-${node.id}`}
+        >
+          <LaptopIcon className="h-3 w-3 shrink-0" />
+          <span>{t('workflow.card.targetLocal')}</span>
+        </Badge>
+      );
+    }
+    if (targetKind === 'connector') {
+      return (
+        <Badge
+          variant="primary"
+          className="gap-1 px-2 py-0.5 text-[10.5px]"
+          data-testid={`runbook-step-target-badge-${node.id}`}
+        >
+          <GlobeIcon className="h-3 w-3 shrink-0" />
+          <span>{connectorName || t('workflow.card.targetConnector')}</span>
+        </Badge>
+      );
+    }
+    if (targetKind === 'ai') {
+      return (
+        <Badge
+          variant="agent"
+          className="gap-1 px-2 py-0.5 text-[10.5px]"
+          data-testid={`runbook-step-target-badge-${node.id}`}
+        >
+          <BotIcon className="h-3 w-3 shrink-0" />
+          <span>{t('workflow.card.targetAi')}</span>
+        </Badge>
+      );
+    }
+    return (
+      <Badge
+        variant="neutral"
+        className="gap-1 px-2 py-0.5 text-[10.5px]"
+        data-testid={`runbook-step-target-badge-${node.id}`}
+      >
+        <WorkflowIcon className="h-3 w-3 shrink-0" />
+        <span>{t('workflow.card.targetControl')}</span>
+      </Badge>
+    );
+  };
+
+  // Inline Edit Mode for Custom/Official steps (NO duplicate target host input!)
   const renderCustomNodeInlineEditor = (): React.ReactNode => {
     const def = effectiveCustomDef;
     const runner = def?.runner ?? {
@@ -1063,15 +1423,16 @@ export function WorkflowStepCard({
     const src = runner.source;
     const activeSourceTab: ScriptEditorSourceTab =
       runner.kind === 'subflow' ? 'subflow' : (src?.kind ?? 'inline');
-    const isRemote = runner.kind === 'script_remote' || (!def && node.target === 'host');
-    const hostRef = String(nodeConfig.hostRef ?? '{{inputs.targetHostId}}');
     const inputValues =
       nodeConfig.inputValues &&
       typeof nodeConfig.inputValues === 'object' &&
       !Array.isArray(nodeConfig.inputValues)
         ? (nodeConfig.inputValues as Record<string, unknown>)
         : {};
-    const declaredInputs: CustomNodeInputField[] = def?.inputs ?? [];
+    // Filter out redundant targetHostId input since Block 1 badge owns host binding!
+    const declaredInputs: CustomNodeInputField[] = (def?.inputs ?? []).filter(
+      (f) => f.key !== 'targetHostId',
+    );
 
     const setCustomInputValue = (key: string, val: unknown) => {
       updateConfig({ inputValues: { ...inputValues, [key]: val } });
@@ -1087,7 +1448,10 @@ export function WorkflowStepCard({
           runner: {
             ...prev.runner,
             kind: 'subflow',
-            subflowWorkflowId: prev.runner.subflowWorkflowId || allWorkflows.find((w) => w.id !== workflow.id)?.id || '',
+            subflowWorkflowId:
+              prev.runner.subflowWorkflowId ||
+              allWorkflows.find((w) => w.id !== workflow.id)?.id ||
+              '',
           },
         }));
         return;
@@ -1132,43 +1496,7 @@ export function WorkflowStepCard({
 
     return (
       <div className="flex flex-col gap-3">
-        {/* Target Host Selector for Remote Steps */}
-        {isRemote && (
-          <div className="flex flex-col gap-1.5">
-            <InlineVarField
-              locale={locale}
-              workflow={workflow}
-              nodeId={node.id}
-              customNodes={customNodes}
-              stepTestResults={stepTestResults}
-              latestRun={latestRun}
-              label={t('workflow.step.targetHostLabel')}
-              value={hostRef}
-              placeholder="{{inputs.targetHostId}}"
-              disabled={readOnly}
-              testId={`runbook-step-hostref-${node.id}`}
-              onChange={(next) => updateConfig({ hostRef: next })}
-            />
-            {hosts.length > 0 && !readOnly && (
-              <div className="flex flex-wrap gap-1">
-                {hosts.slice(0, 6).map((h) => (
-                  <Button
-                    key={h.id}
-                    type="button"
-                    size="xs"
-                    variant={hostRef === h.id ? 'primary' : 'outline'}
-                    onClick={() => updateConfig({ hostRef: h.id })}
-                    className="h-6 text-[10.5px]"
-                  >
-                    {h.name}
-                  </Button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Declared Input Parameters */}
+        {/* Concrete Input Parameters (direct values, zero duplicate host picker!) */}
         {declaredInputs.length > 0 && (
           <div className="flex flex-col gap-2" data-testid={`runbook-step-inputs-${node.id}`}>
             <div className="text-[11.5px] font-semibold text-[var(--rh-text-primary)]">
@@ -1271,7 +1599,7 @@ export function WorkflowStepCard({
           </div>
         )}
 
-        {/* Inline 4-Source Script / Subflow Editor (Copy-on-Insert -> mutates node.inlineDef directly) */}
+        {/* Inline 4-Source Script / Subflow Editor (Copy-on-Insert -> mutates node.inlineDef) */}
         <div
           className="flex flex-col gap-2.5 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/45 p-2.5"
           data-testid={`runbook-step-source-editor-${node.id}`}
@@ -1300,7 +1628,7 @@ export function WorkflowStepCard({
                     }));
                   }}
                 >
-                  <SelectTrigger className="h-6 min-w-[100px] text-[10.5px]">
+                  <SelectTrigger className="h-6 min-w-[96px] text-[10.5px]">
                     <SelectValue>
                       {runner.kind === 'script_local'
                         ? t('workflow.target.local')
@@ -1315,16 +1643,15 @@ export function WorkflowStepCard({
                 <Select
                   value={def?.riskLevel ?? 'write_confirm'}
                   disabled={readOnly}
-                  onValueChange={(v) => {
-                    if (v) {
-                      updateInlineDef((prev) => ({
-                        ...prev,
-                        riskLevel: v as CustomNodeRiskLevel,
-                      }));
-                    }
-                  }}
+                  onValueChange={(v) =>
+                    v &&
+                    updateInlineDef((prev) => ({
+                      ...prev,
+                      riskLevel: v as CustomNodeRiskLevel,
+                    }))
+                  }
                 >
-                  <SelectTrigger className="h-6 min-w-[108px] text-[10.5px]">
+                  <SelectTrigger className="h-6 min-w-[104px] text-[10.5px]">
                     <SelectValue>
                       {def?.riskLevel === 'read_only'
                         ? t('workflow.step.readOnlyBadge')
@@ -1591,10 +1918,10 @@ export function WorkflowStepCard({
     );
   };
 
+  // Inline Edit Mode for Atomic Steps (ZERO duplicate Target Host input — owned by Block 1 badge!)
   const renderAtomicInlineEditor = (): React.ReactNode => {
     switch (node.type) {
       case 'ssh.exec': {
-        const hostRef = String(nodeConfig.hostRef ?? '{{inputs.targetHostId}}');
         const script = String(nodeConfig.script ?? nodeConfig.command ?? '');
         const captureRegex = String(nodeConfig.captureRegex ?? '');
         return (
@@ -1606,40 +1933,10 @@ export function WorkflowStepCard({
               customNodes={customNodes}
               stepTestResults={stepTestResults}
               latestRun={latestRun}
-              label={t('workflow.inspector.hostRef')}
-              value={hostRef}
-              placeholder="{{inputs.targetHostId}}"
-              disabled={readOnly}
-              testId={`runbook-step-ssh-hostref-${node.id}`}
-              onChange={(next) => updateConfig({ hostRef: next })}
-            />
-            {hosts.length > 0 && !readOnly && (
-              <div className="flex flex-wrap gap-1">
-                {hosts.slice(0, 6).map((h) => (
-                  <Button
-                    key={h.id}
-                    type="button"
-                    size="xs"
-                    variant={hostRef === h.id ? 'primary' : 'outline'}
-                    onClick={() => updateConfig({ hostRef: h.id })}
-                    className="h-6 text-[10.5px]"
-                  >
-                    {h.name}
-                  </Button>
-                ))}
-              </div>
-            )}
-            <InlineVarField
-              locale={locale}
-              workflow={workflow}
-              nodeId={node.id}
-              customNodes={customNodes}
-              stepTestResults={stepTestResults}
-              latestRun={latestRun}
               label={t('workflow.inspector.sshScript')}
               value={script}
               multiline
-              rows={4}
+              rows={5}
               placeholder="uname -a && ss -tulnp"
               disabled={readOnly}
               testId={`runbook-step-ssh-script-${node.id}`}
@@ -1682,39 +1979,24 @@ export function WorkflowStepCard({
       }
 
       case 'sftp.render': {
-        const hostRef = String(nodeConfig.hostRef ?? '{{inputs.targetHostId}}');
         const remotePath = String(nodeConfig.remotePath ?? '/etc/sing-box/config.json');
         const template = String(nodeConfig.template ?? nodeConfig.content ?? '');
         const fileMode = String(nodeConfig.mode ?? '0644');
         return (
           <div className="flex flex-col gap-2.5">
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <InlineVarField
-                locale={locale}
-                workflow={workflow}
-                nodeId={node.id}
-                customNodes={customNodes}
-                stepTestResults={stepTestResults}
-                latestRun={latestRun}
-                label={t('workflow.inspector.hostRef')}
-                value={hostRef}
-                disabled={readOnly}
-                onChange={(next) => updateConfig({ hostRef: next })}
-              />
-              <InlineVarField
-                locale={locale}
-                workflow={workflow}
-                nodeId={node.id}
-                customNodes={customNodes}
-                stepTestResults={stepTestResults}
-                latestRun={latestRun}
-                label={t('workflow.inspector.remotePath')}
-                value={remotePath}
-                disabled={readOnly}
-                testId={`runbook-step-sftp-path-${node.id}`}
-                onChange={(next) => updateConfig({ remotePath: next })}
-              />
-            </div>
+            <InlineVarField
+              locale={locale}
+              workflow={workflow}
+              nodeId={node.id}
+              customNodes={customNodes}
+              stepTestResults={stepTestResults}
+              latestRun={latestRun}
+              label={t('workflow.inspector.remotePath')}
+              value={remotePath}
+              disabled={readOnly}
+              testId={`runbook-step-sftp-path-${node.id}`}
+              onChange={(next) => updateConfig({ remotePath: next })}
+            />
             <InlineVarField
               locale={locale}
               workflow={workflow}
@@ -1804,7 +2086,9 @@ export function WorkflowStepCard({
               <label className="flex flex-col gap-1 text-[11.5px] text-[var(--rh-text-secondary)]">
                 <span>{t('workflow.inspector.httpMethod')}</span>
                 <Select
-                  value={HTTP_METHODS.includes(method as (typeof HTTP_METHODS)[number]) ? method : 'GET'}
+                  value={
+                    HTTP_METHODS.includes(method as (typeof HTTP_METHODS)[number]) ? method : 'GET'
+                  }
                   disabled={readOnly}
                   onValueChange={(v) => v && updateConfig({ method: v })}
                 >
@@ -1922,12 +2206,6 @@ export function WorkflowStepCard({
       case 'data.transform': {
         const modeVal = String(nodeConfig.mode ?? 'template');
         const normalizedMode = modeVal === 'table' ? 'metrics_rows' : modeVal;
-        const transformModeLabels: Record<string, string> = {
-          template: isZh ? '模板拼接' : 'Template Render',
-          jsonpath: isZh ? 'JSON 字段提取' : 'JSONPath Extract',
-          regex: isZh ? '正则文本提取' : 'Regex Capture',
-          metrics_rows: isZh ? '多机表格汇总' : 'Metrics Aggregate',
-        };
         return (
           <div className="flex flex-col gap-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1937,18 +2215,14 @@ export function WorkflowStepCard({
                 onValueChange={(v) => v && updateConfig({ mode: v })}
               >
                 <SelectTrigger className="w-[200px]">
-                  <SelectValue>{transformModeLabels[normalizedMode] ?? normalizedMode}</SelectValue>
+                  <SelectValue>{normalizedMode}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
-                  <SelectItem value="template">
-                    {isZh ? '模板拼接' : 'Template Render'}
-                  </SelectItem>
+                  <SelectItem value="template">{isZh ? '模板拼接' : 'Template Render'}</SelectItem>
                   <SelectItem value="jsonpath">
                     {isZh ? 'JSON 字段提取' : 'JSONPath Extract'}
                   </SelectItem>
-                  <SelectItem value="regex">
-                    {isZh ? '正则文本提取' : 'Regex Capture'}
-                  </SelectItem>
+                  <SelectItem value="regex">{isZh ? '正则文本提取' : 'Regex Capture'}</SelectItem>
                   <SelectItem value="metrics_rows">
                     {isZh ? '多机表格汇总' : 'Metrics Aggregate'}
                   </SelectItem>
@@ -2072,9 +2346,7 @@ export function WorkflowStepCard({
                       size="xs"
                       variant="ghost"
                       disabled={cases.length <= 1}
-                      onClick={() =>
-                        updateConfig({ cases: cases.filter((_, i) => i !== idx) })
-                      }
+                      onClick={() => updateConfig({ cases: cases.filter((_, i) => i !== idx) })}
                     >
                       <Trash2Icon className="h-3 w-3" />
                     </Button>
@@ -2509,9 +2781,7 @@ export function WorkflowStepCard({
                       type="button"
                       size="xs"
                       variant="ghost"
-                      onClick={() =>
-                        updateConfig({ artifacts: specs.filter((_, i) => i !== idx) })
-                      }
+                      onClick={() => updateConfig({ artifacts: specs.filter((_, i) => i !== idx) })}
                     >
                       <Trash2Icon className="h-3 w-3" />
                     </Button>
@@ -2623,106 +2893,69 @@ export function WorkflowStepCard({
         node.policy?.disabled && 'opacity-65',
       )}
     >
-      {/* Collapsed / Card Header Row (1-2 lines scannable at 100% scale on 1280x800) */}
-      <div className="flex min-w-0 items-center gap-2 px-3 py-2">
-        {!readOnly && (
-          <button
-            type="button"
-            aria-label={t('workflow.step.moveUp')}
-            className="inline-flex h-6 w-5 shrink-0 cursor-grab items-center justify-center rounded-[var(--rh-radius-sm)] text-[var(--rh-text-muted)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)] active:cursor-grabbing"
-            {...dragHandleProps}
-          >
-            <GripVerticalIcon className="h-3.5 w-3.5" />
-          </button>
-        )}
+      {/* BLOCK 1: Header + Clickable Real Target Host Badge + Lightweight Actions */}
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-3 py-2.5">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          {!readOnly && (
+            <button
+              type="button"
+              aria-label={t('workflow.step.moveUp')}
+              className="inline-flex h-6 w-5 shrink-0 cursor-grab items-center justify-center rounded-[var(--rh-radius-sm)] text-[var(--rh-text-muted)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)] active:cursor-grabbing"
+              {...dragHandleProps}
+            >
+              <GripVerticalIcon className="h-3.5 w-3.5" />
+            </button>
+          )}
 
-        <div className="flex shrink-0 items-center gap-1.5">
           <span
             className={cn('h-2 w-2 shrink-0 rounded-full', statusDotClass)}
             aria-hidden="true"
           />
-          <span className="mono inline-flex h-5 min-w-[20px] items-center justify-center rounded-[var(--rh-radius-sm)] bg-[var(--rh-bg-subtle)] px-1 text-[10.5px] font-semibold text-[var(--rh-text-secondary)]">
+          <span className="mono inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-[var(--rh-radius-sm)] bg-[var(--rh-bg-subtle)] px-1 text-[10.5px] font-semibold text-[var(--rh-text-secondary)]">
             {index + 1}
           </span>
+
+          <button
+            type="button"
+            onClick={onToggleExpand}
+            aria-expanded={isExpanded}
+            data-testid={`runbook-step-toggle-${node.id}`}
+            className="min-w-0 cursor-pointer truncate text-left text-[13.5px] font-semibold text-[var(--rh-text-primary)] hover:text-[var(--rh-primary)]"
+          >
+            {summary.title}
+          </button>
+
+          {renderTargetBadge()}
+
+          {requiresConfirm ? (
+            <Badge variant="warning" className="px-1.5 py-0 text-[10px]">
+              {t('workflow.step.requiresConfirmBadge')}
+            </Badge>
+          ) : (
+            <Badge variant="success" className="px-1.5 py-0 text-[10px]">
+              {t('workflow.step.readOnlyBadge')}
+            </Badge>
+          )}
+
+          {(plan?.engineMode === 'native_engine' ||
+            plan?.engineMode === 'native_probe' ||
+            plan?.engineMode === 'native_subscription' ||
+            plan?.engineMode === 'official_native') && (
+            <Badge variant="primary" className="px-1.5 py-0 text-[10px]">
+              {t('workflow.card.engineNativeBadge')}
+            </Badge>
+          )}
+
+          {validationIssues.length > 0 && (
+            <Badge variant="danger" className="gap-0.5 px-1.5 py-0 text-[10px]">
+              <AlertTriangleIcon className="h-2.5 w-2.5" />
+              <span>{validationIssues.length}</span>
+            </Badge>
+          )}
         </div>
 
-        {/* Clickable Summary Body */}
-        <button
-          type="button"
-          onClick={onToggleExpand}
-          aria-expanded={isExpanded}
-          data-testid={`runbook-step-toggle-${node.id}`}
-          className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 text-left outline-none"
-        >
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <span className="truncate text-[13px] font-semibold text-[var(--rh-text-primary)]">
-              {summary.title}
-            </span>
-            {summary.sourceBadge && (
-              <Badge variant="neutral" className="px-1.5 py-0 text-[10px]">
-                {summary.sourceBadge}
-              </Badge>
-            )}
-            {summary.requiresConfirm ? (
-              <Badge variant="warning" className="px-1.5 py-0 text-[10px]">
-                {t('workflow.step.requiresConfirmBadge')}
-              </Badge>
-            ) : summary.riskLevel === 'read_only' ? (
-              <Badge variant="success" className="px-1.5 py-0 text-[10px]">
-                {t('workflow.step.readOnlyBadge')}
-              </Badge>
-            ) : null}
-            {validationIssues.length > 0 && (
-              <Badge variant="danger" className="gap-0.5 px-1.5 py-0 text-[10px]">
-                <AlertTriangleIcon className="h-2.5 w-2.5" />
-                <span>{validationIssues.length}</span>
-              </Badge>
-            )}
-            {node.policy?.disabled && (
-              <Badge variant="neutral" className="px-1.5 py-0 text-[10px]">
-                {t('workflow.inspector.disabledShort')}
-              </Badge>
-            )}
-          </div>
-
-          <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-[var(--rh-text-muted)]">
-            <span className="min-w-0 truncate">{summary.primaryLine}</span>
-            {summary.monoHint && isPureAscii(summary.monoHint) && (
-              <code className="mono max-w-[260px] shrink-0 truncate rounded bg-[var(--rh-bg-subtle)] px-1.5 py-0 text-[10.5px] text-[var(--rh-text-secondary)]">
-                {stripCjkInMono(summary.monoHint)}
-              </code>
-            )}
-          </div>
-        </button>
-
-        {/* Right Action Toolbar */}
+        {/* Right Lightweight Toolbar */}
         <div className="flex shrink-0 items-center gap-1">
-          {!readOnly && onMoveUp && (
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              disabled={!showUp}
-              aria-label={t('workflow.step.moveUp')}
-              data-testid={`runbook-step-up-${node.id}`}
-              onClick={onMoveUp}
-            >
-              <ArrowUpIcon className="h-3 w-3" />
-            </Button>
-          )}
-          {!readOnly && onMoveDown && (
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              disabled={!showDown}
-              aria-label={t('workflow.step.moveDown')}
-              data-testid={`runbook-step-down-${node.id}`}
-              onClick={onMoveDown}
-            >
-              <ArrowDownIcon className="h-3 w-3" />
-            </Button>
-          )}
           {!readOnly && onTestStep && (
             <Button
               type="button"
@@ -2762,17 +2995,40 @@ export function WorkflowStepCard({
           <Button
             type="button"
             size="xs"
-            variant="ghost"
-            aria-label={isExpanded ? t('workflow.step.collapseBtn') : t('workflow.step.expandBtn')}
+            variant={isExpanded ? 'primary' : 'outline'}
+            aria-label={isExpanded ? t('workflow.card.doneEditBtn') : t('workflow.card.editBtn')}
             data-testid={`runbook-step-expand-${node.id}`}
             onClick={onToggleExpand}
           >
-            {isExpanded ? (
-              <ChevronDownIcon className="h-3.5 w-3.5" />
-            ) : (
-              <ChevronRightIcon className="h-3.5 w-3.5" />
-            )}
+            <PencilIcon className="h-3 w-3" />
+            <span>{isExpanded ? t('workflow.card.doneEditBtn') : t('workflow.card.editBtn')}</span>
           </Button>
+          {!readOnly && onMoveUp && (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={!showUp}
+              aria-label={t('workflow.step.moveUp')}
+              data-testid={`runbook-step-up-${node.id}`}
+              onClick={onMoveUp}
+            >
+              <ArrowUpIcon className="h-3 w-3" />
+            </Button>
+          )}
+          {!readOnly && onMoveDown && (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={!showDown}
+              aria-label={t('workflow.step.moveDown')}
+              data-testid={`runbook-step-down-${node.id}`}
+              onClick={onMoveDown}
+            >
+              <ArrowDownIcon className="h-3 w-3" />
+            </Button>
+          )}
           {!readOnly && (
             <Button
               type="button"
@@ -2788,47 +3044,134 @@ export function WorkflowStepCard({
         </div>
       </div>
 
-      {/* Inline Zero-Trust Approval Gate (always visible when paused at this step!) */}
-      {activeApproval && (
-        <div className="border-t border-[var(--rh-border-subtle)] px-3 py-2.5">
-          <InlineStepApprovalGate
-            nodeId={node.id}
-            approval={activeApproval}
-            locale={locale}
-            hosts={hosts}
-            busy={resolvingApproval || testRunning}
-            onApprove={async (tweakValues) => {
-              if (isTestApproval && onTestStep) {
-                await onTestStep(node, {
-                  confirmed: true,
-                  approvalId: activeApproval.approvalId,
-                  tweakValues,
-                });
-              } else if (onResolveRunApproval) {
-                await onResolveRunApproval({
-                  runId: activeApproval.runId,
-                  approvalId: activeApproval.approvalId,
-                  approve: true,
-                  tweakParams: tweakValues,
-                });
-              }
-            }}
-            onReject={async () => {
-              if (isTestApproval && onRejectStepApproval) {
-                await onRejectStepApproval(activeApproval.approvalId);
-              } else if (onResolveRunApproval) {
-                await onResolveRunApproval({
-                  runId: activeApproval.runId,
-                  approvalId: activeApproval.approvalId,
-                  approve: false,
-                });
-              }
-            }}
-          />
+      {/* BLOCK 2: Always-Visible Transparent "Actual Execution Content" Preview */}
+      <div
+        className="flex flex-col gap-2 border-t border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-subtle)]/35 px-3.5 py-2.5"
+        data-testid={`runbook-step-plan-preview-${node.id}`}
+      >
+        {/* 1-sentence real action summary */}
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--rh-text-secondary)]">
+          <span className="min-w-0 flex-1 break-words">{previewSummary}</span>
+          {planLoading && (
+            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-[var(--rh-text-muted)]">
+              <Loader2Icon className="h-3 w-3 animate-spin motion-reduce:animate-none" />
+              <span>{t('workflow.card.planLoading')}</span>
+            </span>
+          )}
         </div>
-      )}
 
-      {/* Expanded Inline WYSIWYG Config Panel */}
+        {/* Plan Warnings (e.g. unbound host or missing connector) */}
+        {previewWarnings.length > 0 && (
+          <Alert variant="warning" className="text-[11.5px]" data-testid={`runbook-step-warnings-${node.id}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-col gap-0.5">
+                {previewWarnings.map((w, idx) => (
+                  <span key={idx}>{w}</span>
+                ))}
+              </div>
+              {onOpenHostPicker && targetKind === 'host' && (
+                <Button type="button" size="xs" variant="outline" onClick={onOpenHostPicker}>
+                  {t('workflow.hostsBar.switchBtn')}
+                </Button>
+              )}
+            </div>
+          </Alert>
+        )}
+
+        {/* Transparent Actual Script / File Write / HTTP Request Box */}
+        {(exactContent || previewTargetPath || previewHttpUrl) && (
+          <div
+            className="overflow-hidden rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)]"
+            data-testid={`runbook-step-exact-box-${node.id}`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-subtle)]/65 px-2.5 py-1">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[10.5px] font-medium text-[var(--rh-text-muted)]">
+                <TerminalIcon className="h-3 w-3 shrink-0 text-[var(--rh-primary)]" />
+                <span>{t('workflow.card.actualExecutionLabel')}</span>
+                {previewTargetPath && (
+                  <Badge
+                    variant="neutral"
+                    className={cn('px-1.5 py-0 text-[10px]', isPureAscii(previewTargetPath) && 'mono')}
+                  >
+                    {previewTargetPath}
+                  </Badge>
+                )}
+                {previewHttpMethod && previewHttpUrl && (
+                  <Badge
+                    variant="primary"
+                    className={cn(
+                      'px-1.5 py-0 text-[10px]',
+                      isPureAscii(`${previewHttpMethod} ${previewHttpUrl}`) && 'mono',
+                    )}
+                  >
+                    {`${previewHttpMethod} ${previewHttpUrl}`}
+                  </Badge>
+                )}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1">
+                {hiddenLineCount > 0 && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    data-testid={`runbook-step-view-full-${node.id}`}
+                    onClick={() => setFullScriptOpen((v) => !v)}
+                    className="h-5 px-1.5 text-[10.5px]"
+                  >
+                    <EyeIcon className="h-3 w-3" />
+                    <span>
+                      {fullScriptOpen
+                        ? t('workflow.card.collapseScript')
+                        : t('workflow.card.viewFullScript')}
+                    </span>
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {visibleContent && (
+              <div className="px-2.5 py-2">
+                {isPureAscii(visibleContent) ? (
+                  <pre
+                    className="mono m-0 max-h-[260px] overflow-auto whitespace-pre-wrap break-all text-[11px] leading-[1.45] text-[var(--rh-text-primary)]"
+                    data-testid={`runbook-step-exact-content-${node.id}`}
+                  >
+                    {stripCjkInMono(visibleContent)}
+                  </pre>
+                ) : (
+                  <div
+                    className="max-h-[260px] overflow-auto whitespace-pre-wrap break-words text-[11.5px] leading-[1.5] text-[var(--rh-text-primary)]"
+                    style={{ fontFamily: 'var(--rh-font-sans)' }}
+                    data-testid={`runbook-step-exact-content-${node.id}`}
+                  >
+                    {visibleContent}
+                  </div>
+                )}
+
+                {!fullScriptOpen && hiddenLineCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setFullScriptOpen(true)}
+                    className="mt-1.5 cursor-pointer text-[11px] font-medium text-[var(--rh-primary)] hover:underline"
+                  >
+                    + {t('workflow.card.linesMore', { count: hiddenLineCount })}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {hasRedactedMarker && (
+              <div className="flex items-center gap-1.5 border-t border-[var(--rh-border-subtle)]/60 bg-[var(--rh-success-soft)]/35 px-2.5 py-1 text-[10.5px] text-[var(--rh-success)]">
+                <ShieldCheckIcon className="h-3 w-3 shrink-0" />
+                <span>{t('workflow.card.secretRedactedNote')}</span>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Expanded Inline Edit Mode (parameters + script source + default-collapsed advanced; ZERO duplicate host box) */}
       {isExpanded && (
         <div
           className="flex flex-col gap-3 border-t border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-3.5 py-3"
@@ -2842,7 +3185,7 @@ export function WorkflowStepCard({
             </Alert>
           )}
 
-          {/* Step Title, Section & Quick Actions */}
+          {/* Step Title & Section */}
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <label className="flex flex-col gap-1 text-[11.5px] font-medium text-[var(--rh-text-secondary)]">
               <span>{t('workflow.inspector.nodeTitle')}</span>
@@ -2865,7 +3208,7 @@ export function WorkflowStepCard({
             </label>
           </div>
 
-          {/* Official Reset Default / Save as Favorite / Duplicate Actions */}
+          {/* Official Restore Default / Save as Favorite / Duplicate */}
           {!readOnly && (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
@@ -3046,7 +3389,46 @@ export function WorkflowStepCard({
         </div>
       )}
 
-      {/* Inline TestStep Results Panel (Live Logs + Structured Outputs + Inline Artifacts) */}
+      {/* BLOCK 3: Inline Zero-Trust Approval Gate & Live Test / Execution Output */}
+      {activeApproval && (
+        <div className="border-t border-[var(--rh-border-subtle)] px-3.5 py-2.5">
+          <InlineStepApprovalGate
+            nodeId={node.id}
+            approval={activeApproval}
+            locale={locale}
+            hosts={hosts}
+            busy={resolvingApproval || testRunning}
+            onApprove={async (tweakValues) => {
+              if (isTestApproval && onTestStep) {
+                await onTestStep(node, {
+                  confirmed: true,
+                  approvalId: activeApproval.approvalId,
+                  tweakValues,
+                });
+              } else if (onResolveRunApproval) {
+                await onResolveRunApproval({
+                  runId: activeApproval.runId,
+                  approvalId: activeApproval.approvalId,
+                  approve: true,
+                  tweakParams: tweakValues,
+                });
+              }
+            }}
+            onReject={async () => {
+              if (isTestApproval && onRejectStepApproval) {
+                await onRejectStepApproval(activeApproval.approvalId);
+              } else if (onResolveRunApproval) {
+                await onResolveRunApproval({
+                  runId: activeApproval.runId,
+                  approvalId: activeApproval.approvalId,
+                  approve: false,
+                });
+              }
+            }}
+          />
+        </div>
+      )}
+
       {hasTestPanel && (
         <div
           className="flex flex-col gap-2 border-t border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/45 px-3.5 py-2.5"

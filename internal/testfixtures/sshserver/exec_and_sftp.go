@@ -210,6 +210,50 @@ func (s *Server) handleExec(rt *profileRuntime, cmd string, ch gossh.Channel, ca
 		return 0
 	}
 
+	// 0h. Wave 24 real sing-box dual-stack install script & service health check probe
+	if strings.Contains(trimmed, "SB_VERSION=") && strings.Contains(trimmed, "/etc/sing-box/config.json") {
+		rt.recordAudit("exec:singbox_deploy", "sing-box dual-stack deploy", true)
+		anyPort := 10443
+		vlessPort := 11443
+		sni := "www.apple.com"
+		ver := "1.14.3"
+		for _, line := range strings.Split(trimmed, "\n") {
+			lt := strings.TrimSpace(line)
+			if strings.HasPrefix(lt, "ANYTLS_PORT=") {
+				if v, err := strconv.Atoi(strings.Trim(strings.TrimPrefix(lt, "ANYTLS_PORT="), "'\"")); err == nil && v > 0 {
+					anyPort = v
+				}
+			} else if strings.HasPrefix(lt, "VLESS_PORT=") {
+				if v, err := strconv.Atoi(strings.Trim(strings.TrimPrefix(lt, "VLESS_PORT="), "'\"")); err == nil && v > 0 {
+					vlessPort = v
+				}
+			} else if strings.HasPrefix(lt, "REALITY_SERVER=") {
+				if v := strings.Trim(strings.TrimPrefix(lt, "REALITY_SERVER="), "'\""); v != "" && !strings.Contains(v, "$") {
+					sni = v
+				}
+			} else if strings.HasPrefix(lt, "SB_VERSION=") {
+				if v := strings.Trim(strings.TrimPrefix(lt, "SB_VERSION="), "'\""); v != "" && !strings.Contains(v, "$") {
+					ver = v
+				}
+			}
+		}
+		if cfgDisk, _, err := resolveJailedPath(rt.fsRoot, "/etc/sing-box/config.json"); err == nil {
+			_ = os.MkdirAll(filepath.Dir(cfgDisk), 0o755)
+			_ = os.WriteFile(cfgDisk, []byte(`{"inbounds":[{"type":"anytls"},{"type":"vless"}]}`), 0o600)
+		}
+		_, _ = fmt.Fprintf(ch, `{"version":%q,"serviceManager":"systemd","realityServer":%q,"realityPublicKey":"mockPubKey1234567890","shortId":"a1b2c3d4","anytlsPort":%d,"vlessPort":%d,"configVerified":true,"serviceActive":true,"portsListening":true}`+"\n", ver, sni, anyPort, vlessPort)
+		return 0
+	}
+	if strings.Contains(trimmed, `"healthy":true`) && strings.Contains(trimmed, "systemctl is-active") {
+		rt.recordAudit("exec:service_health", trimmed, false)
+		if rt.serviceFault.Load() {
+			_, _ = io.WriteString(ch, `{"healthy":false,"service":"sing-box"}`+"\n")
+		} else {
+			_, _ = io.WriteString(ch, `{"healthy":true,"service":"sing-box"}`+"\n")
+		}
+		return 0
+	}
+
 	// 1. HostFacts read-only probe script
 	if strings.Contains(trimmed, "uname -srm") && strings.Contains(trimmed, "tcp_congestion_control") {
 		rt.recordAudit("exec:hostfacts", "read-only hostfacts", false)

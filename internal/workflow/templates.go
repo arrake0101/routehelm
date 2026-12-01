@@ -294,7 +294,7 @@ func template02BatchAuditRank() OfficialTemplateMeta {
 				RuleSummary: "只读采集 CPU/内存/运行时间",
 				Config: map[string]any{
 					"hostRef":    "{{item.hostId}}",
-					"script":     `echo '{"host":"{{item.hostId}}","load":"0.12","status":"ok"}'`,
+					"script":     `LOAD=$(awk '{print $1}' /proc/loadavg 2>/dev/null || echo 0.00); MEM=$(free -m 2>/dev/null | awk '/^Mem:/{printf "%d/%dMB",$3,$2}'); printf '{"host":"%s","load":"%s","mem":"%s","status":"ok"}\n' "$(hostname 2>/dev/null || echo '{{item.hostId}}')" "${LOAD:-0.00}" "${MEM:-n/a}"`,
 					"parseJson":  true,
 					"timeoutSec": 45,
 				},
@@ -393,7 +393,7 @@ func template03CronPatrolHeal() OfficialTemplateMeta {
 				RuleSummary: "只读拉取近 1 小时日志",
 				Config: map[string]any{
 					"hostRef":    "{{inputs.targetHostId}}",
-					"script":     `echo '{"healthy":true,"service":"sing-box"}'`,
+					"script":     `SVC="sing-box"; if systemctl is-active --quiet "$SVC" 2>/dev/null || rc-service "$SVC" status >/dev/null 2>&1; then printf '{"healthy":true,"service":"%s"}\n' "$SVC"; else printf '{"healthy":false,"service":"%s"}\n' "$SVC"; fi`,
 					"parseJson":  true,
 					"timeoutSec": 30,
 				},

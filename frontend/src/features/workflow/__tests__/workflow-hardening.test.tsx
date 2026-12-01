@@ -18,7 +18,7 @@ import { WorkflowLaunchModal } from '../WorkflowLaunchModal';
 import { WorkflowSidebar } from '../WorkflowSidebar';
 import { WorkflowStepCard } from '../WorkflowStepCard';
 import { useWorkflowStore } from '../useWorkflowStore';
-import { localizeWorkflowDescription, localizeWorkflowText } from '../workflowLocalization';
+import { localizeTemplateMeta, localizeWorkflowDescription, localizeWorkflowText } from '../workflowLocalization';
 import { installReactFlowJsdomMocks } from './reactflow-test-utils';
 
 function makeWorkflow(): WorkflowDefinition {
@@ -124,10 +124,10 @@ describe('Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
     );
 
     render(<App initialRoute="workflows" />);
-    await screen.findByTestId('wf-sidebar-template-tpl-01-deploy-speedtest', undefined, {
-      timeout: 5000,
-    });
-    fireEvent.click(screen.getByTestId('wf-sidebar-template-clone-tpl-01-deploy-speedtest'));
+    await screen.findByTestId('wf-sidebar-new-btn', undefined, { timeout: 5000 });
+    fireEvent.click(screen.getByTestId('wf-sidebar-new-btn'));
+    await screen.findByTestId('new-playbook-modal');
+    fireEvent.click(screen.getByTestId('new-playbook-starter-tpl-01-deploy-speedtest'));
     await screen.findByTestId('runbook-step-card-step1_facts');
 
     expect(screen.queryByTestId('wf-dirty-badge')).not.toBeInTheDocument();
@@ -170,15 +170,19 @@ describe('Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
     );
     vi.spyOn(WorkflowApi, 'listTemplates').mockResolvedValue(goStyleTemplates);
 
-    render(<App initialRoute="workflows" />);
-    const tpl01Card = await screen.findByTestId('wf-sidebar-template-tpl-01-deploy-speedtest', undefined, {
-      timeout: 5000,
-    });
-    expect(tpl01Card.textContent).not.toContain('patch_blocked_lxc');
-    expect(tpl01Card.textContent).toContain('LXC safe skip');
+    const localizedMeta = localizeTemplateMeta(goStyleTemplates[0], 'en-US');
+    expect(localizedMeta.desc).not.toContain('patch_blocked_lxc');
+    expect(localizedMeta.desc).toContain('LXC safe skip');
 
-    // Clone tpl-02-batch-audit-rank in en-US mode -> zero Chinese leaked in Live Runbook
-    fireEvent.click(screen.getByTestId('wf-sidebar-template-clone-tpl-02-batch-audit-rank'));
+    render(<App initialRoute="workflows" />);
+    await screen.findByTestId('wf-sidebar-new-btn', undefined, { timeout: 5000 });
+    fireEvent.click(screen.getByTestId('wf-sidebar-new-btn'));
+    const newModal = await screen.findByTestId('new-playbook-modal');
+    expect(newModal.textContent).not.toContain('patch_blocked_lxc');
+    expect(hasCjk(newModal.textContent ?? '')).toBe(false);
+
+    // Clone tpl-02-batch-audit-rank in en-US mode -> zero Chinese leaked in Transparent Playbook
+    fireEvent.click(screen.getByTestId('new-playbook-starter-tpl-02-batch-audit-rank'));
     const runbook = await screen.findByTestId('runbook-flow-view');
     await screen.findByTestId('runbook-batch-batch_hosts_02');
     expect(hasCjk(runbook.textContent ?? '')).toBe(false);

@@ -13,7 +13,9 @@ import {
   type BlockMeta,
   type BranchCase,
   type CustomNodeDef,
+  type ResolvedHostTarget,
   type ScriptInterpreter,
+  type StepExecutionPlan,
   type WorkflowDefinition,
   type WorkflowEdge,
   type WorkflowNode,
@@ -911,6 +913,7 @@ export function createStepFromOfficialOrCustom(
     id?: string;
     section?: string;
     parentId?: string;
+    hostId?: string;
     locale?: string;
     existingIds?: Set<string>;
   },
@@ -924,12 +927,30 @@ export function createStepFromOfficialOrCustom(
   const inputValues: Record<string, unknown> = {};
   for (const inp of normalizedDef.inputs) {
     if (!inp.key) continue;
+    // Wave 24: avoid stuffing legacy `{{inputs.targetHostId}}` into new steps; inherit Definition.targetHostIds or node.hostId instead
+    if (
+      inp.key === 'targetHostId' &&
+      !opts?.parentId &&
+      typeof inp.defaultValue === 'string' &&
+      inp.defaultValue.includes('{{inputs.targetHostId}}')
+    ) {
+      continue;
+    }
     inputValues[inp.key] = inp.defaultValue !== undefined ? inp.defaultValue : '';
   }
 
   const label = isZh
     ? normalizedDef.name || normalizedDef.id
     : normalizedDef.nameEn || normalizedDef.name || normalizedDef.id;
+
+  const cfg: Record<string, unknown> = {
+    customNodeId: normalizedDef.id,
+    inputValues,
+    timeoutSec: normalizedDef.runner?.timeoutSec ?? 90,
+  };
+  if (opts?.parentId) {
+    cfg.hostRef = '{{item.hostId}}';
+  }
 
   return normalizeWorkflowNode({
     id,
@@ -938,6 +959,7 @@ export function createStepFromOfficialOrCustom(
     inlineDef: normalizedDef,
     ...(opts?.section ? { section: opts.section } : {}),
     ...(opts?.parentId ? { parentId: opts.parentId } : {}),
+    ...(opts?.hostId ? { hostId: opts.hostId } : {}),
     label,
     target: normalizedDef.defaultTarget || 'host',
     position: { x: 48, y: 40 },
@@ -950,12 +972,7 @@ export function createStepFromOfficialOrCustom(
     ruleSummary: isZh
       ? normalizedDef.description || ''
       : normalizedDef.descriptionEn || normalizedDef.description || '',
-    config: {
-      customNodeId: normalizedDef.id,
-      hostRef: opts?.parentId ? '{{item.hostId}}' : '{{inputs.targetHostId}}',
-      inputValues,
-      timeoutSec: normalizedDef.runner?.timeoutSec ?? 90,
-    },
+    config: cfg,
   });
 }
 
@@ -965,6 +982,7 @@ export function createStepFromAtomicBlock(
     id?: string;
     section?: string;
     parentId?: string;
+    hostId?: string;
     locale?: string;
     existingIds?: Set<string>;
   },
@@ -974,14 +992,19 @@ export function createStepFromAtomicBlock(
   const prefix = block.type.replace(/[^a-zA-Z0-9]+/g, '_');
   const id = opts?.id || makeUniqueId(prefix, existing);
   const cfg = createDefaultNodeConfig(block.type);
-  if (opts?.parentId && (block.type === 'ssh.exec' || block.type === 'sftp.render')) {
-    cfg.hostRef = '{{item.hostId}}';
+  if (block.type === 'ssh.exec' || block.type === 'sftp.render') {
+    if (opts?.parentId) {
+      cfg.hostRef = '{{item.hostId}}';
+    } else if (cfg.hostRef === '{{inputs.targetHostId}}') {
+      delete cfg.hostRef;
+    }
   }
   return normalizeWorkflowNode({
     id,
     type: block.type,
     ...(opts?.section ? { section: opts.section } : {}),
     ...(opts?.parentId ? { parentId: opts.parentId } : {}),
+    ...(opts?.hostId ? { hostId: opts.hostId } : {}),
     label: isZh ? block.titleZh : block.titleEn,
     target: block.target || defaultTargetForNodeType(block.type),
     position: { x: 48, y: 40 },
@@ -999,6 +1022,7 @@ export function createStepFromLocalPath(
     interpreter?: ScriptInterpreter;
     section?: string;
     parentId?: string;
+    hostId?: string;
     locale?: string;
     existingIds?: Set<string>;
   },
@@ -1022,16 +1046,7 @@ export function createStepFromLocalPath(
     origin: 'user',
     riskLevel: 'write_confirm',
     defaultTarget: 'host',
-    inputs: [
-      {
-        key: 'targetHostId',
-        label: '目标主机',
-        labelEn: 'Target Host',
-        type: 'host',
-        required: true,
-        defaultValue: opts?.parentId ? '{{item.hostId}}' : '{{inputs.targetHostId}}',
-      },
-    ],
+    inputs: [],
     runner: {
       kind: 'script_remote',
       source: isDir
@@ -1063,9 +1078,99 @@ export function createStepFromLocalPath(
     id,
     section: opts?.section,
     parentId: opts?.parentId,
+    hostId: opts?.hostId,
     locale: opts?.locale,
     existingIds: existing,
   });
+}
+
+/**
+ * Wave 24: Bind real default target hosts onto a newly created or cloned playbook,
+ * cleaning legacy `{{inputs.targetHostId}}` placeholders so steps transparently inherit `targetHostIds`.
+ */
+export function bindPlaybookDefaultHosts(
+  rawDef: WorkflowDefinition,
+  hostIds: string[],
+): WorkflowDefinition {
+  const def = normalizeWorkflowDefinition(rawDef);
+  const cleanHostIds = Array.from(
+    new Set(hostIds.map((h) => h.trim()).filter(Boolean)),
+  );
+  const cleanedNodes = def.nodes.map((node) => {
+    const nextCfg = { ...node.config };
+    if (nextCfg.hostRef === '{{inputs.targetHostId}}') {
+      delete nextCfg.hostRef;
+    }
+    if (nextCfg.targetHostId === '{{inputs.targetHostId}}') {
+      delete nextCfg.targetHostId;
+    }
+    if (
+      nextCfg.inputValues &&
+      typeof nextCfg.inputValues === 'object' &&
+      !Array.isArray(nextCfg.inputValues)
+    ) {
+      const iv = { ...(nextCfg.inputValues as Record<string, unknown>) };
+      if (iv.targetHostId === '{{inputs.targetHostId}}') {
+        delete iv.targetHostId;
+      }
+      nextCfg.inputValues = iv;
+    }
+    return normalizeWorkflowNode({ ...node, config: nextCfg });
+  });
+  return normalizeWorkflowDefinition({
+    ...def,
+    targetHostIds: cleanHostIds,
+    nodes: cleanedNodes,
+  });
+}
+
+/**
+ * Wave 24: Resolve the effective real host target(s) for a step (`node.hostId` override > legacy concrete `hostRef` > `workflow.targetHostIds`).
+ */
+export function resolveStepHostTargets(
+  workflow: Pick<WorkflowDefinition, 'targetHostIds'>,
+  node: Pick<WorkflowNode, 'hostId' | 'config'>,
+  hosts: Array<{ id: string; name: string; host?: string; port?: number; sshRouteMode?: string }>,
+): ResolvedHostTarget[] {
+  const makeTarget = (hid: string, inherited: boolean): ResolvedHostTarget => {
+    const clean = hid.trim();
+    const hit = hosts.find((h) => h.id === clean);
+    if (!hit) {
+      return {
+        id: clean,
+        name: clean,
+        address: '',
+        sshRouteMode: 'system',
+        missing: true,
+        inherited,
+      };
+    }
+    const hostAddr = hit.host
+      ? hit.host.includes(':') && !hit.host.startsWith('[')
+        ? `[${hit.host}]:${hit.port || 22}`
+        : `${hit.host}:${hit.port || 22}`
+      : '';
+    return {
+      id: hit.id,
+      name: hit.name || hit.id,
+      address: hostAddr,
+      sshRouteMode: hit.sshRouteMode || 'system',
+      missing: false,
+      inherited,
+    };
+  };
+
+  if (node.hostId && node.hostId.trim()) {
+    return [makeTarget(node.hostId, false)];
+  }
+  const cfgHostRef = typeof node.config?.hostRef === 'string' ? node.config.hostRef.trim() : '';
+  if (cfgHostRef && !cfgHostRef.includes('{{')) {
+    return [makeTarget(cfgHostRef, false)];
+  }
+  const wfHosts = Array.isArray(workflow.targetHostIds)
+    ? workflow.targetHostIds.map((h) => h.trim()).filter(Boolean)
+    : [];
+  return wfHosts.map((hid) => makeTarget(hid, true));
 }
 
 export function createStepCopiedFromNode(
@@ -1913,15 +2018,45 @@ export function updateStepInWorkflow(
 
 function resolveHostLabel(
   hostRef: unknown,
-  hosts: Array<{ id: string; name: string }>,
+  hosts: Array<{ id: string; name: string; host?: string; port?: number }>,
   isZh: boolean,
+  explicitHostId?: string,
+  workflowTargetHostIds?: string[],
+  plan?: StepExecutionPlan | null,
 ): string {
+  if (plan?.resolvedHosts && plan.resolvedHosts.length > 0) {
+    const first = plan.resolvedHosts[0];
+    if (first.missing) {
+      return isZh ? `缺失主机 (${first.id})` : `Missing host (${first.id})`;
+    }
+    const base = first.address ? `${first.name} · ${first.address}` : first.name;
+    return plan.resolvedHosts.length > 1 ? `${base} +${plan.resolvedHosts.length - 1}` : base;
+  }
+  const formatHost = (id: string): string => {
+    const hit = hosts.find((h) => h.id === id);
+    if (!hit) return id;
+    if (hit.host) {
+      const addr = hit.host.includes(':') && !hit.host.startsWith('[')
+        ? `[${hit.host}]:${hit.port || 22}`
+        : `${hit.host}:${hit.port || 22}`;
+      return `${hit.name} · ${addr}`;
+    }
+    return hit.name;
+  };
+  if (explicitHostId && explicitHostId.trim()) {
+    return formatHost(explicitHostId.trim());
+  }
   const raw = typeof hostRef === 'string' ? hostRef.trim() : '';
-  if (!raw) return isZh ? '默认目标主机' : 'Default Target Host';
-  if (raw === '{{inputs.targetHostId}}') return isZh ? '启动所选主机' : 'Launch Target Host';
   if (raw === '{{item.hostId}}') return isZh ? '当前批次主机' : 'Current Batch Host';
-  const hit = hosts.find((h) => h.id === raw);
-  return hit ? hit.name : raw;
+  if (raw && !raw.includes('{{')) {
+    return formatHost(raw);
+  }
+  const wfHosts = (workflowTargetHostIds ?? []).map((h) => h.trim()).filter(Boolean);
+  if (wfHosts.length > 0) {
+    const first = formatHost(wfHosts[0]);
+    return wfHosts.length > 1 ? `${first} +${wfHosts.length - 1}` : first;
+  }
+  return isZh ? '未绑定主机' : 'Host Unbound';
 }
 
 function firstNonEmptyLine(text: string, maxLen = 68): string {
@@ -1944,13 +2079,23 @@ export function summarizeRunbookStep(
   node: WorkflowNode,
   opts: {
     locale: string;
-    hosts?: Array<{ id: string; name: string }>;
+    hosts?: Array<{ id: string; name: string; host?: string; port?: number }>;
     connectors?: Array<{ id: string; name: string }>;
     customNodes?: CustomNodeDef[];
     isTemplateDerived?: boolean;
+    workflowTargetHostIds?: string[];
+    plan?: StepExecutionPlan | null;
   },
 ): StepCardSummary {
-  const { locale, hosts = [], connectors = [], customNodes = [], isTemplateDerived = false } = opts;
+  const {
+    locale,
+    hosts = [],
+    connectors = [],
+    customNodes = [],
+    isTemplateDerived = false,
+    workflowTargetHostIds,
+    plan,
+  } = opts;
   const isZh = isZhLocale(locale);
   const t = (k: string) => translate(locale, k);
   const blockMeta = ATOMIC_BLOCKS.find((b) => b.type === node.type) ?? null;
@@ -2012,7 +2157,14 @@ export function summarizeRunbookStep(
           ? isZh
             ? '本机内存'
             : 'Local Memory'
-          : resolveHostLabel(node.config?.hostRef ?? node.config?.targetHostId, hosts, isZh);
+          : resolveHostLabel(
+              node.config?.hostRef ?? node.config?.targetHostId,
+              hosts,
+              isZh,
+              node.hostId,
+              workflowTargetHostIds,
+              plan,
+            );
 
     const inputVals = (node.config?.inputValues as Record<string, unknown> | undefined) ?? {};
     let detail = isZh
@@ -2056,11 +2208,11 @@ export function summarizeRunbookStep(
 
     return {
       title,
-      primaryLine: detail || targetLabel,
+      primaryLine: (plan?.actionSummary && (isZh || !hasCjk(plan.actionSummary)) ? plan.actionSummary : detail) || targetLabel,
       ...(secondaryParts.length > 0 ? { secondaryLine: secondaryParts.join(' · ') } : {}),
       sourceBadge,
       riskLevel,
-      requiresConfirm,
+      requiresConfirm: plan ? plan.requiresApproval : requiresConfirm,
       isOfficialDerived,
       ...(officialOriginId ? { officialOriginId } : {}),
       targetLabel,
@@ -2070,29 +2222,53 @@ export function summarizeRunbookStep(
 
   // Atomic node summaries
   if (node.type === 'ssh.exec') {
-    const targetLabel = resolveHostLabel(node.config?.hostRef, hosts, isZh);
+    const targetLabel = resolveHostLabel(
+      node.config?.hostRef,
+      hosts,
+      isZh,
+      node.hostId,
+      workflowTargetHostIds,
+      plan,
+    );
     const script = String(node.config?.script || '');
-    const requiresConfirm = Boolean(node.config?.requiresApproval) || MUTATING_SHELL_SUMMARY_RE.test(script);
+    const requiresConfirm = plan
+      ? plan.requiresApproval
+      : Boolean(node.config?.requiresApproval) || MUTATING_SHELL_SUMMARY_RE.test(script);
     return {
       title,
-      primaryLine: isZh ? `在「${targetLabel}」执行远端命令` : `Run SSH command on ${targetLabel}`,
+      primaryLine:
+        plan?.actionSummary && (isZh || !hasCjk(plan.actionSummary))
+          ? plan.actionSummary
+          : isZh
+            ? `在「${targetLabel}」执行远端命令`
+            : `Run SSH command on ${targetLabel}`,
       riskLevel: requiresConfirm ? 'write_confirm' : 'read_only',
       requiresConfirm,
       isOfficialDerived: false,
       targetLabel,
-      monoHint: asciiOnlyOrUndefined(firstNonEmptyLine(script, 64)),
+      monoHint: asciiOnlyOrUndefined(firstNonEmptyLine(plan?.exactContent || script, 64)),
     };
   }
 
   if (node.type === 'sftp.render') {
-    const targetLabel = resolveHostLabel(node.config?.hostRef, hosts, isZh);
-    const remotePath = String(node.config?.remotePath || '/etc/sing-box/config.json');
+    const targetLabel = resolveHostLabel(
+      node.config?.hostRef,
+      hosts,
+      isZh,
+      node.hostId,
+      workflowTargetHostIds,
+      plan,
+    );
+    const remotePath = String(plan?.targetPath || node.config?.remotePath || '/etc/sing-box/config.json');
     const mode = String(node.config?.mode || '0644');
     return {
       title,
-      primaryLine: isZh
-        ? `渲染并原子写入配置至「${targetLabel}」`
-        : `Render and upload config to ${targetLabel}`,
+      primaryLine:
+        plan?.actionSummary && (isZh || !hasCjk(plan.actionSummary))
+          ? plan.actionSummary
+          : isZh
+            ? `渲染并原子写入配置至「${targetLabel}」`
+            : `Render and upload config to ${targetLabel}`,
       riskLevel: 'write_confirm',
       requiresConfirm: true,
       isOfficialDerived: false,

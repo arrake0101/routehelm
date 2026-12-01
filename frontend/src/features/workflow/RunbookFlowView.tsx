@@ -45,10 +45,10 @@ import type {
   BranchCase,
   CustomNodeDef,
   LocalScriptMeta,
-  NodeRunState,
   OfficialTemplateMeta,
   ResolveApprovalRequest,
   RunDetail,
+  StepExecutionPlan,
   StepLogStreamChunk,
   TestStepResult,
   ValidationIssue,
@@ -83,8 +83,11 @@ export interface RunbookFlowViewProps {
   allWorkflows: WorkflowDefinition[];
   templates: OfficialTemplateMeta[];
   hosts: HostRecord[];
+  workflowTargetHostIds?: string[];
   connectors: ConnectorConfig[];
   providers: Array<{ id: string; models: string[] }>;
+  plansByNodeId?: Record<string, StepExecutionPlan>;
+  plansLoading?: boolean;
   readOnly?: boolean;
   selectedNodeId: string;
   expandedNodeIds: Set<string>;
@@ -99,6 +102,7 @@ export interface RunbookFlowViewProps {
   onExpandAll: () => void;
   onCollapseAll: () => void;
   onFocusNode: (nodeId: string) => void;
+  onOpenHostPicker?: () => void;
   onInsertNode: (node: WorkflowNode, location: RunbookInsertLocation) => void;
   onInsertRetryLoop: (location: RunbookInsertLocation) => void;
   onUpdateNode: (nodeId: string, patch: Partial<WorkflowNode>) => void;
@@ -142,26 +146,6 @@ function getPendingApprovalForNode(
   return null;
 }
 
-function getStepStatusDotClass(
-  testRes: TestStepResult | undefined,
-  runState: NodeRunState | undefined,
-): string {
-  const status = testRes?.status || runState?.status || '';
-  if (status === 'completed' || status === 'passed' || status === 'succeeded') {
-    return 'bg-[var(--rh-success)]';
-  }
-  if (status === 'failed' || status === 'error') {
-    return 'bg-[var(--rh-danger)]';
-  }
-  if (status === 'waiting_approval' || status === 'waiting_hitl' || status === 'waiting_gate') {
-    return 'bg-[var(--rh-warning)]';
-  }
-  if (status === 'running') {
-    return 'bg-[var(--rh-primary)] animate-pulse';
-  }
-  return 'bg-[var(--rh-border-strong)]';
-}
-
 function renderAsciiMonoOrSpan(value: string, className = ''): React.ReactElement {
   if (!hasCjk(value)) {
     return (
@@ -187,6 +171,14 @@ function renderAsciiMonoOrSpan(value: string, className = ''): React.ReactElemen
   );
 }
 
+const EMPTY_PLANS_BY_NODE: Record<string, StepExecutionPlan> = {};
+
+/**
+ * Wave 24 Clean-Slate Transparent Playbook Vertical Flow.
+ * - Zero right-side persistent outline rail (spacious 2-column layout with sidebar).
+ * - Zero cluttered `+ Add Step` buttons between cards (subtle hover-reveal hairline only + 1 bottom CTA).
+ * - Threads live `plansByNodeId[node.id]` into every transparent 3-block `WorkflowStepCard`.
+ */
 export function RunbookFlowView({
   locale,
   workflow,
@@ -195,8 +187,11 @@ export function RunbookFlowView({
   allWorkflows,
   templates,
   hosts,
+  workflowTargetHostIds,
   connectors,
   providers,
+  plansByNodeId = EMPTY_PLANS_BY_NODE,
+  plansLoading = false,
   readOnly = false,
   selectedNodeId,
   expandedNodeIds,
@@ -211,6 +206,7 @@ export function RunbookFlowView({
   onExpandAll,
   onCollapseAll,
   onFocusNode,
+  onOpenHostPicker,
   onInsertNode,
   onInsertRetryLoop,
   onUpdateNode,
@@ -243,7 +239,6 @@ export function RunbookFlowView({
   const [draggedNodeId, setDraggedNodeId] = useState<string | null>(null);
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
   const [aiIntentDraft, setAiIntentDraft] = useState('');
-  const [triggersExpanded, setTriggersExpanded] = useState(false);
 
   const stepNodeRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
@@ -252,9 +247,11 @@ export function RunbookFlowView({
     [workflow, locale],
   );
 
-  const existingNodeIds = useMemo(
-    () => workflow.nodes.map((n) => n.id),
-    [workflow.nodes],
+  const existingNodeIds = useMemo(() => workflow.nodes.map((n) => n.id), [workflow.nodes]);
+
+  const effectiveHostIds = useMemo(
+    () => workflowTargetHostIds ?? workflow.targetHostIds ?? [],
+    [workflowTargetHostIds, workflow.targetHostIds],
   );
 
   const stepOrderIndex = useMemo(() => {
@@ -355,7 +352,8 @@ export function RunbookFlowView({
         }}
         className={cn(
           'rounded-[var(--rh-radius-md)] transition-all',
-          dropTargetKey === dropKey && 'ring-2 ring-[var(--rh-primary)] ring-offset-2 ring-offset-[var(--rh-bg-canvas)]',
+          dropTargetKey === dropKey &&
+            'ring-2 ring-[var(--rh-primary)] ring-offset-2 ring-offset-[var(--rh-bg-canvas)]',
         )}
       >
         <WorkflowStepCard
@@ -371,10 +369,13 @@ export function RunbookFlowView({
           canMoveDown={canMoveDown}
           blocks={blocks}
           hosts={hosts}
+          workflowTargetHostIds={effectiveHostIds}
           connectors={connectors}
           customNodes={customNodes}
           allWorkflows={allWorkflows}
           providers={providers}
+          plan={plansByNodeId[node.id] ?? null}
+          planLoading={plansLoading}
           stepTestResults={stepTestResults}
           latestRun={selectedRun}
           testResult={testResult}
@@ -390,6 +391,7 @@ export function RunbookFlowView({
           onDuplicateNode={() => onDuplicateNode(node)}
           onMoveUp={canMoveUp ? () => onReorderStep(node.id, 'up') : undefined}
           onMoveDown={canMoveDown ? () => onReorderStep(node.id, 'down') : undefined}
+          onOpenHostPicker={onOpenHostPicker}
           onTestStep={onTestStep}
           onClearTestResult={onClearTestResult}
           onRejectStepApproval={onRejectStepApproval}
@@ -421,11 +423,12 @@ export function RunbookFlowView({
     );
   };
 
-  const renderInsertSlot = (
+  const renderInsertPicker = (
     location: RunbookInsertLocation,
     opts: {
       testId: string;
       nestingDepth: number;
+      variant: 'line' | 'button';
       compact?: boolean;
       triggerLabel?: string;
       parentId?: string;
@@ -433,30 +436,29 @@ export function RunbookFlowView({
     },
   ): React.ReactElement | null => {
     if (readOnly) return null;
-    const insertContext = location.kind;
     return (
-      <div className={cn('flex items-center justify-center', opts.compact ? 'py-1' : 'py-1.5')}>
-        <InlineStepPicker
-          locale={locale}
-          blocks={blocks}
-          customNodes={customNodes}
-          allWorkflows={allWorkflows}
-          currentWorkflowId={workflow.id}
-          existingNodeIds={existingNodeIds}
-          section={opts.section}
-          parentId={opts.parentId}
-          triggerLabel={opts.triggerLabel}
-          triggerTestId={opts.testId}
-          compact={opts.compact}
-          insertContext={insertContext}
-          nestingDepth={opts.nestingDepth}
-          onInsertNode={(node) => onInsertNode(node, location)}
-          onInsertRetryLoop={() => onInsertRetryLoop(location)}
-          onDeleteFavorite={onDeleteFavorite}
-          onDropLocalPath={(p) => onDropLocalPath(p, location)}
-          onPickLocalPath={onPickLocalPath}
-        />
-      </div>
+      <InlineStepPicker
+        locale={locale}
+        blocks={blocks}
+        customNodes={customNodes}
+        allWorkflows={allWorkflows}
+        currentWorkflowId={workflow.id}
+        existingNodeIds={existingNodeIds}
+        section={opts.section}
+        parentId={opts.parentId}
+        triggerLabel={opts.triggerLabel}
+        triggerTestId={opts.testId}
+        variant={opts.variant}
+        compact={opts.compact}
+        insertContext={location.kind}
+        nestingDepth={opts.nestingDepth}
+        onInsertNode={(node) => onInsertNode(node, location)}
+        onInsertRetryLoop={() => onInsertRetryLoop(location)}
+        onDeleteFavorite={onDeleteFavorite}
+        onDropLocalPath={(p) => onDropLocalPath(p, location)}
+        onPickLocalPath={onPickLocalPath}
+        onAskAgentGenerate={onAskAgentGenerate}
+      />
     );
   };
 
@@ -505,9 +507,8 @@ export function RunbookFlowView({
         ? ([...(item.node.config.cases as BranchCase[])] as BranchCase[])
         : [];
       const nextNum = existingCases.length + 1;
-      const newPort = `case_${nextNum}`;
       existingCases.push({
-        port: newPort,
+        port: `case_${nextNum}`,
         label: isZh ? `分支 ${nextNum}` : `Branch ${nextNum}`,
         expr: 'true',
       });
@@ -530,7 +531,7 @@ export function RunbookFlowView({
             <Badge variant={col.isDefault ? 'neutral' : 'primary'} className="shrink-0">
               {col.isDefault ? t('workflow.runbook.branchDefaultLabel') : col.label}
             </Badge>
-            {col.expr && renderAsciiMonoOrSpan(col.expr, 'truncate max-w-[180px]')}
+            {col.expr && renderAsciiMonoOrSpan(col.expr, 'truncate max-w-[200px]')}
           </div>
           <span className="text-[10.5px] text-[var(--rh-text-muted)]">
             {t('workflow.runbook.stepCount', { count: col.items.length })}
@@ -538,11 +539,11 @@ export function RunbookFlowView({
         </div>
 
         {col.items.length === 0 ? (
-          <div className="py-3 text-center text-[11px] text-[var(--rh-text-muted)]">
+          <div className="py-2.5 text-center text-[11px] text-[var(--rh-text-muted)]">
             {t('workflow.runbook.branchEmpty')}
           </div>
         ) : (
-          <div className="flex flex-col gap-1.5">
+          <div className="flex flex-col gap-2">
             {col.items.map((child, cIdx) =>
               renderItem(child, cIdx, col.items.length, {
                 sequenceKey: `branch:${item.nodeId}:${col.port}`,
@@ -551,14 +552,17 @@ export function RunbookFlowView({
           </div>
         )}
 
-        {renderInsertSlot(
-          { kind: 'branch', branchNodeId: item.nodeId, port: col.port },
-          {
-            testId: `runbook-insert-branch-${item.nodeId}-${col.port}`,
-            nestingDepth: childDepth,
-            compact: true,
-          },
-        )}
+        <div className="flex justify-center pt-0.5">
+          {renderInsertPicker(
+            { kind: 'branch', branchNodeId: item.nodeId, port: col.port },
+            {
+              testId: `runbook-insert-branch-${item.nodeId}-${col.port}`,
+              nestingDepth: childDepth,
+              variant: 'button',
+              compact: true,
+            },
+          )}
+        </div>
       </div>
     );
 
@@ -572,7 +576,6 @@ export function RunbookFlowView({
         data-testid={`runbook-branch-${item.nodeId}`}
         className="flex flex-col gap-2.5 rounded-[var(--rh-radius-lg)] border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] p-3 shadow-[var(--rh-shadow-sm)]"
       >
-        {/* Branch Header */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--rh-radius-sm)] bg-[var(--rh-primary-soft)] text-[var(--rh-primary)]">
@@ -626,7 +629,7 @@ export function RunbookFlowView({
               className="h-6 gap-1 text-[11px]"
             >
               <Settings2Icon className="h-3 w-3" />
-              <span>{isEditingBranch ? t('workflow.step.collapseBtn') : t('workflow.step.expandBtn')}</span>
+              <span>{isEditingBranch ? t('workflow.card.doneEditBtn') : t('workflow.card.editBtn')}</span>
             </Button>
             {!readOnly && listIdx > 0 && (
               <Button
@@ -670,7 +673,6 @@ export function RunbookFlowView({
           </div>
         </div>
 
-        {/* Inline Branch Rules Editor when expanded */}
         {isEditingBranch && (
           <div className="pt-1">
             {renderStepCard(item.node, listIdx, listLen, { showReorder: false })}
@@ -679,7 +681,6 @@ export function RunbookFlowView({
 
         {atNestingLimit && renderNestingLimitBanner(item.nodeId)}
 
-        {/* 2-3 columns side-by-side grid, >3 columns auto-switch to Tabs */}
         {useTabs ? (
           <div className="flex flex-col gap-2" data-testid={`runbook-branch-tabs-${item.nodeId}`}>
             <Tabs
@@ -726,6 +727,12 @@ export function RunbookFlowView({
   ): React.ReactElement => {
     const isEditingBatch = expandedNodeIds.has(item.nodeId);
     const strategy = (String(item.node.config?.strategy || 'canary') as BatchStrategy) || 'canary';
+    const strategyLabel =
+      strategy === 'parallel'
+        ? t('workflow.option.mode.parallel')
+        : strategy === 'serial'
+          ? t('workflow.option.mode.serial')
+          : t('workflow.option.mode.canary');
     const itemsExpr = String(item.node.config?.itemsExpr || '{{inputs.hostIds}}');
     const maxConcurrency = Number(item.node.config?.maxConcurrency ?? 3);
     const childDepth = item.depth + 1;
@@ -741,7 +748,6 @@ export function RunbookFlowView({
         data-testid={`runbook-batch-${item.nodeId}`}
         className="flex flex-col gap-2.5 rounded-[var(--rh-radius-lg)] border border-[var(--rh-primary)]/35 border-l-[3px] border-l-[var(--rh-primary)] bg-[var(--rh-bg-surface)] p-3 shadow-[var(--rh-shadow-sm)]"
       >
-        {/* Batch Header with Inline Strategy Selector */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--rh-radius-sm)] bg-[var(--rh-primary-soft)] text-[var(--rh-primary)]">
@@ -779,15 +785,9 @@ export function RunbookFlowView({
                   <SelectTrigger
                     aria-label={t('workflow.runbook.batchStrategyLabel')}
                     data-testid={`runbook-batch-strategy-${item.nodeId}`}
-                    className="h-6 min-w-[104px] px-2 text-[11px]"
+                    className="h-6 w-auto min-w-[104px] px-2 text-[11px]"
                   >
-                    <SelectValue>
-                      {strategy === 'serial'
-                        ? t('workflow.option.mode.serial')
-                        : strategy === 'parallel'
-                          ? t('workflow.option.mode.parallel')
-                          : t('workflow.option.mode.canary')}
-                    </SelectValue>
+                    <SelectValue>{strategyLabel}</SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
                     <SelectItem value="canary">{t('workflow.option.mode.canary')}</SelectItem>
@@ -821,7 +821,7 @@ export function RunbookFlowView({
               className="h-6 gap-1 text-[11px]"
             >
               <Settings2Icon className="h-3 w-3" />
-              <span>{isEditingBatch ? t('workflow.step.collapseBtn') : t('workflow.step.expandBtn')}</span>
+              <span>{isEditingBatch ? t('workflow.card.doneEditBtn') : t('workflow.card.editBtn')}</span>
             </Button>
             {!readOnly && listIdx > 0 && (
               <Button
@@ -873,10 +873,9 @@ export function RunbookFlowView({
 
         {atNestingLimit && renderNestingLimitBanner(item.nodeId)}
 
-        {/* Batch Child Steps */}
         <div className="flex flex-col gap-2 rounded-[var(--rh-radius-md)] bg-[var(--rh-bg-canvas)]/70 p-2.5">
           {item.items.length === 0 ? (
-            <div className="py-3 text-center text-[11px] text-[var(--rh-text-muted)]">
+            <div className="py-2.5 text-center text-[11px] text-[var(--rh-text-muted)]">
               {t('workflow.runbook.batchEmpty')}
             </div>
           ) : (
@@ -886,15 +885,18 @@ export function RunbookFlowView({
               }),
             )
           )}
-          {renderInsertSlot(
-            { kind: 'batch', batchNodeId: item.nodeId },
-            {
-              testId: `runbook-insert-batch-${item.nodeId}`,
-              nestingDepth: childDepth,
-              compact: true,
-              parentId: item.nodeId,
-            },
-          )}
+          <div className="flex justify-center pt-0.5">
+            {renderInsertPicker(
+              { kind: 'batch', batchNodeId: item.nodeId },
+              {
+                testId: `runbook-insert-batch-${item.nodeId}`,
+                nestingDepth: childDepth,
+                variant: 'button',
+                compact: true,
+                parentId: item.nodeId,
+              },
+            )}
+          </div>
         </div>
       </div>
     );
@@ -918,7 +920,6 @@ export function RunbookFlowView({
         data-testid={`runbook-retry-loop-${item.entryNodeId}`}
         className="flex flex-col gap-2.5 rounded-[var(--rh-radius-lg)] border border-[var(--rh-agent-border)] border-l-[3px] border-l-[var(--rh-agent-text)] bg-[var(--rh-bg-surface)] p-3 shadow-[var(--rh-shadow-sm)]"
       >
-        {/* Loop Header */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--rh-radius-sm)] bg-[var(--rh-agent-bg)] text-[var(--rh-agent-text)]">
@@ -994,24 +995,25 @@ export function RunbookFlowView({
 
         {atNestingLimit && renderNestingLimitBanner(item.entryNodeId)}
 
-        {/* Loop Execution Body */}
         <div className="flex flex-col gap-2 rounded-[var(--rh-radius-md)] bg-[var(--rh-bg-canvas)]/70 p-2.5">
           {item.bodyItems.map((child, cIdx) =>
             renderItem(child, cIdx, item.bodyItems.length, {
               sequenceKey: `loop:${item.entryNodeId}`,
             }),
           )}
-          {renderInsertSlot(
-            { kind: 'loop', entryNodeId: item.entryNodeId, branchNodeId: item.branchNodeId },
-            {
-              testId: `runbook-insert-loop-${item.entryNodeId}`,
-              nestingDepth: childDepth,
-              compact: true,
-            },
-          )}
+          <div className="flex justify-center pt-0.5">
+            {renderInsertPicker(
+              { kind: 'loop', entryNodeId: item.entryNodeId, branchNodeId: item.branchNodeId },
+              {
+                testId: `runbook-insert-loop-${item.entryNodeId}`,
+                nestingDepth: childDepth,
+                variant: 'button',
+                compact: true,
+              },
+            )}
+          </div>
         </div>
 
-        {/* Loop Exit Gate & AI Retry Tuner Footer */}
         <div className="flex flex-col gap-1.5 border-t border-dashed border-[var(--rh-agent-border)] pt-2">
           <div className="flex items-center gap-1.5 px-1 text-[11px] font-medium text-[var(--rh-agent-text)]">
             <BotIcon className="h-3.5 w-3.5" />
@@ -1045,7 +1047,6 @@ export function RunbookFlowView({
     return renderRetryLoopContainer(item, idx, len);
   };
 
-  // Flat root index lookup so drag-and-drop inside sections maps cleanly into tree.items index
   const rootItemIndexMap = useMemo(() => {
     const map = new Map<RunbookItem, number>();
     tree.items.forEach((it, i) => map.set(it, i));
@@ -1054,20 +1055,6 @@ export function RunbookFlowView({
 
   const showSectionHeaders =
     tree.sections.length > 1 || (tree.sections.length === 1 && !tree.sections[0].isDefault);
-
-  const outlineEntries = useMemo(() => {
-    const entries: Array<{ nodeId: string; title: string; section?: string }> = [];
-    for (const nid of tree.flatNodeOrder) {
-      const n = workflow.nodes.find((item) => item.id === nid);
-      if (!n || n.type === 'trigger.form' || n.type === 'trigger.cron') continue;
-      entries.push({
-        nodeId: n.id,
-        title: localizeNodeTitle(n, locale),
-        section: n.section,
-      });
-    }
-    return entries;
-  }, [tree.flatNodeOrder, workflow.nodes, locale]);
 
   const starterTemplates = templates.slice(0, 3);
 
@@ -1084,9 +1071,9 @@ export function RunbookFlowView({
       className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--rh-bg-canvas)]"
       data-testid="runbook-flow-view"
     >
-      {/* Center Vertical Live Runbook Scrollable Canvas */}
+      {/* Spacious Single-Column Transparent Playbook Stream (Zero Right Outline Rail!) */}
       <ScrollArea className="min-h-0 min-w-0 flex-1">
-        <div className="mx-auto flex w-full max-w-[820px] flex-col gap-3 px-4 py-3.5 pb-16">
+        <div className="mx-auto flex w-full max-w-[920px] flex-col gap-3 px-5 py-4 pb-16">
           {/* Validation Issues Strip */}
           {validationIssues.length > 0 && (
             <Alert variant="danger" data-testid="runbook-validation-alert" className="flex flex-col gap-1.5">
@@ -1115,85 +1102,54 @@ export function RunbookFlowView({
             </Alert>
           )}
 
-          {/* Optional Compact Triggers Bar (collapsed by default so main steps get 100% focus) */}
-          {tree.triggers.length > 0 && (
-            <div
-              className="flex flex-col gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)]/85 px-3 py-2"
-              data-testid="runbook-triggers-bar"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <button
-                  type="button"
-                  aria-expanded={triggersExpanded}
-                  data-testid="runbook-triggers-toggle"
-                  onClick={() => setTriggersExpanded((v) => !v)}
-                  className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left text-[12px] font-medium text-[var(--rh-text-secondary)] hover:text-[var(--rh-text-primary)]"
-                >
-                  {triggersExpanded ? (
-                    <ChevronDownIcon className="h-3.5 w-3.5 shrink-0" />
-                  ) : (
-                    <ChevronRightIcon className="h-3.5 w-3.5 shrink-0" />
-                  )}
-                  <span>
-                    {isZh ? '触发方式与启动参数' : 'Triggers & Launch Inputs'}
+          {/* Lightweight Step Count + Expand/Collapse Micro-Bar (only when >= 2 steps) */}
+          {tree.items.length > 0 && (
+            <div className="flex items-center justify-between px-0.5 text-[11.5px] text-[var(--rh-text-muted)]">
+              <div className="flex items-center gap-2">
+                <span>{t('workflow.runbook.stepCount', { count: totalActionSteps })}</span>
+                {plansLoading && (
+                  <span
+                    className="inline-flex items-center gap-1 text-[11px] text-[var(--rh-primary)]"
+                    data-testid="runbook-plans-loading"
+                  >
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    <span>{t('workflow.card.planLoading')}</span>
                   </span>
-                  <div className="flex flex-wrap items-center gap-1">
-                    {tree.triggers.map((tr) => (
-                      <Badge key={tr.id} variant="neutral" className="text-[10.5px]">
-                        {localizeNodeTitle(tr, locale)}
-                      </Badge>
-                    ))}
-                  </div>
-                </button>
-
-                {tree.items.length > 0 && (
-                  <div className="flex items-center gap-1">
-                    <span className="mr-1 text-[11px] text-[var(--rh-text-muted)]">
-                      {t('workflow.runbook.stepCount', { count: totalActionSteps })}
-                    </span>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      data-testid="runbook-expand-all-btn"
-                      onClick={onExpandAll}
-                      className="h-6 gap-1 px-1.5 text-[11px]"
-                    >
-                      <ChevronsUpDownIcon className="h-3 w-3" />
-                      <span>{t('workflow.runbook.expandAll')}</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      data-testid="runbook-collapse-all-btn"
-                      onClick={onCollapseAll}
-                      className="h-6 gap-1 px-1.5 text-[11px]"
-                    >
-                      <ChevronsDownUpIcon className="h-3 w-3" />
-                      <span>{t('workflow.runbook.collapseAll')}</span>
-                    </Button>
-                  </div>
                 )}
               </div>
-
-              {triggersExpanded && (
-                <div className="flex flex-col gap-2 border-t border-[var(--rh-border-subtle)] pt-2">
-                  {tree.triggers.map((trig, tIdx) =>
-                    renderStepCard(trig, tIdx, tree.triggers.length, { showReorder: false }),
-                  )}
-                </div>
-              )}
+              <div className="flex items-center gap-1">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  data-testid="runbook-expand-all-btn"
+                  onClick={onExpandAll}
+                  className="h-6 gap-1 px-1.5 text-[11px]"
+                >
+                  <ChevronsUpDownIcon className="h-3 w-3" />
+                  <span>{t('workflow.runbook.expandAll')}</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  data-testid="runbook-collapse-all-btn"
+                  onClick={onCollapseAll}
+                  className="h-6 gap-1 px-1.5 text-[11px]"
+                >
+                  <ChevronsDownUpIcon className="h-3 w-3" />
+                  <span>{t('workflow.runbook.collapseAll')}</span>
+                </Button>
+              </div>
             </div>
           )}
 
-          {/* Empty / New Workflow Hero: AI Natural Language Intent Bar + 3 Official Quick Starters */}
+          {/* Empty / New Playbook Hero: AI Natural Language Intent Bar + 3 Compact Starters */}
           {tree.items.length === 0 ? (
             <div
               className="flex flex-col gap-4 rounded-[var(--rh-radius-lg)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] p-5 shadow-[var(--rh-shadow-sm)]"
               data-testid="runbook-empty-hero"
             >
-              {/* AI Intent Generation Bar */}
               <form
                 onSubmit={handleEmptyAiSubmit}
                 className="flex flex-col gap-2"
@@ -1201,7 +1157,7 @@ export function RunbookFlowView({
               >
                 <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--rh-text-primary)]">
                   <SparklesIcon className="h-4 w-4 text-[var(--rh-agent-text)]" />
-                  <span>{t('workflow.action.askAgentGenerate')}</span>
+                  <span>{t('workflow.newModal.aiTitle')}</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <Input
@@ -1225,7 +1181,6 @@ export function RunbookFlowView({
                 </div>
               </form>
 
-              {/* 3 High-Frequency Official Starters */}
               {starterTemplates.length > 0 && (
                 <div className="flex flex-col gap-2 border-t border-[var(--rh-border-subtle)] pt-3.5">
                   <span className="text-[11.5px] font-medium text-[var(--rh-text-muted)]">
@@ -1268,7 +1223,7 @@ export function RunbookFlowView({
                             ) : (
                               <CopyIcon className="h-3 w-3" />
                             )}
-                            <span>{t('workflow.sidebar.cloneStarterBtn')}</span>
+                            <span>{t('workflow.newModal.useStarterBtn')}</span>
                           </Button>
                         </div>
                       );
@@ -1277,31 +1232,22 @@ export function RunbookFlowView({
                 </div>
               )}
 
-              {/* Add First Step CTA */}
               {!readOnly && (
                 <div className="flex items-center justify-center border-t border-dashed border-[var(--rh-border-subtle)] pt-3">
-                  <InlineStepPicker
-                    locale={locale}
-                    blocks={blocks}
-                    customNodes={customNodes}
-                    allWorkflows={allWorkflows}
-                    currentWorkflowId={workflow.id}
-                    existingNodeIds={existingNodeIds}
-                    triggerLabel={t('workflow.picker.addStepBtn')}
-                    triggerTestId="runbook-empty-add-step-btn"
-                    insertContext="root"
-                    nestingDepth={0}
-                    onInsertNode={(node) => onInsertNode(node, { kind: 'root', index: 0 })}
-                    onInsertRetryLoop={() => onInsertRetryLoop({ kind: 'root', index: 0 })}
-                    onDeleteFavorite={onDeleteFavorite}
-                    onDropLocalPath={(p) => onDropLocalPath(p, { kind: 'root', index: 0 })}
-                    onPickLocalPath={onPickLocalPath}
-                  />
+                  {renderInsertPicker(
+                    { kind: 'root', index: 0 },
+                    {
+                      testId: 'runbook-empty-add-step-btn',
+                      nestingDepth: 0,
+                      variant: 'button',
+                      triggerLabel: t('workflow.picker.addStepBtn'),
+                    },
+                  )}
                 </div>
               )}
             </div>
           ) : (
-            /* Populated Vertical Live Runbook (with optional Section collapse) */
+            /* Populated Transparent Playbook: Clean Card Stream + Hover-Only Hairline Gaps + 1 Bottom CTA */
             <div className="flex flex-col gap-2" data-testid="runbook-steps-container">
               {tree.sections.map((sec) => {
                 const secCollapsed = collapsedSections.has(sec.id);
@@ -1342,19 +1288,16 @@ export function RunbookFlowView({
                           const rootIdx = rootItemIndexMap.get(item) ?? localIdx;
                           const itemKey =
                             item.kind === 'retry_loop' ? item.entryNodeId : item.nodeId;
+                          const isLastInRoot = rootIdx === tree.items.length - 1;
                           return (
                             <React.Fragment key={itemKey}>
                               {renderItem(item, rootIdx, tree.items.length, {
                                 sequenceKey: 'root',
                                 flatRootIndex: rootIdx,
                               })}
-                              {/* Compact Connector + Inline + Insert Point */}
-                              <div className="relative flex flex-col items-center">
-                                <div
-                                  className="h-2.5 w-px bg-[var(--rh-border-default)]"
-                                  aria-hidden="true"
-                                />
-                                {renderInsertSlot(
+                              {/* Hover-reveal subtle insertion hairline between cards (zero button spam!) */}
+                              {!isLastInRoot && !readOnly ? (
+                                renderInsertPicker(
                                   {
                                     kind: 'root',
                                     afterNodeId: itemKey,
@@ -1363,17 +1306,13 @@ export function RunbookFlowView({
                                   {
                                     testId: `runbook-insert-after-${itemKey}`,
                                     nestingDepth: 0,
-                                    compact: true,
+                                    variant: 'line',
                                     section: sec.title || undefined,
                                   },
-                                )}
-                                {rootIdx < tree.items.length - 1 && (
-                                  <div
-                                    className="h-2.5 w-px bg-[var(--rh-border-default)]"
-                                    aria-hidden="true"
-                                  />
-                                )}
-                              </div>
+                                )
+                              ) : !isLastInRoot ? (
+                                <div className="h-2.5" aria-hidden="true" />
+                              ) : null}
                             </React.Fragment>
                           );
                         })}
@@ -1383,81 +1322,24 @@ export function RunbookFlowView({
                 );
               })}
 
-              {/* Prominent Bottom Add Step Button */}
+              {/* Single Clean Bottom `+ Add Step` Button */}
               {!readOnly && (
-                <div className="flex justify-center pt-1">
-                  <InlineStepPicker
-                    locale={locale}
-                    blocks={blocks}
-                    customNodes={customNodes}
-                    allWorkflows={allWorkflows}
-                    currentWorkflowId={workflow.id}
-                    existingNodeIds={existingNodeIds}
-                    triggerLabel={t('workflow.picker.addStepBtn')}
-                    triggerTestId="runbook-add-step-bottom-btn"
-                    insertContext="root"
-                    nestingDepth={0}
-                    onInsertNode={(node) => onInsertNode(node, { kind: 'root' })}
-                    onInsertRetryLoop={() => onInsertRetryLoop({ kind: 'root' })}
-                    onDeleteFavorite={onDeleteFavorite}
-                    onDropLocalPath={(p) => onDropLocalPath(p, { kind: 'root' })}
-                    onPickLocalPath={onPickLocalPath}
-                  />
+                <div className="flex justify-center pt-2">
+                  {renderInsertPicker(
+                    { kind: 'root' },
+                    {
+                      testId: 'runbook-add-step-bottom-btn',
+                      nestingDepth: 0,
+                      variant: 'button',
+                      triggerLabel: t('workflow.picker.addStepBtn'),
+                    },
+                  )}
                 </div>
               )}
             </div>
           )}
         </div>
       </ScrollArea>
-
-      {/* Minimal Right Floating Outline Jump Strip (when >= 2 steps) */}
-      {outlineEntries.length >= 2 && (
-        <aside
-          aria-label={t('workflow.runbook.outlineTitle')}
-          data-testid="runbook-outline"
-          className="hidden w-[184px] shrink-0 flex-col border-l border-[var(--rh-border-subtle)] bg-[var(--rh-bg-panel)]/75 lg:flex"
-        >
-          <div className="flex items-center justify-between border-b border-[var(--rh-border-subtle)] px-3 py-2">
-            <span className="text-[11px] font-semibold text-[var(--rh-text-muted)]">
-              {t('workflow.runbook.outlineTitle')}
-            </span>
-            <Badge variant="neutral" className="mono px-1.5 py-0 text-[10px]">
-              {outlineEntries.length}
-            </Badge>
-          </div>
-          <ScrollArea className="min-h-0 flex-1">
-            <nav className="flex flex-col gap-0.5 p-2">
-              {outlineEntries.map((entry, idx) => {
-                const active = selectedNodeId === entry.nodeId;
-                const dotCls = getStepStatusDotClass(
-                  stepTestResults[entry.nodeId],
-                  selectedRun?.nodeStates?.[entry.nodeId],
-                );
-                return (
-                  <button
-                    key={entry.nodeId}
-                    type="button"
-                    data-testid={`runbook-outline-item-${entry.nodeId}`}
-                    onClick={() => scrollToNode(entry.nodeId)}
-                    className={cn(
-                      'flex w-full cursor-pointer items-center gap-1.5 rounded-[var(--rh-radius-sm)] px-2 py-1 text-left text-[11px] transition-colors',
-                      active
-                        ? 'bg-[var(--rh-primary-soft)] font-medium text-[var(--rh-primary)]'
-                        : 'text-[var(--rh-text-secondary)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)]',
-                    )}
-                  >
-                    <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', dotCls)} aria-hidden="true" />
-                    <span className="mono w-4 shrink-0 text-[10px] text-[var(--rh-text-muted)]">
-                      {idx + 1}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate">{entry.title}</span>
-                  </button>
-                );
-              })}
-            </nav>
-          </ScrollArea>
-        </aside>
-      )}
     </div>
   );
 }

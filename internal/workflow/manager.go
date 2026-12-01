@@ -588,8 +588,48 @@ func (m *Manager) CloneTemplate(ctx context.Context, templateID, customName stri
 	} else {
 		def.Name = tpl.NameZH
 	}
-	if len(targetHostIDs) > 0 {
-		def.TargetHostIDs = append([]string(nil), targetHostIDs...)
+	var cleanedHosts []string
+	seenHosts := make(map[string]bool, len(targetHostIDs))
+	for _, rawH := range targetHostIDs {
+		h := strings.TrimSpace(rawH)
+		if h != "" && !seenHosts[h] {
+			seenHosts[h] = true
+			cleanedHosts = append(cleanedHosts, h)
+		}
+	}
+	if len(cleanedHosts) > 0 {
+		def.TargetHostIDs = cleanedHosts
+	}
+	// Wave 24: strip legacy {{inputs.targetHostId}} boilerplate and materialize sensible concrete defaults
+	// so newly cloned playbooks cleanly inherit Definition.TargetHostIDs and display exact executable values.
+	defaultReplacements := map[string]any{
+		"{{inputs.anytlsPort}}":    10443,
+		"{{inputs.vlessPort}}":     11443,
+		"{{inputs.realityServer}}": "www.apple.com",
+		"{{inputs.ipVersion}}":     "dual",
+		"{{inputs.preferredNic}}":  "",
+		"{{inputs.cfsmWorkerUrl}}": "",
+		"{{inputs.cfsmSecretRef}}": "",
+	}
+	for i := range def.Nodes {
+		cfg := def.Nodes[i].Config
+		if cfg != nil {
+			for _, hostKey := range []string{"targetHostId", "hostRef"} {
+				if rawVal, ok := cfg[hostKey].(string); ok && strings.TrimSpace(rawVal) == "{{inputs.targetHostId}}" {
+					delete(cfg, hostKey)
+				}
+			}
+			for k, rawVal := range cfg {
+				if s, ok := rawVal.(string); ok {
+					if repl, hit := defaultReplacements[strings.TrimSpace(s)]; hit {
+						cfg[k] = repl
+					}
+				}
+			}
+		}
+		if def.Nodes[i].ConcurrencyKey == "host:{{inputs.targetHostId}}" && len(cleanedHosts) > 0 {
+			def.Nodes[i].ConcurrencyKey = "host:" + cleanedHosts[0]
+		}
 	}
 	return m.SaveWorkflow(ctx, def)
 }

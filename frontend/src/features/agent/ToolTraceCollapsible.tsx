@@ -62,6 +62,7 @@ const FRIENDLY_TOOL_KEYS: Record<string, string> = {
   vps_direct_nic_probe: 'core.agent.trace.tool.vps_direct_nic_probe',
   workflow_save: 'core.agent.trace.tool.workflow_save',
   workflow_test_step: 'core.agent.trace.tool.workflow_test_step',
+  workflow_preview_plan: 'core.agent.trace.tool.workflow_preview_plan',
   custom_node_manage: 'core.agent.trace.tool.custom_node_manage',
   terminal_snippet_manage: 'core.agent.trace.tool.terminal_snippet_manage',
   sftp_chmod: 'core.agent.trace.tool.sftp_chmod',
@@ -200,6 +201,12 @@ function extractArgPreview(call: UIMessagePart): string {
     const nodeLabel = strField(nodeRec, 'label', 'id') || strField(args, 'nodeId');
     const hostId = strField(args, 'targetHostId', 'hostId');
     return [nodeLabel, hostId].filter(Boolean).join(' · ');
+  }
+  if (name === 'workflow_preview_plan') {
+    const wfRec = asRecord(args.workflow);
+    const wfTarget = strField(args, 'workflowId') || strField(wfRec, 'name', 'id');
+    const nodeId = strField(args, 'nodeId');
+    return [wfTarget, nodeId].filter(Boolean).join(' · ');
   }
   if (name === 'workflow_save' || name === 'custom_node_manage') {
     const action = strField(args, 'action');
@@ -730,6 +737,44 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
               return { label: labelStr, meta, stepStatus: stStr };
             })();
 
+            // Wave 24 structured trace summary for workflow_preview_plan
+            const workflowPreviewPlanInfo = (() => {
+              if (toolName !== 'workflow_preview_plan' || !resRec) return null;
+              const argsRec = asRecord(call.args);
+              const singlePlan = asRecord(resRec.plan) ?? (strField(resRec, 'exactContentKind') ? resRec : null);
+              const plansMap = asRecord(resRec.plans);
+              if (singlePlan) {
+                const summaryStr = strField(singlePlan, 'actionSummary');
+                const nodeIdStr = strField(singlePlan, 'nodeId') || strField(argsRec, 'nodeId');
+                const targetKind = strField(singlePlan, 'targetKind');
+                const contentKind = strField(singlePlan, 'exactContentKind');
+                const hostsArr = Array.isArray(singlePlan.resolvedHosts) ? singlePlan.resolvedHosts : [];
+                const meta = [
+                  nodeIdStr,
+                  targetKind,
+                  contentKind,
+                  hostsArr.length > 0 ? `${hostsArr.length} host${hostsArr.length > 1 ? 's' : ''}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' | ');
+                if (!summaryStr && !meta) return null;
+                return { summary: summaryStr, meta };
+              }
+              if (plansMap) {
+                const keys = Object.keys(plansMap);
+                const wfId = strField(resRec, 'workflowId') || strField(argsRec, 'workflowId');
+                const meta = [wfId, `${keys.length} steps`].filter(Boolean).join(' | ');
+                return { summary: '', meta };
+              }
+              const stepCount = numField(resRec, 'stepCount', 'count');
+              const wfId = strField(resRec, 'workflowId') || strField(argsRec, 'workflowId');
+              const meta = [wfId, stepCount !== null ? `${stepCount} steps` : '']
+                .filter(Boolean)
+                .join(' | ');
+              if (!meta) return null;
+              return { summary: '', meta };
+            })();
+
             const errorText =
               status === 'error'
                 ? (typeof resRec?.error === 'string' && resRec.error.trim()) ||
@@ -759,7 +804,8 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
                 routeTestSummary ||
                 snippetManageInfo ||
                 sftpChmodSummary ||
-                workflowTestStepInfo,
+                workflowTestStepInfo ||
+                workflowPreviewPlanInfo,
             );
             const argPreview =
               status === 'running' || !hasStructuredSummary ? extractArgPreview(call) : '';
@@ -1148,6 +1194,31 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
                         {workflowTestStepInfo.meta && (
                           <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-muted)]">
                             {stripCjkInMono(workflowTestStepInfo.meta)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {workflowPreviewPlanInfo && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-workflow-preview-plan-row"
+                      >
+                        <Badge
+                          variant="primary"
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <FileTextIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.trace.planPreviewed')}</span>
+                        </Badge>
+                        {workflowPreviewPlanInfo.summary && (
+                          <span className="min-w-0 max-w-full break-words text-[11px] font-medium text-[var(--rh-text-primary)]">
+                            {workflowPreviewPlanInfo.summary}
+                          </span>
+                        )}
+                        {workflowPreviewPlanInfo.meta && (
+                          <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-muted)]">
+                            {stripCjkInMono(workflowPreviewPlanInfo.meta)}
                           </span>
                         )}
                       </div>
