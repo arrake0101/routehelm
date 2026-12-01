@@ -23,13 +23,12 @@ import {
   type RunDetail,
   type StepLogStreamChunk,
 } from '@/lib/workflow-types';
-import { BlockPaletteDrawer } from '../BlockPaletteDrawer';
-import { CustomNodeEditorModal } from '../CustomNodeEditorModal';
-import { NodeInspector } from '../NodeInspector';
+import { InlineStepPicker } from '../InlineStepPicker';
 import { useWorkflowStore } from '../useWorkflowStore';
 import { VariablePicker } from '../VariablePicker';
 import { WorkflowArtifactsPanel } from '../WorkflowArtifactsPanel';
 import { WorkflowCanvas } from '../WorkflowCanvas';
+import { WorkflowStepCard } from '../WorkflowStepCard';
 import { WorkflowWorkspace } from '../WorkflowWorkspace';
 import { installReactFlowJsdomMocks } from './reactflow-test-utils';
 
@@ -71,7 +70,7 @@ function assertNoCjkInMono(root: ParentNode): void {
   }
 }
 
-describe('Wave 19 Custom Node Library, 4-Source Script Engine, Decluttered Inspector & Live Step Log Streaming', () => {
+describe('Custom Node Library, 4-Source Inline Script Engine, Live VariablePicker & Step Log Streaming', () => {
   let restoreMocks: (() => void) | null = null;
 
   beforeEach(() => {
@@ -84,7 +83,7 @@ describe('Wave 19 Custom Node Library, 4-Source Script Engine, Decluttered Inspe
     restoreMocks = null;
   });
 
-  it('BlockPaletteDrawer (2-Tier Library): renders 5 official custom nodes + new/import actions, keeps Core Primitives collapsed by default, and wires per-item actions', async () => {
+  it('InlineStepPicker: exposes all 6 official capabilities, atomic blocks, and searchable favorites with delete', async () => {
     const userNode: CustomNodeDef = {
       ...structuredClone(STANDALONE_CUSTOM_NODES_5[0]),
       id: 'user.my-script',
@@ -94,110 +93,52 @@ describe('Wave 19 Custom Node Library, 4-Source Script Engine, Decluttered Inspe
     };
     const customNodes = [...STANDALONE_CUSTOM_NODES_5, userNode];
 
-    const onAddCustomNode = vi.fn();
-    const onCreateCustomNode = vi.fn();
-    const onEditCustomNode = vi.fn();
-    const onDuplicateCustomNode = vi.fn();
-    const onExportCustomNode = vi.fn();
-    const onDeleteCustomNode = vi.fn();
-    const onResetOfficialCustomNode = vi.fn();
-    const onImportCustomNodeJson = vi.fn();
+    const onInsertNode = vi.fn();
+    const onDeleteFavorite = vi.fn();
 
     const { container } = render(
-      <div style={{ width: 320, height: 720, display: 'flex' }}>
-        <BlockPaletteDrawer
-          locale="zh-CN"
-          blocks={STANDALONE_BLOCKS_12}
-          customNodes={customNodes}
-          onAddBlock={vi.fn()}
-          onAddCustomNode={onAddCustomNode}
-          onCreateCustomNode={onCreateCustomNode}
-          onEditCustomNode={onEditCustomNode}
-          onDuplicateCustomNode={onDuplicateCustomNode}
-          onExportCustomNode={onExportCustomNode}
-          onDeleteCustomNode={onDeleteCustomNode}
-          onResetOfficialCustomNode={onResetOfficialCustomNode}
-          onImportCustomNodeJson={onImportCustomNodeJson}
-        />
-      </div>,
+      <InlineStepPicker
+        locale="zh-CN"
+        blocks={STANDALONE_BLOCKS_12}
+        customNodes={customNodes}
+        allWorkflows={STANDALONE_TEMPLATES_4.map((t) => t.definition)}
+        onInsertNode={onInsertNode}
+        onDeleteFavorite={onDeleteFavorite}
+      />,
     );
 
-    // Tier 1 shows all 5 official preset custom nodes + user node + create/import buttons
-    expect(screen.getByTestId('palette-custom-tier')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('inline-step-picker-trigger'));
+    await screen.findByTestId('inline-step-picker-popup');
+
+    // Official capabilities Copy-on-Insert -> produces self-contained inlineDef!
     for (const def of STANDALONE_CUSTOM_NODES_5) {
-      expect(screen.getByTestId(`palette-custom-${def.id}`)).toBeInTheDocument();
+      expect(screen.getByTestId(`inline-picker-official-${def.id}`)).toBeInTheDocument();
     }
-    expect(screen.getByTestId('palette-custom-user.my-script')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId('palette-new-custom-node-btn'));
-    expect(onCreateCustomNode).toHaveBeenCalledTimes(1);
-
-    // Per-item quick actions: Add, Edit, Duplicate, Export, Official Reset, User Delete
-    fireEvent.click(screen.getByTestId('palette-add-custom-official.protocol.singbox'));
-    expect(onAddCustomNode).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'official.protocol.singbox' }),
-    );
-    fireEvent.click(screen.getByTestId('palette-edit-custom-official.host.facts'));
-    expect(onEditCustomNode).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'official.host.facts' }),
-    );
-    fireEvent.click(screen.getByTestId('palette-duplicate-custom-official.ip.quality'));
-    expect(onDuplicateCustomNode).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'official.ip.quality' }),
-    );
-    fireEvent.click(screen.getByTestId('palette-export-custom-official.probe.cfsm'));
-    expect(onExportCustomNode).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'official.probe.cfsm' }),
-    );
-    fireEvent.click(screen.getByTestId('palette-reset-custom-official.speedtest.nic'));
-    expect(onResetOfficialCustomNode).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'official.speedtest.nic' }),
-    );
-    fireEvent.click(screen.getByTestId('palette-delete-custom-user.my-script'));
-    expect(onDeleteCustomNode).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'user.my-script' }),
+    fireEvent.click(screen.getByTestId('inline-picker-official-official.protocol.singbox'));
+    expect(onInsertNode).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: CUSTOM_NODE_TYPE,
+        customNodeId: 'official.protocol.singbox',
+        inlineDef: expect.objectContaining({ id: 'official.protocol.singbox' }),
+      }),
     );
 
-    // Inline JSON import popover submits cleanly
-    fireEvent.click(screen.getByTestId('palette-import-custom-node-btn'));
-    const jsonArea = await screen.findByTestId('palette-import-json-textarea');
-    const sampleJson = JSON.stringify({ id: 'user.imported', name: 'Imported Node' });
-    fireEvent.change(jsonArea, { target: { value: sampleJson } });
-    fireEvent.click(screen.getByTestId('palette-import-json-confirm-btn'));
-    await waitFor(() => {
-      expect(onImportCustomNodeJson).toHaveBeenCalledWith(sampleJson);
-    });
-
-    // Tier 2 Core Primitives starts collapsed by default when custom nodes exist
-    const coreToggle = screen.getByTestId('palette-core-primitives-toggle');
-    expect(coreToggle).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByTestId('palette-cat-trigger')).toBeNull();
-
-    // Expanding Core Primitives exposes all 12 core atomic blocks
-    fireEvent.click(coreToggle);
-    expect(coreToggle).toHaveAttribute('aria-expanded', 'true');
-    for (const blk of STANDALONE_BLOCKS_12) {
-      expect(screen.getByTestId(`palette-block-${blk.type}`)).toBeInTheDocument();
-    }
+    // Switch to Reuse tab -> shows user favorite & inline delete
+    fireEvent.click(screen.getByTestId('inline-step-picker-trigger'));
+    await screen.findByTestId('inline-step-picker-popup');
+    fireEvent.click(screen.getByTestId('inline-picker-tab-reuse'));
+    expect(await screen.findByTestId('inline-picker-fav-user.my-script')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('inline-picker-delete-fav-user.my-script'));
+    expect(onDeleteFavorite).toHaveBeenCalledWith('user.my-script');
 
     assertNoCjkInMono(container);
   });
 
-  it('CustomNodeEditorModal: supports all 4 script sources (local_bundle, local_file w/ SHA-256 Pin Trust, remote_url, inline), subflow, and Inputs/Outputs builders', async () => {
-    const savedDefs: CustomNodeDef[] = [];
-    const onSave = vi.fn((def: CustomNodeDef) => {
-      savedDefs.push(def);
-    });
-    const fakeBundleMeta: LocalScriptMeta = {
-      path: 'W:\\scripts\\singbox-manual',
-      exists: true,
-      isDir: true,
-      sizeBytes: 24576,
-      sha256: 'a'.repeat(64),
-      fileCount: 7,
-      previewLines: ['#!/usr/bin/env bash', '# 目录包说明：部署纯 sing-box'],
-      detectedInterpreter: 'bash',
-    };
+  it('WorkflowStepCard Inline 4-Source Editor: switches local_bundle/local_file (SHA-256 Pin Trust)/remote_url/inline/subflow and keeps Advanced Settings collapsed by default', async () => {
+    const tpl1 = structuredClone(STANDALONE_TEMPLATES_4[0].definition);
+    const singboxNode = tpl1.nodes.find((n) => n.id === 'step4_singbox')!;
+    expect(singboxNode.type).toBe(CUSTOM_NODE_TYPE);
+
     const fakeFileMeta: LocalScriptMeta = {
       path: 'W:\\scripts\\go-install.sh',
       exists: true,
@@ -208,191 +149,53 @@ describe('Wave 19 Custom Node Library, 4-Source Script Engine, Decluttered Inspe
       previewLines: ['#!/usr/bin/env sh', 'echo "ready"'],
       detectedInterpreter: 'sh',
     };
-    const onInspectLocalPath = vi.fn(async (_path: string, isDir: boolean) =>
-      isDir ? fakeBundleMeta : fakeFileMeta,
-    );
-    const onPickLocalPath = vi.fn(async (mode: 'file' | 'dir') =>
-      mode === 'dir' ? fakeBundleMeta.path : fakeFileMeta.path,
-    );
+    const onInspectLocalPath = vi.fn().mockResolvedValue(fakeFileMeta);
+    const onPickLocalPath = vi.fn().mockResolvedValue(fakeFileMeta.path);
+    const onUpdateNode = vi.fn();
 
-    const { baseElement } = render(
-      <CustomNodeEditorModal
-        open={true}
+    const { container } = render(
+      <WorkflowStepCard
         locale="zh-CN"
-        initialNode={null}
-        workflows={STANDALONE_TEMPLATES_4.map((t) => t.definition)}
-        onOpenChange={vi.fn()}
-        onSave={onSave}
+        workflow={tpl1}
+        node={singboxNode}
+        index={3}
+        totalCount={6}
+        isExpanded={true}
+        blocks={STANDALONE_BLOCKS_12}
+        customNodes={STANDALONE_CUSTOM_NODES_5}
+        allWorkflows={STANDALONE_TEMPLATES_4.map((t) => t.definition)}
+        hosts={[MOCK_HOST]}
+        onToggleExpand={vi.fn()}
+        onUpdateNode={onUpdateNode}
+        onDeleteNode={vi.fn()}
         onInspectLocalPath={onInspectLocalPath}
         onPickLocalPath={onPickLocalPath}
       />,
     );
 
-    expect(await screen.findByTestId('custom-node-editor-modal')).toBeInTheDocument();
+    expect(screen.getByTestId('runbook-step-source-editor-step4_singbox')).toBeInTheDocument();
+    expect(screen.getByTestId('runbook-step-src-tab-step4_singbox-local_file')).toBeInTheDocument();
+    expect(screen.getByTestId('runbook-step-src-tab-step4_singbox-local_bundle')).toBeInTheDocument();
+    expect(screen.getByTestId('runbook-step-src-tab-step4_singbox-remote_url')).toBeInTheDocument();
+    expect(screen.getByTestId('runbook-step-src-tab-step4_singbox-subflow')).toBeInTheDocument();
 
-    // 1. local_bundle mode + Browse + Inspect metadata preview (CJK-safe!)
-    fireEvent.click(screen.getByTestId('custom-node-source-local_bundle'));
-    expect(screen.getByTestId('custom-node-panel-local_bundle')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('custom-node-browse-dir-btn'));
-    await waitFor(() => {
-      expect(onPickLocalPath).toHaveBeenCalledWith('dir');
-      expect(onInspectLocalPath).toHaveBeenCalledWith(fakeBundleMeta.path, true);
-      expect(screen.getByTestId('custom-node-local-meta')).toHaveTextContent('7 files');
-    });
-    assertNoCjkInMono(baseElement);
-
-    // 2. remote_url mode (script & git_repo)
-    fireEvent.click(screen.getByTestId('custom-node-source-remote_url'));
-    expect(screen.getByTestId('custom-node-panel-remote_url')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('custom-node-remote-kind-git_repo'));
-    expect(screen.getByTestId('custom-node-git-ref')).toBeInTheDocument();
-    expect(screen.getByTestId('custom-node-remote-entry')).toBeInTheDocument();
-
-    // 3. inline mode
-    fireEvent.click(screen.getByTestId('custom-node-source-inline'));
-    expect(screen.getByTestId('custom-node-panel-inline')).toBeInTheDocument();
-    fireEvent.change(screen.getByTestId('custom-node-inline-script'), {
-      target: { value: 'echo ok' },
-    });
-
-    // 4. subflow mode
-    fireEvent.click(screen.getByTestId('custom-node-source-subflow'));
-    expect(screen.getByTestId('custom-node-panel-subflow')).toBeInTheDocument();
-    expect(screen.getByTestId('custom-node-subflow-select')).toBeInTheDocument();
-
-    // 5. local_file mode + Inspect live SHA-256 + 1-click Pin Trust + Inputs/Outputs builders -> Save
-    fireEvent.click(screen.getByTestId('custom-node-source-local_file'));
-    expect(screen.getByTestId('custom-node-panel-local_file')).toBeInTheDocument();
-    fireEvent.change(screen.getByTestId('custom-node-name-input'), {
-      target: { value: '自定义探针安装器' },
-    });
-    fireEvent.change(screen.getByTestId('custom-node-id-input'), {
-      target: { value: 'user.cfsm-local' },
-    });
-    fireEvent.change(screen.getByTestId('custom-node-file-path'), {
-      target: { value: fakeFileMeta.path },
-    });
-    fireEvent.click(screen.getByTestId('custom-node-inspect-btn'));
-    const shaBadge = await screen.findByTestId('custom-node-sha256-badge');
-    expect(shaBadge.textContent).toContain('deadbeef0123');
-
-    fireEvent.click(screen.getByTestId('custom-node-pin-trust-btn'));
-    expect(await screen.findByTestId('custom-node-sha-trusted')).toBeInTheDocument();
-
-    // Declare Input (with ENV & CLI flag) and Output (stdout_json w/ JSONPath)
-    fireEvent.click(screen.getByTestId('custom-node-add-input-btn'));
-    fireEvent.change(screen.getByTestId('custom-node-input-key-0'), {
-      target: { value: 'agentPort' },
-    });
-    fireEvent.change(screen.getByTestId('custom-node-input-label-0'), {
-      target: { value: '探针端口' },
-    });
-    fireEvent.change(screen.getByTestId('custom-node-input-env-0'), {
-      target: { value: 'AGENT_PORT' },
-    });
-    fireEvent.change(screen.getByTestId('custom-node-input-flag-0'), {
-      target: { value: '--port' },
-    });
-
-    fireEvent.click(screen.getByTestId('custom-node-add-output-btn'));
-    fireEvent.change(screen.getByTestId('custom-node-output-key-1'), {
-      target: { value: 'agentVersion' },
-    });
-    fireEvent.change(screen.getByTestId('custom-node-output-label-1'), {
-      target: { value: '探针版本' },
-    });
-    fireEvent.change(screen.getByTestId('custom-node-output-path-1'), {
-      target: { value: 'version' },
-    });
-
-    fireEvent.click(screen.getByTestId('custom-node-save-btn'));
-    await waitFor(() => {
-      expect(onSave).toHaveBeenCalledTimes(1);
-    });
-
-    const saved = savedDefs[0];
-    expect(saved.id).toBe('user.cfsm-local');
-    expect(saved.runner.kind).toBe('script_remote');
-    expect(saved.runner.source?.kind).toBe('local_file');
-    expect(saved.runner.source?.localPath).toBe(fakeFileMeta.path);
-    expect(saved.runner.source?.trustedSha256).toBe(fakeFileMeta.sha256);
-    expect(saved.inputs[0]).toMatchObject({
-      key: 'agentPort',
-      envName: 'AGENT_PORT',
-      cliFlag: '--port',
-    });
-    expect(saved.outputs[1]).toMatchObject({
-      key: 'agentVersion',
-      extractor: 'stdout_json',
-      path: 'version',
-    });
-
-    assertNoCjkInMono(baseElement);
-  });
-
-  it('Decluttered NodeInspector: shows clean primary view for custom.node and hides low-level engineering fields behind default-collapsed inspector-advanced-toggle', () => {
-    const tpl1 = structuredClone(STANDALONE_TEMPLATES_4[0].definition);
-    const singboxNode = tpl1.nodes.find((n) => n.id === 'step4_singbox')!;
-    expect(singboxNode.type).toBe(CUSTOM_NODE_TYPE);
-    expect(singboxNode.customNodeId).toBe('official.protocol.singbox');
-
-    const onEditCustomNode = vi.fn();
-    const { container } = render(
-      <div style={{ width: 340, height: 760, display: 'flex' }}>
-        <NodeInspector
-          locale="zh-CN"
-          mode="authoring"
-          workflow={tpl1}
-          blocks={STANDALONE_BLOCKS_12}
-          customNodes={STANDALONE_CUSTOM_NODES_5}
-          hosts={[MOCK_HOST]}
-          selectedNode={singboxNode}
-          blockMeta={null}
-          selectedRun={null}
-          validationIssues={[]}
-          onUpdateNode={vi.fn()}
-          onAddEdge={vi.fn()}
-          onRemoveEdge={vi.fn()}
-          onDeleteNode={vi.fn()}
-          onOpenAgentRescue={vi.fn()}
-          onEditCustomNode={onEditCustomNode}
-        />
-      </div>,
+    // Switch to local_file -> mutates node.inlineDef cleanly (Copy-on-Insert)
+    fireEvent.click(screen.getByTestId('runbook-step-src-tab-step4_singbox-local_file'));
+    expect(onUpdateNode).toHaveBeenCalledWith(
+      expect.objectContaining({
+        inlineDef: expect.objectContaining({
+          runner: expect.objectContaining({
+            source: expect.objectContaining({ kind: 'local_file' }),
+          }),
+        }),
+      }),
     );
 
-    // Primary view shows Title, Script Source summary card + 1-click switch button, Declared Inputs, and Outputs preview
-    expect(screen.getByTestId('inspector-custom-primary')).toBeInTheDocument();
-    expect(screen.getByTestId('inspector-custom-source-card')).toBeInTheDocument();
-    expect(screen.getByTestId('inspector-custom-inputs')).toBeInTheDocument();
-    expect(screen.getByTestId('inspector-custom-outputs-preview')).toBeInTheDocument();
-    expect(screen.getByTestId('inspector-custom-outputs-preview').textContent).toContain(
-      'recommendedPrimary',
-    );
-    expect(screen.getByTestId('inspector-custom-outputs-preview').textContent).toContain(
-      'vlessPort',
-    );
-
-    // Clicking "查看 / 切换脚本来源" opens CustomNodeEditorModal for this custom node
-    fireEvent.click(screen.getByTestId('inspector-edit-custom-source-btn'));
-    expect(onEditCustomNode).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'official.protocol.singbox' }),
-    );
-
-    // Low-level engineering fields MUST be hidden behind default-collapsed Advanced Settings
-    const advToggle = screen.getByTestId('inspector-advanced-toggle');
+    // Advanced Settings collapsed by default
+    const advToggle = screen.getByTestId('runbook-step-advanced-toggle-step4_singbox');
     expect(advToggle).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByTestId('inspector-target-select')).toBeNull();
-    expect(screen.queryByTestId('inspector-policy-onfail')).toBeNull();
-    expect(screen.queryByTestId('inspector-policy-timeout')).toBeNull();
-    expect(screen.queryByTestId('inspector-add-edge-btn')).toBeNull();
-
-    // Expanding Advanced Settings reveals target, concurrency presets, fail policy, timeout, and outgoing edges
     fireEvent.click(advToggle);
     expect(advToggle).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByTestId('inspector-target-select')).toBeInTheDocument();
-    expect(screen.getByTestId('inspector-policy-onfail')).toBeInTheDocument();
-    expect(screen.getByTestId('inspector-policy-timeout')).toBeInTheDocument();
-    expect(screen.getByTestId('inspector-add-edge-btn')).toBeInTheDocument();
 
     assertNoCjkInMono(container);
   });
@@ -401,7 +204,6 @@ describe('Wave 19 Custom Node Library, 4-Source Script Engine, Decluttered Inspe
     const tpl1 = structuredClone(STANDALONE_TEMPLATES_4[0].definition);
     const onInsert = vi.fn();
 
-    // Step 5 sits downstream of step1_facts (official.host.facts) and step4_singbox (official.protocol.singbox)
     const { unmount } = render(
       <VariablePicker
         locale="zh-CN"
@@ -431,7 +233,6 @@ describe('Wave 19 Custom Node Library, 4-Source Script Engine, Decluttered Inspe
     expect(onInsert).toHaveBeenCalledWith('{{steps.step4_singbox.output.recommendedPrimary}}');
     unmount();
 
-    // Verify en-US rendering has zero CJK leakage inside VariablePicker popover
     render(
       <VariablePicker
         locale="en-US"
@@ -489,16 +290,15 @@ describe('Wave 19 Custom Node Library, 4-Source Script Engine, Decluttered Inspe
       </div>,
     );
 
-    // Switch to Replay tab once the running run is hydrated, then verify LiveStepLogCard
-    const replayTab = await screen.findByTestId('wf-tab-replay');
+    // Open on-demand Logs & Artifacts Drawer once running run is hydrated
+    const logsBtn = await screen.findByTestId('wf-logs-drawer-btn');
     await waitFor(() => {
-      expect(replayTab.textContent).toContain('#am-1');
+      expect(logsBtn.textContent).toContain('#am-1');
     });
-    fireEvent.click(replayTab);
+    fireEvent.click(logsBtn);
     const liveCard = await screen.findByTestId('workflow-live-step-log');
     expect(liveCard).toBeInTheDocument();
 
-    // Emit live ASCII + CJK chunks over workflow:step_log subscription
     const chunks: StepLogStreamChunk[] = [
       {
         runId: runningRun.id,
@@ -536,11 +336,9 @@ describe('Wave 19 Custom Node Library, 4-Source Script Engine, Decluttered Inspe
     expect(liveCard.textContent).toContain('正在启动 sing-box 服务并验证 10443/11443 监听端口...');
     expect(liveCard.textContent).toContain('WARN: fallback DNS probe skipped');
 
-    // CJK log lines MUST render in sans-serif, never inside .mono
     assertNoCjkInMono(container);
     unmount();
 
-    // Also verify ResumableApprovalCard displays local/remote script path + SHA-256 fingerprint cleanly
     const approvalRun: RunDetail = {
       ...runningRun,
       status: 'waiting_hitl',
@@ -577,7 +375,7 @@ describe('Wave 19 Custom Node Library, 4-Source Script Engine, Decluttered Inspe
     assertNoCjkInMono(aprView.container);
   });
 
-  it('Standalone 5 Official Custom Nodes & WorkflowBlockNode: validates tpl-01/tpl-04 custom.node composition, CRUD/Reset/Import/Export, and renders source pills cleanly', async () => {
+  it('Standalone Official Custom Nodes & WorkflowBlockNode: validates tpl-01/tpl-04 custom.node composition, CRUD/Reset/Import/Export, and renders source pills cleanly', async () => {
     const initialList = standaloneListCustomNodes();
     const expectedIds = [
       'official.host.facts',
@@ -590,7 +388,6 @@ describe('Wave 19 Custom Node Library, 4-Source Script Engine, Decluttered Inspe
       expect(initialList.some((n) => n.id === id)).toBe(true);
     }
 
-    // CRUD + Duplicate + Export + Import + Official Reset round-trip
     const dup = standaloneDuplicateCustomNode('official.host.facts', 'Copy Facts');
     expect(dup.origin).toBe('user');
     const exportedJson = standaloneExportCustomNodeJSON(dup.id);
@@ -607,19 +404,17 @@ describe('Wave 19 Custom Node Library, 4-Source Script Engine, Decluttered Inspe
     const resetOfficial = standaloneResetOfficialCustomNode('official.host.facts');
     expect(resetOfficial.description).not.toBe('Modified locally');
 
-    // tpl-01 & tpl-04 compose official custom.node definitions and pass client validation with 0 errors
     const tpl1 = structuredClone(STANDALONE_TEMPLATES_4[0].definition);
     const tpl4 = structuredClone(STANDALONE_TEMPLATES_4[3].definition);
     expect(validateWorkflowClient(tpl1).valid).toBe(true);
     expect(validateWorkflowClient(tpl4).valid).toBe(true);
 
-    // Render tpl-01 custom.node cards on WorkflowCanvas and verify Script Source pill + I/O chips + 0 CJK in .mono
     useWorkflowStore.getState().loadDefinition(tpl1);
     const { container } = render(
       <div style={{ width: 1200, height: 760, display: 'flex' }}>
         <WorkflowCanvas
           locale="en-US"
-          subView="canvas"
+          subView="replay"
           workflow={tpl1}
           blocks={STANDALONE_BLOCKS_12}
           customNodes={STANDALONE_CUSTOM_NODES_5}
@@ -641,7 +436,7 @@ describe('Wave 19 Custom Node Library, 4-Source Script Engine, Decluttered Inspe
     assertNoCjkInMono(container);
   });
 
-  it('NodeInspector hardening: local_bundle source summary renders zero [non-ascii-redacted] and en-US localizes custom.node select options cleanly', () => {
+  it('WorkflowStepCard hardening: local_bundle source summary renders zero [non-ascii-redacted] and en-US renders zero CJK', () => {
     const bundleDef: CustomNodeDef = {
       ...structuredClone(STANDALONE_CUSTOM_NODES_5[3]),
       id: 'user.singbox-bundle',
@@ -665,61 +460,29 @@ describe('Wave 19 Custom Node Library, 4-Source Script Engine, Decluttered Inspe
     const bundleNode = {
       ...tpl1.nodes.find((n) => n.id === 'step4_singbox')!,
       customNodeId: bundleDef.id,
+      inlineDef: bundleDef,
       config: { customNodeId: bundleDef.id, targetHostId: '{{inputs.targetHostId}}' },
     };
-    const ipqNode = tpl1.nodes.find((n) => n.id === 'step2_ipq')!;
 
-    const { rerender, container } = render(
-      <div style={{ width: 340, height: 760, display: 'flex' }}>
-        <NodeInspector
-          locale="en-US"
-          mode="authoring"
-          workflow={tpl1}
-          blocks={STANDALONE_BLOCKS_12}
-          customNodes={[...STANDALONE_CUSTOM_NODES_5, bundleDef]}
-          hosts={[MOCK_HOST]}
-          selectedNode={bundleNode}
-          blockMeta={null}
-          selectedRun={null}
-          validationIssues={[]}
-          onUpdateNode={vi.fn()}
-          onAddEdge={vi.fn()}
-          onRemoveEdge={vi.fn()}
-          onDeleteNode={vi.fn()}
-          onOpenAgentRescue={vi.fn()}
-        />
-      </div>,
+    const { container } = render(
+      <WorkflowStepCard
+        locale="en-US"
+        workflow={tpl1}
+        node={bundleNode}
+        index={3}
+        totalCount={6}
+        isExpanded={true}
+        blocks={STANDALONE_BLOCKS_12}
+        customNodes={[...STANDALONE_CUSTOM_NODES_5, bundleDef]}
+        hosts={[MOCK_HOST]}
+        onToggleExpand={vi.fn()}
+        onUpdateNode={vi.fn()}
+        onDeleteNode={vi.fn()}
+      />,
     );
 
-    const sourceCard = screen.getByTestId('inspector-custom-source-card');
-    expect(sourceCard.textContent).toContain('W:\\scripts\\singbox-manual | bash ./install.sh');
-    expect(sourceCard.textContent).not.toContain('[non-ascii-redacted]');
-    assertNoCjkInMono(container);
-
-    // Switch to official.ip.quality in en-US and verify select option label has zero CJK leakage
-    rerender(
-      <div style={{ width: 340, height: 760, display: 'flex' }}>
-        <NodeInspector
-          locale="en-US"
-          mode="authoring"
-          workflow={tpl1}
-          blocks={STANDALONE_BLOCKS_12}
-          customNodes={[...STANDALONE_CUSTOM_NODES_5, bundleDef]}
-          hosts={[MOCK_HOST]}
-          selectedNode={ipqNode}
-          blockMeta={null}
-          selectedRun={null}
-          validationIssues={[]}
-          onUpdateNode={vi.fn()}
-          onAddEdge={vi.fn()}
-          onRemoveEdge={vi.fn()}
-          onDeleteNode={vi.fn()}
-          onOpenAgentRescue={vi.fn()}
-        />
-      </div>,
-    );
-    const ipVersionSelect = screen.getByTestId('inspector-custom-input-ipVersion');
-    expect(hasCjk(ipVersionSelect.textContent ?? '')).toBe(false);
+    expect(container.textContent).not.toContain('[non-ascii-redacted]');
+    expect(hasCjk(container.textContent ?? '')).toBe(false);
     assertNoCjkInMono(container);
   });
 });

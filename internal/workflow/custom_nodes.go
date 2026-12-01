@@ -162,6 +162,67 @@ func officialCustomNodeByID(id string) (CustomNodeDef, bool) {
 	return CustomNodeDef{}, false
 }
 
+// OfficialCustomNodeDefault returns a fresh pristine copy of a built-in official preset node,
+// unaffected by any user overrides in ~/.routehelm/nodes/*.json (for Wave 23 "Reset to Default").
+func OfficialCustomNodeDefault(id string) (CustomNodeDef, bool) {
+	return officialCustomNodeByID(strings.TrimSpace(id))
+}
+
+// ResolveNodeCustomDef resolves the effective CustomNodeDef for a workflow node:
+// Priority 1: Wave 23 Copy-on-Insert self-contained node.InlineDef (validated in place).
+// Priority 2: Legacy node.CustomNodeID / config.customNodeId lookup in registry (or official built-ins).
+func ResolveNodeCustomDef(n Node, reg *CustomNodeRegistry) (CustomNodeDef, bool, error) {
+	if n.InlineDef != nil {
+		cand := cloneCustomNodeDef(*n.InlineDef)
+		if strings.TrimSpace(cand.Name) == "" {
+			if lbl := strings.TrimSpace(n.Label); lbl != "" {
+				cand.Name = lbl
+			} else if cid := strings.TrimSpace(n.CustomNodeID); cid != "" {
+				cand.Name = cid
+			} else if nid := strings.TrimSpace(n.ID); nid != "" {
+				cand.Name = nid
+			} else {
+				cand.Name = "Inline Step"
+			}
+		}
+		if strings.TrimSpace(cand.ID) == "" {
+			if cid := strings.TrimSpace(n.CustomNodeID); cid != "" {
+				cand.ID = cid
+			} else {
+				cand.ID = slugifyCustomNodeID(cand.Name)
+			}
+		}
+		validated, err := ValidateCustomNodeDef(cand)
+		if err != nil {
+			return CustomNodeDef{}, false, err
+		}
+		return validated, true, nil
+	}
+	if n.Type != CustomNodeType {
+		return CustomNodeDef{}, false, nil
+	}
+	cid := strings.TrimSpace(n.CustomNodeID)
+	if cid == "" && n.Config != nil {
+		if rawCID, ok := n.Config["customNodeId"].(string); ok {
+			cid = strings.TrimSpace(rawCID)
+		}
+	}
+	if cid == "" {
+		return CustomNodeDef{}, false, fmt.Errorf("%w: custom.node requires inlineDef or customNodeId", ErrCustomNodeInvalid)
+	}
+	if reg != nil {
+		cdef, err := reg.Get(cid)
+		if err != nil {
+			return CustomNodeDef{}, false, err
+		}
+		return cdef, true, nil
+	}
+	if cdef, ok := officialCustomNodeByID(cid); ok {
+		return cdef, true, nil
+	}
+	return CustomNodeDef{}, false, fmt.Errorf("%w: %s", ErrCustomNodeNotFound, cid)
+}
+
 func isOfficialCustomNodeID(id string) bool {
 	_, ok := officialCustomNodeByID(id)
 	return ok

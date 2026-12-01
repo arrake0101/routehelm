@@ -310,6 +310,10 @@ export interface WorkflowNode {
   id: string;
   type: AtomicNodeType | typeof CUSTOM_NODE_TYPE | string;
   customNodeId?: string;
+  /** Wave 23: Copy-on-Insert self-contained step definition; takes precedence over customNodeId lookup at runtime. */
+  inlineDef?: CustomNodeDef;
+  /** Wave 23: Optional runbook section/phase header label for collapsible grouping & outline jump. */
+  section?: string;
   label: string;
   target: WorkflowTarget;
   parentId?: string;
@@ -432,6 +436,109 @@ export interface ResolveApprovalRequest {
   approve: boolean;
   tweakParams?: Record<string, unknown>;
   editedCommand?: string;
+}
+
+export type TestStepStatus = 'completed' | 'failed' | 'waiting_approval';
+
+export interface TestStepRequest {
+  workflowId?: string;
+  node: WorkflowNode;
+  targetHostId?: string;
+  inputs?: Record<string, unknown>;
+  priorStepOutputs?: Record<string, Record<string, unknown>>;
+  confirmed?: boolean;
+  approvalId?: string;
+  tweakValues?: Record<string, unknown>;
+}
+
+export interface TestStepResult {
+  runId: string;
+  nodeId: string;
+  status: TestStepStatus;
+  durationMs: number;
+  output?: Record<string, unknown>;
+  outputKeys?: string[];
+  artifacts?: WorkflowArtifact[];
+  logsExcerpt?: string;
+  error?: string;
+  approvalRequired?: boolean;
+  approval?: WorkflowApprovalRequest;
+}
+
+/** Flatten nested output object keys into dotted paths (maxDepth prevents huge/cyclic dumps). */
+export function flattenOutputKeys(
+  output: Record<string, unknown> | null | undefined,
+  maxDepth = 3,
+): string[] {
+  if (!output || typeof output !== 'object' || Array.isArray(output)) return [];
+  const keys: string[] = [];
+  const seen = new Set<string>();
+  const walk = (obj: Record<string, unknown>, prefix: string, depth: number) => {
+    for (const [k, v] of Object.entries(obj)) {
+      if (!k) continue;
+      const full = prefix ? `${prefix}.${k}` : k;
+      if (!seen.has(full)) {
+        seen.add(full);
+        keys.push(full);
+      }
+      if (
+        depth < maxDepth &&
+        v &&
+        typeof v === 'object' &&
+        !Array.isArray(v)
+      ) {
+        walk(v as Record<string, unknown>, full, depth + 1);
+      }
+    }
+  };
+  walk(output, '', 1);
+  return keys;
+}
+
+/** Resolve a dotted key path (e.g. `json.version` or `vlessPort`) from a step output map. */
+export function extractOutputValueByPath(
+  output: Record<string, unknown> | null | undefined,
+  dotPath: string,
+): unknown {
+  if (!output || typeof output !== 'object' || !dotPath) return undefined;
+  if (Object.prototype.hasOwnProperty.call(output, dotPath)) {
+    return output[dotPath];
+  }
+  const parts = dotPath.split('.').filter(Boolean);
+  let cur: unknown = output;
+  for (const part of parts) {
+    if (!cur || typeof cur !== 'object' || Array.isArray(cur)) return undefined;
+    cur = (cur as Record<string, unknown>)[part];
+  }
+  return cur;
+}
+
+/** Normalize Go-serialized TestStepResult so nil slices/maps never arrive as null in UI code. */
+export function normalizeTestStepResult(raw: TestStepResult): TestStepResult {
+  const output =
+    raw.output && typeof raw.output === 'object' && !Array.isArray(raw.output)
+      ? raw.output
+      : undefined;
+  const outputKeys = Array.isArray(raw.outputKeys)
+    ? raw.outputKeys.filter((k): k is string => typeof k === 'string' && k.length > 0)
+    : output
+      ? flattenOutputKeys(output)
+      : [];
+  const status: TestStepStatus =
+    raw.status === 'failed' || raw.status === 'waiting_approval' ? raw.status : 'completed';
+  return {
+    runId: raw.runId || '',
+    nodeId: raw.nodeId || '',
+    status,
+    durationMs: typeof raw.durationMs === 'number' && Number.isFinite(raw.durationMs) ? raw.durationMs : 0,
+    ...(output ? { output } : {}),
+    outputKeys,
+    artifacts: Array.isArray(raw.artifacts) ? raw.artifacts : [],
+    ...(typeof raw.logsExcerpt === 'string' ? { logsExcerpt: raw.logsExcerpt } : {}),
+    ...(typeof raw.error === 'string' && raw.error ? { error: raw.error } : {}),
+    ...(raw.approvalRequired !== undefined ? { approvalRequired: Boolean(raw.approvalRequired) } : {}),
+    ...(raw.approval ? { approval: raw.approval } : {}),
+  };
 }
 
 export interface StepLogDTO {
@@ -877,9 +984,11 @@ export const CUSTOM_NODE_BLOCK_META: BlockMeta = {
   },
 };
 
-export function isCustomNode(node: Pick<WorkflowNode, 'type' | 'customNodeId'> | null | undefined): boolean {
+export function isCustomNode(
+  node: Pick<WorkflowNode, 'type' | 'customNodeId' | 'inlineDef'> | null | undefined,
+): boolean {
   if (!node) return false;
-  return node.type === CUSTOM_NODE_TYPE || Boolean(node.customNodeId);
+  return node.type === CUSTOM_NODE_TYPE || Boolean(node.customNodeId) || Boolean(node.inlineDef);
 }
 
 export function createDefaultCustomNodeDef(id = ''): CustomNodeDef {
@@ -1013,11 +1122,19 @@ export function normalizeWorkflowNode(raw: Partial<WorkflowNode> & { id: string 
     (typeof raw.customNodeId === 'string' && raw.customNodeId.trim()) ||
     (typeof config.customNodeId === 'string' && config.customNodeId.trim()) ||
     undefined;
+  const inlineDef =
+    raw.inlineDef && typeof raw.inlineDef === 'object'
+      ? normalizeCustomNodeDef(raw.inlineDef)
+      : undefined;
+  const section =
+    typeof raw.section === 'string' && raw.section.trim() ? raw.section.trim() : undefined;
   const target = raw.target || defaultTargetForNodeType(type);
   return {
     id: raw.id,
     type,
     ...(customNodeId ? { customNodeId } : {}),
+    ...(inlineDef ? { inlineDef } : {}),
+    ...(section ? { section } : {}),
     label,
     target,
     ...(raw.parentId ? { parentId: raw.parentId } : {}),

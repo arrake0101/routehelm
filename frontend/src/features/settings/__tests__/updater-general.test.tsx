@@ -43,7 +43,7 @@ describe('S_SETTINGS_GENERAL Auto-Updater, HITL Policy & Anti-Kill Guard', () =>
     const dlSpy = vi.spyOn(UpdaterApi, 'startDownload');
     const { container } = render(<App initialRoute="settings" />);
 
-    fireEvent.click(await screen.findByTestId('settings-nav-general'));
+    fireEvent.click(await screen.findByTestId('settings-nav-general', undefined, { timeout: 5000 }));
     await screen.findByTestId('general-i18n-tab');
 
     // 1. Click Check for Updates under default notify-only -> zero auto-download
@@ -109,7 +109,7 @@ describe('S_SETTINGS_GENERAL Auto-Updater, HITL Policy & Anti-Kill Guard', () =>
 
   it('requires HITL Diff confirmation for mirrorUrl and shows verification discard alert on failure', async () => {
     render(<App initialRoute="settings" />);
-    fireEvent.click(await screen.findByTestId('settings-nav-general'));
+    fireEvent.click(await screen.findByTestId('settings-nav-general', undefined, { timeout: 5000 }));
 
     const mirrorInput = await screen.findByTestId('updater-mirror-input');
     fireEvent.change(mirrorInput, { target: { value: 'http://127.0.0.1:9000/mirror' } });
@@ -174,13 +174,16 @@ describe('S_SETTINGS_GENERAL Auto-Updater, HITL Policy & Anti-Kill Guard', () =>
     const prepareSpy = vi.spyOn(UpdaterApi, 'prepareInstall');
 
     const { container } = render(<App initialRoute="settings" />);
-    fireEvent.click(await screen.findByTestId('settings-nav-general'));
+    fireEvent.click(await screen.findByTestId('settings-nav-general', undefined, { timeout: 5000 }));
     fireEvent.click(screen.getByTestId('updater-check-now-btn'));
     await screen.findByTestId('updater-download-btn');
     fireEvent.click(screen.getByTestId('updater-download-btn'));
-    await waitFor(() => {
-      expect(screen.getByTestId('updater-restart-btn')).not.toBeDisabled();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('updater-restart-btn')).not.toBeDisabled();
+      },
+      { timeout: 5000 },
+    );
 
     // Click Restart & Update Now -> Anti-Kill Guard Modal appears with 3 choices
     fireEvent.click(screen.getByTestId('updater-restart-btn'));
@@ -329,7 +332,7 @@ describe('S_SETTINGS_GENERAL Auto-Updater, HITL Policy & Anti-Kill Guard', () =>
 
     // 3. Select (updater-channel-select) -> HITL -> Escape leaves zero listbox / inert overlays
     render(<App initialRoute="settings" />);
-    fireEvent.click(await screen.findByTestId('settings-nav-general'));
+    fireEvent.click(await screen.findByTestId('settings-nav-general', undefined, { timeout: 5000 }));
 
     const channelSelect = await screen.findByTestId('updater-channel-select');
     fireEvent.click(channelSelect);

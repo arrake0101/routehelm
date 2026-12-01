@@ -23,6 +23,8 @@ export type {
     RunRequest,
     ScriptSource,
     StepLogDTO,
+    TestStepRequest,
+    TestStepResult,
     ValidationIssue,
     ValidationReport,
     WorkflowApprovalRequest,

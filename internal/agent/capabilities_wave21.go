@@ -170,7 +170,7 @@ func (r *CapabilityRegistry) appendWave21ToolDefs(defs []LLMToolDef, caps config
 		defs = append(defs,
 			LLMToolDef{
 				Name:        "workflow_save",
-				Description: "HITL-gated persistence for workflows: clone an official template (action=\"clone_template\"), save a workflow definition (action=\"save\"), or update Cron schedule (action=\"set_cron\")",
+				Description: "HITL-gated persistence for live runbook workflows: clone an official template (action=\"clone_template\"), save a workflow definition (action=\"save\"; nodes support self-contained inlineDef with vault:// secret handles only and optional section phase headers), or update Cron schedule (action=\"set_cron\")",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -179,7 +179,7 @@ func (r *CapabilityRegistry) appendWave21ToolDefs(defs []LLMToolDef, caps config
 						"workflowId":    map[string]any{"type": "string"},
 						"name":          map[string]any{"type": "string"},
 						"targetHostIds": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-						"definition":    map[string]any{"type": "object"},
+						"definition":    map[string]any{"type": "object", "description": "Workflow definition (nodes may carry self-contained inlineDef and optional section; zero plaintext secrets)"},
 						"cronExpr":      map[string]any{"type": "string"},
 						"cronEnabled":   map[string]any{"type": "boolean"},
 					},
@@ -1491,6 +1491,9 @@ func (r *CapabilityRegistry) execWorkflowSave(
 		if _, hasCronEn := args["cronEnabled"]; hasCronEn {
 			defObj["cronEnabled"] = boolArg(args, "cronEnabled")
 		}
+		if verr := validateRunbookNodesInDefinition(r.scrubText, defObj); verr != nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, verr
+		}
 		if r.workflowPort != nil {
 			if valid, issues, verr := r.workflowPort.ValidateDraft(defObj); !valid || verr != nil {
 				msg := strings.Join(issues, "; ")
@@ -1816,6 +1819,9 @@ func (m *Manager) executeApprovedWave21HITL(ctx context.Context, rec store.Agent
 			return map[string]any{"status": "cloned", "action": "clone_template", "workflow": m.sanitizeAgentResult(res)}, nil
 		case "save":
 			defObj, _ := payload["definition"].(map[string]any)
+			if verr := validateRunbookNodesInDefinition(m.scrubText, defObj); verr != nil {
+				return nil, verr
+			}
 			res, err := m.workflowManagePort.SaveWorkflow(ctx, defObj)
 			if err != nil {
 				return nil, errors.New(m.scrubText(err.Error()))

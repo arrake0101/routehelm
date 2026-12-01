@@ -643,16 +643,20 @@ async function main() {
     await page.getByTestId('agent-history-back-btn').click();
     await page.getByTestId('agent-close-btn').click();
 
-    // 06 & 07: Light Workflow Hub & Workflow Canvas (Wave 16 React Flow v13)
+    // 06 & 07: Light Workflow Live Runbook + Sidebar & Expanded WYSIWYG Step Card (Wave 23)
     await page.getByTestId('rail-workflows').click();
-    await page.getByTestId('workflow-hub').waitFor({ state: 'visible' });
+    await page.getByTestId('runbook-flow-view').waitFor({ state: 'visible' });
+    await page.getByTestId('workflow-sidebar').waitFor({ state: 'visible' });
+    const seededItem = page.getByTestId(`wf-sidebar-select-${seeded.workflowId}`);
+    if (await seededItem.isVisible().catch(() => false)) {
+      await seededItem.click();
+    }
+    await page.locator('[data-testid^="runbook-step-card-"]').first().waitFor({ state: 'visible' });
     await snap('07-light-workflow-hub.png', { expect100vh: true, expectComposer: false });
 
-    await page.getByTestId(`wf-edit-btn-${seeded.workflowId}`).click();
-    await page.getByTestId('workflow-canvas-root').waitFor({ state: 'visible' });
-    await page.locator('.react-flow__node').first().waitFor({ state: 'visible' });
-    // Collapse palette briefly for panoramic canvas clarity matching Figma Screen 03
-    await page.getByTestId('workflow-toggle-palette-btn').click();
+    // Collapse sidebar & expand first step card to verify WYSIWYG inline editing density at 1280x800
+    await page.getByTestId('wf-sidebar-collapse-btn').click();
+    await page.locator('[data-testid^="runbook-step-toggle-"]').first().click();
     await snap('06-light-workflow-canvas.png', { expect100vh: true, expectComposer: false });
 
     // 08 & 09: Light Settings Appearance & Agent (with Agent drawer open to stress-test width!)
@@ -690,15 +694,11 @@ async function main() {
     await page.keyboard.press('Escape');
     await page.getByTestId('agent-capabilities-modal').waitFor({ state: 'hidden' });
 
-    // 11: Dark Workflow Canvas
+    // 11: Dark Workflow Live Runbook (Wave 23)
     await page.getByTestId('agent-close-btn').click();
     await page.getByTestId('rail-workflows').click();
-    await page.getByTestId('wf-tab-canvas').click();
-    await page.getByTestId('workflow-canvas-root').waitFor({ state: 'visible' });
-    await page.locator('.react-flow__node').first().waitFor({ state: 'visible' });
-    if (await page.getByTestId('workflow-palette-drawer').isVisible()) {
-      await page.getByTestId('workflow-toggle-palette-btn').click();
-    }
+    await page.getByTestId('runbook-flow-view').waitFor({ state: 'visible' });
+    await page.locator('[data-testid^="runbook-step-card-"]').first().waitFor({ state: 'visible' });
     await snap('11-dark-workflow-canvas.png', { expect100vh: true, expectComposer: false });
 
     const allViolations = [

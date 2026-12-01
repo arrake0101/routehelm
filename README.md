@@ -11,11 +11,11 @@
 | 维度 | 当前基线 |
 | --- | --- |
 | 产品图谱 | `9` 大业务模块 · `11` 个桌面界面 · `29` 项激活特性（`100%` 自动化验证通过） |
-| 桌面与无头契约 | `13` 个类型化后端服务 · `173` 个方法 · `35` 项实时事件（Wails v3 + 无头 Bearer/SSE/WebSocket 1:1 对齐） |
+| 桌面与无头契约 | `13` 个类型化后端服务 · `175` 个方法 · `35` 项实时事件（Wails v3 + 无头 Bearer/SSE/WebSocket 1:1 对齐） |
 | 数据底座 | `modernc.org/sqlite v1.62.0`（纯 Go 零 CGO、WAL 并发、FTS5 全文索引、Migration v11） |
-| AI 运维助手 | `13` 项显式能力开关（默认启用 `11/13`）、跨全模块受控工具、本地端口无关 Magpie 自动发现 |
-| 前端组件与首屏性能 | `40` 项 Route A 统一封装原语（`@base-ui/react 1.9`，零 `@radix-ui/*`）、`60` 项浅/暗语义令牌、路由级懒加载（冷启动首屏 `0` 引用重型终端/画布分包） |
-| 国际化与质量门禁 | `zh-CN` / `en-US` 四文件严格对齐 **`1,555`** 词条、`.mono` 纯 ASCII 零中文混排、`17` 个 Go 核心包 + `tests/e2e` `-race`、`28` 套件 `184` 条前端单测、`12` 屏双主题视觉回归 |
+| AI 运维助手 | `13` 项显式能力开关（默认启用 `11/13`）、跨全模块受控工具（含活剧本编排与零信任单步试跑）、本地端口无关 Magpie 自动发现 |
+| 前端组件与首屏性能 | `40` 项 Route A 统一封装原语（`@base-ui/react 1.9`，零 `@radix-ui/*`）、`60` 项浅/暗语义令牌、双重懒加载（冷启动首屏 `0` 引用重型终端/画布分包，流程主视图 `0` 静态引用拓扑分包） |
+| 国际化与质量门禁 | `zh-CN` / `en-US` 四文件严格对齐 **`1,664`** 词条、`.mono` 纯 ASCII 零中文混排、`17` 个 Go 核心包 + `tests/e2e` `-race`、`105` 份受限文件边界门禁、`30` 套件 `188` 条前端单测、`12` 屏双主题视觉回归 |
 
 ---
 
@@ -28,20 +28,20 @@
    - **双模探针中枢**：Cloudflare Worker + Durable Object（WebSocket 休眠与内置 SQLite 分钟级聚合）优先，未配置时自动回退至指定已纳管公网主机运行纯 Go `--probe-hub`（仅监听 `127.0.0.1` 回环并经安全确认挂载受管 Caddy `/probe/*` 区块与 `/s/*` 零冲突共存）；域分离 HMAC-SHA256 严格读写分权、桌面端单条加密 WebSocket 纯被动实时推送，驱动主机树微负载、主机概览三网纯 SVG 延迟折线与离线/超月流量自动联动自建节点降级。
    - **SSH PTY 终端**：按需点击连接 `@xterm/xterm 6.0`（切机后台保活不自动拨号）、持久化快捷指令库、双机分屏对比、默认关闭且断开/关分屏自动复位的安全同步广播输入及划选报错送诊。
    - **SFTP 文件管理**：拖拽上传与分块实时进度条、受限八进制 + 9 位 `chmod` 权限弹窗（拦截 SUID/SGID 与根目录）、带行号与纯 JS 离线 Shiki 语法高亮预览的 `.bak` 自动备份编辑器及保存前 JSON/YAML 语法阻断。
-3. **可视化流程编排器与透明自定义节点库**：
-   - 基于 **CloudWeGo Eino v0.9.23** 纯 Go 图编排引擎与 Gob 等长脱敏 SQLite 持久化检查点，支持跨进程重启保留待审批状态并微调参数继续执行、`RerunFromNode` 零上游重跑快照复用、嵌套 `logic.batch`（串行 / 并行 / 先单机试跑）与可重入 `concurrencyKey` 命名信号量池、嵌套 `subflow`（4 层防环）及纯 Go 5 字段本地时区 Cron。
-   - 两层分离架构：`12` 项稳定底层原语 + 本地透明 `~/.routehelm/nodes/*.json` 自定义节点注册表与 `6` 套可编辑官方预设能力包（含主机画像、IP 质量、探针安装、纯 `sing-box 1.12+` 双协议部署、本机网卡隔离快测、订阅同步发布），支持 `4` 类脚本来源（本地多文件目录包 `tar.gz` + CRLF→LF、本地大脚本实时 SHA-256 固定信任与 TOCTOU 防篡改、SSRF/代理安全远程脚本与 Git 仓库、内联短脚本），仅经 ENV + CLI 传参（`0600` 先鉴权写入，绝不改写外部脚本正文）并推送 PEM 安全有界实时流式日志（`workflow:step_log`）。
-   - 基于 **React Flow UI（`@xyflow/react v13`）**、懒加载离线 `elkjs`、`zustand`/`zundo` 50 步撤销重做、两层步骤库、默认折叠「高级设置」的减负检查器、上游变量选择器与离线纯 JS `qrcode` SVG 交付面板。
+3. **垂直活剧本流程工作台与透明自定义节点库**：
+   - 基于 **CloudWeGo Eino v0.9.23** 纯 Go 图编排引擎与 Gob 等长脱敏 SQLite 持久化检查点，支持**原位零信任单步试跑（`TestStep`）**（只读直跑，写/本机/未固定脚本与递归含写子流程强制原位审批卡与规范摘要防篡改）、跨进程重启保留待审批状态并微调参数继续执行、`RerunFromNode` 零上游重跑快照复用、嵌套 `logic.batch`（串行 / 并行 / 先单机试跑）与可重入 `concurrencyKey` 命名信号量池、嵌套 `subflow`（4 层防环）及纯 Go 5 字段本地时区 Cron。
+   - 能力体系与 Copy-on-Insert 自包含步骤：`12` 项稳定底层原语 + Copy-on-Insert `node.inlineDef` 自包含快照（优先于注册表回退，支持步骤卡内「恢复官方默认」与「另存为我的常用」）+ 本地透明 `~/.routehelm/nodes/*.json` 注册表与 `6` 套可编辑官方预设能力包（含主机画像、IP 质量、探针安装、纯 `sing-box 1.12+` 双协议部署、本机网卡隔离快测、订阅同步发布），支持 `4` 类脚本来源（本地多文件目录包 `tar.gz` + CRLF→LF、本地大脚本实时 SHA-256 固定信任与 TOCTOU 防篡改、SSRF/代理安全远程脚本与 Git 仓库、内联短脚本），仅经 ENV + CLI 传参（`0600` 先鉴权写入，绝不改写外部脚本正文）并推送 PEM 安全有界实时流式日志（`workflow:step_log`）。
+   - **所见即所得垂直活剧本（Live Runbook）与按需只读拓扑**：`240px` 可折叠左栏（我的流程含内联 Cron 开关 + `4` 套官方模板 + `+ 新建`）+ 中央 `100%` 排版级垂直活剧本（空白 AI 意图栏与 `3` 张起步卡、浮动大纲导轨、统一 `+` 三意图插入菜单、条件双列与多分支标签页、内嵌批处理与循环容器、步骤卡原位编辑与单步试跑、单行历史选择器与离线纯 JS `qrcode` SVG 回放抽屉、`zustand`/`zundo` 50 步撤销重做）；基于 **React Flow UI（`@xyflow/react v13`）** + 离线 `elkjs` 的只读拓扑总览弹窗实施**双重懒加载**（进入流程主视图零加载重型拓扑分包，仅点击拓扑按钮时按需打开，点击节点精准跳回对应步骤）。
 4. **节点与订阅中台**：
    - 零外部 Sub-Store 依赖的纯 Go（`gopkg.in/yaml.v3`）三格式订阅解析（Base64/明文 URI 7 协议、Clash/Mihomo YAML、`sing-box` JSON）与指纹差分同步；外部订阅源硬锁「普通 / 下载」档位，手动晋升「严选」强制弹出二次安全确认。
    - **`sing-box 1.12+/1.14+` 与 `Clash/Mihomo (.yaml)` 双格式分级编译器**共享同一套节点池与 L0/L1（含 `process_name`）/L2 分级分流策略，提供确定性四层分流命中测试器（`SimulateRoute`）与发布前三重门禁（严选隔离、本机 `sing-box check -c` / Mihomo 环路与 CSV 防注入校验、100% 脱敏预览）。
    - 复用已纳管公网主机实现 SFTP 原子写入（`.tmp -> 0644 -> .bak -> mv`）、经安全确认的只读托管目录初始化、源站 HTTP `200 OK` + SHA-256 验活、令牌轮换与立即撤销（旧链返回 `404`）、受控本地 `0600` 导出、`sing-box://` 与 `clash://` 客户端直导及本地离线纯 JS SVG 二维码交付。
 5. **通用 AI 运维助手与外部服务连接器**：
    - `376px` `Ctrl/Cmd+J` 抽屉集成全套 MIT `prompt-kit` 原语、`streamdown` 安全 Markdown（嵌套围栏修复 + 纯 JS 离线 `@shikijs/*` 14 门语言高亮）、`use-stick-to-bottom` 智能贴底、五态回复生命周期、原子 SQLite FTS5 撤回重发与会话分叉。
-   - `13` 项细粒度能力开关与跨全模块受控工具覆盖主机、订阅、探针、工作流、自定义节点与配置补丁；支持五层端口无关本地 Magpie 自动发现、`models.dev` 目录同步与主备降级路由，以及默认关闭、手动开启的「一次学习、永久复用」外部服务连接器（24h 磁盘文档缓存、兼容桌面 TUN Fake-IP 与系统代理的零信任 SSRF 防护、128 槽双维隔离加密内存临时句柄）。
-6. **凭据保险箱与全链路脱敏**：Windows DPAPI / 跨平台 Argon2id（`RHK1`）+ AES-256-GCM 加密存储，全链路仅以 `vault://<scope>/<id>` 句柄流转；针对主机、订阅链接、节点凭据、发布令牌、探针写入主密钥与桌面端只读令牌实施严格跨作用域/跨类型隔离与全表引用防删扫描；内置流式滚动脱敏与 Gob 二进制等长安全脱敏。
+   - `13` 项细粒度能力开关与跨全模块受控工具覆盖主机、订阅、探针、活剧本工作流（含支持 `inlineDef`/`section` 递归防泄漏的草稿保存与零信任单步试跑 `workflow_test_step`）、自定义节点与配置补丁；支持五层端口无关本地 Magpie 自动发现、`models.dev` 目录同步与主备降级路由，以及默认关闭、手动开启的「一次学习、永久复用」外部服务连接器（24h 磁盘文档缓存、兼容桌面 TUN Fake-IP 与系统代理的零信任 SSRF 防护、128 槽双维隔离加密内存临时句柄）。
+6. **凭据保险箱与全链路脱敏**：Windows DPAPI / 跨平台 Argon2id（`RHK1`）+ AES-256-GCM 加密存储，全链路仅以 `vault://<scope>/<id>` 句柄流转；针对主机、订阅链接、节点凭据、发布令牌、探针写入主密钥与桌面端只读令牌实施严格跨作用域/跨类型隔离与覆盖自包含步骤 `InlineDef` 在内的全表引用防删扫描；内置流式滚动脱敏与 Gob 二进制等长安全脱敏。
 7. **声明式配置与语义主题引擎**：`~/.routehelm/settings.json` 单一真源，零外部校验库（零 `zod`）的前后端 100% 对齐校验器，支持表单与 JSON 源码双向同步、分级变更 Diff 安全确认、`.spec/tokens.css` 60 项语义令牌「航舵晨光 / Obsidian Charcoal v2」双主题预设、WCAG 对比度审计与脱敏主题切片导入导出。
-8. **国际化与多语言引擎**：内置 `zh-CN` / `en-US` 四文件 `1,555/1,555` 严格一致词条与 `~/.routehelm/locales/*.json` 外部语言包安全回退，支持界面与 AI 回复语言策略分离及全应用 `.mono` 纯 ASCII 约束。
+8. **国际化与多语言引擎**：内置 `zh-CN` / `en-US` 四文件 `1,664/1,664` 严格一致词条与 `~/.routehelm/locales/*.json` 外部语言包安全回退，支持界面与 AI 回复语言策略分离及全应用 `.mono` 纯 ASCII 约束。
 9. **软件自动更新与运行中任务退出保护**：静默定时检查（默认 `notify-only`）、代理/镜像断点续传、生产构建公钥强约束下的 SHA-256 + Ed25519 双重验签与重启前复检、含主密钥可解密预检的一致性快照回滚，以及检测活跃 SSH/SFTP/工作流/待确认会话的三选一防误关保护（含「收起至托盘」）。
 
 ---
@@ -63,7 +63,7 @@ routehelm/
 │   ├── agent/               # AI 助手引擎、13 项能力总线、外部连接器与跨模块工具
 │   ├── app/                 # 13 个 Wails 服务、无头 HTTP/SSE/WS 桥接与系统托盘
 │   ├── config/              # settings.json 声明式校验、分级风险补丁与路径解析
-│   ├── i18n/                # 后端词条（1,555 键）与外部语言包安全回退
+│   ├── i18n/                # 后端词条（1,664 键）与外部语言包安全回退
 │   ├── netsec/              # 兼容桌面 TUN Fake-IP 与系统代理的零信任 SSRF 防护
 │   ├── probe/               # 主机画像、本机网卡探活、IPQuality、双模探针中枢与快测
 │   ├── ssh/                 # 4 模式 SSH 传输、PTY 会话池与 SFTP 限流/权限客户端
@@ -72,15 +72,15 @@ routehelm/
 │   ├── testfixtures/        # 进程内纯 Go SSH/SFTP、Agent/LLM 与签名更新测试夹具
 │   ├── updater/             # 更新清单检查、断点下载、Ed25519+SHA-256 验签与快照回滚
 │   ├── vault/               # DPAPI/Argon2id + AES-256-GCM 凭据保险箱与全链路脱敏
-│   └── workflow/            # CloudWeGo Eino 引擎、12 底层原语、自定义节点库与 4 源脚本执行器
+│   └── workflow/            # CloudWeGo Eino 引擎、原位零信任单步试跑、自包含步骤与 4 源脚本执行器
 ├── frontend/
 │   ├── bindings/            # Wails v3 自动生成的 TypeScript 服务与事件绑定
 │   ├── e2e/                 # 独立 Playwright 端到端测试工程
 │   ├── scripts/             # Route A UI 边界静态检查脚本
 │   └── src/
-│       ├── components/      # 40 项 Route A UI 原语（含独立 flow.ts 懒加载出口）
-│       ├── features/        # shell / host / workflow / subscription / agent / settings 业务视图
-│       ├── lib/             # 前后端桥接、契约模型、独立预览夹具与 1,555 键前端词条
+│       ├── components/      # 40 项 Route A UI 原语（含独立 flow.ts 双重懒加载出口）
+│       ├── features/        # shell / host / workflow（活剧本+按需拓扑）/ subscription / agent / settings
+│       ├── lib/             # 前后端桥接、契约模型、独立预览夹具与 1,664 键前端词条
 │       └── styles/          # 主题令牌集成与工作台样式
 ├── build/                   # Windows / macOS / Linux 跨平台打包配置与图标资源
 ├── scripts/                 # 12 屏双主题自动化视觉巡检脚本（visual-audit.mjs）
@@ -139,7 +139,7 @@ task test
 
 # 分别运行后端测试、前端单测与静态门禁
 task test:go      # go test -race -count=1 ./cmd/... ./internal/...
-task test:fe      # npm --prefix frontend run test（Vitest 28 套件 / 184 单测）
+task test:fe      # npm --prefix frontend run test（Vitest 30 套件 / 188 单测）
 task lint         # go vet + 前端 UI 边界 + TypeScript 类型检查 + ESLint
 
 # 自动化 12 屏双主题视觉巡检（隔离临时目录，不触碰真实配置）

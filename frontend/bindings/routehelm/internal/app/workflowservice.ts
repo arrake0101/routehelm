@@ -36,6 +36,10 @@ export function GetCustomNode(id: string): $CancellablePromise<workflow$0.Custom
     return $Call.ByID(4125256185, id);
 }
 
+export function GetOfficialCustomNodeDefault(id: string): $CancellablePromise<workflow$0.CustomNodeDef> {
+    return $Call.ByID(227837497, id);
+}
+
 export function GetRunArtifacts(runID: string): $CancellablePromise<workflow$0.WorkflowArtifact[] | null> {
     return $Call.ByID(2292812018, runID);
 }
@@ -126,6 +130,10 @@ export function StartBatchRun(req: workflow$0.BatchRunRequest): $CancellableProm
 
 export function StartRun(req: workflow$0.RunRequest): $CancellablePromise<workflow$0.RunDetail> {
     return $Call.ByID(694946631, req);
+}
+
+export function TestStep(req: workflow$0.TestStepRequest): $CancellablePromise<workflow$0.TestStepResult> {
+    return $Call.ByID(4071833396, req);
 }
 
 export function TriggerCronNow(workflowID: string): $CancellablePromise<workflow$0.RunDetail> {

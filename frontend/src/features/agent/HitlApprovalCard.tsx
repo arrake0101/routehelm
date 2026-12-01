@@ -144,7 +144,11 @@ export function HitlApprovalCard({
     kindStr === 'sub_routing_save' ||
     kindStr === 'sub_profile_publish';
   const isProbeHubKind = kindStr === 'probe_hub_manage';
-  const isWorkflowManageKind = kindStr === 'workflow_save' || kindStr === 'custom_node_manage';
+  const isWorkflowManageKind =
+    kindStr === 'workflow_save' ||
+    kindStr === 'custom_node_manage' ||
+    kindStr === 'workflow_test_step';
+  const isWorkflowTestStepKind = kindStr === 'workflow_test_step';
   const isSnippetManageKind = kindStr === 'terminal_snippet_manage';
   const isSftpChmodKind = kindStr === 'sftp_chmod';
   const cp = part.connectorPreview;
@@ -339,6 +343,23 @@ export function HitlApprovalCard({
           code={stripCjkInMono(part.command)}
           data-testid={`agent-hitl-snippet-cmd-${approvalId}`}
         />
+      )}
+
+      {isWorkflowTestStepKind && part.command && !isSsh && (
+        Array.from(part.command).every((ch) => ch.charCodeAt(0) <= 0x7f) ? (
+          <CodeBlock
+            code={part.command}
+            data-testid={`agent-hitl-workflow-test-cmd-${approvalId}`}
+          />
+        ) : (
+          <div
+            data-testid={`agent-hitl-workflow-test-cmd-${approvalId}`}
+            className="max-h-[140px] overflow-auto rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-terminal)] px-2.5 py-2 text-[11px] leading-[1.45] whitespace-pre-wrap break-all text-[var(--rh-term-fg)]"
+            style={{ fontFamily: 'var(--rh-font-sans)' }}
+          >
+            {part.command}
+          </div>
+        )
       )}
 
       {part.remotePath && !isSsh && !isSftpChmodKind && (

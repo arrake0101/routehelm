@@ -59,11 +59,12 @@ type Manager struct {
 	emitFn      func(event string, data any)
 	logFn      func(category, level, source, message string, meta map[string]any)
 
-	mu          sync.Mutex
-	activeRuns  map[string]context.CancelFunc
-	activeRunWF map[string]string
-	runResumeMu map[string]*runResumeLock
-	cronJobs    map[string]*cronEntry
+	mu            sync.Mutex
+	activeRuns    map[string]context.CancelFunc
+	activeRunWF   map[string]string
+	runResumeMu   map[string]*runResumeLock
+	testApprovals map[string]pendingTestStepApproval
+	cronJobs      map[string]*cronEntry
 	cronStopCh  chan struct{}
 	cronStarted bool
 	cronCtx     context.Context
@@ -100,10 +101,11 @@ func NewManager(
 		lockPool:    NewResourceLockPool(),
 		emitFn:      emitFn,
 		logFn:       logFn,
-		activeRuns:  make(map[string]context.CancelFunc),
-		activeRunWF: make(map[string]string),
-		runResumeMu: make(map[string]*runResumeLock),
-		cronJobs:    make(map[string]*cronEntry),
+		activeRuns:    make(map[string]context.CancelFunc),
+		activeRunWF:   make(map[string]string),
+		runResumeMu:   make(map[string]*runResumeLock),
+		testApprovals: make(map[string]pendingTestStepApproval),
+		cronJobs:      make(map[string]*cronEntry),
 		cronStopCh:  make(chan struct{}),
 		cronCtx:     cronCtx,
 		cronCancel:  cronCancel,
@@ -137,6 +139,39 @@ func (m *Manager) VaultRefScanner() vault.SettingsRefScanner {
 			def := recordToDefinition(r)
 			for _, n := range def.Nodes {
 				collectWorkflowVaultRefs(out, def.ID, n.ID, "", n.Config, r.UpdatedAt)
+				if n.InlineDef != nil {
+					for _, inp := range n.InlineDef.Inputs {
+						if s, ok := inp.DefaultValue.(string); ok {
+							collectWorkflowVaultRefs(out, def.ID, n.ID, "inlineDef.inputs."+inp.Key, s, r.UpdatedAt)
+						}
+					}
+					for envK, envV := range n.InlineDef.Runner.EnvMap {
+						collectWorkflowVaultRefs(out, def.ID, n.ID, "inlineDef.runner.envMap."+envK, envV, r.UpdatedAt)
+					}
+					for idx, arg := range n.InlineDef.Runner.Args {
+						collectWorkflowVaultRefs(out, def.ID, n.ID, fmt.Sprintf("inlineDef.runner.args[%d]", idx), arg, r.UpdatedAt)
+					}
+					if n.InlineDef.Runner.Template != "" {
+						collectWorkflowVaultRefs(out, def.ID, n.ID, "inlineDef.runner.template", n.InlineDef.Runner.Template, r.UpdatedAt)
+					}
+					if n.InlineDef.Runner.HTTPPath != "" {
+						collectWorkflowVaultRefs(out, def.ID, n.ID, "inlineDef.runner.httpPath", n.InlineDef.Runner.HTTPPath, r.UpdatedAt)
+					}
+					for sk, sv := range n.InlineDef.Runner.SubflowInputMap {
+						collectWorkflowVaultRefs(out, def.ID, n.ID, "inlineDef.runner.subflowInputMap."+sk, sv, r.UpdatedAt)
+					}
+					if src := n.InlineDef.Runner.Source; src != nil {
+						if src.InlineScript != "" {
+							collectWorkflowVaultRefs(out, def.ID, n.ID, "inlineDef.runner.source.inlineScript", src.InlineScript, r.UpdatedAt)
+						}
+						if src.URL != "" {
+							collectWorkflowVaultRefs(out, def.ID, n.ID, "inlineDef.runner.source.url", src.URL, r.UpdatedAt)
+						}
+						if src.EntryCommand != "" {
+							collectWorkflowVaultRefs(out, def.ID, n.ID, "inlineDef.runner.source.entryCommand", src.EntryCommand, r.UpdatedAt)
+						}
+					}
+				}
 			}
 		}
 		if cnReg := m.CustomNodes(); cnReg != nil {
@@ -151,6 +186,15 @@ func (m *Manager) VaultRefScanner() vault.SettingsRefScanner {
 				}
 				for idx, arg := range cn.Runner.Args {
 					collectWorkflowVaultRefs(out, "custom_node:"+cn.ID, fmt.Sprintf("args[%d]", idx), "args", arg, cn.UpdatedAt)
+				}
+				if cn.Runner.Template != "" {
+					collectWorkflowVaultRefs(out, "custom_node:"+cn.ID, "template", "template", cn.Runner.Template, cn.UpdatedAt)
+				}
+				if cn.Runner.HTTPPath != "" {
+					collectWorkflowVaultRefs(out, "custom_node:"+cn.ID, "httpPath", "httpPath", cn.Runner.HTTPPath, cn.UpdatedAt)
+				}
+				for sk, sv := range cn.Runner.SubflowInputMap {
+					collectWorkflowVaultRefs(out, "custom_node:"+cn.ID, sk, "subflowInputMap", sv, cn.UpdatedAt)
 				}
 			}
 		}
@@ -227,6 +271,16 @@ func (m *Manager) GetCustomNode(id string) (CustomNodeDef, error) {
 		return CustomNodeDef{}, ErrCustomNodeNotFound
 	}
 	return cn.Get(id)
+}
+
+// GetOfficialCustomNodeDefault returns the pristine built-in official step definition
+// without mutating any saved copy in ~/.routehelm/nodes/*.json (for Wave 23 inline "Reset to Default").
+func (m *Manager) GetOfficialCustomNodeDefault(id string) (CustomNodeDef, error) {
+	def, ok := OfficialCustomNodeDefault(id)
+	if !ok {
+		return CustomNodeDef{}, fmt.Errorf("%w: %s is not an official preset step", ErrCustomNodeNotFound, strings.TrimSpace(id))
+	}
+	return def, nil
 }
 
 func (m *Manager) SaveCustomNode(def CustomNodeDef) (CustomNodeDef, error) {
@@ -905,6 +959,13 @@ func (m *Manager) RerunFromNode(ctx context.Context, req RerunFromNodeRequest) (
 }
 
 func (m *Manager) ResolveApproval(ctx context.Context, req ResolveApprovalRequest) (RunDetail, error) {
+	if strings.HasPrefix(strings.TrimSpace(req.ApprovalID), "wft_app_") && !req.Approve {
+		m.cancelTestStepApproval(strings.TrimSpace(req.ApprovalID))
+		return RunDetail{
+			ID:     strings.TrimSpace(req.RunID),
+			Status: "aborted",
+		}, nil
+	}
 	runID := strings.TrimSpace(req.RunID)
 	if runID == "" {
 		return RunDetail{}, fmt.Errorf("%w: runId cannot be empty", ErrApprovalNotFound)

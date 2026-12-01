@@ -1,15 +1,26 @@
 import {
   ATOMIC_BLOCKS,
   CUSTOM_NODE_TYPE,
+  extractOutputValueByPath,
+  flattenOutputKeys,
   normalizeWorkflowDefinition,
+  normalizeWorkflowNode,
+  type ArtifactSpec,
   type BlockMeta,
   type CustomNodeDef,
   type LocalScriptMeta,
   type OfficialTemplateMeta,
   type RunDetail,
+  type StepLogStreamChunk,
+  type TestStepRequest,
+  type TestStepResult,
   type ValidationIssue,
   type ValidationReport,
+  type WorkflowApprovalRequest,
+  type WorkflowArtifact,
   type WorkflowDefinition,
+  type WorkflowInputField,
+  type WorkflowNode,
 } from './workflow-types';
 
 /** Wave 16 Plan A: 12 atomic multi-target workflow nodes. */
@@ -574,6 +585,12 @@ export function standaloneResetOfficialCustomNode(id: string): CustomNodeDef {
   };
   store.set(restored.id, restored);
   return cloneCustomNode(restored);
+}
+
+/** Return a fresh deep copy of an official preset definition (used by "Restore Default" on inlineDef steps). */
+export function getOfficialCustomNodeDefault(id: string): CustomNodeDef | null {
+  const preset = STANDALONE_CUSTOM_NODES_6.find((item) => item.id === id.trim());
+  return preset ? cloneCustomNode(preset) : null;
 }
 
 export function standaloneImportCustomNodeJSON(rawJson: string): CustomNodeDef {
@@ -1807,11 +1824,11 @@ export function validateWorkflowClient(def: WorkflowDefinition): ValidationRepor
   };
 
   for (const n of normalized.nodes) {
-    if (n.type === CUSTOM_NODE_TYPE && !(n.customNodeId || n.config?.customNodeId)) {
+    if (n.type === CUSTOM_NODE_TYPE && !(n.inlineDef || n.customNodeId || n.config?.customNodeId)) {
       issues.push({
         nodeId: n.id,
         code: 'MISSING_CUSTOM_NODE_ID',
-        message: `Custom node ${n.id} is missing customNodeId`,
+        message: `Custom node ${n.id} is missing inlineDef or customNodeId`,
       });
     }
     for (const [k, v] of Object.entries(n.config ?? {})) {
@@ -1839,4 +1856,391 @@ export function validateWorkflowClient(def: WorkflowDefinition): ValidationRepor
   }
 
   return { valid: issues.length === 0, issues, order };
+}
+
+function scrubStandaloneTestText(text: string): string {
+  return text
+    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, '[REDACTED_SECRET]')
+    .replace(/sk-[A-Za-z0-9_-]{12,}/g, '[REDACTED_SECRET]')
+    .replace(/(password|token|secret|passwd)\s*[:=]\s*['"]?([^\s'"\\]+)['"]?/gi, '$1=[REDACTED_SECRET]');
+}
+
+function renderTemplateExpr(
+  raw: string,
+  inputs: Record<string, unknown>,
+  priorStepOutputs: Record<string, Record<string, unknown>>,
+): string {
+  if (!raw || !raw.includes('{{')) return raw;
+  return raw.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (match, expr: string) => {
+    const trimmed = expr.trim();
+    if (trimmed.startsWith('inputs.')) {
+      const key = trimmed.slice('inputs.'.length);
+      const val = extractOutputValueByPath(inputs, key);
+      if (val !== undefined && val !== null) {
+        return typeof val === 'object' ? JSON.stringify(val) : String(val);
+      }
+      return match;
+    }
+    if (trimmed.startsWith('steps.')) {
+      const rest = trimmed.slice('steps.'.length);
+      const dotIdx = rest.indexOf('.');
+      if (dotIdx > 0) {
+        const stepId = rest.slice(0, dotIdx);
+        let pathPart = rest.slice(dotIdx + 1);
+        if (pathPart.startsWith('output.')) {
+          pathPart = pathPart.slice('output.'.length);
+        }
+        const stepOut = priorStepOutputs[stepId];
+        const val = pathPart === 'output' ? stepOut : extractOutputValueByPath(stepOut, pathPart);
+        if (val !== undefined && val !== null) {
+          return typeof val === 'object' ? JSON.stringify(val) : String(val);
+        }
+      }
+      return match;
+    }
+    return match;
+  });
+}
+
+const MUTATING_SHELL_RE =
+  /\b(rm|chmod|chown|systemctl|service|apt|apt-get|yum|dnf|apk|pacman|tee|mv|cp|mkdir|rmdir|useradd|usermod|passwd|iptables|ufw|nft|reboot|shutdown|kill|pkill|sing-box|docker|podman|install)\b|sed\s+-i|>>?|\|\s*(sh|bash)\b/i;
+
+function resolveEffectiveCustomDef(node: WorkflowNode): CustomNodeDef | null {
+  if (node.inlineDef) return node.inlineDef;
+  const cid =
+    node.customNodeId ||
+    (typeof node.config?.customNodeId === 'string' ? node.config.customNodeId : '');
+  if (!cid) return null;
+  return standaloneGetCustomNode(cid);
+}
+
+/**
+ * Wave 23 standalone zero-trust simulation of `WorkflowService.TestStep`.
+ * Enforces `waiting_approval` for any mutating / local / hitl / untrusted-script step unless `req.confirmed === true`.
+ */
+export function standaloneTestStep(
+  req: TestStepRequest,
+  emitLog?: (chunk: StepLogStreamChunk) => void,
+): TestStepResult {
+  const node = normalizeWorkflowNode(req.node);
+  const now = new Date().toISOString();
+  const runId = `teststep-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const inputs: Record<string, unknown> = {
+    ...(req.inputs ?? {}),
+    ...(req.targetHostId ? { targetHostId: req.targetHostId } : {}),
+    ...(req.tweakValues ?? {}),
+  };
+  const prior = req.priorStepOutputs ?? {};
+  const customDef = node.type === CUSTOM_NODE_TYPE || node.inlineDef || node.customNodeId
+    ? resolveEffectiveCustomDef(node)
+    : null;
+
+  // 1. Determine whether Zero-Trust confirmation is required before running
+  let requiresApproval = false;
+  let approvalKind: WorkflowApprovalRequest['kind'] = node.type;
+  let approvalSummary = '';
+  let previewCommand = '';
+  let scriptPath = '';
+  let scriptSha256 = '';
+  let interpreter = '';
+  let scriptSourceKind = '';
+  let envKeys: string[] = [];
+  let tweakFields: WorkflowInputField[] = [];
+
+  if (node.type === 'hitl.approve') {
+    requiresApproval = true;
+    approvalKind = 'hitl.approve';
+    approvalSummary = renderTemplateExpr(
+      String(node.config?.summary || 'Confirm step parameters before proceeding'),
+      inputs,
+      prior,
+    );
+    tweakFields = Array.isArray(node.config?.tweakFields)
+      ? (node.config.tweakFields as WorkflowInputField[])
+      : [];
+  } else if (node.type === 'sftp.render') {
+    requiresApproval = true;
+    approvalKind = 'sftp.render';
+    const remotePath = renderTemplateExpr(String(node.config?.remotePath || '/etc/config.json'), inputs, prior);
+    approvalSummary = `Render and upload remote config to ${remotePath}`;
+    previewCommand = `sftp.render -> ${remotePath} (mode ${String(node.config?.mode || '0644')})`;
+  } else if (node.type === 'local.exec') {
+    const readOnlyProbe = Boolean(node.config?.readOnlyProbe) && node.config?.requiresApproval === false;
+    requiresApproval = !readOnlyProbe;
+    approvalKind = 'local.exec';
+    const cmd = renderTemplateExpr(String(node.config?.command || ''), inputs, prior);
+    approvalSummary = `Run local command: ${scrubStandaloneTestText(cmd).slice(0, 120)}`;
+    previewCommand = scrubStandaloneTestText(cmd);
+  } else if (node.type === 'ssh.exec') {
+    const script = renderTemplateExpr(String(node.config?.script || ''), inputs, prior);
+    if (Boolean(node.config?.requiresApproval) || MUTATING_SHELL_RE.test(script)) {
+      requiresApproval = true;
+      approvalKind = 'ssh.exec';
+      approvalSummary = `Run mutating SSH script on ${String(inputs.targetHostId || node.config?.hostRef || 'target host')}`;
+      previewCommand = scrubStandaloneTestText(script);
+    }
+  } else if (node.type === 'connector.http') {
+    const method = String(node.config?.method || 'GET').toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD') {
+      requiresApproval = true;
+      approvalKind = 'connector.http';
+      const httpPath = renderTemplateExpr(String(node.config?.path || '/'), inputs, prior);
+      approvalSummary = `Send ${method} ${httpPath} via connector`;
+      previewCommand = `${method} ${httpPath}`;
+    }
+  } else if (customDef) {
+    approvalKind = CUSTOM_NODE_TYPE;
+    const src = customDef.runner?.source;
+    scriptSourceKind = src?.kind || customDef.runner?.kind || 'inline';
+    interpreter = src?.interpreter || 'auto';
+    envKeys = Object.keys(customDef.runner?.envMap ?? {});
+    if (src?.kind === 'local_file' && src.localPath) {
+      scriptPath = src.localPath;
+      const meta = standaloneInspectLocalScriptMeta(src.localPath, false);
+      scriptSha256 = meta.sha256;
+      if (!src.trustedSha256 || src.trustedSha256.trim().toLowerCase() !== meta.sha256.toLowerCase()) {
+        requiresApproval = true;
+        approvalSummary = `Local script digest requires confirmation (${src.localPath})`;
+      }
+    } else if (src?.kind === 'local_bundle' && src.localDir) {
+      scriptPath = src.localDir;
+      const meta = standaloneInspectLocalScriptMeta(src.localDir, true);
+      scriptSha256 = meta.sha256;
+    }
+    if (customDef.riskLevel === 'write_confirm' || customDef.riskLevel === 'local_confirm') {
+      requiresApproval = true;
+      if (!approvalSummary) {
+        approvalSummary = `Confirm ${customDef.riskLevel === 'local_confirm' ? 'local' : 'remote write'} step "${node.label || customDef.name}"`;
+      }
+    }
+    previewCommand = scrubStandaloneTestText(
+      src?.inlineScript || src?.entryCommand || src?.localPath || src?.url || customDef.runner?.httpPath || customDef.name,
+    );
+  }
+
+  if (requiresApproval && !req.confirmed) {
+    const approvalId = `ap_test_${node.id}_${Date.now().toString(36)}`;
+    const approval: WorkflowApprovalRequest = {
+      approvalId,
+      runId,
+      workflowId: req.workflowId || '',
+      nodeId: node.id,
+      nodeLabel: node.label,
+      kind: approvalKind,
+      summary: scrubStandaloneTestText(approvalSummary || `Confirm test step ${node.label}`),
+      ...(previewCommand ? { command: previewCommand } : {}),
+      ...(scriptPath ? { scriptPath } : {}),
+      ...(scriptSha256 ? { scriptSha256 } : {}),
+      ...(interpreter ? { interpreter } : {}),
+      ...(scriptSourceKind ? { scriptSourceKind } : {}),
+      ...(envKeys.length > 0 ? { envKeys } : {}),
+      ...(tweakFields.length > 0 ? { tweakFields } : {}),
+      currentValues: inputs,
+      status: 'pending',
+      createdAt: now,
+    };
+    return {
+      runId,
+      nodeId: node.id,
+      status: 'waiting_approval',
+      durationMs: 4,
+      outputKeys: [],
+      artifacts: [],
+      approvalRequired: true,
+      approval,
+    };
+  }
+
+  // 2. Execute simulated step and stream logs
+  const pushLog = (stream: StepLogStreamChunk['stream'], chunk: string) => {
+    emitLog?.({
+      runId,
+      nodeId: node.id,
+      stepId: `${runId}-${node.id}`,
+      stream,
+      chunk: scrubStandaloneTestText(chunk),
+      ts: new Date().toISOString(),
+    });
+  };
+
+  const hostTarget = String(inputs.targetHostId || node.config?.hostRef || 'jp-tokyo-01');
+  pushLog('system', `[test-step] start node=${node.id} type=${node.type} target=${hostTarget}`);
+
+  let output: Record<string, unknown> = { ok: true, exitCode: 0 };
+  const artifacts: WorkflowArtifact[] = [];
+  let logsExcerpt = '';
+
+  if (customDef) {
+    const cid = customDef.id;
+    if (cid === 'official.host.facts') {
+      output = {
+        os: 'Debian GNU/Linux 12 (bookworm)',
+        virtualization: 'kvm',
+        serviceManager: 'systemd',
+        publicIPv4: '203.0.113.42',
+        publicIPv6: '',
+        isNatEgress: false,
+        dnsWarning: false,
+        cpuModel: 'AMD EPYC 7763',
+        zeroWrite: true,
+        exitCode: 0,
+      };
+    } else if (cid === 'official.ip.quality') {
+      output = {
+        ipType: 'ISP / Native',
+        riskScore: 14,
+        degraded: false,
+        privacyMode: true,
+        reportJson: { ipType: 'ISP / Native', riskScore: 14, degraded: false },
+        exitCode: 0,
+      };
+    } else if (cid === 'official.probe.cfsm') {
+      const workerUrl = renderTemplateExpr(String(inputs.cfsmWorkerUrl || ''), inputs, prior);
+      output = workerUrl
+        ? { installed: true, skipped: false, agent: 'cfsm-agent', nice: 19, exitCode: 0 }
+        : { installed: false, skipped: true, agent: 'cfsm-agent', reason: 'worker_url_empty', exitCode: 0 };
+    } else if (cid === 'official.protocol.singbox') {
+      output = {
+        version: '1.14.3',
+        recommendedPrimary: 'vless',
+        vlessPort: Number(inputs.vlessPort || 11443),
+        anytlsPort: Number(inputs.anytlsPort || 10443),
+        realityServer: String(inputs.realityServer || 'www.apple.com'),
+        mobileMtu: 1400,
+        configVerified: true,
+        exitCode: 0,
+      };
+    } else if (cid === 'official.speedtest.nic') {
+      output = {
+        exitCode: 0,
+        recommendedPrimary: 'vless',
+        metricsTable: [
+          { protocol: 'vless-vision', rttMs: 38, lossPct: 0, status: 'ok' },
+          { protocol: 'anytls', rttMs: 46, lossPct: 0, status: 'ok' },
+        ],
+        stdout: 'vless-vision 38ms / 185 Mbps | anytls 46ms / 162 Mbps',
+      };
+    } else if (cid === 'official.sub.sync_and_publish') {
+      output = {
+        published: true,
+        nodeCount: 4,
+        sha256: 'e3b0c44298fc1c149afbf4c8996fb924',
+        verifyStatus: 'verified',
+        fileSlug: 'mobile-main',
+        exitCode: 0,
+      };
+    } else {
+      const customOut: Record<string, unknown> = {
+        exitCode: 0,
+        stdout: `Executed ${customDef.name || customDef.id} on ${hostTarget}`,
+      };
+      for (const spec of customDef.outputs ?? []) {
+        if (!spec.key || customOut[spec.key] !== undefined) continue;
+        customOut[spec.key] =
+          spec.type === 'number' ? 0 : spec.type === 'boolean' ? true : spec.type === 'json' ? {} : `sample_${spec.key}`;
+      }
+      output = customOut;
+    }
+    logsExcerpt = scrubStandaloneTestText(
+      `[stdout] ${JSON.stringify(output)}\n[system] completed node=${node.id} secret=[REDACTED]`,
+    );
+    pushLog('stdout', JSON.stringify(output));
+  } else if (node.type === 'ssh.exec') {
+    const script = renderTemplateExpr(String(node.config?.script || 'uname -a'), inputs, prior);
+    const stdout = `Linux ${hostTarget} 6.1.0-21-amd64 #1 SMP x86_64 GNU/Linux`;
+    output = { stdout, stderr: '', exitCode: 0 };
+    logsExcerpt = scrubStandaloneTestText(`$ ${script}\n${stdout}`);
+    pushLog('stdout', stdout);
+  } else if (node.type === 'sftp.render') {
+    const remotePath = renderTemplateExpr(String(node.config?.remotePath || '/etc/sing-box/config.json'), inputs, prior);
+    output = { remotePath, backupPath: `${remotePath}.bak`, verified: true };
+    logsExcerpt = `Rendered ${remotePath} (backup=${remotePath}.bak, readback=OK)`;
+    pushLog('stdout', logsExcerpt);
+  } else if (node.type === 'local.exec') {
+    const cmd = renderTemplateExpr(String(node.config?.command || ''), inputs, prior);
+    output = { stdout: '0.038', stderr: '', exitCode: 0 };
+    logsExcerpt = scrubStandaloneTestText(`$ ${cmd}\n0.038`);
+    pushLog('stdout', '0.038');
+  } else if (node.type === 'connector.http') {
+    const method = String(node.config?.method || 'GET').toUpperCase();
+    const httpPath = renderTemplateExpr(String(node.config?.path || '/'), inputs, prior);
+    output = { status: 200, body: { ok: true, path: httpPath }, extracted: 'ok' };
+    logsExcerpt = `${method} ${httpPath} -> 200 OK`;
+    pushLog('stdout', logsExcerpt);
+  } else if (node.type === 'data.transform') {
+    const rendered = renderTemplateExpr(String(node.config?.template || ''), inputs, prior);
+    output = { result: rendered || 'transformed', text: rendered || 'transformed', rows: [] };
+    logsExcerpt = `transform output (${(rendered || 'transformed').length} bytes)`;
+    pushLog('stdout', logsExcerpt);
+  } else if (node.type === 'logic.branch') {
+    const cases = Array.isArray(node.config?.cases) ? (node.config.cases as Array<{ port?: string }>) : [];
+    const matchedPort = cases[0]?.port || 'default';
+    output = { matchedPort };
+    logsExcerpt = `branch evaluated -> matchedPort=${matchedPort}`;
+    pushLog('stdout', logsExcerpt);
+  } else if (node.type === 'logic.batch') {
+    const hostIds = Array.isArray(inputs.hostIds) ? inputs.hostIds : [hostTarget];
+    output = {
+      passedItems: hostIds,
+      failedItems: [],
+      summary: `${hostIds.length}/${hostIds.length} passed`,
+    };
+    logsExcerpt = `batch test summary: ${hostIds.length}/${hostIds.length} passed`;
+    pushLog('stdout', logsExcerpt);
+  } else if (node.type === 'hitl.approve') {
+    output = { approved: true, tweaks: req.tweakValues ?? {} };
+    logsExcerpt = 'Approval gate confirmed by operator';
+    pushLog('system', logsExcerpt);
+  } else if (node.type === 'ai.step') {
+    output = {
+      summary: 'No anomalies detected; current configuration matches target SLO.',
+      text: 'Analyzed upstream outputs and verified ports/latency.',
+      json: { ok: true },
+    };
+    logsExcerpt = String(output.summary);
+    pushLog('stdout', logsExcerpt);
+  } else if (node.type === 'output.artifact') {
+    const specs = Array.isArray(node.config?.artifacts) ? (node.config.artifacts as ArtifactSpec[]) : [];
+    specs.forEach((spec, idx) => {
+      const val = renderTemplateExpr(spec.valueTemplate || '', inputs, prior);
+      artifacts.push({
+        id: `art-${runId}-${idx}`,
+        runId,
+        kind: spec.kind,
+        title: spec.title || `Artifact ${idx + 1}`,
+        subtitle: spec.subtitle,
+        value: val || `routehelm://${node.id}/${runId}`,
+        columns: spec.columns,
+        rows:
+          spec.kind === 'metrics_table'
+            ? [{ host: hostTarget, rttMs: 38, loadAvg: '0.18', status: 'PASS' }]
+            : undefined,
+        filename: spec.filename,
+        nodeId: node.id,
+        createdAt: now,
+      });
+    });
+    output = { artifacts: artifacts.map((a) => ({ title: a.title, kind: a.kind })), count: artifacts.length };
+    logsExcerpt = `Generated ${artifacts.length} delivery artifact(s)`;
+    pushLog('stdout', logsExcerpt);
+  } else if (node.type === 'trigger.form') {
+    output = { inputs };
+    logsExcerpt = `Loaded ${Object.keys(inputs).length} launch input(s)`;
+    pushLog('stdout', logsExcerpt);
+  } else if (node.type === 'trigger.cron') {
+    output = { triggeredAt: now, cronExpr: String(node.config?.cronExpr || '0 * * * *') };
+    logsExcerpt = `Cron trigger preview @ ${now}`;
+    pushLog('stdout', logsExcerpt);
+  }
+
+  return {
+    runId,
+    nodeId: node.id,
+    status: 'completed',
+    durationMs: 42,
+    output,
+    outputKeys: flattenOutputKeys(output),
+    artifacts,
+    logsExcerpt,
+  };
 }

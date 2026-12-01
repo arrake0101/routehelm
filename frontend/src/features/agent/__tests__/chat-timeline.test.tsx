@@ -696,4 +696,78 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
     expect(chmodCard.textContent).not.toContain('SFTP write ->');
     assertStrictAsciiMono(hitlW22);
   });
+
+  it('renders Wave 23 workflow_test_step tool trace row and HITL approval card with strict ASCII mono', () => {
+    const toolCalls: UIMessagePart[] = [
+      {
+        type: 'tool-call',
+        toolCallId: 'w23-tc-1',
+        toolName: 'workflow_test_step',
+        status: 'ok',
+        durationMs: 420,
+        args: {
+          targetHostId: 'jp-tokyo-01',
+          node: { id: 'step_host_info', label: '① 主机基本信息采集', type: 'custom.node' },
+        },
+      },
+    ];
+    const toolResults: UIMessagePart[] = [
+      {
+        type: 'tool-result',
+        toolCallId: 'w23-tc-1',
+        toolName: 'workflow_test_step',
+        status: 'ok',
+        result: {
+          runId: 'test_run_1',
+          nodeId: 'step_host_info',
+          status: 'completed',
+          durationMs: 420,
+          outputKeys: ['os', 'cpuCores', 'bbrEnabled'],
+        },
+      },
+    ];
+
+    const { container: traceContainer } = render(
+      <ToolTraceCollapsible
+        toolCalls={toolCalls}
+        toolResults={toolResults}
+        locale="zh-CN"
+        isOlderTurn={false}
+        isStreaming={false}
+      />,
+    );
+
+    const trigger = screen.getByTestId('agent-tool-trace-trigger');
+    expect(trigger.textContent).toContain('单步试跑工作流步骤');
+    fireEvent.click(trigger);
+
+    const testRow = screen.getByTestId('agent-trace-workflow-test-step-row');
+    expect(testRow.textContent).toContain('单步试跑');
+    expect(testRow.textContent).toContain('① 主机基本信息采集');
+    expect(testRow.textContent).toContain('step_host_info | completed | 3 keys | 420ms');
+    assertStrictAsciiMono(traceContainer);
+
+    const { container: hitlW23 } = render(
+      <HitlApprovalCard
+        locale="zh-CN"
+        part={{
+          type: 'approval-request',
+          approvalId: 'hitl-w23-teststep',
+          approvalKind: 'workflow_test_step' as never,
+          approvalStatus: 'pending',
+          command: 'systemctl restart sing-box && sha256:abcdef123456',
+        }}
+        onApprove={vi.fn().mockResolvedValue(undefined)}
+        onReject={vi.fn().mockResolvedValue(undefined)}
+        onRetryHost={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    const card = screen.getByTestId('agent-hitl-card-hitl-w23-teststep');
+    expect(card.textContent).toContain('单步试跑工作流步骤');
+    expect(screen.getByTestId('agent-hitl-workflow-test-cmd-hitl-w23-teststep').textContent).toContain(
+      'systemctl restart sing-box',
+    );
+    assertStrictAsciiMono(hitlW23);
+  });
 });

@@ -1566,6 +1566,22 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		}
 		res, err := deps.WorkflowSvc.PickLocalScriptPath(in.Mode)
 		return wrapRes(res, err)
+	case "WorkflowService.TestStep":
+		var in workflow.TestStepRequest
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.TestStep(in)
+		return wrapRes(res, err)
+	case "WorkflowService.GetOfficialCustomNodeDefault":
+		var in struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.GetOfficialCustomNodeDefault(in.ID)
+		return wrapRes(res, err)
 
 	// SubscriptionService (Wave 20: Nodes & Subscriptions)
 	case "SubscriptionService.ListSources":

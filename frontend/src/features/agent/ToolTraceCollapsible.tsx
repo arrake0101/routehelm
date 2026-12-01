@@ -61,6 +61,7 @@ const FRIENDLY_TOOL_KEYS: Record<string, string> = {
   probe_hub_manage: 'core.agent.trace.tool.probe_hub_manage',
   vps_direct_nic_probe: 'core.agent.trace.tool.vps_direct_nic_probe',
   workflow_save: 'core.agent.trace.tool.workflow_save',
+  workflow_test_step: 'core.agent.trace.tool.workflow_test_step',
   custom_node_manage: 'core.agent.trace.tool.custom_node_manage',
   terminal_snippet_manage: 'core.agent.trace.tool.terminal_snippet_manage',
   sftp_chmod: 'core.agent.trace.tool.sftp_chmod',
@@ -193,6 +194,12 @@ function extractArgPreview(call: UIMessagePart): string {
     const remotePath = strField(args, 'remotePath', 'path');
     const hostId = strField(args, 'hostId');
     return [modeOctal, remotePath, hostId].filter(Boolean).join(' · ');
+  }
+  if (name === 'workflow_test_step') {
+    const nodeRec = asRecord(args.node);
+    const nodeLabel = strField(nodeRec, 'label', 'id') || strField(args, 'nodeId');
+    const hostId = strField(args, 'targetHostId', 'hostId');
+    return [nodeLabel, hostId].filter(Boolean).join(' · ');
   }
   if (name === 'workflow_save' || name === 'custom_node_manage') {
     const action = strField(args, 'action');
@@ -701,6 +708,28 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
                 .join(' | ');
             })();
 
+            // Wave 23 structured trace summary for workflow_test_step
+            const workflowTestStepInfo = (() => {
+              if (toolName !== 'workflow_test_step' || !resRec) return null;
+              const argsRec = asRecord(call.args);
+              const nodeArgRec = asRecord(argsRec?.node);
+              const labelStr = strField(nodeArgRec, 'label');
+              const nodeIdStr = strField(resRec, 'nodeId') || strField(nodeArgRec, 'id');
+              const stStr = strField(resRec, 'status');
+              const dur = numField(resRec, 'durationMs');
+              const keysLen = Array.isArray(resRec.outputKeys) ? resRec.outputKeys.length : null;
+              const meta = [
+                nodeIdStr,
+                stStr,
+                keysLen !== null && keysLen > 0 ? `${keysLen} keys` : '',
+                dur !== null && dur > 0 ? `${Math.round(dur)}ms` : '',
+              ]
+                .filter(Boolean)
+                .join(' | ');
+              if (!labelStr && !meta) return null;
+              return { label: labelStr, meta, stepStatus: stStr };
+            })();
+
             const errorText =
               status === 'error'
                 ? (typeof resRec?.error === 'string' && resRec.error.trim()) ||
@@ -729,7 +758,8 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
                 customNodeSummary ||
                 routeTestSummary ||
                 snippetManageInfo ||
-                sftpChmodSummary,
+                sftpChmodSummary ||
+                workflowTestStepInfo,
             );
             const argPreview =
               status === 'running' || !hasStructuredSummary ? extractArgPreview(call) : '';
@@ -1089,6 +1119,37 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
                         <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-secondary)]">
                           {stripCjkInMono(sftpChmodSummary)}
                         </span>
+                      </div>
+                    )}
+
+                    {workflowTestStepInfo && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-workflow-test-step-row"
+                      >
+                        <Badge
+                          variant={
+                            workflowTestStepInfo.stepStatus === 'failed'
+                              ? 'danger'
+                              : workflowTestStepInfo.stepStatus === 'waiting_approval'
+                                ? 'warning'
+                                : 'success'
+                          }
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <WorkflowIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.trace.stepTested')}</span>
+                        </Badge>
+                        {workflowTestStepInfo.label && (
+                          <span className="min-w-0 max-w-full break-words text-[11px] font-medium text-[var(--rh-text-primary)]">
+                            {workflowTestStepInfo.label}
+                          </span>
+                        )}
+                        {workflowTestStepInfo.meta && (
+                          <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-muted)]">
+                            {stripCjkInMono(workflowTestStepInfo.meta)}
+                          </span>
+                        )}
                       </div>
                     )}
 

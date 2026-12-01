@@ -201,6 +201,8 @@ export interface Node {
     "id": string;
     "type": string;
     "customNodeId"?: string;
+    "inlineDef"?: CustomNodeDef | null;
+    "section"?: string;
     "label": string;
 
     /**
@@ -373,6 +375,35 @@ export interface StepLogDTO {
     "attempt": number;
     "startedAt": string;
     "finishedAt": string;
+}
+
+export interface TestStepRequest {
+    "workflowId"?: string;
+    "node": Node;
+    "targetHostId"?: string;
+    "inputs"?: { [_ in string]?: any } | null;
+    "priorStepOutputs"?: { [_ in string]?: { [_ in string]?: any } | null } | null;
+    "confirmed"?: boolean;
+    "approvalId"?: string;
+    "tweakValues"?: { [_ in string]?: any } | null;
+}
+
+export interface TestStepResult {
+    "runId": string;
+    "nodeId": string;
+
+    /**
+     * "completed" | "failed" | "waiting_approval"
+     */
+    "status": string;
+    "durationMs": number;
+    "output"?: { [_ in string]?: any } | null;
+    "outputKeys"?: string[] | null;
+    "artifacts"?: WorkflowArtifact[] | null;
+    "logsExcerpt"?: string;
+    "error"?: string;
+    "approvalRequired"?: boolean;
+    "approval"?: WorkflowApprovalRequest | null;
 }
 
 export interface ValidationIssue {

@@ -29,16 +29,18 @@ type EphemeralMeta struct {
 }
 
 type ephemeralSlot struct {
-	ref        string
-	ciphertext []byte
-	meta       EphemeralMeta
-	lastUsed   time.Time
+	ref         string
+	ciphertext  []byte
+	meta        EphemeralMeta
+	lastUsed    time.Time
+	lastUsedSeq uint64
 }
 
 type ephemeralScrubEntry struct {
-	secret    []byte
-	expiresAt time.Time
-	lastUsed  time.Time
+	secret      []byte
+	expiresAt   time.Time
+	lastUsed    time.Time
+	lastUsedSeq uint64
 }
 
 func (v *Vault) ensureEphemeralInitLocked() error {
@@ -79,16 +81,18 @@ func (v *Vault) pruneExpiredEphemeralLocked(now time.Time) {
 func (v *Vault) evictLRUEphemeralSlotLocked() {
 	var oldestRef string
 	var oldestTime time.Time
+	var oldestSeq uint64
 	first := true
 	for ref, slot := range v.ephemeralSlots {
 		t := slot.lastUsed
 		if t.IsZero() {
 			t = slot.meta.CreatedAt
 		}
-		if first || t.Before(oldestTime) {
+		if first || t.Before(oldestTime) || (t.Equal(oldestTime) && slot.lastUsedSeq < oldestSeq) {
 			first = false
 			oldestRef = ref
 			oldestTime = t
+			oldestSeq = slot.lastUsedSeq
 		}
 	}
 	if oldestRef != "" {
@@ -102,12 +106,14 @@ func (v *Vault) evictLRUEphemeralSlotLocked() {
 func (v *Vault) evictLRUEphemeralScrubLocked() {
 	var oldestID string
 	var oldestTime time.Time
+	var oldestSeq uint64
 	first := true
 	for id, entry := range v.ephemeralScrub {
-		if first || entry.lastUsed.Before(oldestTime) {
+		if first || entry.lastUsed.Before(oldestTime) || (entry.lastUsed.Equal(oldestTime) && entry.lastUsedSeq < oldestSeq) {
 			first = false
 			oldestID = id
 			oldestTime = entry.lastUsed
+			oldestSeq = entry.lastUsedSeq
 		}
 	}
 	if oldestID != "" {
@@ -156,11 +162,14 @@ func (v *Vault) StoreEphemeral(secret string, ttl time.Duration, meta EphemeralM
 		v.ephemeralMu.Unlock()
 		return "", err
 	}
+	v.ephemeralSeq++
+	seq := v.ephemeralSeq
 	v.ephemeralSlots[ref] = ephemeralSlot{
-		ref:        ref,
-		ciphertext: ct,
-		meta:       meta,
-		lastUsed:   now,
+		ref:         ref,
+		ciphertext:  ct,
+		meta:        meta,
+		lastUsed:    now,
+		lastUsedSeq: seq,
 	}
 	trimmed := strings.TrimSpace(secret)
 	if len(trimmed) >= 4 {
@@ -170,9 +179,10 @@ func (v *Vault) StoreEphemeral(secret string, ttl time.Duration, meta EphemeralM
 		buf := make([]byte, len(trimmed))
 		copy(buf, trimmed)
 		v.ephemeralScrub[ref] = ephemeralScrubEntry{
-			secret:    buf,
-			expiresAt: meta.ExpiresAt.Add(ephemeralScrubGraceWindow),
-			lastUsed:  now,
+			secret:      buf,
+			expiresAt:   meta.ExpiresAt.Add(ephemeralScrubGraceWindow),
+			lastUsed:    now,
+			lastUsedSeq: seq,
 		}
 	}
 	v.ephemeralMu.Unlock()
@@ -262,7 +272,9 @@ func (v *Vault) resolveEphemeralInternal(ref, sessionID, connectorID string, enf
 			return "", EphemeralMeta{}, err
 		}
 	}
+	v.ephemeralSeq++
 	slot.lastUsed = now
+	slot.lastUsedSeq = v.ephemeralSeq
 	v.ephemeralSlots[cleanRef] = slot
 	keyCopy := make([]byte, len(v.ephemeralKey))
 	copy(keyCopy, v.ephemeralKey)

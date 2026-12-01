@@ -676,27 +676,17 @@ func (m *Manager) executeEinoNode(
 		customDef    CustomNodeDef
 		customPrep   customNodePrepared
 	)
-	if n.Type == CustomNodeType {
-		cid := strings.TrimSpace(n.CustomNodeID)
-		if cid == "" {
-			if rawCID, ok := n.Config["customNodeId"].(string); ok {
-				cid = strings.TrimSpace(rawCID)
+	if n.Type == CustomNodeType || n.InlineDef != nil {
+		cdef, okDef, cerr := ResolveNodeCustomDef(n, m.CustomNodes())
+		if cerr != nil || !okDef {
+			errMsg := "custom node definition could not be resolved"
+			if cerr != nil {
+				errMsg = m.scrubStr(cerr.Error())
 			}
-		}
-		cnReg := m.CustomNodes()
-		if cnReg == nil {
 			return m.recordStepResult(ctx, n, st, cpStore, blocks.StepOutput{
 				Status:  "error",
 				OutPort: "error",
-				Error:   "custom node registry unavailable",
-			}, 0, n.Config, ""), nil
-		}
-		cdef, cerr := cnReg.Get(cid)
-		if cerr != nil {
-			return m.recordStepResult(ctx, n, st, cpStore, blocks.StepOutput{
-				Status:  "error",
-				OutPort: "error",
-				Error:   fmt.Sprintf("custom node %q not found", cid),
+				Error:   errMsg,
 			}, 0, n.Config, ""), nil
 		}
 		customDef = cdef
@@ -749,44 +739,44 @@ func (m *Manager) executeEinoNode(
 	approvalSourceKind := ""
 	var approvalEnvKeys []string
 
-	switch n.Type {
-	case "hitl.approve":
-		needsApproval = true
-	case "local.exec":
-		needsApproval = blocks.LocalExecRequiresApproval(interpCfg)
-		approvalCmd = strAnyParam(interpCfg, "command")
-	case "ssh.exec":
-		needsApproval = boolFromMap(interpCfg, "requiresApproval", false)
-		approvalCmd = strAnyParam(interpCfg, "script")
-		if approvalCmd == "" {
-			approvalCmd = strAnyParam(interpCfg, "command")
+	if hasCustomDef {
+		p, perr := m.prepareCustomNode(customDef, n, st, vars, decodeStringSliceJSON(st.HostIDsJSON))
+		if perr != nil {
+			return m.recordStepResult(ctx, n, st, cpStore, blocks.StepOutput{
+				Status:  "error",
+				OutPort: "error",
+				Error:   m.scrubStr(perr.Error()),
+			}, 0, interpCfg, ""), nil
 		}
-	case "sftp.render":
-		needsApproval = boolFromMap(interpCfg, "requiresApproval", false)
-		approvalCmd = strAnyParam(interpCfg, "remotePath")
-	case "connector.http":
-		needsApproval = boolFromMap(interpCfg, "requiresApproval", false)
-		approvalCmd = strings.TrimSpace(strAnyParam(interpCfg, "method") + " " + strAnyParam(interpCfg, "path"))
-	case CustomNodeType:
-		if hasCustomDef {
-			p, perr := m.prepareCustomNode(customDef, n, st, vars, decodeStringSliceJSON(st.HostIDsJSON))
-			if perr != nil {
-				return m.recordStepResult(ctx, n, st, cpStore, blocks.StepOutput{
-					Status:  "error",
-					OutPort: "error",
-					Error:   m.scrubStr(perr.Error()),
-				}, 0, interpCfg, ""), nil
+		customPrep = p
+		needsApproval = p.NeedsApproval
+		approvalKind = CustomNodeType
+		approvalCmd = p.ApprovalCmd
+		approvalSummaryOverride = p.ApprovalSummary
+		approvalScriptPath = p.ScriptPath
+		approvalScriptSHA = p.ScriptSHA256
+		approvalInterp = p.Interpreter
+		approvalSourceKind = p.SourceKind
+		approvalEnvKeys = p.EnvKeys
+	} else {
+		switch n.Type {
+		case "hitl.approve":
+			needsApproval = true
+		case "local.exec":
+			needsApproval = blocks.LocalExecRequiresApproval(interpCfg)
+			approvalCmd = strAnyParam(interpCfg, "command")
+		case "ssh.exec":
+			needsApproval = boolFromMap(interpCfg, "requiresApproval", false)
+			approvalCmd = strAnyParam(interpCfg, "script")
+			if approvalCmd == "" {
+				approvalCmd = strAnyParam(interpCfg, "command")
 			}
-			customPrep = p
-			needsApproval = p.NeedsApproval
-			approvalKind = CustomNodeType
-			approvalCmd = p.ApprovalCmd
-			approvalSummaryOverride = p.ApprovalSummary
-			approvalScriptPath = p.ScriptPath
-			approvalScriptSHA = p.ScriptSHA256
-			approvalInterp = p.Interpreter
-			approvalSourceKind = p.SourceKind
-			approvalEnvKeys = p.EnvKeys
+		case "sftp.render":
+			needsApproval = boolFromMap(interpCfg, "requiresApproval", false)
+			approvalCmd = strAnyParam(interpCfg, "remotePath")
+		case "connector.http":
+			needsApproval = boolFromMap(interpCfg, "requiresApproval", false)
+			approvalCmd = strings.TrimSpace(strAnyParam(interpCfg, "method") + " " + strAnyParam(interpCfg, "path"))
 		}
 	}
 
@@ -931,7 +921,7 @@ func (m *Manager) executeEinoNode(
 	}
 
 	// 4. Execute custom.node OR atomic block
-	if n.Type == CustomNodeType && hasCustomDef {
+	if hasCustomDef {
 		start := time.Now()
 		stepOut, execErr := m.executeCustomNode(ctx, def, n, st, customPrep, resumeDecision.EditedCommand)
 		durMs := time.Since(start).Milliseconds()

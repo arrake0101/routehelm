@@ -15,9 +15,13 @@ import {
   ATOMIC_BLOCKS,
   NODE_OUTPUT_HINTS,
   collectUpstreamNodes,
+  extractOutputValueByPath,
+  flattenOutputKeys,
   isCustomNode,
   type AtomicNodeType,
   type CustomNodeDef,
+  type RunDetail,
+  type TestStepResult,
   type WorkflowDefinition,
   type WorkflowInputField,
 } from '@/lib/workflow-types';
@@ -28,6 +32,10 @@ export interface VariableCandidate {
   label: string;
   group: 'inputs' | 'item' | 'steps';
   sourceLabel: string;
+  /** True when key/sample came from a real TestStep or recent RunDetail output. */
+  captured?: boolean;
+  /** Short formatted sample preview from the live/recent output. */
+  sampleValue?: string;
 }
 
 export interface VariablePickerProps {
@@ -35,6 +43,10 @@ export interface VariablePickerProps {
   workflow: WorkflowDefinition;
   currentNodeId: string;
   customNodes?: CustomNodeDef[];
+  /** Wave 23: Live outputs captured from inline TestStep runs (prioritized with sample values). */
+  stepTestResults?: Record<string, TestStepResult>;
+  /** Wave 23: Optional recent RunDetail used as secondary live output sample source. */
+  latestRun?: RunDetail | null;
   onInsert: (token: string) => void;
   disabled?: boolean;
   testId?: string;
@@ -87,11 +99,33 @@ function collectInputFields(workflow: WorkflowDefinition): WorkflowInputField[] 
   return Array.from(byKey.values());
 }
 
+function formatSampleValue(val: unknown): string | undefined {
+  if (val === undefined || val === null) return undefined;
+  let text: string;
+  if (typeof val === 'string') {
+    text = val.replace(/\s+/g, ' ').trim();
+  } else if (typeof val === 'number' || typeof val === 'boolean') {
+    text = String(val);
+  } else if (Array.isArray(val)) {
+    text = `[${val.length} items]`;
+  } else {
+    try {
+      text = JSON.stringify(val);
+    } catch {
+      text = '[object]';
+    }
+  }
+  if (!text) return undefined;
+  return text.length > 44 ? `${text.slice(0, 43)}...` : text;
+}
+
 export function VariablePicker({
   locale,
   workflow,
   currentNodeId,
   customNodes = [],
+  stepTestResults,
+  latestRun,
   onInsert,
   disabled,
   testId,
@@ -108,12 +142,19 @@ export function VariablePicker({
     const blockByType = new Map(ATOMIC_BLOCKS.map((b) => [b.type, b]));
     const customById = new Map(customNodes.map((c) => [c.id, c]));
 
+    const resolveEffectiveCustomDef = (
+      node: WorkflowDefinition['nodes'][number],
+    ): CustomNodeDef | undefined => {
+      if (node.inlineDef) return node.inlineDef;
+      const cid =
+        node.customNodeId ||
+        (typeof node.config?.customNodeId === 'string' ? node.config.customNodeId : '');
+      return cid ? customById.get(cid) : undefined;
+    };
+
     const resolveNodeDisplayTitle = (node: WorkflowDefinition['nodes'][number]): string => {
       if (isCustomNode(node)) {
-        const cid =
-          node.customNodeId ||
-          (typeof node.config?.customNodeId === 'string' ? node.config.customNodeId : '');
-        const customDef = cid ? customById.get(cid) : undefined;
+        const customDef = resolveEffectiveCustomDef(node);
         const localized = localizeNodeTitle(node, locale, null, isTemplateDerived);
         if (!isZh && customDef?.nameEn && (hasCjk(localized) || node.label === customDef.name)) {
           return customDef.nameEn;
@@ -187,48 +228,103 @@ export function VariablePicker({
     }
 
     // 3. Upstream ancestor outputs (steps.<id>.output.*)
+    //    Prioritize real captured outputs from TestStep (`stepTestResults`) or `latestRun.steps` FIRST!
     const upstream = collectUpstreamNodes(workflow, currentNodeId);
+    const seenStepTokens = new Set<string>();
+    const capturedStepCandidates: VariableCandidate[] = [];
+    const declaredStepCandidates: VariableCandidate[] = [];
+
     for (const up of upstream) {
       const upTitle = resolveNodeDisplayTitle(up);
-      if (isCustomNode(up)) {
-        const cid =
-          up.customNodeId ||
-          (typeof up.config?.customNodeId === 'string' ? up.config.customNodeId : '');
-        const customDef = cid ? customById.get(cid) : undefined;
-        const declared = customDef?.outputs ?? [];
-        if (declared.length > 0) {
-          for (const spec of declared) {
-            if (!spec.key) continue;
-            const localizedOut = isZh
-              ? spec.label || spec.key
-              : spec.labelEn || localizeWorkflowText(spec.label || spec.key, locale);
-            const friendlyLabel = !isZh && hasCjk(localizedOut) ? spec.key : localizedOut;
-            out.push({
-              token: `{{steps.${up.id}.output.${spec.key}}}`,
-              label: friendlyLabel,
-              group: 'steps',
-              sourceLabel: upTitle,
-            });
-          }
-          continue;
+      const customDef = isCustomNode(up) ? resolveEffectiveCustomDef(up) : undefined;
+      const declaredLabelMap = new Map<string, string>();
+      if (customDef?.outputs?.length) {
+        for (const spec of customDef.outputs) {
+          if (!spec.key) continue;
+          const localizedOut = isZh
+            ? spec.label || spec.key
+            : spec.labelEn || localizeWorkflowText(spec.label || spec.key, locale);
+          declaredLabelMap.set(spec.key, !isZh && hasCjk(localizedOut) ? spec.key : localizedOut);
         }
       }
-
-      const hints = NODE_OUTPUT_HINTS[up.type as AtomicNodeType] ?? [
+      const atomicHints = NODE_OUTPUT_HINTS[up.type as AtomicNodeType] ?? [
         { key: 'stdout', labelZh: '输出文本', labelEn: 'Output text' },
         { key: 'exitCode', labelZh: '退出码', labelEn: 'Exit code' },
       ];
-      for (const h of hints) {
-        out.push({
-          token: `{{steps.${up.id}.output.${h.key}}}`,
+      for (const h of atomicHints) {
+        if (!declaredLabelMap.has(h.key)) {
+          declaredLabelMap.set(h.key, isZh ? h.labelZh : h.labelEn);
+        }
+      }
+
+      // 3a. Live captured outputs (TestStep result > latestRun step output)
+      const liveTest = stepTestResults?.[up.id];
+      const runStep = latestRun?.steps
+        ?.slice()
+        .reverse()
+        .find((s) => s.nodeId === up.id && s.output && Object.keys(s.output).length > 0);
+      const capturedOutput =
+        liveTest?.status === 'completed' && liveTest.output && Object.keys(liveTest.output).length > 0
+          ? liveTest.output
+          : runStep?.output;
+      const capturedKeys =
+        liveTest?.status === 'completed' && Array.isArray(liveTest.outputKeys) && liveTest.outputKeys.length > 0
+          ? liveTest.outputKeys
+          : capturedOutput
+            ? flattenOutputKeys(capturedOutput, 2)
+            : [];
+
+      for (const key of capturedKeys) {
+        const token = `{{steps.${up.id}.output.${key}}}`;
+        if (seenStepTokens.has(token)) continue;
+        seenStepTokens.add(token);
+        const val = extractOutputValueByPath(capturedOutput, key);
+        const sampleValue = formatSampleValue(val);
+        capturedStepCandidates.push({
+          token,
+          label: declaredLabelMap.get(key) || key,
+          group: 'steps',
+          sourceLabel: upTitle,
+          captured: true,
+          ...(sampleValue ? { sampleValue } : {}),
+        });
+      }
+
+      // 3b. Declared custom node outputs / static hints (deduplicated against captured keys)
+      if (customDef?.outputs?.length) {
+        for (const spec of customDef.outputs) {
+          if (!spec.key) continue;
+          const token = `{{steps.${up.id}.output.${spec.key}}}`;
+          if (seenStepTokens.has(token)) continue;
+          seenStepTokens.add(token);
+          declaredStepCandidates.push({
+            token,
+            label: declaredLabelMap.get(spec.key) || spec.key,
+            group: 'steps',
+            sourceLabel: upTitle,
+            captured: false,
+          });
+        }
+        continue;
+      }
+
+      for (const h of atomicHints) {
+        const token = `{{steps.${up.id}.output.${h.key}}}`;
+        if (seenStepTokens.has(token)) continue;
+        seenStepTokens.add(token);
+        declaredStepCandidates.push({
+          token,
           label: isZh ? h.labelZh : h.labelEn,
           group: 'steps',
           sourceLabel: upTitle,
+          captured: false,
         });
       }
     }
+
+    out.push(...capturedStepCandidates, ...declaredStepCandidates);
     return out;
-  }, [workflow, currentNodeId, customNodes, locale, isZh]);
+  }, [workflow, currentNodeId, customNodes, stepTestResults, latestRun, locale, isZh]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -237,7 +333,8 @@ export function VariablePicker({
       (c) =>
         c.token.toLowerCase().includes(q) ||
         c.label.toLowerCase().includes(q) ||
-        c.sourceLabel.toLowerCase().includes(q),
+        c.sourceLabel.toLowerCase().includes(q) ||
+        (c.sampleValue && c.sampleValue.toLowerCase().includes(q)),
     );
   }, [candidates, query]);
 
@@ -277,7 +374,7 @@ export function VariablePicker({
         <PopoverPopup
           side="bottom"
           align="end"
-          className="w-[310px] p-0"
+          className="w-[336px] p-0"
           data-testid="variable-picker-popover"
         >
           <div className="flex items-center gap-1.5 border-b border-[var(--rh-border-subtle)] px-2.5 py-2">
@@ -291,7 +388,7 @@ export function VariablePicker({
               className="h-6 border-0 bg-transparent px-0 text-[11.5px] shadow-none focus-visible:ring-0"
             />
           </div>
-          <ScrollArea className="max-h-[260px] p-2">
+          <ScrollArea className="max-h-[280px] p-2">
             {filtered.length === 0 ? (
               <div
                 className="py-5 text-center text-[11.5px] text-[var(--rh-text-muted)]"
@@ -362,20 +459,46 @@ export function VariablePicker({
                         key={c.token}
                         type="button"
                         data-testid={`var-option-${c.token}`}
+                        data-captured={c.captured ? 'true' : 'false'}
                         onClick={() => pick(c.token)}
-                        className="flex w-full cursor-pointer flex-col gap-0.5 rounded-[var(--rh-radius-sm)] px-2 py-1 text-left transition-colors hover:bg-[var(--rh-bg-subtle)]"
+                        className="flex w-full cursor-pointer flex-col gap-0.5 rounded-[var(--rh-radius-sm)] px-2 py-1.5 text-left transition-colors hover:bg-[var(--rh-bg-subtle)]"
                       >
                         <div className="flex items-center justify-between gap-1.5">
-                          <span className="min-w-0 truncate text-[11.5px] text-[var(--rh-text-primary)]">
-                            {c.label}
-                          </span>
-                          <Badge variant="neutral" className="max-w-[110px] shrink-0 truncate text-[10px]">
+                          <div className="flex min-w-0 items-center gap-1">
+                            {c.captured && (
+                              <Badge
+                                variant="success"
+                                className="shrink-0 px-1 py-0 text-[9.5px]"
+                                data-testid={`var-captured-badge-${c.token}`}
+                              >
+                                {t('workflow.var.capturedBadge')}
+                              </Badge>
+                            )}
+                            <span className="min-w-0 truncate text-[11.5px] font-medium text-[var(--rh-text-primary)]">
+                              {c.label}
+                            </span>
+                          </div>
+                          <Badge variant="neutral" className="max-w-[116px] shrink-0 truncate text-[10px]">
                             {c.sourceLabel}
                           </Badge>
                         </div>
                         <span className="mono truncate text-[10.5px] text-[var(--rh-text-secondary)]">
                           {stripCjkInMono(c.token)}
                         </span>
+                        {c.sampleValue && (
+                          <div className="flex items-center gap-1 text-[10px] text-[var(--rh-text-muted)]">
+                            <span className="shrink-0">{t('workflow.var.sampleLabel')}:</span>
+                            <span
+                              className={
+                                hasCjk(c.sampleValue)
+                                  ? 'min-w-0 truncate text-[var(--rh-text-secondary)]'
+                                  : 'mono min-w-0 truncate text-[var(--rh-text-secondary)]'
+                              }
+                            >
+                              {c.sampleValue}
+                            </span>
+                          </div>
+                        )}
                       </button>
                     ))}
                   </div>

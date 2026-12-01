@@ -498,3 +498,15 @@ func (b agentWorkflowManagePortBridge) ResetOfficialCustomNode(_ context.Context
 	}
 	return toJSONMap(cn)
 }
+
+func (b agentWorkflowManagePortBridge) TestStep(ctx context.Context, raw map[string]any) (map[string]any, error) {
+	var req workflow.TestStepRequest
+	if err := decodeFromMap(raw, &req); err != nil {
+		return nil, err
+	}
+	res, err := b.deps.Workflow.TestStep(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMap(res)
+}

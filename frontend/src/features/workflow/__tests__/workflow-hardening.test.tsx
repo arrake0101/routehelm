@@ -1,5 +1,4 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
 import { type HostRecord, SettingsApi, WorkflowApi } from '@/lib/bridge';
@@ -10,14 +9,14 @@ import {
   STANDALONE_TEMPLATES_3,
   createStandaloneSampleRun,
 } from '@/lib/workflow-standalone';
-import type { BlockMeta, WorkflowDefinition } from '@/lib/workflow-types';
-import { BlockPaletteDrawer } from '../BlockPaletteDrawer';
-import { NodeInspector } from '../NodeInspector';
+import type { WorkflowDefinition } from '@/lib/workflow-types';
+import { InlineStepPicker } from '../InlineStepPicker';
 import { VariablePicker, insertVariableAtCursor } from '../VariablePicker';
 import { WorkflowArtifactsPanel } from '../WorkflowArtifactsPanel';
 import { WorkflowCanvas } from '../WorkflowCanvas';
-import { WorkflowHub } from '../WorkflowHub';
 import { WorkflowLaunchModal } from '../WorkflowLaunchModal';
+import { WorkflowSidebar } from '../WorkflowSidebar';
+import { WorkflowStepCard } from '../WorkflowStepCard';
 import { useWorkflowStore } from '../useWorkflowStore';
 import { localizeWorkflowDescription, localizeWorkflowText } from '../workflowLocalization';
 import { installReactFlowJsdomMocks } from './reactflow-test-utils';
@@ -51,69 +50,20 @@ function makeWorkflow(): WorkflowDefinition {
         },
       },
       {
-        id: 'n_custom',
-        type: 'custom.ext_probe',
-        label: 'Custom Probe',
-        target: 'memory',
+        id: 'n_ssh',
+        type: 'ssh.exec',
+        label: 'Remote Diagnostic',
+        target: 'host',
         position: { x: 400, y: 100 },
-        ruleSummary: 'Custom JSON block',
-        config: {},
-      },
-      {
-        id: 'n_schema',
-        type: 'custom.schema_filter',
-        label: 'Schema Filter',
-        target: 'memory',
-        position: { x: 720, y: 100 },
-        ruleSummary: 'Filter hosts',
-        config: { role: '', networkMode: 'public_ip', maxRttMs: 120 },
+        ruleSummary: 'Run uptime',
+        config: { hostRef: '{{inputs.targetHostId}}', script: 'uptime' },
       },
     ],
-    edges: [
-      { id: 'e_1', source: 'n_trigger', sourceHandle: 'out', target: 'n_custom' },
-      { id: 'e_2', source: 'n_custom', sourceHandle: 'out', target: 'n_schema' },
-    ],
+    edges: [{ id: 'e_1', source: 'n_trigger', sourceHandle: 'out', target: 'n_ssh' }],
   };
 }
 
-const BLOCK_WITH_SCHEMA_SELECTS: BlockMeta = {
-  type: 'custom.schema_filter',
-  code: 'FLT',
-  category: 'logic',
-  target: 'memory',
-  riskBadge: 'read-only',
-  titleZh: '主机筛选',
-  titleEn: 'Host Filter',
-  summaryZh: '按条件筛选主机',
-  summaryEn: 'Filter hosts by rule',
-  ports: ['pass', 'default'],
-  zeroWrite: true,
-  fields: [
-    {
-      key: 'role',
-      labelZh: '角色过滤',
-      labelEn: 'Role Filter',
-      kind: 'select',
-      options: ['', 'direct', 'relay', 'landing', 'general', 'fixed_host'],
-    },
-    {
-      key: 'networkMode',
-      labelZh: '网络模式',
-      labelEn: 'Network Mode',
-      kind: 'select',
-      options: ['', 'public_ip', 'nat', 'ipv6_only'],
-    },
-    {
-      key: 'maxRttMs',
-      labelZh: '最大延迟 (ms)',
-      labelEn: 'Max RTT (ms)',
-      kind: 'number',
-    },
-  ],
-  defaultConfig: { role: '', networkMode: 'public_ip', maxRttMs: 120 },
-};
-
-describe('Wave 16 Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
+describe('Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
   let restoreMocks: (() => void) | null = null;
 
   beforeEach(() => {
@@ -124,136 +74,6 @@ describe('Wave 16 Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
     vi.restoreAllMocks();
     restoreMocks?.();
     restoreMocks = null;
-  });
-
-  it('P0: allows free typing in NodeInspector fallback JSON params textarea, shows inline validation error on invalid JSON, and commits valid JSON cleanly', () => {
-    const onUpdateNode = vi.fn();
-    function InspectorHarness() {
-      const [wf, setWf] = useState<WorkflowDefinition>(makeWorkflow);
-      const [selId, setSelId] = useState('n_custom');
-      const selectedNode = wf.nodes.find((n) => n.id === selId) ?? null;
-      return (
-        <div>
-          <button type="button" data-testid="switch-to-second" onClick={() => setSelId('n_trigger')}>
-            Switch
-          </button>
-          <NodeInspector
-            locale="en-US"
-            mode="authoring"
-            workflow={wf}
-            blocks={STANDALONE_BLOCKS_12}
-            selectedNode={selectedNode}
-            blockMeta={null}
-            selectedRun={null}
-            validationIssues={[]}
-            onUpdateNode={(next) => {
-              onUpdateNode(next);
-              setWf((prev) => ({
-                ...prev,
-                nodes: prev.nodes.map((n) => (n.id === next.id ? next : n)),
-              }));
-            }}
-            onAddEdge={() => {}}
-            onRemoveEdge={() => {}}
-            onDeleteNode={() => {}}
-            onOpenAgentRescue={() => {}}
-          />
-        </div>
-      );
-    }
-
-    render(<InspectorHarness />);
-    const textarea = screen.getByTestId('inspector-params-json') as HTMLTextAreaElement;
-    expect(textarea.value).toBe('{}');
-
-    // Type invalid partial JSON -> must NOT snap back to '{}' and must show inline error
-    fireEvent.change(textarea, { target: { value: '{"timeout": ' } });
-    expect(textarea.value).toBe('{"timeout": ');
-    expect(textarea.getAttribute('aria-invalid')).toBe('true');
-    expect(screen.getByTestId('inspector-params-json-error')).toBeInTheDocument();
-    expect(onUpdateNode).not.toHaveBeenCalled();
-
-    // Non-object JSON array is rejected cleanly
-    fireEvent.change(textarea, { target: { value: '[1, 2, 3]' } });
-    expect(textarea.value).toBe('[1, 2, 3]');
-    expect(screen.getByTestId('inspector-params-json-error')).toBeInTheDocument();
-    expect(onUpdateNode).not.toHaveBeenCalled();
-
-    // Complete valid JSON object -> clears error & commits parsed object
-    fireEvent.change(textarea, { target: { value: '{"timeout": 42, "tag": "jp"}' } });
-    expect(textarea.value).toBe('{"timeout": 42, "tag": "jp"}');
-    expect(screen.queryByTestId('inspector-params-json-error')).not.toBeInTheDocument();
-    expect(onUpdateNode).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: 'n_custom',
-        config: { timeout: 42, tag: 'jp' },
-      }),
-    );
-
-    // Blur formats valid JSON cleanly
-    fireEvent.blur(textarea);
-    expect(textarea.value).toBe(JSON.stringify({ timeout: 42, tag: 'jp' }, null, 2));
-  });
-
-  it('P0: allows clearing numeric param and Policy timeout inputs without snapping back to 0 while typing', () => {
-    function NumericHarness() {
-      const [wf, setWf] = useState<WorkflowDefinition>(() => {
-        const base = makeWorkflow();
-        base.nodes[2].policy = { timeoutSec: 45, retries: 2 };
-        return base;
-      });
-      const selectedNode = wf.nodes[2];
-      return (
-        <NodeInspector
-          locale="en-US"
-          mode="authoring"
-          workflow={wf}
-          blocks={[...STANDALONE_BLOCKS_12, BLOCK_WITH_SCHEMA_SELECTS]}
-          selectedNode={selectedNode}
-          blockMeta={BLOCK_WITH_SCHEMA_SELECTS}
-          selectedRun={null}
-          validationIssues={[]}
-          onUpdateNode={(next) => {
-            setWf((prev) => ({
-              ...prev,
-              nodes: prev.nodes.map((n) => (n.id === next.id ? next : n)),
-            }));
-          }}
-          onAddEdge={() => {}}
-          onRemoveEdge={() => {}}
-          onDeleteNode={() => {}}
-          onOpenAgentRescue={() => {}}
-        />
-      );
-    }
-
-    render(<NumericHarness />);
-    const rttInput = screen.getByTestId('inspector-param-maxRttMs') as HTMLInputElement;
-    expect(rttInput.value).toBe('120');
-
-    // Clear input completely while focused -> stays empty instead of snapping to "0"
-    fireEvent.focus(rttInput);
-    fireEvent.change(rttInput, { target: { value: '' } });
-    expect(rttInput.value).toBe('');
-
-    // Type new number cleanly
-    fireEvent.change(rttInput, { target: { value: '85' } });
-    expect(rttInput.value).toBe('85');
-    fireEvent.blur(rttInput);
-    expect(rttInput.value).toBe('85');
-
-    // Wave 19 Advanced Settings collapsible: starts collapsed, expanding exposes timeoutSec with fallback 60 on empty blur
-    const advToggle = screen.getByTestId('inspector-advanced-toggle');
-    expect(advToggle).toHaveAttribute('aria-expanded', 'false');
-    fireEvent.click(advToggle);
-    expect(advToggle).toHaveAttribute('aria-expanded', 'true');
-    const timeoutInput = screen.getByTestId('inspector-policy-timeout') as HTMLInputElement;
-    expect(timeoutInput.value).toBe('45');
-    fireEvent.focus(timeoutInput);
-    fireEvent.change(timeoutInput, { target: { value: '' } });
-    expect(timeoutInput.value).toBe('');
-    fireEvent.blur(timeoutInput);
-    expect(timeoutInput.value).toBe('60');
   });
 
   it('P1: VariablePicker surfaces inputs.*, item.* (inside logic.batch), and upstream steps.<id>.output.* tokens and inserts at cursor', async () => {
@@ -272,22 +92,18 @@ describe('Wave 16 Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
     const popover = await screen.findByTestId('variable-picker-popover');
     expect(popover).toBeInTheDocument();
 
-    // Includes inputs.*, batch item.*, and upstream trigger output.*
     expect(screen.getByTestId('var-option-{{inputs.hostIds}}')).toBeInTheDocument();
     expect(screen.getByTestId('var-option-{{item.hostId}}')).toBeInTheDocument();
     expect(screen.getByTestId('var-option-{{steps.trigger_form_01.output.inputs}}')).toBeInTheDocument();
 
-    // Search filters cleanly
     const search = screen.getByTestId('variable-picker-search');
     fireEvent.change(search, { target: { value: 'item.host' } });
     expect(screen.getByTestId('var-option-{{item.hostId}}')).toBeInTheDocument();
     expect(screen.queryByTestId('var-option-{{inputs.hostIds}}')).not.toBeInTheDocument();
 
-    // Clicking option emits token and closes popover
     fireEvent.click(screen.getByTestId('var-option-{{item.hostId}}'));
     expect(onInsert).toHaveBeenCalledWith('{{item.hostId}}');
 
-    // Cursor-position insertion helper splices right between prefix and suffix
     const input = document.createElement('input');
     input.value = 'ssh root@ --port 22';
     input.setSelectionRange(9, 9);
@@ -298,69 +114,7 @@ describe('Wave 16 Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
     expect(result).toBe('ssh root@{{item.hostId}} --port 22');
   });
 
-  it('P1: localizes NodeInspector selects, excludes selectedNode from edgeTarget, and applies concurrencyKey presets cleanly', async () => {
-    const onUpdateNode = vi.fn();
-    const wf = makeWorkflow();
-    render(
-      <NodeInspector
-        locale="zh-CN"
-        mode="authoring"
-        workflow={wf}
-        blocks={[...STANDALONE_BLOCKS_12, BLOCK_WITH_SCHEMA_SELECTS]}
-        selectedNode={wf.nodes[2]}
-        blockMeta={BLOCK_WITH_SCHEMA_SELECTS}
-        selectedRun={null}
-        validationIssues={[]}
-        onUpdateNode={onUpdateNode}
-        onAddEdge={() => {}}
-        onRemoveEdge={() => {}}
-        onDeleteNode={() => {}}
-        onOpenAgentRescue={() => {}}
-      />,
-    );
-
-    const roleTrigger = screen.getByTestId('inspector-param-role');
-    expect(roleTrigger.textContent).toContain('不限');
-    expect(roleTrigger.textContent).not.toContain('(any)');
-
-    const netTrigger = screen.getByTestId('inspector-param-networkMode');
-    expect(netTrigger.textContent).toContain('公网 IP');
-    expect(netTrigger.textContent).not.toContain('public_ip');
-
-    // Expand Wave 19 default-collapsed Advanced Settings to inspect outgoing edges & concurrency presets
-    const advToggle = screen.getByTestId('inspector-advanced-toggle');
-    expect(advToggle).toHaveAttribute('aria-expanded', 'false');
-    fireEvent.click(advToggle);
-
-    // Edge port select shows localized label, not raw 'pass'
-    const portTrigger = screen.getByTestId('inspector-edge-port-select');
-    expect(portTrigger.textContent).toContain('通过');
-
-    // Edge target select displays valid non-trigger target ('Custom Probe') and excludes selectedNode ('Schema Filter') & triggers ('Form Launch')
-    const targetTrigger = screen.getByTestId('inspector-edge-target-select');
-    expect(targetTrigger.textContent).toContain('Custom Probe');
-    expect(targetTrigger.textContent).not.toContain('Schema Filter');
-    expect(targetTrigger.textContent).not.toContain('Form Launch');
-
-    fireEvent.click(targetTrigger);
-    const options = await screen.findAllByRole('option');
-    const optionTexts = options.map((o) => o.textContent ?? '');
-    expect(optionTexts).toContain('Custom Probe');
-    expect(optionTexts).not.toContain('Form Launch');
-    expect(optionTexts).not.toContain('Schema Filter');
-
-    // Concurrency lock preset inside Advanced Settings writes `local-nic` with limit 1
-    fireEvent.click(screen.getByTestId('inspector-lock-preset-local-nic'));
-    expect(onUpdateNode).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: 'n_schema',
-        concurrencyKey: 'local-nic',
-        concurrencyLimit: 1,
-      }),
-    );
-  });
-
-  it('P1/P2: shows dirty badge on edit, disables Save during in-flight save, and shows saved badge on completion', async () => {
+  it('P1/P2: shows dirty badge on Live Runbook edit, disables Save during in-flight save, and shows saved badge on completion', async () => {
     let resolveSave!: (wf: WorkflowDefinition) => void;
     const saveSpy = vi.spyOn(WorkflowApi, 'saveWorkflow').mockImplementation(
       (wf) =>
@@ -370,15 +124,17 @@ describe('Wave 16 Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
     );
 
     render(<App initialRoute="workflows" />);
-    await screen.findByTestId('wf-template-tpl-01-deploy-speedtest');
-    fireEvent.click(screen.getByTestId('wf-clone-btn-tpl-01-deploy-speedtest'));
-    await screen.findByTestId('workflow-canvas-root');
+    await screen.findByTestId('wf-sidebar-template-tpl-01-deploy-speedtest', undefined, {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByTestId('wf-sidebar-template-clone-tpl-01-deploy-speedtest'));
+    await screen.findByTestId('runbook-step-card-step1_facts');
 
-    // Freshly cloned workflow is clean (no dirty badge)
     expect(screen.queryByTestId('wf-dirty-badge')).not.toBeInTheDocument();
 
-    // Edit node title -> dirty badge appears
-    const titleInput = screen.getByTestId('inspector-node-title-input');
+    // Expand step1_facts and edit title inline -> dirty badge appears
+    fireEvent.click(screen.getByTestId('runbook-step-toggle-step1_facts'));
+    const titleInput = await screen.findByTestId('runbook-step-title-input-step1_facts');
     fireEvent.change(titleInput, { target: { value: 'Edited Step Title' } });
     expect(screen.getByTestId('wf-dirty-badge')).toBeInTheDocument();
 
@@ -389,7 +145,6 @@ describe('Wave 16 Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
     fireEvent.click(saveBtn);
     expect(saveSpy).toHaveBeenCalledTimes(1);
 
-    // Resolve save -> dirty badge clears and saved confirmation badge appears
     await act(async () => {
       resolveSave(makeWorkflow());
     });
@@ -399,7 +154,7 @@ describe('Wave 16 Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
     });
   });
 
-  it('P1/P2: localizes built-in cloned template nodes & descriptions in en-US with zero CJK and zero patch_blocked_lxc leak', async () => {
+  it('P1/P2: localizes built-in cloned template steps & descriptions in en-US with zero CJK and zero patch_blocked_lxc leak', async () => {
     const enSettings = defaultSettings();
     enSettings.ui.locale = 'en-US';
     vi.spyOn(SettingsApi, 'get').mockResolvedValue(enSettings);
@@ -416,27 +171,20 @@ describe('Wave 16 Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
     vi.spyOn(WorkflowApi, 'listTemplates').mockResolvedValue(goStyleTemplates);
 
     render(<App initialRoute="workflows" />);
-    const tpl01Card = await screen.findByTestId('wf-template-tpl-01-deploy-speedtest');
+    const tpl01Card = await screen.findByTestId('wf-sidebar-template-tpl-01-deploy-speedtest', undefined, {
+      timeout: 5000,
+    });
     expect(tpl01Card.textContent).not.toContain('patch_blocked_lxc');
     expect(tpl01Card.textContent).toContain('LXC safe skip');
 
-    // Clone tpl-02-batch-audit-rank in en-US mode -> zero Chinese leaked in Canvas nodes or Inspector
-    fireEvent.click(screen.getByTestId('wf-clone-btn-tpl-02-batch-audit-rank'));
-    const canvas = await screen.findByTestId('workflow-canvas-root');
-    const inspector = await screen.findByTestId('workflow-authoring-inspector');
-
-    const nodeCards = canvas.querySelectorAll('[data-testid^="rf-node-"], [data-testid^="rf-batch-group-"]');
-    expect(nodeCards.length).toBeGreaterThanOrEqual(4);
-    for (const card of Array.from(nodeCards)) {
-      expect(hasCjk(card.textContent ?? '')).toBe(false);
-    }
-
-    expect(hasCjk(inspector.textContent ?? '')).toBe(false);
-    const titleInput = screen.getByTestId('inspector-node-title-input') as HTMLInputElement;
-    expect(hasCjk(titleInput.value)).toBe(false);
+    // Clone tpl-02-batch-audit-rank in en-US mode -> zero Chinese leaked in Live Runbook
+    fireEvent.click(screen.getByTestId('wf-sidebar-template-clone-tpl-02-batch-audit-rank'));
+    const runbook = await screen.findByTestId('runbook-flow-view');
+    await screen.findByTestId('runbook-batch-batch_hosts_02');
+    expect(hasCjk(runbook.textContent ?? '')).toBe(false);
   });
 
-  it('P0/P1/P2: WorkflowHub controlled Cron input, ConfirmDialog active Cron warning, Palette 12-step empty state, and Replay status badges across zh-CN & en-US', async () => {
+  it('P0/P1/P2: WorkflowSidebar Cron toggle, ConfirmDialog delete, InlineStepPicker empty search, and Replay status badges across zh-CN & en-US', async () => {
     const onToggleCron = vi.fn();
     const onDeleteWorkflow = vi.fn();
     const onCreateBlank = vi.fn();
@@ -449,135 +197,104 @@ describe('Wave 16 Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
       cronEnabled: true,
     };
 
-    const { rerender, unmount } = render(
-      <WorkflowHub
+    const { unmount } = render(
+      <WorkflowSidebar
         locale="en-US"
         workflows={[cronWf]}
         templates={STANDALONE_TEMPLATES_3}
         runs={[]}
+        selectedWorkflowId={cronWf.id}
+        onSelectWorkflow={() => {}}
         onCreateBlank={onCreateBlank}
         onCloneTemplate={() => {}}
-        onEditWorkflow={() => {}}
-        onViewReplay={() => {}}
         onToggleCron={onToggleCron}
-        onTriggerCronNow={() => {}}
         onDeleteWorkflow={onDeleteWorkflow}
       />,
     );
 
-    // New Blank Workflow button works
-    fireEvent.click(screen.getByTestId('wf-create-blank-btn'));
+    fireEvent.click(screen.getByTestId('wf-sidebar-new-btn'));
     expect(onCreateBlank).toHaveBeenCalledTimes(1);
 
-    const cronInput = screen.getByTestId('wf-cron-input-wf-cron-ctrl') as HTMLInputElement;
-    expect(cronInput.value).toBe('0 * * * *');
+    fireEvent.click(screen.getByTestId('wf-sidebar-cron-wf-cron-ctrl'));
+    expect(onToggleCron).toHaveBeenCalledWith(cronWf, false, '0 * * * *');
 
-    // Save on Enter
-    fireEvent.change(cronInput, { target: { value: '*/15 * * * *' } });
-    fireEvent.keyDown(cronInput, { key: 'Enter' });
-    expect(onToggleCron).toHaveBeenCalledWith(cronWf, true, '*/15 * * * *');
-
-    // Syncs cleanly when external workflow event updates wf.cronExpr
-    rerender(
-      <WorkflowHub
-        locale="en-US"
-        workflows={[{ ...cronWf, cronExpr: '30 2 * * *' }]}
-        templates={STANDALONE_TEMPLATES_3}
-        runs={[]}
-        onCreateBlank={onCreateBlank}
-        onCloneTemplate={() => {}}
-        onEditWorkflow={() => {}}
-        onViewReplay={() => {}}
-        onToggleCron={onToggleCron}
-        onTriggerCronNow={() => {}}
-        onDeleteWorkflow={onDeleteWorkflow}
-      />,
-    );
-    expect((screen.getByTestId('wf-cron-input-wf-cron-ctrl') as HTMLInputElement).value).toBe(
-      '30 2 * * *',
-    );
-
-    // Delete active Cron workflow shows Cron warning inside ConfirmDialog
-    fireEvent.click(screen.getByTestId('wf-delete-btn-wf-cron-ctrl'));
+    fireEvent.click(screen.getByTestId('wf-sidebar-delete-wf-cron-ctrl'));
     expect(await screen.findByTestId('wf-delete-confirm-dialog')).toBeInTheDocument();
-    expect(screen.getByTestId('wf-delete-cron-warning')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('wf-delete-confirm-dialog-confirm'));
     await waitFor(() => {
       expect(onDeleteWorkflow).toHaveBeenCalledTimes(1);
     });
     unmount();
 
-    // BlockPaletteDrawer 0-hits empty state + clear search + 12-step count badge
-    const { unmount: unmountPalette } = render(
-      <BlockPaletteDrawer
+    // InlineStepPicker 0-hits empty search state
+    const { unmount: unmountPicker } = render(
+      <InlineStepPicker
         locale="en-US"
         blocks={STANDALONE_BLOCKS_12}
-        onAddBlock={() => {}}
+        customNodes={[]}
+        allWorkflows={[]}
+        onInsertNode={() => {}}
       />,
     );
-    expect(screen.getByTestId('palette-steps-count').textContent).toContain('12');
-    const search = screen.getByTestId('workflow-palette-search');
+    fireEvent.click(screen.getByTestId('inline-step-picker-trigger'));
+    const search = await screen.findByTestId('inline-step-picker-search');
     fireEvent.change(search, { target: { value: 'nonexistent-xyz-block' } });
-    expect(screen.getByTestId('palette-empty-state')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('palette-clear-search-btn'));
-    expect(screen.queryByTestId('palette-empty-state')).not.toBeInTheDocument();
-    unmountPalette();
+    expect(screen.getByTestId('inline-step-picker-popup').textContent).toContain('No matching');
+    unmountPicker();
 
-    // Run status badges across WorkflowHub & WorkflowArtifactsPanel in both locales
+    // Run status badges across WorkflowSidebar & WorkflowArtifactsPanel in both locales
     const baseRun = createStandaloneSampleRun();
     const statuses: Array<{
       status: string;
-      variant: string;
       enLabel: string;
       zhLabel: string;
     }> = [
-      { status: 'partial', variant: 'warning', enLabel: 'Partial', zhLabel: '部分通过' },
-      { status: 'aborted', variant: 'danger', enLabel: 'Aborted', zhLabel: '已中止' },
-      { status: 'failed', variant: 'danger', enLabel: 'Failed', zhLabel: '已失败' },
-      { status: 'passed', variant: 'success', enLabel: 'Passed', zhLabel: '已通过' },
-      { status: 'succeeded', variant: 'success', enLabel: 'Passed', zhLabel: '已通过' },
+      { status: 'partial', enLabel: 'Partial', zhLabel: '部分通过' },
+      { status: 'aborted', enLabel: 'Aborted', zhLabel: '已中止' },
+      { status: 'failed', enLabel: 'Failed', zhLabel: '已失败' },
+      { status: 'passed', enLabel: 'Passed', zhLabel: '已通过' },
+      { status: 'succeeded', enLabel: 'Passed', zhLabel: '已通过' },
     ];
     const wf = { ...makeWorkflow(), id: 'wf-status-check' };
 
-    for (const { status, variant, enLabel, zhLabel } of statuses) {
+    for (const { status, enLabel, zhLabel } of statuses) {
       const run = { ...baseRun, id: `run-${status}`, workflowId: wf.id, status };
 
-      const { container: hubContainer, rerender: rerenderHub, unmount: unmountHub } = render(
-        <WorkflowHub
+      const { container: sbContainer, rerender: rerenderSb, unmount: unmountSb } = render(
+        <WorkflowSidebar
           locale="en-US"
           workflows={[wf]}
           templates={STANDALONE_TEMPLATES_3}
           runs={[run]}
+          selectedWorkflowId={wf.id}
+          onSelectWorkflow={() => {}}
+          onCreateBlank={() => {}}
           onCloneTemplate={() => {}}
-          onEditWorkflow={() => {}}
-          onViewReplay={() => {}}
           onToggleCron={() => {}}
-          onTriggerCronNow={() => {}}
           onDeleteWorkflow={() => {}}
         />,
       );
-      expect(screen.getByTestId(`wf-run-status-${wf.id}`).getAttribute('data-variant')).toBe(variant);
-      expect(screen.getByTestId(`wf-run-status-${wf.id}`).textContent).toBe(enLabel);
+      expect(screen.getByTestId(`wf-sidebar-item-${wf.id}`).textContent).toContain(enLabel);
 
-      rerenderHub(
-        <WorkflowHub
+      rerenderSb(
+        <WorkflowSidebar
           locale="zh-CN"
           workflows={[wf]}
           templates={STANDALONE_TEMPLATES_3}
           runs={[run]}
+          selectedWorkflowId={wf.id}
+          onSelectWorkflow={() => {}}
+          onCreateBlank={() => {}}
           onCloneTemplate={() => {}}
-          onEditWorkflow={() => {}}
-          onViewReplay={() => {}}
           onToggleCron={() => {}}
-          onTriggerCronNow={() => {}}
           onDeleteWorkflow={() => {}}
         />,
       );
-      expect(screen.getByTestId(`wf-run-status-${wf.id}`).textContent).toBe(zhLabel);
-      for (const monoEl of Array.from(hubContainer.querySelectorAll('.mono, code, pre, kbd'))) {
+      expect(screen.getByTestId(`wf-sidebar-item-${wf.id}`).textContent).toContain(zhLabel);
+      for (const monoEl of Array.from(sbContainer.querySelectorAll('.mono, code, pre, kbd'))) {
         expect(hasCjk(monoEl.textContent ?? '')).toBe(false);
       }
-      unmountHub();
+      unmountSb();
 
       const { container: artContainer, rerender: rerenderArt, unmount: unmountArt } = render(
         <WorkflowArtifactsPanel locale="en-US" run={run} />,
@@ -592,49 +309,36 @@ describe('Wave 16 Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
     }
   });
 
-  it('Wave 16 Commercial Copy: enforces jargon-free copy across all 3 official templates, 12 atomic blocks, and Canvas in zh-CN & en-US', () => {
+  it('Commercial Copy: enforces jargon-free copy across WorkflowSidebar, InlineStepPicker, and WorkflowCanvas in zh-CN & en-US', async () => {
     const bannedJargonRe =
       /\bVPS\b|\bHostFacts\b|\bHITL\b|金丝雀|积木|验货|落盘|硬熔断|物理网卡真连|22\+5|patch_blocked_lxc/;
 
     for (const loc of ['zh-CN', 'en-US'] as const) {
-      // 1. BlockPaletteDrawer renders 12 atomic blocks cleanly
-      const { container: palContainer, unmount: unmountPal } = render(
-        <BlockPaletteDrawer locale={loc} blocks={STANDALONE_BLOCKS_12} onAddBlock={() => {}} />,
-      );
-      expect(screen.getByTestId('palette-steps-count').textContent).toContain('12');
-      expect(palContainer.textContent ?? '').not.toMatch(bannedJargonRe);
-      for (const monoEl of Array.from(palContainer.querySelectorAll('.mono, code, pre, kbd'))) {
-        expect(hasCjk(monoEl.textContent ?? '')).toBe(false);
-      }
-      unmountPal();
-
-      // 2. WorkflowHub renders all 3 official templates cleanly
-      const { container: hubContainer, unmount: unmountHub } = render(
-        <WorkflowHub
+      const { container: sbContainer, unmount: unmountSb } = render(
+        <WorkflowSidebar
           locale={loc}
           workflows={[]}
           templates={STANDALONE_TEMPLATES_3}
           runs={[]}
+          selectedWorkflowId=""
+          onSelectWorkflow={() => {}}
+          onCreateBlank={() => {}}
           onCloneTemplate={() => {}}
-          onEditWorkflow={() => {}}
-          onViewReplay={() => {}}
           onToggleCron={() => {}}
-          onTriggerCronNow={() => {}}
           onDeleteWorkflow={() => {}}
         />,
       );
-      expect(hubContainer.textContent ?? '').not.toMatch(bannedJargonRe);
-      for (const monoEl of Array.from(hubContainer.querySelectorAll('.mono, code, pre, kbd'))) {
+      expect(sbContainer.textContent ?? '').not.toMatch(bannedJargonRe);
+      for (const monoEl of Array.from(sbContainer.querySelectorAll('.mono, code, pre, kbd'))) {
         expect(hasCjk(monoEl.textContent ?? '')).toBe(false);
       }
-      unmountHub();
+      unmountSb();
 
-      // 3. WorkflowCanvas renders Official Template 01 cleanly
       const { container: canvasContainer, unmount: unmountCanvas } = render(
         <div style={{ width: 1000, height: 700, display: 'flex' }}>
           <WorkflowCanvas
             locale={loc}
-            subView="canvas"
+            subView="replay"
             workflow={STANDALONE_TEMPLATES_3[0].definition}
             blocks={STANDALONE_BLOCKS_12}
             hosts={[]}
@@ -656,84 +360,13 @@ describe('Wave 16 Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
       unmountCanvas();
     }
 
-    // Template descriptions localize cleanly to zh-CN without banned jargon
     for (const tpl of STANDALONE_TEMPLATES_3) {
       const zhDesc = localizeWorkflowDescription(tpl.definition, 'zh-CN', STANDALONE_TEMPLATES_3);
       expect(zhDesc).not.toMatch(bannedJargonRe);
     }
   });
 
-  it('Wave 16 Review Hardening: InputFieldsEditor & logic.branch preserve input DOM element and focus while typing keys/ports', () => {
-    const wfWithBranch: WorkflowDefinition = {
-      ...makeWorkflow(),
-      nodes: [
-        ...makeWorkflow().nodes,
-        {
-          id: 'n_branch',
-          type: 'logic.branch',
-          label: 'Route Check',
-          target: 'memory',
-          position: { x: 1000, y: 100 },
-          config: {
-            cases: [{ port: 'pass', label: 'Pass', expr: 'true' }],
-          },
-        },
-      ],
-    };
-
-    function FocusHarness() {
-      const [wf, setWf] = useState<WorkflowDefinition>(wfWithBranch);
-      const [selId, setSelId] = useState('n_trigger');
-      const selectedNode = wf.nodes.find((n) => n.id === selId) ?? null;
-      const meta = STANDALONE_BLOCKS_12.find((b) => b.type === selectedNode?.type) ?? null;
-      return (
-        <div>
-          <button type="button" data-testid="select-branch" onClick={() => setSelId('n_branch')}>
-            Select Branch
-          </button>
-          <NodeInspector
-            locale="en-US"
-            mode="authoring"
-            workflow={wf}
-            blocks={STANDALONE_BLOCKS_12}
-            selectedNode={selectedNode}
-            blockMeta={meta}
-            selectedRun={null}
-            validationIssues={[]}
-            onUpdateNode={(next) =>
-              setWf((prev) => ({
-                ...prev,
-                nodes: prev.nodes.map((n) => (n.id === next.id ? next : n)),
-              }))
-            }
-            onAddEdge={() => {}}
-            onRemoveEdge={() => {}}
-            onDeleteNode={() => {}}
-            onOpenAgentRescue={() => {}}
-          />
-        </div>
-      );
-    }
-
-    render(<FocusHarness />);
-    const keyInput = screen.getByTestId('inspector-form-inputs-key-0') as HTMLInputElement;
-    keyInput.focus();
-    expect(document.activeElement).toBe(keyInput);
-    fireEvent.change(keyInput, { target: { value: 'targetHostIdX' } });
-    expect(screen.getByTestId('inspector-form-inputs-key-0')).toBe(keyInput);
-    expect(document.activeElement).toBe(keyInput);
-
-    // Switch to logic.branch and verify port input never remounts on keystroke
-    fireEvent.click(screen.getByTestId('select-branch'));
-    const portInput = screen.getByTestId('inspector-branch-case-port-0') as HTMLInputElement;
-    portInput.focus();
-    expect(document.activeElement).toBe(portInput);
-    fireEvent.change(portInput, { target: { value: 'pass_ok' } });
-    expect(screen.getByTestId('inspector-branch-case-port-0')).toBe(portInput);
-    expect(document.activeElement).toBe(portInput);
-  });
-
-  it('Wave 16 Review Hardening: WorkflowLaunchModal preserves user edits & batch mode across background host refreshes and localizes Go Chinese labels in en-US', () => {
+  it('WorkflowLaunchModal preserves user edits & batch mode across background host refreshes and localizes Go Chinese labels in en-US', () => {
     const hostA: HostRecord = {
       id: 'h-1',
       name: 'JP-Tokyo-01',
@@ -782,17 +415,14 @@ describe('Wave 16 Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
       />,
     );
 
-    // Go Chinese label "服务域名" must localize cleanly in en-US
     expect(localizeWorkflowText('服务域名', 'en-US')).toBe('Service Domain');
     expect(screen.getByTestId('workflow-launch-modal').textContent ?? '').not.toMatch(/服务域名/);
 
-    // Switch to batch mode and edit domain in set 0
     fireEvent.click(screen.getByTestId('launch-mode-batch'));
     const domainInput = screen.getByTestId('launch-field-0-domain') as HTMLInputElement;
     fireEvent.change(domainInput, { target: { value: 'custom.prod.example' } });
     expect(domainInput.value).toBe('custom.prod.example');
 
-    // Simulate background hosts refresh with new array reference while modal stays open
     rerender(
       <WorkflowLaunchModal
         open={true}
@@ -805,12 +435,11 @@ describe('Wave 16 Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
       />,
     );
 
-    // User's batch mode and edited domain MUST NOT be wiped!
     expect((screen.getByTestId('launch-field-0-domain') as HTMLInputElement).value).toBe('custom.prod.example');
     expect(screen.getByTestId('launch-field-1-domain')).toBeInTheDocument();
   });
 
-  it('Wave 16 Review Hardening: useWorkflowStore.updateNode clears parentId: undefined, converts coords to absolute, and prunes cross-batch edges', () => {
+  it('useWorkflowStore.updateNode clears parentId: undefined, converts coords to absolute, and prunes cross-batch edges', () => {
     const batchDef: WorkflowDefinition = {
       id: 'wf-reparent-test',
       version: 2,
@@ -867,12 +496,11 @@ describe('Wave 16 Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
     expect(child1?.data.node.parentId).toBeUndefined();
     expect(child1?.position.x).toBe(330);
     expect(child1?.position.y).toBe(190);
-    // Cross-batch edge child_1 (top-level) -> child_2 (inside batch_1) must be pruned automatically
     expect(state.edges.some((e) => e.id === 'e_inner')).toBe(false);
     expect(state.edges.some((e) => e.id === 'e_top')).toBe(true);
   });
 
-  it('Wave 16 Review Hardening: WorkflowArtifactsPanel renders CJK artifacts legibly with 0 CJK in .mono/code/pre/kbd', () => {
+  it('WorkflowArtifactsPanel renders CJK artifacts legibly with 0 CJK in .mono/code/pre/kbd', () => {
     const baseRun = createStandaloneSampleRun();
     const cjkRun = {
       ...baseRun,
@@ -906,7 +534,7 @@ describe('Wave 16 Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
     }
   });
 
-  it('Wave 17 Review Hardening: NodeInspector renders secret & unknown input field types without crashing and WorkflowLaunchModal localizes tpl-04 select options in en-US', () => {
+  it('WorkflowStepCard renders trigger.form secret/unknown inputs safely and WorkflowLaunchModal localizes tpl-04 select options in en-US', () => {
     const wfWithSecret: WorkflowDefinition = {
       ...makeWorkflow(),
       nodes: [
@@ -926,25 +554,24 @@ describe('Wave 16 Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
       ],
       edges: [],
     };
-    const { unmount } = render(
-      <NodeInspector
+    const { container, unmount } = render(
+      <WorkflowStepCard
         locale="en-US"
-        mode="authoring"
         workflow={wfWithSecret}
+        node={wfWithSecret.nodes[0]}
+        index={0}
+        totalCount={1}
+        isExpanded={true}
         blocks={STANDALONE_BLOCKS_12}
-        selectedNode={wfWithSecret.nodes[0]}
-        blockMeta={STANDALONE_BLOCKS_12.find((b) => b.type === 'trigger.form') ?? null}
-        selectedRun={null}
-        validationIssues={[]}
+        onToggleExpand={() => {}}
         onUpdateNode={() => {}}
-        onAddEdge={() => {}}
-        onRemoveEdge={() => {}}
         onDeleteNode={() => {}}
-        onOpenAgentRescue={() => {}}
       />,
     );
-    expect(screen.getByTestId('inspector-form-inputs-type-0').textContent).toContain('Secret Ref');
-    expect(screen.getByTestId('inspector-form-inputs-type-1').textContent).toContain('Text');
+    expect(screen.getByTestId('runbook-step-editor-n_trigger')).toBeInTheDocument();
+    for (const monoEl of Array.from(container.querySelectorAll('.mono, code, pre, kbd'))) {
+      expect(hasCjk(monoEl.textContent ?? '')).toBe(false);
+    }
     unmount();
 
     const tpl04 = STANDALONE_TEMPLATES_3.find((t) => t.id === 'tpl-04-host-inspect');

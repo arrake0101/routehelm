@@ -164,3 +164,15 @@ func (w *WorkflowService) PickLocalScriptPath(mode string) (string, error) {
 	p, err := w.deps.PickLocalPath(mode)
 	return p, w.deps.scrubErr(err)
 }
+
+// --- Wave 23: Live Runbook Single-Step Testing & Official Default Lookup ---
+
+func (w *WorkflowService) TestStep(req workflow.TestStepRequest) (workflow.TestStepResult, error) {
+	res, err := w.deps.Workflow.TestStep(context.Background(), req)
+	return res, w.deps.scrubErr(err)
+}
+
+func (w *WorkflowService) GetOfficialCustomNodeDefault(id string) (workflow.CustomNodeDef, error) {
+	res, err := w.deps.Workflow.GetOfficialCustomNodeDefault(strings.TrimSpace(id))
+	return res, w.deps.scrubErr(err)
+}

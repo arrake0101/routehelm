@@ -122,6 +122,7 @@ import {
   STANDALONE_TEMPLATES_3,
   createStandaloneInitialWorkflows,
   createStandaloneSampleRun,
+  getOfficialCustomNodeDefault,
   standaloneDeleteCustomNode,
   standaloneDuplicateCustomNode,
   standaloneExportCustomNodeJSON,
@@ -131,11 +132,13 @@ import {
   standaloneListCustomNodes,
   standaloneResetOfficialCustomNode,
   standaloneSaveCustomNode,
+  standaloneTestStep,
   validateWorkflowClient,
 } from './workflow-standalone';
 import {
   normalizeCustomNodeDef,
   normalizeLocalScriptMeta,
+  normalizeTestStepResult,
   normalizeWorkflowDefinition,
   type ArtifactSpec,
   type BatchRunRequest,
@@ -150,11 +153,15 @@ import {
   type RunDetail,
   type RunRequest,
   type StepLogDTO,
+  type TestStepRequest,
+  type TestStepResult,
   type ValidationReport,
   type WorkflowArtifact,
   type WorkflowDefinition,
   type WorkflowInputField,
 } from './workflow-types';
+
+export type { TestStepRequest, TestStepResult, TestStepStatus } from './workflow-types';
 
 export type RuntimeMode = 'wails' | 'http' | 'standalone';
 
@@ -3337,7 +3344,7 @@ export const AgentApi = {
       { key: 'vaultInput', toolNames: ['vault_request_secret'], enabled: c.vaultInput, riskTier: 'zero-trust', manualOnly: true },
       { key: 'logSearch', toolNames: ['logs_search'], enabled: c.logSearch, riskTier: 'read-only', manualOnly: true },
       { key: 'workflowEdit', toolNames: ['workflow_draft', 'workflow_save', 'custom_node_list', 'custom_node_save', 'custom_node_manage'], enabled: c.workflowEdit, riskTier: 'medium', manualOnly: true },
-      { key: 'workflowDispatch', toolNames: ['workflow_run', 'multihost_exec'], enabled: c.workflowDispatch, riskTier: 'high', manualOnly: true },
+      { key: 'workflowDispatch', toolNames: ['workflow_run', 'multihost_exec', 'workflow_test_step'], enabled: c.workflowDispatch, riskTier: 'high', manualOnly: true },
       { key: 'sshExec', toolNames: ['ssh_exec'], enabled: c.sshExec, riskTier: 'high', manualOnly: true },
       { key: 'sftpTransfer', toolNames: ['sftp_read', 'sftp_write', 'sftp_chmod'], enabled: c.sftpTransfer, riskTier: 'high', manualOnly: true },
       { key: 'apiConnectors', toolNames: ['doc_fetch', 'connector_register', 'connector_http_call', 'connector_save_skill'], enabled: c.apiConnectors, riskTier: 'manual-only', manualOnly: true },
@@ -4497,6 +4504,30 @@ export const WorkflowApi = {
     const run = standalone.workflowRuns.find((r) => r.id === runId);
     if (!run) throw new Error(`Run not found: ${runId}`);
     return JSON.parse(JSON.stringify(run)) as RunDetail;
+  },
+
+  async testStep(req: TestStepRequest): Promise<TestStepResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeTestStepResult(
+        await callBackend<TestStepResult>('WorkflowService.TestStep', req, [req]),
+      );
+    }
+    return standaloneTestStep(req, (chunk) => emitStandalone('workflow:step_log', chunk));
+  },
+
+  async getOfficialCustomNodeDefault(id: string): Promise<CustomNodeDef> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeCustomNodeDef(
+        await callBackend<CustomNodeDef>(
+          'WorkflowService.GetOfficialCustomNodeDefault',
+          { id },
+          [id],
+        ),
+      );
+    }
+    const found = getOfficialCustomNodeDefault(id);
+    if (!found) throw new Error(`No official preset definition found for "${id}"`);
+    return found;
   },
 
   async listActiveCronSessions(): Promise<Array<{ workflowId: string; name: string; cronExpr: string; kind: string }>> {

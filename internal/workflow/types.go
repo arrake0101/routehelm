@@ -108,6 +108,8 @@ type Node struct {
 	ID               string         `json:"id"`
 	Type             string         `json:"type"`
 	CustomNodeID     string         `json:"customNodeId,omitempty"`
+	InlineDef        *CustomNodeDef `json:"inlineDef,omitempty"`
+	Section          string         `json:"section,omitempty"`
 	Label            string         `json:"label"`
 	Target           string         `json:"target"` // "connector" | "host" | "local" | "ai" | "memory"
 	ParentID         string         `json:"parentId,omitempty"`
@@ -222,6 +224,31 @@ type ResolveApprovalRequest struct {
 	Approve       bool           `json:"approve"`
 	TweakParams   map[string]any `json:"tweakParams,omitempty"`
 	EditedCommand string         `json:"editedCommand,omitempty"`
+}
+
+type TestStepRequest struct {
+	WorkflowID       string                    `json:"workflowId,omitempty"`
+	Node             Node                      `json:"node"`
+	TargetHostID     string                    `json:"targetHostId,omitempty"`
+	Inputs           map[string]any            `json:"inputs,omitempty"`
+	PriorStepOutputs map[string]map[string]any `json:"priorStepOutputs,omitempty"`
+	Confirmed        bool                      `json:"confirmed,omitempty"`
+	ApprovalID       string                    `json:"approvalId,omitempty"`
+	TweakValues      map[string]any            `json:"tweakValues,omitempty"`
+}
+
+type TestStepResult struct {
+	RunID            string                   `json:"runId"`
+	NodeID           string                   `json:"nodeId"`
+	Status           string                   `json:"status"` // "completed" | "failed" | "waiting_approval"
+	DurationMs       int64                    `json:"durationMs"`
+	Output           map[string]any           `json:"output,omitempty"`
+	OutputKeys       []string                 `json:"outputKeys,omitempty"`
+	Artifacts        []WorkflowArtifact       `json:"artifacts,omitempty"`
+	LogsExcerpt      string                   `json:"logsExcerpt,omitempty"`
+	Error            string                   `json:"error,omitempty"`
+	ApprovalRequired bool                     `json:"approvalRequired,omitempty"`
+	Approval         *WorkflowApprovalRequest `json:"approval,omitempty"`
 }
 
 type StepLogDTO struct {
@@ -382,10 +409,22 @@ func NormalizeNode(n Node) Node {
 	}
 	n.Params = nil
 
+	n.Section = strings.TrimSpace(n.Section)
 	n.CustomNodeID = strings.TrimSpace(n.CustomNodeID)
 	if n.CustomNodeID == "" {
 		if cid, ok := n.Config["customNodeId"].(string); ok && strings.TrimSpace(cid) != "" {
 			n.CustomNodeID = strings.TrimSpace(cid)
+		}
+	}
+	if n.InlineDef != nil {
+		cloned := cloneCustomNodeDef(*n.InlineDef)
+		n.InlineDef = &cloned
+		if tp == "" || tp == CustomNodeType {
+			n.Type = CustomNodeType
+			tp = CustomNodeType
+		}
+		if strings.TrimSpace(n.Target) == "" && strings.TrimSpace(cloned.DefaultTarget) != "" {
+			n.Target = strings.TrimSpace(cloned.DefaultTarget)
 		}
 	}
 	if n.CustomNodeID != "" && (tp == "" || tp == CustomNodeType) {

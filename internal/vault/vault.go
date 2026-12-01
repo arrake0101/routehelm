@@ -110,6 +110,7 @@ type Vault struct {
 
 	ephemeralMu    sync.Mutex
 	ephemeralKey   []byte
+	ephemeralSeq   uint64
 	ephemeralSlots map[string]ephemeralSlot
 	ephemeralScrub map[string]ephemeralScrubEntry
 }

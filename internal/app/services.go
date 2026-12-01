@@ -220,6 +220,7 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	d.Agent.SetProbeHubPort(agentProbeHubPortBridge{deps: d})
 	d.Agent.SetDirectNICPort(agentDirectNICPortBridge{deps: d})
 	d.Agent.SetWorkflowManagePort(agentWorkflowManagePortBridge{deps: d})
+	d.Agent.SetWorkflowStepTestPort(agentWorkflowManagePortBridge{deps: d})
 
 	d.Updater = updater.NewManager(updater.ManagerConfig{
 		Paths:  paths,

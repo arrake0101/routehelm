@@ -81,8 +81,9 @@ type CapabilityRegistry struct {
 	cfg                *config.Manager
 	sshPort            SSHPort
 	hostCreator        HostCreatorPort
-	workflowPort       WorkflowPort
-	workflowManagePort WorkflowManagePort
+	workflowPort         WorkflowPort
+	workflowManagePort   WorkflowManagePort
+	workflowStepTestPort WorkflowStepTestPort
 	subscriptionPort    SubscriptionPort
 	subRouteTestPort    SubscriptionRouteTestPort
 	probeHubPort        ProbeHubPort
@@ -125,7 +126,7 @@ func (r *CapabilityRegistry) ListCapabilities(cfg config.Settings) []CapabilityM
 		{Key: "vaultInput", ToolNames: []string{"vault_request_secret"}, Enabled: caps.VaultInput, RiskTier: "low", ManualOnly: true},
 		{Key: "logSearch", ToolNames: []string{"logs_search"}, Enabled: caps.LogSearch, RiskTier: "read-only", ManualOnly: true},
 		{Key: "workflowEdit", ToolNames: []string{"workflow_draft", "workflow_save", "custom_node_list", "custom_node_save", "custom_node_manage"}, Enabled: caps.WorkflowEdit, RiskTier: "medium", ManualOnly: true},
-		{Key: "workflowDispatch", ToolNames: []string{"workflow_list", "workflow_run", "multihost_exec"}, Enabled: caps.WorkflowDispatch, RiskTier: "high", ManualOnly: true},
+		{Key: "workflowDispatch", ToolNames: []string{"workflow_list", "workflow_run", "workflow_test_step", "multihost_exec"}, Enabled: caps.WorkflowDispatch, RiskTier: "high", ManualOnly: true},
 		{Key: "sshExec", ToolNames: []string{"ssh_exec"}, Enabled: caps.SSHExec, RiskTier: "high", ManualOnly: true},
 		{Key: "sftpTransfer", ToolNames: []string{"sftp_read", "sftp_write", "sftp_chmod"}, Enabled: caps.SFTPTransfer, RiskTier: "high", ManualOnly: true},
 		{Key: "apiConnectors", ToolNames: []string{"doc_fetch", "connector_register", "connector_http_call", "connector_save_skill", "connector_update_endpoints"}, Enabled: caps.APIConnectors, RiskTier: "high", ManualOnly: true},
@@ -322,13 +323,14 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 		defs = append(defs,
 			LLMToolDef{
 				Name:        "workflow_draft",
-				Description: "Create or update an unsaved workflow canvas hot-preview draft",
+				Description: "Create or update an unsaved live runbook workflow hot-preview draft. Each node in nodes supports self-contained inlineDef (Copy-on-Insert CustomNodeDef; strictly zero plaintext secrets — use vault:// handles) and optional section phase grouping.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"workflowId": map[string]any{"type": "string"},
 						"summary":    map[string]any{"type": "string"},
-						"nodes":      map[string]any{"type": "array"},
+						"nodes":      map[string]any{"type": "array", "description": "Runbook nodes (each may include id, type, label, section?, config?, customNodeId?, inlineDef?)"},
+						"edges":      map[string]any{"type": "array"},
 					},
 				},
 			},
@@ -552,6 +554,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 
 	defs = r.appendWave21ToolDefs(defs, caps)
 	defs = r.appendWave22ToolDefs(defs, caps)
+	defs = r.appendWave23ToolDefs(defs, caps)
 
 	defs = append(defs,
 		LLMToolDef{
@@ -854,6 +857,9 @@ func (r *CapabilityRegistry) ExecuteTool(
 		if !caps.WorkflowEdit {
 			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (workflowEdit)", ErrCapabilityDisabled)
 		}
+		if verr := validateRunbookNodesInDefinition(r.scrubText, args); verr != nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, verr
+		}
 		draft, _ := r.scrubAny(args).(map[string]any)
 		if draft == nil {
 			draft = map[string]any{}
@@ -880,6 +886,12 @@ func (r *CapabilityRegistry) ExecuteTool(
 			ReadOnly:   false,
 			DurationMs: time.Since(start).Milliseconds(),
 		}, nil
+
+	case "workflow_test_step":
+		if !caps.WorkflowDispatch {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (workflowDispatch)", ErrCapabilityDisabled)
+		}
+		return r.execWorkflowTestStep(ctx, sessionID, runID, defaultHostIDs, args, start)
 
 	case "custom_node_list":
 		if !caps.WorkflowEdit && !caps.WorkflowDispatch {

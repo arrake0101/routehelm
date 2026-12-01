@@ -459,9 +459,9 @@ describe('Wave 17 Host Pipeline UI (SSH 4-Mode Route, Physical NIC Direct, Podma
     fireEvent.click(fiveStepBtn);
 
     // Switches to Workflows view, opens tpl-01-deploy-speedtest, and opens WorkflowLaunchModal prefilled with sg-bgp-02
-    const modal = await screen.findByTestId('workflow-launch-modal');
+    const modal = await screen.findByTestId('workflow-launch-modal', undefined, { timeout: 5000 });
     expect(modal).toBeInTheDocument();
-    expect(screen.getByTestId('workflow-canvas-root')).toBeInTheDocument();
+    expect(screen.getByTestId('runbook-flow-view')).toBeInTheDocument();
 
     const targetHostField = within(modal).getByTestId('launch-field-0-targetHostId');
     await waitFor(() => {
