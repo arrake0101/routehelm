@@ -5,11 +5,14 @@ import {
   PencilIcon,
   PlusIcon,
   Settings2Icon,
+  ShieldAlertIcon,
+  ShieldCheckIcon,
+  WorkflowIcon,
   XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Input } from '@/components/ui';
+import { Alert, Badge, Button, Checkbox, Input } from '@/components/ui';
 import { createRouteHelmChatTransport } from '@/lib/agent-transport';
 import type {
   AgentContextRef,
@@ -36,12 +39,14 @@ import {
   type CredentialMeta,
   type HostRecord,
 } from '@/lib/bridge';
-import { translate } from '@/lib/i18n';
+import { hasCjk, resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
 import type { AgentCapabilities, HITLApprovalCard, Settings } from '@/lib/settings-schema';
 import { AgentCapabilitiesModal } from './AgentCapabilitiesModal';
-import { AgentComposer } from './AgentComposer';
+import { AgentComposer, type CanonicalAutonomyMode } from './AgentComposer';
 import { AgentHistoryView } from './AgentHistoryView';
 import { AgentMessageList } from './AgentMessageList';
+import { AgentHitlActionContext, type HitlRiskTier } from './HitlApprovalCard';
+import { AgentWorkflowCardContext } from './ToolTraceCollapsible';
 
 export interface AgentUiNavDirective {
   route?: 'hosts' | 'workflows' | 'subscriptions' | 'settings' | string;
@@ -57,15 +62,73 @@ export interface AgentDrawerProps {
   locale: string;
   credentials?: CredentialMeta[];
   focusedHostId?: string;
+  /** Wave 25 D7: Currently active workflow in Playbooks workspace for implicit awareness & NL editing */
+  activeWorkflow?: { id: string; name: string } | null;
   contextSeed?: AgentContextSeed | null;
   legacyPromptSeed?: string;
   onClose: () => void;
   onOpenAgentSettings: () => void;
   onJumpToHost?: (hostId: string) => boolean | void;
   onJumpToWorkflow?: (workflowId: string, nodeId?: string) => boolean | void | Promise<boolean | void>;
+  /** Wave 25 D7: Opens ExecutionModal directly for a workflow run triggered from Agent chat */
+  onOpenWorkflowRun?: (workflowId: string, runId: string) => void;
   onUiNav?: (directive: AgentUiNavDirective) => void;
   onUnreadCronChange?: (count: number) => void;
   onSettingsHitlRequired?: (card: HITLApprovalCard) => void;
+}
+
+const DISTILLABLE_OPS_TOOLS = new Set([
+  'ssh_exec',
+  'sftp_write',
+  'sftp_chmod',
+  'vps_direct_nic_probe',
+  'probe_hub_manage',
+  'sub_profile_publish',
+  'sub_source_manage',
+  'sub_node_manage',
+  'sub_routing_save',
+  'workflow_test_step',
+  'connector_http_call',
+  'vps_create_host',
+]);
+
+type ExtendedHitlPart = UIMessagePart & {
+  riskTier?: HitlRiskTier;
+  canGrantSessionHost?: boolean;
+};
+
+type AgentApiWave25 = typeof AgentApi & {
+  approveHitlWithScope?: (
+    approvalId: string,
+    editedCommand?: string,
+    grantSessionHost?: boolean,
+  ) => Promise<AgentHITLState>;
+  approveHitlBatch?: (
+    approvalIds: string[],
+    grantSessionHost?: boolean,
+  ) => Promise<AgentHITLState[]>;
+  rejectHitlBatch?: (
+    approvalIds: string[],
+    reason?: string,
+  ) => Promise<AgentHITLState[]>;
+};
+
+function tFallback(
+  locale: string,
+  key: string,
+  zhFallback: string,
+  enFallback: string,
+  vars?: Record<string, string | number>,
+): string {
+  const resolved = translate(locale, key, vars);
+  if (resolved !== key) return resolved;
+  let out = resolveEffectiveLocale(locale).toLowerCase().startsWith('zh') ? zhFallback : enFallback;
+  if (vars) {
+    for (const [k, v] of Object.entries(vars)) {
+      out = out.replaceAll(`{{${k}}}`, String(v)).replaceAll(`{${k}}`, String(v));
+    }
+  }
+  return out;
 }
 
 function AgentDrawerImpl({
@@ -74,12 +137,14 @@ function AgentDrawerImpl({
   locale,
   credentials,
   focusedHostId = '',
+  activeWorkflow = null,
   contextSeed,
   legacyPromptSeed,
   onClose,
   onOpenAgentSettings,
   onJumpToHost,
   onJumpToWorkflow,
+  onOpenWorkflowRun,
   onUiNav,
   onUnreadCronChange,
   onSettingsHitlRequired,
@@ -130,6 +195,8 @@ function AgentDrawerImpl({
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [renamingTitle, setRenamingTitle] = useState(false);
+  const [batchExcludedIds, setBatchExcludedIds] = useState<Set<string>>(() => new Set());
+  const [batchBusy, setBatchBusy] = useState(false);
 
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
@@ -548,7 +615,10 @@ function AgentDrawerImpl({
         }
       } else if (ev === 'agent:hitl' && data) {
         flushPendingStreamDeltas();
-        const hs = data as AgentHITLState;
+        const hs = data as AgentHITLState & {
+          riskTier?: HitlRiskTier;
+          canGrantSessionHost?: boolean;
+        };
         setMessages((prev) =>
           prev.map((m) =>
             m.parts.some((p) => p.type === 'approval-request' && p.approvalId === hs.approvalId)
@@ -556,7 +626,7 @@ function AgentDrawerImpl({
                   ...m,
                   parts: m.parts.map((p) =>
                     p.type === 'approval-request' && p.approvalId === hs.approvalId
-                      ? {
+                      ? ({
                           ...p,
                           approvalStatus: hs.status,
                           editedCommand: hs.editedCommand ?? p.editedCommand,
@@ -564,7 +634,11 @@ function AgentDrawerImpl({
                           failPolicy: hs.failPolicy ?? p.failPolicy,
                           matrix: hs.matrix ?? p.matrix,
                           connectorPreview: hs.connectorPreview ?? p.connectorPreview,
-                        }
+                          ...(hs.riskTier !== undefined ? { riskTier: hs.riskTier } : {}),
+                          ...(hs.canGrantSessionHost !== undefined
+                            ? { canGrantSessionHost: hs.canGrantSessionHost }
+                            : {}),
+                        } as UIMessagePart)
                       : p,
                   ),
                 }
@@ -629,6 +703,10 @@ function AgentDrawerImpl({
         });
       } else if (ev === 'vault:updated') {
         void VaultApi.list().then(setLocalCredentials).catch(() => {});
+      } else if (ev === 'workflow:updated') {
+        void WorkflowApi.listWorkflows()
+          .then((wfList) => setWorkflows(wfList.map((w) => ({ id: w.id, name: w.name }))))
+          .catch(() => {});
       } else if (ev === 'agent:session') {
         void refreshSessionsRef.current();
         void refreshUnreadRef.current();
@@ -689,7 +767,7 @@ function AgentDrawerImpl({
 
   const handleSendRef = useRef<((overridePrompt?: string) => Promise<void>) | null>(null);
   const handleStopRef = useRef<(() => Promise<void>) | null>(null);
-  const handleChangeAutonomyRef = useRef<((next: 'controlled' | 'hot-preview') => void) | null>(null);
+  const handleChangeAutonomyRef = useRef<((next: CanonicalAutonomyMode) => void) | null>(null);
   const handleRewindMessageRef = useRef<((msg: UIMessage) => Promise<void>) | null>(null);
   const handleForkRef = useRef<((messageId: string) => Promise<void>) | null>(null);
 
@@ -855,9 +933,188 @@ function AgentDrawerImpl({
     void handleStopRef.current?.();
   }, []);
 
-  const handleComposerAutonomyChange = useCallback((next: 'controlled' | 'hot-preview') => {
+  const applyHitlStatesToMessages = useCallback((states: AgentHITLState[]) => {
+    if (states.length === 0) return;
+    const byId = new Map(states.map((st) => [st.approvalId, st]));
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.parts.some((p) => p.type === 'approval-request' && p.approvalId && byId.has(p.approvalId))
+          ? {
+              ...m,
+              parts: m.parts.map((p) => {
+                if (p.type !== 'approval-request' || !p.approvalId) return p;
+                const next = byId.get(p.approvalId);
+                if (!next) return p;
+                return {
+                  ...p,
+                  approvalStatus: next.status,
+                  editedCommand: next.editedCommand ?? p.editedCommand,
+                  mode: next.mode ?? p.mode,
+                  failPolicy: next.failPolicy ?? p.failPolicy,
+                  matrix: next.matrix ?? p.matrix,
+                };
+              }),
+            }
+          : m,
+      ),
+    );
+  }, []);
+
+  const handleApproveHitlWithScope = useCallback(
+    async (aid: string, cmd?: string, grantSessionHost = false) => {
+      try {
+        const api = AgentApi as AgentApiWave25;
+        const next =
+          typeof api.approveHitlWithScope === 'function'
+            ? await api.approveHitlWithScope(aid, cmd, grantSessionHost)
+            : await transport.approveHitl(aid, cmd);
+        applyHitlStatesToMessages([next]);
+      } catch (e) {
+        setStreamError(e instanceof Error ? e.message : String(e));
+        throw e;
+      }
+    },
+    [transport, applyHitlStatesToMessages],
+  );
+
+  const handleBatchApproveHitl = useCallback(
+    async (approvalIds: string[], grantSessionHost = false) => {
+      if (approvalIds.length === 0) return;
+      setBatchBusy(true);
+      setStreamError('');
+      try {
+        const api = AgentApi as AgentApiWave25;
+        let results: AgentHITLState[];
+        if (typeof api.approveHitlBatch === 'function') {
+          results = await api.approveHitlBatch(approvalIds, grantSessionHost);
+        } else {
+          results = await Promise.all(approvalIds.map((id) => transport.approveHitl(id)));
+        }
+        applyHitlStatesToMessages(results);
+        setBatchExcludedIds(new Set());
+      } catch (e) {
+        setStreamError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setBatchBusy(false);
+      }
+    },
+    [transport, applyHitlStatesToMessages],
+  );
+
+  const handleBatchRejectHitl = useCallback(
+    async (approvalIds: string[]) => {
+      if (approvalIds.length === 0) return;
+      setBatchBusy(true);
+      setStreamError('');
+      try {
+        const api = AgentApi as AgentApiWave25;
+        let results: AgentHITLState[];
+        if (typeof api.rejectHitlBatch === 'function') {
+          results = await api.rejectHitlBatch(approvalIds, 'rejected_by_user');
+        } else {
+          results = await Promise.all(approvalIds.map((id) => transport.rejectHitl(id)));
+        }
+        applyHitlStatesToMessages(results);
+        setBatchExcludedIds(new Set());
+      } catch (e) {
+        setStreamError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setBatchBusy(false);
+      }
+    },
+    [transport, applyHitlStatesToMessages],
+  );
+
+  const handleComposerAutonomyChange = useCallback((next: CanonicalAutonomyMode) => {
     handleChangeAutonomyRef.current?.(next);
   }, []);
+
+  const workflowCardActions = useMemo(
+    () => ({
+      onReviewWorkflowDraft: (workflowId: string) => {
+        if (workflowId) {
+          void onJumpToWorkflow?.(workflowId);
+        }
+      },
+      onOpenWorkflowRun: (workflowId: string, runId: string) => {
+        if (onOpenWorkflowRun) {
+          onOpenWorkflowRun(workflowId, runId);
+        } else if (workflowId) {
+          void onJumpToWorkflow?.(workflowId);
+        }
+      },
+    }),
+    [onJumpToWorkflow, onOpenWorkflowRun],
+  );
+
+  const hitlCardActions = useMemo(
+    () => ({
+      onApproveWithScope: handleApproveHitlWithScope,
+    }),
+    [handleApproveHitlWithScope],
+  );
+
+  // Wave 25 D7: Show lightweight `/flow` distill pill when current session has successful ops tools
+  const canDistillSession = useMemo(() => {
+    let hasOpsOk = false;
+    let lastAssistantDistilled = false;
+    for (let i = 0; i < messages.length; i += 1) {
+      const msg = messages[i];
+      if (msg.role !== 'assistant') continue;
+      let msgDistilled = false;
+      for (const p of msg.parts) {
+        if (
+          p.type === 'tool-result' &&
+          p.status !== 'error' &&
+          p.toolName &&
+          DISTILLABLE_OPS_TOOLS.has(p.toolName)
+        ) {
+          hasOpsOk = true;
+        }
+        if (p.type === 'tool-result' && p.status !== 'error' && p.toolName === 'workflow_distill_from_chat') {
+          msgDistilled = true;
+        }
+      }
+      lastAssistantDistilled = msgDistilled;
+    }
+    return hasOpsOk && !lastAssistantDistilled;
+  }, [messages]);
+
+  // Wave 25 D8: Same-turn batch merge when >= 2 pending approval requests exist in the same assistant turn
+  const { pendingBatchApprovals, displayMessages } = useMemo(() => {
+    let targetMsgIdx = -1;
+    let pendingParts: ExtendedHitlPart[] = [];
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (m.role !== 'assistant') continue;
+      const pending = m.parts.filter(
+        (p): p is ExtendedHitlPart =>
+          p.type === 'approval-request' &&
+          Boolean(p.approvalId) &&
+          (p.approvalStatus === 'pending' || !p.approvalStatus),
+      );
+      if (pending.length >= 2) {
+        targetMsgIdx = i;
+        pendingParts = pending;
+        break;
+      }
+    }
+    if (targetMsgIdx < 0) {
+      return { pendingBatchApprovals: [] as ExtendedHitlPart[], displayMessages: messages };
+    }
+    const suppressedIds = new Set(pendingParts.map((p) => p.approvalId));
+    const filtered = messages.map((m, idx) =>
+      idx === targetMsgIdx
+        ? {
+            ...m,
+            parts: m.parts.filter(
+              (p) => !(p.type === 'approval-request' && p.approvalId && suppressedIds.has(p.approvalId)),
+            ),
+          }
+        : m,
+    );
+    return { pendingBatchApprovals: pendingParts, displayMessages: filtered };
+  }, [messages]);
 
   const handleSelectQuickPrompt = useCallback(
     (prompt: string) => {
@@ -899,6 +1156,24 @@ function AgentDrawerImpl({
 
     const baseRefs = opts?.contextRefsOverride ?? contextRefs;
     const effectiveRefs = [...baseRefs];
+    if (
+      !opts?.contextRefsOverride &&
+      activeWorkflow &&
+      !effectiveRefs.some(
+        (r) =>
+          r.type === 'workflow' &&
+          (r.id === activeWorkflow.id ||
+            r.id === `workflow:${activeWorkflow.id}` ||
+            r.path === activeWorkflow.id),
+      )
+    ) {
+      effectiveRefs.unshift({
+        type: 'workflow',
+        id: activeWorkflow.id,
+        label: activeWorkflow.name,
+        path: activeWorkflow.id,
+      });
+    }
     if (
       !opts?.contextRefsOverride &&
       focusedHostRecord &&
@@ -1112,7 +1387,7 @@ function AgentDrawerImpl({
     }
   };
 
-  const handleChangeAutonomy = (next: 'controlled' | 'hot-preview') => {
+  const handleChangeAutonomy = (next: CanonicalAutonomyMode) => {
     void handleProposeHighRiskSettingsPatch([{ path: 'agent.autonomy', value: next }]);
   };
 
@@ -1332,6 +1607,24 @@ function AgentDrawerImpl({
         </div>
       </div>
 
+      {view === 'chat' && activeWorkflow && (
+        <div
+          className="flex shrink-0 items-center gap-1.5 border-b border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/60 px-3 py-1 text-[11px] text-[var(--rh-text-secondary)]"
+          data-testid="agent-active-workflow-pill"
+        >
+          <WorkflowIcon className="h-3 w-3 shrink-0 text-[var(--rh-primary)]" />
+          <span className="min-w-0 flex-1 truncate">
+            {tFallback(
+              locale,
+              'core.agent.drawer.activeWorkflowContext',
+              '已自动感知当前流程：{{name}}',
+              'Active playbook: {{name}}',
+              { name: `@${activeWorkflow.name}` },
+            )}
+          </span>
+        </div>
+      )}
+
       {exportBanner && (
         <div className="shrink-0 px-2.5 pt-2">
           <Alert variant="success" className="py-1 text-[11px]" data-testid="agent-export-alert">
@@ -1464,23 +1757,176 @@ function AgentDrawerImpl({
         />
       ) : (
         <>
-          <AgentMessageList
-            sessionId={activeSessionId}
-            messages={messages}
-            credentials={credentials ?? localCredentials}
-            promptSeed={pendingSeedCard}
-            streaming={Boolean(streamingRunId)}
-            streamError={streamError}
-            locale={locale}
-            onCopy={handleCopyMessage}
-            onRewind={handleStableRewind}
-            onFork={handleStableFork}
-            onSelectQuickPrompt={handleSelectQuickPrompt}
-            onResolveSecretInput={handleResolveSecretInput}
-            onApproveHitl={handleApproveHitl}
-            onRejectHitl={handleRejectHitl}
-            onRetryHost={handleRetryHost}
-          />
+          <AgentWorkflowCardContext.Provider value={workflowCardActions}>
+            <AgentHitlActionContext.Provider value={hitlCardActions}>
+              <AgentMessageList
+                sessionId={activeSessionId}
+                messages={displayMessages}
+                credentials={credentials ?? localCredentials}
+                promptSeed={pendingSeedCard}
+                streaming={Boolean(streamingRunId)}
+                streamError={streamError}
+                locale={locale}
+                onCopy={handleCopyMessage}
+                onRewind={handleStableRewind}
+                onFork={handleStableFork}
+                onSelectQuickPrompt={handleSelectQuickPrompt}
+                onResolveSecretInput={handleResolveSecretInput}
+                onApproveHitl={handleApproveHitl}
+                onRejectHitl={handleRejectHitl}
+                onRetryHost={handleRetryHost}
+              />
+            </AgentHitlActionContext.Provider>
+          </AgentWorkflowCardContext.Provider>
+
+          {/* Wave 25 D8: Same-turn merged Batch Approval Card when >= 2 pending approvals */}
+          {pendingBatchApprovals.length >= 2 && (() => {
+            const selectedItems = pendingBatchApprovals.filter(
+              (p) => p.approvalId && !batchExcludedIds.has(p.approvalId),
+            );
+            const selectedIds = selectedItems
+              .map((p) => p.approvalId)
+              .filter((id): id is string => Boolean(id));
+            const allSelectedAreL1SessionGrantable =
+              selectedItems.length > 0 &&
+              selectedItems.every(
+                (p) => p.riskTier === 'L1' && Boolean(p.canGrantSessionHost),
+              );
+            const hasAnyL2 = pendingBatchApprovals.some((p) => p.riskTier === 'L2');
+
+            return (
+              <div
+                data-testid="agent-batch-hitl-card"
+                className="mx-2.5 mb-1.5 flex shrink-0 flex-col gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-agent-border)] bg-[var(--rh-bg-surface)] p-2.5 text-[11.5px] shadow-[var(--rh-shadow-card)]"
+              >
+                <div className="flex min-w-0 items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5 font-semibold text-[var(--rh-text-primary)]">
+                    <ShieldAlertIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-agent)]" />
+                    <span className="truncate">
+                      {tFallback(
+                        locale,
+                        'core.agent.hitl.batchTitle',
+                        '本轮待执行清单（{count} 项）',
+                        'Pending Action Queue ({count})',
+                        { count: pendingBatchApprovals.length },
+                      )}
+                    </span>
+                  </div>
+                  <Badge variant={hasAnyL2 ? 'danger' : 'warning'} className="mono shrink-0 text-[10px]">
+                    {selectedIds.length}/{pendingBatchApprovals.length}
+                  </Badge>
+                </div>
+
+                <div className="flex max-h-[156px] flex-col gap-1 overflow-y-auto pr-0.5">
+                  {pendingBatchApprovals.map((item) => {
+                    const aid = item.approvalId ?? '';
+                    const checked = !batchExcludedIds.has(aid);
+                    const tier = item.riskTier;
+                    const cmdPreview = (item.editedCommand || item.command || item.remotePath || '').trim();
+                    const cmdHasCjk = hasCjk(cmdPreview);
+                    return (
+                      <label
+                        key={aid}
+                        data-testid={`agent-batch-hitl-item-${aid}`}
+                        className="flex min-w-0 cursor-pointer items-start gap-2 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/65 px-2 py-1.5"
+                      >
+                        <Checkbox
+                          checked={checked}
+                          disabled={batchBusy}
+                          aria-label={item.summary || aid}
+                          data-testid={`agent-batch-hitl-check-${aid}`}
+                          onCheckedChange={(next) => {
+                            setBatchExcludedIds((prev) => {
+                              const copy = new Set(prev);
+                              if (next) copy.delete(aid);
+                              else copy.add(aid);
+                              return copy;
+                            });
+                          }}
+                          className="mt-0.5 shrink-0"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex min-w-0 items-center justify-between gap-1.5">
+                            <span className="min-w-0 flex-1 truncate font-medium text-[var(--rh-text-primary)]">
+                              {item.summary || String(item.approvalKind || aid)}
+                            </span>
+                            {(tier === 'L1' || tier === 'L2') && (
+                              <Badge
+                                variant={tier === 'L2' ? 'danger' : 'warning'}
+                                className="mono shrink-0 px-1 py-0 text-[9.5px]"
+                              >
+                                {tier}
+                              </Badge>
+                            )}
+                          </div>
+                          {cmdPreview && (
+                            <div
+                              className={
+                                cmdHasCjk
+                                  ? 'mt-0.5 truncate text-[10.5px] text-[var(--rh-text-muted)]'
+                                  : 'mono mt-0.5 truncate text-[10.5px] text-[var(--rh-text-muted)]'
+                              }
+                            >
+                              {cmdHasCjk ? cmdPreview : stripCjkInMono(cmdPreview)}
+                            </div>
+                          )}
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-[var(--rh-border-subtle)] pt-2">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="danger"
+                    disabled={batchBusy || selectedIds.length === 0}
+                    data-testid="agent-batch-hitl-reject-btn"
+                    onClick={() => void handleBatchRejectHitl(selectedIds)}
+                  >
+                    <XIcon className="h-3 w-3" />
+                    <span>
+                      {tFallback(locale, 'core.agent.hitl.rejectAll', '全部拒绝', 'Reject All')}
+                    </span>
+                  </Button>
+                  {allSelectedAreL1SessionGrantable && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={batchBusy || selectedIds.length === 0}
+                      data-testid="agent-batch-hitl-grant-session-btn"
+                      onClick={() => void handleBatchApproveHitl(selectedIds, true)}
+                    >
+                      <ShieldCheckIcon className="h-3 w-3" />
+                      <span>
+                        {tFallback(
+                          locale,
+                          'core.agent.hitl.grantSessionHost',
+                          '本会话允许对此主机自动执行',
+                          'Allow host this session',
+                        )}
+                      </span>
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="agent"
+                    disabled={batchBusy || selectedIds.length === 0}
+                    data-testid="agent-batch-hitl-approve-btn"
+                    onClick={() => void handleBatchApproveHitl(selectedIds, false)}
+                  >
+                    <CheckIcon className="h-3 w-3" />
+                    <span>
+                      {tFallback(locale, 'core.agent.hitl.approveAll', '全部批准', 'Approve All')}
+                    </span>
+                  </Button>
+                </div>
+              </div>
+            );
+          })()}
 
           <AgentComposer
             settings={settings}
@@ -1497,6 +1943,7 @@ function AgentDrawerImpl({
             streaming={Boolean(streamingRunId)}
             sending={sending}
             focusTick={composerFocusTick}
+            canDistillSession={canDistillSession}
             onAddContextRef={handleAddContextRef}
             onRemoveContextRef={handleRemoveContextRef}
             onDismissActiveHost={handleDismissActiveHost}

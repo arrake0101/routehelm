@@ -1,4 +1,4 @@
-import { ArrowUpIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from 'lucide-react';
+import { ArrowUpIcon, PlusIcon, ShieldCheckIcon, SparklesIcon, SquareIcon, XIcon } from 'lucide-react';
 import type * as React from 'react';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -20,9 +20,22 @@ import {
 } from '@/components/ui';
 import type { AgentContextRef, MagpieStatus, ModelsDevCatalog } from '@/lib/agent-types';
 import type { HostRecord } from '@/lib/bridge';
-import { stripCjkInMono, translate } from '@/lib/i18n';
-import type { Settings } from '@/lib/settings-schema';
+import { resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
+import {
+  normalizeAgentAutonomy,
+  type AgentAutonomyMode,
+  type Settings,
+} from '@/lib/settings-schema';
 import { ModelPickerPopover } from './ModelPickerPopover';
+
+export type CanonicalAutonomyMode = AgentAutonomyMode;
+export { normalizeAgentAutonomy };
+
+function tFallback(locale: string, key: string, zhFallback: string, enFallback: string): string {
+  const resolved = translate(locale, key);
+  if (resolved !== key) return resolved;
+  return resolveEffectiveLocale(locale).toLowerCase().startsWith('zh') ? zhFallback : enFallback;
+}
 
 export interface AgentComposerProps {
   settings: Settings;
@@ -42,12 +55,14 @@ export interface AgentComposerProps {
   streaming: boolean;
   sending?: boolean;
   focusTick?: number;
+  /** Wave 25 D7: show lightweight `/flow` distill pill when current session has successful ops tools */
+  canDistillSession?: boolean;
   onDraftChange?: (val: string) => void;
   onAddContextRef: (ref: AgentContextRef) => void;
   onRemoveContextRef: (id: string) => void;
   onDismissActiveHost?: (hostId: string) => void;
   onSelectModel: (providerId: string, modelId: string) => void;
-  onChangeAutonomy: (next: 'controlled' | 'hot-preview') => void;
+  onChangeAutonomy: (next: CanonicalAutonomyMode) => void;
   onOpenCapabilitiesModal: () => void;
   onOpenAgentSettings: () => void;
   onSend: (draftText?: string) => void;
@@ -77,6 +92,7 @@ function AgentComposerImpl({
   streaming,
   sending = false,
   focusTick = 0,
+  canDistillSession = false,
   onDraftChange,
   onAddContextRef,
   onRemoveContextRef,
@@ -98,6 +114,7 @@ function AgentComposerImpl({
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionRange, setMentionRange] = useState<{ start: number; end: number } | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
+  const [slashDismissed, setSlashDismissed] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const isComposingRef = useRef(false);
   const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -225,7 +242,31 @@ function AgentComposerImpl({
     }
     setMentionQuery(null);
     setMentionRange(null);
+    setSlashDismissed(false);
     onSend(trimmed);
+  };
+
+  // Wave 25 Simplicity Law: ONLY ONE slash command `/flow` (strictly NO /edit or /run!)
+  const trimmedSlashDraft = draft.trimStart();
+  const slashQuery =
+    !slashDismissed &&
+    mentionQuery === null &&
+    trimmedSlashDraft.startsWith('/') &&
+    !trimmedSlashDraft.includes(' ') &&
+    !trimmedSlashDraft.includes('\n')
+      ? trimmedSlashDraft.toLowerCase()
+      : null;
+  const showSlashFlowMenu = slashQuery !== null && '/flow'.startsWith(slashQuery);
+
+  const executeSlashFlow = () => {
+    if (streaming || sending) return;
+    if (!isControlled) {
+      setLocalDraft('');
+    }
+    setSlashDismissed(false);
+    setMentionQuery(null);
+    setMentionRange(null);
+    onSend('/flow');
   };
 
   const showActiveHostPill = Boolean(
@@ -233,16 +274,100 @@ function AgentComposerImpl({
   );
   const hasContextChips = showActiveHostPill || contextRefs.length > 0;
   const addCtxLabel = t('core.agent.composer.addContext').replace(/^\+\s*/, '');
+  const normalizedAutonomy = normalizeAgentAutonomy(settings.agent.autonomy);
+  const autonomyLabel = (mode: CanonicalAutonomyMode): string => {
+    if (mode === 'auto_ops') {
+      return tFallback(locale, 'core.agent.autonomy.autoOps', '自动运维', 'Auto Ops');
+    }
+    if (mode === 'strict') {
+      return tFallback(locale, 'core.agent.autonomy.strict', '严格确认', 'Strict');
+    }
+    return tFallback(locale, 'core.agent.autonomy.smart', '智能免打扰', 'Smart');
+  };
   const autonomyTooltip =
-    settings.agent.autonomy === 'hot-preview'
-      ? t('core.agent.composer.autonomyHotPreview')
-      : t('core.agent.composer.autonomyControlled');
+    normalizedAutonomy === 'auto_ops'
+      ? tFallback(
+          locale,
+          'core.agent.autonomy.autoOpsDesc',
+          '自动运维：常规单机变更自动执行，仅高危红线操作需人工确认',
+          'Auto Ops: L0/L1 single-host ops auto-run; L2 destructive ops always require confirmation',
+        )
+      : normalizedAutonomy === 'strict'
+        ? tFallback(
+            locale,
+            'core.agent.autonomy.strictDesc',
+            '严格确认：仅只读探测免批，所有写操作均需人工确认',
+            'Strict: read-only probes auto-run; every write action requires confirmation',
+          )
+        : tFallback(
+            locale,
+            'core.agent.autonomy.smartDesc',
+            '智能免打扰：只读探测免批，常规变更可按单机本会话放行，高危操作始终确认',
+            'Smart: read-only probes auto-run; L1 supports session-host grant; L2 always requires confirmation',
+          );
 
   return (
     <div
       className="relative shrink-0 bg-[var(--rh-bg-surface)] px-2.5 pt-1.5 pb-2.5"
       data-testid="agent-composer"
     >
+      {/* Wave 25 D7: Lightweight /flow Distill Pill (shown when session has successful ops tools) */}
+      {canDistillSession && !streaming && !sending && (
+        <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="agent-distill-flow-pill"
+            onClick={executeSlashFlow}
+            className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-[var(--rh-primary-border)] bg-[var(--rh-primary-soft)]/55 px-2.5 py-0.5 text-[11px] font-medium text-[var(--rh-brand-text)] transition-colors hover:bg-[var(--rh-primary-soft)] motion-reduce:transition-none"
+          >
+            <SparklesIcon className="h-3 w-3 shrink-0" />
+            <span className="mono shrink-0 font-semibold">/flow</span>
+            <span className="truncate">
+              {tFallback(
+                locale,
+                'core.agent.slash.distillPill',
+                '固化本次对话为流程',
+                'Save session as playbook',
+              ).replace(/^\/flow\s*/i, '')}
+            </span>
+          </button>
+        </div>
+      )}
+
+      {/* Wave 25 Simplicity Law: Single Slash Command Popup (ONLY /flow!) */}
+      {showSlashFlowMenu && (
+        <div
+          role="listbox"
+          aria-label={tFallback(locale, 'core.agent.slash.title', '快捷命令', 'Slash command')}
+          data-testid="agent-slash-popover"
+          className="absolute right-2.5 bottom-full left-2.5 z-40 mb-1.5 overflow-hidden rounded-[var(--rh-radius-lg)] border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] p-1.5 shadow-[var(--rh-shadow-modal)]"
+        >
+          <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--rh-text-muted)]">
+            {tFallback(locale, 'core.agent.slash.title', '快捷命令', 'Slash command')}
+          </div>
+          <button
+            type="button"
+            role="option"
+            aria-selected={true}
+            data-testid="agent-slash-option-flow"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              executeSlashFlow();
+            }}
+            className="flex w-full cursor-pointer items-start gap-2 rounded-[var(--rh-radius-sm)] bg-[var(--rh-primary-soft)] px-2.5 py-2 text-left text-[11.5px] transition-colors motion-reduce:transition-none"
+          >
+            <span className="mono shrink-0 font-semibold text-[var(--rh-brand-text)]">/flow</span>
+            <span className="min-w-0 flex-1 text-[var(--rh-text-secondary)]">
+              {tFallback(
+                locale,
+                'core.agent.slash.flowDesc',
+                '将本次对话中成功跑通的操作提纯固化为可复用流程（自动剔除失败试错）',
+                'Distill successful ops from this chat into a reusable playbook (strips failed retries)',
+              )}
+            </span>
+          </button>
+        </div>
+      )}
       {/* Live @ Mention Autocomplete Popover */}
       {mentionQuery !== null && (
         <div
@@ -360,6 +485,7 @@ function AgentComposerImpl({
           onChange={(e) => {
             cancelMentionBlurTimer();
             const val = e.target.value;
+            setSlashDismissed(false);
             updateDraft(val);
             if (isComposingRef.current || (e.nativeEvent as InputEvent).isComposing) {
               return;
@@ -383,11 +509,24 @@ function AgentComposerImpl({
               if (document.activeElement === textareaRef.current) return;
               setMentionQuery(null);
               setMentionRange(null);
+              setSlashDismissed(true);
             }, 120);
           }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing || e.keyCode === 229 || isComposingRef.current) {
               return;
+            }
+            if (showSlashFlowMenu) {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setSlashDismissed(true);
+                return;
+              }
+              if (e.key === 'Enter' || e.key === 'Tab') {
+                e.preventDefault();
+                executeSlashFlow();
+                return;
+              }
             }
             if (mentionQuery !== null) {
               if (e.key === 'Escape') {
@@ -521,9 +660,9 @@ function AgentComposerImpl({
 
             <PromptInputAction tooltip={autonomyTooltip}>
               <Select
-                value={settings.agent.autonomy}
+                value={normalizedAutonomy}
                 onValueChange={(v) => {
-                  if (v === 'controlled' || v === 'hot-preview') {
+                  if (v === 'smart' || v === 'auto_ops' || v === 'strict') {
                     onChangeAutonomy(v);
                   }
                 }}
@@ -533,15 +672,12 @@ function AgentComposerImpl({
                   data-testid="agent-composer-autonomy-select"
                   className="h-6 w-auto shrink-0 rounded-full border-transparent bg-[var(--rh-bg-subtle)] px-2 text-[11px] text-[var(--rh-text-secondary)] hover:border-transparent hover:bg-[var(--rh-bg-muted)]"
                 >
-                  <SelectValue>
-                    {settings.agent.autonomy === 'hot-preview'
-                      ? t('core.agent.composer.autonomyHotPreviewShort')
-                      : t('core.agent.composer.autonomyControlledShort')}
-                  </SelectValue>
+                  <SelectValue>{autonomyLabel(normalizedAutonomy)}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
-                  <SelectItem value="controlled">{t('core.agent.composer.autonomyControlled')}</SelectItem>
-                  <SelectItem value="hot-preview">{t('core.agent.composer.autonomyHotPreview')}</SelectItem>
+                  <SelectItem value="smart">{autonomyLabel('smart')}</SelectItem>
+                  <SelectItem value="auto_ops">{autonomyLabel('auto_ops')}</SelectItem>
+                  <SelectItem value="strict">{autonomyLabel('strict')}</SelectItem>
                 </SelectPopup>
               </Select>
             </PromptInputAction>

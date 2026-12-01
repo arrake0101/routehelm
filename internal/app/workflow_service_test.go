@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -266,12 +267,28 @@ func TestWorkflowServiceHTTPBridgeCanQuitAndPalette(t *testing.T) {
 		t.Fatalf("unexpected RerunFromNode result: %+v", rerunMap)
 	}
 
-	// 5. Agent workflow_list + workflow_run (with inputs) creates HITL plan approval & executes tpl-03-cron-patrol-heal!
+	// 5. Wave 25 + D8: Agent workflow_run on a trusted clone of tpl-03-cron-patrol-heal runs with 0 popups!
+	cloneT03Res := callRPC(t, ts.URL, "WorkflowService.CloneTemplate", map[string]any{
+		"templateId":    "tpl-03-cron-patrol-heal",
+		"customName":    "Trusted Patrol Heal Bridge",
+		"targetHostIds": []string{"jp-tokyo-01"},
+	}, http.StatusOK)
+	cloneT03ID, _ := cloneT03Res["result"].(map[string]any)["id"].(string)
+	ovT03Res := callRPC(t, ts.URL, "WorkflowService.GetTrustOverview", map[string]any{
+		"workflow": map[string]any{"id": cloneT03ID},
+		"locale":   "en-US",
+	}, http.StatusOK)
+	ovT03Digest, _ := ovT03Res["result"].(map[string]any)["currentDigest"].(string)
+	_ = callRPC(t, ts.URL, "WorkflowService.TrustWorkflow", map[string]any{
+		"workflowId":     cloneT03ID,
+		"expectedDigest": ovT03Digest,
+	}, http.StatusOK)
+
 	hasToolFalse := false
 	httpSrv.SetLLMRules([]agenthttp.LLMRule{
 		{
 			Target:             "magpie",
-			UserPromptContains: "Run official template 03",
+			UserPromptContains: "Run trusted patrol clone",
 			HasToolResult:      &hasToolFalse,
 			Action:             "stream_script",
 			Script: []agenthttp.ScriptStep{
@@ -279,13 +296,13 @@ func TestWorkflowServiceHTTPBridgeCanQuitAndPalette(t *testing.T) {
 					Kind:       "tool_call",
 					ToolCallID: "c_wf_run",
 					ToolName:   "workflow_run",
-					Arguments:  `{"workflowId":"tpl-03-cron-patrol-heal","hostIds":["jp-tokyo-01"],"inputs":{"targetHostId":"jp-tokyo-01"}}`,
+					Arguments:  fmt.Sprintf(`{"workflowId":%q,"hostIds":["jp-tokyo-01"],"inputs":{"targetHostId":"jp-tokyo-01"}}`, cloneT03ID),
 				},
 			},
 		},
 	})
 	ack, err := deps.Agent.SendMessage(ctx, agent.SendMessageInput{
-		Prompt:  "Run official template 03 on jp-tokyo-01",
+		Prompt:  "Run trusted patrol clone on jp-tokyo-01",
 		HostIDs: []string{"jp-tokyo-01"},
 	})
 	if err != nil {
@@ -293,16 +310,12 @@ func TestWorkflowServiceHTTPBridgeCanQuitAndPalette(t *testing.T) {
 	}
 	_ = deps.Agent.WaitRun(ctx, ack.RunID)
 	pend2, _ := deps.Agent.ListPendingHITL(ctx)
-	if len(pend2) != 1 || pend2[0].Kind != "workflow_multihost" || pend2[0].WorkflowID != "tpl-03-cron-patrol-heal" {
-		t.Fatalf("expected workflow_multihost HITL card for tpl-03-cron-patrol-heal, got %+v", pend2)
+	if len(pend2) != 0 {
+		t.Fatalf("expected 0 HITL cards for trusted workflow_run under Wave 25, got %+v", pend2)
 	}
-	st2, err := deps.Agent.ApproveHITL(ctx, pend2[0].ApprovalID, "", "", "")
-	if err != nil || st2.Status != "completed" {
-		t.Fatalf("ApproveHITL workflow_run: %+v (%v)", st2, err)
-	}
-	runs, _ := deps.Workflow.ListRuns(ctx, "tpl-03-cron-patrol-heal", 10)
+	runs, _ := deps.Workflow.ListRuns(ctx, cloneT03ID, 10)
 	if len(runs) == 0 {
-		t.Fatalf("expected recorded run for tpl-03-cron-patrol-heal")
+		t.Fatalf("expected recorded run for trusted clone %s", cloneT03ID)
 	}
 
 	// Verify official template immutable via HTTP RPC (403 Forbidden)
@@ -314,10 +327,17 @@ func TestWorkflowServiceHTTPBridgeCanQuitAndPalette(t *testing.T) {
 	// 6. Verify RunWorkflow emits Wave 16 events (workflow:run, workflow:step, workflow:artifact, workflow:run_updated with non-null steps)
 	ch, unsub := deps.SubscribeEvents()
 	defer unsub()
+	ovOffRes := callRPC(t, ts.URL, "WorkflowService.GetTrustOverview", map[string]any{
+		"workflow": map[string]any{"id": "tpl-03-cron-patrol-heal"},
+		"locale":   "en-US",
+	}, http.StatusOK)
+	ovOffDigest, _ := ovOffRes["result"].(map[string]any)["currentDigest"].(string)
 	_ = callRPC(t, ts.URL, "WorkflowService.RunWorkflow", map[string]any{
-		"workflowId": "tpl-03-cron-patrol-heal",
-		"hostIds":    []string{"jp-tokyo-01"},
-		"inputs":     map[string]any{"targetHostId": "jp-tokyo-01"},
+		"workflowId":     "tpl-03-cron-patrol-heal",
+		"hostIds":        []string{"jp-tokyo-01"},
+		"inputs":         map[string]any{"targetHostId": "jp-tokyo-01"},
+		"trustAndRun":    true,
+		"expectedDigest": ovOffDigest,
 	}, http.StatusOK)
 
 	seenRunUpdated, seenRun, seenRunningEvent, seenStep, seenArtifact := false, false, false, false, false

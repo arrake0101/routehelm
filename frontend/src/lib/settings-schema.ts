@@ -131,8 +131,26 @@ export interface AgentRouting {
   patrolModel?: string;
 }
 
+export type AgentAutonomyMode = 'smart' | 'auto_ops' | 'strict';
+export type AgentAutonomyValue = AgentAutonomyMode | 'controlled' | 'hot-preview';
+
+/** Normalize legacy or canonical autonomy values to the 3-tier D8 autonomy model. */
+export function normalizeAgentAutonomy(raw?: string | null): AgentAutonomyMode {
+  switch ((raw || '').trim()) {
+    case 'auto_ops':
+      return 'auto_ops';
+    case 'strict':
+    case 'controlled':
+      return 'strict';
+    case 'smart':
+    case 'hot-preview':
+    default:
+      return 'smart';
+  }
+}
+
 export interface AgentSettings {
-  autonomy: 'controlled' | 'hot-preview';
+  autonomy: AgentAutonomyValue;
   replyLanguage: string;
   capabilities: AgentCapabilities;
   providers: Record<string, ProviderConfig>;
@@ -270,7 +288,7 @@ export function defaultSettings(): Settings {
       closeToTray: false,
     },
     agent: {
-      autonomy: 'controlled',
+      autonomy: 'smart',
       replyLanguage: 'follow-prompt',
       capabilities: {
         uiNav: true,
@@ -593,8 +611,12 @@ export function validateSettingsClient(raw: unknown): {
   if (!isPlainObject(s.agent)) {
     errors.push('agent must be an object');
   } else {
-    if (!['controlled', 'hot-preview'].includes(s.agent.autonomy)) {
-      errors.push('agent.autonomy must be controlled or hot-preview');
+    if (
+      !['smart', 'auto_ops', 'strict', 'controlled', 'hot-preview'].includes(
+        s.agent.autonomy,
+      )
+    ) {
+      errors.push('agent.autonomy must be smart, auto_ops, or strict');
     }
     if (typeof s.agent.replyLanguage !== 'string' || s.agent.replyLanguage.trim() === '') {
       errors.push('agent.replyLanguage is required');

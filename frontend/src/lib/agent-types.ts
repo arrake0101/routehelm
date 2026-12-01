@@ -117,6 +117,8 @@ export type ApprovalKind =
   | 'connector_http_call'
   | 'connector_save_skill';
 
+export type AgentRiskTier = 'L0' | 'L1' | 'L2';
+
 export interface UIMessagePart {
   type:
     | 'text'
@@ -139,6 +141,8 @@ export interface UIMessagePart {
   approvalKind?: ApprovalKind;
   summary?: string;
   risk?: 'high';
+  riskTier?: AgentRiskTier;
+  canGrantSessionHost?: boolean;
   approvalStatus?: 'pending' | 'approved' | 'rejected' | 'completed' | 'failed' | 'expired';
   command?: string;
   editedCommand?: string;
@@ -308,6 +312,8 @@ export interface AgentHITLState {
   kind: ApprovalKind;
   status: 'pending' | 'approved' | 'rejected' | 'completed' | 'failed' | 'expired';
   summary: string;
+  riskTier?: AgentRiskTier;
+  canGrantSessionHost?: boolean;
   command?: string;
   editedCommand?: string;
   remotePath?: string;
@@ -320,6 +326,9 @@ export interface AgentHITLState {
   canaryPending?: boolean;
   error?: string;
 }
+
+/** Alias for D8 approval payload shape used by Agent HITL cards & batch handlers. */
+export type AgentHITLApproval = AgentHITLState;
 
 export interface AgentContextSeed {
   nonce: number;
@@ -339,6 +348,16 @@ export interface ChatTransport {
     mode?: MultiHostExecMode,
     failPolicy?: MultiHostFailPolicy,
   ): Promise<AgentHITLState>;
+  approveHitlWithScope?(
+    approvalId: string,
+    editedCommand?: string,
+    grantSessionHost?: boolean,
+  ): Promise<AgentHITLState>;
+  approveHitlBatch?(
+    approvalIds: string[],
+    grantSessionHost?: boolean,
+  ): Promise<AgentHITLState[]>;
+  rejectHitlBatch?(approvalIds: string[], reason?: string): Promise<AgentHITLState[]>;
   rejectHitl(approvalId: string, reason?: string): Promise<AgentHITLState>;
   retryHost(approvalId: string, hostId: string): Promise<AgentHITLState>;
   resolveSecretInput(

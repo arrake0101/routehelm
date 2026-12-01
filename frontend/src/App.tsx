@@ -138,6 +138,7 @@ export function buildWorkflowAgentSeed(
     contextRefs,
     prompt: payload.prompt,
     startNewChat: payload.startNewChat,
+    suppressSeedCard: payload.suppressSeedCard,
   };
 }
 
@@ -188,6 +189,9 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     return next;
   }, []);
   const [unreadCronCount, setUnreadCronCount] = useState(0);
+  const [activeWorkflowMeta, setActiveWorkflowMeta] = useState<{ id: string; name: string } | null>(
+    null,
+  );
   const [workflowSeed, setWorkflowSeed] = useState<WorkflowSeed | null>(null);
   const [workflowLaunchHandoff, setWorkflowLaunchHandoff] =
     useState<WorkflowPrefilledLaunch | null>(null);
@@ -393,6 +397,20 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
 
   const handleCloseAgent = useCallback(() => {
     setAgentOpen(false);
+  }, []);
+
+  const handleToggleAgentDrawer = useCallback(() => {
+    setAgentOpen((v) => !v);
+  }, []);
+
+  const handleOpenWorkflowRunFromAgent = useCallback((workflowId: string, runId: string) => {
+    setWorkflowSeed({
+      nonce: Date.now(),
+      workflowId,
+      runId,
+      subView: 'replay',
+    });
+    setActiveRoute('workflows');
   }, []);
 
   const handleWorkflowAskAgent = useCallback(
@@ -701,7 +719,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           payload: data as Record<string, unknown>,
         }));
         setActiveRoute('workflows');
-      } else if (ev === 'workflow:event') {
+      } else if (ev === 'workflow:event' || ev === 'workflow:updated') {
         void refreshCronSessions();
         setHostsRefreshTick((v) => v + 1);
       } else if (ev === 'workflow:run_updated') {
@@ -1328,6 +1346,10 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                     seed={workflowSeed}
                     prefilledLaunch={workflowLaunchHandoff}
                     draftPreviewEvent={draftPreviewEvent}
+                    terminalSnippets={settings.terminal.snippets}
+                    agentDrawerOpen={agentOpen}
+                    onToggleAgentDrawer={handleToggleAgentDrawer}
+                    onActiveWorkflowChange={setActiveWorkflowMeta}
                     onClearSeed={handleClearWorkflowSeed}
                     onClearPrefilledLaunch={handleClearWorkflowLaunchHandoff}
                     onClearDraftPreview={handleClearDraftPreview}
@@ -1433,6 +1455,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                 locale={effectiveLocale}
                 credentials={credentials}
                 focusedHostId={activeRoute === 'hosts' ? selectedHostId : ''}
+                activeWorkflow={activeRoute === 'workflows' ? activeWorkflowMeta : null}
                 contextSeed={agentSeed}
                 onClose={handleCloseAgent}
                 onUnreadCronChange={setUnreadCronCount}
@@ -1440,6 +1463,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                 onOpenAgentSettings={handleOpenAgentSettings}
                 onJumpToHost={handleJumpToHost}
                 onJumpToWorkflow={handleJumpToWorkflow}
+                onOpenWorkflowRun={handleOpenWorkflowRunFromAgent}
                 onUiNav={applyUiNavDirective}
               />
             </div>

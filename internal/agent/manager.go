@@ -41,6 +41,7 @@ type Manager struct {
 	workflowManagePort      WorkflowManagePort
 	workflowStepTestPort    WorkflowStepTestPort
 	workflowPlanPreviewPort WorkflowPlanPreviewPort
+	workflowWave25Port      WorkflowWave25Port
 	subscriptionPort    SubscriptionPort
 	subRouteTestPort    SubscriptionRouteTestPort
 	probeHubPort        ProbeHubPort
@@ -63,6 +64,7 @@ type Manager struct {
 	sessionSendLocks    map[string]*sync.Mutex
 	sessionRunSems      map[string]chan struct{}
 	retryLocks          map[string]*sync.Mutex
+	sessionHostGrants   map[string]map[string]bool
 }
 
 func (m *Manager) lockSessionSend(sessionID string) func() {
@@ -230,12 +232,14 @@ func NewManager(
 		caps:             caps,
 		connectors:       connRt,
 		skills:           LoadSkillsWithUserDir(homeDir),
-		activeRuns:       make(map[string]*activeRun),
-		sessionSendLocks: make(map[string]*sync.Mutex),
-		sessionRunSems:   make(map[string]chan struct{}),
-		retryLocks:       make(map[string]*sync.Mutex),
+		activeRuns:        make(map[string]*activeRun),
+		sessionSendLocks:  make(map[string]*sync.Mutex),
+		sessionRunSems:    make(map[string]chan struct{}),
+		retryLocks:        make(map[string]*sync.Mutex),
+		sessionHostGrants: make(map[string]map[string]bool),
 	}
 	m.caps.renameSessionFn = m.renameSessionWithSource
+	m.caps.hasSessionGrant = m.HasSessionHostL1Grant
 	if st != nil {
 		// Reconcile orphaned running/waiting_hitl/awaiting_secret_input runs & expired prompts from prior crashes.
 		_, _ = st.ReconcileOrphanedAgentState(context.Background())
@@ -1671,6 +1675,7 @@ func (m *Manager) DeleteSession(ctx context.Context, sessionID string) error {
 		}
 		return err
 	}
+	m.RevokeSessionGrants(sid)
 	m.mu.Lock()
 	delete(m.sessionSendLocks, sid)
 	delete(m.sessionRunSems, sid)
@@ -2470,7 +2475,7 @@ func (m *Manager) buildLLMMessages(ctx context.Context, sessionID, replyLocale s
 	sys.WriteString("Host & Vault tools: (1) When adding a new VPS host via vps_create_host, prefer omitting secret so RouteHelm pauses the turn and renders an inline local Vault credential card directly inside chat; if the user already pasted a password/key or provider snippet, pass secret and/or rawText so RouteHelm encrypts it directly into Vault without echoing plaintext; if an external connector returned an intercepted password handle vault://ephemeral/<uuid>, pass credRef=\"vault://ephemeral/<uuid>\" directly to vps_create_host so Go promotes it into permanent vault://ssh/<id> with zero plaintext exposure. (2) Use vps_update_host to edit existing host metadata and vps_rotate_credential (or vps_update_host with rotateCredential=true) to open the inline Vault card for rotating a host's SSH password/key. (3) Use vault_request_secret(kind, label, description) whenever you need ANY other sensitive secret (API key, proxy secret, SSH password/key, generic token) so the user enters it locally into Vault and you receive only an opaque vault:// handle. ")
 	sys.WriteString("External API Connector tools (when apiConnectors capability is manually enabled): Follow a 'Learn Once, Reuse Forever' workflow: (1) On first-time onboarding of a brand-new provider, use doc_fetch(url, query, offset, limit) to inspect Swagger/OpenAPI YAML/JSON or HTML API docs (cached 24h on disk). (2) Call connector_register(name, baseUrl, allowedHosts, authType, authDescription, secretPaths, docUrl, endpoints, playbook) — ALWAYS populate docUrl, key learned endpoints (method, path, summary, paramsHint, responseHint), and an optional concise Markdown playbook so future sessions reuse them directly without re-fetching docs; HITL approves allowedHosts and captures the API key via an inline Vault card (vault://connector/<id>). (3) Call connector_http_call(connectorId, method, path, query, headers, body) with {{vault://connector/<id>}} placeholders for Go-side auth injection; GET/HEAD/OPTIONS auto-run while POST/PUT/PATCH/DELETE require HITL approval; sensitive response fields are intercepted automatically into vault://ephemeral/<uuid>. Never attempt to bypass CAPTCHA/Turnstile challenges — relay them verbatim to the user. (4) Use connector_update_endpoints(connectorId, endpoints, docUrl, playbookSkill) to incrementally save newly discovered endpoints onto an ALREADY-registered connector without re-registering or touching allowedHosts/Vault secrets. (5) Use connector_save_skill(slug, title, description, content, connectorId) to save & auto-link a reusable provider playbook to ~/.routehelm/skills/<slug>/SKILL.md (HITL required, zero plaintext secrets). ")
 	sys.WriteString("Nodes & Subscriptions tools (when subscriptionRead / subscriptionManage capabilities are enabled): Use sub_overview_read to inspect the proxy node pool, external subscription source quotas, routing profiles, and publish profiles (100% redacted), sub_preview_compile(profileId) to run pre-flight 3-gate sing-box JSON / Clash Mihomo YAML (clash_mihomo) / URI list compilation checks, and sub_route_test(routingProfileId, target, queryType) to simulate deterministic L0 -> L1 -> L2 -> FINAL routing hits for domains, IPv4/IPv6, or process names. All mutating actions (sub_source_manage, sub_node_manage, sub_routing_save [L1 supports process_name], sub_profile_publish [targetFormat supports singbox_mobile|singbox_desktop|clash_mihomo|uri_list]) require HITL approval: never pass plaintext subscription URLs or tokens — collect external URLs via vault_request_secret(kind=\"subscription_url\") to obtain vault://sub/*; external sources can only default to proxy or download (never strict); promoting a node to strict requires confirmStrict=true and guards against external source contamination. ")
-	sys.WriteString("Probe Hub, Live Telemetry, Host Routing, SSH Snippets, SFTP Chmod & Transparent Playbook Workflow tools: Use probe_telemetry_read for zero-SSH live CPU/RAM/network/monthly-traffic & CT/CU/CM latency sparklines and Probe Hub status; use probe_hub_manage (HITL-gated; collect Cloudflare API token via vault_request_secret(kind=\"probe_secret\") -> vault://probe/*) to configure/deploy Cloudflare Worker+DO or fallback host Caddy /probe/*, push host probes, or rotate probe tokens. Use terminal_snippet_manage (vpsManage: action=list is read-only; save/delete require HITL approval and strictly forbid plaintext secrets) to manage SSH terminal command snippets, and sftp_chmod (sftpTransfer: high-risk HITL; strict ^0?[0-7]{3}$ octal mode, no '/' or '..') to update remote file permissions. Use vps_create_host/vps_update_host with sshRouteMode (system|proxy|jump|direct_nic) & sshRouteConfig for SSH routing, vps_direct_nic_probe to inspect local NICs and run direct-NIC TCP reachability tests, workflow_draft & workflow_save to author/clone/save transparent playbooks & Cron schedules (always bind real managed host IDs via workflow targetHostIds and optional per-step node.hostId instead of {{inputs.targetHostId}} placeholders; each node also supports self-contained inlineDef [zero plaintext secrets — always use vault:// handles] and optional section phase grouping; save requires HITL), workflow_preview_plan (workflowEdit, read-only: preview resolved target hosts, action summary, and 100% redacted real shell script / file write / HTTP / local / subscription publish plan before saving or running), workflow_test_step (workflowDispatch: single-step live TestStep with priorStepOutputs; read-only steps auto-run while write/local/sftp/untrusted steps require HITL confirmation with TOCTOU SHA-256 verification), custom_node_manage to delete favorites or reset official presets (HITL), and ui_nav to jump to route=\"subscriptions\" (tab: nodes|sources|routing|publish) or route=\"settings\" (tab: probeHub). ")
+	sys.WriteString("Probe Hub, Live Telemetry, Host Routing, SSH Snippets, SFTP Chmod & Transparent Playbook Workflow tools: Use probe_telemetry_read for zero-SSH live CPU/RAM/network/monthly-traffic & CT/CU/CM latency sparklines and Probe Hub status; use probe_hub_manage (HITL-gated; collect Cloudflare API token via vault_request_secret(kind=\"probe_secret\") -> vault://probe/*) to configure/deploy Cloudflare Worker+DO or fallback host Caddy /probe/*, push host probes, or rotate probe tokens. Use terminal_snippet_manage (vpsManage: action=list is read-only; save/delete require HITL approval and strictly forbid plaintext secrets) to manage SSH terminal command snippets, and sftp_chmod (sftpTransfer: high-risk HITL; strict ^0?[0-7]{3}$ octal mode, no '/' or '..') to update remote file permissions. Use vps_create_host/vps_update_host with sshRouteMode (system|proxy|jump|direct_nic) & sshRouteConfig for SSH routing, vps_direct_nic_probe to inspect local NICs and run direct-NIC TCP reachability tests. For Workflows (bidirectional /flow & TrustDigest loop): (1) When an active workflow context ([workflow] <name> (workflowId: <id>)) is attached, treat natural-language requests to edit or run the current workflow directly via workflow_update or workflow_run (NEVER invent /edit or /run slash commands — only /flow exists for distilling a chat session into a draft workflow). (2) Use workflow_update (workflowEdit) to incrementally edit a saved workflow's title, real targetHostIds/hostSelector, cron, batchFirstGuard, or add/update/remove steps — modifying a workflow automatically invalidates its previous TrustDigest and refreshes the UI via workflow:updated; plaintext secrets are strictly forbidden and host IDs must match real managed hosts. (3) Use workflow_distill_from_chat (workflowEdit) when the user invokes /flow or asks to save successful actions from the current chat session as a reusable draft workflow (isDraftFromChat=true, untrusted until user reviews & trusts). (4) Use workflow_draft & workflow_save (binding real managed host IDs via targetHostIds/hostSelector & optional per-step node.hostId, self-contained inlineDef with vault:// handles only, optional section) and read-only workflow_preview_plan to inspect real resolved hosts and 100% redacted scripts. (5) Use workflow_run (workflowDispatch) to execute saved workflows: trusted versions and read-only workflows auto-run with zero popups and return a compact result with runId, while untrusted write workflows return trustRequired=true + trustOverview for one-time user trust; ad-hoc chat writes and workflow_test_step on write/local/untrusted steps ALWAYS still require per-action HITL confirmation. Also use custom_node_manage (HITL) and ui_nav (hosts/workflows/subscriptions/settings). ")
 	sys.WriteString("You may also call session_rename(title) whenever the user asks to rename the conversation, and once proactively when a generic/default title (e.g. \"hi\", \"你好\", \"新对话\") becomes clear from the user's real topic — do not spam renames on every turn. Reply locale: ")
 	sys.WriteString(replyLocale)
 	sys.WriteString(".\n")
@@ -2589,8 +2594,8 @@ func (m *Manager) buildLLMMessages(ctx context.Context, sessionID, replyLocale s
 	var collectedRefs []ContextRef
 	refSeen := make(map[string]bool)
 	addRef := func(ref ContextRef) {
-		key := strings.ToLower(strings.TrimSpace(ref.Type)) + "|" + strings.TrimSpace(ref.HostID) + "|" + strings.TrimSpace(ref.Path) + "|" + strings.TrimSpace(ref.Label)
-		if key == "|||" || refSeen[key] {
+		key := strings.ToLower(strings.TrimSpace(ref.Type)) + "|" + strings.TrimSpace(ref.ID) + "|" + strings.TrimSpace(ref.HostID) + "|" + strings.TrimSpace(ref.Path) + "|" + strings.TrimSpace(ref.Label)
+		if key == "||||" || refSeen[key] {
 			return
 		}
 		refSeen[key] = true
@@ -2697,6 +2702,9 @@ func (m *Manager) hydrateContextRefsForLLM(ctx context.Context, refs []ContextRe
 	ctxNote.WriteString("\nAttached context references:\n")
 	for _, ref := range refs {
 		fmt.Fprintf(&ctxNote, "- [%s] %s", ref.Type, ref.Label)
+		if strings.EqualFold(ref.Type, "workflow") && strings.TrimSpace(ref.ID) != "" {
+			fmt.Fprintf(&ctxNote, " (workflowId: %s)", strings.TrimSpace(ref.ID))
+		}
 		if ref.HostID != "" {
 			fmt.Fprintf(&ctxNote, " (hostId: %s)", ref.HostID)
 		}
@@ -2765,7 +2773,10 @@ func (m *Manager) hydrateContextRefsForLLM(ctx context.Context, refs []ContextRe
 			if m.store != nil {
 				var wfRec store.WorkflowRecord
 				var werr error
-				candID := strings.TrimSpace(ref.Path)
+				candID := strings.TrimPrefix(strings.TrimSpace(ref.ID), "workflow:")
+				if candID == "" {
+					candID = strings.TrimSpace(ref.Path)
+				}
 				if candID != "" {
 					wfRec, werr = m.store.GetWorkflow(ctx, candID)
 				}
@@ -2787,7 +2798,8 @@ func (m *Manager) hydrateContextRefsForLLM(ctx context.Context, refs []ContextRe
 					if nodes, ok := defObj["nodes"].([]any); ok {
 						for _, rawN := range nodes {
 							if nm, ok2 := rawN.(map[string]any); ok2 {
-								nodeTypes = append(nodeTypes, fmt.Sprintf("%v:%v", nm["id"], nm["blockType"]))
+								nt := nonEmptyStr(stringArg(nm, "type"), stringArg(nm, "blockType"))
+								nodeTypes = append(nodeTypes, fmt.Sprintf("%v:%s", nm["id"], nt))
 							}
 						}
 					}
@@ -2815,6 +2827,10 @@ func (m *Manager) hydrateContextRefsForLLM(ctx context.Context, refs []ContextRe
 // --- HITL Approval / Rejection ---
 
 func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mode, failPolicy string) (HITLState, error) {
+	return m.approveHITLCore(ctx, approvalID, editedCommand, mode, failPolicy, false)
+}
+
+func (m *Manager) approveHITLCore(ctx context.Context, approvalID, editedCommand, mode, failPolicy string, suppressContinuation bool) (HITLState, error) {
 	rec, err := m.store.GetHITLRequest(ctx, approvalID)
 	if err != nil {
 		return HITLState{}, fmt.Errorf("%w: %s", ErrApprovalNotFound, approvalID)
@@ -2891,7 +2907,9 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 		st := hitlRecordToState(rec)
 		m.emit("agent:hitl", st)
 		m.updateApprovalPartInSession(ctx, rec.SessionID, st)
-		m.startPostHITLContinuation(rec, st, true, "")
+		if !suppressContinuation {
+			m.startPostHITLContinuation(rec, st, true, "")
+		}
 		return st, nil
 
 	case "sftp_transfer":
@@ -2918,7 +2936,9 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 		st := hitlRecordToState(rec)
 		m.emit("agent:hitl", st)
 		m.updateApprovalPartInSession(ctx, rec.SessionID, st)
-		m.startPostHITLContinuation(rec, st, true, "")
+		if !suppressContinuation {
+			m.startPostHITLContinuation(rec, st, true, "")
+		}
 		return st, nil
 
 	case "ssh_exec", "workflow_multihost":
@@ -2963,7 +2983,9 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 			st := hitlRecordToState(rec)
 			m.emit("agent:hitl", st)
 			m.updateApprovalPartInSession(ctx, rec.SessionID, st)
+			if !suppressContinuation {
 			m.startPostHITLContinuation(rec, st, true, "")
+		}
 			return st, nil
 		}
 		if editedCommand != "" && strings.TrimSpace(editedCommand) == "" {
@@ -2977,9 +2999,13 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 			revertClaim = false
 			if !st.CanaryPending {
 				if updatedRec, gerr := m.store.GetHITLRequest(ctx, rec.ID); gerr == nil {
+					if !suppressContinuation {
 					m.startPostHITLContinuation(updatedRec, st, true, "")
+				}
 				} else {
-					m.startPostHITLContinuation(rec, st, true, "")
+					if !suppressContinuation {
+			m.startPostHITLContinuation(rec, st, true, "")
+		}
 				}
 			}
 		}
@@ -3123,7 +3149,9 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 			st := hitlRecordToState(rec)
 			m.emit("agent:hitl", st)
 			m.updateApprovalPartInSession(ctx, rec.SessionID, st)
+			if !suppressContinuation {
 			m.startPostHITLContinuation(rec, st, true, "")
+		}
 			return st, nil
 		}
 
@@ -3243,7 +3271,9 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 		st := hitlRecordToState(rec)
 		m.emit("agent:hitl", st)
 		m.updateApprovalPartInSession(ctx, rec.SessionID, st)
-		m.startPostHITLContinuation(rec, st, true, "")
+		if !suppressContinuation {
+			m.startPostHITLContinuation(rec, st, true, "")
+		}
 		return st, nil
 
 	case "connector_save_skill":
@@ -3283,7 +3313,9 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 		st := hitlRecordToState(rec)
 		m.emit("agent:hitl", st)
 		m.updateApprovalPartInSession(ctx, rec.SessionID, st)
-		m.startPostHITLContinuation(rec, st, true, "")
+		if !suppressContinuation {
+			m.startPostHITLContinuation(rec, st, true, "")
+		}
 		return st, nil
 
 	case "custom_node_save":
@@ -3314,7 +3346,9 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 		st := hitlRecordToState(rec)
 		m.emit("agent:hitl", st)
 		m.updateApprovalPartInSession(ctx, rec.SessionID, st)
-		m.startPostHITLContinuation(rec, st, true, "")
+		if !suppressContinuation {
+			m.startPostHITLContinuation(rec, st, true, "")
+		}
 		return st, nil
 
 	case "sub_source_manage", "sub_node_manage", "sub_routing_save", "sub_profile_publish",
@@ -3332,7 +3366,9 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 		st := hitlRecordToState(rec)
 		m.emit("agent:hitl", st)
 		m.updateApprovalPartInSession(ctx, rec.SessionID, st)
-		m.startPostHITLContinuation(rec, st, true, "")
+		if !suppressContinuation {
+			m.startPostHITLContinuation(rec, st, true, "")
+		}
 		return st, nil
 
 	case "terminal_snippet_manage", "sftp_chmod":
@@ -3349,7 +3385,9 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 		st := hitlRecordToState(rec)
 		m.emit("agent:hitl", st)
 		m.updateApprovalPartInSession(ctx, rec.SessionID, st)
-		m.startPostHITLContinuation(rec, st, true, "")
+		if !suppressContinuation {
+			m.startPostHITLContinuation(rec, st, true, "")
+		}
 		return st, nil
 
 	case "workflow_test_step":
@@ -3366,7 +3404,9 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 		st := hitlRecordToState(rec)
 		m.emit("agent:hitl", st)
 		m.updateApprovalPartInSession(ctx, rec.SessionID, st)
-		m.startPostHITLContinuation(rec, st, true, "")
+		if !suppressContinuation {
+			m.startPostHITLContinuation(rec, st, true, "")
+		}
 		return st, nil
 
 	default:
@@ -3375,6 +3415,10 @@ func (m *Manager) ApproveHITL(ctx context.Context, approvalID, editedCommand, mo
 }
 
 func (m *Manager) RejectHITL(ctx context.Context, approvalID, reason string) (HITLState, error) {
+	return m.rejectHITLCore(ctx, approvalID, reason, false)
+}
+
+func (m *Manager) rejectHITLCore(ctx context.Context, approvalID, reason string, suppressContinuation bool) (HITLState, error) {
 	rec, err := m.store.GetHITLRequest(ctx, approvalID)
 	if err != nil {
 		return HITLState{}, fmt.Errorf("%w: %s", ErrApprovalNotFound, approvalID)
@@ -3436,9 +3480,9 @@ func (m *Manager) RejectHITL(ctx context.Context, approvalID, reason string) (HI
 			cb(ctx, rec.ID, p.WorkflowRunID, p.WorkflowNodeID, false, "", reason)
 		}
 	}
-	if rec.Kind == "ssh_exec" || rec.Kind == "sftp_transfer" || rec.Kind == "settings_patch" || rec.Kind == "workflow_multihost" ||
+	if !suppressContinuation && (rec.Kind == "ssh_exec" || rec.Kind == "sftp_transfer" || rec.Kind == "settings_patch" || rec.Kind == "workflow_multihost" ||
 		rec.Kind == "connector_register" || rec.Kind == "connector_http_call" || rec.Kind == "connector_save_skill" || rec.Kind == "custom_node_save" ||
-		isWave21HITLKind(rec.Kind) || isWave22HITLKind(rec.Kind) || isWave23HITLKind(rec.Kind) {
+		isWave21HITLKind(rec.Kind) || isWave22HITLKind(rec.Kind) || isWave23HITLKind(rec.Kind)) {
 		m.startPostHITLContinuation(rec, st, false, reason)
 	}
 	return st, nil
@@ -3983,6 +4027,12 @@ func hitlRecordToState(r store.AgentHITLRecord) HITLState {
 		if cmd, ok := raw["command"].(string); ok {
 			st.Command = cmd
 		}
+		if rt, ok := raw["riskTier"].(string); ok && strings.TrimSpace(rt) != "" {
+			st.RiskTier = strings.TrimSpace(rt)
+		}
+		if cg, ok := raw["canGrantSessionHost"].(bool); ok {
+			st.CanGrantSessionHost = cg
+		}
 		if ecmd, ok := raw["editedCommand"].(string); ok {
 			st.EditedCommand = ecmd
 		}
@@ -4030,6 +4080,12 @@ func hitlRecordToState(r store.AgentHITLRecord) HITLState {
 				st.Error = strings.TrimSpace(errStr)
 			}
 		}
+	}
+	if st.RiskTier == "" {
+		st.RiskTier = defaultRiskTierForHITLKind(r.Kind)
+	}
+	if st.RiskTier == RiskTierL2 {
+		st.CanGrantSessionHost = false
 	}
 	return st
 }

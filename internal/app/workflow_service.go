@@ -188,3 +188,40 @@ func (w *WorkflowService) PreviewWorkflowPlan(req workflow.PreviewWorkflowPlanRe
 	res, err := w.deps.Workflow.PreviewWorkflowPlan(context.Background(), req)
 	return res, w.deps.scrubErr(err)
 }
+
+// --- Wave 25: Ultimate Playbook Workbench (HostSelector, TrustDigest, RetryFailedHosts, AI Generate & /flow Distill) ---
+
+func (w *WorkflowService) ResolveHostSelector(sel workflow.HostSelector) ([]workflow.ResolvedHostTarget, error) {
+	res, err := w.deps.Workflow.ResolveHostSelector(context.Background(), sel)
+	return res, w.deps.scrubErr(err)
+}
+
+func (w *WorkflowService) GetTrustOverview(def workflow.Definition, locale string) (workflow.TrustOverview, error) {
+	res, err := w.deps.Workflow.GetTrustOverview(context.Background(), def, locale)
+	return res, w.deps.scrubErr(err)
+}
+
+func (w *WorkflowService) TrustWorkflow(workflowID, expectedDigest string) (workflow.Definition, error) {
+	res, err := w.deps.Workflow.TrustWorkflow(context.Background(), strings.TrimSpace(workflowID), strings.TrimSpace(expectedDigest))
+	return res, w.deps.scrubErr(err)
+}
+
+func (w *WorkflowService) RevokeWorkflowTrust(workflowID string) (workflow.Definition, error) {
+	res, err := w.deps.Workflow.RevokeWorkflowTrust(context.Background(), strings.TrimSpace(workflowID))
+	return res, w.deps.scrubErr(err)
+}
+
+func (w *WorkflowService) RetryFailedHosts(runID string) (workflow.RunDetail, error) {
+	res, err := w.deps.Workflow.RetryFailedHosts(context.Background(), strings.TrimSpace(runID))
+	return res, w.deps.scrubErr(err)
+}
+
+func (w *WorkflowService) GenerateStepFromPrompt(req workflow.GenerateStepRequest) (workflow.GenerateStepDraft, error) {
+	res, err := w.deps.Workflow.GenerateStepFromPrompt(context.Background(), req)
+	return res, w.deps.scrubErr(err)
+}
+
+func (w *WorkflowService) DistillWorkflowFromSession(req workflow.DistillWorkflowRequest) (workflow.DistillWorkflowResult, error) {
+	res, err := w.deps.Workflow.DistillWorkflowFromSession(context.Background(), req)
+	return res, w.deps.scrubErr(err)
+}

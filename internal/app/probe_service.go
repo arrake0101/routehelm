@@ -534,3 +534,48 @@ func (b agentWorkflowManagePortBridge) PreviewWorkflowPlan(ctx context.Context, 
 	}
 	return toJSONMap(res)
 }
+
+// Wave 25 agent.WorkflowWave25Port methods
+func (b agentWorkflowManagePortBridge) GetWorkflowDefinition(ctx context.Context, workflowID string) (map[string]any, error) {
+	def, err := b.deps.Workflow.GetWorkflow(ctx, strings.TrimSpace(workflowID))
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMap(def)
+}
+
+func (b agentWorkflowManagePortBridge) GetTrustOverview(ctx context.Context, workflowID string) (map[string]any, error) {
+	res, err := b.deps.Workflow.GetTrustOverview(ctx, workflow.Definition{ID: strings.TrimSpace(workflowID)}, "zh-CN")
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMap(res)
+}
+
+func (b agentWorkflowManagePortBridge) RunTrustedWorkflow(ctx context.Context, workflowID string, inputs map[string]any, hostIDs []string, mode, failPolicy string) (map[string]any, error) {
+	res, err := b.deps.Workflow.RunWorkflow(ctx, workflow.RunRequest{
+		WorkflowID:    strings.TrimSpace(workflowID),
+		Inputs:        inputs,
+		HostIDs:       hostIDs,
+		Mode:          mode,
+		FailPolicy:    failPolicy,
+		TriggerSource: "agent",
+		TrustAndRun:   false,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMap(res)
+}
+
+func (b agentWorkflowManagePortBridge) DistillWorkflowFromSession(ctx context.Context, raw map[string]any) (map[string]any, error) {
+	var req workflow.DistillWorkflowRequest
+	if err := decodeFromMap(raw, &req); err != nil {
+		return nil, err
+	}
+	res, err := b.deps.Workflow.DistillWorkflowFromSession(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMap(res)
+}

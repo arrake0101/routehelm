@@ -219,6 +219,17 @@ func validateRunbookNode(scrubber func(string) string, nodeMap map[string]any, i
 		}
 	}
 
+	// 1b. Scan plain node config / params for plaintext secrets even when inlineDef is omitted!
+	for _, cfgKey := range []string{"config", "params"} {
+		cfgMap, ok := nodeMap[cfgKey].(map[string]any)
+		if !ok || cfgMap == nil {
+			continue
+		}
+		if err := validateInlineDefValueNoSecrets(scrubber, prefix+"."+cfgKey, "", cfgMap); err != nil {
+			return err
+		}
+	}
+
 	// 2. Validate optional inlineDef (Copy-on-Insert CustomNodeDef)
 	rawInline, hasInline := nodeMap["inlineDef"]
 	if !hasInline || rawInline == nil {
@@ -506,14 +517,16 @@ func (r *CapabilityRegistry) execWorkflowTestStep(
 		scrubbedSummary := r.scrubText(summary)
 		scrubbedCmd := r.scrubText(previewCmd)
 		payloadMap := map[string]any{
-			"request":            reqMap,
-			"workflowApprovalId": backendApprovalID,
-			"workflowId":         workflowID,
-			"workflowNodeId":     nodeID,
-			"workflowRunId":      wfRunID,
-			"hostIds":            hostIDs,
-			"command":            scrubbedCmd,
-			"scriptSha256":       scriptSHA,
+			"request":             reqMap,
+			"workflowApprovalId":  backendApprovalID,
+			"workflowId":          workflowID,
+			"workflowNodeId":      nodeID,
+			"workflowRunId":       wfRunID,
+			"hostIds":             hostIDs,
+			"command":             scrubbedCmd,
+			"scriptSha256":        scriptSHA,
+			"riskTier":            RiskTierL2,
+			"canGrantSessionHost": false,
 		}
 		if approvalObj != nil {
 			if ek, ok := approvalObj["envKeys"]; ok {
@@ -538,27 +551,31 @@ func (r *CapabilityRegistry) execWorkflowTestStep(
 		}
 
 		state := &HITLState{
-			ApprovalID:     agentApprovalID,
-			RunID:          runID,
-			SessionID:      sessionID,
-			Kind:           "workflow_test_step",
-			Status:         "pending",
-			Summary:        scrubbedSummary,
-			Command:        scrubbedCmd,
-			HostIDs:        hostIDs,
-			WorkflowID:     workflowID,
-			WorkflowRunID:  wfRunID,
-			WorkflowNodeID: nodeID,
+			ApprovalID:          agentApprovalID,
+			RunID:               runID,
+			SessionID:           sessionID,
+			Kind:                "workflow_test_step",
+			Status:              "pending",
+			Summary:             scrubbedSummary,
+			RiskTier:            RiskTierL2,
+			CanGrantSessionHost: false,
+			Command:             scrubbedCmd,
+			HostIDs:             hostIDs,
+			WorkflowID:          workflowID,
+			WorkflowRunID:       wfRunID,
+			WorkflowNodeID:      nodeID,
 		}
 		part := &UIMessagePart{
-			Type:           "approval-request",
-			ApprovalID:     agentApprovalID,
-			ApprovalKind:   "workflow_test_step",
-			Summary:        scrubbedSummary,
-			Command:        scrubbedCmd,
-			Risk:           "high",
-			ApprovalStatus: "pending",
-			HostIDs:        hostIDs,
+			Type:                "approval-request",
+			ApprovalID:          agentApprovalID,
+			ApprovalKind:        "workflow_test_step",
+			Summary:             scrubbedSummary,
+			Command:             scrubbedCmd,
+			Risk:                "high",
+			RiskTier:            RiskTierL2,
+			CanGrantSessionHost: false,
+			ApprovalStatus:      "pending",
+			HostIDs:             hostIDs,
 		}
 		outRes := map[string]any{
 			"status":             "awaiting_approval",

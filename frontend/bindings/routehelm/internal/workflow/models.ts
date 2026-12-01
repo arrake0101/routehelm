@@ -125,11 +125,49 @@ export interface Definition {
      */
     "defaultFailPolicy": string;
     "targetHostIds"?: string[] | null;
+    "hostSelector"?: HostSelector | null;
+    "batchFirstGuard"?: boolean;
+    "isDraftFromChat"?: boolean;
+    "trustedDigest"?: string;
+    "trustedAt"?: string;
+    "currentDigest"?: string;
+    "isTrusted": boolean;
+    "trustReason"?: string;
     "inputsSchema"?: WorkflowInputField[] | null;
     "nodes": Node[] | null;
     "edges": Edge[] | null;
     "createdAt"?: string;
     "updatedAt"?: string;
+}
+
+export interface DistillStepPreview {
+    "nodeId": string;
+    "label": string;
+    "type": string;
+    "riskLevel": string;
+    "summary": string;
+}
+
+/**
+ * DistillWorkflowRequest asks RouteHelm to distill a chat session's succeeded ops tool calls into a reusable draft workflow.
+ */
+export interface DistillWorkflowRequest {
+    "sessionId": string;
+    "name"?: string;
+    "prompt"?: string;
+    "locale"?: string;
+}
+
+export interface DistillWorkflowResult {
+    "workflow": Definition;
+    "workflowId": string;
+    "workflowName": string;
+    "retainedStepCount": number;
+    "filteredNoiseCount": number;
+    "boundHosts": ResolvedHostTarget[] | null;
+    "steps": DistillStepPreview[] | null;
+    "summary": string;
+    "warnings"?: string[] | null;
 }
 
 export interface Edge {
@@ -161,6 +199,34 @@ export interface ExecPolicy {
     "modelId"?: string;
 }
 
+/**
+ * GenerateStepDraft is the previewable draft step returned by GenerateStepFromPrompt.
+ */
+export interface GenerateStepDraft {
+    "node": Node;
+    "summary": string;
+
+    /**
+     * "read_only" | "write_confirm" | "local_confirm"
+     */
+    "riskLevel": string;
+    "explanation": string;
+    "command"?: string;
+    "targetOs"?: string;
+    "usedLlm"?: boolean;
+    "warnings"?: string[] | null;
+}
+
+/**
+ * GenerateStepRequest asks RouteHelm to synthesize a single transparent playbook step from plain language.
+ */
+export interface GenerateStepRequest {
+    "prompt": string;
+    "targetHostId"?: string;
+    "hostIds"?: string[] | null;
+    "locale"?: string;
+}
+
 export interface HostRunState {
     "hostId": string;
     "hostName": string;
@@ -183,6 +249,21 @@ export interface HostRunState {
     "pendingNodeId"?: string;
     "startedAt"?: string;
     "finishedAt"?: string;
+}
+
+/**
+ * HostSelector binds a playbook either to an explicit static list of host IDs or to a dynamic
+ * filter evaluated against current store hosts (tags, regions, onlineOnly).
+ */
+export interface HostSelector {
+    /**
+     * "static" | "dynamic"
+     */
+    "mode": string;
+    "hostIds"?: string[] | null;
+    "tags"?: string[] | null;
+    "regions"?: string[] | null;
+    "onlineOnly"?: boolean;
 }
 
 export interface LocalScriptMeta {
@@ -268,6 +349,7 @@ export interface Point2D {
 export interface PreviewStepPlanRequest {
     "workflow": Definition;
     "nodeId": string;
+    "sampleHostId"?: string;
     "inputs"?: { [_ in string]?: any } | null;
     "priorStepOutputs"?: { [_ in string]?: { [_ in string]?: any } | null } | null;
     "locale"?: string;
@@ -295,13 +377,16 @@ export interface ResolveApprovalRequest {
 }
 
 /**
- * ResolvedHostTarget describes a concrete target host resolved for a playbook step.
+ * ResolvedHostTarget describes a concrete target host resolved for a playbook step or HostSelector.
  */
 export interface ResolvedHostTarget {
     "id": string;
     "name": string;
     "address": string;
     "sshRouteMode": string;
+    "region"?: string;
+    "tags"?: string[] | null;
+    "status"?: string;
     "missing"?: boolean;
     "inherited"?: boolean;
 }
@@ -333,6 +418,9 @@ export interface RunDetail {
     "batchIndex"?: number;
     "batchTotal"?: number;
     "resumable"?: boolean;
+    "trustOverview"?: TrustOverview | null;
+    "stoppedEarlyByAi"?: boolean;
+    "failedHostIds"?: string[] | null;
     "summary": string;
     "zeroTokens": boolean;
     "startedAt": string;
@@ -352,6 +440,8 @@ export interface RunRequest {
     "triggerSource"?: string;
     "triggerPayload"?: { [_ in string]?: any } | null;
     "definition"?: Definition | null;
+    "trustAndRun"?: boolean;
+    "expectedDigest"?: string;
 }
 
 export interface ScriptSource {
@@ -461,6 +551,56 @@ export interface TestStepResult {
     "error"?: string;
     "approvalRequired"?: boolean;
     "approval"?: WorkflowApprovalRequest | null;
+}
+
+/**
+ * TrustOverview reports the canonical TrustDigest evaluation for a workflow version.
+ */
+export interface TrustOverview {
+    "workflowId": string;
+    "workflowName": string;
+    "currentDigest": string;
+    "trustedDigest"?: string;
+    "trustedAt"?: string;
+    "isTrusted": boolean;
+    "requiresTrust": boolean;
+    "hasMutatingSteps": boolean;
+    "hasLocalSteps": boolean;
+    "scriptDrifted"?: boolean;
+
+    /**
+     * "trusted" | "read_only" | "untrusted_new" | "draft_from_chat" | "definition_changed" | "script_file_changed"
+     */
+    "reason": string;
+    "resolvedHosts": ResolvedHostTarget[] | null;
+    "steps": TrustStepSummary[] | null;
+    "mutatingStepCount": number;
+    "warnings"?: string[] | null;
+}
+
+/**
+ * TrustStepSummary summarizes one step's risk & drift status inside a workflow TrustOverview.
+ */
+export interface TrustStepSummary {
+    "nodeId": string;
+    "label": string;
+    "type": string;
+
+    /**
+     * "host" | "local" | "connector" | "ai" | "control"
+     */
+    "targetKind": string;
+
+    /**
+     * "read_only" | "write_confirm" | "local_confirm"
+     */
+    "riskLevel": string;
+    "summary": string;
+    "commandHint"?: string;
+    "scriptPath"?: string;
+    "scriptSha256"?: string;
+    "drifted"?: boolean;
+    "warnings"?: string[] | null;
 }
 
 export interface ValidationIssue {

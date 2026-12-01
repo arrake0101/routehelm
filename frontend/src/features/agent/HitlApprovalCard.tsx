@@ -16,7 +16,7 @@ import {
   XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
 import {
   Alert,
   Badge,
@@ -31,8 +31,31 @@ import {
   SelectValue,
   Textarea,
 } from '@/components/ui';
-import type { MultiHostExecMode, MultiHostFailPolicy, UIMessagePart } from '@/lib/agent-types';
-import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
+import type {
+  AgentRiskTier,
+  MultiHostExecMode,
+  MultiHostFailPolicy,
+  UIMessagePart,
+} from '@/lib/agent-types';
+import { hasCjk, resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
+
+export type HitlRiskTier = AgentRiskTier;
+
+export interface AgentHitlActionContextValue {
+  onApproveWithScope?: (
+    approvalId: string,
+    editedCommand?: string,
+    grantSessionHost?: boolean,
+  ) => Promise<void>;
+}
+
+export const AgentHitlActionContext = createContext<AgentHitlActionContextValue>({});
+
+function tFallback(locale: string, key: string, zhFallback: string, enFallback: string): string {
+  const resolved = translate(locale, key);
+  if (resolved !== key) return resolved;
+  return resolveEffectiveLocale(locale).toLowerCase().startsWith('zh') ? zhFallback : enFallback;
+}
 
 export interface HitlApprovalCardProps {
   part: UIMessagePart;
@@ -43,6 +66,11 @@ export interface HitlApprovalCardProps {
     mode?: MultiHostExecMode,
     failPolicy?: MultiHostFailPolicy,
   ) => Promise<void>;
+  onApproveWithScope?: (
+    approvalId: string,
+    editedCommand?: string,
+    grantSessionHost?: boolean,
+  ) => Promise<void>;
   onReject: (approvalId: string) => Promise<void>;
   onRetryHost: (approvalId: string, hostId: string) => Promise<void>;
 }
@@ -51,12 +79,17 @@ export function HitlApprovalCard({
   part,
   locale,
   onApprove,
+  onApproveWithScope: propApproveWithScope,
   onReject,
   onRetryHost,
 }: HitlApprovalCardProps): React.ReactElement {
+  const hitlCtx = useContext(AgentHitlActionContext);
+  const onApproveWithScope = propApproveWithScope ?? hitlCtx.onApproveWithScope;
   const t = (k: string) => translate(locale, k);
   const approvalId = part.approvalId ?? '';
   const initialCmd = part.editedCommand || part.command || '';
+  const riskTier: HitlRiskTier | undefined = part.riskTier;
+  const canGrantSessionHost = Boolean(part.canGrantSessionHost) && riskTier === 'L1';
 
   const [editing, setEditing] = useState(false);
   const [cmdDraft, setCmdDraft] = useState(initialCmd);
@@ -91,7 +124,7 @@ export function HitlApprovalCard({
   const hasWaitingCanary = Boolean(part.matrix?.some((r) => r.status === 'waiting_confirm'));
   const isActionable = status === 'pending' || hasWaitingCanary;
 
-  const handleApproveClick = async () => {
+  const handleApproveClick = async (grantSessionHost = false) => {
     setValidationErr('');
     if (isSsh && !cmdDraft.trim()) {
       setValidationErr(t('core.agent.hitl.emptyCommandErr'));
@@ -99,7 +132,16 @@ export function HitlApprovalCard({
     }
     setBusy(true);
     try {
-      await onApprove(approvalId, isSsh ? cmdDraft.trim() : undefined, isMultihost ? mode : undefined, isMultihost ? failPolicy : undefined);
+      if (grantSessionHost && canGrantSessionHost && onApproveWithScope) {
+        await onApproveWithScope(approvalId, isSsh ? cmdDraft.trim() : undefined, true);
+      } else {
+        await onApprove(
+          approvalId,
+          isSsh ? cmdDraft.trim() : undefined,
+          isMultihost ? mode : undefined,
+          isMultihost ? failPolicy : undefined,
+        );
+      }
       setEditing(false);
     } catch (e) {
       setValidationErr(e instanceof Error ? e.message : String(e));
@@ -217,32 +259,47 @@ export function HitlApprovalCard({
             {headerTitle}
           </span>
         </div>
-        <Badge
-          variant={
-            status === 'rejected' || status === 'failed'
-              ? 'danger'
-              : status === 'expired'
-                ? 'neutral'
-                : status === 'completed' || status === 'approved'
-                  ? 'success'
-                  : 'warning'
-          }
-          className="shrink-0"
-        >
-          {status === 'rejected'
-            ? t('core.agent.hitl.rejected')
-            : status === 'failed'
-              ? t('workflow.status.failed')
-              : status === 'expired'
-                ? t('workflow.status.aborted')
-                : status === 'completed'
-                  ? t('core.agent.hitl.completed')
-                  : status === 'approved'
-                    ? t('core.agent.hitl.approved')
-                    : isConnectorKind
-                      ? t('core.agent.hitl.highTrustBadge')
-                      : t('core.agent.hitl.highRiskWrite')}
-        </Badge>
+        <div className="flex shrink-0 flex-wrap items-center gap-1">
+          {(riskTier === 'L1' || riskTier === 'L2') && (
+            <Badge
+              variant={riskTier === 'L2' ? 'danger' : 'warning'}
+              className="gap-1 shrink-0"
+              data-testid={`agent-hitl-risk-tier-${approvalId}`}
+            >
+              <span>
+                {riskTier === 'L2'
+                  ? tFallback(locale, 'core.agent.risk.l2', 'L2 · 高危红线', 'L2 · High Risk')
+                  : tFallback(locale, 'core.agent.risk.l1', 'L1 · 常规变更', 'L1 · Routine Write')}
+              </span>
+            </Badge>
+          )}
+          <Badge
+            variant={
+              status === 'rejected' || status === 'failed'
+                ? 'danger'
+                : status === 'expired'
+                  ? 'neutral'
+                  : status === 'completed' || status === 'approved'
+                    ? 'success'
+                    : 'warning'
+            }
+            className="shrink-0"
+          >
+            {status === 'rejected'
+              ? t('core.agent.hitl.rejected')
+              : status === 'failed'
+                ? t('workflow.status.failed')
+                : status === 'expired'
+                  ? t('workflow.status.aborted')
+                  : status === 'completed'
+                    ? t('core.agent.hitl.completed')
+                    : status === 'approved'
+                      ? t('core.agent.hitl.approved')
+                      : isConnectorKind
+                        ? t('core.agent.hitl.highTrustBadge')
+                        : t('core.agent.hitl.highRiskWrite')}
+          </Badge>
+        </div>
       </div>
 
       {isMultihost && (
@@ -585,21 +642,32 @@ export function HitlApprovalCard({
                     </span>
                   </button>
                   <div className="flex shrink-0 items-center gap-1.5">
-                    <Badge
-                      variant={
-                        row.status === 'pass'
-                          ? 'success'
-                          : row.status === 'fail'
-                            ? 'danger'
-                            : row.status === 'waiting_confirm' || row.status === 'running'
-                              ? 'warning'
-                              : 'neutral'
-                      }
-                      className="mono"
-                    >
-                      {row.status.toUpperCase()}
-                      {row.durationMs > 0 ? ` ${(row.durationMs / 1000).toFixed(1)}s` : ''}
-                    </Badge>
+                    {(() => {
+                      const effectiveRowStatus =
+                        row.status === 'pending' && status === 'rejected'
+                          ? 'rejected'
+                          : row.status === 'pending' && status === 'expired'
+                            ? 'expired'
+                            : row.status;
+                      return (
+                        <Badge
+                          variant={
+                            effectiveRowStatus === 'pass'
+                              ? 'success'
+                              : effectiveRowStatus === 'fail' || effectiveRowStatus === 'rejected'
+                                ? 'danger'
+                                : effectiveRowStatus === 'waiting_confirm' || effectiveRowStatus === 'running'
+                                  ? 'warning'
+                                  : 'neutral'
+                          }
+                          className="mono"
+                          data-testid={`agent-hitl-matrix-status-${approvalId}-${row.hostId}`}
+                        >
+                          {effectiveRowStatus.toUpperCase()}
+                          {row.durationMs > 0 ? ` ${(row.durationMs / 1000).toFixed(1)}s` : ''}
+                        </Badge>
+                      );
+                    })()}
                     {row.status === 'fail' && !part.workflowId && !cmdDraft.startsWith('workflow.run(') && (
                       <Button
                         size="xs"
@@ -669,6 +737,31 @@ export function HitlApprovalCard({
             <XIcon className="h-3 w-3" />
             {t('core.agent.hitl.reject')}
           </Button>
+          {canGrantSessionHost && !hasWaitingCanary && (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={busy}
+              aria-label={tFallback(
+                locale,
+                'core.agent.hitl.grantSessionHost',
+                '本会话允许对此主机自动执行',
+                'Auto-allow on this host for session',
+              )}
+              data-testid={`agent-hitl-grant-session-btn-${approvalId}`}
+              onClick={() => void handleApproveClick(true)}
+            >
+              <ShieldCheckIcon className="h-3 w-3" />
+              <span>
+                {tFallback(
+                  locale,
+                  'core.agent.hitl.grantSessionHost',
+                  '本会话允许对此主机自动执行',
+                  'Allow host this session',
+                )}
+              </span>
+            </Button>
+          )}
           <Button
             size="xs"
             variant="agent"
@@ -679,10 +772,14 @@ export function HitlApprovalCard({
                 : `${t('core.agent.hitl.approve')} ${approvalId}`
             }
             data-testid={`agent-hitl-approve-btn-${approvalId}`}
-            onClick={() => void handleApproveClick()}
+            onClick={() => void handleApproveClick(false)}
           >
             <CheckIcon className="h-3 w-3" />
-            {hasWaitingCanary ? t('core.agent.hitl.approveCanaryNext') : t('core.agent.hitl.approve')}
+            {hasWaitingCanary
+              ? t('core.agent.hitl.approveCanaryNext')
+              : canGrantSessionHost
+                ? tFallback(locale, 'core.agent.hitl.approveOnce', '批准本次', 'Approve once')
+                : t('core.agent.hitl.approve')}
           </Button>
         </div>
       )}

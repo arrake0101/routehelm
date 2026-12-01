@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"routehelm/internal/agent"
 	"routehelm/internal/probe"
 	"routehelm/internal/store"
 	"routehelm/internal/workflow/blocks"
@@ -870,23 +871,65 @@ func (m *Manager) digestTestStepRequest(
 }
 
 var (
-	reSafeNullRedir     = regexp.MustCompile(`(?:\b[012]?>&\s*[012]\b|\b[012]?>>?\s*/dev/null\b)`)
-	rePipeToInterpreter = regexp.MustCompile(`(?i)\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ash|python3?|perl|ruby|node|php|pwsh|tee|xargs)\b`)
-	reMutatingCmdToken  = regexp.MustCompile(`(?i)(?:^|[;&|\n` + "`" + `(])\s*(?:sudo\s+|doas\s+)?(?:rm|mv|cp|chmod|chown|chgrp|mkdir|rmdir|touch|ln|dd|truncate|shred|chattr|setfacl|rsync|scp|visudo|mkfs(?:\.[a-z0-9]+)?|mount|umount|kill|pkill|killall|reboot|shutdown|poweroff|halt|init|apt|apt-get|dpkg|yum|dnf|rpm|apk|pacman|brew|pip3?|npm|pnpm|yarn|tee|install|crontab|useradd|userdel|usermod|groupadd|passwd|chpasswd|iptables|ip6tables|nft|ufw|firewall-cmd|docker|podman|su|sudo|doas|eval|exec|source)\b`)
-	reInlineInterpreter = regexp.MustCompile(`(?i)(?:^|[;&|\n` + "`" + `(])\s*(?:sh|bash|zsh|dash|ash|python3?|perl|ruby|node|php|pwsh)\b[^\n]*(?:\s-(?:c|e|r)\b|\s--eval\b)`)
-	reMutatingService   = regexp.MustCompile(`(?i)\b(?:systemctl|service|rc-service)\s+(?:start|stop|restart|reload|enable|disable|mask|unmask|daemon-reload)\b`)
-	reMutatingFlags     = regexp.MustCompile(`(?i)(?:\bsed\s+[^\n]*-i\b|\bsysctl\s+[^\n]*-w\b|\bfind\s+[^\n]*(?:-delete\b|-exec(?:dir)?\b|-ok\b)|\bawk\s+[^\n]*\bsystem\s*\(|\bcurl\s+[^\n]*(?:-X\s*(?:POST|PUT|PATCH|DELETE)|--data|-d\b|-o\s+\S+|--output\b|-O\b|-T\b|--upload-file\b|-F\b|--form\b)|\bwget\s+[^\n]*-O\s+[^-])`)
+	reSafeNullRedirStrict = regexp.MustCompile(`(?:\s+[012]?>&\s*[012](?:\s|$)|\s+[012]?>\s*/dev/null(?:\s|$))`)
+	reSafeEchoTemplateRef = regexp.MustCompile(`\{\{\s*(?:inputs|steps|item|host)\.[A-Za-z0-9_.-]+\s*\}\}`)
 )
 
-// isReadOnlySSHScript conservatively checks whether a shell script is strictly read-only.
-// Any output redirection (other than /dev/null), pipe to interpreter, inline interpreter execution,
-// privilege escalation, or mutating command fails closed (returns false -> requires approval).
+// pristineOfficialReadOnlyProbeScripts holds the exact built-in read-only probe scripts shipped
+// inside Official Templates 02 & 03. Even a 1-byte modification drops out of this set and falls
+// through to the strict allowlist lexical classifier below.
+var pristineOfficialReadOnlyProbeScripts = map[string]bool{
+	`LOAD=$(awk '{print $1}' /proc/loadavg 2>/dev/null || echo 0.00); MEM=$(free -m 2>/dev/null | awk '/^Mem:/{printf "%d/%dMB",$3,$2}'); printf '{"host":"%s","load":"%s","mem":"%s","status":"ok"}\n' "$(hostname 2>/dev/null || echo '{{item.hostId}}')" "${LOAD:-0.00}" "${MEM:-n/a}"`:                                             true,
+	`SVC="sing-box"; if systemctl is-active --quiet "$SVC" 2>/dev/null || rc-service "$SVC" status >/dev/null 2>&1; then printf '{"healthy":true,"service":"%s"}\n' "$SVC"; else printf '{"healthy":false,"service":"%s"}\n' "$SVC"; fi`: true,
+}
+
+func isSafeSingleEchoLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed != "echo" && !strings.HasPrefix(trimmed, "echo ") && !strings.HasPrefix(trimmed, "echo\t") {
+		return false
+	}
+	if strings.ContainsAny(trimmed, "|;&<>`$()\r\n\x00") {
+		return false
+	}
+	if isL2, _ := agent.IsHighRiskL2SSHCommand(trimmed); isL2 {
+		return false
+	}
+	// Strip valid {{inputs|steps|item|host.*}} placeholders and verify no stray shell brace expansions remain outside quotes.
+	rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "echo"))
+	rest = reSafeEchoTemplateRef.ReplaceAllString(rest, "VAL")
+	inSingle := false
+	inDouble := false
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		if c == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if c == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if !inSingle && !inDouble && (c == '{' || c == '}' || c == '\\') {
+			return false
+		}
+	}
+	return !inSingle && !inDouble
+}
+
+// isReadOnlySSHScript strictly verifies via allowlist lexical classification that a workflow
+// SSH script is 100% read-only. Every active line must pass agent.IsSafeReadOnlySSHCommand
+// (allowing only explicit stderr/null redirections 2>/dev/null and 2>&1) or be a pure
+// shell-metacharacter-free echo line or exact built-in official template probe script.
+// Any unknown binary, wrapper (env/nohup/bash), redirection, subshell, sensitive path, or
+// parser ambiguity fails closed (returns false -> requires TrustDigest / HITL approval).
 func isReadOnlySSHScript(raw string) bool {
-	trimmed := strings.TrimSpace(raw)
+	trimmed := strings.TrimSpace(normalizeScriptNewlines(raw))
 	if trimmed == "" {
 		return false
 	}
-	// Strip comment-only lines
+	if pristineOfficialReadOnlyProbeScripts[trimmed] {
+		return true
+	}
 	var activeLines []string
 	for _, line := range strings.Split(trimmed, "\n") {
 		lt := strings.TrimSpace(line)
@@ -898,26 +941,29 @@ func isReadOnlySSHScript(raw string) bool {
 	if len(activeLines) == 0 {
 		return false
 	}
-	joined := strings.Join(activeLines, "\n")
-
-	// Check for non-/dev/null output redirections
-	noNullRedir := reSafeNullRedir.ReplaceAllString(joined, "")
-	if strings.Contains(noNullRedir, ">") {
-		return false
-	}
-	if rePipeToInterpreter.MatchString(joined) {
-		return false
-	}
-	if reInlineInterpreter.MatchString(joined) {
-		return false
-	}
-	if reMutatingCmdToken.MatchString(joined) {
-		return false
-	}
-	if reMutatingService.MatchString(joined) {
-		return false
-	}
-	if reMutatingFlags.MatchString(joined) {
+	for _, line := range activeLines {
+		if isL2, _ := agent.IsHighRiskL2SSHCommand(line); isL2 {
+			return false
+		}
+		// Strip ONLY exact whitespace-bounded 2>/dev/null, 1>/dev/null, >/dev/null, 2>&1.
+		stripped := line
+		for {
+			next := reSafeNullRedirStrict.ReplaceAllString(stripped, " ")
+			if next == stripped {
+				break
+			}
+			stripped = next
+		}
+		stripped = strings.TrimSpace(stripped)
+		if stripped == "" || strings.ContainsAny(stripped, "<>") {
+			return false
+		}
+		if agent.IsSafeReadOnlySSHCommand(stripped) {
+			continue
+		}
+		if isSafeSingleEchoLine(stripped) {
+			continue
+		}
 		return false
 	}
 	return true

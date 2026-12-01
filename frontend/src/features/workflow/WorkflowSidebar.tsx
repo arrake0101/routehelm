@@ -16,6 +16,7 @@ import {
   Switch,
 } from '@/components/ui';
 import { stripCjkInMono, translate } from '@/lib/i18n';
+import type { HostRecord } from '@/lib/bridge';
 import type {
   OfficialTemplateMeta,
   RunDetail,
@@ -23,6 +24,7 @@ import type {
 } from '@/lib/workflow-types';
 import {
   formatWorkflowText,
+  isZhLocale,
   localizeRunStatus,
   localizeWorkflowName,
   runStatusBadgeVariant,
@@ -31,6 +33,8 @@ import {
 export interface WorkflowSidebarProps {
   locale: string;
   workflows: WorkflowDefinition[];
+  /** Optional hosts list used to render concise target host hints per playbook row. */
+  hosts?: HostRecord[];
   /** Optional templates list used purely to localize template-derived workflow names. */
   templates?: OfficialTemplateMeta[];
   runs: RunDetail[];
@@ -54,12 +58,13 @@ export interface WorkflowSidebarProps {
 }
 
 /**
- * Wave 24 ultra-clean collapsible 220px Playbook Sidebar.
- * Zero permanent template cards — keeps only "+ New" and the focused "My Workflows" list.
+ * Wave 25 ultra-clean collapsible 208px Playbook Sidebar.
+ * Shows only "+ New" and the focused "My Workflows" list with concise host hints and Draft/Trusted/Cron/Review status pills.
  */
 export function WorkflowSidebar({
   locale,
   workflows,
+  hosts = [],
   templates = [],
   runs,
   selectedWorkflowId,
@@ -74,8 +79,28 @@ export function WorkflowSidebar({
   onToggleCron,
   onDeleteWorkflow,
 }: WorkflowSidebarProps): React.ReactElement {
+  const isZh = isZhLocale(locale);
   const t = (k: string, vars?: Record<string, string | number>) =>
     vars ? formatWorkflowText(translate(locale, k, vars), vars) : translate(locale, k);
+  const hostNameById = new Map(hosts.map((h) => [h.id, h.name]));
+
+  const formatHostHint = (wf: WorkflowDefinition): string => {
+    if (wf.hostSelector?.mode === 'dynamic') {
+      const rules = [
+        ...(wf.hostSelector.tags ?? []),
+        ...(wf.hostSelector.regions ?? []),
+      ];
+      const ruleLabel = rules.length > 0 ? rules.join('+') : isZh ? '全部在线' : 'Online';
+      return isZh ? `动态 · ${ruleLabel}` : `Dynamic · ${ruleLabel}`;
+    }
+    const ids =
+      wf.hostSelector?.mode === 'static' && wf.hostSelector.hostIds?.length
+        ? wf.hostSelector.hostIds
+        : (wf.targetHostIds ?? []);
+    if (ids.length === 0) return '';
+    if (ids.length === 1) return hostNameById.get(ids[0]) || ids[0];
+    return isZh ? `${ids.length} 台主机` : `${ids.length} hosts`;
+  };
 
   const [pendingDelete, setPendingDelete] = useState<WorkflowDefinition | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -135,7 +160,7 @@ export function WorkflowSidebar({
 
   return (
     <aside
-      className="flex h-full w-[220px] shrink-0 flex-col border-r border-[var(--rh-border-subtle)] bg-[var(--rh-bg-panel)]"
+      className="flex h-full w-[208px] shrink-0 flex-col border-r border-[var(--rh-border-subtle)] bg-[var(--rh-bg-panel)]"
       data-testid="workflow-sidebar"
     >
       {/* Top header + single clean "+ New" CTA */}
@@ -197,6 +222,69 @@ export function WorkflowSidebar({
                 (n) => n.type !== 'trigger.form' && n.type !== 'trigger.cron',
               ).length;
               const cronBusy = busyCronWorkflowId === wf.id;
+              const hostHint = formatHostHint(wf);
+
+              const renderStatusPill = () => {
+                if (wf.isDraftFromChat) {
+                  return (
+                    <Badge
+                      variant="warning"
+                      data-testid={`wf-sidebar-badge-draft-${wf.id}`}
+                      className="shrink-0 px-1.5 py-0 text-[9.5px]"
+                    >
+                      {t('workflow.sidebar.badgeDraft')}
+                    </Badge>
+                  );
+                }
+                if (latest) {
+                  return (
+                    <Badge
+                      variant={runStatusBadgeVariant(latest.status)}
+                      className="shrink-0 px-1.5 py-0 text-[9.5px]"
+                    >
+                      {localizeRunStatus(locale, latest.status)}
+                    </Badge>
+                  );
+                }
+                if (wf.cronEnabled) {
+                  return (
+                    <Badge
+                      variant="primary"
+                      data-testid={`wf-sidebar-badge-cron-${wf.id}`}
+                      className="shrink-0 px-1.5 py-0 text-[9.5px]"
+                    >
+                      {t('workflow.sidebar.badgeCron')}
+                    </Badge>
+                  );
+                }
+                if (wf.isTrusted) {
+                  return (
+                    <Badge
+                      variant="success"
+                      data-testid={`wf-sidebar-badge-trusted-${wf.id}`}
+                      className="shrink-0 px-1.5 py-0 text-[9.5px]"
+                    >
+                      {t('workflow.sidebar.badgeTrusted')}
+                    </Badge>
+                  );
+                }
+                if (wf.trustReason && wf.trustReason !== 'read_only') {
+                  return (
+                    <Badge
+                      variant="warning"
+                      data-testid={`wf-sidebar-badge-review-${wf.id}`}
+                      className="shrink-0 px-1.5 py-0 text-[9.5px]"
+                    >
+                      {t('workflow.sidebar.badgeReview')}
+                    </Badge>
+                  );
+                }
+                return (
+                  <span className="shrink-0 text-[10px] text-[var(--rh-text-muted)]">
+                    {t('workflow.runbook.stepCount', { count: stepCount || wf.nodes.length })}
+                  </span>
+                );
+              };
 
               return (
                 <div
@@ -220,19 +308,16 @@ export function WorkflowSidebar({
                       <span className="line-clamp-2 min-w-0 flex-1 text-[12px] font-medium leading-snug text-[var(--rh-text-primary)]">
                         {wfTitle}
                       </span>
-                      {latest ? (
-                        <Badge
-                          variant={runStatusBadgeVariant(latest.status)}
-                          className="shrink-0 px-1.5 py-0 text-[9.5px]"
-                        >
-                          {localizeRunStatus(locale, latest.status)}
-                        </Badge>
-                      ) : (
-                        <span className="shrink-0 text-[10px] text-[var(--rh-text-muted)]">
-                          {t('workflow.runbook.stepCount', { count: stepCount || wf.nodes.length })}
-                        </span>
-                      )}
+                      {renderStatusPill()}
                     </div>
+                    {hostHint && (
+                      <span
+                        className="truncate text-[10.5px] text-[var(--rh-text-muted)]"
+                        data-testid={`wf-sidebar-host-hint-${wf.id}`}
+                      >
+                        {hostHint}
+                      </span>
+                    )}
                   </button>
 
                   {/* Compact inline cron toggle + clone + delete */}

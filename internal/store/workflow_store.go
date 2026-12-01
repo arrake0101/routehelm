@@ -59,6 +59,11 @@ type WorkflowRecord struct {
 	DefaultFailPolicy string `json:"defaultFailPolicy"`
 	DefinitionJSON    string `json:"definitionJson"`
 	DraftJSON         string `json:"draftJson"`
+	TrustedDigest     string `json:"trustedDigest"`
+	TrustedAt         string `json:"trustedAt"`
+	HostSelectorJSON  string `json:"hostSelectorJson"`
+	IsDraftFromChat   bool   `json:"isDraftFromChat"`
+	BatchFirstGuard   bool   `json:"batchFirstGuard"`
 	CreatedAt         string `json:"createdAt"`
 	UpdatedAt         string `json:"updatedAt"`
 }
@@ -146,6 +151,17 @@ func (s *Store) UpsertWorkflow(ctx context.Context, v *vault.Vault, rec Workflow
 	if rec.CronEnabled {
 		cronEn = 1
 	}
+	isDraft := 0
+	if rec.IsDraftFromChat {
+		isDraft = 1
+	}
+	batchGuard := 0
+	if rec.BatchFirstGuard {
+		batchGuard = 1
+	}
+	rec.TrustedDigest = strings.TrimSpace(rec.TrustedDigest)
+	rec.TrustedAt = strings.TrimSpace(rec.TrustedAt)
+	rec.HostSelectorJSON = scrubStr(v, strings.TrimSpace(rec.HostSelectorJSON))
 
 	if s == nil {
 		return WorkflowRecord{}, errStoreClosed
@@ -160,8 +176,9 @@ func (s *Store) UpsertWorkflow(ctx context.Context, v *vault.Vault, rec Workflow
 INSERT INTO workflows (
 	id, name, description, is_official, template_id, cron_expr, cron_enabled,
 	last_cron_at, default_mode, default_fail_policy, definition_json, draft_json,
+	trusted_digest, trusted_at, host_selector_json, is_draft_from_chat, batch_first_guard,
 	created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	name = excluded.name,
 	description = excluded.description,
@@ -174,9 +191,15 @@ ON CONFLICT(id) DO UPDATE SET
 	default_fail_policy = excluded.default_fail_policy,
 	definition_json = excluded.definition_json,
 	draft_json = excluded.draft_json,
+	trusted_digest = excluded.trusted_digest,
+	trusted_at = excluded.trusted_at,
+	host_selector_json = excluded.host_selector_json,
+	is_draft_from_chat = excluded.is_draft_from_chat,
+	batch_first_guard = excluded.batch_first_guard,
 	updated_at = excluded.updated_at`,
 		rec.ID, rec.Name, rec.Description, isOff, rec.TemplateID, rec.CronExpr, cronEn,
 		rec.LastCronAt, rec.DefaultMode, rec.DefaultFailPolicy, rec.DefinitionJSON, rec.DraftJSON,
+		rec.TrustedDigest, rec.TrustedAt, rec.HostSelectorJSON, isDraft, batchGuard,
 		rec.CreatedAt, rec.UpdatedAt)
 	if err != nil {
 		return WorkflowRecord{}, err
@@ -194,14 +217,16 @@ func (s *Store) GetWorkflow(ctx context.Context, id string) (WorkflowRecord, err
 		return WorkflowRecord{}, errStoreClosed
 	}
 	var rec WorkflowRecord
-	var isOff, cronEn int
+	var isOff, cronEn, isDraft, batchGuard int
 	err := s.db.QueryRowContext(ctx, `
 SELECT id, name, description, is_official, template_id, cron_expr, cron_enabled,
        last_cron_at, default_mode, default_fail_policy, definition_json, draft_json,
+       trusted_digest, trusted_at, host_selector_json, is_draft_from_chat, batch_first_guard,
        created_at, updated_at
 FROM workflows WHERE id = ?`, strings.TrimSpace(id)).Scan(
 		&rec.ID, &rec.Name, &rec.Description, &isOff, &rec.TemplateID, &rec.CronExpr, &cronEn,
 		&rec.LastCronAt, &rec.DefaultMode, &rec.DefaultFailPolicy, &rec.DefinitionJSON, &rec.DraftJSON,
+		&rec.TrustedDigest, &rec.TrustedAt, &rec.HostSelectorJSON, &isDraft, &batchGuard,
 		&rec.CreatedAt, &rec.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -212,6 +237,8 @@ FROM workflows WHERE id = ?`, strings.TrimSpace(id)).Scan(
 	}
 	rec.IsOfficial = isOff != 0
 	rec.CronEnabled = cronEn != 0
+	rec.IsDraftFromChat = isDraft != 0
+	rec.BatchFirstGuard = batchGuard != 0
 	return rec, nil
 }
 
@@ -227,6 +254,7 @@ func (s *Store) ListWorkflows(ctx context.Context) ([]WorkflowRecord, error) {
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, name, description, is_official, template_id, cron_expr, cron_enabled,
        last_cron_at, default_mode, default_fail_policy, definition_json, draft_json,
+       trusted_digest, trusted_at, host_selector_json, is_draft_from_chat, batch_first_guard,
        created_at, updated_at
 FROM workflows
 ORDER BY updated_at DESC, id ASC`)
@@ -238,19 +266,61 @@ ORDER BY updated_at DESC, id ASC`)
 	out := make([]WorkflowRecord, 0)
 	for rows.Next() {
 		var rec WorkflowRecord
-		var isOff, cronEn int
+		var isOff, cronEn, isDraft, batchGuard int
 		if err := rows.Scan(
 			&rec.ID, &rec.Name, &rec.Description, &isOff, &rec.TemplateID, &rec.CronExpr, &cronEn,
 			&rec.LastCronAt, &rec.DefaultMode, &rec.DefaultFailPolicy, &rec.DefinitionJSON, &rec.DraftJSON,
+			&rec.TrustedDigest, &rec.TrustedAt, &rec.HostSelectorJSON, &isDraft, &batchGuard,
 			&rec.CreatedAt, &rec.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
 		rec.IsOfficial = isOff != 0
 		rec.CronEnabled = cronEn != 0
+		rec.IsDraftFromChat = isDraft != 0
+		rec.BatchFirstGuard = batchGuard != 0
 		out = append(out, rec)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) UpdateWorkflowTrust(ctx context.Context, id, trustedDigest, trustedAt string, clearDraft bool) error {
+	if s == nil {
+		return errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	var (
+		res sql.Result
+		err error
+	)
+	if clearDraft {
+		res, err = s.db.ExecContext(ctx, `
+UPDATE workflows
+SET trusted_digest = ?,
+    trusted_at = ?,
+    is_draft_from_chat = 0,
+    updated_at = ?
+WHERE id = ?`, strings.TrimSpace(trustedDigest), strings.TrimSpace(trustedAt), now, strings.TrimSpace(id))
+	} else {
+		res, err = s.db.ExecContext(ctx, `
+UPDATE workflows
+SET trusted_digest = ?,
+    trusted_at = ?,
+    updated_at = ?
+WHERE id = ?`, strings.TrimSpace(trustedDigest), strings.TrimSpace(trustedAt), now, strings.TrimSpace(id))
+	}
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: %s", ErrWorkflowNotFound, id)
+	}
+	return nil
 }
 
 func (s *Store) DeleteWorkflow(ctx context.Context, id string) error {

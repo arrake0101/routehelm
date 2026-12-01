@@ -194,6 +194,21 @@ func TestWave19_Proof2_LiveSFTPBundleUpload_FileReadRedaction_And_TempCleanup(t 
 		t.Fatalf("SaveWorkflow: %v", err)
 	}
 
+	// Wave 25: untrusted local_bundle workflow blocks at waiting_trust first, then runs 0-popup after TrustWorkflow!
+	untrusted, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
+		WorkflowID: wf.ID,
+		HostIDs:    []string{"jp-tokyo-01"},
+	})
+	if err != nil {
+		t.Fatalf("RunWorkflow untrusted: %v", err)
+	}
+	if untrusted.Status != "waiting_trust" || untrusted.TrustOverview == nil || !untrusted.TrustOverview.RequiresTrust {
+		t.Fatalf("expected untrusted local_bundle to pause at waiting_trust, got status=%s ov=%+v", untrusted.Status, untrusted.TrustOverview)
+	}
+	if _, err := h.mgr.TrustWorkflow(ctx, wf.ID, untrusted.TrustOverview.CurrentDigest); err != nil {
+		t.Fatalf("TrustWorkflow: %v", err)
+	}
+
 	detail, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
 		WorkflowID: wf.ID,
 		HostIDs:    []string{"jp-tokyo-01"},
@@ -306,16 +321,23 @@ func TestWave19_Proof3_LocalFile_SHA256TrustPass_And_1ByteTamperHITLRetrigger(t 
 		t.Fatalf("SaveWorkflow: %v", err)
 	}
 
-	// 1. Pinned SHA-256 matches live file -> executes immediately without HITL pause!
+	// 1. Trust the workflow version (pinning live local_file SHA-256) -> executes immediately with 0 popups!
+	ov1, err := h.mgr.GetTrustOverview(ctx, wf, "en-US")
+	if err != nil {
+		t.Fatalf("GetTrustOverview: %v", err)
+	}
+	if _, err := h.mgr.TrustWorkflow(ctx, wf.ID, ov1.CurrentDigest); err != nil {
+		t.Fatalf("TrustWorkflow: %v", err)
+	}
 	run1, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{WorkflowID: wf.ID, HostIDs: []string{"jp-tokyo-01"}})
 	if err != nil {
 		t.Fatalf("RunWorkflow trusted: %v", err)
 	}
 	if run1.Status != "passed" {
-		t.Fatalf("expected trusted local_file to pass directly without HITL, got status=%s", run1.Status)
+		t.Fatalf("expected trusted local_file to pass directly without popups, got status=%s", run1.Status)
 	}
 
-	// 2. Tamper with 1 single byte -> trust invalidated -> MUST pause at HITL with live SHA-256 + path + envKeys!
+	// 2. Tamper with 1 single byte -> trust invalidated -> MUST block at waiting_trust with live SHA-256 + path + ScriptDrifted=true!
 	tamperedBody := []byte("#!/bin/sh\necho '{\"ok\":true,\"rev\":2}'\n")
 	if err := os.WriteFile(scriptPath, tamperedBody, 0o700); err != nil {
 		t.Fatalf("write tampered script: %v", err)
@@ -327,30 +349,37 @@ func TestWave19_Proof3_LocalFile_SHA256TrustPass_And_1ByteTamperHITLRetrigger(t 
 	if err != nil {
 		t.Fatalf("RunWorkflow tampered: %v", err)
 	}
-	if run2.Status != "waiting_hitl" || run2.PendingApproval == nil {
-		t.Fatalf("expected 1-byte tamper to trigger waiting_hitl, got status=%s approval=%+v", run2.Status, run2.PendingApproval)
+	if run2.Status != "waiting_trust" || run2.TrustOverview == nil {
+		t.Fatalf("expected 1-byte tamper to trigger waiting_trust, got status=%s ov=%+v", run2.Status, run2.TrustOverview)
 	}
-	if run2.PendingApproval.ScriptSHA256 != newSHA {
-		t.Fatalf("expected live tampered sha256 %s on approval card, got %s", newSHA, run2.PendingApproval.ScriptSHA256)
+	if !run2.TrustOverview.ScriptDrifted || run2.TrustOverview.Reason != "script_file_changed" {
+		t.Fatalf("expected ScriptDrifted=true reason=script_file_changed, got %+v", run2.TrustOverview)
 	}
-	if run2.PendingApproval.ScriptPath != scriptPath || run2.PendingApproval.ScriptSourceKind != "local_file" {
-		t.Fatalf("unexpected approval script metadata: %+v", run2.PendingApproval)
+	foundScriptStep := false
+	for _, st := range run2.TrustOverview.Steps {
+		if st.NodeID == "run_file" {
+			foundScriptStep = true
+			if st.ScriptSHA256 != newSHA || st.ScriptPath != scriptPath || !st.Drifted {
+				t.Fatalf("unexpected trust step script metadata: %+v (want sha=%s path=%s)", st, newSHA, scriptPath)
+			}
+		}
 	}
-	if len(run2.PendingApproval.EnvKeys) != 1 || run2.PendingApproval.EnvKeys[0] != "REGION_TAG" {
-		t.Fatalf("expected scrubbed envKeys=[REGION_TAG], got %+v", run2.PendingApproval.EnvKeys)
+	if !foundScriptStep {
+		t.Fatalf("missing run_file step in TrustOverview: %+v", run2.TrustOverview.Steps)
 	}
 
-	// 3. Approve -> resumes and completes!
-	resumed, err := h.mgr.ResolveApproval(ctx, workflow.ResolveApprovalRequest{
-		RunID:      run2.ID,
-		ApprovalID: run2.PendingApproval.ApprovalID,
-		Approve:    true,
+	// 3. Re-trust with fresh live digest -> runs cleanly with 0 popups!
+	resumed, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
+		WorkflowID:     wf.ID,
+		HostIDs:        []string{"jp-tokyo-01"},
+		TrustAndRun:    true,
+		ExpectedDigest: run2.TrustOverview.CurrentDigest,
 	})
 	if err != nil {
-		t.Fatalf("ResolveApproval: %v", err)
+		t.Fatalf("RunWorkflow TrustAndRun after drift: %v", err)
 	}
 	if resumed.Status != "passed" {
-		t.Fatalf("expected resumed tampered local_file run to pass, got %s (%s)", resumed.Status, resumed.Summary)
+		t.Fatalf("expected re-trusted local_file run to pass, got %s (%s)", resumed.Status, resumed.Summary)
 	}
 }
 
@@ -972,23 +1001,28 @@ func TestWave19_ReviewHardening_SecurityAndRedactionRegressions(t *testing.T) {
 		t.Fatalf("SaveWorkflow toctou: %v", err)
 	}
 	paused, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{WorkflowID: wfToctou.ID, HostIDs: []string{"jp-tokyo-01"}})
-	if err != nil || paused.Status != "waiting_hitl" || paused.PendingApproval == nil {
-		t.Fatalf("expected waiting_hitl for untrusted local_file, got status=%s err=%v", paused.Status, err)
+	if err != nil || paused.Status != "waiting_trust" || paused.TrustOverview == nil {
+		t.Fatalf("expected waiting_trust for untrusted local_file, got status=%s err=%v", paused.Status, err)
 	}
+	capturedDigest := paused.TrustOverview.CurrentDigest
 	// Mutate file BEFORE operator approves!
 	if err := os.WriteFile(toctouPath, []byte("#!/bin/sh\necho tampered_after_card\n"), 0o700); err != nil {
 		t.Fatalf("tamper toctou script: %v", err)
 	}
-	resumed, err := h.mgr.ResolveApproval(ctx, workflow.ResolveApprovalRequest{
-		RunID:      paused.ID,
-		ApprovalID: paused.PendingApproval.ApprovalID,
-		Approve:    true,
+	if _, err := h.mgr.TrustWorkflow(ctx, wfToctou.ID, capturedDigest); !errors.Is(err, workflow.ErrTrustDigestMismatch) {
+		t.Fatalf("expected TrustWorkflow with stale digest after disk tamper to fail with ErrTrustDigestMismatch, got %v", err)
+	}
+	resumed, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
+		WorkflowID:     wfToctou.ID,
+		HostIDs:        []string{"jp-tokyo-01"},
+		TrustAndRun:    true,
+		ExpectedDigest: capturedDigest,
 	})
 	if err != nil {
-		t.Fatalf("ResolveApproval unexpected err: %v", err)
+		t.Fatalf("RunWorkflow stale TrustAndRun unexpected err: %v", err)
 	}
-	if resumed.Status != "failed" {
-		t.Fatalf("expected TOCTOU script tamper during HITL wait to fail closed, got status=%s", resumed.Status)
+	if resumed.Status != "waiting_trust" {
+		t.Fatalf("expected TOCTOU script tamper during trust wait to fail closed in waiting_trust, got status=%s", resumed.Status)
 	}
 
 	// 5. Remote relative file_read traversal (`../../../etc/passwd`) MUST be blocked inside bundle
@@ -1027,9 +1061,18 @@ func TestWave19_ReviewHardening_SecurityAndRedactionRegressions(t *testing.T) {
 		},
 		Edges: []workflow.Edge{{ID: "e1", Source: "trg", SourceHandle: "out", Target: "run"}},
 	})
-	travRes, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{WorkflowID: wfTrav.ID, HostIDs: []string{"jp-tokyo-01"}})
+	ovTrav, _ := h.mgr.GetTrustOverview(ctx, wfTrav, "en-US")
+	travRes, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
+		WorkflowID:     wfTrav.ID,
+		HostIDs:        []string{"jp-tokyo-01"},
+		TrustAndRun:    true,
+		ExpectedDigest: ovTrav.CurrentDigest,
+	})
 	if err != nil {
 		t.Fatalf("RunWorkflow trav: %v", err)
+	}
+	if travRes.Status == "waiting_trust" {
+		t.Fatalf("expected trusted traversal test run to execute bundle and block file_read, not stop at waiting_trust")
 	}
 	travBytes, _ := json.Marshal(travRes)
 	if strings.Contains(string(travBytes), "SENTINEL_OUTSIDE_BUNDLE") {

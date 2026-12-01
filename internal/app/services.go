@@ -222,6 +222,7 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	d.Agent.SetWorkflowManagePort(agentWorkflowManagePortBridge{deps: d})
 	d.Agent.SetWorkflowStepTestPort(agentWorkflowManagePortBridge{deps: d})
 	d.Agent.SetWorkflowPlanPreviewPort(agentWorkflowManagePortBridge{deps: d})
+	d.Agent.SetWorkflowWave25Port(agentWorkflowManagePortBridge{deps: d})
 
 	d.Updater = updater.NewManager(updater.ManagerConfig{
 		Paths:  paths,

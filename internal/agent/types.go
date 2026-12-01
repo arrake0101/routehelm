@@ -48,9 +48,11 @@ type UIMessagePart struct {
 	// approval-request (HITL)
 	ApprovalID       string                   `json:"approvalId,omitempty"`
 	ApprovalKind     string                   `json:"approvalKind,omitempty"` // "settings_patch" | "ssh_exec" | "sftp_transfer" | "workflow_multihost" | "workflow_rescue" | "connector_register" | "connector_http_call" | "connector_save_skill"
-	Summary          string                   `json:"summary,omitempty"`
-	Risk             string                   `json:"risk,omitempty"`           // "high"
-	ApprovalStatus   string                   `json:"approvalStatus,omitempty"` // "pending" | "approved" | "rejected" | "completed"
+	Summary             string                   `json:"summary,omitempty"`
+	Risk                string                   `json:"risk,omitempty"`                // "high"
+	RiskTier            string                   `json:"riskTier,omitempty"`            // "L0" | "L1" | "L2"
+	CanGrantSessionHost bool                     `json:"canGrantSessionHost,omitempty"` // true ONLY for single-host L1 in smart mode
+	ApprovalStatus      string                   `json:"approvalStatus,omitempty"`      // "pending" | "approved" | "rejected" | "completed"
 	Command          string                   `json:"command,omitempty"`
 	EditedCommand    string                   `json:"editedCommand,omitempty"`
 	RemotePath       string                   `json:"remotePath,omitempty"`
@@ -249,8 +251,10 @@ type HITLState struct {
 	SessionID      string                   `json:"sessionId"`
 	Kind           string                   `json:"kind"`
 	Status         string                   `json:"status"` // "pending" | "approved" | "rejected" | "completed"
-	Summary        string                   `json:"summary"`
-	Command        string                   `json:"command,omitempty"`
+	Summary             string                   `json:"summary"`
+	RiskTier            string                   `json:"riskTier,omitempty"`            // "L0" | "L1" | "L2"
+	CanGrantSessionHost bool                     `json:"canGrantSessionHost,omitempty"` // true ONLY for single-host L1 in smart mode
+	Command             string                   `json:"command,omitempty"`
 	EditedCommand  string                   `json:"editedCommand,omitempty"`
 	RemotePath     string                   `json:"remotePath,omitempty"`
 	HostIDs        []string                 `json:"hostIds,omitempty"`

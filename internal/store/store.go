@@ -828,6 +828,15 @@ CREATE TABLE IF NOT EXISTS host_telemetry_cache (
 );
 CREATE INDEX IF NOT EXISTS idx_host_telemetry_cache_updated ON host_telemetry_cache(updated_at DESC);`,
 	},
+	{
+		version: 12,
+		sql: `
+ALTER TABLE workflows ADD COLUMN trusted_digest TEXT NOT NULL DEFAULT '';
+ALTER TABLE workflows ADD COLUMN trusted_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE workflows ADD COLUMN host_selector_json TEXT NOT NULL DEFAULT '';
+ALTER TABLE workflows ADD COLUMN is_draft_from_chat INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE workflows ADD COLUMN batch_first_guard INTEGER NOT NULL DEFAULT 0;`,
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

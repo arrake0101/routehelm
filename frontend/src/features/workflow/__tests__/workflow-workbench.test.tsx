@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App, buildWorkflowAgentSeed } from '@/App';
 import { HostsApi, LogsApi, SettingsApi, WorkflowApi } from '@/lib/bridge';
 import { hasCjk } from '@/lib/i18n';
@@ -13,7 +13,6 @@ import {
 import type { RunDetail, StepLogDTO, WorkflowDefinition } from '@/lib/workflow-types';
 import { WorkflowArtifactsPanel } from '../WorkflowArtifactsPanel';
 import { WorkflowLaunchModal } from '../WorkflowLaunchModal';
-import { installReactFlowJsdomMocks } from './reactflow-test-utils';
 
 function assertNoCjkInMonoElements(container: HTMLElement): void {
   const monoNodes = container.querySelectorAll('.mono, .rh-term, code, pre, kbd');
@@ -37,33 +36,24 @@ function assertExplicitAriaLabels(container: HTMLElement): void {
   }
 }
 
-describe('Workflow Live Runbook, Templates, Launch Modal, Offline-QR Artifacts & Agent Handoff', () => {
-  let restoreMocks: (() => void) | null = null;
-
-  beforeEach(() => {
-    restoreMocks = installReactFlowJsdomMocks();
-  });
-
+describe('Workflow Ultimate Playbook, Templates, Launch Modal, Offline-QR Artifacts & Agent Handoff', () => {
   afterEach(() => {
     vi.restoreAllMocks();
-    restoreMocks?.();
-    restoreMocks = null;
   });
 
-  it('renders 4 Official Templates in NewPlaybookModal, clones to Transparent Playbook, inserts atomic step via InlineStepPicker, and validates DAG cycles', async () => {
+  it('renders 4 Official Templates in NewPlaybookModal, clones to v6.1 Zone Playbook, inserts step via Add Step Modal, and validates DAG cycles', async () => {
     const { container } = render(<App initialRoute="workflows" />);
 
     const sidebar = await screen.findByTestId('workflow-sidebar', undefined, { timeout: 5000 });
     expect(sidebar).toBeInTheDocument();
     expect(await screen.findByTestId('runbook-flow-view')).toBeInTheDocument();
     expect(await screen.findByTestId('playbook-hosts-bar')).toBeInTheDocument();
-    // Wave 24: Sidebar has zero permanent template cards; "+ New" opens NewPlaybookModal
     expect(screen.queryByTestId('wf-sidebar-template-tpl-01-deploy-speedtest')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('wf-topology-btn')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('wf-sidebar-new-btn'));
     expect(await screen.findByTestId('new-playbook-modal')).toBeInTheDocument();
 
-    // 4 Official Starter Templates visible inside NewPlaybookModal
     expect(screen.getByTestId('new-playbook-starter-tpl-01-deploy-speedtest')).toBeInTheDocument();
     expect(screen.getByTestId('new-playbook-starter-tpl-02-batch-audit-rank')).toBeInTheDocument();
     expect(screen.getByTestId('new-playbook-starter-tpl-03-cron-patrol-heal')).toBeInTheDocument();
@@ -73,20 +63,23 @@ describe('Workflow Live Runbook, Templates, Launch Modal, Offline-QR Artifacts &
     assertNoCjkInMonoElements(container);
     assertExplicitAriaLabels(container);
 
-    // Clone Template 01 -> opens Transparent Playbook with bounded Retry/AI-Tune Loop (0 xyflow loaded!)
+    // Clone Template 01 -> opens v6.1 zone-grouped Playbook (0 topology canvas!)
     fireEvent.click(screen.getByTestId('new-playbook-starter-tpl-01-deploy-speedtest'));
-    expect(await screen.findByTestId('runbook-retry-loop-step4_singbox')).toBeInTheDocument();
+    expect(await screen.findByTestId('runbook-step-row-step4_singbox')).toBeInTheDocument();
     expect(screen.queryByTestId('workflow-canvas-root')).not.toBeInTheDocument();
 
-    // Open bottom InlineStepPicker, search & insert ssh.exec step
-    const beforeCards = container.querySelectorAll('[data-testid^="runbook-step-card-"]').length;
+    // Open bottom Add Step Modal (Modal E), search & insert ssh.exec -> immediately opens StepDetailModal
+    const beforeRows = container.querySelectorAll('[data-testid^="runbook-step-row-"]').length;
     fireEvent.click(screen.getByTestId('runbook-add-step-bottom-btn'));
     const searchInput = await screen.findByTestId('inline-step-picker-search');
     fireEvent.change(searchInput, { target: { value: 'ssh.exec' } });
     fireEvent.click(await screen.findByTestId('inline-picker-atomic-ssh.exec'));
+    expect(await screen.findByTestId('step-detail-modal')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('step-modal-done-btn'));
+
     await waitFor(() => {
-      expect(container.querySelectorAll('[data-testid^="runbook-step-card-"]').length).toBe(
-        beforeCards + 1,
+      expect(container.querySelectorAll('[data-testid^="runbook-step-row-"]').length).toBe(
+        beforeRows + 1,
       );
     });
 
@@ -296,7 +289,7 @@ describe('Workflow Live Runbook, Templates, Launch Modal, Offline-QR Artifacts &
     assertExplicitAriaLabels(container);
   });
 
-  it('end-to-end Workflow -> Agent Context Handoff: failed ArtifactsPanel & lazy TopologyOverviewModal inject workflow/log/host refs into AgentDrawer', { timeout: 15000 }, async () => {
+  it('end-to-end Workflow -> Agent Context Handoff: failed ExecutionModal injects workflow/log/host refs into AgentDrawer', { timeout: 15000 }, async () => {
     const seed = buildWorkflowAgentSeed(
       {
         hostIds: ['jp-tokyo-01'],
@@ -361,18 +354,24 @@ describe('Workflow Live Runbook, Templates, Launch Modal, Offline-QR Artifacts &
         finishedAt: failedRun.finishedAt,
       },
     ];
+    const targetWf: WorkflowDefinition = {
+      ...structuredClone(STANDALONE_TEMPLATES_4[0].definition),
+      id: failedRun.workflowId,
+      isOfficial: false,
+      name: 'Tokyo Direct Rescue Flow',
+    };
+    vi.spyOn(WorkflowApi, 'listWorkflows').mockResolvedValue([targetWf]);
     vi.spyOn(WorkflowApi, 'listRuns').mockResolvedValue([failedRun]);
     vi.spyOn(WorkflowApi, 'getRunDetail').mockResolvedValue(failedRun);
 
     const { container } = render(<App initialRoute="workflows" />);
     await screen.findByTestId('runbook-flow-view', undefined, { timeout: 5000 });
 
-    // Open Logs & Artifacts Drawer via More menu -> click AI rescue on failed step5_speed
-    fireEvent.click(await screen.findByTestId('wf-more-menu-btn'));
-    fireEvent.click(await screen.findByTestId('wf-logs-drawer-btn'));
-    await screen.findByTestId('workflow-artifacts-panel');
+    // Open ExecutionModal -> click AI rescue on failed step5_speed
+    fireEvent.click(await screen.findByTestId('wf-exec-history-btn'));
+    await screen.findByTestId('execution-modal');
 
-    fireEvent.click(screen.getByTestId('artifacts-rescue-step5_speed'));
+    fireEvent.click(await screen.findByTestId('exec-modal-rescue-agent-btn'));
     const drawer = await screen.findByTestId('agent-drawer');
     expect(drawer).toBeInTheDocument();
 
@@ -406,7 +405,7 @@ describe('Workflow Live Runbook, Templates, Launch Modal, Offline-QR Artifacts &
     const { container } = render(<App initialRoute="hosts" />);
     await screen.findByTestId('vps-item-jp-tokyo-01');
 
-    // 1. Cross-route workflow:draft_preview from Hosts route jumps to Live Runbook with hot-preview banner
+    // 1. Cross-route workflow:draft_preview from Hosts route jumps to Playbook with hot-preview banner
     await act(async () => {
       for (const h of subscribers) {
         h('workflow:draft_preview', {
@@ -436,14 +435,14 @@ describe('Workflow Live Runbook, Templates, Launch Modal, Offline-QR Artifacts &
     });
 
     expect(await screen.findByTestId('workflow-draft-preview-banner', undefined, { timeout: 5000 })).toBeInTheDocument();
-    expect(await screen.findByTestId('runbook-step-card-n_sftp')).toBeInTheDocument();
+    expect(await screen.findByTestId('runbook-step-row-n_sftp')).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('wf-draft-undo-btn'));
     await waitFor(() => {
       expect(screen.queryByTestId('workflow-draft-preview-banner')).not.toBeInTheDocument();
     });
 
-    // 2. Expand NavRail -> active Cron session jumps to Live Runbook; Sidebar Cron switch calls WorkflowApi.setCronEnabled
+    // 2. Expand NavRail -> active Cron session jumps to Playbook; Sidebar Cron switch calls WorkflowApi.setCronEnabled
     fireEvent.click(screen.getByTestId('rail-hosts'));
     await screen.findByTestId('vps-item-jp-tokyo-01');
     fireEvent.click(await screen.findByRole('button', { name: /Expand navigation rail|展开导航栏/i }));
@@ -457,7 +456,7 @@ describe('Workflow Live Runbook, Templates, Launch Modal, Offline-QR Artifacts &
       expect(toggleCronSpy).toHaveBeenCalledWith('wf-cron-hourly', '0 * * * *', false);
     });
 
-    // 3. Open CommandPalette (Ctrl+K), search template -> clones onto Live Runbook
+    // 3. Open CommandPalette (Ctrl+K), search template -> clones onto Playbook
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     const paletteInput = await screen.findByTestId('palette-input');
     fireEvent.change(paletteInput, { target: { value: '定时巡检' } });
@@ -465,17 +464,16 @@ describe('Workflow Live Runbook, Templates, Launch Modal, Offline-QR Artifacts &
     fireEvent.click(tplItem);
     await screen.findByTestId('runbook-flow-view');
 
-    // 4. Open Slide-over Logs & Artifacts Drawer via More menu (newly cloned workflow starts with clean empty run state)
-    fireEvent.click(screen.getByTestId('wf-more-menu-btn'));
-    fireEvent.click(await screen.findByTestId('wf-logs-drawer-btn'));
-    expect(await screen.findByTestId('workflow-artifacts-drawer')).toBeInTheDocument();
-    expect(screen.getByTestId('workflow-artifacts-empty')).toBeInTheDocument();
+    // 4. Open ExecutionModal (newly cloned workflow starts with clean empty run state)
+    fireEvent.click(screen.getByTestId('wf-exec-history-btn'));
+    expect(await screen.findByTestId('execution-modal')).toBeInTheDocument();
+    expect(screen.getByTestId('exec-modal-empty')).toBeInTheDocument();
 
     assertNoCjkInMonoElements(container);
     assertExplicitAriaLabels(container);
   });
 
-  it('normalizes null steps on SSE/RPC, opens Replay Drawer from HostFlowsLogsTab with fallback, and cleans activeWorkflow on Sidebar delete', { timeout: 15000 }, async () => {
+  it('normalizes null steps on SSE/RPC, opens ExecutionModal from HostFlowsLogsTab with fallback, and cleans activeWorkflow on Sidebar delete', { timeout: 15000 }, async () => {
     const subscribers = new Set<(ev: string, data: unknown) => void>();
     const realSubscribe = LogsApi.subscribe.bind(LogsApi);
     vi.spyOn(LogsApi, 'subscribe').mockImplementation((cb) => {
@@ -492,29 +490,28 @@ describe('Workflow Live Runbook, Templates, Launch Modal, Offline-QR Artifacts &
     nullStepsRun.steps = null as unknown as StepLogDTO[];
     const getRunDetailSpy = vi.spyOn(WorkflowApi, 'getRunDetail').mockResolvedValue(nullStepsRun);
 
-    // 1. Open exact Replay run from HostFlowsLogsTab -> opens Live Runbook + Artifacts Drawer & handles null steps gracefully
+    // 1. Open exact Replay run from HostFlowsLogsTab -> opens ExecutionModal & handles null steps gracefully
     render(<App initialRoute="hosts" />);
     fireEvent.click(await screen.findByTestId('vps-item-jp-tokyo-01'));
     fireEvent.click(screen.getByTestId('host-tab-logs'));
     const openBtn = await screen.findByTestId('host-run-open-run-108');
     fireEvent.click(openBtn);
 
-    const panel = await screen.findByTestId('workflow-artifacts-panel', undefined, { timeout: 5000 });
-    expect(panel.textContent).toContain('run-null-steps');
+    const execModal = await screen.findByTestId('execution-modal', undefined, { timeout: 5000 });
+    expect(execModal).toBeInTheDocument();
 
     await act(async () => {
       for (const h of subscribers) {
         h('workflow:run', {
           ...nullStepsRun,
           id: 'run-null-steps',
+          status: 'passed',
           summary: 'SSE null-steps update ok',
           steps: null,
         });
       }
     });
-    expect(screen.getByTestId('workflow-artifacts-panel').textContent).toContain(
-      'SSE null-steps update ok',
-    );
+    expect(screen.getByTestId('exec-modal-status-badge').textContent).toContain('已通过');
 
     getRunDetailSpy.mockRejectedValueOnce(new Error('transient refresh'));
     await act(async () => {
@@ -527,14 +524,15 @@ describe('Workflow Live Runbook, Templates, Launch Modal, Offline-QR Artifacts &
         });
       }
     });
-    expect(screen.getByTestId('workflow-artifacts-panel').textContent).toContain('run-null-steps');
-    expect(screen.getByTestId('workflow-artifacts-panel').textContent).toContain(
-      'SSE null-steps update ok',
-    );
+    expect(screen.getByTestId('exec-modal-status-badge').textContent).toContain('运行中');
+
+    // Close modal before navigating back to Hosts
+    fireEvent.click(screen.getByTestId('exec-modal-close-btn'));
 
     // 2. Fallback when getRunDetail rejects
     const fallbackRun = createStandaloneSampleRun();
     fallbackRun.id = 'run-fallback-99';
+    fallbackRun.status = 'failed';
     vi.spyOn(WorkflowApi, 'getRunDetail').mockRejectedValue(new Error('not found'));
     vi.spyOn(WorkflowApi, 'listRuns').mockResolvedValue([fallbackRun]);
 
@@ -543,7 +541,7 @@ describe('Workflow Live Runbook, Templates, Launch Modal, Offline-QR Artifacts &
     fireEvent.click(screen.getByTestId('host-tab-logs'));
     fireEvent.click(await screen.findByTestId('host-run-open-run-108'));
     await waitFor(() => {
-      expect(screen.getByTestId('workflow-artifacts-panel').textContent).toContain('run-fallback-99');
+      expect(screen.getByTestId('exec-modal-status-badge').textContent).toContain('已失败');
     });
 
     // 3. Delete activeWorkflow from WorkflowSidebar requires ConfirmDialog and switches cleanly
@@ -627,7 +625,7 @@ describe('Workflow Live Runbook, Templates, Launch Modal, Offline-QR Artifacts &
     });
     expect(screen.getByTestId('workflow-workspace')).toBeInTheDocument();
 
-    // 2. Partial event using { runId, workflowId, status } hydrates via getRunDetail and updates Logs Drawer button badge safely
+    // 2. Partial event using { runId, workflowId, status } hydrates via getRunDetail and shows status pill
     await act(async () => {
       for (const h of subscribers) {
         h('workflow:run', {
@@ -639,15 +637,13 @@ describe('Workflow Live Runbook, Templates, Launch Modal, Offline-QR Artifacts &
     });
     await waitFor(() => {
       expect(getDetailSpy).toHaveBeenCalledWith('run-live-42');
+      expect(screen.getByTestId('wf-exec-status-pill')).toBeInTheDocument();
     });
 
-    // 3. Open More menu -> verify Logs Drawer badge & subsequent partial status update merges without wiping steps/artifacts
-    fireEvent.click(screen.getByTestId('wf-more-menu-btn'));
-    const logsDrawerItem = await screen.findByTestId('wf-logs-drawer-btn');
-    expect(logsDrawerItem.textContent).toContain('#e-42');
-    fireEvent.click(logsDrawerItem);
-    await screen.findByTestId('workflow-artifacts-panel');
-    expect(screen.getByTestId('artifact-url-art-108-url')).toBeInTheDocument();
+    // 3. Open ExecutionModal -> verify artifacts & subsequent partial update merges without wiping steps/artifacts
+    fireEvent.click(screen.getByTestId('wf-exec-history-btn'));
+    await screen.findByTestId('execution-modal');
+    expect(screen.getByTestId('exec-artifact-url-art-108-url')).toBeInTheDocument();
 
     getDetailSpy.mockRejectedValueOnce(new Error('transient'));
     await act(async () => {
@@ -660,11 +656,9 @@ describe('Workflow Live Runbook, Templates, Launch Modal, Offline-QR Artifacts &
       }
     });
     await waitFor(() => {
-      expect(screen.getByTestId('workflow-artifacts-panel').textContent).toContain(
-        'Awaiting operator approval',
-      );
+      expect(screen.getByTestId('exec-modal-status-badge').textContent).toContain('等待人工确认');
     });
-    expect(screen.getByTestId('artifact-url-art-108-url')).toBeInTheDocument();
-    expect(screen.getByTestId('artifacts-step-step4_singbox')).toBeInTheDocument();
+    expect(screen.getByTestId('exec-artifact-url-art-108-url')).toBeInTheDocument();
+    expect(screen.getByTestId('exec-modal-step-step4_singbox')).toBeInTheDocument();
   });
 });

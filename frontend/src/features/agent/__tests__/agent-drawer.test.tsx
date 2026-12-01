@@ -436,21 +436,21 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
     expect(onOpenSettings).toHaveBeenCalled();
   });
 
-  it('opens HitlDiffModal from Composer Autonomy hot-preview on Hosts route and renders row.error when logExcerpt is whitespace', async () => {
+  it('opens HitlDiffModal from Composer Autonomy change on Hosts route and renders row.error when logExcerpt is whitespace', async () => {
     render(<App initialRoute="hosts" />);
 
     fireEvent.keyDown(window, { key: 'j', ctrlKey: true });
     await screen.findByTestId('agent-drawer');
 
-    // Switch Composer Autonomy to hot-preview while still on Hosts route
+    // Switch Composer Autonomy from default smart -> auto_ops while still on Hosts route
     const autonomyTrigger = screen.getByTestId('agent-composer-autonomy-select');
     fireEvent.click(autonomyTrigger);
-    const hotOpt = await screen.findByRole('option', { name: /预览|Preview/i });
-    fireEvent.pointerDown(hotOpt);
-    fireEvent.mouseDown(hotOpt);
-    fireEvent.pointerUp(hotOpt);
-    fireEvent.mouseUp(hotOpt);
-    fireEvent.click(hotOpt);
+    const autoOpsOpt = await screen.findByRole('option', { name: /自动运维|Auto Ops/i });
+    fireEvent.pointerDown(autoOpsOpt);
+    fireEvent.mouseDown(autoOpsOpt);
+    fireEvent.pointerUp(autoOpsOpt);
+    fireEvent.mouseUp(autoOpsOpt);
+    fireEvent.click(autoOpsOpt);
 
     const modal = await screen.findByTestId('hitl-diff-modal');
     expect(modal).toBeInTheDocument();
@@ -556,12 +556,12 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
 
     const autonomyTrigger = screen.getByTestId('agent-composer-autonomy-select');
     fireEvent.click(autonomyTrigger);
-    const hotOpt = await screen.findByRole('option', { name: /预览|Preview/i });
-    fireEvent.pointerDown(hotOpt);
-    fireEvent.mouseDown(hotOpt);
-    fireEvent.pointerUp(hotOpt);
-    fireEvent.mouseUp(hotOpt);
-    fireEvent.click(hotOpt);
+    const autoOpsOpt = await screen.findByRole('option', { name: /自动运维|Auto Ops/i });
+    fireEvent.pointerDown(autoOpsOpt);
+    fireEvent.mouseDown(autoOpsOpt);
+    fireEvent.pointerUp(autoOpsOpt);
+    fireEvent.mouseUp(autoOpsOpt);
+    fireEvent.click(autoOpsOpt);
 
     await screen.findByTestId('hitl-diff-modal');
 

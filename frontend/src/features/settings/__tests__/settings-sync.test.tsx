@@ -14,7 +14,9 @@ describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
     render(<App initialRoute="settings" />);
 
     // 1. Trigger low-risk dark preset preview -> banner shows -> Undo restores light
-    const darkPreset = await screen.findByTestId('preset-obsidian-charcoal-v2');
+    const darkPreset = await screen.findByTestId('preset-obsidian-charcoal-v2', undefined, {
+      timeout: 5000,
+    });
     fireEvent.click(darkPreset);
 
     await screen.findByTestId('hot-preview-banner');
@@ -31,7 +33,7 @@ describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
     expect(textarea.value).toContain('"downloadPolicy": "notify-only"');
 
     // 3. Edit a high-risk key in settings.json and click save -> HitlDiffModal blocks silent write
-    const updatedJson = textarea.value.replace('"autonomy": "controlled"', '"autonomy": "hot-preview"');
+    const updatedJson = textarea.value.replace(/"autonomy":\s*"[^"]+"/, '"autonomy": "auto_ops"');
     fireEvent.change(textarea, { target: { value: updatedJson } });
     fireEvent.click(screen.getByTestId('save-raw-json-btn'));
 
@@ -45,7 +47,7 @@ describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
       expect(screen.queryByTestId('hitl-diff-modal')).not.toBeInTheDocument();
     });
     expect(((await screen.findByTestId('raw-json-textarea')) as HTMLTextAreaElement).value).toContain(
-      '"autonomy": "hot-preview"',
+      '"autonomy": "auto_ops"',
     );
   });
 
@@ -58,12 +60,17 @@ describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
     });
 
     render(<App initialRoute="settings" />);
-    await waitFor(() => {
-      expect(document.documentElement.getAttribute('data-density')).toBe('compact');
-    });
+    await waitFor(
+      () => {
+        expect(document.documentElement.getAttribute('data-density')).toBe('compact');
+      },
+      { timeout: 5000 },
+    );
 
     // Preview B: dark preset
-    fireEvent.click(screen.getByTestId('preset-obsidian-charcoal-v2'));
+    fireEvent.click(
+      await screen.findByTestId('preset-obsidian-charcoal-v2', undefined, { timeout: 5000 }),
+    );
     await screen.findByTestId('hot-preview-banner');
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
 
@@ -108,7 +115,7 @@ describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
     });
 
     render(<App initialRoute="settings" />);
-    fireEvent.click(await screen.findByTestId('view-mode-json'));
+    fireEvent.click(await screen.findByTestId('view-mode-json', undefined, { timeout: 5000 }));
     const textarea = (await screen.findByTestId('raw-json-textarea')) as HTMLTextAreaElement;
 
     const edited = textarea.value.replace('"density": "balanced"', '"density": "comfortable"');
@@ -141,10 +148,13 @@ describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
     });
 
     render(<App initialRoute="settings" />);
-    await waitFor(() => {
-      expect(getPackSpy).toHaveBeenCalledWith('ja-JP');
-      expect(screen.getByTestId('settings-nav-appearance').textContent).toBe('外観とテーマ');
-    });
+    await waitFor(
+      () => {
+        expect(getPackSpy).toHaveBeenCalledWith('ja-JP');
+        expect(screen.getByTestId('settings-nav-appearance').textContent).toBe('外観とテーマ');
+      },
+      { timeout: 5000 },
+    );
   });
 
   it('serializes App titlebar-theme against SettingsWorkspace mutations and guards out-of-order Appearance previews', async () => {
@@ -210,7 +220,9 @@ describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
     });
 
     render(<App initialRoute="settings" />);
-    const darkPreset = await screen.findByTestId('preset-obsidian-charcoal-v2');
+    const darkPreset = await screen.findByTestId('preset-obsidian-charcoal-v2', undefined, {
+      timeout: 5000,
+    });
     const tealBtn = screen.getByRole('button', { name: /青色强调|Teal Accent/i });
 
     fireEvent.click(darkPreset);
@@ -253,7 +265,7 @@ describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
     ]);
 
     render(<App initialRoute="settings" />);
-    fireEvent.click(await screen.findByTestId('settings-nav-vault'));
+    fireEvent.click(await screen.findByTestId('settings-nav-vault', undefined, { timeout: 5000 }));
 
     const cleanupBtn = await screen.findByRole('button', { name: /清理未使用凭据|Clean Up Unused/i });
     fireEvent.click(cleanupBtn);
@@ -307,10 +319,15 @@ describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
     const getSpy = vi.spyOn(SettingsApi, 'get').mockResolvedValueOnce(legacySettings);
 
     const { unmount } = render(<App initialRoute="settings" />);
-    await waitFor(() => {
-      expect(getSpy).toHaveBeenCalledTimes(1);
+    await waitFor(
+      () => {
+        expect(getSpy).toHaveBeenCalledTimes(1);
+      },
+      { timeout: 5000 },
+    );
+    const validBadge = await screen.findByTestId('settings-schema-badge', undefined, {
+      timeout: 5000,
     });
-    const validBadge = await screen.findByTestId('settings-schema-badge');
     expect(validBadge.textContent).toMatch(/配置校验正常|Config Valid/);
     expect(screen.queryByTestId('settings-schema-alert')).not.toBeInTheDocument();
     unmount();

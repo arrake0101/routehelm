@@ -462,17 +462,46 @@ func (r *CapabilityRegistry) execSFTPChmod(
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, err
 	}
 
+	autonomy := "smart"
+	if r.cfg != nil {
+		autonomy = r.cfg.Get().Agent.Autonomy
+	}
+	chmodDecision := EvaluateSFTPChmodRisk(autonomy, sessionID, hostID, cleanPath, normMode, r.hasSessionGrant)
+	if chmodDecision.AutoExecute {
+		if port := r.resolveSFTPChmodPort(); port != nil {
+			entry, cerr := port.Chmod(ctx, hostID, cleanPath, normMode)
+			if cerr != nil {
+				return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New(r.scrubText(cerr.Error()))
+			}
+			return toolExecOutcome{
+				Result: r.sanitizeAgentResult(map[string]any{
+					"status":       "completed",
+					"hostId":       hostID,
+					"remotePath":   cleanPath,
+					"modeOctal":    normMode,
+					"entry":        entry,
+					"riskTier":     chmodDecision.Tier,
+					"autoExecuted": true,
+				}),
+				ReadOnly:   false,
+				DurationMs: time.Since(start).Milliseconds(),
+			}, nil
+		}
+	}
+
 	approvalID := "hitl_" + uuid.NewString()[:12]
 	cmd := fmt.Sprintf("chmod %s %s", normMode, cleanPath)
 	summary := fmt.Sprintf("Change remote permissions on %s:%s to %s", hostID, cleanPath, normMode)
 	scrubbedSummary := r.scrubText(summary)
 	scrubbedCmd := r.scrubText(cmd)
 	payloadBytes, _ := json.Marshal(r.scrubAny(map[string]any{
-		"hostId":     hostID,
-		"hostIds":    []string{hostID},
-		"remotePath": cleanPath,
-		"modeOctal":  normMode,
-		"command":    scrubbedCmd,
+		"hostId":              hostID,
+		"hostIds":             []string{hostID},
+		"remotePath":          cleanPath,
+		"modeOctal":           normMode,
+		"command":             scrubbedCmd,
+		"riskTier":            chmodDecision.Tier,
+		"canGrantSessionHost": chmodDecision.CanGrantSessionHost,
 	}))
 	if _, herr := r.store.UpsertHITLRequest(ctx, r.vault, store.AgentHITLRecord{
 		ID:          approvalID,
@@ -487,26 +516,30 @@ func (r *CapabilityRegistry) execSFTPChmod(
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, fmt.Errorf("persist sftp_chmod HITL request: %w", herr)
 	}
 	state := &HITLState{
-		ApprovalID: approvalID,
-		RunID:      runID,
-		SessionID:  sessionID,
-		Kind:       "sftp_chmod",
-		Status:     "pending",
-		Summary:    scrubbedSummary,
-		Command:    scrubbedCmd,
-		RemotePath: cleanPath,
-		HostIDs:    []string{hostID},
+		ApprovalID:          approvalID,
+		RunID:               runID,
+		SessionID:           sessionID,
+		Kind:                "sftp_chmod",
+		Status:              "pending",
+		Summary:             scrubbedSummary,
+		RiskTier:            chmodDecision.Tier,
+		CanGrantSessionHost: chmodDecision.CanGrantSessionHost,
+		Command:             scrubbedCmd,
+		RemotePath:          cleanPath,
+		HostIDs:             []string{hostID},
 	}
 	part := &UIMessagePart{
-		Type:           "approval-request",
-		ApprovalID:     approvalID,
-		ApprovalKind:   "sftp_chmod",
-		Summary:        scrubbedSummary,
-		Command:        scrubbedCmd,
-		Risk:           "high",
-		ApprovalStatus: "pending",
-		RemotePath:     cleanPath,
-		HostIDs:        []string{hostID},
+		Type:                "approval-request",
+		ApprovalID:          approvalID,
+		ApprovalKind:        "sftp_chmod",
+		Summary:             scrubbedSummary,
+		Command:             scrubbedCmd,
+		Risk:                "high",
+		RiskTier:            chmodDecision.Tier,
+		CanGrantSessionHost: chmodDecision.CanGrantSessionHost,
+		ApprovalStatus:      "pending",
+		RemotePath:          cleanPath,
+		HostIDs:             []string{hostID},
 	}
 	return toolExecOutcome{
 		Result: r.sanitizeAgentResult(map[string]any{

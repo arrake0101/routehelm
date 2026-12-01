@@ -145,6 +145,16 @@ type Edge struct {
 	ToNodeID   string `json:"toNodeId,omitempty"`
 }
 
+// HostSelector binds a playbook either to an explicit static list of host IDs or to a dynamic
+// filter evaluated against current store hosts (tags, regions, onlineOnly).
+type HostSelector struct {
+	Mode       string   `json:"mode"` // "static" | "dynamic"
+	HostIDs    []string `json:"hostIds,omitempty"`
+	Tags       []string `json:"tags,omitempty"`
+	Regions    []string `json:"regions,omitempty"`
+	OnlineOnly bool     `json:"onlineOnly,omitempty"`
+}
+
 type Definition struct {
 	ID                string               `json:"id"`
 	Version           int                  `json:"version"`
@@ -158,6 +168,14 @@ type Definition struct {
 	DefaultMode       string               `json:"defaultMode"`       // "parallel" | "serial" | "canary"
 	DefaultFailPolicy string               `json:"defaultFailPolicy"` // "stop_on_error" | "continue_on_error"
 	TargetHostIDs     []string             `json:"targetHostIds,omitempty"`
+	HostSelector      *HostSelector        `json:"hostSelector,omitempty"`
+	BatchFirstGuard   bool                 `json:"batchFirstGuard,omitempty"`
+	IsDraftFromChat   bool                 `json:"isDraftFromChat,omitempty"`
+	TrustedDigest     string               `json:"trustedDigest,omitempty"`
+	TrustedAt         string               `json:"trustedAt,omitempty"`
+	CurrentDigest     string               `json:"currentDigest,omitempty"`
+	IsTrusted         bool                 `json:"isTrusted"`
+	TrustReason       string               `json:"trustReason,omitempty"`
 	InputsSchema      []WorkflowInputField `json:"inputsSchema,omitempty"`
 	Nodes             []Node               `json:"nodes"`
 	Edges             []Edge               `json:"edges"`
@@ -200,6 +218,8 @@ type RunRequest struct {
 	TriggerSource  string         `json:"triggerSource,omitempty"` // "manual" | "cron" | "agent" | "batch" | "rerun"
 	TriggerPayload map[string]any `json:"triggerPayload,omitempty"`
 	Definition     *Definition    `json:"definition,omitempty"`
+	TrustAndRun    bool           `json:"trustAndRun,omitempty"`
+	ExpectedDigest string         `json:"expectedDigest,omitempty"`
 }
 
 type BatchRunRequest struct {
@@ -252,14 +272,17 @@ type TestStepResult struct {
 	Approval         *WorkflowApprovalRequest `json:"approval,omitempty"`
 }
 
-// ResolvedHostTarget describes a concrete target host resolved for a playbook step.
+// ResolvedHostTarget describes a concrete target host resolved for a playbook step or HostSelector.
 type ResolvedHostTarget struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Address      string `json:"address"`
-	SSHRouteMode string `json:"sshRouteMode"`
-	Missing      bool   `json:"missing,omitempty"`
-	Inherited    bool   `json:"inherited,omitempty"`
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Address      string   `json:"address"`
+	SSHRouteMode string   `json:"sshRouteMode"`
+	Region       string   `json:"region,omitempty"`
+	Tags         []string `json:"tags,omitempty"`
+	Status       string   `json:"status,omitempty"`
+	Missing      bool     `json:"missing,omitempty"`
+	Inherited    bool     `json:"inherited,omitempty"`
 }
 
 // StepExecutionPlan describes the exact, secret-scrubbed action, target host(s), and command/file/request
@@ -284,6 +307,7 @@ type StepExecutionPlan struct {
 type PreviewStepPlanRequest struct {
 	Workflow         Definition                `json:"workflow"`
 	NodeID           string                    `json:"nodeId"`
+	SampleHostID     string                    `json:"sampleHostId,omitempty"`
 	Inputs           map[string]any            `json:"inputs,omitempty"`
 	PriorStepOutputs map[string]map[string]any `json:"priorStepOutputs,omitempty"`
 	Locale           string                    `json:"locale,omitempty"`
@@ -294,6 +318,88 @@ type PreviewWorkflowPlanRequest struct {
 	Inputs           map[string]any            `json:"inputs,omitempty"`
 	PriorStepOutputs map[string]map[string]any `json:"priorStepOutputs,omitempty"`
 	Locale           string                    `json:"locale,omitempty"`
+}
+
+// TrustStepSummary summarizes one step's risk & drift status inside a workflow TrustOverview.
+type TrustStepSummary struct {
+	NodeID       string   `json:"nodeId"`
+	Label        string   `json:"label"`
+	Type         string   `json:"type"`
+	TargetKind   string   `json:"targetKind"` // "host" | "local" | "connector" | "ai" | "control"
+	RiskLevel    string   `json:"riskLevel"`  // "read_only" | "write_confirm" | "local_confirm"
+	Summary      string   `json:"summary"`
+	CommandHint  string   `json:"commandHint,omitempty"`
+	ScriptPath   string   `json:"scriptPath,omitempty"`
+	ScriptSHA256 string   `json:"scriptSha256,omitempty"`
+	Drifted      bool     `json:"drifted,omitempty"`
+	Warnings     []string `json:"warnings,omitempty"`
+}
+
+// TrustOverview reports the canonical TrustDigest evaluation for a workflow version.
+type TrustOverview struct {
+	WorkflowID        string               `json:"workflowId"`
+	WorkflowName      string               `json:"workflowName"`
+	CurrentDigest     string               `json:"currentDigest"`
+	TrustedDigest     string               `json:"trustedDigest,omitempty"`
+	TrustedAt         string               `json:"trustedAt,omitempty"`
+	IsTrusted         bool                 `json:"isTrusted"`
+	RequiresTrust     bool                 `json:"requiresTrust"`
+	HasMutatingSteps  bool                 `json:"hasMutatingSteps"`
+	HasLocalSteps     bool                 `json:"hasLocalSteps"`
+	ScriptDrifted     bool                 `json:"scriptDrifted,omitempty"`
+	Reason            string               `json:"reason"` // "trusted" | "read_only" | "untrusted_new" | "draft_from_chat" | "definition_changed" | "script_file_changed"
+	ResolvedHosts     []ResolvedHostTarget `json:"resolvedHosts"`
+	Steps             []TrustStepSummary   `json:"steps"`
+	MutatingStepCount int                  `json:"mutatingStepCount"`
+	Warnings          []string             `json:"warnings,omitempty"`
+}
+
+// GenerateStepRequest asks RouteHelm to synthesize a single transparent playbook step from plain language.
+type GenerateStepRequest struct {
+	Prompt       string   `json:"prompt"`
+	TargetHostID string   `json:"targetHostId,omitempty"`
+	HostIDs      []string `json:"hostIds,omitempty"`
+	Locale       string   `json:"locale,omitempty"`
+}
+
+// GenerateStepDraft is the previewable draft step returned by GenerateStepFromPrompt.
+type GenerateStepDraft struct {
+	Node        Node     `json:"node"`
+	Summary     string   `json:"summary"`
+	RiskLevel   string   `json:"riskLevel"` // "read_only" | "write_confirm" | "local_confirm"
+	Explanation string   `json:"explanation"`
+	Command     string   `json:"command,omitempty"`
+	TargetOS    string   `json:"targetOs,omitempty"`
+	UsedLLM     bool     `json:"usedLlm,omitempty"`
+	Warnings    []string `json:"warnings,omitempty"`
+}
+
+// DistillWorkflowRequest asks RouteHelm to distill a chat session's succeeded ops tool calls into a reusable draft workflow.
+type DistillWorkflowRequest struct {
+	SessionID string `json:"sessionId"`
+	Name      string `json:"name,omitempty"`
+	Prompt    string `json:"prompt,omitempty"`
+	Locale    string `json:"locale,omitempty"`
+}
+
+type DistillStepPreview struct {
+	NodeID    string `json:"nodeId"`
+	Label     string `json:"label"`
+	Type      string `json:"type"`
+	RiskLevel string `json:"riskLevel"`
+	Summary   string `json:"summary"`
+}
+
+type DistillWorkflowResult struct {
+	Workflow           Definition           `json:"workflow"`
+	WorkflowID         string               `json:"workflowId"`
+	WorkflowName       string               `json:"workflowName"`
+	RetainedStepCount  int                  `json:"retainedStepCount"`
+	FilteredNoiseCount int                  `json:"filteredNoiseCount"`
+	BoundHosts         []ResolvedHostTarget `json:"boundHosts"`
+	Steps              []DistillStepPreview `json:"steps"`
+	Summary            string               `json:"summary"`
+	Warnings           []string             `json:"warnings,omitempty"`
 }
 
 type StepLogDTO struct {
@@ -367,6 +473,9 @@ type RunDetail struct {
 	BatchIndex         int                      `json:"batchIndex,omitempty"`
 	BatchTotal         int                      `json:"batchTotal,omitempty"`
 	Resumable          bool                     `json:"resumable,omitempty"`
+	TrustOverview      *TrustOverview           `json:"trustOverview,omitempty"`
+	StoppedEarlyByAI   bool                     `json:"stoppedEarlyByAi,omitempty"`
+	FailedHostIDs      []string                 `json:"failedHostIds,omitempty"`
 	Summary            string                   `json:"summary"`
 	ZeroTokens         bool                     `json:"zeroTokens"`
 	StartedAt          string                   `json:"startedAt"`
@@ -529,6 +638,27 @@ func NormalizeDefinition(def Definition) Definition {
 	if strings.TrimSpace(def.DefaultFailPolicy) == "" {
 		def.DefaultFailPolicy = "stop_on_error"
 	}
+	def.TargetHostIDs = dedupeTrimmedStrings(def.TargetHostIDs)
+	if def.HostSelector != nil {
+		sel := *def.HostSelector
+		sel.Mode = strings.ToLower(strings.TrimSpace(sel.Mode))
+		if sel.Mode != "dynamic" {
+			sel.Mode = "static"
+		}
+		sel.HostIDs = dedupeTrimmedStrings(sel.HostIDs)
+		sel.Tags = dedupeTrimmedStrings(sel.Tags)
+		sel.Regions = dedupeTrimmedStrings(sel.Regions)
+		if sel.Mode == "static" {
+			if len(sel.HostIDs) == 0 && len(def.TargetHostIDs) > 0 {
+				sel.HostIDs = append([]string(nil), def.TargetHostIDs...)
+			} else if len(sel.HostIDs) > 0 {
+				def.TargetHostIDs = append([]string(nil), sel.HostIDs...)
+			}
+		}
+		def.HostSelector = &sel
+	}
+	def.TrustedDigest = strings.TrimSpace(def.TrustedDigest)
+	def.TrustedAt = strings.TrimSpace(def.TrustedAt)
 	nodes := make([]Node, 0, len(def.Nodes))
 	nodeTypeByID := make(map[string]string, len(def.Nodes))
 	for _, n := range def.Nodes {

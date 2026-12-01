@@ -324,6 +324,13 @@ func (r *CapabilityRegistry) createWave21HITLProposal(
 	approvalID := "hitl_" + uuid.NewString()[:12]
 	scrubbedSummary := r.scrubText(summary)
 	scrubbedCmd := r.scrubText(commandPreview)
+	riskTier := defaultRiskTierForHITLKind(kind)
+	if payload != nil {
+		if _, has := payload["riskTier"]; !has {
+			payload["riskTier"] = riskTier
+		}
+		payload["canGrantSessionHost"] = false
+	}
 	payloadBytes, _ := json.Marshal(r.scrubAny(payload))
 	if _, err := r.store.UpsertHITLRequest(ctx, r.vault, store.AgentHITLRecord{
 		ID:          approvalID,
@@ -338,22 +345,26 @@ func (r *CapabilityRegistry) createWave21HITLProposal(
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, err
 	}
 	state := &HITLState{
-		ApprovalID: approvalID,
-		RunID:      runID,
-		SessionID:  sessionID,
-		Kind:       kind,
-		Status:     "pending",
-		Summary:    scrubbedSummary,
-		Command:    scrubbedCmd,
+		ApprovalID:          approvalID,
+		RunID:               runID,
+		SessionID:           sessionID,
+		Kind:                kind,
+		Status:              "pending",
+		Summary:             scrubbedSummary,
+		RiskTier:            riskTier,
+		CanGrantSessionHost: false,
+		Command:             scrubbedCmd,
 	}
 	part := &UIMessagePart{
-		Type:           "approval-request",
-		ApprovalID:     approvalID,
-		ApprovalKind:   kind,
-		Summary:        scrubbedSummary,
-		Command:        scrubbedCmd,
-		Risk:           "high",
-		ApprovalStatus: "pending",
+		Type:                "approval-request",
+		ApprovalID:          approvalID,
+		ApprovalKind:        kind,
+		Summary:             scrubbedSummary,
+		Command:             scrubbedCmd,
+		Risk:                "high",
+		RiskTier:            riskTier,
+		CanGrantSessionHost: false,
+		ApprovalStatus:      "pending",
 	}
 	res := map[string]any{
 		"status":       "awaiting_approval",

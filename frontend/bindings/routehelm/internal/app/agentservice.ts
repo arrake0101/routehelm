@@ -18,6 +18,14 @@ export function ApproveHITL(approvalID: string, editedCommand: string, mode: str
     return $Call.ByID(3184047264, approvalID, editedCommand, mode, failPolicy);
 }
 
+export function ApproveHITLBatch(approvalIDs: string[] | null, grantSessionHost: boolean): $CancellablePromise<agent$0.HITLState[] | null> {
+    return $Call.ByID(571783064, approvalIDs, grantSessionHost);
+}
+
+export function ApproveHITLWithScope(approvalID: string, editedCommand: string, grantSessionHost: boolean): $CancellablePromise<agent$0.HITLState> {
+    return $Call.ByID(224341788, approvalID, editedCommand, grantSessionHost);
+}
+
 export function CompactSession(sessionID: string): $CancellablePromise<agent$0.SessionDetail> {
     return $Call.ByID(333074897, sessionID);
 }
@@ -76,6 +84,10 @@ export function ProbeMagpie(): $CancellablePromise<agent$0.MagpieStatus> {
 
 export function RejectHITL(approvalID: string, reason: string): $CancellablePromise<agent$0.HITLState> {
     return $Call.ByID(3402767158, approvalID, reason);
+}
+
+export function RejectHITLBatch(approvalIDs: string[] | null, reason: string): $CancellablePromise<agent$0.HITLState[] | null> {
+    return $Call.ByID(2563092674, approvalIDs, reason);
 }
 
 export function RenameSession(sessionID: string, title: string): $CancellablePromise<agent$0.SessionDTO> {

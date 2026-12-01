@@ -39,6 +39,8 @@ export interface NewPlaybookModalProps {
   onCreateBlank: (hostIds: string[]) => void | Promise<void>;
   onCloneTemplate: (tpl: OfficialTemplateMeta, hostIds: string[]) => void | Promise<void>;
   onAskAiGenerate?: (prompt: string, hostIds: string[]) => void;
+  /** Wave 25 Modal F: opens Agent Drawer and pre-seeds `/flow` so the user can distill chat into a playbook. */
+  onGoToAgentFlow?: () => void;
 }
 
 const NO_HOST_VALUE = '__none__';
@@ -65,6 +67,7 @@ export function NewPlaybookModal({
   onCreateBlank,
   onCloneTemplate,
   onAskAiGenerate,
+  onGoToAgentFlow,
 }: NewPlaybookModalProps): React.ReactElement {
   const t = (k: string) => translate(locale, k);
   const resolvedDefault = defaultHostId || hosts[0]?.id || NO_HOST_VALUE;
@@ -266,6 +269,36 @@ export function NewPlaybookModal({
               </div>
             </div>
           )}
+
+          {/* 5. Wave 25 Modal F: Compact bottom /flow chat-to-playbook callout */}
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/55 px-3 py-2 text-[11.5px] text-[var(--rh-text-secondary)]"
+            data-testid="new-playbook-flow-callout"
+          >
+            <div className="flex min-w-0 flex-wrap items-center gap-1 leading-relaxed">
+              <span>{t('workflow.newModal.flowTipPrefix')}</span>
+              <code className="mono rounded border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-elevated)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--rh-primary)]">
+                /flow
+              </code>
+              <span>{t('workflow.newModal.flowTipSuffix')}</span>
+            </div>
+            {onGoToAgentFlow && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={busy}
+                data-testid="new-playbook-goto-agent-btn"
+                onClick={() => {
+                  onOpenChange(false);
+                  onGoToAgentFlow();
+                }}
+                className="h-6 shrink-0 text-[11px]"
+              >
+                <span>{t('workflow.newModal.goToAgentBtn')}</span>
+              </Button>
+            )}
+          </div>
         </div>
       </DialogPopup>
     </Dialog>

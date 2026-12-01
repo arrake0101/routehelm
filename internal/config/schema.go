@@ -149,9 +149,9 @@ func ValidateSettings(s Settings) error {
 	}
 
 	switch s.Agent.Autonomy {
-	case "controlled", "hot-preview":
+	case "smart", "auto_ops", "strict", "controlled", "hot-preview":
 	default:
-		return &ValidationError{Path: "agent.autonomy", Code: "invalid_enum", Message: "must be controlled or hot-preview"}
+		return &ValidationError{Path: "agent.autonomy", Code: "invalid_enum", Message: "must be smart, auto_ops, strict, controlled, or hot-preview"}
 	}
 	if strings.TrimSpace(s.Agent.ReplyLanguage) == "" {
 		return &ValidationError{Path: "agent.replyLanguage", Code: "required", Message: "replyLanguage cannot be empty"}

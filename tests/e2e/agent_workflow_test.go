@@ -805,13 +805,41 @@ func TestWorkflowWave16BlocksTemplatesAndCoreEngine(t *testing.T) {
 		Kind       string `json:"kind"`
 		NodeID     string `json:"nodeId"`
 	}
-	type runSummary struct {
-		ID              string       `json:"id"`
-		Status          string       `json:"status"`
-		PendingNodeID   string       `json:"pendingNodeId"`
-		PendingApproval *approvalDTO `json:"pendingApproval"`
-		ZeroTokens      bool         `json:"zeroTokens"`
+	type trustOverviewDTO struct {
+		CurrentDigest string `json:"currentDigest"`
+		RequiresTrust bool   `json:"requiresTrust"`
+		IsTrusted     bool   `json:"isTrusted"`
+		Reason        string `json:"reason"`
 	}
+	type runSummary struct {
+		ID              string            `json:"id"`
+		Status          string            `json:"status"`
+		PendingNodeID   string            `json:"pendingNodeId"`
+		PendingApproval *approvalDTO      `json:"pendingApproval"`
+		TrustOverview   *trustOverviewDTO `json:"trustOverview"`
+		ZeroTokens      bool              `json:"zeroTokens"`
+	}
+
+	// Wave 25: untrusted cloneA (has mutating/local steps) blocks in waiting_trust first,
+	// then after TrustWorkflow runs with 0 per-step popups (pausing ONLY at explicit hitl.approve app_deploy)!
+	var runT01Untrusted runSummary
+	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
+		"workflowId": cloneA.ID,
+		"hostIds":    []string{"jp-tokyo-01"},
+		"inputs": map[string]any{
+			"targetHostId":  "jp-tokyo-01",
+			"anytlsPort":    10443,
+			"vlessPort":     11443,
+			"realityServer": "www.apple.com",
+		},
+	}, &runT01Untrusted)
+	if runT01Untrusted.Status != "waiting_trust" || runT01Untrusted.TrustOverview == nil || runT01Untrusted.TrustOverview.CurrentDigest == "" {
+		t.Fatalf("expected untrusted Template 01 to return waiting_trust with CurrentDigest, got: %+v", runT01Untrusted)
+	}
+	rig.rpc("WorkflowService.TrustWorkflow", map[string]any{
+		"workflowId":     cloneA.ID,
+		"expectedDigest": runT01Untrusted.TrustOverview.CurrentDigest,
+	}, nil)
 
 	var runT01Pause1 runSummary
 	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
@@ -825,7 +853,7 @@ func TestWorkflowWave16BlocksTemplatesAndCoreEngine(t *testing.T) {
 		},
 	}, &runT01Pause1)
 	if runT01Pause1.Status != "waiting_hitl" || runT01Pause1.PendingNodeID != "app_deploy" || runT01Pause1.PendingApproval == nil {
-		t.Fatalf("expected Template 01 paused at app_deploy, got: %+v", runT01Pause1)
+		t.Fatalf("expected trusted Template 01 paused at explicit app_deploy, got: %+v", runT01Pause1)
 	}
 
 	// Wave 24: step5_speed executes the real probe.RunProtocolQuickSpeedtest engine inside the routehelm-e2e subprocess.
@@ -867,8 +895,8 @@ func TestWorkflowWave16BlocksTemplatesAndCoreEngine(t *testing.T) {
 		}
 	}()
 
-	// Approve app_deploy with tweaked ports & SNI -> pauses at step5_speed (local.exec requiresApproval=true)
-	var runT01Pause2 runSummary
+	// Wave 25: Approve explicit app_deploy with tweaked ports & SNI -> trusted flow runs step3_cfsm + step4_singbox + step5_speed with 0 extra popups!
+	var runT01Done runSummary
 	rig.rpc("WorkflowService.ResolveApproval", map[string]any{
 		"runId":      runT01Pause1.ID,
 		"approvalId": runT01Pause1.PendingApproval.ApprovalID,
@@ -878,20 +906,9 @@ func TestWorkflowWave16BlocksTemplatesAndCoreEngine(t *testing.T) {
 			"vlessPort":     vlessPort,
 			"realityServer": "tweaked.apple.test",
 		},
-	}, &runT01Pause2)
-	if runT01Pause2.Status != "waiting_hitl" || runT01Pause2.PendingNodeID != "step5_speed" || runT01Pause2.PendingApproval == nil {
-		t.Fatalf("expected Template 01 paused at step5_speed local.exec approval, got: %+v", runT01Pause2)
-	}
-
-	// Approve step5_speed -> completes passed with 3 persisted artifacts reflecting tweaked params
-	var runT01Done runSummary
-	rig.rpc("WorkflowService.ResolveApproval", map[string]any{
-		"runId":      runT01Pause2.ID,
-		"approvalId": runT01Pause2.PendingApproval.ApprovalID,
-		"approve":    true,
 	}, &runT01Done)
 	if runT01Done.Status != "passed" {
-		t.Fatalf("expected Template 01 passed after step5_speed approval, got: %+v", runT01Done)
+		t.Fatalf("expected trusted Template 01 passed directly after app_deploy approval, got: %+v", runT01Done)
 	}
 	if vlessHits.Load() == 0 || anytlsHits.Load() == 0 {
 		t.Fatalf("expected real step5_speed TCP probe against tweaked ports (anytls=%d hits=%d, vless=%d hits=%d)",
@@ -1029,7 +1046,7 @@ func TestWorkflowWave16BlocksTemplatesAndCoreEngine(t *testing.T) {
 		t.Fatalf("expected 3-row metrics_table artifact from Template 02, got: %+v", batchArtifacts)
 	}
 
-	// 7. Template 03: TriggerCronNow -> healthy zero-token pass (0 LLM calls)
+	// 7. Template 03: Wave 25 untrusted cron safely skips (waiting_trust), then after TrustWorkflow passes with 0 tokens (0 LLM calls)
 	var cloneT03 struct {
 		ID string `json:"id"`
 	}
@@ -1037,10 +1054,19 @@ func TestWorkflowWave16BlocksTemplatesAndCoreEngine(t *testing.T) {
 		"templateId": "tpl-03-cron-patrol-heal", "customName": "Cron-Patrol-03", "targetHostIds": []string{"jp-tokyo-01"},
 	}, &cloneT03)
 	rig.agentSrv.ClearRequests()
+	var runCronSkipped runSummary
+	rig.rpc("WorkflowService.TriggerCronNow", map[string]string{"workflowId": cloneT03.ID}, &runCronSkipped)
+	if runCronSkipped.Status != "waiting_trust" || runCronSkipped.TrustOverview == nil || runCronSkipped.TrustOverview.CurrentDigest == "" {
+		t.Fatalf("expected untrusted Template 03 cron to skip with waiting_trust, got: %+v", runCronSkipped)
+	}
+	rig.rpc("WorkflowService.TrustWorkflow", map[string]any{
+		"workflowId":     cloneT03.ID,
+		"expectedDigest": runCronSkipped.TrustOverview.CurrentDigest,
+	}, nil)
 	var runCronClean runSummary
 	rig.rpc("WorkflowService.TriggerCronNow", map[string]string{"workflowId": cloneT03.ID}, &runCronClean)
 	if runCronClean.Status != "passed" || !runCronClean.ZeroTokens {
-		t.Fatalf("expected Template 03 healthy cron pass with ZeroTokens=true, got: %+v", runCronClean)
+		t.Fatalf("expected trusted Template 03 healthy cron pass with ZeroTokens=true, got: %+v", runCronClean)
 	}
 	for _, r := range rig.agentSrv.Requests() {
 		if strings.Contains(r.Path, "chat/completions") || strings.Contains(r.Path, "messages") {
@@ -1074,26 +1100,31 @@ func TestWorkflowWave16BlocksTemplatesAndCoreEngine(t *testing.T) {
 		t.Fatalf("missing template var still created remote file!")
 	}
 
+	goodRenderDef := map[string]any{
+		"id": "good-tpl-inline", "version": 2, "name": "Good Template",
+		"nodes": []map[string]any{
+			{"id": "t1", "type": "trigger.form", "label": "T"},
+			{"id": "s_ok", "type": "sftp.render", "label": "RenderOK", "config": map[string]any{
+				"hostRef":        "jp-tokyo-01",
+				"remotePath":     "/tmp/rendered_e2e.conf",
+				"template":       "env={{inputs.envTag}}\nhost={{inputs.targetHostId}}\n",
+				"readbackVerify": true,
+			}},
+		},
+		"edges": []map[string]any{
+			{"id": "e1", "source": "t1", "sourceHandle": "out", "target": "s_ok"},
+		},
+	}
+	var goodRenderOv trustOverviewDTO
+	rig.rpc("WorkflowService.GetTrustOverview", map[string]any{"workflow": goodRenderDef, "locale": "en-US"}, &goodRenderOv)
 	var runRenderOK runSummary
 	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
-		"workflowId": "good-tpl-inline",
-		"hostIds":    []string{"jp-tokyo-01"},
-		"inputs":     map[string]any{"envTag": "prod-jp"},
-		"definition": map[string]any{
-			"id": "good-tpl-inline", "version": 2, "name": "Good Template",
-			"nodes": []map[string]any{
-				{"id": "t1", "type": "trigger.form", "label": "T"},
-				{"id": "s_ok", "type": "sftp.render", "label": "RenderOK", "config": map[string]any{
-					"hostRef":        "jp-tokyo-01",
-					"remotePath":     "/tmp/rendered_e2e.conf",
-					"template":       "env={{inputs.envTag}}\nhost={{inputs.targetHostId}}\n",
-					"readbackVerify": true,
-				}},
-			},
-			"edges": []map[string]any{
-				{"id": "e1", "source": "t1", "sourceHandle": "out", "target": "s_ok"},
-			},
-		},
+		"workflowId":     "good-tpl-inline",
+		"hostIds":        []string{"jp-tokyo-01"},
+		"inputs":         map[string]any{"envTag": "prod-jp"},
+		"definition":     goodRenderDef,
+		"trustAndRun":    true,
+		"expectedDigest": goodRenderOv.CurrentDigest,
 	}, &runRenderOK)
 	if runRenderOK.Status != "passed" {
 		t.Fatalf("expected passing sftp.render workflow, got: %+v", runRenderOK)
@@ -1311,23 +1342,30 @@ func TestWorkflowWave16ModesLocksAndTimeout(t *testing.T) {
 			OutPort string `json:"outPort"`
 		} `json:"steps"`
 	}
-	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
-		"workflowId": "timeout-inline",
-		"hostIds":    []string{"jp-tokyo-01"},
-		"definition": map[string]any{
-			"id": "timeout-inline", "version": 2, "name": "Timeout",
-			"nodes": []map[string]any{
-				{"id": "t1", "type": "trigger.form", "label": "T"},
-				{"id": "s_slow", "type": "ssh.exec", "label": "Slow", "config": map[string]any{"hostRef": "jp-tokyo-01", "script": "sleep 60", "timeoutSec": 1}, "policy": map[string]any{"timeoutSec": 1, "retries": 0, "onFail": "error_port"}},
-				{"id": "art_err", "type": "output.artifact", "label": "Fallback", "config": map[string]any{
-					"artifacts": []map[string]any{{"kind": "text_file", "title": "Error Route", "valueTemplate": "Recovered on error port"}},
-				}},
-			},
-			"edges": []map[string]any{
-				{"id": "e1", "source": "t1", "sourceHandle": "out", "target": "s_slow"},
-				{"id": "e2", "source": "s_slow", "sourceHandle": "error", "target": "art_err"},
-			},
+	timeoutDef := map[string]any{
+		"id": "timeout-inline", "version": 2, "name": "Timeout",
+		"nodes": []map[string]any{
+			{"id": "t1", "type": "trigger.form", "label": "T"},
+			{"id": "s_slow", "type": "ssh.exec", "label": "Slow", "config": map[string]any{"hostRef": "jp-tokyo-01", "script": "sleep 60", "timeoutSec": 1}, "policy": map[string]any{"timeoutSec": 1, "retries": 0, "onFail": "error_port"}},
+			{"id": "art_err", "type": "output.artifact", "label": "Fallback", "config": map[string]any{
+				"artifacts": []map[string]any{{"kind": "text_file", "title": "Error Route", "valueTemplate": "Recovered on error port"}},
+			}},
 		},
+		"edges": []map[string]any{
+			{"id": "e1", "source": "t1", "sourceHandle": "out", "target": "s_slow"},
+			{"id": "e2", "source": "s_slow", "sourceHandle": "error", "target": "art_err"},
+		},
+	}
+	var timeoutOv struct {
+		CurrentDigest string `json:"currentDigest"`
+	}
+	rig.rpc("WorkflowService.GetTrustOverview", map[string]any{"workflow": timeoutDef, "locale": "en-US"}, &timeoutOv)
+	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
+		"workflowId":     "timeout-inline",
+		"hostIds":        []string{"jp-tokyo-01"},
+		"definition":     timeoutDef,
+		"trustAndRun":    true,
+		"expectedDigest": timeoutOv.CurrentDigest,
 	}, &runTimeout)
 	sawSlowErr := false
 	sawFallback := false

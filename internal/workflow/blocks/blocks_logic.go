@@ -547,14 +547,72 @@ func (aiStepBlock) Execute(ctx context.Context, ec ExecContext, deps RuntimeDeps
 		"json":           res.JSON,
 		"suggestedPatch": res.SuggestedPatch,
 	}
+
+	// Wave 25: parse structured decision ("continue" | "stop_early") + extractedParams + stopOnFalse support
+	decision, aiSummary, extractedParams := parseAIDecisionResult(res.JSON, res.Text)
+	if aiSummary != "" && strings.TrimSpace(res.Summary) == "" {
+		out["summary"] = aiSummary
+	}
+	out["decision"] = decision
+	if len(extractedParams) > 0 {
+		out["extractedParams"] = scrubAny(deps, extractedParams)
+	}
+	stopOnFalse := boolParam(params, "stopOnFalse", false)
+	stopEarly := stopOnFalse && decision == "stop_early"
+	out["stopEarly"] = stopEarly
+
+	outPort := "out"
+	if stopEarly {
+		outPort = "stop_early"
+	}
 	return StepOutput{
 		Status:     "pass",
-		OutPort:    "out",
+		OutPort:    outPort,
 		Output:     out,
-		Logs:       scrub(deps, fmt.Sprintf("ai.step model=%s tools=%d summary=%s", res.ModelID, res.ToolStepsUsed, res.Summary)),
+		Logs:       scrub(deps, fmt.Sprintf("ai.step model=%s tools=%d decision=%s stopEarly=%v summary=%s", res.ModelID, res.ToolStepsUsed, decision, stopEarly, out["summary"])),
 		ZeroWrite:  true,
 		ZeroTokens: false,
 	}, nil
+}
+
+func parseAIDecisionResult(parsedJSON any, rawText string) (decision, summary string, extracted map[string]any) {
+	decision = "continue"
+	var obj map[string]any
+	if m, ok := parsedJSON.(map[string]any); ok {
+		obj = m
+	} else if trimmed := strings.TrimSpace(rawText); trimmed != "" {
+		if start := strings.IndexByte(trimmed, '{'); start >= 0 {
+			if end := strings.LastIndexByte(trimmed, '}'); end > start {
+				var tmp map[string]any
+				if json.Unmarshal([]byte(trimmed[start:end+1]), &tmp) == nil {
+					obj = tmp
+				}
+			}
+		}
+	}
+	if obj != nil {
+		if d, ok := obj["decision"].(string); ok {
+			switch strings.ToLower(strings.TrimSpace(d)) {
+			case "stop_early", "stop", "halt", "abort", "false", "no":
+				decision = "stop_early"
+			case "continue", "proceed", "pass", "true", "yes":
+				decision = "continue"
+			}
+		} else if cont, ok := obj["shouldContinue"].(bool); ok && !cont {
+			decision = "stop_early"
+		} else if cont, ok := obj["continue"].(bool); ok && !cont {
+			decision = "stop_early"
+		} else if stop, ok := obj["stopEarly"].(bool); ok && stop {
+			decision = "stop_early"
+		}
+		if s, ok := obj["summary"].(string); ok {
+			summary = strings.TrimSpace(s)
+		}
+		if ep, ok := obj["extractedParams"].(map[string]any); ok {
+			extracted = ep
+		}
+	}
+	return decision, summary, extracted
 }
 
 // ============================================================

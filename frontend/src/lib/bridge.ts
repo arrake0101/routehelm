@@ -120,35 +120,47 @@ import {
 import {
   STANDALONE_BLOCKS_12,
   STANDALONE_TEMPLATES_3,
+  computeStandaloneTrustDigest,
   createStandaloneInitialWorkflows,
   createStandaloneSampleRun,
   getOfficialCustomNodeDefault,
   materializeClonedPlaybook,
   standaloneDeleteCustomNode,
+  standaloneDistillWorkflowFromSession,
   standaloneDuplicateCustomNode,
   standaloneExportCustomNodeJSON,
+  standaloneGenerateStepFromPrompt,
   standaloneGetCustomNode,
+  standaloneGetTrustOverview,
   standaloneImportCustomNodeJSON,
   standaloneInspectLocalScriptMeta,
   standaloneListCustomNodes,
   standalonePreviewStepPlan,
   standalonePreviewWorkflowPlan,
   standaloneResetOfficialCustomNode,
+  standaloneResolveHostSelector,
   standaloneSaveCustomNode,
   standaloneTestStep,
   validateWorkflowClient,
 } from './workflow-standalone';
 import {
   normalizeCustomNodeDef,
+  normalizeDistillWorkflowResult,
   normalizeLocalScriptMeta,
   normalizeStepExecutionPlan,
   normalizeTestStepResult,
+  normalizeTrustOverview,
   normalizeWorkflowDefinition,
   type ArtifactSpec,
   type BatchRunRequest,
   type BatchRunResult,
   type BlockMeta,
   type CustomNodeDef,
+  type DistillWorkflowRequest,
+  type DistillWorkflowResult,
+  type GenerateStepDraft,
+  type GenerateStepRequest,
+  type HostSelector,
   type LocalScriptMeta,
   type NodeRunState,
   type OfficialTemplateMeta,
@@ -156,12 +168,14 @@ import {
   type PreviewWorkflowPlanRequest,
   type RerunFromNodeRequest,
   type ResolveApprovalRequest,
+  type ResolvedHostTarget,
   type RunDetail,
   type RunRequest,
   type StepExecutionPlan,
   type StepLogDTO,
   type TestStepRequest,
   type TestStepResult,
+  type TrustOverview,
   type ValidationReport,
   type WorkflowArtifact,
   type WorkflowDefinition,
@@ -169,6 +183,12 @@ import {
 } from './workflow-types';
 
 export type {
+  DistillWorkflowRequest,
+  DistillWorkflowResult,
+  GenerateStepDraft,
+  GenerateStepRequest,
+  HostSelector,
+  HostSelectorMode,
   PreviewStepPlanRequest,
   PreviewWorkflowPlanRequest,
   ResolvedHostTarget,
@@ -178,7 +198,11 @@ export type {
   TestStepRequest,
   TestStepResult,
   TestStepStatus,
+  TrustOverview,
+  TrustStepSummary,
 } from './workflow-types';
+export type { AgentHITLApproval, AgentRiskTier } from './agent-types';
+export { normalizeAgentAutonomy, type AgentAutonomyMode, type AgentAutonomyValue } from './settings-schema';
 
 export type RuntimeMode = 'wails' | 'http' | 'standalone';
 
@@ -2317,6 +2341,7 @@ export const LogsApi = {
       'agent:providers',
       'agent:ui_nav',
       'workflow:event',
+      'workflow:updated',
       'workflow:run',
       'workflow:step',
       'workflow:step_log',
@@ -3268,6 +3293,10 @@ function syncStandaloneApprovalPart(sessionId: string, state: AgentHITLState) {
     for (const p of parts) {
       if (p.type === 'approval-request' && p.approvalId === state.approvalId) {
         p.approvalStatus = state.status;
+        if (state.riskTier) p.riskTier = state.riskTier;
+        if (typeof state.canGrantSessionHost === 'boolean') {
+          p.canGrantSessionHost = state.canGrantSessionHost;
+        }
         if (state.editedCommand) p.editedCommand = state.editedCommand;
         if (state.mode) p.mode = state.mode;
         if (state.failPolicy) p.failPolicy = state.failPolicy;
@@ -3360,7 +3389,7 @@ export const AgentApi = {
       { key: 'vpsManage', toolNames: ['vps_create_host', 'vps_update_host', 'vps_rotate_credential', 'probe_hub_manage', 'terminal_snippet_manage'], enabled: c.vpsManage, riskTier: 'medium', manualOnly: true },
       { key: 'vaultInput', toolNames: ['vault_request_secret'], enabled: c.vaultInput, riskTier: 'zero-trust', manualOnly: true },
       { key: 'logSearch', toolNames: ['logs_search'], enabled: c.logSearch, riskTier: 'read-only', manualOnly: true },
-      { key: 'workflowEdit', toolNames: ['workflow_draft', 'workflow_save', 'workflow_preview_plan', 'custom_node_list', 'custom_node_save', 'custom_node_manage'], enabled: c.workflowEdit, riskTier: 'medium', manualOnly: true },
+      { key: 'workflowEdit', toolNames: ['workflow_draft', 'workflow_save', 'workflow_update', 'workflow_distill_from_chat', 'workflow_preview_plan', 'custom_node_list', 'custom_node_save', 'custom_node_manage'], enabled: c.workflowEdit, riskTier: 'medium', manualOnly: true },
       { key: 'workflowDispatch', toolNames: ['workflow_run', 'multihost_exec', 'workflow_test_step'], enabled: c.workflowDispatch, riskTier: 'high', manualOnly: true },
       { key: 'sshExec', toolNames: ['ssh_exec'], enabled: c.sshExec, riskTier: 'high', manualOnly: true },
       { key: 'sftpTransfer', toolNames: ['sftp_read', 'sftp_write', 'sftp_chmod'], enabled: c.sftpTransfer, riskTier: 'high', manualOnly: true },
@@ -3877,6 +3906,85 @@ export const AgentApi = {
     return next;
   },
 
+  async approveHitlWithScope(
+    approvalId: string,
+    editedCommand = '',
+    grantSessionHost = false,
+  ): Promise<AgentHITLState> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<AgentHITLState>(
+        'AgentService.ApproveHITLWithScope',
+        { approvalId, editedCommand, grantSessionHost },
+        [approvalId, editedCommand, grantSessionHost],
+      );
+    }
+    const cur = standalone.agentHitl.get(approvalId);
+    if (!cur) throw new Error(`HITL approval not found: ${approvalId}`);
+    if (editedCommand && !editedCommand.trim()) {
+      throw new Error('Command cannot be empty');
+    }
+    // L2 safeguards can never grant session-scoped bypass even in standalone mode.
+    const effectiveGrant = Boolean(
+      grantSessionHost && cur.riskTier === 'L1' && cur.canGrantSessionHost,
+    );
+    const next = await AgentApi.approveHitl(approvalId, editedCommand);
+    if (effectiveGrant) {
+      LogsApi.publishLocal(
+        'agent_audit',
+        'info',
+        'agent.hitl',
+        `Session L1 grant enabled for host=${cur.hostIds?.[0] || 'single'}`,
+      );
+    }
+    return next;
+  },
+
+  async approveHitlBatch(
+    approvalIds: string[],
+    grantSessionHost = false,
+  ): Promise<AgentHITLState[]> {
+    const ids = approvalIds.map((id) => id.trim()).filter(Boolean);
+    if (ids.length === 0) return [];
+    if (detectRuntimeMode() !== 'standalone') {
+      return (
+        (await callBackend<AgentHITLState[] | null>(
+          'AgentService.ApproveHITLBatch',
+          { approvalIds: ids, grantSessionHost },
+          [ids, grantSessionHost],
+        )) ?? []
+      );
+    }
+    const results: AgentHITLState[] = [];
+    for (const id of ids) {
+      const res = await AgentApi.approveHitlWithScope(id, '', grantSessionHost);
+      results.push(res);
+    }
+    return results;
+  },
+
+  async rejectHitlBatch(
+    approvalIds: string[],
+    reason = 'rejected',
+  ): Promise<AgentHITLState[]> {
+    const ids = approvalIds.map((id) => id.trim()).filter(Boolean);
+    if (ids.length === 0) return [];
+    if (detectRuntimeMode() !== 'standalone') {
+      return (
+        (await callBackend<AgentHITLState[] | null>(
+          'AgentService.RejectHITLBatch',
+          { approvalIds: ids, reason },
+          [ids, reason],
+        )) ?? []
+      );
+    }
+    const results: AgentHITLState[] = [];
+    for (const id of ids) {
+      const res = await AgentApi.rejectHitl(id, reason);
+      results.push(res);
+    }
+    return results;
+  },
+
   async retryMultiHost(approvalId: string, hostId: string): Promise<AgentHITLState> {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<AgentHITLState>(
@@ -4039,6 +4147,31 @@ export const AgentApi = {
   },
 };
 
+function getStandalonePlanContext() {
+  return {
+    hosts: standalone.hosts,
+    connectors: standalone.settings.connectors ?? [],
+    probeHubUrl:
+      standalone.settings.probeHub?.cfWorkerUrl ||
+      standalone.settings.probeHub?.fallbackPublicBaseUrl,
+  };
+}
+
+function hydrateStandaloneWorkflowTrust(raw: WorkflowDefinition): WorkflowDefinition {
+  const def = normalizeWorkflowDefinition(raw);
+  const overview = standaloneGetTrustOverview(
+    def,
+    getStandalonePlanContext(),
+    standalone.settings.ui.locale || 'zh-CN',
+  );
+  return {
+    ...def,
+    currentDigest: overview.currentDigest,
+    isTrusted: overview.isTrusted,
+    trustReason: overview.reason,
+  };
+}
+
 export const WorkflowApi = {
   async listBlocks(): Promise<BlockMeta[]> {
     if (detectRuntimeMode() !== 'standalone') {
@@ -4068,7 +4201,7 @@ export const WorkflowApi = {
       return list.map((w) => normalizeWorkflowDefinition(w));
     }
     return (JSON.parse(JSON.stringify(standalone.workflows)) as WorkflowDefinition[]).map((w) =>
-      normalizeWorkflowDefinition(w),
+      hydrateStandaloneWorkflowTrust(w),
     );
   },
 
@@ -4079,10 +4212,10 @@ export const WorkflowApi = {
       );
     }
     const tpl = STANDALONE_TEMPLATES_3.find((t) => t.id === id || t.code === id);
-    if (tpl) return normalizeWorkflowDefinition(JSON.parse(JSON.stringify(tpl.definition)) as WorkflowDefinition);
+    if (tpl) return hydrateStandaloneWorkflowTrust(JSON.parse(JSON.stringify(tpl.definition)) as WorkflowDefinition);
     const found = standalone.workflows.find((w) => w.id === id);
     if (!found) throw new Error(`Workflow not found: ${id}`);
-    return normalizeWorkflowDefinition(JSON.parse(JSON.stringify(found)) as WorkflowDefinition);
+    return hydrateStandaloneWorkflowTrust(JSON.parse(JSON.stringify(found)) as WorkflowDefinition);
   },
 
   async cloneTemplate(
@@ -4114,21 +4247,25 @@ export const WorkflowApi = {
         : standalone.hosts[0]
           ? [standalone.hosts[0].id]
           : [];
-    const cloned = materializeClonedPlaybook(
-      {
-        ...(JSON.parse(JSON.stringify(tpl.definition)) as WorkflowDefinition),
-        id: `wf_${Date.now().toString(16)}_${Math.random().toString(16).slice(2, 6)}`,
-        name: finalName,
-        isOfficial: false,
-        templateId: tpl.id,
-        targetHostIds: resolvedHosts,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      },
-      resolvedHosts,
+    const cloned = hydrateStandaloneWorkflowTrust(
+      materializeClonedPlaybook(
+        {
+          ...(JSON.parse(JSON.stringify(tpl.definition)) as WorkflowDefinition),
+          id: `wf_${Date.now().toString(16)}_${Math.random().toString(16).slice(2, 6)}`,
+          name: finalName,
+          isOfficial: false,
+          templateId: tpl.id,
+          targetHostIds: resolvedHosts,
+          hostSelector: { mode: 'static', hostIds: resolvedHosts, onlineOnly: false },
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        resolvedHosts,
+      ),
     );
     standalone.workflows = [cloned, ...standalone.workflows];
     emitStandalone('workflow:event', { action: 'saved', workflow: cloned });
+    emitStandalone('workflow:updated', { action: 'created', workflowId: cloned.id, workflow: cloned });
     return JSON.parse(JSON.stringify(cloned)) as WorkflowDefinition;
   },
 
@@ -4146,10 +4283,13 @@ export const WorkflowApi = {
     if (!rep.valid) {
       throw new Error(rep.issues?.[0]?.message || 'Invalid DAG');
     }
-    const saved = normalizeWorkflowDefinition({
+    const existing = standalone.workflows.find((w) => w.id === normalized.id);
+    const saved = hydrateStandaloneWorkflowTrust({
       ...(JSON.parse(JSON.stringify(normalized)) as WorkflowDefinition),
       id: normalized.id || `wf_${Date.now().toString(16)}`,
       isOfficial: false,
+      trustedDigest: normalized.trustedDigest ?? existing?.trustedDigest,
+      trustedAt: normalized.trustedAt ?? existing?.trustedAt,
       updatedAt: new Date().toISOString(),
     });
     const idx = standalone.workflows.findIndex((w) => w.id === saved.id);
@@ -4159,6 +4299,7 @@ export const WorkflowApi = {
       standalone.workflows = [saved, ...standalone.workflows];
     }
     emitStandalone('workflow:event', { action: 'saved', workflow: saved });
+    emitStandalone('workflow:updated', { action: idx >= 0 ? 'updated' : 'created', workflowId: saved.id, workflow: saved });
     return JSON.parse(JSON.stringify(saved)) as WorkflowDefinition;
   },
 
@@ -4172,6 +4313,7 @@ export const WorkflowApi = {
     }
     standalone.workflows = standalone.workflows.filter((w) => w.id !== id);
     emitStandalone('workflow:event', { action: 'deleted', workflowId: id });
+    emitStandalone('workflow:updated', { action: 'deleted', workflowId: id });
   },
 
   async setCronEnabled(id: string, cronExpr: string, enabled: boolean): Promise<WorkflowDefinition> {
@@ -4194,8 +4336,10 @@ export const WorkflowApi = {
     found.cronExpr = nextExpr;
     found.cronEnabled = enabled;
     found.updatedAt = new Date().toISOString();
-    emitStandalone('workflow:event', { action: 'saved', workflow: found });
-    return normalizeWorkflowDefinition(JSON.parse(JSON.stringify(found)) as WorkflowDefinition);
+    const hydrated = hydrateStandaloneWorkflowTrust(found);
+    emitStandalone('workflow:event', { action: 'saved', workflow: hydrated });
+    emitStandalone('workflow:updated', { action: 'cron_updated', workflowId: hydrated.id, workflow: hydrated });
+    return JSON.parse(JSON.stringify(hydrated)) as WorkflowDefinition;
   },
 
   async validateWorkflow(def: WorkflowDefinition): Promise<ValidationReport> {
@@ -4223,16 +4367,77 @@ export const WorkflowApi = {
       : typeof inputs.targetHostId === 'string' && inputs.targetHostId
         ? [inputs.targetHostId]
         : [];
+    const hostIdsFromSelector = def.hostSelector
+      ? standaloneResolveHostSelector(def.hostSelector, standalone.hosts).map((h) => h.id)
+      : [];
     const hostIds =
       req.hostIds && req.hostIds.length > 0
         ? req.hostIds
         : hostIdsFromInputs.length > 0
           ? hostIdsFromInputs
-          : (def.targetHostIds ?? ['jp-tokyo-01']);
+          : hostIdsFromSelector.length > 0
+            ? hostIdsFromSelector
+            : (def.targetHostIds ?? ['jp-tokyo-01']);
     const mode = req.mode || def.defaultMode || 'canary';
     const failPolicy = req.failPolicy || def.defaultFailPolicy || 'stop_on_error';
     const now = new Date().toISOString();
     const runId = `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+
+    // Wave 25: TrustDigest check & optional trustAndRun atomic sign-off
+    const trustOverview = standaloneGetTrustOverview(
+      def,
+      getStandalonePlanContext(),
+      standalone.settings.ui.locale || 'zh-CN',
+    );
+    if (req.trustAndRun) {
+      if (req.expectedDigest && req.expectedDigest !== trustOverview.currentDigest) {
+        throw new Error('Workflow digest changed since review; please re-review before trusting.');
+      }
+      const storedIdx = standalone.workflows.findIndex((w) => w.id === def.id);
+      if (storedIdx >= 0) {
+        const trustedDef = hydrateStandaloneWorkflowTrust({
+          ...standalone.workflows[storedIdx],
+          trustedDigest: trustOverview.currentDigest,
+          trustedAt: now,
+          isDraftFromChat: false,
+          updatedAt: now,
+        });
+        standalone.workflows[storedIdx] = trustedDef;
+        emitStandalone('workflow:updated', {
+          action: 'trusted',
+          workflowId: trustedDef.id,
+          workflow: trustedDef,
+        });
+      }
+    } else if (
+      (req.triggerPayload?.enforceTrust || def.isDraftFromChat) &&
+      trustOverview.requiresTrust &&
+      !trustOverview.isTrusted
+    ) {
+      const waitingDetail: RunDetail = {
+        id: runId,
+        workflowId: def.id,
+        workflowName: def.name,
+        triggerSource: req.triggerSource || 'manual',
+        mode,
+        failPolicy,
+        status: 'waiting_trust',
+        inputs,
+        hostIds,
+        definitionSnapshot: def,
+        trustOverview,
+        hostStates: {},
+        nodeStates: {},
+        steps: [],
+        artifacts: [],
+        resumable: true,
+        summary: 'Waiting for first-time trust confirmation',
+        zeroTokens: !def.nodes.some((n) => n.type === 'ai.step'),
+        startedAt: now,
+        finishedAt: '',
+      };
+      return JSON.parse(JSON.stringify(waitingDetail)) as RunDetail;
+    }
     const hostStates: RunDetail['hostStates'] = {};
     const nodeStates: Record<string, NodeRunState> = {};
     const steps: StepLogDTO[] = [];
@@ -4721,6 +4926,187 @@ export const WorkflowApi = {
       );
     }
     return '';
+  },
+
+  async resolveHostSelector(selector: HostSelector): Promise<ResolvedHostTarget[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return (
+        (await callBackend<ResolvedHostTarget[] | null>(
+          'WorkflowService.ResolveHostSelector',
+          selector,
+          [selector],
+        )) ?? []
+      );
+    }
+    return standaloneResolveHostSelector(selector, standalone.hosts);
+  },
+
+  async getTrustOverview(def: WorkflowDefinition, locale = 'zh-CN'): Promise<TrustOverview> {
+    const normalized = normalizeWorkflowDefinition(def);
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeTrustOverview(
+        await callBackend<TrustOverview>(
+          'WorkflowService.GetTrustOverview',
+          { definition: normalized, locale },
+          [normalized, locale],
+        ),
+      );
+    }
+    return normalizeTrustOverview(
+      standaloneGetTrustOverview(normalized, getStandalonePlanContext(), locale),
+    );
+  },
+
+  async trustWorkflow(workflowId: string, expectedDigest = ''): Promise<WorkflowDefinition> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeWorkflowDefinition(
+        await callBackend<WorkflowDefinition>(
+          'WorkflowService.TrustWorkflow',
+          { workflowId, expectedDigest },
+          [workflowId, expectedDigest],
+        ),
+      );
+    }
+    const idx = standalone.workflows.findIndex((w) => w.id === workflowId);
+    if (idx < 0) throw new Error(`Workflow not found: ${workflowId}`);
+    const cur = standalone.workflows[idx];
+    const currentDigest = computeStandaloneTrustDigest(cur);
+    if (expectedDigest && expectedDigest !== currentDigest) {
+      throw new Error('Workflow digest changed since review; please re-review before trusting.');
+    }
+    const now = new Date().toISOString();
+    const trusted = hydrateStandaloneWorkflowTrust({
+      ...cur,
+      trustedDigest: currentDigest,
+      trustedAt: now,
+      isDraftFromChat: false,
+      updatedAt: now,
+    });
+    standalone.workflows[idx] = trusted;
+    emitStandalone('workflow:event', { action: 'saved', workflow: trusted });
+    emitStandalone('workflow:updated', {
+      action: 'trusted',
+      workflowId: trusted.id,
+      workflow: trusted,
+    });
+    return JSON.parse(JSON.stringify(trusted)) as WorkflowDefinition;
+  },
+
+  async revokeWorkflowTrust(workflowId: string): Promise<WorkflowDefinition> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeWorkflowDefinition(
+        await callBackend<WorkflowDefinition>(
+          'WorkflowService.RevokeWorkflowTrust',
+          { workflowId },
+          [workflowId],
+        ),
+      );
+    }
+    const idx = standalone.workflows.findIndex((w) => w.id === workflowId);
+    if (idx < 0) throw new Error(`Workflow not found: ${workflowId}`);
+    const now = new Date().toISOString();
+    const revoked = hydrateStandaloneWorkflowTrust({
+      ...standalone.workflows[idx],
+      trustedDigest: '',
+      trustedAt: '',
+      updatedAt: now,
+    });
+    standalone.workflows[idx] = revoked;
+    emitStandalone('workflow:event', { action: 'saved', workflow: revoked });
+    emitStandalone('workflow:updated', {
+      action: 'trust_revoked',
+      workflowId: revoked.id,
+      workflow: revoked,
+    });
+    return JSON.parse(JSON.stringify(revoked)) as WorkflowDefinition;
+  },
+
+  async retryFailedHosts(runId: string): Promise<RunDetail> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<RunDetail>('WorkflowService.RetryFailedHosts', { runId }, [runId]);
+    }
+    const run = standalone.workflowRuns.find((r) => r.id === runId);
+    if (!run) throw new Error(`Run not found: ${runId}`);
+    const failedIds =
+      run.failedHostIds && run.failedHostIds.length > 0
+        ? run.failedHostIds
+        : Object.values(run.hostStates)
+            .filter((h) => h.status === 'fail' || h.status === 'failed')
+            .map((h) => h.hostId);
+    const now = new Date().toISOString();
+    const nextHostStates = { ...run.hostStates };
+    for (const hid of failedIds) {
+      if (nextHostStates[hid]) {
+        nextHostStates[hid] = {
+          ...nextHostStates[hid],
+          status: 'pass',
+          error: '',
+          summary: 'Retried failed host PASS',
+          finishedAt: now,
+        };
+      }
+    }
+    const nextRun: RunDetail = {
+      ...(JSON.parse(JSON.stringify(run)) as RunDetail),
+      status: 'passed',
+      hostStates: nextHostStates,
+      failedHostIds: [],
+      summary: `Retried ${failedIds.length || 1} failed host(s) PASS`,
+      finishedAt: now,
+    };
+    const idx = standalone.workflowRuns.findIndex((r) => r.id === runId);
+    if (idx >= 0) standalone.workflowRuns[idx] = nextRun;
+    emitStandalone('workflow:run', nextRun);
+    emitStandalone('workflow:run_updated', nextRun);
+    return JSON.parse(JSON.stringify(nextRun)) as RunDetail;
+  },
+
+  async generateStepFromPrompt(req: GenerateStepRequest): Promise<GenerateStepDraft> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<GenerateStepDraft>('WorkflowService.GenerateStepFromPrompt', req, [req]);
+    }
+    return standaloneGenerateStepFromPrompt(req);
+  },
+
+  async distillWorkflowFromSession(req: DistillWorkflowRequest): Promise<DistillWorkflowResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeDistillWorkflowResult(
+        await callBackend<DistillWorkflowResult>(
+          'WorkflowService.DistillWorkflowFromSession',
+          req,
+          [req],
+        ),
+      );
+    }
+    const sess = standalone.agentSessions.find((s) => s.id === req.sessionId);
+    const msgs = standalone.agentMessages.get(req.sessionId) ?? [];
+    const sessionParts = msgs.flatMap((m) =>
+      m.parts
+        .filter((p) => p.type === 'tool-call' || p.type === 'approval-request')
+        .map((p) => ({
+          toolName: p.toolName,
+          args: p.args,
+          command: p.editedCommand || p.command,
+        })),
+    );
+    const distilled = normalizeDistillWorkflowResult(
+      standaloneDistillWorkflowFromSession(
+        req,
+        getStandalonePlanContext(),
+        sessionParts,
+        sess?.hostIds ?? [],
+      ),
+    );
+    const hydrated = hydrateStandaloneWorkflowTrust(distilled.workflow);
+    standalone.workflows = [hydrated, ...standalone.workflows.filter((w) => w.id !== hydrated.id)];
+    distilled.workflow = hydrated;
+    emitStandalone('workflow:event', { action: 'saved', workflow: hydrated });
+    emitStandalone('workflow:updated', {
+      action: 'created',
+      workflowId: hydrated.id,
+      workflow: hydrated,
+    });
+    return JSON.parse(JSON.stringify(distilled)) as DistillWorkflowResult;
   },
 };
 

@@ -1467,7 +1467,7 @@ func TestPostHITLContinuationTimeoutCancelAndAnthropicCoalescing(t *testing.T) {
 						Kind:       "tool_call",
 						ToolCallID: "tc_cancel_1",
 						ToolName:   "ssh_exec",
-						Arguments:  `{"hostId":"jp-tokyo-01","command":"systemctl status sing-box"}`,
+						Arguments:  `{"hostId":"jp-tokyo-01","command":"systemctl restart sing-box"}`,
 					},
 				},
 			},

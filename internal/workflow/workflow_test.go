@@ -412,10 +412,13 @@ func TestWave16_Proof2_CrossRestartCheckpointResumeAndCanary(t *testing.T) {
 	}
 
 	mutBefore := h.sshSrv.MutatingCount("jp-tokyo-01")
+	ovDef, _ := h.mgr.GetTrustOverview(ctx, def, "en-US")
 	paused, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
-		Definition: &def,
-		HostIDs:    []string{"jp-tokyo-01"},
-		Inputs:     map[string]any{"domain": "before.example.com"},
+		Definition:     &def,
+		HostIDs:        []string{"jp-tokyo-01"},
+		Inputs:         map[string]any{"domain": "before.example.com"},
+		TrustAndRun:    true,
+		ExpectedDigest: ovDef.CurrentDigest,
 	})
 	if err != nil {
 		t.Fatalf("RunWorkflow pause: %v", err)
@@ -560,9 +563,12 @@ func TestWave16_Proof3_RerunFromIntermediateNodeZeroUpstreamReexec(t *testing.T)
 	}
 
 	mutBefore := h.sshSrv.MutatingCount("jp-tokyo-01")
+	ovRerun, _ := h.mgr.GetTrustOverview(ctx, def, "en-US")
 	run1, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
-		Definition: &def,
-		HostIDs:    []string{"jp-tokyo-01"},
+		Definition:     &def,
+		HostIDs:        []string{"jp-tokyo-01"},
+		TrustAndRun:    true,
+		ExpectedDigest: ovRerun.CurrentDigest,
 	})
 	if err != nil || run1.Status != "passed" {
 		t.Fatalf("run1 failed: status=%q err=%v", run1.Status, err)
@@ -721,37 +727,34 @@ func TestWave16_Proof5_LocalExecMandatoryApprovalApproveAndReject(t *testing.T) 
 		Edges: []workflow.Edge{{ID: "e1", Source: "trg", SourceHandle: "out", Target: "loc"}},
 	}
 
-	// 1. Reject path -> status=failed, command NEVER executed
+	// 1. Untrusted local.exec -> blocks in waiting_trust, command NEVER executed
 	rRej, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{Definition: &safeDef})
-	if err != nil || rRej.Status != "waiting_hitl" || rRej.PendingApproval == nil || rRej.PendingApproval.Kind != "local.exec" {
-		t.Fatalf("expected waiting_hitl local.exec pause, got %+v (%v)", rRej, err)
+	if err != nil || rRej.Status != "waiting_trust" || rRej.TrustOverview == nil || !rRej.TrustOverview.HasLocalSteps {
+		t.Fatalf("expected waiting_trust local.exec pause, got %+v (%v)", rRej, err)
 	}
-	rRejDone, err := h.mgr.ResolveApproval(ctx, workflow.ResolveApprovalRequest{
-		RunID:      rRej.ID,
-		ApprovalID: rRej.PendingApproval.ApprovalID,
-		Approve:    false,
-	})
-	if err != nil || rRejDone.Status != "failed" {
-		t.Fatalf("expected rejected local.exec run status=failed, got %+v (%v)", rRejDone, err)
-	}
-	for _, st := range rRejDone.Steps {
+	for _, st := range rRej.Steps {
 		if st.NodeID == "loc" && strings.Contains(fmt.Sprintf("%v", st.Output["stdout"]), "local_speedtest_42") {
-			t.Fatalf("rejected local.exec actually executed command! step=%+v", st)
+			t.Fatalf("untrusted local.exec actually executed command! step=%+v", st)
 		}
 	}
-
-	// 2. Approve path -> status=passed, stdout captured
-	rApp, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{Definition: &safeDef})
-	if err != nil || rApp.Status != "waiting_hitl" || rApp.PendingApproval == nil {
-		t.Fatalf("expected waiting_hitl local.exec pause, got %+v (%v)", rApp, err)
+	// Wrong digest MUST still refuse to execute
+	rBadDigest, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
+		Definition:     &safeDef,
+		TrustAndRun:    true,
+		ExpectedDigest: "sha256:badbadbad",
+	})
+	if err != nil || rBadDigest.Status != "waiting_trust" {
+		t.Fatalf("expected wrong digest local.exec run to stay waiting_trust, got %+v (%v)", rBadDigest, err)
 	}
-	rAppDone, err := h.mgr.ResolveApproval(ctx, workflow.ResolveApprovalRequest{
-		RunID:      rApp.ID,
-		ApprovalID: rApp.PendingApproval.ApprovalID,
-		Approve:    true,
+
+	// 2. TrustAndRun with matching live digest -> status=passed, stdout captured with 0 extra popups!
+	rAppDone, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
+		Definition:     &safeDef,
+		TrustAndRun:    true,
+		ExpectedDigest: rRej.TrustOverview.CurrentDigest,
 	})
 	if err != nil || rAppDone.Status != "passed" {
-		t.Fatalf("expected approved local.exec run status=passed, got %+v (%v)", rAppDone, err)
+		t.Fatalf("expected trusted local.exec run status=passed, got %+v (%v)", rAppDone, err)
 	}
 	foundStdout := false
 	for _, st := range rAppDone.Steps {

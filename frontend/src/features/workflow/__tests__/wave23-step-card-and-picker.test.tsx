@@ -1,13 +1,18 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { ExecutionModal } from '@/features/workflow/ExecutionModal';
 import { InlineStepPicker } from '@/features/workflow/InlineStepPicker';
-import { WorkflowStepCard } from '@/features/workflow/WorkflowStepCard';
+import { StepDetailModal } from '@/features/workflow/StepDetailModal';
 import { createStepFromOfficialOrCustom } from '@/features/workflow/runbookAdapter';
 import type { HostRecord } from '@/lib/bridge';
 import { hasCjk } from '@/lib/i18n';
+import type { TerminalSnippet } from '@/lib/settings-schema';
 import {
   ATOMIC_BLOCKS,
   type CustomNodeDef,
+  type GenerateStepDraft,
+  type ResolvedHostTarget,
+  type RunDetail,
   type StepExecutionPlan,
   type TestStepResult,
   type WorkflowDefinition,
@@ -29,13 +34,13 @@ function assertStrictAsciiMono(container: HTMLElement): void {
 const MOCK_HOSTS: HostRecord[] = [
   {
     id: 'jp-tokyo-01',
-    name: '东京主节点',
+    name: 'JP-Tokyo-01',
     host: '203.0.113.42',
     port: 22,
     username: 'root',
     credRef: 'vault://ssh/demo_jp',
     hostKeyFp: '',
-    tagsJson: '[]',
+    tagsJson: '["jp","edge"]',
     role: 'direct',
     provider: 'DemoCloud',
     region: 'JP-NRT',
@@ -57,14 +62,14 @@ const MOCK_HOSTS: HostRecord[] = [
     updatedAt: '',
   },
   {
-    id: 'sg-bgp-02',
-    name: '新加坡备节点',
+    id: 'sg-edge-02',
+    name: 'SG-Edge-02',
     host: '198.51.100.22',
     port: 2222,
     username: 'ubuntu',
     credRef: 'vault://ssh/demo_sg',
     hostKeyFp: '',
-    tagsJson: '[]',
+    tagsJson: '["sg","relay"]',
     role: 'relay',
     provider: 'DemoCloud',
     region: 'SG-SIN',
@@ -87,7 +92,38 @@ const MOCK_HOSTS: HostRecord[] = [
   },
 ];
 
-describe('Wave 24 Track 4: 5-Group InlineStepPicker & 3-Block Transparent WorkflowStepCard', () => {
+const RESOLVED_HOSTS: ResolvedHostTarget[] = [
+  {
+    id: 'jp-tokyo-01',
+    name: 'JP-Tokyo-01',
+    address: '203.0.113.42:22',
+    sshRouteMode: 'system',
+    region: 'JP-NRT',
+    status: 'online',
+    inherited: true,
+  },
+  {
+    id: 'sg-edge-02',
+    name: 'SG-Edge-02',
+    address: '198.51.100.22:2222',
+    sshRouteMode: 'system',
+    region: 'SG-SIN',
+    status: 'online',
+    inherited: true,
+  },
+];
+
+const MOCK_SNIPPETS: TerminalSnippet[] = [
+  {
+    id: 'snip-ports-check',
+    label: '检查端口监听',
+    command: 'ss -tulnp | grep -E "443|11443"',
+    category: 'network',
+    autoRun: false,
+  },
+];
+
+describe('Wave 25 Track 4: Modal E InlineStepPicker, Modal B StepDetailModal & Modal D ExecutionModal', () => {
   const officialNodes = standaloneListCustomNodes();
   const sampleFavorite: CustomNodeDef = {
     id: 'fav_custom_diag',
@@ -114,309 +150,485 @@ describe('Wave 24 Track 4: 5-Group InlineStepPicker & 3-Block Transparent Workfl
 
   const otherWorkflow: WorkflowDefinition = STANDALONE_TEMPLATES_3[0].definition;
   const baseWorkflow: WorkflowDefinition = {
-    id: 'wf-test-playbook',
+    id: 'wf-wave25-playbook',
     version: 2,
-    name: '透明测试剧本',
+    name: '多机巡检与部署',
     isOfficial: false,
     cronEnabled: false,
     defaultMode: 'canary',
     defaultFailPolicy: 'stop_on_error',
-    targetHostIds: ['jp-tokyo-01'],
+    targetHostIds: ['jp-tokyo-01', 'sg-edge-02'],
+    batchFirstGuard: true,
     nodes: [],
     edges: [],
   };
 
-  it('InlineStepPicker renders 5 plain-language groups (no 3-tab matrix), AI 1-sentence bar, reuse footer, nesting guard, and local file drop', async () => {
+  it('InlineStepPicker (Modal E) renders top AI 1-sentence box + 3 presets, 2 clean groups incl. first-class AI Judge, reuse footer, and local drop', async () => {
     const inserted: WorkflowNode[] = [];
-    const onInsertRetryLoop = vi.fn();
     const onDeleteFavorite = vi.fn().mockResolvedValue(undefined);
-    const onAskAgentGenerate = vi.fn();
+    const onGenerateStepFromPrompt = vi.fn().mockResolvedValue({
+      node: {
+        id: 'ssh_gen_logs',
+        type: 'ssh.exec',
+        label: '清理 7 天前日志并检查磁盘',
+        target: 'host',
+        position: { x: 0, y: 0 },
+        ruleSummary: '回收 7 天前 systemd 日志并汇报磁盘余量',
+        config: { script: 'journalctl --vacuum-time=7d && df -h /', requiresApproval: true },
+      },
+      summary: '回收 7 天前 systemd 日志并汇报磁盘余量',
+      riskLevel: 'write_confirm',
+      explanation: '回收 7 天前 systemd 日志并汇报磁盘余量',
+      command: 'journalctl --vacuum-time=7d && df -h /',
+    } satisfies GenerateStepDraft);
 
-    const { container, rerender } = render(
+    const { container } = render(
       <InlineStepPicker
         locale="zh-CN"
         blocks={ATOMIC_BLOCKS}
         customNodes={[...officialNodes, sampleFavorite]}
         allWorkflows={[baseWorkflow, otherWorkflow]}
         currentWorkflowId={baseWorkflow.id}
+        targetHostId="jp-tokyo-01"
         onInsertNode={(n) => inserted.push(n)}
-        onInsertRetryLoop={onInsertRetryLoop}
         onDeleteFavorite={onDeleteFavorite}
-        onAskAgentGenerate={onAskAgentGenerate}
+        onGenerateStepFromPrompt={onGenerateStepFromPrompt}
       />,
     );
 
     const trigger = screen.getByTestId('inline-step-picker-trigger');
-    fireEvent.keyDown(trigger, { key: '/' });
-    await screen.findByTestId('inline-step-picker-popup');
+    fireEvent.click(trigger);
+    await screen.findByTestId('add-step-modal');
 
-    // Old 3-tab matrix is gone; all 5 plain-language groups are directly visible
-    expect(screen.queryByTestId('inline-picker-tab-actions')).not.toBeInTheDocument();
-    expect(screen.getByTestId('inline-picker-group-host')).toBeInTheDocument();
-    expect(screen.getByTestId('inline-picker-group-file')).toBeInTheDocument();
-    expect(screen.getByTestId('inline-picker-group-http')).toBeInTheDocument();
-    expect(screen.getByTestId('inline-picker-group-local')).toBeInTheDocument();
-    expect(screen.getByTestId('inline-picker-group-control')).toBeInTheDocument();
+    // Top AI 1-sentence box + 3 preset pills + 2 ultra-clean groups
+    expect(screen.getByTestId('add-step-ai-box')).toBeInTheDocument();
+    expect(screen.getByTestId('inline-picker-ai-preset-0')).toBeInTheDocument();
+    expect(screen.getByTestId('inline-picker-ai-preset-1')).toBeInTheDocument();
+    expect(screen.getByTestId('inline-picker-ai-preset-2')).toBeInTheDocument();
+    expect(screen.getByTestId('inline-picker-group-builtin')).toBeInTheDocument();
+    expect(screen.getByTestId('inline-picker-group-ai-custom')).toBeInTheDocument();
+    expect(screen.getByTestId('inline-picker-atomic-ai.step')).toBeInTheDocument();
 
-    // AI 1-sentence generate submits cleanly
+    // Generate step directly from AI 1-sentence input
     fireEvent.change(screen.getByTestId('inline-picker-ai-input'), {
-      target: { value: '检查主机磁盘与端口' },
+      target: { value: '清理 7 天前系统日志' },
     });
     fireEvent.click(screen.getByTestId('inline-picker-ai-btn'));
-    expect(onAskAgentGenerate).toHaveBeenCalledWith('检查主机磁盘与端口');
+    await waitFor(() => expect(onGenerateStepFromPrompt).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(inserted).toHaveLength(1));
+    expect(inserted[0].type).toBe('ssh.exec');
+    expect(inserted[0].label).toBe('清理 7 天前日志并检查磁盘');
 
-    // Reopen & insert official capability -> Copy-on-Insert with inlineDef
+    // Reopen and insert first-class AI Judge step (defaults stopOnFalse=true)
     fireEvent.click(trigger);
-    await screen.findByTestId('inline-step-picker-popup');
-    fireEvent.click(screen.getByTestId(`inline-picker-official-${officialNodes[0].id}`));
-    expect(inserted).toHaveLength(1);
-    expect(inserted[0].inlineDef?.id).toBe(officialNodes[0].id);
+    await screen.findByTestId('add-step-modal');
+    fireEvent.click(screen.getByTestId('inline-picker-atomic-ai.step'));
+    expect(inserted).toHaveLength(2);
+    expect(inserted[1].type).toBe('ai.step');
+    expect(inserted[1].config.stopOnFalse).toBe(true);
 
-    // Reopen & use lightweight footer reuse (favorites + delete + subflow)
+    // Reopen and insert official preset + verify favorites delete & subflow reuse
     fireEvent.click(trigger);
-    await screen.findByTestId('inline-step-picker-popup');
+    await screen.findByTestId('add-step-modal');
     fireEvent.click(screen.getByTestId('inline-picker-reuse-fav-btn'));
     fireEvent.click(screen.getByTestId(`inline-picker-delete-fav-${sampleFavorite.id}`));
     await waitFor(() => expect(onDeleteFavorite).toHaveBeenCalledWith(sampleFavorite.id));
 
     fireEvent.click(screen.getByTestId('inline-picker-reuse-subflow-btn'));
     fireEvent.click(screen.getByTestId(`inline-picker-subflow-${otherWorkflow.id}`));
-    expect(inserted).toHaveLength(2);
-    expect(inserted[1].inlineDef?.runner.kind).toBe('subflow');
+    expect(inserted).toHaveLength(3);
+    expect(inserted[2].inlineDef?.runner.kind).toBe('subflow');
 
-    // Drag-and-drop local script onto + trigger generates local_file step directly
+    // Drag-and-drop local script onto trigger generates local_file step directly
     fireEvent.drop(trigger, {
       dataTransfer: {
         files: [{ name: 'deploy-singbox.sh', path: '/opt/scripts/deploy-singbox.sh' }],
         getData: () => '',
       },
     });
-    expect(inserted).toHaveLength(3);
-    expect(inserted[2].inlineDef?.runner.source?.kind).toBe('local_file');
-    expect(inserted[2].inlineDef?.runner.source?.localPath).toBe('/opt/scripts/deploy-singbox.sh');
-
-    // Nesting depth >= 2 disables nested containers and shows limit hint
-    rerender(
-      <InlineStepPicker
-        locale="zh-CN"
-        variant="line"
-        blocks={ATOMIC_BLOCKS}
-        customNodes={[...officialNodes, sampleFavorite]}
-        allWorkflows={[baseWorkflow, otherWorkflow]}
-        currentWorkflowId={baseWorkflow.id}
-        nestingDepth={2}
-        open={true}
-        onOpenChange={vi.fn()}
-        onInsertNode={(n) => inserted.push(n)}
-        onInsertRetryLoop={onInsertRetryLoop}
-      />,
-    );
-    expect(screen.getByTestId('inline-picker-nesting-limit')).toBeInTheDocument();
-    expect(screen.getByTestId('inline-picker-atomic-logic.branch')).toBeDisabled();
-    expect(screen.getByTestId('inline-picker-retry-loop')).toBeDisabled();
+    expect(inserted).toHaveLength(4);
+    expect(inserted[3].inlineDef?.runner.source?.kind).toBe('local_file');
+    expect(inserted[3].inlineDef?.runner.source?.localPath).toBe('/opt/scripts/deploy-singbox.sh');
 
     assertStrictAsciiMono(container);
   });
 
-  it('WorkflowStepCard renders 3 transparent blocks: clickable real host badge, always-visible 4-line execution preview + expand full script, zero duplicate host input, outputs/QR, and Zero-Trust approval gate', async () => {
-    const stepNode = createStepFromOfficialOrCustom(officialNodes[3] ?? officialNodes[0], {
-      locale: 'zh-CN',
-    });
-    const wfWithStep: WorkflowDefinition = { ...baseWorkflow, nodes: [stepNode] };
+  it('StepDetailModal (Modal B) keeps raw command collapsed by default, supports 4 custom tabs, AI stopOnFalse toggle, sample host switching, and failure policy', async () => {
+    const sshNode: WorkflowNode = {
+      id: 'step_ssh_1',
+      type: 'ssh.exec',
+      label: '清理系统日志',
+      target: 'host',
+      position: { x: 0, y: 0 },
+      ruleSummary: '清理 7 天前日志并检查磁盘剩余',
+      config: { script: 'journalctl --vacuum-time=7d && df -h /' },
+      policy: { onFail: 'stop', retries: 0 },
+    };
+    const wfWithStep: WorkflowDefinition = { ...baseWorkflow, nodes: [sshNode] };
     const patches: Partial<WorkflowNode>[] = [];
-    const onTestStep = vi.fn().mockResolvedValue(undefined);
-    const onRejectStepApproval = vi.fn().mockResolvedValue(undefined);
-    const onSaveAsFavorite = vi.fn().mockResolvedValue(undefined);
-    const onResetOfficialDefault = vi.fn().mockResolvedValue(undefined);
+    const onChangeSampleHostId = vi.fn();
+    const onTestStep = vi.fn();
+    const onOpenChange = vi.fn();
+    const onGenerateStepFromPrompt = vi.fn().mockResolvedValue({
+      node: {
+        id: 'gen_1',
+        type: 'ssh.exec',
+        label: '开启 BBR 调优',
+        target: 'host',
+        position: { x: 0, y: 0 },
+        config: { script: 'sysctl -w net.ipv4.tcp_congestion_control=bbr' },
+      },
+      summary: '开启 BBR 拥塞控制',
+      riskLevel: 'write_confirm',
+      explanation: '写入 sysctl 配置并启用 BBR',
+      command: 'sysctl -w net.ipv4.tcp_congestion_control=bbr',
+    } satisfies GenerateStepDraft);
 
     const mockPlan: StepExecutionPlan = {
-      nodeId: stepNode.id,
+      nodeId: sshNode.id,
       targetKind: 'host',
-      resolvedHosts: [
-        {
-          id: 'jp-tokyo-01',
-          name: '东京主节点',
-          address: '203.0.113.42:22',
-          sshRouteMode: 'system',
-          inherited: true,
-        },
-      ],
-      actionSummary: '在 东京主节点 上部署 AnyTLS + VLESS Reality 双协议栈',
+      resolvedHosts: RESOLVED_HOSTS,
+      actionSummary: '在 JP-Tokyo-01 上回收 7 天前系统日志并查看根目录磁盘余量',
       exactContentKind: 'shell_script',
-      exactContent: [
-        '#!/usr/bin/env sh',
-        'set -eu',
-        '# 注入密钥库凭据: [已加密注入]',
-        'cat <<EOF > /etc/sing-box/config.json',
-        '{"log":{"level":"info"}}',
-        'EOF',
-        'systemctl restart sing-box',
-      ].join('\n'),
+      exactContent: 'journalctl --vacuum-time=7d && df -h /',
       contentLang: 'sh',
+      targetPath: '/opt/运维脚本/config.json',
       riskLevel: 'write_confirm',
       requiresApproval: true,
-      engineMode: 'native_engine',
+      engineMode: 'custom_script',
     };
 
-    const completedTestResult: TestStepResult = {
-      runId: 'test_1',
-      nodeId: stepNode.id,
-      status: 'completed',
-      durationMs: 320,
-      output: { os: 'Debian 12', cpuCores: 4, region: '日本东京' },
-      outputKeys: ['os', 'cpuCores', 'region'],
-      logsExcerpt: 'Probing host...\nOK',
-      artifacts: [
-        {
-          id: 'art-url-1',
-          kind: 'url_copy',
-          title: '订阅交付链接',
-          value: 'https://sub.example.com/s/demo',
-          nodeId: stepNode.id,
-          createdAt: '2026-12-01T00:00:00Z',
-        },
-        {
-          id: 'art-qr-1',
-          kind: 'qr',
-          title: '扫码导入',
-          value: 'https://sub.example.com/s/demo',
-          nodeId: stepNode.id,
-          createdAt: '2026-12-01T00:00:00Z',
-        },
-      ],
-    };
-
-    const { container, rerender } = render(
-      <WorkflowStepCard
+    const { rerender } = render(
+      <StepDetailModal
+        open={true}
+        onOpenChange={onOpenChange}
         locale="zh-CN"
         workflow={wfWithStep}
-        node={stepNode}
-        index={0}
+        node={sshNode}
+        stepIndex={0}
         totalCount={2}
-        isExpanded={true}
+        canMoveUp={false}
+        canMoveDown={true}
         hosts={MOCK_HOSTS}
-        workflowTargetHostIds={['jp-tokyo-01']}
-        customNodes={officialNodes}
-        allWorkflows={[wfWithStep, otherWorkflow]}
+        playbookResolvedHosts={RESOLVED_HOSTS}
+        terminalSnippets={MOCK_SNIPPETS}
         plan={mockPlan}
-        testResult={completedTestResult}
-        onToggleExpand={vi.fn()}
+        sampleHostId="jp-tokyo-01"
+        onChangeSampleHostId={onChangeSampleHostId}
         onUpdateNode={(p) => patches.push(p)}
         onDeleteNode={vi.fn()}
+        onMoveUp={vi.fn()}
+        onMoveDown={vi.fn()}
         onTestStep={onTestStep}
-        onRejectStepApproval={onRejectStepApproval}
-        onSaveAsFavorite={onSaveAsFavorite}
-        onResetOfficialDefault={onResetOfficialDefault}
+        onGenerateStepFromPrompt={onGenerateStepFromPrompt}
       />,
     );
 
-    // Block 1: clickable real host badge displays real host name + IP, switches to host B override
-    const hostBadge = screen.getByTestId(`runbook-step-target-badge-${stepNode.id}`);
-    expect(hostBadge.textContent).toContain('东京主节点');
-    expect(hostBadge.textContent).toContain('203.0.113.42:22');
-    fireEvent.click(hostBadge);
-    await screen.findByTestId(`runbook-step-host-picker-popup-${stepNode.id}`);
-    fireEvent.click(screen.getByTestId(`runbook-step-host-pick-${stepNode.id}-sg-bgp-02`));
-    expect(patches.some((p) => p.hostId === 'sg-bgp-02')).toBe(true);
+    const modal = await screen.findByTestId('step-detail-modal');
+    expect(modal).toBeInTheDocument();
 
-    // Block 2: always-visible transparent preview defaults to 4 lines, expands full script on click
-    const exactBox = screen.getByTestId(`runbook-step-exact-content-${stepNode.id}`);
-    expect(exactBox.textContent).toContain('#!/usr/bin/env sh');
-    expect(exactBox.textContent).not.toContain('systemctl restart sing-box');
-    fireEvent.click(screen.getByTestId(`runbook-step-view-full-${stepNode.id}`));
-    expect(screen.getByTestId(`runbook-step-exact-content-${stepNode.id}`).textContent).toContain(
-      'systemctl restart sing-box',
+    // Plain-language summary visible; raw command COLLAPSED by default!
+    expect(screen.getByTestId('step-modal-plain-summary').textContent).toContain('回收 7 天前系统日志');
+    expect(screen.queryByTestId('step-modal-raw-cmd-panel')).not.toBeInTheDocument();
+
+    // Click "查看底层真实命令" -> expands raw scrubbed command (and renders CJK targetPath without [non-ascii-redacted] or .mono leakage!)
+    fireEvent.click(screen.getByTestId('step-modal-toggle-raw-cmd'));
+    const rawCmdPanel = screen.getByTestId('step-modal-raw-cmd-panel');
+    expect(rawCmdPanel).toBeInTheDocument();
+    expect(rawCmdPanel.textContent).toContain('/opt/运维脚本/config.json');
+    expect(rawCmdPanel.textContent).not.toContain('[non-ascii-redacted]');
+    expect(screen.getByTestId('step-modal-raw-cmd-code').textContent).toContain('journalctl --vacuum-time=7d');
+
+    // Multi-host sample preview dropdown is rendered
+    expect(screen.getByTestId('step-modal-sample-host-select')).toBeInTheDocument();
+
+    // Custom host action 4 progressive tabs: AI [default] -> Snippet -> Local -> Manual
+    expect(screen.getByTestId('step-modal-ai-prompt-input')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('step-modal-ai-preset-2'));
+    await waitFor(() => expect(onGenerateStepFromPrompt).toHaveBeenCalledTimes(1));
+
+    // Terminal Snippets tab imports saved snippet
+    fireEvent.click(screen.getByTestId('step-modal-tab-snippet'));
+    fireEvent.click(screen.getByTestId('step-modal-snippet-snip-ports-check'));
+    expect(patches.some((p) => p.label === '检查端口监听')).toBe(true);
+
+    // Local Script tab & Manual Edit tab accessible
+    fireEvent.click(screen.getByTestId('step-modal-tab-local'));
+    expect(screen.getByTestId('step-modal-local-pane')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('step-modal-tab-manual'));
+    expect(screen.getByTestId('step-modal-manual-script')).toBeInTheDocument();
+
+    // Test This Step button triggers onTestStep & closes modal
+    fireEvent.click(screen.getByTestId('step-modal-test-btn'));
+    expect(onTestStep).toHaveBeenCalledWith(sshNode, { targetHostId: 'jp-tokyo-01' });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    assertStrictAsciiMono(modal);
+
+    // AI Judge step renders plain prompt + stopOnFalse switch
+    const aiNode: WorkflowNode = {
+      id: 'step_ai_judge',
+      type: 'ai.step',
+      label: 'AI 汇总巡检并判定',
+      target: 'ai',
+      position: { x: 0, y: 0 },
+      config: { promptTemplate: '若磁盘低于 80% 则提前结束', stopOnFalse: false },
+    };
+    const aiPatches: Partial<WorkflowNode>[] = [];
+    rerender(
+      <StepDetailModal
+        open={true}
+        onOpenChange={vi.fn()}
+        locale="zh-CN"
+        workflow={{ ...baseWorkflow, nodes: [aiNode] }}
+        node={aiNode}
+        stepIndex={0}
+        totalCount={1}
+        hosts={MOCK_HOSTS}
+        onUpdateNode={(p) => aiPatches.push(p)}
+        onDeleteNode={vi.fn()}
+      />,
     );
+    expect(screen.getByTestId('step-modal-ai-judge-prompt')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('step-modal-ai-stop-toggle'));
+    expect(aiPatches.some((p) => p.config?.stopOnFalse === true)).toBe(true);
 
-    // Zero duplicate Target Host input box inside expanded edit panel
-    expect(screen.queryByTestId(`runbook-step-hostref-${stepNode.id}`)).not.toBeInTheDocument();
-
-    // Official Restore Default + Save Favorite + Copy-on-Insert source switch
-    fireEvent.click(screen.getByTestId(`runbook-step-restore-default-${stepNode.id}`));
-    await waitFor(() => expect(onResetOfficialDefault).toHaveBeenCalledWith(stepNode));
-
-    fireEvent.click(screen.getByTestId(`runbook-step-save-fav-${stepNode.id}`));
-    await waitFor(() => expect(onSaveAsFavorite).toHaveBeenCalledTimes(1));
-
-    fireEvent.click(screen.getByTestId(`runbook-step-src-tab-${stepNode.id}-local_file`));
-    expect(patches.some((p) => p.inlineDef?.runner.source?.kind === 'local_file')).toBe(true);
-
-    // Block 3: inline artifacts (incl. offline SVG QR) & structured outputs
-    expect(screen.getByTestId('step-artifact-art-url-1')).toBeInTheDocument();
-    await screen.findByTestId('step-artifact-qr-img-art-qr-1');
-    fireEvent.click(screen.getByTestId(`runbook-step-test-tab-output-${stepNode.id}`));
-    expect(screen.getByTestId(`runbook-step-test-outputs-${stepNode.id}`).textContent).toContain(
-      'Debian 12',
+    // Official preset renders clean en-US inputs without Chinese leakage
+    const officialStep = createStepFromOfficialOrCustom(officialNodes[3] ?? officialNodes[0], {
+      locale: 'en-US',
+    });
+    rerender(
+      <StepDetailModal
+        open={true}
+        onOpenChange={vi.fn()}
+        locale="en-US"
+        workflow={{ ...baseWorkflow, nodes: [officialStep] }}
+        node={officialStep}
+        stepIndex={0}
+        totalCount={1}
+        hosts={MOCK_HOSTS}
+        customNodes={officialNodes}
+        onUpdateNode={vi.fn()}
+        onDeleteNode={vi.fn()}
+      />,
     );
+    const enModal = screen.getByTestId('step-detail-modal');
+    assertStrictAsciiMono(enModal);
+  });
 
-    assertStrictAsciiMono(container);
+  it('ExecutionModal (Modal D) unifies multi-host retry-failed-hosts, BatchFirstGuard approval, AI early stop, failed-step Agent rescue, offline QR artifact, and single-step test', async () => {
+    const step1: WorkflowNode = {
+      id: 'st_facts',
+      type: 'ssh.exec',
+      label: '采集系统状态',
+      target: 'host',
+      position: { x: 0, y: 0 },
+      config: { script: 'df -h /' },
+    };
+    const step2: WorkflowNode = {
+      id: 'st_deploy',
+      type: 'ssh.exec',
+      label: '部署双协议栈',
+      target: 'host',
+      position: { x: 0, y: 0 },
+      config: { script: 'sing-box check' },
+    };
+    const wf: WorkflowDefinition = { ...baseWorkflow, nodes: [step1, step2] };
 
-    // Waiting-approval Zero-Trust inline gate works even when edit mode is collapsed
-    const waitingResult: TestStepResult = {
-      runId: 'test_2',
-      nodeId: stepNode.id,
-      status: 'waiting_approval',
-      durationMs: 12,
-      approvalRequired: true,
-      approval: {
-        approvalId: 'wft_app_999',
-        runId: 'test_2',
-        workflowId: wfWithStep.id,
-        nodeId: stepNode.id,
-        kind: 'custom.node',
-        summary: '确认执行写入脚本',
-        command: 'systemctl restart sing-box',
-        scriptPath: '/opt/scripts/deploy.sh',
-        scriptSha256: 'deadbeef1234567890abcdef1234567890abcdef1234567890abcdef12345678',
-        envKeys: ['ANYTLS_PORT', 'VLESS_PORT'],
-        tweakFields: [{ key: 'ANYTLS_PORT', label: '端口', type: 'text', defaultValue: '8443' }],
-        currentValues: { ANYTLS_PORT: '8443' },
+    const partialFailedRun: RunDetail = {
+      id: 'run_w25_01',
+      workflowId: wf.id,
+      workflowName: wf.name,
+      triggerSource: 'manual',
+      mode: 'canary',
+      failPolicy: 'continue_on_error',
+      status: 'partial',
+      hostIds: ['jp-tokyo-01', 'sg-edge-02'],
+      failedHostIds: ['sg-edge-02'],
+      canaryHostId: 'jp-tokyo-01',
+      pendingApproval: {
+        approvalId: 'appr_batch_1',
+        runId: 'run_w25_01',
+        workflowId: wf.id,
+        nodeId: 'st_deploy',
+        nodeLabel: '部署双协议栈',
+        kind: 'logic.batch',
+        summary: '第 1 台（JP-Tokyo-01）已验证通过，确认放行其余 1 台',
         status: 'pending',
       },
+      definitionSnapshot: wf,
+      hostStates: {
+        'jp-tokyo-01': {
+          hostId: 'jp-tokyo-01',
+          hostName: 'JP-Tokyo-01',
+          stage: 'st_deploy',
+          status: 'passed',
+          zeroWrite: false,
+          zeroTokens: true,
+          durationMs: 820,
+        },
+        'sg-edge-02': {
+          hostId: 'sg-edge-02',
+          hostName: 'SG-Edge-02',
+          stage: 'st_deploy',
+          status: 'failed',
+          zeroWrite: false,
+          zeroTokens: true,
+          durationMs: 1200,
+          error: 'port 11443 address already in use',
+        },
+      },
+      nodeStates: {
+        st_facts: { nodeId: 'st_facts', status: 'passed', durationMs: 320, summary: '磁盘 41%' },
+        st_deploy: {
+          nodeId: 'st_deploy',
+          status: 'failed',
+          durationMs: 1200,
+          error: 'port 11443 address already in use',
+        },
+      },
+      steps: [
+        {
+          id: 'log_1',
+          runId: 'run_w25_01',
+          hostId: 'jp-tokyo-01',
+          nodeId: 'st_deploy',
+          blockType: 'ssh.exec',
+          status: 'failed',
+          outPort: 'error',
+          input: {},
+          output: { exitCode: 1, port: 11443 },
+          logsText: '[stderr] listen tcp :11443: address already in use',
+          errorText: 'port 11443 address already in use',
+          zeroWrite: false,
+          durationMs: 1200,
+          attempt: 1,
+          startedAt: '2026-12-02T01:00:00Z',
+          finishedAt: '2026-12-02T01:00:01Z',
+        },
+      ],
+      artifacts: [
+        {
+          id: 'art_qr_w25',
+          kind: 'qr',
+          title: '客户端离线导入二维码',
+          value: 'vless://uuid-demo@203.0.113.42:11443#JP-Tokyo-01',
+          nodeId: 'st_deploy',
+          createdAt: '2026-12-02T01:00:01Z',
+        },
+      ],
+      summary: '1 台通过，1 台失败',
+      zeroTokens: true,
+      startedAt: '2026-12-02T01:00:00Z',
+      finishedAt: '2026-12-02T01:00:01Z',
     };
 
-    rerender(
-      <WorkflowStepCard
+    const onRetryFailedHosts = vi.fn().mockResolvedValue(undefined);
+    const onResolveApproval = vi.fn().mockResolvedValue(undefined);
+    const onRerunFromNode = vi.fn().mockResolvedValue(undefined);
+    const onAskAgentRescue = vi.fn();
+
+    const { rerender } = render(
+      <ExecutionModal
+        open={true}
+        onOpenChange={vi.fn()}
         locale="zh-CN"
-        workflow={wfWithStep}
-        node={stepNode}
-        index={0}
-        totalCount={2}
-        isExpanded={false}
+        workflow={wf}
         hosts={MOCK_HOSTS}
-        workflowTargetHostIds={['jp-tokyo-01']}
-        customNodes={officialNodes}
-        allWorkflows={[wfWithStep, otherWorkflow]}
-        plan={mockPlan}
-        testResult={waitingResult}
-        onToggleExpand={vi.fn()}
-        onUpdateNode={(p) => patches.push(p)}
-        onDeleteNode={vi.fn()}
-        onTestStep={onTestStep}
-        onRejectStepApproval={onRejectStepApproval}
+        runDetail={partialFailedRun}
+        recentRuns={[partialFailedRun]}
+        onSelectRun={vi.fn()}
+        onRetryFailedHosts={onRetryFailedHosts}
+        onResolveApproval={onResolveApproval}
+        onRerunFromNode={onRerunFromNode}
+        onAskAgentRescue={onAskAgentRescue}
       />,
     );
 
-    // Block 2 preview & Block 3 approval gate are BOTH visible when collapsed!
-    expect(screen.getByTestId(`runbook-step-plan-preview-${stepNode.id}`)).toBeInTheDocument();
-    expect(screen.getByTestId(`runbook-step-approval-${stepNode.id}`)).toBeInTheDocument();
-    expect(screen.getByTestId(`runbook-step-approval-sha-${stepNode.id}`).textContent).toContain(
-      'SHA-256: deadbeef12345678',
+    const modal = await screen.findByTestId('execution-modal');
+    expect(screen.getByTestId('exec-modal-history-select')).toBeInTheDocument();
+
+    // BatchFirstGuard approval banner approves cleanly
+    expect(screen.getByTestId('exec-modal-approval-banner')).toHaveAttribute(
+      'data-approval-kind',
+      'batch_first_guard',
     );
-    fireEvent.change(screen.getByTestId('runbook-step-approval-tweak-ANYTLS_PORT'), {
-      target: { value: '9443' },
-    });
-    fireEvent.click(screen.getByTestId(`runbook-step-approve-approval-${stepNode.id}`));
+    fireEvent.click(screen.getByTestId('exec-modal-approval-approve-btn'));
     await waitFor(() =>
-      expect(onTestStep).toHaveBeenCalledWith(stepNode, {
-        confirmed: true,
-        approvalId: 'wft_app_999',
-        tweakValues: { ANYTLS_PORT: '9443' },
-      }),
+      expect(onResolveApproval).toHaveBeenCalledWith(
+        expect.objectContaining({ runId: 'run_w25_01', approvalId: 'appr_batch_1', approve: true }),
+      ),
     );
 
-    fireEvent.click(screen.getByTestId(`runbook-step-reject-approval-${stepNode.id}`));
-    await waitFor(() => expect(onRejectStepApproval).toHaveBeenCalledWith('wft_app_999'));
-    assertStrictAsciiMono(container);
+    // Multi-host isolated matrix + 1-click "仅重跑失败的 1 台"
+    expect(screen.getByTestId('exec-modal-host-matrix')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('exec-modal-retry-failed-hosts-btn'));
+    await waitFor(() => expect(onRetryFailedHosts).toHaveBeenCalledWith('run_w25_01'));
+
+    // Offline SVG QR renders with data:image/svg+xml (zero external CDN)
+    const qrImg = await screen.findByTestId('exec-artifact-qr-img-art_qr_w25');
+    expect(qrImg.getAttribute('src')).toContain('data:image/svg+xml');
+
+    // Failed-step recovery buttons
+    fireEvent.click(screen.getByTestId('exec-modal-rerun-from-node-btn'));
+    expect(onRerunFromNode).toHaveBeenCalledWith('run_w25_01', 'st_deploy');
+    fireEvent.click(screen.getByTestId('exec-modal-rescue-agent-btn'));
+    expect(onAskAgentRescue).toHaveBeenCalledWith(
+      expect.objectContaining({ workflowId: wf.id, nodeId: 'st_deploy' }),
+    );
+
+    // Logs tab renders scrubbed logs cleanly
+    fireEvent.click(screen.getByTestId('exec-modal-tab-logs'));
+    expect(screen.getByTestId('exec-modal-logs-content').textContent).toContain('address already in use');
+    assertStrictAsciiMono(modal);
+
+    // AI early stop run state
+    rerender(
+      <ExecutionModal
+        open={true}
+        onOpenChange={vi.fn()}
+        locale="zh-CN"
+        workflow={wf}
+        hosts={MOCK_HOSTS}
+        runDetail={{
+          ...partialFailedRun,
+          status: 'passed',
+          stoppedEarlyByAi: true,
+          pendingApproval: undefined,
+          failedHostIds: [],
+          nodeStates: {
+            st_facts: { nodeId: 'st_facts', status: 'passed', durationMs: 200 },
+            st_deploy: { nodeId: 'st_deploy', status: 'skipped' },
+          },
+        }}
+      />,
+    );
+    expect(screen.getByTestId('exec-modal-ai-early-stop-banner')).toBeInTheDocument();
+    expect(screen.getByTestId('exec-modal-status-badge').textContent).toContain('AI 判定提前结束');
+
+    // Single-Step Test mode works seamlessly
+    const testResult: TestStepResult = {
+      runId: 'test_step_1',
+      nodeId: step1.id,
+      status: 'completed',
+      durationMs: 185,
+      output: { diskUsagePct: 41 },
+      outputKeys: ['diskUsagePct'],
+      logsExcerpt: 'Filesystem / 41% used',
+    };
+    rerender(
+      <ExecutionModal
+        open={true}
+        onOpenChange={vi.fn()}
+        locale="zh-CN"
+        workflow={wf}
+        hosts={MOCK_HOSTS}
+        runDetail={null}
+        testStepNode={step1}
+        testStepResult={testResult}
+      />,
+    );
+    expect(screen.getByTestId('exec-modal-step-st_facts')).toBeInTheDocument();
+    expect(screen.getByTestId('exec-modal-status-badge').textContent).toContain('试跑通过');
+    assertStrictAsciiMono(screen.getByTestId('execution-modal'));
   });
 });

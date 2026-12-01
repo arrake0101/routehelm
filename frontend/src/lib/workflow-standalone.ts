@@ -8,6 +8,11 @@ import {
   type ArtifactSpec,
   type BlockMeta,
   type CustomNodeDef,
+  type DistillWorkflowRequest,
+  type DistillWorkflowResult,
+  type GenerateStepDraft,
+  type GenerateStepRequest,
+  type HostSelector,
   type LocalScriptMeta,
   type OfficialTemplateMeta,
   type PreviewStepPlanRequest,
@@ -18,11 +23,14 @@ import {
   type StepLogStreamChunk,
   type TestStepRequest,
   type TestStepResult,
+  type TrustOverview,
+  type TrustStepSummary,
   type ValidationIssue,
   type ValidationReport,
   type WorkflowApprovalRequest,
   type WorkflowArtifact,
   type WorkflowDefinition,
+  type WorkflowEdge,
   type WorkflowInputField,
   type WorkflowNode,
 } from './workflow-types';
@@ -2322,6 +2330,10 @@ export interface StandalonePlanContext {
     host: string;
     port: number;
     sshRouteMode?: string;
+    region?: string;
+    tagsJson?: string;
+    status?: string;
+    role?: string;
   }>;
   connectors?: Array<{
     id: string;
@@ -2330,6 +2342,16 @@ export interface StandalonePlanContext {
     authType?: string;
   }>;
   probeHubUrl?: string;
+}
+
+function parseHostTagsSafe(tagsJson?: string): string[] {
+  if (!tagsJson) return [];
+  try {
+    const parsed = JSON.parse(tagsJson);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
 }
 
 function buildStandaloneHostTarget(
@@ -2357,9 +2379,49 @@ function buildStandaloneHostTarget(
     name: hit.name || hit.id,
     address: addr,
     sshRouteMode: hit.sshRouteMode || 'system',
+    ...(hit.region ? { region: hit.region } : {}),
+    tags: parseHostTagsSafe(hit.tagsJson),
+    ...(hit.status ? { status: hit.status } : {}),
     missing: false,
     inherited,
   };
+}
+
+/** Wave 25: Unified static/dynamic HostSelector resolver shared by plans, trust overview, and runs. */
+export function standaloneResolveHostSelector(
+  selector: HostSelector | undefined,
+  hosts: StandalonePlanContext['hosts'],
+  fallbackHostIds?: string[],
+): ResolvedHostTarget[] {
+  const ctx: StandalonePlanContext = { hosts };
+  if (selector && selector.mode === 'dynamic') {
+    const reqTags = (selector.tags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean);
+    const reqRegions = (selector.regions ?? []).map((r) => r.trim().toLowerCase()).filter(Boolean);
+    const onlineOnly = selector.onlineOnly !== false;
+    return hosts
+      .filter((h) => {
+        if (onlineOnly && h.status === 'offline') return false;
+        const hTags = parseHostTagsSafe(h.tagsJson).map((t) => t.toLowerCase());
+        if (h.role) hTags.push(h.role.toLowerCase());
+        const hRegion = (h.region || '').toLowerCase();
+        if (reqTags.length > 0 && !reqTags.some((t) => hTags.includes(t) || hRegion.includes(t))) {
+          return false;
+        }
+        if (reqRegions.length > 0 && !reqRegions.some((r) => hRegion.includes(r) || hTags.includes(r))) {
+          return false;
+        }
+        return true;
+      })
+      .map((h) => buildStandaloneHostTarget(h.id, true, ctx));
+  }
+  const ids =
+    selector?.hostIds && selector.hostIds.length > 0
+      ? selector.hostIds
+      : fallbackHostIds ?? [];
+  return ids
+    .map((id) => id.trim())
+    .filter(Boolean)
+    .map((id) => buildStandaloneHostTarget(id, true, ctx));
 }
 
 function resolveStandaloneNodeHosts(
@@ -2367,7 +2429,12 @@ function resolveStandaloneNodeHosts(
   node: WorkflowNode,
   inputs: Record<string, unknown>,
   ctx: StandalonePlanContext,
+  sampleHostId?: string,
 ): ResolvedHostTarget[] {
+  // 0. Sample host preview override (StepDetailModal multi-host preview)
+  if (sampleHostId && sampleHostId.trim()) {
+    return [buildStandaloneHostTarget(sampleHostId, false, ctx)];
+  }
   // 1. First-class explicit per-step node.hostId override
   if (node.hostId && node.hostId.trim()) {
     return [buildStandaloneHostTarget(node.hostId, false, ctx)];
@@ -2382,12 +2449,10 @@ function resolveStandaloneNodeHosts(
   if (cfgTargetHost && !cfgTargetHost.includes('{{')) {
     return [buildStandaloneHostTarget(cfgTargetHost, false, ctx)];
   }
-  // 3. Workflow-level bound hosts (Definition.targetHostIds)
-  const wfHosts = Array.isArray(def.targetHostIds)
-    ? def.targetHostIds.map((h) => h.trim()).filter(Boolean)
-    : [];
-  if (wfHosts.length > 0) {
-    return wfHosts.map((hid) => buildStandaloneHostTarget(hid, true, ctx));
+  // 3. Workflow-level HostSelector (static or dynamic) or targetHostIds
+  const resolvedWf = standaloneResolveHostSelector(def.hostSelector, ctx.hosts, def.targetHostIds);
+  if (resolvedWf.length > 0) {
+    return resolvedWf;
   }
   // 4. Legacy inputs.targetHostId / inputs.hostIds fallback
   const inputTarget =
@@ -2484,7 +2549,9 @@ export function standalonePreviewStepPlan(
       cid === 'official.speedtest.nic' ||
       customDef.runner?.kind === 'script_remote' ||
       customDef.runner?.kind === 'sftp_render';
-    const resolvedHosts = needsHost ? resolveStandaloneNodeHosts(def, node, inputs, ctx) : [];
+    const resolvedHosts = needsHost
+      ? resolveStandaloneNodeHosts(def, node, inputs, ctx, req.sampleHostId)
+      : [];
     const primaryHost = resolvedHosts[0];
     const hostLabel = primaryHost
       ? primaryHost.address
@@ -2724,7 +2791,7 @@ export function standalonePreviewStepPlan(
 
   // Atomic Steps
   if (node.type === 'ssh.exec') {
-    const resolvedHosts = resolveStandaloneNodeHosts(def, node, inputs, ctx);
+    const resolvedHosts = resolveStandaloneNodeHosts(def, node, inputs, ctx, req.sampleHostId);
     const primaryHost = resolvedHosts[0];
     if (resolvedHosts.length === 0) {
       warnings.push(
@@ -2753,7 +2820,7 @@ export function standalonePreviewStepPlan(
   }
 
   if (node.type === 'sftp.render') {
-    const resolvedHosts = resolveStandaloneNodeHosts(def, node, inputs, ctx);
+    const resolvedHosts = resolveStandaloneNodeHosts(def, node, inputs, ctx, req.sampleHostId);
     const primaryHost = resolvedHosts[0];
     if (resolvedHosts.length === 0) {
       warnings.push(
@@ -3050,4 +3117,457 @@ export function standalonePreviewWorkflowPlan(
     );
   }
   return out;
+}
+
+/**
+ * Wave 25: Content-addressed deterministic digest over executable workflow definition & host scope.
+ * Renaming/repositioning does not alter the digest; changing commands, scripts, target hosts, or edges does.
+ */
+export function computeStandaloneTrustDigest(def: WorkflowDefinition): string {
+  const normalized = normalizeWorkflowDefinition(def);
+  const canonicalNodes = [...normalized.nodes]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((n) => {
+      const cfg = n.config ? { ...n.config } : {};
+      let localScriptDigest = '';
+      if (n.type === CUSTOM_NODE_TYPE) {
+        const src = n.inlineDef?.runner?.source;
+        const scriptPath = String(
+          src?.localPath || src?.localDir || cfg.localPath || cfg.localDir || '',
+        ).trim();
+        if (scriptPath) {
+          const meta = standaloneInspectLocalScriptMeta(
+            scriptPath,
+            src?.kind === 'local_bundle',
+          );
+          localScriptDigest = meta.sha256;
+        }
+      }
+      return {
+        id: n.id,
+        type: n.type,
+        target: n.target || '',
+        customNodeId: n.customNodeId || '',
+        inlineDef: n.inlineDef
+          ? {
+              id: n.inlineDef.id,
+              version: n.inlineDef.version,
+              riskLevel: n.inlineDef.riskLevel,
+              runner: n.inlineDef.runner,
+            }
+          : null,
+        config: cfg,
+        policy: n.policy ?? null,
+        concurrencyKey: n.concurrencyKey || '',
+        concurrencyLimit: n.concurrencyLimit ?? 0,
+        localScriptDigest,
+      };
+    });
+  const canonicalEdges = [...normalized.edges]
+    .map((e) => ({
+      source: e.source,
+      sourceHandle: e.sourceHandle || '',
+      target: e.target,
+      targetHandle: e.targetHandle || '',
+    }))
+    .sort((a, b) =>
+      `${a.source}:${a.sourceHandle}->${a.target}:${a.targetHandle}`.localeCompare(
+        `${b.source}:${b.sourceHandle}->${b.target}:${b.targetHandle}`,
+      ),
+    );
+  const canonicalPayload = JSON.stringify({
+    version: normalized.version,
+    hostSelector: normalized.hostSelector ?? null,
+    targetHostIds: normalized.targetHostIds ?? [],
+    batchFirstGuard: Boolean(normalized.batchFirstGuard),
+    defaultMode: normalized.defaultMode || 'serial',
+    defaultFailPolicy: normalized.defaultFailPolicy || 'stop_on_error',
+    nodes: canonicalNodes,
+    edges: canonicalEdges,
+  });
+  return deterministicMockSha256(`wf-trust-v1:${canonicalPayload}`);
+}
+
+/**
+ * Wave 25: Standalone implementation of `WorkflowService.GetTrustOverview`.
+ */
+export function standaloneGetTrustOverview(
+  def: WorkflowDefinition,
+  ctx: StandalonePlanContext,
+  locale = 'zh-CN',
+): TrustOverview {
+  const isZh = !locale.toLowerCase().startsWith('en');
+  const normalized = normalizeWorkflowDefinition(def);
+  const currentDigest = computeStandaloneTrustDigest(normalized);
+  const plans = standalonePreviewWorkflowPlan({ workflow: normalized, locale }, ctx);
+  const resolvedHosts: ResolvedHostTarget[] = normalized.hostSelector
+    ? standaloneResolveHostSelector(normalized.hostSelector, ctx.hosts)
+    : (normalized.targetHostIds ?? []).map((id) => buildStandaloneHostTarget(id, true, ctx));
+
+  const steps: TrustStepSummary[] = [];
+  const warnings: string[] = [];
+  let hasMutatingSteps = false;
+  let hasLocalSteps = false;
+  let scriptDrifted = false;
+  let mutatingStepCount = 0;
+
+  for (const node of normalized.nodes) {
+    if (node.type.startsWith('trigger.') || node.policy?.disabled) continue;
+    const plan = plans[node.id];
+    const riskLevel = plan?.riskLevel || 'read_only';
+    const isLocal = plan?.targetKind === 'local' || node.type === 'local.exec';
+    const isMutating = riskLevel !== 'read_only' || Boolean(plan?.requiresApproval) || isLocal;
+    if (isLocal) hasLocalSteps = true;
+    if (isMutating) {
+      hasMutatingSteps = true;
+      mutatingStepCount += 1;
+    }
+
+    const src = node.inlineDef?.runner?.source;
+    const scriptPath = (src?.localPath || src?.localDir || '').trim();
+    let scriptSha256: string | undefined;
+    let stepDrifted = false;
+    const stepWarnings: string[] = [...(plan?.warnings ?? [])];
+
+    if (src && (src.kind === 'local_file' || src.kind === 'local_bundle') && scriptPath) {
+      const meta = standaloneInspectLocalScriptMeta(scriptPath, src.kind === 'local_bundle');
+      scriptSha256 = meta.sha256;
+      if (src.trustedSha256 && meta.sha256 && meta.sha256 !== src.trustedSha256) {
+        stepDrifted = true;
+        scriptDrifted = true;
+        const msg = isZh
+          ? `本地脚本 ${scriptPath} 内容已变化，需重新审阅并信任。`
+          : `Local script ${scriptPath} changed since trust was recorded.`;
+        stepWarnings.push(msg);
+        warnings.push(msg);
+      }
+    }
+
+    steps.push({
+      nodeId: node.id,
+      label: node.label || node.type,
+      type: node.type,
+      targetKind: plan?.targetKind || 'control',
+      riskLevel,
+      summary: plan?.actionSummary || node.ruleSummary || node.label || node.type,
+      commandHint:
+        plan?.exactContentKind === 'shell_script' || plan?.exactContentKind === 'local_action'
+          ? plan.exactContent.split('\n')[0]?.slice(0, 96)
+          : plan?.targetPath || plan?.httpUrl || undefined,
+      scriptPath: scriptPath || undefined,
+      scriptSha256,
+      drifted: stepDrifted || undefined,
+      warnings: stepWarnings,
+    });
+  }
+
+  const trustedDigest = normalized.trustedDigest || '';
+  const requiresTrust = hasMutatingSteps || hasLocalSteps;
+  const isTrusted =
+    !scriptDrifted && (!requiresTrust || (Boolean(trustedDigest) && trustedDigest === currentDigest));
+  const reason = scriptDrifted
+    ? 'script_drifted'
+    : !requiresTrust
+      ? 'read_only'
+      : isTrusted
+        ? 'trusted'
+        : trustedDigest
+          ? 'modified'
+          : 'untrusted';
+
+  return {
+    workflowId: normalized.id,
+    workflowName: normalized.name,
+    currentDigest,
+    trustedDigest: trustedDigest || undefined,
+    trustedAt: normalized.trustedAt || undefined,
+    isTrusted,
+    requiresTrust,
+    hasMutatingSteps,
+    hasLocalSteps,
+    scriptDrifted: scriptDrifted || undefined,
+    reason,
+    resolvedHosts,
+    steps,
+    mutatingStepCount,
+    warnings,
+  };
+}
+
+/**
+ * Wave 25: Standalone implementation of `WorkflowService.GenerateStepFromPrompt`.
+ */
+export function standaloneGenerateStepFromPrompt(req: GenerateStepRequest): GenerateStepDraft {
+  const isZh = !(req.locale || 'zh-CN').toLowerCase().startsWith('en');
+  const prompt = (req.prompt || '').trim();
+  const lower = prompt.toLowerCase();
+  const nodeId = `step_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+  const hostRef = req.targetHostId?.trim() || req.hostIds?.[0]?.trim() || '';
+
+  let node: WorkflowNode;
+  let explanation: string;
+  let riskLevel: 'read_only' | 'write_confirm' | 'local_confirm' = 'read_only';
+  let command: string | undefined;
+
+  if (/(approve|确认|审批|人工|把关)/i.test(prompt)) {
+    riskLevel = 'write_confirm';
+    node = {
+      id: nodeId,
+      type: 'hitl.approve',
+      label: isZh ? '人工确认检查点' : 'Operator Confirmation Checkpoint',
+      target: 'memory',
+      position: { x: 40, y: 40 },
+      ruleSummary: prompt.slice(0, 64) || (isZh ? '执行前暂停等待人工确认' : 'Pause for operator confirmation'),
+      config: { summary: prompt || (isZh ? '请确认变更内容后继续' : 'Review changes before continuing') },
+    };
+    explanation = isZh ? '已生成人工审批确认步骤。' : 'Generated an operator approval checkpoint step.';
+  } else if (/(^ai\b|诊断|分析|总结|analyze|diagnos)/i.test(prompt)) {
+    riskLevel = 'read_only';
+    node = {
+      id: nodeId,
+      type: 'ai.step',
+      label: isZh ? 'AI 诊断与总结' : 'AI Diagnosis & Summary',
+      target: 'ai',
+      position: { x: 40, y: 40 },
+      ruleSummary: prompt.slice(0, 64) || (isZh ? '调用 AI 分析上游结果' : 'Analyze upstream outputs with AI'),
+      config: { promptTemplate: prompt || 'Analyze upstream step output and summarize key findings.', maxToolSteps: 3 },
+    };
+    explanation = isZh ? '已生成 AI 辅助判断步骤。' : 'Generated an AI analysis step.';
+  } else if (/(webhook|http|api|cloudflare|接口|通知)/i.test(prompt)) {
+    const method = /(post|推送|发送|notify|trigger)/i.test(lower) ? 'POST' : 'GET';
+    riskLevel = method === 'POST' ? 'write_confirm' : 'read_only';
+    node = {
+      id: nodeId,
+      type: 'connector.http',
+      label: isZh ? '调用外部接口' : 'Call External API',
+      target: 'connector',
+      position: { x: 40, y: 40 },
+      ruleSummary: `${method} / (${prompt.slice(0, 48)})`,
+      config: { connectorId: '', method, path: '/', body: method === 'POST' ? '{"event":"routehelm"}' : '' },
+    };
+    explanation = isZh ? '已生成外部接口调用步骤，可绑定已配置连接器。' : 'Generated an external API call step.';
+  } else if (/(本机|local|本地脚本|powershell|pwsh)/i.test(prompt)) {
+    riskLevel = 'local_confirm';
+    command = 'echo "local check ok"';
+    node = {
+      id: nodeId,
+      type: 'local.exec',
+      label: isZh ? '本机受控命令' : 'Local Safe Command',
+      target: 'local',
+      position: { x: 40, y: 40 },
+      ruleSummary: prompt.slice(0, 64),
+      config: { command, readOnlyProbe: false, requiresApproval: true },
+    };
+    explanation = isZh ? '已生成本机执行步骤，首次运行前需审阅信任。' : 'Generated a local execution step.';
+  } else if (/(写入文件|配置文件|render|sftp|nginx\.conf|config\.json)/i.test(prompt)) {
+    riskLevel = 'write_confirm';
+    node = {
+      id: nodeId,
+      type: 'sftp.render',
+      label: isZh ? '渲染并写入远端文件' : 'Render & Write Remote File',
+      target: 'host',
+      position: { x: 40, y: 40 },
+      ruleSummary: isZh ? '自动备份 .bak 并原子写入' : 'Atomic remote file write with .bak backup',
+      config: {
+        ...(hostRef ? { hostRef } : {}),
+        remotePath: '/etc/sing-box/config.json',
+        template: '{\n  "log": { "level": "info" }\n}\n',
+      },
+    };
+    explanation = isZh ? '已生成远端文件写入步骤（写入前自动保留 .bak 备份）。' : 'Generated a remote file write step with .bak backup.';
+  } else {
+    const isMutating = /(restart|reload|install|update|upgrade|clean|rm\b|chmod|chown|systemctl\s+(restart|reload|stop|start)|重启|安装|更新|清理|扩容)/i.test(prompt);
+    riskLevel = isMutating ? 'write_confirm' : 'read_only';
+    const script = /nginx/i.test(lower)
+      ? isMutating
+        ? 'nginx -t && systemctl reload nginx'
+        : 'nginx -t && systemctl status nginx --no-pager'
+      : /sing-box/i.test(lower)
+        ? isMutating
+          ? 'sing-box check -c /etc/sing-box/config.json && systemctl restart sing-box'
+          : 'systemctl status sing-box --no-pager && journalctl -u sing-box -n 30 --no-pager'
+        : /(磁盘|disk|df)/i.test(lower)
+          ? 'df -h && lsblk -o NAME,SIZE,TYPE,MOUNTPOINT'
+          : /(内存|memory|free|负载|load)/i.test(lower)
+            ? 'uptime && free -h'
+            : isMutating
+              ? `echo "Running planned change" && uptime`
+              : 'uname -a && uptime && df -h /';
+    command = script;
+    node = {
+      id: nodeId,
+      type: 'ssh.exec',
+      label: prompt.slice(0, 32) || (isZh ? '远端命令步骤' : 'Remote Command Step'),
+      target: 'host',
+      position: { x: 40, y: 40 },
+      ruleSummary: isMutating
+        ? isZh
+          ? '远端受控变更命令'
+          : 'Controlled remote shell change'
+        : isZh
+          ? '只读采集远端状态'
+          : 'Read-only remote inspection',
+      config: {
+        ...(hostRef ? { hostRef } : {}),
+        script,
+        timeoutSec: 45,
+        requiresApproval: isMutating,
+      },
+    };
+    explanation = isMutating
+      ? isZh
+        ? '已根据描述生成远端变更步骤，首次运行前需审阅信任。'
+        : 'Generated a remote write step; review and trust before running.'
+      : isZh
+        ? '已根据描述生成只读远端检查步骤。'
+        : 'Generated a read-only remote inspection step.';
+  }
+
+  return {
+    node,
+    summary: node.ruleSummary || node.label,
+    riskLevel,
+    explanation,
+    command,
+    usedLlm: false,
+    warnings: [],
+  };
+}
+
+/**
+ * Wave 25: Standalone implementation of `WorkflowService.DistillWorkflowFromSession`.
+ */
+export function standaloneDistillWorkflowFromSession(
+  req: DistillWorkflowRequest,
+  ctx: StandalonePlanContext,
+  sessionParts: Array<{ toolName?: string; args?: Record<string, unknown>; command?: string }> = [],
+  sessionHostIds: string[] = [],
+): DistillWorkflowResult {
+  const isZh = !(req.locale || 'zh-CN').toLowerCase().startsWith('en');
+  const now = new Date().toISOString();
+  const targetHostIds =
+    sessionHostIds.length > 0
+      ? [...sessionHostIds]
+      : ctx.hosts[0]
+        ? [ctx.hosts[0].id]
+        : [];
+  const boundHosts = targetHostIds.map((id) => buildStandaloneHostTarget(id, true, ctx));
+  const wfId = `wf_chat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+  const wfName =
+    (req.name || '').trim() ||
+    (req.prompt || '').trim().slice(0, 36) ||
+    (isZh ? '从对话沉淀的运维流程' : 'Playbook Distilled from Chat');
+
+  const distilledNodes: WorkflowNode[] = [];
+  let filteredNoiseCount = 0;
+
+  for (const p of sessionParts) {
+    if (p.toolName === 'ssh_exec' || p.command) {
+      const cmd = String(p.command || p.args?.command || '').trim();
+      if (!cmd) {
+        filteredNoiseCount += 1;
+        continue;
+      }
+      const isWrite = MUTATING_SHELL_RE.test(cmd);
+      distilledNodes.push({
+        id: `step_${distilledNodes.length + 1}`,
+        type: 'ssh.exec',
+        label: isZh ? `步骤 ${distilledNodes.length + 1} · 远端命令` : `Step ${distilledNodes.length + 1} · Remote Shell`,
+        target: 'host',
+        position: { x: 40, y: 40 + distilledNodes.length * 120 },
+        ruleSummary: cmd.slice(0, 64),
+        config: { script: cmd, timeoutSec: 45, requiresApproval: isWrite },
+      });
+    } else if (p.toolName === 'sftp_write') {
+      const remotePath = String(p.args?.remotePath || '/tmp/routehelm.conf');
+      const content = String(p.args?.content || '');
+      distilledNodes.push({
+        id: `step_${distilledNodes.length + 1}`,
+        type: 'sftp.render',
+        label: isZh ? `步骤 ${distilledNodes.length + 1} · 写入 ${remotePath}` : `Step ${distilledNodes.length + 1} · Write ${remotePath}`,
+        target: 'host',
+        position: { x: 40, y: 40 + distilledNodes.length * 120 },
+        ruleSummary: remotePath,
+        config: { remotePath, template: content },
+      });
+    } else if (p.toolName) {
+      filteredNoiseCount += 1;
+    }
+  }
+
+  if (distilledNodes.length === 0) {
+    const generated = standaloneGenerateStepFromPrompt({
+      prompt: req.prompt || (isZh ? '检查系统负载与磁盘空间' : 'Check system load and disk space'),
+      targetHostId: targetHostIds[0],
+      locale: req.locale,
+    });
+    distilledNodes.push(
+      {
+        id: 'step_1',
+        type: 'ssh.exec',
+        label: isZh ? '采集系统状态与资源' : 'Inspect System Status & Resources',
+        target: 'host',
+        position: { x: 40, y: 40 },
+        ruleSummary: isZh ? '只读检查负载、内存与磁盘' : 'Read-only load, memory & disk check',
+        config: { script: 'uptime && free -h && df -h /', timeoutSec: 30, requiresApproval: false },
+      },
+      {
+        ...generated.node,
+        id: 'step_2',
+        position: { x: 40, y: 160 },
+      },
+    );
+  }
+
+  const edges: WorkflowEdge[] = [];
+  for (let i = 0; i < distilledNodes.length - 1; i++) {
+    edges.push({
+      id: `e_${i + 1}`,
+      source: distilledNodes[i].id,
+      sourceHandle: 'out',
+      target: distilledNodes[i + 1].id,
+    });
+  }
+
+  const baseDef = normalizeWorkflowDefinition({
+    id: wfId,
+    version: 2,
+    name: wfName,
+    description:
+      (req.prompt || '').trim() ||
+      (isZh ? '由 AI 助手从当前排查对话自动整理生成，待审阅确认。' : 'Distilled by AI assistant from current session; pending review.'),
+    isOfficial: false,
+    cronEnabled: false,
+    defaultMode: targetHostIds.length > 1 ? 'canary' : 'serial',
+    defaultFailPolicy: 'stop_on_error',
+    targetHostIds,
+    hostSelector: { mode: 'static', hostIds: targetHostIds, onlineOnly: false },
+    batchFirstGuard: targetHostIds.length > 1,
+    isDraftFromChat: true,
+    nodes: distilledNodes,
+    edges,
+    createdAt: now,
+    updatedAt: now,
+  });
+  const currentDigest = computeStandaloneTrustDigest(baseDef);
+  const workflow: WorkflowDefinition = {
+    ...baseDef,
+    currentDigest,
+    isTrusted: false,
+    trustReason: 'untrusted',
+  };
+
+  return {
+    workflow,
+    workflowId: workflow.id,
+    workflowName: workflow.name,
+    retainedStepCount: distilledNodes.length,
+    filteredNoiseCount,
+    boundHosts,
+    steps: distilledNodes.map((n) => n.label || n.type),
+    summary: isZh
+      ? `已将对话整理为 ${distilledNodes.length} 步流程「${wfName}」（草稿待审阅）。`
+      : `Distilled ${distilledNodes.length} step(s) into draft playbook "${wfName}".`,
+    warnings: [],
+  };
 }

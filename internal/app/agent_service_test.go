@@ -79,7 +79,7 @@ func TestAgentServiceHTTPBridgeAndCanQuitHITLGuard(t *testing.T) {
 		t.Fatalf("expected Magpie detected via RPC, got %+v", mpResp.Result)
 	}
 
-	// 2. Trigger pending HITL -> ShellService.CanQuit() MUST deny quit
+	// 2. Trigger pending HITL (L1 mutating command under D8 smart autonomy) -> ShellService.CanQuit() MUST deny quit
 	hasToolFalse := false
 	httpSrv.SetLLMRules([]agenthttp.LLMRule{
 		{
@@ -87,13 +87,13 @@ func TestAgentServiceHTTPBridgeAndCanQuitHITLGuard(t *testing.T) {
 			HasToolResult: &hasToolFalse,
 			Action:        "stream_script",
 			Script: []agenthttp.ScriptStep{
-				{Kind: "tool_call", ToolCallID: "c1", ToolName: "ssh_exec", Arguments: `{"hostId":"jp-tokyo-01","command":"sing-box check -c /etc/sing-box/config.json"}`},
+				{Kind: "tool_call", ToolCallID: "c1", ToolName: "ssh_exec", Arguments: `{"hostId":"jp-tokyo-01","command":"systemctl restart sing-box"}`},
 			},
 		},
 	})
 
 	ack, err := deps.AgentSvc.SendMessage(agent.SendMessageInput{
-		Prompt:  "Check config",
+		Prompt:  "Restart sing-box",
 		HostIDs: []string{"jp-tokyo-01"},
 	})
 	if err != nil {

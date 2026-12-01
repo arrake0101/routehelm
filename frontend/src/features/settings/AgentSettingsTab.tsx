@@ -39,8 +39,19 @@ import {
 } from '@/components/ui';
 import type { MagpieStatus, ModelsDevCatalog } from '@/lib/agent-types';
 import { AgentApi, VaultApi } from '@/lib/bridge';
-import { stripCjkInMono, translate } from '@/lib/i18n';
-import type { AgentCapabilities, ProviderConfig, Settings } from '@/lib/settings-schema';
+import { resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
+import {
+  normalizeAgentAutonomy,
+  type AgentCapabilities,
+  type ProviderConfig,
+  type Settings,
+} from '@/lib/settings-schema';
+
+function tFallback(locale: string, key: string, zh: string, en: string): string {
+  const resolved = translate(locale, key);
+  if (resolved !== key) return resolved;
+  return resolveEffectiveLocale(locale).toLowerCase().startsWith('zh') ? zh : en;
+}
 
 export interface HighRiskPatchOptions {
   orphanSecretRefOnReject?: string;
@@ -845,33 +856,84 @@ export function AgentSettingsTab({
         </CardContent>
       </Card>
 
-      {/* 2. Autonomy */}
+      {/* 2. Autonomy (Wave 25 D8: 3-tier smart / auto_ops / strict with legacy compat) */}
       <Card>
         <CardHeader>
           <CardTitle>{t('core.agent.autonomy')}</CardTitle>
           <Badge variant="warning">{t('core.agent.hitlGated')}</Badge>
         </CardHeader>
         <CardContent className="flex flex-wrap items-center justify-between gap-3">
-          <div className="text-[12px] text-[var(--rh-text-secondary)]">
-            {t('core.agent.autonomyDesc')}
+          <div className="min-w-0 flex-1 space-y-1 text-[12px] text-[var(--rh-text-secondary)]">
+            <div>{t('core.agent.autonomyDesc')}</div>
+            <div className="text-[11px] text-[var(--rh-text-muted)]">
+              {(() => {
+                const mode = normalizeAgentAutonomy(settings.agent.autonomy);
+                if (mode === 'auto_ops') {
+                  return tFallback(
+                    locale,
+                    'core.agent.autonomy.autoOpsDesc',
+                    '只读探测与常规单机变更自动执行（保留 .bak 备份），仅高危红线操作强制人工确认。',
+                    'Read-only & routine single-host ops auto-run (with .bak backups); L2 destructive ops always require confirmation.',
+                  );
+                }
+                if (mode === 'strict') {
+                  return tFallback(
+                    locale,
+                    'core.agent.autonomy.strictDesc',
+                    '仅只读探测免批，所有写入与变更操作均逐条人工确认。',
+                    'Only read-only probes auto-run; every write or mutating action requires confirmation.',
+                  );
+                }
+                return tFallback(
+                  locale,
+                  'core.agent.autonomy.smartDesc',
+                  '推荐默认：只读探测免批，常规单机变更可在本会话放行该主机，高危操作始终确认。',
+                  'Recommended: read-only probes auto-run, routine L1 ops allow session-host grant, L2 always requires confirmation.',
+                );
+              })()}
+            </div>
           </div>
-          <div className="w-[220px]">
+          <div className="w-[240px]">
             <Select
-              value={settings.agent.autonomy}
+              value={normalizeAgentAutonomy(settings.agent.autonomy)}
               onValueChange={(val) =>
                 val && void onProposeHighRiskPatch([{ path: 'agent.autonomy', value: val }])
               }
             >
               <SelectTrigger aria-label={t('core.agent.autonomy')} data-testid="agent-autonomy-select">
                 <SelectValue>
-                  {settings.agent.autonomy === 'hot-preview'
-                    ? t('core.agent.composer.autonomyHotPreview')
-                    : t('core.agent.composer.autonomyControlled')}
+                  {(() => {
+                    const mode = normalizeAgentAutonomy(settings.agent.autonomy);
+                    if (mode === 'auto_ops') {
+                      return tFallback(locale, 'core.agent.autonomy.autoOps', '自动运维', 'Auto Ops');
+                    }
+                    if (mode === 'strict') {
+                      return tFallback(locale, 'core.agent.autonomy.strict', '严格确认', 'Strict');
+                    }
+                    return tFallback(
+                      locale,
+                      'core.agent.autonomy.smart',
+                      '智能免打扰（推荐）',
+                      'Smart (Recommended)',
+                    );
+                  })()}
                 </SelectValue>
               </SelectTrigger>
               <SelectPopup>
-                <SelectItem value="controlled">{t('core.agent.composer.autonomyControlled')}</SelectItem>
-                <SelectItem value="hot-preview">{t('core.agent.composer.autonomyHotPreview')}</SelectItem>
+                <SelectItem value="smart">
+                  {tFallback(
+                    locale,
+                    'core.agent.autonomy.smart',
+                    '智能免打扰（推荐）',
+                    'Smart (Recommended)',
+                  )}
+                </SelectItem>
+                <SelectItem value="auto_ops">
+                  {tFallback(locale, 'core.agent.autonomy.autoOps', '自动运维', 'Auto Ops')}
+                </SelectItem>
+                <SelectItem value="strict">
+                  {tFallback(locale, 'core.agent.autonomy.strict', '严格确认', 'Strict')}
+                </SelectItem>
               </SelectPopup>
             </Select>
           </div>

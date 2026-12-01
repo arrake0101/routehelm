@@ -2479,3 +2479,258 @@ export function summarizeRunbookStep(
     targetLabel: isZh ? '本机内存' : 'Memory',
   };
 }
+
+// ============================================================================
+// Wave 25: Execution Environment Zone Grouping (6 contiguous environment zones)
+// ============================================================================
+
+export type RunbookZoneKind = 'primary' | 'override' | 'local' | 'api' | 'ai' | 'control';
+
+export interface RunbookZoneStepEntry {
+  node: WorkflowNode;
+  /** 0-based index across the visible steps list */
+  index: number;
+  /** 1-based display step number */
+  stepNumber: number;
+  plan?: StepExecutionPlan;
+}
+
+export interface RunbookZoneGroup {
+  /** Stable contiguous group key (e.g. 'primary', 'override:jp-02', 'local', 'api', 'ai', 'control') */
+  key: string;
+  zoneKind: RunbookZoneKind;
+  title: string;
+  /** Localized non-mono subtitle/meta */
+  meta: string;
+  /** Optional pure-ASCII metadata safe for `.mono` styling (e.g. IP:port · route) */
+  monoMeta?: string;
+  overrideHost?: ResolvedHostTarget;
+  items: RunbookZoneStepEntry[];
+}
+
+export interface GroupRunbookZonesOptions {
+  locale: string;
+  resolvedPrimaryHosts?: ResolvedHostTarget[];
+  hosts?: Array<{
+    id: string;
+    name: string;
+    host?: string;
+    port?: number;
+    sshRouteMode?: string;
+    region?: string;
+  }>;
+}
+
+function resolveRouteHintAscii(routeMode?: string): string {
+  switch ((routeMode || '').trim().toLowerCase()) {
+    case 'proxy':
+      return 'proxy';
+    case 'jump':
+      return 'jump';
+    case 'direct_nic':
+      return 'direct-nic';
+    default:
+      return 'direct';
+  }
+}
+
+function asciiHostMeta(host: ResolvedHostTarget): string | undefined {
+  const parts = [host.address, resolveRouteHintAscii(host.sshRouteMode)].filter(Boolean);
+  const joined = parts.join(' · ');
+  return joined && !hasCjk(joined) ? joined : undefined;
+}
+
+/**
+ * Group ordered runbook steps into contiguous execution environment zones matching Wave 25 v6.1:
+ * `primary` (workflow-level hosts / dynamic tag fleet), `override` (per-step cross-host override),
+ * `local` (local workstation sandbox), `api` (external HTTP connector), `ai` (AI step), `control` (manual gate / branch / output).
+ * Pure logic — ZERO `@xyflow/react` dependency.
+ */
+export function groupRunbookStepsByZone(
+  steps: WorkflowNode[],
+  plansByNodeId: Record<string, StepExecutionPlan | undefined>,
+  workflow: WorkflowDefinition,
+  opts: GroupRunbookZonesOptions,
+): RunbookZoneGroup[] {
+  const isZh = isZhLocale(opts.locale || 'zh-CN');
+  const hostLookup = new Map((opts.hosts ?? []).map((h) => [h.id, h]));
+
+  const primaryHosts: ResolvedHostTarget[] =
+    opts.resolvedPrimaryHosts && opts.resolvedPrimaryHosts.length > 0
+      ? opts.resolvedPrimaryHosts
+      : (workflow.hostSelector?.mode === 'static' && workflow.hostSelector.hostIds?.length
+          ? workflow.hostSelector.hostIds
+          : (workflow.targetHostIds ?? [])
+        )
+          .map((id): ResolvedHostTarget | null => {
+            const h = hostLookup.get(id);
+            if (!h) {
+              return { id, name: id, address: '', sshRouteMode: 'system', inherited: true };
+            }
+            const addr = h.host ? (h.port && h.port !== 22 ? `${h.host}:${h.port}` : h.host) : '';
+            return {
+              id: h.id,
+              name: h.name || h.id,
+              address: addr,
+              sshRouteMode: h.sshRouteMode || 'system',
+              region: h.region,
+              inherited: true,
+            };
+          })
+          .filter((h): h is ResolvedHostTarget => Boolean(h));
+
+  const primaryHostIdSet = new Set(primaryHosts.map((h) => h.id));
+  const groups: RunbookZoneGroup[] = [];
+
+  steps.forEach((node, index) => {
+    const plan = plansByNodeId[node.id];
+    const targetKind = plan?.targetKind;
+
+    let zoneKind: RunbookZoneKind;
+    let key: string;
+    let title: string;
+    let meta = '';
+    let monoMeta: string | undefined;
+    let overrideHost: ResolvedHostTarget | undefined;
+
+    if (targetKind === 'local' || node.type === 'local.exec' || node.target === 'local') {
+      zoneKind = 'local';
+      key = 'local';
+      title = translate(opts.locale, 'workflow.zone.local');
+      meta = translate(opts.locale, 'workflow.zone.localMeta');
+    } else if (
+      targetKind === 'connector' ||
+      node.type === 'connector.http' ||
+      node.target === 'connector'
+    ) {
+      zoneKind = 'api';
+      key = 'api';
+      title = translate(opts.locale, 'workflow.zone.api');
+      meta = translate(opts.locale, 'workflow.zone.apiMeta');
+    } else if (targetKind === 'ai' || node.type === 'ai.step' || node.target === 'ai') {
+      zoneKind = 'ai';
+      key = 'ai';
+      title = translate(opts.locale, 'workflow.zone.ai');
+      meta = translate(opts.locale, 'workflow.zone.aiMeta');
+    } else if (
+      targetKind === 'control' ||
+      node.type === 'hitl.approve' ||
+      node.type === 'logic.branch' ||
+      node.type === 'data.transform' ||
+      node.type === 'output.artifact' ||
+      node.type.startsWith('trigger.')
+    ) {
+      zoneKind = 'control';
+      key = 'control';
+      title = translate(opts.locale, 'workflow.zone.control');
+      meta = translate(opts.locale, 'workflow.zone.controlMeta');
+    } else {
+      // Host-targeted step: detect explicit per-step cross-host override vs workflow primary hosts
+      const rawHostRef = String(
+        node.hostId || node.config?.hostRef || node.config?.targetHostId || '',
+      ).trim();
+      const explicitNonTemplateRef =
+        Boolean(rawHostRef) && !rawHostRef.includes('{{') ? rawHostRef : '';
+      const planHost = plan?.resolvedHosts?.[0];
+      const isExplicitOverride = Boolean(
+        (planHost && planHost.inherited === false && (primaryHosts.length !== 1 || planHost.id !== primaryHosts[0].id)) ||
+          (explicitNonTemplateRef &&
+            (primaryHosts.length !== 1 || !primaryHostIdSet.has(explicitNonTemplateRef))),
+      );
+
+      if (isExplicitOverride) {
+        const resolvedOverride: ResolvedHostTarget =
+          planHost ??
+          (() => {
+            const h = hostLookup.get(explicitNonTemplateRef);
+            const addr = h?.host
+              ? h.port && h.port !== 22
+                ? `${h.host}:${h.port}`
+                : h.host
+              : '';
+            return {
+              id: explicitNonTemplateRef,
+              name: h?.name || explicitNonTemplateRef,
+              address: addr,
+              sshRouteMode: h?.sshRouteMode || 'system',
+              region: h?.region,
+              inherited: false,
+            };
+          })();
+        zoneKind = 'override';
+        key = `override:${resolvedOverride.id}`;
+        overrideHost = resolvedOverride;
+        title = translate(opts.locale, 'workflow.zone.override', {
+          name: resolvedOverride.name,
+        });
+        monoMeta = asciiHostMeta(resolvedOverride);
+        meta = monoMeta ? '' : isZh ? '独立指定主机' : 'Step override host';
+      } else {
+        zoneKind = 'primary';
+        key = 'primary';
+        const effectiveHosts =
+          primaryHosts.length > 0 ? primaryHosts : (plan?.resolvedHosts ?? []);
+        if (workflow.hostSelector?.mode === 'dynamic') {
+          const selectorTags = [
+            ...(workflow.hostSelector.tags ?? []),
+            ...(workflow.hostSelector.regions ?? []),
+          ];
+          const ruleText =
+            selectorTags.length > 0
+              ? selectorTags.join(' + ')
+              : isZh
+                ? '全部在线主机'
+                : 'All Online';
+          title = translate(opts.locale, 'workflow.zone.primaryDynamic', {
+            rule: ruleText,
+            count: effectiveHosts.length,
+          });
+          meta =
+            effectiveHosts.length > 1
+              ? translate(opts.locale, 'workflow.zone.multiMeta')
+              : '';
+          if (effectiveHosts.length === 1) {
+            monoMeta = asciiHostMeta(effectiveHosts[0]);
+          }
+        } else if (effectiveHosts.length > 1) {
+          title = translate(opts.locale, 'workflow.zone.primaryMulti', {
+            count: effectiveHosts.length,
+            first: effectiveHosts[0].name,
+          });
+          meta = translate(opts.locale, 'workflow.zone.multiMeta');
+        } else if (effectiveHosts.length === 1) {
+          title = translate(opts.locale, 'workflow.zone.primarySingle', {
+            name: effectiveHosts[0].name,
+          });
+          monoMeta = asciiHostMeta(effectiveHosts[0]);
+        } else {
+          title = translate(opts.locale, 'workflow.zone.primaryUnbound');
+          meta = '';
+        }
+      }
+    }
+
+    const entry: RunbookZoneStepEntry = {
+      node,
+      index,
+      stepNumber: index + 1,
+      plan,
+    };
+    const prev = groups[groups.length - 1];
+    if (prev && prev.key === key) {
+      prev.items.push(entry);
+    } else {
+      groups.push({
+        key,
+        zoneKind,
+        title,
+        meta,
+        monoMeta,
+        overrideHost,
+        items: [entry],
+      });
+    }
+  });
+
+  return groups;
+}

@@ -1,6 +1,7 @@
 import {
   ActivityIcon,
   AlertCircleIcon,
+  ArrowUpRightIcon,
   BookOpenIcon,
   CheckCircle2Icon,
   ChevronDownIcon,
@@ -13,18 +14,22 @@ import {
   LockIcon,
   NetworkIcon,
   PencilIcon,
+  PlayIcon,
   PlugIcon,
   RadioIcon,
   SendIcon,
+  ShieldAlertIcon,
   ShieldCheckIcon,
   SlidersHorizontalIcon,
+  SparklesIcon,
   TerminalIcon,
   WorkflowIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { memo, useEffect, useRef, useState } from 'react';
+import { createContext, memo, useContext, useEffect, useRef, useState } from 'react';
 import {
   Badge,
+  Button,
   CodeBlock,
   StepsTimeline,
   StepsTimelineContent,
@@ -39,7 +44,14 @@ import {
   cn,
 } from '@/components/ui';
 import type { UIMessagePart } from '@/lib/agent-types';
-import { stripCjkInMono, translate } from '@/lib/i18n';
+import { resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
+
+export interface AgentWorkflowCardActions {
+  onReviewWorkflowDraft?: (workflowId: string) => void;
+  onOpenWorkflowRun?: (workflowId: string, runId: string) => void;
+}
+
+export const AgentWorkflowCardContext = createContext<AgentWorkflowCardActions>({});
 
 export interface ToolTraceCollapsibleProps {
   toolCalls: UIMessagePart[];
@@ -47,6 +59,8 @@ export interface ToolTraceCollapsibleProps {
   locale: string;
   isOlderTurn: boolean;
   isStreaming?: boolean;
+  onReviewWorkflowDraft?: (workflowId: string) => void;
+  onOpenWorkflowRun?: (workflowId: string, runId: string) => void;
 }
 
 const FRIENDLY_TOOL_KEYS: Record<string, string> = {
@@ -61,6 +75,9 @@ const FRIENDLY_TOOL_KEYS: Record<string, string> = {
   probe_hub_manage: 'core.agent.trace.tool.probe_hub_manage',
   vps_direct_nic_probe: 'core.agent.trace.tool.vps_direct_nic_probe',
   workflow_save: 'core.agent.trace.tool.workflow_save',
+  workflow_update: 'core.agent.trace.tool.workflow_update',
+  workflow_distill_from_chat: 'core.agent.trace.tool.workflow_distill_from_chat',
+  workflow_run: 'core.agent.trace.tool.workflow_run',
   workflow_test_step: 'core.agent.trace.tool.workflow_test_step',
   workflow_preview_plan: 'core.agent.trace.tool.workflow_preview_plan',
   custom_node_manage: 'core.agent.trace.tool.custom_node_manage',
@@ -68,12 +85,40 @@ const FRIENDLY_TOOL_KEYS: Record<string, string> = {
   sftp_chmod: 'core.agent.trace.tool.sftp_chmod',
 };
 
+const FRIENDLY_TOOL_FALLBACKS: Record<string, { zh: string; en: string }> = {
+  workflow_update: { zh: '更新流程定义', en: 'Update Playbook' },
+  workflow_distill_from_chat: { zh: '从对话固化流程', en: 'Distill Chat to Playbook' },
+  workflow_run: { zh: '运行自动化流程', en: 'Run Playbook' },
+};
+
+function tFallback(
+  locale: string,
+  key: string,
+  zhFallback: string,
+  enFallback: string,
+  vars?: Record<string, string | number>,
+): string {
+  const resolved = translate(locale, key, vars);
+  if (resolved !== key) return resolved;
+  const isZh = resolveEffectiveLocale(locale).toLowerCase().startsWith('zh');
+  let out = isZh ? zhFallback : enFallback;
+  if (vars) {
+    for (const [k, v] of Object.entries(vars)) {
+      out = out.replaceAll(`{${k}}`, String(v));
+    }
+  }
+  return out;
+}
+
 function resolveFriendlyToolLabel(toolName: string | undefined, locale: string): string {
   const name = (toolName || '').trim();
   const key = FRIENDLY_TOOL_KEYS[name];
   if (!key) return '';
   const resolved = translate(locale, key);
-  return resolved === key ? '' : resolved;
+  if (resolved !== key) return resolved;
+  const fb = FRIENDLY_TOOL_FALLBACKS[name];
+  if (!fb) return '';
+  return resolveEffectiveLocale(locale).toLowerCase().startsWith('zh') ? fb.zh : fb.en;
 }
 
 function asRecord(val: unknown): Record<string, unknown> | null {
@@ -213,6 +258,20 @@ function extractArgPreview(call: UIMessagePart): string {
     const target = strField(args, 'name', 'workflowId', 'templateId', 'id');
     return [action, target].filter(Boolean).join(' · ');
   }
+  if (name === 'workflow_update') {
+    const target = strField(args, 'name', 'workflowId', 'id');
+    const summary = strField(args, 'summary', 'changeSummary');
+    return [target, summary].filter(Boolean).join(' · ');
+  }
+  if (name === 'workflow_distill_from_chat') {
+    const target = strField(args, 'name', 'sessionId');
+    return target;
+  }
+  if (name === 'workflow_run') {
+    const target = strField(args, 'workflowId', 'name');
+    const mode = strField(args, 'mode');
+    return [target, mode].filter(Boolean).join(' · ');
+  }
   for (const key of ['hostId', 'name', 'host', 'target', 'url', 'title']) {
     const v = args[key];
     if (typeof v === 'string' && v.trim()) return v.trim();
@@ -249,22 +308,57 @@ function areToolTracePropsEqual(
     prev.locale === next.locale &&
     prev.isOlderTurn === next.isOlderTurn &&
     prev.isStreaming === next.isStreaming &&
+    prev.onReviewWorkflowDraft === next.onReviewWorkflowDraft &&
+    prev.onOpenWorkflowRun === next.onOpenWorkflowRun &&
     samePartsArray(prev.toolCalls, next.toolCalls) &&
     samePartsArray(prev.toolResults, next.toolResults)
   );
+}
+
+interface DistilledDraftCardData {
+  key: string;
+  workflowId: string;
+  workflowName: string;
+  retainedStepCount: number;
+  filteredNoiseCount: number;
+  boundHosts: string[];
+  steps: string[];
+}
+
+interface WorkflowDiffCardData {
+  key: string;
+  workflowId: string;
+  name: string;
+  trustInvalidated: boolean;
+  diffs: string[];
+  diffSummary: string;
+}
+
+interface WorkflowRunCardData {
+  key: string;
+  workflowId: string;
+  workflowName: string;
+  runId: string;
+  status: string;
+  trustRequired: boolean;
+  summary: string;
+  hostCount: number | null;
+  passedHosts: number | null;
+  failedHosts: number | null;
 }
 
 /**
  * Compact default-collapsed tool execution bar + expandable vertical StepsTimeline,
  * built on authentic Route A `prompt-kit` `Tool` / `ToolHeader` / `ToolContent`.
  *
- * Wave 12/13/21 UX & perf contract (#227 / #252 / #398):
+ * Wave 12/13/21/25 UX & perf contract (#227 / #252 / #398 / #506):
  * - ALWAYS starts collapsed (`open = false`) both while running and after finishing (zero drawer layout jump).
  * - While running: renders a single-line live status row (`agent-tool-live-row`) showing the exact active
- *   tool (bilingual friendly label for Wave 21 tools + strict-ASCII `.mono` tool ID), step ratio `(i/N)`,
+ *   tool (bilingual friendly label + strict-ASCII `.mono` tool ID), step ratio `(i/N)`,
  *   spinner + `TextShimmer`, and live elapsed time.
  * - When settled: switches cleanly to a static green check (or red alert) + `已调用 N 个工具 · <tools> · <sec>s`.
- * - Manual toggle: clicking expands/collapses the full vertical `StepsTimeline` anytime and preserves user's open choice.
+ * - Wave 25: surfaces compact Draft Review (`workflow_distill_from_chat`), Live Sync Diff (`workflow_update`),
+ *   and Run Result (`workflow_run`) cards directly below the collapsed trace so the two-way loop is 1-click!
  */
 export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
   toolCalls,
@@ -272,7 +366,12 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
   locale,
   isOlderTurn,
   isStreaming = true,
+  onReviewWorkflowDraft: propReviewDraft,
+  onOpenWorkflowRun: propOpenRun,
 }: ToolTraceCollapsibleProps): React.ReactElement {
+  const ctxActions = useContext(AgentWorkflowCardContext);
+  const onReviewWorkflowDraft = propReviewDraft ?? ctxActions.onReviewWorkflowDraft;
+  const onOpenWorkflowRun = propOpenRun ?? ctxActions.onOpenWorkflowRun;
   let activeRunningIndex = -1;
   let errorCount = 0;
   for (let i = 0; i < toolCalls.length; i += 1) {
@@ -374,14 +473,104 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
       ? 'error'
       : 'completed';
 
+  // Wave 25 inline visible workflow action cards (rendered directly below collapsed trace)
+  const draftCards: DistilledDraftCardData[] = [];
+  const diffCards: WorkflowDiffCardData[] = [];
+  const runCards: WorkflowRunCardData[] = [];
+  for (let i = 0; i < toolCalls.length; i += 1) {
+    const call = toolCalls[i];
+    const res = findToolResult(toolResults, call.toolCallId);
+    if (!res || res.status === 'error') continue;
+    const resRec = asRecord(res.result);
+    if (!resRec) continue;
+    const tName = (call.toolName || res.toolName || '').trim();
+    const rowKey = call.toolCallId || `w25-${i}`;
+
+    if (tName === 'workflow_distill_from_chat') {
+      const wfId = strField(resRec, 'workflowId') || strField(asRecord(resRec.workflow), 'id');
+      const wfName =
+        strField(resRec, 'workflowName', 'name') || strField(asRecord(resRec.workflow), 'name');
+      if (wfId || wfName) {
+        const rawSteps = Array.isArray(resRec.steps) ? resRec.steps : [];
+        const stepLabels = rawSteps
+          .map((item) => {
+            if (typeof item === 'string') return item.trim();
+            const obj = asRecord(item);
+            return strField(obj, 'label', 'title', 'name', 'type');
+          })
+          .filter(Boolean);
+        const rawHosts = Array.isArray(resRec.boundHosts) ? resRec.boundHosts : [];
+        const boundHosts = rawHosts
+          .map((h) => {
+            if (typeof h === 'string') return h.trim();
+            const obj = asRecord(h);
+            return strField(obj, 'name', 'id', 'address');
+          })
+          .filter(Boolean);
+        draftCards.push({
+          key: rowKey,
+          workflowId: wfId,
+          workflowName: wfName || wfId,
+          retainedStepCount: numField(resRec, 'retainedStepCount') ?? stepLabels.length,
+          filteredNoiseCount: numField(resRec, 'filteredNoiseCount') ?? 0,
+          boundHosts,
+          steps: stepLabels,
+        });
+      }
+    } else if (tName === 'workflow_update' && strField(resRec, 'status') === 'updated') {
+      const wfId = strField(resRec, 'workflowId');
+      const wfName = strField(resRec, 'name', 'workflowName') || wfId;
+      const diffs = Array.isArray(resRec.diffs)
+        ? resRec.diffs.filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
+        : [];
+      const diffSummary = strField(resRec, 'diffSummary');
+      if (wfId || diffs.length > 0 || diffSummary) {
+        diffCards.push({
+          key: rowKey,
+          workflowId: wfId,
+          name: wfName,
+          trustInvalidated: Boolean(resRec.trustInvalidated || resRec.isTrusted === false),
+          diffs,
+          diffSummary,
+        });
+      }
+    } else if (tName === 'workflow_run') {
+      const wfId = strField(resRec, 'workflowId') || strField(asRecord(call.args), 'workflowId');
+      const wfName = strField(resRec, 'workflowName', 'name') || wfId;
+      const runRec = asRecord(resRec.run);
+      const runId = strField(resRec, 'runId') || strField(runRec, 'id');
+      const statusStr = strField(resRec, 'status') || strField(runRec, 'status') || 'completed';
+      const trustRequired = Boolean(resRec.trustRequired || statusStr === 'waiting_trust');
+      const summary = strField(resRec, 'summary') || strField(runRec, 'summary');
+      const hostCount = numField(resRec, 'hostCount');
+      const passedHosts = numField(resRec, 'passedHosts');
+      const failedHosts = numField(resRec, 'failedHosts');
+      if (runId || trustRequired) {
+        runCards.push({
+          key: rowKey,
+          workflowId: wfId,
+          workflowName: wfName,
+          runId,
+          status: statusStr,
+          trustRequired,
+          summary,
+          hostCount,
+          passedHosts,
+          failedHosts,
+        });
+      }
+    }
+  }
+
   return (
-    <Tool
-      open={open}
-      onOpenChange={setOpen}
-      status={containerStatus}
-      data-testid="agent-tool-trace"
-      data-running={isActivelyRunning ? 'true' : 'false'}
-    >
+    <div className="flex min-w-0 max-w-full flex-col gap-1.5">
+      <Tool
+        open={open}
+        onOpenChange={setOpen}
+        status={containerStatus}
+        data-testid="agent-tool-trace"
+        data-running={isActivelyRunning ? 'true' : 'false'}
+      >
       <ToolHeader
         showChevron={true}
         aria-label={triggerAriaLabel}
@@ -775,6 +964,61 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
               return { summary: '', meta };
             })();
 
+            // Wave 25 structured trace summaries (workflow_update, workflow_distill_from_chat, workflow_run)
+            const workflowUpdatedInfo = (() => {
+              if (toolName !== 'workflow_update' || !resRec) return null;
+              const wfName = strField(resRec, 'name', 'workflowName') || strField(asRecord(call.args), 'name');
+              const wfId = strField(resRec, 'workflowId') || strField(asRecord(call.args), 'workflowId');
+              const stepCount = numField(resRec, 'stepCount');
+              const diffsCount = Array.isArray(resRec.diffs) ? resRec.diffs.length : null;
+              const trustReset = Boolean(resRec.trustInvalidated || resRec.isTrusted === false);
+              const meta = [
+                wfId,
+                stepCount !== null ? `${stepCount} steps` : '',
+                diffsCount !== null && diffsCount > 0 ? `${diffsCount} diffs` : '',
+                trustReset ? 'trust-reset' : '',
+              ]
+                .filter(Boolean)
+                .join(' | ');
+              if (!wfName && !meta) return null;
+              return { name: wfName, meta };
+            })();
+
+            const workflowDistilledInfo = (() => {
+              if (toolName !== 'workflow_distill_from_chat' || !resRec) return null;
+              const wfName = strField(resRec, 'workflowName', 'name');
+              const wfId = strField(resRec, 'workflowId');
+              const kept = numField(resRec, 'retainedStepCount');
+              const dropped = numField(resRec, 'filteredNoiseCount');
+              const meta = [
+                wfId,
+                kept !== null ? `${kept} steps` : '',
+                dropped !== null ? `${dropped} filtered` : '',
+              ]
+                .filter(Boolean)
+                .join(' | ');
+              if (!wfName && !meta) return null;
+              return { name: wfName, meta };
+            })();
+
+            const workflowRunInfo = (() => {
+              if (toolName !== 'workflow_run' || !resRec) return null;
+              const wfName = strField(resRec, 'workflowName', 'name');
+              const runId = strField(resRec, 'runId') || strField(asRecord(resRec.run), 'id');
+              const runSt = strField(resRec, 'status') || strField(asRecord(resRec.run), 'status');
+              const passed = numField(resRec, 'passedHosts');
+              const total = numField(resRec, 'hostCount');
+              const meta = [
+                runId,
+                runSt,
+                passed !== null && total !== null && total > 0 ? `${passed}/${total} hosts` : '',
+              ]
+                .filter(Boolean)
+                .join(' | ');
+              if (!wfName && !meta) return null;
+              return { name: wfName, meta, trustRequired: Boolean(resRec.trustRequired || runSt === 'waiting_trust') };
+            })();
+
             const errorText =
               status === 'error'
                 ? (typeof resRec?.error === 'string' && resRec.error.trim()) ||
@@ -800,6 +1044,9 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
                 subGeneralSummary ||
                 directNicSummary ||
                 workflowSavedInfo ||
+                workflowUpdatedInfo ||
+                workflowDistilledInfo ||
+                workflowRunInfo ||
                 customNodeSummary ||
                 routeTestSummary ||
                 snippetManageInfo ||
@@ -1224,6 +1471,87 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
                       </div>
                     )}
 
+                    {workflowUpdatedInfo && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-workflow-updated-row"
+                      >
+                        <Badge
+                          variant="primary"
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <WorkflowIcon className="h-3 w-3 shrink-0" />
+                          <span>
+                            {tFallback(locale, 'core.agent.trace.workflowUpdated', '已同步流程', 'Playbook synced')}
+                          </span>
+                        </Badge>
+                        {workflowUpdatedInfo.name && (
+                          <span className="min-w-0 max-w-full break-words text-[11px] font-medium text-[var(--rh-text-primary)]">
+                            {workflowUpdatedInfo.name}
+                          </span>
+                        )}
+                        {workflowUpdatedInfo.meta && (
+                          <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-muted)]">
+                            {stripCjkInMono(workflowUpdatedInfo.meta)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {workflowDistilledInfo && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-workflow-distilled-row"
+                      >
+                        <Badge
+                          variant="agent"
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <SparklesIcon className="h-3 w-3 shrink-0" />
+                          <span>
+                            {tFallback(locale, 'core.agent.trace.workflowDistilled', '已固化草稿', 'Draft distilled')}
+                          </span>
+                        </Badge>
+                        {workflowDistilledInfo.name && (
+                          <span className="min-w-0 max-w-full break-words text-[11px] font-medium text-[var(--rh-text-primary)]">
+                            {workflowDistilledInfo.name}
+                          </span>
+                        )}
+                        {workflowDistilledInfo.meta && (
+                          <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-muted)]">
+                            {stripCjkInMono(workflowDistilledInfo.meta)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {workflowRunInfo && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-workflow-run-row"
+                      >
+                        <Badge
+                          variant={workflowRunInfo.trustRequired ? 'warning' : 'success'}
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <PlayIcon className="h-3 w-3 shrink-0" />
+                          <span>
+                            {tFallback(locale, 'core.agent.trace.workflowRan', '流程执行', 'Playbook run')}
+                          </span>
+                        </Badge>
+                        {workflowRunInfo.name && (
+                          <span className="min-w-0 max-w-full break-words text-[11px] font-medium text-[var(--rh-text-primary)]">
+                            {workflowRunInfo.name}
+                          </span>
+                        )}
+                        {workflowRunInfo.meta && (
+                          <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-muted)]">
+                            {stripCjkInMono(workflowRunInfo.meta)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
                     {promotedFromEphemeral && (
                       <div
                         className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
@@ -1406,5 +1734,202 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
         </StepsTimeline>
       </ToolContent>
     </Tool>
+
+    {/* Wave 25 D7: Compact Draft Review Card (workflow_distill_from_chat) */}
+    {draftCards.map((dc) => (
+      <div
+        key={`draft-${dc.key}`}
+        data-testid="agent-workflow-draft-card"
+        className="min-w-0 max-w-full overflow-hidden rounded-[var(--rh-radius-md)] border border-[var(--rh-primary-border)] bg-[var(--rh-bg-surface)] text-[11.5px] shadow-[var(--rh-shadow-card)]"
+      >
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5 border-b border-[var(--rh-border-subtle)] bg-[var(--rh-primary-soft)]/50 px-2.5 py-1.5">
+          <span className="flex min-w-0 items-center gap-1.5 font-semibold text-[var(--rh-brand-text)]">
+            <SparklesIcon className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">
+              {tFallback(locale, 'core.agent.card.draftTitle', '流程草稿已生成 · 待审阅', 'Playbook Draft Ready · Pending Review')}
+            </span>
+          </span>
+          <span className="mono shrink-0 text-[10px] text-[var(--rh-text-muted)]">
+            {stripCjkInMono(`${dc.retainedStepCount} steps / -${dc.filteredNoiseCount} noise`)}
+          </span>
+        </div>
+        <div className="flex flex-col gap-2 p-2.5">
+          <div className="min-w-0 break-words font-semibold text-[var(--rh-text-primary)]">
+            {dc.workflowName}
+          </div>
+          {dc.boundHosts.length > 0 && (
+            <div className="min-w-0 truncate text-[10.5px] text-[var(--rh-text-muted)]">
+              {dc.boundHosts.join(', ')}
+            </div>
+          )}
+          {dc.steps.length > 0 && (
+            <div className="flex flex-col gap-1">
+              {dc.steps.slice(0, 4).map((st, idx) => (
+                <div
+                  key={`${dc.key}-s-${idx}`}
+                  className="flex min-w-0 items-center gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/65 px-2 py-1 text-[11px]"
+                >
+                  <span className="mono shrink-0 text-[10px] text-[var(--rh-text-muted)]">
+                    {idx + 1}.
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-[var(--rh-text-primary)]">
+                    {st}
+                  </span>
+                </div>
+              ))}
+              {dc.steps.length > 4 && (
+                <div className="mono px-1 text-[10px] text-[var(--rh-text-muted)]">
+                  +{dc.steps.length - 4} more
+                </div>
+              )}
+            </div>
+          )}
+          {dc.workflowId && (
+            <div className="flex flex-wrap items-center justify-end gap-1.5 pt-0.5">
+              <Button
+                type="button"
+                size="xs"
+                variant="primary"
+                data-testid="agent-workflow-draft-review-btn"
+                onClick={() => onReviewWorkflowDraft?.(dc.workflowId)}
+              >
+                <span>
+                  {tFallback(locale, 'core.agent.card.draftReviewBtn', '去流程页审阅与微调', 'Review in Playbooks')}
+                </span>
+                <ArrowUpRightIcon className="h-3 w-3 shrink-0" />
+              </Button>
+            </div>
+          )}
+        </div>
+      </div>
+    ))}
+
+    {/* Wave 25 D7: Compact Live Sync Diff Card (workflow_update) */}
+    {diffCards.map((df) => (
+      <div
+        key={`diff-${df.key}`}
+        data-testid="agent-workflow-diff-card"
+        className="flex min-w-0 max-w-full flex-col gap-1.5 overflow-hidden rounded-[var(--rh-radius-md)] border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] p-2.5 text-[11.5px]"
+      >
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
+          <span className="flex min-w-0 items-center gap-1.5 font-medium text-[var(--rh-brand-text)]">
+            <WorkflowIcon className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">
+              {tFallback(locale, 'core.agent.card.diffTitle', '已实时同步至左侧流程', 'Synced live to Playbook')}
+            </span>
+          </span>
+          {df.trustInvalidated && (
+            <Badge variant="warning" className="shrink-0 text-[9.5px]">
+              {tFallback(locale, 'core.agent.card.diffTrustReset', '信任指纹已重置', 'Trust reset')}
+            </Badge>
+          )}
+        </div>
+        {df.diffs.length > 0 ? (
+          <ul className="m-0 flex list-none flex-col gap-0.5 p-0 text-[11px] text-[var(--rh-text-secondary)]">
+            {df.diffs.slice(0, 4).map((line, i) => (
+              <li key={i} className="min-w-0 break-words">
+                • {line}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          df.diffSummary && (
+            <div className="min-w-0 break-words text-[11px] text-[var(--rh-text-secondary)]">
+              {df.diffSummary}
+            </div>
+          )
+        )}
+      </div>
+    ))}
+
+    {/* Wave 25 D7: Compact Workflow Run Result / Trust Required Card (workflow_run) */}
+    {runCards.map((rc) => {
+      const isFail =
+        rc.status === 'failed' ||
+        rc.status === 'aborted' ||
+        (rc.failedHosts !== null && rc.failedHosts > 0);
+      return (
+        <div
+          key={`run-${rc.key}`}
+          data-testid="agent-workflow-run-card"
+          className={cn(
+            'flex min-w-0 max-w-full flex-col gap-1.5 overflow-hidden rounded-[var(--rh-radius-md)] border bg-[var(--rh-bg-surface)] p-2.5 text-[11.5px] shadow-[var(--rh-shadow-card)]',
+            rc.trustRequired
+              ? 'border-[var(--rh-warning-border)]'
+              : isFail
+                ? 'border-[var(--rh-danger-border)]'
+                : 'border-[var(--rh-success-border)]',
+          )}
+        >
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <span className="flex min-w-0 items-center gap-1.5 font-semibold text-[var(--rh-text-primary)]">
+              {rc.trustRequired ? (
+                <ShieldAlertIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-warning)]" />
+              ) : isFail ? (
+                <AlertCircleIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-danger)]" />
+              ) : (
+                <CheckCircle2Icon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-success)]" />
+              )}
+              <span className="truncate">{rc.workflowName}</span>
+            </span>
+            {rc.passedHosts !== null && rc.hostCount !== null && rc.hostCount > 0 && (
+              <Badge variant={isFail ? 'warning' : 'success'} className="mono shrink-0 text-[10px]">
+                {stripCjkInMono(`${rc.passedHosts}/${rc.hostCount}`)}
+              </Badge>
+            )}
+          </div>
+          {rc.trustRequired ? (
+            <div className="min-w-0 break-words text-[11px] text-[var(--rh-warning)]">
+              {tFallback(
+                locale,
+                'core.agent.card.runTrustRequired',
+                '该流程包含写入操作且尚未信任，请先核对一次变更总览。',
+                'This playbook has write steps and requires one-time trust review before auto-running.',
+              )}
+            </div>
+          ) : (
+            rc.summary && (
+              <div className="min-w-0 break-words text-[11px] text-[var(--rh-text-secondary)]">
+                {rc.summary}
+              </div>
+            )
+          )}
+          <div className="flex flex-wrap items-center justify-end gap-1.5 pt-0.5">
+            {rc.trustRequired ? (
+              rc.workflowId && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  data-testid="agent-workflow-trust-open-btn"
+                  onClick={() => onReviewWorkflowDraft?.(rc.workflowId)}
+                >
+                  <span>
+                    {tFallback(locale, 'core.agent.card.runGoTrustBtn', '去流程页核对并信任', 'Review & Trust')}
+                  </span>
+                  <ArrowUpRightIcon className="h-3 w-3 shrink-0" />
+                </Button>
+              )
+            ) : (
+              rc.runId && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  data-testid="agent-workflow-run-open-btn"
+                  onClick={() => onOpenWorkflowRun?.(rc.workflowId, rc.runId)}
+                >
+                  <span>
+                    {tFallback(locale, 'core.agent.card.runOpenExecBtn', '展开执行窗口', 'Open Execution Window')}
+                  </span>
+                  <ArrowUpRightIcon className="h-3 w-3 shrink-0" />
+                </Button>
+              )
+            )}
+          </div>
+        </div>
+      );
+    })}
+    </div>
   );
 }, areToolTracePropsEqual);

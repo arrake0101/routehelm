@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
 import { type HostRecord, SettingsApi, WorkflowApi } from '@/lib/bridge';
 import { hasCjk } from '@/lib/i18n';
@@ -11,15 +11,15 @@ import {
 } from '@/lib/workflow-standalone';
 import type { WorkflowDefinition } from '@/lib/workflow-types';
 import { InlineStepPicker } from '../InlineStepPicker';
+import { NewPlaybookModal } from '../NewPlaybookModal';
+import { RunbookFlowView } from '../RunbookFlowView';
+import { StepDetailModal } from '../StepDetailModal';
 import { VariablePicker, insertVariableAtCursor } from '../VariablePicker';
 import { WorkflowArtifactsPanel } from '../WorkflowArtifactsPanel';
-import { WorkflowCanvas } from '../WorkflowCanvas';
 import { WorkflowLaunchModal } from '../WorkflowLaunchModal';
 import { WorkflowSidebar } from '../WorkflowSidebar';
-import { WorkflowStepCard } from '../WorkflowStepCard';
-import { useWorkflowStore } from '../useWorkflowStore';
+import { updateStepInWorkflow } from '../runbookAdapter';
 import { localizeTemplateMeta, localizeWorkflowDescription, localizeWorkflowText } from '../workflowLocalization';
-import { installReactFlowJsdomMocks } from './reactflow-test-utils';
 
 function makeWorkflow(): WorkflowDefinition {
   return {
@@ -64,16 +64,8 @@ function makeWorkflow(): WorkflowDefinition {
 }
 
 describe('Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
-  let restoreMocks: (() => void) | null = null;
-
-  beforeEach(() => {
-    restoreMocks = installReactFlowJsdomMocks();
-  });
-
   afterEach(() => {
     vi.restoreAllMocks();
-    restoreMocks?.();
-    restoreMocks = null;
   });
 
   it('P1: VariablePicker surfaces inputs.*, item.* (inside logic.batch), and upstream steps.<id>.output.* tokens and inserts at cursor', async () => {
@@ -114,7 +106,23 @@ describe('Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
     expect(result).toBe('ssh root@{{item.hostId}} --port 22');
   });
 
-  it('P1/P2: shows dirty badge on Live Runbook edit, disables Save during in-flight save, and shows saved badge on completion', async () => {
+  it('P1/P2: shows dirty badge on StepDetailModal edit, disables Save during in-flight save, and shows saved badge on completion', async () => {
+    render(<App initialRoute="workflows" />);
+    await screen.findByTestId('wf-sidebar-new-btn', undefined, { timeout: 5000 });
+    fireEvent.click(screen.getByTestId('wf-sidebar-new-btn'));
+    await screen.findByTestId('new-playbook-modal');
+    fireEvent.click(screen.getByTestId('new-playbook-starter-tpl-01-deploy-speedtest'));
+    await screen.findByTestId('runbook-step-row-step1_facts');
+
+    expect(screen.queryByTestId('wf-dirty-badge')).not.toBeInTheDocument();
+
+    // Open StepDetailModal for step1_facts and edit title -> dirty badge appears
+    fireEvent.click(screen.getByTestId('runbook-step-row-step1_facts'));
+    const titleInput = await screen.findByTestId('step-modal-title-input');
+    fireEvent.change(titleInput, { target: { value: 'Edited Step Title' } });
+    fireEvent.click(screen.getByTestId('step-modal-done-btn'));
+    expect(screen.getByTestId('wf-dirty-badge')).toBeInTheDocument();
+
     let resolveSave!: (wf: WorkflowDefinition) => void;
     const saveSpy = vi.spyOn(WorkflowApi, 'saveWorkflow').mockImplementation(
       (wf) =>
@@ -122,21 +130,6 @@ describe('Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
           resolveSave = () => resolve(wf);
         }),
     );
-
-    render(<App initialRoute="workflows" />);
-    await screen.findByTestId('wf-sidebar-new-btn', undefined, { timeout: 5000 });
-    fireEvent.click(screen.getByTestId('wf-sidebar-new-btn'));
-    await screen.findByTestId('new-playbook-modal');
-    fireEvent.click(screen.getByTestId('new-playbook-starter-tpl-01-deploy-speedtest'));
-    await screen.findByTestId('runbook-step-card-step1_facts');
-
-    expect(screen.queryByTestId('wf-dirty-badge')).not.toBeInTheDocument();
-
-    // Expand step1_facts and edit title inline -> dirty badge appears
-    fireEvent.click(screen.getByTestId('runbook-step-toggle-step1_facts'));
-    const titleInput = await screen.findByTestId('runbook-step-title-input-step1_facts');
-    fireEvent.change(titleInput, { target: { value: 'Edited Step Title' } });
-    expect(screen.getByTestId('wf-dirty-badge')).toBeInTheDocument();
 
     // Click Save twice rapidly -> second click is guarded while in-flight
     const saveBtn = screen.getByTestId('wf-save-btn') as HTMLButtonElement;
@@ -181,10 +174,10 @@ describe('Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
     expect(newModal.textContent).not.toContain('patch_blocked_lxc');
     expect(hasCjk(newModal.textContent ?? '')).toBe(false);
 
-    // Clone tpl-02-batch-audit-rank in en-US mode -> zero Chinese leaked in Transparent Playbook
+    // Clone tpl-02-batch-audit-rank in en-US mode -> zero Chinese leaked in v6.1 Playbook
     fireEvent.click(screen.getByTestId('new-playbook-starter-tpl-02-batch-audit-rank'));
     const runbook = await screen.findByTestId('runbook-flow-view');
-    await screen.findByTestId('runbook-batch-batch_hosts_02');
+    await screen.findByTestId('runbook-step-row-ssh_check_03');
     expect(hasCjk(runbook.textContent ?? '')).toBe(false);
   });
 
@@ -230,20 +223,22 @@ describe('Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
     });
     unmount();
 
-    // InlineStepPicker 0-hits empty search state
+    // InlineStepPicker Modal E 0-hits empty search state
     const { unmount: unmountPicker } = render(
       <InlineStepPicker
         locale="en-US"
+        open={true}
+        onOpenChange={vi.fn()}
+        hideTrigger={true}
         blocks={STANDALONE_BLOCKS_12}
         customNodes={[]}
         allWorkflows={[]}
         onInsertNode={() => {}}
       />,
     );
-    fireEvent.click(screen.getByTestId('inline-step-picker-trigger'));
     const search = await screen.findByTestId('inline-step-picker-search');
     fireEvent.change(search, { target: { value: 'nonexistent-xyz-block' } });
-    expect(screen.getByTestId('inline-step-picker-popup').textContent).toContain('No matching');
+    expect(screen.getByTestId('inline-picker-empty')).toBeInTheDocument();
     unmountPicker();
 
     // Run status badges across WorkflowSidebar & WorkflowArtifactsPanel in both locales
@@ -313,7 +308,7 @@ describe('Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
     }
   });
 
-  it('Commercial Copy: enforces jargon-free copy across WorkflowSidebar, InlineStepPicker, and WorkflowCanvas in zh-CN & en-US', async () => {
+  it('Commercial Copy: enforces jargon-free copy across WorkflowSidebar, NewPlaybookModal, and RunbookFlowView in zh-CN & en-US', async () => {
     const bannedJargonRe =
       /\bVPS\b|\bHostFacts\b|\bHITL\b|金丝雀|积木|验货|落盘|硬熔断|物理网卡真连|22\+5|patch_blocked_lxc/;
 
@@ -338,30 +333,44 @@ describe('Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
       }
       unmountSb();
 
-      const { container: canvasContainer, unmount: unmountCanvas } = render(
-        <div style={{ width: 1000, height: 700, display: 'flex' }}>
-          <WorkflowCanvas
-            locale={loc}
-            subView="replay"
-            workflow={STANDALONE_TEMPLATES_3[0].definition}
-            blocks={STANDALONE_BLOCKS_12}
-            hosts={[]}
-            selectedNodeId="trigger_form_01"
-            selectedRun={null}
-            validationIssues={[]}
-            onSelectNode={() => {}}
-            onOpenAgentRescue={() => {}}
-          />
-        </div>,
+      const { container: flowContainer, unmount: unmountFlow } = render(
+        <RunbookFlowView
+          locale={loc}
+          workflow={STANDALONE_TEMPLATES_3[0].definition}
+          blocks={STANDALONE_BLOCKS_12}
+          hosts={[]}
+          onOpenStepDetail={() => {}}
+          onOpenAddStep={() => {}}
+        />,
       );
-      expect(canvasContainer.textContent ?? '').not.toMatch(bannedJargonRe);
+      expect(flowContainer.textContent ?? '').not.toMatch(bannedJargonRe);
       if (loc === 'en-US') {
-        expect(hasCjk(canvasContainer.textContent ?? '')).toBe(false);
+        expect(hasCjk(flowContainer.textContent ?? '')).toBe(false);
       }
-      for (const monoEl of Array.from(canvasContainer.querySelectorAll('.mono, code, pre, kbd'))) {
+      for (const monoEl of Array.from(flowContainer.querySelectorAll('.mono, code, pre, kbd'))) {
         expect(hasCjk(monoEl.textContent ?? '')).toBe(false);
       }
-      unmountCanvas();
+      unmountFlow();
+
+      const { unmount: unmountNew } = render(
+        <NewPlaybookModal
+          open={true}
+          onOpenChange={() => {}}
+          locale={loc}
+          hosts={[]}
+          templates={STANDALONE_TEMPLATES_3}
+          onCreateBlank={() => {}}
+          onCloneTemplate={() => {}}
+          onAskAiGenerate={() => {}}
+          onGoToAgentFlow={() => {}}
+        />,
+      );
+      const modalEl = screen.getByTestId('new-playbook-modal');
+      expect(modalEl.textContent ?? '').not.toMatch(bannedJargonRe);
+      if (loc === 'en-US') {
+        expect(hasCjk(modalEl.textContent ?? '')).toBe(false);
+      }
+      unmountNew();
     }
 
     for (const tpl of STANDALONE_TEMPLATES_3) {
@@ -443,65 +452,16 @@ describe('Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
     expect(screen.getByTestId('launch-field-1-domain')).toBeInTheDocument();
   });
 
-  it('useWorkflowStore.updateNode clears parentId: undefined, converts coords to absolute, and prunes cross-batch edges', () => {
-    const batchDef: WorkflowDefinition = {
-      id: 'wf-reparent-test',
-      version: 2,
-      name: 'Reparent Test',
-      isOfficial: false,
-      cronEnabled: false,
-      defaultMode: 'serial',
-      defaultFailPolicy: 'stop_on_error',
-      nodes: [
-        { id: 'trg', type: 'trigger.form', label: 'Trigger', target: 'memory', position: { x: 40, y: 80 }, config: {} },
-        {
-          id: 'batch_1',
-          type: 'logic.batch',
-          label: 'Batch',
-          target: 'memory',
-          position: { x: 300, y: 120 },
-          width: 380,
-          height: 220,
-          config: { itemsExpr: '{{inputs.hostIds}}', strategy: 'parallel' },
-        },
-        {
-          id: 'child_1',
-          type: 'ssh.exec',
-          label: 'Child 1',
-          target: 'host',
-          parentId: 'batch_1',
-          position: { x: 30, y: 70 },
-          config: { hostRef: '{{item.hostId}}', script: 'echo 1' },
-        },
-        {
-          id: 'child_2',
-          type: 'ssh.exec',
-          label: 'Child 2',
-          target: 'host',
-          parentId: 'batch_1',
-          position: { x: 200, y: 70 },
-          config: { hostRef: '{{item.hostId}}', script: 'echo 2' },
-        },
-      ],
-      edges: [
-        { id: 'e_top', source: 'trg', sourceHandle: 'out', target: 'batch_1' },
-        { id: 'e_inner', source: 'child_1', sourceHandle: 'out', target: 'child_2' },
-      ],
-    };
-
-    act(() => {
-      useWorkflowStore.getState().loadDefinition(batchDef);
-      useWorkflowStore.getState().updateNode('child_1', { parentId: undefined });
+  it('updateStepInWorkflow cleanly updates per-step hostId and policy without mutating input definition', () => {
+    const orig = makeWorkflow();
+    const updated = updateStepInWorkflow(orig, 'n_ssh', {
+      hostId: 'sg-bgp-02',
+      policy: { onFail: 'continue', retries: 2 },
     });
-
-    const state = useWorkflowStore.getState();
-    const child1 = state.nodes.find((n) => n.id === 'child_1');
-    expect(child1?.parentId).toBeUndefined();
-    expect(child1?.data.node.parentId).toBeUndefined();
-    expect(child1?.position.x).toBe(330);
-    expect(child1?.position.y).toBe(190);
-    expect(state.edges.some((e) => e.id === 'e_inner')).toBe(false);
-    expect(state.edges.some((e) => e.id === 'e_top')).toBe(true);
+    expect(orig.nodes.find((n) => n.id === 'n_ssh')?.hostId).toBeUndefined();
+    expect(updated.nodes.find((n) => n.id === 'n_ssh')?.hostId).toBe('sg-bgp-02');
+    expect(updated.nodes.find((n) => n.id === 'n_ssh')?.policy?.onFail).toBe('continue');
+    expect(updated.nodes.find((n) => n.id === 'n_ssh')?.policy?.retries).toBe(2);
   });
 
   it('WorkflowArtifactsPanel renders CJK artifacts legibly with 0 CJK in .mono/code/pre/kbd', () => {
@@ -538,7 +498,7 @@ describe('Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
     }
   });
 
-  it('WorkflowStepCard renders trigger.form secret/unknown inputs safely and WorkflowLaunchModal localizes tpl-04 select options in en-US', () => {
+  it('StepDetailModal renders trigger.form secret/unknown inputs safely and WorkflowLaunchModal localizes tpl-04 select options in en-US', () => {
     const wfWithSecret: WorkflowDefinition = {
       ...makeWorkflow(),
       nodes: [
@@ -558,22 +518,23 @@ describe('Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
       ],
       edges: [],
     };
-    const { container, unmount } = render(
-      <WorkflowStepCard
+    const { unmount } = render(
+      <StepDetailModal
+        open={true}
+        onOpenChange={() => {}}
         locale="en-US"
         workflow={wfWithSecret}
         node={wfWithSecret.nodes[0]}
-        index={0}
+        stepIndex={0}
         totalCount={1}
-        isExpanded={true}
         blocks={STANDALONE_BLOCKS_12}
-        onToggleExpand={() => {}}
         onUpdateNode={() => {}}
         onDeleteNode={() => {}}
       />,
     );
-    expect(screen.getByTestId('runbook-step-editor-n_trigger')).toBeInTheDocument();
-    for (const monoEl of Array.from(container.querySelectorAll('.mono, code, pre, kbd'))) {
+    const modal = screen.getByTestId('step-detail-modal');
+    expect(modal).toBeInTheDocument();
+    for (const monoEl of Array.from(modal.querySelectorAll('.mono, code, pre, kbd'))) {
       expect(hasCjk(monoEl.textContent ?? '')).toBe(false);
     }
     unmount();

@@ -183,3 +183,8 @@ export const WorkflowStep = "workflow:step";
  */
 export const WorkflowStepLog = "workflow:step_log";
 
+/**
+ * Name of the custom event "workflow:updated".
+ */
+export const WorkflowUpdated = "workflow:updated";
+

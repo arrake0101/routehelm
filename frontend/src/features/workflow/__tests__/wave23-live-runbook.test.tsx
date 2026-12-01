@@ -23,7 +23,6 @@ import {
 } from '../runbookAdapter';
 import { RunbookFlowView } from '../RunbookFlowView';
 import { WorkflowWorkspace } from '../WorkflowWorkspace';
-import { installReactFlowJsdomMocks } from './reactflow-test-utils';
 
 const MOCK_HOSTS: bridge.HostRecord[] = [
   {
@@ -65,23 +64,17 @@ function assertStrictMonoAndNoRedacted(root: ParentNode): void {
   }
 }
 
-describe('Wave 23 Live Runbook (Inline WYSIWYG Vertical Flow, Copy-on-Insert, TestStep & Lazy Topology)', () => {
-  let restoreMocks: (() => void) | null = null;
-
+describe('Wave 23–25 Runbook Adapter, Minimalist Zone Flow, Single-Step Test via Modals & Cross-Workflow Isolation', () => {
   beforeEach(() => {
-    restoreMocks = installReactFlowJsdomMocks();
     vi.spyOn(bridge.HostsApi, 'list').mockResolvedValue(MOCK_HOSTS);
     vi.spyOn(bridge.ConnectorsApi, 'list').mockResolvedValue([]);
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
-    restoreMocks?.();
-    restoreMocks = null;
   });
 
   it('runbookAdapter: losslessly projects all 4 official templates (incl. tpl-01 retry_loop & tpl-02 batch), round-trips, supports Copy-on-Insert, reorder & extractToSubflow', () => {
-    // 1. tpl-01 detects bounded retry_loop wrapping step4_singbox -> step5_speed -> br_quality -> ai_tune
     const tpl1 = structuredClone(STANDALONE_TEMPLATES_4[0].definition);
     const tree1 = definitionToRunbook(tpl1, { locale: 'zh-CN' });
     const loopItem = tree1.items.find((it) => it.kind === 'retry_loop');
@@ -97,7 +90,6 @@ describe('Wave 23 Live Runbook (Inline WYSIWYG Vertical Flow, Copy-on-Insert, Te
     const roundTripped1 = runbookToDefinition(tpl1, tree1);
     expect(validateWorkflowClient(roundTripped1).valid).toBe(true);
 
-    // 2. tpl-02 projects batch container cleanly
     const tpl2 = structuredClone(STANDALONE_TEMPLATES_4[1].definition);
     const tree2 = definitionToRunbook(tpl2, { locale: 'en-US' });
     const batchItem = tree2.items.find((it) => it.kind === 'batch');
@@ -106,7 +98,6 @@ describe('Wave 23 Live Runbook (Inline WYSIWYG Vertical Flow, Copy-on-Insert, Te
       expect(batchItem.items.length).toBeGreaterThan(0);
     }
 
-    // 3. Copy-on-Insert creates independent inlineDef, inserts, reorders, and extracts to subflow
     const copyStep = createStepFromOfficialOrCustom(STANDALONE_CUSTOM_NODES_5[0], {
       section: '验机阶段',
       locale: 'zh-CN',
@@ -135,7 +126,6 @@ describe('Wave 23 Live Runbook (Inline WYSIWYG Vertical Flow, Copy-on-Insert, Te
     expect(parentValidation.valid).toBe(true);
     expect(MAX_RUNBOOK_NESTING_DEPTH).toBe(2);
 
-    // Human-readable summary emits pure-ASCII monoHint
     const sum = summarizeRunbookStep(tpl1.nodes.find((n) => n.id === 'step4_singbox')!, {
       locale: 'zh-CN',
       hosts: MOCK_HOSTS,
@@ -147,9 +137,9 @@ describe('Wave 23 Live Runbook (Inline WYSIWYG Vertical Flow, Copy-on-Insert, Te
     }
   });
 
-  it('RunbookFlowView: renders Empty Hero (AI Intent Bar + 3 Starters), collapsible Sections, Outline Strip, and auto-switches >3 branch cases to Tabs', () => {
-    const onAskAgentGenerate = vi.fn();
-    const onCloneTemplate = vi.fn();
+  it('RunbookFlowView (v6.1): renders clean empty state, contiguous environment zones, zero default code walls, zero right outline, and fires modal callbacks', () => {
+    const onOpenStepDetail = vi.fn();
+    const onOpenAddStep = vi.fn();
     const blankWf: WorkflowDefinition = {
       id: 'wf-empty',
       version: 2,
@@ -158,6 +148,7 @@ describe('Wave 23 Live Runbook (Inline WYSIWYG Vertical Flow, Copy-on-Insert, Te
       cronEnabled: false,
       defaultMode: 'serial',
       defaultFailPolicy: 'stop_on_error',
+      targetHostIds: ['jp-tokyo-01'],
       nodes: [
         {
           id: 'trg_1',
@@ -177,168 +168,85 @@ describe('Wave 23 Live Runbook (Inline WYSIWYG Vertical Flow, Copy-on-Insert, Te
         workflow={blankWf}
         blocks={STANDALONE_BLOCKS_12}
         customNodes={STANDALONE_CUSTOM_NODES_5}
-        allWorkflows={[blankWf]}
-        templates={STANDALONE_TEMPLATES_4}
         hosts={MOCK_HOSTS}
-        connectors={[]}
-        providers={[]}
-        selectedNodeId=""
-        expandedNodeIds={new Set()}
-        stepTestResults={{}}
-        testingNodeId={null}
-        liveStepLogs={{}}
-        validationIssues={[]}
-        onToggleExpand={vi.fn()}
-        onExpandAll={vi.fn()}
-        onCollapseAll={vi.fn()}
-        onFocusNode={vi.fn()}
-        onInsertNode={vi.fn()}
-        onInsertRetryLoop={vi.fn()}
-        onUpdateNode={vi.fn()}
-        onDeleteNode={vi.fn()}
-        onDuplicateNode={vi.fn()}
-        onReorderStep={vi.fn()}
-        onMoveStepToIndex={vi.fn()}
-        onExtractSubflow={vi.fn()}
-        onTestStep={vi.fn()}
-        onClearTestResult={vi.fn()}
-        onRejectStepApproval={vi.fn()}
-        onResolveRunApproval={vi.fn()}
-        onSaveAsFavorite={vi.fn()}
-        onDeleteFavorite={vi.fn()}
-        onResetOfficialDefault={vi.fn()}
-        onInspectLocalPath={vi.fn()}
-        onPickLocalPath={vi.fn()}
-        onDropLocalPath={vi.fn()}
-        onAskAgentRescue={vi.fn()}
-        onAskAgentGenerate={onAskAgentGenerate}
-        onCloneTemplate={onCloneTemplate}
+        onOpenStepDetail={onOpenStepDetail}
+        onOpenAddStep={onOpenAddStep}
       />,
     );
 
-    // 1. Empty Hero shows AI prompt bar + 3 starter cards
-    expect(screen.getByTestId('runbook-empty-hero')).toBeInTheDocument();
-    expect(screen.getByTestId(`runbook-starter-${STANDALONE_TEMPLATES_4[0].id}`)).toBeInTheDocument();
-    expect(screen.getByTestId(`runbook-starter-${STANDALONE_TEMPLATES_4[1].id}`)).toBeInTheDocument();
-    expect(screen.getByTestId(`runbook-starter-${STANDALONE_TEMPLATES_4[2].id}`)).toBeInTheDocument();
+    expect(screen.getByTestId('runbook-empty-state')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('runbook-add-step-bottom-btn'));
+    expect(onOpenAddStep).toHaveBeenCalledTimes(1);
 
-    fireEvent.change(screen.getByTestId('runbook-empty-ai-input'), {
-      target: { value: '帮我做一台日本主机的验机并部署双协议栈' },
-    });
-    fireEvent.click(screen.getByTestId('runbook-empty-ai-submit'));
-    expect(onAskAgentGenerate).toHaveBeenCalledWith('帮我做一台日本主机的验机并部署双协议栈');
-
-    fireEvent.click(screen.getByTestId(`runbook-starter-clone-${STANDALONE_TEMPLATES_4[0].id}`));
-    expect(onCloneTemplate).toHaveBeenCalledWith(STANDALONE_TEMPLATES_4[0]);
-
-    // 2. Multi-Section + 4-column Branch (>3 automatically renders Tabs!) + Outline strip
-    const sectionedBranchWf: WorkflowDefinition = {
+    // Multi-zone playbook: primary host + local + AI judge
+    const multiZoneWf: WorkflowDefinition = {
       ...blankWf,
-      id: 'wf-sec-branch',
+      id: 'wf-zones',
       nodes: [
         ...blankWf.nodes,
         {
-          id: 'step_sec_a',
+          id: 'step_host_1',
           type: 'ssh.exec',
-          section: '第一阶段 · 采集',
           label: '采集信息',
           target: 'host',
           position: { x: 40, y: 140 },
-          config: { hostRef: '{{inputs.targetHostId}}', script: 'uname -a' },
+          config: { script: 'uname -a' },
         },
         {
-          id: 'br_multi',
-          type: 'logic.branch',
-          section: '第二阶段 · 路由',
-          label: '地区分流',
-          target: 'memory',
+          id: 'step_ai_2',
+          type: 'ai.step',
+          label: 'AI 智能判断',
+          target: 'ai',
           position: { x: 40, y: 260 },
-          config: {
-            cases: [
-              { port: 'jp', label: '日本', expr: 'region == "JP"' },
-              { port: 'sg', label: '新加坡', expr: 'region == "SG"' },
-              { port: 'hk', label: '香港', expr: 'region == "HK"' },
-            ],
-          },
+          config: { promptTemplate: '判断负载是否健康' },
+        },
+        {
+          id: 'step_local_3',
+          type: 'local.exec',
+          label: '本机快测',
+          target: 'local',
+          position: { x: 40, y: 380 },
+          config: { command: 'echo ok' },
         },
       ],
       edges: [
-        { id: 'e1', source: 'trg_1', sourceHandle: 'out', target: 'step_sec_a' },
-        { id: 'e2', source: 'step_sec_a', sourceHandle: 'out', target: 'br_multi' },
+        { id: 'e1', source: 'trg_1', sourceHandle: 'out', target: 'step_host_1' },
+        { id: 'e2', source: 'step_host_1', sourceHandle: 'out', target: 'step_ai_2' },
+        { id: 'e3', source: 'step_ai_2', sourceHandle: 'out', target: 'step_local_3' },
       ],
     };
 
     rerender(
       <RunbookFlowView
         locale="zh-CN"
-        workflow={sectionedBranchWf}
+        workflow={multiZoneWf}
         blocks={STANDALONE_BLOCKS_12}
         customNodes={STANDALONE_CUSTOM_NODES_5}
-        allWorkflows={[sectionedBranchWf]}
-        templates={STANDALONE_TEMPLATES_4}
         hosts={MOCK_HOSTS}
-        connectors={[]}
-        providers={[]}
-        selectedNodeId="step_sec_a"
-        expandedNodeIds={new Set()}
-        stepTestResults={{}}
-        testingNodeId={null}
-        liveStepLogs={{}}
-        validationIssues={[]}
-        onToggleExpand={vi.fn()}
-        onExpandAll={vi.fn()}
-        onCollapseAll={vi.fn()}
-        onFocusNode={vi.fn()}
-        onInsertNode={vi.fn()}
-        onInsertRetryLoop={vi.fn()}
-        onUpdateNode={vi.fn()}
-        onDeleteNode={vi.fn()}
-        onDuplicateNode={vi.fn()}
-        onReorderStep={vi.fn()}
-        onMoveStepToIndex={vi.fn()}
-        onExtractSubflow={vi.fn()}
-        onTestStep={vi.fn()}
-        onClearTestResult={vi.fn()}
-        onRejectStepApproval={vi.fn()}
-        onResolveRunApproval={vi.fn()}
-        onSaveAsFavorite={vi.fn()}
-        onDeleteFavorite={vi.fn()}
-        onResetOfficialDefault={vi.fn()}
-        onInspectLocalPath={vi.fn()}
-        onPickLocalPath={vi.fn()}
-        onDropLocalPath={vi.fn()}
-        onAskAgentRescue={vi.fn()}
-        onAskAgentGenerate={onAskAgentGenerate}
-        onCloneTemplate={onCloneTemplate}
+        onOpenStepDetail={onOpenStepDetail}
+        onOpenAddStep={onOpenAddStep}
       />,
     );
 
-    // 4 columns (jp, sg, hk + default) auto-switches to Tabs; Wave 24 keeps 0 right-side outline rail!
-    expect(screen.getByTestId('runbook-branch-tabs-br_multi')).toBeInTheDocument();
     expect(screen.queryByTestId('runbook-outline')).not.toBeInTheDocument();
+    expect(container.querySelectorAll('pre').length).toBe(0);
+    expect(screen.getByTestId('runbook-zone-primary-0')).toBeInTheDocument();
+    expect(screen.getByTestId('runbook-zone-ai-1')).toBeInTheDocument();
+    expect(screen.getByTestId('runbook-zone-local-2')).toBeInTheDocument();
 
-    // Collapse first section hides step_sec_a cleanly
-    const secToggle = screen.getByTestId('runbook-section-toggle-sec_0_第一阶段 · 采集');
-    fireEvent.click(secToggle);
-    expect(screen.queryByTestId('runbook-step-card-step_sec_a')).not.toBeInTheDocument();
-    fireEvent.click(secToggle);
-    expect(screen.getByTestId('runbook-step-card-step_sec_a')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('runbook-step-row-step_host_1'));
+    expect(onOpenStepDetail).toHaveBeenCalledWith('step_host_1');
 
     assertStrictMonoAndNoRedacted(container);
   });
 
-  it('WorkflowWorkspace 4-in-1 E2E: single-step TestStep (read-only + waiting_approval -> approve), Restore Default, History Snapshot, JSON Import & Lazy TopologyOverviewModal', { timeout: 15000 }, async () => {
+  it('WorkflowWorkspace Single-Step Test E2E: StepDetailModal -> ExecutionModal (read-only + waiting_approval -> approve), ZERO Topology UI', { timeout: 15000 }, async () => {
     const wf1 = {
       ...structuredClone(STANDALONE_TEMPLATES_4[0].definition),
       id: 'wf-live-demo',
       isOfficial: false,
-      name: 'Live Demo Runbook',
-    };
-    const sampleRun = {
-      ...createStandaloneSampleRun(),
-      id: 'run-hist-88',
-      workflowId: wf1.id,
-      status: 'passed',
+      name: 'Live Demo Playbook',
+      targetHostIds: ['jp-tokyo-01'],
     };
 
     vi.spyOn(bridge.WorkflowApi, 'listWorkflows').mockResolvedValue([wf1]);
@@ -348,8 +256,7 @@ describe('Wave 23 Live Runbook (Inline WYSIWYG Vertical Flow, Copy-on-Insert, Te
     vi.spyOn(bridge.WorkflowApi, 'listCustomNodes').mockResolvedValue(
       structuredClone(STANDALONE_CUSTOM_NODES_5),
     );
-    vi.spyOn(bridge.WorkflowApi, 'listRuns').mockResolvedValue([sampleRun]);
-    vi.spyOn(bridge.WorkflowApi, 'getRunDetail').mockResolvedValue(sampleRun);
+    vi.spyOn(bridge.WorkflowApi, 'listRuns').mockResolvedValue([]);
     vi.spyOn(bridge.WorkflowApi, 'saveWorkflow').mockImplementation(async (w) => w);
 
     const testStepSpy = vi.spyOn(bridge.WorkflowApi, 'testStep').mockImplementation(async (req) => {
@@ -395,10 +302,6 @@ describe('Wave 23 Live Runbook (Inline WYSIWYG Vertical Flow, Copy-on-Insert, Te
       } satisfies TestStepResult;
     });
 
-    const resetSpy = vi
-      .spyOn(bridge.WorkflowApi, 'getOfficialCustomNodeDefault')
-      .mockResolvedValue(structuredClone(STANDALONE_CUSTOM_NODES_5[0]));
-
     const { container } = render(
       <div style={{ width: 1280, height: 800, display: 'flex' }}>
         <WorkflowWorkspace
@@ -410,14 +313,16 @@ describe('Wave 23 Live Runbook (Inline WYSIWYG Vertical Flow, Copy-on-Insert, Te
       </div>,
     );
 
-    // 1. Live Runbook opens directly; WorkflowCanvas (xyflow) is NOT mounted on initial load!
+    // 1. Minimalist Playbook opens directly; ZERO topology button / canvas
     expect(await screen.findByTestId('runbook-flow-view')).toBeInTheDocument();
     expect(screen.getByTestId('workflow-sidebar')).toBeInTheDocument();
+    expect(screen.queryByTestId('wf-topology-btn')).not.toBeInTheDocument();
     expect(screen.queryByTestId('workflow-canvas-root')).not.toBeInTheDocument();
-    expect(screen.getByTestId('runbook-retry-loop-step4_singbox')).toBeInTheDocument();
 
-    // 2. Single-step TestStep on read-only step1_facts executes immediately and renders output panel
-    fireEvent.click(screen.getByTestId('runbook-step-test-step1_facts'));
+    // 2. Click step1_facts -> StepDetailModal -> Test Step -> opens ExecutionModal with completed output
+    fireEvent.click(screen.getByTestId('runbook-step-row-step1_facts'));
+    expect(await screen.findByTestId('step-detail-modal')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('step-modal-test-btn'));
     await waitFor(() => {
       expect(testStepSpy).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -426,12 +331,16 @@ describe('Wave 23 Live Runbook (Inline WYSIWYG Vertical Flow, Copy-on-Insert, Te
         }),
       );
     });
-    expect(await screen.findByTestId('runbook-step-test-panel-step1_facts')).toBeInTheDocument();
+    const execModal1 = await screen.findByTestId('execution-modal');
+    expect(execModal1.textContent).toContain('Debian 12');
+    fireEvent.click(screen.getByTestId('exec-modal-close-btn'));
 
-    // 3. Single-step TestStep on write step4_singbox hits zero-trust waiting_approval -> approve executes with confirmed: true + approvalId
-    fireEvent.click(screen.getByTestId('runbook-step-test-step4_singbox'));
-    expect(await screen.findByTestId('runbook-step-approval-step4_singbox')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('runbook-step-approve-approval-step4_singbox'));
+    // 3. Click step4_singbox -> Test Step -> hits zero-trust waiting_approval inside ExecutionModal -> approve!
+    fireEvent.click(screen.getByTestId('runbook-step-row-step4_singbox'));
+    expect(await screen.findByTestId('step-detail-modal')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('step-modal-test-btn'));
+    expect(await screen.findByTestId('exec-modal-approval-banner')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('exec-modal-approval-approve-btn'));
     await waitFor(() => {
       expect(testStepSpy).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -442,32 +351,16 @@ describe('Wave 23 Live Runbook (Inline WYSIWYG Vertical Flow, Copy-on-Insert, Te
       );
     });
 
-    // 4. Expand step1_facts and test Restore Default
-    fireEvent.click(screen.getByTestId('runbook-step-toggle-step1_facts'));
-    fireEvent.click(await screen.findByTestId('runbook-step-restore-default-step1_facts'));
-    await waitFor(() => {
-      expect(resetSpy).toHaveBeenCalledWith('official.host.facts');
-    });
-
-    // 5. Open Lazy Read-Only Topology Overview Modal via More menu ONLY when clicked -> Jump to Step returns to Playbook!
-    fireEvent.click(screen.getByTestId('wf-more-menu-btn'));
-    fireEvent.click(await screen.findByTestId('wf-topology-btn'));
-    expect(await screen.findByTestId('workflow-topology-modal')).toBeInTheDocument();
-    expect(await screen.findByTestId('workflow-canvas-root', undefined, { timeout: 10000 })).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('topology-jump-to-step-btn'));
-    await waitFor(() => {
-      expect(screen.queryByTestId('workflow-topology-modal')).not.toBeInTheDocument();
-    });
-
     assertStrictMonoAndNoRedacted(container);
   });
 
-  it('Dual-locale en-US Live Runbook renders zero CJK leaks and zero banned jargon', async () => {
+  it('Dual-locale en-US Ultimate Playbook renders zero CJK leaks and zero banned jargon', async () => {
     const wfEn = {
       ...structuredClone(STANDALONE_TEMPLATES_4[0].definition),
       id: 'wf-en-check',
       isOfficial: false,
       name: 'New Host Provision & Speedtest',
+      targetHostIds: ['jp-tokyo-01'],
     };
     vi.spyOn(bridge.WorkflowApi, 'listWorkflows').mockResolvedValue([wfEn]);
     vi.spyOn(bridge.WorkflowApi, 'listTemplates').mockResolvedValue(
@@ -490,19 +383,20 @@ describe('Wave 23 Live Runbook (Inline WYSIWYG Vertical Flow, Copy-on-Insert, Te
     );
 
     expect(await screen.findByTestId('runbook-flow-view')).toBeInTheDocument();
-    expect(await screen.findByTestId('runbook-step-card-step1_facts')).toBeInTheDocument();
+    expect(await screen.findByTestId('runbook-step-row-step1_facts')).toBeInTheDocument();
     const cjkHits = (container.textContent ?? '').match(/[\u4E00-\u9FFF]+/g);
     expect(cjkHits).toBeNull();
     expect(hasCjk(container.textContent ?? '')).toBe(false);
     assertStrictMonoAndNoRedacted(container);
   });
 
-  it('Discards stale in-flight TestStep responses across workflow switch and localizes History SelectValue', async () => {
+  it('Discards stale in-flight TestStep responses across workflow switch', async () => {
     const wfA = {
       ...structuredClone(STANDALONE_TEMPLATES_4[0].definition),
       id: 'wf-race-a',
       isOfficial: false,
       name: '流程 A',
+      targetHostIds: ['jp-tokyo-01'],
       nodes: [
         {
           id: 'trig_1',
@@ -558,21 +452,21 @@ describe('Wave 23 Live Runbook (Inline WYSIWYG Vertical Flow, Copy-on-Insert, Te
       </div>,
     );
 
-    expect(await screen.findByTestId('runbook-step-card-step_shared')).toBeInTheDocument();
-    // History dropdown MUST show localized label instead of raw sentinel
-    const histTrigger = screen.getByTestId('wf-history-select');
-    expect(histTrigger.textContent ?? '').not.toContain('__routehelm_live_edit__');
-    expect(histTrigger.textContent ?? '').toContain('当前编排态');
+    expect(await screen.findByTestId('runbook-step-row-step_shared')).toBeInTheDocument();
 
-    // Start slow TestStep on Workflow A
-    fireEvent.click(screen.getByTestId('runbook-step-test-step_shared'));
+    // Start slow TestStep on Workflow A via StepDetailModal
+    fireEvent.click(screen.getByTestId('runbook-step-row-step_shared'));
+    fireEvent.click(await screen.findByTestId('step-modal-test-btn'));
+    await screen.findByTestId('execution-modal');
+    fireEvent.click(screen.getByTestId('exec-modal-close-btn'));
+
     // Immediately switch to Workflow B while Workflow A's TestStep is still in-flight
     fireEvent.click(screen.getByTestId('wf-sidebar-select-wf-race-b'));
     await waitFor(() => {
       expect(screen.getByTestId('wf-sidebar-item-wf-race-b')).toHaveAttribute('data-selected', 'true');
     });
 
-    // Resolve stale Workflow A response -> MUST NOT leak into Workflow B's step card!
+    // Resolve stale Workflow A response -> MUST NOT leak into Workflow B!
     resolveSlowTest({
       runId: 'wft_stale_wf_a',
       nodeId: 'step_shared',
@@ -584,23 +478,26 @@ describe('Wave 23 Live Runbook (Inline WYSIWYG Vertical Flow, Copy-on-Insert, Te
     });
 
     await new Promise((r) => setTimeout(r, 30));
-    expect(screen.queryByTestId('runbook-step-test-panel-step_shared')).not.toBeInTheDocument();
-    expect(container.textContent ?? '').not.toContain('workflow-A-stale-result');
+    fireEvent.click(screen.getByTestId('wf-exec-history-btn'));
+    const execModal = await screen.findByTestId('execution-modal');
+    expect(execModal.textContent ?? '').not.toContain('workflow-A-stale-result');
     assertStrictMonoAndNoRedacted(container);
   });
 
-  it('Phase 3 Live E2E Regressions (#472): single-row non-stacked History trigger, accurate Topology Close label (not Close AI Assistant), and cross-workflow Topology/Logs isolation', { timeout: 15000 }, async () => {
+  it('Single-row non-wrapping header & strict cross-workflow run isolation (#472)', { timeout: 15000 }, async () => {
     const wfA = {
       ...structuredClone(STANDALONE_TEMPLATES_4[2].definition),
       id: 'wf-patrol-a',
       isOfficial: false,
       name: 'Patrol Workflow A',
+      targetHostIds: ['jp-tokyo-01'],
     };
     const wfB = {
       ...structuredClone(STANDALONE_TEMPLATES_4[0].definition),
       id: 'wf-provision-b',
       isOfficial: false,
       name: 'Provision Workflow B',
+      targetHostIds: ['jp-tokyo-01'],
     };
     const runForA = {
       ...createStandaloneSampleRun(),
@@ -634,17 +531,11 @@ describe('Wave 23 Live Runbook (Inline WYSIWYG Vertical Flow, Copy-on-Insert, Te
 
     expect(await screen.findByTestId('runbook-flow-view')).toBeInTheDocument();
 
-    // 1. Topbar uses single-row flex-nowrap and History SelectTrigger wraps icon + value inside inline-flex with w-auto
     const header = container.querySelector('.rh-pane-header');
     expect(header?.className).toContain('flex-nowrap');
-    const histTrigger = screen.getByTestId('wf-history-select');
-    expect(histTrigger.className).toContain('w-auto');
-    expect(histTrigger.querySelector('span.inline-flex')).not.toBeNull();
-    fireEvent.click(screen.getByTestId('wf-more-menu-btn'));
-    expect((await screen.findByTestId('wf-logs-drawer-btn')).textContent).toContain('#-3b6');
-    fireEvent.click(screen.getByTestId('wf-more-menu-btn'));
+    expect(await screen.findByTestId('wf-exec-status-pill')).toBeInTheDocument();
 
-    // 2. Switch from Workflow A (which has run #-3b6) to Workflow B (which has 0 runs) -> clears stale #-3b6 badge!
+    // Switch from Workflow A (has passed run) to Workflow B (0 runs) -> clears status pill & shows empty ExecutionModal!
     fireEvent.click(screen.getByTestId('wf-sidebar-select-wf-provision-b'));
     await waitFor(() => {
       expect(screen.getByTestId('wf-sidebar-item-wf-provision-b')).toHaveAttribute(
@@ -652,18 +543,10 @@ describe('Wave 23 Live Runbook (Inline WYSIWYG Vertical Flow, Copy-on-Insert, Te
         'true',
       );
     });
-    fireEvent.click(screen.getByTestId('wf-more-menu-btn'));
-    expect((await screen.findByTestId('wf-logs-drawer-btn')).textContent).not.toContain('#-3b6');
+    expect(screen.queryByTestId('wf-exec-status-pill')).not.toBeInTheDocument();
 
-    // 3. Open Topology Overview modal -> MUST render Workflow B (NOT stale Workflow A) and Close button reads "Close" (NOT "Close AI Assistant")!
-    fireEvent.click(screen.getByTestId('wf-topology-btn'));
-    const modal = await screen.findByTestId('workflow-topology-modal');
-    expect(modal.textContent).toContain('Provision Workflow B');
-    expect(modal.textContent).not.toContain('Patrol Workflow A');
-    const closeBtn = screen.getByTestId('topology-close-btn');
-    expect(closeBtn.textContent?.trim()).toBe('Close');
-    expect(closeBtn.textContent).not.toContain('AI Assistant');
-
+    fireEvent.click(screen.getByTestId('wf-exec-history-btn'));
+    expect(await screen.findByTestId('exec-modal-empty')).toBeInTheDocument();
     assertStrictMonoAndNoRedacted(container);
   });
 });

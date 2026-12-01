@@ -246,24 +246,29 @@ func TestWave20_SubscriptionServiceHTTPBridge_Palette_And_OfficialCustomNode(t *
 		"inputs":     map[string]any{},
 	}, http.StatusOK)
 	runMap, _ := runRes["result"].(map[string]any)
-	// official.sub.sync_and_publish is write_confirm, so Eino pauses at HITL approval before pushing!
-	if runMap["status"] == "waiting_hitl" {
-		runID, _ := runMap["id"].(string)
-		pendApp, _ := runMap["pendingApproval"].(map[string]any)
-		approvalID, _ := pendApp["approvalId"].(string)
-		if approvalID == "" {
-			t.Fatalf("expected pendingApproval.approvalId, got %+v", runMap)
-		}
-		resApp := callRPC(t, ts.URL, "WorkflowService.ResolveApproval", map[string]any{
-			"runId":      runID,
-			"approvalId": approvalID,
-			"approve":    true,
-		}, http.StatusOK)
-		runMap, _ = resApp["result"].(map[string]any)
+	// official.sub.sync_and_publish is write_confirm: Wave 25 TrustDigest gate blocks untrusted run first!
+	if runMap["status"] != "waiting_trust" {
+		raw, _ := json.MarshalIndent(runMap, "", "  ")
+		t.Fatalf("expected untrusted official.sub.sync_and_publish workflow to return waiting_trust, got:\n%s", string(raw))
 	}
+	trustOv, _ := runMap["trustOverview"].(map[string]any)
+	digest, _ := trustOv["currentDigest"].(string)
+	if digest == "" {
+		t.Fatalf("expected trustOverview.currentDigest, got %+v", runMap)
+	}
+	_ = callRPC(t, ts.URL, "WorkflowService.TrustWorkflow", map[string]any{
+		"workflowId":     savedWFID,
+		"expectedDigest": digest,
+	}, http.StatusOK)
+	runRes2 := callRPC(t, ts.URL, "WorkflowService.StartRun", map[string]any{
+		"workflowId": savedWFID,
+		"hostIds":    []string{"jp-tokyo-01"},
+		"inputs":     map[string]any{},
+	}, http.StatusOK)
+	runMap, _ = runRes2["result"].(map[string]any)
 	if runMap["status"] != "passed" {
 		raw, _ := json.MarshalIndent(runMap, "", "  ")
-		t.Fatalf("expected official.sub.sync_and_publish workflow run to pass, got:\n%s", string(raw))
+		t.Fatalf("expected trusted official.sub.sync_and_publish workflow run to pass with 0 popups, got:\n%s", string(raw))
 	}
 	runJSON, _ := json.Marshal(runMap)
 	if !strings.Contains(string(runJSON), `"published":true`) || !strings.Contains(string(runJSON), `"verifyStatus":"verified"`) {

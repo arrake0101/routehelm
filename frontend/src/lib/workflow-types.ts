@@ -358,6 +358,16 @@ export interface WorkflowEdge {
   toNodeId?: string;
 }
 
+export type HostSelectorMode = 'static' | 'dynamic';
+
+export interface HostSelector {
+  mode: HostSelectorMode;
+  hostIds?: string[];
+  tags?: string[];
+  regions?: string[];
+  onlineOnly?: boolean;
+}
+
 export interface WorkflowDefinition {
   id: string;
   version: number;
@@ -371,6 +381,19 @@ export interface WorkflowDefinition {
   defaultMode: WorkflowExecMode | string;
   defaultFailPolicy: WorkflowFailPolicy | string;
   targetHostIds?: string[];
+  /** Wave 25: Unified static/dynamic host selector for scalable 30-100+ host playbooks. */
+  hostSelector?: HostSelector;
+  /** Wave 25: When true on multi-host mutating playbooks, pause after verifying the 1st host. */
+  batchFirstGuard?: boolean;
+  /** Wave 25: Marks drafts distilled via Agent /flow awaiting one-time user review & trust. */
+  isDraftFromChat?: boolean;
+  /** Wave 25: Content-addressed SHA-256 fingerprint signed when user trusted this version. */
+  trustedDigest?: string;
+  trustedAt?: string;
+  /** Wave 25: Runtime-computed current digest & trust status populated by backend. */
+  currentDigest?: string;
+  isTrusted?: boolean;
+  trustReason?: string;
   inputsSchema?: WorkflowInputField[];
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
@@ -413,6 +436,9 @@ export interface RunRequest {
   triggerSource?: string;
   triggerPayload?: Record<string, unknown>;
   definition?: WorkflowDefinition;
+  /** Wave 25: Sign & trust `expectedDigest` atomically before running when confirming TrustOverviewModal. */
+  trustAndRun?: boolean;
+  expectedDigest?: string;
 }
 
 export interface BatchRunRequest {
@@ -484,6 +510,9 @@ export interface ResolvedHostTarget {
   name: string;
   address: string;
   sshRouteMode: string;
+  region?: string;
+  tags?: string[];
+  status?: string;
   missing?: boolean;
   inherited?: boolean;
 }
@@ -508,6 +537,8 @@ export interface StepExecutionPlan {
 export interface PreviewStepPlanRequest {
   workflow: WorkflowDefinition;
   nodeId: string;
+  /** Wave 25: Optional sample host override for previewing multi-host steps against a specific host in StepDetailModal. */
+  sampleHostId?: string;
   inputs?: Record<string, unknown>;
   priorStepOutputs?: Record<string, Record<string, unknown>>;
   locale?: string;
@@ -531,6 +562,124 @@ export function normalizeStepExecutionPlan(raw: StepExecutionPlan): StepExecutio
     riskLevel: raw.riskLevel || 'read_only',
     requiresApproval: Boolean(raw.requiresApproval),
     engineMode: raw.engineMode || 'custom_script',
+    warnings: Array.isArray(raw.warnings) ? raw.warnings : [],
+  };
+}
+
+export interface TrustStepSummary {
+  nodeId: string;
+  label: string;
+  type: string;
+  targetKind: StepPlanTargetKind | string;
+  riskLevel: string;
+  summary: string;
+  commandHint?: string;
+  scriptPath?: string;
+  scriptSha256?: string;
+  drifted?: boolean;
+  warnings?: string[];
+}
+
+export interface TrustOverview {
+  workflowId: string;
+  workflowName: string;
+  currentDigest: string;
+  trustedDigest?: string;
+  trustedAt?: string;
+  isTrusted: boolean;
+  requiresTrust: boolean;
+  hasMutatingSteps: boolean;
+  hasLocalSteps: boolean;
+  scriptDrifted?: boolean;
+  reason: string;
+  resolvedHosts: ResolvedHostTarget[];
+  steps: TrustStepSummary[];
+  mutatingStepCount: number;
+  warnings?: string[];
+}
+
+export interface GenerateStepRequest {
+  prompt: string;
+  targetHostId?: string;
+  hostIds?: string[];
+  locale?: string;
+}
+
+export interface GenerateStepDraft {
+  node: WorkflowNode;
+  summary: string;
+  riskLevel: CustomNodeRiskLevel | string;
+  explanation: string;
+  command?: string;
+  targetOs?: string;
+  usedLlm?: boolean;
+  warnings?: string[];
+}
+
+export interface DistillWorkflowRequest {
+  sessionId: string;
+  name?: string;
+  prompt?: string;
+  locale?: string;
+}
+
+export interface DistillWorkflowResult {
+  workflow: WorkflowDefinition;
+  workflowId: string;
+  workflowName: string;
+  retainedStepCount: number;
+  filteredNoiseCount: number;
+  boundHosts: ResolvedHostTarget[];
+  steps: string[];
+  summary: string;
+  warnings?: string[];
+}
+
+export function normalizeHostSelector(raw?: HostSelector | null): HostSelector | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const mode: HostSelectorMode = raw.mode === 'dynamic' ? 'dynamic' : 'static';
+  return {
+    mode,
+    hostIds: Array.isArray(raw.hostIds) ? raw.hostIds.filter((s) => typeof s === 'string' && s.trim()) : [],
+    tags: Array.isArray(raw.tags) ? raw.tags.filter((s) => typeof s === 'string' && s.trim()) : [],
+    regions: Array.isArray(raw.regions) ? raw.regions.filter((s) => typeof s === 'string' && s.trim()) : [],
+    onlineOnly: raw.onlineOnly !== undefined ? Boolean(raw.onlineOnly) : true,
+  };
+}
+
+export function normalizeTrustOverview(raw: TrustOverview): TrustOverview {
+  const steps = Array.isArray(raw.steps)
+    ? raw.steps.map((s) => ({
+        ...s,
+        warnings: Array.isArray(s.warnings) ? s.warnings : [],
+      }))
+    : [];
+  return {
+    ...raw,
+    resolvedHosts: Array.isArray(raw.resolvedHosts) ? raw.resolvedHosts : [],
+    steps,
+    mutatingStepCount: typeof raw.mutatingStepCount === 'number' ? raw.mutatingStepCount : steps.length,
+    warnings: Array.isArray(raw.warnings) ? raw.warnings : [],
+    isTrusted: Boolean(raw.isTrusted),
+    requiresTrust: Boolean(raw.requiresTrust),
+    hasMutatingSteps: Boolean(raw.hasMutatingSteps),
+    hasLocalSteps: Boolean(raw.hasLocalSteps),
+    reason: raw.reason || (raw.isTrusted ? 'trusted' : 'never_trusted'),
+  };
+}
+
+export function normalizeDistillWorkflowResult(raw: DistillWorkflowResult): DistillWorkflowResult {
+  const workflow = normalizeWorkflowDefinition(raw.workflow);
+  return {
+    ...raw,
+    workflow,
+    workflowId: raw.workflowId || workflow.id,
+    workflowName: raw.workflowName || workflow.name,
+    retainedStepCount: Number(raw.retainedStepCount) || 0,
+    filteredNoiseCount: Number(raw.filteredNoiseCount) || 0,
+    boundHosts: Array.isArray(raw.boundHosts) ? raw.boundHosts : [],
+    steps: Array.isArray(raw.steps) ? raw.steps : [],
+    summary: raw.summary || '',
     warnings: Array.isArray(raw.warnings) ? raw.warnings : [],
   };
 }
@@ -673,6 +822,12 @@ export interface RunDetail {
   pendingHitlId?: string;
   pendingNodeId?: string;
   pendingApproval?: WorkflowApprovalRequest;
+  /** Wave 25: Populated when status === 'waiting_trust' (untrusted mutating playbook). */
+  trustOverview?: TrustOverview;
+  /** Wave 25: True when an AI step returned decision='stop_early' with stopOnFalse enabled. */
+  stoppedEarlyByAi?: boolean;
+  /** Wave 25: Host IDs that failed during multi-host isolated execution (for RetryFailedHosts). */
+  failedHostIds?: string[];
   definitionSnapshot: WorkflowDefinition;
   hostStates: Record<string, HostRunState>;
   nodeStates?: Record<string, NodeRunState>;
@@ -1266,6 +1421,14 @@ export function normalizeWorkflowDefinition(raw: Partial<WorkflowDefinition> & {
     defaultMode: raw.defaultMode || 'canary',
     defaultFailPolicy: raw.defaultFailPolicy || 'stop_on_error',
     ...(raw.targetHostIds ? { targetHostIds: [...raw.targetHostIds] } : {}),
+    ...(raw.hostSelector ? { hostSelector: normalizeHostSelector(raw.hostSelector) } : {}),
+    ...(raw.batchFirstGuard !== undefined ? { batchFirstGuard: Boolean(raw.batchFirstGuard) } : {}),
+    ...(raw.isDraftFromChat !== undefined ? { isDraftFromChat: Boolean(raw.isDraftFromChat) } : {}),
+    ...(raw.trustedDigest ? { trustedDigest: raw.trustedDigest } : {}),
+    ...(raw.trustedAt ? { trustedAt: raw.trustedAt } : {}),
+    ...(raw.currentDigest ? { currentDigest: raw.currentDigest } : {}),
+    ...(raw.isTrusted !== undefined ? { isTrusted: Boolean(raw.isTrusted) } : {}),
+    ...(raw.trustReason ? { trustReason: raw.trustReason } : {}),
     ...(inputsSchema ? { inputsSchema } : {}),
     nodes,
     edges,

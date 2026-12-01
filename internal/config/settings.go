@@ -233,6 +233,22 @@ type UpdaterSettings struct {
 	InstallOnQuit    bool   `json:"installOnQuit"`
 }
 
+// NormalizeAutonomy maps current and legacy Agent autonomy values onto the canonical
+// Wave 25 D8 tiers: "smart" (default), "auto_ops", or "strict".
+// Legacy mappings: "controlled" -> "strict", "hot-preview" -> "smart".
+func NormalizeAutonomy(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "strict", "controlled":
+		return "strict"
+	case "auto_ops", "auto-ops":
+		return "auto_ops"
+	case "smart", "hot-preview", "hot_preview", "":
+		return "smart"
+	default:
+		return "smart"
+	}
+}
+
 func DefaultSettings() Settings {
 	return Settings{
 		Schema: SettingsSchemaID,
@@ -261,7 +277,7 @@ func DefaultSettings() Settings {
 			CloseToTray:    false,
 		},
 		Agent: AgentSettings{
-			Autonomy:      "controlled",
+			Autonomy:      "smart",
 			ReplyLanguage: "follow-prompt",
 			Capabilities: AgentCapabilities{
 				UINav:              true,

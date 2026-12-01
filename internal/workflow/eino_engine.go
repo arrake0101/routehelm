@@ -50,11 +50,13 @@ type WorkflowState struct {
 	ItemJSON        string
 	SkipNodeIDsJSON string
 	LoopCountsJSON  string
-	LastNodeID      string
-	LastOutPort     string
-	LastStatus      string
-	ErrorText       string
-	ZeroTokens      bool
+	LastNodeID       string
+	LastOutPort      string
+	LastStatus       string
+	ErrorText        string
+	ZeroTokens       bool
+	TrustedRun       bool
+	StoppedEarlyByAI bool
 }
 
 type einoInterruptState struct {
@@ -245,6 +247,12 @@ func mergeWorkflowStates(states []WorkflowState) (WorkflowState, error) {
 		}
 		if !s.ZeroTokens {
 			merged.ZeroTokens = false
+		}
+		if s.TrustedRun {
+			merged.TrustedRun = true
+		}
+		if s.StoppedEarlyByAI {
+			merged.StoppedEarlyByAI = true
 		}
 		if s.ErrorText != "" && merged.ErrorText == "" {
 			merged.ErrorText = s.ErrorText
@@ -781,6 +789,12 @@ func (m *Manager) executeEinoNode(
 		}
 	}
 
+	// Wave 25: Trusted workflow runs execute all mutating/local steps with ZERO per-step popups!
+	// Only explicit operator-placed `hitl.approve` checkpoints pause inside a trusted run.
+	if st.TrustedRun && n.Type != "hitl.approve" {
+		needsApproval = false
+	}
+
 	var resumeDecision einoResumeDecision
 	var hasResume bool
 	if needsApproval {
@@ -924,10 +938,31 @@ func (m *Manager) executeEinoNode(
 		}
 	}
 
-	// 4. Execute custom.node OR atomic block
+	// 4. Execute custom.node OR atomic block (with bounded Policy.Retries 0..3)
+	maxRetries := n.Policy.Retries
+	if maxRetries < 0 {
+		maxRetries = 0
+	}
+	if maxRetries > 3 {
+		maxRetries = 3
+	}
 	if hasCustomDef {
 		start := time.Now()
-		stepOut, execErr := m.executeCustomNode(ctx, def, n, st, customPrep, resumeDecision.EditedCommand)
+		var stepOut blocks.StepOutput
+		var execErr error
+		for attempt := 0; attempt <= maxRetries; attempt++ {
+			stepOut, execErr = m.executeCustomNode(ctx, def, n, st, customPrep, resumeDecision.EditedCommand)
+			if execErr == nil && stepOut.Status != "error" && stepOut.Status != "fail" {
+				break
+			}
+			if attempt < maxRetries {
+				select {
+				case <-ctx.Done():
+					break
+				case <-time.After(200 * time.Millisecond):
+				}
+			}
+		}
 		durMs := time.Since(start).Milliseconds()
 		if execErr != nil {
 			stepOut = blocks.StepOutput{
@@ -1009,7 +1044,21 @@ func (m *Manager) executeEinoNode(
 	}
 
 	start := time.Now()
-	stepOut, execErr := exec.Execute(ctx, ec, m.runtimeDeps())
+	var stepOut blocks.StepOutput
+	var execErr error
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		stepOut, execErr = exec.Execute(ctx, ec, m.runtimeDeps())
+		if execErr == nil && stepOut.Status != "error" && stepOut.Status != "fail" {
+			break
+		}
+		if attempt < maxRetries {
+			select {
+			case <-ctx.Done():
+				break
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
+	}
 	durMs := time.Since(start).Milliseconds()
 	if execErr != nil {
 		stepOut = blocks.StepOutput{
@@ -1017,6 +1066,24 @@ func (m *Manager) executeEinoNode(
 			OutPort: "error",
 			Error:   m.scrubStr(execErr.Error()),
 		}
+	}
+
+	// Wave 25: if ai.step decided stop_early with stopOnFalse=true, safely skip all downstream nodes
+	// and mark st.StoppedEarlyByAI = true so the playbook finishes cleanly without running remaining writes!
+	if n.Type == "ai.step" && stepOut.Status == "pass" && (stepOut.OutPort == "stop_early" || boolFromMap(stepOut.Output, "stopEarly", false)) {
+		st.StoppedEarlyByAI = true
+		down := computeDownstreamNodes(def, n.ID)
+		skipMap := decodeBoolMapJSON(st.SkipNodeIDsJSON)
+		if skipMap == nil {
+			skipMap = make(map[string]bool)
+		}
+		for dnID := range down {
+			if dnID != n.ID {
+				skipMap[dnID] = true
+			}
+		}
+		st.SkipNodeIDsJSON = marshalJSONDefault(skipMap, "{}")
+		stepOut.OutPort = "out"
 	}
 
 	// If trigger.form or trigger.cron produced merged default inputs, persist them into st.InputsJSON!

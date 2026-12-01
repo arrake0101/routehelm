@@ -35,6 +35,7 @@ func init() {
 	application.RegisterEvent[any]("agent:hitl")
 	application.RegisterEvent[any]("agent:providers")
 	application.RegisterEvent[any]("workflow:event")
+	application.RegisterEvent[any]("workflow:updated")
 	application.RegisterEvent[any]("workflow:run")
 	application.RegisterEvent[any]("workflow:step")
 	application.RegisterEvent[any]("workflow:step_log")

@@ -43,6 +43,7 @@ declare module "@wailsio/runtime" {
             "workflow:run_updated": any;
             "workflow:step": any;
             "workflow:step_log": any;
+            "workflow:updated": any;
         }
     }
 }

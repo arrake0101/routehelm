@@ -24,12 +24,20 @@ export function DeleteWorkflow(id: string): $CancellablePromise<void> {
     return $Call.ByID(3650042812, id);
 }
 
+export function DistillWorkflowFromSession(req: workflow$0.DistillWorkflowRequest): $CancellablePromise<workflow$0.DistillWorkflowResult> {
+    return $Call.ByID(3597168104, req);
+}
+
 export function DuplicateCustomNode(id: string, newName: string): $CancellablePromise<workflow$0.CustomNodeDef> {
     return $Call.ByID(136160440, id, newName);
 }
 
 export function ExportCustomNodeJSON(id: string): $CancellablePromise<string> {
     return $Call.ByID(3099514525, id);
+}
+
+export function GenerateStepFromPrompt(req: workflow$0.GenerateStepRequest): $CancellablePromise<workflow$0.GenerateStepDraft> {
+    return $Call.ByID(3084318333, req);
 }
 
 export function GetCustomNode(id: string): $CancellablePromise<workflow$0.CustomNodeDef> {
@@ -46,6 +54,10 @@ export function GetRunArtifacts(runID: string): $CancellablePromise<workflow$0.W
 
 export function GetRunDetail(runID: string): $CancellablePromise<workflow$0.RunDetail> {
     return $Call.ByID(4005206842, runID);
+}
+
+export function GetTrustOverview(def: workflow$0.Definition, locale: string): $CancellablePromise<workflow$0.TrustOverview> {
+    return $Call.ByID(2434053995, def, locale);
 }
 
 export function GetWorkflow(id: string): $CancellablePromise<workflow$0.Definition> {
@@ -108,12 +120,24 @@ export function ResolveApproval(req: workflow$0.ResolveApprovalRequest): $Cancel
     return $Call.ByID(1300994005, req);
 }
 
+export function ResolveHostSelector(sel: workflow$0.HostSelector): $CancellablePromise<workflow$0.ResolvedHostTarget[] | null> {
+    return $Call.ByID(1882429309, sel);
+}
+
 export function ResolveManualGate(runID: string, nodeID: string, optionID: string): $CancellablePromise<workflow$0.RunDetail> {
     return $Call.ByID(3971179687, runID, nodeID, optionID);
 }
 
+export function RetryFailedHosts(runID: string): $CancellablePromise<workflow$0.RunDetail> {
+    return $Call.ByID(3626120608, runID);
+}
+
 export function RetryRunHost(runID: string, hostID: string): $CancellablePromise<workflow$0.RunDetail> {
     return $Call.ByID(886002843, runID, hostID);
+}
+
+export function RevokeWorkflowTrust(workflowID: string): $CancellablePromise<workflow$0.Definition> {
+    return $Call.ByID(232568505, workflowID);
 }
 
 export function RunWorkflow(req: workflow$0.RunRequest): $CancellablePromise<workflow$0.RunDetail> {
@@ -146,6 +170,10 @@ export function TestStep(req: workflow$0.TestStepRequest): $CancellablePromise<w
 
 export function TriggerCronNow(workflowID: string): $CancellablePromise<workflow$0.RunDetail> {
     return $Call.ByID(1760844354, workflowID);
+}
+
+export function TrustWorkflow(workflowID: string, expectedDigest: string): $CancellablePromise<workflow$0.Definition> {
+    return $Call.ByID(2977720441, workflowID, expectedDigest);
 }
 
 export function ValidateWorkflow(def: workflow$0.Definition): $CancellablePromise<workflow$0.ValidationReport> {

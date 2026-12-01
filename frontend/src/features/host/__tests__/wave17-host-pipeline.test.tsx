@@ -1,7 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
-import { installReactFlowJsdomMocks } from '@/features/workflow/__tests__/reactflow-test-utils';
 import { HostsApi, type HostRecord, type PhysicalNICInfo, type ProbeSnapshot } from '@/lib/bridge';
 import { hasCjk } from '@/lib/i18n';
 import { AddHostModal } from '../AddHostModal';
@@ -117,16 +116,8 @@ function makeHost(overrides: Partial<HostRecord> = {}): HostRecord {
 }
 
 describe('Wave 17 Host Pipeline UI (SSH 4-Mode Route, Physical NIC Direct, Podman/DNS, IPQuality Degraded, Incremental Audit & 5-Step Handoff)', () => {
-  let restoreRfMocks: (() => void) | null = null;
-
-  beforeEach(() => {
-    restoreRfMocks = installReactFlowJsdomMocks();
-  });
-
   afterEach(() => {
     vi.restoreAllMocks();
-    restoreRfMocks?.();
-    restoreRfMocks = null;
   });
 
   it('AddHostModal & EditHostModal: supports SSH 4-mode route policy (system/proxy/jump/direct_nic), validates proxy/jump, excludes self in Edit, and saves consoleUrl/consoleNote', async () => {

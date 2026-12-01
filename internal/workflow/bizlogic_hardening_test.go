@@ -35,9 +35,12 @@ func TestBizLogicWorkflowHardeningWave16(t *testing.T) {
 			{ID: "e1", Source: "t1", SourceHandle: "out", Target: "s1"},
 		},
 	}
+	ovDis, _ := h.mgr.GetTrustOverview(ctx, disabledTrigDef, "en-US")
 	runDisTrig, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
-		Definition: &disabledTrigDef,
-		HostIDs:    []string{"jp-tokyo-01"},
+		Definition:     &disabledTrigDef,
+		HostIDs:        []string{"jp-tokyo-01"},
+		TrustAndRun:    true,
+		ExpectedDigest: ovDis.CurrentDigest,
 	})
 	if err != nil {
 		t.Fatalf("RunWorkflow disabled trigger: %v", err)
@@ -406,7 +409,7 @@ func TestWave16ReviewHardening_LocalExecSecurityAndLocks(t *testing.T) {
 	}
 	relAfter()
 
-	// 3. connector.http with requiresApproval=true pauses in waiting_hitl before sending HTTP request
+	// 3. untrusted mutating connector.http blocks in waiting_trust before sending any HTTP request
 	h := newWFHarness(t)
 	connDef := workflow.Definition{
 		ID:      "wf_http_approval",
@@ -426,7 +429,16 @@ func TestWave16ReviewHardening_LocalExecSecurityAndLocks(t *testing.T) {
 		},
 	}
 	pausedHTTP, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{Definition: &connDef})
-	if err != nil || pausedHTTP.Status != "waiting_hitl" || pausedHTTP.PendingApproval == nil || pausedHTTP.PendingApproval.Kind != "connector.http" {
-		t.Fatalf("expected connector.http requiresApproval=true to pause in waiting_hitl, got %+v (%v)", pausedHTTP, err)
+	if err != nil || pausedHTTP.Status != "waiting_trust" || pausedHTTP.TrustOverview == nil || !pausedHTTP.TrustOverview.RequiresTrust {
+		t.Fatalf("expected untrusted mutating connector.http to block in waiting_trust, got %+v (%v)", pausedHTTP, err)
+	}
+	// Stale/wrong digest MUST fail closed in waiting_trust without sending HTTP request
+	staleHTTP, err := h.mgr.RunWorkflow(ctx, workflow.RunRequest{
+		Definition:     &connDef,
+		TrustAndRun:    true,
+		ExpectedDigest: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+	})
+	if err != nil || staleHTTP.Status != "waiting_trust" {
+		t.Fatalf("expected stale digest to stay in waiting_trust, got %+v (%v)", staleHTTP, err)
 	}
 }

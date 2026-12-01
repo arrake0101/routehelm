@@ -555,14 +555,14 @@ func (m *Manager) ListWorkflows(ctx context.Context) ([]Definition, error) {
 	}
 	out := make([]Definition, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, recordToDefinition(r))
+		out = append(out, m.enrichDefinitionTrust(ctx, recordToDefinition(r)))
 	}
 	return out, nil
 }
 
 func (m *Manager) GetWorkflow(ctx context.Context, id string) (Definition, error) {
 	if tpl, ok := FindOfficialTemplate(id); ok {
-		return tpl.Definition, nil
+		return m.enrichDefinitionTrust(ctx, tpl.Definition), nil
 	}
 	rec, err := m.store.GetWorkflow(ctx, id)
 	if err != nil {
@@ -571,7 +571,7 @@ func (m *Manager) GetWorkflow(ctx context.Context, id string) (Definition, error
 		}
 		return Definition{}, err
 	}
-	return recordToDefinition(rec), nil
+	return m.enrichDefinitionTrust(ctx, recordToDefinition(rec)), nil
 }
 
 func (m *Manager) CloneTemplate(ctx context.Context, templateID, customName string, targetHostIDs []string) (Definition, error) {
@@ -690,7 +690,31 @@ func (m *Manager) SaveWorkflow(ctx context.Context, rawDef Definition) (Definiti
 		return Definition{}, fmt.Errorf("%w: %s", ErrDAGInvalid, report.Issues[0].Message)
 	}
 
+	// Wave 25: preserve TrustedDigest ONLY if executable content digest is unchanged (e.g. rename/cron toggle);
+	// ANY modification to steps, commands, scripts, or target hosts automatically invalidates prior trust!
+	newDigest, _, _ := m.ComputeWorkflowTrustDigest(ctx, def)
+	if m.store != nil {
+		if existing, gerr := m.store.GetWorkflow(ctx, def.ID); gerr == nil {
+			if existing.TrustedDigest != "" && existing.TrustedDigest == newDigest && !def.IsDraftFromChat {
+				def.TrustedDigest = existing.TrustedDigest
+				def.TrustedAt = existing.TrustedAt
+			} else {
+				def.TrustedDigest = ""
+				def.TrustedAt = ""
+			}
+		} else {
+			def.TrustedDigest = ""
+			def.TrustedAt = ""
+		}
+	}
+
 	defBytes, _ := json.Marshal(def)
+	selJSON := ""
+	if def.HostSelector != nil {
+		if sb, serr := json.Marshal(def.HostSelector); serr == nil {
+			selJSON = string(sb)
+		}
+	}
 	rec, err := m.store.UpsertWorkflow(ctx, m.vault, store.WorkflowRecord{
 		ID:                def.ID,
 		Name:              def.Name,
@@ -703,13 +727,18 @@ func (m *Manager) SaveWorkflow(ctx context.Context, rawDef Definition) (Definiti
 		DefaultMode:       def.DefaultMode,
 		DefaultFailPolicy: def.DefaultFailPolicy,
 		DefinitionJSON:    string(defBytes),
+		TrustedDigest:     def.TrustedDigest,
+		TrustedAt:         def.TrustedAt,
+		HostSelectorJSON:  selJSON,
+		IsDraftFromChat:   def.IsDraftFromChat,
+		BatchFirstGuard:   def.BatchFirstGuard,
 	})
 	if err != nil {
 		return Definition{}, err
 	}
-	saved := recordToDefinition(rec)
+	saved := m.enrichDefinitionTrust(ctx, recordToDefinition(rec))
 	m.registerOrRemoveCron(saved)
-	m.emit("workflow:event", map[string]any{"action": "saved", "workflow": saved})
+	m.emitWorkflowUpdated("saved", saved.ID, &saved)
 	return saved, nil
 }
 
@@ -743,7 +772,7 @@ func (m *Manager) DeleteWorkflow(ctx context.Context, id string) error {
 		}
 		return err
 	}
-	m.emit("workflow:event", map[string]any{"action": "deleted", "workflowId": id})
+	m.emitWorkflowUpdated("deleted", id, nil)
 	return nil
 }
 
@@ -772,7 +801,7 @@ func (m *Manager) SetCronEnabled(ctx context.Context, id, cronExpr string, enabl
 		return Definition{}, err
 	}
 	m.registerOrRemoveCron(updated)
-	m.emit("workflow:event", map[string]any{"action": "cron_updated", "workflow": updated})
+	m.emitWorkflowUpdated("cron_updated", updated.ID, &updated)
 	return updated, nil
 }
 
@@ -888,13 +917,21 @@ func (m *Manager) RunApprovedWorkflow(ctx context.Context, workflowID string, ho
 }
 
 func (m *Manager) RunApprovedWorkflowWithInputs(ctx context.Context, workflowID string, inputs map[string]any, hostIDs []string, mode, failPolicy string) (map[string]any, error) {
+	expDigest := ""
+	if def, gerr := m.GetWorkflow(ctx, workflowID); gerr == nil {
+		if ov, oerr := m.GetTrustOverview(ctx, def, "zh-CN"); oerr == nil {
+			expDigest = ov.CurrentDigest
+		}
+	}
 	det, err := m.RunWorkflow(ctx, RunRequest{
-		WorkflowID:    workflowID,
-		Inputs:        inputs,
-		HostIDs:       hostIDs,
-		Mode:          mode,
-		FailPolicy:    failPolicy,
-		TriggerSource: "agent",
+		WorkflowID:     workflowID,
+		Inputs:         inputs,
+		HostIDs:        hostIDs,
+		Mode:           mode,
+		FailPolicy:     failPolicy,
+		TriggerSource:  "agent",
+		TrustAndRun:    true,
+		ExpectedDigest: expDigest,
 	})
 	if err != nil {
 		return nil, err
@@ -987,14 +1024,34 @@ func (m *Manager) RerunFromNode(ctx context.Context, req RerunFromNodeRequest) (
 	var prevHostIDs []string
 	_ = json.Unmarshal([]byte(prevRec.HostIDsJSON), &prevHostIDs)
 
+	trustAndRun := false
+	expectedDigest := ""
+	if prevRec.Status != "waiting_trust" {
+		// Re-verify live local script integrity against saved workflow before auto-trusting rerun.
+		checkDef := def
+		if stored, serr := m.GetWorkflow(ctx, prevRec.WorkflowID); serr == nil {
+			checkDef.TrustedDigest = stored.TrustedDigest
+			checkDef.TrustedAt = stored.TrustedAt
+		}
+		if ov, oerr := m.GetTrustOverview(ctx, checkDef, "zh-CN"); oerr == nil {
+			_, dMeta, _ := m.ComputeWorkflowTrustDigest(ctx, checkDef)
+			if !ov.ScriptDrifted && !hasMissingLocalScript(dMeta) {
+				trustAndRun = true
+				expectedDigest = ov.CurrentDigest
+			}
+		}
+	}
+
 	return m.executeGraphRun(ctx, RunRequest{
-		WorkflowID:    prevRec.WorkflowID,
-		Inputs:        prevInputs,
-		HostIDs:       prevHostIDs,
-		Mode:          prevRec.Mode,
-		FailPolicy:    prevRec.FailPolicy,
-		TriggerSource: "rerun",
-		Definition:    &def,
+		WorkflowID:     prevRec.WorkflowID,
+		Inputs:         prevInputs,
+		HostIDs:        prevHostIDs,
+		Mode:           prevRec.Mode,
+		FailPolicy:     prevRec.FailPolicy,
+		TriggerSource:  "rerun",
+		Definition:     &def,
+		TrustAndRun:    trustAndRun,
+		ExpectedDigest: expectedDigest,
 	}, prevRec.BatchID, prevRec.BatchIndex, prevRec.BatchTotal, skipNodes, preloadedSteps, preloadedNodeStates)
 }
 
@@ -1025,16 +1082,21 @@ func (m *Manager) ResolveApproval(ctx context.Context, req ResolveApprovalReques
 	if strings.TrimSpace(req.ApprovalID) != "" && pendingApp.ApprovalID != "" && pendingApp.ApprovalID != strings.TrimSpace(req.ApprovalID) {
 		return RunDetail{}, fmt.Errorf("%w: approvalId mismatch", ErrApprovalNotFound)
 	}
-	interruptID := strings.TrimSpace(pendingApp.InterruptID)
-	if interruptID == "" {
-		return RunDetail{}, fmt.Errorf("%w: checkpoint interrupt id missing for run %s", ErrCheckpointMissing, runID)
-	}
-
 	var def Definition
 	if err := json.Unmarshal([]byte(runRec.DefinitionSnapshotJSON), &def); err != nil {
 		return RunDetail{}, fmt.Errorf("parse workflow snapshot: %w", err)
 	}
 	def = NormalizeDefinition(def)
+
+	// Wave 25: handle flat multi-host BatchFirstGuard resume cleanly
+	if pendingApp.Kind == batchFirstGuardApprovalKind {
+		return m.resumeBatchFirstGuard(ctx, runRec, def, req.Approve)
+	}
+
+	interruptID := strings.TrimSpace(pendingApp.InterruptID)
+	if interruptID == "" {
+		return RunDetail{}, fmt.Errorf("%w: checkpoint interrupt id missing for run %s", ErrCheckpointMissing, runID)
+	}
 
 	cpStore := &sqliteCheckPointStore{
 		store:      m.store,
@@ -1115,7 +1177,8 @@ func (m *Manager) executeGraphRun(
 		hostIDs = extractHostIDsFromInputs(inputs)
 	}
 	if len(hostIDs) == 0 {
-		hostIDs = append([]string(nil), def.TargetHostIDs...)
+		_, resolvedIDs, _ := m.resolveDefinitionHosts(ctx, def, "zh-CN")
+		hostIDs = resolvedIDs
 	}
 	if m.store != nil && len(req.HostIDs) > 0 {
 		for _, hid := range req.HostIDs {
@@ -1146,6 +1209,90 @@ func (m *Manager) executeGraphRun(
 	triggerSrc := strings.TrimSpace(req.TriggerSource)
 	if triggerSrc == "" {
 		triggerSrc = "manual"
+	}
+
+	// Wave 25: Canonical Content-Fingerprint TrustDigest Gate
+	overview, _ := m.GetTrustOverview(ctx, def, "zh-CN")
+	_, liveMeta, _ := m.ComputeWorkflowTrustDigest(ctx, def)
+	missingScript := hasMissingLocalScript(liveMeta)
+	trustedRun := overview.IsTrusted && !missingScript
+	exp := strings.TrimSpace(req.ExpectedDigest)
+	if !trustedRun && (req.TrustAndRun || exp != "") {
+		if !missingScript && exp != "" && exp == overview.CurrentDigest {
+			if req.TrustAndRun && !def.IsOfficial && def.ID != "" && m.store != nil {
+				if storedRec, gerr := m.store.GetWorkflow(ctx, def.ID); gerr == nil {
+					storedDigest, _, _ := m.ComputeWorkflowTrustDigest(ctx, recordToDefinition(storedRec))
+					if storedDigest == overview.CurrentDigest {
+						_, _ = m.TrustWorkflow(ctx, def.ID, overview.CurrentDigest)
+					}
+				}
+			}
+			trustedRun = true
+		} else {
+			ovCopy := overview
+			return RunDetail{
+				WorkflowID:         def.ID,
+				WorkflowName:       def.Name,
+				TriggerSource:      triggerSrc,
+				Mode:               mode,
+				FailPolicy:         failPolicy,
+				Status:             "waiting_trust",
+				HostIDs:            hostIDs,
+				DefinitionSnapshot: def,
+				HostStates:         map[string]HostRunState{},
+				NodeStates:         map[string]NodeRunState{},
+				Steps:              []StepLogDTO{},
+				TrustOverview:      &ovCopy,
+				Summary:            "Workflow content or bound script changed since review; re-confirm trust",
+				ZeroTokens:         true,
+			}, nil
+		}
+	}
+	if !trustedRun && overview.RequiresTrust && triggerSrc == "cron" {
+		m.logEvent("workflow", "warn", "workflow.cron.untrusted_skipped",
+			fmt.Sprintf("Skipped scheduled run for untrusted workflow %q (%s, reason=%s)", def.Name, def.ID, overview.Reason),
+			map[string]any{"workflowId": def.ID, "reason": overview.Reason})
+		ovCopy := overview
+		return RunDetail{
+			WorkflowID:         def.ID,
+			WorkflowName:       def.Name,
+			TriggerSource:      triggerSrc,
+			Mode:               mode,
+			FailPolicy:         failPolicy,
+			Status:             "waiting_trust",
+			HostIDs:            hostIDs,
+			DefinitionSnapshot: def,
+			HostStates:         map[string]HostRunState{},
+			NodeStates:         map[string]NodeRunState{},
+			Steps:              []StepLogDTO{},
+			TrustOverview:      &ovCopy,
+			Summary:            "Scheduled run skipped: workflow version requires trust review",
+			ZeroTokens:         true,
+		}, nil
+	}
+	if !trustedRun && overview.RequiresTrust {
+		ovCopy := overview
+		return RunDetail{
+			WorkflowID:         def.ID,
+			WorkflowName:       def.Name,
+			TriggerSource:      triggerSrc,
+			Mode:               mode,
+			FailPolicy:         failPolicy,
+			Status:             "waiting_trust",
+			HostIDs:            hostIDs,
+			DefinitionSnapshot: def,
+			HostStates:         map[string]HostRunState{},
+			NodeStates:         map[string]NodeRunState{},
+			Steps:              []StepLogDTO{},
+			TrustOverview:      &ovCopy,
+			Summary:            "Workflow requires version trust confirmation before executing write/local steps",
+			ZeroTokens:         true,
+		}, nil
+	}
+
+	// Wave 25: Flat multi-host playbook execution with strict per-host isolation & optional BatchFirstGuard
+	if len(hostIDs) > 1 && len(skipNodes) == 0 && !hasLogicBatchNode(def) && hasHostTargetedNode(def) {
+		return m.executeMultiHostPlaybookRun(ctx, def, req, inputs, hostIDs, mode, failPolicy, triggerSrc, trustedRun, overview.HasMutatingSteps)
 	}
 
 	runID := "wfr_" + uuid.NewString()[:12]
@@ -1185,6 +1332,7 @@ func (m *Manager) executeGraphRun(
 		inputs, hostIDs, skipNodes, preloadedSteps, preloadedNodeStates,
 		batchID, batchIdx, batchTotal,
 	)
+	initState.TrustedRun = trustedRun
 	scrubWorkflowState(m.vault, &initState)
 
 	cpStore := &sqliteCheckPointStore{
@@ -1349,6 +1497,9 @@ func (m *Manager) finalizeEinoInvocation(
 	if strings.TrimSpace(outSt.InputsJSON) != "" && outSt.InputsJSON != "{}" {
 		runRec.InputsJSON = outSt.InputsJSON
 	}
+	if outSt.StoppedEarlyByAI && !strings.Contains(summary, "stopped early by AI") {
+		summary += " (stopped early by AI)"
+	}
 	runRec.Summary = m.scrubStr(summary)
 	runRec.ZeroTokens = outSt.ZeroTokens
 	runRec.FinishedAt = now
@@ -1359,6 +1510,9 @@ func (m *Manager) finalizeEinoInvocation(
 	detail, err := m.GetRunDetail(ctx, runRec.ID)
 	if err != nil {
 		detail = runRecordToDetail(runRec, []StepLogDTO{}, []WorkflowArtifact{})
+	}
+	if outSt.StoppedEarlyByAI {
+		detail.StoppedEarlyByAI = true
 	}
 	m.emit("workflow:run", detail)
 	m.emit("workflow:run_updated", detail)
@@ -1656,6 +1810,16 @@ func recordToDefinition(r store.WorkflowRecord) Definition {
 	if r.DefaultFailPolicy != "" {
 		def.DefaultFailPolicy = r.DefaultFailPolicy
 	}
+	def.TrustedDigest = strings.TrimSpace(r.TrustedDigest)
+	def.TrustedAt = strings.TrimSpace(r.TrustedAt)
+	def.IsDraftFromChat = r.IsDraftFromChat
+	def.BatchFirstGuard = r.BatchFirstGuard
+	if strings.TrimSpace(r.HostSelectorJSON) != "" && strings.TrimSpace(r.HostSelectorJSON) != "{}" {
+		var sel HostSelector
+		if json.Unmarshal([]byte(r.HostSelectorJSON), &sel) == nil && strings.TrimSpace(sel.Mode) != "" {
+			def.HostSelector = &sel
+		}
+	}
 	def.CreatedAt = r.CreatedAt
 	def.UpdatedAt = r.UpdatedAt
 	return NormalizeDefinition(def)
@@ -1687,6 +1851,7 @@ func runRecordToDetail(r store.WorkflowRunRecord, steps []StepLogDTO, artifacts 
 		}
 	}
 	resumable := (r.Status == "waiting_hitl" || r.Status == "waiting_gate" || r.Status == "canary_pending") && pendingApp != nil && pendingApp.InterruptID != ""
+	stoppedEarly := strings.Contains(r.Summary, "stopped early by AI") || strings.Contains(r.Summary, "stopped_early_by_ai")
 
 	return RunDetail{
 		ID:                 r.ID,
@@ -1711,6 +1876,8 @@ func runRecordToDetail(r store.WorkflowRunRecord, steps []StepLogDTO, artifacts 
 		BatchIndex:         r.BatchIndex,
 		BatchTotal:         r.BatchTotal,
 		Resumable:          resumable,
+		StoppedEarlyByAI:   stoppedEarly,
+		FailedHostIDs:      extractFailedHostIDs(hostStates),
 		Summary:            r.Summary,
 		ZeroTokens:         r.ZeroTokens,
 		StartedAt:          r.StartedAt,

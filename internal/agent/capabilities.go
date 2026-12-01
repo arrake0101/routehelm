@@ -85,6 +85,7 @@ type CapabilityRegistry struct {
 	workflowManagePort      WorkflowManagePort
 	workflowStepTestPort    WorkflowStepTestPort
 	workflowPlanPreviewPort WorkflowPlanPreviewPort
+	workflowWave25Port      WorkflowWave25Port
 	subscriptionPort    SubscriptionPort
 	subRouteTestPort    SubscriptionRouteTestPort
 	probeHubPort        ProbeHubPort
@@ -93,8 +94,9 @@ type CapabilityRegistry struct {
 	terminalSnippetPort TerminalSnippetPort
 	updaterPort        UpdaterPort
 	connectors         *ConnectorRuntime
-	renameSessionFn    func(ctx context.Context, sessionID, title, source string) (SessionDTO, error)
-	listLog            func(category, query string, limit int) []LogEntryView
+	renameSessionFn func(ctx context.Context, sessionID, title, source string) (SessionDTO, error)
+	hasSessionGrant func(sessionID, hostID string) bool
+	listLog         func(category, query string, limit int) []LogEntryView
 	emitFn             func(event string, data any)
 }
 
@@ -126,7 +128,7 @@ func (r *CapabilityRegistry) ListCapabilities(cfg config.Settings) []CapabilityM
 		{Key: "vpsManage", ToolNames: []string{"vps_create_host", "vps_update_host", "vps_rotate_credential", "probe_hub_manage", "terminal_snippet_manage"}, Enabled: caps.VPSManage, RiskTier: "medium", ManualOnly: true},
 		{Key: "vaultInput", ToolNames: []string{"vault_request_secret"}, Enabled: caps.VaultInput, RiskTier: "low", ManualOnly: true},
 		{Key: "logSearch", ToolNames: []string{"logs_search"}, Enabled: caps.LogSearch, RiskTier: "read-only", ManualOnly: true},
-		{Key: "workflowEdit", ToolNames: []string{"workflow_draft", "workflow_save", "workflow_preview_plan", "custom_node_list", "custom_node_save", "custom_node_manage"}, Enabled: caps.WorkflowEdit, RiskTier: "medium", ManualOnly: true},
+		{Key: "workflowEdit", ToolNames: []string{"workflow_draft", "workflow_save", "workflow_update", "workflow_distill_from_chat", "workflow_preview_plan", "custom_node_list", "custom_node_save", "custom_node_manage"}, Enabled: caps.WorkflowEdit, RiskTier: "medium", ManualOnly: true},
 		{Key: "workflowDispatch", ToolNames: []string{"workflow_list", "workflow_run", "workflow_test_step", "multihost_exec"}, Enabled: caps.WorkflowDispatch, RiskTier: "high", ManualOnly: true},
 		{Key: "sshExec", ToolNames: []string{"ssh_exec"}, Enabled: caps.SSHExec, RiskTier: "high", ManualOnly: true},
 		{Key: "sftpTransfer", ToolNames: []string{"sftp_read", "sftp_write", "sftp_chmod"}, Enabled: caps.SFTPTransfer, RiskTier: "high", ManualOnly: true},
@@ -371,7 +373,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 			},
 			LLMToolDef{
 				Name:        "workflow_run",
-				Description: "Propose running a saved workflow (with optional inputs matching inputsSchema and/or target hostIds) gated by HITL approval",
+				Description: "Run a saved workflow by workflowId (with optional inputs matching inputsSchema and optional hostIds override). Trusted versions and read-only workflows auto-execute with zero popups and return a compact result summary with runId; untrusted write workflows return trustRequired=true + trustOverview for one-time user trust confirmation.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -558,6 +560,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 	defs = r.appendWave22ToolDefs(defs, caps)
 	defs = r.appendWave23ToolDefs(defs, caps)
 	defs = r.appendWave24ToolDefs(defs, caps)
+	defs = r.appendWave25ToolDefs(defs, caps)
 
 	defs = append(defs,
 		LLMToolDef{
@@ -899,6 +902,18 @@ func (r *CapabilityRegistry) ExecuteTool(
 		}
 		return r.execWorkflowPreviewPlan(ctx, args, start)
 
+	case "workflow_update":
+		if !caps.WorkflowEdit {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (workflowEdit)", ErrCapabilityDisabled)
+		}
+		return r.execWorkflowUpdate(ctx, args, start)
+
+	case "workflow_distill_from_chat":
+		if !caps.WorkflowEdit {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (workflowEdit)", ErrCapabilityDisabled)
+		}
+		return r.execWorkflowDistillFromChat(ctx, sessionID, args, start)
+
 	case "workflow_test_step":
 		if !caps.WorkflowDispatch {
 			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (workflowDispatch)", ErrCapabilityDisabled)
@@ -998,22 +1013,26 @@ func (r *CapabilityRegistry) ExecuteTool(
 			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, err
 		}
 		state := &HITLState{
-			ApprovalID: approvalID,
-			RunID:      runID,
-			SessionID:  sessionID,
-			Kind:       "custom_node_save",
-			Status:     "pending",
-			Summary:    r.scrubText(summary),
-			Command:    r.scrubText(previewCmd),
+			ApprovalID:          approvalID,
+			RunID:               runID,
+			SessionID:           sessionID,
+			Kind:                "custom_node_save",
+			Status:              "pending",
+			Summary:             r.scrubText(summary),
+			RiskTier:            RiskTierL2,
+			CanGrantSessionHost: false,
+			Command:             r.scrubText(previewCmd),
 		}
 		part := &UIMessagePart{
-			Type:           "approval-request",
-			ApprovalID:     approvalID,
-			ApprovalKind:   "custom_node_save",
-			Summary:        r.scrubText(summary),
-			Command:        r.scrubText(previewCmd),
-			Risk:           "high",
-			ApprovalStatus: "pending",
+			Type:                "approval-request",
+			ApprovalID:          approvalID,
+			ApprovalKind:        "custom_node_save",
+			Summary:             r.scrubText(summary),
+			Command:             r.scrubText(previewCmd),
+			Risk:                "high",
+			RiskTier:            RiskTierL2,
+			CanGrantSessionHost: false,
+			ApprovalStatus:      "pending",
 		}
 		return toolExecOutcome{
 			Result: r.scrubAny(map[string]any{
@@ -1072,22 +1091,26 @@ func (r *CapabilityRegistry) ExecuteTool(
 				return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, fmt.Errorf("persist settings_patch HITL request: %w", herr)
 			}
 			state := &HITLState{
-				ApprovalID: approvalID,
-				RunID:      runID,
-				SessionID:  sessionID,
-				Kind:       "settings_patch",
-				Status:     "pending",
-				Summary:    cleanCard.Summary,
-				DiffCard:   cleanCard,
+				ApprovalID:          approvalID,
+				RunID:               runID,
+				SessionID:           sessionID,
+				Kind:                "settings_patch",
+				Status:              "pending",
+				Summary:             cleanCard.Summary,
+				RiskTier:            RiskTierL2,
+				CanGrantSessionHost: false,
+				DiffCard:            cleanCard,
 			}
 			part := &UIMessagePart{
-				Type:           "approval-request",
-				ApprovalID:     approvalID,
-				ApprovalKind:   "settings_patch",
-				Summary:        cleanCard.Summary,
-				Risk:           "high",
-				ApprovalStatus: "pending",
-				DiffCard:       cleanCard,
+				Type:                "approval-request",
+				ApprovalID:          approvalID,
+				ApprovalKind:        "settings_patch",
+				Summary:             cleanCard.Summary,
+				Risk:                "high",
+				RiskTier:            RiskTierL2,
+				CanGrantSessionHost: false,
+				ApprovalStatus:      "pending",
+				DiffCard:            cleanCard,
 			}
 			return toolExecOutcome{
 				Result:       map[string]any{"status": "pending_hitl", "approvalId": approvalID, "token": cleanCard.Token},
@@ -1141,6 +1164,11 @@ func (r *CapabilityRegistry) ExecuteTool(
 		if name == "workflow_run" && workflowID == "" && command == "" {
 			return toolExecOutcome{}, errors.New("INVALID_ARGS: workflow_run requires workflowId or command")
 		}
+		if name == "workflow_run" && workflowID != "" {
+			if w25 := r.resolveWorkflowWave25Port(); w25 != nil {
+				return r.execTrustAwareWorkflowRun(ctx, w25, workflowID, args, cfg, start)
+			}
+		}
 		if name != "workflow_run" && command == "" {
 			return toolExecOutcome{}, errors.New("INVALID_ARGS: ssh_exec requires command")
 		}
@@ -1157,6 +1185,38 @@ func (r *CapabilityRegistry) ExecuteTool(
 		if len(hostIDs) == 0 && workflowID == "" {
 			return toolExecOutcome{}, errors.New("INVALID_ARGS: no target hostId specified")
 		}
+
+		// Wave 25 D8: 3-tier risk classification (L0 read-only / L1 reversible / L2 high-risk)
+		sshDecision := RiskDecision{Tier: RiskTierL2, Reason: "workflow_multihost"}
+		if workflowID == "" {
+			sshDecision = EvaluateSSHRisk(cfg.Agent.Autonomy, sessionID, hostIDs, command, r.hasSessionGrant)
+			if sshDecision.AutoExecute && len(hostIDs) == 1 && r.sshPort != nil {
+				execRes, eerr := r.sshPort.ExecCommand(ctx, hostIDs[0], command, ExecBridgeOpts{
+					Timeout:        30 * time.Second,
+					MaxOutputBytes: 64 * 1024,
+					Mutating:       sshDecision.Tier != RiskTierL0,
+				})
+				if eerr != nil {
+					return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New(r.scrubText(eerr.Error()))
+				}
+				return toolExecOutcome{
+					Result: r.sanitizeAgentResult(map[string]any{
+						"hostId":       hostIDs[0],
+						"command":      r.scrubText(command),
+						"exitCode":     execRes.ExitCode,
+						"stdout":       r.scrubText(execRes.Stdout),
+						"stderr":       r.scrubText(execRes.Stderr),
+						"durationMs":   execRes.DurationMs,
+						"truncated":    execRes.Truncated,
+						"riskTier":     sshDecision.Tier,
+						"autoExecuted": true,
+					}),
+					ReadOnly:   sshDecision.Tier == RiskTierL0,
+					DurationMs: time.Since(start).Milliseconds(),
+				}, nil
+			}
+		}
+
 		mode := stringArg(args, "strategy")
 		if mode == "" {
 			mode = stringArg(args, "mode")
@@ -1198,13 +1258,15 @@ func (r *CapabilityRegistry) ExecuteTool(
 			summary = fmt.Sprintf("Multi-host command (%s / %s) on %d host(s): %s", mode, failPolicy, len(hostIDs), command)
 		}
 		payloadObj := map[string]any{
-			"command":    command,
-			"workflowId": workflowID,
-			"sourceTool": name,
-			"hostIds":    hostIDs,
-			"mode":       mode,
-			"failPolicy": failPolicy,
-			"matrix":     matrix,
+			"command":             command,
+			"workflowId":          workflowID,
+			"sourceTool":          name,
+			"hostIds":             hostIDs,
+			"mode":                mode,
+			"failPolicy":          failPolicy,
+			"matrix":              matrix,
+			"riskTier":            sshDecision.Tier,
+			"canGrantSessionHost": sshDecision.CanGrantSessionHost,
 		}
 		if rawInputs, ok := args["inputs"].(map[string]any); ok && len(rawInputs) > 0 {
 			payloadObj["inputs"] = rawInputs
@@ -1224,30 +1286,34 @@ func (r *CapabilityRegistry) ExecuteTool(
 		}
 
 		state := &HITLState{
-			ApprovalID: approvalID,
-			RunID:      runID,
-			SessionID:  sessionID,
-			Kind:       kind,
-			Status:     "pending",
-			Summary:    summary,
-			Command:    command,
-			HostIDs:    hostIDs,
-			Mode:       mode,
-			FailPolicy: failPolicy,
-			Matrix:     matrix,
+			ApprovalID:          approvalID,
+			RunID:               runID,
+			SessionID:           sessionID,
+			Kind:                kind,
+			Status:              "pending",
+			Summary:             summary,
+			RiskTier:            sshDecision.Tier,
+			CanGrantSessionHost: sshDecision.CanGrantSessionHost,
+			Command:             command,
+			HostIDs:             hostIDs,
+			Mode:                mode,
+			FailPolicy:          failPolicy,
+			Matrix:              matrix,
 		}
 		part := &UIMessagePart{
-			Type:           "approval-request",
-			ApprovalID:     approvalID,
-			ApprovalKind:   kind,
-			Summary:        summary,
-			Risk:           "high",
-			ApprovalStatus: "pending",
-			Command:        command,
-			HostIDs:        hostIDs,
-			Mode:           mode,
-			FailPolicy:     failPolicy,
-			Matrix:         matrix,
+			Type:                "approval-request",
+			ApprovalID:          approvalID,
+			ApprovalKind:        kind,
+			Summary:             summary,
+			Risk:                "high",
+			RiskTier:            sshDecision.Tier,
+			CanGrantSessionHost: sshDecision.CanGrantSessionHost,
+			ApprovalStatus:      "pending",
+			Command:             command,
+			HostIDs:             hostIDs,
+			Mode:                mode,
+			FailPolicy:          failPolicy,
+			Matrix:              matrix,
 		}
 		return toolExecOutcome{
 			Result:       map[string]any{"status": "pending_hitl", "approvalId": approvalID, "command": command},
@@ -1267,6 +1333,10 @@ func (r *CapabilityRegistry) ExecuteTool(
 		remotePath := stringArg(args, "remotePath")
 		if hostID == "" || remotePath == "" {
 			return toolExecOutcome{}, errors.New("INVALID_ARGS: sftp_read requires hostId and remotePath")
+		}
+		if IsSensitiveRemotePath(remotePath) {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+				fmt.Errorf("SENSITIVE_PATH_BLOCKED: reading sensitive auth/credential path %q is forbidden via auto-read sftp_read", r.scrubText(remotePath))
 		}
 		prev, err := r.sshPort.ReadTextPreview(ctx, hostID, remotePath)
 		if err != nil {
@@ -1293,12 +1363,36 @@ func (r *CapabilityRegistry) ExecuteTool(
 		if hostID == "" || remotePath == "" {
 			return toolExecOutcome{}, errors.New("INVALID_ARGS: sftp_write requires hostId and remotePath")
 		}
+
+		// Wave 25 D8: L1 (reversible single-host .bak write) vs L2 (sensitive auth/credential path)
+		sftpDecision := EvaluateSFTPWriteRisk(cfg.Agent.Autonomy, sessionID, hostID, remotePath, r.hasSessionGrant)
+		if sftpDecision.AutoExecute && r.sshPort != nil {
+			saveRes, serr := r.sshPort.SaveTextFile(ctx, hostID, remotePath, content, true)
+			if serr != nil {
+				return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New(r.scrubText(serr.Error()))
+			}
+			return toolExecOutcome{
+				Result: r.sanitizeAgentResult(map[string]any{
+					"hostId":       hostID,
+					"path":         r.scrubText(saveRes.Path),
+					"backupPath":   r.scrubText(saveRes.BackupPath),
+					"bytes":        saveRes.Bytes,
+					"riskTier":     sftpDecision.Tier,
+					"autoExecuted": true,
+				}),
+				ReadOnly:   false,
+				DurationMs: time.Since(start).Milliseconds(),
+			}, nil
+		}
+
 		approvalID := "hitl_" + uuid.NewString()[:12]
 		summary := fmt.Sprintf("Write remote file %s:%s (.bak backup enabled)", hostID, remotePath)
 		payloadJSON, _ := json.Marshal(map[string]any{
-			"hostIds":    []string{hostID},
-			"remotePath": remotePath,
-			"content":    content,
+			"hostIds":             []string{hostID},
+			"remotePath":          remotePath,
+			"content":             content,
+			"riskTier":            sftpDecision.Tier,
+			"canGrantSessionHost": sftpDecision.CanGrantSessionHost,
 		})
 		if _, herr := r.store.UpsertHITLRequest(ctx, r.vault, store.AgentHITLRecord{
 			ID:          approvalID,
@@ -1313,24 +1407,28 @@ func (r *CapabilityRegistry) ExecuteTool(
 			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, fmt.Errorf("persist sftp_transfer HITL request: %w", herr)
 		}
 		state := &HITLState{
-			ApprovalID: approvalID,
-			RunID:      runID,
-			SessionID:  sessionID,
-			Kind:       "sftp_transfer",
-			Status:     "pending",
-			Summary:    summary,
-			RemotePath: remotePath,
-			HostIDs:    []string{hostID},
+			ApprovalID:          approvalID,
+			RunID:               runID,
+			SessionID:           sessionID,
+			Kind:                "sftp_transfer",
+			Status:              "pending",
+			Summary:             summary,
+			RiskTier:            sftpDecision.Tier,
+			CanGrantSessionHost: sftpDecision.CanGrantSessionHost,
+			RemotePath:          remotePath,
+			HostIDs:             []string{hostID},
 		}
 		part := &UIMessagePart{
-			Type:           "approval-request",
-			ApprovalID:     approvalID,
-			ApprovalKind:   "sftp_transfer",
-			Summary:        summary,
-			Risk:           "high",
-			ApprovalStatus: "pending",
-			RemotePath:     remotePath,
-			HostIDs:        []string{hostID},
+			Type:                "approval-request",
+			ApprovalID:          approvalID,
+			ApprovalKind:        "sftp_transfer",
+			Summary:             summary,
+			Risk:                "high",
+			RiskTier:            sftpDecision.Tier,
+			CanGrantSessionHost: sftpDecision.CanGrantSessionHost,
+			ApprovalStatus:      "pending",
+			RemotePath:          remotePath,
+			HostIDs:             []string{hostID},
 		}
 		return toolExecOutcome{
 			Result:       map[string]any{"status": "pending_hitl", "approvalId": approvalID},
@@ -2826,22 +2924,26 @@ func (r *CapabilityRegistry) execConnectorRegister(ctx context.Context, sessionI
 	}
 
 	state := &HITLState{
-		ApprovalID:       approvalID,
-		RunID:            runID,
-		SessionID:        sessionID,
-		Kind:             "connector_register",
-		Status:           "pending",
-		Summary:          summary,
-		ConnectorPreview: preview,
+		ApprovalID:          approvalID,
+		RunID:               runID,
+		SessionID:           sessionID,
+		Kind:                "connector_register",
+		Status:              "pending",
+		Summary:             summary,
+		RiskTier:            RiskTierL2,
+		CanGrantSessionHost: false,
+		ConnectorPreview:    preview,
 	}
 	part := &UIMessagePart{
-		Type:             "approval-request",
-		ApprovalID:       approvalID,
-		ApprovalKind:     "connector_register",
-		Summary:          summary,
-		Risk:             "high",
-		ApprovalStatus:   "pending",
-		ConnectorPreview: preview,
+		Type:                "approval-request",
+		ApprovalID:          approvalID,
+		ApprovalKind:        "connector_register",
+		Summary:             summary,
+		Risk:                "high",
+		RiskTier:            RiskTierL2,
+		CanGrantSessionHost: false,
+		ApprovalStatus:      "pending",
+		ConnectorPreview:    preview,
 	}
 	return toolExecOutcome{
 		Result: r.scrubAny(map[string]any{
@@ -2919,22 +3021,26 @@ func (r *CapabilityRegistry) execConnectorHTTPCall(ctx context.Context, sessionI
 	}
 
 	state := &HITLState{
-		ApprovalID:       approvalID,
-		RunID:            runID,
-		SessionID:        sessionID,
-		Kind:             "connector_http_call",
-		Status:           "pending",
-		Summary:          summary,
-		ConnectorPreview: &previewCopy,
+		ApprovalID:          approvalID,
+		RunID:               runID,
+		SessionID:           sessionID,
+		Kind:                "connector_http_call",
+		Status:              "pending",
+		Summary:             summary,
+		RiskTier:            RiskTierL2,
+		CanGrantSessionHost: false,
+		ConnectorPreview:    &previewCopy,
 	}
 	part := &UIMessagePart{
-		Type:             "approval-request",
-		ApprovalID:       approvalID,
-		ApprovalKind:     "connector_http_call",
-		Summary:          summary,
-		Risk:             "high",
-		ApprovalStatus:   "pending",
-		ConnectorPreview: &previewCopy,
+		Type:                "approval-request",
+		ApprovalID:          approvalID,
+		ApprovalKind:        "connector_http_call",
+		Summary:             summary,
+		Risk:                "high",
+		RiskTier:            RiskTierL2,
+		CanGrantSessionHost: false,
+		ApprovalStatus:      "pending",
+		ConnectorPreview:    &previewCopy,
 	}
 	return toolExecOutcome{
 		Result: r.scrubAny(map[string]any{
@@ -3019,22 +3125,26 @@ func (r *CapabilityRegistry) execConnectorSaveSkill(ctx context.Context, session
 	}
 
 	state := &HITLState{
-		ApprovalID:       approvalID,
-		RunID:            runID,
-		SessionID:        sessionID,
-		Kind:             "connector_save_skill",
-		Status:           "pending",
-		Summary:          summary,
-		ConnectorPreview: preview,
+		ApprovalID:          approvalID,
+		RunID:               runID,
+		SessionID:           sessionID,
+		Kind:                "connector_save_skill",
+		Status:              "pending",
+		Summary:             summary,
+		RiskTier:            RiskTierL2,
+		CanGrantSessionHost: false,
+		ConnectorPreview:    preview,
 	}
 	part := &UIMessagePart{
-		Type:             "approval-request",
-		ApprovalID:       approvalID,
-		ApprovalKind:     "connector_save_skill",
-		Summary:          summary,
-		Risk:             "high",
-		ApprovalStatus:   "pending",
-		ConnectorPreview: preview,
+		Type:                "approval-request",
+		ApprovalID:          approvalID,
+		ApprovalKind:        "connector_save_skill",
+		Summary:             summary,
+		Risk:                "high",
+		RiskTier:            RiskTierL2,
+		CanGrantSessionHost: false,
+		ApprovalStatus:      "pending",
+		ConnectorPreview:    preview,
 	}
 	resMap := map[string]any{
 		"status":     "awaiting_approval",

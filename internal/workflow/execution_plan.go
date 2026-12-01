@@ -36,8 +36,12 @@ func (m *Manager) PreviewStepPlan(ctx context.Context, req PreviewStepPlanReques
 	if targetID == "" {
 		return StepExecutionPlan{}, fmt.Errorf("%w: nodeId is required", ErrDAGInvalid)
 	}
+	sampleHost := strings.TrimSpace(req.SampleHostID)
 	for _, n := range def.Nodes {
 		if n.ID == targetID {
+			if sampleHost != "" {
+				n.HostID = sampleHost
+			}
 			return m.buildStepExecutionPlan(ctx, def, n, req.Inputs, req.PriorStepOutputs, req.Locale), nil
 		}
 	}
@@ -110,7 +114,7 @@ func (m *Manager) buildStepExecutionPlan(
 	for k, v := range reqInputs {
 		inputs[k] = v
 	}
-	wfHostIDs := dedupeTrimmedStrings(def.TargetHostIDs)
+	_, wfHostIDs, _ := m.resolveDefinitionHosts(ctx, def, locale)
 	if _, ok := inputs["hostIds"]; !ok && len(wfHostIDs) > 0 {
 		inputs["hostIds"] = wfHostIDs
 	}
@@ -357,6 +361,9 @@ func (m *Manager) buildStepExecutionPlan(
 			if b, err := json.Marshal(rawTools); err == nil && json.Unmarshal(b, &tools) == nil && len(tools) > 0 {
 				lines = append(lines, "\n# allowed_tools: "+strings.Join(tools, ", "))
 			}
+		}
+		if boolFromMap(node.Config, "stopOnFalse", false) {
+			lines = append(lines, "\n# stop_on_false: true (halts remaining steps if AI decides stop_early)")
 		}
 		plan.ExactContent = strings.Join(lines, "\n")
 		plan.ActionSummary = locStr(locale, "调用 AI 助手分析上游结果并给出结构化建议", "Invoke AI assistant to analyze upstream outputs and return structured guidance")
@@ -1228,6 +1235,9 @@ func hostRecordToResolvedTarget(h store.HostRecord, inherited bool) ResolvedHost
 		Name:         name,
 		Address:      strings.TrimSpace(h.Host),
 		SSHRouteMode: routeMode,
+		Region:       strings.TrimSpace(h.Region),
+		Tags:         parseHostTagsJSON(h.TagsJSON),
+		Status:       strings.TrimSpace(h.Status),
 		Inherited:    inherited,
 	}
 }

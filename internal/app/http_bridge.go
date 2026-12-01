@@ -1322,6 +1322,37 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		}
 		res, err := deps.AgentSvc.RetryMultiHost(in.ApprovalID, in.HostID)
 		return wrapRes(res, err)
+	case "AgentService.ApproveHITLWithScope":
+		var in struct {
+			ApprovalID       string `json:"approvalId"`
+			EditedCommand    string `json:"editedCommand"`
+			GrantSessionHost bool   `json:"grantSessionHost"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.AgentSvc.ApproveHITLWithScope(in.ApprovalID, in.EditedCommand, in.GrantSessionHost)
+		return wrapRes(res, err)
+	case "AgentService.ApproveHITLBatch":
+		var in struct {
+			ApprovalIDs      []string `json:"approvalIds"`
+			GrantSessionHost bool     `json:"grantSessionHost"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.AgentSvc.ApproveHITLBatch(in.ApprovalIDs, in.GrantSessionHost)
+		return wrapRes(res, err)
+	case "AgentService.RejectHITLBatch":
+		var in struct {
+			ApprovalIDs []string `json:"approvalIds"`
+			Reason      string   `json:"reason"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.AgentSvc.RejectHITLBatch(in.ApprovalIDs, in.Reason)
+		return wrapRes(res, err)
 
 	// WorkflowService
 	case "WorkflowService.ListBlocks":
@@ -1595,6 +1626,93 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
 		}
 		res, err := deps.WorkflowSvc.PreviewWorkflowPlan(in)
+		return wrapRes(res, err)
+	case "WorkflowService.ResolveHostSelector":
+		var in workflow.HostSelector
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.ResolveHostSelector(in)
+		return wrapRes(res, err)
+	case "WorkflowService.GetTrustOverview":
+		var in struct {
+			Workflow   *workflow.Definition `json:"workflow"`
+			Definition *workflow.Definition `json:"definition"`
+			WorkflowID string               `json:"workflowId"`
+			ID         string               `json:"id"`
+			Locale     string               `json:"locale"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		var def workflow.Definition
+		switch {
+		case in.Workflow != nil:
+			def = *in.Workflow
+		case in.Definition != nil:
+			def = *in.Definition
+		default:
+			_ = json.Unmarshal([]byte(trimmed), &def)
+			if def.ID == "" {
+				def.ID = strings.TrimSpace(in.WorkflowID)
+			}
+			if def.ID == "" {
+				def.ID = strings.TrimSpace(in.ID)
+			}
+		}
+		res, err := deps.WorkflowSvc.GetTrustOverview(def, in.Locale)
+		return wrapRes(res, err)
+	case "WorkflowService.TrustWorkflow":
+		var in struct {
+			WorkflowID     string `json:"workflowId"`
+			ID             string `json:"id"`
+			ExpectedDigest string `json:"expectedDigest"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		wfID := strings.TrimSpace(in.WorkflowID)
+		if wfID == "" {
+			wfID = strings.TrimSpace(in.ID)
+		}
+		res, err := deps.WorkflowSvc.TrustWorkflow(wfID, in.ExpectedDigest)
+		return wrapRes(res, err)
+	case "WorkflowService.RevokeWorkflowTrust":
+		var in struct {
+			WorkflowID string `json:"workflowId"`
+			ID         string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		wfID := strings.TrimSpace(in.WorkflowID)
+		if wfID == "" {
+			wfID = strings.TrimSpace(in.ID)
+		}
+		res, err := deps.WorkflowSvc.RevokeWorkflowTrust(wfID)
+		return wrapRes(res, err)
+	case "WorkflowService.RetryFailedHosts":
+		var in struct {
+			RunID string `json:"runId"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.RetryFailedHosts(in.RunID)
+		return wrapRes(res, err)
+	case "WorkflowService.GenerateStepFromPrompt":
+		var in workflow.GenerateStepRequest
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.GenerateStepFromPrompt(in)
+		return wrapRes(res, err)
+	case "WorkflowService.DistillWorkflowFromSession":
+		var in workflow.DistillWorkflowRequest
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.WorkflowSvc.DistillWorkflowFromSession(in)
 		return wrapRes(res, err)
 
 	// SubscriptionService (Wave 20: Nodes & Subscriptions)

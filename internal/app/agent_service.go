@@ -298,3 +298,20 @@ func (a *AgentService) RetryMultiHost(approvalID, hostID string) (agent.HITLStat
 	res, err := a.deps.Agent.RetryHost(context.Background(), approvalID, hostID)
 	return res, a.deps.scrubErr(err)
 }
+
+// --- Wave 25 D8: Scoped Session-Host Approval & Batch HITL Actions ---
+
+func (a *AgentService) ApproveHITLWithScope(approvalID, editedCommand string, grantSessionHost bool) (agent.HITLState, error) {
+	res, err := a.deps.Agent.ApproveHITLWithScope(context.Background(), approvalID, editedCommand, "", "", grantSessionHost)
+	return res, a.deps.scrubErr(err)
+}
+
+func (a *AgentService) ApproveHITLBatch(approvalIDs []string, grantSessionHost bool) ([]agent.HITLState, error) {
+	res, err := a.deps.Agent.ApproveHITLBatch(context.Background(), approvalIDs, grantSessionHost)
+	return res, a.deps.scrubErr(err)
+}
+
+func (a *AgentService) RejectHITLBatch(approvalIDs []string, reason string) ([]agent.HITLState, error) {
+	res, err := a.deps.Agent.RejectHITLBatch(context.Background(), approvalIDs, reason)
+	return res, a.deps.scrubErr(err)
+}

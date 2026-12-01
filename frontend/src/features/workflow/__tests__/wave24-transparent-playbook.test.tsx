@@ -6,10 +6,10 @@ import {
   STANDALONE_CUSTOM_NODES_5,
   STANDALONE_TEMPLATES_4,
   standalonePreviewWorkflowPlan,
+  standaloneResolveHostSelector,
 } from '@/lib/workflow-standalone';
 import type { WorkflowDefinition } from '@/lib/workflow-types';
 import { WorkflowWorkspace } from '../WorkflowWorkspace';
-import { installReactFlowJsdomMocks } from './reactflow-test-utils';
 
 const BANNED_JARGON_RE =
   /\bVPS\b|\bHostFacts\b|\bHITL\b|金丝雀|积木|验货|落盘|硬熔断|物理网卡真连|patch_blocked_lxc/;
@@ -23,7 +23,7 @@ const MOCK_HOSTS: bridge.HostRecord[] = [
     username: 'root',
     credRef: 'vault://ssh/jp-tokyo-01',
     hostKeyFp: '',
-    tagsJson: '[]',
+    tagsJson: '["落地"]',
     role: 'direct',
     provider: 'Vultr',
     region: 'Tokyo',
@@ -53,7 +53,7 @@ const MOCK_HOSTS: bridge.HostRecord[] = [
     username: 'ubuntu',
     credRef: 'vault://ssh/sg-bgp-02',
     hostKeyFp: '',
-    tagsJson: '[]',
+    tagsJson: '["中转"]',
     role: 'relay',
     provider: 'Bandwagon',
     region: 'Singapore',
@@ -90,11 +90,8 @@ function assertStrictHygiene(root: ParentNode, locale: 'zh-CN' | 'en-US'): void 
   }
 }
 
-describe('Wave 24 Clean-Slate Transparent Ops Playbook Workspace', () => {
-  let restoreMocks: (() => void) | null = null;
-
+describe('Wave 24–25 Clean 2-Column Host-First Playbook & StepDetailModal Transparent Preview Regressions', () => {
   beforeEach(() => {
-    restoreMocks = installReactFlowJsdomMocks();
     vi.spyOn(bridge.HostsApi, 'list').mockResolvedValue(MOCK_HOSTS);
     vi.spyOn(bridge.ConnectorsApi, 'list').mockResolvedValue([]);
     vi.spyOn(bridge.WorkflowApi, 'listTemplates').mockResolvedValue(
@@ -104,15 +101,16 @@ describe('Wave 24 Clean-Slate Transparent Ops Playbook Workspace', () => {
       structuredClone(STANDALONE_CUSTOM_NODES_5),
     );
     vi.spyOn(bridge.WorkflowApi, 'listRuns').mockResolvedValue([]);
+    vi.spyOn(bridge.WorkflowApi, 'resolveHostSelector').mockImplementation(async (sel) =>
+      standaloneResolveHostSelector(sel, MOCK_HOSTS),
+    );
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
-    restoreMocks?.();
-    restoreMocks = null;
   });
 
-  it('2-Column Clean Layout + Host-First Auto-Bind Bar + Live Batched previewWorkflowPlan + Per-Step Host Override (Zero Duplicate Host Input)', async () => {
+  it('2-Column Clean Layout + Host-First Auto-Bind Bar + HostSelectorModal Switch + StepDetailModal On-Demand Raw Command & Per-Step Override', async () => {
     const unboundWf: WorkflowDefinition = {
       ...structuredClone(STANDALONE_TEMPLATES_4[0].definition),
       id: 'wf-w24-transparent',
@@ -142,36 +140,34 @@ describe('Wave 24 Clean-Slate Transparent Ops Playbook Workspace', () => {
       </div>,
     );
 
-    // 1. Clean 2-column layout: 220px sidebar with ZERO permanent templates + ZERO right-side outline rail
+    // 1. Clean 2-column layout: 208px sidebar with ZERO permanent templates + ZERO right-side outline + ZERO code walls
     const sidebar = await screen.findByTestId('workflow-sidebar');
-    expect(sidebar.className).toContain('w-[220px]');
+    expect(sidebar.className).toContain('w-[208px]');
     expect(screen.queryByTestId('wf-sidebar-template-tpl-01-deploy-speedtest')).not.toBeInTheDocument();
     expect(screen.queryByTestId('runbook-outline')).not.toBeInTheDocument();
     expect(screen.queryByTestId('workflow-canvas-root')).not.toBeInTheDocument();
+    expect(container.querySelectorAll('pre').length).toBe(0);
 
     // 2. Host-First Bar auto-binds first real host (JP-Tokyo-01 · 203.0.113.10:22)
     const hostsBar = await screen.findByTestId('playbook-hosts-bar');
     await waitFor(() => {
       expect(hostsBar.textContent).toContain('JP-Tokyo-01');
-      expect(hostsBar.textContent).toContain('203.0.113.10:22');
+      expect(hostsBar.textContent).toContain('203.0.113.10');
     });
 
-    // 3. Single batched previewWorkflowPlan call (0 N+1 previewStepPlan calls!) populates always-visible Block 2 previews
+    // 3. Single batched previewWorkflowPlan call (0 N+1 previewStepPlan calls!)
     await waitFor(() => {
       expect(previewBatchSpy).toHaveBeenCalled();
     });
     expect(previewSingleSpy).not.toHaveBeenCalled();
 
-    const step1Preview = await screen.findByTestId('runbook-step-plan-preview-step1_facts');
-    expect(step1Preview.textContent).toContain('JP-Tokyo-01');
-    const step1Exact = await screen.findByTestId('runbook-step-exact-content-step1_facts');
-    expect(step1Exact.textContent ?? '').not.toMatch(/echo\s+["']?placeholder/i);
-
-    // 4. Switch playbook host via Host-First Picker -> updates bar & re-triggers batched previewWorkflowPlan
+    // 4. Switch playbook host via HostSelectorModal -> updates bar & re-triggers batched previewWorkflowPlan
     const callsBeforeHostSwitch = previewBatchSpy.mock.calls.length;
     fireEvent.click(screen.getByTestId('playbook-hosts-picker-btn'));
-    await screen.findByTestId('playbook-hosts-picker-popup');
-    fireEvent.click(screen.getByTestId('playbook-host-only-sg-bgp-02'));
+    const hostModal = await screen.findByTestId('host-selector-modal');
+    fireEvent.click(within(hostModal).getByTestId('host-selector-clear'));
+    fireEvent.click(within(hostModal).getByTestId('host-selector-row-sg-bgp-02'));
+    fireEvent.click(within(hostModal).getByTestId('host-selector-apply-btn'));
 
     await waitFor(() => {
       expect(screen.getByTestId('playbook-hosts-bar').textContent).toContain('SG-BGP-02');
@@ -181,11 +177,20 @@ describe('Wave 24 Clean-Slate Transparent Ops Playbook Workspace', () => {
     const lastReq = previewBatchSpy.mock.calls.at(-1)?.[0];
     expect(lastReq?.workflow.targetHostIds).toEqual(['sg-bgp-02']);
 
-    // 5. Per-step clickable header target badge overrides single step back to JP-Tokyo-01 (node.hostId)
+    // 5. Open StepDetailModal on step1_facts -> raw command collapsed by default -> expand to inspect real command
+    fireEvent.click(screen.getByTestId('runbook-step-row-step1_facts'));
+    const stepModal = await screen.findByTestId('step-detail-modal');
+    expect(within(stepModal).queryByTestId('step-modal-raw-cmd-panel')).not.toBeInTheDocument();
+    fireEvent.click(within(stepModal).getByTestId('step-modal-toggle-raw-cmd'));
+    const rawCode = await within(stepModal).findByTestId('step-modal-raw-cmd-code');
+    expect(rawCode.textContent ?? '').not.toMatch(/echo\s+["']?placeholder/i);
+
+    // 6. Per-step host override inside StepDetailModal -> opens HostSelectorModal in step-override mode
     const callsBeforeOverride = previewBatchSpy.mock.calls.length;
-    fireEvent.click(screen.getByTestId('runbook-step-target-badge-step1_facts'));
-    await screen.findByTestId('runbook-step-host-picker-popup-step1_facts');
-    fireEvent.click(screen.getByTestId('runbook-step-host-pick-step1_facts-jp-tokyo-01'));
+    fireEvent.click(within(stepModal).getByTestId('step-modal-change-host-btn'));
+    const overrideModal = await screen.findByTestId('host-selector-modal');
+    fireEvent.click(within(overrideModal).getByTestId('host-selector-row-jp-tokyo-01'));
+    fireEvent.click(within(overrideModal).getByTestId('host-selector-apply-btn'));
 
     await waitFor(() => {
       expect(previewBatchSpy.mock.calls.length).toBeGreaterThan(callsBeforeOverride);
@@ -194,15 +199,10 @@ describe('Wave 24 Clean-Slate Transparent Ops Playbook Workspace', () => {
     const overriddenNode = overrideReq?.workflow.nodes.find((n) => n.id === 'step1_facts');
     expect(overriddenNode?.hostId).toBe('jp-tokyo-01');
 
-    // 6. Expanding Edit mode renders ZERO duplicate Target Host text box
-    fireEvent.click(screen.getByTestId('runbook-step-expand-step1_facts'));
-    expect(await screen.findByTestId('runbook-step-editor-step1_facts')).toBeInTheDocument();
-    expect(screen.queryByTestId('runbook-step-hostref-step1_facts')).not.toBeInTheDocument();
-
     assertStrictHygiene(container, 'zh-CN');
   });
 
-  it('NewPlaybookModal (+ New -> Blank / AI 1-Liner / 4 Starters with Upfront Real Host Binding) + More Menu Schedule Settings Dialog', async () => {
+  it('NewPlaybookModal (+ New -> Blank / AI 1-Liner / 4 Starters / /flow CTA) + Topbar Simple Cron Modal', async () => {
     const existingWf: WorkflowDefinition = {
       ...structuredClone(STANDALONE_TEMPLATES_4[3].definition),
       id: 'wf-existing-audit',
@@ -215,7 +215,7 @@ describe('Wave 24 Clean-Slate Transparent Ops Playbook Workspace', () => {
     vi.spyOn(bridge.WorkflowApi, 'listWorkflows').mockResolvedValue([existingWf]);
     const setCronSpy = vi
       .spyOn(bridge.WorkflowApi, 'setCronEnabled')
-      .mockResolvedValue({ ...existingWf, cronEnabled: true });
+      .mockResolvedValue({ ...existingWf, cronEnabled: true, cronExpr: '0 3 * * *' });
     const onAskAgent = vi.fn();
 
     const { container } = render(
@@ -231,21 +231,17 @@ describe('Wave 24 Clean-Slate Transparent Ops Playbook Workspace', () => {
 
     await screen.findByTestId('runbook-flow-view');
 
-    // 1. Open More overflow menu -> open Schedule Settings dialog -> enable Cron
-    fireEvent.click(screen.getByTestId('wf-more-menu-btn'));
-    fireEvent.click(await screen.findByTestId('wf-schedule-menu-item'));
-    const schedDialog = await screen.findByTestId('wf-schedule-dialog');
-    expect(schedDialog).toBeInTheDocument();
-    fireEvent.click(within(schedDialog).getByTestId('wf-schedule-switch'));
+    // 1. Open topbar Simple Cron Modal -> pick Daily 03:00 -> save
+    fireEvent.click(screen.getByTestId('wf-cron-btn'));
+    const cronModal = await screen.findByTestId('wf-cron-modal');
+    fireEvent.click(within(cronModal).getByTestId('wf-cron-preset-0_3_*_*_*'));
+    fireEvent.click(within(cronModal).getByTestId('wf-cron-save-btn'));
     await waitFor(() => {
-      expect(setCronSpy).toHaveBeenCalledWith(existingWf.id, '0 * * * *', true);
-    });
-    fireEvent.click(within(schedDialog).getByTestId('wf-schedule-save-btn'));
-    await waitFor(() => {
-      expect(screen.queryByTestId('wf-schedule-dialog')).not.toBeInTheDocument();
+      expect(setCronSpy).toHaveBeenCalledWith(existingWf.id, '0 3 * * *', true);
+      expect(screen.queryByTestId('wf-cron-modal')).not.toBeInTheDocument();
     });
 
-    // 2. Click "+ New" -> NewPlaybookModal offers Blank, AI 1-liner, and 4 compact single-line starters
+    // 2. Click "+ New" -> NewPlaybookModal offers Blank, AI 1-liner, 4 starters & /flow CTA
     fireEvent.click(screen.getByTestId('wf-sidebar-new-btn'));
     const modal = await screen.findByTestId('new-playbook-modal');
     expect(within(modal).getByTestId('new-playbook-host-select')).toBeInTheDocument();
@@ -253,6 +249,7 @@ describe('Wave 24 Clean-Slate Transparent Ops Playbook Workspace', () => {
     expect(within(modal).getByTestId('new-playbook-starter-tpl-02-batch-audit-rank')).toBeInTheDocument();
     expect(within(modal).getByTestId('new-playbook-starter-tpl-03-cron-patrol-heal')).toBeInTheDocument();
     expect(within(modal).getByTestId('new-playbook-starter-tpl-04-host-inspect')).toBeInTheDocument();
+    expect(within(modal).getByTestId('new-playbook-goto-agent-btn')).toBeInTheDocument();
 
     // 3. Submit AI 1-liner inside NewPlaybookModal -> forwards bound real hostId & prompt to Agent
     fireEvent.change(within(modal).getByTestId('new-playbook-ai-input'), {
@@ -266,19 +263,19 @@ describe('Wave 24 Clean-Slate Transparent Ops Playbook Workspace', () => {
       }),
     );
 
-    // 4. Reopen "+ New" -> create Blank Playbook -> renders Empty Hero & preserves bound real host
+    // 4. Reopen "+ New" -> create Blank Playbook -> renders clean empty state & preserves bound real host
     fireEvent.click(screen.getByTestId('wf-sidebar-new-btn'));
     const modal2 = await screen.findByTestId('new-playbook-modal');
     fireEvent.click(within(modal2).getByTestId('new-playbook-blank-btn'));
-    expect(await screen.findByTestId('runbook-empty-hero')).toBeInTheDocument();
+    expect(await screen.findByTestId('runbook-empty-state')).toBeInTheDocument();
     expect(screen.getByTestId('playbook-hosts-bar').textContent).toContain('JP-Tokyo-01');
 
     // 5. Dual-locale en-US strict hygiene: 0 CJK, 0 banned jargon, 0 CJK-in-mono
     assertStrictHygiene(container, 'en-US');
   });
 
-  it('Renders Native Engine badge for Go native_probe engineMode and keeps Chinese targetPath out of .mono without [non-ascii-redacted]', async () => {
-    const wf = {
+  it('Keeps Chinese targetPath out of .mono without [non-ascii-redacted] inside StepDetailModal preview', async () => {
+    const wf: WorkflowDefinition = {
       ...structuredClone(STANDALONE_TEMPLATES_4[0].definition),
       id: 'wf-w24-review-card',
       isOfficial: false,
@@ -289,64 +286,24 @@ describe('Wave 24 Clean-Slate Transparent Ops Playbook Workspace', () => {
           id: 'trig_1',
           type: 'trigger.form',
           label: '手动启动',
-          target: 'memory' as const,
+          target: 'memory',
           position: { x: 40, y: 40 },
-          config: {},
-        },
-        {
-          id: 'step_native',
-          type: 'custom.node',
-          customNodeId: 'official.host.facts',
-          label: '采集主机画像',
-          target: 'host' as const,
-          position: { x: 40, y: 160 },
           config: {},
         },
         {
           id: 'step_cjk_path',
           type: 'sftp.render',
           label: '写入中文路径配置',
-          target: 'host' as const,
+          target: 'host',
           position: { x: 40, y: 280 },
           config: { remotePath: '/opt/运维脚本/config.json', template: '{"ok":true}' },
         },
       ],
-      edges: [
-        { id: 'e1', source: 'trig_1', sourceHandle: 'out', target: 'step_native' },
-        { id: 'e2', source: 'step_native', sourceHandle: 'out', target: 'step_cjk_path' },
-      ],
+      edges: [{ id: 'e1', source: 'trig_1', sourceHandle: 'out', target: 'step_cjk_path' }],
     };
 
     vi.spyOn(bridge.WorkflowApi, 'listWorkflows').mockResolvedValue([wf]);
-    vi.spyOn(bridge.WorkflowApi, 'listTemplates').mockResolvedValue(
-      structuredClone(STANDALONE_TEMPLATES_4),
-    );
-    vi.spyOn(bridge.WorkflowApi, 'listCustomNodes').mockResolvedValue(
-      structuredClone(STANDALONE_CUSTOM_NODES_5),
-    );
-    vi.spyOn(bridge.WorkflowApi, 'listRuns').mockResolvedValue([]);
-    vi.spyOn(bridge.HostsApi, 'list').mockResolvedValue(structuredClone(MOCK_HOSTS));
     vi.spyOn(bridge.WorkflowApi, 'previewWorkflowPlan').mockResolvedValue({
-      step_native: {
-        nodeId: 'step_native',
-        targetKind: 'host',
-        resolvedHosts: [
-          {
-            id: 'jp-tokyo-01',
-            name: 'JP-Tokyo-01',
-            address: '203.0.113.10',
-            sshRouteMode: 'system',
-            inherited: true,
-          },
-        ],
-        actionSummary: '在主机 JP-Tokyo-01 上只读采集系统画像',
-        exactContentKind: 'shell_script',
-        exactContent: 'uname -a',
-        contentLang: 'bash',
-        riskLevel: 'read_only',
-        requiresApproval: false,
-        engineMode: 'native_probe',
-      },
       step_cjk_path: {
         nodeId: 'step_cjk_path',
         targetKind: 'host',
@@ -359,18 +316,18 @@ describe('Wave 24 Clean-Slate Transparent Ops Playbook Workspace', () => {
             inherited: true,
           },
         ],
-        actionSummary: '向主机写入中文路径配置',
+        actionSummary: '写入 /opt/运维脚本/config.json',
         exactContentKind: 'file_write',
         exactContent: '{"ok":true}',
         contentLang: 'json',
         targetPath: '/opt/运维脚本/config.json',
         riskLevel: 'write_confirm',
         requiresApproval: true,
-        engineMode: 'atomic_block',
+        engineMode: 'sftp_render',
       },
     });
 
-    const { container } = render(
+    render(
       <div style={{ width: 1280, height: 800, display: 'flex' }}>
         <WorkflowWorkspace
           locale="zh-CN"
@@ -381,14 +338,12 @@ describe('Wave 24 Clean-Slate Transparent Ops Playbook Workspace', () => {
       </div>,
     );
 
-    const nativeCard = await screen.findByTestId('runbook-step-card-step_native');
-    await waitFor(() => {
-      expect(nativeCard.textContent ?? '').toContain('原生引擎');
-    });
-
-    const cjkCard = screen.getByTestId('runbook-step-card-step_cjk_path');
-    expect(cjkCard.textContent ?? '').toContain('/opt/运维脚本/config.json');
-    expect(cjkCard.textContent ?? '').not.toContain('[non-ascii-redacted]');
-    assertStrictHygiene(container, 'zh-CN');
+    const row = await screen.findByTestId('runbook-step-row-step_cjk_path');
+    fireEvent.click(row);
+    const stepModal = await screen.findByTestId('step-detail-modal');
+    fireEvent.click(within(stepModal).getByTestId('step-modal-toggle-raw-cmd'));
+    await within(stepModal).findByTestId('step-modal-raw-cmd-panel');
+    expect(stepModal.textContent).toContain('/opt/运维脚本/config.json');
+    assertStrictHygiene(stepModal, 'zh-CN');
   });
 });

@@ -148,6 +148,11 @@ func validateWorkflowHostBindings(
 	} else if present {
 		def["targetHostIds"] = cleaned
 	}
+	if sel, present, serr := validateAndNormalizeHostSelector(ctx, st, scrubber, def["hostSelector"], checkExistence); serr != nil {
+		return serr
+	} else if present {
+		def["hostSelector"] = sel
+	}
 
 	validateNodeHost := func(nm map[string]any, idx int) error {
 		rawHID, exists := nm["hostId"]
@@ -325,6 +330,9 @@ func (r *CapabilityRegistry) execWorkflowPreviewPlan(ctx context.Context, args m
 	nodeID := strings.TrimSpace(stringArg(args, "nodeId"))
 	if nodeID != "" {
 		reqMap["nodeId"] = nodeID
+		if sh := strings.TrimSpace(stringArg(args, "sampleHostId")); sh != "" {
+			reqMap["sampleHostId"] = sh
+		}
 		plan, err := port.PreviewStepPlan(ctx, reqMap)
 		if err != nil {
 			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New(r.scrubText(err.Error()))

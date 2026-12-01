@@ -115,6 +115,16 @@ export interface HITLState {
      */
     "status": string;
     "summary": string;
+
+    /**
+     * "L0" | "L1" | "L2"
+     */
+    "riskTier"?: string;
+
+    /**
+     * true ONLY for single-host L1 in smart mode
+     */
+    "canGrantSessionHost"?: boolean;
     "command"?: string;
     "editedCommand"?: string;
     "remotePath"?: string;
@@ -389,6 +399,16 @@ export interface UIMessagePart {
      * "high"
      */
     "risk"?: string;
+
+    /**
+     * "L0" | "L1" | "L2"
+     */
+    "riskTier"?: string;
+
+    /**
+     * true ONLY for single-host L1 in smart mode
+     */
+    "canGrantSessionHost"?: boolean;
 
     /**
      * "pending" | "approved" | "rejected" | "completed"

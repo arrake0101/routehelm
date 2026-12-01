@@ -8,12 +8,14 @@ import {
   TextShimmer,
 } from '@/components/ui';
 import { AgentCapabilitiesModal } from '@/features/agent/AgentCapabilitiesModal';
+import { AgentComposer } from '@/features/agent/AgentComposer';
 import { AgentDrawer, type AgentUiNavDirective } from '@/features/agent/AgentDrawer';
 import { HitlApprovalCard } from '@/features/agent/HitlApprovalCard';
 import { ThinkingBar } from '@/features/agent/ThinkingBar';
 import { ToolTraceCollapsible } from '@/features/agent/ToolTraceCollapsible';
+import { AgentSettingsTab } from '@/features/settings/AgentSettingsTab';
 import type { UIMessagePart } from '@/lib/agent-types';
-import { LogsApi } from '@/lib/bridge';
+import { AgentApi, LogsApi } from '@/lib/bridge';
 import { hasCjk } from '@/lib/i18n';
 import { defaultSettings } from '@/lib/settings-schema';
 
@@ -825,6 +827,361 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
     expect(row.textContent).toContain('执行计划');
     expect(row.textContent).toContain('在 JP-Tokyo-01 上部署 AnyTLS + VLESS Reality');
     expect(row.textContent).toContain('step_singbox | host | shell_script | 1 host');
+    assertStrictAsciiMono(container);
+  });
+
+  it('Wave 25 D7 & D8: AgentComposer exposes ONLY /flow slash command, renders distill pill without duplicating /flow, and upgrades autonomy to 3 tiers in Composer & Settings', async () => {
+    const onSend = vi.fn();
+    const onChangeAutonomy = vi.fn();
+    const legacySettings = {
+      ...defaultSettings(),
+      agent: {
+        ...defaultSettings().agent,
+        autonomy: 'controlled' as const,
+      },
+    };
+
+    const { container, unmount } = render(
+      <AgentComposer
+        settings={legacySettings}
+        locale="zh-CN"
+        contextRefs={[]}
+        hosts={[]}
+        magpie={null}
+        catalog={null}
+        selectedProviderId="magpie-local"
+        selectedModelId="magpie-default"
+        streaming={false}
+        canDistillSession={true}
+        onAddContextRef={vi.fn()}
+        onRemoveContextRef={vi.fn()}
+        onSelectModel={vi.fn()}
+        onChangeAutonomy={onChangeAutonomy}
+        onOpenCapabilitiesModal={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+        onSend={onSend}
+        onStop={vi.fn()}
+      />,
+    );
+
+    // Distill pill renders cleanly without duplicating `/flow /flow`
+    const distillPill = screen.getByTestId('agent-distill-flow-pill');
+    expect(distillPill.textContent).toContain('/flow');
+    expect(distillPill.textContent).not.toMatch(/\/flow.*\/flow/);
+    fireEvent.click(distillPill);
+    expect(onSend).toHaveBeenCalledWith('/flow');
+
+    // Typing `/` shows slash popup with STRICTLY ONLY `/flow` (ZERO /edit or /run!)
+    const textarea = screen.getByTestId('agent-composer-textarea');
+    fireEvent.change(textarea, { target: { value: '/' } });
+    const slashPopover = screen.getByTestId('agent-slash-popover');
+    const options = within(slashPopover).getAllByRole('option');
+    expect(options).toHaveLength(1);
+    expect(options[0]).toHaveAttribute('data-testid', 'agent-slash-option-flow');
+    expect(slashPopover.textContent).not.toContain('/edit');
+    expect(slashPopover.textContent).not.toContain('/run');
+
+    // Pressing Enter selects and sends `/flow`
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    expect(onSend).toHaveBeenCalledTimes(2);
+    expect(onSend).toHaveBeenLastCalledWith('/flow');
+
+    // Legacy 'controlled' smoothly maps to '严格确认' in Composer 3-tier selector
+    expect(screen.getByTestId('agent-composer-autonomy-select').textContent).toContain('严格确认');
+    assertStrictAsciiMono(container);
+    unmount();
+
+    // AgentSettingsTab also maps legacy 'controlled' -> '严格确认' and exposes 3 tiers
+    const onPropose = vi.fn();
+    const { container: settingsContainer } = render(
+      <AgentSettingsTab settings={legacySettings} locale="zh-CN" onProposeHighRiskPatch={onPropose} />,
+    );
+    expect(screen.getByTestId('agent-autonomy-select').textContent).toContain('严格确认');
+    assertStrictAsciiMono(settingsContainer);
+  });
+
+  it('Wave 25 D7: ToolTraceCollapsible renders workflow_update, workflow_distill_from_chat & workflow_run traces + visible inline Draft Review / Diff / Run cards', () => {
+    const onReviewWorkflowDraft = vi.fn();
+    const onOpenWorkflowRun = vi.fn();
+
+    const { container } = render(
+      <ToolTraceCollapsible
+        locale="zh-CN"
+        isOlderTurn={false}
+        isStreaming={false}
+        onReviewWorkflowDraft={onReviewWorkflowDraft}
+        onOpenWorkflowRun={onOpenWorkflowRun}
+        toolCalls={[
+          {
+            type: 'tool-call',
+            toolCallId: 'w25-tc-1',
+            toolName: 'workflow_distill_from_chat',
+            status: 'ok',
+            durationMs: 140,
+            args: { sessionId: 'sess-1', name: '对话固化部署流' },
+          },
+          {
+            type: 'tool-call',
+            toolCallId: 'w25-tc-2',
+            toolName: 'workflow_update',
+            status: 'ok',
+            durationMs: 90,
+            args: { workflowId: 'wf-draft-1', name: '对话固化部署流' },
+          },
+          {
+            type: 'tool-call',
+            toolCallId: 'w25-tc-3',
+            toolName: 'workflow_run',
+            status: 'ok',
+            durationMs: 320,
+            args: { workflowId: 'wf-draft-1' },
+          },
+        ]}
+        toolResults={[
+          {
+            type: 'tool-result',
+            toolCallId: 'w25-tc-1',
+            toolName: 'workflow_distill_from_chat',
+            status: 'ok',
+            result: {
+              status: 'distilled',
+              isDraftFromChat: true,
+              workflowId: 'wf-draft-1',
+              workflowName: '对话固化部署流',
+              retainedStepCount: 3,
+              filteredNoiseCount: 2,
+              boundHosts: ['JP-Tokyo-01'],
+              steps: ['检查端口占用', '部署 sing-box 双协议', '本机网卡快测'],
+            },
+          },
+          {
+            type: 'tool-result',
+            toolCallId: 'w25-tc-2',
+            toolName: 'workflow_update',
+            status: 'ok',
+            result: {
+              status: 'updated',
+              workflowId: 'wf-draft-1',
+              name: '对话固化部署流',
+              isTrusted: false,
+              trustInvalidated: true,
+              diffs: ['将 VLESS 端口从 11443 改为 20443'],
+              stepCount: 3,
+            },
+          },
+          {
+            type: 'tool-result',
+            toolCallId: 'w25-tc-3',
+            toolName: 'workflow_run',
+            status: 'ok',
+            result: {
+              status: 'passed',
+              autoExecuted: true,
+              workflowId: 'wf-draft-1',
+              workflowName: '对话固化部署流',
+              runId: 'run-auto-99',
+              hostCount: 2,
+              passedHosts: 2,
+              failedHosts: 0,
+              summary: '2 台主机全部自动完成',
+            },
+          },
+        ]}
+      />,
+    );
+
+    // Inline cards are immediately visible even while tool trace is collapsed!
+    expect(screen.getByTestId('agent-workflow-draft-card')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('agent-workflow-draft-review-btn'));
+    expect(onReviewWorkflowDraft).toHaveBeenCalledWith('wf-draft-1');
+
+    expect(screen.getByTestId('agent-workflow-diff-card').textContent).toContain('20443');
+
+    expect(screen.getByTestId('agent-workflow-run-card')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('agent-workflow-run-open-btn'));
+    expect(onOpenWorkflowRun).toHaveBeenCalledWith('wf-draft-1', 'run-auto-99');
+
+    // Expand collapsed trace to inspect Wave 25 structured rows
+    fireEvent.click(screen.getByTestId('agent-tool-trace-trigger'));
+    expect(screen.getByTestId('agent-trace-workflow-distilled-row')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-trace-workflow-updated-row')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-trace-workflow-run-row')).toBeInTheDocument();
+    assertStrictAsciiMono(container);
+  });
+
+  it('Wave 25 D8: HitlApprovalCard displays L1/L2 badges and allows session-host grant ONLY on L1 (strictly forbidden on L2)', async () => {
+    const onApproveWithScope = vi.fn().mockResolvedValue(undefined);
+
+    const { container } = render(
+      <>
+        <HitlApprovalCard
+          locale="zh-CN"
+          part={{
+            type: 'approval-request',
+            approvalId: 'hitl-l1-single',
+            approvalKind: 'ssh_exec',
+            approvalStatus: 'pending',
+            summary: '重载 sing-box 服务',
+            command: 'systemctl reload sing-box',
+            riskTier: 'L1',
+            canGrantSessionHost: true,
+          }}
+          onApprove={vi.fn().mockResolvedValue(undefined)}
+          onApproveWithScope={onApproveWithScope}
+          onReject={vi.fn().mockResolvedValue(undefined)}
+          onRetryHost={vi.fn().mockResolvedValue(undefined)}
+        />
+        <HitlApprovalCard
+          locale="zh-CN"
+          part={{
+            type: 'approval-request',
+            approvalId: 'hitl-l2-danger',
+            approvalKind: 'ssh_exec',
+            approvalStatus: 'pending',
+            summary: '高危删除操作',
+            command: 'rm -rf /tmp/old-data',
+            riskTier: 'L2',
+            canGrantSessionHost: true, // Even if mis-flagged true, UI MUST strictly block L2 grant!
+          }}
+          onApprove={vi.fn().mockResolvedValue(undefined)}
+          onApproveWithScope={onApproveWithScope}
+          onReject={vi.fn().mockResolvedValue(undefined)}
+          onRetryHost={vi.fn().mockResolvedValue(undefined)}
+        />
+      </>,
+    );
+
+    expect(screen.getByTestId('agent-hitl-risk-tier-hitl-l1-single').textContent).toContain('L1');
+    const grantBtn = screen.getByTestId('agent-hitl-grant-session-btn-hitl-l1-single');
+    fireEvent.click(grantBtn);
+    expect(onApproveWithScope).toHaveBeenCalledWith(
+      'hitl-l1-single',
+      'systemctl reload sing-box',
+      true,
+    );
+
+    expect(screen.getByTestId('agent-hitl-risk-tier-hitl-l2-danger').textContent).toContain('L2');
+    expect(screen.queryByTestId('agent-hitl-grant-session-btn-hitl-l2-danger')).not.toBeInTheDocument();
+    assertStrictAsciiMono(container);
+
+    // Rejected approval must never show stale PENDING on matrix host rows (#533)
+    const { container: rejContainer } = render(
+      <HitlApprovalCard
+        locale="zh-CN"
+        part={{
+          type: 'approval-request',
+          approvalId: 'hitl-l2-rejected',
+          approvalKind: 'ssh_exec',
+          approvalStatus: 'rejected',
+          summary: '已拒绝的高危命令',
+          command: 'rm -rf /tmp/old-data',
+          riskTier: 'L2',
+          matrix: [
+            { hostId: 'jp-tokyo-01', hostName: 'JP-Tokyo-01', status: 'pending', exitCode: 0, durationMs: 0 },
+          ],
+        }}
+        onApprove={vi.fn().mockResolvedValue(undefined)}
+        onReject={vi.fn().mockResolvedValue(undefined)}
+        onRetryHost={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    const rejRowBadge = screen.getByTestId('agent-hitl-matrix-status-hitl-l2-rejected-jp-tokyo-01');
+    expect(rejRowBadge.textContent).toBe('REJECTED');
+    expect(rejRowBadge.textContent).not.toContain('PENDING');
+    assertStrictAsciiMono(rejContainer);
+  });
+
+  it('Wave 25 D7 & D8: AgentDrawer shows activeWorkflow awareness pill, attaches workflow context on send, and merges >=2 same-turn pending approvals into compact Batch Approval Card', async () => {
+    let streamHandler: ((ev: string, data: unknown) => void) | null = null;
+    vi.spyOn(LogsApi, 'subscribe').mockImplementation((cb) => {
+      streamHandler = cb;
+      return () => {};
+    });
+    const sendSpy = vi.spyOn(AgentApi, 'sendMessage').mockResolvedValue({
+      sessionId: 'sess-w25',
+      messageId: 'msg-u-1',
+      runId: 'run-w25',
+    });
+    const batchApproveSpy = vi.spyOn(AgentApi, 'approveHitlBatch').mockResolvedValue([
+      { approvalId: 'b-1', status: 'approved' } as never,
+      { approvalId: 'b-2', status: 'approved' } as never,
+    ]);
+
+    const { container } = render(
+      <AgentDrawer
+        open={true}
+        settings={defaultSettings()}
+        locale="zh-CN"
+        activeWorkflow={{ id: 'wf-active-1', name: '日本主机每日巡检' }}
+        onClose={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('agent-active-workflow-pill').textContent).toContain('日本主机每日巡检');
+
+    // Send a natural language edit message -> activeWorkflow is automatically attached in contextRefs
+    const textarea = screen.getByTestId('agent-composer-textarea');
+    fireEvent.change(textarea, { target: { value: '把端口改成 20443' } });
+    fireEvent.click(screen.getByTestId('agent-composer-send-btn'));
+    expect(sendSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prompt: '把端口改成 20443',
+        contextRefs: expect.arrayContaining([
+          expect.objectContaining({ type: 'workflow', id: 'wf-active-1', label: '日本主机每日巡检' }),
+        ]),
+      }),
+    );
+
+    // Emit 2 pending approval requests in the same assistant turn -> merged into ONE Batch Approval Card!
+    act(() => {
+      streamHandler?.('agent:stream', {
+        sessionId: 'sess-w25',
+        runId: 'run-w25',
+        messageId: 'msg-a-1',
+        eventType: 'part',
+        part: {
+          type: 'approval-request',
+          approvalId: 'b-1',
+          approvalKind: 'ssh_exec',
+          approvalStatus: 'pending',
+          summary: '重载 nginx 配置',
+          command: 'systemctl reload nginx',
+          riskTier: 'L1',
+          canGrantSessionHost: true,
+        },
+      });
+      streamHandler?.('agent:stream', {
+        sessionId: 'sess-w25',
+        runId: 'run-w25',
+        messageId: 'msg-a-1',
+        eventType: 'part',
+        part: {
+          type: 'approval-request',
+          approvalId: 'b-2',
+          approvalKind: 'ssh_exec',
+          approvalStatus: 'pending',
+          summary: '重启 sing-box 服务',
+          command: 'systemctl restart sing-box',
+          riskTier: 'L1',
+          canGrantSessionHost: true,
+        },
+      });
+    });
+
+    const batchCard = await screen.findByTestId('agent-batch-hitl-card');
+    expect(batchCard).toBeInTheDocument();
+    expect(batchCard.textContent).toContain('本轮待执行清单（2 项）');
+    // Individual cards are suppressed while merged
+    expect(screen.queryByTestId('agent-hitl-card-b-1')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('agent-hitl-card-b-2')).not.toBeInTheDocument();
+
+    // All selected are L1 with canGrantSessionHost -> session grant button is visible
+    expect(screen.getByTestId('agent-batch-hitl-grant-session-btn')).toBeInTheDocument();
+
+    // Click Approve All -> calls AgentApi.approveHitlBatch(['b-1', 'b-2'], false)
+    fireEvent.click(screen.getByTestId('agent-batch-hitl-approve-btn'));
+    await vi.waitFor(() => expect(batchApproveSpy).toHaveBeenCalledWith(['b-1', 'b-2'], false));
     assertStrictAsciiMono(container);
   });
 });
