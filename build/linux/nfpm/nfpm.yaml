@@ -3,26 +3,26 @@
 #
 # The lines below are called `modelines`. See `:help modeline`
 
-name: "routehelm.exe"
+name: "routehelm"
 arch: ${GOARCH}
 platform: "linux"
-version: "0.1.0"
+version: "1.0.0"
 section: "default"
 priority: "extra"
 maintainer: ${GIT_COMMITTER_NAME} <${GIT_COMMITTER_EMAIL}>
-description: "A routehelm application"
-vendor: "My Company"
-homepage: "https://wails.io"
+description: "RouteHelm Desktop Host Operations Workbench & Visual Workflow Orchestrator"
+vendor: "RouteHelm"
+homepage: "https://routehelm.io"
 license: "MIT"
 release: "1"
 
 contents:
-  - src: "./bin/routehelm.exe"
-    dst: "/usr/local/bin/routehelm.exe"
+  - src: "./bin/routehelm"
+    dst: "/usr/local/bin/routehelm"
   - src: "./build/appicon.png"
-    dst: "/usr/share/icons/hicolor/128x128/apps/routehelm.exe.png"
-  - src: "./build/linux/routehelm.exe.desktop"
-    dst: "/usr/share/applications/routehelm.exe.desktop"
+    dst: "/usr/share/icons/hicolor/128x128/apps/routehelm.png"
+  - src: "./build/linux/routehelm.desktop"
+    dst: "/usr/share/applications/routehelm.desktop"
 
 # Default dependencies for the GTK4 + WebKitGTK 6.0 stack (Ubuntu 24.04+ / Debian 13+)
 depends:

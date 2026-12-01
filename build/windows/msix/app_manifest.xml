@@ -8,15 +8,15 @@
   IgnorableNamespaces="uap3">
   
   <Identity 
-    Name="com.example.routehelm"
-    Publisher="CN=My Company"
-    Version="0.1.0.0"
+    Name="io.routehelm.desktop"
+    Publisher="CN=RouteHelm"
+    Version="1.0.0.0"
     ProcessorArchitecture="x64" />
   
   <Properties>
-    <DisplayName>My Product</DisplayName>
-    <PublisherDisplayName>My Company</PublisherDisplayName>
-    <Description>A routehelm application</Description>
+    <DisplayName>RouteHelm</DisplayName>
+    <PublisherDisplayName>RouteHelm</PublisherDisplayName>
+    <Description>RouteHelm Desktop Host Operations Workbench &amp; Visual Workflow Orchestrator</Description>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
   
@@ -29,10 +29,10 @@
   </Resources>
   
   <Applications>
-    <Application Id="com.example.routehelm" Executable="routehelm.exe" EntryPoint="Windows.FullTrustApplication">
+    <Application Id="io.routehelm.desktop" Executable="routehelm.exe" EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-        DisplayName="My Product"
-        Description="A routehelm application"
+        DisplayName="RouteHelm"
+        Description="RouteHelm Desktop Host Operations Workbench &amp; Visual Workflow Orchestrator"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png">

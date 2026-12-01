@@ -43,3 +43,46 @@ tasks:
     summary: Runs the application in development mode
     cmds:
       - wails3 dev -config ./build/config.yml -port {{.VITE_PORT}}
+
+  test:go:
+    summary: Runs all Go backend unit & integration tests with race detector
+    cmds:
+      - go test -race -count=1 ./cmd/... ./internal/...
+
+  test:fe:
+    summary: Runs all frontend Vitest test suites
+    cmds:
+      - npm --prefix frontend run test
+
+  test:
+    summary: Runs full Go and frontend test suites
+    cmds:
+      - task: test:go
+      - task: test:fe
+
+  lint:
+    summary: Runs Go vet, UI boundary check, TypeScript typecheck, and ESLint
+    cmds:
+      - go vet ./cmd/... ./internal/...
+      - npm --prefix frontend run lint:ui-boundary
+      - npm --prefix frontend run typecheck
+      - npm --prefix frontend run lint
+
+  build:prod:
+    summary: Builds frontend assets and compiles pure-Go production binary (CGO_ENABLED=0)
+    env:
+      CGO_ENABLED: "0"
+    cmds:
+      - npm --prefix frontend run build
+      - go build -tags production -trimpath -ldflags="-w -s" -o {{.BIN_DIR}}/{{.APP_NAME}}{{if eq OS "windows"}}.exe{{end}} ./cmd/routehelm
+
+  visual-audit:
+    summary: Runs headless visual audit verification against built frontend
+    cmds:
+      - npm --prefix frontend run visual:audit
+
+  spec:verify:
+    summary: Verifies all RouteHelm specifications and production UI static checks
+    cmds:
+      - spec verify --all --json
+      - spec ui-check --entry frontend/dist

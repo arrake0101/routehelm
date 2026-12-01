@@ -1,13 +1,13 @@
 [Desktop Entry]
 Version=1.0
-Name=My Product
-Comment=A routehelm application
+Name=RouteHelm
+Comment=RouteHelm Desktop Host Operations Workbench & Visual Workflow Orchestrator
 # The Exec line includes %u to pass the URL to the application
-Exec=/usr/local/bin/routehelm.exe %u
+Exec=/usr/local/bin/routehelm %u
 Terminal=false
 Type=Application
-Icon=routehelm.exe
-Categories=Utility;
-StartupWMClass=routehelm.exe
+Icon=routehelm
+Categories=Utility;Network;
+StartupWMClass=routehelm
 
  

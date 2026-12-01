@@ -2,6 +2,8 @@ module routehelm
 
 go 1.27.4
 
+ignore ./frontend/node_modules
+
 require (
 	github.com/cloudwego/eino v0.9.23
 	github.com/coder/websocket v1.8.14

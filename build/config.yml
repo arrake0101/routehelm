@@ -4,9 +4,9 @@ info:
   companyName: "RouteHelm"
   productName: "RouteHelm"
   productIdentifier: "io.routehelm.desktop"
-  description: "RouteHelm v1 Desktop VPS Operations Workbench & Visual Workflow Orchestrator"
+  description: "RouteHelm Desktop Host Operations Workbench & Visual Workflow Orchestrator"
   copyright: "(c) 2026 RouteHelm"
-  comments: "RouteHelm v1"
+  comments: "RouteHelm"
   version: "1.0.0"
 
 dev_mode:

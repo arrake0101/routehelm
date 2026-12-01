@@ -8,10 +8,10 @@
 			"FileVersion": "1.0.0",
 			"ProductVersion": "1.0.0",
 			"CompanyName": "RouteHelm",
-			"FileDescription": "RouteHelm v1 Desktop VPS Operations Workbench & Visual Workflow Orchestrator",
+			"FileDescription": "RouteHelm Desktop Host Operations Workbench & Visual Workflow Orchestrator",
 			"LegalCopyright": "© 2026 RouteHelm",
 			"ProductName": "RouteHelm",
-			"Comments": "RouteHelm v1"
+			"Comments": "RouteHelm"
 		}
 	}
 }
