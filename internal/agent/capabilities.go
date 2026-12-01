@@ -75,18 +75,22 @@ type UpdaterPort interface {
 }
 
 type CapabilityRegistry struct {
-	homeDir         string
-	store           *store.Store
-	vault           *vault.Vault
-	cfg             *config.Manager
-	sshPort         SSHPort
-	hostCreator     HostCreatorPort
-	workflowPort    WorkflowPort
-	updaterPort     UpdaterPort
-	connectors      *ConnectorRuntime
-	renameSessionFn func(ctx context.Context, sessionID, title, source string) (SessionDTO, error)
-	listLog         func(category, query string, limit int) []LogEntryView
-	emitFn          func(event string, data any)
+	homeDir            string
+	store              *store.Store
+	vault              *vault.Vault
+	cfg                *config.Manager
+	sshPort            SSHPort
+	hostCreator        HostCreatorPort
+	workflowPort       WorkflowPort
+	workflowManagePort WorkflowManagePort
+	subscriptionPort   SubscriptionPort
+	probeHubPort       ProbeHubPort
+	directNICPort      DirectNICPort
+	updaterPort        UpdaterPort
+	connectors         *ConnectorRuntime
+	renameSessionFn    func(ctx context.Context, sessionID, title, source string) (SessionDTO, error)
+	listLog            func(category, query string, limit int) []LogEntryView
+	emitFn             func(event string, data any)
 }
 
 func NewCapabilityRegistry(
@@ -113,15 +117,17 @@ func (r *CapabilityRegistry) ListCapabilities(cfg config.Settings) []CapabilityM
 	return []CapabilityMeta{
 		{Key: "uiNav", ToolNames: []string{"ui_nav"}, Enabled: caps.UINav, RiskTier: "low", ManualOnly: true},
 		{Key: "settingsPatch", ToolNames: []string{"settings_patch"}, Enabled: caps.SettingsPatch, RiskTier: "tiered", ManualOnly: true},
-		{Key: "vpsRead", ToolNames: []string{"vps_facts_read", "probe_doh"}, Enabled: caps.VPSRead, RiskTier: "read-only", ManualOnly: true},
-		{Key: "vpsManage", ToolNames: []string{"vps_create_host", "vps_update_host", "vps_rotate_credential"}, Enabled: caps.VPSManage, RiskTier: "medium", ManualOnly: true},
+		{Key: "vpsRead", ToolNames: []string{"vps_facts_read", "probe_doh", "probe_telemetry_read", "vps_direct_nic_probe"}, Enabled: caps.VPSRead, RiskTier: "read-only", ManualOnly: true},
+		{Key: "vpsManage", ToolNames: []string{"vps_create_host", "vps_update_host", "vps_rotate_credential", "probe_hub_manage"}, Enabled: caps.VPSManage, RiskTier: "medium", ManualOnly: true},
 		{Key: "vaultInput", ToolNames: []string{"vault_request_secret"}, Enabled: caps.VaultInput, RiskTier: "low", ManualOnly: true},
 		{Key: "logSearch", ToolNames: []string{"logs_search"}, Enabled: caps.LogSearch, RiskTier: "read-only", ManualOnly: true},
-		{Key: "workflowEdit", ToolNames: []string{"workflow_draft", "custom_node_list", "custom_node_save"}, Enabled: caps.WorkflowEdit, RiskTier: "medium", ManualOnly: true},
+		{Key: "workflowEdit", ToolNames: []string{"workflow_draft", "workflow_save", "custom_node_list", "custom_node_save", "custom_node_manage"}, Enabled: caps.WorkflowEdit, RiskTier: "medium", ManualOnly: true},
 		{Key: "workflowDispatch", ToolNames: []string{"workflow_list", "workflow_run", "multihost_exec"}, Enabled: caps.WorkflowDispatch, RiskTier: "high", ManualOnly: true},
 		{Key: "sshExec", ToolNames: []string{"ssh_exec"}, Enabled: caps.SSHExec, RiskTier: "high", ManualOnly: true},
 		{Key: "sftpTransfer", ToolNames: []string{"sftp_read", "sftp_write"}, Enabled: caps.SFTPTransfer, RiskTier: "high", ManualOnly: true},
 		{Key: "apiConnectors", ToolNames: []string{"doc_fetch", "connector_register", "connector_http_call", "connector_save_skill", "connector_update_endpoints"}, Enabled: caps.APIConnectors, RiskTier: "high", ManualOnly: true},
+		{Key: "subscriptionRead", ToolNames: []string{"sub_overview_read", "sub_preview_compile"}, Enabled: caps.SubscriptionRead, RiskTier: "read-only", ManualOnly: true},
+		{Key: "subscriptionManage", ToolNames: []string{"sub_source_manage", "sub_node_manage", "sub_routing_save", "sub_profile_publish"}, Enabled: caps.SubscriptionManage, RiskTier: "high", ManualOnly: true},
 	}
 }
 
@@ -133,13 +139,14 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 	if caps.UINav {
 		defs = append(defs, LLMToolDef{
 			Name:        "ui_nav",
-			Description: "Navigate or filter RouteHelm UI panels without modifying persisted state",
+			Description: "Navigate or filter RouteHelm UI panels without modifying persisted state. Supports routes: hosts (tab: overview|ssh|sftp|logs), workflows (tab: hub|canvas|replay), subscriptions (tab: nodes|sources|routing|publish), settings (tab: appearance|agent|connectors|vault|probeHub|general).",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"route":  map[string]any{"type": "string"},
-					"hostId": map[string]any{"type": "string"},
-					"tab":    map[string]any{"type": "string"},
+					"route":      map[string]any{"type": "string", "enum": []string{"hosts", "workflows", "subscriptions", "settings"}},
+					"hostId":     map[string]any{"type": "string"},
+					"workflowId": map[string]any{"type": "string"},
+					"tab":        map[string]any{"type": "string"},
 				},
 			},
 		})
@@ -201,20 +208,27 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 						"region":      map[string]any{"type": "string"},
 						"expireDate":  map[string]any{"type": "string"},
 						"monthlyBwGb": map[string]any{"type": "number"},
-						"networkMode": map[string]any{"type": "string"},
-						"portRange":   map[string]any{"type": "string"},
-						"internalIp":  map[string]any{"type": "string"},
-						"notes":       map[string]any{"type": "string"},
-						"authKind":    map[string]any{"type": "string", "enum": []string{"password", "ssh_private_key"}},
-						"secret":      map[string]any{"type": "string"},
-						"passphrase":  map[string]any{"type": "string"},
-						"credRef":     map[string]any{"type": "string"},
+						"networkMode":    map[string]any{"type": "string"},
+						"portRange":      map[string]any{"type": "string"},
+						"internalIp":     map[string]any{"type": "string"},
+						"sshRouteMode":   map[string]any{"type": "string", "enum": []string{"system", "proxy", "jump", "direct_nic"}},
+						"sshProxyUrl":    map[string]any{"type": "string"},
+						"sshJumpHostId":  map[string]any{"type": "string"},
+						"sshBindNic":     map[string]any{"type": "string"},
+						"sshRouteConfig": map[string]any{"type": "object", "description": "Optional nested SSH route settings { proxyUrl, proxySecretRef, jumpHostId, bindNic, consoleUrl, consoleNote }"},
+						"consoleUrl":     map[string]any{"type": "string"},
+						"consoleNote":    map[string]any{"type": "string"},
+						"notes":          map[string]any{"type": "string"},
+						"authKind":       map[string]any{"type": "string", "enum": []string{"password", "ssh_private_key"}},
+						"secret":         map[string]any{"type": "string"},
+						"passphrase":     map[string]any{"type": "string"},
+						"credRef":        map[string]any{"type": "string"},
 					},
 				},
 			},
 			LLMToolDef{
 				Name:        "vps_update_host",
-				Description: "Update metadata of an existing VPS host record (name, host, port, username, role, tags, provider, region, expireDate, monthlyBwGb, networkMode, portRange, internalIp, notes). Set rotateCredential=true to open the blocking inline Vault credential update card.",
+				Description: "Update metadata and SSH route settings of an existing host record (name, host, port, username, role, tags, provider, region, expireDate, monthlyBwGb, networkMode, portRange, internalIp, sshRouteMode, sshRouteConfig, sshProxyUrl, sshJumpHostId, sshBindNic, consoleUrl, consoleNote, notes). Set rotateCredential=true to open the blocking inline Vault credential update card.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -232,6 +246,13 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 						"networkMode":      map[string]any{"type": "string"},
 						"portRange":        map[string]any{"type": "string"},
 						"internalIp":       map[string]any{"type": "string"},
+						"sshRouteMode":     map[string]any{"type": "string", "enum": []string{"system", "proxy", "jump", "direct_nic"}},
+						"sshProxyUrl":      map[string]any{"type": "string"},
+						"sshJumpHostId":    map[string]any{"type": "string"},
+						"sshBindNic":       map[string]any{"type": "string"},
+						"sshRouteConfig":   map[string]any{"type": "object", "description": "Optional nested SSH route settings { proxyUrl, proxySecretRef, jumpHostId, bindNic, consoleUrl, consoleNote }"},
+						"consoleUrl":       map[string]any{"type": "string"},
+						"consoleNote":      map[string]any{"type": "string"},
 						"notes":            map[string]any{"type": "string"},
 						"rotateCredential": map[string]any{"type": "boolean"},
 					},
@@ -256,11 +277,11 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 	if caps.VaultInput {
 		defs = append(defs, LLMToolDef{
 			Name:        "vault_request_secret",
-			Description: "Request ANY sensitive credential (API key, SSH password/key, proxy token, or generic secret) from the user via a blocking inline masked Vault card in chat. Returns only an opaque vault:// handle once encrypted.",
+			Description: "Request ANY sensitive credential (API key, SSH password/key, proxy token, subscription URL, Cloudflare/ProbeHub token, or generic secret) from the user via a blocking inline masked Vault card in chat. Returns only an opaque vault:// handle once encrypted.",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"kind":          map[string]any{"type": "string", "enum": []string{"api_key", "ssh_password", "ssh_private_key", "proxy_secret", "generic_secret"}},
+					"kind":          map[string]any{"type": "string", "enum": []string{"api_key", "ssh_password", "ssh_private_key", "proxy_secret", "subscription_url", "probe_secret", "generic_secret"}},
 					"label":         map[string]any{"type": "string"},
 					"description":   map[string]any{"type": "string"},
 					"hostId":        map[string]any{"type": "string"},
@@ -526,6 +547,8 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 		)
 	}
 
+	defs = r.appendWave21ToolDefs(defs, caps)
+
 	defs = append(defs,
 		LLMToolDef{
 			Name:        "read_skill",
@@ -725,7 +748,11 @@ func (r *CapabilityRegistry) ExecuteTool(
 		if !caps.UINav {
 			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (uiNav)", ErrCapabilityDisabled)
 		}
-		directive := r.scrubAny(args)
+		normNav, nerr := validateAndNormalizeUINav(args)
+		if nerr != nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, nerr
+		}
+		directive := r.scrubAny(normNav)
 		if r.emitFn != nil {
 			r.emitFn("agent:ui_nav", directive)
 		}
@@ -734,6 +761,72 @@ func (r *CapabilityRegistry) ExecuteTool(
 			ReadOnly:   false,
 			DurationMs: time.Since(start).Milliseconds(),
 		}, nil
+
+	case "probe_telemetry_read":
+		if !caps.VPSRead {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (vpsRead)", ErrCapabilityDisabled)
+		}
+		return r.execProbeTelemetryRead(ctx, defaultHostIDs, args, start)
+
+	case "vps_direct_nic_probe":
+		if !caps.VPSRead {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (vpsRead)", ErrCapabilityDisabled)
+		}
+		return r.execVPSDirectNICProbe(ctx, defaultHostIDs, args, start)
+
+	case "probe_hub_manage":
+		if !caps.VPSManage {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (vpsManage)", ErrCapabilityDisabled)
+		}
+		return r.execProbeHubManage(ctx, sessionID, runID, args, start)
+
+	case "sub_overview_read":
+		if !caps.SubscriptionRead {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (subscriptionRead)", ErrCapabilityDisabled)
+		}
+		return r.execSubOverviewRead(ctx, start)
+
+	case "sub_preview_compile":
+		if !caps.SubscriptionRead {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (subscriptionRead)", ErrCapabilityDisabled)
+		}
+		return r.execSubPreviewCompile(ctx, args, start)
+
+	case "sub_source_manage":
+		if !caps.SubscriptionManage {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (subscriptionManage)", ErrCapabilityDisabled)
+		}
+		return r.execSubSourceManage(ctx, sessionID, runID, args, start)
+
+	case "sub_node_manage":
+		if !caps.SubscriptionManage {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (subscriptionManage)", ErrCapabilityDisabled)
+		}
+		return r.execSubNodeManage(ctx, sessionID, runID, args, start)
+
+	case "sub_routing_save":
+		if !caps.SubscriptionManage {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (subscriptionManage)", ErrCapabilityDisabled)
+		}
+		return r.execSubRoutingSave(ctx, sessionID, runID, args, start)
+
+	case "sub_profile_publish":
+		if !caps.SubscriptionManage {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (subscriptionManage)", ErrCapabilityDisabled)
+		}
+		return r.execSubProfilePublish(ctx, sessionID, runID, args, start)
+
+	case "workflow_save":
+		if !caps.WorkflowEdit {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (workflowEdit)", ErrCapabilityDisabled)
+		}
+		return r.execWorkflowSave(ctx, sessionID, runID, args, start)
+
+	case "custom_node_manage":
+		if !caps.WorkflowEdit {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (workflowEdit)", ErrCapabilityDisabled)
+		}
+		return r.execCustomNodeManage(ctx, sessionID, runID, args, start)
 
 	case "workflow_draft":
 		if !caps.WorkflowEdit {
@@ -1582,6 +1675,30 @@ func (r *CapabilityRegistry) execVPSCreateHost(
 	if v := stringArg(args, "notes"); v != "" {
 		in.Notes = v
 	}
+	routeArgs, rerr := extractSSHRouteArgs(args)
+	if rerr != nil {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, rerr
+	}
+	if routeArgs.Provided {
+		validatedMode, verr := r.validateSSHRouteWithStore(
+			ctx,
+			"",
+			routeArgs.Mode,
+			routeArgs.ProxyURL,
+			routeArgs.JumpHostID,
+			routeArgs.BindNIC,
+			routeArgs.ConsoleURL,
+		)
+		if verr != nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, verr
+		}
+		in.SSHRouteMode = validatedMode
+		in.SSHProxyURL = routeArgs.ProxyURL
+		in.SSHJumpHostID = routeArgs.JumpHostID
+		in.SSHBindNIC = routeArgs.BindNIC
+		in.ConsoleURL = routeArgs.ConsoleURL
+		in.ConsoleNote = routeArgs.ConsoleNote
+	}
 	if v := stringArg(args, "authKind"); v != "" {
 		in.AuthKind = v
 	}
@@ -1642,20 +1759,26 @@ func (r *CapabilityRegistry) execVPSCreateHost(
 				fmt.Errorf("%w: CAPABILITY_DISABLED (vaultInput)", ErrCapabilityDisabled)
 		}
 		draft := &SecretPromptHostDraft{
-			Name:        in.Name,
-			Host:        in.Host,
-			Port:        in.Port,
-			Username:    in.Username,
-			Role:        in.Role,
-			Tags:        append([]string(nil), in.Tags...),
-			Provider:    in.Provider,
-			Region:      in.Region,
-			ExpireDate:  in.ExpireDate,
-			MonthlyBwGB: in.MonthlyBwGB,
-			NetworkMode: in.NetworkMode,
-			PortRange:   in.PortRange,
-			InternalIP:  in.InternalIP,
-			Notes:       in.Notes,
+			Name:          in.Name,
+			Host:          in.Host,
+			Port:          in.Port,
+			Username:      in.Username,
+			Role:          in.Role,
+			Tags:          append([]string(nil), in.Tags...),
+			Provider:      in.Provider,
+			Region:        in.Region,
+			ExpireDate:    in.ExpireDate,
+			MonthlyBwGB:   in.MonthlyBwGB,
+			NetworkMode:   in.NetworkMode,
+			PortRange:     in.PortRange,
+			InternalIP:    in.InternalIP,
+			SSHRouteMode:  in.SSHRouteMode,
+			SSHProxyURL:   in.SSHProxyURL,
+			SSHJumpHostID: in.SSHJumpHostID,
+			SSHBindNIC:    in.SSHBindNIC,
+			ConsoleURL:    in.ConsoleURL,
+			ConsoleNote:   in.ConsoleNote,
+			Notes:         in.Notes,
 		}
 		return r.createPendingSecretPrompt(
 			ctx,
@@ -1708,14 +1831,15 @@ func (r *CapabilityRegistry) execVPSCreateHost(
 	}
 
 	resultMap := map[string]any{
-		"status":      "created",
-		"hostId":      created.HostID,
-		"name":        created.Name,
-		"host":        created.Host,
-		"port":        created.Port,
-		"username":    created.Username,
-		"credRef":     created.CredRef,
-		"vaultStored": true,
+		"status":       "created",
+		"hostId":       created.HostID,
+		"name":         created.Name,
+		"host":         created.Host,
+		"port":         created.Port,
+		"username":     created.Username,
+		"credRef":      created.CredRef,
+		"sshRouteMode": nonEmptyStr(created.SSHRouteMode, nonEmptyStr(in.SSHRouteMode, "system")),
+		"vaultStored":  true,
 	}
 	if promotedFromEphemeral {
 		resultMap["promotedFromEphemeral"] = true
@@ -1777,6 +1901,51 @@ func (r *CapabilityRegistry) execVPSUpdateHost(
 		in.Notes = stringArg(args, "notes")
 		in.HasNotes = true
 	}
+	routeArgs, rerr := extractSSHRouteArgs(args)
+	if rerr != nil {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, rerr
+	}
+	if routeArgs.Provided {
+		nextMode := routeArgs.Mode
+		nextProxy := routeArgs.ProxyURL
+		nextJump := routeArgs.JumpHostID
+		nextNIC := routeArgs.BindNIC
+		nextConsoleURL := routeArgs.ConsoleURL
+		nextConsoleNote := routeArgs.ConsoleNote
+		if r.store != nil {
+			if cur, gerr := r.store.GetHost(ctx, hostID); gerr == nil {
+				if nextMode == "" {
+					nextMode = cur.SSHRouteMode
+				}
+				if nextProxy == "" && args["sshProxyUrl"] == nil && args["sshRouteConfig"] == nil {
+					nextProxy = cur.SSHProxyURL
+				}
+				if nextJump == "" && args["sshJumpHostId"] == nil && args["sshRouteConfig"] == nil {
+					nextJump = cur.SSHJumpHostID
+				}
+				if nextNIC == "" && args["sshBindNic"] == nil && args["sshRouteConfig"] == nil {
+					nextNIC = cur.SSHBindNIC
+				}
+				if nextConsoleURL == "" && args["consoleUrl"] == nil && args["sshRouteConfig"] == nil {
+					nextConsoleURL = cur.ConsoleURL
+				}
+				if nextConsoleNote == "" && args["consoleNote"] == nil && args["sshRouteConfig"] == nil {
+					nextConsoleNote = cur.ConsoleNote
+				}
+			}
+		}
+		validatedMode, verr := r.validateSSHRouteWithStore(ctx, hostID, nextMode, nextProxy, nextJump, nextNIC, nextConsoleURL)
+		if verr != nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, verr
+		}
+		in.HasSSHRoute = true
+		in.SSHRouteMode = validatedMode
+		in.SSHProxyURL = nextProxy
+		in.SSHJumpHostID = nextJump
+		in.SSHBindNIC = nextNIC
+		in.ConsoleURL = nextConsoleURL
+		in.ConsoleNote = nextConsoleNote
+	}
 	if in.ExpireDate != "" {
 		if norm := probe.NormalizeExpireDate(in.ExpireDate); norm != "" {
 			in.ExpireDate = norm
@@ -1790,13 +1959,14 @@ func (r *CapabilityRegistry) execVPSUpdateHost(
 	}
 	return toolExecOutcome{
 		Result: r.scrubAny(map[string]any{
-			"status":   "updated",
-			"hostId":   updated.HostID,
-			"name":     updated.Name,
-			"host":     updated.Host,
-			"port":     updated.Port,
-			"username": updated.Username,
-			"credRef":  updated.CredRef,
+			"status":       "updated",
+			"hostId":       updated.HostID,
+			"name":         updated.Name,
+			"host":         updated.Host,
+			"port":         updated.Port,
+			"username":     updated.Username,
+			"credRef":      updated.CredRef,
+			"sshRouteMode": nonEmptyStr(updated.SSHRouteMode, in.SSHRouteMode),
 		}),
 		ReadOnly:   false,
 		DurationMs: time.Since(start).Milliseconds(),
@@ -1857,7 +2027,7 @@ func (r *CapabilityRegistry) execVaultRequestSecret(
 ) (toolExecOutcome, error) {
 	kind := strings.ToLower(strings.TrimSpace(stringArg(args, "kind")))
 	switch kind {
-	case "api_key", "ssh_password", "ssh_private_key", "proxy_secret", "generic_secret":
+	case "api_key", "ssh_password", "ssh_private_key", "proxy_secret", "subscription_url", "probe_secret", "generic_secret":
 	case "":
 		kind = "generic_secret"
 	default:
@@ -1914,6 +2084,10 @@ func vaultPrefixForSecretKind(kind string) string {
 		return "vault://api/"
 	case "proxy_secret":
 		return "vault://proxy/"
+	case "subscription_url":
+		return "vault://sub/"
+	case "probe_secret":
+		return "vault://probe/"
 	default:
 		return "vault://secret/"
 	}
@@ -2121,6 +2295,14 @@ func (r *CapabilityRegistry) updateHostFallback(ctx context.Context, in UpdateHo
 	if in.InternalIP != "" {
 		cur.InternalIP = strings.TrimSpace(in.InternalIP)
 	}
+	if in.HasSSHRoute {
+		cur.SSHRouteMode = nonEmptyStr(in.SSHRouteMode, "system")
+		cur.SSHProxyURL = strings.TrimSpace(in.SSHProxyURL)
+		cur.SSHJumpHostID = strings.TrimSpace(in.SSHJumpHostID)
+		cur.SSHBindNIC = strings.TrimSpace(in.SSHBindNIC)
+		cur.ConsoleURL = strings.TrimSpace(in.ConsoleURL)
+		cur.ConsoleNote = strings.TrimSpace(in.ConsoleNote)
+	}
 	if in.HasNotes {
 		cur.Notes = in.Notes
 	}
@@ -2146,8 +2328,14 @@ func (r *CapabilityRegistry) updateHostFallback(ctx context.Context, in UpdateHo
 	}
 	targetChanged := !strings.EqualFold(probe.CanonicalizeHost(origCur.Host), probe.CanonicalizeHost(cur.Host)) || origCur.Port != cur.Port
 	authChanged := origCur.Username != cur.Username || newCredRef != oldCredRef
-	if targetChanged || authChanged {
-		_ = r.store.ResetHostProbeState(ctx, cur.ID, targetChanged)
+	routeChanged := strings.ToLower(strings.TrimSpace(origCur.SSHRouteMode)) != strings.ToLower(strings.TrimSpace(cur.SSHRouteMode)) ||
+		strings.TrimSpace(origCur.SSHProxyURL) != strings.TrimSpace(cur.SSHProxyURL) ||
+		strings.TrimSpace(origCur.SSHJumpHostID) != strings.TrimSpace(cur.SSHJumpHostID) ||
+		strings.TrimSpace(origCur.SSHBindNIC) != strings.TrimSpace(cur.SSHBindNIC)
+	if targetChanged || authChanged || routeChanged {
+		if targetChanged || authChanged {
+			_ = r.store.ResetHostProbeState(ctx, cur.ID, targetChanged)
+		}
 		if closer, ok := r.sshPort.(interface{ CloseHostClient(string) }); ok {
 			closer.CloseHostClient(cur.ID)
 		}
@@ -2162,12 +2350,13 @@ func (r *CapabilityRegistry) updateHostFallback(ctx context.Context, in UpdateHo
 		r.emitFn("vps:updated", cur)
 	}
 	return CreateHostOutput{
-		HostID:   cur.ID,
-		Name:     cur.Name,
-		Host:     cur.Host,
-		Port:     cur.Port,
-		Username: cur.Username,
-		CredRef:  cur.CredRef,
+		HostID:       cur.ID,
+		Name:         cur.Name,
+		Host:         cur.Host,
+		Port:         cur.Port,
+		Username:     cur.Username,
+		CredRef:      cur.CredRef,
+		SSHRouteMode: cur.SSHRouteMode,
 	}, nil
 }
 
@@ -2235,27 +2424,33 @@ func (r *CapabilityRegistry) createHostFallback(ctx context.Context, in CreateHo
 
 	tagsBytes, _ := json.Marshal(in.Tags)
 	rec := store.HostRecord{
-		ID:          slug,
-		Name:        in.Name,
-		Host:        in.Host,
-		Port:        in.Port,
-		Username:    in.Username,
-		CredRef:     credRef,
-		TagsJSON:    string(tagsBytes),
-		Role:        in.Role,
-		Provider:    in.Provider,
-		Region:      in.Region,
-		ExpireDate:  in.ExpireDate,
-		MonthlyBwGB: in.MonthlyBwGB,
-		Status:      "unknown",
-		LastRTTMs:   -1,
-		FactsJSON:   "{}",
-		ProbeJSON:   "{}",
-		ZeroWrite:   true,
-		NetworkMode: in.NetworkMode,
-		PortRange:   in.PortRange,
-		InternalIP:  in.InternalIP,
-		Notes:       in.Notes,
+		ID:            slug,
+		Name:          in.Name,
+		Host:          in.Host,
+		Port:          in.Port,
+		Username:      in.Username,
+		CredRef:       credRef,
+		TagsJSON:      string(tagsBytes),
+		Role:          in.Role,
+		Provider:      in.Provider,
+		Region:        in.Region,
+		ExpireDate:    in.ExpireDate,
+		MonthlyBwGB:   in.MonthlyBwGB,
+		Status:        "unknown",
+		LastRTTMs:     -1,
+		FactsJSON:     "{}",
+		ProbeJSON:     "{}",
+		ZeroWrite:     true,
+		NetworkMode:   in.NetworkMode,
+		PortRange:     in.PortRange,
+		InternalIP:    in.InternalIP,
+		SSHRouteMode:  nonEmptyStr(in.SSHRouteMode, "system"),
+		SSHProxyURL:   strings.TrimSpace(in.SSHProxyURL),
+		SSHJumpHostID: strings.TrimSpace(in.SSHJumpHostID),
+		SSHBindNIC:    strings.TrimSpace(in.SSHBindNIC),
+		ConsoleURL:    strings.TrimSpace(in.ConsoleURL),
+		ConsoleNote:   strings.TrimSpace(in.ConsoleNote),
+		Notes:         in.Notes,
 	}
 	if err := r.store.UpsertHost(ctx, rec); err != nil {
 		if createdNewVaultEntry {
@@ -2275,12 +2470,13 @@ func (r *CapabilityRegistry) createHostFallback(ctx context.Context, in CreateHo
 		r.emitFn("vps:updated", rec)
 	}
 	return CreateHostOutput{
-		HostID:   rec.ID,
-		Name:     rec.Name,
-		Host:     rec.Host,
-		Port:     rec.Port,
-		Username: rec.Username,
-		CredRef:  rec.CredRef,
+		HostID:       rec.ID,
+		Name:         rec.Name,
+		Host:         rec.Host,
+		Port:         rec.Port,
+		Username:     rec.Username,
+		CredRef:      rec.CredRef,
+		SSHRouteMode: rec.SSHRouteMode,
 	}, nil
 }
 

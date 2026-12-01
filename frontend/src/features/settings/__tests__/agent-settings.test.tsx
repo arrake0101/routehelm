@@ -21,15 +21,19 @@ describe('Wave 3 S_SETTINGS_AGENT (Magpie, models.dev, Providers w/ Vault & 11 C
       />,
     );
 
-    // 1. Magpie detected badge + discovery source & version badges + 9/11 capabilities badge + External CLI planned card
+    // 1. Magpie detected badge + discovery source & version badges + 11/13 capabilities badge + External CLI planned card
     await screen.findByTestId('agent-magpie-status-badge');
     expect((await screen.findByTestId('agent-magpie-source-badge')).textContent).toBe('本地进程自动发现');
     expect((await screen.findByTestId('agent-magpie-version-badge')).textContent).toBe('v0.1.5106');
-    expect(screen.getByTestId('agent-capabilities-count-badge').textContent).toBe('9/11');
+    expect(screen.getByTestId('agent-capabilities-count-badge').textContent).toBe('11/13');
     expect(screen.getByTestId('cap-switch-vpsManage')).toBeInTheDocument();
     expect(screen.getByTestId('cap-switch-vaultInput')).toBeInTheDocument();
     expect(screen.getByTestId('cap-switch-apiConnectors')).toBeInTheDocument();
     expect(screen.getByTestId('cap-switch-apiConnectors')).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByTestId('cap-switch-subscriptionRead')).toBeInTheDocument();
+    expect(screen.getByTestId('cap-switch-subscriptionRead')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByTestId('cap-switch-subscriptionManage')).toBeInTheDocument();
+    expect(screen.getByTestId('cap-switch-subscriptionManage')).toHaveAttribute('aria-checked', 'true');
     expect(screen.getByTestId('agent-external-cli-card')).toBeInTheDocument();
 
     // Verify zh-CN localization & zero CJK in .mono cells

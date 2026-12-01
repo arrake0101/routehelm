@@ -1,15 +1,23 @@
 import {
+  ActivityIcon,
   AlertCircleIcon,
   BookOpenIcon,
   CheckCircle2Icon,
   ChevronDownIcon,
   ChevronRightIcon,
+  CompassIcon,
   FileTextIcon,
   GlobeIcon,
+  LayersIcon,
   Loader2Icon,
+  NetworkIcon,
   PencilIcon,
   PlugIcon,
+  RadioIcon,
+  SendIcon,
   ShieldCheckIcon,
+  SlidersHorizontalIcon,
+  WorkflowIcon,
 } from 'lucide-react';
 import type * as React from 'react';
 import { memo, useEffect, useRef, useState } from 'react';
@@ -39,6 +47,28 @@ export interface ToolTraceCollapsibleProps {
   isStreaming?: boolean;
 }
 
+const WAVE21_FRIENDLY_TOOL_KEYS: Record<string, string> = {
+  sub_overview_read: 'core.agent.trace.tool.sub_overview_read',
+  sub_preview_compile: 'core.agent.trace.tool.sub_preview_compile',
+  sub_source_manage: 'core.agent.trace.tool.sub_source_manage',
+  sub_node_manage: 'core.agent.trace.tool.sub_node_manage',
+  sub_routing_save: 'core.agent.trace.tool.sub_routing_save',
+  sub_profile_publish: 'core.agent.trace.tool.sub_profile_publish',
+  probe_telemetry_read: 'core.agent.trace.tool.probe_telemetry_read',
+  probe_hub_manage: 'core.agent.trace.tool.probe_hub_manage',
+  vps_direct_nic_probe: 'core.agent.trace.tool.vps_direct_nic_probe',
+  workflow_save: 'core.agent.trace.tool.workflow_save',
+  custom_node_manage: 'core.agent.trace.tool.custom_node_manage',
+};
+
+function resolveFriendlyToolLabel(toolName: string | undefined, locale: string): string {
+  const name = (toolName || '').trim();
+  const key = WAVE21_FRIENDLY_TOOL_KEYS[name];
+  if (!key) return '';
+  const resolved = translate(locale, key);
+  return resolved === key ? '' : resolved;
+}
+
 function asRecord(val: unknown): Record<string, unknown> | null {
   return val && typeof val === 'object' && !Array.isArray(val) ? (val as Record<string, unknown>) : null;
 }
@@ -63,50 +93,88 @@ function toStepStatus(status: 'running' | 'ok' | 'error'): StepStatus {
   return 'running';
 }
 
+function strField(rec: Record<string, unknown> | null, ...keys: string[]): string {
+  if (!rec) return '';
+  for (const key of keys) {
+    const val = rec[key];
+    if (typeof val === 'string' && val.trim()) return val.trim();
+  }
+  return '';
+}
+
+function numField(rec: Record<string, unknown> | null, ...keys: string[]): number | null {
+  if (!rec) return null;
+  for (const key of keys) {
+    const val = rec[key];
+    if (typeof val === 'number' && Number.isFinite(val)) return val;
+  }
+  return null;
+}
+
 function extractArgPreview(call: UIMessagePart): string {
   const args = asRecord(call.args);
   if (!args) return '';
   const name = (call.toolName || '').trim();
 
+  if (name === 'ui_nav') {
+    const route = strField(args, 'route');
+    const tab = strField(args, 'tab');
+    const hostId = strField(args, 'hostId');
+    return [route, tab, hostId].filter(Boolean).join(' / ');
+  }
   if (name === 'doc_fetch') {
-    const url = typeof args.url === 'string' ? args.url.trim() : '';
-    return url;
+    return strField(args, 'url');
   }
   if (name === 'connector_http_call') {
-    const method = typeof args.method === 'string' ? args.method.trim().toUpperCase() : '';
-    const target =
-      (typeof args.url === 'string' && args.url.trim()) ||
-      (typeof args.path === 'string' && args.path.trim()) ||
-      '';
+    const method = strField(args, 'method').toUpperCase();
+    const target = strField(args, 'url', 'path');
     return [method, target].filter(Boolean).join(' ');
   }
   if (name === 'connector_register' || name === 'connector_update_endpoints') {
-    return (
-      (typeof args.connectorId === 'string' && args.connectorId.trim()) ||
-      (typeof args.name === 'string' && args.name.trim()) ||
-      (typeof args.baseUrl === 'string' && args.baseUrl.trim()) ||
-      ''
-    );
+    return strField(args, 'connectorId', 'name', 'baseUrl');
   }
   if (name === 'read_skill' || name === 'connector_save_skill') {
-    return typeof args.slug === 'string' ? args.slug.trim() : '';
+    return strField(args, 'slug');
   }
   if (name === 'sftp_read' || name === 'sftp_write') {
-    return (
-      (typeof args.remotePath === 'string' && args.remotePath.trim()) ||
-      (typeof args.path === 'string' && args.path.trim()) ||
-      ''
-    );
+    return strField(args, 'remotePath', 'path');
   }
   if (name === 'logs_search') {
-    return (
-      (typeof args.query === 'string' && args.query.trim()) ||
-      (typeof args.source === 'string' && args.source.trim()) ||
-      ''
-    );
+    return strField(args, 'query', 'source');
   }
   if (name === 'ssh_exec') {
-    return typeof args.command === 'string' ? args.command.trim() : '';
+    return strField(args, 'command');
+  }
+  if (name === 'probe_hub_manage') {
+    const action = strField(args, 'action');
+    const target = strField(args, 'mode', 'cfWorkerName', 'fallbackHostId', 'hostId');
+    return [action, target].filter(Boolean).join(' · ');
+  }
+  if (name === 'probe_telemetry_read') {
+    return strField(args, 'hostId');
+  }
+  if (name === 'vps_direct_nic_probe') {
+    const hostId = strField(args, 'hostId');
+    const nic = strField(args, 'preferredNic', 'nicName', 'interface');
+    return [hostId, nic].filter(Boolean).join(' · ');
+  }
+  if (
+    name === 'sub_source_manage' ||
+    name === 'sub_node_manage' ||
+    name === 'sub_routing_save' ||
+    name === 'sub_profile_publish'
+  ) {
+    const action = strField(args, 'action');
+    const target = strField(args, 'profileId', 'sourceId', 'nodeId', 'id', 'tier', 'hostId');
+    return [action, target].filter(Boolean).join(' · ');
+  }
+  if (name === 'sub_preview_compile') {
+    return strField(args, 'profileId');
+  }
+  if (name === 'workflow_save' || name === 'custom_node_manage') {
+    const action = strField(args, 'action');
+    const target = strField(args, 'name', 'workflowId', 'templateId', 'id');
+    return [action, target].filter(Boolean).join(' · ');
   }
   for (const key of ['hostId', 'name', 'host', 'target', 'url', 'title']) {
     const v = args[key];
@@ -153,11 +221,12 @@ function areToolTracePropsEqual(
  * Compact default-collapsed tool execution bar + expandable vertical StepsTimeline,
  * built on authentic Route A `prompt-kit` `Tool` / `ToolHeader` / `ToolContent`.
  *
- * Wave 12/13 UX & perf contract (#227 / #252):
+ * Wave 12/13/21 UX & perf contract (#227 / #252 / #398):
  * - ALWAYS starts collapsed (`open = false`) both while running and after finishing (zero drawer layout jump).
  * - While running: renders a single-line live status row (`agent-tool-live-row`) showing the exact active
- *   ASCII tool name, step ratio `(i/N)` for multi-step chains, spinner + `TextShimmer`, and live elapsed time.
- * - When settled: switches cleanly to a static green check (or red alert) + `已调用 N 个工具 · <toolNames> · <sec>s`.
+ *   tool (bilingual friendly label for Wave 21 tools + strict-ASCII `.mono` tool ID), step ratio `(i/N)`,
+ *   spinner + `TextShimmer`, and live elapsed time.
+ * - When settled: switches cleanly to a static green check (or red alert) + `已调用 N 个工具 · <tools> · <sec>s`.
  * - Manual toggle: clicking expands/collapses the full vertical `StepsTimeline` anytime and preserves user's open choice.
  */
 export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
@@ -216,6 +285,7 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
 
   const activeCall = activeRunningIndex >= 0 ? toolCalls[activeRunningIndex] : toolCalls[toolCalls.length - 1];
   const activeToolName = stripCjkInMono(activeCall?.toolName || 'tool');
+  const activeFriendlyName = resolveFriendlyToolLabel(activeCall?.toolName, locale);
   const activeStepNumber = activeRunningIndex >= 0 ? activeRunningIndex + 1 : toolCalls.length;
   const callingLabel = t('core.agent.trace.callingTool');
 
@@ -223,10 +293,24 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
     new Set(toolCalls.map((call) => stripCjkInMono(call.toolName || 'tool'))),
   );
   const allToolNamesAscii = uniqueToolNames.join(', ');
+
+  let hasAnyFriendlyTool = false;
+  const uniqueDisplayNames = Array.from(
+    new Set(
+      toolCalls.map((call) => {
+        const friendly = resolveFriendlyToolLabel(call.toolName, locale);
+        if (friendly) {
+          hasAnyFriendlyTool = true;
+          return friendly;
+        }
+        return stripCjkInMono(call.toolName || 'tool');
+      }),
+    ),
+  );
   const calledToolsCompact =
-    uniqueToolNames.length <= 2
-      ? allToolNamesAscii
-      : `${uniqueToolNames.slice(0, 2).join(', ')} +${uniqueToolNames.length - 2}`;
+    uniqueDisplayNames.length <= 2
+      ? uniqueDisplayNames.join(', ')
+      : `${uniqueDisplayNames.slice(0, 2).join(', ')} +${uniqueDisplayNames.length - 2}`;
 
   const settledSummaryLabel =
     errorCount > 0
@@ -238,11 +322,14 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
   const effectiveSettledMs = totalMs > 0 ? totalMs : liveElapsedMs;
   const settledDurationSec = (effectiveSettledMs / 1000).toFixed(1);
 
+  const activeAriaTarget = activeFriendlyName
+    ? `${activeFriendlyName} (${activeToolName})`
+    : activeToolName;
   const triggerAriaLabel = isActivelyRunning
     ? toolCalls.length > 1
-      ? `${callingLabel} ${activeToolName} (${activeStepNumber}/${toolCalls.length})`
-      : `${callingLabel} ${activeToolName}`
-    : `${settledSummaryLabel}: ${allToolNamesAscii}`;
+      ? `${callingLabel} ${activeAriaTarget} (${activeStepNumber}/${toolCalls.length})`
+      : `${callingLabel} ${activeAriaTarget}`
+    : `${settledSummaryLabel}: ${uniqueDisplayNames.join(', ')}`;
 
   const containerStatus: ToolContainerStatus = isActivelyRunning
     ? 'running'
@@ -276,12 +363,29 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
               <TextShimmer active={true} className="shrink-0 font-medium">
                 {callingLabel}
               </TextShimmer>
-              <TextShimmer
-                active={true}
-                className="mono min-w-0 truncate text-[11px] font-semibold"
-              >
-                {activeToolName}
-              </TextShimmer>
+              {activeFriendlyName ? (
+                <>
+                  <TextShimmer
+                    active={true}
+                    className="min-w-0 truncate text-[11px] font-medium"
+                  >
+                    {activeFriendlyName}
+                  </TextShimmer>
+                  <span
+                    className="mono max-w-[104px] shrink-0 truncate text-[10px] text-[var(--rh-text-muted)]"
+                    title={activeToolName}
+                  >
+                    {activeToolName}
+                  </span>
+                </>
+              ) : (
+                <TextShimmer
+                  active={true}
+                  className="mono min-w-0 truncate text-[11px] font-semibold"
+                >
+                  {activeToolName}
+                </TextShimmer>
+              )}
               {toolCalls.length > 1 && (
                 <span className="mono shrink-0 text-[10.5px] text-[var(--rh-text-muted)]">
                   ({activeStepNumber}/{toolCalls.length})
@@ -321,7 +425,10 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
                 ·
               </span>
               <span
-                className="mono min-w-0 flex-1 truncate text-[10.5px] text-[var(--rh-text-muted)]"
+                className={cn(
+                  'min-w-0 flex-1 truncate text-[10.5px] text-[var(--rh-text-muted)]',
+                  !hasAnyFriendlyTool && 'mono',
+                )}
                 title={allToolNamesAscii}
               >
                 {calledToolsCompact}
@@ -341,7 +448,9 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
             const status = resolveToolCallStatus(call, res);
             const stepDurationMs = call.durationMs ?? res?.durationMs ?? 0;
             const sec = (stepDurationMs / 1000).toFixed(1);
-            const safeToolName = stripCjkInMono(call.toolName || 'tool');
+            const toolName = (call.toolName || 'tool').trim();
+            const safeToolName = stripCjkInMono(toolName);
+            const friendlyToolLabel = resolveFriendlyToolLabel(toolName, locale);
             const payloadJson = res?.result
               ? JSON.stringify(res.result, null, 2)
               : JSON.stringify(call.args ?? {}, null, 2);
@@ -372,7 +481,7 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
                 ? resRec.title.trim()
                 : '';
             const docFetchedUrl =
-              (call.toolName === 'doc_fetch' || typeof resRec?.resolvedUrl === 'string') &&
+              (toolName === 'doc_fetch' || typeof resRec?.resolvedUrl === 'string') &&
               typeof (resRec?.resolvedUrl || resRec?.url) === 'string'
                 ? String(resRec?.resolvedUrl || resRec?.url).trim()
                 : '';
@@ -399,9 +508,132 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
                 ? resRec.slug.trim()
                 : '';
             const readSkillSlug =
-              call.toolName === 'read_skill'
+              toolName === 'read_skill'
                 ? String(resRec?.slug ?? call.args?.slug ?? '').trim()
                 : '';
+
+            // Wave 21 structured trace summaries (strict ASCII in .mono, zero plaintext secrets)
+            const navRec = toolName === 'ui_nav' ? asRecord(resRec?.nav) ?? asRecord(call.args) : null;
+            const uiNavSummary =
+              toolName === 'ui_nav' && navRec
+                ? [strField(navRec, 'route'), strField(navRec, 'tab'), strField(navRec, 'hostId', 'workflowId')]
+                    .filter(Boolean)
+                    .join(' / ')
+                : '';
+
+            const probeTelemetrySummary = (() => {
+              if (toolName !== 'probe_telemetry_read' || !resRec) return '';
+              const hubRec = asRecord(resRec.hubStatus) ?? asRecord(resRec.status);
+              const frameRec = asRecord(resRec.telemetry) ?? asRecord(resRec.frame);
+              const online = numField(hubRec ?? resRec, 'onlineHosts');
+              const total = numField(hubRec ?? resRec, 'totalHosts');
+              const backend = strField(hubRec ?? resRec, 'activeBackend', 'connectionState');
+              const hostId = strField(frameRec ?? resRec, 'hostId');
+              const parts: string[] = [];
+              if (hostId) parts.push(hostId);
+              if (online !== null && total !== null) parts.push(`${online}/${total}`);
+              if (backend) parts.push(backend);
+              if (parts.length === 0 && Array.isArray(resRec.frames)) {
+                parts.push(`${resRec.frames.length} hosts`);
+              }
+              return parts.join(' | ');
+            })();
+
+            const probeHubSummary = (() => {
+              if (toolName !== 'probe_hub_manage' || !resRec) return '';
+              const actionStr = strField(resRec, 'action') || strField(asRecord(call.args), 'action');
+              const stStr = strField(resRec, 'status');
+              const inner = asRecord(resRec.result) ?? asRecord(resRec.hub);
+              const backend = strField(inner, 'activeBackend', 'mode', 'workerUrl', 'activeEndpoint');
+              return [actionStr, stStr, backend].filter(Boolean).join(' | ');
+            })();
+
+            const subCompileSummary = (() => {
+              if (toolName !== 'sub_preview_compile' || !resRec) return '';
+              const passed =
+                resRec.ok === true ||
+                resRec.strictGatePassed === true ||
+                resRec.singBoxValid === true;
+              const nodeCount = numField(resRec, 'nodeCount', 'totalNodes');
+              const profileId = strField(resRec, 'profileId') || strField(asRecord(call.args), 'profileId');
+              return [
+                profileId,
+                passed ? 'PASS' : strField(resRec, 'status').toUpperCase() || 'CHECKED',
+                nodeCount !== null ? `${nodeCount} nodes` : '',
+              ]
+                .filter(Boolean)
+                .join(' | ');
+            })();
+
+            const subPublishSummary = (() => {
+              if (toolName !== 'sub_profile_publish' || !resRec) return '';
+              const actionStr = strField(resRec, 'action') || strField(asRecord(call.args), 'action');
+              const stStr = strField(resRec, 'status');
+              const inner = asRecord(resRec.result) ?? asRecord(resRec.profile);
+              const pid = strField(resRec, 'profileId') || strField(inner, 'id', 'profileId') || strField(asRecord(call.args), 'profileId');
+              const sha = strField(inner, 'sha256').slice(0, 12);
+              return [actionStr, stStr, pid, sha ? `sha256:${sha}` : ''].filter(Boolean).join(' | ');
+            })();
+
+            const subGeneralSummary = (() => {
+              if (
+                (toolName !== 'sub_overview_read' &&
+                  toolName !== 'sub_source_manage' &&
+                  toolName !== 'sub_node_manage' &&
+                  toolName !== 'sub_routing_save') ||
+                !resRec
+              ) {
+                return '';
+              }
+              if (toolName === 'sub_overview_read') {
+                const nodes = Array.isArray(resRec.nodes) ? resRec.nodes.length : numField(resRec, 'nodeCount');
+                const sources = Array.isArray(resRec.sources) ? resRec.sources.length : numField(resRec, 'sourceCount');
+                const profiles = Array.isArray(resRec.profiles) ? resRec.profiles.length : numField(resRec, 'profileCount');
+                const parts: string[] = [];
+                if (nodes !== null) parts.push(`${nodes} nodes`);
+                if (sources !== null) parts.push(`${sources} sources`);
+                if (profiles !== null) parts.push(`${profiles} profiles`);
+                return parts.join(' | ');
+              }
+              const actionStr = strField(resRec, 'action') || strField(asRecord(call.args), 'action');
+              const stStr = strField(resRec, 'status');
+              const idStr = strField(resRec, 'sourceId', 'nodeId', 'id');
+              return [actionStr, stStr, idStr].filter(Boolean).join(' | ');
+            })();
+
+            const directNicSummary = (() => {
+              if (toolName !== 'vps_direct_nic_probe' || !resRec) return '';
+              const hostId = strField(resRec, 'hostId') || strField(asRecord(call.args), 'hostId');
+              const nic = strField(resRec, 'nicName', 'interface', 'selectedNic');
+              const rtt = numField(resRec, 'rttMs', 'latencyMs');
+              const nicsLen = Array.isArray(resRec.nics) ? resRec.nics.length : null;
+              const parts: string[] = [];
+              if (hostId) parts.push(hostId);
+              if (nic) parts.push(nic);
+              if (rtt !== null) parts.push(`${Math.round(rtt)}ms`);
+              if (nicsLen !== null && parts.length === 0) parts.push(`${nicsLen} NICs`);
+              return parts.join(' | ');
+            })();
+
+            const workflowSavedInfo = (() => {
+              if (toolName !== 'workflow_save' || !resRec) return null;
+              const wfRec = asRecord(resRec.workflow);
+              const wfName = strField(wfRec, 'name') || strField(asRecord(call.args), 'name');
+              const wfId = strField(wfRec, 'id') || strField(resRec, 'workflowId') || strField(asRecord(call.args), 'workflowId');
+              const actionStr = strField(resRec, 'action') || strField(resRec, 'status');
+              if (!wfName && !wfId && !actionStr) return null;
+              return { wfName, meta: [actionStr, wfId].filter(Boolean).join(' | ') };
+            })();
+
+            const customNodeSummary = (() => {
+              if (toolName !== 'custom_node_manage' || !resRec) return '';
+              const actionStr = strField(resRec, 'action') || strField(asRecord(call.args), 'action');
+              const stStr = strField(resRec, 'status');
+              const nodeRec = asRecord(resRec.customNode);
+              const idStr = strField(resRec, 'id') || strField(nodeRec, 'id') || strField(asRecord(call.args), 'id');
+              return [actionStr, stStr, idStr].filter(Boolean).join(' | ');
+            })();
+
             const errorText =
               status === 'error'
                 ? (typeof resRec?.error === 'string' && resRec.error.trim()) ||
@@ -418,7 +650,16 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
                 httpStatusCode !== null ||
                 savedSkillSlug ||
                 readSkillSlug ||
-                renamedTitle,
+                renamedTitle ||
+                uiNavSummary ||
+                probeTelemetrySummary ||
+                probeHubSummary ||
+                subCompileSummary ||
+                subPublishSummary ||
+                subGeneralSummary ||
+                directNicSummary ||
+                workflowSavedInfo ||
+                customNodeSummary,
             );
             const argPreview =
               status === 'running' || !hasStructuredSummary ? extractArgPreview(call) : '';
@@ -441,7 +682,7 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
                     type="button"
                     disabled={!hasPayload}
                     aria-expanded={hasPayload ? payloadOpen : undefined}
-                    aria-label={`${t('core.agent.trace.inspectPayload')} ${safeToolName}`}
+                    aria-label={`${t('core.agent.trace.inspectPayload')} ${friendlyToolLabel || safeToolName}`}
                     data-testid={`agent-tool-row-${rowKey}`}
                     onClick={() => {
                       if (!hasPayload) return;
@@ -455,7 +696,35 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
                     )}
                   >
                     <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-                      {showStepShimmer ? (
+                      {friendlyToolLabel ? (
+                        <>
+                          {showStepShimmer ? (
+                            <TextShimmer
+                              active={true}
+                              className="min-w-0 truncate text-[11px] font-medium"
+                            >
+                              {friendlyToolLabel}
+                            </TextShimmer>
+                          ) : (
+                            <span
+                              className={cn(
+                                'min-w-0 truncate text-[11px] font-medium',
+                                status === 'error'
+                                  ? 'text-[var(--rh-danger)]'
+                                  : 'text-[var(--rh-text-primary)]',
+                              )}
+                            >
+                              {friendlyToolLabel}
+                            </span>
+                          )}
+                          <span
+                            className="mono max-w-[116px] shrink-0 truncate text-[10px] text-[var(--rh-text-muted)]"
+                            title={safeToolName}
+                          >
+                            {safeToolName}
+                          </span>
+                        </>
+                      ) : showStepShimmer ? (
                         <TextShimmer
                           active={true}
                           className="mono truncate text-[11px] font-medium"
@@ -520,6 +789,175 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
                         data-testid={`agent-trace-error-${rowKey}`}
                       >
                         {errorText}
+                      </div>
+                    )}
+
+                    {uiNavSummary && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-ui-nav-row"
+                      >
+                        <Badge
+                          variant="primary"
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <CompassIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.trace.uiNavTarget')}</span>
+                        </Badge>
+                        <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-secondary)]">
+                          {stripCjkInMono(uiNavSummary)}
+                        </span>
+                      </div>
+                    )}
+
+                    {probeTelemetrySummary && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-probe-telemetry-row"
+                      >
+                        <Badge
+                          variant="success"
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <ActivityIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.trace.telemetrySnapshot')}</span>
+                        </Badge>
+                        <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-secondary)]">
+                          {stripCjkInMono(probeTelemetrySummary)}
+                        </span>
+                      </div>
+                    )}
+
+                    {probeHubSummary && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-probe-hub-row"
+                      >
+                        <Badge
+                          variant="primary"
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <RadioIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.trace.probeHubUpdated')}</span>
+                        </Badge>
+                        <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-secondary)]">
+                          {stripCjkInMono(probeHubSummary)}
+                        </span>
+                      </div>
+                    )}
+
+                    {subCompileSummary && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-sub-compile-row"
+                      >
+                        <Badge
+                          variant="success"
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <ShieldCheckIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.trace.subCompiled')}</span>
+                        </Badge>
+                        <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-secondary)]">
+                          {stripCjkInMono(subCompileSummary)}
+                        </span>
+                      </div>
+                    )}
+
+                    {subPublishSummary && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-sub-publish-row"
+                      >
+                        <Badge
+                          variant="success"
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <SendIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.trace.subPublished')}</span>
+                        </Badge>
+                        <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-secondary)]">
+                          {stripCjkInMono(subPublishSummary)}
+                        </span>
+                      </div>
+                    )}
+
+                    {subGeneralSummary && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-sub-update-row"
+                      >
+                        <Badge
+                          variant="primary"
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <LayersIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.trace.subUpdated')}</span>
+                        </Badge>
+                        <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-secondary)]">
+                          {stripCjkInMono(subGeneralSummary)}
+                        </span>
+                      </div>
+                    )}
+
+                    {directNicSummary && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-direct-nic-row"
+                      >
+                        <Badge
+                          variant="primary"
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <NetworkIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.trace.directNicProbed')}</span>
+                        </Badge>
+                        <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-secondary)]">
+                          {stripCjkInMono(directNicSummary)}
+                        </span>
+                      </div>
+                    )}
+
+                    {workflowSavedInfo && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-workflow-saved-row"
+                      >
+                        <Badge
+                          variant="success"
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <WorkflowIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.trace.workflowSaved')}</span>
+                        </Badge>
+                        {workflowSavedInfo.wfName && (
+                          <span className="min-w-0 max-w-full break-words text-[11px] font-medium text-[var(--rh-text-primary)]">
+                            {workflowSavedInfo.wfName}
+                          </span>
+                        )}
+                        {workflowSavedInfo.meta && (
+                          <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-muted)]">
+                            {stripCjkInMono(workflowSavedInfo.meta)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {customNodeSummary && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-custom-node-row"
+                      >
+                        <Badge
+                          variant="primary"
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <SlidersHorizontalIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.trace.customNodeUpdated')}</span>
+                        </Badge>
+                        <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-secondary)]">
+                          {stripCjkInMono(customNodeSummary)}
+                        </span>
                       </div>
                     )}
 

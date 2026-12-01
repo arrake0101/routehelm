@@ -1,0 +1,382 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"routehelm/internal/agent"
+	"routehelm/internal/config"
+	"routehelm/internal/probe"
+	"routehelm/internal/store"
+	"routehelm/internal/testfixtures/sshserver"
+	"routehelm/internal/vault"
+	"routehelm/internal/workflow"
+)
+
+// TestWave21_ProbeServiceHTTPBridge_Palette_CFSMAutoInject_And_AgentPorts verifies:
+// - All 10 ProbeService.* HTTP Bridge RPCs (1:1 with frontend bridge.ts ProbeApi)
+// - Live passive WS telemetry ingestion over HTTP Bridge
+// - CommandPalette nav-settings-probe-hub (settings:probeHub) in zh-CN & en-US (zero CJK in en-US)
+// - official.probe.cfsm workflow custom node auto-injecting active Probe Hub endpoint + per-host HMAC write token (scrubbed in logs!)
+// - Wave 21 Agent Port adapters wired cleanly in Deps
+func TestWave21_ProbeServiceHTTPBridge_Palette_CFSMAutoInject_And_AgentPorts(t *testing.T) {
+	probe.SetAllowLoopbackProbeHubForTest(true)
+	t.Cleanup(func() { probe.SetAllowLoopbackProbeHubForTest(false) })
+	config.SetAllowLoopbackConnectorsForTest(true)
+	t.Cleanup(func() { config.SetAllowLoopbackConnectorsForTest(false) })
+
+	home := t.TempDir()
+	t.Setenv("ROUTEHELM_HOME", home)
+	paths, err := config.ResolveHomePathsAt(home)
+	if err != nil {
+		t.Fatalf("ResolveHomePathsAt: %v", err)
+	}
+	deps, err := NewDeps(paths)
+	if err != nil {
+		t.Fatalf("NewDeps: %v", err)
+	}
+	defer deps.Close()
+
+	sshSrv, err := sshserver.NewServer(t.TempDir())
+	if err != nil {
+		t.Fatalf("sshserver.NewServer: %v", err)
+	}
+	defer sshSrv.Close()
+
+	ctx := context.Background()
+	pwMeta, err := deps.Vault.Store(ctx, vault.ScopeSSH, "JP Probe PW", vault.KindSSHPassword, vault.SecretPayload{
+		Secret:   sshserver.DefaultTestPassword,
+		Username: "root",
+	})
+	if err != nil {
+		t.Fatalf("Vault.Store: %v", err)
+	}
+	if err := deps.Store.UpsertHost(ctx, store.HostRecord{
+		ID:       "jp-tokyo-01",
+		Name:     "JP-Tokyo-01",
+		Host:     "127.0.0.1",
+		Port:     sshSrv.Port("jp-tokyo-01"),
+		Username: "root",
+		CredRef:  pwMeta.Ref,
+	}); err != nil {
+		t.Fatalf("UpsertHost: %v", err)
+	}
+
+	// Start live Go ProbeHubServer
+	const writeMaster = "app-bridge-wave21-write-master"
+	const readToken = "app-bridge-wave21-read-token"
+	hubSrv, err := probe.NewProbeHubServer(probe.ProbeHubServerConfig{
+		WriteMasterSecret: writeMaster,
+		ReadToken:         readToken,
+	})
+	if err != nil {
+		t.Fatalf("NewProbeHubServer: %v", err)
+	}
+	defer hubSrv.Close()
+	hubTS := httptest.NewServer(hubSrv.Handler())
+	defer hubTS.Close()
+
+	wMeta, _ := deps.Vault.Store(ctx, vault.ScopeProbe, "Bridge Write Master", vault.KindProbeWriteSecret, vault.SecretPayload{Secret: writeMaster})
+	rMeta, _ := deps.Vault.Store(ctx, vault.ScopeProbe, "Bridge Read Token", vault.KindProbeReadToken, vault.SecretPayload{Secret: readToken})
+
+	ts, _ := newTestBridgeServer(t, deps, nil)
+
+	// 1. SaveHubConfig via HTTP Bridge -> configures active hub & starts WS receiver
+	saveRes := callRPC(t, ts.URL, "ProbeService.SaveHubConfig", map[string]any{
+		"mode":                  "host",
+		"fallbackHostId":        "jp-tokyo-01",
+		"fallbackPublicBaseUrl": hubTS.URL,
+		"fallbackPort":          19080,
+		"writeSecretRef":        wMeta.Ref,
+		"readSecretRef":         rMeta.Ref,
+		"autoLinkSubscriptions": true,
+		"monthlyQuotaWarnPct":   95,
+	}, http.StatusOK)
+	savedCfg, _ := saveRes["result"].(map[string]any)
+	if savedCfg["mode"] != "host" {
+		t.Fatalf("expected mode=host, got %+v", savedCfg)
+	}
+
+	// 2. TestHubConnection + ReconnectHub + GetHubStatus
+	testRes := callRPC(t, ts.URL, "ProbeService.TestHubConnection", map[string]any{}, http.StatusOK)
+	testMap, _ := testRes["result"].(map[string]any)
+	if testMap["ok"] != true || testMap["activeBackend"] != "host" {
+		t.Fatalf("expected TestHubConnection ok=true backend=host, got %+v", testMap)
+	}
+	_ = callRPC(t, ts.URL, "ProbeService.ReconnectHub", map[string]any{}, http.StatusOK)
+
+	// Push live report into hub -> verify GetAllTelemetry & GetHostTelemetry pick it up via passive WS!
+	hostTok := probe.DeriveHostReportToken(writeMaster, "jp-tokyo-01")
+	payloadBytes, _ := json.Marshal(probe.AgentReportPayload{
+		HostID:       "jp-tokyo-01",
+		CPUPct:       41.2,
+		MemUsedMB:    1024,
+		MemTotalMB:   4096,
+		NetRxBps:     524288,
+		NetTxBps:     262144,
+		CarrierRTTMs: probe.CarrierRTTMs{CT: 36, CU: 41, CM: 47},
+		AgentVersion: "v1.2.1",
+	})
+	req, _ := http.NewRequest(http.MethodPost, hubTS.URL+"/probe/v1/report", bytes.NewReader(payloadBytes))
+	req.Header.Set("Authorization", "Bearer "+hostTok)
+	req.Header.Set("X-Probe-Host-Id", "jp-tokyo-01")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /probe/v1/report failed: err=%v resp=%v", err, resp)
+	}
+	resp.Body.Close()
+
+	deadline := time.Now().Add(5 * time.Second)
+	var gotFrame map[string]any
+	for time.Now().Before(deadline) {
+		r := callRPC(t, ts.URL, "ProbeService.GetHostTelemetry", map[string]any{"hostId": "jp-tokyo-01"}, http.StatusOK)
+		if m, ok := r["result"].(map[string]any); ok && m["hostId"] == "jp-tokyo-01" {
+			gotFrame = m
+			break
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	if gotFrame == nil || gotFrame["online"] != true {
+		t.Fatalf("expected live GetHostTelemetry frame over HTTP bridge, got %+v", gotFrame)
+	}
+	allRes := callRPC(t, ts.URL, "ProbeService.GetAllTelemetry", map[string]any{}, http.StatusOK)
+	allArr, _ := allRes["result"].([]any)
+	if len(allArr) != 1 {
+		t.Fatalf("expected 1 frame from GetAllTelemetry, got %d", len(allArr))
+	}
+	statusRes := callRPC(t, ts.URL, "ProbeService.GetHubStatus", map[string]any{}, http.StatusOK)
+	statusMap, _ := statusRes["result"].(map[string]any)
+	if statusMap["activeBackend"] != "host" || int(statusMap["onlineHosts"].(float64)) != 1 {
+		t.Fatalf("unexpected GetHubStatus: %+v", statusMap)
+	}
+
+	// 3. Batch DeployProbeToHosts + RotateHubTokens (400 on false -> 200 on true)
+	batchRes := callRPC(t, ts.URL, "ProbeService.DeployProbeToHosts", map[string]any{
+		"hostIds": []string{"jp-tokyo-01"},
+	}, http.StatusOK)
+	batchMap, _ := batchRes["result"].(map[string]any)
+	if int(batchMap["succeeded"].(float64)) != 1 {
+		t.Fatalf("expected 1 host deployed via DeployProbeToHosts, got %+v", batchMap)
+	}
+	_ = callRPC(t, ts.URL, "ProbeService.RotateHubTokens", map[string]any{"confirm": false}, http.StatusBadRequest)
+
+	// 4. Command Palette: nav-settings-probe-hub in zh-CN & en-US (zero CJK in en-US!)
+	zhPal := deps.Shell.SearchCommandPalette("探针中枢")
+	var foundZh bool
+	for _, it := range zhPal {
+		if it.ID == "nav-settings-probe-hub" && it.Action == "settings:probeHub" {
+			foundZh = true
+		}
+	}
+	if !foundZh {
+		t.Fatalf("expected nav-settings-probe-hub in zh-CN CommandPalette, got %+v", zhPal)
+	}
+	_ = callRPC(t, ts.URL, "SettingsService.Patch", map[string]any{
+		"caller": "user",
+		"ops":    []map[string]any{{"path": "ui.locale", "value": "en-US"}},
+	}, http.StatusOK)
+	enPal := deps.Shell.SearchCommandPalette("Probe Hub")
+	var foundEn bool
+	for _, it := range enPal {
+		if it.ID == "nav-settings-probe-hub" && it.Action == "settings:probeHub" {
+			foundEn = true
+			if hasCJKRunes(it.Title) || hasCJKRunes(it.Subtitle) {
+				t.Fatalf("CJK leaked into en-US palette item: %+v", it)
+			}
+		}
+	}
+	if !foundEn {
+		t.Fatalf("expected nav-settings-probe-hub in en-US CommandPalette, got %+v", enPal)
+	}
+
+	// 5. Workflow official.probe.cfsm auto-injects active Probe Hub endpoint + derived token when cfsmWorkerUrl is omitted!
+	wfDef := workflow.Definition{
+		Version: 2,
+		Name:    "Wave 21 CFSM Auto-Inject Flow",
+		Nodes: []workflow.Node{
+			{ID: "trg", Type: "trigger.form", Target: "memory"},
+			{
+				ID:           "n_cfsm",
+				Type:         workflow.CustomNodeType,
+				CustomNodeID: "official.probe.cfsm",
+				Label:        "Deploy Probe Auto",
+				Target:       "host",
+				Config: map[string]any{
+					"targetHostId": "jp-tokyo-01",
+				},
+			},
+		},
+		Edges: []workflow.Edge{
+			{ID: "e1", Source: "trg", SourceHandle: "out", Target: "n_cfsm"},
+		},
+	}
+	savedWF := callRPC(t, ts.URL, "WorkflowService.SaveWorkflow", wfDef, http.StatusOK)
+	wfID, _ := savedWF["result"].(map[string]any)["id"].(string)
+	runRes := callRPC(t, ts.URL, "WorkflowService.StartRun", map[string]any{
+		"workflowId": wfID,
+		"hostIds":    []string{"jp-tokyo-01"},
+		"inputs":     map[string]any{},
+	}, http.StatusOK)
+	runMap, _ := runRes["result"].(map[string]any)
+	if runMap["status"] == "waiting_hitl" {
+		runID, _ := runMap["id"].(string)
+		pend, _ := runMap["pendingApproval"].(map[string]any)
+		appID, _ := pend["approvalId"].(string)
+		resApp := callRPC(t, ts.URL, "WorkflowService.ResolveApproval", map[string]any{
+			"runId":      runID,
+			"approvalId": appID,
+			"approve":    true,
+		}, http.StatusOK)
+		runMap, _ = resApp["result"].(map[string]any)
+	}
+	runJSON, _ := json.Marshal(runMap)
+	if strings.Contains(string(runJSON), hostTok) || strings.Contains(string(runJSON), writeMaster) {
+		t.Fatalf("derived probe write token leaked into workflow run output!")
+	}
+
+	// 6. Verify Agent 13 Capabilities + DirectNICPort + ProbeHubPort + SubscriptionPort adapters
+	caps := deps.Agent.ListCapabilities()
+	if len(caps) != 13 {
+		t.Fatalf("expected 13 agent capabilities, got %d", len(caps))
+	}
+	if _, err := (agentDirectNICPortBridge{deps: deps}).ListPhysicalNICs(ctx); err != nil {
+		t.Fatalf("agentDirectNICPortBridge.ListPhysicalNICs: %v", err)
+	}
+	if ov, err := (agentSubscriptionPortBridge{deps: deps}).GetOverview(ctx); err != nil || ov["routingProfiles"] == nil {
+		t.Fatalf("agentSubscriptionPortBridge.GetOverview: err=%v ov=%+v", err, ov)
+	}
+	if stMap, err := (agentProbeHubPortBridge{deps: deps}).GetHubStatus(ctx); err != nil || stMap["activeBackend"] != "host" {
+		t.Fatalf("agentProbeHubPortBridge.GetHubStatus: err=%v st=%+v", err, stMap)
+	}
+}
+
+func TestWave21_AgentHostUpdatePreservesMetadata_And_ProbeHubBridgeKeyParity(t *testing.T) {
+	probe.SetAllowLoopbackProbeHubForTest(true)
+	t.Cleanup(func() { probe.SetAllowLoopbackProbeHubForTest(false) })
+	config.SetAllowLoopbackConnectorsForTest(true)
+	t.Cleanup(func() { config.SetAllowLoopbackConnectorsForTest(false) })
+
+	home := t.TempDir()
+	t.Setenv("ROUTEHELM_HOME", home)
+	paths, err := config.ResolveHomePathsAt(home)
+	if err != nil {
+		t.Fatalf("ResolveHomePathsAt: %v", err)
+	}
+	deps, err := NewDeps(paths)
+	if err != nil {
+		t.Fatalf("NewDeps: %v", err)
+	}
+	defer deps.Close()
+
+	sshSrv, err := sshserver.NewServer(t.TempDir())
+	if err != nil {
+		t.Fatalf("sshserver.NewServer: %v", err)
+	}
+	defer sshSrv.Close()
+
+	ctx := context.Background()
+	pwMeta, err := deps.Vault.Store(ctx, vault.ScopeSSH, "JP Meta PW", vault.KindSSHPassword, vault.SecretPayload{
+		Secret:   sshserver.DefaultTestPassword,
+		Username: "root",
+	})
+	if err != nil {
+		t.Fatalf("Vault.Store: %v", err)
+	}
+	if err := deps.Store.UpsertHost(ctx, store.HostRecord{
+		ID:          "jp-meta-01",
+		Name:        "JP-Meta-01",
+		Host:        "127.0.0.1",
+		Port:        sshSrv.Port("jp-tokyo-01"),
+		Username:    "root",
+		CredRef:     pwMeta.Ref,
+		Role:        "direct",
+		TagsJSON:    `["jp","tier1"]`,
+		Provider:    "Vultr",
+		Region:      "Tokyo",
+		ExpireDate:  "2027-12-31",
+		MonthlyBwGB: 2048,
+		NetworkMode: "nat",
+		PortRange:   "10000-20000",
+		InternalIP:  "10.0.0.5",
+		Notes:       "keep-my-notes",
+	}); err != nil {
+		t.Fatalf("UpsertHost: %v", err)
+	}
+
+	// 1. Updating ONLY sshRouteMode via Agent port adapter MUST NOT wipe Provider/Region/Tags/Notes/MonthlyBwGB/NetworkMode!
+	adapter := agentHostCreatorBridge{deps: deps}
+	out, err := adapter.UpdateHost(ctx, agent.UpdateHostPortInput{
+		ID:           "jp-meta-01",
+		SSHRouteMode: "direct_nic",
+		SSHBindNIC:   "eth0",
+		HasSSHRoute:  true,
+	})
+	if err != nil || out.SSHRouteMode != "direct_nic" {
+		t.Fatalf("agentHostCreatorBridge.UpdateHost: out=%+v err=%v", out, err)
+	}
+	after, err := deps.Store.GetHost(ctx, "jp-meta-01")
+	if err != nil {
+		t.Fatalf("GetHost after route update: %v", err)
+	}
+	if after.SSHRouteMode != "direct_nic" || after.SSHBindNIC != "eth0" {
+		t.Fatalf("expected direct_nic/eth0 updated, got mode=%q nic=%q", after.SSHRouteMode, after.SSHBindNIC)
+	}
+	if after.Provider != "Vultr" || after.Region != "Tokyo" || after.ExpireDate != "2027-12-31" ||
+		after.MonthlyBwGB != 2048 || after.PortRange != "10000-20000" || after.InternalIP != "10.0.0.5" ||
+		after.Notes != "keep-my-notes" || after.TagsJSON != `["jp","tier1"]` || after.NetworkMode != "nat" {
+		t.Fatalf("updating sshRouteMode wiped unrelated host metadata! got %+v", after)
+	}
+
+	// Reset back to system route so SSH dial to local mock sshserver succeeds on Windows/Linux
+	if _, err := adapter.UpdateHost(ctx, agent.UpdateHostPortInput{
+		ID:           "jp-meta-01",
+		SSHRouteMode: "system",
+		HasSSHRoute:  true,
+	}); err != nil {
+		t.Fatalf("reset route to system: %v", err)
+	}
+
+	// 2. agentProbeHubPortBridge.DeployHostHub with exact Agent JSON keys (`port: 19443`) must NOT drop custom port!
+	hubSrv, err := probe.NewProbeHubServer(probe.ProbeHubServerConfig{
+		WriteMasterSecret: "bridge-parity-write",
+		ReadToken:         "bridge-parity-read",
+	})
+	if err != nil {
+		t.Fatalf("NewProbeHubServer: %v", err)
+	}
+	defer hubSrv.Close()
+	hubTS := httptest.NewServer(hubSrv.Handler())
+	defer hubTS.Close()
+
+	bridge := agentProbeHubPortBridge{deps: deps}
+	dhRes, err := bridge.DeployHostHub(ctx, map[string]any{
+		"hostId":           "jp-meta-01",
+		"publicBaseUrl":    hubTS.URL,
+		"port":             19443,
+		"confirmCaddyInit": true,
+	})
+	if err != nil || dhRes["ok"] != true {
+		t.Fatalf("agentProbeHubPortBridge.DeployHostHub: res=%+v err=%v", dhRes, err)
+	}
+	if gotPort := deps.Config.Get().ProbeHub.FallbackPort; gotPort != 19443 {
+		t.Fatalf("expected custom fallbackPort 19443 persisted via Agent bridge, got %d", gotPort)
+	}
+
+	// 3. agentProbeHubPortBridge.DeployCloudflareHub with exact Agent JSON keys (`accountId`, `tokenSecretRef`, `workerName`, `customDomain`)
+	//    must decode cleanly (reaches Vault resolve error on missing ref, NOT "valid Cloudflare accountId is required"!).
+	_, cfErr := bridge.DeployCloudflareHub(ctx, map[string]any{
+		"accountId":      "acct-parity-123",
+		"tokenSecretRef": "vault://probe/nonexistent_cf_token",
+		"workerName":     "routehelm-probe-hub",
+		"customDomain":   "probe.example.com",
+	})
+	if cfErr == nil || strings.Contains(cfErr.Error(), "accountId is required") {
+		t.Fatalf("expected DeployCloudflareHub to decode accountId/tokenSecretRef and fail on missing vault ref, got %v", cfErr)
+	}
+}

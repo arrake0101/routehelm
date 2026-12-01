@@ -1,14 +1,18 @@
 import {
   ActivityIcon,
   AlertTriangleIcon,
+  ArrowDownIcon,
+  ArrowUpIcon,
   ExternalLinkIcon,
   GaugeIcon,
   GlobeIcon,
   KeyRoundIcon,
   Loader2,
   NetworkIcon,
+  RadioIcon,
   RefreshCwIcon,
   RocketIcon,
+  SettingsIcon,
   ShieldCheckIcon,
 } from 'lucide-react';
 import type * as React from 'react';
@@ -32,7 +36,15 @@ import type {
   UnlockStatus,
 } from '@/lib/bridge';
 import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
+import {
+  DEFAULT_MONTHLY_QUOTA_WARN_PCT,
+  formatBps,
+  formatUptimeShort,
+  type HostTelemetryFrame,
+  type ProbeHubStatus,
+} from '@/lib/probe-types';
 import { normalizeSshRouteMode } from './SshRoutePolicySection';
+import { TelemetrySparkline } from './TelemetrySparkline';
 
 export interface HostOverviewTabProps {
   host: HostRecord;
@@ -40,11 +52,15 @@ export interface HostOverviewTabProps {
   probing: boolean;
   auditing?: boolean;
   probingDirect?: boolean;
+  telemetry?: HostTelemetryFrame | null;
+  probeHubStatus?: ProbeHubStatus | null;
+  monthlyQuotaWarnPct?: number;
   onProbe: () => void;
   onRunReadOnlyAudit?: () => void;
   onProbeDirect?: () => void;
   onLaunchFiveStepProvision?: (host: HostRecord) => void;
   onManageVault: () => void;
+  onOpenProbeHubSettings?: () => void;
 }
 
 function parseJsonSafe<T>(raw: string, fallback: T): T {
@@ -62,11 +78,15 @@ export function HostOverviewTab({
   probing,
   auditing = false,
   probingDirect = false,
+  telemetry = null,
+  probeHubStatus = null,
+  monthlyQuotaWarnPct = DEFAULT_MONTHLY_QUOTA_WARN_PCT,
   onProbe,
   onRunReadOnlyAudit,
   onProbeDirect,
   onLaunchFiveStepProvision,
   onManageVault,
+  onOpenProbeHubSettings,
 }: HostOverviewTabProps): React.ReactElement {
   const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
 
@@ -117,10 +137,18 @@ export function HostOverviewTab({
   const sshRouteShortLabel = t(`host.route.badge.${sshRouteMode}`);
 
   const bwTotal = host.monthlyBwGb || facts.monthlyBwGb || 0;
-  const bwUsed = host.usedBwGb || facts.usedBwGb || 0;
+  const telemetryMonthBytes = telemetry
+    ? Math.max(0, (telemetry.monthRxBytes || 0) + (telemetry.monthTxBytes || 0))
+    : 0;
+  const telemetryMonthGb = telemetryMonthBytes > 0 ? telemetryMonthBytes / (1024 * 1024 * 1024) : 0;
+  const bwUsed = telemetryMonthGb > 0 ? telemetryMonthGb : host.usedBwGb || facts.usedBwGb || 0;
   const bwPct = bwTotal > 0 ? Math.round((bwUsed / bwTotal) * 100) : 0;
   const bwProgressValue = Math.min(100, bwPct);
-  const bwVariant = bwPct >= 90 ? 'danger' : bwPct >= 75 ? 'warning' : 'default';
+  const quotaWarnThreshold = Math.min(100, Math.max(50, monthlyQuotaWarnPct || DEFAULT_MONTHLY_QUOTA_WARN_PCT));
+  const isQuotaWarn = bwTotal > 0 && bwPct >= quotaWarnThreshold;
+  const bwVariant =
+    isQuotaWarn || bwPct >= 90 ? 'danger' : bwPct >= 75 ? 'warning' : 'default';
+  const liveCpuPct = telemetry?.online ? telemetry.cpuPct : hasFacts ? facts.cpuUsagePct : undefined;
 
   const networkModeLabel = (mode: string | undefined): string => {
     const key = `host.overview.netMode.${mode || 'public_ip'}`;
@@ -391,9 +419,20 @@ export function HostOverviewTab({
             <CardTitle className="min-w-0 truncate text-[12px] font-medium text-[var(--rh-text-secondary)]">
               {t('host.overview.bwLoad')}
             </CardTitle>
-            <span className="mono shrink-0 whitespace-nowrap text-[11px] text-[var(--rh-text-muted)]">
-              {hasFacts ? `CPU ${Math.round(facts.cpuUsagePct ?? 0)}%` : 'CPU --'}
-            </span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {isQuotaWarn && (
+                <Badge
+                  variant="danger"
+                  className="px-1.5 py-0 text-[9.5px]"
+                  data-testid="host-quota-warn-badge"
+                >
+                  {t('host.telemetry.quotaWarnBadge')}
+                </Badge>
+              )}
+              <span className="mono shrink-0 whitespace-nowrap text-[11px] text-[var(--rh-text-muted)]">
+                {typeof liveCpuPct === 'number' ? `CPU ${Math.round(liveCpuPct)}%` : 'CPU --'}
+              </span>
+            </div>
           </CardHeader>
           <CardContent className="flex flex-col gap-1.5 pt-1">
             <div className="flex items-center justify-between text-[12px]">
@@ -403,7 +442,7 @@ export function HostOverviewTab({
               <span
                 data-testid="host-bw-pct"
                 className={`mono text-[11px] ${
-                  bwPct > 100
+                  bwPct > 100 || isQuotaWarn
                     ? 'font-semibold text-[var(--rh-danger)]'
                     : bwPct >= 90
                       ? 'text-[var(--rh-danger)]'
@@ -420,11 +459,147 @@ export function HostOverviewTab({
               data-testid="host-bw-since-boot-note"
               className="text-[10.5px] leading-tight text-[var(--rh-text-muted)]"
             >
-              {t('host.overview.bwSinceBoot')}
+              {telemetryMonthGb > 0
+                ? t('host.telemetry.monthUsageLabel')
+                : t('host.overview.bwSinceBoot')}
             </span>
           </CardContent>
         </Card>
       </div>
+
+      {/* Wave 21 Real-Time Telemetry & 3-Carrier (CT/CU/CM) Latency Sparkline */}
+      <Card data-testid="host-telemetry-card">
+        <CardHeader className="flex-nowrap items-center justify-between gap-2 py-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <CardTitle className="flex min-w-0 items-center gap-1.5 truncate text-[12px]">
+              <RadioIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-primary)]" />
+              <span className="truncate">{t('host.telemetry.liveNetCardTitle')}</span>
+            </CardTitle>
+            <Badge
+              variant={telemetry ? (telemetry.online ? 'success' : 'danger') : 'neutral'}
+              className="shrink-0 gap-1 px-1.5 py-0 text-[10px]"
+              data-testid="host-telemetry-status-badge"
+            >
+              {telemetry?.online && (
+                <span
+                  className="inline-block h-1.5 w-1.5 rounded-full bg-current animate-pulse motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
+              )}
+              <span>
+                {telemetry
+                  ? telemetry.online
+                    ? t('host.telemetry.liveBadge')
+                    : t('host.telemetry.offlineBadge')
+                  : t('host.telemetry.noDataTitle')}
+              </span>
+            </Badge>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {telemetry?.agentVersion && (
+              <Badge variant="neutral" className="mono px-1.5 py-0 text-[10px]">
+                {stripCjkInMono(telemetry.agentVersion)}
+              </Badge>
+            )}
+            {onOpenProbeHubSettings && (
+              <Button
+                size="xs"
+                variant="ghost"
+                aria-label={t('host.telemetry.openHubSettingsBtn')}
+                data-testid="host-open-probe-hub-btn"
+                onClick={onOpenProbeHubSettings}
+              >
+                <SettingsIcon className="h-3 w-3" />
+                <span>{t('host.telemetry.openHubSettingsBtn')}</span>
+              </Button>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent className="pt-1">
+          {telemetry ? (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-[minmax(0,220px)_minmax(0,1fr)]">
+              <div className="flex flex-col justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/60 p-2.5 text-[11.5px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1 text-[var(--rh-text-muted)]">
+                    <ArrowDownIcon className="h-3 w-3 text-[var(--rh-success)]" />
+                    <span>{t('host.telemetry.rxLabel')}</span>
+                  </span>
+                  <span
+                    className="mono tabular-nums font-semibold text-[var(--rh-text-primary)]"
+                    data-testid="host-telemetry-rx"
+                  >
+                    {formatBps(telemetry.netRxBps)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1 text-[var(--rh-text-muted)]">
+                    <ArrowUpIcon className="h-3 w-3 text-[var(--rh-primary)]" />
+                    <span>{t('host.telemetry.txLabel')}</span>
+                  </span>
+                  <span
+                    className="mono tabular-nums font-semibold text-[var(--rh-text-primary)]"
+                    data-testid="host-telemetry-tx"
+                  >
+                    {formatBps(telemetry.netTxBps)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 border-t border-[var(--rh-border-subtle)] pt-1.5 text-[10.5px]">
+                  <span className="text-[var(--rh-text-muted)]">{t('host.telemetry.uptimeLabel')}</span>
+                  <span className="mono tabular-nums text-[var(--rh-text-secondary)]" data-testid="host-telemetry-uptime">
+                    {formatUptimeShort(telemetry.uptimeSec)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                  <span className="text-[var(--rh-text-muted)]">{t('host.telemetry.lossLabel')}</span>
+                  <span
+                    className={`mono tabular-nums ${
+                      telemetry.lossPct >= 5
+                        ? 'font-semibold text-[var(--rh-danger)]'
+                        : telemetry.lossPct > 0
+                          ? 'text-[var(--rh-warning)]'
+                          : 'text-[var(--rh-text-secondary)]'
+                    }`}
+                    data-testid="host-telemetry-loss"
+                  >
+                    {telemetry.lossPct.toFixed(1)}%
+                  </span>
+                </div>
+                {probeHubStatus &&
+                  (probeHubStatus.connectionState === 'disconnected' ||
+                    probeHubStatus.connectionState === 'disabled') && (
+                    <span
+                      className="text-[10px] leading-tight text-[var(--rh-warning)]"
+                      data-testid="host-telemetry-hub-hint"
+                    >
+                      {t('host.telemetry.hubDisconnectedHint')}
+                    </span>
+                  )}
+              </div>
+
+              <TelemetrySparkline
+                points={telemetry.sparkline}
+                carrierRttMs={telemetry.carrierRttMs}
+                locale={locale}
+                data-testid="host-telemetry-sparkline"
+              />
+            </div>
+          ) : (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-dashed border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/40 px-3 py-2 text-[11.5px] text-[var(--rh-text-muted)]"
+              data-testid="host-telemetry-empty"
+            >
+              <span>{t('host.telemetry.noDataHint')}</span>
+              {probeHubStatus &&
+                (probeHubStatus.connectionState === 'disconnected' ||
+                  probeHubStatus.connectionState === 'disabled') && (
+                  <span className="text-[10.5px] text-[var(--rh-warning)]">
+                    {t('host.telemetry.hubDisconnectedHint')}
+                  </span>
+                )}
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       {/* Row 2: System & Container Profile | IPQuality Risk & Unlock Matrix */}
       <div className="rh-grid-2">

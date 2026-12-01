@@ -1794,6 +1794,67 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		res, err := deps.SubscriptionSvc.ListPublishLogs(in.ProfileID, in.Limit)
 		return wrapRes(res, err)
 
+	// ProbeService (Wave 21: Dual-Mode Probe Hub & Real-Time Telemetry)
+	case "ProbeService.GetHubStatus":
+		return deps.ProbeSvc.GetHubStatus(), http.StatusOK, nil
+	case "ProbeService.GetAllTelemetry":
+		return deps.ProbeSvc.GetAllTelemetry(), http.StatusOK, nil
+	case "ProbeService.GetHostTelemetry":
+		var in struct {
+			HostID string `json:"hostId"`
+			ID     string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		hid := strings.TrimSpace(in.HostID)
+		if hid == "" {
+			hid = strings.TrimSpace(in.ID)
+		}
+		return deps.ProbeSvc.GetHostTelemetry(hid), http.StatusOK, nil
+	case "ProbeService.SaveHubConfig":
+		var in config.ProbeHubSettings
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.ProbeSvc.SaveHubConfig(in)
+		return wrapRes(res, err)
+	case "ProbeService.DeployCloudflareHub":
+		var in probe.DeployCloudflareHubRequest
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.ProbeSvc.DeployCloudflareHub(in)
+		return wrapRes(res, err)
+	case "ProbeService.DeployHostHub":
+		var in probe.DeployHostHubRequest
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.ProbeSvc.DeployHostHub(in)
+		return wrapRes(res, err)
+	case "ProbeService.TestHubConnection":
+		res, err := deps.ProbeSvc.TestHubConnection()
+		return wrapRes(res, err)
+	case "ProbeService.ReconnectHub":
+		return deps.ProbeSvc.ReconnectHub(), http.StatusOK, nil
+	case "ProbeService.RotateHubTokens":
+		var in struct {
+			Confirm bool `json:"confirm"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.ProbeSvc.RotateHubTokens(in.Confirm)
+		return wrapRes(res, err)
+	case "ProbeService.DeployProbeToHosts":
+		var in probe.DeployProbeToHostsRequest
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.ProbeSvc.DeployProbeToHosts(in)
+		return wrapRes(res, err)
+
 	// UpdaterService
 	case "UpdaterService.GetStatus":
 		return deps.UpdaterSvc.GetStatus(), http.StatusOK, nil
@@ -1933,6 +1994,7 @@ func wrapRes(deps *Deps, res any, err error) (any, int, *rpcError) {
 		errors.Is(err, subscription.ErrStrictGuardBlocked) || errors.Is(err, subscription.ErrDetourCycle) ||
 		errors.Is(err, subscription.ErrConfirmRequired) || errors.Is(err, subscription.ErrHostNotBound) ||
 		errors.Is(err, subscription.ErrPublishVerifyFailed) ||
+		errors.Is(err, probe.ErrInvalidProbeInput) || errors.Is(err, probe.ErrProbeHubDisabled) ||
 		errors.Is(err, updater.ErrInvalidManifest) || errors.Is(err, updater.ErrMissingSignature) ||
 		errors.Is(err, updater.ErrDigestMismatch) || errors.Is(err, updater.ErrSignatureInvalid) ||
 		errors.Is(err, updater.ErrInvalidProxyConfig) || errors.Is(err, updater.ErrNoStagedUpdate) {
@@ -1950,7 +2012,7 @@ func wrapRes(deps *Deps, res any, err error) (any, int, *rpcError) {
 	if errors.Is(err, ssh.ErrConnectionLost) {
 		return nil, http.StatusConflict, &rpcError{Code: "ssh_connection_lost", Message: scrub(err.Error())}
 	}
-	if errors.Is(err, ssh.ErrAuthFailed) {
+	if errors.Is(err, ssh.ErrAuthFailed) || errors.Is(err, probe.ErrProbeHubAuth) {
 		return nil, http.StatusUnauthorized, &rpcError{Code: "ssh_auth_failed", Message: scrub(err.Error())}
 	}
 	if errors.Is(err, ssh.ErrHostKeyMismatch) {

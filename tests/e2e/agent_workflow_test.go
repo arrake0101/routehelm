@@ -166,6 +166,7 @@ func TestAgentProvidersSessionsCapabilitiesHITL(t *testing.T) {
 	rig.rpc("AgentService.ListCapabilities", nil, &caps)
 	enabledCnt := 0
 	sftpEnabled := true
+	apiConnEnabled := true
 	for _, c := range caps {
 		if c.Enabled {
 			enabledCnt++
@@ -173,9 +174,12 @@ func TestAgentProvidersSessionsCapabilitiesHITL(t *testing.T) {
 		if c.Key == "sftpTransfer" {
 			sftpEnabled = c.Enabled
 		}
+		if c.Key == "apiConnectors" {
+			apiConnEnabled = c.Enabled
+		}
 	}
-	if len(caps) != 11 || enabledCnt != 9 || sftpEnabled {
-		t.Fatalf("expected 9/11 capabilities enabled with sftpTransfer=false and apiConnectors=false, got total=%d enabled=%d sftp=%v", len(caps), enabledCnt, sftpEnabled)
+	if len(caps) != 13 || enabledCnt != 11 || sftpEnabled || apiConnEnabled {
+		t.Fatalf("expected 11/13 capabilities enabled with sftpTransfer=false and apiConnectors=false, got total=%d enabled=%d sftp=%v apiConn=%v", len(caps), enabledCnt, sftpEnabled, apiConnEnabled)
 	}
 
 	// Script OAI to force disabled sftp_write, manual-only settings_patch, unknown tool, and read-only vps_facts_read

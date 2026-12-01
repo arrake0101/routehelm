@@ -924,6 +924,51 @@ func (m *Manager) SyncSpeedtestMetricsToNodes(ctx context.Context, metrics []Spe
 	return nil
 }
 
+// UpdateSelfHostedNodesHealthByHost synchronizes probe-hub health status ("active" | "degraded" | "dead")
+// onto all non-disabled self_hosted proxy nodes belonging to hostID and emits subscription:updated when changed.
+func (m *Manager) UpdateSelfHostedNodesHealthByHost(ctx context.Context, hostID, healthStatus, reason string) (int, error) {
+	cleanHostID := strings.TrimSpace(hostID)
+	if cleanHostID == "" {
+		return 0, fmt.Errorf("%w: hostId is required", ErrInvalidInput)
+	}
+	cleanStatus := strings.ToLower(strings.TrimSpace(healthStatus))
+	switch cleanStatus {
+	case "active", "degraded", "dead":
+	default:
+		return 0, fmt.Errorf("%w: unsupported health status %q", ErrInvalidInput, healthStatus)
+	}
+	nodes, err := m.store.ListProxyNodesByHost(ctx, cleanHostID)
+	if err != nil {
+		return 0, err
+	}
+	changed := 0
+	for _, n := range nodes {
+		if n.SourceType != "self_hosted" || n.Tier == "disabled" || n.Status == "disabled" {
+			continue
+		}
+		if n.Status == cleanStatus {
+			continue
+		}
+		n.Status = cleanStatus
+		if _, uerr := m.store.UpsertProxyNode(ctx, m.vault, n); uerr != nil {
+			return changed, uerr
+		}
+		changed++
+	}
+	if changed > 0 {
+		m.logEvent("info", "subscription.health", fmt.Sprintf("Updated %d self-hosted node(s) on %s to %s (%s)", changed, cleanHostID, cleanStatus, strings.TrimSpace(reason)), nil)
+		m.emit("subscription:updated", map[string]any{
+			"kind":    "node",
+			"action":  "health_synced",
+			"hostId":  cleanHostID,
+			"status":  cleanStatus,
+			"changed": changed,
+			"reason":  strings.TrimSpace(reason),
+		})
+	}
+	return changed, nil
+}
+
 // ============================================================
 // 3. Routing Profiles CRUD
 // ============================================================

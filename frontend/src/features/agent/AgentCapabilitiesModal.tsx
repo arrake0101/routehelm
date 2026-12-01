@@ -62,6 +62,13 @@ const READONLY_CAPS: CapDescriptor[] = [
     riskKey: 'core.agent.cap.risk.preview',
     riskTone: 'primary',
   },
+  {
+    key: 'subscriptionRead',
+    labelKey: 'core.agent.cap.subscriptionRead',
+    descKey: 'core.agent.cap.desc.subscriptionRead',
+    riskKey: 'core.agent.cap.risk.readOnly',
+    riskTone: 'success',
+  },
 ];
 
 const MUTATING_CAPS: CapDescriptor[] = [
@@ -90,6 +97,13 @@ const MUTATING_CAPS: CapDescriptor[] = [
     key: 'workflowDispatch',
     labelKey: 'core.agent.cap.workflowDispatch',
     descKey: 'core.agent.cap.desc.workflowDispatch',
+    riskKey: 'core.agent.cap.risk.hitlGated',
+    riskTone: 'warning',
+  },
+  {
+    key: 'subscriptionManage',
+    labelKey: 'core.agent.cap.subscriptionManage',
+    descKey: 'core.agent.cap.desc.subscriptionManage',
     riskKey: 'core.agent.cap.risk.hitlGated',
     riskTone: 'warning',
   },

@@ -41,6 +41,7 @@ type CFSMInstallConfig struct {
 	WorkerURL      string   `json:"workerUrl"`
 	SecretRef      string   `json:"secretRef"` // vault:// handle (never plaintext in config/UI!)
 	HostLabel      string   `json:"hostLabel"`
+	HostID         string   `json:"hostId,omitempty"`
 	MirrorBase     string   `json:"mirrorBase,omitempty"`
 	Version        string   `json:"version,omitempty"`
 	TCPPingTargets []string `json:"tcpPingTargets,omitempty"` // e.g. ["ct.example:443","cu.example:443","cm.example:443"]
@@ -101,6 +102,11 @@ func BuildCFSMInstallScript(cfg CFSMInstallConfig, workerSecret string) (script 
 			return "", "", fmt.Errorf("invalid cfsm hostLabel control char")
 		}
 	}
+	if hid := strings.TrimSpace(cfg.HostID); hid != "" {
+		if err := ValidateHubHostID(hid); err != nil {
+			return "", "", fmt.Errorf("invalid cfsm hostId: %w", err)
+		}
+	}
 	for _, tgt := range cfg.TCPPingTargets {
 		clean := strings.TrimSpace(tgt)
 		if clean == "" {
@@ -142,6 +148,9 @@ func BuildCFSMInstallScript(cfg CFSMInstallConfig, workerSecret string) (script 
 		b.WriteString(fmt.Sprintf("CFSM_URL=%s\n", workerURL))
 		b.WriteString(fmt.Sprintf("CFSM_SECRET=%s\n", secretVal))
 		b.WriteString(fmt.Sprintf("CFSM_NAME=%s\n", label))
+		if hid := strings.TrimSpace(cfg.HostID); hid != "" {
+			b.WriteString(fmt.Sprintf("CFSM_HOST_ID=%s\n", hid))
+		}
 		if len(cfg.TCPPingTargets) > 0 {
 			b.WriteString(fmt.Sprintf("CFSM_TCPPING=%s\n", strings.Join(cfg.TCPPingTargets, ",")))
 		}
@@ -154,7 +163,7 @@ func BuildCFSMInstallScript(cfg CFSMInstallConfig, workerSecret string) (script 
 		b.WriteString("[Unit]\nDescription=CF-Server-Monitor Go Agent (cfsm-agent)\nAfter=network-online.target\nWants=network-online.target\n\n")
 		b.WriteString(fmt.Sprintf("[Service]\nType=simple\nEnvironmentFile=/etc/cf-probe/env\nExecStart=/usr/local/bin/cf-probe run\nRestart=always\nRestartSec=5\nNice=%d\nMemoryMax=64M\n\n", nice))
 		b.WriteString("[Install]\nWantedBy=multi-user.target\nCFSM_UNIT_EOF\n")
-		b.WriteString("  systemctl daemon-reload && systemctl enable --now cf-probe.service\n")
+		b.WriteString("  systemctl daemon-reload && systemctl enable cf-probe.service && systemctl restart cf-probe.service\n")
 		b.WriteString("  systemctl is-active cf-probe.service\n")
 		b.WriteString("elif [ -d /run/openrc ] || command -v rc-service >/dev/null 2>&1; then\n")
 		b.WriteString("  cat > /etc/init.d/cf-probe <<'CFSM_ORC_EOF'\n")

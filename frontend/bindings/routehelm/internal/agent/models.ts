@@ -236,6 +236,12 @@ export interface SecretPromptHostDraft {
     "networkMode"?: string;
     "portRange"?: string;
     "internalIp"?: string;
+    "sshRouteMode"?: string;
+    "sshProxyUrl"?: string;
+    "sshJumpHostId"?: string;
+    "sshBindNic"?: string;
+    "consoleUrl"?: string;
+    "consoleNote"?: string;
     "notes"?: string;
 }
 

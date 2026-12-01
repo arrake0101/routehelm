@@ -18,6 +18,7 @@ export type {
     PatchOp,
     PatchOutcome,
     PatchRequest,
+    ProbeHubSettings,
     ProviderConfig,
     Settings,
     TerminalPalette,

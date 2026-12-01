@@ -39,6 +39,10 @@ type SubscriptionSyncPort interface {
 	SyncAndPublishForWorkflow(ctx context.Context, profileID string, syncExternalSources bool) (map[string]any, error)
 }
 
+type ProbeHubInjectionPort interface {
+	ResolveHostProbeInjection(ctx context.Context, hostID string) (endpoint, hostWriteToken string, ok bool)
+}
+
 type Manager struct {
 	store       *store.Store
 	vault       *vault.Vault
@@ -47,6 +51,7 @@ type Manager struct {
 	sshMgr      *ssh.Manager
 	agentMgr    *agent.Manager
 	subPort     SubscriptionSyncPort
+	probePort   ProbeHubInjectionPort
 	httpClient  *http.Client
 	reg         *blocks.Registry
 	customNodes *CustomNodeRegistry
@@ -189,6 +194,24 @@ func (m *Manager) SubscriptionPort() SubscriptionSyncPort {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.subPort
+}
+
+func (m *Manager) SetProbeHubPort(p ProbeHubInjectionPort) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.probePort = p
+	m.mu.Unlock()
+}
+
+func (m *Manager) ProbeHubPort() ProbeHubInjectionPort {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.probePort
 }
 
 func (m *Manager) ListCustomNodes() []CustomNodeDef {

@@ -41,6 +41,7 @@ var (
 	reUnixHomePath  = regexp.MustCompile(`(?i)(?:^|[\s"'=])/(?:Users|home)/[^\s/]+`)
 	reConnectorID        = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 	reConnectorSkillSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,48}$`)
+	reCFWorkerName       = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 )
 
 func ParseAndValidateJSON(raw []byte) (Settings, error) {
@@ -52,15 +53,30 @@ func ParseAndValidateJSON(raw []byte) (Settings, error) {
 	dec.DisallowUnknownFields()
 
 	s := Settings{}
-	// Pre-seed newly added default-enabled capabilities so legacy settings.json files without
-	// vpsManage / vaultInput remain enabled on load while explicit false values are respected.
+	// Pre-seed newly added default-enabled capabilities & ProbeHub defaults so legacy settings.json
+	// files remain valid on load while explicit user values (including false) are respected.
 	s.Agent.Capabilities.VPSManage = true
 	s.Agent.Capabilities.VaultInput = true
+	s.Agent.Capabilities.SubscriptionRead = true
+	s.Agent.Capabilities.SubscriptionManage = true
+	s.ProbeHub = DefaultProbeHubSettings()
 	if err := dec.Decode(&s); err != nil {
 		return Settings{}, &ValidationError{Path: "$", Code: "invalid_json_schema", Message: err.Error()}
 	}
 	if dec.More() {
 		return Settings{}, &ValidationError{Path: "$", Code: "trailing_json", Message: "unexpected trailing tokens"}
+	}
+	if strings.TrimSpace(s.ProbeHub.Mode) == "" {
+		s.ProbeHub.Mode = "auto"
+	}
+	if strings.TrimSpace(s.ProbeHub.CFWorkerName) == "" {
+		s.ProbeHub.CFWorkerName = "routehelm-probe-hub"
+	}
+	if s.ProbeHub.FallbackPort == 0 {
+		s.ProbeHub.FallbackPort = 19080
+	}
+	if s.ProbeHub.MonthlyQuotaWarnPct == 0 {
+		s.ProbeHub.MonthlyQuotaWarnPct = 95
 	}
 	if err := ValidateSettings(s); err != nil {
 		return Settings{}, err
@@ -346,7 +362,125 @@ func ValidateSettings(s Settings) error {
 			return &ValidationError{Path: "updater.mirrorUrl", Code: "invalid_url", Message: err.Error()}
 		}
 	}
+	if err := validateProbeHubSettings(s.ProbeHub, allowLoop); err != nil {
+		return err
+	}
 	return nil
+}
+
+func validateProbeHubSettings(p ProbeHubSettings, allowLoop bool) error {
+	mode := strings.ToLower(strings.TrimSpace(p.Mode))
+	switch mode {
+	case "", "auto", "cloudflare", "host", "disabled":
+	default:
+		return &ValidationError{Path: "probeHub.mode", Code: "invalid_enum", Message: "must be auto, cloudflare, host, or disabled"}
+	}
+	if acc := strings.TrimSpace(p.CFAccountID); acc != "" {
+		if len(acc) > 128 || strings.ContainsAny(acc, " \t\r\n\x00/?#") {
+			return &ValidationError{Path: "probeHub.cfAccountId", Code: "invalid_id", Message: "cfAccountId must not contain whitespace or control characters"}
+		}
+	}
+	if wn := strings.TrimSpace(p.CFWorkerName); wn != "" {
+		if !reCFWorkerName.MatchString(strings.ToLower(wn)) {
+			return &ValidationError{Path: "probeHub.cfWorkerName", Code: "invalid_name", Message: "cfWorkerName must match ^[a-z0-9][a-z0-9-]{0,62}$"}
+		}
+	}
+	if rawURL := strings.TrimSpace(p.CFWorkerURL); rawURL != "" {
+		u, err := parseProbeHubBaseURL(rawURL)
+		if err != nil {
+			return &ValidationError{Path: "probeHub.cfWorkerUrl", Code: "invalid_url", Message: err.Error()}
+		}
+		if err := netsec.ValidatePublicHost(u.Hostname(), allowLoop); err != nil {
+			return &ValidationError{Path: "probeHub.cfWorkerUrl", Code: "ssrf_blocked", Message: err.Error()}
+		}
+	}
+	if dom := strings.TrimSpace(p.CFCustomDomain); dom != "" {
+		if strings.Contains(dom, "://") {
+			u, err := parseProbeHubBaseURL(dom)
+			if err != nil {
+				return &ValidationError{Path: "probeHub.cfCustomDomain", Code: "invalid_url", Message: err.Error()}
+			}
+			if err := netsec.ValidatePublicHost(u.Hostname(), allowLoop); err != nil {
+				return &ValidationError{Path: "probeHub.cfCustomDomain", Code: "ssrf_blocked", Message: err.Error()}
+			}
+		} else {
+			if err := ValidateConnectorAllowedHost(dom); err != nil {
+				return &ValidationError{Path: "probeHub.cfCustomDomain", Code: "invalid_host", Message: err.Error()}
+			}
+			host := dom
+			if h, _, serr := net.SplitHostPort(dom); serr == nil {
+				host = h
+			}
+			if err := netsec.ValidatePublicHost(host, allowLoop); err != nil {
+				return &ValidationError{Path: "probeHub.cfCustomDomain", Code: "ssrf_blocked", Message: err.Error()}
+			}
+		}
+	}
+	if fbURL := strings.TrimSpace(p.FallbackPublicBaseURL); fbURL != "" {
+		u, err := parseProbeHubBaseURL(fbURL)
+		if err != nil {
+			return &ValidationError{Path: "probeHub.fallbackPublicBaseUrl", Code: "invalid_url", Message: err.Error()}
+		}
+		if err := netsec.ValidatePublicHost(u.Hostname(), allowLoop); err != nil {
+			return &ValidationError{Path: "probeHub.fallbackPublicBaseUrl", Code: "ssrf_blocked", Message: err.Error()}
+		}
+	}
+	if p.FallbackPort != 0 && (p.FallbackPort < 1024 || p.FallbackPort > 65535) {
+		return &ValidationError{Path: "probeHub.fallbackPort", Code: "out_of_range", Message: "fallbackPort must be between 1024 and 65535"}
+	}
+	if p.MonthlyQuotaWarnPct != 0 && (p.MonthlyQuotaWarnPct < 50 || p.MonthlyQuotaWarnPct > 100) {
+		return &ValidationError{Path: "probeHub.monthlyQuotaWarnPct", Code: "out_of_range", Message: "monthlyQuotaWarnPct must be between 50 and 100"}
+	}
+	if ref := strings.TrimSpace(p.CFTokenSecretRef); ref != "" {
+		if !vault.IsValidVaultRef(ref) {
+			return &ValidationError{Path: "probeHub.cfTokenSecretRef", Code: "plaintext_secret_forbidden", Message: "cfTokenSecretRef must be an opaque vault:// handle"}
+		}
+		if !vault.HasScopePrefix(ref, vault.ScopeProbe, vault.ScopeAPI, vault.ScopeSecret, vault.ScopeGeneric) {
+			return &ValidationError{Path: "probeHub.cfTokenSecretRef", Code: "invalid_vault_scope", Message: "cfTokenSecretRef must use vault://probe/, vault://api/, vault://secret/, or vault://generic/ scope"}
+		}
+	}
+	for _, pair := range []struct {
+		path string
+		ref  string
+	}{
+		{"probeHub.writeSecretRef", strings.TrimSpace(p.WriteSecretRef)},
+		{"probeHub.readSecretRef", strings.TrimSpace(p.ReadSecretRef)},
+	} {
+		if pair.ref == "" {
+			continue
+		}
+		if !vault.IsValidVaultRef(pair.ref) {
+			return &ValidationError{Path: pair.path, Code: "plaintext_secret_forbidden", Message: pair.path + " must be an opaque vault://probe/<id> handle"}
+		}
+		if !vault.HasScopePrefix(pair.ref, vault.ScopeProbe) {
+			return &ValidationError{Path: pair.path, Code: "invalid_vault_scope", Message: pair.path + " must use vault://probe/<id> scope"}
+		}
+	}
+	return nil
+}
+
+func parseProbeHubBaseURL(raw string) (*url.URL, error) {
+	trimmed := strings.TrimSpace(raw)
+	if strings.ContainsAny(trimmed, " \t\r\n\x00{}|\"'<>`") {
+		return nil, errors.New("URL contains forbidden characters")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return nil, err
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, errors.New("URL scheme must be http or https")
+	}
+	if u.User != nil {
+		return nil, errors.New("URL cannot contain embedded credentials")
+	}
+	if strings.TrimSpace(u.Hostname()) == "" {
+		return nil, errors.New("URL host cannot be empty")
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return nil, errors.New("base URL must not include query string or fragment")
+	}
+	return u, nil
 }
 
 func IsValidCSSColor(v string) bool {

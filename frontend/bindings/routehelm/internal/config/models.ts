@@ -13,6 +13,8 @@ export interface AgentCapabilities {
     "sshExec": boolean;
     "sftpTransfer": boolean;
     "apiConnectors": boolean;
+    "subscriptionRead": boolean;
+    "subscriptionManage": boolean;
 }
 
 export interface AgentRouting {
@@ -113,6 +115,25 @@ export interface PatchRequest {
     "approvalToken"?: string;
 }
 
+export interface ProbeHubSettings {
+    /**
+     * "auto" | "cloudflare" | "host" | "disabled"
+     */
+    "mode": string;
+    "cfAccountId"?: string;
+    "cfTokenSecretRef"?: string;
+    "cfWorkerName"?: string;
+    "cfWorkerUrl"?: string;
+    "cfCustomDomain"?: string;
+    "fallbackHostId"?: string;
+    "fallbackPublicBaseUrl"?: string;
+    "fallbackPort": number;
+    "writeSecretRef"?: string;
+    "readSecretRef"?: string;
+    "autoLinkSubscriptions": boolean;
+    "monthlyQuotaWarnPct": number;
+}
+
 export interface ProviderConfig {
     "kind": string;
     "endpoint": string;
@@ -142,6 +163,7 @@ export interface Settings {
     "connectors"?: ConnectorConfig[] | null;
     "workflow": WorkflowSettings;
     "updater": UpdaterSettings;
+    "probeHub": ProbeHubSettings;
 }
 
 export interface TerminalPalette {

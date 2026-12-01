@@ -40,6 +40,33 @@ import {
 } from './settings-schema';
 import { adaptLegacyTheme, auditThemeWcag, BUILTIN_PRESETS, sanitizeThemeSlice } from './theme';
 import {
+  standaloneDeployCloudflareHub,
+  standaloneDeployHostHub,
+  standaloneDeployProbeToHosts,
+  standaloneGetAllTelemetry,
+  standaloneGetHostTelemetry,
+  standaloneGetHubStatus,
+  standaloneReconnectHub,
+  standaloneRotateHubTokens,
+  standaloneSaveHubConfig,
+  standaloneTestHubConnection,
+} from './probe-standalone';
+import {
+  normalizeHostTelemetryFrame,
+  normalizeProbeHubStatus,
+  type DeployCloudflareHubRequest,
+  type DeployCloudflareHubResult,
+  type DeployHostHubRequest,
+  type DeployHostHubResult,
+  type DeployProbeToHostsRequest,
+  type DeployProbeToHostsResult,
+  type HostTelemetryFrame,
+  type ProbeHubSettings,
+  type ProbeHubStatus,
+  type RotateHubTokensResult,
+  type TestHubConnectionResult,
+} from './probe-types';
+import {
   standaloneDeleteNode,
   standaloneDeleteRoutingProfile,
   standaloneDeleteSource,
@@ -1574,6 +1601,7 @@ export const ShellApi = {
           { id: 'nav-settings-appearance', group: 'settings', title: '设置：外观与主题', subtitle: '预设主题、界面密度、圆角与对比度检查', action: 'settings:appearance' },
           { id: 'nav-settings-agent', group: 'settings', title: '设置：模型与 AI 助手', subtitle: '模型服务商、AI 权限开关与模型路由', action: 'settings:agent' },
           { id: 'nav-settings-vault', group: 'settings', title: '设置：凭据保险箱', subtitle: '管理本地加密保存的凭据与句柄', action: 'settings:vault' },
+          { id: 'nav-settings-probe-hub', group: 'settings', title: '设置：探针中枢', subtitle: '配置 Cloudflare Worker / 公网主机双模探针与实时遥测接收', action: 'settings:probeHub' },
           { id: 'nav-settings-general', group: 'settings', title: '设置：通用与语言', subtitle: '界面语言、AI 回复语言与更新策略', action: 'settings:general' },
           { id: 'act-theme-toggle', group: 'action', title: '切换浅色 / 暗色主题', subtitle: '在航舵晨光与黑曜炭影主题之间切换', action: 'action:toggle-theme' },
           { id: 'act-locale-en-us', group: 'settings', title: '切换界面语言：English (en-US)', subtitle: '将界面语言切换为 English (en-US)', action: 'locale:set:en-US' },
@@ -1591,6 +1619,7 @@ export const ShellApi = {
           { id: 'nav-settings-appearance', group: 'settings', title: 'Settings: Appearance & Theme', subtitle: 'Presets, density, radius & contrast check', action: 'settings:appearance' },
           { id: 'nav-settings-agent', group: 'settings', title: 'Settings: Models & AI', subtitle: 'Providers, AI capabilities & model routing', action: 'settings:agent' },
           { id: 'nav-settings-vault', group: 'settings', title: 'Settings: Credential Vault', subtitle: 'Manage locally encrypted credentials', action: 'settings:vault' },
+          { id: 'nav-settings-probe-hub', group: 'settings', title: 'Settings: Probe Hub', subtitle: 'Configure Cloudflare Worker / host fallback probe hub and live telemetry', action: 'settings:probeHub' },
           { id: 'nav-settings-general', group: 'settings', title: 'Settings: General & Language', subtitle: 'Interface language, AI reply language & updates', action: 'settings:general' },
           { id: 'act-theme-toggle', group: 'action', title: 'Toggle Light / Dark Theme', subtitle: 'Switch between RouteHelm Daylight and Obsidian Charcoal', action: 'action:toggle-theme' },
           { id: 'act-locale-en-us', group: 'settings', title: 'Switch UI Language: English (en-US)', subtitle: 'Set interface language to English (en-US)', action: 'locale:set:en-US' },
@@ -2250,6 +2279,7 @@ export const LogsApi = {
       'workflow:custom_node',
       'subscription:updated',
       'subscription:published',
+      'probe:telemetry',
       'updater:event',
       'shell:quit_blocked',
     ];
@@ -3204,15 +3234,17 @@ export const AgentApi = {
     return [
       { key: 'uiNav', toolNames: ['ui_nav'], enabled: c.uiNav, riskTier: 'low', manualOnly: true },
       { key: 'settingsPatch', toolNames: ['settings_patch'], enabled: c.settingsPatch, riskTier: 'tiered', manualOnly: true },
-      { key: 'vpsRead', toolNames: ['vps_facts_read', 'probe_doh'], enabled: c.vpsRead, riskTier: 'read-only', manualOnly: true },
-      { key: 'vpsManage', toolNames: ['vps_create_host', 'vps_update_host', 'vps_rotate_credential'], enabled: c.vpsManage, riskTier: 'medium', manualOnly: true },
+      { key: 'vpsRead', toolNames: ['vps_facts_read', 'probe_doh', 'probe_telemetry_read', 'vps_direct_nic_probe'], enabled: c.vpsRead, riskTier: 'read-only', manualOnly: true },
+      { key: 'vpsManage', toolNames: ['vps_create_host', 'vps_update_host', 'vps_rotate_credential', 'probe_hub_manage'], enabled: c.vpsManage, riskTier: 'medium', manualOnly: true },
       { key: 'vaultInput', toolNames: ['vault_request_secret'], enabled: c.vaultInput, riskTier: 'zero-trust', manualOnly: true },
       { key: 'logSearch', toolNames: ['logs_search'], enabled: c.logSearch, riskTier: 'read-only', manualOnly: true },
-      { key: 'workflowEdit', toolNames: ['workflow_draft'], enabled: c.workflowEdit, riskTier: 'medium', manualOnly: true },
+      { key: 'workflowEdit', toolNames: ['workflow_draft', 'workflow_save', 'custom_node_list', 'custom_node_save', 'custom_node_manage'], enabled: c.workflowEdit, riskTier: 'medium', manualOnly: true },
       { key: 'workflowDispatch', toolNames: ['workflow_run', 'multihost_exec'], enabled: c.workflowDispatch, riskTier: 'high', manualOnly: true },
       { key: 'sshExec', toolNames: ['ssh_exec'], enabled: c.sshExec, riskTier: 'high', manualOnly: true },
       { key: 'sftpTransfer', toolNames: ['sftp_read', 'sftp_write'], enabled: c.sftpTransfer, riskTier: 'high', manualOnly: true },
       { key: 'apiConnectors', toolNames: ['doc_fetch', 'connector_register', 'connector_http_call', 'connector_save_skill'], enabled: c.apiConnectors, riskTier: 'manual-only', manualOnly: true },
+      { key: 'subscriptionRead', toolNames: ['sub_overview_read', 'sub_preview_compile'], enabled: c.subscriptionRead ?? true, riskTier: 'read-only', manualOnly: true },
+      { key: 'subscriptionManage', toolNames: ['sub_source_manage', 'sub_node_manage', 'sub_routing_save', 'sub_profile_publish'], enabled: c.subscriptionManage ?? true, riskTier: 'high', manualOnly: true },
     ];
   },
 
@@ -5056,5 +5088,157 @@ export const SubscriptionsApi = {
       );
     }
     return standaloneListPublishLogs(profileId, limit);
+  },
+};
+
+export const ProbeApi = {
+  async getHubStatus(): Promise<ProbeHubStatus> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeProbeHubStatus(
+        await callBackend<ProbeHubStatus>('ProbeService.GetHubStatus', {}, []),
+      );
+    }
+    return standaloneGetHubStatus();
+  },
+
+  async getAllTelemetry(): Promise<HostTelemetryFrame[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const list =
+        (await callBackend<HostTelemetryFrame[] | null>('ProbeService.GetAllTelemetry', {}, [])) ??
+        [];
+      return list.map(normalizeHostTelemetryFrame);
+    }
+    return standaloneGetAllTelemetry();
+  },
+
+  async getHostTelemetry(hostId: string): Promise<HostTelemetryFrame | null> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const frame = await callBackend<HostTelemetryFrame | null>(
+        'ProbeService.GetHostTelemetry',
+        { hostId },
+        [hostId],
+      );
+      return frame ? normalizeHostTelemetryFrame(frame) : null;
+    }
+    return standaloneGetHostTelemetry(hostId);
+  },
+
+  async saveHubConfig(cfg: ProbeHubSettings): Promise<ProbeHubSettings> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<ProbeHubSettings>('ProbeService.SaveHubConfig', cfg, [cfg]);
+    }
+    const saved = standaloneSaveHubConfig(cfg);
+    standalone.settings = { ...standalone.settings, probeHub: saved };
+    emitStandalone('settings:updated', standalone.settings);
+    emitStandalone('probe:telemetry', {
+      status: standaloneGetHubStatus(),
+      frames: standaloneGetAllTelemetry(),
+      eventType: 'status_change',
+    });
+    return saved;
+  },
+
+  async deployCloudflareHub(
+    req: DeployCloudflareHubRequest,
+  ): Promise<DeployCloudflareHubResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const res = await callBackend<DeployCloudflareHubResult>(
+        'ProbeService.DeployCloudflareHub',
+        req,
+        [req],
+      );
+      return {
+        ...res,
+        ...(res.status ? { status: normalizeProbeHubStatus(res.status) } : {}),
+      };
+    }
+    const res = standaloneDeployCloudflareHub(req);
+    emitStandalone('probe:telemetry', {
+      status: standaloneGetHubStatus(),
+      frames: standaloneGetAllTelemetry(),
+      eventType: 'status_change',
+    });
+    return res;
+  },
+
+  async deployHostHub(req: DeployHostHubRequest): Promise<DeployHostHubResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const res = await callBackend<DeployHostHubResult>('ProbeService.DeployHostHub', req, [req]);
+      return {
+        ...res,
+        ...(res.status ? { status: normalizeProbeHubStatus(res.status) } : {}),
+      };
+    }
+    const res = standaloneDeployHostHub(req);
+    emitStandalone('probe:telemetry', {
+      status: standaloneGetHubStatus(),
+      frames: standaloneGetAllTelemetry(),
+      eventType: 'status_change',
+    });
+    return res;
+  },
+
+  async testHubConnection(): Promise<TestHubConnectionResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<TestHubConnectionResult>('ProbeService.TestHubConnection', {}, []);
+    }
+    return standaloneTestHubConnection();
+  },
+
+  async reconnectHub(): Promise<ProbeHubStatus> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeProbeHubStatus(
+        await callBackend<ProbeHubStatus>('ProbeService.ReconnectHub', {}, []),
+      );
+    }
+    const status = standaloneReconnectHub();
+    emitStandalone('probe:telemetry', {
+      status,
+      frames: standaloneGetAllTelemetry(),
+      eventType: 'status_change',
+    });
+    return status;
+  },
+
+  async rotateHubTokens(confirm: boolean): Promise<RotateHubTokensResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const res = await callBackend<RotateHubTokensResult>(
+        'ProbeService.RotateHubTokens',
+        { confirm },
+        [confirm],
+      );
+      return {
+        ...res,
+        ...(res.status ? { status: normalizeProbeHubStatus(res.status) } : {}),
+      };
+    }
+    const res = standaloneRotateHubTokens(confirm);
+    emitStandalone('probe:telemetry', {
+      status: standaloneGetHubStatus(),
+      frames: standaloneGetAllTelemetry(),
+      eventType: 'status_change',
+    });
+    return res;
+  },
+
+  async deployProbeToHosts(req: DeployProbeToHostsRequest): Promise<DeployProbeToHostsResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const res = await callBackend<DeployProbeToHostsResult>(
+        'ProbeService.DeployProbeToHosts',
+        req,
+        [req],
+      );
+      return {
+        ...res,
+        results: Array.isArray(res.results) ? res.results : [],
+      };
+    }
+    const res = standaloneDeployProbeToHosts(req);
+    emitStandalone('probe:telemetry', {
+      status: standaloneGetHubStatus(),
+      frames: standaloneGetAllTelemetry(),
+      eventType: 'telemetry_delta',
+    });
+    return res;
   },
 };

@@ -33,6 +33,33 @@ type Settings struct {
 	Connectors []ConnectorConfig  `json:"connectors,omitempty"`
 	Workflow   WorkflowSettings   `json:"workflow"`
 	Updater    UpdaterSettings    `json:"updater"`
+	ProbeHub   ProbeHubSettings   `json:"probeHub"`
+}
+
+type ProbeHubSettings struct {
+	Mode                  string `json:"mode"` // "auto" | "cloudflare" | "host" | "disabled"
+	CFAccountID           string `json:"cfAccountId,omitempty"`
+	CFTokenSecretRef      string `json:"cfTokenSecretRef,omitempty"`
+	CFWorkerName          string `json:"cfWorkerName,omitempty"`
+	CFWorkerURL           string `json:"cfWorkerUrl,omitempty"`
+	CFCustomDomain        string `json:"cfCustomDomain,omitempty"`
+	FallbackHostID        string `json:"fallbackHostId,omitempty"`
+	FallbackPublicBaseURL string `json:"fallbackPublicBaseUrl,omitempty"`
+	FallbackPort          int    `json:"fallbackPort"`
+	WriteSecretRef        string `json:"writeSecretRef,omitempty"`
+	ReadSecretRef         string `json:"readSecretRef,omitempty"`
+	AutoLinkSubscriptions bool   `json:"autoLinkSubscriptions"`
+	MonthlyQuotaWarnPct   int    `json:"monthlyQuotaWarnPct"`
+}
+
+func DefaultProbeHubSettings() ProbeHubSettings {
+	return ProbeHubSettings{
+		Mode:                  "auto",
+		CFWorkerName:          "routehelm-probe-hub",
+		FallbackPort:          19080,
+		AutoLinkSubscriptions: true,
+		MonthlyQuotaWarnPct:   95,
+	}
 }
 
 const MaxConnectorEndpoints = 64
@@ -99,17 +126,19 @@ type ExportSettings struct {
 }
 
 type AgentCapabilities struct {
-	UINav            bool `json:"uiNav"`
-	SettingsPatch    bool `json:"settingsPatch"`
-	VPSRead          bool `json:"vpsRead"`
-	VPSManage        bool `json:"vpsManage"`
-	VaultInput       bool `json:"vaultInput"`
-	LogSearch        bool `json:"logSearch"`
-	WorkflowEdit     bool `json:"workflowEdit"`
-	WorkflowDispatch bool `json:"workflowDispatch"`
-	SSHExec          bool `json:"sshExec"`
-	SFTPTransfer     bool `json:"sftpTransfer"`
-	APIConnectors    bool `json:"apiConnectors"`
+	UINav              bool `json:"uiNav"`
+	SettingsPatch      bool `json:"settingsPatch"`
+	VPSRead            bool `json:"vpsRead"`
+	VPSManage          bool `json:"vpsManage"`
+	VaultInput         bool `json:"vaultInput"`
+	LogSearch          bool `json:"logSearch"`
+	WorkflowEdit       bool `json:"workflowEdit"`
+	WorkflowDispatch   bool `json:"workflowDispatch"`
+	SSHExec            bool `json:"sshExec"`
+	SFTPTransfer       bool `json:"sftpTransfer"`
+	APIConnectors      bool `json:"apiConnectors"`
+	SubscriptionRead   bool `json:"subscriptionRead"`
+	SubscriptionManage bool `json:"subscriptionManage"`
 }
 
 type ProviderConfig struct {
@@ -182,17 +211,19 @@ func DefaultSettings() Settings {
 			Autonomy:      "controlled",
 			ReplyLanguage: "follow-prompt",
 			Capabilities: AgentCapabilities{
-				UINav:            true,
-				SettingsPatch:    true,
-				VPSRead:          true,
-				VPSManage:        true,
-				VaultInput:       true,
-				LogSearch:        true,
-				WorkflowEdit:     true,
-				WorkflowDispatch: true,
-				SSHExec:          true,
-				SFTPTransfer:     false,
-				APIConnectors:    false,
+				UINav:              true,
+				SettingsPatch:      true,
+				VPSRead:            true,
+				VPSManage:          true,
+				VaultInput:         true,
+				LogSearch:          true,
+				WorkflowEdit:       true,
+				WorkflowDispatch:   true,
+				SSHExec:            true,
+				SFTPTransfer:       false,
+				APIConnectors:      false,
+				SubscriptionRead:   true,
+				SubscriptionManage: true,
 			},
 			Providers: map[string]ProviderConfig{
 				"magpie-local": {
@@ -229,6 +260,7 @@ func DefaultSettings() Settings {
 			AutoBackupConfig: true,
 			InstallOnQuit:    false,
 		},
+		ProbeHub: DefaultProbeHubSettings(),
 	}
 }
 
@@ -462,8 +494,62 @@ func (m *Manager) VaultRefScanner() vault.SettingsRefScanner {
 				})
 			}
 		}
+		for _, pair := range []struct {
+			field string
+			ref   string
+		}{
+			{"probeHub.cfTokenSecretRef", strings.TrimSpace(s.ProbeHub.CFTokenSecretRef)},
+			{"probeHub.writeSecretRef", strings.TrimSpace(s.ProbeHub.WriteSecretRef)},
+			{"probeHub.readSecretRef", strings.TrimSpace(s.ProbeHub.ReadSecretRef)},
+		} {
+			if pair.ref != "" {
+				refs[pair.ref] = append(refs[pair.ref], vault.CredentialRefUsage{
+					CredRef:   pair.ref,
+					OwnerType: "settings.probeHub",
+					OwnerID:   "probeHub",
+					Field:     pair.field,
+				})
+			}
+		}
 		return refs, nil
 	}
+}
+
+// UpdateProbeHubWithRev atomically validates and persists ProbeHub settings under m.mu.Lock().
+func (m *Manager) UpdateProbeHubWithRev(cfg ProbeHubSettings) (Settings, uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	next := cloneSettings(m.current)
+	cfg.Mode = strings.ToLower(strings.TrimSpace(cfg.Mode))
+	if cfg.Mode == "" {
+		cfg.Mode = "auto"
+	}
+	cfg.CFAccountID = strings.TrimSpace(cfg.CFAccountID)
+	cfg.CFTokenSecretRef = strings.TrimSpace(cfg.CFTokenSecretRef)
+	cfg.CFWorkerName = strings.ToLower(strings.TrimSpace(cfg.CFWorkerName))
+	if cfg.CFWorkerName == "" {
+		cfg.CFWorkerName = "routehelm-probe-hub"
+	}
+	cfg.CFWorkerURL = strings.TrimRight(strings.TrimSpace(cfg.CFWorkerURL), "/")
+	cfg.CFCustomDomain = strings.TrimRight(strings.TrimSpace(cfg.CFCustomDomain), "/")
+	cfg.FallbackHostID = strings.TrimSpace(cfg.FallbackHostID)
+	cfg.FallbackPublicBaseURL = strings.TrimRight(strings.TrimSpace(cfg.FallbackPublicBaseURL), "/")
+	if cfg.FallbackPort == 0 {
+		cfg.FallbackPort = 19080
+	}
+	cfg.WriteSecretRef = strings.TrimSpace(cfg.WriteSecretRef)
+	cfg.ReadSecretRef = strings.TrimSpace(cfg.ReadSecretRef)
+	if cfg.MonthlyQuotaWarnPct == 0 {
+		cfg.MonthlyQuotaWarnPct = 95
+	}
+	next.ProbeHub = cfg
+	if err := m.persistLocked(next); err != nil {
+		return cloneSettings(m.current), m.rev, err
+	}
+	m.current = next
+	m.rev++
+	return cloneSettings(next), m.rev, nil
 }
 
 func (m *Manager) ListConnectors() []ConnectorConfig {

@@ -635,6 +635,25 @@ func (m *Manager) executeCustomScriptRemote(
 	}
 	defer wipeSecrets()
 
+	// Wave 21: auto-inject active Probe Hub endpoint + per-host derived HMAC write token for official.probe.cfsm
+	// whenever the caller left cfsmWorkerUrl empty.
+	if prep.Def.ID == "official.probe.cfsm" && strings.TrimSpace(resolvedEnv["CFSM_WORKER_URL"]) == "" {
+		if pp := m.ProbeHubPort(); pp != nil {
+			if ep, tok, ok := pp.ResolveHostProbeInjection(ctx, hostID); ok {
+				if resolvedEnv == nil {
+					resolvedEnv = make(map[string]string, 3)
+				}
+				resolvedEnv["CFSM_WORKER_URL"] = ep
+				resolvedEnv["CFSM_SECRET"] = tok
+				resolvedEnv["CFSM_HOST_ID"] = hostID
+				extraSecrets = append(extraSecrets, tok)
+				defer func() {
+					resolvedEnv["CFSM_SECRET"] = ""
+				}()
+			}
+		}
+	}
+
 	src := prep.Def.Runner.Source
 	if src == nil {
 		return blocks.StepOutput{Status: "error", OutPort: "error", Error: "custom.node: missing runner.source"}, nil

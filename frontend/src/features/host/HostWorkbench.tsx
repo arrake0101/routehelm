@@ -30,6 +30,7 @@ import {
 } from '@/lib/bridge';
 import { formatHostPort, formatUserHostPort } from '@/lib/host-format';
 import { stripCjkInMono, translate } from '@/lib/i18n';
+import type { HostTelemetryFrame, ProbeHubStatus } from '@/lib/probe-types';
 import type { Settings } from '@/lib/settings-schema';
 import { AddHostModal } from './AddHostModal';
 import { EditHostModal } from './EditHostModal';
@@ -52,12 +53,15 @@ export interface HostWorkbenchProps {
   activeTab: HostTabId;
   addModalRequestTick?: number;
   refreshTick?: number;
+  telemetryByHost?: Record<string, HostTelemetryFrame>;
+  probeHubStatus?: ProbeHubStatus | null;
   onSelectHost: (hostId: string) => void;
   onCheckedHostIdsChange?: (next: Set<string>) => void;
   onChangeTab: (tab: HostTabId) => void;
   onActiveSessionsChange: (sessions: ActiveSessionInfo[]) => void;
   onRefreshVault: () => void;
   onOpenVaultSettings: () => void;
+  onOpenProbeHubSettings?: () => void;
   onRunWorkflow: (hostIds: string[]) => void;
   onLaunchFiveStepProvision?: (host: HostRecord) => void;
   onOpenWorkflowRun?: (workflowId: string, runId: string, hostId: string) => void;
@@ -79,12 +83,15 @@ export function HostWorkbench({
   activeTab,
   addModalRequestTick = 0,
   refreshTick = 0,
+  telemetryByHost,
+  probeHubStatus = null,
   onSelectHost,
   onCheckedHostIdsChange,
   onChangeTab,
   onActiveSessionsChange,
   onRefreshVault,
   onOpenVaultSettings,
+  onOpenProbeHubSettings,
   onRunWorkflow,
   onLaunchFiveStepProvision,
   onOpenWorkflowRun,
@@ -265,6 +272,7 @@ export function HostWorkbench({
         selectedHostId={selectedHost?.id ?? ''}
         checkedHostIds={checkedHostIds}
         activeSshHostIds={activeSshHostIds}
+        telemetryByHost={telemetryByHost}
         searchQuery={searchQuery}
         tagFilter={tagFilter}
         collapsed={treeCollapsed}
@@ -430,6 +438,9 @@ export function HostWorkbench({
                     probing={probing}
                     auditing={auditing}
                     probingDirect={probingDirect}
+                    telemetry={telemetryByHost?.[selectedHost.id] ?? null}
+                    probeHubStatus={probeHubStatus}
+                    monthlyQuotaWarnPct={settings.probeHub?.monthlyQuotaWarnPct}
                     onProbe={() => void handleProbe(selectedHost.id)}
                     onRunReadOnlyAudit={() => void handleRunReadOnlyAudit(selectedHost.id)}
                     onProbeDirect={() => void handleProbeDirect(selectedHost.id)}
@@ -437,6 +448,7 @@ export function HostWorkbench({
                       onLaunchFiveStepProvision ?? ((h) => onRunWorkflow([h.id]))
                     }
                     onManageVault={onOpenVaultSettings}
+                    onOpenProbeHubSettings={onOpenProbeHubSettings}
                   />
                 </TabsPanel>
                 <TabsPanel value="ssh" className="flex flex-1 flex-col">

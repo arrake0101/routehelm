@@ -347,57 +347,71 @@ type WorkflowAIStepResult struct {
 }
 
 type CreateHostInput struct {
-	Name        string   `json:"name"`
-	Host        string   `json:"host"`
-	Port        int      `json:"port"`
-	Username    string   `json:"username"`
-	AuthKind    string   `json:"authKind,omitempty"`
-	Secret      string   `json:"secret,omitempty"`
-	Passphrase  string   `json:"passphrase,omitempty"`
-	CredRef     string   `json:"credRef,omitempty"`
-	Role        string   `json:"role,omitempty"`
-	Tags        []string `json:"tags,omitempty"`
-	Provider    string   `json:"provider,omitempty"`
-	Region      string   `json:"region,omitempty"`
-	ExpireDate  string   `json:"expireDate,omitempty"`
-	MonthlyBwGB float64  `json:"monthlyBwGb,omitempty"`
-	NetworkMode string   `json:"networkMode,omitempty"`
-	PortRange   string   `json:"portRange,omitempty"`
-	InternalIP  string   `json:"internalIp,omitempty"`
-	Notes       string   `json:"notes,omitempty"`
-	SkipProbe   bool     `json:"skipProbe,omitempty"`
+	Name          string   `json:"name"`
+	Host          string   `json:"host"`
+	Port          int      `json:"port"`
+	Username      string   `json:"username"`
+	AuthKind      string   `json:"authKind,omitempty"`
+	Secret        string   `json:"secret,omitempty"`
+	Passphrase    string   `json:"passphrase,omitempty"`
+	CredRef       string   `json:"credRef,omitempty"`
+	Role          string   `json:"role,omitempty"`
+	Tags          []string `json:"tags,omitempty"`
+	Provider      string   `json:"provider,omitempty"`
+	Region        string   `json:"region,omitempty"`
+	ExpireDate    string   `json:"expireDate,omitempty"`
+	MonthlyBwGB   float64  `json:"monthlyBwGb,omitempty"`
+	NetworkMode   string   `json:"networkMode,omitempty"`
+	PortRange     string   `json:"portRange,omitempty"`
+	InternalIP    string   `json:"internalIp,omitempty"`
+	SSHRouteMode  string   `json:"sshRouteMode,omitempty"`
+	SSHProxyURL   string   `json:"sshProxyUrl,omitempty"`
+	SSHJumpHostID string   `json:"sshJumpHostId,omitempty"`
+	SSHBindNIC    string   `json:"sshBindNic,omitempty"`
+	ConsoleURL    string   `json:"consoleUrl,omitempty"`
+	ConsoleNote   string   `json:"consoleNote,omitempty"`
+	Notes         string   `json:"notes,omitempty"`
+	SkipProbe     bool     `json:"skipProbe,omitempty"`
 }
 
 type CreateHostOutput struct {
-	HostID   string `json:"hostId"`
-	Name     string `json:"name"`
-	Host     string `json:"host"`
-	Port     int    `json:"port"`
-	Username string `json:"username"`
-	CredRef  string `json:"credRef"`
+	HostID       string `json:"hostId"`
+	Name         string `json:"name"`
+	Host         string `json:"host"`
+	Port         int    `json:"port"`
+	Username     string `json:"username"`
+	CredRef      string `json:"credRef"`
+	SSHRouteMode string `json:"sshRouteMode,omitempty"`
 }
 
 type UpdateHostPortInput struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name,omitempty"`
-	Host        string   `json:"host,omitempty"`
-	Port        int      `json:"port,omitempty"`
-	Username    string   `json:"username,omitempty"`
-	CredMode    string   `json:"credMode,omitempty"` // "keep" | "ssh_password" | "ssh_private_key" | "existing"
-	Secret      string   `json:"secret,omitempty"`
-	Passphrase  string   `json:"passphrase,omitempty"`
-	CredRef     string   `json:"credRef,omitempty"`
-	Role        string   `json:"role,omitempty"`
-	Tags        []string `json:"tags,omitempty"`
-	Provider    string   `json:"provider,omitempty"`
-	Region      string   `json:"region,omitempty"`
-	ExpireDate  string   `json:"expireDate,omitempty"`
-	MonthlyBwGB float64  `json:"monthlyBwGb,omitempty"`
-	NetworkMode string   `json:"networkMode,omitempty"`
-	PortRange   string   `json:"portRange,omitempty"`
-	InternalIP  string   `json:"internalIp,omitempty"`
-	Notes       string   `json:"notes,omitempty"`
-	HasNotes    bool     `json:"-"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name,omitempty"`
+	Host          string   `json:"host,omitempty"`
+	Port          int      `json:"port,omitempty"`
+	Username      string   `json:"username,omitempty"`
+	CredMode      string   `json:"credMode,omitempty"` // "keep" | "ssh_password" | "ssh_private_key" | "existing"
+	Secret        string   `json:"secret,omitempty"`
+	Passphrase    string   `json:"passphrase,omitempty"`
+	CredRef       string   `json:"credRef,omitempty"`
+	Role          string   `json:"role,omitempty"`
+	Tags          []string `json:"tags,omitempty"`
+	Provider      string   `json:"provider,omitempty"`
+	Region        string   `json:"region,omitempty"`
+	ExpireDate    string   `json:"expireDate,omitempty"`
+	MonthlyBwGB   float64  `json:"monthlyBwGb,omitempty"`
+	NetworkMode   string   `json:"networkMode,omitempty"`
+	PortRange     string   `json:"portRange,omitempty"`
+	InternalIP    string   `json:"internalIp,omitempty"`
+	SSHRouteMode  string   `json:"sshRouteMode,omitempty"`
+	SSHProxyURL   string   `json:"sshProxyUrl,omitempty"`
+	SSHJumpHostID string   `json:"sshJumpHostId,omitempty"`
+	SSHBindNIC    string   `json:"sshBindNic,omitempty"`
+	ConsoleURL    string   `json:"consoleUrl,omitempty"`
+	ConsoleNote   string   `json:"consoleNote,omitempty"`
+	HasSSHRoute   bool     `json:"-"`
+	Notes         string   `json:"notes,omitempty"`
+	HasNotes      bool     `json:"-"`
 }
 
 type HostCreatorPort interface {
@@ -406,22 +420,28 @@ type HostCreatorPort interface {
 }
 
 type SecretPromptHostDraft struct {
-	HostID      string   `json:"hostId,omitempty"`
-	HostName    string   `json:"hostName,omitempty"`
-	Name        string   `json:"name,omitempty"`
-	Host        string   `json:"host,omitempty"`
-	Port        int      `json:"port,omitempty"`
-	Username    string   `json:"username,omitempty"`
-	Role        string   `json:"role,omitempty"`
-	Tags        []string `json:"tags,omitempty"`
-	Provider    string   `json:"provider,omitempty"`
-	Region      string   `json:"region,omitempty"`
-	ExpireDate  string   `json:"expireDate,omitempty"`
-	MonthlyBwGB float64  `json:"monthlyBwGb,omitempty"`
-	NetworkMode string   `json:"networkMode,omitempty"`
-	PortRange   string   `json:"portRange,omitempty"`
-	InternalIP  string   `json:"internalIp,omitempty"`
-	Notes       string   `json:"notes,omitempty"`
+	HostID        string   `json:"hostId,omitempty"`
+	HostName      string   `json:"hostName,omitempty"`
+	Name          string   `json:"name,omitempty"`
+	Host          string   `json:"host,omitempty"`
+	Port          int      `json:"port,omitempty"`
+	Username      string   `json:"username,omitempty"`
+	Role          string   `json:"role,omitempty"`
+	Tags          []string `json:"tags,omitempty"`
+	Provider      string   `json:"provider,omitempty"`
+	Region        string   `json:"region,omitempty"`
+	ExpireDate    string   `json:"expireDate,omitempty"`
+	MonthlyBwGB   float64  `json:"monthlyBwGb,omitempty"`
+	NetworkMode   string   `json:"networkMode,omitempty"`
+	PortRange     string   `json:"portRange,omitempty"`
+	InternalIP    string   `json:"internalIp,omitempty"`
+	SSHRouteMode  string   `json:"sshRouteMode,omitempty"`
+	SSHProxyURL   string   `json:"sshProxyUrl,omitempty"`
+	SSHJumpHostID string   `json:"sshJumpHostId,omitempty"`
+	SSHBindNIC    string   `json:"sshBindNic,omitempty"`
+	ConsoleURL    string   `json:"consoleUrl,omitempty"`
+	ConsoleNote   string   `json:"consoleNote,omitempty"`
+	Notes         string   `json:"notes,omitempty"`
 }
 
 type SecretPromptState struct {

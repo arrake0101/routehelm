@@ -160,12 +160,12 @@ func TestSessionRenameToolAlwaysAvailableAndLiveTurn(t *testing.T) {
 	t.Setenv("ROUTEHELM_MAGPIE_URL", httpSrv.MagpieURL())
 	t.Setenv("ROUTEHELM_MODELSDEV_URL", httpSrv.ModelsDevURL())
 
-	// Verify exact 11 capability switches and session_rename ALWAYS advertised even when all 11 switches are off.
+	// Verify exact 13 capability switches and session_rename ALWAYS advertised even when all 13 switches are off.
 	allOff := config.DefaultSettings()
 	allOff.Agent.Capabilities = config.AgentCapabilities{}
 	reg := agent.NewCapabilityRegistry(st, v, cfg, nil, nil, nil)
-	if len(reg.ListCapabilities(allOff)) != 11 {
-		t.Fatalf("expected exact 11 capability switches, got %d", len(reg.ListCapabilities(allOff)))
+	if len(reg.ListCapabilities(allOff)) != 13 {
+		t.Fatalf("expected exact 13 capability switches, got %d", len(reg.ListCapabilities(allOff)))
 	}
 	foundTool := false
 	for _, td := range reg.ToolDefinitions(allOff) {

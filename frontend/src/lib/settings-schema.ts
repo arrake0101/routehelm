@@ -1,3 +1,9 @@
+import {
+  PROBE_HUB_MODES,
+  defaultProbeHubSettings,
+  type ProbeHubSettings,
+} from './probe-types';
+
 export const SETTINGS_SCHEMA_ID = 'routehelm://schemas/settings.v1.json';
 
 export type ThemeMode = 'light' | 'dark' | 'auto';
@@ -50,6 +56,8 @@ export interface AgentCapabilities {
   sshExec: boolean;
   sftpTransfer: boolean;
   apiConnectors: boolean;
+  subscriptionRead: boolean;
+  subscriptionManage: boolean;
 }
 
 export interface ConnectorEndpoint {
@@ -130,6 +138,7 @@ export interface Settings {
   workflow: WorkflowSettings;
   updater: UpdaterSettings;
   connectors?: ConnectorConfig[];
+  probeHub?: ProbeHubSettings;
 }
 
 export interface PatchOp {
@@ -244,6 +253,8 @@ export function defaultSettings(): Settings {
         sshExec: true,
         sftpTransfer: false,
         apiConnectors: false,
+        subscriptionRead: true,
+        subscriptionManage: true,
       },
       providers: {
         'magpie-local': {
@@ -281,6 +292,7 @@ export function defaultSettings(): Settings {
       installOnQuit: false,
     },
     connectors: [],
+    probeHub: defaultProbeHubSettings(),
   };
 }
 
@@ -305,6 +317,7 @@ export function classifyPath(path: string): RiskTier {
 const PROVIDER_VAULT_REF_RE =
   /^vault:\/\/(providers|api|secret|generic)\/[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/;
 const CONNECTOR_VAULT_REF_RE = /^vault:\/\/connector\/[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/;
+const PROBE_VAULT_REF_RE = /^vault:\/\/(probe|api|secret|generic)\/[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/;
 const CONNECTOR_PLAYBOOK_SLUG_RE = /^[a-z0-9][a-z0-9_-]{1,48}$/;
 const CONNECTOR_HTTP_METHODS = new Set(['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE']);
 const MAX_CONNECTOR_ENDPOINTS = 64;
@@ -330,6 +343,7 @@ const TOP_LEVEL_KEYS = new Set([
   'workflow',
   'updater',
   'connectors',
+  'probeHub',
 ]);
 
 const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -699,6 +713,80 @@ export function validateSettingsClient(raw: unknown): {
           }
         }
       });
+    }
+  }
+
+  if (s.probeHub !== undefined && s.probeHub !== null) {
+    if (!isPlainObject(s.probeHub)) {
+      errors.push('probeHub must be an object');
+    } else {
+      const ph = s.probeHub;
+      if (ph.mode !== undefined && !PROBE_HUB_MODES.includes(ph.mode)) {
+        errors.push('probeHub.mode must be auto, cloudflare, host, or disabled');
+      }
+      if (ph.fallbackPort !== undefined && ph.fallbackPort !== 0) {
+        if (
+          typeof ph.fallbackPort !== 'number' ||
+          !Number.isInteger(ph.fallbackPort) ||
+          ph.fallbackPort < 1024 ||
+          ph.fallbackPort > 65535
+        ) {
+          errors.push('probeHub.fallbackPort must be an integer between 1024 and 65535');
+        }
+      }
+      if (ph.monthlyQuotaWarnPct !== undefined && ph.monthlyQuotaWarnPct !== 0) {
+        if (
+          typeof ph.monthlyQuotaWarnPct !== 'number' ||
+          !Number.isInteger(ph.monthlyQuotaWarnPct) ||
+          ph.monthlyQuotaWarnPct < 50 ||
+          ph.monthlyQuotaWarnPct > 100
+        ) {
+          errors.push('probeHub.monthlyQuotaWarnPct must be an integer between 50 and 100');
+        }
+      }
+      for (const urlKey of ['cfWorkerUrl', 'fallbackPublicBaseUrl'] as const) {
+        const val = ph[urlKey];
+        if (val !== undefined && val !== '') {
+          if (typeof val !== 'string') {
+            errors.push(`probeHub.${urlKey} must be a string`);
+          } else if (val.trim() !== '') {
+            validateHttpUrlField(`probeHub.${urlKey}`, val, errors);
+          }
+        }
+      }
+      if (ph.cfCustomDomain !== undefined && ph.cfCustomDomain !== '') {
+        if (typeof ph.cfCustomDomain !== 'string') {
+          errors.push('probeHub.cfCustomDomain must be a string');
+        } else {
+          const dom = ph.cfCustomDomain.trim();
+          if (dom !== '') {
+            if (dom.includes('://')) {
+              validateHttpUrlField('probeHub.cfCustomDomain', dom, errors);
+            } else if (
+              dom.length > 253 ||
+              !/^[a-zA-Z0-9][a-zA-Z0-9.-]*[a-zA-Z0-9](?::\d{1,5})?$/.test(dom) ||
+              dom.includes('..')
+            ) {
+              errors.push('probeHub.cfCustomDomain must be a valid hostname or http(s) URL');
+            }
+          }
+        }
+      }
+      for (const refKey of ['cfTokenSecretRef', 'writeSecretRef', 'readSecretRef'] as const) {
+        const val = ph[refKey];
+        if (val !== undefined && val !== '') {
+          if (typeof val !== 'string') {
+            errors.push(`probeHub.${refKey} must be a string`);
+          } else if (
+            val.trim() !== '' &&
+            (!PROBE_VAULT_REF_RE.test(val) || val.includes('..'))
+          ) {
+            errors.push(
+              `probeHub.${refKey} must be a vault://probe/ handle (plaintext secrets forbidden)`,
+            );
+          }
+        }
+      }
     }
   }
 

@@ -25,6 +25,7 @@ import {
 import type { HostRecord } from '@/lib/bridge';
 import { formatHostPort } from '@/lib/host-format';
 import { translate } from '@/lib/i18n';
+import { formatBps, type HostTelemetryFrame } from '@/lib/probe-types';
 
 export type TagFilter = 'all' | 'direct' | 'relay' | 'landing' | 'general';
 
@@ -33,6 +34,7 @@ export interface VpsTreeSidebarProps {
   selectedHostId: string;
   checkedHostIds: Set<string>;
   activeSshHostIds: Set<string>;
+  telemetryByHost?: Record<string, HostTelemetryFrame>;
   searchQuery: string;
   tagFilter: TagFilter;
   collapsed: boolean;
@@ -75,6 +77,7 @@ export function VpsTreeSidebar({
   selectedHostId,
   checkedHostIds,
   activeSshHostIds,
+  telemetryByHost,
   searchQuery,
   tagFilter,
   collapsed,
@@ -228,8 +231,13 @@ export function VpsTreeSidebar({
               const selected = h.id === selectedHostId;
               const checked = checkedHostIds.has(h.id);
               const activePty = activeSshHostIds.has(h.id);
-              const dotClass =
-                h.status === 'online'
+              const tele = telemetryByHost?.[h.id];
+              const isTeleOnline = Boolean(tele?.online);
+              const dotClass = tele
+                ? isTeleOnline
+                  ? 'bg-[var(--rh-success)] ring-2 ring-[var(--rh-success-soft)] animate-pulse motion-reduce:animate-none'
+                  : 'bg-[var(--rh-danger)]'
+                : h.status === 'online'
                   ? 'bg-[var(--rh-success)]'
                   : h.status === 'offline' || h.status === 'auth_failed' || h.status === 'error'
                     ? 'bg-[var(--rh-danger)]'
@@ -243,6 +251,9 @@ export function VpsTreeSidebar({
                       ? t('host.tree.tag.landing')
                       : t('host.tree.tag.general');
               const subMeta = h.region ? `${roleLabel} · ${h.region}` : roleLabel;
+              const teleCompact = isTeleOnline && tele
+                ? `${Math.round(tele.cpuPct)}% | ${formatBps(tele.netRxBps + tele.netTxBps)}`
+                : '';
 
               return (
                 <ContextMenu key={h.id}>
@@ -281,6 +292,8 @@ export function VpsTreeSidebar({
                             <div className="flex min-w-0 items-center gap-1.5">
                               <span
                                 className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`}
+                                data-testid={`vps-live-dot-${h.id}`}
+                                data-live={isTeleOnline ? 'true' : 'false'}
                                 aria-hidden="true"
                               />
                               <span className="truncate text-[12.5px] font-medium leading-tight">
@@ -297,13 +310,20 @@ export function VpsTreeSidebar({
                               </Badge>
                             )}
                           </div>
-                          <div className="flex items-center justify-between gap-1.5 pl-3 text-[11px] text-[var(--rh-text-muted)]">
+                          <div className="flex h-[15px] items-center justify-between gap-1.5 pl-3 text-[11px] text-[var(--rh-text-muted)]">
                             <span className="truncate">{subMeta}</span>
-                            {h.lastRttMs >= 0 && (
-                              <span className="mono shrink-0 text-[10.5px]">
+                            {teleCompact ? (
+                              <span
+                                className="mono shrink-0 tabular-nums text-[10px] text-[var(--rh-text-secondary)]"
+                                data-testid={`vps-telemetry-summary-${h.id}`}
+                              >
+                                {teleCompact}
+                              </span>
+                            ) : h.lastRttMs >= 0 ? (
+                              <span className="mono shrink-0 tabular-nums text-[10.5px]">
                                 {h.lastRttMs}ms
                               </span>
-                            )}
+                            ) : null}
                           </div>
                         </TreeItem>
                         <button

@@ -23,6 +23,7 @@ func init() {
 	application.RegisterEvent[any]("ssh:state")
 	application.RegisterEvent[any]("sftp:progress")
 	application.RegisterEvent[any]("probe:updated")
+	application.RegisterEvent[any]("probe:telemetry")
 	application.RegisterEvent[any]("agent:stream")
 	application.RegisterEvent[any]("agent:session")
 	application.RegisterEvent[any]("agent:session_updated")
@@ -60,6 +61,7 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 			application.NewService(deps.AgentSvc),
 			application.NewService(deps.WorkflowSvc),
 			application.NewService(deps.SubscriptionSvc),
+			application.NewService(deps.ProbeSvc),
 			application.NewService(deps.UpdaterSvc),
 		},
 		Assets: application.AssetOptions{

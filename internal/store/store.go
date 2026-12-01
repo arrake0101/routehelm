@@ -815,6 +815,19 @@ CREATE TABLE IF NOT EXISTS subscription_publish_logs (
 );
 CREATE INDEX IF NOT EXISTS idx_sub_publish_logs_profile ON subscription_publish_logs(profile_id, created_at DESC);`,
 	},
+	{
+		version: 11,
+		sql: `
+CREATE TABLE IF NOT EXISTS host_telemetry_cache (
+	host_id TEXT PRIMARY KEY,
+	frame_json TEXT NOT NULL,
+	sparkline_json TEXT NOT NULL DEFAULT '[]',
+	online INTEGER NOT NULL DEFAULT 0,
+	reported_at TEXT NOT NULL DEFAULT '',
+	updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_host_telemetry_cache_updated ON host_telemetry_cache(updated_at DESC);`,
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

@@ -54,6 +54,11 @@ export const I18nUpdated = "i18n:updated";
 export const LogsEntry = "logs:entry";
 
 /**
+ * Name of the custom event "probe:telemetry".
+ */
+export const ProbeTelemetry = "probe:telemetry";
+
+/**
  * Name of the custom event "probe:updated".
  */
 export const ProbeUpdated = "probe:updated";

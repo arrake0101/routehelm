@@ -5,6 +5,7 @@ import * as AgentService from "./agentservice.js";
 import * as HostService from "./hostservice.js";
 import * as I18nService from "./i18nservice.js";
 import * as LogService from "./logservice.js";
+import * as ProbeService from "./probeservice.js";
 import * as SFTPService from "./sftpservice.js";
 import * as SSHService from "./sshservice.js";
 import * as SettingsService from "./settingsservice.js";
@@ -18,6 +19,7 @@ export {
     HostService,
     I18nService,
     LogService,
+    ProbeService,
     SFTPService,
     SSHService,
     SettingsService,

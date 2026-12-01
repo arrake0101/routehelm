@@ -132,6 +132,7 @@ type UpdateHostInput struct {
 	ConsoleNote     string   `json:"consoleNote,omitempty"`
 	Notes           string   `json:"notes,omitempty"`
 	ReplaceOptional bool     `json:"replaceOptional,omitempty"`
+	replaceSSHRoute bool
 }
 
 func (h *HostService) ListHosts() ([]store.HostRecord, error) {
@@ -475,7 +476,7 @@ func (h *HostService) UpdateHost(input UpdateHostInput) (store.HostRecord, error
 	nextBindNIC := cur.SSHBindNIC
 	nextConsoleURL := cur.ConsoleURL
 	nextConsoleNote := cur.ConsoleNote
-	if input.ReplaceOptional {
+	if input.ReplaceOptional || input.replaceSSHRoute {
 		nextRouteMode = strings.TrimSpace(input.SSHRouteMode)
 		nextProxyURL = strings.TrimSpace(input.SSHProxyURL)
 		nextJumpHostID = strings.TrimSpace(input.SSHJumpHostID)

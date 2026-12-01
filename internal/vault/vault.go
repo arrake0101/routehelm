@@ -22,10 +22,12 @@ import (
 )
 
 const (
-	KindSSHPassword     = "ssh_password"
-	KindSSHPrivateKey   = "ssh_private_key"
-	KindProbeSecret     = "probe_secret"
-	KindLLMAPIKey       = "llm_api_key"
+	KindSSHPassword      = "ssh_password"
+	KindSSHPrivateKey    = "ssh_private_key"
+	KindProbeSecret      = "probe_secret"
+	KindProbeWriteSecret = "probe_write_secret"
+	KindProbeReadToken   = "probe_read_token"
+	KindLLMAPIKey        = "llm_api_key"
 	KindAPIKey          = "api_key"
 	KindProxySecret     = "proxy_secret"
 	KindConnectorSecret = "connector_secret"
@@ -1342,6 +1344,10 @@ func normalizeKind(kind string) string {
 		return KindNodeSecret
 	case KindPublishToken:
 		return KindPublishToken
+	case KindProbeWriteSecret:
+		return KindProbeWriteSecret
+	case KindProbeReadToken:
+		return KindProbeReadToken
 	default:
 		return KindGenericSecret
 	}
@@ -1385,6 +1391,8 @@ func normalizeScope(scope, kind string) string {
 		return ScopeProviders
 	case KindProbeSecret:
 		return ScopeScripts
+	case KindProbeWriteSecret, KindProbeReadToken:
+		return ScopeProbe
 	case KindSubscriptionURL, KindPublishToken:
 		return ScopeSub
 	case KindNodeSecret:

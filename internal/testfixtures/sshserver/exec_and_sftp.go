@@ -194,6 +194,22 @@ func (s *Server) handleExec(rt *profileRuntime, cmd string, ch gossh.Channel, ca
 		return 0
 	}
 
+	// 0g. Wave 21 Fallback Probe Hub setup & CFSM probe installer
+	if strings.Contains(trimmed, "/etc/routehelm-probe-hub") || strings.Contains(trimmed, "routehelm-probe-hub.service") {
+		rt.recordAudit("exec:probe_hub_setup", trimmed, true)
+		for _, rel := range []string{"/etc/routehelm-probe-hub", "/var/lib/routehelm-probe-hub"} {
+			if disk, _, err := resolveJailedPath(rt.fsRoot, rel); err == nil {
+				_ = os.MkdirAll(disk, 0o755)
+			}
+		}
+		return 0
+	}
+	if strings.Contains(trimmed, "CFSM_INSTALLED=ok") {
+		rt.recordAudit("exec:cfsm_install", "cfsm-agent install", true)
+		_, _ = io.WriteString(ch, "active\nCFSM_INSTALLED=ok\n")
+		return 0
+	}
+
 	// 1. HostFacts read-only probe script
 	if strings.Contains(trimmed, "uname -srm") && strings.Contains(trimmed, "tcp_congestion_control") {
 		rt.recordAudit("exec:hostfacts", "read-only hostfacts", false)

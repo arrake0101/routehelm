@@ -7,9 +7,14 @@ import {
   StepsTimelineItem,
   TextShimmer,
 } from '@/components/ui';
+import { AgentCapabilitiesModal } from '@/features/agent/AgentCapabilitiesModal';
+import { AgentDrawer, type AgentUiNavDirective } from '@/features/agent/AgentDrawer';
+import { HitlApprovalCard } from '@/features/agent/HitlApprovalCard';
 import { ThinkingBar } from '@/features/agent/ThinkingBar';
 import { ToolTraceCollapsible } from '@/features/agent/ToolTraceCollapsible';
+import { LogsApi } from '@/lib/bridge';
 import { hasCjk } from '@/lib/i18n';
+import { defaultSettings } from '@/lib/settings-schema';
 
 function assertStrictAsciiMono(container: HTMLElement): void {
   for (const el of container.querySelectorAll('.mono, code, pre, kbd')) {
@@ -338,5 +343,202 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
     expect(settledRow.textContent).toContain('doc_fetch, connector_register +1');
     expect(settledRow.textContent).toContain('2.4s');
     assertStrictAsciiMono(container);
+  });
+
+  it('Wave 21 Track 4: renders friendly bilingual names & structured rows for all new Wave 21 tools + ui_nav with strict ASCII .mono', () => {
+    const { container, rerender } = render(
+      <ToolTraceCollapsible
+        locale="zh-CN"
+        isOlderTurn={false}
+        isStreaming={true}
+        toolCalls={[
+          {
+            type: 'tool-call',
+            toolCallId: 'w21-1',
+            toolName: 'probe_telemetry_read',
+            status: 'running',
+            args: { hostId: 'jp-tokyo-01' },
+          },
+        ]}
+        toolResults={[]}
+      />,
+    );
+
+    const liveRow = screen.getByTestId('agent-tool-live-row');
+    expect(liveRow.textContent).toContain('正在调用');
+    expect(liveRow.textContent).toContain('读取实时探针遥测');
+    expect(liveRow.textContent).toContain('probe_telemetry_read');
+    assertStrictAsciiMono(container);
+
+    // Settled multi-tool Wave 21 chain across subscriptions, probe hub, direct NIC, workflow, custom node, and ui_nav
+    rerender(
+      <ToolTraceCollapsible
+        locale="zh-CN"
+        isOlderTurn={false}
+        isStreaming={false}
+        toolCalls={[
+          { type: 'tool-call', toolCallId: 'w21-1', toolName: 'probe_telemetry_read', status: 'ok', durationMs: 80 },
+          { type: 'tool-call', toolCallId: 'w21-2', toolName: 'probe_hub_manage', status: 'ok', durationMs: 220 },
+          { type: 'tool-call', toolCallId: 'w21-3', toolName: 'sub_overview_read', status: 'ok', durationMs: 40 },
+          { type: 'tool-call', toolCallId: 'w21-4', toolName: 'sub_preview_compile', status: 'ok', durationMs: 140 },
+          { type: 'tool-call', toolCallId: 'w21-5', toolName: 'sub_profile_publish', status: 'ok', durationMs: 310 },
+          { type: 'tool-call', toolCallId: 'w21-6', toolName: 'vps_direct_nic_probe', status: 'ok', durationMs: 90 },
+          { type: 'tool-call', toolCallId: 'w21-7', toolName: 'workflow_save', status: 'ok', durationMs: 60 },
+          { type: 'tool-call', toolCallId: 'w21-8', toolName: 'custom_node_manage', status: 'ok', durationMs: 50 },
+          { type: 'tool-call', toolCallId: 'w21-9', toolName: 'ui_nav', status: 'ok', durationMs: 10 },
+        ]}
+        toolResults={[
+          {
+            type: 'tool-result',
+            toolCallId: 'w21-1',
+            toolName: 'probe_telemetry_read',
+            status: 'ok',
+            result: { hubStatus: { onlineHosts: 3, totalHosts: 4, activeBackend: 'cloudflare' } },
+          },
+          {
+            type: 'tool-result',
+            toolCallId: 'w21-2',
+            toolName: 'probe_hub_manage',
+            status: 'ok',
+            result: { status: 'deployed', action: 'deploy_cloudflare', result: { activeBackend: 'cloudflare' } },
+          },
+          {
+            type: 'tool-result',
+            toolCallId: 'w21-3',
+            toolName: 'sub_overview_read',
+            status: 'ok',
+            result: { nodeCount: 6, sourceCount: 2, profileCount: 1 },
+          },
+          {
+            type: 'tool-result',
+            toolCallId: 'w21-4',
+            toolName: 'sub_preview_compile',
+            status: 'ok',
+            result: { profileId: 'mobile-main', ok: true, nodeCount: 5 },
+          },
+          {
+            type: 'tool-result',
+            toolCallId: 'w21-5',
+            toolName: 'sub_profile_publish',
+            status: 'ok',
+            result: { status: 'published', action: 'publish', profileId: 'mobile-main', result: { sha256: 'abcdef1234567890' } },
+          },
+          {
+            type: 'tool-result',
+            toolCallId: 'w21-6',
+            toolName: 'vps_direct_nic_probe',
+            status: 'ok',
+            result: { hostId: 'jp-tokyo-01', nicName: 'eth0', rttMs: 36 },
+          },
+          {
+            type: 'tool-result',
+            toolCallId: 'w21-7',
+            toolName: 'workflow_save',
+            status: 'ok',
+            result: { status: 'saved', action: 'save', workflow: { id: 'wf-patrol-1', name: '东京夜间巡检' } },
+          },
+          {
+            type: 'tool-result',
+            toolCallId: 'w21-8',
+            toolName: 'custom_node_manage',
+            status: 'ok',
+            result: { status: 'reset', action: 'reset_official', id: 'official.sub.sync_and_publish' },
+          },
+          {
+            type: 'tool-result',
+            toolCallId: 'w21-9',
+            toolName: 'ui_nav',
+            status: 'ok',
+            result: { ok: true, nav: { route: 'settings', tab: 'probeHub' } },
+          },
+        ]}
+      />,
+    );
+
+    const settledRow = screen.getByTestId('agent-tool-settled-row');
+    expect(settledRow.textContent).toContain('已调用 9 个工具');
+    expect(settledRow.textContent).toContain('读取实时探针遥测');
+    assertStrictAsciiMono(container);
+
+    // Expand vertical timeline and verify every Wave 21 structured row + strict ASCII .mono
+    fireEvent.click(screen.getByTestId('agent-tool-trace-trigger'));
+    expect(screen.getByTestId('agent-trace-probe-telemetry-row').textContent).toContain('3/4');
+    expect(screen.getByTestId('agent-trace-probe-hub-row').textContent).toContain('deploy_cloudflare');
+    expect(screen.getByTestId('agent-trace-sub-update-row').textContent).toContain('6 nodes');
+    expect(screen.getByTestId('agent-trace-sub-compile-row').textContent).toContain('PASS');
+    expect(screen.getByTestId('agent-trace-sub-publish-row').textContent).toContain('sha256:abcdef123456');
+    expect(screen.getByTestId('agent-trace-direct-nic-row').textContent).toContain('36ms');
+    expect(screen.getByTestId('agent-trace-workflow-saved-row').textContent).toContain('东京夜间巡检');
+    expect(screen.getByTestId('agent-trace-custom-node-row').textContent).toContain('official.sub.sync_and_publish');
+    expect(screen.getByTestId('agent-trace-ui-nav-row').textContent).toContain('settings / probeHub');
+    assertStrictAsciiMono(container);
+  });
+
+  it('Wave 21 Track 4: exposes 13 capabilities in AgentCapabilitiesModal, forwards subscriptions & probeHub ui_nav in AgentDrawer, and renders Wave 21 HitlApprovalCard', () => {
+    const onToggle = vi.fn();
+    const { container, unmount } = render(
+      <AgentCapabilitiesModal
+        open={true}
+        settings={defaultSettings()}
+        locale="zh-CN"
+        onOpenChange={vi.fn()}
+        onToggleCapability={onToggle}
+        onOpenFullSettings={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('agent-caps-modal-count').textContent).toBe('11/13');
+    expect(screen.getByTestId('agent-caps-modal-row-subscriptionRead').textContent).toContain('读取节点与订阅');
+    expect(screen.getByTestId('agent-caps-modal-row-subscriptionManage').textContent).toContain('管理与发布订阅');
+    fireEvent.click(screen.getByTestId('agent-caps-modal-switch-subscriptionManage'));
+    expect(onToggle).toHaveBeenCalledWith('subscriptionManage', false);
+    assertStrictAsciiMono(container);
+    unmount();
+
+    // AgentDrawer forwards agent:ui_nav for subscriptions+tab and settings+probeHub cleanly via onUiNav
+    let streamHandler: ((ev: string, data: unknown) => void) | null = null;
+    vi.spyOn(LogsApi, 'subscribe').mockImplementation((cb) => {
+      streamHandler = cb;
+      return () => {};
+    });
+    const receivedNavs: AgentUiNavDirective[] = [];
+    const { unmount: unmountDrawer } = render(
+      <AgentDrawer
+        open={true}
+        settings={defaultSettings()}
+        locale="zh-CN"
+        onClose={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+        onUiNav={(dir) => receivedNavs.push(dir)}
+      />,
+    );
+
+    act(() => {
+      streamHandler?.('agent:ui_nav', { route: 'subscriptions', tab: 'routing' });
+      streamHandler?.('agent:ui_nav', { route: 'settings', tab: 'probeHub' });
+    });
+    expect(receivedNavs).toEqual([
+      { route: 'subscriptions', tab: 'routing', hostId: undefined, workflowId: undefined, nodeId: undefined },
+      { route: 'settings', tab: 'probeHub', hostId: undefined, workflowId: undefined, nodeId: undefined },
+    ]);
+    unmountDrawer();
+
+    // HitlApprovalCard renders localized Wave 21 approval fallback titles cleanly
+    const { container: hitlContainer } = render(
+      <HitlApprovalCard
+        locale="en-US"
+        part={{
+          type: 'approval-request',
+          approvalId: 'hitl-w21-probe',
+          approvalKind: 'probe_hub_manage' as never,
+          approvalStatus: 'pending',
+        }}
+        onApprove={vi.fn().mockResolvedValue(undefined)}
+        onReject={vi.fn().mockResolvedValue(undefined)}
+        onRetryHost={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(screen.getByTestId('agent-hitl-card-hitl-w21-probe').textContent).toContain('Manage probe hub');
+    assertStrictAsciiMono(hitlContainer);
   });
 });

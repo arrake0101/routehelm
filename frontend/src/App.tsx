@@ -8,6 +8,7 @@ import {
   HostsApi,
   I18nApi,
   LogsApi,
+  ProbeApi,
   SettingsApi,
   ShellApi,
   SshApi,
@@ -40,13 +41,22 @@ import { AntiKillGuardModal } from '@/features/shell/AntiKillGuardModal';
 import { LiveLogBar } from '@/features/shell/LiveLogBar';
 import { NavRail, type ActiveRoute } from '@/features/shell/NavRail';
 import { Titlebar } from '@/features/shell/Titlebar';
-import { SubscriptionWorkbench } from '@/features/subscription/SubscriptionWorkbench';
+import {
+  SubscriptionWorkbench,
+  type SubscriptionTabKey,
+} from '@/features/subscription/SubscriptionWorkbench';
 import {
   WorkflowWorkspace,
   type WorkflowAskAgentPayload,
   type WorkflowPrefilledLaunch,
 } from '@/features/workflow/WorkflowWorkspace';
 import type { AgentContextRef, AgentContextSeed } from '@/lib/agent-types';
+import {
+  normalizeProbeTelemetryEvent,
+  type HostTelemetryFrame,
+  type ProbeHubStatus,
+  type ProbeTelemetryEvent,
+} from '@/lib/probe-types';
 import type { WorkflowSeed } from '@/lib/workflow-types';
 
 export function buildWorkflowAgentSeed(
@@ -131,6 +141,10 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const [addHostTick, setAddHostTick] = useState(0);
   const [hostsRefreshTick, setHostsRefreshTick] = useState(0);
   const [subscriptionHosts, setSubscriptionHosts] = useState<HostRecord[]>([]);
+  const [subscriptionTab, setSubscriptionTab] = useState<SubscriptionTabKey>('nodes');
+  const [subscriptionTabNonce, setSubscriptionTabNonce] = useState(0);
+  const [telemetryByHost, setTelemetryByHost] = useState<Record<string, HostTelemetryFrame>>({});
+  const [probeHubStatus, setProbeHubStatus] = useState<ProbeHubStatus | null>(null);
   const [activeSessions, setActiveSessions] = useState<ActiveSessionInfo[]>([]);
   const [railExpanded, setRailExpanded] = useState(false);
   const railExpandedRef = useRef(false);
@@ -258,7 +272,9 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   }, []);
 
   useEffect(() => {
-    if (activeRoute !== 'subscriptions') return;
+    if (activeRoute !== 'subscriptions' && !(activeRoute === 'settings' && settingsTab === 'probeHub')) {
+      return;
+    }
     let active = true;
     void HostsApi.list()
       .then((list) => {
@@ -268,7 +284,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     return () => {
       active = false;
     };
-  }, [activeRoute, hostsRefreshTick]);
+  }, [activeRoute, settingsTab, hostsRefreshTick]);
 
   useEffect(() => {
     const wanted = settings.ui.locale;
@@ -392,20 +408,81 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     return true;
   }, []);
 
+  const applyUiNavDirective = useCallback(
+    (nav: { route?: string; hostId?: string; tab?: string; workflowId?: string; nodeId?: string }) => {
+      if (nav.hostId) {
+        setSelectedHostId(nav.hostId);
+      }
+      if (nav.route === 'hosts') {
+        setActiveRoute('hosts');
+        if (nav.tab === 'overview' || nav.tab === 'ssh' || nav.tab === 'sftp' || nav.tab === 'logs') {
+          setHostTab(nav.tab);
+        }
+      } else if (nav.route === 'workflows') {
+        if (nav.workflowId) {
+          setWorkflowSeed({
+            nonce: Date.now(),
+            workflowId: nav.workflowId,
+            nodeId: nav.nodeId,
+            subView: 'canvas',
+          });
+        }
+        setActiveRoute('workflows');
+      } else if (nav.route === 'subscriptions') {
+        if (
+          nav.tab === 'nodes' ||
+          nav.tab === 'sources' ||
+          nav.tab === 'routing' ||
+          nav.tab === 'publish'
+        ) {
+          setSubscriptionTab(nav.tab);
+          setSubscriptionTabNonce((v) => v + 1);
+        }
+        setActiveRoute('subscriptions');
+      } else if (nav.route === 'settings') {
+        setActiveRoute('settings');
+        if (
+          nav.tab === 'appearance' ||
+          nav.tab === 'agent' ||
+          nav.tab === 'connectors' ||
+          nav.tab === 'probeHub' ||
+          nav.tab === 'vault' ||
+          nav.tab === 'general'
+        ) {
+          setSettingsTab(nav.tab);
+        }
+      } else if (nav.hostId) {
+        setActiveRoute('hosts');
+        if (nav.tab === 'overview' || nav.tab === 'ssh' || nav.tab === 'sftp' || nav.tab === 'logs') {
+          setHostTab(nav.tab);
+        }
+      }
+    },
+    [],
+  );
+
+  const handleOpenProbeHubSettings = useCallback(() => {
+    setActiveRoute('settings');
+    setSettingsTab('probeHub');
+  }, []);
+
   useEffect(() => {
     let active = true;
     void (async () => {
       try {
-        const [s, locs, creds, recentLogs, unread, crons, updSt, snapList] = await Promise.all([
-          SettingsApi.get(),
-          I18nApi.listLocales(),
-          VaultApi.list(),
-          LogsApi.list('all', '', 100),
-          AgentApi.unreadCronCount().catch(() => 0),
-          WorkflowApi.listActiveCronSessions().catch(() => []),
-          UpdaterApi.getStatus().catch(() => null),
-          UpdaterApi.listSnapshots().catch(() => []),
-        ]);
+        const [s, locs, creds, recentLogs, unread, crons, updSt, snapList, teleFrames, hubSt] =
+          await Promise.all([
+            SettingsApi.get(),
+            I18nApi.listLocales(),
+            VaultApi.list(),
+            LogsApi.list('all', '', 100),
+            AgentApi.unreadCronCount().catch(() => 0),
+            WorkflowApi.listActiveCronSessions().catch(() => []),
+            UpdaterApi.getStatus().catch(() => null),
+            UpdaterApi.listSnapshots().catch(() => []),
+            ProbeApi.getAllTelemetry().catch(() => []),
+            ProbeApi.getHubStatus().catch(() => null),
+          ]);
         if (!active) return;
         if (!userCommittedSettingsRef.current) {
           savedSettingsRef.current = s;
@@ -432,6 +509,18 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         setCronSessions(crons);
         if (updSt) setUpdaterStatus(updSt);
         setSnapshots(snapList);
+        if (Array.isArray(teleFrames) && teleFrames.length > 0) {
+          const initialMap: Record<string, HostTelemetryFrame> = {};
+          for (const frame of teleFrames) {
+            if (frame?.hostId) {
+              initialMap[frame.hostId] = frame;
+            }
+          }
+          setTelemetryByHost((prev) => ({ ...initialMap, ...prev }));
+        }
+        if (hubSt) {
+          setProbeHubStatus((prev) => prev ?? hubSt);
+        }
       } catch {
         // fallback defaults already hydrated
       }
@@ -450,6 +539,30 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       });
     };
 
+    let pendingTelemetryFrames = new Map<string, HostTelemetryFrame>();
+    let pendingTelemetryStatus: ProbeHubStatus | null = null;
+    let telemetryRafId: number | null = null;
+    const flushPendingTelemetry = () => {
+      telemetryRafId = null;
+      if (!active) return;
+      if (pendingTelemetryStatus) {
+        const nextStatus = pendingTelemetryStatus;
+        pendingTelemetryStatus = null;
+        setProbeHubStatus(nextStatus);
+      }
+      if (pendingTelemetryFrames.size > 0) {
+        const batch = pendingTelemetryFrames;
+        pendingTelemetryFrames = new Map();
+        setTelemetryByHost((prev) => {
+          const next = { ...prev };
+          for (const [hostId, frame] of batch.entries()) {
+            next[hostId] = frame;
+          }
+          return next;
+        });
+      }
+    };
+
     const unsub = LogsApi.subscribe((ev, data) => {
       if (ev === 'logs:entry' && data) {
         pendingLogs.push(data as LogEntry);
@@ -462,6 +575,21 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           }
         } else {
           flushPendingLogs();
+        }
+      } else if (ev === 'probe:telemetry' && data && typeof data === 'object') {
+        const parsed = normalizeProbeTelemetryEvent(data as ProbeTelemetryEvent);
+        pendingTelemetryStatus = parsed.status;
+        for (const frame of parsed.frames) {
+          if (frame?.hostId) {
+            pendingTelemetryFrames.set(frame.hostId, frame);
+          }
+        }
+        if (typeof requestAnimationFrame === 'function') {
+          if (telemetryRafId === null) {
+            telemetryRafId = requestAnimationFrame(flushPendingTelemetry);
+          }
+        } else {
+          flushPendingTelemetry();
         }
       } else if (ev === 'settings:updated' && data) {
         if (inFlightSettingsOpsRef.current > 0) {
@@ -481,39 +609,9 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         setSettings(next);
         setDirtyPreview(true);
       } else if (ev === 'agent:ui_nav' && data && typeof data === 'object') {
-        const nav = data as { route?: string; hostId?: string; tab?: string; workflowId?: string };
-        if (nav.hostId) {
-          setSelectedHostId(nav.hostId);
-        }
-        if (nav.route === 'hosts') {
-          setActiveRoute('hosts');
-          if (nav.tab === 'overview' || nav.tab === 'ssh' || nav.tab === 'sftp' || nav.tab === 'logs') {
-            setHostTab(nav.tab);
-          }
-        } else if (nav.route === 'workflows') {
-          if (nav.workflowId) {
-            setWorkflowSeed({ nonce: Date.now(), workflowId: nav.workflowId, subView: 'canvas' });
-          }
-          setActiveRoute('workflows');
-        } else if (nav.route === 'subscriptions') {
-          setActiveRoute('subscriptions');
-        } else if (nav.route === 'settings') {
-          setActiveRoute('settings');
-          if (
-            nav.tab === 'appearance' ||
-            nav.tab === 'agent' ||
-            nav.tab === 'connectors' ||
-            nav.tab === 'vault' ||
-            nav.tab === 'general'
-          ) {
-            setSettingsTab(nav.tab);
-          }
-        } else if (nav.hostId) {
-          setActiveRoute('hosts');
-          if (nav.tab === 'overview' || nav.tab === 'ssh' || nav.tab === 'sftp' || nav.tab === 'logs') {
-            setHostTab(nav.tab);
-          }
-        }
+        applyUiNavDirective(
+          data as { route?: string; hostId?: string; tab?: string; workflowId?: string; nodeId?: string },
+        );
       } else if (ev === 'settings:hitl_required' && data) {
         const incoming = data as HITLApprovalCard;
         const incomingTokenValid = Boolean(incoming.token && incoming.token !== '[REDACTED_SECRET]');
@@ -572,10 +670,16 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         cancelAnimationFrame(logsRafId);
         logsRafId = null;
       }
+      if (telemetryRafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(telemetryRafId);
+        telemetryRafId = null;
+      }
       pendingLogs = [];
+      pendingTelemetryFrames.clear();
+      pendingTelemetryStatus = null;
       unsub();
     };
-  }, [refreshVault, refreshCronSessions, applyCommittedSettings]);
+  }, [refreshVault, refreshCronSessions, applyCommittedSettings, applyUiNavDirective]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1087,6 +1191,8 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                   activeTab={hostTab}
                   addModalRequestTick={addHostTick}
                   refreshTick={hostsRefreshTick}
+                  telemetryByHost={telemetryByHost}
+                  probeHubStatus={probeHubStatus}
                   onSelectHost={setSelectedHostId}
                   onCheckedHostIdsChange={setCheckedHostIds}
                   onChangeTab={setHostTab}
@@ -1096,6 +1202,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                     setActiveRoute('settings');
                     setSettingsTab('vault');
                   }}
+                  onOpenProbeHubSettings={handleOpenProbeHubSettings}
                   onRunWorkflow={(hostIds) => {
                     setWorkflowSeed({
                       nonce: Date.now(),
@@ -1143,8 +1250,10 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
               )}
               {activeRoute === 'subscriptions' && (
                 <SubscriptionWorkbench
+                  key={`sub-${subscriptionTabNonce}`}
                   locale={effectiveLocale}
                   hosts={subscriptionHosts}
+                  initialTab={subscriptionTab}
                   onJumpToHost={handleJumpToHost}
                 />
               )}
@@ -1159,6 +1268,8 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                   effectiveLocale={effectiveLocale}
                   locales={locales}
                   credentials={credentials}
+                  hosts={subscriptionHosts}
+                  probeHubStatus={probeHubStatus}
                   updaterStatus={updaterStatus}
                   snapshots={snapshots}
                   updaterBusy={updaterBusy}
@@ -1217,6 +1328,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                 onOpenAgentSettings={handleOpenAgentSettings}
                 onJumpToHost={handleJumpToHost}
                 onJumpToWorkflow={handleJumpToWorkflow}
+                onUiNav={applyUiNavDirective}
               />
             </div>
 

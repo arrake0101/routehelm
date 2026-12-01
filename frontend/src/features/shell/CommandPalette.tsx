@@ -102,6 +102,67 @@ function mergeSubscriptionsNavItem(
   return [subItem, ...items];
 }
 
+function mergeProbeHubSettingsItem(
+  items: PaletteItem[],
+  query: string,
+  locale: string,
+): PaletteItem[] {
+  if (items.some((item) => item.action === 'settings:probeHub')) {
+    return items;
+  }
+  const title = tPalette(
+    locale,
+    'core.shell.palette.probeHubTitle',
+    '探针中枢设置',
+    'Probe Hub Settings',
+  );
+  const subtitle = tPalette(
+    locale,
+    'core.shell.palette.probeHubSubtitle',
+    '配置 Cloudflare Workers 与指定主机兜底探针、实时推送状态与密钥轮换',
+    'Configure Cloudflare Workers & host fallback probe hub, live push status & token rotation',
+  );
+  const trimmed = query.trim().toLowerCase();
+  if (trimmed) {
+    const keywords = [
+      title,
+      subtitle,
+      'probe',
+      'probehub',
+      'probe hub',
+      'telemetry',
+      'cloudflare',
+      'worker',
+      'settings:probeHub',
+      '探针',
+      '探针中枢',
+      '遥测',
+      '三网延迟',
+    ]
+      .join(' ')
+      .toLowerCase();
+    if (!keywords.includes(trimmed)) {
+      return items;
+    }
+  }
+  const probeItem: PaletteItem = {
+    id: 'nav-settings-probe-hub',
+    group: 'settings',
+    title,
+    subtitle,
+    action: 'settings:probeHub',
+  };
+  return [...items, probeItem];
+}
+
+function mergeBuiltinPaletteItems(
+  items: PaletteItem[],
+  query: string,
+  locale: string,
+): PaletteItem[] {
+  return mergeProbeHubSettingsItem(mergeSubscriptionsNavItem(items, query, locale), query, locale);
+}
+
 export function CommandPalette({
   open,
   locale,
@@ -140,13 +201,13 @@ export function CommandPalette({
     void ShellApi.searchCommandPalette(query)
       .then((res) => {
         if (!cancelled) {
-          setItems(mergeSubscriptionsNavItem(res, query, locale));
+          setItems(mergeBuiltinPaletteItems(res, query, locale));
           setActiveIndex(0);
         }
       })
       .catch(() => {
         if (!cancelled) {
-          setItems(mergeSubscriptionsNavItem([], query, locale));
+          setItems(mergeBuiltinPaletteItems([], query, locale));
           setActiveIndex(0);
         }
       });

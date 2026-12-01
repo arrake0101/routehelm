@@ -854,15 +854,17 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
     await screen.findByTestId('agent-drawer');
     await screen.findByTestId('agent-quick-prompts');
 
-    // Capabilities button shows dynamic 9/11 and opens in-place modal WITHOUT navigating away from host-workbench
-    expect(screen.getByTestId('agent-composer-caps-btn').textContent).toContain('9/11');
+    // Capabilities button shows dynamic 11/13 and opens in-place modal WITHOUT navigating away from host-workbench
+    expect(screen.getByTestId('agent-composer-caps-btn').textContent).toContain('11/13');
     fireEvent.click(screen.getByTestId('agent-composer-caps-btn'));
     const capsModal = await screen.findByTestId('agent-capabilities-modal');
     expect(capsModal).toBeInTheDocument();
-    expect(screen.getByTestId('agent-caps-modal-count').textContent).toBe('9/11');
+    expect(screen.getByTestId('agent-caps-modal-count').textContent).toBe('11/13');
     expect(screen.getByTestId('agent-caps-modal-switch-vpsManage')).toBeInTheDocument();
     expect(screen.getByTestId('agent-caps-modal-switch-vaultInput')).toBeInTheDocument();
     expect(screen.getByTestId('agent-caps-modal-switch-apiConnectors')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-caps-modal-switch-subscriptionRead')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-caps-modal-switch-subscriptionManage')).toBeInTheDocument();
     expect(screen.getByTestId('agent-caps-manual-optin-apiConnectors')).toBeInTheDocument();
     expect(screen.getByTestId('host-workbench')).toBeInTheDocument();
 

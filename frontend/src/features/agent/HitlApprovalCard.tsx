@@ -6,9 +6,11 @@ import {
   Edit3Icon,
   GlobeIcon,
   PlugIcon,
+  RadioIcon,
   RotateCcwIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
+  WorkflowIcon,
   XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
@@ -129,14 +131,28 @@ export function HitlApprovalCard({
     }
   };
 
-  const isConnectorRegister = part.approvalKind === 'connector_register';
-  const isConnectorHttp = part.approvalKind === 'connector_http_call';
-  const isConnectorSkill = part.approvalKind === 'connector_save_skill';
+  const kindStr = String(part.approvalKind ?? '');
+  const isConnectorRegister = kindStr === 'connector_register';
+  const isConnectorHttp = kindStr === 'connector_http_call';
+  const isConnectorSkill = kindStr === 'connector_save_skill';
   const isConnectorKind = isConnectorRegister || isConnectorHttp || isConnectorSkill;
+  const isSubscriptionKind =
+    kindStr === 'sub_source_manage' ||
+    kindStr === 'sub_node_manage' ||
+    kindStr === 'sub_routing_save' ||
+    kindStr === 'sub_profile_publish';
+  const isProbeHubKind = kindStr === 'probe_hub_manage';
+  const isWorkflowManageKind = kindStr === 'workflow_save' || kindStr === 'custom_node_manage';
   const cp = part.connectorPreview;
   const httpMethod = (cp?.method || 'POST').toUpperCase();
   const httpMethodTone =
     httpMethod === 'DELETE' ? 'danger' : httpMethod === 'GET' || httpMethod === 'HEAD' ? 'primary' : 'warning';
+
+  const wave21FallbackKey =
+    isSubscriptionKind || isProbeHubKind || isWorkflowManageKind
+      ? `core.agent.trace.tool.${kindStr}`
+      : '';
+  const wave21FallbackTitle = wave21FallbackKey ? t(wave21FallbackKey) : '';
 
   const headerTitle =
     part.summary ||
@@ -146,7 +162,9 @@ export function HitlApprovalCard({
         ? t('core.agent.hitl.connectorHttpTitle')
         : isConnectorSkill
           ? t('core.agent.hitl.connectorSaveSkillTitle')
-          : approvalId);
+          : wave21FallbackTitle && wave21FallbackTitle !== wave21FallbackKey
+            ? wave21FallbackTitle
+            : approvalId);
 
   return (
     <HitlCard
@@ -164,17 +182,21 @@ export function HitlApprovalCard({
             className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-[var(--rh-radius-sm)] ${
               isConnectorHttp
                 ? 'bg-[var(--rh-warning-soft)] text-[var(--rh-warning)]'
-                : isConnectorSkill
+                : isConnectorSkill || isProbeHubKind || isWorkflowManageKind
                   ? 'bg-[var(--rh-primary-soft)] text-[var(--rh-primary)]'
                   : 'bg-[var(--rh-agent-soft)] text-[var(--rh-agent-text)]'
             }`}
           >
             {isConnectorRegister ? (
               <PlugIcon className="h-3 w-3" />
-            ) : isConnectorHttp ? (
+            ) : isConnectorHttp || isSubscriptionKind ? (
               <GlobeIcon className="h-3 w-3" />
             ) : isConnectorSkill ? (
               <BookOpenIcon className="h-3 w-3" />
+            ) : isProbeHubKind ? (
+              <RadioIcon className="h-3 w-3" />
+            ) : isWorkflowManageKind ? (
+              <WorkflowIcon className="h-3 w-3" />
             ) : (
               <ShieldAlertIcon className="h-3 w-3" />
             )}

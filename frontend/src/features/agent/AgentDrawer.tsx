@@ -43,6 +43,14 @@ import { AgentComposer } from './AgentComposer';
 import { AgentHistoryView } from './AgentHistoryView';
 import { AgentMessageList } from './AgentMessageList';
 
+export interface AgentUiNavDirective {
+  route?: 'hosts' | 'workflows' | 'subscriptions' | 'settings' | string;
+  tab?: string;
+  hostId?: string;
+  workflowId?: string;
+  nodeId?: string;
+}
+
 export interface AgentDrawerProps {
   open: boolean;
   settings: Settings;
@@ -55,6 +63,7 @@ export interface AgentDrawerProps {
   onOpenAgentSettings: () => void;
   onJumpToHost?: (hostId: string) => boolean | void;
   onJumpToWorkflow?: (workflowId: string, nodeId?: string) => boolean | void | Promise<boolean | void>;
+  onUiNav?: (directive: AgentUiNavDirective) => void;
   onUnreadCronChange?: (count: number) => void;
   onSettingsHitlRequired?: (card: HITLApprovalCard) => void;
 }
@@ -71,6 +80,7 @@ function AgentDrawerImpl({
   onOpenAgentSettings,
   onJumpToHost,
   onJumpToWorkflow,
+  onUiNav,
   onUnreadCronChange,
   onSettingsHitlRequired,
 }: AgentDrawerProps): React.ReactElement {
@@ -140,6 +150,8 @@ function AgentDrawerImpl({
   const lastAppliedSeedNonceRef = useRef<number | null>(null);
   const localeRef = useRef(locale);
   localeRef.current = locale;
+  const onUiNavRef = useRef(onUiNav);
+  onUiNavRef.current = onUiNav;
   const pendingStreamDeltasRef = useRef<AgentStreamEvent[]>([]);
   const streamRafIdRef = useRef<number | null>(null);
 
@@ -640,6 +652,21 @@ function AgentDrawerImpl({
         const payload = data as { magpie?: MagpieStatus; catalog?: ModelsDevCatalog };
         if (payload.magpie) setMagpie(payload.magpie);
         if (payload.catalog) setCatalog(payload.catalog);
+      } else if (ev === 'agent:ui_nav' && data && typeof data === 'object') {
+        const raw = data as Record<string, unknown>;
+        const directive: AgentUiNavDirective = {
+          route: typeof raw.route === 'string' && raw.route.trim() ? raw.route.trim() : undefined,
+          tab: typeof raw.tab === 'string' && raw.tab.trim() ? raw.tab.trim() : undefined,
+          hostId: typeof raw.hostId === 'string' && raw.hostId.trim() ? raw.hostId.trim() : undefined,
+          workflowId:
+            typeof raw.workflowId === 'string' && raw.workflowId.trim()
+              ? raw.workflowId.trim()
+              : undefined,
+          nodeId: typeof raw.nodeId === 'string' && raw.nodeId.trim() ? raw.nodeId.trim() : undefined,
+        };
+        if (directive.route || directive.tab || directive.hostId || directive.workflowId) {
+          onUiNavRef.current?.(directive);
+        }
       }
     });
     return () => {

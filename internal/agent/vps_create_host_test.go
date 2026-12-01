@@ -86,11 +86,12 @@ func TestVPSCreateHostPathAAndPathBZeroTrust(t *testing.T) {
 	)
 	t.Cleanup(func() { _ = mgr.Close() })
 
-	// Verify exact 11 capability switches: vps_create_host/vps_update_host/vps_rotate_credential under vpsManage,
-	// vault_request_secret under vaultInput, 4 connector primitives under apiConnectors (default OFF), and NOT under vpsRead.
+	// Verify exact 13 capability switches: vps_create_host/vps_update_host/vps_rotate_credential under vpsManage,
+	// vault_request_secret under vaultInput, 4 connector primitives under apiConnectors (default OFF),
+	// subscriptionRead/subscriptionManage (Wave 21), and NOT under vpsRead.
 	caps := mgr.ListCapabilities()
-	if len(caps) != 11 {
-		t.Fatalf("expected exact 11 capability switches, got %d", len(caps))
+	if len(caps) != 13 {
+		t.Fatalf("expected exact 13 capability switches, got %d", len(caps))
 	}
 	var foundVPSManageCreate, foundVPSManageUpdate, foundVPSManageRotate, foundVaultInputReq, foundCreateInRead, foundAPIConnectors bool
 	for _, c := range caps {

@@ -83,6 +83,8 @@ const CAPABILITY_ITEMS: Array<{
   { key: 'sshExec', labelKey: 'core.agent.cap.sshExec', riskKey: 'core.agent.cap.risk.hitlGated', riskTone: 'warning' },
   { key: 'sftpTransfer', labelKey: 'core.agent.cap.sftpTransfer', riskKey: 'core.agent.cap.risk.highRisk', riskTone: 'danger' },
   { key: 'apiConnectors', labelKey: 'core.agent.cap.apiConnectors', riskKey: 'core.agent.cap.manualOptInBadge', riskTone: 'danger' },
+  { key: 'subscriptionRead', labelKey: 'core.agent.cap.subscriptionRead', riskKey: 'core.agent.cap.risk.readOnly', riskTone: 'success' },
+  { key: 'subscriptionManage', labelKey: 'core.agent.cap.subscriptionManage', riskKey: 'core.agent.cap.risk.hitlGated', riskTone: 'warning' },
 ];
 
 export function AgentSettingsTab({
@@ -876,7 +878,7 @@ export function AgentSettingsTab({
         </CardContent>
       </Card>
 
-      {/* 3. Explicit Capabilities (11 switches) */}
+      {/* 3. Explicit Capabilities (13 switches) */}
       <Card>
         <CardHeader>
           <div className="flex items-center gap-2">

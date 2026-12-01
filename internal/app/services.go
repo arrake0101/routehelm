@@ -15,6 +15,7 @@ import (
 	"routehelm/internal/agent"
 	"routehelm/internal/config"
 	"routehelm/internal/i18n"
+	"routehelm/internal/probe"
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
 	"routehelm/internal/subscription"
@@ -55,6 +56,8 @@ type Deps struct {
 	AgentSvc        *AgentService
 	WorkflowSvc     *WorkflowService
 	SubscriptionSvc *SubscriptionService
+	ProbeHub        *probe.HubManager
+	ProbeSvc        *ProbeService
 	UpdaterSvc      *UpdaterService
 
 	mu                  sync.RWMutex
@@ -182,6 +185,20 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	)
 	d.Workflow.SetSubscriptionPort(d.Subscription)
 
+	d.ProbeHub = probe.NewHubManager(
+		cfgMgr,
+		st,
+		v,
+		d.SSH,
+		d.Emit,
+		func(cat, level, source, msg string, meta map[string]any) {
+			d.Logs.Publish(LogCategory(cat), level, source, msg, meta)
+		},
+	)
+	d.ProbeHub.SetSubscriptionHealthUpdater(d.Subscription.UpdateSelfHostedNodesHealthByHost)
+	d.Workflow.SetProbeHubPort(d.ProbeHub)
+	d.ProbeHub.Start()
+
 	d.Shell = NewShellService(d)
 	d.Settings = NewSettingsService(d)
 	d.VaultSvc = NewVaultService(d)
@@ -194,6 +211,11 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	d.AgentSvc = NewAgentService(d)
 	d.WorkflowSvc = NewWorkflowService(d)
 	d.SubscriptionSvc = NewSubscriptionService(d)
+	d.ProbeSvc = NewProbeService(d)
+	d.Agent.SetSubscriptionPort(agentSubscriptionPortBridge{deps: d})
+	d.Agent.SetProbeHubPort(agentProbeHubPortBridge{deps: d})
+	d.Agent.SetDirectNICPort(agentDirectNICPortBridge{deps: d})
+	d.Agent.SetWorkflowManagePort(agentWorkflowManagePortBridge{deps: d})
 
 	d.Updater = updater.NewManager(updater.ManagerConfig{
 		Paths:  paths,
@@ -208,6 +230,9 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 			return d.inspectActiveTasks(ctx, false)
 		},
 		TerminateTasks: func(_ context.Context) error {
+			if d.ProbeHub != nil {
+				d.ProbeHub.Close()
+			}
 			if d.Workflow != nil {
 				_ = d.Workflow.Close()
 			}
@@ -225,6 +250,9 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 			}
 			if d.Workflow != nil {
 				d.Workflow.ReloadCronFromStore(ctx)
+			}
+			if d.ProbeHub != nil {
+				_ = d.ProbeHub.Reconnect()
 			}
 		},
 	})
@@ -276,6 +304,9 @@ func (d *Deps) Close() error {
 	d.bgMu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if d.ProbeHub != nil {
+		d.ProbeHub.Close()
 	}
 	if d.Workflow != nil {
 		_ = d.Workflow.Close()
@@ -527,7 +558,8 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 			{ID: "act-workflow-generate", Group: "workflow", Title: "AI 生成流程草案", Subtitle: "打开 AI 助手面板并开始生成可视化流程", Action: "workflow:generate"},
 			{ID: "nav-settings-appearance", Group: "settings", Title: "设置：外观与主题", Subtitle: "主题风格、界面密度、圆角与对比度检查", Action: "settings:appearance"},
 			{ID: "nav-settings-agent", Group: "settings", Title: "设置：模型与 AI 助手", Subtitle: "模型服务商、权限开关与默认模型路由", Action: "settings:agent"},
-			{ID: "nav-settings-vault", Group: "settings", Title: "设置：凭据保险箱", Subtitle: "管理本地加密凭据与 vault:// 安全引用", Action: "settings:vault"},
+			{ID: "nav-settings-vault", Group: "settings", Title: "设置：凭据保险箱", Subtitle: "管理本地加密凭据与安全句柄引用", Action: "settings:vault"},
+			{ID: "nav-settings-probe-hub", Group: "settings", Title: "设置：探针中枢", Subtitle: "配置双模探针中枢（Cloudflare 优先 / 主机兜底）与实时遥测推送", Action: "settings:probeHub"},
 			{ID: "nav-settings-general", Group: "settings", Title: "设置：通用与语言", Subtitle: "界面语言与软件更新策略", Action: "settings:general"},
 			{ID: "act-theme-toggle", Group: "action", Title: "切换浅色 / 暗色主题", Subtitle: "在 航舵晨光 与 深空炭黑 主题之间切换", Action: "action:toggle-theme"},
 			{ID: "act-locale-en-us", Group: "settings", Title: "切换界面语言：English (en-US)", Subtitle: "将界面语言切换为 English (en-US)", Action: "locale:set:en-US"},
@@ -546,6 +578,7 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 			{ID: "nav-settings-appearance", Group: "settings", Title: "Settings: Appearance & Theme", Subtitle: "Theme presets, density, corner radius & contrast checks", Action: "settings:appearance"},
 			{ID: "nav-settings-agent", Group: "settings", Title: "Settings: Models & AI", Subtitle: "Model providers, permissions & default routing", Action: "settings:agent"},
 			{ID: "nav-settings-vault", Group: "settings", Title: "Settings: Credential Vault", Subtitle: "Manage locally encrypted vault:// credentials", Action: "settings:vault"},
+			{ID: "nav-settings-probe-hub", Group: "settings", Title: "Settings: Probe Hub", Subtitle: "Configure dual-mode Probe Hub (Cloudflare priority / fallback host) & live telemetry push", Action: "settings:probeHub"},
 			{ID: "nav-settings-general", Group: "settings", Title: "Settings: General & Language", Subtitle: "Interface language & update policy", Action: "settings:general"},
 			{ID: "act-theme-toggle", Group: "action", Title: "Toggle Light / Dark Theme", Subtitle: "Switch between RouteHelm Daylight and Obsidian Charcoal", Action: "action:toggle-theme"},
 			{ID: "act-locale-en-us", Group: "settings", Title: "Switch UI Language: English (en-US)", Subtitle: "Set interface language to English (en-US)", Action: "locale:set:en-US"},

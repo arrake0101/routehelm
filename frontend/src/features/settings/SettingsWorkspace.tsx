@@ -1,4 +1,4 @@
-import { BotIcon, GlobeIcon, KeyRoundIcon, PaletteIcon, PlugIcon, XIcon } from 'lucide-react';
+import { ActivityIcon, BotIcon, GlobeIcon, KeyRoundIcon, PaletteIcon, PlugIcon, XIcon } from 'lucide-react';
 import type * as React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -16,9 +16,11 @@ import {
   VaultApi,
   type BackupSnapshotInfo,
   type CredentialMeta,
+  type HostRecord,
   type UpdaterStatus,
 } from '@/lib/bridge';
 import { translate, type LocaleInfo } from '@/lib/i18n';
+import type { ProbeHubStatus } from '@/lib/probe-types';
 import {
   applyOpsToSettings,
   diffSettings,
@@ -31,10 +33,11 @@ import { AppearanceTab } from './AppearanceTab';
 import { ConnectorsTab } from './ConnectorsTab';
 import { GeneralI18nTab } from './GeneralI18nTab';
 import { HitlDiffModal } from './HitlDiffModal';
+import { ProbeHubTab } from './ProbeHubTab';
 import { SettingsJsonEditor } from './SettingsJsonEditor';
 import { VaultTab } from './VaultTab';
 
-export type SettingsTabId = 'appearance' | 'agent' | 'connectors' | 'vault' | 'general';
+export type SettingsTabId = 'appearance' | 'agent' | 'connectors' | 'probeHub' | 'vault' | 'general';
 
 export interface SettingsWorkspaceProps {
   settings: Settings;
@@ -46,6 +49,8 @@ export interface SettingsWorkspaceProps {
   effectiveLocale: string;
   locales: LocaleInfo[];
   credentials: CredentialMeta[];
+  hosts?: HostRecord[];
+  probeHubStatus?: ProbeHubStatus | null;
   updaterStatus?: UpdaterStatus;
   snapshots?: BackupSnapshotInfo[];
   updaterBusy?: boolean;
@@ -79,6 +84,8 @@ export function SettingsWorkspace({
   effectiveLocale,
   locales,
   credentials,
+  hosts,
+  probeHubStatus,
   updaterStatus,
   snapshots,
   updaterBusy,
@@ -391,6 +398,7 @@ export function SettingsWorkspace({
     { id: 'appearance', labelKey: 'core.settings.tab.appearance', icon: <PaletteIcon className="h-3.5 w-3.5" /> },
     { id: 'agent', labelKey: 'core.settings.tab.agent', icon: <BotIcon className="h-3.5 w-3.5" /> },
     { id: 'connectors', labelKey: 'core.settings.tab.connectors', icon: <PlugIcon className="h-3.5 w-3.5" /> },
+    { id: 'probeHub', labelKey: 'core.settings.tab.probeHub', icon: <ActivityIcon className="h-3.5 w-3.5" /> },
     { id: 'vault', labelKey: 'core.settings.tab.vault', icon: <KeyRoundIcon className="h-3.5 w-3.5" /> },
     { id: 'general', labelKey: 'core.settings.tab.general', icon: <GlobeIcon className="h-3.5 w-3.5" /> },
   ];
@@ -634,6 +642,19 @@ export function SettingsWorkspace({
                   settings={settings}
                   locale={effectiveLocale}
                   onConnectorsMutated={async () => {
+                    const fresh = await SettingsApi.get();
+                    emitSettingsUpdate(fresh, false);
+                    onRefreshVault();
+                  }}
+                />
+              )}
+              {activeTab === 'probeHub' && (
+                <ProbeHubTab
+                  settings={settings}
+                  locale={effectiveLocale}
+                  hosts={hosts}
+                  hubStatus={probeHubStatus}
+                  onHubMutated={async () => {
                     const fresh = await SettingsApi.get();
                     emitSettingsUpdate(fresh, false);
                     onRefreshVault();

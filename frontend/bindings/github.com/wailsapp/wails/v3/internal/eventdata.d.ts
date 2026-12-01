@@ -17,6 +17,7 @@ declare module "@wailsio/runtime" {
             "agent:ui_nav": any;
             "i18n:updated": any;
             "logs:entry": any;
+            "probe:telemetry": any;
             "probe:updated": any;
             "settings:hitl_required": any;
             "settings:preview": any;

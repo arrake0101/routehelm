@@ -648,9 +648,9 @@ describe('P0/P1 UI Hardening Regressions', () => {
 
     const input = await screen.findByTestId('palette-input');
     await screen.findByText('Second Item');
-    // Group badges are localized into Chinese (not raw "navigation"/"settings"); Wave 20 auto-injects Subscriptions nav item
+    // Group badges are localized into Chinese (not raw "navigation"/"settings"); Wave 20/21 auto-inject Subscriptions & Probe Hub items
     expect(screen.getAllByText('导航').length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText('设置')).toBeInTheDocument();
+    expect(screen.getAllByText('设置').length).toBeGreaterThanOrEqual(1);
 
     // ArrowDown highlights injected Subscriptions item, second ArrowDown highlights Second Item and Enter executes it
     fireEvent.keyDown(input, { key: 'ArrowDown' });
