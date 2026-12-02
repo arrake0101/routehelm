@@ -1,23 +1,259 @@
 package vault
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 )
 
 const RedactedPlaceholder = "[REDACTED_SECRET]"
 
+type scrubSnapshot struct {
+	sorted   []string
+	bytes    [][]byte
+	replacer *strings.Replacer
+	maxLen   int
+}
+
+type mergedScrubCache struct {
+	active *scrubSnapshot
+	eph    *scrubSnapshot
+	merged *scrubSnapshot
+}
+
+func (v *Vault) getCombinedSnapshot(active, eph *scrubSnapshot) *scrubSnapshot {
+	if active == nil {
+		return eph
+	}
+	if eph == nil {
+		return active
+	}
+	if v != nil {
+		if mc := v.mergedSnap.Load(); mc != nil && mc.active == active && mc.eph == eph {
+			return mc.merged
+		}
+	}
+	combined := make([]string, 0, len(active.sorted)+len(eph.sorted))
+	combined = append(combined, active.sorted...)
+	combined = append(combined, eph.sorted...)
+	merged := buildScrubSnapshot(combined)
+	if v != nil {
+		v.mergedSnap.Store(&mergedScrubCache{active: active, eph: eph, merged: merged})
+	}
+	return merged
+}
+
+func buildScrubSnapshot(secrets []string) *scrubSnapshot {
+	if len(secrets) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(secrets))
+	sorted := make([]string, 0, len(secrets))
+	for _, s := range secrets {
+		if len(s) < 4 {
+			continue
+		}
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		sorted = append(sorted, s)
+	}
+	if len(sorted) == 0 {
+		return nil
+	}
+	sort.Slice(sorted, func(i, j int) bool {
+		if len(sorted[i]) != len(sorted[j]) {
+			return len(sorted[i]) > len(sorted[j])
+		}
+		return sorted[i] < sorted[j]
+	})
+	rawBytes := make([][]byte, len(sorted))
+	pairs := make([]string, 0, len(sorted)*2)
+	maxLen := 0
+	for i, s := range sorted {
+		rawBytes[i] = []byte(s)
+		pairs = append(pairs, s, RedactedPlaceholder)
+		if len(s) > maxLen {
+			maxLen = len(s)
+		}
+	}
+	return &scrubSnapshot{
+		sorted:   sorted,
+		bytes:    rawBytes,
+		replacer: strings.NewReplacer(pairs...),
+		maxLen:   maxLen,
+	}
+}
+
+func (s *scrubSnapshot) replaceString(text string) string {
+	if s == nil || len(s.sorted) == 0 || text == "" {
+		return text
+	}
+	if len(s.sorted) <= 16 {
+		matched := false
+		for _, sec := range s.sorted {
+			if strings.Contains(text, sec) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return text
+		}
+	}
+	return s.replacer.Replace(text)
+}
+
+func indexASCIIFold(s, lowerNeedle string) int {
+	n := len(lowerNeedle)
+	if n == 0 || len(s) < n {
+		return -1
+	}
+	firstLo := lowerNeedle[0]
+	firstHi := firstLo
+	if firstLo >= 'a' && firstLo <= 'z' {
+		firstHi = firstLo - ('a' - 'A')
+	}
+	limit := len(s) - n
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c != firstLo && c != firstHi {
+			continue
+		}
+		match := true
+		for j := 1; j < n; j++ {
+			b := s[i+j]
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if b != lowerNeedle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
+		}
+	}
+	return -1
+}
+
+func containsASCIIFold(s, lowerNeedle string) bool {
+	return indexASCIIFold(s, lowerNeedle) >= 0
+}
+
+func isASCIIWhitespace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v'
+}
+
+func hasWordIsFold(s string) bool {
+	if len(s) < 4 {
+		return false
+	}
+	for i := 1; i <= len(s)-3; i++ {
+		b0 := s[i]
+		if b0 != 'i' && b0 != 'I' {
+			continue
+		}
+		b1 := s[i+1]
+		if b1 != 's' && b1 != 'S' {
+			continue
+		}
+		if isASCIIWhitespace(s[i-1]) && isASCIIWhitespace(s[i+2]) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasKnownTokenPrefix(s string) bool {
+	return strings.Contains(s, "sk-") ||
+		strings.Contains(s, "ghp_") ||
+		strings.Contains(s, "github_pat_") ||
+		strings.Contains(s, "AIza") ||
+		strings.Contains(s, "cfat_") ||
+		strings.Contains(s, "xoxb-") ||
+		strings.Contains(s, "km_")
+}
+
+func hasSensitiveKVKeywordFold(s string) bool {
+	return containsASCIIFold(s, "pass") ||
+		containsASCIIFold(s, "pwd") ||
+		containsASCIIFold(s, "secret") ||
+		containsASCIIFold(s, "key") ||
+		containsASCIIFold(s, "token") ||
+		containsASCIIFold(s, "cookie") ||
+		containsASCIIFold(s, "authorization")
+}
+
+func hasNonASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return true
+		}
+	}
+	return false
+}
+
+func containsBytesASCIIFold(b []byte, lowerNeedle string) bool {
+	n := len(lowerNeedle)
+	if n == 0 || len(b) < n {
+		return false
+	}
+	firstLo := lowerNeedle[0]
+	firstHi := firstLo
+	if firstLo >= 'a' && firstLo <= 'z' {
+		firstHi = firstLo - ('a' - 'A')
+	}
+	limit := len(b) - n
+	for i := 0; i <= limit; i++ {
+		c := b[i]
+		if c != firstLo && c != firstHi {
+			continue
+		}
+		match := true
+		for j := 1; j < n; j++ {
+			ch := b[i+j]
+			if ch >= 'A' && ch <= 'Z' {
+				ch += 'a' - 'A'
+			}
+			if ch != lowerNeedle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+func hasKnownTokenPrefixBytes(b []byte) bool {
+	return bytes.Contains(b, []byte("sk-")) ||
+		bytes.Contains(b, []byte("ghp_")) ||
+		bytes.Contains(b, []byte("github_pat_")) ||
+		bytes.Contains(b, []byte("AIza")) ||
+		bytes.Contains(b, []byte("cfat_")) ||
+		bytes.Contains(b, []byte("xoxb-")) ||
+		bytes.Contains(b, []byte("km_"))
+}
+
 var (
-	reVaultHandle     = regexp.MustCompile(`vault://(?:ssh|providers|scripts|generic|api|proxy|secret|connector|probe|ephemeral)/[a-zA-Z0-9._-]+`)
-	reLegacyCred      = regexp.MustCompile(`cred_[a-z]+_[a-f0-9]+`)
-	rePEMBlock        = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
-	reTruncatedPEM    = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*`)
-	reURLCreds        = regexp.MustCompile(`((?:https?|socks5h?|ssh|postgres(?:ql)?|mysql|mariadb|rediss?|mongodb(?:\+srv)?|amqps?|s?ftp)://)([^:/\s@]*)?:([^\s/]+)@((?:\[[0-9a-fA-F:]+\]|[^\s/@?#:]+)(?::\d+)?)`)
+	jsonRawMessageType = reflect.TypeOf(json.RawMessage(nil))
+	reVaultHandle      = regexp.MustCompile(`vault://(?:ssh|providers|scripts|generic|api|proxy|secret|connector|probe|ephemeral)/[a-zA-Z0-9._-]+`)
+	reLegacyCred       = regexp.MustCompile(`cred_[a-z]+_[a-f0-9]+`)
+	rePEMBlock         = regexp.MustCompile(`(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	reTruncatedPEM     = regexp.MustCompile(`(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*`)
+	reURLCreds         = regexp.MustCompile(`(?i)((?:https?|socks5h?|ssh|postgres(?:ql)?|mysql|mariadb|rediss?|mongodb(?:\+srv)?|amqps?|s?ftp)://)([^:/\s@]*)?:([^\s/]+)@((?:\[[0-9a-fA-F:]+\]|[^\s/@?#:]+)(?::\d+)?)`)
 	reAuthHeader      = regexp.MustCompile(`(?i)((?:Proxy-)?Authorization\s*:\s*(?:Bearer|Basic|Token|Digest|ApiKey)\s+|Bearer\s+)([A-Za-z0-9._~+/=-]{6,})`)
 	reCookieHeader    = regexp.MustCompile(`(?i)(\b(?:Set-)?Cookie\s*:\s*)([^\r\n"'{}]+)`)
 	reKnownTokens     = regexp.MustCompile(`\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{16,}|AIza[0-9A-Za-z_-]{16,}|cfat_[A-Za-z0-9_-]{12,}|xoxb-[A-Za-z0-9-]{12,}|km_(?:live|test)_[A-Za-z0-9_-]{4,})\b`)
@@ -38,9 +274,14 @@ func (v *Vault) ScrubBytesInPlace(data []byte, extra ...string) ([]byte, bool) {
 	copy(out, data)
 	scrubbed := false
 
-	// Collect opaque vault:// / cred_* handle spans so we never corrupt handle references.
-	preservedSpans := reVaultHandle.FindAllIndex(out, -1)
-	preservedSpans = append(preservedSpans, reLegacyCred.FindAllIndex(out, -1)...)
+	// Collect opaque vault:// / cred_* handle spans only when prefixes appear in buffer.
+	var preservedSpans [][]int
+	if bytes.Contains(out, []byte("vault://")) {
+		preservedSpans = reVaultHandle.FindAllIndex(out, -1)
+	}
+	if bytes.Contains(out, []byte("cred_")) {
+		preservedSpans = append(preservedSpans, reLegacyCred.FindAllIndex(out, -1)...)
+	}
 	overlapsPreserved := func(start, end int) bool {
 		for _, sp := range preservedSpans {
 			if start < sp[1] && end > sp[0] {
@@ -67,35 +308,11 @@ func (v *Vault) ScrubBytesInPlace(data []byte, extra ...string) ([]byte, bool) {
 		scrubbed = true
 	}
 
-	var dynamicSecrets []string
-	if v != nil {
-		v.mu.RLock()
-		for s := range v.activeSecrets {
-			if len(s) >= 4 {
-				dynamicSecrets = append(dynamicSecrets, s)
-			}
-		}
-		v.mu.RUnlock()
-		dynamicSecrets = append(dynamicSecrets, v.collectEphemeralScrubSecrets()...)
-	}
-	for _, ex := range extra {
-		ex = strings.TrimSpace(ex)
-		if len(ex) >= 4 && !IsAnyVaultRef(ex) && !reLegacyCred.MatchString(ex) {
-			dynamicSecrets = append(dynamicSecrets, ex)
-		}
-	}
-	if len(dynamicSecrets) > 0 {
-		sort.Slice(dynamicSecrets, func(i, j int) bool {
-			if len(dynamicSecrets[i]) != len(dynamicSecrets[j]) {
-				return len(dynamicSecrets[i]) > len(dynamicSecrets[j])
-			}
-			return dynamicSecrets[i] < dynamicSecrets[j]
-		})
-		for _, sec := range dynamicSecrets {
-			secBytes := []byte(sec)
+	maskBytesList := func(list [][]byte) {
+		for _, secBytes := range list {
 			searchFrom := 0
 			for searchFrom < len(out) {
-				idx := strings.Index(string(out[searchFrom:]), sec)
+				idx := bytes.Index(out[searchFrom:], secBytes)
 				if idx < 0 {
 					break
 				}
@@ -106,21 +323,67 @@ func (v *Vault) ScrubBytesInPlace(data []byte, extra ...string) ([]byte, bool) {
 		}
 	}
 
-	// Same-length masking for well-known secret patterns (PEM, known tokens, auth headers, URL creds)
-	for _, loc := range rePEMBlock.FindAllIndex(out, -1) {
-		maskSpan(loc[0], loc[1])
+	var activeSnap, ephSnap *scrubSnapshot
+	if v != nil {
+		activeSnap = v.activeSnap.Load()
+		ephSnap = v.getEphemeralScrubSnapshot()
 	}
-	for _, loc := range reKnownTokens.FindAllIndex(out, -1) {
-		maskSpan(loc[0], loc[1])
-	}
-	for _, sub := range reAuthHeader.FindAllSubmatchIndex(out, -1) {
-		if len(sub) >= 6 {
-			maskSpan(sub[4], sub[5])
+	if len(extra) == 0 {
+		if snap := v.getCombinedSnapshot(activeSnap, ephSnap); snap != nil {
+			maskBytesList(snap.bytes)
+		}
+	} else {
+		var combined []string
+		if activeSnap != nil {
+			combined = append(combined, activeSnap.sorted...)
+		}
+		if ephSnap != nil {
+			combined = append(combined, ephSnap.sorted...)
+		}
+		for _, ex := range extra {
+			ex = strings.TrimSpace(ex)
+			if len(ex) >= 4 && !IsAnyVaultRef(ex) && !reLegacyCred.MatchString(ex) {
+				combined = append(combined, ex)
+			}
+		}
+		if len(combined) > 0 {
+			sort.Slice(combined, func(i, j int) bool {
+				if len(combined[i]) != len(combined[j]) {
+					return len(combined[i]) > len(combined[j])
+				}
+				return combined[i] < combined[j]
+			})
+			byteList := make([][]byte, len(combined))
+			for i, sec := range combined {
+				byteList[i] = []byte(sec)
+			}
+			maskBytesList(byteList)
 		}
 	}
-	for _, sub := range reURLCreds.FindAllSubmatchIndex(out, -1) {
-		if len(sub) >= 8 {
-			maskSpan(sub[6], sub[7])
+
+	// Same-length masking for well-known secret patterns (prefiltered by cheap byte scans).
+	if containsBytesASCIIFold(out, "-----begin ") {
+		for _, loc := range rePEMBlock.FindAllIndex(out, -1) {
+			maskSpan(loc[0], loc[1])
+		}
+	}
+	if hasKnownTokenPrefixBytes(out) {
+		for _, loc := range reKnownTokens.FindAllIndex(out, -1) {
+			maskSpan(loc[0], loc[1])
+		}
+	}
+	if containsBytesASCIIFold(out, "bearer") || containsBytesASCIIFold(out, "authorization") {
+		for _, sub := range reAuthHeader.FindAllSubmatchIndex(out, -1) {
+			if len(sub) >= 6 {
+				maskSpan(sub[4], sub[5])
+			}
+		}
+	}
+	if bytes.Contains(out, []byte("://")) && bytes.IndexByte(out, '@') >= 0 {
+		for _, sub := range reURLCreds.FindAllSubmatchIndex(out, -1) {
+			if len(sub) >= 8 {
+				maskSpan(sub[6], sub[7])
+			}
 		}
 	}
 	return out, scrubbed
@@ -133,152 +396,186 @@ func (v *Vault) ScrubText(text string, extra ...string) string {
 		return text
 	}
 
-	var dynamicSecrets []string
+	var activeSnap, ephSnap *scrubSnapshot
 	if v != nil {
-		v.mu.RLock()
-		for s := range v.activeSecrets {
-			if len(s) >= 4 {
-				dynamicSecrets = append(dynamicSecrets, s)
-			}
-		}
-		v.mu.RUnlock()
-		dynamicSecrets = append(dynamicSecrets, v.collectEphemeralScrubSecrets()...)
-	}
-	for _, ex := range extra {
-		ex = strings.TrimSpace(ex)
-		if len(ex) >= 4 && !IsAnyVaultRef(ex) && !reLegacyCred.MatchString(ex) {
-			dynamicSecrets = append(dynamicSecrets, ex)
-		}
+		activeSnap = v.activeSnap.Load()
+		ephSnap = v.getEphemeralScrubSnapshot()
 	}
 
-	// Preserve opaque handles with temporary unique markers.
-	preserved := make([]string, 0)
-	masked := reVaultHandle.ReplaceAllStringFunc(text, func(m string) string {
-		idx := len(preserved)
-		preserved = append(preserved, m)
-		return fmt.Sprintf("\x00RHV%d\x00", idx)
-	})
-	masked = reLegacyCred.ReplaceAllStringFunc(masked, func(m string) string {
-		idx := len(preserved)
-		preserved = append(preserved, m)
-		return fmt.Sprintf("\x00RHV%d\x00", idx)
-	})
-
-	// Sort longest-first so compound secrets are redacted completely before substrings.
-	if len(dynamicSecrets) > 0 {
-		sort.Slice(dynamicSecrets, func(i, j int) bool {
-			if len(dynamicSecrets[i]) != len(dynamicSecrets[j]) {
-				return len(dynamicSecrets[i]) > len(dynamicSecrets[j])
-			}
-			return dynamicSecrets[i] < dynamicSecrets[j]
+	// Preserve opaque handles with temporary unique markers only when present.
+	var preserved []string
+	masked := text
+	if strings.Contains(masked, "vault://") {
+		masked = reVaultHandle.ReplaceAllStringFunc(masked, func(m string) string {
+			idx := len(preserved)
+			preserved = append(preserved, m)
+			return fmt.Sprintf("\x00RHV%d\x00", idx)
 		})
-		for _, sec := range dynamicSecrets {
-			masked = strings.ReplaceAll(masked, sec, RedactedPlaceholder)
+	}
+	if strings.Contains(masked, "cred_") {
+		masked = reLegacyCred.ReplaceAllStringFunc(masked, func(m string) string {
+			idx := len(preserved)
+			preserved = append(preserved, m)
+			return fmt.Sprintf("\x00RHV%d\x00", idx)
+		})
+	}
+
+	// Apply dynamic secrets longest-first using lock-free pre-sorted snapshots when possible.
+	if len(extra) == 0 {
+		if snap := v.getCombinedSnapshot(activeSnap, ephSnap); snap != nil {
+			masked = snap.replaceString(masked)
+		}
+	} else {
+		var dynamicSecrets []string
+		if activeSnap != nil {
+			dynamicSecrets = append(dynamicSecrets, activeSnap.sorted...)
+		}
+		if ephSnap != nil {
+			dynamicSecrets = append(dynamicSecrets, ephSnap.sorted...)
+		}
+		for _, ex := range extra {
+			ex = strings.TrimSpace(ex)
+			if len(ex) >= 4 && !IsAnyVaultRef(ex) && !reLegacyCred.MatchString(ex) {
+				dynamicSecrets = append(dynamicSecrets, ex)
+			}
+		}
+		if len(dynamicSecrets) > 0 {
+			sort.Slice(dynamicSecrets, func(i, j int) bool {
+				if len(dynamicSecrets[i]) != len(dynamicSecrets[j]) {
+					return len(dynamicSecrets[i]) > len(dynamicSecrets[j])
+				}
+				return dynamicSecrets[i] < dynamicSecrets[j]
+			})
+			for _, sec := range dynamicSecrets {
+				if strings.Contains(masked, sec) {
+					masked = strings.ReplaceAll(masked, sec, RedactedPlaceholder)
+				}
+			}
 		}
 	}
 
-	masked = rePEMBlock.ReplaceAllString(masked, RedactedPlaceholder)
-	masked = reTruncatedPEM.ReplaceAllString(masked, RedactedPlaceholder)
-	masked = reURLCreds.ReplaceAllString(masked, "${1}${2}:"+RedactedPlaceholder+"@${4}")
-	masked = reAuthHeader.ReplaceAllStringFunc(masked, func(full string) string {
-		m := reAuthHeader.FindStringSubmatch(full)
-		if len(m) < 3 {
-			return full
+	if containsASCIIFold(masked, "-----begin ") {
+		masked = rePEMBlock.ReplaceAllString(masked, RedactedPlaceholder)
+		if containsASCIIFold(masked, "-----begin ") {
+			masked = reTruncatedPEM.ReplaceAllString(masked, RedactedPlaceholder)
 		}
-		if strings.Contains(m[2], "\x00RHV") || strings.HasPrefix(m[2], "[REDACTED") {
-			return full
-		}
-		return m[1] + RedactedPlaceholder
-	})
-	masked = reCookieHeader.ReplaceAllStringFunc(masked, func(full string) string {
-		m := reCookieHeader.FindStringSubmatch(full)
-		if len(m) < 3 {
-			return full
-		}
-		val := strings.TrimSpace(m[2])
-		if val == "" || strings.Contains(val, "\x00RHV") || strings.HasPrefix(val, "[REDACTED") {
-			return full
-		}
-		return m[1] + RedactedPlaceholder
-	})
-	masked = reKnownTokens.ReplaceAllString(masked, RedactedPlaceholder)
-
-	masked = reEscapedKVSecret.ReplaceAllStringFunc(masked, func(full string) string {
-		m := reEscapedKVSecret.FindStringSubmatch(full)
-		if len(m) < 5 {
-			return full
-		}
-		keyName, val := m[2], m[3]
-		if !isSensitiveFieldName(keyName) {
-			return full
-		}
-		if strings.Contains(val, "\x00RHV") || strings.HasPrefix(val, "[REDACTED") || strings.Contains(val, "{{vault://") {
-			return full
-		}
-		return m[1] + RedactedPlaceholder + m[4]
-	})
-
-	masked = reKVSecret.ReplaceAllStringFunc(masked, func(full string) string {
-		m := reKVSecret.FindStringSubmatch(full)
-		if len(m) < 8 {
-			return full
-		}
-		keyQuote, quotedKey, unquotedKey, sep := m[1], m[2], m[3], m[4]
-		rawKey := unquotedKey
-		keyPart := unquotedKey
-		if quotedKey != "" {
-			rawKey = quotedKey
-			keyPart = keyQuote + quotedKey + keyQuote
-		}
-		if !isSensitiveFieldName(rawKey) {
-			return full
-		}
-		val := m[5]
-		valQuote := ""
-		if val != "" {
-			valQuote = `"`
-		} else if m[6] != "" {
-			val = m[6]
-			valQuote = `'`
-		} else {
-			val = m[7]
-		}
-		if strings.Contains(val, "\x00RHV") || strings.HasPrefix(val, "[REDACTED") || strings.Contains(val, "{{vault://") {
-			return full
-		}
-		lv := strings.ToLower(strings.TrimSpace(val))
-		if valQuote == "" {
-			if lv == "true" || lv == "false" || lv == "null" || lv == "bearer" || lv == "basic" || strings.HasPrefix(val, "[") || strings.HasPrefix(val, "{") {
+	}
+	if strings.Contains(masked, "://") && strings.IndexByte(masked, '@') >= 0 {
+		masked = reURLCreds.ReplaceAllString(masked, "${1}${2}:"+RedactedPlaceholder+"@${4}")
+	}
+	if containsASCIIFold(masked, "bearer") || containsASCIIFold(masked, "authorization") {
+		masked = reAuthHeader.ReplaceAllStringFunc(masked, func(full string) string {
+			m := reAuthHeader.FindStringSubmatch(full)
+			if len(m) < 3 {
 				return full
 			}
-		}
-		if strings.EqualFold(rawKey, "pass") && (lv == "pass" || lv == "fail" || lv == "true" || lv == "false") {
-			return full
-		}
-		if keyQuote != "" && valQuote != "" {
-			return keyPart + sep + valQuote + RedactedPlaceholder + valQuote
-		}
-		if valQuote != "" {
-			return keyPart + sep + valQuote + RedactedPlaceholder + valQuote
-		}
-		return keyPart + sep + RedactedPlaceholder
-	})
+			if strings.Contains(m[2], "\x00RHV") || strings.HasPrefix(m[2], "[REDACTED") {
+				return full
+			}
+			return m[1] + RedactedPlaceholder
+		})
+	}
+	if strings.IndexByte(masked, ':') >= 0 && containsASCIIFold(masked, "cookie") {
+		masked = reCookieHeader.ReplaceAllStringFunc(masked, func(full string) string {
+			m := reCookieHeader.FindStringSubmatch(full)
+			if len(m) < 3 {
+				return full
+			}
+			val := strings.TrimSpace(m[2])
+			if val == "" || strings.Contains(val, "\x00RHV") || strings.HasPrefix(val, "[REDACTED") {
+				return full
+			}
+			return m[1] + RedactedPlaceholder
+		})
+	}
+	if hasKnownTokenPrefix(masked) {
+		masked = reKnownTokens.ReplaceAllString(masked, RedactedPlaceholder)
+	}
 
-	masked = reCJKPassword.ReplaceAllStringFunc(masked, func(full string) string {
-		m := reCJKPassword.FindStringSubmatch(full)
-		if len(m) < 3 {
-			return full
+	hasColon := strings.IndexByte(masked, ':') >= 0
+	hasSep := hasColon || strings.IndexByte(masked, '=') >= 0 || hasWordIsFold(masked)
+	if hasSep && hasSensitiveKVKeywordFold(masked) {
+		if hasColon && strings.Contains(masked, `\"`) {
+			masked = reEscapedKVSecret.ReplaceAllStringFunc(masked, func(full string) string {
+				m := reEscapedKVSecret.FindStringSubmatch(full)
+				if len(m) < 5 {
+					return full
+				}
+				keyName, val := m[2], m[3]
+				if !isSensitiveFieldName(keyName) {
+					return full
+				}
+				if strings.Contains(val, "\x00RHV") || strings.HasPrefix(val, "[REDACTED") || strings.Contains(val, "{{vault://") {
+					return full
+				}
+				return m[1] + RedactedPlaceholder + m[4]
+			})
 		}
-		val := m[2]
-		if strings.Contains(val, "\x00RHV") || strings.HasPrefix(val, "[REDACTED") {
-			return full
-		}
-		idx := strings.Index(full, val)
-		if idx < 0 {
-			return full
-		}
-		return full[:idx] + RedactedPlaceholder
-	})
+
+		masked = reKVSecret.ReplaceAllStringFunc(masked, func(full string) string {
+			m := reKVSecret.FindStringSubmatch(full)
+			if len(m) < 8 {
+				return full
+			}
+			keyQuote, quotedKey, unquotedKey, sep := m[1], m[2], m[3], m[4]
+			rawKey := unquotedKey
+			keyPart := unquotedKey
+			if quotedKey != "" {
+				rawKey = quotedKey
+				keyPart = keyQuote + quotedKey + keyQuote
+			}
+			if !isSensitiveFieldName(rawKey) {
+				return full
+			}
+			val := m[5]
+			valQuote := ""
+			if val != "" {
+				valQuote = `"`
+			} else if m[6] != "" {
+				val = m[6]
+				valQuote = `'`
+			} else {
+				val = m[7]
+			}
+			if strings.Contains(val, "\x00RHV") || strings.HasPrefix(val, "[REDACTED") || strings.Contains(val, "{{vault://") {
+				return full
+			}
+			lv := strings.ToLower(strings.TrimSpace(val))
+			if valQuote == "" {
+				if lv == "true" || lv == "false" || lv == "null" || lv == "bearer" || lv == "basic" || strings.HasPrefix(val, "[") || strings.HasPrefix(val, "{") {
+					return full
+				}
+			}
+			if strings.EqualFold(rawKey, "pass") && (lv == "pass" || lv == "fail" || lv == "true" || lv == "false") {
+				return full
+			}
+			if keyQuote != "" && valQuote != "" {
+				return keyPart + sep + valQuote + RedactedPlaceholder + valQuote
+			}
+			if valQuote != "" {
+				return keyPart + sep + valQuote + RedactedPlaceholder + valQuote
+			}
+			return keyPart + sep + RedactedPlaceholder
+		})
+	}
+
+	if hasNonASCII(masked) {
+		masked = reCJKPassword.ReplaceAllStringFunc(masked, func(full string) string {
+			m := reCJKPassword.FindStringSubmatch(full)
+			if len(m) < 3 {
+				return full
+			}
+			val := m[2]
+			if strings.Contains(val, "\x00RHV") || strings.HasPrefix(val, "[REDACTED") {
+				return full
+			}
+			idx := strings.Index(full, val)
+			if idx < 0 {
+				return full
+			}
+			return full[:idx] + RedactedPlaceholder
+		})
+	}
 
 	for idx, orig := range preserved {
 		masked = strings.ReplaceAll(masked, fmt.Sprintf("\x00RHV%d\x00", idx), orig)
@@ -298,17 +595,11 @@ type StreamScrubber struct {
 func NewStreamScrubber(v *Vault) *StreamScrubber {
 	hold := 128
 	if v != nil {
-		v.mu.RLock()
-		for s := range v.activeSecrets {
-			if len(s) > hold {
-				hold = len(s)
-			}
+		if snap := v.activeSnap.Load(); snap != nil && snap.maxLen > hold {
+			hold = snap.maxLen
 		}
-		v.mu.RUnlock()
-		for _, s := range v.collectEphemeralScrubSecrets() {
-			if len(s) > hold {
-				hold = len(s)
-			}
+		if eph := v.getEphemeralScrubSnapshot(); eph != nil && eph.maxLen > hold {
+			hold = eph.maxLen
 		}
 		if hold > 256 {
 			hold = 256
@@ -352,9 +643,9 @@ func (s *StreamScrubber) drain(flushAll bool) string {
 		return out
 	}
 	// If an unclosed PEM private key block is streaming in, hold until END or 16KB cap.
-	if beginIdx := strings.Index(s.raw, "-----BEGIN "); beginIdx >= 0 {
+	if beginIdx := indexASCIIFold(s.raw, "-----begin "); beginIdx >= 0 {
 		rest := s.raw[beginIdx:]
-		if !strings.Contains(rest, "-----END ") && len(rest) < 16*1024 {
+		if !containsASCIIFold(rest, "-----end ") && len(rest) < 16*1024 {
 			if beginIdx > s.hold {
 				cut := walkBackUTF8Boundary(s.raw, beginIdx)
 				if cut > 0 {
@@ -436,43 +727,235 @@ func findSafeInlineSplit(s string, limit int) int {
 	return 0
 }
 
-// ScrubAny recursively scrubs strings inside maps, slices, pointers, and structs.
+type structFieldScrub struct {
+	index     int
+	kind      reflect.Kind
+	sensitive bool
+}
+
+type typeScrubInfo struct {
+	needsScrub bool
+	fields     []structFieldScrub
+}
+
+var scrubTypeCache sync.Map // map[reflect.Type]*typeScrubInfo
+
+func getTypeScrubInfo(t reflect.Type) *typeScrubInfo {
+	if cached, ok := scrubTypeCache.Load(t); ok {
+		return cached.(*typeScrubInfo)
+	}
+	info := computeTypeScrubInfo(t, make(map[reflect.Type]bool))
+	actual, _ := scrubTypeCache.LoadOrStore(t, info)
+	return actual.(*typeScrubInfo)
+}
+
+func computeTypeScrubInfo(t reflect.Type, visiting map[reflect.Type]bool) *typeScrubInfo {
+	if t == nil {
+		return &typeScrubInfo{needsScrub: false}
+	}
+	if cached, ok := scrubTypeCache.Load(t); ok {
+		return cached.(*typeScrubInfo)
+	}
+	switch t.Kind() {
+	case reflect.String, reflect.Interface:
+		return &typeScrubInfo{needsScrub: true}
+	case reflect.Slice:
+		if t.Elem().Kind() == reflect.Uint8 {
+			return &typeScrubInfo{needsScrub: true}
+		}
+		if visiting[t] {
+			return &typeScrubInfo{needsScrub: true}
+		}
+		visiting[t] = true
+		elem := computeTypeScrubInfo(t.Elem(), visiting)
+		delete(visiting, t)
+		return &typeScrubInfo{needsScrub: elem.needsScrub}
+	case reflect.Pointer, reflect.Array:
+		if visiting[t] {
+			return &typeScrubInfo{needsScrub: true}
+		}
+		visiting[t] = true
+		elem := computeTypeScrubInfo(t.Elem(), visiting)
+		delete(visiting, t)
+		return &typeScrubInfo{needsScrub: elem.needsScrub}
+	case reflect.Map:
+		if visiting[t] {
+			return &typeScrubInfo{needsScrub: true}
+		}
+		visiting[t] = true
+		valInfo := computeTypeScrubInfo(t.Elem(), visiting)
+		delete(visiting, t)
+		return &typeScrubInfo{needsScrub: valInfo.needsScrub}
+	case reflect.Struct:
+		if visiting[t] {
+			return &typeScrubInfo{needsScrub: true}
+		}
+		visiting[t] = true
+		var fields []structFieldScrub
+		for i := 0; i < t.NumField(); i++ {
+			sf := t.Field(i)
+			if !sf.IsExported() {
+				continue
+			}
+			fInfo := computeTypeScrubInfo(sf.Type, visiting)
+			if !fInfo.needsScrub {
+				continue
+			}
+			jsonName := strings.Split(sf.Tag.Get("json"), ",")[0]
+			sensitive := isSensitiveFieldName(sf.Name) || (jsonName != "" && jsonName != "-" && isSensitiveFieldName(jsonName))
+			fields = append(fields, structFieldScrub{
+				index:     i,
+				kind:      sf.Type.Kind(),
+				sensitive: sensitive,
+			})
+		}
+		delete(visiting, t)
+		return &typeScrubInfo{
+			needsScrub: len(fields) > 0,
+			fields:     fields,
+		}
+	default:
+		return &typeScrubInfo{needsScrub: false}
+	}
+}
+
+// ScrubAny recursively scrubs strings inside maps, slices, pointers, and structs using
+// cached type metadata and copy-on-write semantics (zero heap allocations on clean values).
 func (v *Vault) ScrubAny(val any, extra ...string) any {
 	if val == nil {
 		return nil
 	}
-	return v.scrubAnyReflect(reflect.ValueOf(val), extra...).Interface()
+	rv := reflect.ValueOf(val)
+	if !getTypeScrubInfo(rv.Type()).needsScrub {
+		return val
+	}
+	out, changed := v.scrubAnyReflect(rv, extra...)
+	if !changed {
+		return val
+	}
+	return out.Interface()
 }
 
-func (v *Vault) scrubSensitiveCollection(rv reflect.Value, extra ...string) reflect.Value {
+func redactSensitiveValue(rv reflect.Value) (reflect.Value, bool, bool) {
 	if !rv.IsValid() {
-		return rv
+		return rv, false, false
 	}
-	if rv.Kind() == reflect.Interface && !rv.IsNil() {
-		elem := v.scrubSensitiveCollection(rv.Elem(), extra...)
+	switch rv.Kind() {
+	case reflect.String:
+		if shouldRedactFieldString(rv.String()) {
+			rep := reflect.New(rv.Type()).Elem()
+			rep.SetString(RedactedPlaceholder)
+			return rep, true, true
+		}
+		return rv, false, true
+	case reflect.Pointer:
+		if rv.IsNil() || rv.Type().Elem().Kind() != reflect.String {
+			return rv, false, false
+		}
+		elem, changed, handled := redactSensitiveValue(rv.Elem())
+		if !handled {
+			return rv, false, false
+		}
+		if !changed {
+			return rv, false, true
+		}
+		ptr := reflect.New(rv.Type().Elem())
+		ptr.Elem().Set(elem)
+		return ptr, true, true
+	case reflect.Interface:
+		if rv.IsNil() {
+			return rv, false, false
+		}
+		elem, changed, handled := redactSensitiveValue(rv.Elem())
+		if !handled {
+			return rv, false, false
+		}
+		if !changed {
+			return rv, false, true
+		}
 		out := reflect.New(rv.Type()).Elem()
 		out.Set(elem)
-		return out
-	}
-	if rv.Kind() == reflect.Slice && !rv.IsNil() {
-		out := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
-		for i := 0; i < rv.Len(); i++ {
-			item := rv.Index(i)
-			if strVal, ok := extractStringValue(item); ok && shouldRedactFieldString(strVal) {
-				if item.Kind() == reflect.Interface {
-					out.Index(i).Set(reflect.ValueOf(RedactedPlaceholder))
-					continue
+		return out, true, true
+	case reflect.Slice:
+		if rv.Type().Elem().Kind() != reflect.Uint8 || rv.Len() == 0 {
+			return rv, false, false
+		}
+		raw := rv.Bytes()
+		if rv.Type() == jsonRawMessageType {
+			var str string
+			if json.Unmarshal(raw, &str) == nil {
+				if shouldRedactFieldString(str) {
+					enc, _ := json.Marshal(RedactedPlaceholder)
+					out := reflect.MakeSlice(rv.Type(), len(enc), len(enc))
+					reflect.Copy(out, reflect.ValueOf(enc))
+					return out, true, true
 				}
-				if item.Kind() == reflect.String {
-					rep := reflect.New(item.Type()).Elem()
-					rep.SetString(RedactedPlaceholder)
-					out.Index(i).Set(rep)
-					continue
+				return rv, false, true
+			}
+			// Non-string JSON (object/array/number/bool): fall through to recursive JSON text scrubbing.
+			return rv, false, false
+		}
+		if shouldRedactFieldString(string(raw)) {
+			repBytes := []byte(RedactedPlaceholder)
+			out := reflect.MakeSlice(rv.Type(), len(repBytes), len(repBytes))
+			reflect.Copy(out, reflect.ValueOf(repBytes))
+			return out, true, true
+		}
+		return rv, false, true
+	default:
+		return rv, false, false
+	}
+}
+
+func (v *Vault) scrubSensitiveCollection(rv reflect.Value, extra ...string) (reflect.Value, bool) {
+	if !rv.IsValid() {
+		return rv, false
+	}
+	if rv.Kind() == reflect.Interface && !rv.IsNil() {
+		elem, changed := v.scrubSensitiveCollection(rv.Elem(), extra...)
+		if !changed {
+			return rv, false
+		}
+		out := reflect.New(rv.Type()).Elem()
+		out.Set(elem)
+		return out, true
+	}
+	if rv.Kind() == reflect.Slice && !rv.IsNil() && rv.Type().Elem().Kind() != reflect.Uint8 {
+		var out reflect.Value
+		ensureCopy := func(upto int) {
+			if !out.IsValid() {
+				out = reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
+				for j := 0; j < upto; j++ {
+					out.Index(j).Set(rv.Index(j))
 				}
 			}
-			out.Index(i).Set(v.scrubAnyReflect(item, extra...))
 		}
-		return out
+		changed := false
+		for i := 0; i < rv.Len(); i++ {
+			item := rv.Index(i)
+			if redItem, redChanged, handled := redactSensitiveValue(item); handled {
+				if redChanged {
+					ensureCopy(i)
+					out.Index(i).Set(redItem)
+					changed = true
+				} else if changed {
+					out.Index(i).Set(item)
+				}
+				continue
+			}
+			scItem, itemChanged := v.scrubAnyReflect(item, extra...)
+			if itemChanged {
+				ensureCopy(i)
+				out.Index(i).Set(scItem)
+				changed = true
+			} else if changed {
+				out.Index(i).Set(item)
+			}
+		}
+		if !changed {
+			return rv, false
+		}
+		return out, true
 	}
 	return v.scrubAnyReflect(rv, extra...)
 }
@@ -481,51 +964,127 @@ func shouldRedactFieldString(s string) bool {
 	return s != "" && !IsAnyVaultRef(s) && !strings.HasPrefix(s, "[REDACTED") && !strings.Contains(s, "{{vault://")
 }
 
-func (v *Vault) scrubAnyReflect(rv reflect.Value, extra ...string) reflect.Value {
+func (v *Vault) scrubAnyReflect(rv reflect.Value, extra ...string) (reflect.Value, bool) {
 	if !rv.IsValid() {
-		return rv
+		return rv, false
+	}
+	info := getTypeScrubInfo(rv.Type())
+	if !info.needsScrub {
+		return rv, false
 	}
 	switch rv.Kind() {
 	case reflect.Interface:
 		if rv.IsNil() {
-			return rv
+			return rv, false
 		}
-		scrubbed := v.scrubAnyReflect(rv.Elem(), extra...)
+		scrubbed, changed := v.scrubAnyReflect(rv.Elem(), extra...)
+		if !changed {
+			return rv, false
+		}
 		out := reflect.New(rv.Type()).Elem()
 		out.Set(scrubbed)
-		return out
+		return out, true
 	case reflect.Pointer:
 		if rv.IsNil() {
-			return rv
+			return rv, false
 		}
-		elem := v.scrubAnyReflect(rv.Elem(), extra...)
+		elem, changed := v.scrubAnyReflect(rv.Elem(), extra...)
+		if !changed {
+			return rv, false
+		}
 		ptr := reflect.New(rv.Type().Elem())
 		ptr.Elem().Set(elem)
-		return ptr
+		return ptr, true
 	case reflect.String:
+		orig := rv.String()
+		sc := v.ScrubText(orig, extra...)
+		if sc == orig {
+			return rv, false
+		}
 		out := reflect.New(rv.Type()).Elem()
-		out.SetString(v.ScrubText(rv.String(), extra...))
-		return out
+		out.SetString(sc)
+		return out, true
 	case reflect.Slice:
-		if rv.IsNil() {
-			return rv
+		if rv.IsNil() || rv.Len() == 0 {
+			return rv, false
 		}
-		out := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
+		if rv.Type().Elem().Kind() == reflect.Uint8 {
+			raw := rv.Bytes()
+			if utf8.Valid(raw) {
+				orig := string(raw)
+				sc := v.ScrubText(orig, extra...)
+				if sc == orig {
+					return rv, false
+				}
+				scBytes := []byte(sc)
+				out := reflect.MakeSlice(rv.Type(), len(scBytes), len(scBytes))
+				reflect.Copy(out, reflect.ValueOf(scBytes))
+				return out, true
+			}
+			scBytes, changed := v.ScrubBytesInPlace(raw, extra...)
+			if !changed {
+				return rv, false
+			}
+			out := reflect.MakeSlice(rv.Type(), len(scBytes), len(scBytes))
+			reflect.Copy(out, reflect.ValueOf(scBytes))
+			return out, true
+		}
+		var out reflect.Value
+		changed := false
 		for i := 0; i < rv.Len(); i++ {
-			out.Index(i).Set(v.scrubAnyReflect(rv.Index(i), extra...))
+			elem := rv.Index(i)
+			scElem, elemChanged := v.scrubAnyReflect(elem, extra...)
+			if elemChanged {
+				if !changed {
+					out = reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
+					for j := 0; j < i; j++ {
+						out.Index(j).Set(rv.Index(j))
+					}
+					changed = true
+				}
+				out.Index(i).Set(scElem)
+			} else if changed {
+				out.Index(i).Set(elem)
+			}
 		}
-		return out
+		if !changed {
+			return rv, false
+		}
+		return out, true
 	case reflect.Array:
-		out := reflect.New(rv.Type()).Elem()
+		var out reflect.Value
+		changed := false
 		for i := 0; i < rv.Len(); i++ {
-			out.Index(i).Set(v.scrubAnyReflect(rv.Index(i), extra...))
+			elem := rv.Index(i)
+			scElem, elemChanged := v.scrubAnyReflect(elem, extra...)
+			if elemChanged {
+				if !changed {
+					out = reflect.New(rv.Type()).Elem()
+					out.Set(rv)
+					changed = true
+				}
+				out.Index(i).Set(scElem)
+			}
 		}
-		return out
+		if !changed {
+			return rv, false
+		}
+		return out, true
 	case reflect.Map:
-		if rv.IsNil() {
-			return rv
+		if rv.IsNil() || rv.Len() == 0 {
+			return rv, false
 		}
-		out := reflect.MakeMapWithSize(rv.Type(), rv.Len())
+		var out reflect.Value
+		ensureCopy := func() {
+			if !out.IsValid() {
+				out = reflect.MakeMapWithSize(rv.Type(), rv.Len())
+				cpIter := rv.MapRange()
+				for cpIter.Next() {
+					out.SetMapIndex(cpIter.Key(), cpIter.Value())
+				}
+			}
+		}
+		changed := false
 		iter := rv.MapRange()
 		for iter.Next() {
 			mk := iter.Key()
@@ -535,70 +1094,75 @@ func (v *Vault) scrubAnyReflect(rv reflect.Value, extra ...string) reflect.Value
 				keyStr = mk.String()
 			}
 			if keyStr != "" && isSensitiveFieldName(keyStr) {
-				if strVal, ok := extractStringValue(mv); ok && shouldRedactFieldString(strVal) {
-					if mv.Kind() == reflect.Interface {
-						out.SetMapIndex(mk, reflect.ValueOf(RedactedPlaceholder))
-						continue
+				if redVal, redChanged, handled := redactSensitiveValue(mv); handled {
+					if redChanged {
+						ensureCopy()
+						out.SetMapIndex(mk, redVal)
+						changed = true
 					}
-					if mv.Kind() == reflect.String {
-						rep := reflect.New(mv.Type()).Elem()
-						rep.SetString(RedactedPlaceholder)
-						out.SetMapIndex(mk, rep)
-						continue
-					}
+					continue
 				}
-				out.SetMapIndex(mk, v.scrubSensitiveCollection(mv, extra...))
+				scVal, valChanged := v.scrubSensitiveCollection(mv, extra...)
+				if valChanged {
+					ensureCopy()
+					out.SetMapIndex(mk, scVal)
+					changed = true
+				}
 				continue
 			}
-			out.SetMapIndex(mk, v.scrubAnyReflect(mv, extra...))
+			scVal, valChanged := v.scrubAnyReflect(mv, extra...)
+			if valChanged {
+				ensureCopy()
+				out.SetMapIndex(mk, scVal)
+				changed = true
+			}
 		}
-		return out
+		if !changed {
+			return rv, false
+		}
+		return out, true
 	case reflect.Struct:
-		out := reflect.New(rv.Type()).Elem()
-		out.Set(rv)
-		rt := rv.Type()
-		for i := 0; i < rv.NumField(); i++ {
-			sf := rt.Field(i)
-			fv := out.Field(i)
-			if !fv.CanSet() {
-				continue
+		var out reflect.Value
+		changed := false
+		ensureCopy := func() {
+			if !changed {
+				out = reflect.New(rv.Type()).Elem()
+				out.Set(rv)
+				changed = true
 			}
-			jsonName := strings.Split(sf.Tag.Get("json"), ",")[0]
-			sensitive := isSensitiveFieldName(sf.Name) || (jsonName != "" && jsonName != "-" && isSensitiveFieldName(jsonName))
-			if sensitive {
-				if fv.Kind() == reflect.String {
-					s := fv.String()
-					if shouldRedactFieldString(s) {
-						fv.SetString(RedactedPlaceholder)
-						continue
+		}
+		for _, f := range info.fields {
+			fv := rv.Field(f.index)
+			if f.sensitive {
+				if redVal, redChanged, handled := redactSensitiveValue(fv); handled {
+					if redChanged {
+						ensureCopy()
+						out.Field(f.index).Set(redVal)
 					}
-				} else if fv.Kind() == reflect.Slice {
-					fv.Set(v.scrubSensitiveCollection(rv.Field(i), extra...))
+					continue
+				}
+				if f.kind == reflect.Slice {
+					scVal, fChanged := v.scrubSensitiveCollection(fv, extra...)
+					if fChanged {
+						ensureCopy()
+						out.Field(f.index).Set(scVal)
+					}
 					continue
 				}
 			}
-			fv.Set(v.scrubAnyReflect(rv.Field(i), extra...))
+			scVal, fChanged := v.scrubAnyReflect(fv, extra...)
+			if fChanged {
+				ensureCopy()
+				out.Field(f.index).Set(scVal)
+			}
 		}
-		return out
+		if !changed {
+			return rv, false
+		}
+		return out, true
 	default:
-		return rv
+		return rv, false
 	}
-}
-
-func extractStringValue(rv reflect.Value) (string, bool) {
-	if !rv.IsValid() {
-		return "", false
-	}
-	if rv.Kind() == reflect.Interface {
-		if rv.IsNil() {
-			return "", false
-		}
-		rv = rv.Elem()
-	}
-	if rv.Kind() == reflect.String {
-		return rv.String(), true
-	}
-	return "", false
 }
 
 // IsSensitiveFieldName reports whether a JSON/header/struct field name holds secret material.

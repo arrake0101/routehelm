@@ -134,8 +134,13 @@ func TestWave25CapabilitiesPromptAndActiveWorkflowContext(t *testing.T) {
 		t.Fatalf("expected ErrCapabilityDisabled for workflow_distill_from_chat, got %v", err)
 	}
 
-	// 3. System prompt teaches /flow, workflow_update, workflow_distill_from_chat & TrustDigest;
+	// 3. Capability-gated system prompt omits disabled workflowEdit guidance and teaches /flow, workflow_update, workflow_distill_from_chat & TrustDigest when enabled;
 	// hydrateContextRefsForLLM surfaces (workflowId: <id>) for active workflow ContextRef!
+	msgsDisabled := mgr.buildLLMMessages(ctx, sess.ID, "zh-CN", nil)
+	if len(msgsDisabled) == 0 || strings.Contains(msgsDisabled[0].Content, "TrustDigest") {
+		t.Fatalf("expected capability-gated system prompt to omit workflowEdit TrustDigest guidance when workflowEdit=false")
+	}
+	setCapTest(t, cfg, config.PatchOp{Path: "agent.capabilities.workflowEdit", Value: true})
 	msgs := mgr.buildLLMMessages(ctx, sess.ID, "zh-CN", nil)
 	if len(msgs) == 0 ||
 		!strings.Contains(msgs[0].Content, "workflow_update") ||

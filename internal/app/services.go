@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"routehelm/internal/agent"
 	"routehelm/internal/config"
@@ -273,6 +274,25 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	d.Agent.SetUpdaterPort(agentUpdaterBridge{deps: d})
 	d.Updater.StartScheduleLoop()
 
+	// Run bounded SQLite retention pruning on startup (non-blocking) and daily thereafter.
+	d.goBackground(func(bgCtx context.Context) {
+		if d.Store != nil {
+			_, _ = d.Store.PruneRetention(bgCtx)
+		}
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-bgCtx.Done():
+				return
+			case <-ticker.C:
+				if d.Store != nil {
+					_, _ = d.Store.PruneRetention(bgCtx)
+				}
+			}
+		}
+	})
+
 	d.Logs.Publish(CategorySystem, "info", "app.bootstrap", "RouteHelm v1 runtime initialized", map[string]any{
 		"homeDir": paths.HomeDir,
 	})
@@ -320,6 +340,9 @@ func (d *Deps) Close() error {
 	}
 	if d.ProbeHub != nil {
 		d.ProbeHub.Close()
+	}
+	if d.Subscription != nil {
+		d.Subscription.Close()
 	}
 	if d.Workflow != nil {
 		_ = d.Workflow.Close()
@@ -464,19 +487,39 @@ func (d *Deps) emitSettingsUpdated(rev uint64, s config.Settings) {
 func (d *Deps) emitInternal(event string, data any, evID string) {
 	scrubbed := data
 	if d.Vault != nil {
-		scrubbed = d.Vault.ScrubAny(data)
-		if event == "settings:hitl_required" {
-			switch orig := data.(type) {
-			case *config.HITLApprovalCard:
-				if orig != nil {
-					if sc, ok := scrubbed.(*config.HITLApprovalCard); ok && sc != nil {
-						sc.Token = orig.Token
+		switch typed := data.(type) {
+		case LogEntry:
+			// Only skip re-scrubbing when the entry was explicitly produced and scrubbed by LogBus.Publish.
+			if event != "logs:entry" || !typed.preScrubbed {
+				scrubbed = d.Vault.ScrubAny(data)
+			}
+		case ssh.StreamChunk:
+			// Fast typed path for high-frequency PTY chunks without reflection overhead.
+			if typed.Data != "" {
+				typed.Data = d.Vault.ScrubText(typed.Data)
+			}
+			if typed.Error != "" {
+				typed.Error = d.Vault.ScrubText(typed.Error)
+			}
+			if typed.State != "" {
+				typed.State = d.Vault.ScrubText(typed.State)
+			}
+			scrubbed = typed
+		default:
+			scrubbed = d.Vault.ScrubAny(data)
+			if event == "settings:hitl_required" {
+				switch orig := data.(type) {
+				case *config.HITLApprovalCard:
+					if orig != nil {
+						if sc, ok := scrubbed.(*config.HITLApprovalCard); ok && sc != nil {
+							sc.Token = orig.Token
+						}
 					}
-				}
-			case config.HITLApprovalCard:
-				if sc, ok := scrubbed.(config.HITLApprovalCard); ok {
-					sc.Token = orig.Token
-					scrubbed = sc
+				case config.HITLApprovalCard:
+					if sc, ok := scrubbed.(config.HITLApprovalCard); ok {
+						sc.Token = orig.Token
+						scrubbed = sc
+					}
 				}
 			}
 		}

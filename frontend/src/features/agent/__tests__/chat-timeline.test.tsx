@@ -102,11 +102,19 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
     expect(toggle.textContent).toContain('正在思考...');
     expect(toggle.querySelector('[data-shimmer="active"]')).not.toBeNull();
 
-    // Advance live elapsed timer by 1.4s while streaming
+    // Advance live elapsed timer by 1.5s while streaming (500ms tick cadence)
     act(() => {
-      vi.advanceTimersByTime(1400);
+      vi.advanceTimersByTime(1500);
     });
-    expect(screen.getByTestId('agent-reasoning-elapsed-m-think-1').textContent).toBe('1.4s');
+    expect(screen.getByTestId('agent-reasoning-elapsed-m-think-1').textContent).toBe('1.5s');
+
+    // Wave 27: Skips elapsed timer ticks while document.hidden is true
+    const hiddenSpy = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.getByTestId('agent-reasoning-elapsed-m-think-1').textContent).toBe('1.5s');
+    hiddenSpy.mockRestore();
 
     // Settled after streaming stops -> remains collapsed, removes pulsing dot & shimmer, switches to settled label
     rerender(
@@ -207,9 +215,17 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
     expect(liveRow.querySelector('[data-shimmer="active"]')).not.toBeNull();
 
     act(() => {
-      vi.advanceTimersByTime(1200);
+      vi.advanceTimersByTime(1500);
     });
-    expect(screen.getByTestId('agent-tool-live-elapsed').textContent).toBe('1.2s');
+    expect(screen.getByTestId('agent-tool-live-elapsed').textContent).toBe('1.5s');
+
+    // Wave 27: Skips live tool elapsed timer ticks while document.hidden is true
+    const hiddenSpy = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.getByTestId('agent-tool-live-elapsed').textContent).toBe('1.5s');
+    hiddenSpy.mockRestore();
     assertStrictAsciiMono(container);
 
     // 2. Manual click expands full vertical StepsTimeline while running

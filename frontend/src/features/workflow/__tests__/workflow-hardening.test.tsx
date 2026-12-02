@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
 import { type HostRecord, SettingsApi, WorkflowApi } from '@/lib/bridge';
-import { hasCjk } from '@/lib/i18n';
+import { hasCjk, persistLocaleHint } from '@/lib/i18n';
 import { defaultSettings } from '@/lib/settings-schema';
 import {
   STANDALONE_BLOCKS_12,
@@ -15,7 +15,6 @@ import { NewPlaybookModal } from '../NewPlaybookModal';
 import { RunbookFlowView } from '../RunbookFlowView';
 import { StepDetailModal } from '../StepDetailModal';
 import { VariablePicker, insertVariableAtCursor } from '../VariablePicker';
-import { WorkflowArtifactsPanel } from '../WorkflowArtifactsPanel';
 import { WorkflowLaunchModal } from '../WorkflowLaunchModal';
 import { WorkflowSidebar } from '../WorkflowSidebar';
 import { updateStepInWorkflow } from '../runbookAdapter';
@@ -241,7 +240,7 @@ describe('Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
     expect(screen.getByTestId('inline-picker-empty')).toBeInTheDocument();
     unmountPicker();
 
-    // Run status badges across WorkflowSidebar & WorkflowArtifactsPanel in both locales
+    // Run status badges in WorkflowSidebar in both locales
     const baseRun = createStandaloneSampleRun();
     const statuses: Array<{
       status: string;
@@ -294,17 +293,6 @@ describe('Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
         expect(hasCjk(monoEl.textContent ?? '')).toBe(false);
       }
       unmountSb();
-
-      const { container: artContainer, rerender: rerenderArt, unmount: unmountArt } = render(
-        <WorkflowArtifactsPanel locale="en-US" run={run} />,
-      );
-      expect(screen.getByTestId('artifacts-run-status').textContent).toBe(enLabel);
-      rerenderArt(<WorkflowArtifactsPanel locale="zh-CN" run={run} />);
-      expect(screen.getByTestId('artifacts-run-status').textContent).toBe(zhLabel);
-      for (const monoEl of Array.from(artContainer.querySelectorAll('.mono, code, pre, kbd'))) {
-        expect(hasCjk(monoEl.textContent ?? '')).toBe(false);
-      }
-      unmountArt();
     }
   });
 
@@ -464,40 +452,6 @@ describe('Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
     expect(updated.nodes.find((n) => n.id === 'n_ssh')?.policy?.retries).toBe(2);
   });
 
-  it('WorkflowArtifactsPanel renders CJK artifacts legibly with 0 CJK in .mono/code/pre/kbd', () => {
-    const baseRun = createStandaloneSampleRun();
-    const cjkRun = {
-      ...baseRun,
-      status: 'passed' as const,
-      artifacts: [
-        {
-          id: 'art_cjk_url',
-          kind: 'url_copy' as const,
-          title: '中文备注链接',
-          value: 'https://edge.example.com/sub#东京高速节点',
-          nodeId: 'art_deliver',
-          createdAt: new Date().toISOString(),
-        },
-        {
-          id: 'art_cjk_text',
-          kind: 'text_file' as const,
-          title: '巡检总结',
-          value: '状态：全部通过\n主机：东京主节点',
-          filename: 'patrol-summary.txt',
-          nodeId: 'art_deliver',
-          createdAt: new Date().toISOString(),
-        },
-      ],
-    };
-
-    const { container } = render(<WorkflowArtifactsPanel locale="zh-CN" run={cjkRun} />);
-    expect(container.textContent ?? '').toContain('东京高速节点');
-    expect(container.textContent ?? '').toContain('状态：全部通过');
-    for (const monoEl of Array.from(container.querySelectorAll('.mono, code, pre, kbd'))) {
-      expect(hasCjk(monoEl.textContent ?? '')).toBe(false);
-    }
-  });
-
   it('StepDetailModal renders trigger.form secret/unknown inputs safely and WorkflowLaunchModal localizes tpl-04 select options in en-US', () => {
     const wfWithSecret: WorkflowDefinition = {
       ...makeWorkflow(),
@@ -554,5 +508,17 @@ describe('Workflow Hardening Regression Suite (P0 / P1 / P2)', () => {
     );
     const ipVerTrigger = screen.getByTestId('launch-field-0-ipVersion');
     expect(hasCjk(ipVerTrigger.textContent ?? '')).toBe(false);
+  });
+
+  it('Wave 27 Phase 3: App renders English on initial frame with 0 Chinese flash when rh-locale is cached as en-US', () => {
+    persistLocaleHint('en-US');
+    vi.spyOn(SettingsApi, 'get').mockReturnValue(new Promise(() => {}));
+    const { container } = render(<App />);
+    // Even before SettingsApi.get() resolves, initial shell renders English with 0 Chinese flash
+    expect(screen.getByTestId('nav-rail')).toBeInTheDocument();
+    expect(screen.getByTestId('titlebar-locale-trigger').textContent).toContain('en-US');
+    expect(container.textContent ?? '').toContain('RouteHelm / Hosts');
+    expect(container.textContent ?? '').not.toContain('主机');
+    expect(hasCjk(container.textContent ?? '')).toBe(false);
   });
 });

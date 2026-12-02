@@ -43,34 +43,66 @@ export default defineConfig({
       '@': path.resolve(__dirname, 'src'),
       '@bindings': bindingsDir,
       '@spec-tokens': path.resolve(__dirname, '../.spec/tokens.css'),
+      'rehype-raw': path.resolve(__dirname, 'src/lib/rehype-raw-noop.ts'),
     },
   },
+  esbuild: {
+    legalComments: 'none',
+    drop: ['debugger'],
+  },
   build: {
+    target: 'es2022',
+    minify: 'esbuild',
     outDir: 'dist',
     emptyOutDir: true,
     chunkSizeWarningLimit: 1000,
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (!id.includes('node_modules')) return undefined;
-          if (id.includes('@shikijs/')) return 'vendor-shiki';
+          const norm = id.replace(/\\/g, '/');
+          if (norm.includes('vite/preload-helper') || norm.includes('commonjsHelpers')) {
+            return 'vendor-core';
+          }
+          if (!norm.includes('/node_modules/')) return undefined;
           if (
-            id.includes('streamdown') ||
-            id.includes('remend') ||
-            id.includes('remark-') ||
-            id.includes('rehype-') ||
-            id.includes('unified') ||
-            id.includes('micromark') ||
-            id.includes('mdast-') ||
-            id.includes('hast-') ||
-            id.includes('unist-') ||
-            id.includes('marked')
+            norm.includes('/react/') ||
+            norm.includes('/react-dom/') ||
+            norm.includes('/scheduler/') ||
+            norm.includes('/tailwind-merge/') ||
+            norm.includes('/clsx/') ||
+            norm.includes('/class-variance-authority/')
+          ) {
+            return 'vendor-core';
+          }
+          if (
+            norm.includes('/@shikijs/core/') ||
+            norm.includes('/@shikijs/engine-javascript/') ||
+            norm.includes('/@shikijs/themes/') ||
+            norm.includes('/@shikijs/vscode-textmate/') ||
+            norm.includes('/@shikijs/primitive/') ||
+            norm.includes('/oniguruma-to-es/') ||
+            norm.includes('/oniguruma-parser/') ||
+            norm.includes('/regex-recursion/') ||
+            /\/@shikijs\/langs\/dist\/(shellscript|json|yaml|toml|ini|diff|docker)\.mjs$/.test(norm)
+          ) {
+            return 'vendor-shiki';
+          }
+          if (norm.includes('/@shikijs/langs/')) return undefined;
+          if (
+            norm.includes('/streamdown/') ||
+            norm.includes('/remend/') ||
+            norm.includes('/remark-') ||
+            norm.includes('/rehype-') ||
+            norm.includes('/unified/') ||
+            norm.includes('/micromark') ||
+            norm.includes('/mdast-') ||
+            norm.includes('/hast-') ||
+            norm.includes('/unist-') ||
+            norm.includes('/marked/')
           ) {
             return 'vendor-markdown';
           }
-          if (id.includes('@xterm/')) return 'vendor-xterm';
-          if (id.includes('@xyflow/') || id.includes('d3-')) return 'vendor-xyflow';
-          if (id.includes('elkjs')) return 'vendor-elk';
+          if (norm.includes('/@xterm/')) return 'vendor-xterm';
           return undefined;
         },
       },

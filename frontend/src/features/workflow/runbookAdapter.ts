@@ -1,5 +1,5 @@
 import { hasCjk, translate } from '@/lib/i18n';
-import { getOfficialCustomNodeDefault } from '@/lib/workflow-standalone';
+import { getOfficialCustomNodeDefault } from '@/lib/workflow-client-utils';
 import {
   ATOMIC_BLOCKS,
   CUSTOM_NODE_TYPE,
@@ -1295,15 +1295,6 @@ export function computeNodeNestingDepth(def: WorkflowDefinition, nodeId: string)
   return found >= 0 ? found : 0;
 }
 
-export function isNestingLimitReached(
-  def: WorkflowDefinition,
-  containerNodeId?: string,
-): boolean {
-  if (!containerNodeId) return false;
-  const depth = computeNodeNestingDepth(def, containerNodeId);
-  return depth + 1 >= MAX_RUNBOOK_NESTING_DEPTH;
-}
-
 function collectSubtreeNodeIds(item: RunbookItem, out: Set<string>): void {
   if (item.kind === 'step') {
     out.add(item.nodeId);
@@ -1851,72 +1842,6 @@ export function reorderWorkflowStep(
   const tree = definitionToRunbook(def, { locale });
   const delta = direction === 'up' ? -1 : 1;
   const res = reorderInList(tree.items, nodeId, delta);
-  if (!res.moved) return def;
-  return runbookToDefinition(def, { ...tree, items: res.items });
-}
-
-/** Move a step (or container) to a specific index within its immediate sequence (for drag-and-drop). */
-export function moveWorkflowStepToIndex(
-  rawDef: WorkflowDefinition,
-  nodeId: string,
-  targetIndex: number,
-  locale = 'zh-CN',
-): WorkflowDefinition {
-  const def = normalizeWorkflowDefinition(rawDef);
-  const tree = definitionToRunbook(def, { locale });
-
-  const moveInList = (items: RunbookItem[]): { items: RunbookItem[]; moved: boolean } => {
-    const idx = items.findIndex((it) =>
-      it.kind === 'retry_loop'
-        ? it.entryNodeId === nodeId || it.branchNodeId === nodeId || it.id === nodeId
-        : it.nodeId === nodeId,
-    );
-    if (idx >= 0) {
-      const clamped = Math.max(0, Math.min(items.length - 1, targetIndex));
-      if (clamped === idx) return { items, moved: false };
-      const next = [...items];
-      const [picked] = next.splice(idx, 1);
-      next.splice(clamped, 0, picked);
-      return { items: next, moved: true };
-    }
-    let moved = false;
-    const next = items.map((item) => {
-      if (moved) return item;
-      if (item.kind === 'batch') {
-        const res = moveInList(item.items);
-        if (res.moved) {
-          moved = true;
-          return { ...item, items: res.items };
-        }
-      } else if (item.kind === 'branch') {
-        const nextCols = item.columns.map((col) => {
-          if (moved) return col;
-          const res = moveInList(col.items);
-          if (res.moved) {
-            moved = true;
-            return { ...col, items: res.items };
-          }
-          return col;
-        });
-        if (moved) return { ...item, columns: nextCols };
-      } else if (item.kind === 'retry_loop') {
-        const res = moveInList(item.bodyItems);
-        if (res.moved) {
-          moved = true;
-          const first = res.items[0];
-          return {
-            ...item,
-            entryNodeId: first?.kind === 'step' ? first.nodeId : item.entryNodeId,
-            bodyItems: res.items,
-          };
-        }
-      }
-      return item;
-    });
-    return { items: next, moved };
-  };
-
-  const res = moveInList(tree.items);
   if (!res.moved) return def;
   return runbookToDefinition(def, { ...tree, items: res.items });
 }

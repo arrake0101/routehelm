@@ -1,6 +1,6 @@
 import { AlertTriangleIcon, ChevronRightIcon, PlusIcon } from 'lucide-react';
 import type * as React from 'react';
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import { Badge, Button, cn } from '@/components/ui';
 import type { HostRecord } from '@/lib/bridge';
 import { hasCjk, translate } from '@/lib/i18n';
@@ -132,7 +132,7 @@ function resolveStepBadge(
  * - ZERO default-expanded code walls, ZERO inline forms, ZERO between-card buttons, ZERO right outline rail.
  * - Clicking any row opens `StepDetailModal`; single bottom `+ Add Step` opens Modal E (`InlineStepPicker`).
  */
-export function RunbookFlowView({
+function RunbookFlowViewImpl({
   locale,
   workflow,
   customNodes = [],
@@ -350,3 +350,5 @@ export function RunbookFlowView({
     </div>
   );
 }
+
+export const RunbookFlowView = memo(RunbookFlowViewImpl);

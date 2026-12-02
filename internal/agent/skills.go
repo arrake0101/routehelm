@@ -145,6 +145,47 @@ func FormatSkillMarkdown(slug, title, description, content string) string {
 	return sb.String()
 }
 
+// skillsDirSignature computes a lightweight stat-only cache key across both built-in
+// and user skills directories so reloadSkills() skips file reads & Markdown parsing
+// whenever no SKILL.md files were added, removed, or modified.
+func skillsDirSignature(homeDir string) string {
+	var b strings.Builder
+	writeDirSig := func(prefix, dir string) {
+		b.WriteString(prefix)
+		b.WriteByte('=')
+		b.WriteString(dir)
+		b.WriteByte(';')
+		if dir == "" {
+			return
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			b.WriteString("err;")
+			return
+		}
+		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+		for _, ent := range entries {
+			if !ent.IsDir() {
+				continue
+			}
+			mdPath := filepath.Join(dir, ent.Name(), "SKILL.md")
+			info, serr := os.Stat(mdPath)
+			if serr != nil {
+				continue
+			}
+			fmt.Fprintf(&b, "%s:%d:%d;", ent.Name(), info.Size(), info.ModTime().UnixNano())
+		}
+	}
+	writeDirSig("b", resolveSkillsDir())
+	cleanHome := strings.TrimSpace(homeDir)
+	if cleanHome != "" {
+		writeDirSig("u", filepath.Join(cleanHome, "skills"))
+	} else {
+		writeDirSig("u", "")
+	}
+	return b.String()
+}
+
 func loadSkillsFromDir(skillsDir, source string) []SkillSOP {
 	entries, err := os.ReadDir(skillsDir)
 	if err != nil {

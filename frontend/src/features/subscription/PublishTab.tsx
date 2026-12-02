@@ -17,7 +17,6 @@ import {
   UploadCloudIcon,
   XCircleIcon,
 } from 'lucide-react';
-import QRCode from 'qrcode';
 import type * as React from 'react';
 import { useEffect, useState } from 'react';
 import {
@@ -229,13 +228,17 @@ export function PublishTab({
       setQrSvgDataUri('');
       return;
     }
-    void QRCode.toString(qrTarget, {
-      type: 'svg',
-      margin: 2,
-      width: 176,
-      errorCorrectionLevel: 'M',
-      color: { dark: '#111827', light: '#ffffff' },
-    })
+    void import('qrcode')
+      .then((mod) => {
+        const qr = mod.default ?? mod;
+        return qr.toString(qrTarget, {
+          type: 'svg',
+          margin: 2,
+          width: 176,
+          errorCorrectionLevel: 'M',
+          color: { dark: '#111827', light: '#ffffff' },
+        });
+      })
       .then((svg) => {
         if (!cancelled) {
           setQrSvgDataUri(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);

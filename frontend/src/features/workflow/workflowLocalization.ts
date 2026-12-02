@@ -101,137 +101,6 @@ export function sanitizeInternalIdentifiers(text: string, locale: string): strin
   return out;
 }
 
-export function localizePortLabel(locale: string, port: string): string {
-  switch (port) {
-    case 'out':
-      return translate(locale, 'workflow.port.out');
-    case 'default':
-      return translate(locale, 'workflow.port.default');
-    case 'approved':
-      return translate(locale, 'workflow.port.approved');
-    case 'rejected':
-      return translate(locale, 'workflow.port.rejected');
-    case 'pass':
-      return translate(locale, 'workflow.port.pass');
-    case 'fail':
-      return translate(locale, 'workflow.port.fail');
-    case 'error':
-      return translate(locale, 'workflow.port.error');
-    case 'clean':
-      return translate(locale, 'workflow.port.clean');
-    default:
-      return port;
-  }
-}
-
-export function localizeTargetLabel(locale: string, target: string): string {
-  switch (target) {
-    case 'connector':
-      return translate(locale, 'workflow.target.connector');
-    case 'host':
-      return translate(locale, 'workflow.target.host');
-    case 'local':
-      return translate(locale, 'workflow.target.local');
-    case 'ai':
-      return translate(locale, 'workflow.target.ai');
-    case 'memory':
-      return translate(locale, 'workflow.target.memory');
-    default:
-      return target;
-  }
-}
-
-export function localizeExecMode(locale: string, mode: string): string {
-  switch (mode) {
-    case 'canary':
-      return translate(locale, 'workflow.option.mode.canary');
-    case 'serial':
-      return translate(locale, 'workflow.option.mode.serial');
-    case 'parallel':
-      return translate(locale, 'workflow.option.mode.parallel');
-    default:
-      return mode;
-  }
-}
-
-export function localizeBlockOption(
-  locale: string,
-  fieldKey: string,
-  opt: string,
-): string {
-  if (!opt) {
-    return translate(locale, 'workflow.option.any');
-  }
-  if (fieldKey === 'role') {
-    const keyMap: Record<string, string> = {
-      direct: 'workflow.option.role.direct',
-      relay: 'workflow.option.role.relay',
-      landing: 'workflow.option.role.landing',
-      general: 'workflow.option.role.general',
-      fixed_host: 'workflow.option.role.fixed_host',
-    };
-    return keyMap[opt] ? translate(locale, keyMap[opt]) : opt;
-  }
-  if (fieldKey === 'networkMode') {
-    const keyMap: Record<string, string> = {
-      public_ip: 'workflow.option.net.public_ip',
-      nat: 'workflow.option.net.nat',
-      ipv6_only: 'workflow.option.net.ipv6_only',
-    };
-    return keyMap[opt] ? translate(locale, keyMap[opt]) : opt;
-  }
-  if (fieldKey === 'mode') {
-    const keyMap: Record<string, string> = {
-      canary: 'workflow.option.mode.canary',
-      serial: 'workflow.option.mode.serial',
-      parallel: 'workflow.option.mode.parallel',
-      direct: 'workflow.option.deployMode.direct',
-      landing: 'workflow.option.deployMode.landing',
-    };
-    return keyMap[opt] ? translate(locale, keyMap[opt]) : opt;
-  }
-  if (fieldKey === 'failPolicy') {
-    const keyMap: Record<string, string> = {
-      stop_on_error: 'workflow.option.failPolicy.stop_on_error',
-      continue_on_error: 'workflow.option.failPolicy.continue_on_error',
-    };
-    return keyMap[opt] ? translate(locale, keyMap[opt]) : opt;
-  }
-  if (fieldKey === 'driver') {
-    const keyMap: Record<string, string> = {
-      komari: 'workflow.option.driver.komari',
-      cfsm: 'workflow.option.driver.cfsm',
-    };
-    return keyMap[opt] ? translate(locale, keyMap[opt]) : opt;
-  }
-  if (fieldKey === 'targetClient') {
-    const keyMap: Record<string, string> = {
-      desktop: 'workflow.option.client.desktop',
-      mobile: 'workflow.option.client.mobile',
-    };
-    return keyMap[opt] ? translate(locale, keyMap[opt]) : opt;
-  }
-  if (fieldKey === 'status') {
-    const keyMap: Record<string, string> = {
-      online: 'host.overview.statusOnline',
-      offline: 'host.overview.statusOffline',
-      error: 'host.overview.statusError',
-      unknown: 'host.overview.statusNotProbed',
-    };
-    return keyMap[opt] ? translate(locale, keyMap[opt]) : opt;
-  }
-  if (fieldKey === 'publishMode') {
-    const keyMap: Record<string, string> = {
-      local_http: 'workflow.option.publish.local_http',
-      ssh_caddy: 'workflow.option.publish.ssh_caddy',
-      ssh_nginx: 'workflow.option.publish.ssh_nginx',
-      cloudflare_r2: 'workflow.option.publish.cloudflare_r2',
-    };
-    return keyMap[opt] ? translate(locale, keyMap[opt]) : opt;
-  }
-  return opt;
-}
-
 interface BilingualEntry {
   zh: string;
   en: string;
@@ -478,6 +347,26 @@ const CANONICAL_WORKFLOW_TEXT: BilingualEntry[] = [
   { zh: '仅 IPv6', en: 'IPv6 Only' },
   { zh: '选择待上线主机', en: 'Select host to provision' },
   { zh: '可选 CF-Server-Monitor Worker URL', en: 'Optional CF-Server-Monitor Worker URL' },
+  {
+    zh: '可选探针中枢上报地址（留空自动使用已配置的探针中枢）',
+    en: 'Optional Probe Hub report URL (defaults to configured Probe Hub)',
+  },
+  { zh: '⑤ 安装轻量探针 (cfsm-agent)', en: '5 · Install Lightweight Probe (cfsm-agent)' },
+  {
+    zh: '部署单向轻量 Go 探针（nice 19），通过密钥库注入凭据并验证真实首条心跳；可一键指向本地 go-install.sh 或自定义脚本',
+    en: 'Deploy unidirectional lightweight Go probe (nice 19) with Vault env injection and live heartbeat verification; swappable to local go-install.sh or custom source',
+  },
+  {
+    zh: '探针中枢未就绪时跳过并打标待装探针',
+    en: 'Skip and Tag Needs Probe if Hub Unready',
+  },
+  { zh: '探针状态', en: 'Probe Status' },
+  { zh: '心跳已验证', en: 'Heartbeat Verified' },
+  { zh: '④ 本机网卡隔离轻量快测', en: '4 · Local NIC Isolated Speedtest' },
+  { zh: '入池节点数', en: 'Node Count' },
+  { zh: '产物校验值', en: 'SHA-256 Digest' },
+  { zh: '回源验真状态', en: 'Origin Verify' },
+  { zh: '订阅文件名', en: 'File Slug' },
   { zh: '可选 vault://probe/... 密钥句柄', en: 'Optional vault://probe/... secret ref' },
   { zh: '留空自动选择 WLAN / 以太网', en: 'Leave empty to auto-select WLAN / Ethernet' },
   { zh: '选择待只读验机主机', en: 'Select host for read-only audit' },

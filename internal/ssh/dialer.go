@@ -33,11 +33,69 @@ var (
 type EmitFunc func(event string, data any)
 type LogFunc func(category, level, source, message string, meta map[string]any)
 
+const defaultSSHIdleTTL = 5 * time.Minute
+
 type pooledClient struct {
 	hostID   string
 	client   *gossh.Client
 	cancelKA context.CancelFunc
 	closed   atomic.Bool
+	lastUsed atomic.Int64 // UnixNano
+	inUse    atomic.Int32
+
+	sftpMu     sync.Mutex
+	sftpClient *sftp.Client
+}
+
+func (pc *pooledClient) touch() {
+	if pc != nil {
+		pc.lastUsed.Store(time.Now().UnixNano())
+	}
+}
+
+func (pc *pooledClient) closeSFTP() {
+	if pc == nil {
+		return
+	}
+	pc.sftpMu.Lock()
+	sc := pc.sftpClient
+	pc.sftpClient = nil
+	pc.sftpMu.Unlock()
+	if sc != nil {
+		_ = sc.Close()
+	}
+}
+
+func (pc *pooledClient) getOrOpenSFTP() (*sftp.Client, error) {
+	if pc == nil || pc.closed.Load() {
+		return nil, ErrConnectionLost
+	}
+	pc.touch()
+	pc.sftpMu.Lock()
+	defer pc.sftpMu.Unlock()
+	if pc.closed.Load() {
+		return nil, ErrConnectionLost
+	}
+	if pc.sftpClient != nil {
+		return pc.sftpClient, nil
+	}
+	sc, err := sftp.NewClient(pc.client, sftp.MaxConcurrentRequestsPerFile(64))
+	if err != nil {
+		return nil, err
+	}
+	if pc.closed.Load() {
+		_ = sc.Close()
+		return nil, ErrConnectionLost
+	}
+	pc.sftpClient = sc
+	return sc, nil
+}
+
+type dialFlight struct {
+	done   chan struct{}
+	client *gossh.Client
+	host   store.HostRecord
+	err    error
 }
 
 type Manager struct {
@@ -49,9 +107,11 @@ type Manager struct {
 
 	mu                sync.RWMutex
 	clients           map[string]*pooledClient
+	inFlight          map[string]*dialFlight
 	sessions          map[string]*PTYSession
 	hostSessions      map[string]string
 	keepaliveOverride time.Duration
+	idleTTLOverride   time.Duration
 
 	activeTransfers atomic.Int64
 }
@@ -64,6 +124,7 @@ func NewManager(st *store.Store, v *vault.Vault, cfg *config.Manager, emitFn Emi
 		emitFn:       emitFn,
 		logFn:        logFn,
 		clients:      make(map[string]*pooledClient),
+		inFlight:     make(map[string]*dialFlight),
 		sessions:     make(map[string]*PTYSession),
 		hostSessions: make(map[string]string),
 	}
@@ -74,6 +135,23 @@ func (m *Manager) SetKeepaliveInterval(d time.Duration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.keepaliveOverride = d
+}
+
+// SetIdleTTL overrides the idle eviction TTL for non-PTY pooled SSH clients (useful in tests; <=0 uses default 5m).
+func (m *Manager) SetIdleTTL(d time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.idleTTLOverride = d
+}
+
+func (m *Manager) idleTTL() time.Duration {
+	m.mu.RLock()
+	ov := m.idleTTLOverride
+	m.mu.RUnlock()
+	if ov > 0 {
+		return ov
+	}
+	return defaultSSHIdleTTL
 }
 
 func (m *Manager) keepaliveInterval() time.Duration {
@@ -128,7 +206,20 @@ func (m *Manager) emit(event string, data any) {
 		return
 	}
 	if m.vault != nil {
-		data = m.vault.ScrubAny(data)
+		if chunk, ok := data.(StreamChunk); ok {
+			if chunk.Data != "" {
+				chunk.Data = m.vault.ScrubText(chunk.Data)
+			}
+			if chunk.Error != "" {
+				chunk.Error = m.vault.ScrubText(chunk.Error)
+			}
+			if chunk.State != "" {
+				chunk.State = m.vault.ScrubText(chunk.State)
+			}
+			data = chunk
+		} else {
+			data = m.vault.ScrubAny(data)
+		}
 	}
 	m.emitFn(event, data)
 }
@@ -161,20 +252,61 @@ func (m *Manager) getOrDialClientVisited(ctx context.Context, hostID string, vis
 		return nil, store.HostRecord{}, err
 	}
 
-	m.mu.RLock()
-	existing := m.clients[hostID]
-	m.mu.RUnlock()
-	if existing != nil && !existing.closed.Load() {
-		return existing.client, host, nil
-	}
+	for {
+		m.mu.Lock()
+		if existing := m.clients[hostID]; existing != nil && !existing.closed.Load() {
+			existing.touch()
+			m.mu.Unlock()
+			return existing.client, host, nil
+		}
+		if flight, ok := m.inFlight[hostID]; ok {
+			m.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, host, fmt.Errorf("%w: wait ssh dial %s: %w", ErrConnectionLost, hostID, ctx.Err())
+			case <-flight.done:
+			}
+			if flight.err == nil && flight.client != nil {
+				m.mu.RLock()
+				if pc := m.clients[hostID]; pc != nil && pc.client == flight.client && !pc.closed.Load() {
+					pc.touch()
+					m.mu.RUnlock()
+					return flight.client, flight.host, nil
+				}
+				m.mu.RUnlock()
+				// Client was closed right after dial; retry cleanly.
+				continue
+			}
+			// If the leader failed purely because the leader's own context expired/canceled while
+			// our context is still active, retry once as the new leader instead of inheriting cancel.
+			if ctx.Err() == nil && (errors.Is(flight.err, context.Canceled) || errors.Is(flight.err, context.DeadlineExceeded)) {
+				continue
+			}
+			return nil, flight.host, flight.err
+		}
+		flight := &dialFlight{done: make(chan struct{})}
+		m.inFlight[hostID] = flight
+		m.mu.Unlock()
 
-	nextVisited := make(map[string]bool, len(visited)+1)
-	for k, v := range visited {
-		nextVisited[k] = v
-	}
-	nextVisited[hostID] = true
+		nextVisited := make(map[string]bool, len(visited)+1)
+		for k, v := range visited {
+			nextVisited[k] = v
+		}
+		nextVisited[hostID] = true
 
-	return m.dialHost(ctx, host, nextVisited)
+		client, dialHostRec, derr := m.dialHost(ctx, host, nextVisited)
+		flight.client = client
+		flight.host = dialHostRec
+		flight.err = derr
+
+		m.mu.Lock()
+		if cur, ok := m.inFlight[hostID]; ok && cur == flight {
+			delete(m.inFlight, hostID)
+		}
+		m.mu.Unlock()
+		close(flight.done)
+		return client, dialHostRec, derr
+	}
 }
 
 func (m *Manager) dialHost(ctx context.Context, host store.HostRecord, visited map[string]bool) (*gossh.Client, store.HostRecord, error) {
@@ -305,9 +437,11 @@ func (m *Manager) dialHost(ctx context.Context, host store.HostRecord, visited m
 		client:   client,
 		cancelKA: cancelKA,
 	}
+	pc.touch()
 
 	m.mu.Lock()
 	if old, ok := m.clients[host.ID]; ok && old != nil && !old.closed.Load() {
+		old.touch()
 		m.mu.Unlock()
 		cancelKA()
 		_ = client.Close()
@@ -320,9 +454,62 @@ func (m *Manager) dialHost(ctx context.Context, host store.HostRecord, visited m
 	return client, host, nil
 }
 
+func (m *Manager) hasActivePTYForClientLocked(hostID string, client *gossh.Client) bool {
+	if sid, ok := m.hostSessions[hostID]; ok {
+		if s, ok2 := m.sessions[sid]; ok2 && s != nil && s.client == client {
+			return true
+		}
+	}
+	for _, s := range m.sessions {
+		if s != nil && s.HostID == hostID && s.client == client {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) tryEvictIdleClient(pc *pooledClient, ttl time.Duration) bool {
+	if pc == nil || ttl <= 0 || m.activeTransfers.Load() > 0 {
+		return false
+	}
+	last := time.Unix(0, pc.lastUsed.Load())
+	if time.Since(last) < ttl {
+		return false
+	}
+	m.mu.Lock()
+	cur, ok := m.clients[pc.hostID]
+	if !ok || cur != pc || pc.closed.Load() || m.hasActivePTYForClientLocked(pc.hostID, pc.client) {
+		m.mu.Unlock()
+		return false
+	}
+	if time.Since(time.Unix(0, pc.lastUsed.Load())) < ttl || pc.inUse.Load() > 0 || m.activeTransfers.Load() > 0 {
+		m.mu.Unlock()
+		return false
+	}
+	if !pc.closed.CompareAndSwap(false, true) {
+		m.mu.Unlock()
+		return false
+	}
+	delete(m.clients, pc.hostID)
+	m.mu.Unlock()
+
+	pc.cancelKA()
+	pc.closeSFTP()
+	_ = pc.client.Close()
+	return true
+}
+
 func (m *Manager) watchClient(ctx context.Context, pc *pooledClient) {
 	interval := m.keepaliveInterval()
-	ticker := time.NewTicker(interval)
+	ttl := m.idleTTL()
+	tickEvery := interval
+	if ttl > 0 && ttl < tickEvery {
+		tickEvery = ttl
+	}
+	if tickEvery < 10*time.Millisecond {
+		tickEvery = 10 * time.Millisecond
+	}
+	ticker := time.NewTicker(tickEvery)
 	defer ticker.Stop()
 
 	waitCh := make(chan error, 1)
@@ -330,6 +517,7 @@ func (m *Manager) watchClient(ctx context.Context, pc *pooledClient) {
 		waitCh <- pc.client.Wait()
 	}()
 
+	lastKeepaliveAt := time.Now()
 	for {
 		select {
 		case <-ctx.Done():
@@ -341,6 +529,13 @@ func (m *Manager) watchClient(ctx context.Context, pc *pooledClient) {
 			if pc.closed.Load() {
 				return
 			}
+			if m.tryEvictIdleClient(pc, ttl) {
+				return
+			}
+			if time.Since(lastKeepaliveAt) < interval {
+				continue
+			}
+			lastKeepaliveAt = time.Now()
 			kaTimeout := 10 * time.Second
 			if interval > 0 && interval < kaTimeout {
 				kaTimeout = interval
@@ -357,16 +552,19 @@ func (m *Manager) watchClient(ctx context.Context, pc *pooledClient) {
 			select {
 			case <-ctx.Done():
 				timer.Stop()
+				pc.closeSFTP()
 				_ = pc.client.Close()
 				return
 			case err := <-kaCh:
 				timer.Stop()
 				if err != nil {
+					pc.closeSFTP()
 					_ = pc.client.Close()
 					m.handleClientDrop(pc, err)
 					return
 				}
 			case <-timer.C:
+				pc.closeSFTP()
 				_ = pc.client.Close()
 				m.handleClientDrop(pc, fmt.Errorf("ssh keepalive timeout after %s", kaTimeout))
 				return
@@ -380,6 +578,7 @@ func (m *Manager) handleClientDrop(pc *pooledClient, cause error) {
 		return
 	}
 	pc.cancelKA()
+	pc.closeSFTP()
 
 	m.mu.Lock()
 	if cur, ok := m.clients[pc.hostID]; ok && cur == pc {
@@ -532,6 +731,7 @@ func (m *Manager) evictStaleClient(hostID string, client *gossh.Client, reason s
 	if evicted != nil {
 		evicted.closed.Store(true)
 		evicted.cancelKA()
+		evicted.closeSFTP()
 		_ = evicted.client.Close()
 	}
 	if reason == "" {
@@ -539,6 +739,54 @@ func (m *Manager) evictStaleClient(hostID string, client *gossh.Client, reason s
 	}
 	for _, s := range toClose {
 		s.closeNow(reason)
+	}
+}
+
+func (m *Manager) getOrOpenPooledSFTP(hostID string, client *gossh.Client) (*sftp.Client, error) {
+	if client == nil {
+		return nil, ErrConnectionLost
+	}
+	m.mu.RLock()
+	pc := m.clients[hostID]
+	m.mu.RUnlock()
+	if pc == nil || pc.client != client || pc.closed.Load() {
+		return nil, ErrConnectionLost
+	}
+	return pc.getOrOpenSFTP()
+}
+
+func (m *Manager) touchPooledClient(hostID string, client *gossh.Client) {
+	if client == nil {
+		return
+	}
+	m.mu.RLock()
+	pc := m.clients[hostID]
+	m.mu.RUnlock()
+	if pc != nil && pc.client == client && !pc.closed.Load() {
+		pc.touch()
+	}
+}
+
+func (m *Manager) acquirePooledOp(hostID string, client *gossh.Client) func() {
+	if client == nil {
+		return func() {}
+	}
+	m.mu.RLock()
+	pc := m.clients[hostID]
+	if pc == nil || pc.client != client || pc.closed.Load() {
+		m.mu.RUnlock()
+		return func() {}
+	}
+	pc.inUse.Add(1)
+	pc.touch()
+	m.mu.RUnlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			pc.touch()
+			pc.inUse.Add(-1)
+		})
 	}
 }
 
@@ -551,6 +799,7 @@ func (m *Manager) CloseHostClient(hostID string) {
 	if pc != nil {
 		pc.closed.Store(true)
 		pc.cancelKA()
+		pc.closeSFTP()
 		_ = pc.client.Close()
 	}
 	_ = m.CloseHostSessions(hostID)
@@ -578,6 +827,7 @@ func (m *Manager) CloseAll() error {
 	for _, c := range clients {
 		c.closed.Store(true)
 		c.cancelKA()
+		c.closeSFTP()
 		_ = c.client.Close()
 	}
 	return nil

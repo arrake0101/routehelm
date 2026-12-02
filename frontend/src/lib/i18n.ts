@@ -1,4 +1,3 @@
-import { enUS } from './locales/en-US';
 import { zhCN } from './locales/zh-CN';
 
 export interface LocaleInfo {
@@ -12,13 +11,54 @@ export interface LocaleInfo {
 
 const CJK_RE = /[\u4e00-\u9fff\u3400-\u4dbf]/;
 
+export const LOCALE_STORAGE_KEY = 'rh-locale';
+
 const catalogs: Record<string, Record<string, string>> = {
-  'en-US': { ...enUS },
   'zh-CN': { ...zhCN },
 };
 
+let enUSLoadPromise: Promise<Record<string, string>> | null = null;
+
+/**
+ * Reads the cached UI locale hint persisted in `localStorage` (`rh-locale`).
+ * Used on startup (before first paint) to preload `en-US` and avoid flashing
+ * default `zh-CN` strings on direct `en-US` reloads, while keeping cold boot
+ * on default `zh-CN` completely zero-fetch.
+ */
+export function readCachedLocaleHint(): string {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return '';
+    const raw = (window.localStorage.getItem(LOCALE_STORAGE_KEY) ?? '').trim();
+    return raw;
+  } catch {
+    return '';
+  }
+}
+
+export function persistLocaleHint(setting?: string): void {
+  if (!setting) return;
+  try {
+    const resolved =
+      setting === 'auto' ? resolveEffectiveLocale('auto') : setting.trim();
+    if (!resolved) return;
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(LOCALE_STORAGE_KEY, resolved);
+    }
+    if (typeof document !== 'undefined' && document.documentElement) {
+      document.documentElement.lang = resolved;
+    }
+  } catch {
+    // ignore storage errors in restricted environments
+  }
+}
+
 export function registerExternalLocale(code: string, pack: Record<string, string>): void {
-  catalogs[code] = { ...enUS, ...pack };
+  if (code === 'en-US') {
+    catalogs['en-US'] = { ...pack };
+    return;
+  }
+  const fallback = catalogs['en-US'] ?? {};
+  catalogs[code] = { ...fallback, ...pack };
 }
 
 export function resolveEffectiveLocale(setting: string): string {
@@ -35,9 +75,41 @@ export function resolveEffectiveLocale(setting: string): string {
     }
     return navLower.startsWith('zh') ? 'zh-CN' : 'en-US';
   }
+  if (setting === 'zh-CN' || setting === 'en-US') return setting;
   if (catalogs[setting]) return setting;
   if (setting.toLowerCase().startsWith('zh')) return 'zh-CN';
   return 'en-US';
+}
+
+export function isLocaleLoaded(setting?: string): boolean {
+  const resolved = resolveEffectiveLocale(setting ?? 'zh-CN');
+  return Boolean(catalogs[resolved]);
+}
+
+/**
+ * Lazily loads the inactive built-in locale chunk (`en-US`) on demand.
+ * In default `zh-CN` sessions this returns immediately without fetching `en-US`.
+ */
+export async function ensureLocaleLoaded(setting?: string): Promise<Record<string, string>> {
+  const resolved = resolveEffectiveLocale(setting ?? 'zh-CN');
+  if (catalogs[resolved]) {
+    return catalogs[resolved];
+  }
+  if (resolved === 'en-US') {
+    if (!enUSLoadPromise) {
+      enUSLoadPromise = import('./locales/en-US')
+        .then((mod) => {
+          catalogs['en-US'] = { ...mod.enUS };
+          return catalogs['en-US'];
+        })
+        .catch((err) => {
+          enUSLoadPromise = null;
+          throw err;
+        });
+    }
+    return enUSLoadPromise;
+  }
+  return catalogs[resolved] ?? catalogs['zh-CN'] ?? {};
 }
 
 export function translate(
@@ -50,7 +122,8 @@ export function translate(
   let val =
     overrideCatalog?.[key] ??
     catalogs[resolved]?.[key] ??
-    enUS[key] ??
+    catalogs['en-US']?.[key] ??
+    zhCN[key] ??
     key;
   if (vars) {
     for (const [k, v] of Object.entries(vars)) {

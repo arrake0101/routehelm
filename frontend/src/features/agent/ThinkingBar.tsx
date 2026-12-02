@@ -65,12 +65,13 @@ export const ThinkingBar = memo(function ThinkingBar({
       startedAtRef.current = Date.now();
     }
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       if (startedAtRef.current === null) return;
       const elapsed = Date.now() - startedAtRef.current;
       if (elapsed >= 100) {
         setLiveElapsedMs(elapsed);
       }
-    }, 200);
+    }, 500);
     return () => {
       window.clearInterval(timer);
     };

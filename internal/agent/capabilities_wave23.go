@@ -26,16 +26,16 @@ func (r *CapabilityRegistry) appendWave23ToolDefs(defs []LLMToolDef, caps config
 	if caps.WorkflowDispatch {
 		defs = append(defs, LLMToolDef{
 			Name:        "workflow_test_step",
-			Description: "Single-step live runbook test execution (TestStep) for any workflow node (including self-contained node.inlineDef & node.section). Supports injecting targetHostId, inputs, and priorStepOutputs ({{steps.<id>.*}}). Read-only steps execute immediately and return structured output, outputKeys, artifacts, and scrubbed logsExcerpt; write_confirm / local_confirm / ssh.exec write / sftp.render / local.exec / hitl.approve / mutating connector / untrusted or hash-drifted local_file steps ALWAYS pause for mandatory HITL approval (approvalKind=\"workflow_test_step\") with TOCTOU SHA-256 verification. Plaintext secrets inside node.inlineDef are strictly forbidden — always use vault:// handles.",
+			Description: "Single-step runbook TestStep (supports inlineDef/section, targetHostId, priorStepOutputs). Read-only auto-runs; write/local/untrusted steps HITL-gated with TOCTOU SHA-256.",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"workflowId":       map[string]any{"type": "string", "description": "Optional parent workflow ID"},
-					"node":             map[string]any{"type": "object", "description": "Workflow node object (id, type, label, section?, config/params?, customNodeId?, inlineDef?)"},
-					"targetHostId":     map[string]any{"type": "string", "description": "Optional target host ID (defaults to session primary host when omitted)"},
-					"inputs":           map[string]any{"type": "object", "description": "Optional workflow inputs map for {{inputs.*}}"},
-					"priorStepOutputs": map[string]any{"type": "object", "description": "Optional map of stepId -> output map for {{steps.<id>.*}} interpolation"},
-					"tweakValues":      map[string]any{"type": "object", "description": "Optional parameter overrides for the step"},
+					"workflowId":       map[string]any{"type": "string"},
+					"node":             map[string]any{"type": "object"},
+					"targetHostId":     map[string]any{"type": "string"},
+					"inputs":           map[string]any{"type": "object"},
+					"priorStepOutputs": map[string]any{"type": "object"},
+					"tweakValues":      map[string]any{"type": "object"},
 				},
 				"required": []string{"node"},
 			},

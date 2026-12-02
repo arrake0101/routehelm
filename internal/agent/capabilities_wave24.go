@@ -16,18 +16,18 @@ func (r *CapabilityRegistry) appendWave24ToolDefs(defs []LLMToolDef, caps config
 	if caps.WorkflowEdit {
 		defs = append(defs, LLMToolDef{
 			Name:        "workflow_preview_plan",
-			Description: "Read-only transparent playbook execution plan preview (PreviewStepPlan / PreviewWorkflowPlan). Resolves real target hosts (from workflow.targetHostIds and per-step node.hostId overrides), human-readable action summary, and 100% redacted real shell scripts / file writes / HTTP requests / local speedtest / subscription publish plans that will actually execute. Pass nodeId to preview one step, or omit nodeId to preview all steps in the workflow.",
+			Description: "Read-only execution plan preview (resolved hosts, redacted scripts, Step 5 preFlightChecks). Pass nodeId for one step or omit for all.",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"workflow":         map[string]any{"type": "object", "description": "Workflow definition object (id?, name?, targetHostIds?, nodes, edges?)"},
-					"workflowId":       map[string]any{"type": "string", "description": "Optional saved workflow ID when previewing an existing workflow"},
-					"nodeId":           map[string]any{"type": "string", "description": "Optional node ID to preview a single step; omit to preview all steps"},
-					"targetHostIds":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional override list of real managed host IDs merged into workflow.targetHostIds"},
-					"inputs":             map[string]any{"type": "object", "description": "Optional workflow inputs map"},
-					"priorStepOutputs":   map[string]any{"type": "object", "description": "Optional upstream step outputs for {{steps.<id>.*}} preview"},
-					"skipProbeIfUnready": map[string]any{"type": "boolean", "description": "Optional explicit flag to preview Step 5 probe install in skip-and-tag mode when Probe Hub is unready"},
-					"locale":             map[string]any{"type": "string", "enum": []string{"zh-CN", "en-US"}, "description": "Optional output locale (defaults to UI locale)"},
+					"workflow":           map[string]any{"type": "object"},
+					"workflowId":         map[string]any{"type": "string"},
+					"nodeId":             map[string]any{"type": "string"},
+					"targetHostIds":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"inputs":             map[string]any{"type": "object"},
+					"priorStepOutputs":   map[string]any{"type": "object"},
+					"skipProbeIfUnready": map[string]any{"type": "boolean"},
+					"locale":             map[string]any{"type": "string", "enum": []string{"zh-CN", "en-US"}},
 				},
 			},
 		})

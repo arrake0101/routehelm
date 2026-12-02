@@ -73,6 +73,8 @@ type ConnectorRuntime struct {
 	docCache             map[string]cachedDoc
 	cacheDir             string
 	allowLoopbackForTest bool // test-only unexported hook; NEVER exposed via config or RPC
+	pooledTransport      http.RoundTripper
+	pooledAllowLoopback  bool
 }
 
 func NewConnectorRuntime() *ConnectorRuntime {
@@ -96,8 +98,50 @@ func (r *ConnectorRuntime) SetAllowLoopbackForTest(allow bool) {
 		return
 	}
 	r.mu.Lock()
-	r.allowLoopbackForTest = allow
+	if r.allowLoopbackForTest != allow {
+		r.allowLoopbackForTest = allow
+		if r.pooledTransport != nil {
+			if ci, ok := r.pooledTransport.(interface{ CloseIdleConnections() }); ok {
+				ci.CloseIdleConnections()
+			}
+			r.pooledTransport = nil
+		}
+	}
 	r.mu.Unlock()
+}
+
+// CloseIdleConnections releases idle keep-alive sockets owned by the pooled SSRF-safe transport.
+func (r *ConnectorRuntime) CloseIdleConnections() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	tr := r.pooledTransport
+	r.mu.Unlock()
+	if ci, ok := tr.(interface{ CloseIdleConnections() }); ok {
+		ci.CloseIdleConnections()
+	}
+}
+
+func (r *ConnectorRuntime) getPooledTransport(allowLoopback bool) http.RoundTripper {
+	if r == nil {
+		base := netsec.NewPooledSafeHTTPClient(connectorHTTPTimeout, allowLoopback, nil, nil)
+		return &ssrfWrapTransport{base: base.Transport}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.pooledTransport != nil && r.pooledAllowLoopback == allowLoopback {
+		return r.pooledTransport
+	}
+	if r.pooledTransport != nil {
+		if ci, ok := r.pooledTransport.(interface{ CloseIdleConnections() }); ok {
+			ci.CloseIdleConnections()
+		}
+	}
+	base := netsec.NewPooledSafeHTTPClient(connectorHTTPTimeout, allowLoopback, nil, nil)
+	r.pooledTransport = &ssrfWrapTransport{base: base.Transport}
+	r.pooledAllowLoopback = allowLoopback
+	return r.pooledTransport
 }
 
 // ValidateSafeDocURL verifies an optional connector docUrl complies with SSRF rules.
@@ -455,7 +499,6 @@ func (r *ConnectorRuntime) DocFetchWithOptions(
 
 	if !fromCache && !fromDiskCache {
 		client := r.newSafeHTTPClient(nil, nil)
-		defer client.CloseIdleConnections()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, resolvedURL, nil)
 		if err != nil {
 			return nil, fmt.Errorf("build doc_fetch request: %w", err)
@@ -907,7 +950,6 @@ func (r *ConnectorRuntime) ExecuteHTTPCall(
 	}
 
 	client := r.newSafeHTTPClient(conn.AllowedHosts, injectedHeaders)
-	defer client.CloseIdleConnections()
 	resp, err := client.Do(req)
 	// Wipe in-memory copies of dispatched body right after client.Do
 	dispatchBody = ""
@@ -1053,7 +1095,7 @@ func (t *ssrfWrapTransport) CloseIdleConnections() {
 
 func (r *ConnectorRuntime) newSafeHTTPClient(allowedHosts []string, extraStripHeaders []string) *http.Client {
 	allowLoopback := r != nil && r.allowLoopbackForTest
-	client := netsec.NewSafeHTTPClient(
+	client := netsec.NewPooledSafeHTTPClient(
 		connectorHTTPTimeout,
 		allowLoopback,
 		extraStripHeaders,
@@ -1080,7 +1122,7 @@ func (r *ConnectorRuntime) newSafeHTTPClient(allowedHosts []string, extraStripHe
 		}
 		return nil
 	}
-	client.Transport = &ssrfWrapTransport{base: client.Transport}
+	client.Transport = r.getPooledTransport(allowLoopback)
 	return client
 }
 

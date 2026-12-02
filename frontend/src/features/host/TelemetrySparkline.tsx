@@ -1,4 +1,5 @@
 import type * as React from 'react';
+import { memo, useMemo } from 'react';
 import { translate } from '@/lib/i18n';
 import type { CarrierRttMs, TelemetrySparklinePoint } from '@/lib/probe-types';
 
@@ -56,7 +57,7 @@ function buildPolylinePoints(
  * Zero-dependency pure SVG 3-carrier (CT/CU/CM) RTT sparkline.
  * Uses only `.spec/tokens.css` variables for Light/Dark parity and strict-ASCII `.mono` figures.
  */
-export function TelemetrySparkline({
+function TelemetrySparklineImpl({
   points,
   carrierRttMs,
   locale,
@@ -67,35 +68,91 @@ export function TelemetrySparkline({
   const t = (k: string) => translate(locale, k);
   const safePoints = Array.isArray(points) ? points : [];
 
-  const allValues: number[] = [];
-  for (const pt of safePoints) {
-    for (const s of SERIES) {
-      const v = pt?.[s.key];
-      if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
-        allValues.push(v);
+  const { hasChartData, rawMin, rawMax, seriesPaths } = useMemo(() => {
+    let min = Infinity;
+    let max = -Infinity;
+    let found = false;
+    for (let i = 0; i < safePoints.length; i += 1) {
+      const pt = safePoints[i];
+      if (!pt) continue;
+      for (let j = 0; j < SERIES.length; j += 1) {
+        const v = pt[SERIES[j].key];
+        if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+          found = true;
+          if (v < min) min = v;
+          if (v > max) max = v;
+        }
       }
     }
-  }
-
-  const latestOf = (key: 'CT' | 'CU' | 'CM'): number => {
-    const direct = carrierRttMs?.[key];
-    if (typeof direct === 'number' && Number.isFinite(direct) && direct > 0) {
-      return Math.round(direct);
+    if (!found) {
+      return {
+        hasChartData: false,
+        rawMin: 0,
+        rawMax: 100,
+        seriesPaths: [] as Array<{
+          key: 'CT' | 'CU' | 'CM';
+          color: string;
+          pointsAttr: string;
+          last: { x: number; y: number };
+        }>,
+      };
     }
-    for (let i = safePoints.length - 1; i >= 0; i -= 1) {
-      const v = safePoints[i]?.[key];
-      if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
-        return Math.round(v);
+    const minVal = Math.max(0, Math.floor(min * 0.85));
+    const maxVal = Math.max(minVal + 10, Math.ceil(max * 1.12));
+    const paths: Array<{
+      key: 'CT' | 'CU' | 'CM';
+      color: string;
+      pointsAttr: string;
+      last: { x: number; y: number };
+    }> = [];
+    for (let j = 0; j < SERIES.length; j += 1) {
+      const s = SERIES[j];
+      const coords = buildPolylinePoints(safePoints, s.key, minVal, maxVal);
+      if (coords.length === 0) continue;
+      const last = coords[coords.length - 1];
+      let pointsAttr = '';
+      if (coords.length >= 2) {
+        const parts = new Array<string>(coords.length);
+        for (let k = 0; k < coords.length; k += 1) {
+          parts[k] = `${coords[k].x},${coords[k].y}`;
+        }
+        pointsAttr = parts.join(' ');
       }
+      paths.push({
+        key: s.key,
+        color: s.color,
+        pointsAttr,
+        last: { x: last.x, y: last.y },
+      });
     }
-    return 0;
-  };
+    return {
+      hasChartData: true,
+      rawMin: min,
+      rawMax: max,
+      seriesPaths: paths,
+    };
+  }, [safePoints]);
 
-  const hasChartData = allValues.length > 0;
-  const rawMin = hasChartData ? Math.min(...allValues) : 0;
-  const rawMax = hasChartData ? Math.max(...allValues) : 100;
-  const minVal = Math.max(0, Math.floor(rawMin * 0.85));
-  const maxVal = Math.max(minVal + 10, Math.ceil(rawMax * 1.12));
+  const latestByCarrier = useMemo(() => {
+    const pick = (key: 'CT' | 'CU' | 'CM'): number => {
+      const direct = carrierRttMs?.[key];
+      if (typeof direct === 'number' && Number.isFinite(direct) && direct > 0) {
+        return Math.round(direct);
+      }
+      for (let i = safePoints.length - 1; i >= 0; i -= 1) {
+        const v = safePoints[i]?.[key];
+        if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+          return Math.round(v);
+        }
+      }
+      return 0;
+    };
+    return {
+      CT: pick('CT'),
+      CU: pick('CU'),
+      CM: pick('CM'),
+    };
+  }, [safePoints, carrierRttMs]);
 
   return (
     <div
@@ -105,7 +162,7 @@ export function TelemetrySparkline({
       <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
         <div className="flex flex-wrap items-center gap-2.5">
           {SERIES.map((s) => {
-            const latest = latestOf(s.key);
+            const latest = latestByCarrier[s.key];
             return (
               <span
                 key={s.key}
@@ -171,26 +228,21 @@ export function TelemetrySparkline({
             stroke="var(--rh-border-subtle)"
             strokeWidth={0.75}
           />
-          {SERIES.map((s) => {
-            const coords = buildPolylinePoints(safePoints, s.key, minVal, maxVal);
-            if (coords.length === 0) return null;
-            const last = coords[coords.length - 1];
-            return (
-              <g key={s.key} data-carrier={s.key}>
-                {coords.length >= 2 && (
-                  <polyline
-                    fill="none"
-                    stroke={s.color}
-                    strokeWidth={1.6}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    points={coords.map((c) => `${c.x},${c.y}`).join(' ')}
-                  />
-                )}
-                <circle cx={last.x} cy={last.y} r={2.2} fill={s.color} />
-              </g>
-            );
-          })}
+          {seriesPaths.map((sp) => (
+            <g key={sp.key} data-carrier={sp.key}>
+              {sp.pointsAttr && (
+                <polyline
+                  fill="none"
+                  stroke={sp.color}
+                  strokeWidth={1.6}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  points={sp.pointsAttr}
+                />
+              )}
+              <circle cx={sp.last.x} cy={sp.last.y} r={2.2} fill={sp.color} />
+            </g>
+          ))}
         </svg>
       ) : (
         <div
@@ -204,3 +256,5 @@ export function TelemetrySparkline({
     </div>
   );
 }
+
+export const TelemetrySparkline = memo(TelemetrySparklineImpl);

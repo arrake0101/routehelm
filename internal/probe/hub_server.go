@@ -54,8 +54,9 @@ type ProbeHubServer struct {
 	offlineTimeout    time.Duration
 	sweepInterval     time.Duration
 
-	db   *sql.DB
-	dbMu sync.Mutex
+	db              *sql.DB
+	dbMu            sync.Mutex
+	lastPruneByHost map[string]int64
 
 	mu    sync.RWMutex
 	hosts map[string]*hubHostState
@@ -89,6 +90,7 @@ func NewProbeHubServer(cfg ProbeHubServerConfig) (*ProbeHubServer, error) {
 		readToken:         readToken,
 		offlineTimeout:    offlineTimeout,
 		sweepInterval:     sweepInterval,
+		lastPruneByHost:   make(map[string]int64),
 		hosts:             make(map[string]*hubHostState),
 		subs:              make(map[*hubClientSub]struct{}),
 		stopCh:            make(chan struct{}),
@@ -122,7 +124,11 @@ func (s *ProbeHubServer) initDB(dbPath string) error {
 	db.SetMaxOpenConns(1)
 	for _, p := range []string{
 		`PRAGMA journal_mode = WAL;`,
+		`PRAGMA synchronous = NORMAL;`,
 		`PRAGMA busy_timeout = 5000;`,
+		`PRAGMA temp_store = MEMORY;`,
+		`PRAGMA cache_size = -8000;`,
+		`PRAGMA journal_size_limit = 33554432;`,
 	} {
 		if _, err := db.Exec(p); err != nil {
 			_ = db.Close()
@@ -230,6 +236,7 @@ func (s *ProbeHubServer) Close() error {
 	s.dbMu.Lock()
 	defer s.dbMu.Unlock()
 	if s.db != nil {
+		_, _ = s.db.Exec(`PRAGMA optimize;`)
 		err := s.db.Close()
 		s.db = nil
 		return err
@@ -604,7 +611,6 @@ func (s *ProbeHubServer) ingestReport(p AgentReportPayload) HostTelemetryFrame {
 			st.points = append([]TelemetrySparkPoint(nil), st.points[drop:]...)
 		}
 	}
-	ptsCopy := append([]TelemetrySparkPoint(nil), st.points...)
 	frame := HostTelemetryFrame{
 		HostID:       p.HostID,
 		ReportedAt:   reportedAt,
@@ -626,7 +632,6 @@ func (s *ProbeHubServer) ingestReport(p AgentReportPayload) HostTelemetryFrame {
 		},
 		LossPct:      clampFloat(p.LossPct, 0, 100),
 		AgentVersion: strings.TrimSpace(p.AgentVersion),
-		Sparkline:    ptsCopy,
 	}
 	st.frame = frame
 	st.lastSeen = now
@@ -634,14 +639,15 @@ func (s *ProbeHubServer) ingestReport(p AgentReportPayload) HostTelemetryFrame {
 
 	s.persistReport(frame, bucketTS, sparkPt, now.Unix())
 
-	frameCopy := frame
+	deltaFrame := frame
+	deltaFrame.Sparkline = []TelemetrySparkPoint{sparkPt}
 	s.broadcast(HubWireMessage{
 		Type:   "telemetry_delta",
-		HostID: frame.HostID,
-		Frame:  &frameCopy,
+		HostID: deltaFrame.HostID,
+		Frame:  &deltaFrame,
 		TS:     now.Unix(),
 	})
-	return frame
+	return deltaFrame
 }
 
 func (s *ProbeHubServer) persistReport(frame HostTelemetryFrame, bucketTS int64, pt TelemetrySparkPoint, lastSeenUnix int64) {
@@ -656,12 +662,6 @@ func (s *ProbeHubServer) persistReport(frame HostTelemetryFrame, bucketTS int64,
 	if err != nil {
 		return
 	}
-	cutoff := time.Unix(lastSeenUnix, 0).UTC().Add(-24 * time.Hour).Unix()
-	_, _ = s.db.Exec(`
-INSERT INTO hub_hosts (host_id, frame_json, last_seen_unix) VALUES (?, ?, ?)
-ON CONFLICT(host_id) DO UPDATE SET frame_json = excluded.frame_json, last_seen_unix = excluded.last_seen_unix`,
-		frame.HostID, string(raw), lastSeenUnix,
-	)
 	var cpu float64
 	var rx, tx int64
 	if pt.CPUPct != nil {
@@ -673,15 +673,42 @@ ON CONFLICT(host_id) DO UPDATE SET frame_json = excluded.frame_json, last_seen_u
 	if pt.TxBps != nil {
 		tx = *pt.TxBps
 	}
-	_, _ = s.db.Exec(`
+	txDB, err := s.db.Begin()
+	if err != nil {
+		return
+	}
+	defer func() { _ = txDB.Rollback() }()
+
+	if _, err := txDB.Exec(`
+INSERT INTO hub_hosts (host_id, frame_json, last_seen_unix) VALUES (?, ?, ?)
+ON CONFLICT(host_id) DO UPDATE SET frame_json = excluded.frame_json, last_seen_unix = excluded.last_seen_unix`,
+		frame.HostID, string(raw), lastSeenUnix,
+	); err != nil {
+		return
+	}
+	if _, err := txDB.Exec(`
 INSERT INTO hub_sparkline_min (host_id, bucket_ts, ct_ms, cu_ms, cm_ms, cpu_pct, rx_bps, tx_bps)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(host_id, bucket_ts) DO UPDATE SET
 	ct_ms = excluded.ct_ms, cu_ms = excluded.cu_ms, cm_ms = excluded.cm_ms,
 	cpu_pct = excluded.cpu_pct, rx_bps = excluded.rx_bps, tx_bps = excluded.tx_bps`,
 		frame.HostID, bucketTS, pt.CT, pt.CU, pt.CM, cpu, rx, tx,
-	)
-	_, _ = s.db.Exec(`DELETE FROM hub_sparkline_min WHERE host_id = ? AND bucket_ts < ?`, frame.HostID, cutoff)
+	); err != nil {
+		return
+	}
+	shouldPrune := s.lastPruneByHost == nil || lastSeenUnix-s.lastPruneByHost[frame.HostID] >= 600
+	if shouldPrune {
+		cutoff := time.Unix(lastSeenUnix, 0).UTC().Add(-24 * time.Hour).Unix()
+		if _, err := txDB.Exec(`DELETE FROM hub_sparkline_min WHERE host_id = ? AND bucket_ts < ?`, frame.HostID, cutoff); err != nil {
+			return
+		}
+	}
+	if err := txDB.Commit(); err == nil && shouldPrune {
+		if s.lastPruneByHost == nil {
+			s.lastPruneByHost = make(map[string]int64)
+		}
+		s.lastPruneByHost[frame.HostID] = lastSeenUnix
+	}
 }
 
 func (s *ProbeHubServer) markHostOffline(hostID string) {
@@ -692,7 +719,7 @@ func (s *ProbeHubServer) markHostOffline(hostID string) {
 	if st, ok := s.hosts[hostID]; ok && st.frame.Online {
 		st.frame.Online = false
 		cp := st.frame
-		cp.Sparkline = append([]TelemetrySparkPoint(nil), st.points...)
+		cp.Sparkline = []TelemetrySparkPoint{}
 		offlineFrame = &cp
 	}
 	s.mu.Unlock()
@@ -736,7 +763,7 @@ func (s *ProbeHubServer) sweepOfflineHosts() {
 		if st.frame.Online && now.Sub(st.lastSeen) > s.offlineTimeout {
 			st.frame.Online = false
 			cp := st.frame
-			cp.Sparkline = append([]TelemetrySparkPoint(nil), st.points...)
+			cp.Sparkline = []TelemetrySparkPoint{}
 			newlyOffline = append(newlyOffline, cp)
 		}
 	}

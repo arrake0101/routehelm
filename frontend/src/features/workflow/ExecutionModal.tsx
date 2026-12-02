@@ -24,7 +24,6 @@ import {
   TerminalIcon,
   XCircleIcon,
 } from 'lucide-react';
-import QRCode from 'qrcode';
 import type * as React from 'react';
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -208,13 +207,17 @@ function OfflineQrArtifact({
       setSvgDataUri('');
       return;
     }
-    void QRCode.toString(artifact.value, {
-      type: 'svg',
-      margin: 2,
-      width: 156,
-      errorCorrectionLevel: 'M',
-      color: { dark: '#111827', light: '#ffffff' },
-    })
+    void import('qrcode')
+      .then((mod) => {
+        const QRCode = mod.default ?? mod;
+        return QRCode.toString(artifact.value, {
+          type: 'svg',
+          margin: 2,
+          width: 156,
+          errorCorrectionLevel: 'M',
+          color: { dark: '#111827', light: '#ffffff' },
+        });
+      })
       .then((svg) => {
         if (!cancelled) {
           setSvgDataUri(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);

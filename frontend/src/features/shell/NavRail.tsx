@@ -8,6 +8,7 @@ import {
   WaypointsIcon,
 } from 'lucide-react';
 import type * as React from 'react';
+import { memo } from 'react';
 import { Tooltip, TooltipPopup, TooltipTrigger } from '@/components/ui';
 import { resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
 
@@ -32,6 +33,8 @@ export interface NavRailProps {
   onSelectSession?: (session: ActiveSessionItem) => void;
   onOpenPalette: () => void;
   onToggleAgentDrawer: () => void;
+  onPrefetchRoute?: (route: ActiveRoute) => void;
+  onPrefetchAgent?: () => void;
 }
 
 interface RailIconButtonProps {
@@ -44,6 +47,7 @@ interface RailIconButtonProps {
   ariaExpanded?: boolean;
   badgeDot?: boolean;
   onClick: () => void;
+  onIntent?: () => void;
   icon: React.ReactNode;
   testId?: string;
 }
@@ -58,6 +62,7 @@ function RailItem({
   ariaExpanded,
   badgeDot,
   onClick,
+  onIntent,
   icon,
   testId,
 }: RailIconButtonProps): React.ReactElement {
@@ -81,6 +86,8 @@ function RailItem({
       title={expanded ? fullLabel : undefined}
       data-testid={testId}
       onClick={onClick}
+      onMouseEnter={onIntent}
+      onFocus={onIntent}
     >
       {icon}
       {expanded && (
@@ -107,7 +114,7 @@ function RailItem({
   );
 }
 
-export function NavRail({
+function NavRailImpl({
   expanded,
   activeRoute,
   agentDrawerOpen,
@@ -119,6 +126,8 @@ export function NavRail({
   onSelectSession,
   onOpenPalette,
   onToggleAgentDrawer,
+  onPrefetchRoute,
+  onPrefetchAgent,
 }: NavRailProps): React.ReactElement {
   const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
   const tFallback = (k: string, fallbackZh: string, fallbackEn: string): string => {
@@ -164,6 +173,7 @@ export function NavRail({
           active={activeRoute === 'workflows'}
           ariaCurrent={activeRoute === 'workflows' ? 'page' : undefined}
           onClick={() => onSelectRoute('workflows')}
+          onIntent={onPrefetchRoute ? () => onPrefetchRoute('workflows') : undefined}
           icon={<WaypointsIcon className="h-4 w-4 shrink-0" />}
           testId="rail-workflows"
         />
@@ -173,6 +183,7 @@ export function NavRail({
           active={activeRoute === 'subscriptions'}
           ariaCurrent={activeRoute === 'subscriptions' ? 'page' : undefined}
           onClick={() => onSelectRoute('subscriptions')}
+          onIntent={onPrefetchRoute ? () => onPrefetchRoute('subscriptions') : undefined}
           icon={<Share2Icon className="h-4 w-4 shrink-0" />}
           testId="nav-subscriptions"
         />
@@ -237,6 +248,7 @@ export function NavRail({
           ariaExpanded={agentDrawerOpen}
           badgeDot={hasAgentUnread}
           onClick={onToggleAgentDrawer}
+          onIntent={onPrefetchAgent}
           icon={<BotIcon className="h-4 w-4 shrink-0" />}
           testId="rail-agent"
         />
@@ -247,6 +259,7 @@ export function NavRail({
           ariaCurrent={activeRoute === 'settings' ? 'page' : undefined}
           badgeDot={hasUpdateNotice}
           onClick={() => onSelectRoute('settings')}
+          onIntent={onPrefetchRoute ? () => onPrefetchRoute('settings') : undefined}
           icon={<SettingsIcon className="h-4 w-4 shrink-0" />}
           testId="rail-settings"
         />
@@ -254,3 +267,6 @@ export function NavRail({
     </aside>
   );
 }
+
+export const NavRail = memo(NavRailImpl);
+NavRail.displayName = 'NavRail';

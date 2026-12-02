@@ -267,9 +267,14 @@ SELECT cs.id, cs.title, cs.category, cs.pinned, cs.archived, cs.unread,
        cs.parent_session_id, cs.fork_message_id, cs.host_ids_json,
        cs.workflow_id, cs.workflow_run_id, cs.workflow_node_id,
        cs.provider_id, cs.model_id, cs.compacted_summary, cs.compacted_before_seq,
-       (SELECT COUNT(*) FROM chat_messages cm WHERE cm.session_id = cs.id) AS msg_count,
+       COALESCE(cmc.cnt, 0) AS msg_count,
        cs.created_at, cs.updated_at
-FROM chat_sessions cs`
+FROM chat_sessions cs
+LEFT JOIN (
+       SELECT session_id, COUNT(*) AS cnt
+       FROM chat_messages
+       GROUP BY session_id
+) cmc ON cmc.session_id = cs.id`
 	if len(where) > 0 {
 		sqlStr += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -331,9 +336,15 @@ SELECT cs.id, cs.title, cs.category, cs.pinned, cs.archived, cs.unread,
        cs.parent_session_id, cs.fork_message_id, cs.host_ids_json,
        cs.workflow_id, cs.workflow_run_id, cs.workflow_node_id,
        cs.provider_id, cs.model_id, cs.compacted_summary, cs.compacted_before_seq,
-       (SELECT COUNT(*) FROM chat_messages cm WHERE cm.session_id = cs.id) AS msg_count,
+       COALESCE(cmc.cnt, 0) AS msg_count,
        cs.created_at, cs.updated_at
-FROM chat_sessions cs WHERE ` + strings.Join(where, " AND ") + `
+FROM chat_sessions cs
+LEFT JOIN (
+       SELECT session_id, COUNT(*) AS cnt
+       FROM chat_messages
+       GROUP BY session_id
+) cmc ON cmc.session_id = cs.id
+WHERE ` + strings.Join(where, " AND ") + `
 ORDER BY cs.pinned DESC, cs.updated_at DESC, cs.id DESC LIMIT ?`
 
 	rows, err := s.db.QueryContext(ctx, sqlStr, args...)

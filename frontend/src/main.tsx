@@ -3,7 +3,12 @@ import { createRoot } from 'react-dom/client';
 import './styles/app.css';
 import './styles/shell.css';
 import { App } from './App';
-import { stripCjkInMono } from './lib/i18n';
+import {
+  ensureLocaleLoaded,
+  readCachedLocaleHint,
+  resolveEffectiveLocale,
+  stripCjkInMono,
+} from './lib/i18n';
 
 interface ErrorBoundaryState {
   error: Error | null;
@@ -85,10 +90,23 @@ class RootErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundary
   }
 }
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <RootErrorBoundary>
-      <App />
-    </RootErrorBoundary>
-  </StrictMode>,
-);
+function mountApp(): void {
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <RootErrorBoundary>
+        <App />
+      </RootErrorBoundary>
+    </StrictMode>,
+  );
+}
+
+const cachedLocaleHint = readCachedLocaleHint();
+if (cachedLocaleHint && resolveEffectiveLocale(cachedLocaleHint) !== 'zh-CN') {
+  void ensureLocaleLoaded(cachedLocaleHint)
+    .catch(() => undefined)
+    .finally(() => {
+      mountApp();
+    });
+} else {
+  mountApp();
+}

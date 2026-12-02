@@ -225,7 +225,9 @@ function isTruthyConfigFlag(val: unknown): boolean {
 }
 
 function deepClone<T>(v: T): T {
-  return JSON.parse(JSON.stringify(v)) as T;
+  return typeof structuredClone === 'function'
+    ? structuredClone(v)
+    : (JSON.parse(JSON.stringify(v)) as T);
 }
 
 function inferTargetKind(

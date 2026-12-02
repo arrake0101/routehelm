@@ -1,13 +1,14 @@
 import { BotIcon, ChevronDownIcon, ChevronUpIcon, TerminalIcon } from 'lucide-react';
 import type * as React from 'react';
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { Badge, Button, Input } from '@/components/ui';
 import type { LogEntry } from '@/lib/bridge';
 import { stripCjkInMono, translate } from '@/lib/i18n';
+import { useLiveLogs } from '@/lib/runtime-stores';
 
 export interface LiveLogBarProps {
   expanded: boolean;
-  logs: LogEntry[];
+  logs?: LogEntry[];
   locale: string;
   onToggleExpanded: () => void;
   onAskAgent: (summary: string) => void;
@@ -21,13 +22,14 @@ const CATEGORIES: Array<{ id: string; labelKey: string }> = [
   { id: 'alert', labelKey: 'core.shell.logbar.alert' },
 ];
 
-export function LiveLogBar({
+function LiveLogBarImpl({
   expanded,
-  logs,
+  logs: logsProp,
   locale,
   onToggleExpanded,
   onAskAgent,
 }: LiveLogBarProps): React.ReactElement {
+  const logs = useLiveLogs(logsProp);
   const [category, setCategory] = useState('all');
   const [query, setQuery] = useState('');
   const t = (k: string) => translate(locale, k);
@@ -169,3 +171,6 @@ export function LiveLogBar({
     </footer>
   );
 }
+
+export const LiveLogBar = memo(LiveLogBarImpl);
+LiveLogBar.displayName = 'LiveLogBar';

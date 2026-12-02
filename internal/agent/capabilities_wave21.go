@@ -112,23 +112,23 @@ func (r *CapabilityRegistry) appendWave21ToolDefs(defs []LLMToolDef, caps config
 		defs = append(defs,
 			LLMToolDef{
 				Name:        "probe_telemetry_read",
-				Description: "Read-only zero-SSH live telemetry (CPU, RAM, disk, Rx/Tx bandwidth, monthly traffic, CT/CU/CM carrier latency sparkline) and Probe Hub WebSocket receiver status for one or all hosts",
+				Description: "Zero-SSH live telemetry (CPU/RAM/disk/traffic/carrier RTT) and Probe Hub status for one or all hosts.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"hostId": map[string]any{"type": "string", "description": "Optional host ID; omit to retrieve all hosts and hub status"},
+						"hostId": map[string]any{"type": "string"},
 					},
 				},
 			},
 			LLMToolDef{
 				Name:        "vps_direct_nic_probe",
-				Description: "Read-only local NIC enumeration and direct-NIC TCP reachability/RTT test bypassing OS TUN",
+				Description: "List local physical NICs and test direct-NIC TCP reachability/RTT bypassing OS TUN.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"hostId":       map[string]any{"type": "string", "description": "Optional target host ID to probe via local NIC"},
-						"preferredNic": map[string]any{"type": "string", "description": "Optional local NIC name (e.g. WLAN or Ethernet)"},
-						"listOnly":     map[string]any{"type": "boolean", "description": "When true, only list available local physical NICs without dialing"},
+						"hostId":       map[string]any{"type": "string"},
+						"preferredNic": map[string]any{"type": "string"},
+						"listOnly":     map[string]any{"type": "boolean"},
 					},
 				},
 			},
@@ -138,7 +138,7 @@ func (r *CapabilityRegistry) appendWave21ToolDefs(defs []LLMToolDef, caps config
 	if caps.VPSManage {
 		defs = append(defs, LLMToolDef{
 			Name:        "probe_hub_manage",
-			Description: "Configure or operate the dual-mode Probe Hub (Cloudflare Worker+DO primary or fallback public host Caddy /probe/*). Never pass plaintext API tokens — collect Cloudflare token via vault_request_secret(kind=\"probe_secret\") and pass cfTokenSecretRef (vault://probe/*). All write/deploy/rotate/reconnect actions require mandatory HITL approval; action=\"test_connection\" is read-only.",
+			Description: "Manage Probe Hub (Cloudflare Worker+DO or host Caddy /probe/*). Pass cfTokenSecretRef (vault://probe/*); write/deploy/rotate actions HITL-gated, test_connection read-only.",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -148,7 +148,7 @@ func (r *CapabilityRegistry) appendWave21ToolDefs(defs []LLMToolDef, caps config
 					},
 					"mode":                  map[string]any{"type": "string", "enum": []string{"auto", "cloudflare", "host", "disabled"}},
 					"cfAccountId":           map[string]any{"type": "string"},
-					"cfTokenSecretRef":      map[string]any{"type": "string", "description": "Opaque vault://probe/* handle for Cloudflare API token"},
+					"cfTokenSecretRef":      map[string]any{"type": "string"},
 					"cfWorkerName":          map[string]any{"type": "string"},
 					"cfWorkerUrl":           map[string]any{"type": "string"},
 					"cfCustomDomain":        map[string]any{"type": "string"},
@@ -170,7 +170,7 @@ func (r *CapabilityRegistry) appendWave21ToolDefs(defs []LLMToolDef, caps config
 		defs = append(defs,
 			LLMToolDef{
 				Name:        "workflow_save",
-				Description: "HITL-gated persistence for transparent ops playbooks: clone an official template (action=\"clone_template\"), save a workflow definition (action=\"save\"; bind real managed host IDs via definition.targetHostIds and optional per-step node.hostId overrides, plus self-contained inlineDef with vault:// secret handles only and optional section phase headers), or update Cron schedule (action=\"set_cron\")",
+				Description: "HITL-gated playbook persistence: clone_template, save (targetHostIds/node.hostId/inlineDef/section; vault:// only), or set_cron.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -178,8 +178,8 @@ func (r *CapabilityRegistry) appendWave21ToolDefs(defs []LLMToolDef, caps config
 						"templateId":    map[string]any{"type": "string"},
 						"workflowId":    map[string]any{"type": "string"},
 						"name":          map[string]any{"type": "string"},
-						"targetHostIds": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Real managed host IDs bound to this workflow"},
-						"definition":    map[string]any{"type": "object", "description": "Workflow definition (supports targetHostIds, per-step node.hostId, self-contained inlineDef, and optional section; zero plaintext secrets)"},
+						"targetHostIds": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"definition":    map[string]any{"type": "object"},
 						"cronExpr":      map[string]any{"type": "string"},
 						"cronEnabled":   map[string]any{"type": "boolean"},
 					},
@@ -187,12 +187,12 @@ func (r *CapabilityRegistry) appendWave21ToolDefs(defs []LLMToolDef, caps config
 			},
 			LLMToolDef{
 				Name:        "custom_node_manage",
-				Description: "HITL-gated management of Custom Nodes: delete a user/agent custom node (action=\"delete\") or reset an official preset custom node back to defaults (action=\"reset_official\")",
+				Description: "HITL-gated Custom Node delete or reset_official.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"action": map[string]any{"type": "string", "enum": []string{"delete", "reset_official"}},
-						"id":     map[string]any{"type": "string", "description": "Custom node ID (e.g. custom.my-check or official.protocol.singbox)"},
+						"id":     map[string]any{"type": "string"},
 					},
 					"required": []string{"action", "id"},
 				},
@@ -204,7 +204,7 @@ func (r *CapabilityRegistry) appendWave21ToolDefs(defs []LLMToolDef, caps config
 		defs = append(defs,
 			LLMToolDef{
 				Name:        "sub_overview_read",
-				Description: "Read-only 100% redacted overview of the Nodes & Subscriptions module: proxy node pool, external subscription sources & traffic quotas, routing profiles, and subscription publish profiles",
+				Description: "Read redacted proxy nodes, subscription sources, routing profiles, and publish profiles.",
 				Parameters: map[string]any{
 					"type":       "object",
 					"properties": map[string]any{},
@@ -212,7 +212,7 @@ func (r *CapabilityRegistry) appendWave21ToolDefs(defs []LLMToolDef, caps config
 			},
 			LLMToolDef{
 				Name:        "sub_preview_compile",
-				Description: "Read-only pre-flight compilation & 3-gate check (strict_guard, validator status, slot distribution, and 100% redacted sing-box JSON / Clash Mihomo YAML / URI list preview) for a subscription profile (supports targetFormat singbox_mobile, singbox_desktop, clash_mihomo, uri_list)",
+				Description: "Pre-flight 3-gate compile check and redacted sing-box/Clash Mihomo/URI preview for profileId.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -228,7 +228,7 @@ func (r *CapabilityRegistry) appendWave21ToolDefs(defs []LLMToolDef, caps config
 		defs = append(defs,
 			LLMToolDef{
 				Name:        "sub_source_manage",
-				Description: "HITL-gated external subscription source management: save (add/update), delete, or sync. defaultTier MUST be \"proxy\" or \"download\" (never \"strict\"). Never pass plaintext URLs — collect via vault_request_secret(kind=\"subscription_url\") and pass urlSecretRef (vault://sub/*).",
+				Description: "HITL-gated external subscription source save/delete/sync. defaultTier=proxy|download (never strict); pass urlSecretRef (vault://sub/*).",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -236,7 +236,7 @@ func (r *CapabilityRegistry) appendWave21ToolDefs(defs []LLMToolDef, caps config
 						"id":                 map[string]any{"type": "string"},
 						"sourceId":           map[string]any{"type": "string"},
 						"name":               map[string]any{"type": "string"},
-						"urlSecretRef":       map[string]any{"type": "string", "description": "Opaque vault://sub/* handle for subscription URL"},
+						"urlSecretRef":       map[string]any{"type": "string"},
 						"userAgent":          map[string]any{"type": "string"},
 						"syncCron":           map[string]any{"type": "string"},
 						"filterIncludeRegex": map[string]any{"type": "string"},
@@ -249,7 +249,7 @@ func (r *CapabilityRegistry) appendWave21ToolDefs(defs []LLMToolDef, caps config
 			},
 			LLMToolDef{
 				Name:        "sub_node_manage",
-				Description: "HITL-gated proxy node pool management: update_tier (promoting to \"strict\" requires confirmStrict=true and guards against external source contamination), set_primary, set_enabled, save, delete, or import_uri (credentials stripped into Vault)",
+				Description: "HITL-gated proxy node pool management (update_tier [strict requires confirmStrict=true], set_primary, set_enabled, save, delete, import_uri).",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -261,7 +261,7 @@ func (r *CapabilityRegistry) appendWave21ToolDefs(defs []LLMToolDef, caps config
 						"allowExternalStrict": map[string]any{"type": "boolean"},
 						"enabled":             map[string]any{"type": "boolean"},
 						"node":                map[string]any{"type": "object"},
-						"rawText":             map[string]any{"type": "string", "description": "Proxy URIs/Clash YAML/sing-box JSON for import_uri (encrypted into Vault immediately, never echoed)"},
+						"rawText":             map[string]any{"type": "string"},
 						"defaultTier":         map[string]any{"type": "string", "enum": []string{"proxy", "download"}},
 						"namePrefix":          map[string]any{"type": "string"},
 					},
@@ -270,7 +270,7 @@ func (r *CapabilityRegistry) appendWave21ToolDefs(defs []LLMToolDef, caps config
 			},
 			LLMToolDef{
 				Name:        "sub_routing_save",
-				Description: "HITL-gated creation, update, or deletion of L0/L1/L2 tiered routing profiles (L1 matchType supports domain, domain_suffix, domain_keyword, ip_cidr, and process_name for desktop sing-box & Clash Mihomo)",
+				Description: "HITL-gated L0/L1/L2 routing profile save/delete (L1 supports domain/ip_cidr/process_name).",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -288,7 +288,7 @@ func (r *CapabilityRegistry) appendWave21ToolDefs(defs []LLMToolDef, caps config
 			},
 			LLMToolDef{
 				Name:        "sub_profile_publish",
-				Description: "HITL-gated subscription profile persistence & publishing lifecycle: save (targetFormat supports singbox_mobile, singbox_desktop, clash_mihomo [.yaml], uri_list), delete, init_host, publish (compile + SFTP push + origin SHA-256 verify), rotate_token, revoke, or export_local",
+				Description: "HITL-gated subscription publish lifecycle: save, delete, init_host, publish, rotate_token, revoke, export_local.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{

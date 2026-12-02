@@ -7,7 +7,7 @@ import {
   UploadCloudIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { useCallback, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   AlertDescription,
@@ -44,7 +44,7 @@ export interface SubscriptionWorkbenchProps {
   initialTab?: SubscriptionTabKey;
 }
 
-export function SubscriptionWorkbench({
+function SubscriptionWorkbenchImpl({
   locale,
   hosts,
   onJumpToHost,
@@ -62,25 +62,37 @@ export function SubscriptionWorkbench({
   const [subscriptionProfiles, setSubscriptionProfiles] = useState<SubscriptionProfile[]>([]);
   const [publishLogs, setPublishLogs] = useState<PublishLog[]>([]);
 
+  const reloadInFlightRef = useRef(false);
+  const reloadQueuedRef = useRef(false);
+
   const reloadAll = useCallback(async () => {
+    if (reloadInFlightRef.current) {
+      reloadQueuedRef.current = true;
+      return;
+    }
+    reloadInFlightRef.current = true;
     setLoading(true);
     setLoadError('');
     try {
-      const [srcList, nodeList, rpList, spList, logList] = await Promise.all([
-        SubscriptionsApi.listSources(),
-        SubscriptionsApi.listNodes(),
-        SubscriptionsApi.listRoutingProfiles(),
-        SubscriptionsApi.listSubscriptionProfiles(),
-        SubscriptionsApi.listPublishLogs('', 40),
-      ]);
-      setSources(srcList);
-      setNodes(nodeList);
-      setRoutingProfiles(rpList);
-      setSubscriptionProfiles(spList);
-      setPublishLogs(logList);
+      do {
+        reloadQueuedRef.current = false;
+        const [srcList, nodeList, rpList, spList, logList] = await Promise.all([
+          SubscriptionsApi.listSources(),
+          SubscriptionsApi.listNodes(),
+          SubscriptionsApi.listRoutingProfiles(),
+          SubscriptionsApi.listSubscriptionProfiles(),
+          SubscriptionsApi.listPublishLogs('', 40),
+        ]);
+        setSources(srcList);
+        setNodes(nodeList);
+        setRoutingProfiles(rpList);
+        setSubscriptionProfiles(spList);
+        setPublishLogs(logList);
+      } while (reloadQueuedRef.current);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err));
     } finally {
+      reloadInFlightRef.current = false;
       setLoading(false);
     }
   }, []);
@@ -90,12 +102,25 @@ export function SubscriptionWorkbench({
   }, [reloadAll]);
 
   useEffect(() => {
-    const unsub = LogsApi.subscribe((ev) => {
-      if (ev === 'subscription:updated' || ev === 'subscription:published') {
-        void reloadAll();
-      }
-    });
+    let debounceTimer: number | null = null;
+    const unsub = LogsApi.subscribe(
+      (ev) => {
+        if (ev === 'subscription:updated' || ev === 'subscription:published') {
+          if (debounceTimer !== null) {
+            window.clearTimeout(debounceTimer);
+          }
+          debounceTimer = window.setTimeout(() => {
+            debounceTimer = null;
+            void reloadAll();
+          }, 100);
+        }
+      },
+      { events: ['subscription:updated', 'subscription:published'] },
+    );
     return () => {
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
       unsub();
     };
   }, [reloadAll]);
@@ -361,3 +386,5 @@ export function SubscriptionWorkbench({
     </div>
   );
 }
+
+export const SubscriptionWorkbench = memo(SubscriptionWorkbenchImpl);

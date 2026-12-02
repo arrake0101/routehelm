@@ -121,7 +121,7 @@ func (s *ModelsDevSyncer) Sync(ctx context.Context) (ModelsDevCatalog, error) {
 	syncedAt := time.Now().UTC().Format(time.RFC3339)
 	if s.cachePath != "" {
 		cf := cachedModelsFile{SyncedAt: syncedAt, Providers: rawMap}
-		if b, merr := json.MarshalIndent(cf, "", "  "); merr == nil {
+		if b, merr := json.Marshal(cf); merr == nil {
 			dir := filepath.Dir(s.cachePath)
 			_ = os.MkdirAll(dir, 0o700)
 			if tf, cerr := os.CreateTemp(dir, "models_dev_cache.*.tmp"); cerr == nil {

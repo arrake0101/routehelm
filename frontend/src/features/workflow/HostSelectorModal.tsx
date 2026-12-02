@@ -33,7 +33,7 @@ import {
 } from '@/lib/bridge';
 import { formatHostPort } from '@/lib/host-format';
 import { stripCjkInMono, translate } from '@/lib/i18n';
-import { standaloneResolveHostSelector } from '@/lib/workflow-standalone';
+import { standaloneResolveHostSelector } from '@/lib/workflow-client-utils';
 import type {
   HostSelector,
   HostSelectorMode,

@@ -57,6 +57,61 @@ ON CONFLICT(host_id) DO UPDATE SET
 	return err
 }
 
+// UpsertHostTelemetryCacheBatch writes multiple telemetry cache records inside a single SQLite
+// transaction so debounced flushes pay at most one commit instead of N separate writes.
+func (s *Store) UpsertHostTelemetryCacheBatch(ctx context.Context, v *vault.Vault, recs []HostTelemetryCacheRecord) error {
+	if len(recs) == 0 {
+		return nil
+	}
+	db, err := s.getDB()
+	if err != nil {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.PrepareContext(ctx, `
+INSERT INTO host_telemetry_cache (host_id, frame_json, sparkline_json, online, reported_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(host_id) DO UPDATE SET
+	frame_json = excluded.frame_json,
+	sparkline_json = excluded.sparkline_json,
+	online = excluded.online,
+	reported_at = excluded.reported_at,
+	updated_at = excluded.updated_at`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, rec := range recs {
+		hostID := strings.TrimSpace(rec.HostID)
+		if hostID == "" {
+			continue
+		}
+		frameJSON := strings.TrimSpace(rec.FrameJSON)
+		if frameJSON == "" {
+			frameJSON = "{}"
+		}
+		sparklineJSON := strings.TrimSpace(rec.SparklineJSON)
+		if sparklineJSON == "" {
+			sparklineJSON = "[]"
+		}
+		if v != nil {
+			frameJSON = v.ScrubText(frameJSON)
+			sparklineJSON = v.ScrubText(sparklineJSON)
+		}
+		if _, err := stmt.ExecContext(ctx, hostID, frameJSON, sparklineJSON, boolToInt(rec.Online), strings.TrimSpace(rec.ReportedAt), now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *Store) GetHostTelemetryCache(ctx context.Context, hostID string) (HostTelemetryCacheRecord, error) {
 	db, err := s.getDB()
 	if err != nil {

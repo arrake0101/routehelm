@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -84,6 +85,10 @@ func ListPhysicalNICs() ([]ssh.PhysicalNICInfo, error) {
 // ProbePhysicalDirectTCP explicitly binds a local non-TUN physical NIC to test genuine direct TCP reachability
 // and RTT to host:port — completely separated from TUN-routed or proxied SSH management channels!
 func ProbePhysicalDirectTCP(ctx context.Context, host string, port int, preferredNic string) PhysicalDirectProbeResult {
+	return probePhysicalDirectTCP(ctx, host, port, preferredNic, false)
+}
+
+func probePhysicalDirectTCP(ctx context.Context, host string, port int, preferredNic string, verifySSHBanner bool) PhysicalDirectProbeResult {
 	now := time.Now().UTC().Format(time.RFC3339)
 	if port <= 0 {
 		port = 22
@@ -135,7 +140,22 @@ func ProbePhysicalDirectTCP(ctx context.Context, host string, port int, preferre
 		res.PhysicalDirectError = derr.Error()
 		return res
 	}
-	_ = conn.Close()
+	if verifySSHBanner {
+		_ = conn.SetReadDeadline(time.Now().Add(timeout))
+		line, rerr := bufio.NewReader(conn).ReadString('\n')
+		_ = conn.Close()
+		if rerr != nil || !strings.HasPrefix(line, "SSH-") {
+			res.PhysicalDirectReachable = false
+			if rerr != nil {
+				res.PhysicalDirectError = rerr.Error()
+			} else {
+				res.PhysicalDirectError = "ssh banner timeout"
+			}
+			return res
+		}
+	} else {
+		_ = conn.Close()
+	}
 	ms := int(time.Since(start).Milliseconds())
 	if ms < 1 {
 		ms = 1
@@ -685,11 +705,25 @@ func RunHostProbe(ctx context.Context, sshMgr *ssh.Manager, st *store.Store, hos
 		prevFactsJSON = "{}"
 	}
 
-	directRes := ProbePhysicalDirectTCP(ctx, host.Host, host.Port, host.SSHBindNIC)
+	directRes := probePhysicalDirectTCP(ctx, host.Host, host.Port, host.SSHBindNIC, true)
 	now := time.Now().UTC().Format(time.RFC3339)
 
-	// Measure SSH management reachability (or via direct TCP when route mode is system/direct_nic)
-	netMetrics := MeasureDirectRTT(ctx, host.Host, host.Port, 4)
+	// Reuse the verified direct TCP RTT when physical direct probe succeeded (saving 4 redundant TCP dials);
+	// only fall back to MeasureDirectRTT when direct NIC probe failed or could not bind.
+	var netMetrics NetworkMetrics
+	if directRes.PhysicalDirectReachable && directRes.PhysicalDirectRttMs > 0 {
+		rtt := directRes.PhysicalDirectRttMs
+		netMetrics = NetworkMetrics{
+			AvgRTTMs:  rtt,
+			MinRTTMs:  rtt,
+			MaxRTTMs:  rtt,
+			LossPct:   0,
+			Samples:   1,
+			Reachable: true,
+		}
+	} else {
+		netMetrics = MeasureDirectRTT(ctx, host.Host, host.Port, 2)
+	}
 	if !netMetrics.Reachable && strings.ToLower(strings.TrimSpace(host.SSHRouteMode)) != "proxy" && strings.ToLower(strings.TrimSpace(host.SSHRouteMode)) != "jump" {
 		prev.HostID = host.ID
 		prev.Network = netMetrics
@@ -759,9 +793,18 @@ func RunHostProbe(ctx context.Context, sshMgr *ssh.Manager, st *store.Store, hos
 			stale = true
 			errMsg = ferr.Error()
 		}
-		unlock = ProbeUnlockMatrix(ctx, client)
 		pubIP := resolvePublicIPForFraud(ctx, facts.PublicIP, host.Host)
-		fraud = ProbeFraudScore(ctx, client, pubIP)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			unlock = ProbeUnlockMatrix(ctx, client)
+		}()
+		go func() {
+			defer wg.Done()
+			fraud = ProbeFraudScore(ctx, client, pubIP)
+		}()
+		wg.Wait()
 	}
 
 	if facts.MonthlyBwGB == 0 {

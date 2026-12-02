@@ -50,7 +50,6 @@ export type WorkflowCategory =
   | 'agent';
 
 export const CUSTOM_NODE_TYPE = 'custom.node' as const;
-export const CUSTOM_NODE_DRAG_MIME = 'application/routehelm-custom-node';
 
 export type CustomNodeCategory =
   | 'trigger'
@@ -562,10 +561,24 @@ export const AUTO_TAG_DIM_ORDER: AutoTagDim[] = [
   'net_env',
 ];
 
-/** Safely parse `HostRecord.autoTagsJson` into canonical `{ dims, muted }`. */
+const AUTO_TAGS_PARSE_CACHE_MAX = 256;
+const autoTagsParseCache = new Map<string, HostAutoTags>();
+
+function cloneParsedAutoTags(src: HostAutoTags): HostAutoTags {
+  return {
+    dims: { ...src.dims },
+    muted: [...src.muted],
+  };
+}
+
+/** Safely parse `HostRecord.autoTagsJson` into canonical `{ dims, muted }` (bounded string-keyed parse cache). */
 export function parseHostAutoTags(autoTagsJson?: string | null): HostAutoTags {
   if (!autoTagsJson || typeof autoTagsJson !== 'string') {
     return { dims: {}, muted: [] };
+  }
+  const hit = autoTagsParseCache.get(autoTagsJson);
+  if (hit) {
+    return cloneParsedAutoTags(hit);
   }
   try {
     const parsed = JSON.parse(autoTagsJson) as {
@@ -608,7 +621,13 @@ export function parseHostAutoTags(autoTagsJson?: string | null): HostAutoTags {
           ),
         )
       : [];
-    return { dims, muted };
+    const result: HostAutoTags = { dims, muted };
+    if (autoTagsParseCache.size >= AUTO_TAGS_PARSE_CACHE_MAX) {
+      const oldestKey = autoTagsParseCache.keys().next().value;
+      if (oldestKey !== undefined) autoTagsParseCache.delete(oldestKey);
+    }
+    autoTagsParseCache.set(autoTagsJson, result);
+    return cloneParsedAutoTags(result);
   } catch {
     return { dims: {}, muted: [] };
   }
@@ -1119,25 +1138,6 @@ export const DEFAULT_TARGET_BY_NODE_TYPE: Record<AtomicNodeType, WorkflowTarget>
   'output.artifact': 'memory',
 };
 
-export const CONCURRENCY_KEY_PRESETS: readonly { key: string; labelZh: string; labelEn: string }[] = [
-  { key: 'local-nic', labelZh: '本机网卡独占 (local-nic)', labelEn: 'Local NIC Exclusive (local-nic)' },
-  {
-    key: 'host:{{inputs.hubHostId}}',
-    labelZh: '按中转主机串行 (host:{{inputs.hubHostId}})',
-    labelEn: 'Per Hub Host (host:{{inputs.hubHostId}})',
-  },
-  {
-    key: 'host:{{inputs.targetHostId}}',
-    labelZh: '按目标主机串行 (host:{{inputs.targetHostId}})',
-    labelEn: 'Per Target Host (host:{{inputs.targetHostId}})',
-  },
-  {
-    key: 'connector:{{config.connectorId}}',
-    labelZh: '按外部服务限流 (connector)',
-    labelEn: 'Per Connector Rate-Limit (connector)',
-  },
-];
-
 export const NODE_OUTPUT_HINTS: Record<
   AtomicNodeType,
   readonly { key: string; labelZh: string; labelEn: string }[]
@@ -1454,43 +1454,6 @@ export function isCustomNode(
   return node.type === CUSTOM_NODE_TYPE || Boolean(node.customNodeId) || Boolean(node.inlineDef);
 }
 
-export function createDefaultCustomNodeDef(id = ''): CustomNodeDef {
-  return {
-    id,
-    version: 1,
-    name: '',
-    nameEn: '',
-    description: '',
-    descriptionEn: '',
-    category: 'custom',
-    origin: 'user',
-    riskLevel: 'write_confirm',
-    defaultTarget: 'host',
-    inputs: [],
-    runner: {
-      kind: 'script_remote',
-      source: {
-        kind: 'local_file',
-        localPath: '',
-        interpreter: 'auto',
-        convertCrlfToLf: true,
-      },
-      args: [],
-      envMap: {},
-      timeoutSec: 90,
-    },
-    outputs: [
-      {
-        key: 'stdout',
-        label: '标准输出',
-        labelEn: 'Standard Output',
-        type: 'string',
-        extractor: 'stdout',
-      },
-    ],
-  };
-}
-
 /** Normalize Go-serialized CustomNodeDef so nil slices never arrive as null in UI code. */
 export function normalizeCustomNodeDef(raw: CustomNodeDef): CustomNodeDef {
   const src = raw.runner?.source;
@@ -1543,21 +1506,6 @@ export function defaultTargetForNodeType(type: string): WorkflowTarget {
   if (type.startsWith('local')) return 'local';
   if (type.startsWith('ai') || type.startsWith('agt_')) return 'ai';
   return 'memory';
-}
-
-export function defaultPortsForNodeType(type: string, config?: Record<string, unknown>): string[] {
-  if (type === CUSTOM_NODE_TYPE) {
-    return ['out', 'error'];
-  }
-  if (type === 'logic.branch') {
-    const cases = Array.isArray(config?.cases) ? (config.cases as BranchCase[]) : [];
-    const ports = cases.map((c) => (c?.port || '').trim()).filter(Boolean);
-    if (!ports.includes('default')) ports.push('default');
-    return ports.length > 1 ? ports : ['pass', 'default'];
-  }
-  const found = ATOMIC_BLOCKS.find((b) => b.type === type);
-  if (found) return [...found.ports];
-  return ['out'];
 }
 
 export function createDefaultNodeConfig(type: AtomicNodeType | string): Record<string, unknown> {

@@ -10,7 +10,7 @@ import {
   Trash2Icon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import {
   Badge,
   Button,
@@ -34,6 +34,7 @@ import {
 import { formatHostPort } from '@/lib/host-format';
 import { translate } from '@/lib/i18n';
 import { formatBps, type HostTelemetryFrame } from '@/lib/probe-types';
+import { useTelemetryByHost } from '@/lib/runtime-stores';
 
 export type RoleTagFilter = 'all' | 'direct' | 'relay' | 'landing' | 'general';
 export type TagFilter = RoleTagFilter | string;
@@ -135,12 +136,12 @@ export function matchesTagFilter(h: HostRecord, filter: TagFilter): boolean {
   return tokens.includes(wanted);
 }
 
-export function VpsTreeSidebar({
+function VpsTreeSidebarImpl({
   hosts,
   selectedHostId,
   checkedHostIds,
   activeSshHostIds,
-  telemetryByHost,
+  telemetryByHost: telemetryByHostProp,
   searchQuery,
   tagFilter,
   collapsed,
@@ -160,6 +161,7 @@ export function VpsTreeSidebar({
   onBatchAgent,
 }: VpsTreeSidebarProps): React.ReactElement {
   const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
+  const telemetryByHost = useTelemetryByHost(telemetryByHostProp);
   const [expandedTagHostIds, setExpandedTagHostIds] = useState<Set<string>>(() => new Set());
   const [showAllFilterTags, setShowAllFilterTags] = useState(false);
 
@@ -171,6 +173,29 @@ export function VpsTreeSidebar({
       return next;
     });
   };
+
+  // Precompute per-host display tags & searchable tag tokens once per (hosts, locale)
+  // so search typing, filter clicks, and telemetry ticks perform zero render-loop JSON.parse.
+  const hostTagIndex = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        displayTags: HostDisplayTag[];
+        tokenSet: Set<string>;
+        rawTagsLower: string;
+        hayLower: string;
+      }
+    >();
+    for (const h of hosts) {
+      const displayTags = getHostDisplayTags(h.tagsJson, h.autoTagsJson, locale);
+      const tokens = getHostMergedTagTokens(h.tagsJson, h.autoTagsJson);
+      const tokenSet = new Set(tokens);
+      const rawTagsLower = (h.tagsJson || '').toLowerCase();
+      const hayLower = `${h.name} ${h.host} ${h.provider} ${h.region} ${h.tagsJson} ${tokens.join(' ')}`.toLowerCase();
+      map.set(h.id, { displayTags, tokenSet, rawTagsLower, hayLower });
+    }
+    return map;
+  }, [hosts, locale]);
 
   // Dynamic role + auto/manual tag aggregation sorted by frequency (zero empty-tag noise)
   const { activeRoleChips, dynamicTagChips } = useMemo(() => {
@@ -199,7 +224,7 @@ export function VpsTreeSidebar({
       { filterValue: string; label: string; count: number; isAuto: boolean; tone: AutoTagTone }
     >();
     for (const h of hosts) {
-      const tags = getHostDisplayTags(h.tagsJson, h.autoTagsJson, locale);
+      const tags = hostTagIndex.get(h.id)?.displayTags ?? [];
       const seenPerHost = new Set<string>();
       for (const tag of tags) {
         const key = tag.label.trim().toLowerCase();
@@ -246,7 +271,53 @@ export function VpsTreeSidebar({
     });
 
     return { activeRoleChips: roles, dynamicTagChips: sortedTags };
-  }, [hosts, locale, tagFilter]);
+  }, [hosts, hostTagIndex, locale, tagFilter]);
+
+  const visibleHosts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const wantedTag =
+      tagFilter && tagFilter !== 'all' && !ROLE_FILTER_IDS.has(tagFilter)
+        ? (tagFilter.startsWith('tag:') ? tagFilter.slice(4) : tagFilter).trim().toLowerCase()
+        : '';
+
+    return hosts.filter((h) => {
+      const idx = hostTagIndex.get(h.id);
+      if (tagFilter && tagFilter !== 'all') {
+        if (ROLE_FILTER_IDS.has(tagFilter)) {
+          if (h.role !== tagFilter) {
+            const ts = idx?.tokenSet;
+            const rawTags = idx?.rawTagsLower ?? '';
+            if (tagFilter === 'direct') {
+              if (!ts?.has('直连') && !ts?.has('direct') && !rawTags.includes('直连') && !rawTags.includes('direct')) {
+                return false;
+              }
+            } else if (tagFilter === 'relay') {
+              if (!ts?.has('中转') && !ts?.has('relay') && !rawTags.includes('中转') && !rawTags.includes('relay')) {
+                return false;
+              }
+            } else if (tagFilter === 'landing') {
+              if (!ts?.has('落地') && !ts?.has('landing') && !rawTags.includes('落地') && !rawTags.includes('landing')) {
+                return false;
+              }
+            } else if (
+              !ts?.has('通用') &&
+              !ts?.has('general') &&
+              !ts?.has('nat') &&
+              !rawTags.includes('通用') &&
+              !rawTags.includes('general') &&
+              !rawTags.includes('nat')
+            ) {
+              return false;
+            }
+          }
+        } else if (wantedTag && !idx?.tokenSet.has(wantedTag)) {
+          return false;
+        }
+      }
+      if (!q) return true;
+      return (idx?.hayLower ?? '').includes(q);
+    });
+  }, [hosts, hostTagIndex, tagFilter, searchQuery]);
 
   if (collapsed) {
     return (
@@ -263,15 +334,6 @@ export function VpsTreeSidebar({
       </aside>
     );
   }
-
-  const q = searchQuery.trim().toLowerCase();
-  const visibleHosts = hosts.filter((h) => {
-    if (!matchesTagFilter(h, tagFilter)) return false;
-    if (!q) return true;
-    const mergedTokens = getHostMergedTagTokens(h.tagsJson, h.autoTagsJson).join(' ');
-    const hay = `${h.name} ${h.host} ${h.provider} ${h.region} ${h.tagsJson} ${mergedTokens}`.toLowerCase();
-    return hay.includes(q);
-  });
 
   const visibleIds = visibleHosts.map((h) => h.id);
   const checkedVisibleCount = visibleIds.filter((id) => checkedHostIds.has(id)).length;
@@ -484,7 +546,7 @@ export function VpsTreeSidebar({
                 ? `${Math.round(tele.cpuPct)}% | ${formatBps(tele.netRxBps + tele.netTxBps)}`
                 : '';
 
-              const displayTags = getHostDisplayTags(h.tagsJson, h.autoTagsJson, locale);
+              const displayTags = hostTagIndex.get(h.id)?.displayTags ?? [];
               const tagsExpanded = expandedTagHostIds.has(h.id);
               const shownTags = tagsExpanded
                 ? displayTags
@@ -689,3 +751,5 @@ export function VpsTreeSidebar({
     </aside>
   );
 }
+
+export const VpsTreeSidebar = memo(VpsTreeSidebarImpl);

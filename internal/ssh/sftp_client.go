@@ -125,24 +125,30 @@ func CleanRemotePath(p string) (string, error) {
 	return cleaned, nil
 }
 
-func (m *Manager) openSFTP(ctx context.Context, hostID string) (*sftp.Client, *gossh.Client, error) {
+func noopReleaseOp() {}
+
+func (m *Manager) openSFTP(ctx context.Context, hostID string) (*sftp.Client, *gossh.Client, func(), error) {
 	client, _, err := m.GetOrDialClient(ctx, hostID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, noopReleaseOp, err
 	}
-	sc, err := sftp.NewClient(client, sftp.MaxConcurrentRequestsPerFile(64))
+	releaseOp := m.acquirePooledOp(hostID, client)
+	sc, err := m.getOrOpenPooledSFTP(hostID, client)
 	if err != nil {
+		releaseOp()
 		m.evictStaleClient(hostID, client, "stale sftp client")
 		client, _, err = m.GetOrDialClient(ctx, hostID)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, noopReleaseOp, err
 		}
-		sc, err = sftp.NewClient(client, sftp.MaxConcurrentRequestsPerFile(64))
+		releaseOp = m.acquirePooledOp(hostID, client)
+		sc, err = m.getOrOpenPooledSFTP(hostID, client)
 		if err != nil {
-			return nil, nil, m.wrapSFTPError(hostID, client, "open sftp subsystem", "", err)
+			releaseOp()
+			return nil, nil, noopReleaseOp, m.wrapSFTPError(hostID, client, "open sftp subsystem", "", err)
 		}
 	}
-	return sc, client, nil
+	return sc, client, releaseOp, nil
 }
 
 func (m *Manager) ActiveSFTPTransfers() int {
@@ -154,11 +160,11 @@ func (m *Manager) ListDir(ctx context.Context, hostID, remoteDir string) ([]Remo
 	if err != nil {
 		return nil, err
 	}
-	sc, client, err := m.openSFTP(ctx, hostID)
+	sc, client, releaseOp, err := m.openSFTP(ctx, hostID)
+	defer releaseOp()
 	if err != nil {
 		return nil, err
 	}
-	defer sc.Close()
 
 	infos, err := sc.ReadDir(clean)
 	if err != nil {
@@ -194,11 +200,11 @@ func (m *Manager) Stat(ctx context.Context, hostID, remotePath string) (RemoteFi
 	if err != nil {
 		return RemoteFileEntry{}, err
 	}
-	sc, client, err := m.openSFTP(ctx, hostID)
+	sc, client, releaseOp, err := m.openSFTP(ctx, hostID)
+	defer releaseOp()
 	if err != nil {
 		return RemoteFileEntry{}, err
 	}
-	defer sc.Close()
 
 	info, err := sc.Stat(clean)
 	if err != nil {
@@ -222,11 +228,11 @@ func (m *Manager) ReadTextPreview(ctx context.Context, hostID, remotePath string
 	if err != nil {
 		return TextPreview{}, err
 	}
-	sc, client, err := m.openSFTP(ctx, hostID)
+	sc, client, releaseOp, err := m.openSFTP(ctx, hostID)
+	defer releaseOp()
 	if err != nil {
 		return TextPreview{}, err
 	}
-	defer sc.Close()
 
 	info, err := sc.Stat(clean)
 	if err != nil {
@@ -282,11 +288,11 @@ func (m *Manager) SaveTextFile(ctx context.Context, hostID, remotePath, content 
 	m.activeTransfers.Add(1)
 	defer m.activeTransfers.Add(-1)
 
-	sc, client, err := m.openSFTP(ctx, hostID)
+	sc, client, releaseOp, err := m.openSFTP(ctx, hostID)
+	defer releaseOp()
 	if err != nil {
 		return SaveFileResult{}, err
 	}
-	defer sc.Close()
 
 	var (
 		backupPath    string
@@ -373,11 +379,11 @@ func (m *Manager) Upload(ctx context.Context, hostID, remotePath string, r io.Re
 	m.activeTransfers.Add(1)
 	defer m.activeTransfers.Add(-1)
 
-	sc, client, err := m.openSFTP(ctx, hostID)
+	sc, client, releaseOp, err := m.openSFTP(ctx, hostID)
+	defer releaseOp()
 	if err != nil {
 		return err
 	}
-	defer sc.Close()
 
 	dst, err := sc.OpenFile(clean, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
@@ -525,11 +531,11 @@ func (m *Manager) UploadSecretBytes(ctx context.Context, hostID, remotePath stri
 	if err != nil {
 		return err
 	}
-	sc, client, err := m.openSFTP(ctx, hostID)
+	sc, client, releaseOp, err := m.openSFTP(ctx, hostID)
+	defer releaseOp()
 	if err != nil {
 		return err
 	}
-	defer sc.Close()
 
 	dst, err := sc.OpenFile(clean, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
@@ -568,11 +574,11 @@ func (m *Manager) ReadBytes(ctx context.Context, hostID, remotePath string, maxB
 	if err != nil {
 		return nil, err
 	}
-	sc, client, err := m.openSFTP(ctx, hostID)
+	sc, client, releaseOp, err := m.openSFTP(ctx, hostID)
+	defer releaseOp()
 	if err != nil {
 		return nil, err
 	}
-	defer sc.Close()
 
 	info, err := sc.Stat(clean)
 	if err != nil {
@@ -607,11 +613,11 @@ func (m *Manager) DownloadToFile(ctx context.Context, hostID, remotePath, localD
 	m.activeTransfers.Add(1)
 	defer m.activeTransfers.Add(-1)
 
-	sc, client, err := m.openSFTP(ctx, hostID)
+	sc, client, releaseOp, err := m.openSFTP(ctx, hostID)
+	defer releaseOp()
 	if err != nil {
 		return err
 	}
-	defer sc.Close()
 
 	info, err := sc.Stat(clean)
 	if err != nil {
@@ -740,11 +746,11 @@ func (m *Manager) DownloadBytes(ctx context.Context, hostID, remotePath string) 
 	m.activeTransfers.Add(1)
 	defer m.activeTransfers.Add(-1)
 
-	sc, client, err := m.openSFTP(ctx, hostID)
+	sc, client, releaseOp, err := m.openSFTP(ctx, hostID)
+	defer releaseOp()
 	if err != nil {
 		return nil, err
 	}
-	defer sc.Close()
 
 	info, err := sc.Stat(clean)
 	if err != nil {
@@ -870,11 +876,11 @@ func (m *Manager) Chmod(ctx context.Context, hostID, remotePath, modeOctal strin
 	if err != nil {
 		return RemoteFileEntry{}, err
 	}
-	sc, client, err := m.openSFTP(ctx, hostID)
+	sc, client, releaseOp, err := m.openSFTP(ctx, hostID)
+	defer releaseOp()
 	if err != nil {
 		return RemoteFileEntry{}, err
 	}
-	defer sc.Close()
 
 	if err := sc.Chmod(clean, perm); err != nil {
 		return RemoteFileEntry{}, m.wrapSFTPError(hostID, client, "sftp chmod", clean, err)
@@ -904,11 +910,11 @@ func (m *Manager) Mkdir(ctx context.Context, hostID, remoteDir string) error {
 	if err != nil {
 		return err
 	}
-	sc, client, err := m.openSFTP(ctx, hostID)
+	sc, client, releaseOp, err := m.openSFTP(ctx, hostID)
+	defer releaseOp()
 	if err != nil {
 		return err
 	}
-	defer sc.Close()
 	if err := sc.MkdirAll(clean); err != nil {
 		return m.wrapSFTPError(hostID, client, "sftp mkdir", clean, err)
 	}
@@ -924,11 +930,11 @@ func (m *Manager) Remove(ctx context.Context, hostID, remotePath string) error {
 	if err != nil {
 		return err
 	}
-	sc, client, err := m.openSFTP(ctx, hostID)
+	sc, client, releaseOp, err := m.openSFTP(ctx, hostID)
+	defer releaseOp()
 	if err != nil {
 		return err
 	}
-	defer sc.Close()
 	if err := sc.Remove(clean); err != nil {
 		return m.wrapSFTPError(hostID, client, "sftp remove", clean, err)
 	}
@@ -948,11 +954,11 @@ func (m *Manager) Rename(ctx context.Context, hostID, oldPath, newPath string) e
 	if err != nil {
 		return err
 	}
-	sc, client, err := m.openSFTP(ctx, hostID)
+	sc, client, releaseOp, err := m.openSFTP(ctx, hostID)
+	defer releaseOp()
 	if err != nil {
 		return err
 	}
-	defer sc.Close()
 	if err := sc.Rename(oldClean, newClean); err != nil {
 		return m.wrapSFTPError(hostID, client, "sftp rename", oldClean, err)
 	}

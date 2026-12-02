@@ -1,27 +1,27 @@
-import { createHighlighterCoreSync, type HighlighterCore, type ThemedToken } from '@shikijs/core';
+import {
+  createHighlighterCore,
+  type HighlighterCore,
+  type LanguageRegistration,
+  type ThemedToken,
+} from '@shikijs/core';
 import { createJavaScriptRegexEngine } from '@shikijs/engine-javascript';
 import langDiff from '@shikijs/langs/diff';
 import langDocker from '@shikijs/langs/docker';
-import langGo from '@shikijs/langs/go';
 import langIni from '@shikijs/langs/ini';
-import langJavascript from '@shikijs/langs/javascript';
 import langJson from '@shikijs/langs/json';
-import langMarkdown from '@shikijs/langs/markdown';
-import langNginx from '@shikijs/langs/nginx';
-import langPython from '@shikijs/langs/python';
 import langBash from '@shikijs/langs/shellscript';
-import langSql from '@shikijs/langs/sql';
 import langToml from '@shikijs/langs/toml';
-import langTypescript from '@shikijs/langs/typescript';
 import langYaml from '@shikijs/langs/yaml';
 import themeGithubDarkDefault from '@shikijs/themes/github-dark-default';
 import { CheckIcon, ChevronRightIcon, CopyIcon } from 'lucide-react';
 import type * as React from 'react';
 import {
   cloneElement,
+  createContext,
   isValidElement,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -30,6 +30,7 @@ import {
 import {
   type Components,
   defaultRehypePlugins,
+  defaultRemarkPlugins,
   Streamdown,
 } from 'streamdown';
 import { Button, CodeBlock, CodeBlockCode, CodeBlockGroup } from '@/components/ui';
@@ -42,6 +43,7 @@ export interface MarkdownMessageProps {
 }
 
 const SHIKI_THEME_NAME = 'github-dark-default';
+const STREAM_HIGHLIGHT_THROTTLE_MS = 150;
 
 const OPS_LANG_ALIASES: Record<string, string> = {
   bash: 'bash',
@@ -79,38 +81,98 @@ const OPS_LANG_ALIASES: Record<string, string> = {
   cts: 'cts',
 };
 
-let cachedOpsHighlighter: HighlighterCore | null = null;
-let highlighterInitFailed = false;
+type LazyLangModule = { default: LanguageRegistration | LanguageRegistration[] };
+type LazyLangLoader = () => Promise<LazyLangModule>;
 
-function getOpsHighlighter(): HighlighterCore | null {
-  if (cachedOpsHighlighter) return cachedOpsHighlighter;
-  if (highlighterInitFailed) return null;
-  try {
-    cachedOpsHighlighter = createHighlighterCoreSync({
+const LAZY_LANG_LOADERS: Record<string, LazyLangLoader> = {
+  nginx: () => import('@shikijs/langs/nginx') as Promise<LazyLangModule>,
+  go: () => import('@shikijs/langs/go') as Promise<LazyLangModule>,
+  python: () => import('@shikijs/langs/python') as Promise<LazyLangModule>,
+  sql: () => import('@shikijs/langs/sql') as Promise<LazyLangModule>,
+  markdown: () => import('@shikijs/langs/markdown') as Promise<LazyLangModule>,
+  javascript: () => import('@shikijs/langs/javascript') as Promise<LazyLangModule>,
+  typescript: () => import('@shikijs/langs/typescript') as Promise<LazyLangModule>,
+};
+
+const ALIAS_TO_LAZY_BUNDLE: Record<string, string> = {
+  nginx: 'nginx',
+  go: 'go',
+  python: 'python',
+  py: 'python',
+  sql: 'sql',
+  markdown: 'markdown',
+  md: 'markdown',
+  javascript: 'javascript',
+  js: 'javascript',
+  mjs: 'javascript',
+  cjs: 'javascript',
+  typescript: 'typescript',
+  ts: 'typescript',
+  mts: 'typescript',
+  cts: 'typescript',
+};
+
+let cachedOpsHighlighter: HighlighterCore | null = null;
+let highlighterInitPromise: Promise<HighlighterCore | null> | null = null;
+let highlighterInitFailed = false;
+const loadedLazyBundles = new Set<string>();
+const pendingLazyBundleLoads = new Map<string, Promise<boolean>>();
+
+function getOrCreateOpsHighlighter(): Promise<HighlighterCore | null> {
+  if (cachedOpsHighlighter) return Promise.resolve(cachedOpsHighlighter);
+  if (highlighterInitFailed) return Promise.resolve(null);
+  if (!highlighterInitPromise) {
+    highlighterInitPromise = createHighlighterCore({
       themes: [themeGithubDarkDefault],
-      langs: [
-        langBash,
-        langJson,
-        langYaml,
-        langToml,
-        langIni,
-        langNginx,
-        langGo,
-        langPython,
-        langSql,
-        langDocker,
-        langDiff,
-        langMarkdown,
-        langJavascript,
-        langTypescript,
-      ],
+      // Only the 7 lightweight core Ops grammars (~72 KB total, zero transitive c/lua bloat) load eagerly
+      langs: [langBash, langJson, langYaml, langToml, langIni, langDocker, langDiff],
       engine: createJavaScriptRegexEngine({ forgiving: true }),
-    });
-    return cachedOpsHighlighter;
-  } catch {
-    highlighterInitFailed = true;
-    return null;
+    })
+      .then((hl) => {
+        cachedOpsHighlighter = hl;
+        return hl;
+      })
+      .catch(() => {
+        highlighterInitFailed = true;
+        highlighterInitPromise = null;
+        return null;
+      });
   }
+  return highlighterInitPromise;
+}
+
+async function ensureOpsHighlighterForLang(lang: string): Promise<HighlighterCore | null> {
+  const hl = await getOrCreateOpsHighlighter();
+  if (!hl) return null;
+  const lazyBundle = ALIAS_TO_LAZY_BUNDLE[lang];
+  if (!lazyBundle || loadedLazyBundles.has(lazyBundle)) {
+    return hl;
+  }
+  const loader = LAZY_LANG_LOADERS[lazyBundle];
+  if (!loader) return hl;
+  let loadPromise = pendingLazyBundleLoads.get(lazyBundle);
+  if (!loadPromise) {
+    loadPromise = loader()
+      .then(async (mod) => {
+        const reg = mod.default;
+        await hl.loadLanguage(reg);
+        loadedLazyBundles.add(lazyBundle);
+        return true;
+      })
+      .catch(() => false)
+      .finally(() => {
+        pendingLazyBundleLoads.delete(lazyBundle);
+      });
+    pendingLazyBundleLoads.set(lazyBundle, loadPromise);
+  }
+  const ok = await loadPromise;
+  return ok ? hl : null;
+}
+
+function isLangReadySync(lang: string): boolean {
+  if (!cachedOpsHighlighter) return false;
+  const lazyBundle = ALIAS_TO_LAZY_BUNDLE[lang];
+  return !lazyBundle || loadedLazyBundles.has(lazyBundle);
 }
 
 export function resolveOpsShikiLang(rawLang: string): string | null {
@@ -124,9 +186,20 @@ export function resolveOpsShikiLang(rawLang: string): string | null {
 const SHIKI_CACHE_LIMIT = 64;
 const shikiTokenCache = new Map<string, ThemedToken[][]>();
 
-function highlightOpsCode(code: string, rawLang: string): ThemedToken[][] | null {
-  const lang = resolveOpsShikiLang(rawLang);
-  if (!lang || !code) return null;
+/** Exposed for Wave 27 regression tests verifying streaming prefixes never pollute the LRU cache. */
+export function getShikiCacheStats(): { size: number; loadedLazyBundles: string[] } {
+  return {
+    size: shikiTokenCache.size,
+    loadedLazyBundles: Array.from(loadedLazyBundles),
+  };
+}
+
+function runCodeToTokens(
+  hl: HighlighterCore,
+  code: string,
+  lang: string,
+  cacheResult: boolean,
+): ThemedToken[][] | null {
   const cacheKey = `${lang}\0${code}`;
   const cached = shikiTokenCache.get(cacheKey);
   if (cached) {
@@ -135,24 +208,42 @@ function highlightOpsCode(code: string, rawLang: string): ThemedToken[][] | null
     shikiTokenCache.set(cacheKey, cached);
     return cached;
   }
-  const hl = getOpsHighlighter();
-  if (!hl) return null;
   try {
     const result = hl.codeToTokens(code, {
       lang,
       theme: SHIKI_THEME_NAME,
     });
-    if (shikiTokenCache.size >= SHIKI_CACHE_LIMIT) {
-      const oldestKey = shikiTokenCache.keys().next().value;
-      if (oldestKey !== undefined) {
-        shikiTokenCache.delete(oldestKey);
+    if (cacheResult) {
+      if (shikiTokenCache.size >= SHIKI_CACHE_LIMIT) {
+        const oldestKey = shikiTokenCache.keys().next().value;
+        if (oldestKey !== undefined) {
+          shikiTokenCache.delete(oldestKey);
+        }
       }
+      shikiTokenCache.set(cacheKey, result.tokens);
     }
-    shikiTokenCache.set(cacheKey, result.tokens);
     return result.tokens;
   } catch {
     return null;
   }
+}
+
+function tryHighlightOpsCodeSync(
+  code: string,
+  rawLang: string,
+  cacheResult: boolean,
+): ThemedToken[][] | null {
+  const lang = resolveOpsShikiLang(rawLang);
+  if (!lang || !code) return null;
+  const cacheKey = `${lang}\0${code}`;
+  const cached = shikiTokenCache.get(cacheKey);
+  if (cached) {
+    shikiTokenCache.delete(cacheKey);
+    shikiTokenCache.set(cacheKey, cached);
+    return cached;
+  }
+  if (!cachedOpsHighlighter || !isLangReadySync(lang)) return null;
+  return runCodeToTokens(cachedOpsHighlighter, code, lang, cacheResult);
 }
 
 /**
@@ -201,6 +292,14 @@ function extractNodeText(node: React.ReactNode): string {
   return '';
 }
 
+const MarkdownStreamingContext = createContext<boolean>(false);
+
+interface HighlightedTokenSnapshot {
+  code: string;
+  lang: string;
+  tokens: ThemedToken[][];
+}
+
 const CopyableShikiCodeBlock = memo(function CopyableShikiCodeBlock({
   lang,
   code,
@@ -210,8 +309,11 @@ const CopyableShikiCodeBlock = memo(function CopyableShikiCodeBlock({
   code: string;
   locale: string;
 }): React.ReactElement {
+  const isStreaming = useContext(MarkdownStreamingContext);
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const throttleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastHighlightAtRef = useRef<number>(0);
   const t = (k: string) => translate(locale, k);
 
   useEffect(() => {
@@ -219,17 +321,84 @@ const CopyableShikiCodeBlock = memo(function CopyableShikiCodeBlock({
       if (timerRef.current !== null) {
         clearTimeout(timerRef.current);
       }
+      if (throttleTimerRef.current !== null) {
+        clearTimeout(throttleTimerRef.current);
+      }
     };
   }, []);
 
   // Trim single trailing newline appended by markdown fenced blocks
   const normalizedCode = code.endsWith('\n') ? code.slice(0, -1) : code;
   const safeLang = /^[A-Za-z0-9_+-]+$/.test(lang) ? lang : stripCjkInMono(lang || 'text') || 'text';
+  const resolvedLang = resolveOpsShikiLang(lang);
 
-  const tokens = useMemo(
-    () => highlightOpsCode(normalizedCode, lang),
-    [normalizedCode, lang],
-  );
+  const [highlighted, setHighlighted] = useState<HighlightedTokenSnapshot | null>(() => {
+    const syncTokens = tryHighlightOpsCodeSync(normalizedCode, lang, !isStreaming);
+    return syncTokens ? { code: normalizedCode, lang, tokens: syncTokens } : null;
+  });
+
+  useEffect(() => {
+    if (!resolvedLang || !normalizedCode) {
+      setHighlighted(null);
+      return;
+    }
+
+    let cancelled = false;
+    const cacheResult = !isStreaming;
+
+    const executeHighlight = () => {
+      if (cancelled) return;
+      const syncTokens = tryHighlightOpsCodeSync(normalizedCode, lang, cacheResult);
+      if (syncTokens) {
+        lastHighlightAtRef.current = Date.now();
+        setHighlighted((prev) =>
+          prev && prev.code === normalizedCode && prev.lang === lang && prev.tokens === syncTokens
+            ? prev
+            : { code: normalizedCode, lang, tokens: syncTokens },
+        );
+        return;
+      }
+
+      void ensureOpsHighlighterForLang(resolvedLang).then((hl) => {
+        if (cancelled || !hl) return;
+        const toks = runCodeToTokens(hl, normalizedCode, resolvedLang, cacheResult);
+        if (!cancelled && toks) {
+          lastHighlightAtRef.current = Date.now();
+          setHighlighted({ code: normalizedCode, lang, tokens: toks });
+        }
+      });
+    };
+
+    if (throttleTimerRef.current !== null) {
+      clearTimeout(throttleTimerRef.current);
+      throttleTimerRef.current = null;
+    }
+
+    if (!isStreaming) {
+      executeHighlight();
+    } else {
+      const now = Date.now();
+      const elapsed = now - lastHighlightAtRef.current;
+      if (lastHighlightAtRef.current === 0 || elapsed >= STREAM_HIGHLIGHT_THROTTLE_MS) {
+        lastHighlightAtRef.current = now;
+        executeHighlight();
+      } else {
+        throttleTimerRef.current = setTimeout(() => {
+          throttleTimerRef.current = null;
+          lastHighlightAtRef.current = Date.now();
+          executeHighlight();
+        }, STREAM_HIGHLIGHT_THROTTLE_MS - elapsed);
+      }
+    }
+
+    return () => {
+      cancelled = true;
+      if (throttleTimerRef.current !== null) {
+        clearTimeout(throttleTimerRef.current);
+        throttleTimerRef.current = null;
+      }
+    };
+  }, [normalizedCode, lang, resolvedLang, isStreaming]);
 
   const handleCopy = () => {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -245,23 +414,41 @@ const CopyableShikiCodeBlock = memo(function CopyableShikiCodeBlock({
     }, 1500);
   };
 
-  const renderedBody = tokens ? (
-    tokens.map((line, lineIdx) => (
-      <span key={lineIdx} className="block">
-        {line.length === 0 ? (
-          '\n'
-        ) : (
-          line.map((tok, tokIdx) => (
-            <span
-              key={tokIdx}
-              style={tok.color ? { color: tok.color } : undefined}
-            >
-              {tok.content}
-            </span>
-          ))
-        )}
-      </span>
-    ))
+  const hasExactTokens = Boolean(
+    highlighted && highlighted.code === normalizedCode && highlighted.lang === lang,
+  );
+  const hasStreamingPrefixTokens = Boolean(
+    !hasExactTokens &&
+      isStreaming &&
+      highlighted &&
+      highlighted.lang === lang &&
+      normalizedCode.startsWith(highlighted.code),
+  );
+  const activeTokens = hasExactTokens || hasStreamingPrefixTokens ? highlighted!.tokens : null;
+  const streamingTail = hasStreamingPrefixTokens
+    ? normalizedCode.slice(highlighted!.code.length)
+    : '';
+
+  const renderedBody = activeTokens ? (
+    <>
+      {activeTokens.map((line, lineIdx) => (
+        <span key={lineIdx} className="block">
+          {line.length === 0 ? (
+            '\n'
+          ) : (
+            line.map((tok, tokIdx) => (
+              <span
+                key={tokIdx}
+                style={tok.color ? { color: tok.color } : undefined}
+              >
+                {tok.content}
+              </span>
+            ))
+          )}
+        </span>
+      ))}
+      {streamingTail ? <span className="whitespace-pre-wrap">{streamingTail}</span> : null}
+    </>
   ) : (
     normalizedCode
   );
@@ -270,7 +457,7 @@ const CopyableShikiCodeBlock = memo(function CopyableShikiCodeBlock({
     <CodeBlock
       data-testid="agent-md-code-block"
       data-language={safeLang}
-      data-highlighted={tokens ? 'shiki' : 'plain'}
+      data-highlighted={activeTokens ? 'shiki' : 'plain'}
     >
       <CodeBlockGroup>
         <span className="mono truncate text-[10.5px] text-[var(--rh-term-fg)]/75">
@@ -546,7 +733,287 @@ export function normalizeNestedMarkdownFences(text: string): string {
   return changed ? lines.join('\n') : text;
 }
 
-const SAFE_REHYPE_PLUGINS = [defaultRehypePlugins.raw, defaultRehypePlugins.sanitize];
+type SafeMarkdownSegment =
+  | { kind: 'markdown'; text: string }
+  | { kind: 'details'; open: boolean; summary: string; body: string };
+
+const DETAILS_OPEN_RE = /<details(?:\s+([^>]*))?>/i;
+const DETAILS_CLOSE_RE = /<\/details\s*>/i;
+const SUMMARY_BLOCK_RE = /<summary(?:\s+[^>]*)?>([\s\S]*?)<\/summary\s*>/i;
+
+function stripHtmlTagsPlain(input: string): string {
+  return input
+    .replace(/<(script|style|iframe|object|svg|math|form)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<[^>]+>/g, '')
+    .trim();
+}
+
+function parseDetailsInner(openAttrs: string, innerRaw: string): SafeMarkdownSegment {
+  const isOpen = /\bopen\b/i.test(openAttrs);
+  const summaryMatch = innerRaw.match(SUMMARY_BLOCK_RE);
+  let summary = '';
+  let body = innerRaw;
+  if (summaryMatch && summaryMatch.index !== undefined) {
+    summary = stripHtmlTagsPlain(summaryMatch[1] || '');
+    body = `${innerRaw.slice(0, summaryMatch.index)}${innerRaw.slice(summaryMatch.index + summaryMatch[0].length)}`;
+  }
+  return {
+    kind: 'details',
+    open: isOpen,
+    summary: summary || 'Details',
+    body: body.trim(),
+  };
+}
+
+/**
+ * Fence-aware zero-dependency `<details><summary>` extractor (zero `parse5` / `rehype-raw`).
+ * Preserves `<details>` verbatim inside fenced code blocks while safely rendering top-level
+ * collapsible sections with all unsafe attributes (`ontoggle`, `onclick`, etc.) stripped.
+ */
+export function splitSafeDetailsSegments(text: string): SafeMarkdownSegment[] {
+  if (!text || (!text.includes('<details') && !text.includes('<DETAILS') && !/<details\b/i.test(text))) {
+    return [{ kind: 'markdown', text }];
+  }
+
+  const lines = text.split('\n');
+  const segments: SafeMarkdownSegment[] = [];
+  let mdBuf: string[] = [];
+  let activeFence: { char: '`' | '~'; count: number } | null = null;
+  let inDetails: { openAttrs: string; lines: string[]; fence: { char: '`' | '~'; count: number } | null } | null = null;
+
+  const flushMd = () => {
+    if (mdBuf.length > 0) {
+      const joined = mdBuf.join('\n');
+      if (joined.trim().length > 0) {
+        segments.push({ kind: 'markdown', text: joined });
+      }
+      mdBuf = [];
+    }
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+
+    if (inDetails) {
+      const innerFence = parseFenceLine(line);
+      if (innerFence) {
+        if (!inDetails.fence) {
+          inDetails.fence = { char: innerFence.char, count: innerFence.count };
+        } else if (
+          innerFence.char === inDetails.fence.char &&
+          innerFence.lang === '' &&
+          innerFence.count >= inDetails.fence.count
+        ) {
+          inDetails.fence = null;
+        }
+        inDetails.lines.push(line);
+        continue;
+      }
+      if (inDetails.fence) {
+        inDetails.lines.push(line);
+        continue;
+      }
+      const closeMatch = line.match(DETAILS_CLOSE_RE);
+      if (closeMatch && closeMatch.index !== undefined) {
+        const beforeClose = line.slice(0, closeMatch.index);
+        if (beforeClose) inDetails.lines.push(beforeClose);
+        segments.push(parseDetailsInner(inDetails.openAttrs, inDetails.lines.join('\n')));
+        const afterClose = line.slice(closeMatch.index + closeMatch[0].length);
+        inDetails = null;
+        if (afterClose.trim()) {
+          mdBuf.push(afterClose);
+        }
+      } else {
+        inDetails.lines.push(line);
+      }
+      continue;
+    }
+
+    const fence = parseFenceLine(line);
+    if (fence) {
+      if (!activeFence) {
+        activeFence = { char: fence.char, count: fence.count };
+      } else if (fence.char === activeFence.char && fence.lang === '' && fence.count >= activeFence.count) {
+        activeFence = null;
+      }
+      mdBuf.push(line);
+      continue;
+    }
+
+    if (activeFence) {
+      mdBuf.push(line);
+      continue;
+    }
+
+    const openMatch = line.match(DETAILS_OPEN_RE);
+    if (openMatch && openMatch.index !== undefined) {
+      const beforeOpen = line.slice(0, openMatch.index);
+      if (beforeOpen.trim()) mdBuf.push(beforeOpen);
+      flushMd();
+
+      const openAttrs = openMatch[1] || '';
+      const afterOpen = line.slice(openMatch.index + openMatch[0].length);
+      const closeMatch = afterOpen.match(DETAILS_CLOSE_RE);
+      if (closeMatch && closeMatch.index !== undefined) {
+        const inner = afterOpen.slice(0, closeMatch.index);
+        segments.push(parseDetailsInner(openAttrs, inner));
+        const afterClose = afterOpen.slice(closeMatch.index + closeMatch[0].length);
+        if (afterClose.trim()) mdBuf.push(afterClose);
+      } else {
+        inDetails = { openAttrs, lines: afterOpen ? [afterOpen] : [], fence: null };
+      }
+      continue;
+    }
+
+    mdBuf.push(line);
+  }
+
+  if (inDetails) {
+    segments.push(parseDetailsInner(inDetails.openAttrs, inDetails.lines.join('\n')));
+  }
+  flushMd();
+
+  return segments.length > 0 ? segments : [{ kind: 'markdown', text }];
+}
+
+interface MdastNodeLike {
+  type: string;
+  value?: string;
+  children?: MdastNodeLike[];
+  data?: Record<string, unknown>;
+}
+
+const DANGEROUS_BLOCK_TAG_RE = /^<(script|style|iframe|object|svg|math|form|img|input)\b/i;
+const SAFE_TEXT_WRAPPER_BLOCK_RE = /^<(pre|p|div|blockquote|span|b|strong|i|em|a)\b[^>]*>([\s\S]*)<\/\1\s*>$/i;
+const KBD_OPEN_RE = /^<kbd(?:\s+[^>]*)?>$/i;
+const KBD_CLOSE_RE = /^<\/kbd\s*>$/i;
+const BR_TAG_RE = /^<br\s*\/?>$/i;
+const INLINE_DROP_PAIR_OPEN_RE = /^<(script|style|iframe|object|svg|math|form)\b[^>]*>$/i;
+const INLINE_VOID_DROP_RE = /^<(img|input|meta|link|embed|source)\b[^>]*\/?>$/i;
+const ANY_HTML_TAG_RE = /^<\/?[a-z][a-z0-9-]*(?:\s+[^>]*)?\/?>$/i;
+
+function sanitizeMdastChildren(children: MdastNodeLike[], isBlockLevel: boolean): MdastNodeLike[] {
+  const out: MdastNodeLike[] = [];
+  for (let i = 0; i < children.length; i += 1) {
+    const node = children[i];
+    if (node.type === 'html') {
+      const raw = (node.value || '').trim();
+      if (!raw) continue;
+
+      if (isBlockLevel) {
+        if (DANGEROUS_BLOCK_TAG_RE.test(raw)) {
+          continue;
+        }
+        if (BR_TAG_RE.test(raw)) {
+          continue;
+        }
+        const wrapperMatch = raw.match(SAFE_TEXT_WRAPPER_BLOCK_RE);
+        if (wrapperMatch) {
+          const textVal = stripHtmlTagsPlain(wrapperMatch[2] || '');
+          if (textVal) {
+            out.push({
+              type: 'paragraph',
+              children: [{ type: 'text', value: textVal }],
+            });
+          }
+          continue;
+        }
+        // Any other raw HTML block: strip tags safely; drop if nothing safe remains
+        const safeFallback = stripHtmlTagsPlain(raw);
+        if (safeFallback) {
+          out.push({
+            type: 'paragraph',
+            children: [{ type: 'text', value: safeFallback }],
+          });
+        }
+        continue;
+      }
+
+      // Inline HTML inside paragraphs/lists/cells:
+      if (KBD_OPEN_RE.test(raw)) {
+        let closeIdx = -1;
+        for (let j = i + 1; j < children.length; j += 1) {
+          if (children[j].type === 'html' && KBD_CLOSE_RE.test((children[j].value || '').trim())) {
+            closeIdx = j;
+            break;
+          }
+        }
+        if (closeIdx > i) {
+          const inner = sanitizeMdastChildren(children.slice(i + 1, closeIdx), false);
+          out.push({
+            type: 'routehelmKbd',
+            data: { hName: 'kbd', hProperties: {} },
+            children: inner,
+          });
+          i = closeIdx;
+          continue;
+        }
+      }
+
+      if (BR_TAG_RE.test(raw)) {
+        out.push({ type: 'break' });
+        continue;
+      }
+
+      const dangerPair = raw.match(INLINE_DROP_PAIR_OPEN_RE);
+      if (dangerPair) {
+        const tagName = dangerPair[1].toLowerCase();
+        const closeRe = new RegExp(`^</${tagName}>$`, 'i');
+        let closeIdx = -1;
+        for (let j = i + 1; j < children.length; j += 1) {
+          if (children[j].type === 'html' && closeRe.test((children[j].value || '').trim())) {
+            closeIdx = j;
+            break;
+          }
+        }
+        if (closeIdx > i) {
+          i = closeIdx;
+        }
+        continue;
+      }
+
+      if (INLINE_VOID_DROP_RE.test(raw) || ANY_HTML_TAG_RE.test(raw)) {
+        // Strip raw inline HTML tags (including `<a href="javascript:...">` & `</a>`) cleanly
+        continue;
+      }
+
+      continue;
+    }
+
+    if (Array.isArray(node.children)) {
+      const nextIsBlock =
+        node.type === 'root' || node.type === 'blockquote' || node.type === 'listItem';
+      out.push({
+        ...node,
+        children: sanitizeMdastChildren(node.children, nextIsBlock),
+      });
+    } else {
+      out.push(node);
+    }
+  }
+  return out;
+}
+
+/**
+ * Zero-dependency MDAST sanitizer replacing `rehype-raw` (`parse5`):
+ * drops dangerous HTML tags (`script`/`iframe`/`style`/`svg`/`form`/`img`/`a`),
+ * preserves safe `<kbd>` and `<br>`, and unwraps safe text blocks without any HTML parser.
+ */
+function remarkSafeHtmlNoParse5() {
+  return (tree: MdastNodeLike) => {
+    if (Array.isArray(tree.children)) {
+      tree.children = sanitizeMdastChildren(tree.children, true);
+    }
+  };
+}
+
+const SAFE_REMARK_PLUGINS = [
+  defaultRemarkPlugins.gfm,
+  defaultRemarkPlugins.codeMeta,
+  remarkSafeHtmlNoParse5,
+];
+// Wave 27: Removed `defaultRehypePlugins.raw` (`parse5`, ~165-200 KB) completely!
+const SAFE_REHYPE_PLUGINS = [defaultRehypePlugins.sanitize];
 const LINK_SAFETY_DISABLED = { enabled: false } as const;
 
 function MarkdownMessageImpl({
@@ -555,6 +1022,7 @@ function MarkdownMessageImpl({
   isStreaming = false,
 }: MarkdownMessageProps): React.ReactElement {
   const normalizedText = useMemo(() => normalizeNestedMarkdownFences(text), [text]);
+  const segments = useMemo(() => splitSafeDetailsSegments(normalizedText), [normalizedText]);
 
   const components = useMemo<Components>(() => {
     const CodeComponent: NonNullable<Components['code']> = ({ className, children, ...rest }) => {
@@ -798,36 +1266,82 @@ function MarkdownMessageImpl({
     };
   }, [locale]);
 
+  const streamdownMode = isStreaming ? 'streaming' : 'static';
+
   return (
-    <div
-      className="rh-streamdown flex min-w-0 max-w-full flex-col gap-2 break-words text-[12.5px] leading-[1.6] text-[var(--rh-text-primary)] [overflow-wrap:anywhere]"
-      style={{ fontFamily: 'var(--rh-font-sans)' }}
-      data-testid="agent-markdown-body"
-      data-streaming={isStreaming ? 'true' : 'false'}
-    >
-      <Streamdown
-        mode="streaming"
-        parseIncompleteMarkdown={true}
-        isAnimating={false}
-        controls={false}
-        linkSafety={LINK_SAFETY_DISABLED}
-        rehypePlugins={SAFE_REHYPE_PLUGINS}
-        urlTransform={sanitizeMarkdownUrl}
-        components={components}
-        className="flex min-w-0 max-w-full flex-col gap-2"
+    <MarkdownStreamingContext.Provider value={isStreaming}>
+      <div
+        className="rh-streamdown flex min-w-0 max-w-full flex-col gap-2 break-words text-[12.5px] leading-[1.6] text-[var(--rh-text-primary)] [overflow-wrap:anywhere]"
+        style={{ fontFamily: 'var(--rh-font-sans)' }}
+        data-testid="agent-markdown-body"
+        data-streaming={isStreaming ? 'true' : 'false'}
       >
-        {normalizedText}
-      </Streamdown>
-      {isStreaming && (
-        <span
-          aria-hidden="true"
-          data-testid="agent-streaming-cursor"
-          className="inline-flex items-center gap-1 pt-0.5"
-        >
-          <span className="inline-block h-3.5 w-[2.5px] rounded-full bg-[var(--rh-agent-text)] animate-pulse motion-reduce:animate-none" />
-        </span>
-      )}
-    </div>
+        {segments.map((seg, idx) =>
+          seg.kind === 'details' ? (
+            <details
+              key={`details-${idx}`}
+              open={seg.open || undefined}
+              data-testid="agent-md-details"
+              className="group/details min-w-0 max-w-full overflow-hidden rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/40 px-2.5 text-[12px] open:pb-2 [&>:not(summary)]:my-1.5"
+            >
+              <summary
+                data-testid="agent-md-summary"
+                className="-mx-2.5 flex cursor-pointer list-none items-center gap-1.5 bg-[var(--rh-bg-subtle)]/80 px-2.5 py-1.5 font-medium text-[var(--rh-text-primary)] select-none transition-colors hover:bg-[var(--rh-bg-muted)]/70 group-open/details:mb-1.5 group-open/details:border-b group-open/details:border-[var(--rh-border-subtle)]/70 [&::-webkit-details-marker]:hidden"
+              >
+                <ChevronRightIcon
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 shrink-0 text-[var(--rh-text-muted)] transition-transform duration-150 group-open/details:rotate-90 motion-reduce:transition-none"
+                />
+                <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+                  {seg.summary}
+                </span>
+              </summary>
+              {seg.body && (
+                <Streamdown
+                  mode={streamdownMode}
+                  parseIncompleteMarkdown={isStreaming}
+                  isAnimating={false}
+                  controls={false}
+                  linkSafety={LINK_SAFETY_DISABLED}
+                  remarkPlugins={SAFE_REMARK_PLUGINS}
+                  rehypePlugins={SAFE_REHYPE_PLUGINS}
+                  urlTransform={sanitizeMarkdownUrl}
+                  components={components}
+                  className="flex min-w-0 max-w-full flex-col gap-2"
+                >
+                  {seg.body}
+                </Streamdown>
+              )}
+            </details>
+          ) : (
+            <Streamdown
+              key={`md-${idx}`}
+              mode={streamdownMode}
+              parseIncompleteMarkdown={isStreaming}
+              isAnimating={false}
+              controls={false}
+              linkSafety={LINK_SAFETY_DISABLED}
+              remarkPlugins={SAFE_REMARK_PLUGINS}
+              rehypePlugins={SAFE_REHYPE_PLUGINS}
+              urlTransform={sanitizeMarkdownUrl}
+              components={components}
+              className="flex min-w-0 max-w-full flex-col gap-2"
+            >
+              {seg.text}
+            </Streamdown>
+          ),
+        )}
+        {isStreaming && (
+          <span
+            aria-hidden="true"
+            data-testid="agent-streaming-cursor"
+            className="inline-flex items-center gap-1 pt-0.5"
+          >
+            <span className="inline-block h-3.5 w-[2.5px] rounded-full bg-[var(--rh-agent-text)] animate-pulse motion-reduce:animate-none" />
+          </span>
+        )}
+      </div>
+    </MarkdownStreamingContext.Provider>
   );
 }
 

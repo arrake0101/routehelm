@@ -474,24 +474,27 @@ export function SftpFilesTab({
     };
   }, []);
 
-  // Subscribe to real-time sftp:progress events for active host
+  // Subscribe to real-time sftp:progress events for active host (topic-filtered)
   useEffect(() => {
-    const unsub = LogsApi.subscribe((ev, data) => {
-      if (ev !== 'sftp:progress' || !data || typeof data !== 'object') return;
-      const prog = data as SftpProgressEvent;
-      if (prog.hostId && prog.hostId !== activeHostIdRef.current) return;
-      if (progressClearTimerRef.current !== null) {
-        window.clearTimeout(progressClearTimerRef.current);
-        progressClearTimerRef.current = null;
-      }
-      setTransferProgress(prog);
-      if (prog.done && !prog.error) {
-        progressClearTimerRef.current = window.setTimeout(() => {
+    const unsub = LogsApi.subscribe(
+      (ev, data) => {
+        if (ev !== 'sftp:progress' || !data || typeof data !== 'object') return;
+        const prog = data as SftpProgressEvent;
+        if (prog.hostId && prog.hostId !== activeHostIdRef.current) return;
+        if (progressClearTimerRef.current !== null) {
+          window.clearTimeout(progressClearTimerRef.current);
           progressClearTimerRef.current = null;
-          if (mountedRef.current) setTransferProgress(null);
-        }, 4000);
-      }
-    });
+        }
+        setTransferProgress(prog);
+        if (prog.done && !prog.error) {
+          progressClearTimerRef.current = window.setTimeout(() => {
+            progressClearTimerRef.current = null;
+            if (mountedRef.current) setTransferProgress(null);
+          }, 4000);
+        }
+      },
+      { events: ['sftp:progress'] },
+    );
     return () => {
       unsub();
     };

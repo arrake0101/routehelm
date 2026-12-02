@@ -10,7 +10,7 @@ import {
   XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Badge,
@@ -37,7 +37,7 @@ import { EditHostModal } from './EditHostModal';
 import { HostFlowsLogsTab } from './HostFlowsLogsTab';
 import { HostOverviewTab } from './HostOverviewTab';
 import { SftpFilesTab } from './SftpFilesTab';
-import { resetHostTerminal } from './sshSessionPool';
+import { preloadTerminalEngine, resetHostTerminal } from './sshSessionPool';
 import { VpsTreeSidebar, type TagFilter } from './VpsTreeSidebar';
 
 const loadSshTerminalTab = () =>
@@ -82,7 +82,7 @@ export interface HostWorkbenchProps {
   }) => void;
 }
 
-export function HostWorkbench({
+function HostWorkbenchImpl({
   locale,
   effectiveMode,
   settings,
@@ -93,7 +93,7 @@ export function HostWorkbench({
   addModalRequestTick = 0,
   refreshTick = 0,
   telemetryByHost,
-  probeHubStatus = null,
+  probeHubStatus,
   onSelectHost,
   onCheckedHostIdsChange,
   onChangeTab,
@@ -137,23 +137,35 @@ export function HostWorkbench({
 
   const selectedHostIdRef = useRef(selectedHostId);
   selectedHostIdRef.current = selectedHostId;
+  const refreshInFlightRef = useRef(false);
+  const refreshQueuedRef = useRef(false);
 
   const refreshHostsAndSessions = useCallback(async () => {
+    if (refreshInFlightRef.current) {
+      refreshQueuedRef.current = true;
+      return;
+    }
+    refreshInFlightRef.current = true;
     try {
-      const [hList, sList] = await Promise.all([HostsApi.list(), SshApi.listActiveSessions()]);
-      setHosts(hList);
-      setActiveSessions(sList);
-      onActiveSessionsChange(sList);
-      const curSelected = selectedHostIdRef.current;
-      if (hList.length === 0) {
-        if (curSelected) {
-          onSelectHost('');
+      do {
+        refreshQueuedRef.current = false;
+        const [hList, sList] = await Promise.all([HostsApi.list(), SshApi.listActiveSessions()]);
+        setHosts(hList);
+        setActiveSessions(sList);
+        onActiveSessionsChange(sList);
+        const curSelected = selectedHostIdRef.current;
+        if (hList.length === 0) {
+          if (curSelected) {
+            onSelectHost('');
+          }
+        } else if (!curSelected || !hList.some((h) => h.id === curSelected)) {
+          onSelectHost(hList[0].id);
         }
-      } else if (!curSelected || !hList.some((h) => h.id === curSelected)) {
-        onSelectHost(hList[0].id);
-      }
+      } while (refreshQueuedRef.current);
     } catch {
       // ignore transient errors
+    } finally {
+      refreshInFlightRef.current = false;
     }
   }, [onActiveSessionsChange, onSelectHost]);
 
@@ -172,7 +184,16 @@ export function HostWorkbench({
   }, [addModalRequestTick]);
 
   const selectedHost = hosts.find((h) => h.id === selectedHostId) ?? hosts[0] ?? null;
-  const activeSshHostIds = new Set(activeSessions.map((s) => s.hostId));
+  const activeSshHostIds = useMemo(
+    () => new Set(activeSessions.map((s) => s.hostId)),
+    [activeSessions],
+  );
+  const activeSshHostIdList = useMemo(() => Array.from(activeSshHostIds), [activeSshHostIds]);
+
+  const handlePrefetchSshTab = useCallback(() => {
+    prefetchSshTerminalTab();
+    void preloadTerminalEngine().catch(() => {});
+  }, []);
 
   const handleToggleCheck = (hostId: string) => {
     setCheckedHostIds((prev) => {
@@ -429,7 +450,13 @@ export function HostWorkbench({
                 <TabsTab variant="underline" value="overview" data-testid="host-tab-overview">
                   {t('host.tab.overview')}
                 </TabsTab>
-                <TabsTab variant="underline" value="ssh" data-testid="host-tab-ssh">
+                <TabsTab
+                  variant="underline"
+                  value="ssh"
+                  data-testid="host-tab-ssh"
+                  onMouseEnter={handlePrefetchSshTab}
+                  onFocus={handlePrefetchSshTab}
+                >
                   {t('host.tab.ssh')}
                 </TabsTab>
                 <TabsTab variant="underline" value="sftp" data-testid="host-tab-sftp">
@@ -448,7 +475,11 @@ export function HostWorkbench({
                     probing={probing}
                     auditing={auditing}
                     probingDirect={probingDirect}
-                    telemetry={telemetryByHost?.[selectedHost.id] ?? null}
+                    telemetry={
+                      telemetryByHost !== undefined
+                        ? (telemetryByHost[selectedHost.id] ?? null)
+                        : undefined
+                    }
                     probeHubStatus={probeHubStatus}
                     monthlyQuotaWarnPct={settings.probeHub?.monthlyQuotaWarnPct}
                     onProbe={() => void handleProbe(selectedHost.id)}
@@ -479,7 +510,7 @@ export function HostWorkbench({
                       host={selectedHost}
                       hosts={hosts}
                       snippets={settings.terminal.snippets}
-                      activeSshHostIds={Array.from(activeSshHostIds)}
+                      activeSshHostIds={activeSshHostIdList}
                       locale={locale}
                       mode={effectiveMode}
                       fontSize={settings.terminal.fontSize}
@@ -583,3 +614,5 @@ export function HostWorkbench({
     </div>
   );
 }
+
+export const HostWorkbench = memo(HostWorkbenchImpl);

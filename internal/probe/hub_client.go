@@ -39,6 +39,26 @@ type HubPreFlightHealth struct {
 	Error          string
 }
 
+type cachedHostBwEntry struct {
+	bwGB float64
+	at   time.Time
+}
+
+type syncedProbeEntry struct {
+	online bool
+	at     time.Time
+}
+
+type syncedSubEntry struct {
+	health string
+	at     time.Time
+}
+
+const (
+	probeAutoTagCacheTTL = 30 * time.Second
+	subHealthCacheTTL    = 60 * time.Second
+)
+
 // HubManager manages the desktop passive WebSocket receiver, SQLite telemetry cache,
 // dual-mode deployment, token rotation, batch host probe rollout, and subscription health linkage.
 type HubManager struct {
@@ -53,19 +73,27 @@ type HubManager struct {
 	httpClient    *http.Client
 	cfAPIBase     string
 
-	mu                sync.RWMutex
-	frames            map[string]HostTelemetryFrame
-	connectionState   string
-	connectedEndpoint string
-	lastPushAt        string
-	lastError         string
-	wsReconnectCount  int
-	running           bool
-	cachedHealthAt    time.Time
-	cachedHealthEP    string
-	cachedHealthOK    bool
-	cachedHealthLatMs int64
-	cachedHealthErr   string
+	mu                 sync.RWMutex
+	pooledHTTP         *http.Client
+	pooledHTTPLoopback bool
+	frames             map[string]HostTelemetryFrame
+	dirtyCacheHosts    map[string]struct{}
+	syncedProbeOnline  map[string]syncedProbeEntry
+	syncedSubHealth    map[string]syncedSubEntry
+	cachedHostBw       map[string]cachedHostBwEntry
+	cachedHostCount    int
+	cachedHostCountAt  time.Time
+	connectionState    string
+	connectedEndpoint  string
+	lastPushAt         string
+	lastError          string
+	wsReconnectCount   int
+	running            bool
+	cachedHealthAt     time.Time
+	cachedHealthEP     string
+	cachedHealthOK     bool
+	cachedHealthLatMs  int64
+	cachedHealthErr    string
 
 	loopCancel context.CancelFunc
 	reconnect  chan struct{}
@@ -82,15 +110,19 @@ func NewHubManager(
 	logFn func(category, level, source, msg string, meta map[string]any),
 ) *HubManager {
 	hm := &HubManager{
-		cfgMgr:          cfgMgr,
-		store:           st,
-		vault:           v,
-		sshMgr:          sshMgr,
-		emitFn:          emitFn,
-		logFn:           logFn,
-		frames:          make(map[string]HostTelemetryFrame),
-		connectionState: "disabled",
-		reconnect:       make(chan struct{}, 1),
+		cfgMgr:            cfgMgr,
+		store:             st,
+		vault:             v,
+		sshMgr:            sshMgr,
+		emitFn:            emitFn,
+		logFn:             logFn,
+		frames:            make(map[string]HostTelemetryFrame),
+		dirtyCacheHosts:   make(map[string]struct{}),
+		syncedProbeOnline: make(map[string]syncedProbeEntry),
+		syncedSubHealth:   make(map[string]syncedSubEntry),
+		cachedHostBw:      make(map[string]cachedHostBwEntry),
+		connectionState:   "disabled",
+		reconnect:         make(chan struct{}, 1),
 	}
 	hm.loadCacheFromStore(context.Background())
 	hm.refreshInitialState()
@@ -100,6 +132,7 @@ func NewHubManager(
 func (m *HubManager) SetSubscriptionHealthUpdater(fn SubscriptionHealthUpdater) {
 	m.mu.Lock()
 	m.subLinkFn = fn
+	clear(m.syncedSubHealth)
 	m.mu.Unlock()
 }
 
@@ -202,6 +235,11 @@ func (m *HubManager) WaitForFreshHostTelemetry(ctx context.Context, hostID strin
 	if cleanID == "" {
 		return nil, false
 	}
+	// Invalidate auto-tag memo so the first fresh post-deploy heartbeat immediately transitions
+	// any externally-set pending_report / needs_probe tag back to online without waiting for TTL.
+	m.mu.Lock()
+	delete(m.syncedProbeOnline, cleanID)
+	m.mu.Unlock()
 	if timeout <= 0 {
 		timeout = 20 * time.Second
 	}
@@ -370,7 +408,7 @@ func (m *HubManager) refreshInitialState() {
 	m.mu.Unlock()
 }
 
-// Start launches the background passive WebSocket receiver goroutine cleanly.
+// Start launches the background passive WebSocket receiver and debounced cache flusher cleanly.
 func (m *HubManager) Start() {
 	m.mu.Lock()
 	if m.running {
@@ -382,11 +420,26 @@ func (m *HubManager) Start() {
 	m.running = true
 	m.mu.Unlock()
 
-	m.wg.Add(1)
+	m.wg.Add(2)
 	go m.runLoop(ctx)
+	go m.cacheFlushLoop(ctx)
 }
 
-// Close stops the passive WS receiver and waits cleanly for goroutine exit.
+func (m *HubManager) cacheFlushLoop(ctx context.Context) {
+	defer m.wg.Done()
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			m.flushDirtyCache(ctx)
+		}
+	}
+}
+
+// Close stops the passive WS receiver, flushes dirty telemetry cache to SQLite, and releases idle HTTP sockets.
 func (m *HubManager) Close() {
 	m.stopOnce.Do(func() {
 		m.mu.Lock()
@@ -397,6 +450,14 @@ func (m *HubManager) Close() {
 			cancel()
 		}
 		m.wg.Wait()
+		m.flushDirtyCache(context.Background())
+		m.mu.Lock()
+		phc := m.pooledHTTP
+		m.pooledHTTP = nil
+		m.mu.Unlock()
+		if phc != nil {
+			phc.CloseIdleConnections()
+		}
 	})
 }
 
@@ -406,6 +467,7 @@ func (m *HubManager) Reconnect() ProbeHubStatus {
 	m.cachedHealthAt = time.Time{}
 	m.cachedHealthEP = ""
 	m.connectedEndpoint = ""
+	m.cachedHostCountAt = time.Time{}
 	m.mu.Unlock()
 	m.Start()
 	select {
@@ -416,6 +478,10 @@ func (m *HubManager) Reconnect() ProbeHubStatus {
 }
 
 func (m *HubManager) GetHubStatus() ProbeHubStatus {
+	return m.getHubStatus(false)
+}
+
+func (m *HubManager) getHubStatus(allowCachedHostCount bool) ProbeHubStatus {
 	cfg := config.DefaultProbeHubSettings()
 	if m.cfgMgr != nil {
 		cfg = m.cfgMgr.Get().ProbeHub
@@ -438,12 +504,25 @@ func (m *HubManager) GetHubStatus() ProbeHubStatus {
 		}
 	}
 	frameCount := len(m.frames)
+	cachedCount := m.cachedHostCount
+	cachedAt := m.cachedHostCountAt
 	m.mu.RUnlock()
 
 	totalHosts := frameCount
 	if m.store != nil {
-		if hosts, err := m.store.ListHosts(context.Background()); err == nil && len(hosts) > totalHosts {
-			totalHosts = len(hosts)
+		hostCount := cachedCount
+		needQuery := !allowCachedHostCount || cachedAt.IsZero() || time.Since(cachedAt) >= 10*time.Second
+		if needQuery {
+			if n, err := m.store.CountHosts(context.Background()); err == nil {
+				hostCount = n
+				m.mu.Lock()
+				m.cachedHostCount = n
+				m.cachedHostCountAt = time.Now()
+				m.mu.Unlock()
+			}
+		}
+		if hostCount > totalHosts {
+			totalHosts = hostCount
 		}
 	}
 	if backend == "none" || endpoint == "" {
@@ -474,7 +553,9 @@ func (m *HubManager) GetAllTelemetry() []HostTelemetryFrame {
 	out := make([]HostTelemetryFrame, 0, len(ids))
 	for _, id := range ids {
 		f := m.frames[id]
-		if f.Sparkline == nil {
+		if len(f.Sparkline) > 0 {
+			f.Sparkline = append([]TelemetrySparkPoint(nil), f.Sparkline...)
+		} else {
 			f.Sparkline = []TelemetrySparkPoint{}
 		}
 		out = append(out, f)
@@ -489,12 +570,16 @@ func (m *HubManager) GetHostTelemetry(hostID string) *HostTelemetryFrame {
 	}
 	m.mu.RLock()
 	f, ok := m.frames[clean]
+	if ok {
+		if len(f.Sparkline) > 0 {
+			f.Sparkline = append([]TelemetrySparkPoint(nil), f.Sparkline...)
+		} else {
+			f.Sparkline = []TelemetrySparkPoint{}
+		}
+	}
 	m.mu.RUnlock()
 	if !ok {
 		return nil
-	}
-	if f.Sparkline == nil {
-		f.Sparkline = []TelemetrySparkPoint{}
 	}
 	cp := f
 	return &cp
@@ -512,15 +597,46 @@ func (m *HubManager) SaveHubConfig(ctx context.Context, cfg config.ProbeHubSetti
 	st := m.Reconnect()
 	m.emit("probe:telemetry", ProbeTelemetryEvent{
 		Status:    st,
-		Frames:    m.GetAllTelemetry(),
+		Frames:    []HostTelemetryFrame{},
 		EventType: "status_change",
 	})
 	return saved.ProbeHub, nil
 }
 
-func (m *HubManager) deployDeps() *HubDeployDeps {
+func (m *HubManager) pooledHTTPClient() *http.Client {
+	allowLoopback := allowLoopbackProbeHub()
 	m.mu.RLock()
-	hc := m.httpClient
+	if m.httpClient != nil {
+		hc := m.httpClient
+		m.mu.RUnlock()
+		return hc
+	}
+	if m.pooledHTTP != nil && m.pooledHTTPLoopback == allowLoopback {
+		hc := m.pooledHTTP
+		m.mu.RUnlock()
+		return hc
+	}
+	m.mu.RUnlock()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.httpClient != nil {
+		return m.httpClient
+	}
+	if m.pooledHTTP != nil && m.pooledHTTPLoopback == allowLoopback {
+		return m.pooledHTTP
+	}
+	if m.pooledHTTP != nil {
+		m.pooledHTTP.CloseIdleConnections()
+	}
+	m.pooledHTTP = netsec.NewPooledSafeHTTPClient(45*time.Second, allowLoopback, nil, nil)
+	m.pooledHTTPLoopback = allowLoopback
+	return m.pooledHTTP
+}
+
+func (m *HubManager) deployDeps() *HubDeployDeps {
+	hc := m.pooledHTTPClient()
+	m.mu.RLock()
 	cfBase := m.cfAPIBase
 	m.mu.RUnlock()
 	return &HubDeployDeps{
@@ -546,7 +662,7 @@ func (m *HubManager) DeployCloudflareHub(ctx context.Context, req DeployCloudfla
 	res.Status = &st
 	m.emit("probe:telemetry", ProbeTelemetryEvent{
 		Status:    st,
-		Frames:    m.GetAllTelemetry(),
+		Frames:    []HostTelemetryFrame{},
 		EventType: "status_change",
 	})
 	return res, nil
@@ -564,7 +680,7 @@ func (m *HubManager) DeployHostHub(ctx context.Context, req DeployHostHubRequest
 	res.Status = &st
 	m.emit("probe:telemetry", ProbeTelemetryEvent{
 		Status:    st,
-		Frames:    m.GetAllTelemetry(),
+		Frames:    []HostTelemetryFrame{},
 		EventType: "status_change",
 	})
 	return res, nil
@@ -812,7 +928,7 @@ func (m *HubManager) RotateHubTokens(ctx context.Context, confirm bool) (RotateH
 	st := m.Reconnect()
 	m.emit("probe:telemetry", ProbeTelemetryEvent{
 		Status:    st,
-		Frames:    m.GetAllTelemetry(),
+		Frames:    []HostTelemetryFrame{},
 		EventType: "status_change",
 	})
 	return RotateHubTokensResult{
@@ -1055,11 +1171,6 @@ func (m *HubManager) runSingleWSConnection(ctx context.Context, endpoint, readTo
 	m.connectedEndpoint = endpoint
 	m.mu.Unlock()
 	m.setConnState("connected", "")
-	m.emit("probe:telemetry", ProbeTelemetryEvent{
-		Status:    m.GetHubStatus(),
-		Frames:    m.GetAllTelemetry(),
-		EventType: "status_change",
-	})
 
 	connCtx, connCancel := context.WithCancel(ctx)
 	defer connCancel()
@@ -1152,15 +1263,71 @@ func (m *HubManager) setConnState(state, lastErr string) {
 	m.mu.Unlock()
 	if changed {
 		m.emit("probe:telemetry", ProbeTelemetryEvent{
-			Status:    m.GetHubStatus(),
-			Frames:    m.GetAllTelemetry(),
+			Status:    m.getHubStatus(true),
+			Frames:    []HostTelemetryFrame{},
 			EventType: "status_change",
 		})
 	}
 }
 
+func mergeSparklineRing(prev, incoming []TelemetrySparkPoint) []TelemetrySparkPoint {
+	if len(incoming) == 0 {
+		if prev == nil {
+			return []TelemetrySparkPoint{}
+		}
+		return prev
+	}
+	// Full snapshot replacement when incoming carries >2 points or no prior ring exists.
+	if len(prev) == 0 || len(incoming) > 2 {
+		if len(incoming) > MaxSparklinePoints {
+			incoming = incoming[len(incoming)-MaxSparklinePoints:]
+		}
+		return append([]TelemetrySparkPoint(nil), incoming...)
+	}
+	// Copy-on-write delta merge for 1–2 points, preserving chronological order and deduplicating non-tail timestamps.
+	ring := make([]TelemetrySparkPoint, len(prev), len(prev)+len(incoming))
+	copy(ring, prev)
+	for _, pt := range incoming {
+		n := len(ring)
+		if n > 0 && pt.TS != "" && ring[n-1].TS == pt.TS {
+			ring[n-1] = pt
+			continue
+		}
+		if n == 0 || pt.TS == "" || ring[n-1].TS == "" || pt.TS > ring[n-1].TS {
+			ring = append(ring, pt)
+			continue
+		}
+		// Out-of-order or duplicate non-tail timestamp: update matching TS or insert chronologically.
+		replaced := false
+		insertIdx := n
+		for i := n - 1; i >= 0; i-- {
+			curTS := ring[i].TS
+			if curTS == pt.TS {
+				ring[i] = pt
+				replaced = true
+				break
+			}
+			if curTS != "" && curTS < pt.TS {
+				insertIdx = i + 1
+				break
+			}
+			insertIdx = i
+		}
+		if !replaced {
+			ring = append(ring, TelemetrySparkPoint{})
+			copy(ring[insertIdx+1:], ring[insertIdx:])
+			ring[insertIdx] = pt
+		}
+	}
+	if len(ring) > MaxSparklinePoints {
+		ring = append([]TelemetrySparkPoint(nil), ring[len(ring)-MaxSparklinePoints:]...)
+	}
+	return ring
+}
+
 func (m *HubManager) applySnapshotFrames(ctx context.Context, frames []HostTelemetryFrame, eventType string) {
 	now := time.Now().UTC().Format(time.RFC3339)
+	validFrames := make([]HostTelemetryFrame, 0, len(frames))
 	m.mu.Lock()
 	for _, f := range frames {
 		if strings.TrimSpace(f.HostID) == "" {
@@ -1169,22 +1336,24 @@ func (m *HubManager) applySnapshotFrames(ctx context.Context, frames []HostTelem
 		if f.Sparkline == nil {
 			f.Sparkline = []TelemetrySparkPoint{}
 		}
+		if len(f.Sparkline) > MaxSparklinePoints {
+			f.Sparkline = append([]TelemetrySparkPoint(nil), f.Sparkline[len(f.Sparkline)-MaxSparklinePoints:]...)
+		}
 		m.frames[f.HostID] = f
+		delete(m.dirtyCacheHosts, f.HostID)
+		validFrames = append(validFrames, f)
 	}
 	m.lastPushAt = now
 	m.mu.Unlock()
 
-	for _, f := range frames {
-		if strings.TrimSpace(f.HostID) == "" {
-			continue
-		}
-		m.persistFrameToCache(ctx, f)
+	m.persistFramesBatch(ctx, validFrames)
+	for _, f := range validFrames {
 		m.syncHostProbeAutoTag(ctx, f.HostID, f.Online)
 		m.evaluateSubscriptionLink(ctx, f)
 	}
 
 	m.emit("probe:telemetry", ProbeTelemetryEvent{
-		Status:    m.GetHubStatus(),
+		Status:    m.getHubStatus(false),
 		Frames:    m.GetAllTelemetry(),
 		EventType: eventType,
 	})
@@ -1194,59 +1363,112 @@ func (m *HubManager) applyDeltaFrame(ctx context.Context, frame HostTelemetryFra
 	if strings.TrimSpace(frame.HostID) == "" {
 		return
 	}
-	if frame.Sparkline == nil {
-		frame.Sparkline = []TelemetrySparkPoint{}
-	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	m.mu.Lock()
-	m.frames[frame.HostID] = frame
+	prev, hasPrev := m.frames[frame.HostID]
+	merged := frame
+	if eventType == "host_offline" && len(frame.Sparkline) == 0 && hasPrev {
+		merged.Sparkline = prev.Sparkline
+	} else {
+		merged.Sparkline = mergeSparklineRing(prev.Sparkline, frame.Sparkline)
+	}
+	if merged.Sparkline == nil {
+		merged.Sparkline = []TelemetrySparkPoint{}
+	}
+	m.frames[frame.HostID] = merged
+	shouldPersistNow := !hasPrev || prev.Online != merged.Online
+	if !shouldPersistNow {
+		m.dirtyCacheHosts[frame.HostID] = struct{}{}
+	} else {
+		delete(m.dirtyCacheHosts, frame.HostID)
+	}
 	m.lastPushAt = now
+	var immediatePersistFrame HostTelemetryFrame
+	if shouldPersistNow {
+		immediatePersistFrame = merged
+		if len(merged.Sparkline) > 0 {
+			immediatePersistFrame.Sparkline = append([]TelemetrySparkPoint(nil), merged.Sparkline...)
+		}
+	}
+	emitFrame := merged
+	if eventType == "host_offline" {
+		emitFrame.Sparkline = []TelemetrySparkPoint{}
+	} else if n := len(merged.Sparkline); n > 0 {
+		emitFrame.Sparkline = []TelemetrySparkPoint{merged.Sparkline[n-1]}
+	} else {
+		emitFrame.Sparkline = []TelemetrySparkPoint{}
+	}
 	m.mu.Unlock()
 
-	m.persistFrameToCache(ctx, frame)
-	m.syncHostProbeAutoTag(ctx, frame.HostID, frame.Online)
-	m.evaluateSubscriptionLink(ctx, frame)
+	if shouldPersistNow {
+		m.persistFramesBatch(ctx, []HostTelemetryFrame{immediatePersistFrame})
+	}
+	m.syncHostProbeAutoTag(ctx, merged.HostID, merged.Online)
+	m.evaluateSubscriptionLink(ctx, merged)
 
 	m.emit("probe:telemetry", ProbeTelemetryEvent{
-		Status:      m.GetHubStatus(),
-		Frames:      m.GetAllTelemetry(),
-		DeltaHostID: frame.HostID,
+		Status:      m.getHubStatus(true),
+		Frames:      []HostTelemetryFrame{emitFrame},
+		DeltaHostID: merged.HostID,
 		EventType:   eventType,
 	})
 }
 
 func (m *HubManager) markLocalHostOffline(ctx context.Context, hostID string) {
 	clean := strings.TrimSpace(hostID)
+	var emitFrame HostTelemetryFrame
 	m.mu.Lock()
 	f, ok := m.frames[clean]
 	if ok {
-		f.Online = false
-		m.frames[clean] = f
+		var persistFrame HostTelemetryFrame
+		persistNow := false
+		if f.Online {
+			f.Online = false
+			m.frames[clean] = f
+			delete(m.dirtyCacheHosts, clean)
+			persistNow = true
+			persistFrame = f
+			if len(f.Sparkline) > 0 {
+				persistFrame.Sparkline = append([]TelemetrySparkPoint(nil), f.Sparkline...)
+			}
+		} else {
+			m.dirtyCacheHosts[clean] = struct{}{}
+		}
 		m.lastPushAt = time.Now().UTC().Format(time.RFC3339)
-	}
-	m.mu.Unlock()
-	if ok {
-		m.persistFrameToCache(ctx, f)
+		emitFrame = f
+		emitFrame.Sparkline = []TelemetrySparkPoint{}
+		m.mu.Unlock()
+		if persistNow {
+			m.persistFramesBatch(ctx, []HostTelemetryFrame{persistFrame})
+		}
 		m.syncHostProbeAutoTag(ctx, clean, false)
 		m.evaluateSubscriptionLink(ctx, f)
 		m.emit("probe:telemetry", ProbeTelemetryEvent{
-			Status:      m.GetHubStatus(),
-			Frames:      m.GetAllTelemetry(),
+			Status:      m.getHubStatus(true),
+			Frames:      []HostTelemetryFrame{emitFrame},
 			DeltaHostID: clean,
 			EventType:   "host_offline",
 		})
+		return
 	}
+	m.mu.Unlock()
 }
 
 func (m *HubManager) syncHostProbeAutoTag(ctx context.Context, hostID string, online bool) {
 	if m == nil || m.store == nil || strings.TrimSpace(hostID) == "" {
 		return
 	}
-	rec, err := m.store.GetHost(ctx, hostID)
+	m.mu.RLock()
+	if prev, seen := m.syncedProbeOnline[hostID]; seen && prev.online == online && time.Since(prev.at) < probeAutoTagCacheTTL {
+		m.mu.RUnlock()
+		return
+	}
+	m.mu.RUnlock()
+
+	cur, err := m.store.GetHostAutoTags(ctx, hostID)
 	if err != nil {
 		return
 	}
-	cur := store.ParseHostAutoTags(rec.AutoTagsJSON)
 	curVal := strings.TrimSpace(cur.Dims[store.AutoTagDimProbe].Value)
 
 	targetState := ""
@@ -1262,6 +1484,9 @@ func (m *HubManager) syncHostProbeAutoTag(ctx context.Context, hostID string, on
 		}
 	}
 	if targetState == "" {
+		m.mu.Lock()
+		m.syncedProbeOnline[hostID] = syncedProbeEntry{online: online, at: time.Now()}
+		m.mu.Unlock()
 		return
 	}
 	updated, err := m.store.UpsertHostAutoTags(ctx, hostID, map[string]store.AutoTagEntry{
@@ -1270,34 +1495,78 @@ func (m *HubManager) syncHostProbeAutoTag(ctx context.Context, hostID string, on
 	if err != nil {
 		return
 	}
-	m.mu.RLock()
+	m.mu.Lock()
+	m.syncedProbeOnline[hostID] = syncedProbeEntry{online: online, at: time.Now()}
 	hook := m.hostUpdatedFn
-	m.mu.RUnlock()
+	m.mu.Unlock()
 	if hook != nil {
 		hook(updated)
 	}
 }
 
-func (m *HubManager) persistFrameToCache(ctx context.Context, f HostTelemetryFrame) {
-	if m.store == nil {
-		return
-	}
-	frameRaw, err := json.Marshal(f)
+func buildTelemetryCacheRecord(f HostTelemetryFrame) (store.HostTelemetryCacheRecord, bool) {
+	// Store Sparkline strictly once in sparkline_json (never duplicated inside frame_json!).
+	frameNoSpark := f
+	frameNoSpark.Sparkline = nil
+	frameRaw, err := json.Marshal(frameNoSpark)
 	if err != nil {
-		return
+		return store.HostTelemetryCacheRecord{}, false
 	}
-	sparkRaw, _ := json.Marshal(f.Sparkline)
-	_ = m.store.UpsertHostTelemetryCache(ctx, m.vault, store.HostTelemetryCacheRecord{
+	spark := f.Sparkline
+	if spark == nil {
+		spark = []TelemetrySparkPoint{}
+	}
+	sparkRaw, _ := json.Marshal(spark)
+	return store.HostTelemetryCacheRecord{
 		HostID:        f.HostID,
 		FrameJSON:     string(frameRaw),
 		SparklineJSON: string(sparkRaw),
 		Online:        f.Online,
 		ReportedAt:    f.ReportedAt,
-	})
+	}, true
+}
+
+func (m *HubManager) persistFramesBatch(ctx context.Context, frames []HostTelemetryFrame) {
+	if m.store == nil || len(frames) == 0 {
+		return
+	}
+	recs := make([]store.HostTelemetryCacheRecord, 0, len(frames))
+	for _, f := range frames {
+		if rec, ok := buildTelemetryCacheRecord(f); ok {
+			recs = append(recs, rec)
+		}
+	}
+	if len(recs) > 0 {
+		_ = m.store.UpsertHostTelemetryCacheBatch(ctx, m.vault, recs)
+	}
+}
+
+func (m *HubManager) flushDirtyCache(ctx context.Context) {
+	if m == nil || m.store == nil {
+		return
+	}
+	m.mu.Lock()
+	if len(m.dirtyCacheHosts) == 0 {
+		m.mu.Unlock()
+		return
+	}
+	batch := make([]HostTelemetryFrame, 0, len(m.dirtyCacheHosts))
+	for hostID := range m.dirtyCacheHosts {
+		if f, ok := m.frames[hostID]; ok {
+			cp := f
+			if len(f.Sparkline) > 0 {
+				cp.Sparkline = append([]TelemetrySparkPoint(nil), f.Sparkline...)
+			}
+			batch = append(batch, cp)
+		}
+		delete(m.dirtyCacheHosts, hostID)
+	}
+	m.mu.Unlock()
+	m.persistFramesBatch(ctx, batch)
 }
 
 // evaluateSubscriptionLink updates self-hosted proxy node health ("dead" on offline, "degraded" on monthly quota >= warnPct,
-// "active" when healthy) whenever autoLinkSubscriptions is enabled.
+// "active" when healthy) whenever autoLinkSubscriptions is enabled, skipping DB work when state is unchanged.
 func (m *HubManager) evaluateSubscriptionLink(ctx context.Context, f HostTelemetryFrame) {
 	m.mu.RLock()
 	fn := m.subLinkFn
@@ -1309,23 +1578,56 @@ func (m *HubManager) evaluateSubscriptionLink(ctx context.Context, f HostTelemet
 	if !cfg.AutoLinkSubscriptions {
 		return
 	}
+	targetHealth := "active"
+	reason := "probe hub heartbeat healthy"
 	if !f.Online {
-		_, _ = fn(ctx, f.HostID, "dead", "probe hub reported host offline")
-		return
-	}
-	warnPct := cfg.MonthlyQuotaWarnPct
-	if warnPct <= 0 {
-		warnPct = 95
-	}
-	if m.store != nil {
-		if host, err := m.store.GetHost(ctx, f.HostID); err == nil && host.MonthlyBwGB > 0 {
+		targetHealth = "dead"
+		reason = "probe hub reported host offline"
+	} else {
+		warnPct := cfg.MonthlyQuotaWarnPct
+		if warnPct <= 0 {
+			warnPct = 95
+		}
+		monthlyBwGB := m.getCachedHostMonthlyBwGB(ctx, f.HostID)
+		if monthlyBwGB > 0 {
 			usedBytes := float64(f.MonthRxBytes + f.MonthTxBytes)
-			quotaBytes := host.MonthlyBwGB * 1024 * 1024 * 1024
+			quotaBytes := monthlyBwGB * 1024 * 1024 * 1024
 			if quotaBytes > 0 && (usedBytes/quotaBytes)*100.0 >= float64(warnPct) {
-				_, _ = fn(ctx, f.HostID, "degraded", fmt.Sprintf("monthly traffic reached %.1f%% (>= %d%%)", (usedBytes/quotaBytes)*100.0, warnPct))
-				return
+				targetHealth = "degraded"
+				reason = fmt.Sprintf("monthly traffic reached %.1f%% (>= %d%%)", (usedBytes/quotaBytes)*100.0, warnPct)
 			}
 		}
 	}
-	_, _ = fn(ctx, f.HostID, "active", "probe hub heartbeat healthy")
+
+	m.mu.RLock()
+	prevHealth, seen := m.syncedSubHealth[f.HostID]
+	m.mu.RUnlock()
+	if seen && prevHealth.health == targetHealth && time.Since(prevHealth.at) < subHealthCacheTTL {
+		return
+	}
+	if _, err := fn(ctx, f.HostID, targetHealth, reason); err == nil {
+		m.mu.Lock()
+		m.syncedSubHealth[f.HostID] = syncedSubEntry{health: targetHealth, at: time.Now()}
+		m.mu.Unlock()
+	}
+}
+
+func (m *HubManager) getCachedHostMonthlyBwGB(ctx context.Context, hostID string) float64 {
+	if m.store == nil {
+		return 0
+	}
+	m.mu.RLock()
+	entry, ok := m.cachedHostBw[hostID]
+	m.mu.RUnlock()
+	if ok && time.Since(entry.at) < 30*time.Second {
+		return entry.bwGB
+	}
+	bw, err := m.store.GetHostMonthlyBwGB(ctx, hostID)
+	if err != nil {
+		return 0
+	}
+	m.mu.Lock()
+	m.cachedHostBw[hostID] = cachedHostBwEntry{bwGB: bw, at: time.Now()}
+	m.mu.Unlock()
+	return bw
 }

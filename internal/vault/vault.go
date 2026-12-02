@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -104,15 +105,20 @@ type Vault struct {
 	masterKey        []byte
 	keyVersion       int
 	activeSecrets    map[string]struct{}
+	activeSnap       atomic.Pointer[scrubSnapshot]
 	refScanner       SettingsRefScanner
 	extraRefScanners []SettingsRefScanner
 	mu               sync.RWMutex
 
-	ephemeralMu    sync.Mutex
-	ephemeralKey   []byte
-	ephemeralSeq   uint64
-	ephemeralSlots map[string]ephemeralSlot
-	ephemeralScrub map[string]ephemeralScrubEntry
+	ephemeralMu            sync.Mutex
+	ephemeralKey           []byte
+	ephemeralSeq           uint64
+	ephemeralSlots         map[string]ephemeralSlot
+	ephemeralScrub         map[string]ephemeralScrubEntry
+	ephemeralScrubCount    atomic.Int32
+	ephemeralNextExpiryNs  atomic.Int64
+	ephemeralSnap          atomic.Pointer[scrubSnapshot]
+	mergedSnap             atomic.Pointer[mergedScrubCache]
 }
 
 // EnsureSchema creates credentials and credential_refs tables if opened standalone.
@@ -1242,6 +1248,7 @@ func (v *Vault) scanSettingsRefs(ctx context.Context) map[string][]CredentialRef
 func (v *Vault) warmupActiveSecrets(ctx context.Context) {
 	rows, err := v.db.QueryContext(ctx, `SELECT ref, kind, ciphertext, key_version FROM credentials`)
 	if err != nil {
+		v.rebuildActiveSnapLocked()
 		return
 	}
 	defer rows.Close()
@@ -1253,18 +1260,44 @@ func (v *Vault) warmupActiveSecrets(ctx context.Context) {
 			continue
 		}
 		if p, err := decryptPayload(v.masterKey, ref, kind, ver, ct); err == nil {
-			v.trackSecretLocked(p)
+			v.trackSecretNoRebuildLocked(p)
 		}
 	}
+	v.rebuildActiveSnapLocked()
 }
 
-func (v *Vault) trackSecretLocked(p SecretPayload) {
+func (v *Vault) trackSecretNoRebuildLocked(p SecretPayload) bool {
+	added := false
 	for _, s := range []string{p.Secret, p.Passphrase} {
 		s = strings.TrimSpace(s)
 		if len(s) >= 4 && utf8.ValidString(s) {
-			v.activeSecrets[s] = struct{}{}
+			if _, ok := v.activeSecrets[s]; !ok {
+				v.activeSecrets[s] = struct{}{}
+				added = true
+			}
 		}
 	}
+	return added
+}
+
+func (v *Vault) trackSecretLocked(p SecretPayload) {
+	if v.trackSecretNoRebuildLocked(p) {
+		v.rebuildActiveSnapLocked()
+	}
+}
+
+func (v *Vault) rebuildActiveSnapLocked() {
+	if len(v.activeSecrets) == 0 {
+		v.activeSnap.Store(nil)
+		return
+	}
+	list := make([]string, 0, len(v.activeSecrets))
+	for s := range v.activeSecrets {
+		if len(s) >= 4 {
+			list = append(list, s)
+		}
+	}
+	v.activeSnap.Store(buildScrubSnapshot(list))
 }
 
 func encryptPayload(masterKey []byte, ref, kind string, keyVersion int, payload SecretPayload) ([]byte, error) {

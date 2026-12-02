@@ -365,7 +365,10 @@ export async function attachHostTerminal(
       entry.error = snap.error;
       entry.lastCols = snap.cols || cols;
       entry.lastRows = snap.rows || rows;
-      if (snap.scrollback && entry.rawTail === '') {
+      if (
+        snap.scrollback &&
+        (entry.rawTail === '' || (opts.forceReconnect && !entry.rawTail.endsWith(snap.scrollback)))
+      ) {
         appendTextToEntry(entry, snap.scrollback);
       }
       if (snap.seq && snap.seq > entry.lastSeq) {
@@ -621,6 +624,20 @@ export async function disconnectHostTerminal(hostId: string): Promise<void> {
     }
     entry.ws = null;
   }
+  // Reclaim xterm scrollback buffer & canvas DOM (~5-15 MB/host) on explicit disconnect while preserving a 4 KB tail for quick AI handoff.
+  if (entry.term) {
+    try {
+      entry.term.dispose();
+    } catch {
+      // ignore dispose errors
+    }
+    entry.term = null;
+  }
+  entry.fitAddon = null;
+  entry.fallbackPre = null;
+  entry.visualInitPromise = null;
+  entry.innerEl.innerHTML = '';
+  entry.rawTail = entry.rawTail.slice(-4096);
   notifyEntry(entry);
   if (sid) {
     try {

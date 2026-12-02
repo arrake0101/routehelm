@@ -1,6 +1,16 @@
 import { BotIcon, CornerUpLeftIcon, SparklesIcon } from 'lucide-react';
 import type * as React from 'react';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import {
   Badge,
   Button,
@@ -65,6 +75,83 @@ export interface AgentMessageListProps {
 
 const EMPTY_CREDENTIALS: CredentialMeta[] = [];
 
+interface StreamingFlagStore {
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: () => boolean;
+}
+
+const DEFAULT_STREAMING_STORE: StreamingFlagStore = {
+  subscribe: () => () => {},
+  getSnapshot: () => false,
+};
+
+const AnyStreamingStoreContext = createContext<StreamingFlagStore>(DEFAULT_STREAMING_STORE);
+
+function useAnyStreamingFlag(): boolean {
+  const store = useContext(AnyStreamingStoreContext);
+  return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+}
+
+const UserRewindLeafButton = memo(function UserRewindLeafButton({
+  msg,
+  locale,
+  onRewind,
+}: {
+  msg: UIMessage;
+  locale: string;
+  onRewind: (message: UIMessage) => void;
+}): React.ReactElement {
+  const isAnyStreaming = useAnyStreamingFlag();
+  const tUser = (k: string) => translate(locale, k);
+  return (
+    <MessageAction
+      tooltip={tUser('core.agent.action.rewindTooltip')}
+      className="shrink-0 opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 motion-reduce:transition-none"
+    >
+      <Button
+        size="icon"
+        variant="ghost"
+        disabled={isAnyStreaming}
+        aria-label={`${tUser('core.agent.action.rewind')} ${msg.id}`}
+        data-testid={`agent-user-rewind-${msg.id}`}
+        onClick={() => onRewind(msg)}
+        className="h-5 w-5 rounded-[var(--rh-radius-sm)] text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]"
+      >
+        <CornerUpLeftIcon className="h-3 w-3" />
+      </Button>
+    </MessageAction>
+  );
+});
+
+const StreamingAwareMessageActionBar = memo(function StreamingAwareMessageActionBar({
+  message,
+  locale,
+  isOlderTurn,
+  onCopy,
+  onRewind,
+  onFork,
+}: {
+  message: UIMessage;
+  locale: string;
+  isOlderTurn: boolean;
+  onCopy: (text: string) => void;
+  onRewind: (message: UIMessage) => void;
+  onFork: (messageId: string) => void;
+}): React.ReactElement {
+  const isAnyStreaming = useAnyStreamingFlag();
+  return (
+    <MessageActionBar
+      message={message}
+      locale={locale}
+      streaming={isAnyStreaming}
+      isOlderTurn={isOlderTurn}
+      onCopy={onCopy}
+      onRewind={onRewind}
+      onFork={onFork}
+    />
+  );
+});
+
 function useLiveElapsedLabel(active: boolean): string {
   const [elapsedMs, setElapsedMs] = useState(0);
   const startedAtRef = useRef<number | null>(null);
@@ -79,9 +166,10 @@ function useLiveElapsedLabel(active: boolean): string {
     startedAtRef.current = start;
     setElapsedMs(0);
     const id = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       if (startedAtRef.current === null) return;
       setElapsedMs(Math.max(0, Date.now() - startedAtRef.current));
-    }, 200);
+    }, 500);
     return () => {
       window.clearInterval(id);
     };
@@ -203,7 +291,6 @@ export interface MessageItemProps {
   msg: UIMessage;
   isOlderTurn: boolean;
   isTurnStreaming: boolean;
-  isAnyStreaming: boolean;
   locale: string;
   credentials: CredentialMeta[];
   hasSecretResolver: boolean;
@@ -229,7 +316,6 @@ function MessageItemImpl({
   msg,
   isOlderTurn,
   isTurnStreaming,
-  isAnyStreaming,
   locale,
   credentials,
   hasSecretResolver,
@@ -298,7 +384,6 @@ function MessageItemImpl({
   }, [msg.role, msg.parts]);
 
   if (msg.role === 'user' || !derived) {
-    const tUser = (k: string) => translate(locale, k);
     return (
       <Message
         role="user"
@@ -311,22 +396,7 @@ function MessageItemImpl({
           <MessageContent className="min-w-0 flex-1 whitespace-pre-wrap leading-[1.55]">
             {msg.plainText}
           </MessageContent>
-          <MessageAction
-            tooltip={tUser('core.agent.action.rewindTooltip')}
-            className="shrink-0 opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 motion-reduce:transition-none"
-          >
-            <Button
-              size="icon"
-              variant="ghost"
-              disabled={isAnyStreaming}
-              aria-label={`${tUser('core.agent.action.rewind')} ${msg.id}`}
-              data-testid={`agent-user-rewind-${msg.id}`}
-              onClick={() => onRewind(msg)}
-              className="h-5 w-5 rounded-[var(--rh-radius-sm)] text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]"
-            >
-              <CornerUpLeftIcon className="h-3 w-3" />
-            </Button>
-          </MessageAction>
+          <UserRewindLeafButton msg={msg} locale={locale} onRewind={onRewind} />
         </div>
         {msg.contextRefs && msg.contextRefs.length > 0 && (
           <div className="flex flex-wrap gap-1 pt-0.5">
@@ -444,10 +514,9 @@ function MessageItemImpl({
       {turnStatus === 'streaming' && <StreamingAnswerFooter locale={locale} />}
 
       {turnStatus === 'completed' && (
-        <MessageActionBar
+        <StreamingAwareMessageActionBar
           message={msg}
           locale={locale}
-          streaming={isAnyStreaming}
           isOlderTurn={isOlderTurn}
           onCopy={onCopy}
           onRewind={onRewind}
@@ -531,6 +600,32 @@ function AgentMessageListImpl({
 }: AgentMessageListProps): React.ReactElement {
   const t = (k: string) => translate(locale, k);
 
+  // Wave 27: Ref-backed external streaming flag store so completed MessageItem rows
+  // have true O(1) zero re-renders when `streaming` toggles false <-> true.
+  const anyStreamingRef = useRef<boolean>(streaming);
+  const streamingListenersRef = useRef<Set<() => void>>(new Set());
+  const streamingFlagStore = useMemo<StreamingFlagStore>(
+    () => ({
+      subscribe: (listener) => {
+        streamingListenersRef.current.add(listener);
+        return () => {
+          streamingListenersRef.current.delete(listener);
+        };
+      },
+      getSnapshot: () => anyStreamingRef.current,
+    }),
+    [],
+  );
+
+  useEffect(() => {
+    if (anyStreamingRef.current !== streaming) {
+      anyStreamingRef.current = streaming;
+      for (const listener of streamingListenersRef.current) {
+        listener();
+      }
+    }
+  }, [streaming]);
+
   // Ref-backed callback proxies guarantee completed MessageItems never re-render even if a parent passes inline functions
   const callbacksRef = useRef({
     onCopy,
@@ -557,10 +652,12 @@ function AgentMessageListImpl({
     callbacksRef.current.onCopy(txt);
   }, []);
   const stableOnRewind = useCallback((message: UIMessage) => {
+    if (anyStreamingRef.current) return;
     const handler = callbacksRef.current.onRewind ?? callbacksRef.current.onRetry;
     handler?.(message);
   }, []);
   const stableOnFork = useCallback((messageId: string) => {
+    if (anyStreamingRef.current) return;
     callbacksRef.current.onFork(messageId);
   }, []);
   const stableOnResolveSecretInput = useCallback(
@@ -623,7 +720,8 @@ function AgentMessageListImpl({
   const hasSecretResolver = Boolean(onResolveSecretInput);
 
   return (
-    <ChatContainerRoot className="flex min-h-0 flex-1 flex-col overflow-hidden">
+    <AnyStreamingStoreContext.Provider value={streamingFlagStore}>
+      <ChatContainerRoot className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <ChatScrollSynchronizer
         sessionId={sessionId}
         userMsgCount={userMsgCount}
@@ -691,7 +789,6 @@ function AgentMessageListImpl({
               msg={msg}
               isOlderTurn={isOlderTurn}
               isTurnStreaming={isTurnStreaming}
-              isAnyStreaming={streaming}
               locale={locale}
               credentials={msgHasSecret ? credentials : EMPTY_CREDENTIALS}
               hasSecretResolver={hasSecretResolver}
@@ -736,6 +833,7 @@ function AgentMessageListImpl({
         data-testid="agent-scroll-to-bottom-btn"
       />
     </ChatContainerRoot>
+    </AnyStreamingStoreContext.Provider>
   );
 }
 

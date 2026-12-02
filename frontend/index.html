@@ -11,6 +11,10 @@
         if (t === 'dark' || t === 'light') {
           document.documentElement.setAttribute('data-theme', t);
         }
+        var l = localStorage.getItem('rh-locale');
+        if (l) {
+          document.documentElement.lang = l;
+        }
       } catch (e) {}
     </script>
   </head>

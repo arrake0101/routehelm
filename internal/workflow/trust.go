@@ -30,6 +30,10 @@ type trustNodeDigestMeta struct {
 // (tags, regions, onlineOnly) against current store hosts. Shared 1:1 across PreviewStepPlan,
 // PreviewWorkflowPlan, GetTrustOverview, and RunWorkflow!
 func (m *Manager) ResolveHostSelector(ctx context.Context, sel HostSelector) ([]ResolvedHostTarget, error) {
+	return m.resolveHostSelectorCached(ctx, sel, nil)
+}
+
+func (m *Manager) resolveHostSelectorCached(ctx context.Context, sel HostSelector, cache *planPreviewCache) ([]ResolvedHostTarget, error) {
 	mode := strings.ToLower(strings.TrimSpace(sel.Mode))
 	if mode == "" {
 		mode = "static"
@@ -46,6 +50,7 @@ func (m *Manager) ResolveHostSelector(ctx context.Context, sel HostSelector) ([]
 		wantRegions := lowerSet(sel.Regions)
 		out := make([]ResolvedHostTarget, 0)
 		for _, h := range allHosts {
+			cache.putHost(h)
 			if sel.OnlineOnly && !strings.EqualFold(strings.TrimSpace(h.Status), "online") {
 				continue
 			}
@@ -80,7 +85,7 @@ func (m *Manager) ResolveHostSelector(ctx context.Context, sel HostSelector) ([]
 
 	// Static mode
 	ids := dedupeTrimmedStrings(sel.HostIDs)
-	hosts, _ := m.lookupResolvedHosts(ctx, ids, true, "en-US")
+	hosts, _ := m.lookupResolvedHostsCached(ctx, ids, true, "en-US", cache)
 	if hosts == nil {
 		hosts = []ResolvedHostTarget{}
 	}
@@ -90,22 +95,39 @@ func (m *Manager) ResolveHostSelector(ctx context.Context, sel HostSelector) ([]
 // resolveDefinitionHosts resolves the playbook-level target hosts via HostSelector (dynamic/static)
 // with backward-compatible fallback to Definition.TargetHostIDs.
 func (m *Manager) resolveDefinitionHosts(ctx context.Context, def Definition, locale string) ([]ResolvedHostTarget, []string, []string) {
+	return m.resolveDefinitionHostsCached(ctx, def, locale, nil)
+}
+
+func (m *Manager) resolveDefinitionHostsCached(ctx context.Context, def Definition, locale string, cache *planPreviewCache) ([]ResolvedHostTarget, []string, []string) {
+	if cache != nil && cache.wfHostsResolved {
+		return cache.wfResolvedHosts, cache.wfHostIDs, cache.wfHostWarns
+	}
+	var targets []ResolvedHostTarget
+	var ids []string
+	var warns []string
 	if def.HostSelector != nil && strings.EqualFold(strings.TrimSpace(def.HostSelector.Mode), "dynamic") {
-		targets, err := m.ResolveHostSelector(ctx, *def.HostSelector)
+		resolved, err := m.resolveHostSelectorCached(ctx, *def.HostSelector, cache)
 		if err != nil {
 			return []ResolvedHostTarget{}, nil, []string{m.scrubStr(err.Error())}
 		}
-		ids := make([]string, 0, len(targets))
+		targets = resolved
+		ids = make([]string, 0, len(targets))
 		for _, t := range targets {
 			ids = append(ids, t.ID)
 		}
-		return targets, ids, nil
+	} else {
+		ids = dedupeTrimmedStrings(def.TargetHostIDs)
+		if len(ids) == 0 && def.HostSelector != nil {
+			ids = dedupeTrimmedStrings(def.HostSelector.HostIDs)
+		}
+		targets, warns = m.lookupResolvedHostsCached(ctx, ids, true, locale, cache)
 	}
-	ids := dedupeTrimmedStrings(def.TargetHostIDs)
-	if len(ids) == 0 && def.HostSelector != nil {
-		ids = dedupeTrimmedStrings(def.HostSelector.HostIDs)
+	if cache != nil {
+		cache.wfHostsResolved = true
+		cache.wfResolvedHosts = targets
+		cache.wfHostIDs = ids
+		cache.wfHostWarns = warns
 	}
-	targets, warns := m.lookupResolvedHosts(ctx, ids, true, locale)
 	return targets, ids, warns
 }
 
@@ -322,14 +344,19 @@ func (m *Manager) computeWorkflowTrustDigestVisited(
 	return "sha256:" + hex.EncodeToString(sum[:]), metaByNode, anyScriptDrifted
 }
 
-// GetTrustOverview evaluates the canonical TrustDigest, target hosts, risk classification,
-// and local-script drift status of a workflow for both UI TrustOverviewModal and runtime gating.
-func (m *Manager) GetTrustOverview(ctx context.Context, rawDef Definition, locale string) (TrustOverview, error) {
-	def, err := m.resolveWorkflowForPlan(ctx, rawDef)
-	if err != nil {
-		return TrustOverview{}, err
-	}
-	// If caller passed an edited definition (with ID), overlay stored trust anchor for accurate diff/reason detection
+type trustFastEval struct {
+	Definition       Definition
+	CurrentDigest    string
+	DigestMeta       map[string]trustNodeDigestMeta
+	HasMissing       bool
+	ScriptDrifted    bool
+	HasMutatingSteps bool
+	RequiresTrust    bool
+	IsTrusted        bool
+	Reason           string
+}
+
+func (m *Manager) overlayStoredTrustAnchor(ctx context.Context, def Definition) Definition {
 	if def.ID != "" && m != nil && m.store != nil && !def.IsOfficial {
 		if storedRec, serr := m.store.GetWorkflow(ctx, def.ID); serr == nil {
 			if def.TrustedDigest == "" {
@@ -343,17 +370,104 @@ func (m *Manager) GetTrustOverview(ctx context.Context, rawDef Definition, local
 			}
 		}
 	}
+	return def
+}
+
+// evaluateTrustDigestFast evaluates live TrustDigest, local script integrity, and mutating-step
+// status in a single SHA-256 pass with ZERO PreviewWorkflowPlan rendering — used by trusted
+// executeGraphRun, RerunFromNode, RetryFailedHosts, and TrustWorkflow fast paths.
+func (m *Manager) evaluateTrustDigestFast(ctx context.Context, rawDef Definition) (trustFastEval, error) {
+	def, err := m.resolveWorkflowForPlan(ctx, rawDef)
+	if err != nil {
+		return trustFastEval{}, err
+	}
+	def = m.overlayStoredTrustAnchor(ctx, def)
+	currentDigest, digestMeta, scriptDrifted := m.ComputeWorkflowTrustDigest(ctx, def)
+	anyMissing := hasMissingLocalScript(digestMeta)
+	hasLocalScripts := len(digestMeta) > 0
+
+	trustedDigest := strings.TrimSpace(def.TrustedDigest)
+	if trustedDigest != "" && trustedDigest == currentDigest && !anyMissing {
+		scriptDrifted = false
+	} else if trustedDigest != "" && trustedDigest != currentDigest && hasLocalScripts {
+		scriptDrifted = true
+	}
+
+	hasMut := false
+	for _, n := range def.Nodes {
+		if n.Policy.Disabled {
+			continue
+		}
+		if n.Type == "trigger.form" || n.Type == "trigger.cron" || n.Type == "data.transform" || n.Type == "logic.branch" || n.Type == "output.artifact" || n.Type == "hitl.approve" {
+			continue
+		}
+		if m.nodeRequiresTrustInFastEval(n, digestMeta[n.ID], def.IsDraftFromChat) {
+			hasMut = true
+			break
+		}
+	}
+	requiresTrust := hasMut || scriptDrifted || anyMissing
+	isTrusted := false
+	reason := "untrusted_new"
+	switch {
+	case !requiresTrust:
+		isTrusted = true
+		reason = "read_only"
+	case anyMissing || scriptDrifted:
+		isTrusted = false
+		reason = "script_file_changed"
+	case trustedDigest != "" && trustedDigest == currentDigest:
+		isTrusted = true
+		reason = "trusted"
+	case def.IsDraftFromChat:
+		isTrusted = false
+		reason = "draft_from_chat"
+	case trustedDigest != "" && trustedDigest != currentDigest:
+		isTrusted = false
+		reason = "definition_changed"
+	default:
+		isTrusted = false
+		reason = "untrusted_new"
+	}
+
+	return trustFastEval{
+		Definition:       def,
+		CurrentDigest:    currentDigest,
+		DigestMeta:       digestMeta,
+		HasMissing:       anyMissing,
+		ScriptDrifted:    scriptDrifted,
+		HasMutatingSteps: hasMut || scriptDrifted || anyMissing,
+		RequiresTrust:    requiresTrust,
+		IsTrusted:        isTrusted,
+		Reason:           reason,
+	}, nil
+}
+
+// GetTrustOverview evaluates the canonical TrustDigest, target hosts, risk classification,
+// and local-script drift status of a workflow for both UI TrustOverviewModal and runtime gating.
+func (m *Manager) GetTrustOverview(ctx context.Context, rawDef Definition, locale string) (TrustOverview, error) {
+	ov, _, err := m.getTrustOverviewWithMeta(ctx, rawDef, locale)
+	return ov, err
+}
+
+func (m *Manager) getTrustOverviewWithMeta(ctx context.Context, rawDef Definition, locale string) (TrustOverview, map[string]trustNodeDigestMeta, error) {
+	def, err := m.resolveWorkflowForPlan(ctx, rawDef)
+	if err != nil {
+		return TrustOverview{}, nil, err
+	}
+	def = m.overlayStoredTrustAnchor(ctx, def)
 
 	currentDigest, digestMeta, scriptDrifted := m.ComputeWorkflowTrustDigest(ctx, def)
-	resolvedHosts, _, hostWarns := m.resolveDefinitionHosts(ctx, def, locale)
+	cache := newPlanPreviewCache()
+	resolvedHosts, _, hostWarns := m.resolveDefinitionHostsCached(ctx, def, locale, cache)
 	if resolvedHosts == nil {
 		resolvedHosts = []ResolvedHostTarget{}
 	}
 
-	plans, _ := m.PreviewWorkflowPlan(ctx, PreviewWorkflowPlanRequest{
+	plans, _ := m.previewWorkflowPlanWithCache(ctx, PreviewWorkflowPlanRequest{
 		Workflow: def,
 		Locale:   locale,
-	})
+	}, cache)
 
 	steps := make([]TrustStepSummary, 0, len(def.Nodes))
 	warnings := append([]string(nil), hostWarns...)
@@ -510,7 +624,7 @@ func (m *Manager) GetTrustOverview(ctx context.Context, rawDef Definition, local
 		ProbeHubUnready:       probeHubUnready,
 		ProbeFallbackEligible: probeFallbackEligible,
 		ProbeFallbackHostID:   probeFallbackHostID,
-	}, nil
+	}, digestMeta, nil
 }
 
 func collectHostMatchableTags(h store.HostRecord) []string {
@@ -552,35 +666,47 @@ func (m *Manager) TrustWorkflow(ctx context.Context, workflowID, expectedDigest 
 	if _, isTpl := FindOfficialTemplate(id); isTpl {
 		return Definition{}, ErrOfficialImmutable
 	}
-	def, err := m.GetWorkflow(ctx, id)
+	if m == nil || m.store == nil {
+		return Definition{}, fmt.Errorf("%w: %s", ErrWorkflowNotFound, id)
+	}
+	rec, err := m.store.GetWorkflow(ctx, id)
 	if err != nil {
+		if errors.Is(err, store.ErrWorkflowNotFound) {
+			return Definition{}, fmt.Errorf("%w: %s", ErrWorkflowNotFound, id)
+		}
 		return Definition{}, err
 	}
+	def := recordToDefinition(rec)
 	if def.IsOfficial {
 		return Definition{}, ErrOfficialImmutable
 	}
-	overview, err := m.GetTrustOverview(ctx, def, "zh-CN")
-	if err != nil {
-		return Definition{}, err
-	}
-	_, dMeta, _ := m.ComputeWorkflowTrustDigest(ctx, def)
+	liveDigest, dMeta, _ := m.ComputeWorkflowTrustDigest(ctx, def)
 	if hasMissingLocalScript(dMeta) {
 		return Definition{}, fmt.Errorf("%w: bound local script or directory is missing on disk", ErrTrustDigestMismatch)
 	}
 	exp := strings.TrimSpace(expectedDigest)
-	if exp == "" || exp != overview.CurrentDigest {
-		return Definition{}, fmt.Errorf("%w: expected %s, live digest is %s (workflow or local script changed)", ErrTrustDigestMismatch, shortSHA(exp), shortSHA(overview.CurrentDigest))
+	if exp == "" || exp != liveDigest {
+		return Definition{}, fmt.Errorf("%w: expected %s, live digest is %s (workflow or local script changed)", ErrTrustDigestMismatch, shortSHA(exp), shortSHA(liveDigest))
 	}
 
-	// Pin live local_file / local_bundle TrustedSHA256 when user explicitly trusts the workflow!
+	// Pin live local_file / local_bundle TrustedSHA256 when user explicitly trusts the workflow,
+	// reusing the SHA-256 already computed in dMeta instead of re-reading/re-hashing from disk!
 	changedLocalPin := false
 	for i := range def.Nodes {
 		if def.Nodes[i].InlineDef != nil && def.Nodes[i].InlineDef.Runner.Source != nil {
 			src := def.Nodes[i].InlineDef.Runner.Source
 			if src.Kind == "local_file" || src.Kind == "local_bundle" {
-				meta := InspectLocalScriptMeta(fallbackStr(src.LocalPath, src.LocalDir), src.Kind == "local_bundle", m.scrubStr)
-				if meta.Exists && meta.Error == "" && meta.SHA256 != "" && !strings.EqualFold(src.TrustedSHA256, meta.SHA256) {
-					src.TrustedSHA256 = meta.SHA256
+				liveSHA := ""
+				if dm, ok := dMeta[def.Nodes[i].ID]; ok && !dm.Missing && dm.ScriptSHA256 != "" {
+					liveSHA = dm.ScriptSHA256
+				} else {
+					meta := InspectLocalScriptMeta(fallbackStr(src.LocalPath, src.LocalDir), src.Kind == "local_bundle", m.scrubStr)
+					if meta.Exists && meta.Error == "" {
+						liveSHA = meta.SHA256
+					}
+				}
+				if liveSHA != "" && !strings.EqualFold(src.TrustedSHA256, liveSHA) {
+					src.TrustedSHA256 = liveSHA
 					changedLocalPin = true
 				}
 			}
@@ -588,24 +714,42 @@ func (m *Manager) TrustWorkflow(ctx context.Context, workflowID, expectedDigest 
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	finalDigest := liveDigest
+	def.IsDraftFromChat = false
 	if changedLocalPin {
 		// Recompute digest after pinning TrustedSHA256 so stored digest matches GetTrustOverview 1:1
-		def.IsDraftFromChat = false
 		newDigest, _, _ := m.ComputeWorkflowTrustDigest(ctx, def)
-		def.TrustedDigest = newDigest
+		finalDigest = newDigest
+		def.TrustedDigest = finalDigest
 		def.TrustedAt = now
 		if err := m.persistDefinitionTrustFields(ctx, def); err != nil {
 			return Definition{}, err
 		}
 	} else {
-		if err := m.store.UpdateWorkflowTrust(ctx, id, overview.CurrentDigest, now, true); err != nil {
+		def.TrustedDigest = finalDigest
+		def.TrustedAt = now
+		if err := m.store.UpdateWorkflowTrust(ctx, id, finalDigest, now, true); err != nil {
 			return Definition{}, err
 		}
 	}
 
-	updated, err := m.GetWorkflow(ctx, id)
-	if err != nil {
-		return Definition{}, err
+	updated := NormalizeDefinition(def)
+	updated.CurrentDigest = finalDigest
+	updated.TrustedDigest = finalDigest
+	updated.TrustedAt = now
+	updated.IsDraftFromChat = false
+	updated.IsTrusted = true
+	hasMut := false
+	for _, n := range updated.Nodes {
+		if !n.Policy.Disabled && m.nodeIsMutatingOrLocal(n) {
+			hasMut = true
+			break
+		}
+	}
+	if hasMut {
+		updated.TrustReason = "trusted"
+	} else {
+		updated.TrustReason = "read_only"
 	}
 	m.emitWorkflowUpdated("trusted", updated.ID, &updated)
 	return updated, nil
@@ -717,6 +861,48 @@ func (m *Manager) enrichDefinitionTrust(ctx context.Context, def Definition) Def
 		def.TrustReason = "untrusted_new"
 	}
 	return def
+}
+
+// nodeRequiresTrustInFastEval matches GetTrustOverview's exact per-step risk classification
+// (execution_plan.go + trust.go) without rendering full PreviewWorkflowPlan previews.
+// SECURITY: Inline custom node definitions and AI-generated drafts can NEVER bypass trust checks
+// by self-declaring RiskLevel="read_only" on script_local, sftp_render, subflow, local/remote files,
+// or non-read-only inline scripts.
+func (m *Manager) nodeRequiresTrustInFastEval(n Node, dm trustNodeDigestMeta, isDraftFromChat bool) bool {
+	if dm.Drifted || dm.Missing {
+		return true
+	}
+	if n.Type == CustomNodeType || n.InlineDef != nil {
+		cdef, ok, err := ResolveNodeCustomDef(n, m.CustomNodes())
+		if err != nil || !ok {
+			return true
+		}
+		if strings.TrimSpace(cdef.Runner.Kind) == "connector_http" {
+			meth := strings.ToUpper(strings.TrimSpace(strAnyParam(n.Config, "method")))
+			if meth == "" {
+				meth = strings.ToUpper(strings.TrimSpace(cdef.Runner.HTTPMethod))
+			}
+			if meth == "" {
+				meth = "GET"
+			}
+			if boolFromMap(n.Config, "requiresApproval", false) || (meth != "GET" && meth != "HEAD" && meth != "OPTIONS") {
+				return true
+			}
+			return strings.TrimSpace(cdef.RiskLevel) != "" && strings.TrimSpace(cdef.RiskLevel) != "read_only"
+		}
+		risk := strings.TrimSpace(cdef.RiskLevel)
+		if risk == "write_confirm" || risk == "local_confirm" {
+			return true
+		}
+		if risk == "read_only" {
+			if n.InlineDef != nil || isDraftFromChat {
+				return m.nodeIsMutatingOrLocal(n)
+			}
+			return false
+		}
+		return m.nodeIsMutatingOrLocal(n)
+	}
+	return m.nodeIsMutatingOrLocal(n)
 }
 
 func (m *Manager) nodeIsMutatingOrLocal(n Node) bool {

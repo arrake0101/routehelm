@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	gossh "golang.org/x/crypto/ssh"
@@ -127,8 +128,22 @@ func RunIPQuality(ctx context.Context, client *gossh.Client, opts IPQualityOptio
 	}
 
 	// Graceful fallback: never abort host inspection if Check.Place is unreachable or rate-limited.
-	unlock := ProbeUnlockMatrix(ctx, client)
-	fraud := ProbeFraudScore(ctx, client, opts.PublicIP)
+	// Run unlock matrix and fraud score concurrently over the already-open multiplexed SSH client.
+	var (
+		unlock []UnlockStatus
+		fraud  FraudReport
+		wg     sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		unlock = ProbeUnlockMatrix(ctx, client)
+	}()
+	go func() {
+		defer wg.Done()
+		fraud = ProbeFraudScore(ctx, client, opts.PublicIP)
+	}()
+	wg.Wait()
 	degraded := []string{"ipquality_script_unavailable"}
 	scamSrc := IPRiskSource{
 		Provider:  "Scamalytics",

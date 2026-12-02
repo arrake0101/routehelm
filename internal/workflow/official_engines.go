@@ -484,15 +484,22 @@ func (m *Manager) execOfficialProbeCFSM(
 		}, nil
 	}
 
-	// 1. Verify remote cf-probe service status over SSH
+	// 1. Verify remote cf-probe service status — reuse CFSM_SVC/CFSM_ACTIVE printed by the
+	// install script in the same SSH channel (skipping a redundant 2nd SSH session + RTT),
+	// falling back to VerifyCFSMHeartbeat over SSH only when the installer output lacked status markers.
 	serviceActive := strings.Contains(stdout, "CFSM_INSTALLED=ok")
 	serviceMgr := ""
-	verifyCtx, cancelVerify := context.WithTimeout(ctx, 12*time.Second)
-	defer cancelVerify()
-	if client, _, derr := m.sshMgr.GetOrDialClient(verifyCtx, hostID); derr == nil && client != nil {
-		if vr, _ := probe.VerifyCFSMHeartbeat(verifyCtx, client, nil, "", hostID); vr.ServiceManager != "" {
-			serviceMgr = vr.ServiceManager
-			serviceActive = vr.ServiceActive || serviceActive
+	if parsedMgr, parsedActive, hasMarkers := probe.ParseCFSMInstallStatus(stdout); hasMarkers {
+		serviceMgr = parsedMgr
+		serviceActive = parsedActive || serviceActive
+	} else {
+		verifyCtx, cancelVerify := context.WithTimeout(ctx, 12*time.Second)
+		defer cancelVerify()
+		if client, _, derr := m.sshMgr.GetOrDialClient(verifyCtx, hostID); derr == nil && client != nil {
+			if vr, _ := probe.VerifyCFSMHeartbeat(verifyCtx, client, nil, "", hostID); vr.ServiceManager != "" {
+				serviceMgr = vr.ServiceManager
+				serviceActive = vr.ServiceActive || serviceActive
+			}
 		}
 	}
 

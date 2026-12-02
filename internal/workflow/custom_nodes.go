@@ -121,15 +121,18 @@ type CustomNodeDef struct {
 }
 
 type LocalScriptMeta struct {
-	Path                string   `json:"path"`
-	IsDir               bool     `json:"isDir"`
-	Exists              bool     `json:"exists"`
-	SizeBytes           int64    `json:"sizeBytes"`
-	SHA256              string   `json:"sha256"`
-	FileCount           int      `json:"fileCount"`
-	PreviewLines        []string `json:"previewLines"`
-	DetectedInterpreter string   `json:"detectedInterpreter"`
-	Error               string   `json:"error,omitempty"`
+	Path                 string   `json:"path"`
+	IsDir                bool     `json:"isDir"`
+	Exists               bool     `json:"exists"`
+	SizeBytes            int64    `json:"sizeBytes"`
+	SHA256               string   `json:"sha256"`
+	FileCount            int      `json:"fileCount"`
+	PreviewLines         []string `json:"previewLines"`
+	DetectedInterpreter  string   `json:"detectedInterpreter"`
+	Error                string   `json:"error,omitempty"`
+	TextPreview          string   `json:"-"` // Up to 16 KiB UTF-8 text preview captured during single-pass SHA-256 read
+	TextPreviewTruncated bool     `json:"-"`
+	TextPreviewBinary    bool     `json:"-"`
 }
 
 func boolPtr(v bool) *bool { return &v }
@@ -143,23 +146,44 @@ var officialCustomNodeOrder = []string{
 	"official.sub.sync_and_publish",
 }
 
-// OfficialCustomNodes returns the 6 transparent, editable, source-swappable official preset nodes.
+var (
+	officialCustomNodesOnce sync.Once
+	officialCustomNodesList []CustomNodeDef
+	officialCustomNodesByID map[string]CustomNodeDef
+)
+
+func initOfficialCustomNodes() {
+	officialCustomNodesOnce.Do(func() {
+		officialCustomNodesList = []CustomNodeDef{
+			officialNodeHostFacts(),
+			officialNodeIPQuality(),
+			officialNodeProbeCFSM(),
+			officialNodeProtocolSingbox(),
+			officialNodeSpeedtestNIC(),
+			officialNodeSubSyncAndPublish(),
+		}
+		officialCustomNodesByID = make(map[string]CustomNodeDef, len(officialCustomNodesList))
+		for _, d := range officialCustomNodesList {
+			officialCustomNodesByID[d.ID] = d
+		}
+	})
+}
+
+// OfficialCustomNodes returns fresh cloned copies of the 6 transparent, editable, source-swappable
+// official preset nodes, backed by a sync.Once cache so script generators never rebuild on every lookup.
 func OfficialCustomNodes() []CustomNodeDef {
-	return []CustomNodeDef{
-		officialNodeHostFacts(),
-		officialNodeIPQuality(),
-		officialNodeProbeCFSM(),
-		officialNodeProtocolSingbox(),
-		officialNodeSpeedtestNIC(),
-		officialNodeSubSyncAndPublish(),
+	initOfficialCustomNodes()
+	out := make([]CustomNodeDef, len(officialCustomNodesList))
+	for i, d := range officialCustomNodesList {
+		out[i] = cloneCustomNodeDef(d)
 	}
+	return out
 }
 
 func officialCustomNodeByID(id string) (CustomNodeDef, bool) {
-	for _, d := range OfficialCustomNodes() {
-		if d.ID == id {
-			return cloneCustomNodeDef(d), true
-		}
+	initOfficialCustomNodes()
+	if d, ok := officialCustomNodesByID[id]; ok {
+		return cloneCustomNodeDef(d), true
 	}
 	return CustomNodeDef{}, false
 }
@@ -1322,7 +1346,18 @@ func InspectLocalScriptMeta(rawPath string, isDir bool, scrubFn func(string) str
 		meta.SHA256 = hex.EncodeToString(h.Sum(nil))
 		meta.DetectedInterpreter = detectInterpreterFromPathAndBytes(absPath, rawBytes)
 		if utf8.Valid(rawBytes) && !bytesContainsNUL(rawBytes) {
-			sc := bufio.NewScanner(strings.NewReader(string(rawBytes)))
+			const maxTextPreviewBytes = 16384
+			if len(rawBytes) > maxTextPreviewBytes {
+				cut := maxTextPreviewBytes
+				for cut > 0 && !utf8.RuneStart(rawBytes[cut]) {
+					cut--
+				}
+				meta.TextPreview = string(rawBytes[:cut])
+				meta.TextPreviewTruncated = true
+			} else {
+				meta.TextPreview = string(rawBytes)
+			}
+			sc := bufio.NewScanner(strings.NewReader(meta.TextPreview))
 			for len(meta.PreviewLines) < 24 && sc.Scan() {
 				line := sc.Text()
 				if scrubFn != nil {
@@ -1333,6 +1368,8 @@ func InspectLocalScriptMeta(rawPath string, isDir bool, scrubFn func(string) str
 				}
 				meta.PreviewLines = append(meta.PreviewLines, line)
 			}
+		} else {
+			meta.TextPreviewBinary = true
 		}
 		return meta
 	}

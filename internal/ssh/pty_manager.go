@@ -375,6 +375,7 @@ func (m *Manager) OpenOrAttachPTY(ctx context.Context, hostID string, cols, rows
 	go func() {
 		werr := sshSess.Wait()
 		wg.Wait()
+		m.touchPooledClient(host.ID, client)
 		m.mu.Lock()
 		if cur, ok := m.hostSessions[host.ID]; ok && cur == ptySess.ID {
 			delete(m.hostSessions, host.ID)

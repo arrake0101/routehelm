@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -97,7 +98,12 @@ type CapabilityRegistry struct {
 	renameSessionFn func(ctx context.Context, sessionID, title, source string) (SessionDTO, error)
 	hasSessionGrant func(sessionID, hostID string) bool
 	listLog         func(category, query string, limit int) []LogEntryView
-	emitFn             func(event string, data any)
+	emitFn          func(event string, data any)
+
+	toolDefsMu       sync.RWMutex
+	cachedToolCaps   config.AgentCapabilities
+	cachedToolDefs   []LLMToolDef
+	hasToolDefsCache bool
 }
 
 func NewCapabilityRegistry(
@@ -139,14 +145,27 @@ func (r *CapabilityRegistry) ListCapabilities(cfg config.Settings) []CapabilityM
 }
 
 // ToolDefinitions returns ONLY tools whose capability switches are currently enabled.
+// Results are cached per AgentCapabilities snapshot so multi-round tool loops avoid
+// rebuilding 36-44 tool schema maps on every round.
 func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 	caps := cfg.Agent.Capabilities
+	if r != nil {
+		r.toolDefsMu.RLock()
+		if r.hasToolDefsCache && r.cachedToolCaps == caps {
+			out := make([]LLMToolDef, len(r.cachedToolDefs))
+			copy(out, r.cachedToolDefs)
+			r.toolDefsMu.RUnlock()
+			return out
+		}
+		r.toolDefsMu.RUnlock()
+	}
+
 	var defs []LLMToolDef
 
 	if caps.UINav {
 		defs = append(defs, LLMToolDef{
 			Name:        "ui_nav",
-			Description: "Navigate or filter RouteHelm UI panels without modifying persisted state. Supports routes: hosts (tab: overview|ssh|sftp|logs), workflows (tab: hub|canvas|replay), subscriptions (tab: nodes|sources|routing|publish), settings (tab: appearance|agent|connectors|vault|probeHub|general).",
+			Description: "Navigate RouteHelm UI (hosts: overview|ssh|sftp|logs; workflows: hub|canvas|replay; subscriptions: nodes|sources|routing|publish; settings: appearance|agent|connectors|vault|probeHub|general).",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -161,7 +180,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 	if caps.SettingsPatch {
 		defs = append(defs, LLMToolDef{
 			Name:        "settings_patch",
-			Description: "Propose changes to RouteHelm settings.json (high-risk paths require HITL approval; agent.capabilities.* is manual-only)",
+			Description: "Patch settings.json (high-risk paths HITL-gated; agent.capabilities.* manual-only).",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -175,7 +194,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 		defs = append(defs,
 			LLMToolDef{
 				Name:        "vps_facts_read",
-				Description: "Read zero-write HostFacts, RTT, unlock status, and host logs for one or all VPS hosts",
+				Description: "Read HostFacts, RTT, unlock status, manual/auto tags, and logs for one or all hosts.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -186,7 +205,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 			},
 			LLMToolDef{
 				Name:        "probe_doh",
-				Description: "Run read-only DNS-over-HTTPS / network latency check on a host",
+				Description: "Read-only DoH and network latency check on a host.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -200,21 +219,21 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 		defs = append(defs,
 			LLMToolDef{
 				Name:        "vps_create_host",
-				Description: "Create a new VPS host record in RouteHelm. Prefer omitting secret so RouteHelm pauses the turn with a blocking inline zero-trust Vault input card right in chat; if user already pasted a password/key or provider snippet, pass secret/rawText to encrypt directly into Vault.",
+				Description: "Create a VPS host. Omit secret to open inline Vault card; pass secret/rawText if user pasted creds, or credRef=\"vault://ephemeral/...\" from connector.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"rawText":     map[string]any{"type": "string"},
-						"name":        map[string]any{"type": "string"},
-						"host":        map[string]any{"type": "string"},
-						"port":        map[string]any{"type": "integer"},
-						"username":    map[string]any{"type": "string"},
-						"role":        map[string]any{"type": "string"},
-						"tags":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-						"provider":    map[string]any{"type": "string"},
-						"region":      map[string]any{"type": "string"},
-						"expireDate":  map[string]any{"type": "string"},
-						"monthlyBwGb": map[string]any{"type": "number"},
+						"rawText":        map[string]any{"type": "string"},
+						"name":           map[string]any{"type": "string"},
+						"host":           map[string]any{"type": "string"},
+						"port":           map[string]any{"type": "integer"},
+						"username":       map[string]any{"type": "string"},
+						"role":           map[string]any{"type": "string"},
+						"tags":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"provider":       map[string]any{"type": "string"},
+						"region":         map[string]any{"type": "string"},
+						"expireDate":     map[string]any{"type": "string"},
+						"monthlyBwGb":    map[string]any{"type": "number"},
 						"networkMode":    map[string]any{"type": "string"},
 						"portRange":      map[string]any{"type": "string"},
 						"internalIp":     map[string]any{"type": "string"},
@@ -222,7 +241,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 						"sshProxyUrl":    map[string]any{"type": "string"},
 						"sshJumpHostId":  map[string]any{"type": "string"},
 						"sshBindNic":     map[string]any{"type": "string"},
-						"sshRouteConfig": map[string]any{"type": "object", "description": "Optional nested SSH route settings { proxyUrl, proxySecretRef, jumpHostId, bindNic, consoleUrl, consoleNote }"},
+						"sshRouteConfig": map[string]any{"type": "object"},
 						"consoleUrl":     map[string]any{"type": "string"},
 						"consoleNote":    map[string]any{"type": "string"},
 						"notes":          map[string]any{"type": "string"},
@@ -235,7 +254,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 			},
 			LLMToolDef{
 				Name:        "vps_update_host",
-				Description: "Update metadata, mutedAutoTags (mute/unmute 6-dim automatic host tags without touching manual tags), and SSH route settings of an existing host record (name, host, port, username, role, tags, mutedAutoTags, provider, region, expireDate, monthlyBwGb, networkMode, portRange, internalIp, sshRouteMode, sshRouteConfig, sshProxyUrl, sshJumpHostId, sshBindNic, consoleUrl, consoleNote, notes). Set rotateCredential=true to open the blocking inline Vault credential update card.",
+				Description: "Update host metadata, manual tags, mutedAutoTags (6-dim auto-tag mute; [] restores all), or SSH routing. Set rotateCredential=true to open Vault card.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -245,8 +264,8 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 						"port":             map[string]any{"type": "integer"},
 						"username":         map[string]any{"type": "string"},
 						"role":             map[string]any{"type": "string"},
-						"tags":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Manual user tags only (never overwrites automatic tags)"},
-						"mutedAutoTags":    map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"net_env", "ip_type", "ip_risk", "unlock", "speed", "probe"}}, "description": "Optional list of automatic tag dimensions to mute on this host (pass [] to restore all auto tags; never modifies manual tags)"},
+						"tags":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"mutedAutoTags":    map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"net_env", "ip_type", "ip_risk", "unlock", "speed", "probe"}}},
 						"provider":         map[string]any{"type": "string"},
 						"region":           map[string]any{"type": "string"},
 						"expireDate":       map[string]any{"type": "string"},
@@ -258,7 +277,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 						"sshProxyUrl":      map[string]any{"type": "string"},
 						"sshJumpHostId":    map[string]any{"type": "string"},
 						"sshBindNic":       map[string]any{"type": "string"},
-						"sshRouteConfig":   map[string]any{"type": "object", "description": "Optional nested SSH route settings { proxyUrl, proxySecretRef, jumpHostId, bindNic, consoleUrl, consoleNote }"},
+						"sshRouteConfig":   map[string]any{"type": "object"},
 						"consoleUrl":       map[string]any{"type": "string"},
 						"consoleNote":      map[string]any{"type": "string"},
 						"notes":            map[string]any{"type": "string"},
@@ -272,7 +291,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 	if caps.VPSManage && caps.VaultInput {
 		defs = append(defs, LLMToolDef{
 			Name:        "vps_rotate_credential",
-			Description: "Rotate or update the SSH password/private key of an existing VPS host via a blocking inline zero-trust Vault input card (model never sees plaintext credentials).",
+			Description: "Rotate a host's SSH credential via inline Vault card (zero plaintext).",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -285,7 +304,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 	if caps.VaultInput {
 		defs = append(defs, LLMToolDef{
 			Name:        "vault_request_secret",
-			Description: "Request ANY sensitive credential (API key, SSH password/key, proxy token, subscription URL, Cloudflare/ProbeHub token, or generic secret) from the user via a blocking inline masked Vault card in chat. Returns only an opaque vault:// handle once encrypted.",
+			Description: "Collect a secret via blocking inline Vault card; returns opaque vault:// handle.",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -302,7 +321,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 	if caps.LogSearch {
 		defs = append(defs, LLMToolDef{
 			Name:        "logs_search",
-			Description: "Search redacted RouteHelm runtime logs and host logs",
+			Description: "Search redacted runtime and host logs.",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -316,7 +335,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 	if caps.WorkflowEdit || caps.WorkflowDispatch {
 		defs = append(defs, LLMToolDef{
 			Name:        "custom_node_list",
-			Description: "Read-only list of official preset custom nodes and user/agent custom nodes in the Step Library (including their inputs, script source kind, and declared outputs)",
+			Description: "List official preset and custom nodes in Step Library.",
 			Parameters: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
@@ -327,25 +346,25 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 		defs = append(defs,
 			LLMToolDef{
 				Name:        "workflow_draft",
-				Description: "Create or update an unsaved transparent playbook hot-preview draft. Bind real managed host IDs via targetHostIds (workflow default) and optional per-step node.hostId (empty inherits targetHostIds; avoid {{inputs.targetHostId}} placeholders). Each node also supports self-contained inlineDef (strictly zero plaintext secrets — use vault:// handles) and optional section phase grouping.",
+				Description: "Create/update unsaved playbook draft. Bind real targetHostIds + optional node.hostId, inlineDef (vault:// only), and section.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"workflowId":    map[string]any{"type": "string"},
 						"summary":       map[string]any{"type": "string"},
-						"targetHostIds": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Real managed host IDs bound to this playbook"},
-						"nodes":         map[string]any{"type": "array", "description": "Playbook nodes (each may include id, type, label, hostId?, section?, config?, customNodeId?, inlineDef?)"},
+						"targetHostIds": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"nodes":         map[string]any{"type": "array"},
 						"edges":         map[string]any{"type": "array"},
 					},
 				},
 			},
 			LLMToolDef{
 				Name:        "custom_node_save",
-				Description: "Author and save a reusable Custom Node definition into ~/.routehelm/nodes/<id>.json (write/local/file/bundle/remote nodes require mandatory human approval before saving; never embed plaintext secrets — use vault:// handles in envMap/inputs)",
+				Description: "Save reusable Custom Node (mutating/local/file/remote HITL-gated; vault:// secrets only).",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"id":            map[string]any{"type": "string", "description": "Safe slug ID such as custom.my-check"},
+						"id":            map[string]any{"type": "string"},
 						"name":          map[string]any{"type": "string"},
 						"nameEn":        map[string]any{"type": "string"},
 						"description":   map[string]any{"type": "string"},
@@ -366,7 +385,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 		defs = append(defs,
 			LLMToolDef{
 				Name:        "workflow_list",
-				Description: "Read-only list of saved workflows and official templates with their inputsSchema and target hosts",
+				Description: "List saved workflows and official templates.",
 				Parameters: map[string]any{
 					"type":       "object",
 					"properties": map[string]any{},
@@ -374,7 +393,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 			},
 			LLMToolDef{
 				Name:        "workflow_run",
-				Description: "Run a saved workflow by workflowId (with optional inputs matching inputsSchema, optional hostIds override, and optional skipProbeIfUnready=true to explicitly skip Step 5 probe installation and tag 待装探针 when Probe Hub is unready). Trusted versions and read-only workflows auto-execute with zero popups and return a compact result summary with runId and any preFlightChecks diagnostics; untrusted write workflows return trustRequired=true + trustOverview (including preFlightChecks & probeHubUnready) for one-time user trust confirmation.",
+				Description: "Run saved workflowId (optional inputs, hostIds, skipProbeIfUnready). Trusted/read-only runs auto-execute; untrusted writes return trustRequired+trustOverview.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -383,7 +402,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 						"hostIds":            map[string]any{"type": "array"},
 						"strategy":           map[string]any{"type": "string"},
 						"failPolicy":         map[string]any{"type": "string"},
-						"skipProbeIfUnready": map[string]any{"type": "boolean", "description": "When true, explicitly skips Step 5 probe installation and tags 待装探针 if Probe Hub is not configured"},
+						"skipProbeIfUnready": map[string]any{"type": "boolean"},
 					},
 					"required": []string{"workflowId"},
 				},
@@ -393,7 +412,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 			defs = append(defs,
 				LLMToolDef{
 					Name:        "multihost_exec",
-					Description: "Propose a multi-host execution plan (parallel/serial/canary) gated by HITL approval",
+					Description: "Propose HITL-gated multi-host SSH execution (parallel/serial/canary).",
 					Parameters: map[string]any{
 						"type": "object",
 						"properties": map[string]any{
@@ -411,7 +430,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 	if caps.SSHExec {
 		defs = append(defs, LLMToolDef{
 			Name:        "ssh_exec",
-			Description: "Propose executing an SSH command on one or more VPS hosts (always requires human HITL approval)",
+			Description: "Run SSH command on managed host(s) (read-only L0 auto-runs; writes HITL-gated).",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -429,7 +448,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 		defs = append(defs,
 			LLMToolDef{
 				Name:        "sftp_read",
-				Description: "Read a remote text file over SFTP (scrubbed)",
+				Description: "Read a remote text file over SFTP (scrubbed).",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -441,7 +460,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 			},
 			LLMToolDef{
 				Name:        "sftp_write",
-				Description: "Propose writing a remote file over SFTP with .bak backup (requires HITL approval)",
+				Description: "HITL-gated remote SFTP file write with .bak backup.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -460,37 +479,37 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 			"type": "object",
 			"properties": map[string]any{
 				"method":       map[string]any{"type": "string", "enum": []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"}},
-				"path":         map[string]any{"type": "string", "description": "Relative API path such as /v1/vms"},
-				"summary":      map[string]any{"type": "string", "description": "Concise 1-line summary"},
-				"paramsHint":   map[string]any{"type": "string", "description": "Key query/body parameters hint"},
-				"responseHint": map[string]any{"type": "string", "description": "Key response fields hint"},
+				"path":         map[string]any{"type": "string"},
+				"summary":      map[string]any{"type": "string"},
+				"paramsHint":   map[string]any{"type": "string"},
+				"responseHint": map[string]any{"type": "string"},
 			},
 			"required": []string{"method", "path"},
 		}
 		defs = append(defs,
 			LLMToolDef{
 				Name:        "doc_fetch",
-				Description: "Read-only SSRF-safe external API documentation fetcher with Swagger ?url= unwrap, persistent 24h disk cache, keyword/section search, and offset/limit slicing. Do NOT call again for an already-registered connector whose endpoints/playbook are already provided in context unless forceRefresh=true is requested or an endpoint returned 404/schema mismatch.",
+				Description: "Fetch/search external API docs (Swagger ?url= unwrap, 24h cache, offset/limit). Skip if connector endpoints already in context unless forceRefresh=true.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"url":          map[string]any{"type": "string", "description": "HTTP(S) documentation or Swagger UI URL"},
-						"query":        map[string]any{"type": "string", "description": "Optional keyword/path/tag search query for large OpenAPI docs"},
-						"section":      map[string]any{"type": "string", "description": "Optional section or path filter"},
-						"offset":       map[string]any{"type": "integer", "description": "Character offset for pagination"},
-						"limit":        map[string]any{"type": "integer", "description": "Max characters to return (default 12000, max 32000)"},
-						"forceRefresh": map[string]any{"type": "boolean", "description": "Bypass local disk/RAM cache and re-fetch from remote URL"},
+						"url":          map[string]any{"type": "string"},
+						"query":        map[string]any{"type": "string"},
+						"section":      map[string]any{"type": "string"},
+						"offset":       map[string]any{"type": "integer"},
+						"limit":        map[string]any{"type": "integer"},
+						"forceRefresh": map[string]any{"type": "boolean"},
 					},
 					"required": []string{"url"},
 				},
 			},
 			LLMToolDef{
 				Name:        "connector_register",
-				Description: "Register a domain-locked external API connector (Learn Once: pass docUrl, learned key endpoints, and optional concise playbook Markdown so future sessions reuse endpoints directly without re-fetching docs). Requires HITL approval for allowedHosts whitelist, followed by inline local Vault capture for the API key.",
+				Description: "HITL-gated external API connector registration (populate docUrl, endpoints, optional playbook; API key captured via Vault card).",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"id":              map[string]any{"type": "string", "description": "Optional lowercase slug id (e.g. narwhal-cloud)"},
+						"id":              map[string]any{"type": "string"},
 						"name":            map[string]any{"type": "string"},
 						"baseUrl":         map[string]any{"type": "string"},
 						"allowedHosts":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
@@ -498,10 +517,10 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 						"authDescription": map[string]any{"type": "string"},
 						"defaultHeaders":  map[string]any{"type": "object"},
 						"secretPaths":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-						"docUrl":          map[string]any{"type": "string", "description": "Source API documentation / OpenAPI URL"},
-						"playbookSkill":   map[string]any{"type": "string", "description": "Optional skill slug to bind (defaults to connector id when playbook is supplied)"},
-						"playbook":        map[string]any{"type": "string", "description": "Optional concise Markdown playbook saved & auto-linked on approval (zero plaintext secrets)"},
-						"endpoints":       map[string]any{"type": "array", "items": endpointItemSchema, "description": "Structured list of key API endpoints learned from the docs (max 64)"},
+						"docUrl":          map[string]any{"type": "string"},
+						"playbookSkill":   map[string]any{"type": "string"},
+						"playbook":        map[string]any{"type": "string"},
+						"endpoints":       map[string]any{"type": "array", "items": endpointItemSchema},
 						"requiresSecret":  map[string]any{"type": "boolean"},
 						"secretRef":       map[string]any{"type": "string"},
 						"notes":           map[string]any{"type": "string"},
@@ -511,7 +530,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 			},
 			LLMToolDef{
 				Name:        "connector_http_call",
-				Description: "Call a registered domain-locked external API connector. Use {{vault://connector/<id>}} for auth injection. GET/HEAD/OPTIONS auto-run; POST/PUT/PATCH/DELETE require HITL approval. Sensitive JSON response fields are automatically intercepted into vault://ephemeral/<uuid>.",
+				Description: "Call registered connector using {{vault://connector/<id>}}. GET/HEAD/OPTIONS auto-run; writes HITL-gated; sensitive response fields intercepted to vault://ephemeral/.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -520,37 +539,37 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 						"path":        map[string]any{"type": "string"},
 						"query":       map[string]any{"type": "object"},
 						"headers":     map[string]any{"type": "object"},
-						"body":        map[string]any{"description": "Optional JSON object/array or raw string body"},
+						"body":        map[string]any{},
 					},
 					"required": []string{"connectorId", "method", "path"},
 				},
 			},
 			LLMToolDef{
 				Name:        "connector_save_skill",
-				Description: "Save a reusable provider playbook Markdown skill to ~/.routehelm/skills/<slug>/SKILL.md (requires mandatory HITL approval; never include plaintext secrets). Pass optional connectorId to automatically link playbookSkill on the registered connector.",
+				Description: "HITL-gated save of provider playbook SKILL.md (zero plaintext secrets; optional connectorId auto-links).",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"slug":        map[string]any{"type": "string", "description": "Lowercase slug ^[a-z0-9][a-z0-9_-]{1,48}$"},
+						"slug":        map[string]any{"type": "string"},
 						"title":       map[string]any{"type": "string"},
 						"description": map[string]any{"type": "string"},
 						"content":     map[string]any{"type": "string"},
-						"connectorId": map[string]any{"type": "string", "description": "Optional registered connector id to bind playbookSkill automatically"},
+						"connectorId": map[string]any{"type": "string"},
 					},
 					"required": []string{"slug", "title", "description", "content"},
 				},
 			},
 			LLMToolDef{
 				Name:        "connector_update_endpoints",
-				Description: "Low-risk metadata update on an ALREADY-registered connector: incrementally record newly learned endpoints, docUrl, or playbookSkill without modifying allowedHosts or Vault secrets (no HITL required).",
+				Description: "Record learned endpoints/docUrl/playbookSkill on an existing connector (no HITL).",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"connectorId":   map[string]any{"type": "string", "description": "Existing registered connector id"},
-						"docUrl":        map[string]any{"type": "string", "description": "Optional source documentation URL"},
-						"playbookSkill": map[string]any{"type": "string", "description": "Optional skill slug to link"},
-						"replace":       map[string]any{"type": "boolean", "description": "Replace existing endpoints list when true; merge by METHOD+path when false/omitted"},
-						"endpoints":     map[string]any{"type": "array", "items": endpointItemSchema, "description": "Structured API endpoints to save (max 64 total)"},
+						"connectorId":   map[string]any{"type": "string"},
+						"docUrl":        map[string]any{"type": "string"},
+						"playbookSkill": map[string]any{"type": "string"},
+						"replace":       map[string]any{"type": "boolean"},
+						"endpoints":     map[string]any{"type": "array", "items": endpointItemSchema},
 					},
 					"required": []string{"connectorId"},
 				},
@@ -567,20 +586,17 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 	defs = append(defs,
 		LLMToolDef{
 			Name:        "read_skill",
-			Description: "Read the full Markdown playbook (SKILL.md) of a built-in or user-saved operational skill by slug (read-only, always enabled).",
+			Description: "Read full SKILL.md playbook by slug (omit slug to list).",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"slug": map[string]any{
-						"type":        "string",
-						"description": "Skill slug identifier (e.g. from the available skills index in the system prompt). Omit or pass empty to list available skill slugs.",
-					},
+					"slug": map[string]any{"type": "string"},
 				},
 			},
 		},
 		LLMToolDef{
 			Name:        "updater_check",
-			Description: "Read-only check for RouteHelm updates, release channel, version, and changelog (never downloads or restarts)",
+			Description: "Read-only check for RouteHelm updates and changelog.",
 			Parameters: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
@@ -588,19 +604,25 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 		},
 		LLMToolDef{
 			Name:        "session_rename",
-			Description: "Rename the active RouteHelm Agent conversation title to a concise topic summary (always enabled, no approval required).",
+			Description: "Rename active chat session title (plain text, <=80 chars).",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"title": map[string]any{
-						"type":        "string",
-						"description": "Concise conversation title (plain text, max 80 characters, matching the conversation language).",
-					},
+					"title": map[string]any{"type": "string"},
 				},
 				"required": []string{"title"},
 			},
 		},
 	)
+
+	if r != nil {
+		r.toolDefsMu.Lock()
+		r.cachedToolCaps = caps
+		r.cachedToolDefs = make([]LLMToolDef, len(defs))
+		copy(r.cachedToolDefs, defs)
+		r.hasToolDefsCache = true
+		r.toolDefsMu.Unlock()
+	}
 
 	return defs
 }

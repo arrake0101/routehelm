@@ -19,7 +19,14 @@ import type {
   UIMessagePart,
 } from './agent-types';
 import { formatHostAddress, formatHostPort } from './host-format';
-import { registerExternalLocale, resolveEffectiveLocale, type LocaleInfo } from './i18n';
+import {
+  ensureLocaleLoaded,
+  isLocaleLoaded,
+  persistLocaleHint,
+  registerExternalLocale,
+  resolveEffectiveLocale,
+  type LocaleInfo,
+} from './i18n';
 import {
   applyOpsToSettings,
   classifyPath,
@@ -40,18 +47,6 @@ import {
 } from './settings-schema';
 import { adaptLegacyTheme, auditThemeWcag, BUILTIN_PRESETS, sanitizeThemeSlice } from './theme';
 import {
-  standaloneDeployCloudflareHub,
-  standaloneDeployHostHub,
-  standaloneDeployProbeToHosts,
-  standaloneGetAllTelemetry,
-  standaloneGetHostTelemetry,
-  standaloneGetHubStatus,
-  standaloneReconnectHub,
-  standaloneRotateHubTokens,
-  standaloneSaveHubConfig,
-  standaloneTestHubConnection,
-} from './probe-standalone';
-import {
   normalizeHostTelemetryFrame,
   normalizeProbeHubStatus,
   type DeployCloudflareHubRequest,
@@ -66,33 +61,6 @@ import {
   type RotateHubTokensResult,
   type TestHubConnectionResult,
 } from './probe-types';
-import {
-  standaloneDeleteNode,
-  standaloneDeleteRoutingProfile,
-  standaloneDeleteSource,
-  standaloneDeleteSubscriptionProfile,
-  standaloneExportLocalSubscription,
-  standaloneImportNodesFromText,
-  standaloneInitPublishHost,
-  standaloneListNodes,
-  standaloneListPublishLogs,
-  standaloneListRoutingProfiles,
-  standaloneListSources,
-  standaloneListSubscriptionProfiles,
-  standalonePreviewCompile,
-  standalonePublishSubscription,
-  standaloneRevealPublishURL,
-  standaloneRevokeSubscription,
-  standaloneRotatePublishToken,
-  standaloneSaveNode,
-  standaloneSaveRoutingProfile,
-  standaloneSaveSource,
-  standaloneSaveSubscriptionProfile,
-  standaloneSetHostPrimaryNode,
-  standaloneSimulateRoute,
-  standaloneSyncSource,
-  standaloneUpdateNodeTier,
-} from './subscription-standalone';
 import {
   normalizeCompilePreview,
   normalizeProxyNode,
@@ -117,32 +85,6 @@ import {
   type SubscriptionSource,
   type SyncSourceResult,
 } from './subscription-types';
-import {
-  STANDALONE_BLOCKS_12,
-  STANDALONE_TEMPLATES_3,
-  computeStandaloneTrustDigest,
-  createStandaloneInitialWorkflows,
-  createStandaloneSampleRun,
-  getOfficialCustomNodeDefault,
-  materializeClonedPlaybook,
-  standaloneDeleteCustomNode,
-  standaloneDistillWorkflowFromSession,
-  standaloneDuplicateCustomNode,
-  standaloneExportCustomNodeJSON,
-  standaloneGenerateStepFromPrompt,
-  standaloneGetCustomNode,
-  standaloneGetTrustOverview,
-  standaloneImportCustomNodeJSON,
-  standaloneInspectLocalScriptMeta,
-  standaloneListCustomNodes,
-  standalonePreviewStepPlan,
-  standalonePreviewWorkflowPlan,
-  standaloneResetOfficialCustomNode,
-  standaloneResolveHostSelector,
-  standaloneSaveCustomNode,
-  standaloneTestStep,
-  validateWorkflowClient,
-} from './workflow-standalone';
 import {
   normalizeCustomNodeDef,
   normalizeDistillWorkflowResult,
@@ -823,15 +765,34 @@ export function getHttpAuthHeaders(extra?: Record<string, string>): Record<strin
 
 const latestHttpRpcSettingsRevByBase = new Map<string, number>();
 
+export interface LogSubscribeOptions {
+  /** Optional topic whitelist so subscribers never wake on unrelated high-freq streams (e.g. ssh:data / probe:telemetry). */
+  events?: readonly string[];
+}
+
+interface FilteredSubscriber {
+  handler: (event: string, data: unknown) => void;
+  filter: Set<string> | null;
+}
+
 interface HttpSseHub {
   base: string;
   token: string;
   es: EventSource;
   lastSseRev: number;
-  handlers: Set<(event: string, data: unknown) => void>;
+  subscribers: Set<FilteredSubscriber>;
+}
+
+interface WailsEventHub {
+  subscribers: Set<FilteredSubscriber>;
+  boundTopics: Map<string, () => void>;
+  runtimePromise: Promise<typeof import('@wailsio/runtime')> | null;
+  runtime: typeof import('@wailsio/runtime') | null;
+  disposed: boolean;
 }
 
 let activeHttpSse: HttpSseHub | null = null;
+let activeWailsHub: WailsEventHub | null = null;
 
 async function callBackend<T>(
   serviceMethod: string,
@@ -925,8 +886,8 @@ interface StandaloneState {
   agentSecretPrompts: Map<string, SecretPromptState>;
   agentCatalog: ModelsDevCatalog;
   magpieStatus: MagpieStatus;
-  workflows: WorkflowDefinition[];
-  workflowRuns: RunDetail[];
+  workflows: WorkflowDefinition[] | null;
+  workflowRuns: RunDetail[] | null;
   activeRuns: Set<string>;
   updaterStatus: UpdaterStatus;
   snapshots: BackupSnapshotInfo[];
@@ -1537,8 +1498,8 @@ const standalone: StandaloneState = {
     discoverySource: 'process',
     version: '0.1.5106',
   },
-  workflows: createStandaloneInitialWorkflows(),
-  workflowRuns: [createStandaloneSampleRun()],
+  workflows: null,
+  workflowRuns: null,
   activeRuns: new Set(),
   updaterStatus: {
     currentVersion: '1.0.0',
@@ -1560,6 +1521,35 @@ const standalone: StandaloneState = {
   snapshots: [],
   listeners: new Set(),
 };
+
+type StandaloneRuntimeModule = typeof import('./standalone-runtime');
+let standaloneRuntimePromise: Promise<StandaloneRuntimeModule> | null = null;
+function loadStandaloneRuntime(): Promise<StandaloneRuntimeModule> {
+  if (!standaloneRuntimePromise) {
+    standaloneRuntimePromise = import('./standalone-runtime');
+  }
+  return standaloneRuntimePromise;
+}
+
+async function ensureStandaloneWorkflows(
+  rt?: StandaloneRuntimeModule,
+): Promise<WorkflowDefinition[]> {
+  if (!standalone.workflows) {
+    const mod = rt ?? (await loadStandaloneRuntime());
+    standalone.workflows = mod.createStandaloneInitialWorkflows();
+  }
+  return standalone.workflows;
+}
+
+async function ensureStandaloneWorkflowRuns(
+  rt?: StandaloneRuntimeModule,
+): Promise<RunDetail[]> {
+  if (!standalone.workflowRuns) {
+    const mod = rt ?? (await loadStandaloneRuntime());
+    standalone.workflowRuns = [mod.createStandaloneSampleRun()];
+  }
+  return standalone.workflowRuns;
+}
 
 function emitStandalone(ev: string, data: unknown) {
   for (const fn of standalone.listeners) {
@@ -1734,16 +1724,18 @@ export const ShellApi = {
           { id: 'act-agent-drawer', group: 'action', title: 'Toggle AI Assistant', subtitle: 'Open or close right AI Assistant drawer', action: 'action:toggle-agent', shortcut: 'Ctrl+J' },
           { id: 'act-log-toggle', group: 'action', title: 'Toggle Global Live Log Bar', subtitle: 'Expand or collapse bottom log stream', action: 'action:toggle-logs' },
         ];
+    const rt = await loadStandaloneRuntime();
+    const standaloneWorkflows = await ensureStandaloneWorkflows(rt);
     const items: PaletteItem[] = [
       ...baseItems,
-      ...STANDALONE_TEMPLATES_3.map((tpl) => ({
+      ...rt.STANDALONE_TEMPLATES_3.map((tpl) => ({
         id: `tpl-${tpl.id}`,
         group: 'workflow',
         title: isZh ? tpl.nameZh : tpl.nameEn,
         subtitle: isZh ? tpl.descZh : tpl.descEn,
         action: `workflow:template:${tpl.id}`,
       })),
-      ...standalone.workflows.map((wf) => ({
+      ...standaloneWorkflows.map((wf) => ({
         id: `wf-${wf.id}`,
         group: 'workflow',
         title: wf.name,
@@ -1846,26 +1838,37 @@ export const ShellApi = {
 
 export const SettingsApi = {
   async get(): Promise<Settings> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<Settings>('SettingsService.GetSettings', {}, []);
-    }
-    return JSON.parse(JSON.stringify(standalone.settings)) as Settings;
+    const out =
+      detectRuntimeMode() !== 'standalone'
+        ? await callBackend<Settings>('SettingsService.GetSettings', {}, [])
+        : (JSON.parse(JSON.stringify(standalone.settings)) as Settings);
+    persistLocaleHint(out?.ui?.locale);
+    await ensureLocaleLoaded(out?.ui?.locale);
+    return out;
   },
 
   async patch(req: PatchRequest): Promise<PatchOutcome> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<PatchOutcome>('SettingsService.Patch', req, [req]);
+    const out =
+      detectRuntimeMode() !== 'standalone'
+        ? await callBackend<PatchOutcome>('SettingsService.Patch', req, [req])
+        : applyStandalonePatch(req);
+    if (!req.previewOnly && out?.applied !== false) {
+      persistLocaleHint(out?.settings?.ui?.locale);
     }
-    return applyStandalonePatch(req);
+    await ensureLocaleLoaded(out?.settings?.ui?.locale);
+    return out;
   },
 
   async saveRawJson(raw: string, caller: 'user' | 'agent' = 'user', approvalToken = ''): Promise<PatchOutcome> {
     if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<PatchOutcome>(
+      const out = await callBackend<PatchOutcome>(
         'SettingsService.SaveRawJSON',
         { raw, caller, approvalToken },
         [raw, caller, approvalToken],
       );
+      if (out?.applied) persistLocaleHint(out?.settings?.ui?.locale);
+      await ensureLocaleLoaded(out?.settings?.ui?.locale);
+      return out;
     }
     const parsed = JSON.parse(raw) as unknown;
     const check = validateSettingsClient(parsed);
@@ -1874,14 +1877,21 @@ export const SettingsApi = {
     }
     const { ops } = diffSettings(standalone.settings, check.settings);
     if (ops.length === 0) {
+      await ensureLocaleLoaded(standalone.settings.ui.locale);
       return { applied: false, settings: standalone.settings, diffs: [] };
     }
-    return applyStandalonePatch({ caller, ops, approvalToken });
+    const out = applyStandalonePatch({ caller, ops, approvalToken });
+    if (out?.applied) persistLocaleHint(out?.settings?.ui?.locale);
+    await ensureLocaleLoaded(out?.settings?.ui?.locale);
+    return out;
   },
 
   async approvePatch(token: string): Promise<Settings> {
     if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<Settings>('SettingsService.ApprovePatch', { token }, [token]);
+      const next = await callBackend<Settings>('SettingsService.ApprovePatch', { token }, [token]);
+      persistLocaleHint(next?.ui?.locale);
+      await ensureLocaleLoaded(next?.ui?.locale);
+      return next;
     }
     const pend = standalone.pendingHITL.get(token);
     if (!pend) throw new Error('Invalid or expired HITL approval token');
@@ -1893,6 +1903,8 @@ export const SettingsApi = {
     }
     standalone.undoStack.push(JSON.parse(JSON.stringify(standalone.settings)) as Settings);
     standalone.settings = check.settings;
+    persistLocaleHint(check.settings.ui.locale);
+    await ensureLocaleLoaded(check.settings.ui.locale);
     emitStandalone('settings:updated', check.settings);
     return check.settings;
   },
@@ -1907,11 +1919,16 @@ export const SettingsApi = {
 
   async undoLast(): Promise<Settings> {
     if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<Settings>('SettingsService.UndoLast', {}, []);
+      const prev = await callBackend<Settings>('SettingsService.UndoLast', {}, []);
+      persistLocaleHint(prev?.ui?.locale);
+      await ensureLocaleLoaded(prev?.ui?.locale);
+      return prev;
     }
     const prev = standalone.undoStack.pop();
     if (!prev) throw new Error('Nothing to undo');
     standalone.settings = prev;
+    persistLocaleHint(prev.ui.locale);
+    await ensureLocaleLoaded(prev.ui.locale);
     emitStandalone('settings:updated', prev);
     return prev;
   },
@@ -2298,7 +2315,7 @@ export const I18nApi = {
       registerExternalLocale(locale, pack);
       return pack;
     }
-    return {};
+    return ensureLocaleLoaded(locale);
   },
 
   async reloadExternal(): Promise<LocaleInfo[]> {
@@ -2311,13 +2328,19 @@ export const I18nApi = {
   },
 
   async setLocale(locale: string): Promise<Settings> {
+    await ensureLocaleLoaded(locale);
     if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<Settings>('I18nService.SetUILocale', { locale }, [locale]);
+      const next = await callBackend<Settings>('I18nService.SetUILocale', { locale }, [locale]);
+      persistLocaleHint(next?.ui?.locale || locale);
+      await ensureLocaleLoaded(next?.ui?.locale);
+      return next;
     }
-    return applyStandalonePatch({
+    const next = applyStandalonePatch({
       caller: 'user',
       ops: [{ path: 'ui.locale', value: locale }],
     }).settings;
+    persistLocaleHint(next?.ui?.locale || locale);
+    return next;
   },
 };
 
@@ -2359,9 +2382,12 @@ export const LogsApi = {
     emitStandalone('logs:entry', entry);
   },
 
-  subscribe(handler: (event: string, data: unknown) => void): () => void {
+  subscribe(
+    handler: (event: string, data: unknown) => void,
+    options?: LogSubscribeOptions,
+  ): () => void {
     const mode = detectRuntimeMode();
-    const events = [
+    const allEvents = [
       'logs:entry',
       'settings:updated',
       'settings:preview',
@@ -2398,7 +2424,33 @@ export const LogsApi = {
       'updater:event',
       'shell:quit_blocked',
       'shell:minimized_to_tray',
-    ];
+    ] as const;
+    const requestedFilter =
+      options?.events && options.events.length > 0
+        ? new Set(options.events.map((e) => e.trim()).filter(Boolean))
+        : null;
+    const localeAwareHandler = (ev: string, data: unknown) => {
+      if ((ev === 'settings:updated' || ev === 'settings:preview') && data && typeof data === 'object') {
+        const uiLoc = (data as { ui?: { locale?: string } }).ui?.locale;
+        if (ev === 'settings:updated' && uiLoc) {
+          persistLocaleHint(uiLoc);
+        }
+        if (uiLoc && !isLocaleLoaded(uiLoc)) {
+          void ensureLocaleLoaded(uiLoc)
+            .catch(() => undefined)
+            .finally(() => {
+              handler(ev, data);
+            });
+          return;
+        }
+      }
+      handler(ev, data);
+    };
+    const sub: FilteredSubscriber = { handler: localeAwareHandler, filter: requestedFilter };
+    const topicsToBind: readonly string[] = requestedFilter
+      ? Array.from(requestedFilter)
+      : allEvents;
+
     if (mode === 'http') {
       const base = getHttpApiBase();
       const token = getHttpBridgeToken();
@@ -2415,9 +2467,9 @@ export const LogsApi = {
           token,
           es: new EventSource(eventsUrl),
           lastSseRev: 0,
-          handlers: new Set(),
+          subscribers: new Set(),
         };
-        for (const ev of events) {
+        for (const ev of allEvents) {
           hub.es.addEventListener(ev, (e) => {
             const msgEv = e as MessageEvent;
             if (ev === 'settings:updated') {
@@ -2436,9 +2488,10 @@ export const LogsApi = {
             } catch {
               parsed = msgEv.data;
             }
-            for (const fn of [...hub.handlers]) {
+            for (const s of [...hub.subscribers]) {
+              if (s.filter && !s.filter.has(ev)) continue;
               try {
-                fn(ev, parsed);
+                s.handler(ev, parsed);
               } catch {
                 // isolate subscriber errors so other listeners continue receiving events
               }
@@ -2448,13 +2501,13 @@ export const LogsApi = {
         activeHttpSse = hub;
       }
       const hub = activeHttpSse;
-      hub.handlers.add(handler);
+      hub.subscribers.add(sub);
       let closed = false;
       return () => {
         if (closed) return;
         closed = true;
-        hub.handlers.delete(handler);
-        if (hub.handlers.size === 0) {
+        hub.subscribers.delete(sub);
+        if (hub.subscribers.size === 0) {
           hub.es.close();
           if (activeHttpSse === hub) {
             activeHttpSse = null;
@@ -2463,32 +2516,85 @@ export const LogsApi = {
       };
     }
     if (mode === 'wails') {
-      let disposed = false;
-      const unsubs: Array<() => void> = [];
-      void import('@wailsio/runtime')
-        .then((rt) => {
-          if (disposed) return;
-          for (const ev of events) {
-            const u = rt.Events.On(ev, (eventObj: { data: unknown }) => {
-              if (disposed) return;
-              handler(ev, eventObj?.data);
-            });
-            if (typeof u === 'function') unsubs.push(u);
+      if (!activeWailsHub || activeWailsHub.disposed) {
+        activeWailsHub = {
+          subscribers: new Set(),
+          boundTopics: new Map(),
+          runtimePromise: null,
+          runtime: null,
+          disposed: false,
+        };
+      }
+      const hub = activeWailsHub;
+      hub.subscribers.add(sub);
+
+      const bindTopics = (rt: typeof import('@wailsio/runtime')) => {
+        if (hub.disposed) return;
+        for (const ev of topicsToBind) {
+          if (hub.boundTopics.has(ev)) continue;
+          const u = rt.Events.On(ev, (eventObj: { data: unknown }) => {
+            if (hub.disposed) return;
+            const payload = eventObj?.data;
+            for (const s of [...hub.subscribers]) {
+              if (s.filter && !s.filter.has(ev)) continue;
+              try {
+                s.handler(ev, payload);
+              } catch {
+                // isolate subscriber errors so other listeners continue receiving events
+              }
+            }
+          });
+          if (typeof u === 'function') {
+            hub.boundTopics.set(ev, u);
           }
-        })
-        .catch(() => {
-          // ignore outside Wails runtime
-        });
+        }
+      };
+
+      if (hub.runtime) {
+        bindTopics(hub.runtime);
+      } else {
+        if (!hub.runtimePromise) {
+          hub.runtimePromise = import('@wailsio/runtime');
+        }
+        void hub.runtimePromise
+          .then((rt) => {
+            hub.runtime = rt;
+            bindTopics(rt);
+          })
+          .catch(() => {
+            // ignore outside Wails runtime
+          });
+      }
+
+      let closed = false;
       return () => {
-        if (disposed) return;
-        disposed = true;
-        for (const u of unsubs) u();
-        unsubs.length = 0;
+        if (closed) return;
+        closed = true;
+        hub.subscribers.delete(sub);
+        if (hub.subscribers.size === 0) {
+          hub.disposed = true;
+          for (const unsub of hub.boundTopics.values()) {
+            try {
+              unsub();
+            } catch {
+              // ignore cleanup errors
+            }
+          }
+          hub.boundTopics.clear();
+          if (activeWailsHub === hub) {
+            activeWailsHub = null;
+          }
+        }
       };
     }
-    standalone.listeners.add(handler);
+    const standaloneWrapper = requestedFilter
+      ? (ev: string, data: unknown) => {
+          if (requestedFilter.has(ev)) localeAwareHandler(ev, data);
+        }
+      : localeAwareHandler;
+    standalone.listeners.add(standaloneWrapper);
     return () => {
-      standalone.listeners.delete(handler);
+      standalone.listeners.delete(standaloneWrapper);
     };
   },
 };
@@ -4238,9 +4344,12 @@ function getStandalonePlanContext() {
   };
 }
 
-function hydrateStandaloneWorkflowTrust(raw: WorkflowDefinition): WorkflowDefinition {
+function hydrateStandaloneWorkflowTrust(
+  raw: WorkflowDefinition,
+  rt: StandaloneRuntimeModule,
+): WorkflowDefinition {
   const def = normalizeWorkflowDefinition(raw);
-  const overview = standaloneGetTrustOverview(
+  const overview = rt.standaloneGetTrustOverview(
     def,
     getStandalonePlanContext(),
     standalone.settings.ui.locale || 'zh-CN',
@@ -4258,7 +4367,8 @@ export const WorkflowApi = {
     if (detectRuntimeMode() !== 'standalone') {
       return (await callBackend<BlockMeta[] | null>('WorkflowService.ListBlocks', {}, [])) ?? [];
     }
-    return JSON.parse(JSON.stringify(STANDALONE_BLOCKS_12)) as BlockMeta[];
+    const rt = await loadStandaloneRuntime();
+    return JSON.parse(JSON.stringify(rt.STANDALONE_BLOCKS_12)) as BlockMeta[];
   },
 
   async listTemplates(): Promise<OfficialTemplateMeta[]> {
@@ -4271,7 +4381,8 @@ export const WorkflowApi = {
         definition: normalizeWorkflowDefinition(tpl.definition),
       }));
     }
-    return JSON.parse(JSON.stringify(STANDALONE_TEMPLATES_3)) as OfficialTemplateMeta[];
+    const rt = await loadStandaloneRuntime();
+    return JSON.parse(JSON.stringify(rt.STANDALONE_TEMPLATES_3)) as OfficialTemplateMeta[];
   },
 
   async listWorkflows(): Promise<WorkflowDefinition[]> {
@@ -4281,8 +4392,10 @@ export const WorkflowApi = {
         [];
       return list.map((w) => normalizeWorkflowDefinition(w));
     }
-    return (JSON.parse(JSON.stringify(standalone.workflows)) as WorkflowDefinition[]).map((w) =>
-      hydrateStandaloneWorkflowTrust(w),
+    const rt = await loadStandaloneRuntime();
+    const workflows = await ensureStandaloneWorkflows(rt);
+    return (JSON.parse(JSON.stringify(workflows)) as WorkflowDefinition[]).map((w) =>
+      hydrateStandaloneWorkflowTrust(w, rt),
     );
   },
 
@@ -4292,11 +4405,18 @@ export const WorkflowApi = {
         await callBackend<WorkflowDefinition>('WorkflowService.GetWorkflow', { id }, [id]),
       );
     }
-    const tpl = STANDALONE_TEMPLATES_3.find((t) => t.id === id || t.code === id);
-    if (tpl) return hydrateStandaloneWorkflowTrust(JSON.parse(JSON.stringify(tpl.definition)) as WorkflowDefinition);
-    const found = standalone.workflows.find((w) => w.id === id);
+    const rt = await loadStandaloneRuntime();
+    const workflows = await ensureStandaloneWorkflows(rt);
+    const tpl = rt.STANDALONE_TEMPLATES_3.find((t) => t.id === id || t.code === id);
+    if (tpl) {
+      return hydrateStandaloneWorkflowTrust(
+        JSON.parse(JSON.stringify(tpl.definition)) as WorkflowDefinition,
+        rt,
+      );
+    }
+    const found = workflows.find((w) => w.id === id);
     if (!found) throw new Error(`Workflow not found: ${id}`);
-    return hydrateStandaloneWorkflowTrust(JSON.parse(JSON.stringify(found)) as WorkflowDefinition);
+    return hydrateStandaloneWorkflowTrust(JSON.parse(JSON.stringify(found)) as WorkflowDefinition, rt);
   },
 
   async cloneTemplate(
@@ -4313,10 +4433,12 @@ export const WorkflowApi = {
         ),
       );
     }
-    const tpl = STANDALONE_TEMPLATES_3.find((t) => t.id === templateId || t.code === templateId);
+    const rt = await loadStandaloneRuntime();
+    const workflows = await ensureStandaloneWorkflows(rt);
+    const tpl = rt.STANDALONE_TEMPLATES_3.find((t) => t.id === templateId || t.code === templateId);
     if (!tpl) throw new Error(`Template not found: ${templateId}`);
     const baseName = customName.trim() || tpl.nameZh;
-    const existingNames = new Set(standalone.workflows.map((w) => w.name));
+    const existingNames = new Set(workflows.map((w) => w.name));
     let finalName = baseName;
     let idx = 2;
     while (existingNames.has(finalName)) {
@@ -4329,7 +4451,7 @@ export const WorkflowApi = {
           ? [standalone.hosts[0].id]
           : [];
     const cloned = hydrateStandaloneWorkflowTrust(
-      materializeClonedPlaybook(
+      rt.materializeClonedPlaybook(
         {
           ...(JSON.parse(JSON.stringify(tpl.definition)) as WorkflowDefinition),
           id: `wf_${Date.now().toString(16)}_${Math.random().toString(16).slice(2, 6)}`,
@@ -4343,8 +4465,9 @@ export const WorkflowApi = {
         },
         resolvedHosts,
       ),
+      rt,
     );
-    standalone.workflows = [cloned, ...standalone.workflows];
+    standalone.workflows = [cloned, ...workflows];
     emitStandalone('workflow:event', { action: 'saved', workflow: cloned });
     emitStandalone('workflow:updated', { action: 'created', workflowId: cloned.id, workflow: cloned });
     return JSON.parse(JSON.stringify(cloned)) as WorkflowDefinition;
@@ -4357,27 +4480,32 @@ export const WorkflowApi = {
         await callBackend<WorkflowDefinition>('WorkflowService.SaveWorkflow', normalized, [normalized]),
       );
     }
-    if (normalized.isOfficial || STANDALONE_TEMPLATES_3.some((t) => t.id === normalized.id)) {
+    const rt = await loadStandaloneRuntime();
+    const workflows = await ensureStandaloneWorkflows(rt);
+    if (normalized.isOfficial || rt.STANDALONE_TEMPLATES_3.some((t) => t.id === normalized.id)) {
       throw new Error('Official templates are immutable');
     }
-    const rep = validateWorkflowClient(normalized);
+    const rep = rt.validateWorkflowClient(normalized);
     if (!rep.valid) {
       throw new Error(rep.issues?.[0]?.message || 'Invalid DAG');
     }
-    const existing = standalone.workflows.find((w) => w.id === normalized.id);
-    const saved = hydrateStandaloneWorkflowTrust({
-      ...(JSON.parse(JSON.stringify(normalized)) as WorkflowDefinition),
-      id: normalized.id || `wf_${Date.now().toString(16)}`,
-      isOfficial: false,
-      trustedDigest: normalized.trustedDigest ?? existing?.trustedDigest,
-      trustedAt: normalized.trustedAt ?? existing?.trustedAt,
-      updatedAt: new Date().toISOString(),
-    });
-    const idx = standalone.workflows.findIndex((w) => w.id === saved.id);
+    const existing = workflows.find((w) => w.id === normalized.id);
+    const saved = hydrateStandaloneWorkflowTrust(
+      {
+        ...(JSON.parse(JSON.stringify(normalized)) as WorkflowDefinition),
+        id: normalized.id || `wf_${Date.now().toString(16)}`,
+        isOfficial: false,
+        trustedDigest: normalized.trustedDigest ?? existing?.trustedDigest,
+        trustedAt: normalized.trustedAt ?? existing?.trustedAt,
+        updatedAt: new Date().toISOString(),
+      },
+      rt,
+    );
+    const idx = workflows.findIndex((w) => w.id === saved.id);
     if (idx >= 0) {
-      standalone.workflows[idx] = saved;
+      workflows[idx] = saved;
     } else {
-      standalone.workflows = [saved, ...standalone.workflows];
+      standalone.workflows = [saved, ...workflows];
     }
     emitStandalone('workflow:event', { action: 'saved', workflow: saved });
     emitStandalone('workflow:updated', { action: idx >= 0 ? 'updated' : 'created', workflowId: saved.id, workflow: saved });
@@ -4389,10 +4517,12 @@ export const WorkflowApi = {
       await callBackend('WorkflowService.DeleteWorkflow', { id }, [id]);
       return;
     }
-    if (STANDALONE_TEMPLATES_3.some((t) => t.id === id)) {
+    const rt = await loadStandaloneRuntime();
+    const workflows = await ensureStandaloneWorkflows(rt);
+    if (rt.STANDALONE_TEMPLATES_3.some((t) => t.id === id)) {
       throw new Error('Official templates are immutable');
     }
-    standalone.workflows = standalone.workflows.filter((w) => w.id !== id);
+    standalone.workflows = workflows.filter((w) => w.id !== id);
     emitStandalone('workflow:event', { action: 'deleted', workflowId: id });
     emitStandalone('workflow:updated', { action: 'deleted', workflowId: id });
   },
@@ -4407,7 +4537,9 @@ export const WorkflowApi = {
         ),
       );
     }
-    const found = standalone.workflows.find((w) => w.id === id);
+    const rt = await loadStandaloneRuntime();
+    const workflows = await ensureStandaloneWorkflows(rt);
+    const found = workflows.find((w) => w.id === id);
     if (!found) throw new Error(`Workflow not found: ${id}`);
     const nextExpr = cronExpr.trim() || found.cronExpr || '0 * * * *';
     const fields = nextExpr.split(/\s+/);
@@ -4417,7 +4549,7 @@ export const WorkflowApi = {
     found.cronExpr = nextExpr;
     found.cronEnabled = enabled;
     found.updatedAt = new Date().toISOString();
-    const hydrated = hydrateStandaloneWorkflowTrust(found);
+    const hydrated = hydrateStandaloneWorkflowTrust(found, rt);
     emitStandalone('workflow:event', { action: 'saved', workflow: hydrated });
     emitStandalone('workflow:updated', { action: 'cron_updated', workflowId: hydrated.id, workflow: hydrated });
     return JSON.parse(JSON.stringify(hydrated)) as WorkflowDefinition;
@@ -4428,7 +4560,8 @@ export const WorkflowApi = {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<ValidationReport>('WorkflowService.ValidateWorkflow', normalized, [normalized]);
     }
-    return validateWorkflowClient(normalized);
+    const rt = await loadStandaloneRuntime();
+    return rt.validateWorkflowClient(normalized);
   },
 
   async runWorkflow(req: RunRequest): Promise<RunDetail> {
@@ -4445,10 +4578,13 @@ export const WorkflowApi = {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<RunDetail>('WorkflowService.RunWorkflow', normalizedReq, [normalizedReq]);
     }
+    const rt = await loadStandaloneRuntime();
+    const workflows = await ensureStandaloneWorkflows(rt);
+    const workflowRuns = await ensureStandaloneWorkflowRuns(rt);
     const def = normalizeWorkflowDefinition(
       normalizedReq.definition ?? (await WorkflowApi.getWorkflow(normalizedReq.workflowId)),
     );
-    const rep = validateWorkflowClient(def);
+    const rep = rt.validateWorkflowClient(def);
     if (!rep.valid) {
       throw new Error(rep.issues?.[0]?.message || 'Invalid DAG');
     }
@@ -4459,7 +4595,7 @@ export const WorkflowApi = {
         ? [inputs.targetHostId]
         : [];
     const hostIdsFromSelector = def.hostSelector
-      ? standaloneResolveHostSelector(def.hostSelector, standalone.hosts).map((h) => h.id)
+      ? rt.standaloneResolveHostSelector(def.hostSelector, standalone.hosts).map((h) => h.id)
       : [];
     const hostIds =
       req.hostIds && req.hostIds.length > 0
@@ -4475,7 +4611,7 @@ export const WorkflowApi = {
     const runId = `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
 
     // Wave 25: TrustDigest check & optional trustAndRun atomic sign-off
-    const trustOverview = standaloneGetTrustOverview(
+    const trustOverview = rt.standaloneGetTrustOverview(
       def,
       getStandalonePlanContext(),
       standalone.settings.ui.locale || 'zh-CN',
@@ -4484,16 +4620,19 @@ export const WorkflowApi = {
       if (req.expectedDigest && req.expectedDigest !== trustOverview.currentDigest) {
         throw new Error('Workflow digest changed since review; please re-review before trusting.');
       }
-      const storedIdx = standalone.workflows.findIndex((w) => w.id === def.id);
+      const storedIdx = workflows.findIndex((w) => w.id === def.id);
       if (storedIdx >= 0) {
-        const trustedDef = hydrateStandaloneWorkflowTrust({
-          ...standalone.workflows[storedIdx],
-          trustedDigest: trustOverview.currentDigest,
-          trustedAt: now,
-          isDraftFromChat: false,
-          updatedAt: now,
-        });
-        standalone.workflows[storedIdx] = trustedDef;
+        const trustedDef = hydrateStandaloneWorkflowTrust(
+          {
+            ...workflows[storedIdx],
+            trustedDigest: trustOverview.currentDigest,
+            trustedAt: now,
+            isDraftFromChat: false,
+            updatedAt: now,
+          },
+          rt,
+        );
+        workflows[storedIdx] = trustedDef;
         emitStandalone('workflow:updated', {
           action: 'trusted',
           workflowId: trustedDef.id,
@@ -4769,7 +4908,7 @@ export const WorkflowApi = {
       startedAt: now,
       finishedAt: approvalNode ? '' : now,
     };
-    standalone.workflowRuns = [detail, ...standalone.workflowRuns];
+    standalone.workflowRuns = [detail, ...workflowRuns];
     emitStandalone('workflow:run', detail);
     emitStandalone('workflow:run_updated', detail);
     LogsApi.publishLocal('workflow', 'info', 'workflow.run', `Run ${def.name} (${detail.summary})`);
@@ -4791,8 +4930,9 @@ export const WorkflowApi = {
       r.batchId = batchId;
       r.batchIndex = i;
       r.batchTotal = req.batchInputs.length;
-      const idx = standalone.workflowRuns.findIndex((x) => x.id === r.id);
-      if (idx >= 0) standalone.workflowRuns[idx] = r;
+      const workflowRuns = await ensureStandaloneWorkflowRuns();
+      const idx = workflowRuns.findIndex((x) => x.id === r.id);
+      if (idx >= 0) workflowRuns[idx] = r;
       runs.push(r);
     }
     return { batchId, runs };
@@ -4802,7 +4942,8 @@ export const WorkflowApi = {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<RunDetail>('WorkflowService.RerunFromNode', req, [req]);
     }
-    const run = standalone.workflowRuns.find((r) => r.id === req.runId);
+    const workflowRuns = await ensureStandaloneWorkflowRuns();
+    const run = workflowRuns.find((r) => r.id === req.runId);
     if (!run) throw new Error(`Run not found: ${req.runId}`);
     const now = new Date().toISOString();
     const nextRun: RunDetail = {
@@ -4818,8 +4959,8 @@ export const WorkflowApi = {
       ...(nextRun.nodeStates ?? {}),
       [req.nodeId]: { nodeId: req.nodeId, status: 'passed', durationMs: 95, attempt: 2 },
     };
-    const idx = standalone.workflowRuns.findIndex((r) => r.id === req.runId);
-    if (idx >= 0) standalone.workflowRuns[idx] = nextRun;
+    const idx = workflowRuns.findIndex((r) => r.id === req.runId);
+    if (idx >= 0) workflowRuns[idx] = nextRun;
     emitStandalone('workflow:run', nextRun);
     emitStandalone('workflow:run_updated', nextRun);
     return JSON.parse(JSON.stringify(nextRun)) as RunDetail;
@@ -4829,7 +4970,8 @@ export const WorkflowApi = {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<RunDetail>('WorkflowService.ResolveApproval', req, [req]);
     }
-    const run = standalone.workflowRuns.find((r) => r.id === req.runId);
+    const workflowRuns = await ensureStandaloneWorkflowRuns();
+    const run = workflowRuns.find((r) => r.id === req.runId);
     if (!run) throw new Error(`Run not found: ${req.runId}`);
     const now = new Date().toISOString();
     run.status = req.approve ? 'passed' : 'aborted';
@@ -4858,7 +5000,8 @@ export const WorkflowApi = {
         )) ?? []
       );
     }
-    const run = standalone.workflowRuns.find((r) => r.id === runId);
+    const workflowRuns = await ensureStandaloneWorkflowRuns();
+    const run = workflowRuns.find((r) => r.id === runId);
     return JSON.parse(JSON.stringify(run?.artifacts ?? [])) as WorkflowArtifact[];
   },
 
@@ -4866,7 +5009,8 @@ export const WorkflowApi = {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<RunDetail>('WorkflowService.RetryRunHost', { runId, hostId }, [runId, hostId]);
     }
-    const run = standalone.workflowRuns.find((r) => r.id === runId);
+    const workflowRuns = await ensureStandaloneWorkflowRuns();
+    const run = workflowRuns.find((r) => r.id === runId);
     if (!run) throw new Error(`Run not found: ${runId}`);
     if (run.hostStates[hostId]) {
       run.hostStates[hostId] = {
@@ -4889,7 +5033,8 @@ export const WorkflowApi = {
         [runId, nodeId, optionId],
       );
     }
-    const run = standalone.workflowRuns.find((r) => r.id === runId);
+    const workflowRuns = await ensureStandaloneWorkflowRuns();
+    const run = workflowRuns.find((r) => r.id === runId);
     if (!run) throw new Error(`Run not found: ${runId}`);
     run.status = optionId === 'fail' ? 'aborted' : 'passed';
     emitStandalone('workflow:run_updated', run);
@@ -4913,7 +5058,8 @@ export const WorkflowApi = {
         ])) ?? []
       );
     }
-    return standalone.workflowRuns
+    const workflowRuns = await ensureStandaloneWorkflowRuns();
+    return workflowRuns
       .filter((r) => !workflowId || r.workflowId === workflowId)
       .slice(0, limit);
   },
@@ -4922,7 +5068,8 @@ export const WorkflowApi = {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<RunDetail>('WorkflowService.GetRunDetail', { runId }, [runId]);
     }
-    const run = standalone.workflowRuns.find((r) => r.id === runId);
+    const workflowRuns = await ensureStandaloneWorkflowRuns();
+    const run = workflowRuns.find((r) => r.id === runId);
     if (!run) throw new Error(`Run not found: ${runId}`);
     return JSON.parse(JSON.stringify(run)) as RunDetail;
   },
@@ -4933,7 +5080,8 @@ export const WorkflowApi = {
         await callBackend<TestStepResult>('WorkflowService.TestStep', req, [req]),
       );
     }
-    return standaloneTestStep(req, (chunk) => emitStandalone('workflow:step_log', chunk));
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneTestStep(req, (chunk) => emitStandalone('workflow:step_log', chunk));
   },
 
   async getOfficialCustomNodeDefault(id: string): Promise<CustomNodeDef> {
@@ -4946,7 +5094,8 @@ export const WorkflowApi = {
         ),
       );
     }
-    const found = getOfficialCustomNodeDefault(id);
+    const rt = await loadStandaloneRuntime();
+    const found = rt.getOfficialCustomNodeDefault(id);
     if (!found) throw new Error(`No official preset definition found for "${id}"`);
     return found;
   },
@@ -4957,7 +5106,8 @@ export const WorkflowApi = {
         await callBackend<StepExecutionPlan>('WorkflowService.PreviewStepPlan', req, [req]),
       );
     }
-    return standalonePreviewStepPlan(req, {
+    const rt = await loadStandaloneRuntime();
+    return rt.standalonePreviewStepPlan(req, {
       hosts: standalone.hosts,
       connectors: standalone.settings.connectors ?? [],
       probeHubUrl: standalone.settings.probeHub?.cfWorkerUrl || standalone.settings.probeHub?.fallbackPublicBaseUrl,
@@ -4980,7 +5130,8 @@ export const WorkflowApi = {
       }
       return out;
     }
-    return standalonePreviewWorkflowPlan(req, {
+    const rt = await loadStandaloneRuntime();
+    return rt.standalonePreviewWorkflowPlan(req, {
       hosts: standalone.hosts,
       connectors: standalone.settings.connectors ?? [],
       probeHubUrl: standalone.settings.probeHub?.cfWorkerUrl || standalone.settings.probeHub?.fallbackPublicBaseUrl,
@@ -4997,7 +5148,8 @@ export const WorkflowApi = {
         )) ?? []
       );
     }
-    return standalone.workflows
+    const workflows = await ensureStandaloneWorkflows();
+    return workflows
       .filter((w) => w.cronEnabled && w.cronExpr)
       .map((w) => ({
         workflowId: w.id,
@@ -5013,7 +5165,8 @@ export const WorkflowApi = {
         (await callBackend<CustomNodeDef[] | null>('WorkflowService.ListCustomNodes', {}, [])) ?? [];
       return list.map(normalizeCustomNodeDef);
     }
-    return standaloneListCustomNodes().map(normalizeCustomNodeDef);
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneListCustomNodes().map(normalizeCustomNodeDef);
   },
 
   async getCustomNode(id: string): Promise<CustomNodeDef> {
@@ -5022,7 +5175,8 @@ export const WorkflowApi = {
         await callBackend<CustomNodeDef>('WorkflowService.GetCustomNode', { id }, [id]),
       );
     }
-    const found = standaloneGetCustomNode(id);
+    const rt = await loadStandaloneRuntime();
+    const found = rt.standaloneGetCustomNode(id);
     if (!found) throw new Error(`Custom node not found: ${id}`);
     return normalizeCustomNodeDef(found);
   },
@@ -5033,7 +5187,8 @@ export const WorkflowApi = {
         await callBackend<CustomNodeDef>('WorkflowService.SaveCustomNode', def, [def]),
       );
     }
-    const saved = normalizeCustomNodeDef(standaloneSaveCustomNode(def));
+    const rt = await loadStandaloneRuntime();
+    const saved = normalizeCustomNodeDef(rt.standaloneSaveCustomNode(def));
     emitStandalone('workflow:custom_node', { action: 'saved', node: saved });
     return saved;
   },
@@ -5043,7 +5198,8 @@ export const WorkflowApi = {
       await callBackend<void>('WorkflowService.DeleteCustomNode', { id }, [id]);
       return;
     }
-    standaloneDeleteCustomNode(id);
+    const rt = await loadStandaloneRuntime();
+    rt.standaloneDeleteCustomNode(id);
     emitStandalone('workflow:custom_node', { action: 'deleted', id });
   },
 
@@ -5057,7 +5213,8 @@ export const WorkflowApi = {
         ),
       );
     }
-    const dup = normalizeCustomNodeDef(standaloneDuplicateCustomNode(id, newName || undefined));
+    const rt = await loadStandaloneRuntime();
+    const dup = normalizeCustomNodeDef(rt.standaloneDuplicateCustomNode(id, newName || undefined));
     emitStandalone('workflow:custom_node', { action: 'saved', node: dup });
     return dup;
   },
@@ -5068,7 +5225,8 @@ export const WorkflowApi = {
         await callBackend<CustomNodeDef>('WorkflowService.ResetOfficialCustomNode', { id }, [id]),
       );
     }
-    const restored = normalizeCustomNodeDef(standaloneResetOfficialCustomNode(id));
+    const rt = await loadStandaloneRuntime();
+    const restored = normalizeCustomNodeDef(rt.standaloneResetOfficialCustomNode(id));
     emitStandalone('workflow:custom_node', { action: 'saved', node: restored });
     return restored;
   },
@@ -5083,7 +5241,8 @@ export const WorkflowApi = {
         ),
       );
     }
-    const imported = normalizeCustomNodeDef(standaloneImportCustomNodeJSON(rawJson));
+    const rt = await loadStandaloneRuntime();
+    const imported = normalizeCustomNodeDef(rt.standaloneImportCustomNodeJSON(rawJson));
     emitStandalone('workflow:custom_node', { action: 'saved', node: imported });
     return imported;
   },
@@ -5092,7 +5251,8 @@ export const WorkflowApi = {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<string>('WorkflowService.ExportCustomNodeJSON', { id }, [id]);
     }
-    return standaloneExportCustomNodeJSON(id);
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneExportCustomNodeJSON(id);
   },
 
   async inspectLocalScriptMeta(path: string, isDir = false): Promise<LocalScriptMeta> {
@@ -5105,7 +5265,8 @@ export const WorkflowApi = {
         ),
       );
     }
-    return normalizeLocalScriptMeta(standaloneInspectLocalScriptMeta(path, isDir));
+    const rt = await loadStandaloneRuntime();
+    return normalizeLocalScriptMeta(rt.standaloneInspectLocalScriptMeta(path, isDir));
   },
 
   async pickLocalScriptPath(mode: 'file' | 'dir' = 'file'): Promise<string> {
@@ -5128,7 +5289,8 @@ export const WorkflowApi = {
         )) ?? []
       );
     }
-    return standaloneResolveHostSelector(selector, standalone.hosts);
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneResolveHostSelector(selector, standalone.hosts);
   },
 
   async getTrustOverview(def: WorkflowDefinition, locale = 'zh-CN'): Promise<TrustOverview> {
@@ -5142,8 +5304,9 @@ export const WorkflowApi = {
         ),
       );
     }
+    const rt = await loadStandaloneRuntime();
     return normalizeTrustOverview(
-      standaloneGetTrustOverview(normalized, getStandalonePlanContext(), locale),
+      rt.standaloneGetTrustOverview(normalized, getStandalonePlanContext(), locale),
     );
   },
 
@@ -5157,22 +5320,27 @@ export const WorkflowApi = {
         ),
       );
     }
-    const idx = standalone.workflows.findIndex((w) => w.id === workflowId);
+    const rt = await loadStandaloneRuntime();
+    const workflows = await ensureStandaloneWorkflows(rt);
+    const idx = workflows.findIndex((w) => w.id === workflowId);
     if (idx < 0) throw new Error(`Workflow not found: ${workflowId}`);
-    const cur = standalone.workflows[idx];
-    const currentDigest = computeStandaloneTrustDigest(cur);
+    const cur = workflows[idx];
+    const currentDigest = rt.computeStandaloneTrustDigest(cur);
     if (expectedDigest && expectedDigest !== currentDigest) {
       throw new Error('Workflow digest changed since review; please re-review before trusting.');
     }
     const now = new Date().toISOString();
-    const trusted = hydrateStandaloneWorkflowTrust({
-      ...cur,
-      trustedDigest: currentDigest,
-      trustedAt: now,
-      isDraftFromChat: false,
-      updatedAt: now,
-    });
-    standalone.workflows[idx] = trusted;
+    const trusted = hydrateStandaloneWorkflowTrust(
+      {
+        ...cur,
+        trustedDigest: currentDigest,
+        trustedAt: now,
+        isDraftFromChat: false,
+        updatedAt: now,
+      },
+      rt,
+    );
+    workflows[idx] = trusted;
     emitStandalone('workflow:event', { action: 'saved', workflow: trusted });
     emitStandalone('workflow:updated', {
       action: 'trusted',
@@ -5192,16 +5360,21 @@ export const WorkflowApi = {
         ),
       );
     }
-    const idx = standalone.workflows.findIndex((w) => w.id === workflowId);
+    const rt = await loadStandaloneRuntime();
+    const workflows = await ensureStandaloneWorkflows(rt);
+    const idx = workflows.findIndex((w) => w.id === workflowId);
     if (idx < 0) throw new Error(`Workflow not found: ${workflowId}`);
     const now = new Date().toISOString();
-    const revoked = hydrateStandaloneWorkflowTrust({
-      ...standalone.workflows[idx],
-      trustedDigest: '',
-      trustedAt: '',
-      updatedAt: now,
-    });
-    standalone.workflows[idx] = revoked;
+    const revoked = hydrateStandaloneWorkflowTrust(
+      {
+        ...workflows[idx],
+        trustedDigest: '',
+        trustedAt: '',
+        updatedAt: now,
+      },
+      rt,
+    );
+    workflows[idx] = revoked;
     emitStandalone('workflow:event', { action: 'saved', workflow: revoked });
     emitStandalone('workflow:updated', {
       action: 'trust_revoked',
@@ -5215,7 +5388,8 @@ export const WorkflowApi = {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<RunDetail>('WorkflowService.RetryFailedHosts', { runId }, [runId]);
     }
-    const run = standalone.workflowRuns.find((r) => r.id === runId);
+    const workflowRuns = await ensureStandaloneWorkflowRuns();
+    const run = workflowRuns.find((r) => r.id === runId);
     if (!run) throw new Error(`Run not found: ${runId}`);
     const failedIds =
       run.failedHostIds && run.failedHostIds.length > 0
@@ -5244,8 +5418,8 @@ export const WorkflowApi = {
       summary: `Retried ${failedIds.length || 1} failed host(s) PASS`,
       finishedAt: now,
     };
-    const idx = standalone.workflowRuns.findIndex((r) => r.id === runId);
-    if (idx >= 0) standalone.workflowRuns[idx] = nextRun;
+    const idx = workflowRuns.findIndex((r) => r.id === runId);
+    if (idx >= 0) workflowRuns[idx] = nextRun;
     emitStandalone('workflow:run', nextRun);
     emitStandalone('workflow:run_updated', nextRun);
     return JSON.parse(JSON.stringify(nextRun)) as RunDetail;
@@ -5255,7 +5429,8 @@ export const WorkflowApi = {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<GenerateStepDraft>('WorkflowService.GenerateStepFromPrompt', req, [req]);
     }
-    return standaloneGenerateStepFromPrompt(req);
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneGenerateStepFromPrompt(req);
   },
 
   async distillWorkflowFromSession(req: DistillWorkflowRequest): Promise<DistillWorkflowResult> {
@@ -5268,6 +5443,8 @@ export const WorkflowApi = {
         ),
       );
     }
+    const rt = await loadStandaloneRuntime();
+    const workflows = await ensureStandaloneWorkflows(rt);
     const sess = standalone.agentSessions.find((s) => s.id === req.sessionId);
     const msgs = standalone.agentMessages.get(req.sessionId) ?? [];
     const sessionParts = msgs.flatMap((m) =>
@@ -5280,15 +5457,15 @@ export const WorkflowApi = {
         })),
     );
     const distilled = normalizeDistillWorkflowResult(
-      standaloneDistillWorkflowFromSession(
+      rt.standaloneDistillWorkflowFromSession(
         req,
         getStandalonePlanContext(),
         sessionParts,
         sess?.hostIds ?? [],
       ),
     );
-    const hydrated = hydrateStandaloneWorkflowTrust(distilled.workflow);
-    standalone.workflows = [hydrated, ...standalone.workflows.filter((w) => w.id !== hydrated.id)];
+    const hydrated = hydrateStandaloneWorkflowTrust(distilled.workflow, rt);
+    standalone.workflows = [hydrated, ...workflows.filter((w) => w.id !== hydrated.id)];
     distilled.workflow = hydrated;
     emitStandalone('workflow:event', { action: 'saved', workflow: hydrated });
     emitStandalone('workflow:updated', {
@@ -5553,14 +5730,16 @@ export const SubscriptionsApi = {
         []
       );
     }
-    return standaloneListSources();
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneListSources();
   },
 
   async saveSource(input: SaveSourceInput): Promise<SubscriptionSource> {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<SubscriptionSource>('SubscriptionService.SaveSource', input, [input]);
     }
-    const saved = standaloneSaveSource(input);
+    const rt = await loadStandaloneRuntime();
+    const saved = rt.standaloneSaveSource(input);
     emitStandalone('subscription:updated', { entity: 'source', id: saved.id });
     return saved;
   },
@@ -5570,7 +5749,8 @@ export const SubscriptionsApi = {
       await callBackend<void>('SubscriptionService.DeleteSource', { id }, [id]);
       return;
     }
-    standaloneDeleteSource(id);
+    const rt = await loadStandaloneRuntime();
+    rt.standaloneDeleteSource(id);
     emitStandalone('subscription:updated', { entity: 'source', id });
   },
 
@@ -5578,7 +5758,8 @@ export const SubscriptionsApi = {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<SyncSourceResult>('SubscriptionService.SyncSource', { id }, [id]);
     }
-    const res = standaloneSyncSource(id);
+    const rt = await loadStandaloneRuntime();
+    const res = rt.standaloneSyncSource(id);
     emitStandalone('subscription:updated', { entity: 'sync', id });
     return res;
   },
@@ -5590,7 +5771,8 @@ export const SubscriptionsApi = {
         (await callBackend<ProxyNode[] | null>('SubscriptionService.ListNodes', f, [f])) ?? [];
       return list.map(normalizeProxyNode);
     }
-    return standaloneListNodes(filter);
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneListNodes(filter);
   },
 
   async saveNode(node: ProxyNode): Promise<ProxyNode> {
@@ -5599,7 +5781,8 @@ export const SubscriptionsApi = {
         await callBackend<ProxyNode>('SubscriptionService.SaveNode', node, [node]),
       );
     }
-    const saved = standaloneSaveNode(node);
+    const rt = await loadStandaloneRuntime();
+    const saved = rt.standaloneSaveNode(node);
     emitStandalone('subscription:updated', { entity: 'node', id: saved.id });
     return saved;
   },
@@ -5618,7 +5801,8 @@ export const SubscriptionsApi = {
         ),
       );
     }
-    const updated = standaloneUpdateNodeTier(id, tier, confirmStrict);
+    const rt = await loadStandaloneRuntime();
+    const updated = rt.standaloneUpdateNodeTier(id, tier, confirmStrict);
     emitStandalone('subscription:updated', { entity: 'node', id });
     return updated;
   },
@@ -5633,7 +5817,8 @@ export const SubscriptionsApi = {
         )) ?? [];
       return list.map(normalizeProxyNode);
     }
-    const list = standaloneSetHostPrimaryNode(hostId, nodeId);
+    const rt = await loadStandaloneRuntime();
+    const list = rt.standaloneSetHostPrimaryNode(hostId, nodeId);
     emitStandalone('subscription:updated', { entity: 'node', id: nodeId });
     return list;
   },
@@ -5643,7 +5828,8 @@ export const SubscriptionsApi = {
       await callBackend<void>('SubscriptionService.DeleteNode', { id }, [id]);
       return;
     }
-    standaloneDeleteNode(id);
+    const rt = await loadStandaloneRuntime();
+    rt.standaloneDeleteNode(id);
     emitStandalone('subscription:updated', { entity: 'node', id });
   },
 
@@ -5659,7 +5845,8 @@ export const SubscriptionsApi = {
         nodes: Array.isArray(res.nodes) ? res.nodes.map(normalizeProxyNode) : [],
       };
     }
-    const res = standaloneImportNodesFromText(input);
+    const rt = await loadStandaloneRuntime();
+    const res = rt.standaloneImportNodesFromText(input);
     emitStandalone('subscription:updated', { entity: 'import' });
     return res;
   },
@@ -5674,7 +5861,8 @@ export const SubscriptionsApi = {
         )) ?? [];
       return list.map(normalizeRoutingProfile);
     }
-    return standaloneListRoutingProfiles();
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneListRoutingProfiles();
   },
 
   async saveRoutingProfile(profile: RoutingProfile): Promise<RoutingProfile> {
@@ -5687,7 +5875,8 @@ export const SubscriptionsApi = {
         ),
       );
     }
-    const saved = standaloneSaveRoutingProfile(profile);
+    const rt = await loadStandaloneRuntime();
+    const saved = rt.standaloneSaveRoutingProfile(profile);
     emitStandalone('subscription:updated', { entity: 'routing', id: saved.id });
     return saved;
   },
@@ -5697,7 +5886,8 @@ export const SubscriptionsApi = {
       await callBackend<void>('SubscriptionService.DeleteRoutingProfile', { id }, [id]);
       return;
     }
-    standaloneDeleteRoutingProfile(id);
+    const rt = await loadStandaloneRuntime();
+    rt.standaloneDeleteRoutingProfile(id);
     emitStandalone('subscription:updated', { entity: 'routing', id });
   },
 
@@ -5711,7 +5901,8 @@ export const SubscriptionsApi = {
         )) ?? [];
       return list.map(normalizeSubscriptionProfile);
     }
-    return standaloneListSubscriptionProfiles();
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneListSubscriptionProfiles();
   },
 
   async saveSubscriptionProfile(profile: SubscriptionProfile): Promise<SubscriptionProfile> {
@@ -5724,7 +5915,8 @@ export const SubscriptionsApi = {
         ),
       );
     }
-    const saved = standaloneSaveSubscriptionProfile(profile);
+    const rt = await loadStandaloneRuntime();
+    const saved = rt.standaloneSaveSubscriptionProfile(profile);
     emitStandalone('subscription:updated', { entity: 'profile', id: saved.id });
     return saved;
   },
@@ -5734,7 +5926,8 @@ export const SubscriptionsApi = {
       await callBackend<void>('SubscriptionService.DeleteSubscriptionProfile', { id }, [id]);
       return;
     }
-    standaloneDeleteSubscriptionProfile(id);
+    const rt = await loadStandaloneRuntime();
+    rt.standaloneDeleteSubscriptionProfile(id);
     emitStandalone('subscription:updated', { entity: 'profile', id });
   },
 
@@ -5748,7 +5941,8 @@ export const SubscriptionsApi = {
         ),
       );
     }
-    return standalonePreviewCompile(profileId);
+    const rt = await loadStandaloneRuntime();
+    return rt.standalonePreviewCompile(profileId);
   },
 
   async publishSubscription(profileId: string): Promise<PublishResult> {
@@ -5764,7 +5958,8 @@ export const SubscriptionsApi = {
         ...(res.preview ? { preview: normalizeCompilePreview(res.preview) } : {}),
       };
     }
-    const res = standalonePublishSubscription(profileId);
+    const rt = await loadStandaloneRuntime();
+    const res = rt.standalonePublishSubscription(profileId);
     emitStandalone('subscription:published', { profileId, log: res.log });
     return res;
   },
@@ -5777,7 +5972,8 @@ export const SubscriptionsApi = {
         [hostId, confirmed],
       );
     }
-    return standaloneInitPublishHost(hostId, confirmed);
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneInitPublishHost(hostId, confirmed);
   },
 
   async rotatePublishToken(profileId: string): Promise<PublishResult> {
@@ -5793,7 +5989,8 @@ export const SubscriptionsApi = {
         ...(res.preview ? { preview: normalizeCompilePreview(res.preview) } : {}),
       };
     }
-    const res = standaloneRotatePublishToken(profileId);
+    const rt = await loadStandaloneRuntime();
+    const res = rt.standaloneRotatePublishToken(profileId);
     emitStandalone('subscription:published', { profileId, log: res.log });
     return res;
   },
@@ -5810,7 +6007,8 @@ export const SubscriptionsApi = {
         profile: normalizeSubscriptionProfile(res.profile),
       };
     }
-    const res = standaloneRevokeSubscription(profileId);
+    const rt = await loadStandaloneRuntime();
+    const res = rt.standaloneRevokeSubscription(profileId);
     emitStandalone('subscription:published', { profileId, log: res.log });
     return res;
   },
@@ -5828,7 +6026,8 @@ export const SubscriptionsApi = {
         ...(res.preview ? { preview: normalizeCompilePreview(res.preview) } : {}),
       };
     }
-    const res = standaloneExportLocalSubscription(profileId);
+    const rt = await loadStandaloneRuntime();
+    const res = rt.standaloneExportLocalSubscription(profileId);
     emitStandalone('subscription:published', { profileId, log: res.log });
     return res;
   },
@@ -5841,7 +6040,8 @@ export const SubscriptionsApi = {
         [profileId],
       );
     }
-    return standaloneRevealPublishURL(profileId);
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneRevealPublishURL(profileId);
   },
 
   async listPublishLogs(profileId = '', limit = 30): Promise<PublishLog[]> {
@@ -5854,7 +6054,8 @@ export const SubscriptionsApi = {
         )) ?? []
       );
     }
-    return standaloneListPublishLogs(profileId, limit);
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneListPublishLogs(profileId, limit);
   },
 
   async simulateRoute(input: SimulateRouteInput): Promise<SimulateRouteResult> {
@@ -5863,7 +6064,8 @@ export const SubscriptionsApi = {
         await callBackend<SimulateRouteResult>('SubscriptionService.SimulateRoute', input, [input]),
       );
     }
-    return standaloneSimulateRoute(input);
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneSimulateRoute(input);
   },
 };
 
@@ -5874,7 +6076,8 @@ export const ProbeApi = {
         await callBackend<ProbeHubStatus>('ProbeService.GetHubStatus', {}, []),
       );
     }
-    return standaloneGetHubStatus();
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneGetHubStatus();
   },
 
   async getAllTelemetry(): Promise<HostTelemetryFrame[]> {
@@ -5884,7 +6087,8 @@ export const ProbeApi = {
         [];
       return list.map(normalizeHostTelemetryFrame);
     }
-    return standaloneGetAllTelemetry();
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneGetAllTelemetry();
   },
 
   async getHostTelemetry(hostId: string): Promise<HostTelemetryFrame | null> {
@@ -5896,19 +6100,21 @@ export const ProbeApi = {
       );
       return frame ? normalizeHostTelemetryFrame(frame) : null;
     }
-    return standaloneGetHostTelemetry(hostId);
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneGetHostTelemetry(hostId);
   },
 
   async saveHubConfig(cfg: ProbeHubSettings): Promise<ProbeHubSettings> {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<ProbeHubSettings>('ProbeService.SaveHubConfig', cfg, [cfg]);
     }
-    const saved = standaloneSaveHubConfig(cfg);
+    const rt = await loadStandaloneRuntime();
+    const saved = rt.standaloneSaveHubConfig(cfg);
     standalone.settings = { ...standalone.settings, probeHub: saved };
     emitStandalone('settings:updated', standalone.settings);
     emitStandalone('probe:telemetry', {
-      status: standaloneGetHubStatus(),
-      frames: standaloneGetAllTelemetry(),
+      status: rt.standaloneGetHubStatus(),
+      frames: rt.standaloneGetAllTelemetry(),
       eventType: 'status_change',
     });
     return saved;
@@ -5928,10 +6134,11 @@ export const ProbeApi = {
         ...(res.status ? { status: normalizeProbeHubStatus(res.status) } : {}),
       };
     }
-    const res = standaloneDeployCloudflareHub(req);
+    const rt = await loadStandaloneRuntime();
+    const res = rt.standaloneDeployCloudflareHub(req);
     emitStandalone('probe:telemetry', {
-      status: standaloneGetHubStatus(),
-      frames: standaloneGetAllTelemetry(),
+      status: rt.standaloneGetHubStatus(),
+      frames: rt.standaloneGetAllTelemetry(),
       eventType: 'status_change',
     });
     return res;
@@ -5945,10 +6152,11 @@ export const ProbeApi = {
         ...(res.status ? { status: normalizeProbeHubStatus(res.status) } : {}),
       };
     }
-    const res = standaloneDeployHostHub(req);
+    const rt = await loadStandaloneRuntime();
+    const res = rt.standaloneDeployHostHub(req);
     emitStandalone('probe:telemetry', {
-      status: standaloneGetHubStatus(),
-      frames: standaloneGetAllTelemetry(),
+      status: rt.standaloneGetHubStatus(),
+      frames: rt.standaloneGetAllTelemetry(),
       eventType: 'status_change',
     });
     return res;
@@ -5958,7 +6166,8 @@ export const ProbeApi = {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<TestHubConnectionResult>('ProbeService.TestHubConnection', {}, []);
     }
-    return standaloneTestHubConnection();
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneTestHubConnection();
   },
 
   async reconnectHub(): Promise<ProbeHubStatus> {
@@ -5967,10 +6176,11 @@ export const ProbeApi = {
         await callBackend<ProbeHubStatus>('ProbeService.ReconnectHub', {}, []),
       );
     }
-    const status = standaloneReconnectHub();
+    const rt = await loadStandaloneRuntime();
+    const status = rt.standaloneReconnectHub();
     emitStandalone('probe:telemetry', {
       status,
-      frames: standaloneGetAllTelemetry(),
+      frames: rt.standaloneGetAllTelemetry(),
       eventType: 'status_change',
     });
     return status;
@@ -5988,10 +6198,11 @@ export const ProbeApi = {
         ...(res.status ? { status: normalizeProbeHubStatus(res.status) } : {}),
       };
     }
-    const res = standaloneRotateHubTokens(confirm);
+    const rt = await loadStandaloneRuntime();
+    const res = rt.standaloneRotateHubTokens(confirm);
     emitStandalone('probe:telemetry', {
-      status: standaloneGetHubStatus(),
-      frames: standaloneGetAllTelemetry(),
+      status: rt.standaloneGetHubStatus(),
+      frames: rt.standaloneGetAllTelemetry(),
       eventType: 'status_change',
     });
     return res;
@@ -6009,10 +6220,11 @@ export const ProbeApi = {
         results: Array.isArray(res.results) ? res.results : [],
       };
     }
-    const res = standaloneDeployProbeToHosts(req);
+    const rt = await loadStandaloneRuntime();
+    const res = rt.standaloneDeployProbeToHosts(req);
     emitStandalone('probe:telemetry', {
-      status: standaloneGetHubStatus(),
-      frames: standaloneGetAllTelemetry(),
+      status: rt.standaloneGetHubStatus(),
+      frames: rt.standaloneGetAllTelemetry(),
       eventType: 'telemetry_delta',
     });
     return res;

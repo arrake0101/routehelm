@@ -1140,7 +1140,7 @@ func (m *Manager) executeEinoNode(
 	}
 
 	prevErrText := st.ErrorText
-	nextSt := m.recordStepResult(ctx, n, st, cpStore, stepOut, durMs, ecParams, targetHostID)
+	nextSt := m.recordStepResultWithHostName(ctx, n, st, cpStore, stepOut, durMs, ecParams, targetHostID, hostRec.Name)
 	if (stepOut.Status == "error" || stepOut.Status == "fail") && prevErrText == "" && hasHandledErrorRoute(def, n) {
 		nextSt.ErrorText = ""
 		if cpStore != nil {
@@ -1521,6 +1521,44 @@ func normalizeBatchItemsList(raw any) []map[string]any {
 	}
 }
 
+const maxWorkflowStateOutputTextRunes = 4096
+
+func compactStepOutputForState(v any) any {
+	m, ok := v.(map[string]any)
+	if !ok || len(m) == 0 {
+		return v
+	}
+	var copied map[string]any
+	for _, key := range []string{"stdout", "stderr"} {
+		raw, exists := m[key]
+		if !exists {
+			continue
+		}
+		s, isStr := raw.(string)
+		if !isStr {
+			continue
+		}
+		runes := []rune(s)
+		if len(runes) <= maxWorkflowStateOutputTextRunes {
+			continue
+		}
+		if copied == nil {
+			copied = make(map[string]any, len(m)+1)
+			for k, val := range m {
+				copied[k] = val
+			}
+		}
+		head := (maxWorkflowStateOutputTextRunes * 65) / 100
+		tail := (maxWorkflowStateOutputTextRunes * 30) / 100
+		copied[key] = string(runes[:head]) + "\n...[checkpoint truncated]...\n" + string(runes[len(runes)-tail:])
+		copied[key+"TruncatedInState"] = true
+	}
+	if copied != nil {
+		return copied
+	}
+	return v
+}
+
 func (m *Manager) recordStepResult(
 	ctx context.Context,
 	n Node,
@@ -1530,6 +1568,20 @@ func (m *Manager) recordStepResult(
 	durMs int64,
 	inputCfg map[string]any,
 	hostID string,
+) WorkflowState {
+	return m.recordStepResultWithHostName(ctx, n, st, cpStore, res, durMs, inputCfg, hostID, "")
+}
+
+func (m *Manager) recordStepResultWithHostName(
+	ctx context.Context,
+	n Node,
+	st WorkflowState,
+	cpStore *sqliteCheckPointStore,
+	res blocks.StepOutput,
+	durMs int64,
+	inputCfg map[string]any,
+	hostID string,
+	knownHostName string,
 ) WorkflowState {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if res.Status == "" {
@@ -1545,6 +1597,10 @@ func (m *Manager) recordStepResult(
 		st.ZeroTokens = false
 	}
 
+	scrubbedOut := m.scrubAny(res.Output)
+	scrubbedLogs := m.scrubStr(res.Logs)
+	scrubbedErr := m.scrubStr(res.Error)
+
 	stepID := "wsl_" + uuid.NewString()[:12]
 	if m.store != nil {
 		_, _ = m.store.UpsertWorkflowStepLog(ctx, m.vault, store.WorkflowStepLogRecord{
@@ -1556,9 +1612,9 @@ func (m *Manager) recordStepResult(
 			Status:     res.Status,
 			OutPort:    res.OutPort,
 			InputJSON:  marshalJSONDefault(m.scrubAny(inputCfg), "{}"),
-			OutputJSON: marshalJSONDefault(m.scrubAny(res.Output), "{}"),
-			LogsText:   m.scrubStr(res.Logs),
-			ErrorText:  m.scrubStr(res.Error),
+			OutputJSON: marshalJSONDefault(scrubbedOut, "{}"),
+			LogsText:   scrubbedLogs,
+			ErrorText:  scrubbedErr,
 			ZeroWrite:  res.ZeroWrite,
 			DurationMs: durMs,
 			Attempt:    1,
@@ -1571,8 +1627,8 @@ func (m *Manager) recordStepResult(
 	steps[n.ID] = map[string]any{
 		"status":  res.Status,
 		"outPort": res.OutPort,
-		"output":  m.scrubAny(res.Output),
-		"error":   m.scrubStr(res.Error),
+		"output":  compactStepOutputForState(scrubbedOut),
+		"error":   scrubbedErr,
 	}
 	st.StepsJSON = marshalJSONDefault(steps, "{}")
 
@@ -1580,7 +1636,7 @@ func (m *Manager) recordStepResult(
 	if res.Status == "error" || res.Status == "fail" {
 		nodeStatus = "failed"
 		if st.ErrorText == "" {
-			st.ErrorText = m.scrubStr(res.Error)
+			st.ErrorText = scrubbedErr
 		}
 	} else if res.Status == "skipped" {
 		nodeStatus = "skipped"
@@ -1591,17 +1647,25 @@ func (m *Manager) recordStepResult(
 		Status:     nodeStatus,
 		DurationMs: durMs,
 		Attempt:    1,
-		Summary:    m.scrubStr(res.Logs),
-		Error:      m.scrubStr(res.Error),
+		Summary:    scrubbedLogs,
+		Error:      scrubbedErr,
 	}
 	st.NodeStatesJSON = marshalJSONDefault(nodeStates, "{}")
 
 	if hostID != "" {
 		hostStates := decodeHostStatesJSON(st.HostStatesJSON)
-		hName := hostID
-		if m.store != nil {
-			if h, err := m.store.GetHost(ctx, hostID); err == nil && h.Name != "" {
-				hName = h.Name
+		hName := strings.TrimSpace(knownHostName)
+		if hName == "" {
+			if prev, ok := hostStates[hostID]; ok && strings.TrimSpace(prev.HostName) != "" && prev.HostName != hostID {
+				hName = prev.HostName
+			}
+		}
+		if hName == "" {
+			hName = hostID
+			if m.store != nil {
+				if h, err := m.store.GetHost(ctx, hostID); err == nil && h.Name != "" {
+					hName = h.Name
+				}
 			}
 		}
 		hsStatus := "pass"
@@ -1616,8 +1680,8 @@ func (m *Manager) recordStepResult(
 			ZeroWrite:  res.ZeroWrite,
 			ZeroTokens: st.ZeroTokens,
 			DurationMs: durMs,
-			Summary:    m.scrubStr(res.Logs),
-			Error:      m.scrubStr(res.Error),
+			Summary:    scrubbedLogs,
+			Error:      scrubbedErr,
 			FinishedAt: now,
 		}
 		st.HostStatesJSON = marshalJSONDefault(hostStates, "{}")
@@ -1640,7 +1704,7 @@ func (m *Manager) recordStepResult(
 		"status":     nodeStatus,
 		"outPort":    res.OutPort,
 		"durationMs": durMs,
-		"error":      m.scrubStr(res.Error),
+		"error":      scrubbedErr,
 	})
 	return st
 }

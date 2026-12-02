@@ -146,14 +146,21 @@ func TestWave22CapabilitySwitchesAndToolDefs(t *testing.T) {
 		t.Fatalf("expected ErrCapabilityDisabled for terminal_snippet_manage, got %v", err)
 	}
 
-	// 5. System prompt includes Wave 22 tool routing guidance.
+	// 5. Capability-gated system prompt omits disabled capability sections, and includes Wave 22 rules when enabled.
+	msgsDisabled := mgr.buildLLMMessages(ctx, sess.ID, "zh-CN", nil)
+	if len(msgsDisabled) == 0 || strings.Contains(msgsDisabled[0].Content, "sftp_chmod") || strings.Contains(msgsDisabled[0].Content, "terminal_snippet_manage") {
+		t.Fatalf("expected capability-gated system prompt to omit disabled sftpTransfer/vpsManage guidance")
+	}
+	setCapTest(t, cfg, config.PatchOp{Path: "agent.capabilities.subscriptionRead", Value: true})
+	setCapTest(t, cfg, config.PatchOp{Path: "agent.capabilities.vpsManage", Value: true})
+	setCapTest(t, cfg, config.PatchOp{Path: "agent.capabilities.sftpTransfer", Value: true})
 	msgs := mgr.buildLLMMessages(ctx, sess.ID, "zh-CN", nil)
 	if len(msgs) == 0 ||
 		!strings.Contains(msgs[0].Content, "sub_route_test") ||
 		!strings.Contains(msgs[0].Content, "clash_mihomo") ||
 		!strings.Contains(msgs[0].Content, "terminal_snippet_manage") ||
 		!strings.Contains(msgs[0].Content, "sftp_chmod") {
-		t.Fatalf("expected system prompt to include Wave 22 routing rules")
+		t.Fatalf("expected system prompt to include Wave 22 routing rules when capabilities are enabled")
 	}
 }
 

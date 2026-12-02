@@ -6,13 +6,15 @@ import {
   resolveAssistantTurnStatus,
 } from '@/features/agent/AgentMessageList';
 import {
+  getShikiCacheStats,
   MarkdownMessage,
   normalizeNestedMarkdownFences,
   resolveOpsShikiLang,
   sanitizeMarkdownUrl,
+  splitSafeDetailsSegments,
 } from '@/features/agent/MarkdownMessage';
 import type { UIMessage } from '@/lib/agent-types';
-import { AgentApi, LogsApi } from '@/lib/bridge';
+import { AgentApi, HostsApi, LogsApi, VaultApi, WorkflowApi } from '@/lib/bridge';
 import * as i18nModule from '@/lib/i18n';
 import { hasCjk } from '@/lib/i18n';
 import { defaultSettings } from '@/lib/settings-schema';
@@ -62,13 +64,15 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
     const codeBlock = screen.getByTestId('agent-md-code-block');
     expect(codeBlock).toHaveAttribute('data-slot', 'code-block');
     expect(codeBlock).toHaveAttribute('data-language', 'bash');
-    expect(codeBlock).toHaveAttribute('data-highlighted', 'shiki');
+    await waitFor(() => {
+      expect(codeBlock).toHaveAttribute('data-highlighted', 'shiki');
+    });
     expect(codeBlock.className).toContain('bg-[var(--rh-bg-terminal)]');
     expect(codeBlock.querySelector('[data-slot="code-block-group"]')).not.toBeNull();
     expect(codeBlock.querySelector('[data-slot="code-block-code"]')).not.toBeNull();
     expect(codeBlock.textContent).toContain('sing-box check -c /etc/sing-box/config.json');
 
-    // Offline Shiki produces syntax-colored token spans synchronously (zero WASM/network)
+    // Offline async Shiki produces syntax-colored token spans (zero WASM/network)
     const coloredTokens = Array.from(codeBlock.querySelectorAll('span')).filter(
       (el) => Boolean(el.style.color),
     );
@@ -110,7 +114,7 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
     }
   });
 
-  it('guards CJK characters inside fenced code blocks and inline code so zero CJK enters mono/code/pre', () => {
+  it('guards CJK characters inside fenced code blocks and inline code so zero CJK enters mono/code/pre', async () => {
     const mdWithCjk = [
       '请检查 `配置路径/节点` 与 `sing-box` 状态：',
       '',
@@ -126,7 +130,9 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
     expect(container.textContent).toContain('配置路径/节点');
     expect(container.textContent).toContain('# 香港节点配置');
     expect(container.textContent).toContain('hk-edge-01');
-    expect(screen.getByTestId('agent-md-code-block')).toHaveAttribute('data-highlighted', 'shiki');
+    await waitFor(() => {
+      expect(screen.getByTestId('agent-md-code-block')).toHaveAttribute('data-highlighted', 'shiki');
+    });
 
     // Pure ASCII inline code still renders as <code>
     const codeEls = Array.from(container.querySelectorAll('code'));
@@ -788,7 +794,7 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
     });
   });
 
-  it('Wave 14: normalizes nested 3-backtick markdown fences into 1 intact Shiki markdown code block without splitting or leaking', () => {
+  it('Wave 14: normalizes nested 3-backtick markdown fences into 1 intact Shiki markdown code block without splitting or leaking', async () => {
     // 1. Non-nested & already-valid 4-backtick blocks are returned byte-for-byte unchanged
     const plainBlock = '```bash\necho "ok"\n```';
     expect(normalizeNestedMarkdownFences(plainBlock)).toBe(plainBlock);
@@ -845,7 +851,9 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
     const codeBlocks = screen.getAllByTestId('agent-md-code-block');
     expect(codeBlocks).toHaveLength(1);
     expect(codeBlocks[0]).toHaveAttribute('data-language', 'markdown');
-    expect(codeBlocks[0]).toHaveAttribute('data-highlighted', 'shiki');
+    await waitFor(() => {
+      expect(codeBlocks[0]).toHaveAttribute('data-highlighted', 'shiki');
+    });
     expect(codeBlocks[0].textContent).toContain('```bash');
     expect(codeBlocks[0].textContent).toContain('```json');
     expect(codeBlocks[0].textContent).toContain('<details>');
@@ -862,7 +870,7 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
     }
   });
 
-  it('Wave 14: renders rich GFM showcase (H1-H3, del, task lists without bullets, nested lists, table, Shiki bash/json/js/ts with 0 outer pre, and sanitized details/summary)', () => {
+  it('Wave 14: renders rich GFM showcase (H1-H3, del, task lists without bullets, nested lists, table, Shiki bash/json/js/ts with 0 outer pre, and sanitized details/summary)', async () => {
     const richShowcase = [
       '# 节点体检总览',
       '',
@@ -953,10 +961,12 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
       'ts',
       'js',
     ]);
-    for (const block of codeBlocks) {
-      expect(block).toHaveAttribute('data-highlighted', 'shiki');
-      expect(block.closest('pre')).toBeNull();
-    }
+    await waitFor(() => {
+      for (const block of codeBlocks) {
+        expect(block).toHaveAttribute('data-highlighted', 'shiki');
+        expect(block.closest('pre')).toBeNull();
+      }
+    });
     expect(resolveOpsShikiLang('markdown')).toBe('markdown');
     expect(resolveOpsShikiLang('md')).toBe('md');
     expect(resolveOpsShikiLang('js')).toBe('js');
@@ -1047,5 +1057,284 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
     expect(detailsEl).toBeInTheDocument();
     expect(screen.getByTestId('agent-md-summary').textContent).toContain('Safe summary');
     expect(detailsEl.textContent).toContain('Safe body');
+  });
+
+  it('Wave 27: prevents partial streaming code prefixes from polluting Shiki LRU cache, preserves O(1) memoization across streaming toggles, and defers closed AgentDrawer RPCs with 15s probeMagpie TTL + topic filter', async () => {
+    // 1. Streaming code prefixes MUST NOT pollute shikiTokenCache; final completed block DOES cache
+    const baseSize = getShikiCacheStats().size;
+    const { rerender: rerenderMd } = render(
+      <MarkdownMessage
+        text={'```bash\necho wave27-stream-prefix-1'}
+        locale="zh-CN"
+        isStreaming={true}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('agent-md-code-block')).toHaveAttribute('data-highlighted', 'shiki');
+    });
+    expect(getShikiCacheStats().size).toBe(baseSize);
+
+    // Final completed render (isStreaming=false) caches the finished code block once
+    rerenderMd(
+      <MarkdownMessage
+        text={'```bash\necho wave27-stream-prefix-1\necho wave27-stream-final-line\n```'}
+        locale="zh-CN"
+        isStreaming={false}
+      />,
+    );
+    await waitFor(() => {
+      expect(getShikiCacheStats().size).toBe(baseSize + 1);
+    });
+
+    // Safe details segment splitter leaves <details> inside fenced blocks untouched
+    const fencedWithDetails = '```markdown\n<details><summary>Inside</summary>body</details>\n```';
+    expect(splitSafeDetailsSegments(fencedWithDetails)).toEqual([
+      { kind: 'markdown', text: fencedWithDetails },
+    ]);
+
+    // 2. O(1) historical MessageItem memoization across streaming=false -> true -> false transitions
+    const oldTurn = makeAssistantMessage(
+      'msg-w27-old',
+      '历史回合：\n\n```bash\necho wave27-history-zero-rerender\n```',
+    );
+    const activeTurn = makeAssistantMessage('msg-w27-active', '正在流式回复...');
+    const cjkSpy = vi.spyOn(i18nModule, 'hasCjk');
+
+    const { rerender: rerenderList } = render(
+      <AgentMessageList
+        sessionId="sess-w27-o1"
+        messages={[oldTurn, activeTurn]}
+        streaming={false}
+        locale="zh-CN"
+        onCopy={vi.fn()}
+        onRewind={vi.fn()}
+        onFork={vi.fn()}
+        onApproveHitl={vi.fn().mockResolvedValue(undefined)}
+        onRejectHitl={vi.fn().mockResolvedValue(undefined)}
+        onRetryHost={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('agent-msg-assistant-msg-w27-old')).toBeInTheDocument();
+    });
+    const oldTurnMarkdownCallsAfterMount = cjkSpy.mock.calls.filter(
+      (c) => typeof c[0] === 'string' && c[0].includes('wave27-history-zero-rerender'),
+    ).length;
+
+    // Flip streaming false -> true -> false: historical MessageItem / MarkdownMessage MUST NOT re-render!
+    rerenderList(
+      <AgentMessageList
+        sessionId="sess-w27-o1"
+        messages={[oldTurn, activeTurn]}
+        streaming={true}
+        locale="zh-CN"
+        onCopy={vi.fn()}
+        onRewind={vi.fn()}
+        onFork={vi.fn()}
+        onApproveHitl={vi.fn().mockResolvedValue(undefined)}
+        onRejectHitl={vi.fn().mockResolvedValue(undefined)}
+        onRetryHost={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(screen.getByTestId('agent-msg-rewind-msg-w27-old')).toBeDisabled();
+
+    rerenderList(
+      <AgentMessageList
+        sessionId="sess-w27-o1"
+        messages={[oldTurn, activeTurn]}
+        streaming={false}
+        locale="zh-CN"
+        onCopy={vi.fn()}
+        onRewind={vi.fn()}
+        onFork={vi.fn()}
+        onApproveHitl={vi.fn().mockResolvedValue(undefined)}
+        onRejectHitl={vi.fn().mockResolvedValue(undefined)}
+        onRetryHost={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(screen.getByTestId('agent-msg-rewind-msg-w27-old')).not.toBeDisabled();
+    expect(
+      cjkSpy.mock.calls.filter(
+        (c) => typeof c[0] === 'string' && c[0].includes('wave27-history-zero-rerender'),
+      ).length,
+    ).toBe(oldTurnMarkdownCallsAfterMount);
+
+    // 3. Closed AgentDrawer RPC deferral, VaultApi skip when credentials provided, 15s probeMagpie TTL & topic filter
+    let subscribedHandler: ((ev: string, data: unknown) => void) | null = null;
+    let subscribedEvents: readonly string[] | undefined;
+    vi.spyOn(LogsApi, 'subscribe').mockImplementation((cb, opts) => {
+      subscribedHandler = cb;
+      subscribedEvents = opts?.events;
+      return () => {};
+    });
+    const hostsSpy = vi.spyOn(HostsApi, 'list').mockResolvedValue([]);
+    const probeSpy = vi.spyOn(AgentApi, 'probeMagpie').mockResolvedValue({
+      detected: false,
+      endpoint: '',
+      models: [],
+      latencyMs: 0,
+    });
+    const wfSpy = vi.spyOn(WorkflowApi, 'listWorkflows').mockResolvedValue([]);
+    const sessSpy = vi.spyOn(AgentApi, 'listSessions').mockResolvedValue([]);
+    const unreadSpy = vi.spyOn(AgentApi, 'unreadCronCount').mockResolvedValue(0);
+    const vaultSpy = vi.spyOn(VaultApi, 'list').mockResolvedValue([]);
+
+    const { rerender: rerenderDrawer } = render(
+      <AgentDrawer
+        open={false}
+        settings={defaultSettings()}
+        locale="zh-CN"
+        credentials={[]}
+        onClose={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+      />,
+    );
+
+    // Topic filter MUST be passed to LogsApi.subscribe
+    expect(subscribedEvents).toBeDefined();
+    expect(subscribedEvents).toContain('agent:stream');
+    expect(subscribedEvents).not.toContain('probe:telemetry');
+    expect(subscribedEvents).not.toContain('ssh:data');
+
+    // While closed, events mark dirty flags with ZERO background RPCs
+    await act(async () => {
+      subscribedHandler?.('vault:updated', {});
+      subscribedHandler?.('workflow:updated', {});
+      subscribedHandler?.('agent:session', {});
+    });
+    expect(vaultSpy).not.toHaveBeenCalled();
+    expect(wfSpy).not.toHaveBeenCalled();
+    expect(sessSpy).not.toHaveBeenCalled();
+    expect(unreadSpy).not.toHaveBeenCalled();
+    expect(probeSpy).not.toHaveBeenCalled();
+    expect(hostsSpy).not.toHaveBeenCalled();
+
+    // First open flushes discovery + dirty flags once (still 0 VaultApi.list because credentials prop was passed)
+    rerenderDrawer(
+      <AgentDrawer
+        open={true}
+        settings={defaultSettings()}
+        locale="zh-CN"
+        credentials={[]}
+        onClose={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+      />,
+    );
+    await waitFor(() => {
+      expect(probeSpy).toHaveBeenCalledTimes(1);
+      expect(wfSpy).toHaveBeenCalledTimes(1);
+      expect(sessSpy).toHaveBeenCalledTimes(1);
+      expect(unreadSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(vaultSpy).not.toHaveBeenCalled();
+
+    // Close & immediately re-open within 15s TTL -> probeMagpie, listWorkflows, listSessions, unreadCronCount MUST NOT re-fire!
+    rerenderDrawer(
+      <AgentDrawer
+        open={false}
+        settings={defaultSettings()}
+        locale="zh-CN"
+        credentials={[]}
+        onClose={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+      />,
+    );
+    rerenderDrawer(
+      <AgentDrawer
+        open={true}
+        settings={defaultSettings()}
+        locale="zh-CN"
+        credentials={[]}
+        onClose={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+      />,
+    );
+    await waitFor(() => {
+      expect(hostsSpy).toHaveBeenCalledTimes(2);
+    });
+    expect(probeSpy).toHaveBeenCalledTimes(1);
+    expect(wfSpy).toHaveBeenCalledTimes(1);
+    expect(sessSpy).toHaveBeenCalledTimes(1);
+    expect(unreadSpy).toHaveBeenCalledTimes(1);
+    expect(vaultSpy).not.toHaveBeenCalled();
+
+    // Close, trigger dirty workflow:updated & agent:session while closed, then reopen -> flushes dirty flags once!
+    rerenderDrawer(
+      <AgentDrawer
+        open={false}
+        settings={defaultSettings()}
+        locale="zh-CN"
+        credentials={[]}
+        onClose={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+      />,
+    );
+    await act(async () => {
+      subscribedHandler?.('workflow:updated', {});
+      subscribedHandler?.('agent:session', {});
+    });
+    expect(wfSpy).toHaveBeenCalledTimes(1);
+    expect(sessSpy).toHaveBeenCalledTimes(1);
+
+    rerenderDrawer(
+      <AgentDrawer
+        open={true}
+        settings={defaultSettings()}
+        locale="zh-CN"
+        credentials={[]}
+        onClose={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+      />,
+    );
+    await waitFor(() => {
+      expect(wfSpy).toHaveBeenCalledTimes(2);
+      expect(sessSpy).toHaveBeenCalledTimes(2);
+      expect(unreadSpy).toHaveBeenCalledTimes(2);
+    });
+    // Still within 15s TTL -> probeMagpie still only called once!
+    expect(probeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('Wave 27 zero-parse5 markdown safely strips event-handler XSS on details/summary/svg and keeps fenced </details> intact', () => {
+    const adversarialMd = [
+      '<details open ontoggle="window.__xssToggle=1">',
+      '<summary onclick="window.__xssClick=1">Diagnostic <img src=x onerror=alert(1)> Output</summary >',
+      '',
+      '```html',
+      '<details><summary>Literal Code Sample</summary></details>',
+      '```',
+      '',
+      'Shortcut: <kbd onclick="alert(1)">Ctrl</kbd > + <kbd>J</kbd>',
+      '<svg onload="alert(1)"><script>alert(1)</script></svg>',
+      '</details >',
+      '',
+      '<details><summary>Unclosed Section</summary>',
+      'Trailing text safely rendered without crashing.',
+    ].join('\n');
+
+    const { container } = render(<MarkdownMessage text={adversarialMd} locale="en-US" />);
+
+    const detailsEls = Array.from(container.querySelectorAll('details'));
+    expect(detailsEls).toHaveLength(2);
+    expect(detailsEls[0].hasAttribute('open')).toBe(true);
+    expect(detailsEls[0].getAttribute('ontoggle')).toBeNull();
+    const summary0 = detailsEls[0].querySelector('summary');
+    expect(summary0?.getAttribute('onclick')).toBeNull();
+    expect(summary0?.textContent).toContain('Diagnostic');
+    expect(summary0?.textContent).not.toContain('onerror');
+    // Fenced </details> inside the first <details> must remain inside its code block (not prematurely splitting it)
+    expect(detailsEls[0].textContent).toContain('<details><summary>Literal Code Sample</summary></details>');
+    expect(detailsEls[0].textContent).toContain('Ctrl');
+    expect(detailsEls[1].textContent).toContain('Unclosed Section');
+    expect(detailsEls[1].textContent).toContain('Trailing text safely rendered');
+
+    // ZERO script / img / svg event handlers anywhere in DOM
+    expect(container.querySelector('script')).toBeNull();
+    expect(container.querySelector('img')).toBeNull();
+    for (const el of Array.from(container.querySelectorAll('*'))) {
+      for (const attr of Array.from(el.attributes)) {
+        expect(attr.name.toLowerCase().startsWith('on')).toBe(false);
+      }
+    }
   });
 });

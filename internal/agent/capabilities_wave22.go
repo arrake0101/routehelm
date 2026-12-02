@@ -45,13 +45,13 @@ func (r *CapabilityRegistry) appendWave22ToolDefs(defs []LLMToolDef, caps config
 	if caps.SubscriptionRead {
 		defs = append(defs, LLMToolDef{
 			Name:        "sub_route_test",
-			Description: "Read-only deterministic L0 -> L1 -> L2 -> FINAL routing hit simulator. Tests a domain, IPv4/IPv6 address, or process name (with optional queryType A|AAAA|HTTPS) against a routing profile and returns matchedLayer, matchedRule/matchedPresetId, targetSlot, dnsRouteNote, and candidate proxy node summary.",
+			Description: "Simulate L0->L1->L2->FINAL routing hit for a domain, IP, or process name.",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"routingProfileId": map[string]any{"type": "string", "description": "Routing profile ID (omit for default rp_official_tiered)"},
-					"target":           map[string]any{"type": "string", "description": "Domain (e.g. api.openai.com), IPv4/IPv6 address, or desktop process name (e.g. chrome.exe)"},
-					"queryType":        map[string]any{"type": "string", "enum": []string{"A", "AAAA", "HTTPS"}, "description": "Optional DNS query type (default A)"},
+					"routingProfileId": map[string]any{"type": "string"},
+					"target":           map[string]any{"type": "string"},
+					"queryType":        map[string]any{"type": "string", "enum": []string{"A", "AAAA", "HTTPS"}},
 				},
 				"required": []string{"target"},
 			},
@@ -61,16 +61,16 @@ func (r *CapabilityRegistry) appendWave22ToolDefs(defs []LLMToolDef, caps config
 	if caps.VPSManage {
 		defs = append(defs, LLMToolDef{
 			Name:        "terminal_snippet_manage",
-			Description: "Manage reusable SSH terminal command snippets persisted in settings.json (terminal.snippets). action=\"list\" is read-only and auto-executes; action=\"save\" (create/update) and action=\"delete\" require mandatory HITL approval. Max 64 snippets, command <= 1024 chars, no NUL bytes, and plaintext passwords/tokens/keys are strictly forbidden.",
+			Description: "Manage SSH terminal snippets (list read-only; save/delete HITL-gated; zero plaintext secrets).",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"action":   map[string]any{"type": "string", "enum": []string{"list", "save", "delete"}},
-					"id":       map[string]any{"type": "string", "description": "Snippet ID (optional for save — auto-generated if omitted; required for delete)"},
-					"label":    map[string]any{"type": "string", "description": "Short display label (<=120 chars, single-line; required for save)"},
-					"command":  map[string]any{"type": "string", "description": "Shell command (<=1024 chars, zero plaintext secrets; required for save)"},
-					"category": map[string]any{"type": "string", "description": "Optional grouping tag (e.g. network, proxy, system; <=64 chars)"},
-					"autoRun":  map[string]any{"type": "boolean", "description": "When true, clicking the snippet sends Enter immediately; default false (insert only)"},
+					"id":       map[string]any{"type": "string"},
+					"label":    map[string]any{"type": "string"},
+					"command":  map[string]any{"type": "string"},
+					"category": map[string]any{"type": "string"},
+					"autoRun":  map[string]any{"type": "boolean"},
 				},
 				"required": []string{"action"},
 			},
@@ -80,13 +80,13 @@ func (r *CapabilityRegistry) appendWave22ToolDefs(defs []LLMToolDef, caps config
 	if caps.SFTPTransfer {
 		defs = append(defs, LLMToolDef{
 			Name:        "sftp_chmod",
-			Description: "High-risk HITL-gated SFTP chmod on a managed VPS host. modeOctal MUST match ^0?[0-7]{3}$ (e.g. \"0600\", \"0644\", \"0755\"; SUID/SGID/sticky special bits are forbidden). Root path \"/\" and \"..\" path traversal are strictly rejected.",
+			Description: "HITL-gated remote SFTP chmod (modeOctal ^0?[0-7]{3}$; no '/' or '..').",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"hostId":     map[string]any{"type": "string", "description": "Target host ID (defaults to session primary host if omitted)"},
-					"remotePath": map[string]any{"type": "string", "description": "Absolute POSIX path on remote host (not \"/\", no \"..\" traversal)"},
-					"modeOctal":  map[string]any{"type": "string", "description": "3-digit octal mode matching ^0?[0-7]{3}$ (e.g. \"0600\", \"0644\", \"0755\")"},
+					"hostId":     map[string]any{"type": "string"},
+					"remotePath": map[string]any{"type": "string"},
+					"modeOctal":  map[string]any{"type": "string"},
 				},
 				"required": []string{"remotePath", "modeOctal"},
 			},

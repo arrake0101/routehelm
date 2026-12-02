@@ -3,9 +3,12 @@ package app
 import (
 	"context"
 	"errors"
+	"strings"
+	"sync"
 	"testing"
 
 	"routehelm/internal/config"
+	"routehelm/internal/ssh"
 	"routehelm/internal/updater"
 	"routehelm/internal/vault"
 )
@@ -208,5 +211,66 @@ func TestUpsertConnectorPreservesPlaybookAndAllowsClearingDocURL(t *testing.T) {
 	}
 	if cleared.DocURL != "" || cleared.PlaybookSkill != "acme-playbook" || len(cleared.Endpoints) != 1 {
 		t.Fatalf("expected docUrl cleared while preserving playbookSkill & endpoints, got %+v", cleared)
+	}
+}
+
+func TestWave27_EmitInternalCannotBypassLogEntryScrub(t *testing.T) {
+	paths, err := config.ResolveHomePathsAt(t.TempDir())
+	if err != nil {
+		t.Fatalf("ResolveHomePathsAt: %v", err)
+	}
+	deps, err := NewDeps(paths)
+	if err != nil {
+		t.Fatalf("NewDeps: %v", err)
+	}
+	defer func() { _ = deps.Close() }()
+
+	var mu sync.Mutex
+	var emittedLogs []LogEntry
+	var emittedChunks []ssh.StreamChunk
+	deps.AddEmitter(func(event string, data any) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch ev := data.(type) {
+		case LogEntry:
+			if event == "logs:entry" {
+				emittedLogs = append(emittedLogs, ev)
+			}
+		case ssh.StreamChunk:
+			if event == "ssh:data" {
+				emittedChunks = append(emittedChunks, ev)
+			}
+		}
+	})
+
+	// 1. Direct Emit("logs:entry", LogEntry{...}) bypassing LogBus.Publish MUST STILL be scrubbed!
+	deps.Emit("logs:entry", LogEntry{
+		ID:      "raw-direct-1",
+		Message: "leak sk-ant-api03-1234567890abcdef",
+		Meta:    map[string]any{"password": "DirectRawPassword99"},
+	})
+	// 2. LogBus.Publish sets preScrubbed=true and emits already-scrubbed LogEntry cleanly
+	deps.Logs.Publish(CategorySystem, "info", "test", "bus sk-ant-api03-abcdef1234567890", map[string]any{"token": "BusTokenSecret88"})
+	// 3. ssh.StreamChunk State field is scrubbed too
+	deps.Emit("ssh:data", ssh.StreamChunk{
+		SessionID: "s1",
+		HostID:    "h1",
+		Data:      "ok",
+		State:     "err xoxb-123456789012-abcdefghijkl",
+	})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(emittedLogs) != 2 {
+		t.Fatalf("expected 2 emitted LogEntries, got %d", len(emittedLogs))
+	}
+	if strings.Contains(emittedLogs[0].Message, "sk-ant-api03") || emittedLogs[0].Meta["password"] != vault.RedactedPlaceholder {
+		t.Fatalf("direct Emit logs:entry bypassed scrubbing! got %+v", emittedLogs[0])
+	}
+	if strings.Contains(emittedLogs[1].Message, "sk-ant-api03") || emittedLogs[1].Meta["token"] != vault.RedactedPlaceholder {
+		t.Fatalf("LogBus.Publish failed scrubbing! got %+v", emittedLogs[1])
+	}
+	if len(emittedChunks) != 1 || strings.Contains(emittedChunks[0].State, "xoxb-123456789012") {
+		t.Fatalf("ssh.StreamChunk.State leaked secret: %+v", emittedChunks)
 	}
 }

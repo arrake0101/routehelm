@@ -229,16 +229,25 @@ func (m *Manager) ExecStream(ctx context.Context, hostID, command string, opts E
 	if err != nil {
 		return ExecResult{}, err
 	}
+	releaseOp := m.acquirePooledOp(hostID, client)
+	defer func() {
+		if releaseOp != nil {
+			releaseOp()
+		}
+	}()
 
 	sess, err := client.NewSession()
 	if err != nil {
 		// Stale pooled connection retry (1x)
+		releaseOp()
+		releaseOp = nil
 		m.evictStaleClient(hostID, client, "ssh exec session init failed: "+err.Error())
 
 		client, _, err = m.GetOrDialClient(execCtx, hostID)
 		if err != nil {
 			return ExecResult{}, err
 		}
+		releaseOp = m.acquirePooledOp(hostID, client)
 		sess, err = client.NewSession()
 		if err != nil {
 			if isClosedTransportErr(err) {

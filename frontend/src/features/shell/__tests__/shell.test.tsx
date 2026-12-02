@@ -55,6 +55,9 @@ describe('Desktop Shell Frame, Palette & Live Log Bar', () => {
     fireEvent.click(screen.getByTestId('rail-palette'));
     const paletteInput = await screen.findByTestId('palette-input');
     fireEvent.change(paletteInput, { target: { value: 'Workflow' } });
+    await waitFor(() => {
+      expect(paletteInput).toHaveAttribute('aria-activedescendant', 'palette-option-0');
+    });
     fireEvent.keyDown(paletteInput, { key: 'Enter' });
 
     await waitFor(() => {

@@ -110,16 +110,9 @@ func Open(dbPath string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 
-	pragmas := []string{
-		`PRAGMA journal_mode = WAL;`,
-		`PRAGMA busy_timeout = 5000;`,
-		`PRAGMA foreign_keys = ON;`,
-	}
-	for _, p := range pragmas {
-		if _, err := db.Exec(p); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("exec %q: %w", p, err)
-		}
+	if err := applySQLitePragmas(context.Background(), db); err != nil {
+		_ = db.Close()
+		return nil, err
 	}
 
 	st := &Store{db: db, dbPath: dbPath}
@@ -128,6 +121,24 @@ func Open(dbPath string) (*Store, error) {
 		return nil, err
 	}
 	return st, nil
+}
+
+func applySQLitePragmas(ctx context.Context, db *sql.DB) error {
+	pragmas := []string{
+		`PRAGMA journal_mode = WAL;`,
+		`PRAGMA synchronous = NORMAL;`,
+		`PRAGMA busy_timeout = 5000;`,
+		`PRAGMA foreign_keys = ON;`,
+		`PRAGMA temp_store = MEMORY;`,
+		`PRAGMA cache_size = -16000;`,
+		`PRAGMA journal_size_limit = 67108864;`,
+	}
+	for _, p := range pragmas {
+		if _, err := db.ExecContext(ctx, p); err != nil {
+			return fmt.Errorf("exec %q: %w", p, err)
+		}
+	}
+	return nil
 }
 
 func (s *Store) DB() *sql.DB {
@@ -146,6 +157,7 @@ func (s *Store) Close() error {
 	if s == nil || s.db == nil {
 		return nil
 	}
+	_, _ = s.db.Exec(`PRAGMA optimize;`)
 	err := s.db.Close()
 	s.db = nil
 	return err
@@ -282,9 +294,7 @@ func (s *Store) RestoreFromFile(ctx context.Context, srcPath string) (*sql.DB, e
 	reopenExisting := func() {
 		if db, oerr := sql.Open("sqlite", s.dbPath); oerr == nil {
 			db.SetMaxOpenConns(1)
-			_, _ = db.ExecContext(ctx, `PRAGMA journal_mode = WAL;`)
-			_, _ = db.ExecContext(ctx, `PRAGMA busy_timeout = 5000;`)
-			_, _ = db.ExecContext(ctx, `PRAGMA foreign_keys = ON;`)
+			_ = applySQLitePragmas(ctx, db)
 			s.db = db
 		}
 	}
@@ -331,10 +341,10 @@ func (s *Store) RestoreFromFile(ctx context.Context, srcPath string) (*sql.DB, e
 		restorePrevious()
 		return nil, fmt.Errorf("re-open restored sqlite %s: %w", s.dbPath, err)
 	}
-	if _, err := db.ExecContext(ctx, `PRAGMA journal_mode = WAL;`); err != nil {
+	if err := applySQLitePragmas(ctx, db); err != nil {
 		_ = db.Close()
 		restorePrevious()
-		return nil, fmt.Errorf("re-open WAL pragma: %w", err)
+		return nil, fmt.Errorf("re-open pragmas: %w", err)
 	}
 	s.db = db
 	if err := s.migrate(ctx); err != nil {
@@ -843,6 +853,174 @@ ALTER TABLE workflows ADD COLUMN batch_first_guard INTEGER NOT NULL DEFAULT 0;`,
 		sql: `
 ALTER TABLE hosts ADD COLUMN auto_tags_json TEXT NOT NULL DEFAULT '{}';`,
 	},
+	{
+		version: 14,
+		sql: `
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_cat_created ON audit_logs(category, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_hitl_run_status ON agent_hitl_requests(run_id, status);
+CREATE INDEX IF NOT EXISTS idx_agent_secret_prompts_run_status ON agent_secret_prompts(run_id, status);
+CREATE INDEX IF NOT EXISTS idx_workflow_runs_created ON workflow_runs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sub_publish_logs_created ON subscription_publish_logs(created_at DESC);`,
+	},
+}
+
+// RetentionStats summarizes rows pruned by PruneRetention across bounded append-only tables.
+type RetentionStats struct {
+	AuditLogsDeleted         int64
+	HostLogsDeleted          int64
+	HostWorkflowRunsDeleted  int64
+	WorkflowRunsDeleted      int64
+	WorkflowCheckpointsPrune int64
+	SubPublishLogsDeleted    int64
+	AgentRunsDeleted         int64
+}
+
+// PruneRetention enforces bounded retention on append-only history tables without ever
+// deleting active/pending/waiting runs. Safe to invoke on startup and periodically.
+func (s *Store) PruneRetention(ctx context.Context) (RetentionStats, error) {
+	var stats RetentionStats
+	if s == nil {
+		return stats, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return stats, errStoreClosed
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return stats, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	cutoff90d := time.Now().UTC().Add(-90 * 24 * time.Hour).Format(time.RFC3339Nano)
+	if res, err := tx.ExecContext(ctx, `
+DELETE FROM audit_logs
+WHERE created_at < ?
+   OR id NOT IN (SELECT id FROM audit_logs ORDER BY created_at DESC LIMIT 5000)`, cutoff90d); err != nil {
+		return stats, fmt.Errorf("prune audit_logs: %w", err)
+	} else {
+		stats.AuditLogsDeleted, _ = res.RowsAffected()
+	}
+
+	if res, err := tx.ExecContext(ctx, `
+DELETE FROM host_logs
+WHERE id IN (
+	SELECT id FROM (
+		SELECT id, ROW_NUMBER() OVER (PARTITION BY host_id ORDER BY created_at DESC) AS rn
+		FROM host_logs
+	) WHERE rn > 1000
+)`); err != nil {
+		return stats, fmt.Errorf("prune host_logs: %w", err)
+	} else {
+		stats.HostLogsDeleted, _ = res.RowsAffected()
+	}
+
+	if res, err := tx.ExecContext(ctx, `
+DELETE FROM host_workflow_runs
+WHERE id IN (
+	SELECT id FROM (
+		SELECT id, ROW_NUMBER() OVER (PARTITION BY host_id ORDER BY created_at DESC) AS rn
+		FROM host_workflow_runs
+	) WHERE rn > 500
+)`); err != nil {
+		return stats, fmt.Errorf("prune host_workflow_runs: %w", err)
+	} else {
+		stats.HostWorkflowRunsDeleted, _ = res.RowsAffected()
+	}
+
+	// Keep active/pending/waiting runs untouched; cap terminal workflow_runs at 500 newest
+	// (cascading workflow_step_logs and workflow_artifacts via ON DELETE CASCADE).
+	if res, err := tx.ExecContext(ctx, `
+DELETE FROM workflow_runs
+WHERE status NOT IN ('running', 'executing', 'waiting_hitl', 'waiting_gate', 'waiting_trust', 'waiting_approval', 'awaiting_secret_input', 'pending')
+  AND pending_hitl_id = ''
+  AND id NOT IN (
+	SELECT id FROM workflow_runs
+	WHERE status NOT IN ('running', 'executing', 'waiting_hitl', 'waiting_gate', 'waiting_trust', 'waiting_approval', 'awaiting_secret_input', 'pending')
+	  AND pending_hitl_id = ''
+	ORDER BY created_at DESC LIMIT 500
+)`); err != nil {
+		return stats, fmt.Errorf("prune workflow_runs: %w", err)
+	} else {
+		stats.WorkflowRunsDeleted, _ = res.RowsAffected()
+	}
+
+	if res, err := tx.ExecContext(ctx, `
+DELETE FROM workflow_checkpoints
+WHERE run_id NOT IN (SELECT id FROM workflow_runs)`); err != nil {
+		return stats, fmt.Errorf("prune workflow_checkpoints: %w", err)
+	} else {
+		stats.WorkflowCheckpointsPrune, _ = res.RowsAffected()
+	}
+
+	if res, err := tx.ExecContext(ctx, `
+DELETE FROM subscription_publish_logs
+WHERE id NOT IN (SELECT id FROM subscription_publish_logs ORDER BY created_at DESC LIMIT 500)`); err != nil {
+		return stats, fmt.Errorf("prune subscription_publish_logs: %w", err)
+	} else {
+		stats.SubPublishLogsDeleted, _ = res.RowsAffected()
+	}
+
+	if res, err := tx.ExecContext(ctx, `
+DELETE FROM agent_runs
+WHERE status NOT IN ('running', 'executing', 'waiting_hitl', 'waiting_secret', 'awaiting_secret_input', 'pending')
+  AND id NOT IN (
+	SELECT run_id FROM agent_hitl_requests WHERE status = 'pending' AND run_id != ''
+	UNION
+	SELECT run_id FROM agent_secret_prompts WHERE status = 'pending' AND run_id != ''
+  )
+  AND id NOT IN (
+	SELECT id FROM agent_runs
+	WHERE status NOT IN ('running', 'executing', 'waiting_hitl', 'waiting_secret', 'awaiting_secret_input', 'pending')
+	ORDER BY created_at DESC LIMIT 1000
+)`); err != nil {
+		return stats, fmt.Errorf("prune agent_runs: %w", err)
+	} else {
+		stats.AgentRunsDeleted, _ = res.RowsAffected()
+	}
+
+	if err := tx.Commit(); err != nil {
+		return stats, err
+	}
+	return stats, nil
+}
+
+// CountHosts returns the exact number of hosts without loading JSON blobs.
+func (s *Store) CountHosts(ctx context.Context) (int, error) {
+	if s == nil {
+		return 0, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return 0, errStoreClosed
+	}
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM hosts`).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+// GetHostMonthlyBwGB returns only monthly_bw_gb for a host without reading heavy JSON columns.
+func (s *Store) GetHostMonthlyBwGB(ctx context.Context, id string) (float64, error) {
+	if s == nil {
+		return 0, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return 0, errStoreClosed
+	}
+	var bw float64
+	err := s.db.QueryRowContext(ctx, `SELECT monthly_bw_gb FROM hosts WHERE id = ?`, strings.TrimSpace(id)).Scan(&bw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("%w: %s", ErrHostNotFound, id)
+	}
+	return bw, err
 }
 
 func (s *Store) migrate(ctx context.Context) error {

@@ -171,6 +171,7 @@ export interface MessageDTO {
     "providerId"?: string;
     "modelId"?: string;
     "latencyMs"?: number;
+    "tokenUsage"?: TokenUsage | null;
     "compacted": boolean;
     "createdAt": string;
 }
@@ -356,6 +357,14 @@ export interface SkillSOP {
      * "builtin" | "user"
      */
     "source"?: string;
+}
+
+export interface TokenUsage {
+    "promptTokens"?: number;
+    "completionTokens"?: number;
+    "totalTokens"?: number;
+    "cachedTokens"?: number;
+    "cacheCreateTokens"?: number;
 }
 
 export interface UIMessagePart {

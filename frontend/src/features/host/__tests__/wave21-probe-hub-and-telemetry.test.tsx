@@ -290,7 +290,8 @@ describe('Wave 21 Dual-Mode Probe Hub, Pure-SVG TelemetrySparkline, Host Live Vi
     // Test connection button runs cleanly
     fireEvent.click(screen.getByTestId('probe-hub-test-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('probe-hub-connection-badge')).toBeInTheDocument();
+      expect(screen.getByTestId('probe-hub-notice')).toBeInTheDocument();
+      expect(screen.getByTestId('probe-hub-cf-deploy-btn')).not.toBeDisabled();
     });
 
     // Cloudflare deploy uses password-masked SecretInput and wipes plaintext secret immediately after deploy

@@ -21,7 +21,7 @@ import {
   XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import {
   Alert,
   Badge,
@@ -54,6 +54,7 @@ import {
   type HostTelemetryFrame,
   type ProbeHubStatus,
 } from '@/lib/probe-types';
+import { useHostTelemetry, useProbeHubStatus } from '@/lib/runtime-stores';
 import { normalizeSshRouteMode } from './SshRoutePolicySection';
 import { TelemetrySparkline } from './TelemetrySparkline';
 
@@ -122,14 +123,14 @@ function formatTagUpdatedAt(raw?: string): string {
   return dt.toISOString().replace('T', ' ').slice(0, 16);
 }
 
-export function HostOverviewTab({
+function HostOverviewTabImpl({
   host,
   locale,
   probing,
   auditing = false,
   probingDirect = false,
-  telemetry = null,
-  probeHubStatus = null,
+  telemetry: telemetryProp,
+  probeHubStatus: probeHubStatusProp,
   monthlyQuotaWarnPct = DEFAULT_MONTHLY_QUOTA_WARN_PCT,
   onProbe,
   onRunReadOnlyAudit,
@@ -140,18 +141,26 @@ export function HostOverviewTab({
   onHostUpdated,
 }: HostOverviewTabProps): React.ReactElement {
   const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
+  const telemetry = useHostTelemetry(host.id, telemetryProp);
+  const probeHubStatus = useProbeHubStatus(probeHubStatusProp);
   const [manualTagDraft, setManualTagDraft] = useState('');
   const [tagBusy, setTagBusy] = useState(false);
   const [tagError, setTagError] = useState('');
 
-  const parsedAutoTags = parseHostAutoTags(host.autoTagsJson);
-  const allAutoTags = getAllAutoTags(host.autoTagsJson, locale);
-  const activeAutoTags = allAutoTags.filter((item) => !item.muted);
-  const mutedAutoTags = allAutoTags.filter((item) => item.muted);
-  const mutedOrphanDims = parsedAutoTags.muted.filter(
-    (dim) => !allAutoTags.some((item) => item.dim === dim),
-  );
-  const manualTags = parseManualTagsList(host.tagsJson);
+  const { parsedAutoTags, activeAutoTags, mutedAutoTags, mutedOrphanDims } = useMemo(() => {
+    const parsed = parseHostAutoTags(host.autoTagsJson);
+    const all = getAllAutoTags(host.autoTagsJson, locale);
+    const active = all.filter((item) => !item.muted);
+    const muted = all.filter((item) => item.muted);
+    const orphanDims = parsed.muted.filter((dim) => !all.some((item) => item.dim === dim));
+    return {
+      parsedAutoTags: parsed,
+      activeAutoTags: active,
+      mutedAutoTags: muted,
+      mutedOrphanDims: orphanDims,
+    };
+  }, [host.autoTagsJson, locale]);
+  const manualTags = useMemo(() => parseManualTagsList(host.tagsJson), [host.tagsJson]);
 
   const handleUpdateMutedAutoTags = async (nextMuted: string[]) => {
     if (tagBusy) return;
@@ -215,13 +224,16 @@ export function HostOverviewTab({
     await handleSaveManualTags([...manualTags, clean]);
   };
 
-  const snap = parseJsonSafe<Partial<ProbeSnapshot>>(host.probeJson, {});
-  const factsFallback = parseJsonSafe<Partial<HostFacts>>(host.factsJson, {});
-  const facts: Partial<HostFacts> = snap.hostfacts?.os
-    ? snap.hostfacts
-    : snap.facts?.os
-      ? snap.facts
-      : factsFallback;
+  const { snap, facts } = useMemo(() => {
+    const parsedSnap = parseJsonSafe<Partial<ProbeSnapshot>>(host.probeJson, {});
+    const factsFallback = parseJsonSafe<Partial<HostFacts>>(host.factsJson, {});
+    const resolvedFacts: Partial<HostFacts> = parsedSnap.hostfacts?.os
+      ? parsedSnap.hostfacts
+      : parsedSnap.facts?.os
+        ? parsedSnap.facts
+        : factsFallback;
+    return { snap: parsedSnap, facts: resolvedFacts };
+  }, [host.probeJson, host.factsJson]);
   const direct: Partial<PhysicalDirectResult> | undefined = snap.directProbe;
   const ipq: Partial<IPQualityResult> | undefined = snap.ipQuality;
   const speedtest = snap.speedtest;
@@ -1345,3 +1357,5 @@ export function HostOverviewTab({
     </div>
   );
 }
+
+export const HostOverviewTab = memo(HostOverviewTabImpl);

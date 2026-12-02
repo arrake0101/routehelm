@@ -23,13 +23,14 @@ const (
 )
 
 type LogEntry struct {
-	ID        string         `json:"id"`
-	Timestamp string         `json:"timestamp"`
-	Category  LogCategory    `json:"category"`
-	Level     string         `json:"level"`
-	Source    string         `json:"source"`
-	Message   string         `json:"message"`
-	Meta      map[string]any `json:"meta,omitempty"`
+	ID          string         `json:"id"`
+	Timestamp   string         `json:"timestamp"`
+	Category    LogCategory    `json:"category"`
+	Level       string         `json:"level"`
+	Source      string         `json:"source"`
+	Message     string         `json:"message"`
+	Meta        map[string]any `json:"meta,omitempty"`
+	preScrubbed bool
 }
 
 const defaultLogCapacity = 500
@@ -85,13 +86,14 @@ func (b *LogBus) Publish(category LogCategory, level, source, message string, me
 	}
 
 	entry := LogEntry{
-		ID:        uuid.NewString(),
-		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
-		Category:  category,
-		Level:     level,
-		Source:    cleanSource,
-		Message:   cleanMsg,
-		Meta:      cleanMeta,
+		ID:          uuid.NewString(),
+		Timestamp:   time.Now().UTC().Format(time.RFC3339Nano),
+		Category:    category,
+		Level:       level,
+		Source:      cleanSource,
+		Message:     cleanMsg,
+		Meta:        cleanMeta,
+		preScrubbed: b.vault != nil,
 	}
 
 	b.mu.Lock()

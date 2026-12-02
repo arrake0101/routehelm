@@ -46,6 +46,7 @@ type LLMTurnResult struct {
 	Reasoning  string
 	Text       string
 	ToolCalls  []LLMToolCall
+	Usage      TokenUsage
 }
 
 type StreamDeltaCallback func(kind string, text string)
@@ -418,6 +419,36 @@ func (c *LLMClient) resolveSecretHeader(ctx context.Context, cand providerCandid
 	return payload.Secret, nil
 }
 
+type openAIUsagePayload struct {
+	PromptTokens        int `json:"prompt_tokens"`
+	CompletionTokens    int `json:"completion_tokens"`
+	TotalTokens         int `json:"total_tokens"`
+	PromptTokensDetails *struct {
+		CachedTokens int `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
+	PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
+}
+
+func (u *openAIUsagePayload) toTokenUsage() TokenUsage {
+	if u == nil {
+		return TokenUsage{}
+	}
+	cached := u.PromptCacheHitTokens
+	if u.PromptTokensDetails != nil && u.PromptTokensDetails.CachedTokens > cached {
+		cached = u.PromptTokensDetails.CachedTokens
+	}
+	total := u.TotalTokens
+	if total == 0 {
+		total = u.PromptTokens + u.CompletionTokens
+	}
+	return TokenUsage{
+		PromptTokens:     u.PromptTokens,
+		CompletionTokens: u.CompletionTokens,
+		TotalTokens:      total,
+		CachedTokens:     cached,
+	}
+}
+
 func (c *LLMClient) callOpenAIStream(
 	ctx context.Context,
 	cand providerCandidate,
@@ -458,9 +489,10 @@ func (c *LLMClient) callOpenAIStream(
 	}
 
 	payload := map[string]any{
-		"model":    model,
-		"stream":   true,
-		"messages": oaiMsgs,
+		"model":          model,
+		"stream":         true,
+		"stream_options": map[string]any{"include_usage": true},
+		"messages":       oaiMsgs,
 	}
 	if len(tools) > 0 {
 		oaiTools := make([]map[string]any, 0, len(tools))
@@ -477,29 +509,48 @@ func (c *LLMClient) callOpenAIStream(
 		payload["tools"] = oaiTools
 	}
 
-	bodyBytes, err := json.Marshal(payload)
-	if err != nil {
-		return LLMTurnResult{}, err
-	}
-
 	secret, err := c.resolveSecretHeader(ctx, cand)
 	if err != nil {
 		return LLMTurnResult{}, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return LLMTurnResult{}, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
-	if secret != "" {
-		req.Header.Set("Authorization", "Bearer "+secret)
+	doRequest := func(p map[string]any) (*http.Response, error) {
+		bodyBytes, merr := json.Marshal(p)
+		if merr != nil {
+			return nil, merr
+		}
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+		if rerr != nil {
+			return nil, rerr
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "text/event-stream")
+		if secret != "" {
+			req.Header.Set("Authorization", "Bearer "+secret)
+		}
+		return c.httpClient.Do(req)
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := doRequest(payload)
 	if err != nil {
 		return LLMTurnResult{}, err
+	}
+	if resp.StatusCode == http.StatusBadRequest {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		errStr := strings.TrimSpace(string(errBody))
+		if strings.Contains(strings.ToLower(errStr), "stream_options") {
+			delete(payload, "stream_options")
+			resp, err = doRequest(payload)
+			if err != nil {
+				return LLMTurnResult{}, err
+			}
+		} else {
+			return LLMTurnResult{}, &httpStatusError{
+				statusCode: http.StatusBadRequest,
+				body:       c.scrub(errStr),
+			}
+		}
 	}
 	defer resp.Body.Close()
 
@@ -519,6 +570,7 @@ func (c *LLMClient) callOpenAIStream(
 				Message string `json:"message"`
 				Type    string `json:"type"`
 			} `json:"error"`
+			Usage   *openAIUsagePayload `json:"usage"`
 			Choices []struct {
 				Message struct {
 					Content          string `json:"content"`
@@ -538,6 +590,9 @@ func (c *LLMClient) callOpenAIStream(
 		}
 		if j.Error != nil && strings.TrimSpace(j.Error.Message) != "" {
 			return res, fmt.Errorf("upstream LLM error: %s", c.scrub(j.Error.Message))
+		}
+		if j.Usage != nil {
+			res.Usage = j.Usage.toTokenUsage()
 		}
 		if len(j.Choices) > 0 {
 			m := j.Choices[0].Message
@@ -612,6 +667,7 @@ func (c *LLMClient) callOpenAIStream(
 				Message string `json:"message"`
 				Type    string `json:"type"`
 			} `json:"error"`
+			Usage   *openAIUsagePayload `json:"usage"`
 			Choices []struct {
 				FinishReason *string `json:"finish_reason"`
 				Delta        struct {
@@ -641,6 +697,11 @@ func (c *LLMClient) callOpenAIStream(
 		}
 		if chunk.Model != "" {
 			res.ModelID = chunk.Model
+		}
+		if chunk.Usage != nil {
+			if u := chunk.Usage.toTokenUsage(); !u.IsZero() {
+				res.Usage = u
+			}
 		}
 		for _, ch := range chunk.Choices {
 			if ch.FinishReason != nil && *ch.FinishReason != "" {
@@ -819,14 +880,20 @@ func (c *LLMClient) callAnthropicStream(
 		}
 	}
 
+	// Wave 27: Attach Anthropic ephemeral prompt cache breakpoint on the penultimate message
+	// so multi-turn chats and multi-round tool loops cache the entire stable prefix.
+	if len(anthMsgs) >= 2 {
+		attachAnthropicMessageCacheControl(anthMsgs[len(anthMsgs)-2])
+	}
+
 	payload := map[string]any{
 		"model":      model,
 		"max_tokens": 4096,
 		"stream":     true,
 		"messages":   anthMsgs,
 	}
-	if len(sysParts) > 0 {
-		payload["system"] = strings.Join(sysParts, "\n\n")
+	if sysBlocks := buildAnthropicSystemBlocks(sysParts); len(sysBlocks) > 0 {
+		payload["system"] = sysBlocks
 	}
 	if len(tools) > 0 {
 		anthTools := make([]map[string]any, 0, len(tools))
@@ -837,6 +904,7 @@ func (c *LLMClient) callAnthropicStream(
 				"input_schema": td.Parameters,
 			})
 		}
+		anthTools[len(anthTools)-1]["cache_control"] = map[string]any{"type": "ephemeral"}
 		payload["tools"] = anthTools
 	}
 
@@ -883,6 +951,7 @@ func (c *LLMClient) callAnthropicStream(
 				Type    string `json:"type"`
 				Message string `json:"message"`
 			} `json:"error"`
+			Usage   *anthropicUsagePayload `json:"usage"`
 			Content []struct {
 				Type     string          `json:"type"`
 				Text     string          `json:"text"`
@@ -900,6 +969,9 @@ func (c *LLMClient) callAnthropicStream(
 		}
 		if j.Model != "" {
 			res.ModelID = j.Model
+		}
+		if j.Usage != nil {
+			res.Usage = j.Usage.toTokenUsage()
 		}
 		for i, blk := range j.Content {
 			switch blk.Type {
@@ -960,6 +1032,7 @@ func (c *LLMClient) callAnthropicStream(
 
 	blocks := make(map[int]*LLMToolCall)
 	sawStop := false
+	var anthUsage anthropicUsagePayload
 
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -977,6 +1050,11 @@ func (c *LLMClient) callAnthropicStream(
 				Type    string `json:"type"`
 				Message string `json:"message"`
 			} `json:"error"`
+			Message *struct {
+				Model string                 `json:"model"`
+				Usage *anthropicUsagePayload `json:"usage"`
+			} `json:"message"`
+			Usage        *anthropicUsagePayload `json:"usage"`
 			ContentBlock struct {
 				Type  string          `json:"type"`
 				ID    string          `json:"id"`
@@ -994,6 +1072,19 @@ func (c *LLMClient) callAnthropicStream(
 			continue
 		}
 		switch ev.Type {
+		case "message_start":
+			if ev.Message != nil {
+				if ev.Message.Model != "" {
+					res.ModelID = ev.Message.Model
+				}
+				if ev.Message.Usage != nil {
+					anthUsage.merge(*ev.Message.Usage)
+				}
+			}
+		case "message_delta":
+			if ev.Usage != nil {
+				anthUsage.merge(*ev.Usage)
+			}
 		case "error":
 			flushScrubbers()
 			msg := "anthropic stream error"
@@ -1044,6 +1135,7 @@ func (c *LLMClient) callAnthropicStream(
 	}
 
 	flushScrubbers()
+	res.Usage = anthUsage.toTokenUsage()
 
 	if err := scanner.Err(); err != nil {
 		return res, fmt.Errorf("read anthropic SSE: %w", err)
@@ -1068,4 +1160,115 @@ func (c *LLMClient) callAnthropicStream(
 		return res, errors.New("Anthropic SSE stream dropped unexpectedly before message_stop")
 	}
 	return res, nil
+}
+
+type anthropicUsagePayload struct {
+	InputTokens              int `json:"input_tokens"`
+	OutputTokens             int `json:"output_tokens"`
+	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+}
+
+func (u *anthropicUsagePayload) merge(other anthropicUsagePayload) {
+	if other.InputTokens > 0 {
+		u.InputTokens = other.InputTokens
+	}
+	if other.OutputTokens > 0 {
+		u.OutputTokens = other.OutputTokens
+	}
+	if other.CacheCreationInputTokens > 0 {
+		u.CacheCreationInputTokens = other.CacheCreationInputTokens
+	}
+	if other.CacheReadInputTokens > 0 {
+		u.CacheReadInputTokens = other.CacheReadInputTokens
+	}
+}
+
+func (u anthropicUsagePayload) toTokenUsage() TokenUsage {
+	prompt := u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens
+	total := prompt + u.OutputTokens
+	return TokenUsage{
+		PromptTokens:      prompt,
+		CompletionTokens:  u.OutputTokens,
+		TotalTokens:       total,
+		CachedTokens:      u.CacheReadInputTokens,
+		CacheCreateTokens: u.CacheCreationInputTokens,
+	}
+}
+
+const replyLocalePromptMarker = "\n\nReply locale:"
+
+func buildAnthropicSystemBlocks(sysParts []string) []map[string]any {
+	blocks := make([]map[string]any, 0, len(sysParts)+1)
+	attachedStatic := false
+	for _, part := range sysParts {
+		if strings.TrimSpace(part) == "" {
+			continue
+		}
+		if !attachedStatic {
+			attachedStatic = true
+			if idx := strings.Index(part, replyLocalePromptMarker); idx > 0 {
+				staticPart := strings.TrimSpace(part[:idx])
+				dynamicPart := strings.TrimSpace(part[idx:])
+				if staticPart != "" {
+					blocks = append(blocks, map[string]any{
+						"type":          "text",
+						"text":          staticPart,
+						"cache_control": map[string]any{"type": "ephemeral"},
+					})
+				}
+				if dynamicPart != "" {
+					blocks = append(blocks, map[string]any{
+						"type": "text",
+						"text": dynamicPart,
+					})
+				}
+				continue
+			}
+			blocks = append(blocks, map[string]any{
+				"type":          "text",
+				"text":          part,
+				"cache_control": map[string]any{"type": "ephemeral"},
+			})
+			continue
+		}
+		blocks = append(blocks, map[string]any{
+			"type": "text",
+			"text": part,
+		})
+	}
+	return blocks
+}
+
+func attachAnthropicMessageCacheControl(msg map[string]any) {
+	if msg == nil {
+		return
+	}
+	cc := map[string]any{"type": "ephemeral"}
+	switch content := msg["content"].(type) {
+	case string:
+		if strings.TrimSpace(content) != "" {
+			msg["content"] = []map[string]any{
+				{
+					"type":          "text",
+					"text":          content,
+					"cache_control": cc,
+				},
+			}
+		}
+	case []map[string]any:
+		for i := len(content) - 1; i >= 0; i-- {
+			blk := content[i]
+			if blk == nil {
+				continue
+			}
+			if typ, _ := blk["type"].(string); typ == "text" {
+				if txt, _ := blk["text"].(string); strings.TrimSpace(txt) == "" {
+					continue
+				}
+			}
+			blk["cache_control"] = cc
+			return
+		}
+	}
 }

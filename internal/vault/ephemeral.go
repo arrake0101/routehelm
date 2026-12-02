@@ -70,12 +70,40 @@ func (v *Vault) pruneExpiredEphemeralLocked(now time.Time) {
 			delete(v.ephemeralSlots, ref)
 		}
 	}
+	scrubChanged := false
 	for id, entry := range v.ephemeralScrub {
 		if now.After(entry.expiresAt) {
 			zeroBytes(entry.secret)
 			delete(v.ephemeralScrub, id)
+			scrubChanged = true
 		}
 	}
+	if scrubChanged {
+		v.rebuildEphemeralSnapLocked()
+	}
+}
+
+func (v *Vault) rebuildEphemeralSnapLocked() {
+	n := len(v.ephemeralScrub)
+	v.ephemeralScrubCount.Store(int32(n))
+	if n == 0 {
+		v.ephemeralNextExpiryNs.Store(0)
+		v.ephemeralSnap.Store(nil)
+		return
+	}
+	list := make([]string, 0, n)
+	var minExp int64
+	for _, entry := range v.ephemeralScrub {
+		expNs := entry.expiresAt.UnixNano()
+		if minExp == 0 || expNs < minExp {
+			minExp = expNs
+		}
+		if len(entry.secret) >= 4 {
+			list = append(list, string(entry.secret))
+		}
+	}
+	v.ephemeralNextExpiryNs.Store(minExp)
+	v.ephemeralSnap.Store(buildScrubSnapshot(list))
 }
 
 func (v *Vault) evictLRUEphemeralSlotLocked() {
@@ -120,6 +148,7 @@ func (v *Vault) evictLRUEphemeralScrubLocked() {
 		if entry, ok := v.ephemeralScrub[oldestID]; ok {
 			zeroBytes(entry.secret)
 			delete(v.ephemeralScrub, oldestID)
+			v.rebuildEphemeralSnapLocked()
 		}
 	}
 }
@@ -184,6 +213,7 @@ func (v *Vault) StoreEphemeral(secret string, ttl time.Duration, meta EphemeralM
 			lastUsed:    now,
 			lastUsedSeq: seq,
 		}
+		v.rebuildEphemeralSnapLocked()
 	}
 	v.ephemeralMu.Unlock()
 	return ref, nil
@@ -310,29 +340,36 @@ func (v *Vault) DeleteEphemeral(ref string) {
 		if entry.expiresAt.After(shortExpiry) {
 			entry.expiresAt = shortExpiry
 			v.ephemeralScrub[cleanRef] = entry
+			v.rebuildEphemeralSnapLocked()
 		}
 	}
 }
 
-// collectEphemeralScrubSecrets returns unexpired ephemeral scrub values and prunes expired ones.
-func (v *Vault) collectEphemeralScrubSecrets() []string {
-	if v == nil {
+// getEphemeralScrubSnapshot returns the cached unexpired ephemeral scrub snapshot with a lock-free
+// fast path when empty or before the earliest expiry timestamp.
+func (v *Vault) getEphemeralScrubSnapshot() *scrubSnapshot {
+	if v == nil || v.ephemeralScrubCount.Load() == 0 {
 		return nil
+	}
+	nextExp := v.ephemeralNextExpiryNs.Load()
+	if nextExp == 0 || time.Now().UTC().UnixNano() < nextExp {
+		return v.ephemeralSnap.Load()
 	}
 	now := time.Now().UTC()
 	v.ephemeralMu.Lock()
-	defer v.ephemeralMu.Unlock()
 	v.pruneExpiredEphemeralLocked(now)
-	if len(v.ephemeralScrub) == 0 {
+	snap := v.ephemeralSnap.Load()
+	v.ephemeralMu.Unlock()
+	return snap
+}
+
+// collectEphemeralScrubSecrets returns unexpired ephemeral scrub values and prunes expired ones.
+func (v *Vault) collectEphemeralScrubSecrets() []string {
+	snap := v.getEphemeralScrubSnapshot()
+	if snap == nil {
 		return nil
 	}
-	out := make([]string, 0, len(v.ephemeralScrub))
-	for _, entry := range v.ephemeralScrub {
-		if len(entry.secret) >= 4 {
-			out = append(out, string(entry.secret))
-		}
-	}
-	return out
+	return snap.sorted
 }
 
 // PromoteEphemeralToSSH decrypts an in-memory vault://ephemeral/<id> secret and re-encrypts it

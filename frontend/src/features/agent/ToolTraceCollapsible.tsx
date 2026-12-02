@@ -400,12 +400,13 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
       runStartedAtRef.current = Date.now();
     }
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       if (runStartedAtRef.current === null) return;
       const elapsed = Date.now() - runStartedAtRef.current;
       if (elapsed >= 100) {
         setLiveElapsedMs(elapsed);
       }
-    }, 200);
+    }, 500);
     return () => {
       window.clearInterval(timer);
     };

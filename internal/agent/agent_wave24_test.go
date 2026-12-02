@@ -119,7 +119,12 @@ func TestWave24CapabilitiesAndSystemPrompt(t *testing.T) {
 		t.Fatalf("expected ErrCapabilityDisabled for workflow_preview_plan, got %v", err)
 	}
 
-	// 3. System prompt covers Wave 24 host-first bindings & workflow_preview_plan.
+	// 3. System prompt omits disabled workflow_preview_plan guidance and covers Wave 24 host-first bindings when enabled.
+	msgsDisabled := mgr.buildLLMMessages(ctx, sess.ID, "zh-CN", nil)
+	if len(msgsDisabled) == 0 || strings.Contains(msgsDisabled[0].Content, "workflow_preview_plan") {
+		t.Fatalf("expected capability-gated system prompt to omit workflow_preview_plan when workflowEdit=false")
+	}
+	setCapTest(t, cfg, config.PatchOp{Path: "agent.capabilities.workflowEdit", Value: true})
 	msgs := mgr.buildLLMMessages(ctx, sess.ID, "zh-CN", nil)
 	if len(msgs) == 0 ||
 		!strings.Contains(msgs[0].Content, "workflow_preview_plan") ||

@@ -77,6 +77,20 @@ export interface AgentDrawerProps {
   onSettingsHitlRequired?: (card: HITLApprovalCard) => void;
 }
 
+const MAGPIE_PROBE_TTL_MS = 15_000;
+
+const AGENT_DRAWER_SUBSCRIBE_EVENTS = [
+  'agent:stream',
+  'agent:hitl',
+  'agent:secret_prompt',
+  'vault:updated',
+  'workflow:updated',
+  'agent:session',
+  'agent:session_updated',
+  'agent:providers',
+  'agent:ui_nav',
+] as const;
+
 const DISTILLABLE_OPS_TOOLS = new Set([
   'ssh_exec',
   'sftp_write',
@@ -385,6 +399,20 @@ function AgentDrawerImpl({
   loadSessionRef.current = loadSession;
 
   const hasExternalCredentials = credentials !== undefined;
+  const openRef = useRef(open);
+  openRef.current = open;
+  const hasExternalCredentialsRef = useRef(hasExternalCredentials);
+  hasExternalCredentialsRef.current = hasExternalCredentials;
+  const lastMagpieProbeAtRef = useRef(0);
+  const hasInitialDiscoveryRef = useRef(false);
+  const hasLoadedLocalVaultRef = useRef(false);
+  const hasLoadedSessionsRef = useRef(false);
+  const lastSessionsFilterKeyRef = useRef('');
+  const dirtyWorkflowsRef = useRef(false);
+  const dirtySessionsRef = useRef(false);
+  const dirtyUnreadRef = useRef(false);
+  const dirtyVaultRef = useRef(false);
+
   const needsCatalogFallback = useMemo(
     () =>
       Object.values(settings.agent.providers).some(
@@ -393,24 +421,48 @@ function AgentDrawerImpl({
     [settings.agent.providers],
   );
 
-  // Discovery effect: decoupled from history filter/search state, external credentials churn, and 10k-model catalog IPC
+  // Discovery effect: decoupled from history filter/search state, external credentials churn, and 10k-model catalog IPC.
+  // Wave 27: enforces 15s TTL on probeMagpie and flushes deferred workflow/unread dirty flags once on open.
   useEffect(() => {
     if (!open) return;
     setComposerFocusTick((v) => v + 1);
+    const isFirstOpen = !hasInitialDiscoveryRef.current;
+    hasInitialDiscoveryRef.current = true;
+    const now = Date.now();
+    const shouldProbeMagpie = isFirstOpen || now - lastMagpieProbeAtRef.current >= MAGPIE_PROBE_TTL_MS;
+    const shouldFetchWorkflows = isFirstOpen || dirtyWorkflowsRef.current;
+    const shouldRefreshUnread = isFirstOpen || dirtyUnreadRef.current;
+
+    if (shouldProbeMagpie) {
+      lastMagpieProbeAtRef.current = now;
+    }
+    if (shouldFetchWorkflows) {
+      dirtyWorkflowsRef.current = false;
+    }
+    if (shouldRefreshUnread) {
+      dirtyUnreadRef.current = false;
+    }
+
     void (async () => {
       try {
         const [hostList, mp, wfList] = await Promise.all([
           HostsApi.list(),
-          AgentApi.probeMagpie(),
-          WorkflowApi.listWorkflows().catch(() => []),
+          shouldProbeMagpie ? AgentApi.probeMagpie() : Promise.resolve(null),
+          shouldFetchWorkflows ? WorkflowApi.listWorkflows().catch(() => []) : Promise.resolve(null),
         ]);
         setHosts(hostList);
-        setWorkflows(wfList.map((w) => ({ id: w.id, name: w.name })));
-        setMagpie(mp);
+        if (wfList !== null) {
+          setWorkflows(wfList.map((w) => ({ id: w.id, name: w.name })));
+        }
+        if (mp !== null) {
+          setMagpie(mp);
+        }
       } catch {
         // ignore transient discovery failure
       }
-      await refreshUnreadRef.current();
+      if (shouldRefreshUnread) {
+        await refreshUnreadRef.current();
+      }
     })();
   }, [open]);
 
@@ -428,17 +480,31 @@ function AgentDrawerImpl({
     };
   }, [open, needsCatalogFallback, catalog]);
 
-  // Fetch Vault credentials locally only when parent does not provide them
+  // Fetch Vault credentials locally only when parent does not provide them (and flush deferred vault dirty flag on open)
   useEffect(() => {
     if (!open || hasExternalCredentials) return;
+    if (hasLoadedLocalVaultRef.current && !dirtyVaultRef.current) return;
+    hasLoadedLocalVaultRef.current = true;
+    dirtyVaultRef.current = false;
     void VaultApi.list().then(setLocalCredentials).catch(() => {});
   }, [open, hasExternalCredentials]);
 
-  // History list effect: runs when drawer opens or history filters change without touching hosts/view
+  // History list effect: runs on first open, filter change, or when closed-drawer dirty flag is set
   useEffect(() => {
     if (!open) return;
+    const filterKey = `${historyCategory}|${historyQuery}|${historyShowArchived ? '1' : '0'}`;
+    if (
+      hasLoadedSessionsRef.current &&
+      !dirtySessionsRef.current &&
+      lastSessionsFilterKeyRef.current === filterKey
+    ) {
+      return;
+    }
+    hasLoadedSessionsRef.current = true;
+    dirtySessionsRef.current = false;
+    lastSessionsFilterKeyRef.current = filterKey;
     void refreshSessions();
-  }, [open, refreshSessions]);
+  }, [open, refreshSessions, historyCategory, historyQuery, historyShowArchived]);
 
   // Reset to Chat view whenever the drawer closes so re-opening via Ctrl+J always lands on Chat
   useEffect(() => {
@@ -597,7 +663,11 @@ function AgentDrawerImpl({
             setActiveSessionId(se.sessionId);
             void loadSessionRef.current(se.sessionId);
           }
-          void refreshSessionsRef.current();
+          if (openRef.current) {
+            void refreshSessionsRef.current();
+          } else {
+            dirtySessionsRef.current = true;
+          }
         } else if (se.eventType === 'error') {
           flushPendingStreamDeltas();
           if (se.runId) {
@@ -611,7 +681,11 @@ function AgentDrawerImpl({
             setActiveSessionId(se.sessionId);
             void loadSessionRef.current(se.sessionId);
           }
-          void refreshSessionsRef.current();
+          if (openRef.current) {
+            void refreshSessionsRef.current();
+          } else {
+            dirtySessionsRef.current = true;
+          }
         }
       } else if (ev === 'agent:hitl' && data) {
         flushPendingStreamDeltas();
@@ -702,12 +776,26 @@ function AgentDrawerImpl({
           ];
         });
       } else if (ev === 'vault:updated') {
+        if (hasExternalCredentialsRef.current) return;
+        if (!openRef.current) {
+          dirtyVaultRef.current = true;
+          return;
+        }
         void VaultApi.list().then(setLocalCredentials).catch(() => {});
       } else if (ev === 'workflow:updated') {
+        if (!openRef.current) {
+          dirtyWorkflowsRef.current = true;
+          return;
+        }
         void WorkflowApi.listWorkflows()
           .then((wfList) => setWorkflows(wfList.map((w) => ({ id: w.id, name: w.name }))))
           .catch(() => {});
       } else if (ev === 'agent:session') {
+        if (!openRef.current) {
+          dirtySessionsRef.current = true;
+          dirtyUnreadRef.current = true;
+          return;
+        }
         void refreshSessionsRef.current();
         void refreshUnreadRef.current();
       } else if (ev === 'agent:session_updated' && data && typeof data === 'object') {
@@ -723,12 +811,19 @@ function AgentDrawerImpl({
             ),
           );
           if (!exists && (!editingTitleRef.current || activeSessionIdRef.current !== upd.sessionId)) {
-            void refreshSessionsRef.current();
+            if (openRef.current) {
+              void refreshSessionsRef.current();
+            } else {
+              dirtySessionsRef.current = true;
+            }
           }
         }
       } else if (ev === 'agent:providers' && data && typeof data === 'object') {
         const payload = data as { magpie?: MagpieStatus; catalog?: ModelsDevCatalog };
-        if (payload.magpie) setMagpie(payload.magpie);
+        if (payload.magpie) {
+          lastMagpieProbeAtRef.current = Date.now();
+          setMagpie(payload.magpie);
+        }
         if (payload.catalog) setCatalog(payload.catalog);
       } else if (ev === 'agent:ui_nav' && data && typeof data === 'object') {
         const raw = data as Record<string, unknown>;
@@ -746,7 +841,7 @@ function AgentDrawerImpl({
           onUiNavRef.current?.(directive);
         }
       }
-    });
+    }, { events: AGENT_DRAWER_SUBSCRIBE_EVENTS });
     return () => {
       discardPendingStreamDeltas();
       unsub();

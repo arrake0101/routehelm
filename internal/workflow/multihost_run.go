@@ -514,15 +514,14 @@ func (m *Manager) RetryFailedHosts(ctx context.Context, runID string) (RunDetail
 	// Preserve latest stored trust anchor if workflow still exists in DB, and verify NO bound
 	// local script drifted or went missing on disk before allowing automatic failed-host retry!
 	origDef := def
-	if stored, serr := m.GetWorkflow(ctx, prevRec.WorkflowID); serr == nil {
+	if stored, ok := m.loadRawDefinitionNoEnrich(ctx, prevRec.WorkflowID); ok {
 		origDef.TrustedDigest = stored.TrustedDigest
 		origDef.TrustedAt = stored.TrustedAt
 		def.TrustedDigest = stored.TrustedDigest
 		def.TrustedAt = stored.TrustedAt
 	}
-	origOv, _ := m.GetTrustOverview(ctx, origDef, "zh-CN")
-	_, origMeta, _ := m.ComputeWorkflowTrustDigest(ctx, origDef)
-	scriptSafe := !origOv.ScriptDrifted && !hasMissingLocalScript(origMeta)
+	origFast, _ := m.evaluateTrustDigestFast(ctx, origDef)
+	scriptSafe := !origFast.ScriptDrifted && !origFast.HasMissing
 
 	def.TargetHostIDs = failedHosts
 	if def.HostSelector != nil {
@@ -533,11 +532,11 @@ func (m *Manager) RetryFailedHosts(ctx context.Context, runID string) (RunDetail
 	prevInputs["hostIds"] = failedHosts
 	prevInputs["targetHostId"] = failedHosts[0]
 
-	overview, _ := m.GetTrustOverview(ctx, def, "zh-CN")
+	retryFast, _ := m.evaluateTrustDigestFast(ctx, def)
 	trustAndRun := scriptSafe
 	expectedDigest := ""
 	if trustAndRun {
-		expectedDigest = overview.CurrentDigest
+		expectedDigest = retryFast.CurrentDigest
 	}
 	return m.RunWorkflow(ctx, RunRequest{
 		WorkflowID:     prevRec.WorkflowID,

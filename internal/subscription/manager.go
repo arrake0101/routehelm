@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"routehelm/internal/netsec"
@@ -28,6 +29,41 @@ type Manager struct {
 	httpClient *http.Client
 	emitFn     func(event string, data any)
 	logFn      func(category, level, source, msg string, meta map[string]any)
+
+	pooledMu       sync.Mutex
+	pooledHTTP     *http.Client
+	pooledLoopback bool
+}
+
+// Close releases idle HTTP keep-alive connections held by the subscription manager.
+func (m *Manager) Close() {
+	if m == nil {
+		return
+	}
+	m.pooledMu.Lock()
+	hc := m.pooledHTTP
+	m.pooledHTTP = nil
+	m.pooledMu.Unlock()
+	if hc != nil {
+		hc.CloseIdleConnections()
+	}
+}
+
+func (m *Manager) getHTTPClient(allowLoop bool) *http.Client {
+	if allowLoop && m.httpClient != nil {
+		return m.httpClient
+	}
+	m.pooledMu.Lock()
+	defer m.pooledMu.Unlock()
+	if m.pooledHTTP != nil && m.pooledLoopback == allowLoop {
+		return m.pooledHTTP
+	}
+	if m.pooledHTTP != nil {
+		m.pooledHTTP.CloseIdleConnections()
+	}
+	m.pooledHTTP = netsec.NewPooledSafeHTTPClient(45*time.Second, allowLoop, nil, nil)
+	m.pooledLoopback = allowLoop
+	return m.pooledHTTP
 }
 
 func NewManager(
@@ -282,10 +318,7 @@ func (m *Manager) SyncSource(ctx context.Context, sourceID string) (SyncSourceRe
 		return SyncSourceResult{}, fmt.Errorf("subscription URL blocked: %s", cleanErr)
 	}
 
-	client := netsec.NewSafeHTTPClient(45*time.Second, allowLoop, nil, nil)
-	if allowLoop && m.httpClient != nil {
-		client = m.httpClient
-	}
+	client := m.getHTTPClient(allowLoop)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return SyncSourceResult{}, fmt.Errorf("build subscription request failed")

@@ -21,8 +21,10 @@ func parseManualTagsJSON(raw string) []string {
 	return out
 }
 
-// buildAgentAutoTagsView formats hosts.auto_tags_json into a clean, redacted
+// buildAgentAutoTagsView formats hosts.auto_tags_json into a compact, redacted
 // structure for vps_facts_read, vps_update_host, and @host context hydration.
+// Keeps the canonical active / activeLabels / dims keys while dropping UI-only
+// styling metadata (tone, source, updatedAt) and duplicate object payloads.
 func buildAgentAutoTagsView(rawAutoTagsJSON string) (map[string]any, []string) {
 	parsed := store.ParseHostAutoTags(rawAutoTagsJSON)
 	muted := append([]string(nil), parsed.Muted...)
@@ -43,19 +45,21 @@ func buildAgentAutoTagsView(rawAutoTagsJSON string) (map[string]any, []string) {
 			continue
 		}
 		isMuted := mutedSet[dim]
-		item := map[string]any{
-			"dim":       dim,
-			"value":     entry.Value,
-			"labelZh":   entry.LabelZh,
-			"labelEn":   entry.LabelEn,
-			"tone":      entry.Tone,
-			"source":    entry.Source,
-			"updatedAt": entry.UpdatedAt,
-			"muted":     isMuted,
+		dimItem := map[string]any{
+			"value":   entry.Value,
+			"labelZh": entry.LabelZh,
+			"labelEn": entry.LabelEn,
 		}
-		dimsView[dim] = item
+		if isMuted {
+			dimItem["muted"] = true
+		}
+		dimsView[dim] = dimItem
 		if !isMuted {
-			activeList = append(activeList, item)
+			activeList = append(activeList, map[string]any{
+				"dim":   dim,
+				"value": entry.Value,
+				"label": entry.LabelZh,
+			})
 			activeLabels = append(activeLabels, entry.LabelZh)
 		}
 	}

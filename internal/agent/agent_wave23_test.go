@@ -117,7 +117,12 @@ func TestWave23CapabilitiesAndSystemPrompt(t *testing.T) {
 		t.Fatalf("expected ErrCapabilityDisabled for workflow_test_step, got %v", err)
 	}
 
-	// 3. System prompt covers Wave 23 inlineDef, section, and workflow_test_step.
+	// 3. System prompt omits disabled workflow_test_step guidance and includes Wave 23 inlineDef, section, and workflow_test_step when enabled.
+	msgsDisabled := mgr.buildLLMMessages(ctx, sess.ID, "zh-CN", nil)
+	if len(msgsDisabled) == 0 || strings.Contains(msgsDisabled[0].Content, "workflow_test_step") {
+		t.Fatalf("expected capability-gated system prompt to omit workflow_test_step when workflowDispatch=false")
+	}
+	setCapTest(t, cfg, config.PatchOp{Path: "agent.capabilities.workflowDispatch", Value: true})
 	msgs := mgr.buildLLMMessages(ctx, sess.ID, "zh-CN", nil)
 	if len(msgs) == 0 ||
 		!strings.Contains(msgs[0].Content, "inlineDef") ||

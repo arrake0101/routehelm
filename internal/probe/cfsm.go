@@ -164,22 +164,50 @@ func BuildCFSMInstallScript(cfg CFSMInstallConfig, workerSecret string) (script 
 		b.WriteString(fmt.Sprintf("[Service]\nType=simple\nEnvironmentFile=/etc/cf-probe/env\nExecStart=/usr/local/bin/cf-probe run\nRestart=always\nRestartSec=5\nNice=%d\nMemoryMax=64M\n\n", nice))
 		b.WriteString("[Install]\nWantedBy=multi-user.target\nCFSM_UNIT_EOF\n")
 		b.WriteString("  systemctl daemon-reload && systemctl enable cf-probe.service && systemctl restart cf-probe.service\n")
-		b.WriteString("  systemctl is-active cf-probe.service\n")
+		b.WriteString("  echo 'CFSM_SVC=systemd'\n")
+		b.WriteString("  systemctl is-active cf-probe.service >/dev/null 2>&1 && echo 'CFSM_ACTIVE=1' || echo 'CFSM_ACTIVE=0'\n")
 		b.WriteString("elif [ -d /run/openrc ] || command -v rc-service >/dev/null 2>&1; then\n")
 		b.WriteString("  cat > /etc/init.d/cf-probe <<'CFSM_ORC_EOF'\n")
 		b.WriteString("#!/sbin/openrc-run\nname=\"cf-probe\"\ndescription=\"CF-Server-Monitor Go Agent\"\ncommand=\"/usr/local/bin/cf-probe\"\ncommand_args=\"run\"\ncommand_background=true\npidfile=\"/run/cf-probe.pid\"\n")
 		b.WriteString(fmt.Sprintf("start_stop_daemon_args=\"--nicelevel %d\"\n", nice))
 		b.WriteString("start_pre() { [ -f /etc/cf-probe/env ] && while IFS='=' read -r k v; do case \"$k\" in ''|\\#*) continue;; esac; export \"$k=$v\"; done < /etc/cf-probe/env; }\nCFSM_ORC_EOF\n")
 		b.WriteString("  chmod 0755 /etc/init.d/cf-probe && rc-update add cf-probe default && rc-service cf-probe restart\n")
-		b.WriteString("  rc-service cf-probe status\n")
+		b.WriteString("  echo 'CFSM_SVC=openrc'\n")
+		b.WriteString("  rc-service cf-probe status >/dev/null 2>&1 && echo 'CFSM_ACTIVE=1' || echo 'CFSM_ACTIVE=0'\n")
 		b.WriteString("else\n")
 		b.WriteString(fmt.Sprintf("  (while IFS='=' read -r k v; do case \"$k\" in ''|\\#*) continue;; esac; export \"$k=$v\"; done < /etc/cf-probe/env; nice -n %d nohup \"$BIN\" run >/var/log/cf-probe.log 2>&1 &)\n", nice))
+		b.WriteString("  echo 'CFSM_SVC=none'\n")
+		b.WriteString("  pgrep -f cf-probe >/dev/null 2>&1 && echo 'CFSM_ACTIVE=1' || echo 'CFSM_ACTIVE=0'\n")
 		b.WriteString("fi\n")
 		b.WriteString("echo 'CFSM_INSTALLED=ok'\n")
 		return b.String()
 	}
 
 	return build(workerSecret), build("[VAULT_SECRET]"), nil
+}
+
+// ParseCFSMInstallStatus parses fused CFSM_SVC=<systemd|openrc|none> and CFSM_ACTIVE=<1|0> markers
+// printed by BuildCFSMInstallScript so callers can skip a redundant post-install SSH verification session.
+func ParseCFSMInstallStatus(stdout string) (serviceManager string, serviceActive bool, ok bool) {
+	hasSvc := false
+	hasActive := false
+	for _, line := range strings.Split(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "CFSM_SVC=") {
+			svc := strings.TrimSpace(strings.TrimPrefix(trimmed, "CFSM_SVC="))
+			if svc != "" {
+				serviceManager = svc
+				hasSvc = true
+			}
+		} else if trimmed == "CFSM_ACTIVE=1" {
+			serviceActive = true
+			hasActive = true
+		} else if trimmed == "CFSM_ACTIVE=0" {
+			serviceActive = false
+			hasActive = true
+		}
+	}
+	return serviceManager, serviceActive, hasSvc && hasActive
 }
 
 // VerifyCFSMHeartbeat checks remote cf-probe service status over SSH and (when panelAPIURL is provided)

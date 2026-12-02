@@ -4,16 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/url"
-	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
-	"unicode/utf8"
 
 	"routehelm/internal/probe"
 	"routehelm/internal/store"
@@ -25,6 +22,76 @@ var (
 	reVaultRefInline     = regexp.MustCompile(`vault://[A-Za-z0-9._/-]+`)
 	reScopedSecretInline = regexp.MustCompile(`\{\{\s*(?:vault|ephemeral):[^}]+\}\}`)
 )
+
+// planPreviewCache memoizes host resolutions, SQLite host rows, and single-pass local script
+// SHA-256 + preview metadata strictly within one PreviewWorkflowPlan / GetTrustOverview call
+// (never across separate calls, preserving live TOCTOU verification on every request).
+type planPreviewCache struct {
+	wfHostsResolved bool
+	wfResolvedHosts []ResolvedHostTarget
+	wfHostIDs       []string
+	wfHostWarns     []string
+
+	hostsByID    map[string]store.HostRecord
+	missingHosts map[string]bool
+
+	scriptMeta map[string]LocalScriptMeta
+}
+
+func newPlanPreviewCache() *planPreviewCache {
+	return &planPreviewCache{
+		hostsByID:    make(map[string]store.HostRecord),
+		missingHosts: make(map[string]bool),
+		scriptMeta:   make(map[string]LocalScriptMeta),
+	}
+}
+
+func (c *planPreviewCache) putHost(h store.HostRecord) {
+	if c == nil || strings.TrimSpace(h.ID) == "" {
+		return
+	}
+	c.hostsByID[h.ID] = h
+	delete(c.missingHosts, h.ID)
+}
+
+func (c *planPreviewCache) getOrLoadHost(ctx context.Context, st *store.Store, hid string) (store.HostRecord, bool) {
+	if c != nil {
+		if h, ok := c.hostsByID[hid]; ok {
+			return h, true
+		}
+		if c.missingHosts[hid] {
+			return store.HostRecord{}, false
+		}
+	}
+	if st == nil {
+		return store.HostRecord{}, false
+	}
+	h, err := st.GetHost(ctx, hid)
+	if err != nil {
+		if c != nil {
+			c.missingHosts[hid] = true
+		}
+		return store.HostRecord{}, false
+	}
+	if c != nil {
+		c.hostsByID[hid] = h
+	}
+	return h, true
+}
+
+func (c *planPreviewCache) inspectLocalScript(rawPath string, isDir bool, scrubFn func(string) string) LocalScriptMeta {
+	key := fmt.Sprintf("%v|%s", isDir, strings.TrimSpace(rawPath))
+	if c != nil {
+		if m, ok := c.scriptMeta[key]; ok {
+			return m
+		}
+	}
+	m := InspectLocalScriptMeta(rawPath, isDir, scrubFn)
+	if c != nil {
+		c.scriptMeta[key] = m
+	}
+	return m
+}
 
 // PreviewStepPlan returns the exact, secret-scrubbed execution plan for a single playbook step
 // using the exact same host resolution, variable interpolation, and engine builders as execution.
@@ -38,12 +105,13 @@ func (m *Manager) PreviewStepPlan(ctx context.Context, req PreviewStepPlanReques
 		return StepExecutionPlan{}, fmt.Errorf("%w: nodeId is required", ErrDAGInvalid)
 	}
 	sampleHost := strings.TrimSpace(req.SampleHostID)
+	cache := newPlanPreviewCache()
 	for _, n := range def.Nodes {
 		if n.ID == targetID {
 			if sampleHost != "" {
 				n.HostID = sampleHost
 			}
-			return m.buildStepExecutionPlan(ctx, def, n, req.Inputs, req.PriorStepOutputs, req.Locale), nil
+			return m.buildStepExecutionPlan(ctx, def, n, req.Inputs, req.PriorStepOutputs, req.Locale, cache), nil
 		}
 	}
 	return StepExecutionPlan{}, fmt.Errorf("%w: node %q not found in workflow", ErrDAGInvalid, targetID)
@@ -52,13 +120,20 @@ func (m *Manager) PreviewStepPlan(ctx context.Context, req PreviewStepPlanReques
 // PreviewWorkflowPlan returns a batch map of exact, secret-scrubbed execution plans for every node
 // in the workflow (single RPC call, zero N+1 flicker).
 func (m *Manager) PreviewWorkflowPlan(ctx context.Context, req PreviewWorkflowPlanRequest) (map[string]StepExecutionPlan, error) {
+	return m.previewWorkflowPlanWithCache(ctx, req, nil)
+}
+
+func (m *Manager) previewWorkflowPlanWithCache(ctx context.Context, req PreviewWorkflowPlanRequest, cache *planPreviewCache) (map[string]StepExecutionPlan, error) {
 	def, err := m.resolveWorkflowForPlan(ctx, req.Workflow)
 	if err != nil {
 		return nil, err
 	}
+	if cache == nil {
+		cache = newPlanPreviewCache()
+	}
 	plans := make(map[string]StepExecutionPlan, len(def.Nodes))
 	for _, n := range def.Nodes {
-		plans[n.ID] = m.buildStepExecutionPlan(ctx, def, n, req.Inputs, req.PriorStepOutputs, req.Locale)
+		plans[n.ID] = m.buildStepExecutionPlan(ctx, def, n, req.Inputs, req.PriorStepOutputs, req.Locale, cache)
 	}
 	return plans, nil
 }
@@ -95,6 +170,7 @@ func (m *Manager) buildStepExecutionPlan(
 	reqInputs map[string]any,
 	priorStepOutputs map[string]map[string]any,
 	locale string,
+	cache *planPreviewCache,
 ) StepExecutionPlan {
 	node := NormalizeNode(rawNode)
 	plan := StepExecutionPlan{
@@ -115,7 +191,7 @@ func (m *Manager) buildStepExecutionPlan(
 	for k, v := range reqInputs {
 		inputs[k] = v
 	}
-	_, wfHostIDs, _ := m.resolveDefinitionHosts(ctx, def, locale)
+	_, wfHostIDs, _ := m.resolveDefinitionHostsCached(ctx, def, locale, cache)
 	if _, ok := inputs["hostIds"]; !ok && len(wfHostIDs) > 0 {
 		inputs["hostIds"] = wfHostIDs
 	}
@@ -153,7 +229,7 @@ func (m *Manager) buildStepExecutionPlan(
 
 	// 1. Custom / Official capability node (including Copy-on-Insert node.InlineDef)
 	if node.Type == CustomNodeType || node.InlineDef != nil {
-		m.populateCustomNodePlan(ctx, def, node, st, vars, interpCfg, inputs, wfHostIDs, locale, &plan)
+		m.populateCustomNodePlan(ctx, def, node, st, vars, interpCfg, inputs, wfHostIDs, locale, cache, &plan)
 		return m.finalizePlanScrub(plan)
 	}
 
@@ -164,7 +240,7 @@ func (m *Manager) buildStepExecutionPlan(
 		plan.ExactContentKind = "shell_script"
 		plan.ContentLang = "bash"
 		plan.EngineMode = "atomic_block"
-		hosts, warns := m.resolveStepPlanHosts(ctx, def, node, interpCfg, vars, inputs, wfHostIDs, locale, true)
+		hosts, warns := m.resolveStepPlanHostsCached(ctx, def, node, interpCfg, vars, inputs, wfHostIDs, locale, true, cache)
 		plan.ResolvedHosts = hosts
 		plan.Warnings = append(plan.Warnings, warns...)
 
@@ -202,7 +278,7 @@ func (m *Manager) buildStepExecutionPlan(
 		plan.EngineMode = "atomic_block"
 		plan.RiskLevel = "write_confirm"
 		plan.RequiresApproval = true
-		hosts, warns := m.resolveStepPlanHosts(ctx, def, node, interpCfg, vars, inputs, wfHostIDs, locale, true)
+		hosts, warns := m.resolveStepPlanHostsCached(ctx, def, node, interpCfg, vars, inputs, wfHostIDs, locale, true, cache)
 		plan.ResolvedHosts = hosts
 		plan.Warnings = append(plan.Warnings, warns...)
 
@@ -323,7 +399,7 @@ func (m *Manager) buildStepExecutionPlan(
 				hostIDs = append(hostIDs, hid)
 			}
 		}
-		hosts, warns := m.lookupResolvedHosts(ctx, hostIDs, true, locale)
+		hosts, warns := m.lookupResolvedHostsCached(ctx, hostIDs, true, locale, cache)
 		plan.ResolvedHosts = hosts
 		plan.Warnings = append(plan.Warnings, warns...)
 		if len(hosts) == 0 {
@@ -460,6 +536,7 @@ func (m *Manager) populateCustomNodePlan(
 	inputs map[string]any,
 	wfHostIDs []string,
 	locale string,
+	cache *planPreviewCache,
 	plan *StepExecutionPlan,
 ) {
 	cdef, okDef, cerr := ResolveNodeCustomDef(node, m.CustomNodes())
@@ -494,10 +571,20 @@ func (m *Manager) populateCustomNodePlan(
 			plan.RiskLevel = "read_only"
 		}
 	}
+	// SECURITY: Inline custom node definitions and AI-generated drafts cannot bypass trust
+	// gating by self-declaring RiskLevel="read_only" on mutating/local/external runners.
+	if (node.InlineDef != nil || def.IsDraftFromChat) && plan.RiskLevel == "read_only" && m.nodeIsMutatingOrLocal(node) {
+		if strings.TrimSpace(cdef.Runner.Kind) == "script_local" {
+			plan.RiskLevel = "local_confirm"
+		} else {
+			plan.RiskLevel = "write_confirm"
+		}
+		plan.RequiresApproval = true
+	}
 
 	// Native real-engine preview for unmodified official capabilities
 	if IsUsingOfficialNativeEngine(cdef, "") {
-		m.populateOfficialNativePlan(ctx, def, node, cdef, prep, interpCfg, vars, inputs, wfHostIDs, locale, plan)
+		m.populateOfficialNativePlan(ctx, def, node, cdef, prep, interpCfg, vars, inputs, wfHostIDs, locale, cache, plan)
 		return
 	}
 
@@ -521,7 +608,7 @@ func (m *Manager) populateCustomNodePlan(
 	case "sftp_render":
 		plan.TargetKind = "host"
 		plan.ExactContentKind = "file_write"
-		hosts, warns := m.resolveStepPlanHosts(ctx, def, node, interpCfg, vars, inputs, wfHostIDs, locale, true)
+		hosts, warns := m.resolveStepPlanHostsCached(ctx, def, node, interpCfg, vars, inputs, wfHostIDs, locale, true, cache)
 		plan.ResolvedHosts = hosts
 		plan.Warnings = append(plan.Warnings, warns...)
 		rp := strings.TrimSpace(strAnyParam(interpCfg, "remotePath"))
@@ -550,7 +637,7 @@ func (m *Manager) populateCustomNodePlan(
 		subName := subID
 		stepCount := 0
 		if subID != "" {
-			if subDef, err := m.GetWorkflow(ctx, subID); err == nil {
+			if subDef, okSub := m.loadRawDefinitionNoEnrich(ctx, subID); okSub {
 				subName = subDef.Name
 				stepCount = len(subDef.Nodes)
 			} else {
@@ -576,7 +663,7 @@ func (m *Manager) populateCustomNodePlan(
 	} else {
 		plan.TargetKind = "host"
 		plan.ExactContentKind = "shell_script"
-		hosts, warns := m.resolveStepPlanHosts(ctx, def, node, interpCfg, vars, inputs, wfHostIDs, locale, true)
+		hosts, warns := m.resolveStepPlanHostsCached(ctx, def, node, interpCfg, vars, inputs, wfHostIDs, locale, true, cache)
 		plan.ResolvedHosts = hosts
 		plan.Warnings = append(plan.Warnings, warns...)
 	}
@@ -592,7 +679,7 @@ func (m *Manager) populateCustomNodePlan(
 	envHeader := buildMaskedEnvPreviewHeader(prep.RawEnv)
 	switch strings.TrimSpace(src.Kind) {
 	case "local_file":
-		meta := InspectLocalScriptMeta(src.LocalPath, false, m.scrubStr)
+		meta := cache.inspectLocalScript(src.LocalPath, false, m.scrubStr)
 		plan.TargetPath = strings.TrimSpace(src.LocalPath)
 		plan.ContentLang = detectContentLangFromInterpreter(meta.DetectedInterpreter, src.LocalPath)
 		var b strings.Builder
@@ -611,25 +698,12 @@ func (m *Manager) populateCustomNodePlan(
 		} else {
 			if isSensitiveLocalPreviewPath(src.LocalPath) {
 				b.WriteString("# [sensitive local file content omitted from preview]\n")
-			} else if f, oerr := os.Open(src.LocalPath); oerr == nil {
-				raw, rerr := io.ReadAll(io.LimitReader(f, 16384+1))
-				_ = f.Close()
-				if rerr == nil {
-					if !utf8.Valid(raw) || bytesContainsNUL(raw) {
-						b.WriteString("# [binary local file content omitted from preview]\n")
-					} else {
-						truncated := len(raw) > 16384
-						if truncated {
-							raw = raw[:16384]
-						}
-						content := string(raw)
-						if truncated {
-							content += "\n# ...[truncated]"
-						}
-						b.WriteString(content)
-					}
-				} else if len(meta.PreviewLines) > 0 {
-					b.WriteString(strings.Join(meta.PreviewLines, "\n"))
+			} else if meta.TextPreviewBinary {
+				b.WriteString("# [binary local file content omitted from preview]\n")
+			} else if meta.TextPreview != "" {
+				b.WriteString(meta.TextPreview)
+				if meta.TextPreviewTruncated {
+					b.WriteString("\n# ...[truncated]")
 				}
 			} else if len(meta.PreviewLines) > 0 {
 				b.WriteString(strings.Join(meta.PreviewLines, "\n"))
@@ -644,7 +718,7 @@ func (m *Manager) populateCustomNodePlan(
 		plan.ExactContent = b.String()
 
 	case "local_bundle":
-		meta := InspectLocalScriptMeta(src.LocalDir, true, m.scrubStr)
+		meta := cache.inspectLocalScript(src.LocalDir, true, m.scrubStr)
 		plan.TargetPath = strings.TrimSpace(src.LocalDir)
 		plan.ContentLang = "bash"
 		var b strings.Builder
@@ -721,6 +795,7 @@ func (m *Manager) populateOfficialNativePlan(
 	inputs map[string]any,
 	wfHostIDs []string,
 	locale string,
+	cache *planPreviewCache,
 	plan *StepExecutionPlan,
 ) {
 	switch strings.TrimSpace(cdef.ID) {
@@ -731,7 +806,7 @@ func (m *Manager) populateOfficialNativePlan(
 		plan.EngineMode = "native_probe"
 		plan.RiskLevel = "read_only"
 		plan.RequiresApproval = false
-		hosts, warns := m.resolveStepPlanHosts(ctx, def, node, interpCfg, vars, inputs, wfHostIDs, locale, true)
+		hosts, warns := m.resolveStepPlanHostsCached(ctx, def, node, interpCfg, vars, inputs, wfHostIDs, locale, true, cache)
 		plan.ResolvedHosts = hosts
 		plan.Warnings = append(plan.Warnings, warns...)
 		plan.ExactContent = probe.HostFactsProbeScript()
@@ -748,7 +823,7 @@ func (m *Manager) populateOfficialNativePlan(
 		plan.EngineMode = "native_probe"
 		plan.RiskLevel = "read_only"
 		plan.RequiresApproval = false
-		hosts, warns := m.resolveStepPlanHosts(ctx, def, node, interpCfg, vars, inputs, wfHostIDs, locale, true)
+		hosts, warns := m.resolveStepPlanHostsCached(ctx, def, node, interpCfg, vars, inputs, wfHostIDs, locale, true, cache)
 		plan.ResolvedHosts = hosts
 		plan.Warnings = append(plan.Warnings, warns...)
 		ipVer := normalizeIPVersionParam(stringifyAnyValue(prep.InputValues["ipVersion"]))
@@ -766,7 +841,7 @@ func (m *Manager) populateOfficialNativePlan(
 		plan.EngineMode = "native_probe"
 		plan.RiskLevel = "write_confirm"
 		plan.RequiresApproval = true
-		hosts, warns := m.resolveStepPlanHosts(ctx, def, node, interpCfg, vars, inputs, wfHostIDs, locale, true)
+		hosts, warns := m.resolveStepPlanHostsCached(ctx, def, node, interpCfg, vars, inputs, wfHostIDs, locale, true, cache)
 		plan.ResolvedHosts = hosts
 		plan.Warnings = append(plan.Warnings, warns...)
 
@@ -780,7 +855,7 @@ func (m *Manager) populateOfficialNativePlan(
 				hostLabel = hosts[0].Name
 			}
 			if m.store != nil && hostID != "" {
-				if h, err := m.store.GetHost(ctx, hostID); err == nil {
+				if h, ok := cache.getOrLoadHost(ctx, m.store, hostID); ok {
 					hostRec = h
 					hasHostRec = true
 				}
@@ -884,7 +959,7 @@ func (m *Manager) populateOfficialNativePlan(
 		plan.EngineMode = "native_probe"
 		plan.RiskLevel = "write_confirm"
 		plan.RequiresApproval = true
-		hosts, warns := m.resolveStepPlanHosts(ctx, def, node, interpCfg, vars, inputs, wfHostIDs, locale, true)
+		hosts, warns := m.resolveStepPlanHostsCached(ctx, def, node, interpCfg, vars, inputs, wfHostIDs, locale, true, cache)
 		plan.ResolvedHosts = hosts
 		plan.Warnings = append(plan.Warnings, warns...)
 
@@ -909,7 +984,7 @@ func (m *Manager) populateOfficialNativePlan(
 		plan.EngineMode = "native_probe"
 		plan.RiskLevel = "local_confirm"
 		plan.RequiresApproval = true
-		hosts, warns := m.resolveStepPlanHosts(ctx, def, node, interpCfg, vars, inputs, wfHostIDs, locale, true)
+		hosts, warns := m.resolveStepPlanHostsCached(ctx, def, node, interpCfg, vars, inputs, wfHostIDs, locale, true, cache)
 		plan.ResolvedHosts = hosts
 		plan.Warnings = append(plan.Warnings, warns...)
 
@@ -995,7 +1070,7 @@ func (m *Manager) populateOfficialNativePlan(
 				}
 				if phID := strings.TrimSpace(prof.PublishHostID); phID != "" {
 					plan.TargetKind = "host"
-					hosts, warns := m.lookupResolvedHosts(ctx, []string{phID}, false, locale)
+					hosts, warns := m.lookupResolvedHostsCached(ctx, []string{phID}, false, locale, cache)
 					plan.ResolvedHosts = hosts
 					plan.Warnings = append(plan.Warnings, warns...)
 					if len(hosts) > 0 && !hosts[0].Missing {
@@ -1152,9 +1227,24 @@ func (m *Manager) resolveStepPlanHosts(
 	locale string,
 	warnWhenUnbound bool,
 ) ([]ResolvedHostTarget, []string) {
+	return m.resolveStepPlanHostsCached(ctx, def, node, interpCfg, vars, inputs, wfHostIDs, locale, warnWhenUnbound, nil)
+}
+
+func (m *Manager) resolveStepPlanHostsCached(
+	ctx context.Context,
+	def Definition,
+	node Node,
+	interpCfg map[string]any,
+	vars map[string]any,
+	inputs map[string]any,
+	wfHostIDs []string,
+	locale string,
+	warnWhenUnbound bool,
+	cache *planPreviewCache,
+) ([]ResolvedHostTarget, []string) {
 	// Priority 1: explicit Node.HostID
 	if nh := strings.TrimSpace(node.HostID); nh != "" && !strings.Contains(nh, "{{") {
-		return m.lookupResolvedHosts(ctx, []string{nh}, false, locale)
+		return m.lookupResolvedHostsCached(ctx, []string{nh}, false, locale, cache)
 	}
 
 	// Priority 2: explicit step config hostRef / targetHostId (distinguishing inherited {{inputs.targetHostId}})
@@ -1176,7 +1266,7 @@ func (m *Manager) resolveStepPlanHosts(
 					}
 				}
 				if len(ids) > 0 {
-					return m.lookupResolvedHosts(ctx, ids, true, locale)
+					return m.lookupResolvedHostsCached(ctx, ids, true, locale, cache)
 				}
 			}
 		}
@@ -1187,26 +1277,26 @@ func (m *Manager) resolveStepPlanHosts(
 			rawIV, _ := node.Config["inputValues"].(map[string]any)
 			rawIVHost := strings.TrimSpace(strAnyParam(rawIV, "targetHostId"))
 			inherited := strings.Contains(rawIVHost, "{{inputs.") && len(wfHostIDs) > 0 && wfHostIDs[0] == v
-			return m.lookupResolvedHosts(ctx, []string{v}, inherited, locale)
+			return m.lookupResolvedHostsCached(ctx, []string{v}, inherited, locale, cache)
 		}
 	}
 
 	for _, key := range []string{"hostRef", "targetHostId"} {
 		if v := strings.TrimSpace(strAnyParam(interpCfg, key)); v != "" && !strings.Contains(v, "{{") {
 			inherited := isInputTemplateRef && len(wfHostIDs) > 0 && wfHostIDs[0] == v
-			return m.lookupResolvedHosts(ctx, []string{v}, inherited, locale)
+			return m.lookupResolvedHostsCached(ctx, []string{v}, inherited, locale, cache)
 		}
 	}
 
 	// Priority 3: workflow-level TargetHostIDs (inherited!)
 	if len(wfHostIDs) > 0 {
-		return m.lookupResolvedHosts(ctx, wfHostIDs, true, locale)
+		return m.lookupResolvedHostsCached(ctx, wfHostIDs, true, locale, cache)
 	}
 
 	// Priority 4: inputs targetHostId / hostId
 	for _, key := range []string{"targetHostId", "hostId"} {
 		if v, ok := inputs[key].(string); ok && strings.TrimSpace(v) != "" && !strings.Contains(v, "{{") {
-			return m.lookupResolvedHosts(ctx, []string{strings.TrimSpace(v)}, true, locale)
+			return m.lookupResolvedHostsCached(ctx, []string{strings.TrimSpace(v)}, true, locale, cache)
 		}
 	}
 
@@ -1221,6 +1311,10 @@ func (m *Manager) resolveStepPlanHosts(
 }
 
 func (m *Manager) lookupResolvedHosts(ctx context.Context, hostIDs []string, inherited bool, locale string) ([]ResolvedHostTarget, []string) {
+	return m.lookupResolvedHostsCached(ctx, hostIDs, inherited, locale, nil)
+}
+
+func (m *Manager) lookupResolvedHostsCached(ctx context.Context, hostIDs []string, inherited bool, locale string, cache *planPreviewCache) ([]ResolvedHostTarget, []string) {
 	out := make([]ResolvedHostTarget, 0, len(hostIDs))
 	var warns []string
 	seen := make(map[string]bool, len(hostIDs))
@@ -1231,8 +1325,7 @@ func (m *Manager) lookupResolvedHosts(ctx context.Context, hostIDs []string, inh
 		}
 		seen[hid] = true
 		if m.store != nil {
-			h, err := m.store.GetHost(ctx, hid)
-			if err == nil {
+			if h, ok := cache.getOrLoadHost(ctx, m.store, hid); ok {
 				out = append(out, hostRecordToResolvedTarget(h, inherited))
 				continue
 			}

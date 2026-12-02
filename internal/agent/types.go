@@ -106,6 +106,33 @@ type SessionDTO struct {
 	UpdatedAt        string   `json:"updatedAt"`
 }
 
+type TokenUsage struct {
+	PromptTokens      int `json:"promptTokens,omitempty"`
+	CompletionTokens  int `json:"completionTokens,omitempty"`
+	TotalTokens       int `json:"totalTokens,omitempty"`
+	CachedTokens      int `json:"cachedTokens,omitempty"`
+	CacheCreateTokens int `json:"cacheCreateTokens,omitempty"`
+}
+
+func (u *TokenUsage) Add(other TokenUsage) {
+	if u == nil {
+		return
+	}
+	u.PromptTokens += other.PromptTokens
+	u.CompletionTokens += other.CompletionTokens
+	if other.TotalTokens > 0 {
+		u.TotalTokens += other.TotalTokens
+	} else {
+		u.TotalTokens += other.PromptTokens + other.CompletionTokens
+	}
+	u.CachedTokens += other.CachedTokens
+	u.CacheCreateTokens += other.CacheCreateTokens
+}
+
+func (u TokenUsage) IsZero() bool {
+	return u.PromptTokens == 0 && u.CompletionTokens == 0 && u.TotalTokens == 0 && u.CachedTokens == 0 && u.CacheCreateTokens == 0
+}
+
 type MessageDTO struct {
 	ID          string          `json:"id"`
 	SessionID   string          `json:"sessionId"`
@@ -117,6 +144,7 @@ type MessageDTO struct {
 	ProviderID  string          `json:"providerId,omitempty"`
 	ModelID     string          `json:"modelId,omitempty"`
 	LatencyMs   int64           `json:"latencyMs,omitempty"`
+	TokenUsage  *TokenUsage     `json:"tokenUsage,omitempty"`
 	Compacted   bool            `json:"compacted"`
 	CreatedAt   string          `json:"createdAt"`
 }
@@ -242,6 +270,7 @@ type StreamEvent struct {
 	ProviderID string         `json:"providerId,omitempty"`
 	ModelID    string         `json:"modelId,omitempty"`
 	LatencyMs  int64          `json:"latencyMs,omitempty"`
+	Usage      *TokenUsage    `json:"usage,omitempty"`
 	Error      string         `json:"error,omitempty"`
 }
 

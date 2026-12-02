@@ -25,7 +25,14 @@ import {
   type SshStreamChunk,
   type UpdaterStatus,
 } from '@/lib/bridge';
-import { resolveEffectiveLocale, translate, type LocaleInfo } from '@/lib/i18n';
+import {
+  ensureLocaleLoaded,
+  isLocaleLoaded,
+  readCachedLocaleHint,
+  resolveEffectiveLocale,
+  translate,
+  type LocaleInfo,
+} from '@/lib/i18n';
 import {
   defaultSettings,
   type HITLApprovalCard,
@@ -33,7 +40,14 @@ import {
   type TerminalSnippet,
 } from '@/lib/settings-schema';
 import { applyThemeState, resolveEffectiveMode } from '@/lib/theme';
-import { AgentDrawer } from '@/features/agent/AgentDrawer';
+import {
+  applyTelemetryEventsBatch,
+  pushLogEntries,
+  setInitialLogs,
+  setInitialTelemetry,
+  setProbeHubStatus,
+  useProbeHubStatus,
+} from '@/lib/runtime-stores';
 import {
   HostWorkbench,
   prefetchSshTerminalTab,
@@ -45,11 +59,11 @@ import {
   updateAllTerminalsTheme,
 } from '@/features/host/sshSessionPool';
 import { HitlDiffModal } from '@/features/settings/HitlDiffModal';
-import type { SettingsTabId } from '@/features/settings/SettingsWorkspace';
+import type { SettingsTabId, SettingsWorkspaceProps } from '@/features/settings/SettingsWorkspace';
 import { CommandPalette } from '@/features/shell/CommandPalette';
 import { AntiKillGuardModal } from '@/features/shell/AntiKillGuardModal';
 import { LiveLogBar } from '@/features/shell/LiveLogBar';
-import { NavRail, type ActiveRoute } from '@/features/shell/NavRail';
+import { NavRail, type ActiveRoute, type ActiveSessionItem } from '@/features/shell/NavRail';
 import { Titlebar } from '@/features/shell/Titlebar';
 import type { SubscriptionTabKey } from '@/features/subscription/SubscriptionWorkbench';
 import type {
@@ -59,8 +73,6 @@ import type {
 import type { AgentContextRef, AgentContextSeed } from '@/lib/agent-types';
 import {
   normalizeProbeTelemetryEvent,
-  type HostTelemetryFrame,
-  type ProbeHubStatus,
   type ProbeTelemetryEvent,
 } from '@/lib/probe-types';
 import type { WorkflowSeed } from '@/lib/workflow-types';
@@ -73,10 +85,27 @@ const loadSubscriptionWorkbench = () =>
   }));
 const loadSettingsWorkspace = () =>
   import('@/features/settings/SettingsWorkspace').then((m) => ({ default: m.SettingsWorkspace }));
+const loadAgentDrawer = () =>
+  import('@/features/agent/AgentDrawer').then((m) => ({ default: m.AgentDrawer }));
 
 const LazyWorkflowWorkspace = lazy(loadWorkflowWorkspace);
 const LazySubscriptionWorkbench = lazy(loadSubscriptionWorkbench);
 const LazySettingsWorkspace = lazy(loadSettingsWorkspace);
+const LazyAgentDrawer = lazy(loadAgentDrawer);
+
+export function prefetchRouteWorkspace(route: ActiveRoute): void {
+  if (route === 'workflows') {
+    void loadWorkflowWorkspace().catch(() => {});
+  } else if (route === 'subscriptions') {
+    void loadSubscriptionWorkbench().catch(() => {});
+  } else if (route === 'settings') {
+    void loadSettingsWorkspace().catch(() => {});
+  }
+}
+
+export function prefetchAgentDrawer(): void {
+  void loadAgentDrawer().catch(() => {});
+}
 
 export function prefetchLazyWorkspaces(): void {
   void loadWorkflowWorkspace().catch(() => {});
@@ -84,6 +113,13 @@ export function prefetchLazyWorkspaces(): void {
   void loadSettingsWorkspace().catch(() => {});
   prefetchSshTerminalTab();
   void preloadTerminalEngine().catch(() => {});
+}
+
+function SettingsWorkspaceWithProbeStatus(
+  props: Omit<SettingsWorkspaceProps, 'probeHubStatus'>,
+): React.ReactElement {
+  const probeHubStatus = useProbeHubStatus();
+  return <LazySettingsWorkspace {...props} probeHubStatus={probeHubStatus} />;
 }
 
 export function buildWorkflowAgentSeed(
@@ -142,9 +178,24 @@ export function buildWorkflowAgentSeed(
   };
 }
 
+function initialSettingsWithCachedLocale(): Settings {
+  const base = defaultSettings();
+  const hint = readCachedLocaleHint();
+  if (hint && hint !== base.ui.locale) {
+    return {
+      ...base,
+      ui: {
+        ...base.ui,
+        locale: hint,
+      },
+    };
+  }
+  return base;
+}
+
 export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } = {}): React.ReactElement {
-  const [savedSettings, setSavedSettings] = useState<Settings>(() => defaultSettings());
-  const [settings, setSettings] = useState<Settings>(() => defaultSettings());
+  const [savedSettings, setSavedSettings] = useState<Settings>(() => initialSettingsWithCachedLocale());
+  const [settings, setSettings] = useState<Settings>(() => initialSettingsWithCachedLocale());
   const [dirtyPreview, setDirtyPreview] = useState(false);
   const savedSettingsRef = useRef<Settings>(savedSettings);
   const settingsRef = useRef<Settings>(settings);
@@ -171,8 +222,6 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const [subscriptionHosts, setSubscriptionHosts] = useState<HostRecord[]>([]);
   const [subscriptionTab, setSubscriptionTab] = useState<SubscriptionTabKey>('nodes');
   const [subscriptionTabNonce, setSubscriptionTabNonce] = useState(0);
-  const [telemetryByHost, setTelemetryByHost] = useState<Record<string, HostTelemetryFrame>>({});
-  const [probeHubStatus, setProbeHubStatus] = useState<ProbeHubStatus | null>(null);
   const [activeSessions, setActiveSessions] = useState<ActiveSessionInfo[]>([]);
   const [railExpanded, setRailExpanded] = useState(false);
   const railExpandedRef = useRef(false);
@@ -181,6 +230,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const [systemThemeTick, setSystemThemeTick] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
+  const [agentMounted, setAgentMounted] = useState(false);
   const [agentSeed, setAgentSeed] = useState<AgentContextSeed | null>(null);
   const agentSeedNonceRef = useRef(0);
   const nextAgentSeedNonce = useCallback(() => {
@@ -213,7 +263,6 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     { code: 'en-US', name: 'English', builtIn: true, coverage: 100, valid: true },
   ]);
   const [credentials, setCredentials] = useState<CredentialMeta[]>([]);
-  const [logs, setLogs] = useState<LogEntry[]>([]);
   const [updaterStatus, setUpdaterStatus] = useState<UpdaterStatus>(() => ({
     currentVersion: '1.0.0',
     channel: 'stable',
@@ -319,6 +368,16 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
 
   useEffect(() => {
     const wanted = settings.ui.locale;
+    let cancelled = false;
+    if (!isLocaleLoaded(effectiveLocale)) {
+      void ensureLocaleLoaded(effectiveLocale)
+        .then(() => {
+          if (!cancelled) setCatalogVersion((v) => v + 1);
+        })
+        .catch(() => {
+          // fallback silently if built-in lazy locale chunk fails to load
+        });
+    }
     let target = '';
     if (wanted && wanted !== 'zh-CN' && wanted !== 'en-US') {
       if (wanted === 'auto') {
@@ -334,8 +393,11 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         target = wanted;
       }
     }
-    if (!target) return;
-    let cancelled = false;
+    if (!target) {
+      return () => {
+        cancelled = true;
+      };
+    }
     void I18nApi.getPack(target)
       .then(() => {
         if (!cancelled) setCatalogVersion((v) => v + 1);
@@ -346,7 +408,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     return () => {
       cancelled = true;
     };
-  }, [settings.ui.locale, locales]);
+  }, [settings.ui.locale, effectiveLocale, locales]);
 
   const refreshVault = useCallback(async () => {
     try {
@@ -528,27 +590,37 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     [applyCommittedSettings, enqueueSettingsMutation],
   );
 
-  // Silent idle prefetch of secondary routes & terminal engine after first paint
+  // Mount LazyAgentDrawer on first open or incoming context seed (zero cold-boot Agent/Markdown/Shiki parse)
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) return;
-    const win = window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    if (typeof win.requestIdleCallback === 'function') {
-      const id = win.requestIdleCallback(() => prefetchLazyWorkspaces(), { timeout: 2500 });
-      return () => win.cancelIdleCallback?.(id);
+    if (agentOpen || agentSeed) {
+      setAgentMounted(true);
     }
-    const timer = window.setTimeout(() => prefetchLazyWorkspaces(), 750);
-    return () => window.clearTimeout(timer);
-  }, []);
+  }, [agentOpen, agentSeed]);
+
+  // Defer UpdaterApi.listSnapshots() until Settings -> General is actually visited
+  const snapshotsLoadedRef = useRef(false);
+  useEffect(() => {
+    if (activeRoute !== 'settings' || settingsTab !== 'general') return;
+    if (snapshotsLoadedRef.current) return;
+    snapshotsLoadedRef.current = true;
+    let active = true;
+    void UpdaterApi.listSnapshots()
+      .then((snapList) => {
+        if (active) setSnapshots(snapList);
+      })
+      .catch(() => {
+        snapshotsLoadedRef.current = false;
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeRoute, settingsTab]);
 
   useEffect(() => {
     let active = true;
     void (async () => {
       try {
-        const [s, locs, creds, recentLogs, unread, crons, updSt, snapList, teleFrames, hubSt] =
+        const [s, locs, creds, recentLogs, unread, crons, updSt, teleFrames, hubSt] =
           await Promise.all([
             SettingsApi.get(),
             I18nApi.listLocales(),
@@ -557,7 +629,6 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
             AgentApi.unreadCronCount().catch(() => 0),
             WorkflowApi.listActiveCronSessions().catch(() => []),
             UpdaterApi.getStatus().catch(() => null),
-            UpdaterApi.listSnapshots().catch(() => []),
             ProbeApi.getAllTelemetry().catch(() => []),
             ProbeApi.getHubStatus().catch(() => null),
           ]);
@@ -582,22 +653,15 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         }
         setLocales(locs);
         setCredentials(creds);
-        setLogs(recentLogs);
+        setInitialLogs(recentLogs);
         setUnreadCronCount(unread);
         setCronSessions(crons);
         if (updSt) setUpdaterStatus(updSt);
-        setSnapshots(snapList);
         if (Array.isArray(teleFrames) && teleFrames.length > 0) {
-          const initialMap: Record<string, HostTelemetryFrame> = {};
-          for (const frame of teleFrames) {
-            if (frame?.hostId) {
-              initialMap[frame.hostId] = frame;
-            }
-          }
-          setTelemetryByHost((prev) => ({ ...initialMap, ...prev }));
+          setInitialTelemetry(teleFrames);
         }
         if (hubSt) {
-          setProbeHubStatus((prev) => prev ?? hubSt);
+          setProbeHubStatus(hubSt, true);
         }
       } catch {
         // fallback defaults already hydrated
@@ -611,136 +675,154 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       if (!active || pendingLogs.length === 0) return;
       const batch = pendingLogs;
       pendingLogs = [];
-      setLogs((prev) => {
-        const merged = prev.length + batch.length <= 200 ? [...prev, ...batch] : [...prev, ...batch].slice(-200);
-        return merged;
-      });
+      pushLogEntries(batch);
     };
 
-    let pendingTelemetryFrames = new Map<string, HostTelemetryFrame>();
-    let pendingTelemetryStatus: ProbeHubStatus | null = null;
+    let pendingTelemetryEvents: ProbeTelemetryEvent[] = [];
     let telemetryRafId: number | null = null;
     const flushPendingTelemetry = () => {
       telemetryRafId = null;
-      if (!active) return;
-      if (pendingTelemetryStatus) {
-        const nextStatus = pendingTelemetryStatus;
-        pendingTelemetryStatus = null;
-        setProbeHubStatus(nextStatus);
-      }
-      if (pendingTelemetryFrames.size > 0) {
-        const batch = pendingTelemetryFrames;
-        pendingTelemetryFrames = new Map();
-        setTelemetryByHost((prev) => {
-          const next = { ...prev };
-          for (const [hostId, frame] of batch.entries()) {
-            next[hostId] = frame;
-          }
-          return next;
-        });
-      }
+      if (!active || pendingTelemetryEvents.length === 0) return;
+      const batch = pendingTelemetryEvents;
+      pendingTelemetryEvents = [];
+      applyTelemetryEventsBatch(batch);
     };
 
-    const unsub = LogsApi.subscribe((ev, data) => {
-      if (ev === 'logs:entry' && data) {
-        pendingLogs.push(data as LogEntry);
-        if (pendingLogs.length > 200) {
-          pendingLogs = pendingLogs.slice(-200);
+    // Coalesce bursty vps:updated / probe:updated / ssh:state events into 1 host refresh per 150ms
+    let hostsRefreshTimer: number | null = null;
+    const scheduleHostsRefresh = () => {
+      if (hostsRefreshTimer !== null) return;
+      hostsRefreshTimer = window.setTimeout(() => {
+        hostsRefreshTimer = null;
+        if (active) {
+          setHostsRefreshTick((v) => v + 1);
         }
-        if (typeof requestAnimationFrame === 'function') {
-          if (logsRafId === null) {
+      }, 150);
+    };
+
+    const APP_SUBSCRIBED_EVENTS = [
+      'logs:entry',
+      'probe:telemetry',
+      'settings:updated',
+      'settings:preview',
+      'agent:ui_nav',
+      'settings:hitl_required',
+      'vault:updated',
+      'i18n:updated',
+      'ssh:data',
+      'ssh:state',
+      'vps:updated',
+      'probe:updated',
+      'agent:session',
+      'workflow:draft_preview',
+      'workflow:event',
+      'workflow:updated',
+      'updater:event',
+      'shell:quit_blocked',
+    ] as const;
+
+    const unsub = LogsApi.subscribe(
+      (ev, data) => {
+        if (ev === 'logs:entry' && data) {
+          pendingLogs.push(data as LogEntry);
+          if (pendingLogs.length > 200) {
+            pendingLogs = pendingLogs.slice(-200);
+          }
+          const isHidden = typeof document !== 'undefined' && document.hidden;
+          if (isHidden || typeof requestAnimationFrame !== 'function') {
+            if (logsRafId !== null && typeof cancelAnimationFrame === 'function') {
+              cancelAnimationFrame(logsRafId);
+            }
+            flushPendingLogs();
+          } else if (logsRafId === null) {
             logsRafId = requestAnimationFrame(flushPendingLogs);
           }
-        } else {
-          flushPendingLogs();
-        }
-      } else if (ev === 'probe:telemetry' && data && typeof data === 'object') {
-        const parsed = normalizeProbeTelemetryEvent(data as ProbeTelemetryEvent);
-        pendingTelemetryStatus = parsed.status;
-        for (const frame of parsed.frames) {
-          if (frame?.hostId) {
-            pendingTelemetryFrames.set(frame.hostId, frame);
+        } else if (ev === 'probe:telemetry' && data && typeof data === 'object') {
+          const parsed = normalizeProbeTelemetryEvent(data as ProbeTelemetryEvent);
+          pendingTelemetryEvents.push(parsed);
+          if (pendingTelemetryEvents.length > 256) {
+            pendingTelemetryEvents = pendingTelemetryEvents.slice(-256);
           }
-        }
-        if (typeof requestAnimationFrame === 'function') {
-          if (telemetryRafId === null) {
+          const isHidden = typeof document !== 'undefined' && document.hidden;
+          if (isHidden || typeof requestAnimationFrame !== 'function') {
+            if (telemetryRafId !== null && typeof cancelAnimationFrame === 'function') {
+              cancelAnimationFrame(telemetryRafId);
+            }
+            flushPendingTelemetry();
+          } else if (telemetryRafId === null) {
             telemetryRafId = requestAnimationFrame(flushPendingTelemetry);
           }
-        } else {
-          flushPendingTelemetry();
-        }
-      } else if (ev === 'settings:updated' && data) {
-        if (inFlightSettingsOpsRef.current > 0) {
-          return;
-        }
-        const next = data as Settings;
-        userCommittedSettingsRef.current = true;
-        userDirtyPreviewRef.current = false;
-        applyCommittedSettings(next);
-        setHitlError('');
-        setPendingHitlCard(null);
-      } else if (ev === 'settings:preview' && data && typeof data === 'object') {
-        const next = data as Settings;
-        userDirtyPreviewRef.current = true;
-        settingsRef.current = next;
-        dirtyPreviewRef.current = true;
-        setSettings(next);
-        setDirtyPreview(true);
-      } else if (ev === 'agent:ui_nav' && data && typeof data === 'object') {
-        applyUiNavDirective(
-          data as { route?: string; hostId?: string; tab?: string; workflowId?: string; nodeId?: string },
-        );
-      } else if (ev === 'settings:hitl_required' && data) {
-        const incoming = data as HITLApprovalCard;
-        const incomingTokenValid = Boolean(incoming.token && incoming.token !== '[REDACTED_SECRET]');
-        const cur = pendingHitlCardRef.current;
-        if (!incomingTokenValid && cur?.token && cur.token !== '[REDACTED_SECRET]') {
-          return;
-        }
-        setHitlError('');
-        setPendingHitlCard(incoming);
-      } else if (ev === 'vault:updated') {
-        void refreshVault();
-      } else if (ev === 'i18n:updated' && Array.isArray(data)) {
-        setLocales(data as LocaleInfo[]);
-      } else if (ev === 'ssh:data' && data) {
-        handleSshDataFromWsOrEvent(data as SshStreamChunk, false);
-      } else if (ev === 'ssh:state' && data) {
-        handleSshDataFromWsOrEvent(data as SshStreamChunk, false);
-        void SshApi.listActiveSessions().then(setActiveSessions).catch(() => {});
-        setHostsRefreshTick((v) => v + 1);
-      } else if (ev === 'vps:updated' || ev === 'probe:updated') {
-        setHostsRefreshTick((v) => v + 1);
-      } else if (ev === 'agent:session') {
-        void AgentApi.unreadCronCount().then(setUnreadCronCount).catch(() => {});
-      } else if (ev === 'workflow:draft_preview' && data && typeof data === 'object') {
-        setDraftPreviewEvent((prev) => ({
-          nonce: Math.max(Date.now(), (prev?.nonce ?? 0) + 1),
-          payload: data as Record<string, unknown>,
-        }));
-        setActiveRoute('workflows');
-      } else if (ev === 'workflow:event' || ev === 'workflow:updated') {
-        void refreshCronSessions();
-        setHostsRefreshTick((v) => v + 1);
-      } else if (ev === 'workflow:run_updated') {
-        setHostsRefreshTick((v) => v + 1);
-      } else if (ev === 'updater:event' && data && typeof data === 'object') {
-        const nextUpd = data as UpdaterStatus;
-        setUpdaterStatus(nextUpd);
-        if (nextUpd.guardStatus && nextUpd.state === 'waiting_guard') {
-          setGuardStatus(nextUpd.guardStatus);
-        }
-        if (nextUpd.state === 'applied') {
-          setGuardModalOpen(false);
+        } else if (ev === 'settings:updated' && data) {
+          if (inFlightSettingsOpsRef.current > 0) {
+            return;
+          }
+          const next = data as Settings;
+          userCommittedSettingsRef.current = true;
+          userDirtyPreviewRef.current = false;
+          applyCommittedSettings(next);
+          setHitlError('');
+          setPendingHitlCard(null);
+        } else if (ev === 'settings:preview' && data && typeof data === 'object') {
+          const next = data as Settings;
+          userDirtyPreviewRef.current = true;
+          settingsRef.current = next;
+          dirtyPreviewRef.current = true;
+          setSettings(next);
+          setDirtyPreview(true);
+        } else if (ev === 'agent:ui_nav' && data && typeof data === 'object') {
+          applyUiNavDirective(
+            data as { route?: string; hostId?: string; tab?: string; workflowId?: string; nodeId?: string },
+          );
+        } else if (ev === 'settings:hitl_required' && data) {
+          const incoming = data as HITLApprovalCard;
+          const incomingTokenValid = Boolean(incoming.token && incoming.token !== '[REDACTED_SECRET]');
+          const cur = pendingHitlCardRef.current;
+          if (!incomingTokenValid && cur?.token && cur.token !== '[REDACTED_SECRET]') {
+            return;
+          }
+          setHitlError('');
+          setPendingHitlCard(incoming);
+        } else if (ev === 'vault:updated') {
+          void refreshVault();
+        } else if (ev === 'i18n:updated' && Array.isArray(data)) {
+          setLocales(data as LocaleInfo[]);
+        } else if (ev === 'ssh:data' && data) {
+          handleSshDataFromWsOrEvent(data as SshStreamChunk, false);
+        } else if (ev === 'ssh:state' && data) {
+          handleSshDataFromWsOrEvent(data as SshStreamChunk, false);
+          void SshApi.listActiveSessions().then(setActiveSessions).catch(() => {});
+          scheduleHostsRefresh();
+        } else if (ev === 'vps:updated' || ev === 'probe:updated') {
+          scheduleHostsRefresh();
+        } else if (ev === 'agent:session') {
+          void AgentApi.unreadCronCount().then(setUnreadCronCount).catch(() => {});
+        } else if (ev === 'workflow:draft_preview' && data && typeof data === 'object') {
+          setDraftPreviewEvent((prev) => ({
+            nonce: Math.max(Date.now(), (prev?.nonce ?? 0) + 1),
+            payload: data as Record<string, unknown>,
+          }));
+          setActiveRoute('workflows');
+        } else if (ev === 'workflow:event' || ev === 'workflow:updated') {
+          void refreshCronSessions();
+        } else if (ev === 'updater:event' && data && typeof data === 'object') {
+          const nextUpd = data as UpdaterStatus;
+          setUpdaterStatus(nextUpd);
+          if (nextUpd.guardStatus && nextUpd.state === 'waiting_guard') {
+            setGuardStatus(nextUpd.guardStatus);
+          }
+          if (nextUpd.state === 'applied') {
+            setGuardModalOpen(false);
+            setGuardError('');
+            void UpdaterApi.listSnapshots().then(setSnapshots).catch(() => {});
+          }
+        } else if (ev === 'shell:quit_blocked' && data && typeof data === 'object') {
+          setGuardStatus(data as QuitGuardStatus);
           setGuardError('');
-          void UpdaterApi.listSnapshots().then(setSnapshots).catch(() => {});
+          setGuardModalOpen(true);
         }
-      } else if (ev === 'shell:quit_blocked' && data && typeof data === 'object') {
-        setGuardStatus(data as QuitGuardStatus);
-        setGuardError('');
-        setGuardModalOpen(true);
-      }
-    });
+      },
+      { events: APP_SUBSCRIBED_EVENTS },
+    );
 
     return () => {
       active = false;
@@ -752,9 +834,12 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         cancelAnimationFrame(telemetryRafId);
         telemetryRafId = null;
       }
+      if (hostsRefreshTimer !== null) {
+        window.clearTimeout(hostsRefreshTimer);
+        hostsRefreshTimer = null;
+      }
       pendingLogs = [];
-      pendingTelemetryFrames.clear();
-      pendingTelemetryStatus = null;
+      pendingTelemetryEvents = [];
       unsub();
     };
   }, [refreshVault, refreshCronSessions, applyCommittedSettings, applyUiNavDirective]);
@@ -1178,6 +1263,140 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     }
   };
 
+  const navActiveSessions = useMemo<ActiveSessionItem[]>(
+    () => [
+      ...activeSessions.map((s) => ({
+        sessionId: s.sessionId,
+        hostId: s.hostId,
+        hostName: s.hostName,
+        kind: s.kind,
+      })),
+      ...cronSessions.map((c) => ({
+        sessionId: `cron-${c.workflowId}`,
+        hostId: c.workflowId,
+        hostName: c.name,
+        kind: 'CRON',
+      })),
+    ],
+    [activeSessions, cronSessions],
+  );
+
+  const handleNavSelectSession = useCallback((sess: ActiveSessionItem) => {
+    if (sess.kind === 'CRON' || sess.kind === 'WORKFLOW') {
+      setWorkflowSeed({ nonce: Date.now(), workflowId: sess.hostId, subView: 'canvas' });
+      setActiveRoute('workflows');
+      return;
+    }
+    setActiveRoute('hosts');
+    setSelectedHostId(sess.hostId);
+    setHostTab(sess.kind === 'SFTP' ? 'sftp' : 'ssh');
+  }, []);
+
+  const handleOpenPalette = useCallback(() => {
+    setPaletteOpen(true);
+  }, []);
+
+  const handleRefreshVaultClick = useCallback(() => {
+    void refreshVault();
+  }, [refreshVault]);
+
+  const handleOpenVaultSettings = useCallback(() => {
+    setActiveRoute('settings');
+    setSettingsTab('vault');
+  }, []);
+
+  const handleHostRunWorkflow = useCallback((hostIds: string[]) => {
+    setWorkflowSeed({
+      nonce: Date.now(),
+      hostIds,
+      subView: 'hub',
+    });
+    setActiveRoute('workflows');
+  }, []);
+
+  const handleHostOpenWorkflowRun = useCallback(
+    (workflowId: string, runId: string, hostId: string) => {
+      setWorkflowSeed({
+        nonce: Date.now(),
+        workflowId,
+        runId,
+        hostIds: hostId ? [hostId] : undefined,
+        subView: 'replay',
+      });
+      setActiveRoute('workflows');
+    },
+    [],
+  );
+
+  const handleHostAskAgent = useCallback(
+    ({
+      hostIds,
+      prompt,
+      startNewChat,
+      suppressSeedCard,
+    }: {
+      hostIds: string[];
+      prompt: string;
+      startNewChat?: boolean;
+      suppressSeedCard?: boolean;
+    }) => {
+      setAgentSeed({
+        nonce: nextAgentSeedNonce(),
+        hostIds,
+        contextRefs: [],
+        prompt,
+        startNewChat,
+        suppressSeedCard,
+      });
+      setAgentOpen(true);
+    },
+    [nextAgentSeedNonce],
+  );
+
+  const handleLogBarAskAgent = useCallback(
+    (summary: string) => {
+      const nonce = nextAgentSeedNonce();
+      setAgentSeed({
+        nonce,
+        hostIds: [],
+        contextRefs: [
+          {
+            type: 'logs',
+            id: `logs-${nonce}`,
+            label: 'live-logs',
+            excerpt: summary,
+          },
+        ],
+        prompt: `Diagnose log entry:\n${summary}`,
+      });
+      setAgentOpen(true);
+    },
+    [nextAgentSeedNonce],
+  );
+
+  const handleToggleRailSync = useCallback(() => {
+    void handleToggleRail();
+  }, [handleToggleRail]);
+
+  const handleToggleThemeSync = useCallback(() => {
+    void handleToggleTheme();
+  }, [handleToggleTheme]);
+
+  const handleSelectLocaleSync = useCallback(
+    (code: string) => {
+      void handleSetLocale(code);
+    },
+    [handleSetLocale],
+  );
+
+  const handleRequestCloseSync = useCallback(() => {
+    void handleRequestClose();
+  }, [handleRequestClose]);
+
+  const handleToggleLogBarSync = useCallback(() => {
+    void handleToggleLogBar();
+  }, [handleToggleLogBar]);
+
   const breadcrumb =
     activeRoute === 'hosts'
       ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.hosts')}`
@@ -1196,10 +1415,10 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           locale={effectiveLocale}
           locales={locales}
           railExpanded={railExpanded}
-          onToggleRail={() => void handleToggleRail()}
-          onToggleTheme={() => void handleToggleTheme()}
-          onSelectLocale={(code) => void handleSetLocale(code)}
-          onRequestClose={() => void handleRequestClose()}
+          onToggleRail={handleToggleRailSync}
+          onToggleTheme={handleToggleThemeSync}
+          onSelectLocale={handleSelectLocaleSync}
+          onRequestClose={handleRequestCloseSync}
         />
 
         <div className="rh-shell-body">
@@ -1210,33 +1429,13 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
             locale={effectiveLocale}
             hasAgentUnread={unreadCronCount > 0}
             hasUpdateNotice={Boolean(updaterStatus.updateAvailable && !updaterStatus.skipped)}
-            activeSessions={[
-              ...activeSessions.map((s) => ({
-                sessionId: s.sessionId,
-                hostId: s.hostId,
-                hostName: s.hostName,
-                kind: s.kind,
-              })),
-              ...cronSessions.map((c) => ({
-                sessionId: `cron-${c.workflowId}`,
-                hostId: c.workflowId,
-                hostName: c.name,
-                kind: 'CRON',
-              })),
-            ]}
+            activeSessions={navActiveSessions}
             onSelectRoute={setActiveRoute}
-            onSelectSession={(sess) => {
-              if (sess.kind === 'CRON' || sess.kind === 'WORKFLOW') {
-                setWorkflowSeed({ nonce: Date.now(), workflowId: sess.hostId, subView: 'canvas' });
-                setActiveRoute('workflows');
-                return;
-              }
-              setActiveRoute('hosts');
-              setSelectedHostId(sess.hostId);
-              setHostTab(sess.kind === 'SFTP' ? 'sftp' : 'ssh');
-            }}
-            onOpenPalette={() => setPaletteOpen(true)}
-            onToggleAgentDrawer={() => setAgentOpen((v) => !v)}
+            onSelectSession={handleNavSelectSession}
+            onOpenPalette={handleOpenPalette}
+            onToggleAgentDrawer={handleToggleAgentDrawer}
+            onPrefetchRoute={prefetchRouteWorkspace}
+            onPrefetchAgent={prefetchAgentDrawer}
           />
 
           <div className="rh-main-col">
@@ -1284,49 +1483,18 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                   activeTab={hostTab}
                   addModalRequestTick={addHostTick}
                   refreshTick={hostsRefreshTick}
-                  telemetryByHost={telemetryByHost}
-                  probeHubStatus={probeHubStatus}
                   onSelectHost={setSelectedHostId}
                   onCheckedHostIdsChange={setCheckedHostIds}
                   onChangeTab={setHostTab}
                   onActiveSessionsChange={setActiveSessions}
-                  onRefreshVault={() => void refreshVault()}
-                  onOpenVaultSettings={() => {
-                    setActiveRoute('settings');
-                    setSettingsTab('vault');
-                  }}
+                  onRefreshVault={handleRefreshVaultClick}
+                  onOpenVaultSettings={handleOpenVaultSettings}
                   onOpenProbeHubSettings={handleOpenProbeHubSettings}
                   onSaveTerminalSnippets={handleSaveTerminalSnippets}
-                  onRunWorkflow={(hostIds) => {
-                    setWorkflowSeed({
-                      nonce: Date.now(),
-                      hostIds,
-                      subView: 'hub',
-                    });
-                    setActiveRoute('workflows');
-                  }}
+                  onRunWorkflow={handleHostRunWorkflow}
                   onLaunchFiveStepProvision={handleLaunchFiveStepProvision}
-                  onOpenWorkflowRun={(workflowId, runId, hostId) => {
-                    setWorkflowSeed({
-                      nonce: Date.now(),
-                      workflowId,
-                      runId,
-                      hostIds: hostId ? [hostId] : undefined,
-                      subView: 'replay',
-                    });
-                    setActiveRoute('workflows');
-                  }}
-                  onAskAgent={({ hostIds, prompt, startNewChat, suppressSeedCard }) => {
-                    setAgentSeed({
-                      nonce: Date.now(),
-                      hostIds,
-                      contextRefs: [],
-                      prompt,
-                      startNewChat,
-                      suppressSeedCard,
-                    });
-                    setAgentOpen(true);
-                  }}
+                  onOpenWorkflowRun={handleHostOpenWorkflowRun}
+                  onAskAgent={handleHostAskAgent}
                 />
               )}
               {activeRoute === 'workflows' && (
@@ -1392,7 +1560,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                     </div>
                   }
                 >
-                  <LazySettingsWorkspace
+                  <SettingsWorkspaceWithProbeStatus
                     settings={settings}
                     savedSettings={savedSettings}
                     dirtyPreview={dirtyPreview}
@@ -1403,7 +1571,6 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                     locales={locales}
                     credentials={credentials}
                     hosts={subscriptionHosts}
-                    probeHubStatus={probeHubStatus}
                     updaterStatus={updaterStatus}
                     snapshots={snapshots}
                     updaterBusy={updaterBusy}
@@ -1435,7 +1602,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                       setHitlError('');
                       setPendingHitlCard(null);
                     }}
-                    onRefreshVault={() => void refreshVault()}
+                    onRefreshVault={handleRefreshVaultClick}
                     onLocalesReloaded={setLocales}
                     onCheckUpdates={() => void handleCheckUpdates()}
                     onDownloadUpdate={() => void handleDownloadUpdate()}
@@ -1450,46 +1617,34 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                 </Suspense>
               )}
 
-              <AgentDrawer
-                open={agentOpen}
-                settings={settings}
-                locale={effectiveLocale}
-                credentials={credentials}
-                focusedHostId={activeRoute === 'hosts' ? selectedHostId : ''}
-                activeWorkflow={activeRoute === 'workflows' ? activeWorkflowMeta : null}
-                contextSeed={agentSeed}
-                onClose={handleCloseAgent}
-                onUnreadCronChange={setUnreadCronCount}
-                onSettingsHitlRequired={handleAgentSettingsHitlRequired}
-                onOpenAgentSettings={handleOpenAgentSettings}
-                onJumpToHost={handleJumpToHost}
-                onJumpToWorkflow={handleJumpToWorkflow}
-                onOpenWorkflowRun={handleOpenWorkflowRunFromAgent}
-                onUiNav={applyUiNavDirective}
-              />
+              {agentMounted && (
+                <Suspense fallback={null}>
+                  <LazyAgentDrawer
+                    open={agentOpen}
+                    settings={settings}
+                    locale={effectiveLocale}
+                    credentials={credentials}
+                    focusedHostId={activeRoute === 'hosts' ? selectedHostId : ''}
+                    activeWorkflow={activeRoute === 'workflows' ? activeWorkflowMeta : null}
+                    contextSeed={agentSeed}
+                    onClose={handleCloseAgent}
+                    onUnreadCronChange={setUnreadCronCount}
+                    onSettingsHitlRequired={handleAgentSettingsHitlRequired}
+                    onOpenAgentSettings={handleOpenAgentSettings}
+                    onJumpToHost={handleJumpToHost}
+                    onJumpToWorkflow={handleJumpToWorkflow}
+                    onOpenWorkflowRun={handleOpenWorkflowRunFromAgent}
+                    onUiNav={applyUiNavDirective}
+                  />
+                </Suspense>
+              )}
             </div>
 
             <LiveLogBar
               expanded={logExpanded}
-              logs={logs}
               locale={effectiveLocale}
-              onToggleExpanded={() => void handleToggleLogBar()}
-              onAskAgent={(summary) => {
-                setAgentSeed({
-                  nonce: Date.now(),
-                  hostIds: [],
-                  contextRefs: [
-                    {
-                      type: 'logs',
-                      id: `logs-${Date.now()}`,
-                      label: 'live-logs',
-                      excerpt: summary,
-                    },
-                  ],
-                  prompt: `Diagnose log entry:\n${summary}`,
-                });
-                setAgentOpen(true);
-              }}
+              onToggleExpanded={handleToggleLogBarSync}
+              onAskAgent={handleLogBarAskAgent}
             />
           </div>
         </div>

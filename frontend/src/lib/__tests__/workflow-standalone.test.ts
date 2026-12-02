@@ -1,4 +1,18 @@
 import { describe, expect, it } from 'vitest';
+import { localizeWorkflowText } from '@/features/workflow/workflowLocalization';
+import { LogsApi, WorkflowApi } from '@/lib/bridge';
+import {
+  ensureLocaleLoaded,
+  hasCjk,
+  isLocaleLoaded,
+  persistLocaleHint,
+  readCachedLocaleHint,
+  translate,
+} from '@/lib/i18n';
+import {
+  getOfficialCustomNodeDefault,
+  standaloneResolveHostSelector,
+} from '@/lib/workflow-client-utils';
 import {
   STANDALONE_BLOCKS_12,
   STANDALONE_TEMPLATES_4,
@@ -7,6 +21,7 @@ import {
 import {
   ATOMIC_NODE_TYPES,
   normalizeWorkflowDefinition,
+  parseHostAutoTags,
   type WorkflowDefinition,
   type WorkflowNode,
 } from '@/lib/workflow-types';
@@ -280,5 +295,83 @@ describe('Wave 16 validateWorkflowClient & Standalone Catalog', () => {
       sourceHandle: 'out',
       target: 'n2',
     });
+  });
+
+  it('Wave 27: parseHostAutoTags caches parsed JSON while returning isolated shallow clones', () => {
+    const raw = JSON.stringify({
+      dims: {
+        net_env: { value: 'dual_stack', labelZh: '公网双栈', labelEn: 'Dual Stack', tone: 'primary' },
+      },
+      muted: ['speed'],
+    });
+    const first = parseHostAutoTags(raw);
+    expect(first.dims.net_env?.value).toBe('dual_stack');
+    expect(first.muted).toEqual(['speed']);
+    // Mutate caller's returned object and confirm cache stays uncorrupted
+    first.muted.push('ip_type');
+    delete first.dims.net_env;
+    const second = parseHostAutoTags(raw);
+    expect(second.dims.net_env?.value).toBe('dual_stack');
+    expect(second.muted).toEqual(['speed']);
+  });
+
+  it('Wave 27: LogsApi.subscribe enforces per-topic filtering and lazy standalone runtime works seamlessly', async () => {
+    const filtered: string[] = [];
+    const allEvents: string[] = [];
+    const unsubFiltered = LogsApi.subscribe(
+      (ev) => {
+        filtered.push(ev);
+      },
+      { events: ['logs:entry'] },
+    );
+    const unsubAll = LogsApi.subscribe((ev) => {
+      allEvents.push(ev);
+    });
+    LogsApi.publishLocal('system', 'info', 'test', 'hello');
+    const cloned = await WorkflowApi.cloneTemplate('tpl-04-host-inspect', 'Wave27 Filter Probe');
+    await WorkflowApi.deleteWorkflow(cloned.id);
+    unsubFiltered();
+    unsubAll();
+    expect(filtered).toEqual(['logs:entry']);
+    expect(allEvents).toContain('logs:entry');
+    expect(allEvents).toContain('workflow:updated');
+
+    const def = getOfficialCustomNodeDefault('official.host.facts');
+    expect(def?.id).toBe('official.host.facts');
+    const resolved = standaloneResolveHostSelector(
+      { mode: 'static', hostIds: ['h1'], onlineOnly: false },
+      [{ id: 'h1', name: 'Node1', host: '1.1.1.1', port: 22, status: 'online' }],
+    );
+    expect(resolved.map((h) => h.id)).toEqual(['h1']);
+  });
+
+  it('Wave 27: ensureLocaleLoaded hydrates en-US cleanly and preserves 0-CJK en-US copy', async () => {
+    const pack = await ensureLocaleLoaded('en-US');
+    expect(isLocaleLoaded('en-US')).toBe(true);
+    expect(Object.keys(pack).length).toBeGreaterThan(1000);
+    expect(translate('en-US', 'core.settings.title')).toBe('Settings');
+    expect(translate('zh-CN', 'core.settings.title')).toBe('设置');
+
+    persistLocaleHint('en-US');
+    expect(readCachedLocaleHint()).toBe('en-US');
+    persistLocaleHint('zh-CN');
+    expect(readCachedLocaleHint()).toBe('zh-CN');
+  });
+
+  it('Wave 27 Phase 3: localizes all Go custom_nodes.go Chinese placeholders cleanly in en-US with 0 CJK', () => {
+    const goPlaceholders = [
+      '选择目标主机',
+      '可选探针中枢上报地址（留空自动使用已配置的探针中枢）',
+      '可选 vault://probe/... 密钥句柄',
+      '留空自动选择 WLAN / 以太网',
+      '输入订阅发布方案 ID（如 sp_mobile_main）',
+    ];
+    for (const raw of goPlaceholders) {
+      const localized = localizeWorkflowText(raw, 'en-US');
+      expect(localized, `placeholder not localized: ${raw}`).not.toBe(raw);
+      expect(hasCjk(localized), `CJK leaked in en-US placeholder for ${raw}: ${localized}`).toBe(
+        false,
+      );
+    }
   });
 });

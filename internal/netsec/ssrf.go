@@ -434,6 +434,7 @@ func safeDialContextWithLookup(
 
 type safeTransport struct {
 	allowLoopback bool
+	pooled        bool
 	proxyFn       func(*http.Request) (*url.URL, error)
 	lookup        LookupIPAddrFunc
 	directTr      *http.Transport
@@ -508,11 +509,21 @@ func (st *safeTransport) getOrCreateProxyTransport(proxyURL *url.URL) *http.Tran
 	if existing, ok := st.proxyPool[key]; ok {
 		return existing
 	}
+	idleTimeout := 15 * time.Second
+	maxIdle := 0
+	maxIdlePerHost := 0
+	if st.pooled {
+		idleTimeout = 30 * time.Second
+		maxIdle = 16
+		maxIdlePerHost = 4
+	}
 	tr := &http.Transport{
 		Proxy:                 http.ProxyURL(proxyURL),
 		DialContext:           st.proxyDialer.DialContext,
-		DisableKeepAlives:     true,
-		IdleConnTimeout:       15 * time.Second,
+		DisableKeepAlives:     !st.pooled,
+		MaxIdleConns:          maxIdle,
+		MaxIdleConnsPerHost:   maxIdlePerHost,
+		IdleConnTimeout:       idleTimeout,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: st.headerTimeout,
 		ExpectContinueTimeout: 1 * time.Second,
@@ -537,12 +548,31 @@ func (st *safeTransport) CloseIdleConnections() {
 // validated public domains (never proxying when allowLoopback is true), and cross-host/downgrade
 // sensitive header stripping on redirects.
 func NewSafeHTTPClient(timeout time.Duration, allowLoopback bool, extraSensitiveHeaders []string, extraCheckRedirect func(req *http.Request, via []*http.Request) error) *http.Client {
-	return newSafeHTTPClientWithHooks(timeout, allowLoopback, extraSensitiveHeaders, extraCheckRedirect, ResolveDesktopProxy, nil)
+	return newSafeHTTPClientWithOptions(timeout, allowLoopback, false, extraSensitiveHeaders, extraCheckRedirect, ResolveDesktopProxy, nil)
+}
+
+// NewPooledSafeHTTPClient builds a long-lived SSRF-hardened *http.Client with bounded HTTP/TLS
+// keep-alive pooling (MaxIdleConns=16, MaxIdleConnsPerHost=4, IdleConnTimeout=30s). Callers MUST
+// own the client's lifecycle and call CloseIdleConnections() on shutdown.
+func NewPooledSafeHTTPClient(timeout time.Duration, allowLoopback bool, extraSensitiveHeaders []string, extraCheckRedirect func(req *http.Request, via []*http.Request) error) *http.Client {
+	return newSafeHTTPClientWithOptions(timeout, allowLoopback, true, extraSensitiveHeaders, extraCheckRedirect, ResolveDesktopProxy, nil)
 }
 
 func newSafeHTTPClientWithHooks(
 	timeout time.Duration,
 	allowLoopback bool,
+	extraSensitiveHeaders []string,
+	extraCheckRedirect func(req *http.Request, via []*http.Request) error,
+	proxyFn func(*http.Request) (*url.URL, error),
+	lookup LookupIPAddrFunc,
+) *http.Client {
+	return newSafeHTTPClientWithOptions(timeout, allowLoopback, false, extraSensitiveHeaders, extraCheckRedirect, proxyFn, lookup)
+}
+
+func newSafeHTTPClientWithOptions(
+	timeout time.Duration,
+	allowLoopback bool,
+	pooled bool,
 	extraSensitiveHeaders []string,
 	extraCheckRedirect func(req *http.Request, via []*http.Request) error,
 	proxyFn func(*http.Request) (*url.URL, error),
@@ -555,18 +585,29 @@ func newSafeHTTPClientWithHooks(
 	if headerTimeout > 30*time.Second {
 		headerTimeout = 30 * time.Second
 	}
+	idleTimeout := 15 * time.Second
+	maxIdle := 0
+	maxIdlePerHost := 0
+	if pooled {
+		idleTimeout = 30 * time.Second
+		maxIdle = 16
+		maxIdlePerHost = 4
+	}
 	directDialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
 	directTr := &http.Transport{
 		Proxy:                 nil,
 		DialContext:           safeDialContextWithLookup(allowLoopback, directDialer, lookup),
-		DisableKeepAlives:     true,
-		IdleConnTimeout:       15 * time.Second,
+		DisableKeepAlives:     !pooled,
+		MaxIdleConns:          maxIdle,
+		MaxIdleConnsPerHost:   maxIdlePerHost,
+		IdleConnTimeout:       idleTimeout,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: headerTimeout,
 		ExpectContinueTimeout: 1 * time.Second,
 	}
 	st := &safeTransport{
 		allowLoopback: allowLoopback,
+		pooled:        pooled,
 		proxyFn:       proxyFn,
 		lookup:        lookup,
 		directTr:      directTr,

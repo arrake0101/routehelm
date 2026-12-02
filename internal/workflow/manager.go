@@ -977,10 +977,8 @@ func (m *Manager) RunApprovedWorkflow(ctx context.Context, workflowID string, ho
 
 func (m *Manager) RunApprovedWorkflowWithInputs(ctx context.Context, workflowID string, inputs map[string]any, hostIDs []string, mode, failPolicy string) (map[string]any, error) {
 	expDigest := ""
-	if def, gerr := m.GetWorkflow(ctx, workflowID); gerr == nil {
-		if ov, oerr := m.GetTrustOverview(ctx, def, "zh-CN"); oerr == nil {
-			expDigest = ov.CurrentDigest
-		}
+	if def, ok := m.loadRawDefinitionNoEnrich(ctx, workflowID); ok {
+		expDigest, _, _ = m.ComputeWorkflowTrustDigest(ctx, def)
 	}
 	det, err := m.RunWorkflow(ctx, RunRequest{
 		WorkflowID:     workflowID,
@@ -1088,15 +1086,14 @@ func (m *Manager) RerunFromNode(ctx context.Context, req RerunFromNodeRequest) (
 	if prevRec.Status != "waiting_trust" {
 		// Re-verify live local script integrity against saved workflow before auto-trusting rerun.
 		checkDef := def
-		if stored, serr := m.GetWorkflow(ctx, prevRec.WorkflowID); serr == nil {
+		if stored, ok := m.loadRawDefinitionNoEnrich(ctx, prevRec.WorkflowID); ok {
 			checkDef.TrustedDigest = stored.TrustedDigest
 			checkDef.TrustedAt = stored.TrustedAt
 		}
-		if ov, oerr := m.GetTrustOverview(ctx, checkDef, "zh-CN"); oerr == nil {
-			_, dMeta, _ := m.ComputeWorkflowTrustDigest(ctx, checkDef)
-			if !ov.ScriptDrifted && !hasMissingLocalScript(dMeta) {
+		if fast, ferr := m.evaluateTrustDigestFast(ctx, checkDef); ferr == nil {
+			if !fast.ScriptDrifted && !fast.HasMissing {
 				trustAndRun = true
-				expectedDigest = ov.CurrentDigest
+				expectedDigest = fast.CurrentDigest
 			}
 		}
 	}
@@ -1199,18 +1196,25 @@ func (m *Manager) executeGraphRun(
 	preloadedNodeStates map[string]NodeRunState,
 ) (RunDetail, error) {
 	var def Definition
-	var err error
 	if req.Definition != nil {
 		def = NormalizeDefinition(*req.Definition)
 		if def.ID == "" {
 			def.ID = strings.TrimSpace(req.WorkflowID)
 		}
 	} else {
-		def, err = m.GetWorkflow(ctx, strings.TrimSpace(req.WorkflowID))
-		if err != nil {
-			return RunDetail{}, err
+		wfID := strings.TrimSpace(req.WorkflowID)
+		if tpl, ok := FindOfficialTemplate(wfID); ok {
+			def = NormalizeDefinition(tpl.Definition)
+		} else {
+			rec, gerr := m.store.GetWorkflow(ctx, wfID)
+			if gerr != nil {
+				if errors.Is(gerr, store.ErrWorkflowNotFound) {
+					return RunDetail{}, fmt.Errorf("%w: %s", ErrWorkflowNotFound, wfID)
+				}
+				return RunDetail{}, gerr
+			}
+			def = NormalizeDefinition(recordToDefinition(rec))
 		}
-		def = NormalizeDefinition(def)
 	}
 
 	report := ValidateDAG(def, m.reg)
@@ -1273,25 +1277,27 @@ func (m *Manager) executeGraphRun(
 		triggerSrc = "manual"
 	}
 
-	// Wave 25: Canonical Content-Fingerprint TrustDigest Gate
-	overview, _ := m.GetTrustOverview(ctx, def, "zh-CN")
-	_, liveMeta, _ := m.ComputeWorkflowTrustDigest(ctx, def)
-	missingScript := hasMissingLocalScript(liveMeta)
-	trustedRun := overview.IsTrusted && !missingScript
+	// Wave 25/27: Canonical Content-Fingerprint TrustDigest Gate (single-pass digest fast path;
+	// skips full PreviewWorkflowPlan rendering whenever the workflow is already trusted or read-only!).
+	fast, _ := m.evaluateTrustDigestFast(ctx, def)
+	missingScript := fast.HasMissing
+	trustedRun := fast.IsTrusted && !missingScript
 	exp := strings.TrimSpace(req.ExpectedDigest)
 	if !trustedRun && (req.TrustAndRun || exp != "") {
-		if !missingScript && exp != "" && exp == overview.CurrentDigest {
+		if !missingScript && exp != "" && exp == fast.CurrentDigest {
 			if req.TrustAndRun && !def.IsOfficial && def.ID != "" && m.store != nil {
-				if storedRec, gerr := m.store.GetWorkflow(ctx, def.ID); gerr == nil {
+				if req.Definition == nil {
+					_, _ = m.TrustWorkflow(ctx, def.ID, fast.CurrentDigest)
+				} else if storedRec, gerr := m.store.GetWorkflow(ctx, def.ID); gerr == nil {
 					storedDigest, _, _ := m.ComputeWorkflowTrustDigest(ctx, recordToDefinition(storedRec))
-					if storedDigest == overview.CurrentDigest {
-						_, _ = m.TrustWorkflow(ctx, def.ID, overview.CurrentDigest)
+					if storedDigest == fast.CurrentDigest {
+						_, _ = m.TrustWorkflow(ctx, def.ID, fast.CurrentDigest)
 					}
 				}
 			}
 			trustedRun = true
 		} else {
-			ovCopy := overview
+			ovCopy, _ := m.GetTrustOverview(ctx, def, "zh-CN")
 			return RunDetail{
 				WorkflowID:         def.ID,
 				WorkflowName:       def.Name,
@@ -1310,11 +1316,11 @@ func (m *Manager) executeGraphRun(
 			}, nil
 		}
 	}
-	if !trustedRun && overview.RequiresTrust && triggerSrc == "cron" {
+	if !trustedRun && fast.RequiresTrust && triggerSrc == "cron" {
 		m.logEvent("workflow", "warn", "workflow.cron.untrusted_skipped",
-			fmt.Sprintf("Skipped scheduled run for untrusted workflow %q (%s, reason=%s)", def.Name, def.ID, overview.Reason),
-			map[string]any{"workflowId": def.ID, "reason": overview.Reason})
-		ovCopy := overview
+			fmt.Sprintf("Skipped scheduled run for untrusted workflow %q (%s, reason=%s)", def.Name, def.ID, fast.Reason),
+			map[string]any{"workflowId": def.ID, "reason": fast.Reason})
+		ovCopy, _ := m.GetTrustOverview(ctx, def, "zh-CN")
 		return RunDetail{
 			WorkflowID:         def.ID,
 			WorkflowName:       def.Name,
@@ -1332,8 +1338,8 @@ func (m *Manager) executeGraphRun(
 			ZeroTokens:         true,
 		}, nil
 	}
-	if !trustedRun && overview.RequiresTrust {
-		ovCopy := overview
+	if !trustedRun && fast.RequiresTrust {
+		ovCopy, _ := m.GetTrustOverview(ctx, def, "zh-CN")
 		return RunDetail{
 			WorkflowID:         def.ID,
 			WorkflowName:       def.Name,
@@ -1354,7 +1360,7 @@ func (m *Manager) executeGraphRun(
 
 	// Wave 25: Flat multi-host playbook execution with strict per-host isolation & optional BatchFirstGuard
 	if len(hostIDs) > 1 && len(skipNodes) == 0 && !hasLogicBatchNode(def) && hasHostTargetedNode(def) {
-		return m.executeMultiHostPlaybookRun(ctx, def, req, inputs, hostIDs, mode, failPolicy, triggerSrc, trustedRun, overview.HasMutatingSteps)
+		return m.executeMultiHostPlaybookRun(ctx, def, req, inputs, hostIDs, mode, failPolicy, triggerSrc, trustedRun, fast.HasMutatingSteps)
 	}
 
 	runID := "wfr_" + uuid.NewString()[:12]

@@ -268,8 +268,14 @@ export class ProbeHubDO {
     };
     this.sql.exec("INSERT OR REPLACE INTO hub_hosts (host_id, frame_json, last_seen_ms) VALUES (?, ?, ?)", p.hostId, JSON.stringify(frameNoSpark), nowMs);
     this.sql.exec("INSERT OR REPLACE INTO hub_sparkline_min (host_id, bucket_ts, ct_ms, cu_ms, cm_ms, cpu_pct, rx_bps, tx_bps) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", p.hostId, bucket, ct, cu, cm, cpu, rx, tx);
-    this.sql.exec("DELETE FROM hub_sparkline_min WHERE host_id = ? AND bucket_ts < ?", p.hostId, nowSec - 86400);
-    const frame = { ...frameNoSpark, sparkline: this.loadSparkline(p.hostId, nowSec - 86400) };
+    if (!this._lastPrune) this._lastPrune = new Map();
+    const lastPrune = this._lastPrune.get(p.hostId) || 0;
+    if (nowSec - lastPrune >= 600) {
+      this.sql.exec("DELETE FROM hub_sparkline_min WHERE host_id = ? AND bucket_ts < ?", p.hostId, nowSec - 86400);
+      this._lastPrune.set(p.hostId, nowSec);
+    }
+    const sparkPt = { ts: new Date(bucket * 1000).toISOString(), CT: ct, CU: cu, CM: cm, cpuPct: cpu, rxBps: rx, txBps: tx };
+    const frame = { ...frameNoSpark, sparkline: [sparkPt] };
     this.broadcastClients({ type: "telemetry_delta", hostId: frame.hostId, frame, ts: nowSec });
     return frame;
   }

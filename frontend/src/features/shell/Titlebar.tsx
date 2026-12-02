@@ -10,6 +10,7 @@ import {
   XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
+import { memo } from 'react';
 import {
   Button,
   Menu,
@@ -38,7 +39,7 @@ export interface TitlebarProps {
   onRequestClose?: () => void;
 }
 
-export function Titlebar({
+function TitlebarImpl({
   breadcrumb,
   effectiveMode,
   locale,
@@ -227,3 +228,6 @@ export function Titlebar({
     </header>
   );
 }
+
+export const Titlebar = memo(TitlebarImpl);
+Titlebar.displayName = 'Titlebar';

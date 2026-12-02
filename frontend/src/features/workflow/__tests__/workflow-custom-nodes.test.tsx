@@ -27,7 +27,6 @@ import { InlineStepPicker } from '../InlineStepPicker';
 import { RunbookFlowView } from '../RunbookFlowView';
 import { StepDetailModal } from '../StepDetailModal';
 import { VariablePicker } from '../VariablePicker';
-import { WorkflowArtifactsPanel } from '../WorkflowArtifactsPanel';
 import { WorkflowWorkspace } from '../WorkflowWorkspace';
 
 const MOCK_HOST: bridge.HostRecord = {
@@ -337,41 +336,6 @@ describe('Custom Node Library, StepDetailModal 4-Tab Script Engine, Live Variabl
 
     assertNoCjkInMono(execModal);
     unmount();
-
-    const approvalRun: RunDetail = {
-      ...runningRun,
-      status: 'waiting_hitl',
-      pendingHitlId: 'apr-script-1',
-      pendingNodeId: 'step3_cfsm',
-      pendingApproval: {
-        approvalId: 'apr-script-1',
-        runId: runningRun.id,
-        workflowId: runningRun.workflowId,
-        nodeId: 'step3_cfsm',
-        kind: 'script_trust',
-        summary: 'Confirm untrusted local script execution',
-        status: 'pending',
-        scriptSourceKind: 'local_file',
-        scriptPath: 'W:\\scripts\\go-install.sh',
-        scriptSha256: 'deadbeef0123456789abcdef0123456789abcdef0123456789abcdef01234567',
-        interpreter: 'sh',
-        envKeys: ['CFSM_WORKER_URL', 'CFSM_SECRET'],
-      },
-    };
-    const aprView = render(
-      <WorkflowArtifactsPanel
-        locale="zh-CN"
-        run={approvalRun}
-        liveLogChunks={chunks}
-        hosts={[MOCK_HOST]}
-        onResolveApproval={vi.fn()}
-      />,
-    );
-    const metaBox = aprView.getByTestId('workflow-approval-script-meta');
-    expect(metaBox.textContent).toContain('go-install.sh');
-    expect(metaBox.textContent).toContain('deadbeef0123');
-    expect(metaBox.textContent).toContain('CFSM_WORKER_URL');
-    assertNoCjkInMono(aprView.container);
   });
 
   it('Standalone Official Custom Nodes & RunbookFlowView: validates tpl-01/tpl-04 custom.node composition, CRUD/Reset/Import/Export, and renders cleanly in en-US', async () => {

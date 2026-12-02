@@ -177,6 +177,31 @@ func OrderedActiveAutoTags(raw string) []AutoTagEntry {
 	return out
 }
 
+// GetHostAutoTags reads only hosts.auto_tags_json for a host without loading heavy probe/facts columns.
+func (s *Store) GetHostAutoTags(ctx context.Context, hostID string) (HostAutoTags, error) {
+	if s == nil {
+		return HostAutoTags{}, errStoreClosed
+	}
+	id := strings.TrimSpace(hostID)
+	if id == "" {
+		return HostAutoTags{}, fmt.Errorf("%w: empty host id", ErrHostNotFound)
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return HostAutoTags{}, errStoreClosed
+	}
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT auto_tags_json FROM hosts WHERE id = ?`, id).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return HostAutoTags{}, fmt.Errorf("%w: %s", ErrHostNotFound, id)
+	}
+	if err != nil {
+		return HostAutoTags{}, err
+	}
+	return ParseHostAutoTags(raw), nil
+}
+
 // UpsertHostAutoTags idempotently merges per-dimension auto-tags and removes cleared dimensions
 // on hosts.auto_tags_json. It NEVER modifies hosts.tags_json and NEVER un-mutes muted dimensions.
 func (s *Store) UpsertHostAutoTags(ctx context.Context, hostID string, patch map[string]AutoTagEntry, removeDims []string) (HostRecord, error) {
