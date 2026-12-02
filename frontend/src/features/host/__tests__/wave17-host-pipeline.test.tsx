@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
 import { HostsApi, type HostRecord, type PhysicalNICInfo, type ProbeSnapshot } from '@/lib/bridge';
@@ -381,7 +381,7 @@ describe('Wave 17 Host Pipeline UI (SSH 4-Mode Route, Physical NIC Direct, Podma
     unmountEdge();
   });
 
-  it('incremental Read-Only Audit (①②) preserves existing Step 5 speedtest dimension in HostWorkbench', async () => {
+  it('clicking Read-Only Inspect in HostOverviewTab jumps straight to Flow v2 read-only-inspect pre-selecting the host', { timeout: 15000 }, async () => {
     const existingSpeedtest: ProbeSnapshot = makeProbeSnapshot({
       hostId: 'jp-inc-01',
       probedAt: '2026-11-30T15:00:00Z',
@@ -400,75 +400,43 @@ describe('Wave 17 Host Pipeline UI (SSH 4-Mode Route, Physical NIC Direct, Podma
       probeJson: JSON.stringify(existingSpeedtest),
     });
 
-    const mergedAfterAudit: ProbeSnapshot = {
-      ...existingSpeedtest,
-      probedAt: '2026-11-30T16:10:00Z',
-      directProbe: {
-        physicalDirectReachable: true,
-        physicalDirectRttMs: 55,
-        physicalNicName: 'WLAN',
-        physicalLocalIp: '192.168.31.88',
-        probedAt: '2026-11-30T16:10:00Z',
-      },
-      ipQuality: {
-        ipv4: '203.0.113.88',
-        asn: 'AS24940',
-        isNative: true,
-        ipType: 'datacenter',
-        blacklistClean: true,
-        riskSources: [{ provider: 'IPPure', score: 9, riskLevel: 'low' }],
-        unlock: [{ service: 'ChatGPT', status: 'unlocked', region: 'JP' }],
-      },
-    };
-
-    const hostRef = { current: initialHost };
-    vi.spyOn(HostsApi, 'list').mockImplementation(async () => [hostRef.current]);
-    const auditSpy = vi.spyOn(HostsApi, 'runReadOnlyAudit').mockImplementation(async () => {
-      hostRef.current = { ...hostRef.current, probeJson: JSON.stringify(mergedAfterAudit) };
-      return mergedAfterAudit;
-    });
+    vi.spyOn(HostsApi, 'list').mockImplementation(async () => [initialHost]);
 
     render(<App initialRoute="hosts" />);
     await screen.findByTestId('host-speedtest-v1-card');
 
-    // Run ①② Read-Only Audit -> merges directProbe + ipQuality while KEEPING Step 5 speedtest card intact
+    // Click Read-Only Inspect -> jumps directly to Flow v2 workspace with read-only-inspect materialized & jp-inc-01 pre-selected
     fireEvent.click(screen.getByTestId('host-readonly-audit-btn'));
+    await screen.findByTestId('flow-workspace', undefined, { timeout: 5000 });
+    await screen.findByTestId('flow-step-row-01-inspect');
+    await screen.findByTestId('flow-step-row-02-ip-quality');
     await waitFor(() => {
-      expect(auditSpy).toHaveBeenCalledWith('jp-inc-01');
-      expect(screen.getByTestId('host-direct-rtt').textContent).toBe('55ms');
+      expect(screen.getByTestId('flow-hosts-bar').textContent).toContain('JP-Incremental-01');
     });
-    expect(screen.getByTestId('ipq-source-IPPure').textContent).toContain('9');
-    expect(screen.getByTestId('host-speedtest-v1-card').textContent).toContain('VLESS-Vision');
   });
 
-  it('end-to-end Host Overview -> 5-Step Provisioning (①->⑤) opens Workflows tpl-01-deploy-speedtest with WorkflowLaunchModal prefilled to targetHostId and clears stale handoff on remount', { timeout: 15000 }, async () => {
+  it('end-to-end Host Overview -> 5-Step Provisioning (①->⑤) jumps straight to Flow v2 vps-5step-onboarding pre-selecting target host without legacy LaunchModal', { timeout: 15000 }, async () => {
     render(<App initialRoute="hosts" />);
 
-    // Select second host sg-bgp-02 (NOT the default first host!) to prove prefill targets the exact host
+    // Select second host sg-bgp-02 (NOT the default first host!) to prove pre-selection targets the exact host
     fireEvent.click(await screen.findByTestId('vps-item-sg-bgp-02'));
     const fiveStepBtn = await screen.findByTestId('host-launch-five-step-btn');
     fireEvent.click(fiveStepBtn);
 
-    // Switches to Workflows view, opens tpl-01-deploy-speedtest, and opens WorkflowLaunchModal prefilled with sg-bgp-02
-    const modal = await screen.findByTestId('workflow-launch-modal', undefined, { timeout: 5000 });
-    expect(modal).toBeInTheDocument();
-    expect(screen.getByTestId('runbook-flow-view')).toBeInTheDocument();
-
-    const targetHostField = within(modal).getByTestId('launch-field-0-targetHostId');
+    // Switches straight to Flow v2 workspace, materializes vps-5step-onboarding, and binds sg-bgp-02 with 0 modal ceremony
+    await screen.findByTestId('flow-workspace', undefined, { timeout: 5000 });
+    expect(screen.queryByTestId('workflow-launch-modal')).not.toBeInTheDocument();
+    await screen.findByTestId('flow-step-row-01-inspect');
+    await screen.findByTestId('flow-step-row-05-install-probe');
     await waitFor(() => {
-      expect(targetHostField.textContent).toContain('SG-BGP-02');
+      expect(screen.getByTestId('flow-hosts-bar').textContent).toContain('SG-BGP-02');
     });
 
-    // Dismiss LaunchModal -> navigate back to Hosts and back to Workflows -> stale LaunchModal MUST NOT re-open
-    fireEvent.keyDown(modal, { key: 'Escape', code: 'Escape' });
-    await waitFor(() => {
-      expect(screen.queryByTestId('workflow-launch-modal')).not.toBeInTheDocument();
-    });
-
+    // Navigate back to Hosts and back to Flows -> stays clean with zero stray modals
     fireEvent.click(screen.getByTestId('rail-hosts'));
     await screen.findByTestId('vps-item-jp-tokyo-01');
     fireEvent.click(screen.getByTestId('rail-workflows'));
-    await screen.findByTestId('workflow-workspace');
+    await screen.findByTestId('flow-workspace');
     expect(screen.queryByTestId('workflow-launch-modal')).not.toBeInTheDocument();
   });
 });

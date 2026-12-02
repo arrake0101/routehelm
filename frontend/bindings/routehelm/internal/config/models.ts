@@ -79,7 +79,7 @@ export interface DiffEntry {
 
 /**
  * ExportSettings is preserved as an optional legacy compatibility struct so existing
- * ~/.routehelm/settings.json files containing export.refundTicketLocale remain valid.
+ * settings.json files containing export.refundTicketLocale remain valid.
  */
 export interface ExportSettings {
     "refundTicketLocale"?: string;
@@ -91,6 +91,18 @@ export interface HITLApprovalCard {
     "summary": string;
     "diffs": DiffEntry[] | null;
     "unifiedDiff": string;
+}
+
+/**
+ * MigrateDataDirResult reports the outcome of a verified DataDir copy + bootstrap pointer switch.
+ */
+export interface MigrateDataDirResult {
+    "sourceDir": string;
+    "targetDir": string;
+    "bootstrapPath": string;
+    "filesCopied": number;
+    "bytesCopied": number;
+    "restartNeeded": boolean;
 }
 
 export interface PatchOp {

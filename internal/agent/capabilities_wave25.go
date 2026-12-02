@@ -14,45 +14,9 @@ import (
 	"routehelm/internal/store"
 )
 
-func (r *CapabilityRegistry) appendWave25ToolDefs(defs []LLMToolDef, caps config.AgentCapabilities) []LLMToolDef {
-	if caps.WorkflowEdit {
-		defs = append(defs,
-			LLMToolDef{
-				Name:        "workflow_update",
-				Description: "Incrementally update saved workflowId (name, targetHostIds/hostSelector, cron, batchFirstGuard, addSteps/updateSteps/removeStepIds). Invalidates TrustDigest; real host IDs & vault:// secrets only.",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"workflowId":      map[string]any{"type": "string"},
-						"name":            map[string]any{"type": "string"},
-						"description":     map[string]any{"type": "string"},
-						"targetHostIds":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-						"hostSelector":    map[string]any{"type": "object"},
-						"cronExpr":        map[string]any{"type": "string"},
-						"cronEnabled":     map[string]any{"type": "boolean"},
-						"batchFirstGuard": map[string]any{"type": "boolean"},
-						"addSteps":        map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-						"updateSteps":     map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-						"removeStepIds":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					},
-					"required": []string{"workflowId"},
-				},
-			},
-			LLMToolDef{
-				Name:        "workflow_distill_from_chat",
-				Description: "Distill succeeded chat ops into a draft workflow (/flow; isDraftFromChat=true, untrusted until confirmed).",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"sessionId": map[string]any{"type": "string"},
-						"name":      map[string]any{"type": "string"},
-						"prompt":    map[string]any{"type": "string"},
-						"locale":    map[string]any{"type": "string", "enum": []string{"zh-CN", "en-US"}},
-					},
-				},
-			},
-		)
-	}
+func (r *CapabilityRegistry) appendWave25ToolDefs(defs []LLMToolDef, _ config.AgentCapabilities) []LLMToolDef {
+	// Wave 29: workflow_update & workflow_distill_from_chat retired from LLM ToolDefinitions
+	// in favor of flow_upsert and deterministic /flow trajectory distillation.
 	return defs
 }
 

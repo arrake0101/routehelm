@@ -861,6 +861,12 @@ func (m *Manager) UpsertSelfHostedNodes(ctx context.Context, hostID string, spec
 			secMap["uuid"] = sp.UUID
 		} else if proto == "anytls" {
 			pub["sni"] = firstNonEmpty(sp.RealityServer, "www.apple.com")
+			if strings.TrimSpace(sp.RealityPublicKey) != "" && strings.TrimSpace(sp.RealityShortID) != "" {
+				pub["security"] = "reality"
+				pub["fp"] = "chrome"
+				pub["pbk"] = strings.TrimSpace(sp.RealityPublicKey)
+				pub["shortId"] = strings.TrimSpace(sp.RealityShortID)
+			}
 			secMap["password"] = sp.Password
 		}
 		pruneEmptyStrings(pub)

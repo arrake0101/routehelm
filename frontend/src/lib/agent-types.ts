@@ -1,3 +1,4 @@
+import type { TrustDiffReport } from './flow-types';
 import type { HITLApprovalCard } from './settings-schema';
 
 export type AgentSessionCategory = 'manual' | 'cron_report' | 'auto_diag' | 'multihost';
@@ -111,6 +112,7 @@ export type ApprovalKind =
   | 'settings_patch'
   | 'ssh_exec'
   | 'sftp_transfer'
+  | 'flow_run'
   | 'workflow_multihost'
   | 'workflow_rescue'
   | 'connector_register'
@@ -149,6 +151,8 @@ export interface UIMessagePart {
   remotePath?: string;
   hostIds?: string[];
   workflowId?: string;
+  flowSlug?: string;
+  flowTrustDiff?: TrustDiffReport | Record<string, unknown>;
   mode?: MultiHostExecMode;
   failPolicy?: MultiHostFailPolicy;
   diffCard?: HITLApprovalCard;
@@ -164,9 +168,10 @@ export interface UIMessagePart {
 }
 
 export interface AgentContextRef {
-  type: 'host' | 'file' | 'logs' | 'settings' | 'workflow';
+  type: 'host' | 'file' | 'logs' | 'settings' | 'workflow' | 'flow';
   id: string;
   label: string;
+  slug?: string;
   hostId?: string;
   path?: string;
   excerpt?: string;
@@ -331,6 +336,9 @@ export interface AgentHITLState {
   editedCommand?: string;
   remotePath?: string;
   hostIds?: string[];
+  workflowId?: string;
+  flowSlug?: string;
+  flowTrustDiff?: TrustDiffReport | Record<string, unknown>;
   mode?: MultiHostExecMode;
   failPolicy?: MultiHostFailPolicy;
   diffCard?: HITLApprovalCard;
@@ -348,6 +356,9 @@ export interface AgentContextSeed {
   hostIds: string[];
   contextRefs: AgentContextRef[];
   prompt: string;
+  flowSlug?: string;
+  flowRunId?: string;
+  flowStepId?: string;
   startNewChat?: boolean;
   suppressSeedCard?: boolean;
 }

@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import type * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
-import { UpdaterApi, WorkflowApi, type LogEntry } from '@/lib/bridge';
+import { FlowApi, UpdaterApi, type LogEntry } from '@/lib/bridge';
 import type { HostTelemetryFrame, ProbeHubStatus, ProbeTelemetryEvent } from '@/lib/probe-types';
 import {
   applyTelemetryEvent,
@@ -20,7 +20,7 @@ import {
   getOrCreateEntry,
   resetHostTerminal,
 } from '@/features/host/sshSessionPool';
-import { WorkflowWorkspace } from '@/features/workflow/WorkflowWorkspace';
+import { FlowWorkspace } from '@/features/flow/FlowWorkspace';
 
 function makeStatus(overrides: Partial<ProbeHubStatus> = {}): ProbeHubStatus {
   return {
@@ -289,12 +289,13 @@ describe('Wave 27 Track 5 — External Runtime Stores, Tray-Idle Suspension, Laz
     resetHostTerminal(hostId);
   });
 
-  it('does not re-trigger previewWorkflowPlan or getTrustOverview on cosmetic workflow title edits', async () => {
-    const previewSpy = vi.spyOn(WorkflowApi, 'previewWorkflowPlan');
-    const trustSpy = vi.spyOn(WorkflowApi, 'getTrustOverview');
+  it('does not invalidate codeDigest or trigger trust review on cosmetic flow title edits or host binding changes', async () => {
+    const trustDiffSpy = vi.spyOn(FlowApi, 'getTrustDiff');
+    const trustSpy = vi.spyOn(FlowApi, 'trustFlow');
+    const updateBindingSpy = vi.spyOn(FlowApi, 'updateBinding');
 
     render(
-      <WorkflowWorkspace
+      <FlowWorkspace
         locale="en-US"
         seed={null}
         onClearSeed={() => {}}
@@ -302,33 +303,24 @@ describe('Wave 27 Track 5 — External Runtime Stores, Tray-Idle Suspension, Laz
       />,
     );
 
-    const titleInput = (await screen.findByTestId('wf-title-input')) as HTMLInputElement;
-    // If initial active workflow is an official template (readOnly), create a blank editable playbook
-    if (titleInput.readOnly) {
-      fireEvent.click(screen.getByTestId('wf-sidebar-new-btn'));
-      const blankBtn = await screen.findByTestId('new-playbook-blank-btn');
-      fireEvent.click(blankBtn);
-    }
+    const titleInput = (await screen.findByTestId('flow-title-input')) as HTMLInputElement;
+    const trustPillBefore = screen.getByTestId('flow-trust-pill').textContent ?? '';
+    const trustDiffCountBefore = trustDiffSpy.mock.calls.length;
 
+    // Cosmetic title edit MUST NOT trigger trust diff or approval re-prompts
+    fireEvent.change(titleInput, { target: { value: 'Renamed Flow A' } });
+    fireEvent.blur(titleInput);
+
+    // Switching bound target hosts calls updateBinding ONLY and never invalidates trust
+    fireEvent.click(screen.getByTestId('flow-hosts-picker-btn'));
+    await screen.findByTestId('flow-host-popover');
+    fireEvent.click(screen.getByTestId('flow-hp-host-sg-bgp-02'));
     await waitFor(() => {
-      expect(previewSpy).toHaveBeenCalled();
-      expect(trustSpy).toHaveBeenCalled();
+      expect(updateBindingSpy).toHaveBeenCalled();
     });
-
-    // Wait briefly for any initial settled preview/trust calls
-    await new Promise((resolve) => setTimeout(resolve, 260));
-    const previewCountBefore = previewSpy.mock.calls.length;
-    const trustCountBefore = trustSpy.mock.calls.length;
-
-    const editableInput = screen.getByTestId('wf-title-input') as HTMLInputElement;
-    fireEvent.change(editableInput, { target: { value: 'Renamed Playbook A' } });
-    fireEvent.change(editableInput, { target: { value: 'Renamed Playbook AB' } });
-    fireEvent.change(editableInput, { target: { value: 'Renamed Playbook ABC' } });
-
-    // Wait past the 200ms debounce window — cosmetic rename MUST NOT trigger plan/trust RPCs
-    await new Promise((resolve) => setTimeout(resolve, 320));
-    expect(previewSpy.mock.calls.length).toBe(previewCountBefore);
-    expect(trustSpy.mock.calls.length).toBe(trustCountBefore);
+    expect(trustDiffSpy.mock.calls.length).toBe(trustDiffCountBefore);
+    expect(trustSpy).not.toHaveBeenCalled();
+    expect(screen.getByTestId('flow-trust-pill').textContent).toBe(trustPillBefore);
   });
 
   it('merges out-of-order and duplicate non-tail sparkline points in chronological order', () => {

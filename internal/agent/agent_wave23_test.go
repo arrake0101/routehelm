@@ -85,7 +85,7 @@ func TestWave23CapabilitiesAndSystemPrompt(t *testing.T) {
 		t.Fatalf("CreateSession: %v", err)
 	}
 
-	// 1. Exact 13 capabilities; workflowDispatch exposes workflow_test_step.
+	// 1. Exact 13 capabilities; workflowDispatch exposes Flow v2 flow_run.
 	caps := mgr.ListCapabilities()
 	if len(caps) != 13 {
 		t.Fatalf("expected 13 capabilities, got %d", len(caps))
@@ -94,41 +94,38 @@ func TestWave23CapabilitiesAndSystemPrompt(t *testing.T) {
 	for _, c := range caps {
 		if c.Key == "workflowDispatch" {
 			for _, tn := range c.ToolNames {
-				if tn == "workflow_test_step" {
+				if tn == "flow_run" {
 					found = true
 				}
 			}
 		}
 	}
 	if !found {
-		t.Fatalf("expected workflow_test_step under workflowDispatch capability")
+		t.Fatalf("expected flow_run under workflowDispatch capability")
 	}
 
-	// 2. Disable workflowDispatch -> hides workflow_test_step & blocks execution.
+	// 2. Disable workflowDispatch -> hides flow_run & blocks execution.
 	setCapTest(t, cfg, config.PatchOp{Path: "agent.capabilities.workflowDispatch", Value: false})
 	for _, td := range mgr.caps.ToolDefinitions(cfg.Get()) {
-		if td.Name == "workflow_test_step" {
-			t.Fatalf("workflow_test_step must be hidden when workflowDispatch=false")
+		if td.Name == "flow_run" || td.Name == "workflow_test_step" {
+			t.Fatalf("%s must be hidden when workflowDispatch=false", td.Name)
 		}
 	}
-	if _, err := mustExecTool(t, mgr, sess.ID, "workflow_test_step", map[string]any{
-		"node": map[string]any{"id": "n1", "type": "host.facts"},
+	if _, err := mustExecTool(t, mgr, sess.ID, "flow_run", map[string]any{
+		"slug": "demo-flow",
 	}); !errors.Is(err, ErrCapabilityDisabled) {
-		t.Fatalf("expected ErrCapabilityDisabled for workflow_test_step, got %v", err)
+		t.Fatalf("expected ErrCapabilityDisabled for flow_run, got %v", err)
 	}
 
-	// 3. System prompt omits disabled workflow_test_step guidance and includes Wave 23 inlineDef, section, and workflow_test_step when enabled.
+	// 3. System prompt omits disabled flow_run guidance and includes flow_run when enabled.
 	msgsDisabled := mgr.buildLLMMessages(ctx, sess.ID, "zh-CN", nil)
-	if len(msgsDisabled) == 0 || strings.Contains(msgsDisabled[0].Content, "workflow_test_step") {
-		t.Fatalf("expected capability-gated system prompt to omit workflow_test_step when workflowDispatch=false")
+	if len(msgsDisabled) == 0 || strings.Contains(msgsDisabled[0].Content, "Use flow_run") {
+		t.Fatalf("expected capability-gated system prompt to omit flow_run when workflowDispatch=false")
 	}
 	setCapTest(t, cfg, config.PatchOp{Path: "agent.capabilities.workflowDispatch", Value: true})
 	msgs := mgr.buildLLMMessages(ctx, sess.ID, "zh-CN", nil)
-	if len(msgs) == 0 ||
-		!strings.Contains(msgs[0].Content, "inlineDef") ||
-		!strings.Contains(msgs[0].Content, "section") ||
-		!strings.Contains(msgs[0].Content, "workflow_test_step") {
-		t.Fatalf("expected system prompt to include Wave 23 live runbook guidance")
+	if len(msgs) == 0 || !strings.Contains(msgs[0].Content, "flow_run") || !strings.Contains(msgs[0].Content, "codeDigest") {
+		t.Fatalf("expected system prompt to include Flow v2 dispatch guidance")
 	}
 }
 

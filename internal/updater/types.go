@@ -100,6 +100,7 @@ type SnapshotInfo struct {
 	SettingsSHA256 string   `json:"settingsSha256"`
 	DBSHA256       string   `json:"dbSha256"`
 	VaultKeySHA256 string   `json:"vaultKeySha256,omitempty"`
+	FlowsSHA256    string   `json:"flowsSha256,omitempty"`
 	Files          []string `json:"files"`
 }
 

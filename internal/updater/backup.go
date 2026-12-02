@@ -1,10 +1,13 @@
 package updater
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -60,7 +63,7 @@ func (m *Manager) CreateSnapshot(ctx context.Context, version, reason string) (S
 		return SnapshotInfo{}, err
 	}
 
-	files := []string{"settings.json", "routehelm.db", "snapshot.json"}
+	files := []string{"settings.json", "routehelm.db"}
 	vaultKeySHA := ""
 	if strings.TrimSpace(m.cfg.Paths.VaultKeyPath) != "" {
 		if _, serr := os.Stat(m.cfg.Paths.VaultKeyPath); serr == nil {
@@ -72,9 +75,37 @@ func (m *Manager) CreateSnapshot(ctx context.Context, version, reason string) (S
 			if err != nil {
 				return SnapshotInfo{}, err
 			}
-			files = []string{"settings.json", "routehelm.db", "vault.key", "snapshot.json"}
+			files = append(files, "vault.key")
 		}
 	}
+
+	flowsSHA := ""
+	flowsDir := strings.TrimSpace(m.cfg.Paths.FlowsDir)
+	if flowsDir == "" && strings.TrimSpace(m.cfg.Paths.DataDir) != "" {
+		flowsDir = filepath.Join(m.cfg.Paths.DataDir, "flows")
+	}
+	if flowsDir == "" && strings.TrimSpace(m.cfg.Paths.HomeDir) != "" {
+		flowsDir = filepath.Join(m.cfg.Paths.HomeDir, "flows")
+	}
+	if flowsDir != "" {
+		if st, serr := os.Stat(flowsDir); serr == nil && st.IsDir() {
+			flowsDst := filepath.Join(snapDir, "flows.tar.gz")
+			hasEntries, perr := packFlowsTarGz(flowsDir, flowsDst)
+			if perr != nil {
+				return SnapshotInfo{}, fmt.Errorf("snapshot flows.tar.gz: %w", perr)
+			}
+			if hasEntries {
+				flowsSHA, err = fileSHA256(flowsDst)
+				if err != nil {
+					return SnapshotInfo{}, err
+				}
+				files = append(files, "flows.tar.gz")
+			} else {
+				_ = os.Remove(flowsDst)
+			}
+		}
+	}
+	files = append(files, "snapshot.json")
 
 	info := SnapshotInfo{
 		ID:             snapID,
@@ -85,6 +116,7 @@ func (m *Manager) CreateSnapshot(ctx context.Context, version, reason string) (S
 		SettingsSHA256: settingsSHA,
 		DBSHA256:       dbSHA,
 		VaultKeySHA256: vaultKeySHA,
+		FlowsSHA256:    flowsSHA,
 		Files:          files,
 	}
 	metaBytes, err := json.MarshalIndent(info, "", "  ")
@@ -181,6 +213,7 @@ func (m *Manager) rollbackSnapshot(ctx context.Context, snapshotID string, bypas
 	settingsSrc := filepath.Join(target.Dir, "settings.json")
 	dbSrc := filepath.Join(target.Dir, "routehelm.db")
 	vaultKeySrc := filepath.Join(target.Dir, "vault.key")
+	flowsSrc := filepath.Join(target.Dir, "flows.tar.gz")
 	if target.SettingsSHA256 != "" {
 		got, err := fileSHA256(settingsSrc)
 		if err != nil || got != target.SettingsSHA256 {
@@ -202,6 +235,21 @@ func (m *Manager) rollbackSnapshot(ctx context.Context, snapshotID string, bypas
 		hasVaultKeySnap = true
 	} else if _, serr := os.Stat(vaultKeySrc); serr == nil {
 		hasVaultKeySnap = true
+	}
+	hasFlowsSnap := false
+	if target.FlowsSHA256 != "" {
+		got, err := fileSHA256(flowsSrc)
+		if err != nil || got != target.FlowsSHA256 {
+			return SnapshotInfo{}, fmt.Errorf("snapshot flows.tar.gz integrity check failed")
+		}
+		hasFlowsSnap = true
+	} else if _, serr := os.Stat(flowsSrc); serr == nil {
+		hasFlowsSnap = true
+	}
+	if hasFlowsSnap {
+		if verr := verifyFlowsTarGzSafe(flowsSrc); verr != nil {
+			return SnapshotInfo{}, fmt.Errorf("snapshot flows.tar.gz validation failed: %w", verr)
+		}
 	}
 
 	// Pre-validate settings.json BEFORE touching live DB or vault.key so rollback cannot split-brain.
@@ -296,6 +344,22 @@ func (m *Manager) rollbackSnapshot(ctx context.Context, snapshotID string, bypas
 	} else {
 		if err := copyFileAtomic(settingsSrc, m.cfg.Paths.SettingsPath, 0o600); err != nil {
 			return SnapshotInfo{}, fmt.Errorf("restore settings.json: %w", err)
+		}
+	}
+
+	// Restore flows/ directory atomically when snapshot includes flows.tar.gz.
+	if hasFlowsSnap {
+		flowsDir := strings.TrimSpace(m.cfg.Paths.FlowsDir)
+		if flowsDir == "" && strings.TrimSpace(m.cfg.Paths.DataDir) != "" {
+			flowsDir = filepath.Join(m.cfg.Paths.DataDir, "flows")
+		}
+		if flowsDir == "" && strings.TrimSpace(m.cfg.Paths.HomeDir) != "" {
+			flowsDir = filepath.Join(m.cfg.Paths.HomeDir, "flows")
+		}
+		if flowsDir != "" {
+			if ferr := restoreFlowsTarGzAtomic(flowsSrc, flowsDir); ferr != nil {
+				return SnapshotInfo{}, fmt.Errorf("restore flows.tar.gz: %w", ferr)
+			}
 		}
 	}
 
@@ -408,4 +472,312 @@ func fileSHA256(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+const maxFlowsSnapshotTotalBytes = 64 << 20
+
+func packFlowsTarGz(flowsDir, dstArchive string) (bool, error) {
+	absRoot, err := filepath.Abs(flowsDir)
+	if err != nil {
+		return false, err
+	}
+	type entry struct {
+		rel  string
+		full string
+		info os.FileInfo
+	}
+	var entries []entry
+	err = filepath.WalkDir(absRoot, func(p string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, rerr := filepath.Rel(absRoot, p)
+		if rerr != nil || rel == "." {
+			return rerr
+		}
+		// Never pack symlinks outside the sandbox or transient tmp files.
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		info, ierr := d.Info()
+		if ierr != nil {
+			return ierr
+		}
+		entries = append(entries, entry{
+			rel:  filepath.ToSlash(rel),
+			full: p,
+			info: info,
+		})
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if len(entries) == 0 {
+		return false, nil
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].rel < entries[j].rel
+	})
+
+	tmp, err := os.CreateTemp(filepath.Dir(dstArchive), "flows.*.tar.gz.tmp")
+	if err != nil {
+		return false, err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	gz := gzip.NewWriter(tmp)
+	tw := tar.NewWriter(gz)
+	var totalBytes int64
+	for _, e := range entries {
+		hdr := &tar.Header{
+			Name:    e.rel,
+			Mode:    int64(e.info.Mode().Perm()),
+			ModTime: e.info.ModTime().UTC(),
+		}
+		if e.info.IsDir() {
+			hdr.Typeflag = tar.TypeDir
+			hdr.Name = strings.TrimRight(e.rel, "/") + "/"
+			if hdr.Mode == 0 {
+				hdr.Mode = 0o700
+			}
+			if err := tw.WriteHeader(hdr); err != nil {
+				_ = tw.Close()
+				_ = gz.Close()
+				_ = tmp.Close()
+				return false, err
+			}
+			continue
+		}
+		if !e.info.Mode().IsRegular() {
+			continue
+		}
+		totalBytes += e.info.Size()
+		if totalBytes > maxFlowsSnapshotTotalBytes {
+			_ = tw.Close()
+			_ = gz.Close()
+			_ = tmp.Close()
+			return false, fmt.Errorf("flows snapshot exceeds %d MiB limit", maxFlowsSnapshotTotalBytes>>20)
+		}
+		hdr.Typeflag = tar.TypeReg
+		hdr.Size = e.info.Size()
+		if hdr.Mode == 0 {
+			hdr.Mode = 0o600
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			_ = tw.Close()
+			_ = gz.Close()
+			_ = tmp.Close()
+			return false, err
+		}
+		f, ferr := os.Open(e.full)
+		if ferr != nil {
+			_ = tw.Close()
+			_ = gz.Close()
+			_ = tmp.Close()
+			return false, ferr
+		}
+		_, cerr := io.Copy(tw, io.LimitReader(f, e.info.Size()))
+		_ = f.Close()
+		if cerr != nil {
+			_ = tw.Close()
+			_ = gz.Close()
+			_ = tmp.Close()
+			return false, cerr
+		}
+	}
+	if err := tw.Close(); err != nil {
+		_ = gz.Close()
+		_ = tmp.Close()
+		return false, err
+	}
+	if err := gz.Close(); err != nil {
+		_ = tmp.Close()
+		return false, err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return false, err
+	}
+	if err := tmp.Close(); err != nil {
+		return false, err
+	}
+	_ = os.Chmod(tmpPath, 0o600)
+	if err := os.Rename(tmpPath, dstArchive); err != nil {
+		return false, err
+	}
+	cleanup = false
+	return true, nil
+}
+
+func validateTarRelPath(name string) (string, error) {
+	if strings.ContainsRune(name, 0) {
+		return "", fmt.Errorf("illegal NUL byte in tar path %q", name)
+	}
+	cleaned := strings.TrimPrefix(strings.ReplaceAll(name, "\\", "/"), "./")
+	cleaned = strings.TrimRight(cleaned, "/")
+	if cleaned == "" || cleaned == "." {
+		return "", nil
+	}
+	if strings.HasPrefix(cleaned, "/") || strings.Contains(cleaned, ":") {
+		return "", fmt.Errorf("illegal absolute tar path %q", name)
+	}
+	for _, seg := range strings.Split(cleaned, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("illegal traversal tar path %q", name)
+		}
+	}
+	return filepath.FromSlash(cleaned), nil
+}
+
+func verifyFlowsTarGzSafe(archivePath string) error {
+	f, err := os.Open(archivePath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	var total int64
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		switch hdr.Typeflag {
+		case tar.TypeReg, tar.TypeDir, tar.TypeXHeader, tar.TypeXGlobalHeader, tar.TypeGNULongName:
+		case tar.TypeSymlink, tar.TypeLink:
+			return fmt.Errorf("symlinks not allowed in flows snapshot (%q)", hdr.Name)
+		default:
+			return fmt.Errorf("unsupported tar entry type %q in flows snapshot (%q)", hdr.Typeflag, hdr.Name)
+		}
+		if _, err := validateTarRelPath(hdr.Name); err != nil {
+			return err
+		}
+		if hdr.Typeflag == tar.TypeReg {
+			if hdr.Size < 0 {
+				return fmt.Errorf("invalid negative tar entry size for %q", hdr.Name)
+			}
+			total += hdr.Size
+			if total > maxFlowsSnapshotTotalBytes {
+				return fmt.Errorf("flows snapshot uncompressed size exceeds %d MiB limit", maxFlowsSnapshotTotalBytes>>20)
+			}
+		}
+	}
+	return nil
+}
+
+func restoreFlowsTarGzAtomic(archivePath, flowsDir string) error {
+	parentDir := filepath.Dir(flowsDir)
+	if err := os.MkdirAll(parentDir, 0o700); err != nil {
+		return err
+	}
+	stageDir, err := os.MkdirTemp(parentDir, "flows.restore.*.tmp")
+	if err != nil {
+		return err
+	}
+	cleanupStage := true
+	defer func() {
+		if cleanupStage {
+			_ = os.RemoveAll(stageDir)
+		}
+	}()
+
+	f, err := os.Open(archivePath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+
+	var total int64
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if hdr.Typeflag == tar.TypeSymlink || hdr.Typeflag == tar.TypeLink {
+			return fmt.Errorf("symlinks not allowed in flows snapshot (%q)", hdr.Name)
+		}
+		rel, err := validateTarRelPath(hdr.Name)
+		if err != nil {
+			return err
+		}
+		if rel == "" {
+			continue
+		}
+		target := filepath.Join(stageDir, rel)
+		if hdr.Typeflag == tar.TypeDir {
+			if err := os.MkdirAll(target, 0o700); err != nil {
+				return err
+			}
+			continue
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		total += hdr.Size
+		if total > maxFlowsSnapshotTotalBytes {
+			return fmt.Errorf("flows snapshot uncompressed size exceeds %d MiB limit", maxFlowsSnapshotTotalBytes>>20)
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return err
+		}
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(out, io.LimitReader(tr, hdr.Size+1)); err != nil {
+			_ = out.Close()
+			return err
+		}
+		if err := out.Close(); err != nil {
+			return err
+		}
+		if mode := os.FileMode(hdr.Mode).Perm(); mode != 0 {
+			_ = os.Chmod(target, mode)
+		}
+	}
+
+	bakDir := flowsDir + ".pre_rollback.bak"
+	_ = os.RemoveAll(bakDir)
+	hadLive := false
+	if _, serr := os.Stat(flowsDir); serr == nil {
+		if err := os.Rename(flowsDir, bakDir); err != nil {
+			return fmt.Errorf("stage existing flows dir: %w", err)
+		}
+		hadLive = true
+	}
+	if err := os.Rename(stageDir, flowsDir); err != nil {
+		if hadLive {
+			_ = os.Rename(bakDir, flowsDir)
+		}
+		return fmt.Errorf("swap restored flows dir: %w", err)
+	}
+	cleanupStage = false
+	if hadLive {
+		_ = os.RemoveAll(bakDir)
+	}
+	return nil
 }

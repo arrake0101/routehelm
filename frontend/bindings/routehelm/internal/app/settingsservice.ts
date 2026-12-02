@@ -8,6 +8,12 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as config$0 from "../config/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as probe$0 from "../probe/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as store$0 from "../store/models.js";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -21,12 +27,28 @@ export function AuditThemeWCAG(tokens: { [_ in string]?: string } | null): $Canc
     return $Call.ByID(4186203780, tokens);
 }
 
+export function ConfirmDataDir(targetDir: string): $CancellablePromise<$models.DataDirInfoDTO> {
+    return $Call.ByID(3378759349, targetDir);
+}
+
 export function DeleteConnector(id: string): $CancellablePromise<void> {
     return $Call.ByID(4234364604, id);
 }
 
+export function DownloadManagedSingBox(version: string): $CancellablePromise<probe$0.ManagedSingBoxInfo> {
+    return $Call.ByID(850554177, version);
+}
+
 export function ExportThemeSlice(): $CancellablePromise<config$0.ThemeSlice> {
     return $Call.ByID(277544245);
+}
+
+export function GetDataDirInfo(): $CancellablePromise<$models.DataDirInfoDTO> {
+    return $Call.ByID(3891754985);
+}
+
+export function GetManagedSingBoxStatus(): $CancellablePromise<probe$0.ManagedSingBoxInfo> {
+    return $Call.ByID(1780660431);
 }
 
 export function GetRawJSON(): $CancellablePromise<string> {
@@ -41,12 +63,24 @@ export function GetThemePresets(): $CancellablePromise<config$0.ThemePreset[] | 
     return $Call.ByID(1528427709);
 }
 
+export function ImportLegacyDataDir(legacyDir: string): $CancellablePromise<store$0.LegacyImportReport> {
+    return $Call.ByID(4293479363, legacyDir);
+}
+
 export function ImportThemeSlice(rawJSON: string): $CancellablePromise<config$0.ThemeImportResult> {
     return $Call.ByID(671657510, rawJSON);
 }
 
 export function ListConnectors(): $CancellablePromise<config$0.ConnectorConfig[] | null> {
     return $Call.ByID(2527171042);
+}
+
+export function MigrateDataDir(targetDir: string): $CancellablePromise<config$0.MigrateDataDirResult> {
+    return $Call.ByID(4067183390, targetDir);
+}
+
+export function OpenDataDir(): $CancellablePromise<string> {
+    return $Call.ByID(1489252613);
 }
 
 export function Patch(req: config$0.PatchRequest): $CancellablePromise<config$0.PatchOutcome> {

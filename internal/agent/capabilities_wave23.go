@@ -22,25 +22,8 @@ func isWave23HITLKind(kind string) bool {
 	return kind == "workflow_test_step"
 }
 
-func (r *CapabilityRegistry) appendWave23ToolDefs(defs []LLMToolDef, caps config.AgentCapabilities) []LLMToolDef {
-	if caps.WorkflowDispatch {
-		defs = append(defs, LLMToolDef{
-			Name:        "workflow_test_step",
-			Description: "Single-step runbook TestStep (supports inlineDef/section, targetHostId, priorStepOutputs). Read-only auto-runs; write/local/untrusted steps HITL-gated with TOCTOU SHA-256.",
-			Parameters: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"workflowId":       map[string]any{"type": "string"},
-					"node":             map[string]any{"type": "object"},
-					"targetHostId":     map[string]any{"type": "string"},
-					"inputs":           map[string]any{"type": "object"},
-					"priorStepOutputs": map[string]any{"type": "object"},
-					"tweakValues":      map[string]any{"type": "object"},
-				},
-				"required": []string{"node"},
-			},
-		})
-	}
+func (r *CapabilityRegistry) appendWave23ToolDefs(defs []LLMToolDef, _ config.AgentCapabilities) []LLMToolDef {
+	// Wave 29: workflow_test_step retired from LLM ToolDefinitions in favor of flow_run(onlyStepId).
 	return defs
 }
 
@@ -513,6 +496,14 @@ func (r *CapabilityRegistry) execWorkflowTestStep(
 			hostIDs = []string{targetHostID}
 		}
 
+		testStepPolicy := EvaluateToolPolicy(PolicyRequest{
+			Autonomy:  r.currentAutonomy(),
+			SessionID: sessionID,
+			ToolKind:  "workflow_test_step",
+			HostIDs:   hostIDs,
+			Command:   previewCmd,
+		}, r.hasSessionGrant)
+
 		agentApprovalID := "hitl_" + uuid.NewString()[:12]
 		scrubbedSummary := r.scrubText(summary)
 		scrubbedCmd := r.scrubText(previewCmd)
@@ -525,8 +516,9 @@ func (r *CapabilityRegistry) execWorkflowTestStep(
 			"hostIds":             hostIDs,
 			"command":             scrubbedCmd,
 			"scriptSha256":        scriptSHA,
-			"riskTier":            RiskTierL2,
-			"canGrantSessionHost": false,
+			"riskTier":            testStepPolicy.Tier,
+			"canGrantSessionHost": testStepPolicy.CanGrantSessionHost,
+			"grantScope":          testStepPolicy.GrantHostID,
 		}
 		if approvalObj != nil {
 			if ek, ok := approvalObj["envKeys"]; ok {
@@ -557,8 +549,8 @@ func (r *CapabilityRegistry) execWorkflowTestStep(
 			Kind:                "workflow_test_step",
 			Status:              "pending",
 			Summary:             scrubbedSummary,
-			RiskTier:            RiskTierL2,
-			CanGrantSessionHost: false,
+			RiskTier:            testStepPolicy.Tier,
+			CanGrantSessionHost: testStepPolicy.CanGrantSessionHost,
 			Command:             scrubbedCmd,
 			HostIDs:             hostIDs,
 			WorkflowID:          workflowID,
@@ -572,8 +564,8 @@ func (r *CapabilityRegistry) execWorkflowTestStep(
 			Summary:             scrubbedSummary,
 			Command:             scrubbedCmd,
 			Risk:                "high",
-			RiskTier:            RiskTierL2,
-			CanGrantSessionHost: false,
+			RiskTier:            testStepPolicy.Tier,
+			CanGrantSessionHost: testStepPolicy.CanGrantSessionHost,
 			ApprovalStatus:      "pending",
 			HostIDs:             hostIDs,
 		}

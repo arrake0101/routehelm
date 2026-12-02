@@ -61,6 +61,7 @@ type Manager struct {
 	workflowStepTestPort    WorkflowStepTestPort
 	workflowPlanPreviewPort WorkflowPlanPreviewPort
 	workflowWave25Port      WorkflowWave25Port
+	flowAgentPort           FlowAgentPort
 	subscriptionPort    SubscriptionPort
 	subRouteTestPort    SubscriptionRouteTestPort
 	probeHubPort        ProbeHubPort
@@ -317,6 +318,35 @@ func NewManager(
 	}
 	m.caps.renameSessionFn = m.renameSessionWithSource
 	m.caps.hasSessionGrant = m.HasSessionHostL1Grant
+	m.caps.autoExecWave21Fn = func(ctx context.Context, kind string, payload map[string]any) (map[string]any, error) {
+		b, _ := json.Marshal(m.scrubAny(payload))
+		return m.executeApprovedWave21HITL(ctx, store.AgentHITLRecord{Kind: kind, PayloadJSON: string(b)})
+	}
+	m.caps.autoExecWave22Fn = func(ctx context.Context, kind string, payload map[string]any) (map[string]any, error) {
+		b, _ := json.Marshal(m.scrubAny(payload))
+		return m.executeApprovedWave22HITL(ctx, store.AgentHITLRecord{Kind: kind, PayloadJSON: string(b)})
+	}
+	m.caps.autoSaveSkillFn = func(slug, title, desc, content, targetPath, connectorID string) (map[string]any, error) {
+		cleanContent := m.scrubText(content)
+		if _, serr := SaveUserSkill(m.homeDir, slug, title, desc, cleanContent); serr != nil {
+			return nil, serr
+		}
+		m.invalidateSkillsCache()
+		m.reloadSkills()
+		resPayload := map[string]any{
+			"status": "saved",
+			"slug":   slug,
+			"title":  title,
+			"path":   targetPath,
+		}
+		if cid := strings.ToLower(strings.TrimSpace(connectorID)); cid != "" && m.cfg != nil {
+			if nextSettings, _, _, uerr := m.cfg.UpdateConnectorMetadataWithRev(cid, "", slug, nil, false); uerr == nil {
+				m.emit("settings:updated", nextSettings)
+				resPayload["linkedConnectorId"] = cid
+			}
+		}
+		return resPayload, nil
+	}
 	if st != nil {
 		// Reconcile orphaned running/waiting_hitl/awaiting_secret_input runs & expired prompts from prior crashes.
 		_, _ = st.ReconcileOrphanedAgentState(context.Background())
@@ -362,6 +392,50 @@ func (m *Manager) scrubAny(v any) any {
 		return m.vault.ScrubAny(v)
 	}
 	return v
+}
+
+func (m *Manager) scrubSourceAny(v any) any {
+	if m.vault != nil {
+		return m.vault.ScrubSourceAny(v)
+	}
+	return v
+}
+
+// scrubPartsForPersistence scrubs each UIMessagePart before marshaling into parts_json.
+// Source-code bearing parts (flow_inspect, flow_upsert, flow_run trust diffs) use ScrubSourceAny
+// so YAML/shell template placeholders (e.g. {{params.cfsm_api_secret}}, ${REALITY_PRIVATE_KEY:-})
+// are preserved intact while all real Vault/ephemeral/PEM/token secrets remain strictly redacted.
+func (m *Manager) scrubPartsForPersistence(parts []UIMessagePart) []UIMessagePart {
+	if len(parts) == 0 || m.vault == nil {
+		return parts
+	}
+	out := make([]UIMessagePart, len(parts))
+	for i, p := range parts {
+		useSource := false
+		switch p.Type {
+		case "tool-result", "tool-call":
+			tn := canonicalToolName(p.ToolName)
+			if tn == "flow_inspect" || tn == "flow_upsert" {
+				useSource = true
+			}
+		case "approval-request":
+			if p.ApprovalKind == "flow_run" {
+				useSource = true
+			}
+		}
+		var scrubbed any
+		if useSource {
+			scrubbed = m.vault.ScrubSourceAny(p)
+		} else {
+			scrubbed = m.vault.ScrubAny(p)
+		}
+		if sp, ok := scrubbed.(UIMessagePart); ok {
+			out[i] = sp
+		} else {
+			out[i] = p
+		}
+	}
+	return out
 }
 
 func truncateRunes(s string, maxRunes int) string {
@@ -576,7 +650,7 @@ func (m *Manager) checkCapabilityForHITL(kind, sourceTool string, hasWorkflowID,
 		if !caps.SubscriptionManage {
 			return fmt.Errorf("%w: CAPABILITY_DISABLED (subscriptionManage)", ErrCapabilityDisabled)
 		}
-	case "workflow_test_step":
+	case "flow_run", "workflow_test_step":
 		if !caps.WorkflowDispatch {
 			return fmt.Errorf("%w: CAPABILITY_DISABLED (workflowDispatch)", ErrCapabilityDisabled)
 		}
@@ -1325,7 +1399,7 @@ func (m *Manager) runContinuationToolLoop(
 	}
 
 	persistMsg := func(persistCtx context.Context) {
-		b, _ := json.Marshal(m.scrubAny(parts))
+		b, _ := json.Marshal(m.scrubPartsForPersistence(parts))
 		assistantMsg.PartsJSON = string(b)
 		assistantMsg.PlainText = m.scrubText(textAccum.String())
 		assistantMsg.ProviderID = finalProvider
@@ -1524,11 +1598,19 @@ func (m *Manager) runContinuationToolLoop(
 				pausedForSecret = true
 			}
 
-			resBytes, _ := json.Marshal(m.scrubAny(resPayload))
+			var resBytes []byte
+			var toolResultContent string
+			if canonicalToolName(tc.Name) == "flow_inspect" {
+				resBytes, _ = json.Marshal(m.vault.ScrubSourceAny(resPayload))
+				toolResultContent = boundToolResultForLLM(m.vault.ScrubSourceCode(string(resBytes)), maxLLMToolResultRunes)
+			} else {
+				resBytes, _ = json.Marshal(m.scrubAny(resPayload))
+				toolResultContent = boundToolResultForLLM(m.scrubText(string(resBytes)), maxLLMToolResultRunes)
+			}
 			llmMsgs = append(llmMsgs, LLMMessage{
 				Role:       "tool",
 				ToolCallID: tc.ID,
-				Content:    boundToolResultForLLM(m.scrubText(string(resBytes)), maxLLMToolResultRunes),
+				Content:    toolResultContent,
 			})
 		}
 
@@ -1814,6 +1896,12 @@ func (m *Manager) GetSession(ctx context.Context, sessionID string) (SessionDeta
 	}
 	dtoMsgs := make([]MessageDTO, 0, len(msgs))
 	for _, msg := range msgs {
+		if rawParts := strings.TrimSpace(msg.PartsJSON); rawParts != "" && !json.Valid([]byte(rawParts)) {
+			m.logEvent("warn", "agent.session", fmt.Sprintf("corrupt parts_json in message %s (session %s); falling back to plainText", msg.ID, sessionID), map[string]any{
+				"messageId": msg.ID,
+				"sessionId": sessionID,
+			})
+		}
 		dtoMsgs = append(dtoMsgs, messageRecordToDTO(msg))
 	}
 	return SessionDetail{
@@ -2516,6 +2604,68 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID, user
 		EventType: "start",
 	})
 
+	// Wave 29: Deterministic `/flow [optional hint]` trajectory distillation (ONLY slash command; 0 LLM tokens needed).
+	if isFlowCmd, flowHint := parseFlowSlashCommand(in.Prompt); isFlowCmd {
+		summaryText, cardData, ferr := m.handleFlowSlashCommand(ctx, sessionID, replyLocale, flowHint)
+		var fParts []UIMessagePart
+		if ferr != nil {
+			cleanErr := m.scrubText(ferr.Error())
+			_ = m.store.UpdateAgentRunStatus(context.Background(), m.vault, ar.id, "failed", cleanErr)
+			m.emit("agent:stream", StreamEvent{
+				SessionID:  sessionID,
+				RunID:      ar.id,
+				MessageID:  assistantMsg.ID,
+				EventType:  "error",
+				StopReason: "error",
+				LatencyMs:  time.Since(start).Milliseconds(),
+				Error:      cleanErr,
+			})
+			return
+		}
+		if cardData != nil {
+			resPart := UIMessagePart{
+				Type:       "tool-result",
+				ToolCallID: "flow_distill_" + uuid.NewString()[:8],
+				ToolName:   "flow_upsert",
+				Status:     "ok",
+				Result:     cardData,
+				ReadOnly:   true,
+			}
+			fParts = append(fParts, resPart)
+			m.emit("agent:stream", StreamEvent{
+				SessionID: sessionID,
+				RunID:     ar.id,
+				MessageID: assistantMsg.ID,
+				EventType: "part",
+				Part:      &resPart,
+			})
+		}
+		textPart := UIMessagePart{Type: "text", Text: summaryText}
+		fParts = append(fParts, textPart)
+		m.emit("agent:stream", StreamEvent{
+			SessionID: sessionID,
+			RunID:     ar.id,
+			MessageID: assistantMsg.ID,
+			EventType: "part",
+			Part:      &textPart,
+		})
+		b, _ := json.Marshal(m.scrubAny(fParts))
+		assistantMsg.PartsJSON = string(b)
+		assistantMsg.PlainText = m.scrubText(summaryText)
+		assistantMsg.LatencyMs = time.Since(start).Milliseconds()
+		_ = m.store.UpdateChatMessage(context.Background(), m.vault, assistantMsg)
+		_ = m.store.UpdateAgentRunStatus(context.Background(), m.vault, ar.id, "completed", "")
+		m.emit("agent:stream", StreamEvent{
+			SessionID:  sessionID,
+			RunID:      ar.id,
+			MessageID:  assistantMsg.ID,
+			EventType:  "finish",
+			StopReason: "stop",
+			LatencyMs:  time.Since(start).Milliseconds(),
+		})
+		return
+	}
+
 	llmMsgs := m.buildLLMMessages(ctx, sessionID, replyLocale, in.ContextRefs)
 	if in.Prompt != "" && len(llmMsgs) > 0 && llmMsgs[len(llmMsgs)-1].Role == "user" && !strings.Contains(llmMsgs[len(llmMsgs)-1].Content, in.Prompt) {
 		// Preserve current-turn raw host paste in memory only (already redacted on disk in SQLite)
@@ -2540,7 +2690,7 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID, user
 	}
 
 	persistParts := func(providerID, modelID string) {
-		b, _ := json.Marshal(m.scrubAny(parts))
+		b, _ := json.Marshal(m.scrubPartsForPersistence(parts))
 		assistantMsg.PartsJSON = string(b)
 		assistantMsg.PlainText = m.scrubText(textAccum.String())
 		assistantMsg.ProviderID = providerID
@@ -2754,11 +2904,19 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID, user
 				pausedForSecret = true
 			}
 
-			resBytes, _ := json.Marshal(m.scrubAny(resPayload))
+			var resBytes []byte
+			var toolResultContent string
+			if canonicalToolName(tc.Name) == "flow_inspect" {
+				resBytes, _ = json.Marshal(m.vault.ScrubSourceAny(resPayload))
+				toolResultContent = boundToolResultForLLM(m.vault.ScrubSourceCode(string(resBytes)), maxLLMToolResultRunes)
+			} else {
+				resBytes, _ = json.Marshal(m.scrubAny(resPayload))
+				toolResultContent = boundToolResultForLLM(m.scrubText(string(resBytes)), maxLLMToolResultRunes)
+			}
 			llmMsgs = append(llmMsgs, LLMMessage{
 				Role:       "tool",
 				ToolCallID: tc.ID,
-				Content:    boundToolResultForLLM(m.scrubText(string(resBytes)), maxLLMToolResultRunes),
+				Content:    toolResultContent,
 			})
 		}
 
@@ -2985,12 +3143,12 @@ func (m *Manager) buildLLMMessages(ctx context.Context, sessionID, replyLocale s
 	}
 
 	if caps.WorkflowEdit || caps.WorkflowDispatch {
-		sys.WriteString("Workflows: Attached [workflow] context edits/runs directly via workflow_update or workflow_run (never invent /edit or /run; only /flow distills chat via workflow_distill_from_chat). Dynamic hostSelector.tags matches both manual and active autoTags (e.g. 原生IP, 待装探针). ")
+		sys.WriteString("Flows (Folder-as-Flow v2): Use flow_list, flow_inspect (full sandboxed scripts/** & flow.yaml), and flow_runs_read. Attached @flow:<slug> edits/runs directly (never invent slash commands; /flow is the ONLY command and distills succeeded session steps into a draft folder). ")
 		if caps.WorkflowEdit {
-			sys.WriteString("Bind real managed host IDs via targetHostIds/hostSelector & optional node.hostId, self-contained inlineDef (vault:// only) & section in workflow_draft/workflow_save/workflow_update (edits invalidate TrustDigest); use workflow_preview_plan for redacted scripts & Step 5 preFlightChecks (when probeHubUnready=true, offer: configure settings:probeHub, init public host fallback hub, or pass skipProbeIfUnready=true to skip and tag 待装探针). ")
+			sys.WriteString("Use flow_upsert (L0 local draft w/ .rh-undo/ snapshot, vault:// secrets only). ")
 		}
 		if caps.WorkflowDispatch {
-			sys.WriteString("Use workflow_run (supports skipProbeIfUnready=true; trusted/read-only auto-run, untrusted writes return trustRequired+trustOverview) and workflow_test_step (write/local/untrusted HITL-gated). ")
+			sys.WriteString("Use flow_run (read-only/trusted codeDigest runs immediately; untrusted writes return L2 line-level Diff card). ")
 		}
 		sys.WriteByte('\n')
 	}
@@ -3305,7 +3463,7 @@ func boundToolResultForLLM(raw string, maxRunes int) string {
 	if strings.HasPrefix(trimmed, "{") {
 		var top map[string]any
 		if json.Unmarshal([]byte(trimmed), &top) == nil && top != nil {
-			for _, key := range []string{"ok", "error", "status", "runId", "hostId", "workflowId"} {
+			for _, key := range []string{"ok", "error", "status", "runId", "hostId", "workflowId", "slug"} {
 				v, exists := top[key]
 				if !exists || v == nil {
 					continue
@@ -3333,8 +3491,8 @@ func (m *Manager) hydrateContextRefsForLLM(ctx context.Context, refs []ContextRe
 	ctxNote.WriteString("\nAttached context references:\n")
 	for _, ref := range refs {
 		fmt.Fprintf(&ctxNote, "- [%s] %s", ref.Type, ref.Label)
-		if strings.EqualFold(ref.Type, "workflow") && strings.TrimSpace(ref.ID) != "" {
-			fmt.Fprintf(&ctxNote, " (workflowId: %s)", strings.TrimSpace(ref.ID))
+		if (strings.EqualFold(ref.Type, "workflow") || strings.EqualFold(ref.Type, "flow")) && strings.TrimSpace(ref.ID) != "" {
+			fmt.Fprintf(&ctxNote, " (flowSlug: %s)", strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(ref.ID), "flow:"), "workflow:"))
 		}
 		if ref.HostID != "" {
 			fmt.Fprintf(&ctxNote, " (hostId: %s)", ref.HostID)
@@ -3402,6 +3560,23 @@ func (m *Manager) hydrateContextRefsForLLM(ctx context.Context, refs []ContextRe
 				curCfg := m.cfg.Get()
 				if b, merr := json.Marshal(m.scrubAny(curCfg)); merr == nil {
 					fmt.Fprintf(&ctxNote, "\n```json\n%s\n```", truncateRunes(m.scrubText(string(b)), 3600))
+				}
+			}
+		case refType == "flow":
+			if m.flowAgentPort != nil {
+				slug := strings.TrimPrefix(strings.TrimSpace(ref.ID), "flow:")
+				if slug == "" {
+					slug = strings.TrimSpace(ref.Path)
+				}
+				if slug == "" {
+					slug = strings.TrimSpace(ref.Label)
+				}
+				if slug != "" {
+					if det, derr := m.flowAgentPort.InspectFlow(ctx, slug, false); derr == nil && det != nil {
+						if b, merr := json.Marshal(m.scrubAny(det)); merr == nil {
+							fmt.Fprintf(&ctxNote, "\n```json\n%s\n```", truncateRunes(m.scrubText(string(b)), 2600))
+						}
+					}
 				}
 			}
 		case refType == "workflow":
@@ -4027,6 +4202,39 @@ func (m *Manager) approveHITLCore(ctx context.Context, approvalID, editedCommand
 		}
 		return st, nil
 
+	case "flow_run":
+		if m.flowAgentPort == nil {
+			return HITLState{}, errors.New("flow v2 port unavailable")
+		}
+		var p struct {
+			Slug       string              `json:"slug"`
+			RunRequest FlowAgentRunRequest `json:"runRequest"`
+		}
+		_ = json.Unmarshal([]byte(rec.PayloadJSON), &p)
+		if strings.TrimSpace(p.RunRequest.Slug) == "" {
+			p.RunRequest.Slug = strings.TrimSpace(p.Slug)
+		}
+		if p.RunRequest.Slug == "" {
+			return HITLState{}, fmt.Errorf("%w: missing flow slug in flow_run approval", ErrInvalidInput)
+		}
+		resPayload, ferr := m.flowAgentPort.TrustAndRunFlow(ctx, p.RunRequest)
+		if ferr != nil {
+			return HITLState{}, ferr
+		}
+		revertClaim = false
+		resJSON, _ := json.Marshal(m.sanitizeAgentResult(resPayload))
+		rec, _ = m.store.ResolveHITLRequest(ctx, m.vault, rec.ID, "completed", string(resJSON))
+		if rec.RunID != "" {
+			_ = m.store.UpdateAgentRunStatus(ctx, m.vault, rec.RunID, "completed", "")
+		}
+		st := hitlRecordToState(rec)
+		m.emit("agent:hitl", st)
+		m.updateApprovalPartInSession(ctx, rec.SessionID, st)
+		if !suppressContinuation {
+			m.startPostHITLContinuation(rec, st, true, "")
+		}
+		return st, nil
+
 	case "workflow_test_step":
 		resPayload, werr := m.executeApprovedWave23HITL(ctx, rec)
 		if werr != nil {
@@ -4406,6 +4614,11 @@ func (m *Manager) buildPostHITLFallbackSummary(
 			return fmt.Sprintf("已确认并修改远端路径 `%s` 的文件权限（%s）。", target, m.scrubText(st.Command))
 		}
 		return fmt.Sprintf("Approved and updated permissions for `%s` (%s).", target, m.scrubText(st.Command))
+	case "flow_run":
+		if isZh {
+			return fmt.Sprintf("已信任并执行流程（%s）。", m.scrubText(st.Summary))
+		}
+		return fmt.Sprintf("Trusted and executed flow (%s).", m.scrubText(st.Summary))
 	case "workflow_test_step":
 		if isZh {
 			return fmt.Sprintf("已确认并完成工作流单步试跑（%s）。", m.scrubText(st.Summary))
@@ -4587,7 +4800,7 @@ func (m *Manager) scrubSessionStoredCredentials(ctx context.Context, sessionID, 
 			continue
 		}
 		cleanPlain := m.scrubText(msg.PlainText)
-		cleanParts := m.scrubText(msg.PartsJSON)
+		cleanParts := m.vault.ScrubJSON(msg.PartsJSON)
 		if cleanPlain != msg.PlainText || cleanParts != msg.PartsJSON {
 			msg.PlainText = cleanPlain
 			msg.PartsJSON = cleanParts
@@ -4646,7 +4859,14 @@ func sessionRecordToDTO(r store.ChatSessionRecord) SessionDTO {
 
 func messageRecordToDTO(r store.ChatMessageRecord) MessageDTO {
 	var parts []UIMessagePart
-	_ = json.Unmarshal([]byte(r.PartsJSON), &parts)
+	if rawParts := strings.TrimSpace(r.PartsJSON); rawParts != "" {
+		if err := json.Unmarshal([]byte(rawParts), &parts); err != nil {
+			parts = nil
+			if strings.TrimSpace(r.PlainText) != "" {
+				parts = []UIMessagePart{{Type: "text", Text: r.PlainText}}
+			}
+		}
+	}
 	if parts == nil {
 		parts = []UIMessagePart{}
 	}
@@ -4710,6 +4930,15 @@ func hitlRecordToState(r store.AgentHITLRecord) HITLState {
 		}
 		if wid, ok := raw["workflowId"].(string); ok {
 			st.WorkflowID = wid
+		}
+		if slug, ok := raw["slug"].(string); ok && strings.TrimSpace(slug) != "" {
+			st.FlowSlug = strings.TrimSpace(slug)
+			if st.WorkflowID == "" {
+				st.WorkflowID = st.FlowSlug
+			}
+		}
+		if td, ok := raw["trustDiff"].(map[string]any); ok && td != nil {
+			st.FlowTrustDiff = td
 		}
 		if wrid, ok := raw["workflowRunId"].(string); ok {
 			st.WorkflowRunID = wrid

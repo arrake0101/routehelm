@@ -26,6 +26,7 @@ export interface SnapshotInfo {
     "settingsSha256": string;
     "dbSha256": string;
     "vaultKeySha256"?: string;
+    "flowsSha256"?: string;
     "files": string[] | null;
 }
 

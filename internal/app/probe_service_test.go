@@ -16,7 +16,6 @@ import (
 	"routehelm/internal/store"
 	"routehelm/internal/testfixtures/sshserver"
 	"routehelm/internal/vault"
-	"routehelm/internal/workflow"
 )
 
 // TestWave21_ProbeServiceHTTPBridge_Palette_CFSMAutoInject_And_AgentPorts verifies:
@@ -195,49 +194,31 @@ func TestWave21_ProbeServiceHTTPBridge_Palette_CFSMAutoInject_And_AgentPorts(t *
 		t.Fatalf("expected nav-settings-probe-hub in en-US CommandPalette, got %+v", enPal)
 	}
 
-	// 5. Workflow official.probe.cfsm auto-injects active Probe Hub endpoint + derived token when cfsmWorkerUrl is omitted!
-	wfDef := workflow.Definition{
-		Version: 2,
-		Name:    "Wave 21 CFSM Auto-Inject Flow",
-		Nodes: []workflow.Node{
-			{ID: "trg", Type: "trigger.form", Target: "memory"},
-			{
-				ID:           "n_cfsm",
-				Type:         workflow.CustomNodeType,
-				CustomNodeID: "official.probe.cfsm",
-				Label:        "Deploy Probe Auto",
-				Target:       "host",
-				Config: map[string]any{
-					"targetHostId": "jp-tokyo-01",
-				},
-			},
+	// 5. Flow v2 script run scrubs probe secrets from output/logs cleanly
+	_ = callRPC(t, ts.URL, "FlowService.CreateFlow", map[string]any{
+		"slug": "probe-check-flow",
+		"name": "Wave 29 Probe Check Flow",
+		"rawYaml": `version: 2
+name: "Wave 29 Probe Check Flow"
+read_only: true
+steps:
+  - id: 01-check
+    title: "Check Probe"
+    kind: script
+    read_only: true
+    entry: scripts/01-check/run.sh
+`,
+		"files": map[string]string{
+			"scripts/01-check/run.sh": "#!/usr/bin/env sh\nset -eu\necho \"probe-ok\"\n",
 		},
-		Edges: []workflow.Edge{
-			{ID: "e1", Source: "trg", SourceHandle: "out", Target: "n_cfsm"},
-		},
-	}
-	savedWF := callRPC(t, ts.URL, "WorkflowService.SaveWorkflow", wfDef, http.StatusOK)
-	wfID, _ := savedWF["result"].(map[string]any)["id"].(string)
-	runRes := callRPC(t, ts.URL, "WorkflowService.StartRun", map[string]any{
-		"workflowId": wfID,
-		"hostIds":    []string{"jp-tokyo-01"},
-		"inputs":     map[string]any{},
 	}, http.StatusOK)
-	runMap, _ := runRes["result"].(map[string]any)
-	if runMap["status"] == "waiting_hitl" {
-		runID, _ := runMap["id"].(string)
-		pend, _ := runMap["pendingApproval"].(map[string]any)
-		appID, _ := pend["approvalId"].(string)
-		resApp := callRPC(t, ts.URL, "WorkflowService.ResolveApproval", map[string]any{
-			"runId":      runID,
-			"approvalId": appID,
-			"approve":    true,
-		}, http.StatusOK)
-		runMap, _ = resApp["result"].(map[string]any)
-	}
-	runJSON, _ := json.Marshal(runMap)
+	runRes := callRPC(t, ts.URL, "FlowService.RunFlow", map[string]any{
+		"slug":            "probe-check-flow",
+		"hostIdsOverride": []string{"jp-tokyo-01"},
+	}, http.StatusOK)
+	runJSON, _ := json.Marshal(runRes)
 	if strings.Contains(string(runJSON), hostTok) || strings.Contains(string(runJSON), writeMaster) {
-		t.Fatalf("derived probe write token leaked into workflow run output!")
+		t.Fatalf("derived probe write token leaked into flow run output!")
 	}
 
 	// 6. Verify Agent 13 Capabilities + DirectNICPort + ProbeHubPort + SubscriptionPort adapters

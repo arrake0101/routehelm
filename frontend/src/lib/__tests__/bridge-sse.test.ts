@@ -83,7 +83,7 @@ describe('LogsApi.subscribe HTTP SSE multiplexing and rev split', () => {
       }
     });
     const unsubWorkflow = LogsApi.subscribe((ev, data) => {
-      if (ev.startsWith('workflow:')) {
+      if (ev.startsWith('flow:')) {
         workflowEvents.push({ event: ev, data });
       }
     });
@@ -116,7 +116,7 @@ describe('LogsApi.subscribe HTTP SSE multiplexing and rev split', () => {
 
     // Other SSE events still fan out to matching subscribers
     es.emit('agent:stream', { text: 'ok' });
-    es.emit('workflow:run_updated', { runId: 'r1' });
+    es.emit('flow:run', { runId: 'r1' });
     expect(agentEvents).toHaveLength(1);
     expect(workflowEvents).toHaveLength(1);
 

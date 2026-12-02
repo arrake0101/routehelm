@@ -1,10 +1,22 @@
-import { Loader2, XIcon } from 'lucide-react';
+import { FolderOpenIcon, Loader2, XIcon } from 'lucide-react';
 import type * as React from 'react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, TooltipProvider } from '@/components/ui';
+import {
+  Alert,
+  Button,
+  Dialog,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPopup,
+  DialogTitle,
+  Input,
+  TooltipProvider,
+} from '@/components/ui';
 import {
   AgentApi,
   detectRuntimeMode,
+  FlowApi,
   HostsApi,
   I18nApi,
   LogsApi,
@@ -14,10 +26,10 @@ import {
   SshApi,
   UpdaterApi,
   VaultApi,
-  WorkflowApi,
   type ActiveSessionInfo,
   type BackupSnapshotInfo,
   type CredentialMeta,
+  type FlowListItemDTO,
   type GuardChoice,
   type HostRecord,
   type LogEntry,
@@ -27,9 +39,11 @@ import {
 } from '@/lib/bridge';
 import {
   ensureLocaleLoaded,
+  hasCjk,
   isLocaleLoaded,
   readCachedLocaleHint,
   resolveEffectiveLocale,
+  stripCjkInMono,
   translate,
   type LocaleInfo,
 } from '@/lib/i18n';
@@ -64,21 +78,18 @@ import { CommandPalette } from '@/features/shell/CommandPalette';
 import { AntiKillGuardModal } from '@/features/shell/AntiKillGuardModal';
 import { LiveLogBar } from '@/features/shell/LiveLogBar';
 import { NavRail, type ActiveRoute, type ActiveSessionItem } from '@/features/shell/NavRail';
-import { Titlebar } from '@/features/shell/Titlebar';
+import { Titlebar, type TitlebarFlowDirBadge } from '@/features/shell/Titlebar';
 import type { SubscriptionTabKey } from '@/features/subscription/SubscriptionWorkbench';
-import type {
-  WorkflowAskAgentPayload,
-  WorkflowPrefilledLaunch,
-} from '@/features/workflow/WorkflowWorkspace';
+import type { ActiveFlowMeta } from '@/features/flow/FlowWorkspace';
+import type { FlowAskAgentPayload, FlowWorkspaceSeed } from '@/features/flow/flowUtils';
 import type { AgentContextRef, AgentContextSeed } from '@/lib/agent-types';
 import {
   normalizeProbeTelemetryEvent,
   type ProbeTelemetryEvent,
 } from '@/lib/probe-types';
-import type { WorkflowSeed } from '@/lib/workflow-types';
 
-const loadWorkflowWorkspace = () =>
-  import('@/features/workflow/WorkflowWorkspace').then((m) => ({ default: m.WorkflowWorkspace }));
+const loadFlowWorkspace = () =>
+  import('@/features/flow/FlowWorkspace').then((m) => ({ default: m.FlowWorkspace }));
 const loadSubscriptionWorkbench = () =>
   import('@/features/subscription/SubscriptionWorkbench').then((m) => ({
     default: m.SubscriptionWorkbench,
@@ -88,14 +99,14 @@ const loadSettingsWorkspace = () =>
 const loadAgentDrawer = () =>
   import('@/features/agent/AgentDrawer').then((m) => ({ default: m.AgentDrawer }));
 
-const LazyWorkflowWorkspace = lazy(loadWorkflowWorkspace);
+const LazyFlowWorkspace = lazy(loadFlowWorkspace);
 const LazySubscriptionWorkbench = lazy(loadSubscriptionWorkbench);
 const LazySettingsWorkspace = lazy(loadSettingsWorkspace);
 const LazyAgentDrawer = lazy(loadAgentDrawer);
 
 export function prefetchRouteWorkspace(route: ActiveRoute): void {
   if (route === 'workflows') {
-    void loadWorkflowWorkspace().catch(() => {});
+    void loadFlowWorkspace().catch(() => {});
   } else if (route === 'subscriptions') {
     void loadSubscriptionWorkbench().catch(() => {});
   } else if (route === 'settings') {
@@ -108,7 +119,7 @@ export function prefetchAgentDrawer(): void {
 }
 
 export function prefetchLazyWorkspaces(): void {
-  void loadWorkflowWorkspace().catch(() => {});
+  void loadFlowWorkspace().catch(() => {});
   void loadSubscriptionWorkbench().catch(() => {});
   void loadSettingsWorkspace().catch(() => {});
   prefetchSshTerminalTab();
@@ -122,49 +133,79 @@ function SettingsWorkspaceWithProbeStatus(
   return <LazySettingsWorkspace {...props} probeHubStatus={probeHubStatus} />;
 }
 
-export function buildWorkflowAgentSeed(
-  payload: WorkflowAskAgentPayload,
+interface CronSessionItem {
+  slug: string;
+  name: string;
+  cronExpr: string;
+  kind: string;
+}
+
+function extractCronSessionsFromFlows(flows: FlowListItemDTO[]): CronSessionItem[] {
+  const out: CronSessionItem[] = [];
+  for (const flow of flows) {
+    for (const sch of flow.schedules ?? []) {
+      if (sch.enabled) {
+        out.push({
+          slug: flow.slug,
+          name: sch.name || flow.name || flow.slug,
+          cronExpr: sch.cronExpr,
+          kind: 'CRON',
+        });
+      }
+    }
+  }
+  return out;
+}
+
+function normalizePaletteTemplateId(raw: string): string {
+  if (raw === 'tpl-01-deploy-speedtest') return 'vps-5step-onboarding';
+  if (raw === 'tpl-02-readonly-audit') return 'read-only-inspect';
+  return raw;
+}
+
+export function buildFlowAgentSeed(
+  payload: FlowAskAgentPayload,
   nonce: number,
 ): AgentContextSeed {
   const contextRefs: AgentContextRef[] = [];
-  if (payload.workflowId) {
-    const wfDisplay = (payload.workflowName || '').trim() || payload.workflowId;
-    const nodeSuffix = (payload.nodeLabel || payload.nodeId || '').trim();
-    const label = nodeSuffix ? `${wfDisplay} · ${nodeSuffix}` : wfDisplay;
-    const metaLines: string[] = [`workflowId: ${payload.workflowId}`];
-    if (payload.runId) metaLines.push(`runId: ${payload.runId}`);
-    if (payload.nodeId) metaLines.push(`nodeId: ${payload.nodeId}`);
-    if (payload.nodeLabel) metaLines.push(`nodeLabel: ${payload.nodeLabel}`);
+  if (payload.flowSlug) {
+    const flowDisplay = (payload.flowName || '').trim() || payload.flowSlug;
+    const stepSuffix = (payload.stepTitle || payload.flowStepId || '').trim();
+    const label = stepSuffix ? `${flowDisplay} · ${stepSuffix}` : flowDisplay;
+    const metaLines: string[] = [`flowSlug: ${payload.flowSlug}`];
+    if (payload.flowRunId) metaLines.push(`runId: ${payload.flowRunId}`);
+    if (payload.flowStepId) metaLines.push(`stepId: ${payload.flowStepId}`);
+    if (payload.stepTitle) metaLines.push(`stepTitle: ${payload.stepTitle}`);
     if (payload.errorExcerpt && payload.errorExcerpt.trim()) {
       metaLines.push(`error:\n${payload.errorExcerpt.trim().slice(0, 800)}`);
     }
     contextRefs.push({
-      type: 'workflow',
-      id: payload.nodeId
-        ? `workflow:${payload.workflowId}:${payload.nodeId}`
-        : `workflow:${payload.workflowId}`,
+      type: 'flow',
+      id: payload.flowStepId
+        ? `flow:${payload.flowSlug}:${payload.flowStepId}`
+        : `flow:${payload.flowSlug}`,
+      slug: payload.flowSlug,
       label,
-      // Backend hydrateContextRefsForLLM queries GetWorkflow(ctx, ref.Path)
-      path: payload.workflowId,
+      path: payload.flowSlug,
       excerpt: metaLines.join('\n'),
     });
   }
   if (payload.errorExcerpt && payload.errorExcerpt.trim()) {
     const trimmedExcerpt = payload.errorExcerpt.trim();
-    const logLabel = payload.nodeLabel
-      ? `${payload.nodeLabel} · log`
-      : payload.runId
-        ? `run-${payload.runId.slice(-6)} · log`
-        : 'workflow-error';
+    const logLabel = payload.stepTitle
+      ? `${payload.stepTitle} · log`
+      : payload.flowRunId
+        ? `run-${payload.flowRunId.slice(-6)} · log`
+        : 'flow-error';
     contextRefs.push({
       type: 'logs',
-      id: payload.runId
-        ? `workflow-log:${payload.runId}:${payload.nodeId || 'error'}`
-        : `workflow-log:${payload.nodeId || 'error'}`,
+      id: payload.flowRunId
+        ? `flow-log:${payload.flowRunId}:${payload.flowStepId || 'error'}`
+        : `flow-log:${payload.flowStepId || 'error'}`,
       label: logLabel,
-      path: payload.runId
-        ? `${payload.runId}/${payload.nodeId || 'error'}`
-        : payload.nodeId || undefined,
+      path: payload.flowRunId
+        ? `${payload.flowRunId}/${payload.flowStepId || 'error'}`
+        : payload.flowStepId || undefined,
       excerpt: trimmedExcerpt.slice(0, 1200),
     });
   }
@@ -173,6 +214,9 @@ export function buildWorkflowAgentSeed(
     hostIds: Array.isArray(payload.hostIds) ? payload.hostIds.filter(Boolean) : [],
     contextRefs,
     prompt: payload.prompt,
+    flowSlug: payload.flowSlug || undefined,
+    flowRunId: payload.flowRunId || undefined,
+    flowStepId: payload.flowStepId || undefined,
     startNewChat: payload.startNewChat,
     suppressSeedCard: payload.suppressSeedCard,
   };
@@ -239,25 +283,20 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     return next;
   }, []);
   const [unreadCronCount, setUnreadCronCount] = useState(0);
-  const [activeWorkflowMeta, setActiveWorkflowMeta] = useState<{ id: string; name: string } | null>(
-    null,
-  );
-  const [workflowSeed, setWorkflowSeed] = useState<WorkflowSeed | null>(null);
-  const [workflowLaunchHandoff, setWorkflowLaunchHandoff] =
-    useState<WorkflowPrefilledLaunch | null>(null);
-  const workflowLaunchNonceRef = useRef(0);
-  const nextWorkflowLaunchNonce = useCallback(() => {
-    const next = Math.max(Date.now(), workflowLaunchNonceRef.current + 1);
-    workflowLaunchNonceRef.current = next;
+  const [activeFlowMeta, setActiveFlowMeta] = useState<ActiveFlowMeta | null>(null);
+  const [flowSeed, setFlowSeed] = useState<FlowWorkspaceSeed | null>(null);
+  const flowSeedNonceRef = useRef(0);
+  const nextFlowSeedNonce = useCallback(() => {
+    const next = Math.max(Date.now(), flowSeedNonceRef.current + 1);
+    flowSeedNonceRef.current = next;
     return next;
   }, []);
-  const [draftPreviewEvent, setDraftPreviewEvent] = useState<{
-    nonce: number;
-    payload: Record<string, unknown>;
-  } | null>(null);
-  const [cronSessions, setCronSessions] = useState<
-    Array<{ workflowId: string; name: string; cronExpr: string; kind: string }>
-  >([]);
+  const [appDataDir, setAppDataDir] = useState('');
+  const [dataDirConfirmOpen, setDataDirConfirmOpen] = useState(false);
+  const [dataDirDraft, setDataDirDraft] = useState('');
+  const [dataDirConfirming, setDataDirConfirming] = useState(false);
+  const [dataDirConfirmError, setDataDirConfirmError] = useState('');
+  const [cronSessions, setCronSessions] = useState<CronSessionItem[]>([]);
   const [locales, setLocales] = useState<LocaleInfo[]>([
     { code: 'zh-CN', name: '简体中文', builtIn: true, coverage: 100, valid: true },
     { code: 'en-US', name: 'English', builtIn: true, coverage: 100, valid: true },
@@ -421,37 +460,40 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
 
   const refreshCronSessions = useCallback(async () => {
     try {
-      const list = await WorkflowApi.listActiveCronSessions();
-      setCronSessions(list);
+      const flows = await FlowApi.listFlows();
+      setCronSessions(extractCronSessionsFromFlows(flows));
     } catch {
       // ignore initial transient errors
     }
   }, []);
 
-  const handleClearWorkflowSeed = useCallback(() => {
-    setWorkflowSeed(null);
-  }, []);
-
-  const handleClearWorkflowLaunchHandoff = useCallback(() => {
-    setWorkflowLaunchHandoff(null);
+  const handleClearFlowSeed = useCallback(() => {
+    setFlowSeed(null);
   }, []);
 
   const handleLaunchFiveStepProvision = useCallback(
     (host: HostRecord) => {
-      setWorkflowLaunchHandoff({
-        nonce: nextWorkflowLaunchNonce(),
-        templateId: 'tpl-01-deploy-speedtest',
-        targetHostId: host.id,
-        hostName: host.name,
+      setFlowSeed({
+        nonce: nextFlowSeedNonce(),
+        templateId: 'vps-5step-onboarding',
+        hostIds: [host.id],
       });
       setActiveRoute('workflows');
     },
-    [nextWorkflowLaunchNonce],
+    [nextFlowSeedNonce],
   );
 
-  const handleClearDraftPreview = useCallback(() => {
-    setDraftPreviewEvent(null);
-  }, []);
+  const handleLaunchReadOnlyInspect = useCallback(
+    (host: HostRecord) => {
+      setFlowSeed({
+        nonce: nextFlowSeedNonce(),
+        templateId: 'read-only-inspect',
+        hostIds: [host.id],
+      });
+      setActiveRoute('workflows');
+    },
+    [nextFlowSeedNonce],
+  );
 
   const handleCronSessionsChanged = useCallback(() => {
     void refreshCronSessions();
@@ -465,19 +507,21 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     setAgentOpen((v) => !v);
   }, []);
 
-  const handleOpenWorkflowRunFromAgent = useCallback((workflowId: string, runId: string) => {
-    setWorkflowSeed({
-      nonce: Date.now(),
-      workflowId,
-      runId,
-      subView: 'replay',
-    });
-    setActiveRoute('workflows');
-  }, []);
+  const handleOpenFlowRunFromAgent = useCallback(
+    (slug: string, runId: string) => {
+      setFlowSeed({
+        nonce: nextFlowSeedNonce(),
+        slug,
+        runId,
+      });
+      setActiveRoute('workflows');
+    },
+    [nextFlowSeedNonce],
+  );
 
-  const handleWorkflowAskAgent = useCallback(
-    (payload: WorkflowAskAgentPayload) => {
-      setAgentSeed(buildWorkflowAgentSeed(payload, nextAgentSeedNonce()));
+  const handleFlowAskAgent = useCallback(
+    (payload: FlowAskAgentPayload) => {
+      setAgentSeed(buildFlowAgentSeed(payload, nextAgentSeedNonce()));
       setAgentOpen(true);
     },
     [nextAgentSeedNonce],
@@ -499,24 +543,34 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     return true;
   }, []);
 
-  const handleJumpToWorkflow = useCallback(async (workflowId: string, nodeId?: string) => {
-    try {
-      await WorkflowApi.getWorkflow(workflowId);
-    } catch {
-      return false;
-    }
-    setWorkflowSeed({
-      nonce: Date.now(),
-      workflowId,
-      nodeId,
-      subView: 'canvas',
-    });
-    setActiveRoute('workflows');
-    return true;
-  }, []);
+  const handleJumpToFlow = useCallback(
+    async (slug: string, stepId?: string) => {
+      try {
+        await FlowApi.getFlow(slug);
+      } catch {
+        return false;
+      }
+      setFlowSeed({
+        nonce: nextFlowSeedNonce(),
+        slug,
+        stepId,
+      });
+      setActiveRoute('workflows');
+      return true;
+    },
+    [nextFlowSeedNonce],
+  );
 
   const applyUiNavDirective = useCallback(
-    (nav: { route?: string; hostId?: string; tab?: string; workflowId?: string; nodeId?: string }) => {
+    (nav: {
+      route?: string;
+      hostId?: string;
+      tab?: string;
+      workflowId?: string;
+      flowSlug?: string;
+      nodeId?: string;
+      stepId?: string;
+    }) => {
       if (nav.hostId) {
         setSelectedHostId(nav.hostId);
       }
@@ -525,13 +579,13 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         if (nav.tab === 'overview' || nav.tab === 'ssh' || nav.tab === 'sftp' || nav.tab === 'logs') {
           setHostTab(nav.tab);
         }
-      } else if (nav.route === 'workflows') {
-        if (nav.workflowId) {
-          setWorkflowSeed({
-            nonce: Date.now(),
-            workflowId: nav.workflowId,
-            nodeId: nav.nodeId,
-            subView: 'canvas',
+      } else if (nav.route === 'workflows' || nav.route === 'flows') {
+        const targetSlug = nav.flowSlug || nav.workflowId;
+        if (targetSlug) {
+          setFlowSeed({
+            nonce: nextFlowSeedNonce(),
+            slug: targetSlug,
+            stepId: nav.stepId || nav.nodeId,
           });
         }
         setActiveRoute('workflows');
@@ -565,7 +619,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         }
       }
     },
-    [],
+    [nextFlowSeedNonce],
   );
 
   const handleOpenProbeHubSettings = useCallback(() => {
@@ -620,17 +674,18 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     let active = true;
     void (async () => {
       try {
-        const [s, locs, creds, recentLogs, unread, crons, updSt, teleFrames, hubSt] =
+        const [s, locs, creds, recentLogs, unread, flows, updSt, teleFrames, hubSt, bootstrap] =
           await Promise.all([
             SettingsApi.get(),
             I18nApi.listLocales(),
             VaultApi.list(),
             LogsApi.list('all', '', 100),
             AgentApi.unreadCronCount().catch(() => 0),
-            WorkflowApi.listActiveCronSessions().catch(() => []),
+            FlowApi.listFlows().catch(() => []),
             UpdaterApi.getStatus().catch(() => null),
             ProbeApi.getAllTelemetry().catch(() => []),
             ProbeApi.getHubStatus().catch(() => null),
+            ShellApi.getBootstrapState().catch(() => null),
           ]);
         if (!active) return;
         if (!userCommittedSettingsRef.current) {
@@ -655,13 +710,22 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         setCredentials(creds);
         setInitialLogs(recentLogs);
         setUnreadCronCount(unread);
-        setCronSessions(crons);
+        setCronSessions(extractCronSessionsFromFlows(flows));
         if (updSt) setUpdaterStatus(updSt);
         if (Array.isArray(teleFrames) && teleFrames.length > 0) {
           setInitialTelemetry(teleFrames);
         }
         if (hubSt) {
           setProbeHubStatus(hubSt, true);
+        }
+        if (bootstrap) {
+          if (bootstrap.dataDir) {
+            setAppDataDir(bootstrap.dataDir);
+          }
+          if (bootstrap.needsDataDirConfirm || bootstrap.needsConfirm) {
+            setDataDirDraft(bootstrap.recommendedDataDir || bootstrap.dataDir || '');
+            setDataDirConfirmOpen(true);
+          }
         }
       } catch {
         // fallback defaults already hydrated
@@ -714,9 +778,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       'vps:updated',
       'probe:updated',
       'agent:session',
-      'workflow:draft_preview',
-      'workflow:event',
-      'workflow:updated',
+      'flow:updated',
       'updater:event',
       'shell:quit_blocked',
     ] as const;
@@ -771,7 +833,15 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           setDirtyPreview(true);
         } else if (ev === 'agent:ui_nav' && data && typeof data === 'object') {
           applyUiNavDirective(
-            data as { route?: string; hostId?: string; tab?: string; workflowId?: string; nodeId?: string },
+            data as {
+              route?: string;
+              hostId?: string;
+              tab?: string;
+              workflowId?: string;
+              flowSlug?: string;
+              nodeId?: string;
+              stepId?: string;
+            },
           );
         } else if (ev === 'settings:hitl_required' && data) {
           const incoming = data as HITLApprovalCard;
@@ -796,13 +866,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           scheduleHostsRefresh();
         } else if (ev === 'agent:session') {
           void AgentApi.unreadCronCount().then(setUnreadCronCount).catch(() => {});
-        } else if (ev === 'workflow:draft_preview' && data && typeof data === 'object') {
-          setDraftPreviewEvent((prev) => ({
-            nonce: Math.max(Date.now(), (prev?.nonce ?? 0) + 1),
-            payload: data as Record<string, unknown>,
-          }));
-          setActiveRoute('workflows');
-        } else if (ev === 'workflow:event' || ev === 'workflow:updated') {
+        } else if (ev === 'flow:updated') {
           void refreshCronSessions();
         } else if (ev === 'updater:event' && data && typeof data === 'object') {
           const nextUpd = data as UpdaterStatus;
@@ -1227,18 +1291,23 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       setActiveRoute('hosts');
     } else if (action === 'route:workflows') setActiveRoute('workflows');
     else if (action === 'route:subscriptions') setActiveRoute('subscriptions');
-    else if (action.startsWith('workflow:template:')) {
-      const templateId = action.slice('workflow:template:'.length);
-      setWorkflowSeed({ nonce: Date.now(), templateId, subView: 'canvas' });
+    else if (action.startsWith('flow:template:') || action.startsWith('workflow:template:')) {
+      const rawTpl = action.startsWith('flow:template:')
+        ? action.slice('flow:template:'.length)
+        : action.slice('workflow:template:'.length);
+      const templateId = normalizePaletteTemplateId(rawTpl);
+      setFlowSeed({ nonce: nextFlowSeedNonce(), templateId });
       setActiveRoute('workflows');
-    } else if (action.startsWith('workflow:open:')) {
-      const workflowId = action.slice('workflow:open:'.length);
-      setWorkflowSeed({ nonce: Date.now(), workflowId, subView: 'canvas' });
+    } else if (action.startsWith('flow:open:') || action.startsWith('workflow:open:')) {
+      const slug = action.startsWith('flow:open:')
+        ? action.slice('flow:open:'.length)
+        : action.slice('workflow:open:'.length);
+      setFlowSeed({ nonce: nextFlowSeedNonce(), slug });
       setActiveRoute('workflows');
-    } else if (action === 'workflow:generate') {
+    } else if (action === 'workflow:generate' || action === 'flow:generate') {
       setActiveRoute('workflows');
       setAgentSeed({
-        nonce: Date.now(),
+        nonce: nextAgentSeedNonce(),
         hostIds: Array.from(checkedHostIds),
         contextRefs: [],
         prompt: translate(effectiveLocale, 'core.palette.workflowGeneratePrompt'),
@@ -1272,8 +1341,8 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         kind: s.kind,
       })),
       ...cronSessions.map((c) => ({
-        sessionId: `cron-${c.workflowId}`,
-        hostId: c.workflowId,
+        sessionId: `cron-${c.slug}`,
+        hostId: c.slug,
         hostName: c.name,
         kind: 'CRON',
       })),
@@ -1281,16 +1350,19 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     [activeSessions, cronSessions],
   );
 
-  const handleNavSelectSession = useCallback((sess: ActiveSessionItem) => {
-    if (sess.kind === 'CRON' || sess.kind === 'WORKFLOW') {
-      setWorkflowSeed({ nonce: Date.now(), workflowId: sess.hostId, subView: 'canvas' });
-      setActiveRoute('workflows');
-      return;
-    }
-    setActiveRoute('hosts');
-    setSelectedHostId(sess.hostId);
-    setHostTab(sess.kind === 'SFTP' ? 'sftp' : 'ssh');
-  }, []);
+  const handleNavSelectSession = useCallback(
+    (sess: ActiveSessionItem) => {
+      if (sess.kind === 'CRON' || sess.kind === 'WORKFLOW') {
+        setFlowSeed({ nonce: nextFlowSeedNonce(), slug: sess.hostId });
+        setActiveRoute('workflows');
+        return;
+      }
+      setActiveRoute('hosts');
+      setSelectedHostId(sess.hostId);
+      setHostTab(sess.kind === 'SFTP' ? 'sftp' : 'ssh');
+    },
+    [nextFlowSeedNonce],
+  );
 
   const handleOpenPalette = useCallback(() => {
     setPaletteOpen(true);
@@ -1305,28 +1377,66 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     setSettingsTab('vault');
   }, []);
 
-  const handleHostRunWorkflow = useCallback((hostIds: string[]) => {
-    setWorkflowSeed({
-      nonce: Date.now(),
-      hostIds,
-      subView: 'hub',
-    });
-    setActiveRoute('workflows');
-  }, []);
-
-  const handleHostOpenWorkflowRun = useCallback(
-    (workflowId: string, runId: string, hostId: string) => {
-      setWorkflowSeed({
-        nonce: Date.now(),
-        workflowId,
-        runId,
-        hostIds: hostId ? [hostId] : undefined,
-        subView: 'replay',
+  const handleHostRunWorkflow = useCallback(
+    (hostIds: string[]) => {
+      setFlowSeed({
+        nonce: nextFlowSeedNonce(),
+        hostIds,
       });
       setActiveRoute('workflows');
     },
-    [],
+    [nextFlowSeedNonce],
   );
+
+  const handleHostOpenWorkflowRun = useCallback(
+    (slug: string, runId: string, hostId: string) => {
+      setFlowSeed({
+        nonce: nextFlowSeedNonce(),
+        slug,
+        runId,
+        hostIds: hostId ? [hostId] : undefined,
+      });
+      setActiveRoute('workflows');
+    },
+    [nextFlowSeedNonce],
+  );
+
+  const handleConfirmFirstLaunchDataDir = useCallback(
+    async (e?: React.FormEvent) => {
+      e?.preventDefault();
+      if (dataDirConfirming) return;
+      setDataDirConfirmError('');
+      setDataDirConfirming(true);
+      try {
+        const res = await SettingsApi.confirmDataDir(dataDirDraft.trim());
+        setAppDataDir(res.dataDir);
+        setDataDirConfirmOpen(false);
+      } catch (err) {
+        setDataDirConfirmError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setDataDirConfirming(false);
+      }
+    },
+    [dataDirConfirming, dataDirDraft],
+  );
+
+  const titlebarFlowDirBadge = useMemo<TitlebarFlowDirBadge | null>(() => {
+    if (activeRoute !== 'workflows' || !activeFlowMeta?.slug) return null;
+    const rawPath =
+      activeFlowMeta.dirPath ||
+      (appDataDir ? `${appDataDir}/flows/${activeFlowMeta.slug}` : `flows/${activeFlowMeta.slug}`);
+    return {
+      label: rawPath,
+      title: `${translate(effectiveLocale, 'flow.topbar.dirBadgeTitle')}: ${rawPath}`,
+      onClick: () => {
+        setFlowSeed({
+          nonce: nextFlowSeedNonce(),
+          slug: activeFlowMeta.slug,
+          openDirModal: true,
+        });
+      },
+    };
+  }, [activeRoute, activeFlowMeta, appDataDir, effectiveLocale, nextFlowSeedNonce]);
 
   const handleHostAskAgent = useCallback(
     ({
@@ -1411,6 +1521,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       <div className="rh-app" data-testid="rh-app">
         <Titlebar
           breadcrumb={breadcrumb}
+          flowDirBadge={titlebarFlowDirBadge}
           effectiveMode={effectiveMode}
           locale={effectiveLocale}
           locales={locales}
@@ -1493,6 +1604,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                   onSaveTerminalSnippets={handleSaveTerminalSnippets}
                   onRunWorkflow={handleHostRunWorkflow}
                   onLaunchFiveStepProvision={handleLaunchFiveStepProvision}
+                  onLaunchReadOnlyInspect={handleLaunchReadOnlyInspect}
                   onOpenWorkflowRun={handleHostOpenWorkflowRun}
                   onAskAgent={handleHostAskAgent}
                 />
@@ -1509,21 +1621,17 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                     </div>
                   }
                 >
-                  <LazyWorkflowWorkspace
+                  <LazyFlowWorkspace
                     locale={effectiveLocale}
-                    seed={workflowSeed}
-                    prefilledLaunch={workflowLaunchHandoff}
-                    draftPreviewEvent={draftPreviewEvent}
-                    terminalSnippets={settings.terminal.snippets}
+                    credentials={credentials}
+                    seed={flowSeed}
                     agentDrawerOpen={agentOpen}
                     onToggleAgentDrawer={handleToggleAgentDrawer}
-                    onActiveWorkflowChange={setActiveWorkflowMeta}
-                    onClearSeed={handleClearWorkflowSeed}
-                    onClearPrefilledLaunch={handleClearWorkflowLaunchHandoff}
-                    onClearDraftPreview={handleClearDraftPreview}
-                    onAskAgent={handleWorkflowAskAgent}
-                    onCronSessionsChanged={handleCronSessionsChanged}
-                    onOpenProbeHubSettings={handleOpenProbeHubSettings}
+                    onCloseAgentDrawer={handleCloseAgent}
+                    onActiveFlowChange={setActiveFlowMeta}
+                    onClearSeed={handleClearFlowSeed}
+                    onAskAgent={handleFlowAskAgent}
+                    onSchedulesChanged={handleCronSessionsChanged}
                   />
                 </Suspense>
               )}
@@ -1625,15 +1733,26 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                     locale={effectiveLocale}
                     credentials={credentials}
                     focusedHostId={activeRoute === 'hosts' ? selectedHostId : ''}
-                    activeWorkflow={activeRoute === 'workflows' ? activeWorkflowMeta : null}
+                    activeFlow={
+                      activeRoute === 'workflows' && activeFlowMeta
+                        ? { slug: activeFlowMeta.slug, name: activeFlowMeta.name }
+                        : null
+                    }
+                    activeWorkflow={
+                      activeRoute === 'workflows' && activeFlowMeta
+                        ? { id: activeFlowMeta.slug, name: activeFlowMeta.name }
+                        : null
+                    }
                     contextSeed={agentSeed}
                     onClose={handleCloseAgent}
                     onUnreadCronChange={setUnreadCronCount}
                     onSettingsHitlRequired={handleAgentSettingsHitlRequired}
                     onOpenAgentSettings={handleOpenAgentSettings}
                     onJumpToHost={handleJumpToHost}
-                    onJumpToWorkflow={handleJumpToWorkflow}
-                    onOpenWorkflowRun={handleOpenWorkflowRunFromAgent}
+                    onJumpToFlow={handleJumpToFlow}
+                    onJumpToWorkflow={handleJumpToFlow}
+                    onOpenFlowRun={handleOpenFlowRunFromAgent}
+                    onOpenWorkflowRun={handleOpenFlowRunFromAgent}
                     onUiNav={applyUiNavDirective}
                   />
                 </Suspense>
@@ -1725,6 +1844,76 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           onCancelWait={() => void handleCancelWait()}
           onMinimizeToTray={() => void handleMinimizeToTray()}
         />
+
+        <Dialog
+          open={dataDirConfirmOpen}
+          onOpenChange={(next) => {
+            if (!next && !dataDirConfirming) {
+              setDataDirConfirmOpen(false);
+            }
+          }}
+        >
+          <DialogPopup
+            showCloseButton={!dataDirConfirming}
+            closeLabel={translate(effectiveLocale, 'core.confirm.cancel')}
+            className="max-w-[520px]"
+            data-testid="first-launch-datadir-dialog"
+          >
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <FolderOpenIcon className="h-4 w-4 text-[var(--rh-primary)]" />
+                <span>{translate(effectiveLocale, 'storage.firstLaunchTitle')}</span>
+              </DialogTitle>
+              <DialogDescription>
+                {translate(effectiveLocale, 'storage.firstLaunchDesc')}
+              </DialogDescription>
+            </DialogHeader>
+            <form
+              onSubmit={(e) => void handleConfirmFirstLaunchDataDir(e)}
+              className="flex flex-col gap-3 p-4"
+            >
+              {dataDirConfirmError && (
+                <Alert variant="danger" data-testid="first-launch-datadir-error">
+                  {dataDirConfirmError}
+                </Alert>
+              )}
+              <label className="flex flex-col gap-1.5 text-[12px]">
+                <span className="font-medium text-[var(--rh-text-secondary)]">
+                  {translate(effectiveLocale, 'storage.dataDirLabel')}
+                </span>
+                <Input
+                  value={dataDirDraft}
+                  onChange={(e) => setDataDirDraft(e.target.value)}
+                  aria-label={translate(effectiveLocale, 'storage.dataDirLabel')}
+                  placeholder={translate(effectiveLocale, 'storage.migrateTargetPlaceholder')}
+                  className={hasCjk(dataDirDraft) ? '' : 'mono'}
+                  data-testid="first-launch-datadir-input"
+                />
+                {dataDirDraft.trim() && (
+                  <span
+                    className={`${hasCjk(dataDirDraft) ? '' : 'mono '}truncate text-[11px] text-[var(--rh-text-muted)]`}
+                  >
+                    {hasCjk(dataDirDraft)
+                      ? `${dataDirDraft.trim()}/flows`
+                      : stripCjkInMono(`${dataDirDraft.trim()}/flows`)}
+                  </span>
+                )}
+              </label>
+              <DialogFooter className="border-t-0 px-0 pb-0 pt-2">
+                <Button
+                  type="submit"
+                  size="sm"
+                  variant="primary"
+                  disabled={dataDirConfirming || !dataDirDraft.trim()}
+                  data-testid="first-launch-datadir-confirm-btn"
+                >
+                  {dataDirConfirming && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>{translate(effectiveLocale, 'storage.firstLaunchConfirmBtn')}</span>
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogPopup>
+        </Dialog>
       </div>
     </TooltipProvider>
   );

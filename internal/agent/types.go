@@ -58,6 +58,8 @@ type UIMessagePart struct {
 	RemotePath       string                   `json:"remotePath,omitempty"`
 	HostIDs          []string                 `json:"hostIds,omitempty"`
 	WorkflowID       string                   `json:"workflowId,omitempty"`
+	FlowSlug         string                   `json:"flowSlug,omitempty"`
+	FlowTrustDiff    map[string]any           `json:"flowTrustDiff,omitempty"`
 	WorkflowRunID    string                   `json:"workflowRunId,omitempty"`
 	WorkflowNodeID   string                   `json:"workflowNodeId,omitempty"`
 	Mode             string                   `json:"mode,omitempty"`       // "parallel" | "serial" | "canary"
@@ -291,9 +293,11 @@ type HITLState struct {
 	EditedCommand  string                   `json:"editedCommand,omitempty"`
 	RemotePath     string                   `json:"remotePath,omitempty"`
 	HostIDs        []string                 `json:"hostIds,omitempty"`
-	WorkflowID     string                   `json:"workflowId,omitempty"`
-	WorkflowRunID  string                   `json:"workflowRunId,omitempty"`
-	WorkflowNodeID string                   `json:"workflowNodeId,omitempty"`
+	WorkflowID          string                   `json:"workflowId,omitempty"`
+	WorkflowRunID       string                   `json:"workflowRunId,omitempty"`
+	WorkflowNodeID      string                   `json:"workflowNodeId,omitempty"`
+	FlowSlug            string                   `json:"flowSlug,omitempty"`
+	FlowTrustDiff       map[string]any           `json:"flowTrustDiff,omitempty"`
 	Mode           string                   `json:"mode,omitempty"`
 	FailPolicy     string                   `json:"failPolicy,omitempty"`
 	DiffCard         *config.HITLApprovalCard `json:"diffCard,omitempty"`

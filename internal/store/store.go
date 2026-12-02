@@ -863,6 +863,77 @@ CREATE INDEX IF NOT EXISTS idx_agent_secret_prompts_run_status ON agent_secret_p
 CREATE INDEX IF NOT EXISTS idx_workflow_runs_created ON workflow_runs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sub_publish_logs_created ON subscription_publish_logs(created_at DESC);`,
 	},
+	{
+		version: 15,
+		sql: `
+CREATE TABLE IF NOT EXISTS flow_bindings (
+	slug TEXT PRIMARY KEY,
+	mode TEXT NOT NULL DEFAULT 'static',
+	host_ids_json TEXT NOT NULL DEFAULT '[]',
+	selector_json TEXT NOT NULL DEFAULT '{}',
+	params_json TEXT NOT NULL DEFAULT '{}',
+	canary_first INTEGER NOT NULL DEFAULT 0,
+	updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS flow_schedules (
+	id TEXT PRIMARY KEY,
+	slug TEXT NOT NULL,
+	name TEXT NOT NULL DEFAULT '',
+	cron_expr TEXT NOT NULL,
+	enabled INTEGER NOT NULL DEFAULT 1,
+	binding_json TEXT NOT NULL DEFAULT '{}',
+	last_run_at TEXT NOT NULL DEFAULT '',
+	next_run_at TEXT NOT NULL DEFAULT '',
+	updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_flow_schedules_slug ON flow_schedules(slug);
+
+CREATE TABLE IF NOT EXISTS flow_trust (
+	slug TEXT PRIMARY KEY,
+	code_digest TEXT NOT NULL,
+	trusted_at TEXT NOT NULL,
+	trusted_snapshot_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS flow_runs (
+	id TEXT PRIMARY KEY,
+	slug TEXT NOT NULL,
+	flow_name TEXT NOT NULL DEFAULT '',
+	trigger_source TEXT NOT NULL DEFAULT 'manual',
+	status TEXT NOT NULL,
+	code_digest TEXT NOT NULL DEFAULT '',
+	host_ids_json TEXT NOT NULL DEFAULT '[]',
+	summary TEXT NOT NULL DEFAULT '',
+	error_message TEXT NOT NULL DEFAULT '',
+	started_at TEXT NOT NULL,
+	finished_at TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_flow_runs_slug_created ON flow_runs(slug, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_flow_runs_status ON flow_runs(status);
+
+CREATE TABLE IF NOT EXISTS flow_run_steps (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	run_id TEXT NOT NULL REFERENCES flow_runs(id) ON DELETE CASCADE,
+	slug TEXT NOT NULL,
+	host_id TEXT NOT NULL DEFAULT '',
+	step_id TEXT NOT NULL,
+	step_index INTEGER NOT NULL DEFAULT 0,
+	kind TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL,
+	summary TEXT NOT NULL DEFAULT '',
+	output_json TEXT NOT NULL DEFAULT '{}',
+	secrets_refs_json TEXT NOT NULL DEFAULT '{}',
+	effects_json TEXT NOT NULL DEFAULT '[]',
+	log_text TEXT NOT NULL DEFAULT '',
+	duration_ms INTEGER NOT NULL DEFAULT 0,
+	started_at TEXT NOT NULL,
+	finished_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_flow_run_steps_run_host_step ON flow_run_steps(run_id, host_id, step_index);
+CREATE INDEX IF NOT EXISTS idx_flow_run_steps_backfill ON flow_run_steps(slug, host_id, step_id, status, id DESC);`,
+	},
 }
 
 // RetentionStats summarizes rows pruned by PruneRetention across bounded append-only tables.
@@ -872,6 +943,7 @@ type RetentionStats struct {
 	HostWorkflowRunsDeleted  int64
 	WorkflowRunsDeleted      int64
 	WorkflowCheckpointsPrune int64
+	FlowRunsDeleted          int64
 	SubPublishLogsDeleted    int64
 	AgentRunsDeleted         int64
 }
@@ -954,6 +1026,21 @@ WHERE run_id NOT IN (SELECT id FROM workflow_runs)`); err != nil {
 		return stats, fmt.Errorf("prune workflow_checkpoints: %w", err)
 	} else {
 		stats.WorkflowCheckpointsPrune, _ = res.RowsAffected()
+	}
+
+	// Keep active/pending/waiting/paused Flow v2 runs untouched; cap terminal flow_runs at 500 newest
+	// (cascading flow_run_steps via ON DELETE CASCADE).
+	if res, err := tx.ExecContext(ctx, `
+DELETE FROM flow_runs
+WHERE status NOT IN ('running', 'executing', 'waiting_hitl', 'waiting_gate', 'waiting_canary', 'waiting_trust', 'waiting_approval', 'paused', 'awaiting_secret_input', 'pending')
+  AND id NOT IN (
+	SELECT id FROM flow_runs
+	WHERE status NOT IN ('running', 'executing', 'waiting_hitl', 'waiting_gate', 'waiting_canary', 'waiting_trust', 'waiting_approval', 'paused', 'awaiting_secret_input', 'pending')
+	ORDER BY created_at DESC LIMIT 500
+)`); err != nil {
+		return stats, fmt.Errorf("prune flow_runs: %w", err)
+	} else {
+		stats.FlowRunsDeleted, _ = res.RowsAffected()
 	}
 
 	if res, err := tx.ExecContext(ctx, `
@@ -1109,7 +1196,7 @@ func (s *Store) RecordAuditLog(ctx context.Context, id, category, action, summar
 	}
 	var nilVault *vault.Vault
 	summary = nilVault.ScrubText(summary)
-	metaJSON = nilVault.ScrubText(metaJSON)
+	metaJSON = nilVault.ScrubJSON(metaJSON)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO audit_logs (id, category, action, summary, meta_json, created_at)
@@ -1478,7 +1565,7 @@ FROM hosts WHERE id = ?`, cleanID).Scan(&existingProbe, &existingStatus, &existi
 	}
 	mergedJSON := string(mergedBytes)
 	if v != nil {
-		mergedJSON = v.ScrubText(mergedJSON)
+		mergedJSON = v.ScrubJSON(mergedJSON)
 	}
 
 	nextStatus := existingStatus
@@ -1492,7 +1579,7 @@ FROM hosts WHERE id = ?`, cleanID).Scan(&existingProbe, &existingStatus, &existi
 	nextFacts := existingFacts
 	if strings.TrimSpace(factsJSON) != "" && strings.TrimSpace(factsJSON) != "{}" {
 		if v != nil {
-			nextFacts = v.ScrubText(factsJSON)
+			nextFacts = v.ScrubJSON(factsJSON)
 		} else {
 			nextFacts = factsJSON
 		}
@@ -1586,7 +1673,7 @@ func (s *Store) AppendHostLog(ctx context.Context, v *vault.Vault, entry HostLog
 	if v != nil {
 		entry.Source = v.ScrubText(entry.Source)
 		entry.Message = v.ScrubText(entry.Message)
-		entry.MetaJSON = v.ScrubText(entry.MetaJSON)
+		entry.MetaJSON = v.ScrubJSON(entry.MetaJSON)
 	}
 	if s == nil {
 		return HostLogRecord{}, errStoreClosed
@@ -1659,7 +1746,7 @@ func (s *Store) RecordHostWorkflowRun(ctx context.Context, v *vault.Vault, run H
 	}
 	if v != nil {
 		run.Summary = v.ScrubText(run.Summary)
-		run.LogsJSON = v.ScrubText(run.LogsJSON)
+		run.LogsJSON = v.ScrubJSON(run.LogsJSON)
 	}
 	zw := 0
 	if run.ZeroWrite {

@@ -44,6 +44,31 @@ export const AgentStream = "agent:stream";
 export const AgentUiNav = "agent:ui_nav";
 
 /**
+ * Name of the custom event "flow:artifact".
+ */
+export const FlowArtifact = "flow:artifact";
+
+/**
+ * Name of the custom event "flow:run".
+ */
+export const FlowRun = "flow:run";
+
+/**
+ * Name of the custom event "flow:step".
+ */
+export const FlowStep = "flow:step";
+
+/**
+ * Name of the custom event "flow:step_log".
+ */
+export const FlowStepLog = "flow:step_log";
+
+/**
+ * Name of the custom event "flow:updated".
+ */
+export const FlowUpdated = "flow:updated";
+
+/**
  * Name of the custom event "i18n:updated".
  */
 export const I18nUpdated = "i18n:updated";
@@ -132,59 +157,4 @@ export const VaultUpdated = "vault:updated";
  * Name of the custom event "vps:updated".
  */
 export const VpsUpdated = "vps:updated";
-
-/**
- * Name of the custom event "workflow:approval".
- */
-export const WorkflowApproval = "workflow:approval";
-
-/**
- * Name of the custom event "workflow:artifact".
- */
-export const WorkflowArtifact = "workflow:artifact";
-
-/**
- * Name of the custom event "workflow:custom_node".
- */
-export const WorkflowCustomNode = "workflow:custom_node";
-
-/**
- * Name of the custom event "workflow:draft_preview".
- */
-export const WorkflowDraftPreview = "workflow:draft_preview";
-
-/**
- * Name of the custom event "workflow:event".
- */
-export const WorkflowEvent = "workflow:event";
-
-/**
- * Name of the custom event "workflow:notification".
- */
-export const WorkflowNotification = "workflow:notification";
-
-/**
- * Name of the custom event "workflow:run".
- */
-export const WorkflowRun = "workflow:run";
-
-/**
- * Name of the custom event "workflow:run_updated".
- */
-export const WorkflowRunUpdated = "workflow:run_updated";
-
-/**
- * Name of the custom event "workflow:step".
- */
-export const WorkflowStep = "workflow:step";
-
-/**
- * Name of the custom event "workflow:step_log".
- */
-export const WorkflowStepLog = "workflow:step_log";
-
-/**
- * Name of the custom event "workflow:updated".
- */
-export const WorkflowUpdated = "workflow:updated";
 

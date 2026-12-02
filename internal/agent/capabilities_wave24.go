@@ -12,26 +12,8 @@ import (
 	"routehelm/internal/store"
 )
 
-func (r *CapabilityRegistry) appendWave24ToolDefs(defs []LLMToolDef, caps config.AgentCapabilities) []LLMToolDef {
-	if caps.WorkflowEdit {
-		defs = append(defs, LLMToolDef{
-			Name:        "workflow_preview_plan",
-			Description: "Read-only execution plan preview (resolved hosts, redacted scripts, Step 5 preFlightChecks). Pass nodeId for one step or omit for all.",
-			Parameters: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"workflow":           map[string]any{"type": "object"},
-					"workflowId":         map[string]any{"type": "string"},
-					"nodeId":             map[string]any{"type": "string"},
-					"targetHostIds":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"inputs":             map[string]any{"type": "object"},
-					"priorStepOutputs":   map[string]any{"type": "object"},
-					"skipProbeIfUnready": map[string]any{"type": "boolean"},
-					"locale":             map[string]any{"type": "string", "enum": []string{"zh-CN", "en-US"}},
-				},
-			},
-		})
-	}
+func (r *CapabilityRegistry) appendWave24ToolDefs(defs []LLMToolDef, _ config.AgentCapabilities) []LLMToolDef {
+	// Wave 29: workflow_preview_plan retired from LLM ToolDefinitions in favor of flow_inspect.
 	return defs
 }
 

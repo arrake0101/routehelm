@@ -385,6 +385,10 @@ func (m *Manager) Upload(ctx context.Context, hostID, remotePath string, r io.Re
 		return err
 	}
 
+	if err := ensureRemoteParentDir(sc, clean, false); err != nil {
+		return m.wrapSFTPError(hostID, client, "sftp upload mkdir", path.Dir(clean), err)
+	}
+
 	dst, err := sc.OpenFile(clean, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
 		return m.wrapSFTPError(hostID, client, "sftp upload open", clean, err)
@@ -524,9 +528,33 @@ func (m *Manager) UploadBytes(ctx context.Context, hostID, remotePath string, da
 	return m.Upload(ctx, hostID, remotePath, bytes.NewReader(data), int64(len(data)), nil)
 }
 
+func ensureRemoteParentDir(sc *sftp.Client, remotePath string, private bool) error {
+	parent := path.Dir(remotePath)
+	if parent == "" || parent == "/" || parent == "." {
+		return nil
+	}
+	if _, err := sc.Stat(parent); err == nil {
+		return nil
+	}
+	if err := sc.MkdirAll(parent); err != nil {
+		return err
+	}
+	if private {
+		_ = sc.Chmod(parent, 0o700)
+	}
+	return nil
+}
+
 // UploadSecretBytes uploads sensitive temporary bytes (such as a Vault-injected .env file)
 // enforcing 0600 permissions BEFORE any secret bytes are written to disk on the remote host.
 func (m *Manager) UploadSecretBytes(ctx context.Context, hostID, remotePath string, data []byte) error {
+	return m.UploadSecretBytesMode(ctx, hostID, remotePath, data, 0o600)
+}
+
+// UploadSecretBytesMode uploads private/temporary bytes creating missing parent directories
+// (0700), enforcing 0600 BEFORE writing any bytes, and optionally applying owner-only finalMode
+// (e.g. 0700 for executable scripts) inside the same SFTP session.
+func (m *Manager) UploadSecretBytesMode(ctx context.Context, hostID, remotePath string, data []byte, finalMode fs.FileMode) error {
 	clean, err := CleanRemotePath(remotePath)
 	if err != nil {
 		return err
@@ -535,6 +563,10 @@ func (m *Manager) UploadSecretBytes(ctx context.Context, hostID, remotePath stri
 	defer releaseOp()
 	if err != nil {
 		return err
+	}
+
+	if err := ensureRemoteParentDir(sc, clean, true); err != nil {
+		return m.wrapSFTPError(hostID, client, "sftp secret upload mkdir", path.Dir(clean), err)
 	}
 
 	dst, err := sc.OpenFile(clean, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
@@ -557,6 +589,12 @@ func (m *Manager) UploadSecretBytes(ctx context.Context, hostID, remotePath stri
 	if err := dst.Close(); err != nil {
 		_ = sc.Remove(clean)
 		return m.wrapSFTPError(hostID, client, "sftp secret upload close", clean, err)
+	}
+	perm := finalMode & 0o700
+	if perm != 0 && perm != 0o600 {
+		if cerr := sc.Chmod(clean, perm); cerr != nil {
+			return m.wrapSFTPError(hostID, client, "sftp secret chmod final", clean, cerr)
+		}
 	}
 	return nil
 }

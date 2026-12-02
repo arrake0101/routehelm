@@ -34,11 +34,11 @@ import type {
 } from '@/lib/agent-types';
 import {
   AgentApi,
+  FlowApi,
   HostsApi,
   LogsApi,
   SettingsApi,
   VaultApi,
-  WorkflowApi,
   type AgentSessionUpdatedPayload,
   type CredentialMeta,
   type HostRecord,
@@ -70,16 +70,22 @@ export interface AgentDrawerProps {
   locale: string;
   credentials?: CredentialMeta[];
   focusedHostId?: string;
-  /** Wave 25 D7: Currently active workflow in Playbooks workspace for implicit awareness & NL editing */
+  /** Wave 25/29: Currently active flow in Flows workspace for implicit `@flow:<slug>` awareness & NL editing */
   activeWorkflow?: { id: string; name: string } | null;
+  /** Wave 29 alias for activeWorkflow using canonical Flow v2 slug */
+  activeFlow?: { slug: string; name: string } | null;
   contextSeed?: AgentContextSeed | null;
   legacyPromptSeed?: string;
   onClose: () => void;
   onOpenAgentSettings: () => void;
   onJumpToHost?: (hostId: string) => boolean | void;
   onJumpToWorkflow?: (workflowId: string, nodeId?: string) => boolean | void | Promise<boolean | void>;
-  /** Wave 25 D7: Opens ExecutionModal directly for a workflow run triggered from Agent chat */
+  /** Wave 29 alias for onJumpToWorkflow */
+  onJumpToFlow?: (slug: string, stepId?: string) => boolean | void | Promise<boolean | void>;
+  /** Wave 25/29: Opens run details in Flows workspace for a flow run triggered from Agent chat */
   onOpenWorkflowRun?: (workflowId: string, runId: string) => void;
+  /** Wave 29 alias for onOpenWorkflowRun */
+  onOpenFlowRun?: (slug: string, runId: string) => void;
   onUiNav?: (directive: AgentUiNavDirective) => void;
   onUnreadCronChange?: (count: number) => void;
   onSettingsHitlRequired?: (card: HITLApprovalCard) => void;
@@ -93,7 +99,7 @@ const AGENT_DRAWER_SUBSCRIBE_EVENTS = [
   'agent:hitl',
   'agent:secret_prompt',
   'vault:updated',
-  'workflow:updated',
+  'flow:updated',
   'agent:session',
   'agent:session_updated',
   'agent:providers',
@@ -163,9 +169,10 @@ const DISTILLABLE_OPS_TOOLS = new Set([
   'sub_source_manage',
   'sub_node_manage',
   'sub_routing_save',
-  'workflow_test_step',
+  'flow_run',
   'connector_http_call',
   'vps_create_host',
+  'vps_update_host_credentials',
 ]);
 
 type ExtendedHitlPart = UIMessagePart & {
@@ -214,17 +221,31 @@ function AgentDrawerImpl({
   credentials,
   focusedHostId = '',
   activeWorkflow = null,
+  activeFlow = null,
   contextSeed,
   legacyPromptSeed,
   onClose,
   onOpenAgentSettings,
   onJumpToHost,
   onJumpToWorkflow,
+  onJumpToFlow,
   onOpenWorkflowRun,
+  onOpenFlowRun,
   onUiNav,
   onUnreadCronChange,
   onSettingsHitlRequired,
 }: AgentDrawerProps): React.ReactElement {
+  const resolvedActiveFlow = useMemo(
+    () =>
+      activeFlow
+        ? { id: activeFlow.slug, name: activeFlow.name }
+        : activeWorkflow
+          ? { id: activeWorkflow.id, name: activeWorkflow.name }
+          : null,
+    [activeFlow, activeWorkflow],
+  );
+  const jumpToFlowFn = onJumpToFlow ?? onJumpToWorkflow;
+  const openFlowRunFn = onOpenFlowRun ?? onOpenWorkflowRun;
   const t = (k: string) => translate(locale, k);
   const transport = useMemo(() => createRouteHelmChatTransport(), []);
 
@@ -248,6 +269,11 @@ function AgentDrawerImpl({
     setDraftSeed({ nonce: draftSeedNonceRef.current, text });
   }, []);
   const [pendingSeedCard, setPendingSeedCard] = useState(legacyPromptSeed || '');
+  const [rescueContext, setRescueContext] = useState<{
+    flowSlug: string;
+    flowRunId?: string;
+    flowStepId?: string;
+  } | null>(null);
   const [contextRefs, setContextRefs] = useState<AgentContextRef[]>([]);
   const [dismissedFocusedHostIds, setDismissedFocusedHostIds] = useState<Set<string>>(() => new Set());
   const [hosts, setHosts] = useState<HostRecord[]>([]);
@@ -565,14 +591,14 @@ function AgentDrawerImpl({
 
     void (async () => {
       try {
-        const [hostList, mp, wfList] = await Promise.all([
+        const [hostList, mp, flowList] = await Promise.all([
           HostsApi.list(),
           shouldProbeMagpie ? AgentApi.probeMagpie() : Promise.resolve(null),
-          shouldFetchWorkflows ? WorkflowApi.listWorkflows().catch(() => []) : Promise.resolve(null),
+          shouldFetchWorkflows ? FlowApi.listFlows().catch(() => []) : Promise.resolve(null),
         ]);
         setHosts(hostList);
-        if (wfList !== null) {
-          setWorkflows(wfList.map((w) => ({ id: w.id, name: w.name })));
+        if (flowList !== null) {
+          setWorkflows(flowList.map((f) => ({ id: f.slug, name: f.name })));
         }
         if (mp !== null) {
           setMagpie(mp);
@@ -661,22 +687,54 @@ function AgentDrawerImpl({
       setMessages([]);
       setStreamError('');
       setPendingSeedCard('');
+      setRescueContext(null);
       setContextRefs([]);
       setDismissedFocusedHostIds(new Set());
       if (!contextSeed.prompt) {
         applyDraftSeed('');
       }
     }
+    if (contextSeed.flowSlug && (contextSeed.flowRunId || contextSeed.flowStepId)) {
+      setRescueContext({
+        flowSlug: contextSeed.flowSlug,
+        flowRunId: contextSeed.flowRunId,
+        flowStepId: contextSeed.flowStepId,
+      });
+    } else if (contextSeed.startNewChat) {
+      setRescueContext(null);
+    }
     if (contextSeed.prompt) {
       setPendingSeedCard(contextSeed.suppressSeedCard ? '' : contextSeed.prompt);
       applyDraftSeed(contextSeed.prompt);
     }
     setComposerFocusTick((v) => v + 1);
-    if (contextSeed.contextRefs.length > 0 || contextSeed.hostIds.length > 0) {
+    if (
+      contextSeed.contextRefs.length > 0 ||
+      contextSeed.hostIds.length > 0 ||
+      Boolean(contextSeed.flowSlug)
+    ) {
       setContextRefs((prev) => {
         const map = new Map(prev.map((r) => [r.id, r]));
         for (const r of contextSeed.contextRefs) {
           map.set(r.id, r);
+        }
+        if (contextSeed.flowSlug) {
+          const slug = contextSeed.flowSlug.trim();
+          const flowRefId = `flow:${slug}`;
+          const alreadyHasFlow = Array.from(map.values()).some(
+            (r) =>
+              (r.type === 'flow' || r.type === 'workflow') &&
+              (r.slug === slug || r.id === flowRefId || r.id === slug || r.path === slug),
+          );
+          if (slug && !alreadyHasFlow) {
+            map.set(flowRefId, {
+              type: 'flow',
+              id: flowRefId,
+              label: flowRefId,
+              slug,
+              path: slug,
+            });
+          }
         }
         for (const hid of contextSeed.hostIds) {
           const id = `host:${hid}`;
@@ -1022,13 +1080,13 @@ function AgentDrawerImpl({
           return;
         }
         void VaultApi.list().then(setLocalCredentials).catch(() => {});
-      } else if (ev === 'workflow:updated') {
+      } else if (ev === 'flow:updated') {
         if (!openRef.current) {
           dirtyWorkflowsRef.current = true;
           return;
         }
-        void WorkflowApi.listWorkflows()
-          .then((wfList) => setWorkflows(wfList.map((w) => ({ id: w.id, name: w.name }))))
+        void FlowApi.listFlows()
+          .then((flowList) => setWorkflows(flowList.map((f) => ({ id: f.slug, name: f.name }))))
           .catch(() => {});
       } else if (ev === 'agent:session') {
         if (!openRef.current) {
@@ -1414,18 +1472,18 @@ function AgentDrawerImpl({
     () => ({
       onReviewWorkflowDraft: (workflowId: string) => {
         if (workflowId) {
-          void onJumpToWorkflow?.(workflowId);
+          void jumpToFlowFn?.(workflowId);
         }
       },
       onOpenWorkflowRun: (workflowId: string, runId: string) => {
-        if (onOpenWorkflowRun) {
-          onOpenWorkflowRun(workflowId, runId);
+        if (openFlowRunFn) {
+          openFlowRunFn(workflowId, runId);
         } else if (workflowId) {
-          void onJumpToWorkflow?.(workflowId);
+          void jumpToFlowFn?.(workflowId);
         }
       },
     }),
-    [onJumpToWorkflow, onOpenWorkflowRun],
+    [jumpToFlowFn, openFlowRunFn],
   );
 
   const hitlCardActions = useMemo(
@@ -1435,7 +1493,7 @@ function AgentDrawerImpl({
     [handleApproveHitlWithScope],
   );
 
-  // Wave 25 D7: Show lightweight `/flow` distill pill when current session has successful ops tools
+  // Wave 25/29: Show lightweight `/flow` distill pill when current session has successful ops tools
   const canDistillSession = useMemo(() => {
     let hasOpsOk = false;
     let lastAssistantDistilled = false;
@@ -1452,7 +1510,12 @@ function AgentDrawerImpl({
         ) {
           hasOpsOk = true;
         }
-        if (p.type === 'tool-result' && p.status !== 'error' && p.toolName === 'workflow_distill_from_chat') {
+        if (
+          p.type === 'tool-result' &&
+          p.status !== 'error' &&
+          (p.toolName === 'workflow_distill_from_chat' ||
+            (p.toolName === 'flow_upsert' && Boolean(p.toolCallId?.startsWith('flow_distill_'))))
+        ) {
           msgDistilled = true;
         }
       }
@@ -1552,6 +1615,7 @@ function AgentDrawerImpl({
     setSending(true);
     setStreamError('');
     setPendingSeedCard('');
+    setRescueContext(null);
     setTruncatedNotice(null);
     setForkConfirmTarget(null);
     setForkError('');
@@ -1563,20 +1627,23 @@ function AgentDrawerImpl({
     const effectiveRefs = [...baseRefs];
     if (
       !opts?.contextRefsOverride &&
-      activeWorkflow &&
+      resolvedActiveFlow &&
       !effectiveRefs.some(
         (r) =>
-          r.type === 'workflow' &&
-          (r.id === activeWorkflow.id ||
-            r.id === `workflow:${activeWorkflow.id}` ||
-            r.path === activeWorkflow.id),
+          (r.type === 'flow' || r.type === 'workflow') &&
+          (r.slug === resolvedActiveFlow.id ||
+            r.id === resolvedActiveFlow.id ||
+            r.id === `flow:${resolvedActiveFlow.id}` ||
+            r.id === `workflow:${resolvedActiveFlow.id}` ||
+            r.path === resolvedActiveFlow.id),
       )
     ) {
       effectiveRefs.unshift({
-        type: 'workflow',
-        id: activeWorkflow.id,
-        label: activeWorkflow.name,
-        path: activeWorkflow.id,
+        type: 'flow',
+        id: `flow:${resolvedActiveFlow.id}`,
+        label: `flow:${resolvedActiveFlow.id}`,
+        slug: resolvedActiveFlow.id,
+        path: resolvedActiveFlow.id,
       });
     }
     if (
@@ -2060,6 +2127,7 @@ function AgentDrawerImpl({
     setStreamError('');
     setTruncatedNotice(null);
     setPendingSeedCard('');
+    setRescueContext(null);
     setDismissedFocusedHostIds(new Set());
     updateQueues((prev) => {
       if (!(NEW_CHAT_QUEUE_KEY in prev)) return prev;
@@ -2231,21 +2299,53 @@ function AgentDrawerImpl({
         </div>
       </div>
 
-      {view === 'chat' && activeWorkflow && (
+      {view === 'chat' && resolvedActiveFlow && (
         <div
-          className="flex shrink-0 items-center gap-1.5 border-b border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/60 px-3 py-1 text-[11px] text-[var(--rh-text-secondary)]"
+          className="flex shrink-0 items-center justify-between gap-1.5 border-b border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/60 px-3 py-1 text-[11px] text-[var(--rh-text-secondary)]"
           data-testid="agent-active-workflow-pill"
         >
-          <WorkflowIcon className="h-3 w-3 shrink-0 text-[var(--rh-primary)]" />
-          <span className="min-w-0 flex-1 truncate">
-            {tFallback(
-              locale,
-              'core.agent.drawer.activeWorkflowContext',
-              '已自动感知当前流程：{{name}}',
-              'Active playbook: {{name}}',
-              { name: `@${activeWorkflow.name}` },
-            )}
+          <span className="flex min-w-0 flex-1 items-center gap-1.5">
+            <WorkflowIcon className="h-3 w-3 shrink-0 text-[var(--rh-primary)]" />
+            <span className="shrink-0 text-[10.5px] text-[var(--rh-text-muted)]">
+              {t('agent.flow.contextBadge')}:
+            </span>
+            <span className="min-w-0 truncate font-medium text-[var(--rh-text-primary)]">
+              {resolvedActiveFlow.name}
+            </span>
           </span>
+          <Badge variant="neutral" className="mono shrink-0 px-1.5 py-0 text-[10px]">
+            @{stripCjkInMono(`flow:${resolvedActiveFlow.id}`)}
+          </Badge>
+        </div>
+      )}
+
+      {view === 'chat' && rescueContext && (
+        <div
+          className="flex shrink-0 items-center justify-between gap-1.5 border-b border-[var(--rh-warning-border)] bg-[var(--rh-warning-soft)]/50 px-3 py-1.5 text-[11px] text-[var(--rh-text-primary)]"
+          data-testid="agent-flow-rescue-banner"
+        >
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+            <AlertTriangleIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-warning)]" />
+            <span className="font-medium">{t('agent.flow.rescueSeedTitle')}</span>
+            <Badge variant="warning" className="mono shrink-0 px-1.5 py-0 text-[10px]">
+              @{stripCjkInMono(`flow:${rescueContext.flowSlug}`)}
+            </Badge>
+            {rescueContext.flowStepId && (
+              <Badge variant="neutral" className="mono shrink-0 px-1.5 py-0 text-[10px]">
+                {stripCjkInMono(rescueContext.flowStepId)}
+              </Badge>
+            )}
+          </div>
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            aria-label={t('core.agent.drawer.close')}
+            onClick={() => setRescueContext(null)}
+            className="h-5 w-5 shrink-0"
+          >
+            <XIcon className="h-3 w-3" />
+          </Button>
         </div>
       )}
 
@@ -2375,8 +2475,8 @@ function AgentDrawerImpl({
             }
           }}
           onJumpBack={async (s) => {
-            if (s.workflowId && onJumpToWorkflow) {
-              const ok = await onJumpToWorkflow(s.workflowId, s.workflowNodeId);
+            if (s.workflowId && jumpToFlowFn) {
+              const ok = await jumpToFlowFn(s.workflowId, s.workflowNodeId);
               if (ok === false) return t('core.agent.history.orphanWarn');
               return;
             }
@@ -2525,39 +2625,49 @@ function AgentDrawerImpl({
                       {tFallback(locale, 'core.agent.hitl.rejectAll', '全部拒绝', 'Reject All')}
                     </span>
                   </Button>
-                  {allSelectedAreL1SessionGrantable && (
+                  {allSelectedAreL1SessionGrantable ? (
+                    <>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={batchBusy || selectedIds.length === 0}
+                        data-testid="agent-batch-hitl-approve-btn"
+                        data-cta-tier="secondary"
+                        onClick={() => void handleBatchApproveHitl(selectedIds, false)}
+                      >
+                        <CheckIcon className="h-3 w-3" />
+                        <span>{t('core.agent.hitl.approveOnceSecondary')}</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="primary"
+                        disabled={batchBusy || selectedIds.length === 0}
+                        data-testid="agent-batch-hitl-grant-session-btn"
+                        data-cta-tier="primary"
+                        onClick={() => void handleBatchApproveHitl(selectedIds, true)}
+                      >
+                        <ShieldCheckIcon className="h-3 w-3" />
+                        <span>{t('core.agent.hitl.grantSessionHostPrimary')}</span>
+                      </Button>
+                    </>
+                  ) : (
                     <Button
                       type="button"
                       size="xs"
-                      variant="outline"
+                      variant="agent"
                       disabled={batchBusy || selectedIds.length === 0}
-                      data-testid="agent-batch-hitl-grant-session-btn"
-                      onClick={() => void handleBatchApproveHitl(selectedIds, true)}
+                      data-testid="agent-batch-hitl-approve-btn"
+                      data-cta-tier="primary"
+                      onClick={() => void handleBatchApproveHitl(selectedIds, false)}
                     >
-                      <ShieldCheckIcon className="h-3 w-3" />
+                      <CheckIcon className="h-3 w-3" />
                       <span>
-                        {tFallback(
-                          locale,
-                          'core.agent.hitl.grantSessionHost',
-                          '本会话允许对此主机自动执行',
-                          'Allow host this session',
-                        )}
+                        {tFallback(locale, 'core.agent.hitl.approveAll', '全部批准', 'Approve All')}
                       </span>
                     </Button>
                   )}
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="agent"
-                    disabled={batchBusy || selectedIds.length === 0}
-                    data-testid="agent-batch-hitl-approve-btn"
-                    onClick={() => void handleBatchApproveHitl(selectedIds, false)}
-                  >
-                    <CheckIcon className="h-3 w-3" />
-                    <span>
-                      {tFallback(locale, 'core.agent.hitl.approveAll', '全部批准', 'Approve All')}
-                    </span>
-                  </Button>
                 </div>
               </div>
             );

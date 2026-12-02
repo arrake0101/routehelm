@@ -4,6 +4,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   Edit3Icon,
+  FileCode2Icon,
   GlobeIcon,
   LockIcon,
   PlugIcon,
@@ -55,6 +56,100 @@ function tFallback(locale: string, key: string, zhFallback: string, enFallback: 
   const resolved = translate(locale, key);
   if (resolved !== key) return resolved;
   return resolveEffectiveLocale(locale).toLowerCase().startsWith('zh') ? zhFallback : enFallback;
+}
+
+interface FlowDiffLineView {
+  kind: string;
+  oldLine?: number;
+  newLine?: number;
+  text: string;
+}
+
+interface FlowFileDiffView {
+  path: string;
+  status: string;
+  lines: FlowDiffLineView[];
+}
+
+interface FlowTrustDiffView {
+  slug: string;
+  firstTrust: boolean;
+  oldDigest: string;
+  newDigest: string;
+  declaredEffects: string[];
+  changedFiles: FlowFileDiffView[];
+  summary: string;
+}
+
+const FLOW_EFFECT_LABELS: Record<string, { zh: string; en: string }> = {
+  'host.update_facts': { zh: '更新主机基础画像', en: 'Update Host Profile' },
+  'host.update_ip_quality': { zh: '更新 IP 质量与解锁', en: 'Update IP Quality & Unlock' },
+  'host.set_tags': { zh: '刷新主机自动标签', en: 'Update Host Auto-Tags' },
+  'host.tags': { zh: '更新主机标签', en: 'Update Host Tags' },
+  'node.upsert': { zh: '写入订阅节点池', en: 'Register Subscription Nodes' },
+  'sub.nodes': { zh: '写入订阅节点', en: 'Register Subscription Nodes' },
+  'sub.publish': { zh: '发布订阅配置', en: 'Publish Subscription Profile' },
+  'probe.verify_heartbeat': { zh: '核验探针实时心跳', en: 'Verify Probe Heartbeat' },
+  'probe.enroll': { zh: '接入探针监控', en: 'Enroll Probe Monitor' },
+  'artifact.emit': { zh: '输出连接链接与离线二维码', en: 'Emit URI & Offline QR' },
+  'vault.secrets': { zh: '写入凭据库', en: 'Save to Vault' },
+  'ssh.write': { zh: '远端主机变更', en: 'Remote Host Changes' },
+  'local.exec': { zh: '本机脚本执行', en: 'Local Script Exec' },
+  'api.call': { zh: '外部接口调用', en: 'External API Call' },
+};
+
+function parseFlowTrustDiff(raw: unknown, fallbackSlug: string): FlowTrustDiffView | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const slug = typeof rec.slug === 'string' && rec.slug.trim() ? rec.slug.trim() : fallbackSlug;
+  const firstTrust = Boolean(rec.firstTrust);
+  const oldDigest = typeof rec.oldDigest === 'string' ? rec.oldDigest.trim() : '';
+  const newDigest =
+    typeof rec.newDigest === 'string' && rec.newDigest.trim()
+      ? rec.newDigest.trim()
+      : typeof rec.codeDigest === 'string'
+        ? rec.codeDigest.trim()
+        : '';
+  const declaredEffects = Array.isArray(rec.declaredEffects)
+    ? rec.declaredEffects.filter((e): e is string => typeof e === 'string' && e.trim().length > 0)
+    : [];
+  const rawFiles = Array.isArray(rec.changedFiles) ? rec.changedFiles : [];
+  const changedFiles: FlowFileDiffView[] = [];
+  for (const rf of rawFiles) {
+    if (!rf || typeof rf !== 'object' || Array.isArray(rf)) continue;
+    const fRec = rf as Record<string, unknown>;
+    const fPath = typeof fRec.path === 'string' ? fRec.path.trim() : '';
+    if (!fPath) continue;
+    const status = typeof fRec.status === 'string' ? fRec.status.trim() : 'modified';
+    const rawLines = Array.isArray(fRec.lines) ? fRec.lines : [];
+    const lines: FlowDiffLineView[] = [];
+    for (const rl of rawLines) {
+      if (!rl || typeof rl !== 'object' || Array.isArray(rl)) continue;
+      const lRec = rl as Record<string, unknown>;
+      lines.push({
+        kind: typeof lRec.kind === 'string' ? lRec.kind : 'context',
+        oldLine: typeof lRec.oldLine === 'number' ? lRec.oldLine : undefined,
+        newLine: typeof lRec.newLine === 'number' ? lRec.newLine : undefined,
+        text: typeof lRec.text === 'string' ? lRec.text : '',
+      });
+    }
+    changedFiles.push({ path: fPath, status, lines });
+  }
+  const summary = typeof rec.summary === 'string' ? rec.summary.trim() : '';
+  return {
+    slug,
+    firstTrust,
+    oldDigest,
+    newDigest,
+    declaredEffects,
+    changedFiles,
+    summary,
+  };
+}
+
+function shortDigestLabel(d: string): string {
+  const clean = stripCjkInMono(d.trim());
+  return clean.length > 12 ? clean.slice(0, 12) : clean;
 }
 
 export interface HitlApprovalCardProps {
@@ -186,13 +281,18 @@ export function HitlApprovalCard({
     kindStr === 'sub_routing_save' ||
     kindStr === 'sub_profile_publish';
   const isProbeHubKind = kindStr === 'probe_hub_manage';
+  const isFlowRunKind = kindStr === 'flow_run';
   const isWorkflowManageKind =
+    isFlowRunKind ||
     kindStr === 'workflow_save' ||
     kindStr === 'custom_node_manage' ||
     kindStr === 'workflow_test_step';
   const isWorkflowTestStepKind = kindStr === 'workflow_test_step';
   const isSnippetManageKind = kindStr === 'terminal_snippet_manage';
   const isSftpChmodKind = kindStr === 'sftp_chmod';
+  const flowSlug = (part.flowSlug || part.workflowId || '').trim();
+  const flowTrustDiff = isFlowRunKind ? parseFlowTrustDiff(part.flowTrustDiff, flowSlug) : null;
+  const isZhLocale = resolveEffectiveLocale(locale).toLowerCase().startsWith('zh');
   const cp = part.connectorPreview;
   const httpMethod = (cp?.method || 'POST').toUpperCase();
   const httpMethodTone =
@@ -206,15 +306,17 @@ export function HitlApprovalCard({
 
   const headerTitle =
     part.summary ||
-    (isConnectorRegister
-      ? t('core.agent.hitl.connectorRegisterTitle')
-      : isConnectorHttp
-        ? t('core.agent.hitl.connectorHttpTitle')
-        : isConnectorSkill
-          ? t('core.agent.hitl.connectorSaveSkillTitle')
-          : toolFallbackTitle && toolFallbackTitle !== toolFallbackKey
-            ? toolFallbackTitle
-            : approvalId);
+    (isFlowRunKind
+      ? t('agent.flow.hitlTitle')
+      : isConnectorRegister
+        ? t('core.agent.hitl.connectorRegisterTitle')
+        : isConnectorHttp
+          ? t('core.agent.hitl.connectorHttpTitle')
+          : isConnectorSkill
+            ? t('core.agent.hitl.connectorSaveSkillTitle')
+            : toolFallbackTitle && toolFallbackTitle !== toolFallbackKey
+              ? toolFallbackTitle
+              : approvalId);
 
   return (
     <HitlCard
@@ -288,16 +390,18 @@ export function HitlApprovalCard({
             {status === 'rejected'
               ? t('core.agent.hitl.rejected')
               : status === 'failed'
-                ? t('workflow.status.failed')
+                ? t('flow.run.status.failed')
                 : status === 'expired'
-                  ? t('workflow.status.aborted')
+                  ? t('flow.run.status.aborted')
                   : status === 'completed'
                     ? t('core.agent.hitl.completed')
                     : status === 'approved'
                       ? t('core.agent.hitl.approved')
-                      : isConnectorKind
-                        ? t('core.agent.hitl.highTrustBadge')
-                        : t('core.agent.hitl.highRiskWrite')}
+                      : isFlowRunKind
+                        ? t('flow.trust.needsReview')
+                        : isConnectorKind
+                          ? t('core.agent.hitl.highTrustBadge')
+                          : t('core.agent.hitl.highRiskWrite')}
           </Badge>
         </div>
       </div>
@@ -360,6 +464,143 @@ export function HitlApprovalCard({
               </Badge>
             );
           })()}
+        </div>
+      )}
+
+      {/* Wave 29: Flow v2 Untrusted Write-Flow L2 Line-Level Code Diff & Declared Effects Card */}
+      {isFlowRunKind && (flowTrustDiff || flowSlug) && (
+        <div
+          className="flex min-w-0 max-w-full flex-col gap-2 overflow-hidden rounded-[var(--rh-radius-sm)] border border-[var(--rh-warning-border)] bg-[var(--rh-bg-subtle)]/75 p-2.5 text-[11.5px]"
+          data-testid={`agent-hitl-flow-trust-${approvalId}`}
+        >
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
+            <span className="flex min-w-0 items-center gap-1.5 font-semibold text-[var(--rh-text-primary)]">
+              <FileCode2Icon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-warning)]" />
+              <span className="mono truncate text-[11px]">
+                {stripCjkInMono(flowTrustDiff?.slug || flowSlug)}
+              </span>
+            </span>
+            {flowTrustDiff?.newDigest && (
+              <Badge variant="neutral" className="mono shrink-0 text-[9.5px]">
+                {flowTrustDiff.oldDigest && !flowTrustDiff.firstTrust
+                  ? `${shortDigestLabel(flowTrustDiff.oldDigest)} -> ${shortDigestLabel(flowTrustDiff.newDigest)}`
+                  : `sha256:${shortDigestLabel(flowTrustDiff.newDigest)}`}
+              </Badge>
+            )}
+          </div>
+
+          {flowTrustDiff && flowTrustDiff.declaredEffects.length > 0 && (
+            <div
+              className="flex min-w-0 flex-col gap-1"
+              data-testid={`agent-hitl-flow-effects-${approvalId}`}
+            >
+              <span className="text-[10.5px] font-medium text-[var(--rh-text-muted)]">
+                {t('agent.flow.effectsHeader')}
+              </span>
+              <div className="flex min-w-0 flex-wrap gap-1">
+                {flowTrustDiff.declaredEffects.map((eff) => {
+                  const meta = FLOW_EFFECT_LABELS[eff];
+                  return (
+                    <Badge
+                      key={eff}
+                      variant="warning"
+                      className="max-w-full gap-1 whitespace-normal break-all text-[10px]"
+                      style={{ fontFamily: 'var(--rh-font-sans)' }}
+                    >
+                      {meta && <span>{isZhLocale ? meta.zh : meta.en}</span>}
+                      <span className="mono text-[9.5px] opacity-85">{stripCjkInMono(eff)}</span>
+                    </Badge>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {flowTrustDiff && flowTrustDiff.changedFiles.length > 0 && (
+            <div
+              className="flex min-w-0 flex-col gap-1.5"
+              data-testid={`agent-hitl-flow-diff-${approvalId}`}
+            >
+              <span className="text-[10.5px] font-medium text-[var(--rh-text-muted)]">
+                {translate(locale, 'agent.flow.diffFilesCount', {
+                  count: flowTrustDiff.changedFiles.length,
+                })}
+              </span>
+              <div className="flex max-h-[190px] flex-col gap-1.5 overflow-y-auto pr-0.5">
+                {flowTrustDiff.changedFiles.map((file) => {
+                  const fileStatusTone =
+                    file.status === 'added'
+                      ? 'success'
+                      : file.status === 'removed'
+                        ? 'danger'
+                        : 'warning';
+                  const visibleLines = file.lines.slice(0, 60);
+                  return (
+                    <div
+                      key={file.path}
+                      data-testid={`agent-hitl-flow-diff-file-${approvalId}-${file.path}`}
+                      className="min-w-0 overflow-hidden rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)]"
+                    >
+                      <div className="flex min-w-0 items-center justify-between gap-1.5 border-b border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/70 px-2 py-1">
+                        <span className="mono min-w-0 flex-1 truncate text-[10.5px] text-[var(--rh-text-primary)]">
+                          {stripCjkInMono(file.path)}
+                        </span>
+                        <Badge variant={fileStatusTone} className="mono shrink-0 px-1 py-0 text-[9px]">
+                          {stripCjkInMono(file.status.toUpperCase())}
+                        </Badge>
+                      </div>
+                      {visibleLines.length > 0 && (
+                        <div className="max-h-[130px] overflow-auto bg-[var(--rh-bg-surface)] py-1 text-[10.5px] leading-[1.4]">
+                          {visibleLines.map((ln, idx) => {
+                            const prefix =
+                              ln.kind === 'add' ? '+' : ln.kind === 'remove' ? '-' : ' ';
+                            const rowClass =
+                              ln.kind === 'add'
+                                ? 'bg-[var(--rh-success-soft)]/60 text-[var(--rh-success)]'
+                                : ln.kind === 'remove'
+                                  ? 'bg-[var(--rh-danger-soft)]/60 text-[var(--rh-danger)]'
+                                  : 'text-[var(--rh-text-secondary)]';
+                            const lineHasCjk = hasCjk(ln.text);
+                            return (
+                              <div
+                                key={`${file.path}-${idx}`}
+                                className={`flex min-w-0 items-start gap-1.5 px-2 py-0.5 ${rowClass}`}
+                              >
+                                <span className="mono w-3 shrink-0 select-none text-center opacity-80">
+                                  {prefix}
+                                </span>
+                                <span
+                                  className={
+                                    lineHasCjk
+                                      ? 'min-w-0 flex-1 whitespace-pre-wrap break-all'
+                                      : 'mono min-w-0 flex-1 whitespace-pre-wrap break-all'
+                                  }
+                                  style={lineHasCjk ? { fontFamily: 'var(--rh-font-sans)' } : undefined}
+                                >
+                                  {ln.text}
+                                </span>
+                              </div>
+                            );
+                          })}
+                          {file.lines.length > visibleLines.length && (
+                            <div className="mono px-2 py-0.5 text-[9.5px] text-[var(--rh-text-muted)]">
+                              ... +{file.lines.length - visibleLines.length} lines
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {flowTrustDiff && flowTrustDiff.changedFiles.length === 0 && flowTrustDiff.summary && (
+            <div className="min-w-0 break-words text-[11px] text-[var(--rh-text-secondary)]">
+              {flowTrustDiff.summary}
+            </div>
+          )}
         </div>
       )}
 
@@ -575,7 +816,7 @@ export function HitlApprovalCard({
               className="mono break-all rounded bg-[var(--rh-bg-surface)] px-2 py-1 text-[11px] text-[var(--rh-brand-text)]"
               data-testid={`agent-hitl-skill-path-${approvalId}`}
             >
-              {stripCjkInMono(cp.targetPath || `~/.routehelm/skills/${cp.slug || 'skill'}/SKILL.md`)}
+              {stripCjkInMono(cp.targetPath || `skills/${cp.slug || 'skill'}/SKILL.md`)}
             </span>
           </div>
           {cp.title && (
@@ -737,50 +978,59 @@ export function HitlApprovalCard({
             <XIcon className="h-3 w-3" />
             {t('core.agent.hitl.reject')}
           </Button>
-          {canGrantSessionHost && !hasWaitingCanary && (
+          {canGrantSessionHost && !hasWaitingCanary ? (
+            <>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={busy}
+                aria-label={`${t('core.agent.hitl.approveOnceSecondary')} ${approvalId}`}
+                data-testid={`agent-hitl-approve-btn-${approvalId}`}
+                data-cta-tier="secondary"
+                onClick={() => void handleApproveClick(false)}
+              >
+                <CheckIcon className="h-3 w-3" />
+                <span>{t('core.agent.hitl.approveOnceSecondary')}</span>
+              </Button>
+              <Button
+                size="xs"
+                variant="primary"
+                disabled={busy}
+                aria-label={t('core.agent.hitl.grantSessionHostPrimary')}
+                data-testid={`agent-hitl-grant-session-btn-${approvalId}`}
+                data-cta-tier="primary"
+                onClick={() => void handleApproveClick(true)}
+              >
+                <ShieldCheckIcon className="h-3 w-3" />
+                <span>{t('core.agent.hitl.grantSessionHostPrimary')}</span>
+              </Button>
+            </>
+          ) : (
             <Button
               size="xs"
-              variant="outline"
+              variant={isFlowRunKind ? 'primary' : 'agent'}
               disabled={busy}
-              aria-label={tFallback(
-                locale,
-                'core.agent.hitl.grantSessionHost',
-                '本会话允许对此主机自动执行',
-                'Auto-allow on this host for session',
-              )}
-              data-testid={`agent-hitl-grant-session-btn-${approvalId}`}
-              onClick={() => void handleApproveClick(true)}
+              aria-label={
+                hasWaitingCanary
+                  ? t('core.agent.hitl.approveCanaryNext')
+                  : isFlowRunKind
+                    ? t('flow.trust.approveAndRun')
+                    : `${t('core.agent.hitl.approve')} ${approvalId}`
+              }
+              data-testid={`agent-hitl-approve-btn-${approvalId}`}
+              data-cta-tier="primary"
+              onClick={() => void handleApproveClick(false)}
             >
-              <ShieldCheckIcon className="h-3 w-3" />
+              {isFlowRunKind ? <ShieldCheckIcon className="h-3 w-3" /> : <CheckIcon className="h-3 w-3" />}
               <span>
-                {tFallback(
-                  locale,
-                  'core.agent.hitl.grantSessionHost',
-                  '本会话允许对此主机自动执行',
-                  'Allow host this session',
-                )}
+                {hasWaitingCanary
+                  ? t('core.agent.hitl.approveCanaryNext')
+                  : isFlowRunKind
+                    ? t('flow.trust.approveAndRun')
+                    : t('core.agent.hitl.approve')}
               </span>
             </Button>
           )}
-          <Button
-            size="xs"
-            variant="agent"
-            disabled={busy}
-            aria-label={
-              hasWaitingCanary
-                ? t('core.agent.hitl.approveCanaryNext')
-                : `${t('core.agent.hitl.approve')} ${approvalId}`
-            }
-            data-testid={`agent-hitl-approve-btn-${approvalId}`}
-            onClick={() => void handleApproveClick(false)}
-          >
-            <CheckIcon className="h-3 w-3" />
-            {hasWaitingCanary
-              ? t('core.agent.hitl.approveCanaryNext')
-              : canGrantSessionHost
-                ? tFallback(locale, 'core.agent.hitl.approveOnce', '批准本次', 'Approve once')
-                : t('core.agent.hitl.approve')}
-          </Button>
         </div>
       )}
     </HitlCard>

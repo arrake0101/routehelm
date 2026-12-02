@@ -15,6 +15,7 @@ import (
 
 	"routehelm/internal/agent"
 	"routehelm/internal/config"
+	"routehelm/internal/flow"
 	"routehelm/internal/i18n"
 	"routehelm/internal/probe"
 	"routehelm/internal/ssh"
@@ -22,7 +23,6 @@ import (
 	"routehelm/internal/subscription"
 	"routehelm/internal/updater"
 	"routehelm/internal/vault"
-	"routehelm/internal/workflow"
 )
 
 var ErrInvalidInput = errors.New("invalid input parameters")
@@ -214,7 +214,9 @@ type Deps struct {
 	Logs   *LogBus
 	SSH          *ssh.Manager
 	Agent        *agent.Manager
-	Workflow     *workflow.Manager
+	FlowRepo     *flow.Repo
+	FlowRunner   *flow.Runner
+	FlowSched    *flow.Scheduler
 	Subscription *subscription.Manager
 	Updater      *updater.Manager
 
@@ -227,7 +229,7 @@ type Deps struct {
 	SSHSvc          *SSHService
 	SFTPSvc         *SFTPService
 	AgentSvc        *AgentService
-	WorkflowSvc     *WorkflowService
+	FlowSvc         *FlowService
 	SubscriptionSvc *SubscriptionService
 	ProbeHub        *probe.HubManager
 	ProbeSvc        *ProbeService
@@ -253,6 +255,8 @@ type Deps struct {
 }
 
 func NewDeps(paths config.HomePaths) (*Deps, error) {
+	// One-time read-only auto-seed from legacy ~/.routehelm into a fresh visible DataDir BEFORE opening SQLite.
+	_, _ = config.SeedFromLegacyDirIfEmpty(paths)
 	if err := paths.EnsureDirs(); err != nil {
 		return nil, err
 	}
@@ -271,6 +275,8 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 		return nil, fmt.Errorf("init config manager: %w", err)
 	}
 	v.SetSettingsRefScanner(cfgMgr.VaultRefScanner())
+	v.AddRefScanner(st.FlowVaultRefScanner())
+	_, _ = st.ReconcileOrphanedFlowRuns(context.Background())
 	cfgMgr.SetSecretExistsChecker(func(ctx context.Context, ref string) bool {
 		_, _, err := v.Resolve(ctx, ref)
 		return err == nil
@@ -329,26 +335,6 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 		},
 	)
 
-	d.Workflow = workflow.NewManager(
-		st,
-		v,
-		cfgMgr,
-		eng,
-		d.SSH,
-		d.Agent,
-		nil,
-		d.Emit,
-		func(cat, level, source, msg string, meta map[string]any) {
-			d.Logs.Publish(LogCategory(cat), level, source, msg, meta)
-		},
-	)
-	d.Workflow.SetNodesDir(paths.NodesDir)
-	d.Workflow.StartCronLoop()
-	d.Agent.SetWorkflowPort(d.Workflow)
-	d.Agent.SetWorkflowHITLCallback(func(ctx context.Context, approvalID, workflowRunID, workflowNodeID string, approved bool, editedCommand, reason string) {
-		_, _ = d.Workflow.ResumeFromHITLByApproval(ctx, workflowRunID, workflowNodeID, approvalID, approved, editedCommand, reason)
-	})
-
 	d.Subscription = subscription.NewManager(
 		paths.HomeDir,
 		st,
@@ -360,7 +346,6 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 			d.Logs.Publish(LogCategory(cat), level, source, msg, meta)
 		},
 	)
-	d.Workflow.SetSubscriptionPort(d.Subscription)
 
 	d.ProbeHub = probe.NewHubManager(
 		cfgMgr,
@@ -376,11 +361,48 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	d.ProbeHub.SetHostUpdatedHook(func(rec store.HostRecord) {
 		d.Emit("vps:updated", rec)
 	})
-	d.Workflow.SetProbeHubPort(d.ProbeHub)
-	d.Workflow.SetHostUpdatedHook(func(rec store.HostRecord) {
-		d.Emit("vps:updated", rec)
-	})
 	d.ProbeHub.Start()
+
+	flowDataDir := strings.TrimSpace(paths.DataDir)
+	if flowDataDir == "" {
+		flowDataDir = paths.HomeDir
+	}
+	flowRepo, err := flow.NewRepo(flowDataDir)
+	if err != nil {
+		_ = st.Close()
+		return nil, fmt.Errorf("init flow repo: %w", err)
+	}
+	d.FlowRepo = flowRepo
+	if rep, merr := flow.MigrateLegacyWorkflows(context.Background(), flowLegacyWorkflowAdapter{store: st}, flowRepo); merr == nil && len(rep.Migrated) > 0 {
+		d.Logs.Publish(CategoryWorkflow, "info", "flow.migrate", fmt.Sprintf("Migrated %d legacy workflow(s) to Flow v2 folder format", len(rep.Migrated)), map[string]any{
+			"migrated": rep.Migrated,
+		})
+	}
+	// On real desktop launches (non-test/non-override), auto-seed default official Flow v2 templates
+	// once on a fresh <DataDir>/flows/ directory (even if legacy user workflows were just migrated)
+	// so both migrated user flows and official templates are immediately ready to click.
+	if paths.Mode != "explicit" && paths.Mode != "env" && paths.Mode != "flag" {
+		seedMarker := filepath.Join(flowRepo.FlowsDir(), ".defaults_seeded")
+		if _, serr := os.Stat(seedMarker); os.IsNotExist(serr) {
+			_, _ = flowRepo.MaterializeTemplate(flow.TemplateVPS5StepOnboarding, "vps-5step-onboarding", "", false)
+			_, _ = flowRepo.MaterializeTemplate(flow.TemplateReadOnlyInspect, "read-only-inspect", "", false)
+			_ = os.WriteFile(seedMarker, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
+		}
+	}
+	flowStorePort := flowStoreAdapter{store: st, vault: v}
+	d.FlowRunner = flow.NewRunner(flow.RunnerDeps{
+		Repo:       flowRepo,
+		Store:      flowStorePort,
+		SSH:        flowSSHAdapter{ssh: d.SSH},
+		Vault:      flowVaultAdapter{vault: v},
+		Hosts:      flowHostAdapter{deps: d},
+		Subs:       flowSubscriptionAdapter{deps: d},
+		Probes:     flowProbeAdapter{deps: d},
+		AgentJudge: flowAgentJudgeAdapter{deps: d},
+		Connectors: flowConnectorAdapter{deps: d, rt: agent.NewConnectorRuntimeWithCacheDir(paths.CacheDir)},
+		Emit:       makeFlowEventEmitter(d),
+	})
+	d.FlowSched = flow.NewScheduler(d.FlowRunner, flowStorePort)
 
 	d.Shell = NewShellService(d)
 	d.Settings = NewSettingsService(d)
@@ -392,7 +414,7 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	d.SSHSvc = NewSSHService(d)
 	d.SFTPSvc = NewSFTPService(d)
 	d.AgentSvc = NewAgentService(d)
-	d.WorkflowSvc = NewWorkflowService(d)
+	d.FlowSvc = NewFlowService(d)
 	d.SubscriptionSvc = NewSubscriptionService(d)
 	d.ProbeSvc = NewProbeService(d)
 	d.Agent.SetSubscriptionPort(agentSubscriptionPortBridge{deps: d})
@@ -401,10 +423,8 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	d.Agent.SetTerminalSnippetPort(agentTerminalSnippetPortBridge{deps: d})
 	d.Agent.SetProbeHubPort(agentProbeHubPortBridge{deps: d})
 	d.Agent.SetDirectNICPort(agentDirectNICPortBridge{deps: d})
-	d.Agent.SetWorkflowManagePort(agentWorkflowManagePortBridge{deps: d})
-	d.Agent.SetWorkflowStepTestPort(agentWorkflowManagePortBridge{deps: d})
-	d.Agent.SetWorkflowPlanPreviewPort(agentWorkflowManagePortBridge{deps: d})
-	d.Agent.SetWorkflowWave25Port(agentWorkflowManagePortBridge{deps: d})
+	d.Agent.SetFlowAgentPort(flowAgentPortAdapter{deps: d})
+	d.FlowSched.Start(d.bgCtx)
 
 	d.Updater = updater.NewManager(updater.ManagerConfig{
 		Paths:  paths,
@@ -422,8 +442,11 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 			if d.ProbeHub != nil {
 				d.ProbeHub.Close()
 			}
-			if d.Workflow != nil {
-				_ = d.Workflow.Close()
+			if d.FlowSched != nil {
+				d.FlowSched.Stop()
+			}
+			if d.FlowSvc != nil {
+				d.FlowSvc.CancelAllActiveRuns()
 			}
 			if d.Agent != nil {
 				_ = d.Agent.Close()
@@ -437,12 +460,10 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 			if d.SSH != nil {
 				_ = d.SSH.CloseAll()
 			}
-			if d.Workflow != nil {
-				d.Workflow.ReloadCronFromStore(ctx)
-			}
 			if d.ProbeHub != nil {
 				_ = d.ProbeHub.Reconnect()
 			}
+			d.Emit("flow:updated", map[string]any{"action": "rollback"})
 		},
 	})
 	d.UpdaterSvc = NewUpdaterService(d)
@@ -529,8 +550,11 @@ func (d *Deps) Close() error {
 	if d.Subscription != nil {
 		d.Subscription.Close()
 	}
-	if d.Workflow != nil {
-		_ = d.Workflow.Close()
+	if d.FlowSched != nil {
+		d.FlowSched.Stop()
+	}
+	if d.FlowSvc != nil {
+		d.FlowSvc.CancelAllActiveRuns()
 	}
 	if d.Agent != nil {
 		_ = d.Agent.Close()
@@ -758,26 +782,38 @@ type ShellService struct{ deps *Deps }
 func NewShellService(deps *Deps) *ShellService { return &ShellService{deps: deps} }
 
 type BootstrapState struct {
-	Settings        config.Settings      `json:"settings"`
-	EffectiveLocale string               `json:"effectiveLocale"`
-	Catalog         map[string]string    `json:"catalog"`
-	Locales         []i18n.LocaleInfo    `json:"locales"`
-	RecentLogs      []LogEntry           `json:"recentLogs"`
-	ThemePresets    []config.ThemePreset `json:"themePresets"`
-	HomeDir         string               `json:"homeDir"`
+	Settings            config.Settings      `json:"settings"`
+	EffectiveLocale     string               `json:"effectiveLocale"`
+	Catalog             map[string]string    `json:"catalog"`
+	Locales             []i18n.LocaleInfo    `json:"locales"`
+	RecentLogs          []LogEntry           `json:"recentLogs"`
+	ThemePresets        []config.ThemePreset `json:"themePresets"`
+	HomeDir             string               `json:"homeDir"`
+	DataDir             string               `json:"dataDir"`
+	CacheDir            string               `json:"cacheDir"`
+	DataDirMode         string               `json:"dataDirMode,omitempty"`
+	NeedsDataDirConfirm bool                 `json:"needsDataDirConfirm,omitempty"`
+	LegacyDir           string               `json:"legacyDir,omitempty"`
+	LegacyDetected      bool                 `json:"legacyDetected,omitempty"`
 }
 
 func (s *ShellService) GetBootstrapState() BootstrapState {
 	cfg := s.deps.Config.Get()
 	loc := s.deps.I18n.ResolveEffectiveUILocale(cfg.UI.Locale, "zh-CN")
 	return BootstrapState{
-		Settings:        cfg,
-		EffectiveLocale: loc,
-		Catalog:         s.deps.I18n.Catalog(loc),
-		Locales:         s.deps.I18n.ListLocales(),
-		RecentLogs:      s.deps.Logs.List("all", "", 100),
-		ThemePresets:    config.GetBuiltinPresets(),
-		HomeDir:         s.deps.Paths.HomeDir,
+		Settings:            cfg,
+		EffectiveLocale:     loc,
+		Catalog:             s.deps.I18n.Catalog(loc),
+		Locales:             s.deps.I18n.ListLocales(),
+		RecentLogs:          s.deps.Logs.List("all", "", 100),
+		ThemePresets:        config.GetBuiltinPresets(),
+		HomeDir:             s.deps.Paths.HomeDir,
+		DataDir:             s.deps.Paths.DataDir,
+		CacheDir:            s.deps.Paths.CacheDir,
+		DataDirMode:         s.deps.Paths.Mode,
+		NeedsDataDirConfirm: s.deps.Paths.NeedsConfirm,
+		LegacyDir:           s.deps.Paths.LegacyDir,
+		LegacyDetected:      s.deps.Paths.LegacyDetected,
 	}
 }
 
@@ -960,34 +996,25 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 		}
 	}
 
-	if s.deps != nil && s.deps.Workflow != nil {
-		for _, tpl := range s.deps.Workflow.ListTemplates() {
-			title := tpl.NameEN
-			sub := tpl.DescEN
-			if isZh {
-				title = tpl.NameZH
-				sub = tpl.DescZH
-			}
+	if s.deps != nil && s.deps.FlowRepo != nil {
+		for _, tpl := range flow.ListTemplates() {
+			title, sub := localizeFlowTemplatePaletteItem(tpl, isZh)
 			items = append(items, PaletteItem{
 				ID:       "tpl-" + tpl.ID,
 				Group:    "workflow",
 				Title:    title,
 				Subtitle: sub,
-				Action:   "workflow:template:" + tpl.ID,
+				Action:   "flow:template:" + tpl.ID,
 			})
 		}
-		if wfs, err := s.deps.Workflow.ListWorkflows(context.Background()); err == nil {
-			for _, wf := range wfs {
-				sub := wf.Description
-				if wf.CronEnabled && wf.CronExpr != "" {
-					sub = "Cron: " + wf.CronExpr + " · " + sub
-				}
+		if flows, err := s.deps.FlowRepo.ListFlows(); err == nil {
+			for _, f := range flows {
 				items = append(items, PaletteItem{
-					ID:       "wf-" + wf.ID,
+					ID:       "flow-" + f.Slug,
 					Group:    "workflow",
-					Title:    wf.Name,
-					Subtitle: sub,
-					Action:   "workflow:open:" + wf.ID,
+					Title:    f.Name,
+					Subtitle: f.Description,
+					Action:   "flow:open:" + f.Slug,
 				})
 			}
 		}
@@ -1010,6 +1037,26 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 		}
 	}
 	return append(titleMatches, otherMatches...)
+}
+
+func localizeFlowTemplatePaletteItem(tpl flow.TemplateMeta, isZh bool) (string, string) {
+	switch tpl.ID {
+	case flow.TemplateVPS5StepOnboarding:
+		if isZh {
+			return "主机五步上线（巡检 · 验 IP · sing-box · 测速入池 · 装探针）", "可自由编辑的标准五步上线流程：环境巡检、隐私验 IP、部署 sing-box 双协议、本地直连测速入池与实时探针核验"
+		}
+		return "5-Step Host Onboarding (Inspect · IP Check · sing-box · Speedtest · Probe)", "Editable 5-step onboarding playbook: host inspection, IP quality, sing-box dual-protocol deploy, local speedtest & probe heartbeat verify"
+	case flow.TemplateReadOnlyInspect:
+		if isZh {
+			return "主机只读巡检（硬件环境 · IP 质量与流媒体解锁）", "零写入、免确认的只读巡检流程，采集系统硬件与 IP 解锁并自动更新标签"
+		}
+		return "Read-Only Host Inspection (Hardware · IP Quality & Unlock)", "Zero-write read-only inspection playbook collecting system facts, IP quality, and automatic host tags"
+	default:
+		if !isZh && (hasCJKRunes(tpl.Name) || hasCJKRunes(tpl.Description)) {
+			return tpl.ID, "Flow template"
+		}
+		return tpl.Name, tpl.Description
+	}
 }
 
 func hasCJKRunes(s string) bool {
@@ -1081,10 +1128,19 @@ func (d *Deps) inspectActiveTasks(ctx context.Context, includeUpdater bool) upda
 			reasons = append(reasons, fmt.Sprintf("%d pending settings approval(s)", n))
 		}
 	}
-	if d != nil && d.Workflow != nil {
-		if n := d.Workflow.ActiveRunsCount(); n > 0 {
-			counts.WorkflowRuns = n
-			reasons = append(reasons, fmt.Sprintf("%d active workflow run(s)", n))
+	if d != nil {
+		activeFlows := 0
+		if d.FlowSvc != nil {
+			activeFlows = d.FlowSvc.ActiveRunsCount()
+		}
+		if d.Store != nil {
+			if dbActive, err := d.Store.CountActiveFlowRuns(ctx); err == nil && dbActive > activeFlows {
+				activeFlows = dbActive
+			}
+		}
+		if activeFlows > 0 {
+			counts.WorkflowRuns = activeFlows
+			reasons = append(reasons, fmt.Sprintf("%d active flow run(s)", activeFlows))
 		}
 	}
 	counts.TotalBlocking = counts.SSHSessions + counts.SFTPTransfers + counts.WorkflowRuns + counts.AgentRuns + counts.PendingHITL
@@ -1534,6 +1590,135 @@ func (s *SettingsService) deleteConnectorWithRev(id string) (uint64, error) {
 		"connectorId": removed.ID,
 	})
 	return rev, nil
+}
+
+// --- Wave 29 DataDir & Managed sing-box RPCs on SettingsService ---
+
+type DataDirInfoDTO struct {
+	DataDir          string `json:"dataDir"`
+	CacheDir         string `json:"cacheDir"`
+	FlowsDir         string `json:"flowsDir"`
+	SkillsDir        string `json:"skillsDir"`
+	WorkspaceBinDir  string `json:"workspaceBinDir"`
+	WorkspaceRunsDir string `json:"workspaceRunsDir"`
+	WebView2Dir      string `json:"webView2Dir"`
+	BootstrapPath    string `json:"bootstrapPath,omitempty"`
+	Mode             string `json:"mode"`
+	Portable         bool   `json:"portable"`
+	NeedsConfirm     bool   `json:"needsConfirm"`
+	LegacyDir        string `json:"legacyDir,omitempty"`
+	LegacyDetected   bool   `json:"legacyDetected"`
+}
+
+func (s *SettingsService) GetDataDirInfo() DataDirInfoDTO {
+	p := s.deps.Paths
+	return DataDirInfoDTO{
+		DataDir:          p.DataDir,
+		CacheDir:         p.CacheDir,
+		FlowsDir:         p.FlowsDir,
+		SkillsDir:        p.SkillsDir,
+		WorkspaceBinDir:  p.WorkspaceBinDir,
+		WorkspaceRunsDir: p.WorkspaceRunsDir,
+		WebView2Dir:      p.WebView2Dir,
+		BootstrapPath:    p.BootstrapPath,
+		Mode:             p.Mode,
+		Portable:         p.Portable,
+		NeedsConfirm:     p.NeedsConfirm,
+		LegacyDir:        p.LegacyDir,
+		LegacyDetected:   p.LegacyDetected,
+	}
+}
+
+func (s *SettingsService) ConfirmDataDir(targetDir string) (DataDirInfoDTO, error) {
+	chosen := strings.TrimSpace(targetDir)
+	if chosen == "" {
+		chosen = s.deps.Paths.DataDir
+	}
+	absChosen, err := filepath.Abs(chosen)
+	if err != nil {
+		return s.GetDataDirInfo(), s.deps.scrubErr(err)
+	}
+	if err := os.MkdirAll(absChosen, 0o700); err != nil {
+		return s.GetDataDirInfo(), s.deps.scrubErr(err)
+	}
+	bp := strings.TrimSpace(s.deps.Paths.BootstrapPath)
+	if bp != "" {
+		if err := config.SaveBootstrapDataDir(bp, absChosen); err != nil {
+			return s.GetDataDirInfo(), s.deps.scrubErr(err)
+		}
+	}
+	s.deps.Paths.NeedsConfirm = false
+	if absChosen == s.deps.Paths.DataDir {
+		s.deps.Paths.Mode = "bootstrap"
+	}
+	info := s.GetDataDirInfo()
+	s.deps.Emit("settings:updated", s.deps.Config.Get())
+	s.deps.Logs.Publish(CategoryConfig, "info", "settings.datadir", "Confirmed DataDir "+absChosen, map[string]any{"dataDir": absChosen})
+	return info, nil
+}
+
+func (s *SettingsService) MigrateDataDir(targetDir string) (config.MigrateDataDirResult, error) {
+	dst := strings.TrimSpace(targetDir)
+	if dst == "" {
+		return config.MigrateDataDirResult{}, fmt.Errorf("%w: targetDir is required", ErrInvalidInput)
+	}
+	if s.deps.Store != nil {
+		_ = s.deps.Store.CheckpointWAL(context.Background())
+	}
+	res, err := config.MigrateDataDir(s.deps.Paths.DataDir, dst, s.deps.Paths.BootstrapPath)
+	if err != nil {
+		return config.MigrateDataDirResult{}, s.deps.scrubErr(err)
+	}
+	s.deps.Paths.NeedsConfirm = false
+	s.deps.Logs.Publish(CategoryConfig, "info", "settings.datadir", "Migrated DataDir to "+res.TargetDir, map[string]any{
+		"sourceDir":   res.SourceDir,
+		"targetDir":   res.TargetDir,
+		"filesCopied": res.FilesCopied,
+	})
+	return res, nil
+}
+
+func (s *SettingsService) ImportLegacyDataDir(legacyDir string) (store.LegacyImportReport, error) {
+	src := strings.TrimSpace(legacyDir)
+	if src == "" {
+		src = strings.TrimSpace(s.deps.Paths.LegacyDir)
+	}
+	if src == "" {
+		src = config.LegacyDotRouteHelmDir()
+	}
+	if src == "" {
+		return store.LegacyImportReport{}, fmt.Errorf("%w: legacy data directory not found", ErrInvalidInput)
+	}
+	return s.deps.VaultSvc.ImportLegacyFromDataDir(src)
+}
+
+func (s *SettingsService) OpenDataDir() (string, error) {
+	dir := strings.TrimSpace(s.deps.Paths.DataDir)
+	if dir == "" {
+		dir = s.deps.Paths.HomeDir
+	}
+	if err := openDirInOSExplorer(dir); err != nil {
+		return dir, s.deps.scrubErr(err)
+	}
+	return dir, nil
+}
+
+func (s *SettingsService) GetManagedSingBoxStatus() probe.ManagedSingBoxInfo {
+	return probe.ManagedSingBoxStatus(s.deps.Paths.DataDir)
+}
+
+func (s *SettingsService) DownloadManagedSingBox(version string) (probe.ManagedSingBoxInfo, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	info, err := probe.DownloadManagedSingBox(ctx, s.deps.Paths.DataDir, strings.TrimSpace(version))
+	if err != nil {
+		return probe.ManagedSingBoxInfo{}, s.deps.scrubErr(err)
+	}
+	s.deps.Logs.Publish(CategorySystem, "info", "settings.singbox", "Installed managed sing-box binary at "+info.Path, map[string]any{
+		"path":    info.Path,
+		"version": info.Version,
+	})
+	return info, nil
 }
 
 // --- VaultService ---

@@ -166,39 +166,8 @@ func (r *CapabilityRegistry) appendWave21ToolDefs(defs []LLMToolDef, caps config
 		})
 	}
 
-	if caps.WorkflowEdit {
-		defs = append(defs,
-			LLMToolDef{
-				Name:        "workflow_save",
-				Description: "HITL-gated playbook persistence: clone_template, save (targetHostIds/node.hostId/inlineDef/section; vault:// only), or set_cron.",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"action":        map[string]any{"type": "string", "enum": []string{"clone_template", "save", "set_cron"}},
-						"templateId":    map[string]any{"type": "string"},
-						"workflowId":    map[string]any{"type": "string"},
-						"name":          map[string]any{"type": "string"},
-						"targetHostIds": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-						"definition":    map[string]any{"type": "object"},
-						"cronExpr":      map[string]any{"type": "string"},
-						"cronEnabled":   map[string]any{"type": "boolean"},
-					},
-				},
-			},
-			LLMToolDef{
-				Name:        "custom_node_manage",
-				Description: "HITL-gated Custom Node delete or reset_official.",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"action": map[string]any{"type": "string", "enum": []string{"delete", "reset_official"}},
-						"id":     map[string]any{"type": "string"},
-					},
-					"required": []string{"action", "id"},
-				},
-			},
-		)
-	}
+	// Wave 29: Legacy workflow_save & custom_node_manage schemas retired from LLM ToolDefinitions
+	// in favor of the 5 orthogonal Flow v2 tools (flow_list, flow_inspect, flow_upsert, flow_run, flow_runs_read).
 
 	if caps.SubscriptionRead {
 		defs = append(defs,
@@ -321,15 +290,59 @@ func (r *CapabilityRegistry) createWave21HITLProposal(
 	if r.store == nil {
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New("agent store unavailable for HITL approval")
 	}
+
+	// Unified PolicyEngine evaluation: L1 reversible ops honor auto_ops / smart session grant; L2 stays hard-gated!
+	policyDec := EvaluateToolPolicy(PolicyRequest{
+		Autonomy:  r.currentAutonomy(),
+		SessionID: sessionID,
+		ToolKind:  kind,
+		Payload:   payload,
+	}, r.hasSessionGrant)
+
+	if policyDec.AutoExecute {
+		var autoRes map[string]any
+		var autoErr error
+		switch kind {
+		case "terminal_snippet_manage":
+			if r.autoExecWave22Fn != nil {
+				autoRes, autoErr = r.autoExecWave22Fn(ctx, kind, payload)
+			}
+		default:
+			if r.autoExecWave21Fn != nil {
+				autoRes, autoErr = r.autoExecWave21Fn(ctx, kind, payload)
+			}
+		}
+		if autoRes != nil || autoErr != nil {
+			if autoErr != nil {
+				return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, autoErr
+			}
+			out := map[string]any{
+				"autoExecuted": true,
+				"riskTier":     policyDec.Tier,
+				"summary":      r.scrubText(summary),
+			}
+			for k, v := range extraResult {
+				out[k] = v
+			}
+			for k, v := range autoRes {
+				out[k] = v
+			}
+			return toolExecOutcome{
+				Result:     r.sanitizeAgentResult(out),
+				DurationMs: time.Since(start).Milliseconds(),
+			}, nil
+		}
+	}
+
 	approvalID := "hitl_" + uuid.NewString()[:12]
 	scrubbedSummary := r.scrubText(summary)
 	scrubbedCmd := r.scrubText(commandPreview)
-	riskTier := defaultRiskTierForHITLKind(kind)
 	if payload != nil {
-		if _, has := payload["riskTier"]; !has {
-			payload["riskTier"] = riskTier
+		payload["riskTier"] = policyDec.Tier
+		payload["canGrantSessionHost"] = policyDec.CanGrantSessionHost
+		if policyDec.GrantHostID != "" {
+			payload["grantScope"] = policyDec.GrantHostID
 		}
-		payload["canGrantSessionHost"] = false
 	}
 	payloadBytes, _ := json.Marshal(r.scrubAny(payload))
 	if _, err := r.store.UpsertHITLRequest(ctx, r.vault, store.AgentHITLRecord{
@@ -351,8 +364,8 @@ func (r *CapabilityRegistry) createWave21HITLProposal(
 		Kind:                kind,
 		Status:              "pending",
 		Summary:             scrubbedSummary,
-		RiskTier:            riskTier,
-		CanGrantSessionHost: false,
+		RiskTier:            policyDec.Tier,
+		CanGrantSessionHost: policyDec.CanGrantSessionHost,
 		Command:             scrubbedCmd,
 	}
 	part := &UIMessagePart{
@@ -362,8 +375,8 @@ func (r *CapabilityRegistry) createWave21HITLProposal(
 		Summary:             scrubbedSummary,
 		Command:             scrubbedCmd,
 		Risk:                "high",
-		RiskTier:            riskTier,
-		CanGrantSessionHost: false,
+		RiskTier:            policyDec.Tier,
+		CanGrantSessionHost: policyDec.CanGrantSessionHost,
 		ApprovalStatus:      "pending",
 	}
 	res := map[string]any{

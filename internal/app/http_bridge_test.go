@@ -30,7 +30,6 @@ import (
 	"routehelm/internal/testfixtures/agenthttp"
 	"routehelm/internal/testfixtures/sshserver"
 	"routehelm/internal/vault"
-	"routehelm/internal/workflow"
 )
 
 var (
@@ -428,39 +427,26 @@ func TestHTTPBridgeSSEDisconnectChurnRace(t *testing.T) {
 
 		srv, tok := newTestBridgeServer(t, deps, nil)
 
-		cloneRes := callRPC(t, srv.URL, "WorkflowService.CloneTemplate", map[string]any{
-			"templateId":    "tpl-02-batch-audit-rank",
-			"customName":    "SSE Churn Parallel Flow",
-			"targetHostIds": []string{"jp-tokyo-01", "sg-bgp-02"},
+		createRes := callRPC(t, srv.URL, "FlowService.CreateFlow", map[string]any{
+			"slug": "sse-churn-readonly",
+			"name": "SSE Churn Parallel Flow",
+			"rawYaml": `version: 2
+name: "SSE Churn Parallel Flow"
+read_only: true
+steps:
+  - id: 01-ping
+    title: "Readonly Ping"
+    kind: script
+    read_only: true
+    entry: scripts/01-ping/run.sh
+`,
+			"files": map[string]string{
+				"scripts/01-ping/run.sh": "#!/usr/bin/env sh\nset -eu\necho \"ok-$RH_HOST_ID\"\n",
+			},
 		}, http.StatusOK)
-		clonedMap, _ := cloneRes["result"].(map[string]any)
-		clonedBytes, err := json.Marshal(clonedMap)
-		if err != nil {
-			t.Fatalf("marshal cloned workflow: %v", err)
+		if createRes["result"] == nil {
+			t.Fatalf("expected created flow result, got %+v", createRes)
 		}
-		var clonedDef workflow.Definition
-		if err := json.Unmarshal(clonedBytes, &clonedDef); err != nil {
-			t.Fatalf("unmarshal cloned workflow: %v", err)
-		}
-		if clonedDef.ID == "" {
-			t.Fatalf("expected cloned workflow ID, got %+v", clonedMap)
-		}
-		updatedBatch := false
-		for i := range clonedDef.Nodes {
-			if clonedDef.Nodes[i].ID == "batch_hosts" {
-				if clonedDef.Nodes[i].Config == nil {
-					clonedDef.Nodes[i].Config = map[string]any{}
-				}
-				clonedDef.Nodes[i].Config["strategy"] = "parallel"
-				updatedBatch = true
-				break
-			}
-		}
-		if !updatedBatch {
-			t.Fatalf("expected batch_hosts node in cloned tpl-02-batch-audit-rank")
-		}
-		_ = callRPC(t, srv.URL, "WorkflowService.SaveWorkflow", clonedDef, http.StatusOK)
-		clonedID := clonedDef.ID
 
 		churnCtx, churnCancel := context.WithCancel(context.Background())
 		defer churnCancel()
@@ -501,17 +487,17 @@ func TestHTTPBridgeSSEDisconnectChurnRace(t *testing.T) {
 		}
 
 		for round := 0; round < 3; round++ {
-			runRes := callRPC(t, srv.URL, "WorkflowService.RunWorkflow", map[string]any{
-				"workflowId": clonedID,
-				"hostIds":    []string{"jp-tokyo-01", "sg-bgp-02"},
-				"mode":       "parallel",
-				"failPolicy": "continue_on_error",
+			runRes := callRPC(t, srv.URL, "FlowService.RunFlow", map[string]any{
+				"slug":            "sse-churn-readonly",
+				"hostIdsOverride": []string{"jp-tokyo-01", "sg-bgp-02"},
 			}, http.StatusOK)
-			runMap, _ := runRes["result"].(map[string]any)
-			if runMap["status"] != "passed" {
+			runWrap, _ := runRes["result"].(map[string]any)
+			resObj, _ := runWrap["result"].(map[string]any)
+			runRec, _ := resObj["run"].(map[string]any)
+			if runRec["status"] != "succeeded" {
 				churnCancel()
 				sseWG.Wait()
-				t.Fatalf("round %d expected passed workflow run, got %+v", round, runMap)
+				t.Fatalf("round %d expected succeeded flow run, got %+v", round, runWrap)
 			}
 		}
 

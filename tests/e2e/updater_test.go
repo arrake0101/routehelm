@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -351,36 +352,63 @@ func TestUpdaterPolicyVerifyAndGuard(t *testing.T) {
 	}
 	rig.rpc("AgentService.RejectHITL", map[string]string{"approvalId": pendingAgentHITL[0].ApprovalID, "reason": "done"}, nil)
 
-	// 3) T2-F20-03: Active/Paused Workflow run blocks CheckRestartGuard
-	var wfRun struct {
-		ID            string `json:"id"`
-		Status        string `json:"status"`
-		PendingNodeID string `json:"pendingNodeId"`
-	}
-	rig.rpc("WorkflowService.RunWorkflow", map[string]any{
-		"workflowId": "guard-wf-inline",
-		"hostIds":    []string{"jp-tokyo-01"},
-		"definition": map[string]any{
-			"id": "guard-wf-inline", "version": 2, "name": "Guard Gate", "defaultMode": "serial", "defaultFailPolicy": "stop_on_error",
-			"nodes": []map[string]any{
-				{"id": "t1", "type": "trigger.form", "label": "T", "target": "memory", "config": map[string]any{}},
-				{"id": "g4", "type": "hitl.approve", "label": "Gate", "target": "memory", "config": map[string]any{"summary": "Confirm before continuing"}},
-			},
-			"edges": []map[string]any{
-				{"id": "e1", "source": "t1", "sourceHandle": "out", "target": "g4"},
-			},
+	// 3) T2-F20-03: Active/Paused Flow v2 canaryFirst run blocks CheckRestartGuard
+	rig.addDefaultHost("sg-bgp-02", "password", false)
+	rig.rpc("FlowService.CreateFlow", map[string]any{
+		"slug": "guard-canary-flow",
+		"name": "Guard Canary Flow",
+		"rawYaml": `version: 2
+name: "Guard Canary Flow"
+read_only: true
+steps:
+  - id: 01-check
+    title: "Guard Check"
+    kind: script
+    read_only: true
+    entry: scripts/01-check/run.sh
+`,
+		"files": map[string]string{
+			"scripts/01-check/run.sh": "#!/usr/bin/env sh\nset -eu\necho \"guard-ok-$RH_HOST_ID\"\n",
 		},
-	}, &wfRun)
-	if wfRun.Status != "waiting_hitl" && wfRun.Status != "waiting_gate" {
-		t.Fatalf("expected waiting_hitl/waiting_gate workflow run, got: %+v", wfRun)
+	}, nil)
+
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		var out map[string]any
+		_, _, _, _ = rig.rpcRaw("FlowService.RunFlow", map[string]any{
+			"slug":            "guard-canary-flow",
+			"hostIdsOverride": []string{"jp-tokyo-01", "sg-bgp-02"},
+			"canaryFirst":     true,
+		})
+		_ = out
+	}()
+
+	canaryEv, ok := sse.waitFor("flow:run", func(data string) bool {
+		return strings.Contains(data, `"flow:canary_paused"`) && strings.Contains(data, `"guard-canary-flow"`)
+	}, 10*time.Second)
+	if !ok {
+		t.Fatalf("expected flow:run canary_paused event for guard check")
+	}
+	var canaryPayload struct {
+		RunID string `json:"runId"`
+	}
+	if err := json.Unmarshal([]byte(canaryEv.Data), &canaryPayload); err != nil || canaryPayload.RunID == "" {
+		t.Fatalf("expected runId in canary_paused payload: %s", canaryEv.Data)
 	}
 	rig.rpc("UpdaterService.CheckRestartGuard", nil, &guardRes)
 	if guardRes.Allowed || guardRes.Counts.WorkflowRuns == 0 || guardRes.Counts.TotalBlocking == 0 {
-		t.Fatalf("expected guard blocked by active workflow run, got: %+v", guardRes)
+		t.Fatalf("expected guard blocked by waiting_canary flow run, got: %+v", guardRes)
 	}
-	rig.rpc("WorkflowService.ResolveApproval", map[string]any{
-		"runId": wfRun.ID, "approve": true,
+	rig.rpc("FlowService.ResumeCanary", map[string]any{
+		"runId":   canaryPayload.RunID,
+		"approve": true,
 	}, nil)
+	select {
+	case <-runDone:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("timed out waiting for resumed canary flow run to finish")
+	}
 
 	var guardCleared struct {
 		Allowed bool `json:"allowed"`

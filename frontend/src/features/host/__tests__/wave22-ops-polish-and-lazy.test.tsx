@@ -332,7 +332,7 @@ describe('Wave 22 Ops Polish, Clash/Mihomo & Route Tester, SSH Split/Broadcast, 
 
     fireEvent.click(screen.getByTestId('rail-workflows'));
     expect(
-      await screen.findByTestId('workflow-workspace', undefined, { timeout: 5000 }),
+      await screen.findByTestId('flow-workspace', undefined, { timeout: 5000 }),
     ).toBeInTheDocument();
 
     // Open Settings -> General tab -> Close-to-Tray switch is rendered

@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"net/netip"
+	"net/url"
 	"path"
 	"regexp"
 	"strconv"
@@ -21,33 +23,45 @@ var (
 )
 
 // IsSafeReadOnlySSHCommand performs strict lexical & syntactic validation to
-// determine whether an SSH command is 100% read-only (D8 L0 — always safe to
-// auto-execute on a single host without HITL approval).
+// determine whether an SSH command (single-line or pure-L0 multi-line) is 100%
+// read-only (D8 L0 — always safe to auto-execute on a single host without HITL approval).
 //
-// Any parser ambiguity, redirection, command/process substitution, subshell,
-// multiline script, non-whitelisted command, mutating flag, or sensitive
-// credential/key path reference returns false.
+// Any parser ambiguity, unauthorized redirection (only literal 2>/dev/null and 2>&1 are allowed),
+// command/process substitution, subshell, awk/sed, non-whitelisted command, mutating flag,
+// SSRF/metadata curl target, or sensitive credential/key path reference returns false.
 func IsSafeReadOnlySSHCommand(raw string) bool {
 	if strings.TrimSpace(raw) == "" {
 		return false
 	}
-	if strings.ContainsAny(raw, "\x00\r\n") {
+	if strings.ContainsAny(raw, "\x00\r") {
 		return false
 	}
 	// Hard invariant: NO L2 red-line command may ever be classified as L0!
 	if isL2, _ := IsHighRiskL2SSHCommand(raw); isL2 {
 		return false
 	}
-	segments, ok := tokenizeSafeReadOnlyPipeline(raw)
-	if !ok || len(segments) == 0 {
+	lines := strings.Split(raw, "\n")
+	if len(lines) > 32 {
 		return false
 	}
-	for _, seg := range segments {
-		if !isReadOnlySegment(seg) {
+	nonEmpty := 0
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		nonEmpty++
+		segments, ok := tokenizeSafeReadOnlyPipeline(trimmed)
+		if !ok || len(segments) == 0 {
 			return false
 		}
+		for _, seg := range segments {
+			if !isReadOnlySegment(seg) {
+				return false
+			}
+		}
 	}
-	return true
+	return nonEmpty > 0
 }
 
 // deobfuscateShellCommand strips benign single/double quotes and inline backslash
@@ -341,6 +355,15 @@ func tokenizeSafeReadOnlyPipeline(raw string) ([][]string, bool) {
 			continue
 		}
 
+		// Allow ONLY literal stderr redirects `2>/dev/null` (optional space after >) and `2>&1` at token boundary!
+		if !inTok && ch == '2' && i+1 < n && raw[i+1] == '>' {
+			if nextIdx, ok := matchSafeStderrRedirect(raw, i); ok {
+				i = nextIdx
+				continue
+			}
+			return nil, false
+		}
+
 		// Outside quotes: strictly reject dangerous shell syntax!
 		switch ch {
 		case '`', '>', '<', '(', ')', '{', '}', '#', '!':
@@ -462,7 +485,7 @@ func isSensitivePathToken(raw string) bool {
 	if strings.Contains(base, "credentials") || (strings.Contains(base, "secret") && (strings.HasSuffix(base, ".json") || strings.HasSuffix(base, ".yaml") || strings.HasSuffix(base, ".yml") || strings.HasSuffix(base, ".txt") || strings.HasSuffix(base, ".env"))) {
 		return true
 	}
-	for _, ext := range []string{".pem", ".key", ".p12", ".pfx", ".jks", ".kdbx", ".db", ".sqlite", ".sqlite3"} {
+	for _, ext := range []string{".pem", ".key", ".p12", ".pfx", ".jks", ".kdbx", ".db", ".sqlite", ".sqlite3", ".env"} {
 		if strings.HasSuffix(base, ext) {
 			return true
 		}
@@ -491,12 +514,13 @@ func isSensitivePathToken(raw string) bool {
 
 	// Block wildcard globbing inside directory segments (e.g. /e?c/sh?dow, /r??t/.s?h/*),
 	// hidden files (.*), or sensitive roots (/etc/*, /proc/*, /root/*, /home/*, ~/*, /sys/*).
-	if strings.ContainsAny(low, "*?[") {
+	// Exempt pure jq array/index expressions (e.g. .inbounds[].type, .items[0].name) that are not POSIX globs.
+	if hasShellGlobWildcard(low) {
 		if strings.HasPrefix(base, ".") {
 			return true
 		}
 		dir := path.Dir(clean)
-		if dir != "." && dir != "/" && strings.ContainsAny(dir, "*?[") {
+		if dir != "." && dir != "/" && hasShellGlobWildcard(dir) {
 			return true
 		}
 		if strings.HasPrefix(clean, "/etc/") || strings.HasPrefix(clean, "/proc/") ||
@@ -507,9 +531,50 @@ func isSensitivePathToken(raw string) bool {
 			strings.Contains(low, "env") || strings.Contains(low, "cred") ||
 			strings.Contains(low, "vault") || strings.Contains(low, "secret") ||
 			strings.Contains(low, "token") || strings.Contains(low, "cron") ||
-			strings.Contains(low, "pam") {
+			strings.Contains(low, "pam") || strings.Contains(low, "id_rsa") ||
+			strings.Contains(low, "id_ed2551") {
 			return true
 		}
+	}
+	return false
+}
+
+// hasShellGlobWildcard reports whether token s contains POSIX shell glob syntax (*, ?, or [...]),
+// while exempting non-glob jq array/index selectors like `.inbounds[].type` or `.items[0].name`.
+func hasShellGlobWildcard(s string) bool {
+	if strings.ContainsAny(s, "*?") {
+		return true
+	}
+	if !strings.ContainsRune(s, '[') {
+		return false
+	}
+	isJQSelector := strings.HasPrefix(s, ".") && !strings.Contains(s, "/") && !strings.HasPrefix(s, ".env")
+	for i := 0; i < len(s); i++ {
+		if s[i] != '[' {
+			continue
+		}
+		closeIdx := strings.IndexByte(s[i+1:], ']')
+		if closeIdx < 0 {
+			return true // unclosed bracket
+		}
+		inner := s[i+1 : i+1+closeIdx]
+		if inner == "" {
+			// Empty `[]` is never a valid POSIX character class (it is a jq array iterator).
+			i = i + 1 + closeIdx
+			continue
+		}
+		allDigits := true
+		for j := 0; j < len(inner); j++ {
+			if inner[j] < '0' || inner[j] > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if isJQSelector && allDigits {
+			i = i + 1 + closeIdx
+			continue
+		}
+		return true
 	}
 	return false
 }
@@ -537,8 +602,14 @@ func isReadOnlySegment(argv []string) bool {
 
 	case "uname", "df", "free", "uptime", "ps", "ss", "netstat",
 		"ls", "stat", "head", "whoami", "id", "nproc",
-		"lscpu", "lsblk", "nslookup":
+		"lscpu", "lsblk", "nslookup", "cut", "tr", "column":
 		return true
+
+	case "jq":
+		return isSafeReadOnlyJQ(args)
+
+	case "curl":
+		return isSafeReadOnlyCurl(args)
 
 	case "wc":
 		for _, a := range args {
@@ -832,6 +903,277 @@ func isReadOnlySegment(argv []string) bool {
 	default:
 		return false
 	}
+}
+
+func matchSafeStderrRedirect(raw string, start int) (int, bool) {
+	n := len(raw)
+	isBoundary := func(idx int) bool {
+		if idx >= n {
+			return true
+		}
+		switch raw[idx] {
+		case ' ', '\t', ';', '|', '&':
+			return true
+		default:
+			return false
+		}
+	}
+	// Exact `2>&1`
+	if strings.HasPrefix(raw[start:], "2>&1") && isBoundary(start+4) {
+		return start + 4, true
+	}
+	// Exact `2>/dev/null` or `2> /dev/null`
+	if strings.HasPrefix(raw[start:], "2>") {
+		j := start + 2
+		for j < n && (raw[j] == ' ' || raw[j] == '\t') {
+			j++
+		}
+		if strings.HasPrefix(raw[j:], "/dev/null") && isBoundary(j+len("/dev/null")) {
+			return j + len("/dev/null"), true
+		}
+	}
+	return 0, false
+}
+
+var reJQEnvAccess = regexp.MustCompile(`(^|[^.\w$])(\$ENV\b|env\b)`)
+
+// isSafeReadOnlyJQ allows pure jq filter expressions while strictly blocking all file-loading flags
+// and process environment dumps (`env` / `$ENV`).
+func isSafeReadOnlyJQ(args []string) bool {
+	afterDashDash := false
+	for _, a := range args {
+		if !afterDashDash && a == "--" {
+			afterDashDash = true
+			continue
+		}
+		if !afterDashDash {
+			low := strings.ToLower(a)
+			if low == "--argfile" || strings.HasPrefix(low, "--argfile=") ||
+				low == "--slurpfile" || strings.HasPrefix(low, "--slurpfile=") ||
+				low == "--rawfile" || strings.HasPrefix(low, "--rawfile=") ||
+				low == "--from-file" || strings.HasPrefix(low, "--from-file=") ||
+				low == "--library-path" || strings.HasPrefix(low, "--library-path=") ||
+				hasBundledShortFlag(a, 'f') || hasBundledShortFlag(a, 'L') {
+				return false
+			}
+		}
+		if reJQEnvAccess.MatchString(a) {
+			return false
+		}
+	}
+	return true
+}
+
+var (
+	prefixCGNAT  = netip.MustParsePrefix("100.64.0.0/10")
+	prefixBench  = netip.MustParsePrefix("198.18.0.0/15")
+	prefixIETF   = netip.MustParsePrefix("192.0.0.0/24")
+	prefixIPv6UL = netip.MustParsePrefix("fc00::/7")
+)
+
+// isSafeReadOnlyCurl allows ONLY public HTTP/HTTPS GET/HEAD diagnostic curls without redirect following.
+// Strictly blocks write/upload/output/config/redirect flags, file://, URL globbing, and cloud metadata/loopback/private IPs.
+func isSafeReadOnlyCurl(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	urlCount := 0
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			for _, rest := range args[i+1:] {
+				if !isSafePublicCurlURL(rest) {
+					return false
+				}
+				urlCount++
+			}
+			break
+		}
+		if strings.HasPrefix(a, "-") && len(a) > 1 {
+			// Long flags
+			if strings.HasPrefix(a, "--") {
+				flagName := a
+				flagVal := ""
+				hasEq := false
+				if eq := strings.IndexByte(a, '='); eq > 0 {
+					flagName = a[:eq]
+					flagVal = a[eq+1:]
+					hasEq = true
+				}
+				switch flagName {
+				case "--silent", "--show-error", "--fail", "--head", "--include",
+					"--ipv4", "--ipv6", "--verbose", "--insecure", "--http1.1", "--http2",
+					"--globoff", "--compressed", "--no-buffer":
+					if hasEq {
+						return false
+					}
+					continue
+				case "--request":
+					if !hasEq {
+						if i+1 >= len(args) {
+							return false
+						}
+						i++
+						flagVal = args[i]
+					}
+					m := strings.ToUpper(strings.TrimSpace(flagVal))
+					if m != "GET" && m != "HEAD" {
+						return false
+					}
+					continue
+				case "--max-time", "--connect-timeout":
+					if !hasEq {
+						if i+1 >= len(args) {
+							return false
+						}
+						i++
+						flagVal = args[i]
+					}
+					if _, err := strconv.ParseFloat(strings.TrimSpace(flagVal), 64); err != nil {
+						return false
+					}
+					continue
+				case "--write-out", "--header", "--user-agent":
+					if !hasEq {
+						if i+1 >= len(args) {
+							return false
+						}
+						i++
+						flagVal = args[i]
+					}
+					if strings.HasPrefix(strings.TrimSpace(flagVal), "@") {
+						return false
+					}
+					continue
+				default:
+					return false
+				}
+			}
+
+			// Short flags (single or bundled)
+			switch a {
+			case "-X":
+				if i+1 >= len(args) {
+					return false
+				}
+				i++
+				m := strings.ToUpper(strings.TrimSpace(args[i]))
+				if m != "GET" && m != "HEAD" {
+					return false
+				}
+				continue
+			case "-m":
+				if i+1 >= len(args) {
+					return false
+				}
+				i++
+				if _, err := strconv.ParseFloat(strings.TrimSpace(args[i]), 64); err != nil {
+					return false
+				}
+				continue
+			case "-w", "-H", "-A":
+				if i+1 >= len(args) {
+					return false
+				}
+				i++
+				if strings.HasPrefix(strings.TrimSpace(args[i]), "@") {
+					return false
+				}
+				continue
+			}
+
+			// Check bundled zero-arg short flags ONLY (e.g. -fsS, -sS, -4fsS, -I; forbid -L redirects!)
+			for j := 1; j < len(a); j++ {
+				switch a[j] {
+				case 's', 'S', 'f', 'I', 'i', '4', '6', 'v', 'k', 'g', 'N':
+				default:
+					return false
+				}
+			}
+			continue
+		}
+
+		if !isSafePublicCurlURL(a) {
+			return false
+		}
+		urlCount++
+	}
+	return urlCount > 0
+}
+
+func isSafePublicCurlURL(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.ContainsAny(s, " \t\r\n{}\\\x00") {
+		return false
+	}
+	if !strings.Contains(s, "://") {
+		// Reject bare/ambiguous hosts or file paths; require explicit http:// or https://
+		return false
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	if u.User != nil {
+		return false
+	}
+	// Reject curl URL globbing brackets `[a-z]` anywhere outside a valid IPv6 literal host.
+	if strings.ContainsAny(u.Path+u.RawQuery+u.Fragment, "[]") {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	if host == "" {
+		return false
+	}
+	if strings.ContainsAny(u.Host, "[]") {
+		if _, perr := netip.ParseAddr(host); perr != nil {
+			return false
+		}
+	}
+	// Block known internal/metadata hostnames
+	if host == "localhost" || host == "metadata" || host == "metadata.google.internal" ||
+		host == "instance-data" || host == "ip6-localhost" || host == "ip6-loopback" ||
+		strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") ||
+		strings.HasSuffix(host, ".internal") || strings.HasSuffix(host, ".lan") ||
+		strings.HasSuffix(host, ".home.arpa") {
+		return false
+	}
+	// Parse IP literals (including IPv6 & IPv4-mapped IPv6)
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
+		if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() ||
+			addr.IsLinkLocalMulticast() || addr.IsUnspecified() || addr.IsMulticast() ||
+			prefixCGNAT.Contains(addr) || prefixBench.Contains(addr) ||
+			prefixIETF.Contains(addr) || prefixIPv6UL.Contains(addr) {
+			return false
+		}
+		return true
+	}
+	// Reject obfuscated integer/octal/hex IPv4 literals (e.g. 2130706433, 0x7f000001, 0177.0.0.1)
+	if looksLikeObfuscatedIPLiteral(host) {
+		return false
+	}
+	// Must contain at least one dot for a public FQDN
+	return strings.Contains(host, ".")
+}
+
+func looksLikeObfuscatedIPLiteral(host string) bool {
+	parts := strings.Split(host, ".")
+	allNum := true
+	for _, p := range parts {
+		if p == "" {
+			return true
+		}
+		if _, err := strconv.ParseUint(p, 0, 64); err != nil {
+			allNum = false
+			break
+		}
+	}
+	return allNum
 }
 
 func containsArg(args []string, target string) bool {

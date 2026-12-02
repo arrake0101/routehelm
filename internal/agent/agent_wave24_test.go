@@ -87,7 +87,7 @@ func TestWave24CapabilitiesAndSystemPrompt(t *testing.T) {
 		t.Fatalf("CreateSession: %v", err)
 	}
 
-	// 1. Exact 13 capabilities; workflowEdit includes workflow_preview_plan.
+	// 1. Exact 13 capabilities; workflowEdit includes flow_inspect & flow_upsert.
 	caps := mgr.ListCapabilities()
 	if len(caps) != 13 {
 		t.Fatalf("expected 13 capabilities, got %d", len(caps))
@@ -96,41 +96,40 @@ func TestWave24CapabilitiesAndSystemPrompt(t *testing.T) {
 	for _, c := range caps {
 		if c.Key == "workflowEdit" {
 			for _, tn := range c.ToolNames {
-				if tn == "workflow_preview_plan" {
+				if tn == "flow_inspect" {
 					found = true
 				}
 			}
 		}
 	}
 	if !found {
-		t.Fatalf("expected workflow_preview_plan under workflowEdit capability")
+		t.Fatalf("expected flow_inspect under workflowEdit capability")
 	}
 
-	// 2. Disable workflowEdit -> hides & blocks workflow_preview_plan.
+	// 2. Disable workflowEdit -> hides & blocks flow_upsert.
 	setCapTest(t, cfg, config.PatchOp{Path: "agent.capabilities.workflowEdit", Value: false})
 	for _, td := range mgr.caps.ToolDefinitions(cfg.Get()) {
-		if td.Name == "workflow_preview_plan" {
-			t.Fatalf("workflow_preview_plan must be hidden when workflowEdit=false")
+		if td.Name == "flow_upsert" || td.Name == "workflow_preview_plan" {
+			t.Fatalf("%s must be hidden when workflowEdit=false", td.Name)
 		}
 	}
-	if _, err := mustExecTool(t, mgr, sess.ID, "workflow_preview_plan", map[string]any{
-		"workflowId": "wf-1",
+	if _, err := mustExecTool(t, mgr, sess.ID, "flow_upsert", map[string]any{
+		"slug": "wf-1",
 	}); !errors.Is(err, ErrCapabilityDisabled) {
-		t.Fatalf("expected ErrCapabilityDisabled for workflow_preview_plan, got %v", err)
+		t.Fatalf("expected ErrCapabilityDisabled for flow_upsert, got %v", err)
 	}
 
-	// 3. System prompt omits disabled workflow_preview_plan guidance and covers Wave 24 host-first bindings when enabled.
+	// 3. System prompt omits disabled flow_upsert guidance and includes flow_inspect & flow_upsert when enabled.
 	msgsDisabled := mgr.buildLLMMessages(ctx, sess.ID, "zh-CN", nil)
-	if len(msgsDisabled) == 0 || strings.Contains(msgsDisabled[0].Content, "workflow_preview_plan") {
-		t.Fatalf("expected capability-gated system prompt to omit workflow_preview_plan when workflowEdit=false")
+	if len(msgsDisabled) == 0 || strings.Contains(msgsDisabled[0].Content, "Use flow_upsert") {
+		t.Fatalf("expected capability-gated system prompt to omit flow_upsert when workflowEdit=false")
 	}
 	setCapTest(t, cfg, config.PatchOp{Path: "agent.capabilities.workflowEdit", Value: true})
 	msgs := mgr.buildLLMMessages(ctx, sess.ID, "zh-CN", nil)
 	if len(msgs) == 0 ||
-		!strings.Contains(msgs[0].Content, "workflow_preview_plan") ||
-		!strings.Contains(msgs[0].Content, "targetHostIds") ||
-		!strings.Contains(msgs[0].Content, "node.hostId") {
-		t.Fatalf("expected system prompt to include Wave 24 playbook guidance")
+		!strings.Contains(msgs[0].Content, "flow_inspect") ||
+		!strings.Contains(msgs[0].Content, "flow_upsert") {
+		t.Fatalf("expected system prompt to include Flow v2 inspection & draft guidance")
 	}
 }
 

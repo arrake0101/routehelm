@@ -337,7 +337,8 @@ function MessageItemImpl({
     const secretPromptParts: UIMessagePart[] = [];
     let lastProgress: UIMessagePart | null = null;
 
-    for (const p of msg.parts) {
+    const parts = Array.isArray(msg.parts) ? msg.parts : [];
+    for (const p of parts) {
       switch (p.type) {
         case 'tool-call':
           toolCalls.push(p);
@@ -365,23 +366,44 @@ function MessageItemImpl({
       }
     }
 
+    // Wave 29: Deterministic `/flow` distillation emits a standalone `tool-result`
+    // (without a preceding `tool-call`). Synthesize a paired completed call so
+    // ToolTraceCollapsible surfaces both the trace and the Draft Review card cleanly.
+    const seenCallIds = new Set(toolCalls.map((c) => c.toolCallId).filter(Boolean));
+    for (const tr of toolResults) {
+      if (tr.toolCallId && seenCallIds.has(tr.toolCallId)) continue;
+      toolCalls.push({
+        type: 'tool-call',
+        toolCallId: tr.toolCallId,
+        toolName: tr.toolName,
+        status: tr.status === 'error' ? 'error' : 'ok',
+        durationMs: tr.durationMs,
+        readOnly: tr.readOnly,
+      });
+      if (tr.toolCallId) seenCallIds.add(tr.toolCallId);
+    }
+
     const hasPendingApproval = approvalParts.some((a) => a.approvalStatus === 'pending');
     const hasAwaitingSecret = secretPromptParts.some(
       (sp) => sp.secretPrompt?.status === 'awaiting_secret_input',
     );
 
+    const joinedText = textChunks.join('');
+    const combinedText =
+      joinedText || (parts.length === 0 && msg.plainText?.trim() ? msg.plainText : '');
+
     return {
       toolCalls,
       toolResults,
       combinedReasoning: reasoningChunks.join(''),
-      combinedText: textChunks.join(''),
+      combinedText,
       approvalParts,
       secretPromptParts,
       lastProgress,
       hasPendingApproval,
       hasAwaitingSecret,
     };
-  }, [msg.role, msg.parts]);
+  }, [msg.role, msg.parts, msg.plainText]);
 
   if (msg.role === 'user' || !derived) {
     return (

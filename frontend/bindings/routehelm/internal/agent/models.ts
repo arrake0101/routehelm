@@ -132,6 +132,8 @@ export interface HITLState {
     "workflowId"?: string;
     "workflowRunId"?: string;
     "workflowNodeId"?: string;
+    "flowSlug"?: string;
+    "flowTrustDiff"?: { [_ in string]?: any } | null;
     "mode"?: string;
     "failPolicy"?: string;
     "diffCard"?: config$0.HITLApprovalCard | null;
@@ -430,6 +432,8 @@ export interface UIMessagePart {
     "remotePath"?: string;
     "hostIds"?: string[] | null;
     "workflowId"?: string;
+    "flowSlug"?: string;
+    "flowTrustDiff"?: { [_ in string]?: any } | null;
     "workflowRunId"?: string;
     "workflowNodeId"?: string;
 

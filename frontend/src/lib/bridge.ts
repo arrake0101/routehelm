@@ -86,44 +86,37 @@ import {
   type SyncSourceResult,
 } from './subscription-types';
 import {
-  normalizeCustomNodeDef,
-  normalizeDistillWorkflowResult,
-  normalizeLocalScriptMeta,
-  normalizeStepExecutionPlan,
-  normalizeTestStepResult,
-  normalizeTrustOverview,
-  normalizeWorkflowDefinition,
-  parseHostAutoTags,
-  type ArtifactSpec,
-  type BatchRunRequest,
-  type BatchRunResult,
-  type BlockMeta,
-  type CustomNodeDef,
-  type DistillWorkflowRequest,
-  type DistillWorkflowResult,
-  type GenerateStepDraft,
-  type GenerateStepRequest,
-  type HostSelector,
-  type LocalScriptMeta,
-  type NodeRunState,
-  type OfficialTemplateMeta,
-  type PreviewStepPlanRequest,
-  type PreviewWorkflowPlanRequest,
-  type RerunFromNodeRequest,
-  type ResolveApprovalRequest,
-  type ResolvedHostTarget,
-  type RunDetail,
-  type RunRequest,
-  type StepExecutionPlan,
-  type StepLogDTO,
-  type TestStepRequest,
-  type TestStepResult,
-  type TrustOverview,
-  type ValidationReport,
-  type WorkflowArtifact,
-  type WorkflowDefinition,
-  type WorkflowInputField,
-} from './workflow-types';
+  normalizeFlowBinding,
+  normalizeFlowFullDTO,
+  normalizeFlowListItem,
+  normalizeFlowRunDetail,
+  normalizeFlowRunRecord,
+  normalizeRunFlowResponse,
+  normalizeTrustDiffReport,
+  type CreateFlowRequest,
+  type DataDirInfoDTO,
+  type ExportFlowZipResult,
+  type FlowBinding,
+  type FlowFullDTO,
+  type FlowListItemDTO,
+  type FlowRunDetailDTO,
+  type FlowRunRecord,
+  type FlowSchedule,
+  type FlowTemplateMeta,
+  type FlowTrust,
+  type ImportFlowZipRequest,
+  type ImportFlowZipResult,
+  type LegacyImportReport,
+  type LocalPreflightResult,
+  type ManagedSingBoxInfo,
+  type MigrateDataDirResult,
+  type RunFlowRequest,
+  type RunFlowResponse,
+  type TrustDiffReport,
+  type UpdateFlowMetaRequest,
+  type WriteFlowFileRequest,
+} from './flow-types';
+import { parseHostAutoTags } from './host-tags';
 
 export {
   AUTO_TAG_DIM_ORDER,
@@ -132,37 +125,41 @@ export {
   getHostDisplayTags,
   getHostMergedTagTokens,
   parseHostAutoTags,
-} from './workflow-types';
+} from './host-tags';
 export type {
   ActiveAutoTagItem,
   AutoTagDim,
   AutoTagEntry,
   AutoTagTone,
-  DistillWorkflowRequest,
-  DistillWorkflowResult,
-  GenerateStepDraft,
-  GenerateStepRequest,
   HostAutoTags,
   HostDisplayTag,
-  HostSelector,
-  HostSelectorMode,
-  PreFlightCheckItem,
-  PreFlightScope,
-  PreFlightStatus,
-  PreviewStepPlanRequest,
-  PreviewWorkflowPlanRequest,
-  ResolvedHostTarget,
-  StepExecutionPlan,
-  StepPlanContentKind,
-  StepPlanTargetKind,
-  TestStepRequest,
-  TestStepResult,
-  TestStepStatus,
-  TrustOverview,
-  TrustStepSummary,
-} from './workflow-types';
-export type { AgentHITLApproval, AgentRiskTier } from './agent-types';
+} from './host-tags';
+export * from './flow-types';
+export type {
+  AgentHITLApproval,
+  AgentRiskTier,
+  AgentStreamEvent,
+  AgentStreamStopReason,
+} from './agent-types';
 export { normalizeAgentAutonomy, type AgentAutonomyMode, type AgentAutonomyValue } from './settings-schema';
+
+export interface ShellBootstrapState {
+  settings: Settings;
+  effectiveLocale: string;
+  catalog: Record<string, string>;
+  locales: LocaleInfo[];
+  recentLogs: LogEntry[];
+  themePresets: ThemePreset[];
+  homeDir: string;
+  dataDir: string;
+  cacheDir: string;
+  dataDirMode?: string;
+  needsDataDirConfirm?: boolean;
+  needsConfirm?: boolean;
+  recommendedDataDir?: string;
+  legacyDir?: string;
+  legacyDetected?: boolean;
+}
 
 export type RuntimeMode = 'wails' | 'http' | 'standalone';
 
@@ -193,14 +190,6 @@ export interface StoreCredentialInput {
   secret: string;
   passphrase?: string;
   username?: string;
-}
-
-export interface LegacyImportReport {
-  hostsImported: number;
-  credentialsImported: number;
-  credentialsLocked: number;
-  sanitizedHints: number;
-  warnings?: string[];
 }
 
 export interface LogEntry {
@@ -887,8 +876,8 @@ interface StandaloneState {
   agentSecretPrompts: Map<string, SecretPromptState>;
   agentCatalog: ModelsDevCatalog;
   magpieStatus: MagpieStatus;
-  workflows: WorkflowDefinition[] | null;
-  workflowRuns: RunDetail[] | null;
+  dataDirInfo: DataDirInfoDTO;
+  singBoxInfo: ManagedSingBoxInfo;
   activeRuns: Set<string>;
   activeRunMeta: Map<
     string,
@@ -1503,8 +1492,28 @@ const standalone: StandaloneState = {
     discoverySource: 'process',
     version: '0.1.5106',
   },
-  workflows: null,
-  workflowRuns: null,
+  dataDirInfo: {
+    dataDir: '~/RouteHelm',
+    cacheDir: '~/AppData/Local/RouteHelm/cache',
+    flowsDir: '~/RouteHelm/flows',
+    skillsDir: '~/RouteHelm/skills',
+    workspaceBinDir: '~/RouteHelm/workspace/bin',
+    workspaceRunsDir: '~/RouteHelm/workspace/runs',
+    webView2Dir: '~/AppData/Local/RouteHelm/cache/webview2',
+    bootstrapPath: '~/AppData/Roaming/RouteHelm/bootstrap.json',
+    mode: 'default',
+    portable: false,
+    needsConfirm: false,
+    legacyDir: '',
+    legacyDetected: false,
+  },
+  singBoxInfo: {
+    installed: true,
+    path: '~/RouteHelm/workspace/bin/sing-box',
+    expectedPath: '~/RouteHelm/workspace/bin/sing-box',
+    source: 'managed',
+    version: '1.11.4',
+  },
   activeRuns: new Set(),
   activeRunMeta: new Map(),
   updaterStatus: {
@@ -1535,26 +1544,6 @@ function loadStandaloneRuntime(): Promise<StandaloneRuntimeModule> {
     standaloneRuntimePromise = import('./standalone-runtime');
   }
   return standaloneRuntimePromise;
-}
-
-async function ensureStandaloneWorkflows(
-  rt?: StandaloneRuntimeModule,
-): Promise<WorkflowDefinition[]> {
-  if (!standalone.workflows) {
-    const mod = rt ?? (await loadStandaloneRuntime());
-    standalone.workflows = mod.createStandaloneInitialWorkflows();
-  }
-  return standalone.workflows;
-}
-
-async function ensureStandaloneWorkflowRuns(
-  rt?: StandaloneRuntimeModule,
-): Promise<RunDetail[]> {
-  if (!standalone.workflowRuns) {
-    const mod = rt ?? (await loadStandaloneRuntime());
-    standalone.workflowRuns = [mod.createStandaloneSampleRun()];
-  }
-  return standalone.workflowRuns;
 }
 
 function emitStandalone(ev: string, data: unknown) {
@@ -1641,6 +1630,47 @@ function applyStandalonePatch(req: PatchRequest): PatchOutcome {
 }
 
 export const ShellApi = {
+  async getBootstrapState(): Promise<ShellBootstrapState> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const raw = await callBackend<ShellBootstrapState>('ShellService.GetBootstrapState', {}, []);
+      persistLocaleHint(raw?.settings?.ui?.locale);
+      await ensureLocaleLoaded(raw?.settings?.ui?.locale);
+      const needsConfirm = Boolean(raw.needsDataDirConfirm ?? raw.needsConfirm);
+      return {
+        ...raw,
+        catalog: raw.catalog ?? {},
+        locales: Array.isArray(raw.locales) ? raw.locales : [],
+        recentLogs: Array.isArray(raw.recentLogs) ? raw.recentLogs : [],
+        themePresets: Array.isArray(raw.themePresets) ? raw.themePresets : [],
+        needsDataDirConfirm: needsConfirm,
+        needsConfirm,
+        recommendedDataDir: raw.recommendedDataDir || raw.dataDir,
+      };
+    }
+    const loc = resolveEffectiveLocale(standalone.settings.ui.locale);
+    const catalog = await ensureLocaleLoaded(loc);
+    return {
+      settings: JSON.parse(JSON.stringify(standalone.settings)) as Settings,
+      effectiveLocale: loc,
+      catalog,
+      locales: [
+        { code: 'zh-CN', name: '简体中文', builtIn: true, coverage: 100, valid: true },
+        { code: 'en-US', name: 'English', builtIn: true, coverage: 100, valid: true },
+      ],
+      recentLogs: [...standalone.logs],
+      themePresets: BUILTIN_PRESETS,
+      homeDir: standalone.dataDirInfo.dataDir,
+      dataDir: standalone.dataDirInfo.dataDir,
+      cacheDir: standalone.dataDirInfo.cacheDir,
+      dataDirMode: standalone.dataDirInfo.mode,
+      needsDataDirConfirm: standalone.dataDirInfo.needsConfirm,
+      needsConfirm: standalone.dataDirInfo.needsConfirm,
+      recommendedDataDir: standalone.dataDirInfo.dataDir,
+      legacyDir: standalone.dataDirInfo.legacyDir,
+      legacyDetected: standalone.dataDirInfo.legacyDetected,
+    };
+  },
+
   async toggleThemeMode(): Promise<Settings> {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<Settings>('ShellService.ToggleThemeMode', {}, []);
@@ -1731,22 +1761,23 @@ export const ShellApi = {
           { id: 'act-log-toggle', group: 'action', title: 'Toggle Global Live Log Bar', subtitle: 'Expand or collapse bottom log stream', action: 'action:toggle-logs' },
         ];
     const rt = await loadStandaloneRuntime();
-    const standaloneWorkflows = await ensureStandaloneWorkflows(rt);
+    const standaloneFlows = rt.standaloneFlowListFlows();
+    const standaloneTemplates = rt.standaloneFlowListTemplates();
     const items: PaletteItem[] = [
       ...baseItems,
-      ...rt.STANDALONE_TEMPLATES_3.map((tpl) => ({
+      ...standaloneTemplates.map((tpl) => ({
         id: `tpl-${tpl.id}`,
         group: 'workflow',
-        title: isZh ? tpl.nameZh : tpl.nameEn,
-        subtitle: isZh ? tpl.descZh : tpl.descEn,
-        action: `workflow:template:${tpl.id}`,
+        title: tpl.name,
+        subtitle: tpl.description,
+        action: `flow:template:${tpl.id}`,
       })),
-      ...standaloneWorkflows.map((wf) => ({
-        id: `wf-${wf.id}`,
+      ...standaloneFlows.map((fl) => ({
+        id: `fl-${fl.slug}`,
         group: 'workflow',
-        title: wf.name,
-        subtitle: wf.cronEnabled && wf.cronExpr ? `Cron: ${wf.cronExpr}` : wf.description || (isZh ? '自定义流程' : 'User workflow'),
-        action: `workflow:open:${wf.id}`,
+        title: fl.name,
+        subtitle: fl.description || fl.slug,
+        action: `flow:open:${fl.slug}`,
       })),
       ...standalone.hosts.flatMap((h) => {
         const target = formatHostPort(h.host, h.port);
@@ -1981,6 +2012,117 @@ export const SettingsApi = {
       );
     }
     return auditThemeWcag(standalone.settings.appearance);
+  },
+
+  async getDataDirInfo(): Promise<DataDirInfoDTO> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<DataDirInfoDTO>('SettingsService.GetDataDirInfo', {}, []);
+    }
+    return { ...standalone.dataDirInfo };
+  },
+
+  async confirmDataDir(targetDir: string): Promise<DataDirInfoDTO> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<DataDirInfoDTO>(
+        'SettingsService.ConfirmDataDir',
+        { targetDir },
+        [targetDir],
+      );
+    }
+    const clean = targetDir.trim() || standalone.dataDirInfo.dataDir;
+    standalone.dataDirInfo = {
+      ...standalone.dataDirInfo,
+      dataDir: clean,
+      flowsDir: `${clean}/flows`,
+      skillsDir: `${clean}/skills`,
+      workspaceBinDir: `${clean}/workspace/bin`,
+      workspaceRunsDir: `${clean}/workspace/runs`,
+      needsConfirm: false,
+    };
+    return { ...standalone.dataDirInfo };
+  },
+
+  async migrateDataDir(targetDir: string): Promise<MigrateDataDirResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<MigrateDataDirResult>(
+        'SettingsService.MigrateDataDir',
+        { targetDir },
+        [targetDir],
+      );
+    }
+    const sourceDir = standalone.dataDirInfo.dataDir;
+    const clean = targetDir.trim() || sourceDir;
+    standalone.dataDirInfo = {
+      ...standalone.dataDirInfo,
+      dataDir: clean,
+      flowsDir: `${clean}/flows`,
+      skillsDir: `${clean}/skills`,
+      workspaceBinDir: `${clean}/workspace/bin`,
+      workspaceRunsDir: `${clean}/workspace/runs`,
+      needsConfirm: false,
+    };
+    return {
+      sourceDir,
+      targetDir: clean,
+      bootstrapPath: standalone.dataDirInfo.bootstrapPath || '~/AppData/Roaming/RouteHelm/bootstrap.json',
+      filesCopied: 8,
+      bytesCopied: 65536,
+      restartNeeded: true,
+    };
+  },
+
+  async importLegacyDataDir(legacyDir = ''): Promise<LegacyImportReport> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const raw = await callBackend<LegacyImportReport>(
+        'SettingsService.ImportLegacyDataDir',
+        { legacyDir },
+        [legacyDir],
+      );
+      return {
+        ...raw,
+        warnings: Array.isArray(raw.warnings) ? raw.warnings : [],
+      };
+    }
+    standalone.dataDirInfo = { ...standalone.dataDirInfo, legacyDetected: false };
+    return {
+      hostsImported: 0,
+      credentialsImported: 0,
+      credentialsLocked: 0,
+      sanitizedHints: 0,
+      warnings: [],
+    };
+  },
+
+  async openDataDir(): Promise<string> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<string>('SettingsService.OpenDataDir', {}, []);
+    }
+    return standalone.dataDirInfo.dataDir;
+  },
+
+  async getManagedSingBoxStatus(): Promise<ManagedSingBoxInfo> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<ManagedSingBoxInfo>('SettingsService.GetManagedSingBoxStatus', {}, []);
+    }
+    return { ...standalone.singBoxInfo };
+  },
+
+  async downloadManagedSingBox(version = ''): Promise<ManagedSingBoxInfo> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<ManagedSingBoxInfo>(
+        'SettingsService.DownloadManagedSingBox',
+        { version },
+        [version],
+      );
+    }
+    standalone.singBoxInfo = {
+      ...standalone.singBoxInfo,
+      installed: true,
+      source: 'managed',
+      version: version.trim() || '1.11.4',
+      path: standalone.singBoxInfo.expectedPath,
+    };
+    return { ...standalone.singBoxInfo };
   },
 };
 
@@ -2290,7 +2432,13 @@ export const VaultApi = {
         [dataDir],
       );
     }
-    return { hostsImported: 2, credentialsImported: 0, credentialsLocked: 9, sanitizedHints: 1 };
+    return {
+      hostsImported: 2,
+      credentialsImported: 0,
+      credentialsLocked: 9,
+      sanitizedHints: 1,
+      warnings: [],
+    };
   },
 
   async exportBackup(passphrase: string): Promise<string> {
@@ -2413,17 +2561,11 @@ export const LogsApi = {
       'agent:secret_prompt',
       'agent:providers',
       'agent:ui_nav',
-      'workflow:event',
-      'workflow:updated',
-      'workflow:run',
-      'workflow:step',
-      'workflow:step_log',
-      'workflow:approval',
-      'workflow:artifact',
-      'workflow:run_updated',
-      'workflow:draft_preview',
-      'workflow:notification',
-      'workflow:custom_node',
+      'flow:updated',
+      'flow:run',
+      'flow:step',
+      'flow:step_log',
+      'flow:artifact',
       'subscription:updated',
       'subscription:published',
       'probe:telemetry',
@@ -4403,1156 +4545,308 @@ export const AgentApi = {
   },
 };
 
-function getStandalonePlanContext() {
-  const probeHubUrl = (
-    standalone.settings.probeHub?.cfWorkerUrl ||
-    standalone.settings.probeHub?.fallbackPublicBaseUrl ||
-    ''
-  ).trim();
-  const configured =
-    Boolean(probeHubUrl) && standalone.settings.probeHub?.mode !== 'disabled';
-  return {
-    hosts: standalone.hosts,
-    connectors: standalone.settings.connectors ?? [],
-    probeHubUrl,
-    probeHubConfigured: configured,
-    probeHubHealthy: configured,
-  };
-}
-
-function hydrateStandaloneWorkflowTrust(
-  raw: WorkflowDefinition,
-  rt: StandaloneRuntimeModule,
-): WorkflowDefinition {
-  const def = normalizeWorkflowDefinition(raw);
-  const overview = rt.standaloneGetTrustOverview(
-    def,
-    getStandalonePlanContext(),
-    standalone.settings.ui.locale || 'zh-CN',
-  );
-  return {
-    ...def,
-    currentDigest: overview.currentDigest,
-    isTrusted: overview.isTrusted,
-    trustReason: overview.reason,
-  };
-}
-
-export const WorkflowApi = {
-  async listBlocks(): Promise<BlockMeta[]> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return (await callBackend<BlockMeta[] | null>('WorkflowService.ListBlocks', {}, [])) ?? [];
-    }
-    const rt = await loadStandaloneRuntime();
-    return JSON.parse(JSON.stringify(rt.STANDALONE_BLOCKS_12)) as BlockMeta[];
-  },
-
-  async listTemplates(): Promise<OfficialTemplateMeta[]> {
+export const FlowApi = {
+  async listTemplates(): Promise<FlowTemplateMeta[]> {
     if (detectRuntimeMode() !== 'standalone') {
       const list =
-        (await callBackend<OfficialTemplateMeta[] | null>('WorkflowService.ListTemplates', {}, [])) ??
-        [];
+        (await callBackend<FlowTemplateMeta[] | null>('FlowService.ListTemplates', {}, [])) ?? [];
       return list.map((tpl) => ({
         ...tpl,
-        definition: normalizeWorkflowDefinition(tpl.definition),
+        effects: Array.isArray(tpl.effects) ? tpl.effects : [],
       }));
     }
     const rt = await loadStandaloneRuntime();
-    return JSON.parse(JSON.stringify(rt.STANDALONE_TEMPLATES_3)) as OfficialTemplateMeta[];
+    return rt.standaloneFlowListTemplates();
   },
 
-  async listWorkflows(): Promise<WorkflowDefinition[]> {
+  async checkLocalPreflight(): Promise<LocalPreflightResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<LocalPreflightResult>('FlowService.CheckLocalPreflight', {}, []);
+    }
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneFlowCheckLocalPreflight();
+  },
+
+  async listFlows(): Promise<FlowListItemDTO[]> {
     if (detectRuntimeMode() !== 'standalone') {
       const list =
-        (await callBackend<WorkflowDefinition[] | null>('WorkflowService.ListWorkflows', {}, [])) ??
-        [];
-      return list.map((w) => normalizeWorkflowDefinition(w));
+        (await callBackend<FlowListItemDTO[] | null>('FlowService.ListFlows', {}, [])) ?? [];
+      return list.map(normalizeFlowListItem);
     }
     const rt = await loadStandaloneRuntime();
-    const workflows = await ensureStandaloneWorkflows(rt);
-    return (JSON.parse(JSON.stringify(workflows)) as WorkflowDefinition[]).map((w) =>
-      hydrateStandaloneWorkflowTrust(w, rt),
-    );
+    return rt.standaloneFlowListFlows().map(normalizeFlowListItem);
   },
 
-  async getWorkflow(id: string): Promise<WorkflowDefinition> {
+  async getFlow(slug: string): Promise<FlowFullDTO> {
     if (detectRuntimeMode() !== 'standalone') {
-      return normalizeWorkflowDefinition(
-        await callBackend<WorkflowDefinition>('WorkflowService.GetWorkflow', { id }, [id]),
+      return normalizeFlowFullDTO(
+        await callBackend<FlowFullDTO>('FlowService.GetFlow', { slug }, [slug]),
       );
     }
     const rt = await loadStandaloneRuntime();
-    const workflows = await ensureStandaloneWorkflows(rt);
-    const tpl = rt.STANDALONE_TEMPLATES_3.find((t) => t.id === id || t.code === id);
-    if (tpl) {
-      return hydrateStandaloneWorkflowTrust(
-        JSON.parse(JSON.stringify(tpl.definition)) as WorkflowDefinition,
-        rt,
-      );
-    }
-    const found = workflows.find((w) => w.id === id);
-    if (!found) throw new Error(`Workflow not found: ${id}`);
-    return hydrateStandaloneWorkflowTrust(JSON.parse(JSON.stringify(found)) as WorkflowDefinition, rt);
+    return normalizeFlowFullDTO(rt.standaloneFlowGetFlow(slug));
   },
 
-  async cloneTemplate(
-    templateId: string,
-    customName = '',
-    targetHostIds: string[] = [],
-  ): Promise<WorkflowDefinition> {
+  async createFlow(req: CreateFlowRequest): Promise<FlowFullDTO> {
     if (detectRuntimeMode() !== 'standalone') {
-      return normalizeWorkflowDefinition(
-        await callBackend<WorkflowDefinition>(
-          'WorkflowService.CloneTemplate',
-          { templateId, customName, targetHostIds },
-          [templateId, customName, targetHostIds],
-        ),
+      return normalizeFlowFullDTO(
+        await callBackend<FlowFullDTO>('FlowService.CreateFlow', req, [req]),
       );
     }
     const rt = await loadStandaloneRuntime();
-    const workflows = await ensureStandaloneWorkflows(rt);
-    const tpl = rt.STANDALONE_TEMPLATES_3.find((t) => t.id === templateId || t.code === templateId);
-    if (!tpl) throw new Error(`Template not found: ${templateId}`);
-    const baseName = customName.trim() || tpl.nameZh;
-    const existingNames = new Set(workflows.map((w) => w.name));
-    let finalName = baseName;
-    let idx = 2;
-    while (existingNames.has(finalName)) {
-      finalName = `${baseName} (${idx++})`;
-    }
-    const resolvedHosts =
-      targetHostIds.length > 0
-        ? [...targetHostIds]
-        : standalone.hosts[0]
-          ? [standalone.hosts[0].id]
-          : [];
-    const cloned = hydrateStandaloneWorkflowTrust(
-      rt.materializeClonedPlaybook(
-        {
-          ...(JSON.parse(JSON.stringify(tpl.definition)) as WorkflowDefinition),
-          id: `wf_${Date.now().toString(16)}_${Math.random().toString(16).slice(2, 6)}`,
-          name: finalName,
-          isOfficial: false,
-          templateId: tpl.id,
-          targetHostIds: resolvedHosts,
-          hostSelector: { mode: 'static', hostIds: resolvedHosts, onlineOnly: false },
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        },
-        resolvedHosts,
-      ),
-      rt,
-    );
-    standalone.workflows = [cloned, ...workflows];
-    emitStandalone('workflow:event', { action: 'saved', workflow: cloned });
-    emitStandalone('workflow:updated', { action: 'created', workflowId: cloned.id, workflow: cloned });
-    return JSON.parse(JSON.stringify(cloned)) as WorkflowDefinition;
+    const created = normalizeFlowFullDTO(rt.standaloneFlowCreateFlow(req));
+    emitStandalone('flow:updated', {
+      slug: created.detail.summary.slug,
+      action: 'created',
+      codeDigest: created.detail.summary.codeDigest,
+    });
+    return created;
   },
 
-  async saveWorkflow(def: WorkflowDefinition): Promise<WorkflowDefinition> {
-    const normalized = normalizeWorkflowDefinition(def);
+  async updateFlowMeta(req: UpdateFlowMetaRequest): Promise<FlowFullDTO> {
     if (detectRuntimeMode() !== 'standalone') {
-      return normalizeWorkflowDefinition(
-        await callBackend<WorkflowDefinition>('WorkflowService.SaveWorkflow', normalized, [normalized]),
+      return normalizeFlowFullDTO(
+        await callBackend<FlowFullDTO>('FlowService.UpdateFlowMeta', req, [req]),
       );
     }
     const rt = await loadStandaloneRuntime();
-    const workflows = await ensureStandaloneWorkflows(rt);
-    if (normalized.isOfficial || rt.STANDALONE_TEMPLATES_3.some((t) => t.id === normalized.id)) {
-      throw new Error('Official templates are immutable');
-    }
-    const rep = rt.validateWorkflowClient(normalized);
-    if (!rep.valid) {
-      throw new Error(rep.issues?.[0]?.message || 'Invalid DAG');
-    }
-    const existing = workflows.find((w) => w.id === normalized.id);
-    const saved = hydrateStandaloneWorkflowTrust(
-      {
-        ...(JSON.parse(JSON.stringify(normalized)) as WorkflowDefinition),
-        id: normalized.id || `wf_${Date.now().toString(16)}`,
-        isOfficial: false,
-        trustedDigest: normalized.trustedDigest ?? existing?.trustedDigest,
-        trustedAt: normalized.trustedAt ?? existing?.trustedAt,
-        updatedAt: new Date().toISOString(),
-      },
-      rt,
-    );
-    const idx = workflows.findIndex((w) => w.id === saved.id);
-    if (idx >= 0) {
-      workflows[idx] = saved;
-    } else {
-      standalone.workflows = [saved, ...workflows];
-    }
-    emitStandalone('workflow:event', { action: 'saved', workflow: saved });
-    emitStandalone('workflow:updated', { action: idx >= 0 ? 'updated' : 'created', workflowId: saved.id, workflow: saved });
-    return JSON.parse(JSON.stringify(saved)) as WorkflowDefinition;
+    const updated = normalizeFlowFullDTO(rt.standaloneFlowUpdateMeta(req));
+    emitStandalone('flow:updated', {
+      slug: updated.detail.summary.slug,
+      action: 'updated',
+      codeDigest: updated.detail.summary.codeDigest,
+    });
+    return updated;
   },
 
-  async deleteWorkflow(id: string): Promise<void> {
+  async deleteFlow(slug: string): Promise<void> {
     if (detectRuntimeMode() !== 'standalone') {
-      await callBackend('WorkflowService.DeleteWorkflow', { id }, [id]);
+      await callBackend('FlowService.DeleteFlow', { slug }, [slug]);
       return;
     }
     const rt = await loadStandaloneRuntime();
-    const workflows = await ensureStandaloneWorkflows(rt);
-    if (rt.STANDALONE_TEMPLATES_3.some((t) => t.id === id)) {
-      throw new Error('Official templates are immutable');
-    }
-    standalone.workflows = workflows.filter((w) => w.id !== id);
-    emitStandalone('workflow:event', { action: 'deleted', workflowId: id });
-    emitStandalone('workflow:updated', { action: 'deleted', workflowId: id });
+    rt.standaloneFlowDelete(slug);
+    emitStandalone('flow:updated', { slug, action: 'deleted' });
   },
 
-  async setCronEnabled(id: string, cronExpr: string, enabled: boolean): Promise<WorkflowDefinition> {
+  async readFlowFile(slug: string, relPath: string): Promise<string> {
     if (detectRuntimeMode() !== 'standalone') {
-      return normalizeWorkflowDefinition(
-        await callBackend<WorkflowDefinition>(
-          'WorkflowService.SetCronEnabled',
-          { id, cronExpr, enabled },
-          [id, cronExpr, enabled],
-        ),
+      return callBackend<string>('FlowService.ReadFlowFile', { slug, relPath }, [slug, relPath]);
+    }
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneFlowReadFile(slug, relPath);
+  },
+
+  async writeFlowFile(req: WriteFlowFileRequest): Promise<FlowFullDTO> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeFlowFullDTO(
+        await callBackend<FlowFullDTO>('FlowService.WriteFlowFile', req, [req]),
       );
     }
     const rt = await loadStandaloneRuntime();
-    const workflows = await ensureStandaloneWorkflows(rt);
-    const found = workflows.find((w) => w.id === id);
-    if (!found) throw new Error(`Workflow not found: ${id}`);
-    const nextExpr = cronExpr.trim() || found.cronExpr || '0 * * * *';
-    const fields = nextExpr.split(/\s+/);
-    if (fields.length !== 5 || nextExpr === '99 * * * *') {
-      throw new Error(`Invalid cron expression: ${nextExpr}`);
-    }
-    found.cronExpr = nextExpr;
-    found.cronEnabled = enabled;
-    found.updatedAt = new Date().toISOString();
-    const hydrated = hydrateStandaloneWorkflowTrust(found, rt);
-    emitStandalone('workflow:event', { action: 'saved', workflow: hydrated });
-    emitStandalone('workflow:updated', { action: 'cron_updated', workflowId: hydrated.id, workflow: hydrated });
-    return JSON.parse(JSON.stringify(hydrated)) as WorkflowDefinition;
-  },
-
-  async validateWorkflow(def: WorkflowDefinition): Promise<ValidationReport> {
-    const normalized = normalizeWorkflowDefinition(def);
-    if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<ValidationReport>('WorkflowService.ValidateWorkflow', normalized, [normalized]);
-    }
-    const rt = await loadStandaloneRuntime();
-    return rt.validateWorkflowClient(normalized);
-  },
-
-  async runWorkflow(req: RunRequest): Promise<RunDetail> {
-    const normalizedReq: RunRequest =
-      req.skipProbeIfUnready !== undefined
-        ? {
-            ...req,
-            inputs: {
-              ...(req.inputs ?? {}),
-              skipProbeIfUnready: Boolean(req.skipProbeIfUnready),
-            },
-          }
-        : req;
-    if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<RunDetail>('WorkflowService.RunWorkflow', normalizedReq, [normalizedReq]);
-    }
-    const rt = await loadStandaloneRuntime();
-    const workflows = await ensureStandaloneWorkflows(rt);
-    const workflowRuns = await ensureStandaloneWorkflowRuns(rt);
-    const def = normalizeWorkflowDefinition(
-      normalizedReq.definition ?? (await WorkflowApi.getWorkflow(normalizedReq.workflowId)),
-    );
-    const rep = rt.validateWorkflowClient(def);
-    if (!rep.valid) {
-      throw new Error(rep.issues?.[0]?.message || 'Invalid DAG');
-    }
-    const inputs = normalizedReq.inputs ?? {};
-    const hostIdsFromInputs = Array.isArray(inputs.hostIds)
-      ? (inputs.hostIds as string[])
-      : typeof inputs.targetHostId === 'string' && inputs.targetHostId
-        ? [inputs.targetHostId]
-        : [];
-    const hostIdsFromSelector = def.hostSelector
-      ? rt.standaloneResolveHostSelector(def.hostSelector, standalone.hosts).map((h) => h.id)
-      : [];
-    const hostIds =
-      req.hostIds && req.hostIds.length > 0
-        ? req.hostIds
-        : hostIdsFromInputs.length > 0
-          ? hostIdsFromInputs
-          : hostIdsFromSelector.length > 0
-            ? hostIdsFromSelector
-            : (def.targetHostIds ?? ['jp-tokyo-01']);
-    const mode = req.mode || def.defaultMode || 'canary';
-    const failPolicy = req.failPolicy || def.defaultFailPolicy || 'stop_on_error';
-    const now = new Date().toISOString();
-    const runId = `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
-
-    // Wave 25: TrustDigest check & optional trustAndRun atomic sign-off
-    const trustOverview = rt.standaloneGetTrustOverview(
-      def,
-      getStandalonePlanContext(),
-      standalone.settings.ui.locale || 'zh-CN',
-    );
-    if (req.trustAndRun) {
-      if (req.expectedDigest && req.expectedDigest !== trustOverview.currentDigest) {
-        throw new Error('Workflow digest changed since review; please re-review before trusting.');
-      }
-      const storedIdx = workflows.findIndex((w) => w.id === def.id);
-      if (storedIdx >= 0) {
-        const trustedDef = hydrateStandaloneWorkflowTrust(
-          {
-            ...workflows[storedIdx],
-            trustedDigest: trustOverview.currentDigest,
-            trustedAt: now,
-            isDraftFromChat: false,
-            updatedAt: now,
-          },
-          rt,
-        );
-        workflows[storedIdx] = trustedDef;
-        emitStandalone('workflow:updated', {
-          action: 'trusted',
-          workflowId: trustedDef.id,
-          workflow: trustedDef,
-        });
-      }
-    } else if (
-      (req.triggerPayload?.enforceTrust || def.isDraftFromChat) &&
-      trustOverview.requiresTrust &&
-      !trustOverview.isTrusted
-    ) {
-      const waitingDetail: RunDetail = {
-        id: runId,
-        workflowId: def.id,
-        workflowName: def.name,
-        triggerSource: req.triggerSource || 'manual',
-        mode,
-        failPolicy,
-        status: 'waiting_trust',
-        inputs,
-        hostIds,
-        definitionSnapshot: def,
-        trustOverview,
-        hostStates: {},
-        nodeStates: {},
-        steps: [],
-        artifacts: [],
-        resumable: true,
-        summary: 'Waiting for first-time trust confirmation',
-        zeroTokens: !def.nodes.some((n) => n.type === 'ai.step'),
-        startedAt: now,
-        finishedAt: '',
-      };
-      return JSON.parse(JSON.stringify(waitingDetail)) as RunDetail;
-    }
-    const hostStates: RunDetail['hostStates'] = {};
-    const nodeStates: Record<string, NodeRunState> = {};
-    const steps: StepLogDTO[] = [];
-    const artifacts: WorkflowArtifact[] = [];
-
-    const pauseAtApproval = Boolean(req.triggerPayload?.pauseAtApproval);
-    const approvalNode = pauseAtApproval ? def.nodes.find((n) => n.type === 'hitl.approve') : undefined;
-
-    for (let i = 0; i < hostIds.length; i++) {
-      const hid = hostIds[i];
-      const host = standalone.hosts.find((h) => h.id === hid);
-      const stage = mode === 'canary' && hostIds.length > 1 ? (i === 0 ? 'canary' : 'rollout') : 'single';
-      hostStates[hid] = {
-        hostId: hid,
-        hostName: host?.name || hid,
-        stage,
-        status: approvalNode ? 'waiting_hitl' : 'pass',
-        zeroWrite: def.nodes.every((n) => n.type !== 'ssh.exec' && n.type !== 'sftp.render'),
-        zeroTokens: !def.nodes.some((n) => n.type === 'ai.step'),
-        durationMs: 420 + i * 180,
-        summary: approvalNode ? 'Waiting for approval checkpoint' : 'Completed cleanly',
-        startedAt: now,
-        finishedAt: now,
-      };
-    }
-
-    const primaryHost = hostIds[0] || 'local';
-    const skipProbeIfUnready = Boolean(inputs.skipProbeIfUnready);
-    const planCtx = getStandalonePlanContext();
-    let failedOnUnreadyProbe = false;
-    for (const n of def.nodes) {
-      if (approvalNode && n.id === approvalNode.id) {
-        nodeStates[n.id] = {
-          nodeId: n.id,
-          status: 'waiting_hitl',
-          pendingApprovalId: `ap_${runId}_${n.id}`,
-        };
-        break;
-      }
-      const isProbeStep =
-        n.customNodeId === 'official.probe.cfsm' ||
-        n.inlineDef?.id === 'official.probe.cfsm';
-      const stepSkippedForProbe =
-        isProbeStep && skipProbeIfUnready && !planCtx.probeHubConfigured;
-      const stepBlockedForProbe =
-        isProbeStep && !skipProbeIfUnready && !planCtx.probeHubConfigured;
-      const stepSkipped = Boolean(n.policy?.disabled) || stepSkippedForProbe;
-
-      let stepOutput: Record<string, unknown> = {
-        node: n.id,
-        type: n.type,
-        status: stepBlockedForProbe ? 'FAIL' : stepSkipped ? 'SKIPPED' : 'PASS',
-        secret_exposure: 'REDACTED',
-      };
-      if (isProbeStep) {
-        const targetHostRec = standalone.hosts.find((h) => h.id === primaryHost);
-        if (stepBlockedForProbe) {
-          const fallbackEligible = Boolean(
-            targetHostRec &&
-              targetHostRec.networkMode !== 'nat' &&
-              targetHostRec.status !== 'offline',
-          );
-          failedOnUnreadyProbe = true;
-          stepOutput = {
-            ...stepOutput,
-            exitCode: 1,
-            installed: false,
-            skipped: false,
-            probeHubUnready: true,
-            probeStatus: 'hub_unready',
-            probeFallbackEligible: fallbackEligible,
-            ...(fallbackEligible && targetHostRec ? { probeFallbackHostId: targetHostRec.id } : {}),
-            reason: 'worker_url_or_probe_hub_not_configured',
-          };
-          if (hostStates[primaryHost]) {
-            hostStates[primaryHost] = {
-              ...hostStates[primaryHost],
-              status: 'fail',
-              summary: 'Probe Hub not configured',
-            };
-          }
-        } else if (stepSkippedForProbe) {
-          stepOutput = {
-            ...stepOutput,
-            probeStatus: 'skipped_pending_probe',
-            skipped: true,
-            skipProbeIfUnready: true,
-            autoTag: '待装探针',
-          };
-          if (targetHostRec) {
-            const parsedTags = parseHostAutoTags(targetHostRec.autoTagsJson);
-            parsedTags.dims.probe = {
-              value: 'needs_probe',
-              labelZh: '待装探针',
-              labelEn: 'Needs Probe',
-              tone: 'warn',
-              source: 'official.probe.cfsm',
-              updatedAt: now,
-            };
-            targetHostRec.autoTagsJson = JSON.stringify(parsedTags);
-            targetHostRec.updatedAt = now;
-            emitStandalone('vps:updated', { ...targetHostRec });
-          }
-        } else {
-          stepOutput = {
-            ...stepOutput,
-            probeStatus: 'online',
-            heartbeatVerified: true,
-            cpuPct: 12.4,
-            memPct: 28.1,
-            reportLatencyMs: 36,
-            reportedAt: now,
-          };
-          if (targetHostRec) {
-            const parsedTags = parseHostAutoTags(targetHostRec.autoTagsJson);
-            parsedTags.dims.probe = {
-              value: 'online',
-              labelZh: '探针在线',
-              labelEn: 'Probe Online',
-              tone: 'success',
-              source: 'official.probe.cfsm',
-              updatedAt: now,
-            };
-            targetHostRec.autoTagsJson = JSON.stringify(parsedTags);
-            targetHostRec.updatedAt = now;
-            emitStandalone('vps:updated', { ...targetHostRec });
-          }
-        }
-      }
-
-      nodeStates[n.id] = {
-        nodeId: n.id,
-        status: stepBlockedForProbe ? 'failed' : stepSkipped ? 'skipped' : 'passed',
-        durationMs: 120,
-        attempt: 1,
-      };
-      steps.push({
-        id: `step-${runId}-${n.id}`,
-        runId,
-        hostId: primaryHost,
-        nodeId: n.id,
-        blockType: n.type,
-        status: stepBlockedForProbe ? 'fail' : stepSkipped ? 'skipped' : 'pass',
-        outPort: stepBlockedForProbe ? 'error' : 'out',
-        input: { ...(n.config ?? {}), inputs },
-        output: stepOutput,
-        logsText: stepBlockedForProbe
-          ? `[${now.slice(11, 19)}] [cfsm] blocked: Probe Hub is not configured`
-          : `[${now.slice(11, 19)}] ${n.type} node=${n.id} lock=${n.concurrencyKey || 'none'} secret=[REDACTED]`,
-        ...(stepBlockedForProbe
-          ? { errorText: '探针中枢未就绪：请先配置探针中枢、初始化兜底中枢，或选择本次跳过装探针' }
-          : {}),
-        zeroWrite: stepBlockedForProbe || (n.type !== 'ssh.exec' && n.type !== 'sftp.render'),
-        durationMs: 120,
-        attempt: 1,
-        startedAt: now,
-        finishedAt: now,
-      });
-      if (stepBlockedForProbe) {
-        break;
-      }
-
-      if (n.type === 'output.artifact' && Array.isArray(n.config?.artifacts)) {
-        const specs = n.config.artifacts as ArtifactSpec[];
-        specs.forEach((spec, idx) => {
-          const renderedValue = (spec.valueTemplate || '')
-            .replace(/\{\{inputs\.nodeTag\}\}/g, String(inputs.nodeTag || 'node-01'))
-            .replace(/\{\{inputs\.listenPort\}\}/g, String(inputs.listenPort || 443));
-          artifacts.push({
-            id: `art-${runId}-${n.id}-${idx}`,
-            runId,
-            kind: spec.kind,
-            title: spec.title || `Artifact ${idx + 1}`,
-            subtitle: spec.subtitle,
-            value: renderedValue || `routehelm://${def.id}/${runId}`,
-            columns: spec.columns,
-            rows:
-              spec.kind === 'metrics_table'
-                ? hostIds.map((hid, hIdx) => ({
-                    host: standalone.hosts.find((h) => h.id === hid)?.name || hid,
-                    rttMs: 36 + hIdx * 14,
-                    downMbps: 185 - hIdx * 18,
-                    status: 'PASS',
-                  }))
-                : undefined,
-            filename: spec.filename,
-            nodeId: n.id,
-            createdAt: now,
-          });
-        });
-      }
-    }
-
-    const pendingApproval = approvalNode
-      ? {
-          approvalId: `ap_${runId}_${approvalNode.id}`,
-          runId,
-          workflowId: def.id,
-          nodeId: approvalNode.id,
-          nodeLabel: approvalNode.label,
-          kind: 'hitl.approve',
-          summary: String(approvalNode.config?.summary || 'Confirm to resume workflow'),
-          tweakFields: Array.isArray(approvalNode.config?.tweakFields)
-            ? (approvalNode.config.tweakFields as WorkflowInputField[])
-            : [],
-          currentValues: inputs,
-          status: 'pending',
-          createdAt: now,
-        }
-      : undefined;
-
-    const detail: RunDetail = {
-      id: runId,
-      workflowId: def.id,
-      workflowName: def.name,
-      triggerSource: req.triggerSource || 'manual',
-      mode,
-      failPolicy,
-      status: failedOnUnreadyProbe ? 'failed' : approvalNode ? 'waiting_hitl' : 'passed',
-      inputs,
-      hostIds,
-      canaryHostId: mode === 'canary' ? hostIds[0] : undefined,
-      pendingHitlId: pendingApproval?.approvalId,
-      pendingNodeId: approvalNode?.id,
-      pendingApproval,
-      definitionSnapshot: def,
-      hostStates,
-      nodeStates,
-      steps,
-      artifacts,
-      resumable: true,
-      summary: failedOnUnreadyProbe
-        ? 'Blocked at Step 5: Probe Hub not configured'
-        : approvalNode
-          ? `Waiting approval at ${approvalNode.label}`
-          : `${hostIds.length}/${hostIds.length} PASS`,
-      zeroTokens: !def.nodes.some((n) => n.type === 'ai.step'),
-      startedAt: now,
-      finishedAt: approvalNode ? '' : now,
-    };
-    standalone.workflowRuns = [detail, ...workflowRuns];
-    emitStandalone('workflow:run', detail);
-    emitStandalone('workflow:run_updated', detail);
-    LogsApi.publishLocal('workflow', 'info', 'workflow.run', `Run ${def.name} (${detail.summary})`);
-    return JSON.parse(JSON.stringify(detail)) as RunDetail;
-  },
-
-  async startBatchRun(req: BatchRunRequest): Promise<BatchRunResult> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<BatchRunResult>('WorkflowService.StartBatchRun', req, [req]);
-    }
-    const batchId = `batch-${Date.now().toString(36)}`;
-    const runs: RunDetail[] = [];
-    for (let i = 0; i < req.batchInputs.length; i++) {
-      const r = await WorkflowApi.runWorkflow({
-        workflowId: req.workflowId,
-        inputs: req.batchInputs[i],
-        definition: req.definition,
-      });
-      r.batchId = batchId;
-      r.batchIndex = i;
-      r.batchTotal = req.batchInputs.length;
-      const workflowRuns = await ensureStandaloneWorkflowRuns();
-      const idx = workflowRuns.findIndex((x) => x.id === r.id);
-      if (idx >= 0) workflowRuns[idx] = r;
-      runs.push(r);
-    }
-    return { batchId, runs };
-  },
-
-  async rerunFromNode(req: RerunFromNodeRequest): Promise<RunDetail> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<RunDetail>('WorkflowService.RerunFromNode', req, [req]);
-    }
-    const workflowRuns = await ensureStandaloneWorkflowRuns();
-    const run = workflowRuns.find((r) => r.id === req.runId);
-    if (!run) throw new Error(`Run not found: ${req.runId}`);
-    const now = new Date().toISOString();
-    const nextRun: RunDetail = {
-      ...(JSON.parse(JSON.stringify(run)) as RunDetail),
-      status: 'passed',
-      pendingApproval: undefined,
-      pendingHitlId: undefined,
-      pendingNodeId: undefined,
-      summary: `Re-ran from ${req.nodeId} PASS`,
-      finishedAt: now,
-    };
-    nextRun.nodeStates = {
-      ...(nextRun.nodeStates ?? {}),
-      [req.nodeId]: { nodeId: req.nodeId, status: 'passed', durationMs: 95, attempt: 2 },
-    };
-    const idx = workflowRuns.findIndex((r) => r.id === req.runId);
-    if (idx >= 0) workflowRuns[idx] = nextRun;
-    emitStandalone('workflow:run', nextRun);
-    emitStandalone('workflow:run_updated', nextRun);
-    return JSON.parse(JSON.stringify(nextRun)) as RunDetail;
-  },
-
-  async resolveApproval(req: ResolveApprovalRequest): Promise<RunDetail> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<RunDetail>('WorkflowService.ResolveApproval', req, [req]);
-    }
-    const workflowRuns = await ensureStandaloneWorkflowRuns();
-    const run = workflowRuns.find((r) => r.id === req.runId);
-    if (!run) throw new Error(`Run not found: ${req.runId}`);
-    const now = new Date().toISOString();
-    run.status = req.approve ? 'passed' : 'aborted';
-    if (run.pendingApproval) {
-      run.pendingApproval = {
-        ...run.pendingApproval,
-        status: req.approve ? 'approved' : 'rejected',
-      };
-    }
-    run.pendingHitlId = undefined;
-    run.pendingNodeId = undefined;
-    run.finishedAt = now;
-    run.summary = req.approve ? 'Approved & resumed PASS' : 'Rejected by operator';
-    emitStandalone('workflow:run', run);
-    emitStandalone('workflow:run_updated', run);
-    return JSON.parse(JSON.stringify(run)) as RunDetail;
-  },
-
-  async getRunArtifacts(runId: string): Promise<WorkflowArtifact[]> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return (
-        (await callBackend<WorkflowArtifact[] | null>(
-          'WorkflowService.GetRunArtifacts',
-          { runId },
-          [runId],
-        )) ?? []
-      );
-    }
-    const workflowRuns = await ensureStandaloneWorkflowRuns();
-    const run = workflowRuns.find((r) => r.id === runId);
-    return JSON.parse(JSON.stringify(run?.artifacts ?? [])) as WorkflowArtifact[];
-  },
-
-  async retryRunHost(runId: string, hostId: string): Promise<RunDetail> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<RunDetail>('WorkflowService.RetryRunHost', { runId, hostId }, [runId, hostId]);
-    }
-    const workflowRuns = await ensureStandaloneWorkflowRuns();
-    const run = workflowRuns.find((r) => r.id === runId);
-    if (!run) throw new Error(`Run not found: ${runId}`);
-    if (run.hostStates[hostId]) {
-      run.hostStates[hostId] = {
-        ...run.hostStates[hostId],
-        status: 'pass',
-        error: '',
-        summary: 'Retried single host PASS',
-      };
-    }
-    run.status = 'passed';
-    emitStandalone('workflow:run_updated', run);
-    return JSON.parse(JSON.stringify(run)) as RunDetail;
-  },
-
-  async resolveManualGate(runId: string, nodeId: string, optionId: string): Promise<RunDetail> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<RunDetail>(
-        'WorkflowService.ResolveManualGate',
-        { runId, nodeId, optionId },
-        [runId, nodeId, optionId],
-      );
-    }
-    const workflowRuns = await ensureStandaloneWorkflowRuns();
-    const run = workflowRuns.find((r) => r.id === runId);
-    if (!run) throw new Error(`Run not found: ${runId}`);
-    run.status = optionId === 'fail' ? 'aborted' : 'passed';
-    emitStandalone('workflow:run_updated', run);
-    return JSON.parse(JSON.stringify(run)) as RunDetail;
-  },
-
-  async triggerCronNow(workflowId: string): Promise<RunDetail> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<RunDetail>('WorkflowService.TriggerCronNow', { workflowId }, [workflowId]);
-    }
-    LogsApi.publishLocal('cron', 'info', 'workflow.cron', `Triggered Cron patrol for ${workflowId}`);
-    return WorkflowApi.runWorkflow({ workflowId, triggerSource: 'cron' });
-  },
-
-  async listRuns(workflowId = '', limit = 30): Promise<RunDetail[]> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return (
-        (await callBackend<RunDetail[] | null>('WorkflowService.ListRuns', { workflowId, limit }, [
-          workflowId,
-          limit,
-        ])) ?? []
-      );
-    }
-    const workflowRuns = await ensureStandaloneWorkflowRuns();
-    return workflowRuns
-      .filter((r) => !workflowId || r.workflowId === workflowId)
-      .slice(0, limit);
-  },
-
-  async getRunDetail(runId: string): Promise<RunDetail> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<RunDetail>('WorkflowService.GetRunDetail', { runId }, [runId]);
-    }
-    const workflowRuns = await ensureStandaloneWorkflowRuns();
-    const run = workflowRuns.find((r) => r.id === runId);
-    if (!run) throw new Error(`Run not found: ${runId}`);
-    return JSON.parse(JSON.stringify(run)) as RunDetail;
-  },
-
-  async testStep(req: TestStepRequest): Promise<TestStepResult> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return normalizeTestStepResult(
-        await callBackend<TestStepResult>('WorkflowService.TestStep', req, [req]),
-      );
-    }
-    const rt = await loadStandaloneRuntime();
-    return rt.standaloneTestStep(req, (chunk) => emitStandalone('workflow:step_log', chunk));
-  },
-
-  async getOfficialCustomNodeDefault(id: string): Promise<CustomNodeDef> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return normalizeCustomNodeDef(
-        await callBackend<CustomNodeDef>(
-          'WorkflowService.GetOfficialCustomNodeDefault',
-          { id },
-          [id],
-        ),
-      );
-    }
-    const rt = await loadStandaloneRuntime();
-    const found = rt.getOfficialCustomNodeDefault(id);
-    if (!found) throw new Error(`No official preset definition found for "${id}"`);
-    return found;
-  },
-
-  async previewStepPlan(req: PreviewStepPlanRequest): Promise<StepExecutionPlan> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return normalizeStepExecutionPlan(
-        await callBackend<StepExecutionPlan>('WorkflowService.PreviewStepPlan', req, [req]),
-      );
-    }
-    const rt = await loadStandaloneRuntime();
-    return rt.standalonePreviewStepPlan(req, {
-      hosts: standalone.hosts,
-      connectors: standalone.settings.connectors ?? [],
-      probeHubUrl: standalone.settings.probeHub?.cfWorkerUrl || standalone.settings.probeHub?.fallbackPublicBaseUrl,
+    const updated = normalizeFlowFullDTO(rt.standaloneFlowWriteFile(req));
+    emitStandalone('flow:updated', {
+      slug: updated.detail.summary.slug,
+      action: 'file_written',
+      codeDigest: updated.detail.summary.codeDigest,
     });
+    return updated;
   },
 
-  async previewWorkflowPlan(
-    req: PreviewWorkflowPlanRequest,
-  ): Promise<Record<string, StepExecutionPlan>> {
+  async undoLastAIChange(slug: string): Promise<FlowFullDTO> {
     if (detectRuntimeMode() !== 'standalone') {
-      const raw =
-        (await callBackend<Record<string, StepExecutionPlan> | null>(
-          'WorkflowService.PreviewWorkflowPlan',
-          req,
-          [req],
-        )) ?? {};
-      const out: Record<string, StepExecutionPlan> = {};
-      for (const [k, v] of Object.entries(raw)) {
-        if (v) out[k] = normalizeStepExecutionPlan(v);
-      }
-      return out;
+      return normalizeFlowFullDTO(
+        await callBackend<FlowFullDTO>('FlowService.UndoLastAIChange', { slug }, [slug]),
+      );
     }
     const rt = await loadStandaloneRuntime();
-    return rt.standalonePreviewWorkflowPlan(req, {
-      hosts: standalone.hosts,
-      connectors: standalone.settings.connectors ?? [],
-      probeHubUrl: standalone.settings.probeHub?.cfWorkerUrl || standalone.settings.probeHub?.fallbackPublicBaseUrl,
+    const restored = normalizeFlowFullDTO(rt.standaloneFlowUndoLastAIChange(slug));
+    emitStandalone('flow:updated', {
+      slug: restored.detail.summary.slug,
+      action: 'undo',
+      codeDigest: restored.detail.summary.codeDigest,
     });
-  },
-
-  async listActiveCronSessions(): Promise<Array<{ workflowId: string; name: string; cronExpr: string; kind: string }>> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return (
-        (await callBackend<Array<{ workflowId: string; name: string; cronExpr: string; kind: string }> | null>(
-          'WorkflowService.ListActiveCronSessions',
-          {},
-          [],
-        )) ?? []
-      );
-    }
-    const workflows = await ensureStandaloneWorkflows();
-    return workflows
-      .filter((w) => w.cronEnabled && w.cronExpr)
-      .map((w) => ({
-        workflowId: w.id,
-        name: w.name,
-        cronExpr: w.cronExpr || '0 * * * *',
-        kind: 'CRON',
-      }));
-  },
-
-  async listCustomNodes(): Promise<CustomNodeDef[]> {
-    if (detectRuntimeMode() !== 'standalone') {
-      const list =
-        (await callBackend<CustomNodeDef[] | null>('WorkflowService.ListCustomNodes', {}, [])) ?? [];
-      return list.map(normalizeCustomNodeDef);
-    }
-    const rt = await loadStandaloneRuntime();
-    return rt.standaloneListCustomNodes().map(normalizeCustomNodeDef);
-  },
-
-  async getCustomNode(id: string): Promise<CustomNodeDef> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return normalizeCustomNodeDef(
-        await callBackend<CustomNodeDef>('WorkflowService.GetCustomNode', { id }, [id]),
-      );
-    }
-    const rt = await loadStandaloneRuntime();
-    const found = rt.standaloneGetCustomNode(id);
-    if (!found) throw new Error(`Custom node not found: ${id}`);
-    return normalizeCustomNodeDef(found);
-  },
-
-  async saveCustomNode(def: CustomNodeDef): Promise<CustomNodeDef> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return normalizeCustomNodeDef(
-        await callBackend<CustomNodeDef>('WorkflowService.SaveCustomNode', def, [def]),
-      );
-    }
-    const rt = await loadStandaloneRuntime();
-    const saved = normalizeCustomNodeDef(rt.standaloneSaveCustomNode(def));
-    emitStandalone('workflow:custom_node', { action: 'saved', node: saved });
-    return saved;
-  },
-
-  async deleteCustomNode(id: string): Promise<void> {
-    if (detectRuntimeMode() !== 'standalone') {
-      await callBackend<void>('WorkflowService.DeleteCustomNode', { id }, [id]);
-      return;
-    }
-    const rt = await loadStandaloneRuntime();
-    rt.standaloneDeleteCustomNode(id);
-    emitStandalone('workflow:custom_node', { action: 'deleted', id });
-  },
-
-  async duplicateCustomNode(id: string, newName = ''): Promise<CustomNodeDef> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return normalizeCustomNodeDef(
-        await callBackend<CustomNodeDef>(
-          'WorkflowService.DuplicateCustomNode',
-          { id, newName },
-          [id, newName],
-        ),
-      );
-    }
-    const rt = await loadStandaloneRuntime();
-    const dup = normalizeCustomNodeDef(rt.standaloneDuplicateCustomNode(id, newName || undefined));
-    emitStandalone('workflow:custom_node', { action: 'saved', node: dup });
-    return dup;
-  },
-
-  async resetOfficialCustomNode(id: string): Promise<CustomNodeDef> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return normalizeCustomNodeDef(
-        await callBackend<CustomNodeDef>('WorkflowService.ResetOfficialCustomNode', { id }, [id]),
-      );
-    }
-    const rt = await loadStandaloneRuntime();
-    const restored = normalizeCustomNodeDef(rt.standaloneResetOfficialCustomNode(id));
-    emitStandalone('workflow:custom_node', { action: 'saved', node: restored });
     return restored;
   },
 
-  async importCustomNodeJSON(rawJson: string): Promise<CustomNodeDef> {
+  async openFlowDir(slug: string): Promise<string> {
     if (detectRuntimeMode() !== 'standalone') {
-      return normalizeCustomNodeDef(
-        await callBackend<CustomNodeDef>(
-          'WorkflowService.ImportCustomNodeJSON',
-          { rawJson },
-          [rawJson],
-        ),
-      );
+      return callBackend<string>('FlowService.OpenFlowDir', { slug }, [slug]);
     }
     const rt = await loadStandaloneRuntime();
-    const imported = normalizeCustomNodeDef(rt.standaloneImportCustomNodeJSON(rawJson));
-    emitStandalone('workflow:custom_node', { action: 'saved', node: imported });
-    return imported;
+    return rt.standaloneFlowOpenDir(slug);
   },
 
-  async exportCustomNodeJSON(id: string): Promise<string> {
+  async importFlowZip(req: ImportFlowZipRequest): Promise<ImportFlowZipResult> {
     if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<string>('WorkflowService.ExportCustomNodeJSON', { id }, [id]);
+      const raw = await callBackend<ImportFlowZipResult>('FlowService.ImportFlowZip', req, [req]);
+      return {
+        preview: {
+          ...raw.preview,
+          declaredEffects: Array.isArray(raw.preview?.declaredEffects)
+            ? raw.preview.declaredEffects
+            : [],
+          files: Array.isArray(raw.preview?.files) ? raw.preview.files : [],
+        },
+        flow: raw.flow ? normalizeFlowFullDTO(raw.flow) : null,
+      };
     }
     const rt = await loadStandaloneRuntime();
-    return rt.standaloneExportCustomNodeJSON(id);
+    const res = rt.standaloneFlowImportZip(req);
+    if (res.flow) {
+      emitStandalone('flow:updated', {
+        slug: res.flow.detail.summary.slug,
+        action: 'imported',
+        codeDigest: res.flow.detail.summary.codeDigest,
+      });
+    }
+    return res;
   },
 
-  async inspectLocalScriptMeta(path: string, isDir = false): Promise<LocalScriptMeta> {
+  async exportFlowZip(slug: string): Promise<ExportFlowZipResult> {
     if (detectRuntimeMode() !== 'standalone') {
-      return normalizeLocalScriptMeta(
-        await callBackend<LocalScriptMeta>(
-          'WorkflowService.InspectLocalScriptMeta',
-          { path, isDir },
-          [path, isDir],
-        ),
-      );
+      return callBackend<ExportFlowZipResult>('FlowService.ExportFlowZip', { slug }, [slug]);
     }
     const rt = await loadStandaloneRuntime();
-    return normalizeLocalScriptMeta(rt.standaloneInspectLocalScriptMeta(path, isDir));
+    return rt.standaloneFlowExportZip(slug);
   },
 
-  async pickLocalScriptPath(mode: 'file' | 'dir' = 'file'): Promise<string> {
+  async updateBinding(binding: FlowBinding): Promise<FlowBinding> {
     if (detectRuntimeMode() !== 'standalone') {
-      return (
-        (await callBackend<string | null>('WorkflowService.PickLocalScriptPath', { mode }, [mode])) ??
-        ''
-      );
-    }
-    return '';
-  },
-
-  async resolveHostSelector(selector: HostSelector): Promise<ResolvedHostTarget[]> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return (
-        (await callBackend<ResolvedHostTarget[] | null>(
-          'WorkflowService.ResolveHostSelector',
-          selector,
-          [selector],
-        )) ?? []
-      );
+      const res = await callBackend<FlowBinding>('FlowService.UpdateBinding', binding, [binding]);
+      return normalizeFlowBinding(res) ?? binding;
     }
     const rt = await loadStandaloneRuntime();
-    return rt.standaloneResolveHostSelector(selector, standalone.hosts);
+    const saved = rt.standaloneFlowUpdateBinding(binding);
+    emitStandalone('flow:updated', { slug: saved.slug, action: 'binding_updated' });
+    return saved;
   },
 
-  async getTrustOverview(def: WorkflowDefinition, locale = 'zh-CN'): Promise<TrustOverview> {
-    const normalized = normalizeWorkflowDefinition(def);
+  async updateSchedule(sched: FlowSchedule): Promise<FlowSchedule> {
     if (detectRuntimeMode() !== 'standalone') {
-      return normalizeTrustOverview(
-        await callBackend<TrustOverview>(
-          'WorkflowService.GetTrustOverview',
-          { definition: normalized, locale },
-          [normalized, locale],
-        ),
-      );
+      return callBackend<FlowSchedule>('FlowService.UpdateSchedule', sched, [sched]);
     }
     const rt = await loadStandaloneRuntime();
-    return normalizeTrustOverview(
-      rt.standaloneGetTrustOverview(normalized, getStandalonePlanContext(), locale),
-    );
-  },
-
-  async trustWorkflow(workflowId: string, expectedDigest = ''): Promise<WorkflowDefinition> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return normalizeWorkflowDefinition(
-        await callBackend<WorkflowDefinition>(
-          'WorkflowService.TrustWorkflow',
-          { workflowId, expectedDigest },
-          [workflowId, expectedDigest],
-        ),
-      );
-    }
-    const rt = await loadStandaloneRuntime();
-    const workflows = await ensureStandaloneWorkflows(rt);
-    const idx = workflows.findIndex((w) => w.id === workflowId);
-    if (idx < 0) throw new Error(`Workflow not found: ${workflowId}`);
-    const cur = workflows[idx];
-    const currentDigest = rt.computeStandaloneTrustDigest(cur);
-    if (expectedDigest && expectedDigest !== currentDigest) {
-      throw new Error('Workflow digest changed since review; please re-review before trusting.');
-    }
-    const now = new Date().toISOString();
-    const trusted = hydrateStandaloneWorkflowTrust(
-      {
-        ...cur,
-        trustedDigest: currentDigest,
-        trustedAt: now,
-        isDraftFromChat: false,
-        updatedAt: now,
-      },
-      rt,
-    );
-    workflows[idx] = trusted;
-    emitStandalone('workflow:event', { action: 'saved', workflow: trusted });
-    emitStandalone('workflow:updated', {
-      action: 'trusted',
-      workflowId: trusted.id,
-      workflow: trusted,
+    const saved = rt.standaloneFlowUpdateSchedule(sched);
+    emitStandalone('flow:updated', {
+      slug: saved.slug,
+      action: 'schedule_updated',
+      scheduleId: saved.id,
     });
-    return JSON.parse(JSON.stringify(trusted)) as WorkflowDefinition;
+    return saved;
   },
 
-  async revokeWorkflowTrust(workflowId: string): Promise<WorkflowDefinition> {
+  async deleteSchedule(id: string): Promise<void> {
     if (detectRuntimeMode() !== 'standalone') {
-      return normalizeWorkflowDefinition(
-        await callBackend<WorkflowDefinition>(
-          'WorkflowService.RevokeWorkflowTrust',
-          { workflowId },
-          [workflowId],
-        ),
+      await callBackend('FlowService.DeleteSchedule', { id }, [id]);
+      return;
+    }
+    const rt = await loadStandaloneRuntime();
+    rt.standaloneFlowDeleteSchedule(id);
+    emitStandalone('flow:updated', { action: 'schedule_deleted', scheduleId: id });
+  },
+
+  async getTrustDiff(slug: string): Promise<TrustDiffReport> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeTrustDiffReport(
+        await callBackend<TrustDiffReport>('FlowService.GetTrustDiff', { slug }, [slug]),
       );
     }
     const rt = await loadStandaloneRuntime();
-    const workflows = await ensureStandaloneWorkflows(rt);
-    const idx = workflows.findIndex((w) => w.id === workflowId);
-    if (idx < 0) throw new Error(`Workflow not found: ${workflowId}`);
-    const now = new Date().toISOString();
-    const revoked = hydrateStandaloneWorkflowTrust(
-      {
-        ...workflows[idx],
-        trustedDigest: '',
-        trustedAt: '',
-        updatedAt: now,
-      },
-      rt,
-    );
-    workflows[idx] = revoked;
-    emitStandalone('workflow:event', { action: 'saved', workflow: revoked });
-    emitStandalone('workflow:updated', {
-      action: 'trust_revoked',
-      workflowId: revoked.id,
-      workflow: revoked,
-    });
-    return JSON.parse(JSON.stringify(revoked)) as WorkflowDefinition;
+    return normalizeTrustDiffReport(rt.standaloneFlowGetTrustDiff(slug));
   },
 
-  async retryFailedHosts(runId: string): Promise<RunDetail> {
+  async trustFlow(slug: string, expectedDigest = ''): Promise<FlowTrust> {
     if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<RunDetail>('WorkflowService.RetryFailedHosts', { runId }, [runId]);
-    }
-    const workflowRuns = await ensureStandaloneWorkflowRuns();
-    const run = workflowRuns.find((r) => r.id === runId);
-    if (!run) throw new Error(`Run not found: ${runId}`);
-    const failedIds =
-      run.failedHostIds && run.failedHostIds.length > 0
-        ? run.failedHostIds
-        : Object.values(run.hostStates)
-            .filter((h) => h.status === 'fail' || h.status === 'failed')
-            .map((h) => h.hostId);
-    const now = new Date().toISOString();
-    const nextHostStates = { ...run.hostStates };
-    for (const hid of failedIds) {
-      if (nextHostStates[hid]) {
-        nextHostStates[hid] = {
-          ...nextHostStates[hid],
-          status: 'pass',
-          error: '',
-          summary: 'Retried failed host PASS',
-          finishedAt: now,
-        };
-      }
-    }
-    const nextRun: RunDetail = {
-      ...(JSON.parse(JSON.stringify(run)) as RunDetail),
-      status: 'passed',
-      hostStates: nextHostStates,
-      failedHostIds: [],
-      summary: `Retried ${failedIds.length || 1} failed host(s) PASS`,
-      finishedAt: now,
-    };
-    const idx = workflowRuns.findIndex((r) => r.id === runId);
-    if (idx >= 0) workflowRuns[idx] = nextRun;
-    emitStandalone('workflow:run', nextRun);
-    emitStandalone('workflow:run_updated', nextRun);
-    return JSON.parse(JSON.stringify(nextRun)) as RunDetail;
-  },
-
-  async generateStepFromPrompt(req: GenerateStepRequest): Promise<GenerateStepDraft> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<GenerateStepDraft>('WorkflowService.GenerateStepFromPrompt', req, [req]);
-    }
-    const rt = await loadStandaloneRuntime();
-    return rt.standaloneGenerateStepFromPrompt(req);
-  },
-
-  async distillWorkflowFromSession(req: DistillWorkflowRequest): Promise<DistillWorkflowResult> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return normalizeDistillWorkflowResult(
-        await callBackend<DistillWorkflowResult>(
-          'WorkflowService.DistillWorkflowFromSession',
-          req,
-          [req],
-        ),
+      return callBackend<FlowTrust>(
+        'FlowService.TrustFlow',
+        { slug, expectedDigest },
+        [slug, expectedDigest],
       );
     }
     const rt = await loadStandaloneRuntime();
-    const workflows = await ensureStandaloneWorkflows(rt);
-    const sess = standalone.agentSessions.find((s) => s.id === req.sessionId);
-    const msgs = standalone.agentMessages.get(req.sessionId) ?? [];
-    const sessionParts = msgs.flatMap((m) =>
-      m.parts
-        .filter((p) => p.type === 'tool-call' || p.type === 'approval-request')
-        .map((p) => ({
-          toolName: p.toolName,
-          args: p.args,
-          command: p.editedCommand || p.command,
-        })),
-    );
-    const distilled = normalizeDistillWorkflowResult(
-      rt.standaloneDistillWorkflowFromSession(
-        req,
-        getStandalonePlanContext(),
-        sessionParts,
-        sess?.hostIds ?? [],
-      ),
-    );
-    const hydrated = hydrateStandaloneWorkflowTrust(distilled.workflow, rt);
-    standalone.workflows = [hydrated, ...workflows.filter((w) => w.id !== hydrated.id)];
-    distilled.workflow = hydrated;
-    emitStandalone('workflow:event', { action: 'saved', workflow: hydrated });
-    emitStandalone('workflow:updated', {
-      action: 'created',
-      workflowId: hydrated.id,
-      workflow: hydrated,
+    const tr = rt.standaloneFlowTrust(slug, expectedDigest);
+    emitStandalone('flow:updated', { slug, action: 'trusted', codeDigest: tr.codeDigest });
+    return tr;
+  },
+
+  async runFlow(req: RunFlowRequest): Promise<RunFlowResponse> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeRunFlowResponse(
+        await callBackend<RunFlowResponse>('FlowService.RunFlow', req, [req]),
+      );
+    }
+    const rt = await loadStandaloneRuntime();
+    const res = normalizeRunFlowResponse(rt.standaloneFlowRun(req));
+    if (res.result?.run) {
+      emitStandalone('flow:run', {
+        eventType: 'flow:run_finished',
+        runId: res.result.run.id,
+        slug: res.result.run.slug,
+        status: res.result.run.status,
+        summary: res.result.run.summary,
+      });
+    }
+    return res;
+  },
+
+  async resumeCanary(runId: string, approve: boolean): Promise<void> {
+    if (detectRuntimeMode() !== 'standalone') {
+      await callBackend('FlowService.ResumeCanary', { runId, approve }, [runId, approve]);
+      return;
+    }
+    emitStandalone('flow:run', {
+      eventType: 'flow:run_finished',
+      runId,
+      status: approve ? 'passed' : 'aborted',
     });
-    return JSON.parse(JSON.stringify(distilled)) as DistillWorkflowResult;
+  },
+
+  async cancelRun(runId: string): Promise<void> {
+    if (detectRuntimeMode() !== 'standalone') {
+      await callBackend('FlowService.CancelRun', { runId }, [runId]);
+      return;
+    }
+    emitStandalone('flow:run', { eventType: 'flow:run_finished', runId, status: 'canceled' });
+  },
+
+  async listRuns(slug = '', limit = 30): Promise<FlowRunRecord[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const list =
+        (await callBackend<FlowRunRecord[] | null>('FlowService.ListRuns', { slug, limit }, [
+          slug,
+          limit,
+        ])) ?? [];
+      return list.map(normalizeFlowRunRecord);
+    }
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneFlowListRuns(slug, limit).map(normalizeFlowRunRecord);
+  },
+
+  async getRunDetail(runId: string): Promise<FlowRunDetailDTO> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeFlowRunDetail(
+        await callBackend<FlowRunDetailDTO>('FlowService.GetRunDetail', { runId }, [runId]),
+      );
+    }
+    const rt = await loadStandaloneRuntime();
+    return normalizeFlowRunDetail(rt.standaloneFlowGetRunDetail(runId));
+  },
+
+  async listHostRuns(hostId: string, limit = 30): Promise<FlowRunRecord[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const list =
+        (await callBackend<FlowRunRecord[] | null>(
+          'FlowService.ListHostRuns',
+          { hostId, limit },
+          [hostId, limit],
+        )) ?? [];
+      return list.map(normalizeFlowRunRecord);
+    }
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneFlowListHostRuns(hostId, limit).map(normalizeFlowRunRecord);
   },
 };
-
 
 export const UpdaterApi = {
   async getStatus(): Promise<UpdaterStatus> {

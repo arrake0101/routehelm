@@ -83,12 +83,22 @@ const FRIENDLY_TOOL_KEYS: Record<string, string> = {
   custom_node_manage: 'core.agent.trace.tool.custom_node_manage',
   terminal_snippet_manage: 'core.agent.trace.tool.terminal_snippet_manage',
   sftp_chmod: 'core.agent.trace.tool.sftp_chmod',
+  flow_list: 'core.agent.trace.tool.flow_list',
+  flow_inspect: 'core.agent.trace.tool.flow_inspect',
+  flow_upsert: 'core.agent.trace.tool.flow_upsert',
+  flow_run: 'core.agent.trace.tool.flow_run',
+  flow_runs_read: 'core.agent.trace.tool.flow_runs_read',
 };
 
 const FRIENDLY_TOOL_FALLBACKS: Record<string, { zh: string; en: string }> = {
   workflow_update: { zh: '更新流程定义', en: 'Update Playbook' },
   workflow_distill_from_chat: { zh: '从对话固化流程', en: 'Distill Chat to Playbook' },
   workflow_run: { zh: '运行自动化流程', en: 'Run Playbook' },
+  flow_list: { zh: '列出自动化流程', en: 'List Flows' },
+  flow_inspect: { zh: '查看流程目录与脚本', en: 'Inspect Flow Folder' },
+  flow_upsert: { zh: '编辑本地流程草案', en: 'Upsert Flow Draft' },
+  flow_run: { zh: '运行自动化流程', en: 'Run Flow' },
+  flow_runs_read: { zh: '查询流程运行记录', en: 'Read Flow Runs' },
 };
 
 function tFallback(
@@ -272,6 +282,24 @@ function extractArgPreview(call: UIMessagePart): string {
     const mode = strField(args, 'mode');
     return [target, mode].filter(Boolean).join(' · ');
   }
+  if (name === 'flow_inspect') {
+    return strField(args, 'slug', 'id');
+  }
+  if (name === 'flow_upsert') {
+    const slug = strField(args, 'slug', 'id');
+    const detail = args.undo === true ? 'undo' : strField(args, 'name');
+    return [slug, detail].filter(Boolean).join(' · ');
+  }
+  if (name === 'flow_run') {
+    const slug = strField(args, 'slug', 'id');
+    const step = strField(args, 'onlyStepId', 'startFromStepId');
+    return [slug, step].filter(Boolean).join(' · ');
+  }
+  if (name === 'flow_runs_read') {
+    const runId = strField(args, 'runId');
+    const slug = strField(args, 'slug');
+    return [runId, slug].filter(Boolean).join(' · ');
+  }
   for (const key of ['hostId', 'name', 'host', 'target', 'url', 'title']) {
     const v = args[key];
     if (typeof v === 'string' && v.trim()) return v.trim();
@@ -332,6 +360,9 @@ interface WorkflowDiffCardData {
   trustInvalidated: boolean;
   diffs: string[];
   diffSummary: string;
+  modifiedFiles?: string[];
+  hasUndo?: boolean;
+  isUndo?: boolean;
 }
 
 interface WorkflowRunCardData {
@@ -559,6 +590,112 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
           passedHosts,
           failedHosts,
         });
+      }
+    } else if (tName === 'flow_upsert') {
+      const argsRec = asRecord(call.args);
+      const summaryRec = asRecord(resRec.summary) || asRecord(asRecord(resRec.detail)?.summary);
+      const slug =
+        strField(resRec, 'slug') ||
+        strField(summaryRec, 'slug') ||
+        strField(argsRec, 'slug', 'id');
+      const name = strField(resRec, 'name') || strField(summaryRec, 'name') || slug;
+      const isDistilled = Boolean(call.toolCallId?.startsWith('flow_distill_'));
+      const rawFiles = Array.isArray(resRec.files)
+        ? resRec.files
+        : Array.isArray(asRecord(resRec.detail)?.files)
+          ? (asRecord(resRec.detail)?.files as unknown[])
+          : [];
+      const filePaths = rawFiles
+        .map((f) => {
+          if (typeof f === 'string') return f.trim();
+          return strField(asRecord(f), 'path');
+        })
+        .filter(Boolean);
+
+      if (isDistilled && slug) {
+        const stepCount = numField(resRec, 'stepCount') ?? numField(summaryRec, 'stepCount') ?? 0;
+        draftCards.push({
+          key: rowKey,
+          workflowId: slug,
+          workflowName: name,
+          retainedStepCount: stepCount,
+          filteredNoiseCount: 0,
+          boundHosts: [],
+          steps: filePaths,
+        });
+      } else if (slug) {
+        const isUndo = Boolean(argsRec?.undo);
+        const argFilesObj = asRecord(argsRec?.files);
+        const touchedFiles: string[] = [];
+        if (strField(argsRec, 'flowYaml')) touchedFiles.push('flow.yaml');
+        if (argFilesObj) {
+          for (const k of Object.keys(argFilesObj)) {
+            if (k.trim() && !touchedFiles.includes(k.trim())) touchedFiles.push(k.trim());
+          }
+        }
+        if (Array.isArray(argsRec?.deleteFiles)) {
+          for (const d of argsRec.deleteFiles) {
+            if (typeof d === 'string' && d.trim()) touchedFiles.push(`-${d.trim()}`);
+          }
+        }
+        const finalFiles = touchedFiles.length > 0 ? touchedFiles : filePaths.slice(0, 6);
+        const hasUndo = Boolean(summaryRec?.hasUndo ?? !isUndo);
+        diffCards.push({
+          key: rowKey,
+          workflowId: slug,
+          name,
+          trustInvalidated: !isUndo && Boolean(summaryRec?.readOnly === false),
+          diffs: [],
+          diffSummary: strField(resRec, 'summary') || '',
+          modifiedFiles: finalFiles,
+          hasUndo,
+          isUndo,
+        });
+      }
+    } else if (tName === 'flow_run') {
+      const statusStr = strField(resRec, 'status') || strField(asRecord(resRec.run), 'status') || '';
+      const isWaitingHitl = statusStr === 'waiting_hitl' || Boolean(resRec.trustRequired);
+      // When untrusted write-flow hits L2 HITL, HitlApprovalCard renders the full Line-Level Diff card directly;
+      // only render the inline run result card when the flow actually executed!
+      if (!isWaitingHitl) {
+        const runRec = asRecord(resRec.run);
+        const slug =
+          strField(runRec, 'slug') ||
+          strField(resRec, 'slug') ||
+          strField(asRecord(call.args), 'slug', 'id');
+        const flowName = strField(runRec, 'flowName') || strField(resRec, 'name') || slug;
+        const runId = strField(runRec, 'id') || strField(resRec, 'runId');
+        const summary = strField(runRec, 'summary') || strField(resRec, 'summary');
+        const hostsMap = asRecord(resRec.hosts);
+        let hostCount: number | null = numField(resRec, 'hostCount');
+        let passedHosts: number | null = numField(resRec, 'passedHosts');
+        let failedHosts: number | null = numField(resRec, 'failedHosts');
+        if (hostsMap && hostCount === null) {
+          const vals = Object.values(hostsMap);
+          hostCount = vals.length;
+          passedHosts = vals.filter((v) => {
+            const st = strField(asRecord(v), 'status').toLowerCase();
+            return st === 'ok' || st === 'passed' || st === 'succeeded' || st === 'completed';
+          }).length;
+          failedHosts = vals.filter((v) => {
+            const st = strField(asRecord(v), 'status').toLowerCase();
+            return st === 'failed' || st === 'error';
+          }).length;
+        }
+        if (runId || slug) {
+          runCards.push({
+            key: rowKey,
+            workflowId: slug,
+            workflowName: flowName,
+            runId,
+            status: statusStr || 'completed',
+            trustRequired: false,
+            summary,
+            hostCount,
+            passedHosts,
+            failedHosts,
+          });
+        }
       }
     }
   }
@@ -1020,6 +1157,104 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
               return { name: wfName, meta, trustRequired: Boolean(resRec.trustRequired || runSt === 'waiting_trust') };
             })();
 
+            // Wave 29 structured trace summaries for the 5 orthogonal Flow v2 tools
+            const flowListInfo = (() => {
+              if (toolName !== 'flow_list' || !resRec) return null;
+              const flowsArr = Array.isArray(resRec.flows) ? resRec.flows : [];
+              const count = numField(resRec, 'count') ?? flowsArr.length;
+              const slugs = flowsArr
+                .map((f) => strField(asRecord(f), 'slug') || strField(asRecord(asRecord(f)?.summary), 'slug'))
+                .filter(Boolean)
+                .slice(0, 4);
+              const meta = [
+                `${count} flows`,
+                slugs.length > 0 ? slugs.join(', ') : '',
+              ]
+                .filter(Boolean)
+                .join(' | ');
+              return { meta };
+            })();
+
+            const flowInspectInfo = (() => {
+              if (toolName !== 'flow_inspect' || !resRec) return null;
+              const detRec = asRecord(resRec.detail) ?? resRec;
+              const sumRec = asRecord(detRec.summary) ?? asRecord(resRec.summary);
+              const slug = strField(sumRec, 'slug') || strField(asRecord(call.args), 'slug');
+              const name = strField(sumRec, 'name') || strField(asRecord(detRec.spec), 'name');
+              const stepCount = numField(sumRec, 'stepCount');
+              const fileCount =
+                numField(sumRec, 'fileCount') ??
+                (Array.isArray(detRec.files) ? detRec.files.length : null);
+              const meta = [
+                slug,
+                stepCount !== null ? `${stepCount} steps` : '',
+                fileCount !== null ? `${fileCount} files` : '',
+              ]
+                .filter(Boolean)
+                .join(' | ');
+              if (!name && !meta) return null;
+              return { name, meta };
+            })();
+
+            const flowUpsertInfo = (() => {
+              if (toolName !== 'flow_upsert' || !resRec) return null;
+              const argsRec = asRecord(call.args);
+              const sumRec = asRecord(resRec.summary) ?? asRecord(asRecord(resRec.detail)?.summary);
+              const slug = strField(resRec, 'slug') || strField(sumRec, 'slug') || strField(argsRec, 'slug');
+              const name = strField(resRec, 'name') || strField(sumRec, 'name');
+              const isUndo = Boolean(argsRec?.undo);
+              const isDistill = Boolean(call.toolCallId?.startsWith('flow_distill_'));
+              const stepCount = numField(resRec, 'stepCount') ?? numField(sumRec, 'stepCount');
+              const meta = [
+                slug,
+                isUndo ? 'undo' : isDistill ? 'distilled' : 'saved',
+                stepCount !== null ? `${stepCount} steps` : '',
+              ]
+                .filter(Boolean)
+                .join(' | ');
+              if (!name && !meta) return null;
+              return { name, meta, isUndo, isDistill };
+            })();
+
+            const flowRunInfo = (() => {
+              if (toolName !== 'flow_run' || !resRec) return null;
+              const runRec = asRecord(resRec.run);
+              const slug =
+                strField(runRec, 'slug') ||
+                strField(resRec, 'slug') ||
+                strField(asRecord(call.args), 'slug');
+              const name = strField(runRec, 'flowName') || strField(resRec, 'name');
+              const runId = strField(runRec, 'id') || strField(resRec, 'runId');
+              const st = strField(resRec, 'status') || strField(runRec, 'status');
+              const trustRequired = Boolean(resRec.trustRequired || st === 'waiting_hitl');
+              const meta = [
+                slug,
+                runId,
+                trustRequired ? 'trust-review' : st,
+              ]
+                .filter(Boolean)
+                .join(' | ');
+              if (!name && !meta) return null;
+              return { name, meta, trustRequired };
+            })();
+
+            const flowRunsReadInfo = (() => {
+              if (toolName !== 'flow_runs_read' || !resRec) return null;
+              const runRec = asRecord(resRec.run);
+              if (runRec) {
+                const runId = strField(runRec, 'id');
+                const slug = strField(runRec, 'slug');
+                const st = strField(runRec, 'status');
+                const meta = [slug, runId, st].filter(Boolean).join(' | ');
+                return meta ? { meta } : null;
+              }
+              const slug = strField(resRec, 'slug') || strField(asRecord(call.args), 'slug');
+              const runsArr = Array.isArray(resRec.runs) ? resRec.runs : [];
+              const count = numField(resRec, 'count') ?? runsArr.length;
+              const meta = [slug, `${count} runs`].filter(Boolean).join(' | ');
+              return { meta };
+            })();
+
             const errorText =
               status === 'error'
                 ? (typeof resRec?.error === 'string' && resRec.error.trim()) ||
@@ -1048,6 +1283,11 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
                 workflowUpdatedInfo ||
                 workflowDistilledInfo ||
                 workflowRunInfo ||
+                flowListInfo ||
+                flowInspectInfo ||
+                flowUpsertInfo ||
+                flowRunInfo ||
+                flowRunsReadInfo ||
                 customNodeSummary ||
                 routeTestSummary ||
                 snippetManageInfo ||
@@ -1553,6 +1793,127 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
                       </div>
                     )}
 
+                    {flowListInfo && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-flow-list-row"
+                      >
+                        <Badge
+                          variant="neutral"
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <WorkflowIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.trace.tool.flow_list')}</span>
+                        </Badge>
+                        <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-muted)]">
+                          {stripCjkInMono(flowListInfo.meta)}
+                        </span>
+                      </div>
+                    )}
+
+                    {flowInspectInfo && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-flow-inspect-row"
+                      >
+                        <Badge
+                          variant="neutral"
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <FileTextIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.trace.tool.flow_inspect')}</span>
+                        </Badge>
+                        {flowInspectInfo.name && (
+                          <span className="min-w-0 max-w-full break-words text-[11px] font-medium text-[var(--rh-text-primary)]">
+                            {flowInspectInfo.name}
+                          </span>
+                        )}
+                        {flowInspectInfo.meta && (
+                          <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-muted)]">
+                            {stripCjkInMono(flowInspectInfo.meta)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {flowUpsertInfo && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-flow-upsert-row"
+                      >
+                        <Badge
+                          variant={flowUpsertInfo.isDistill ? 'agent' : 'primary'}
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          {flowUpsertInfo.isDistill ? (
+                            <SparklesIcon className="h-3 w-3 shrink-0" />
+                          ) : (
+                            <WorkflowIcon className="h-3 w-3 shrink-0" />
+                          )}
+                          <span>
+                            {flowUpsertInfo.isUndo
+                              ? t('agent.flow.undoAiEditBtn')
+                              : flowUpsertInfo.isDistill
+                                ? tFallback(locale, 'core.agent.trace.workflowDistilled', '已固化草稿', 'Draft distilled')
+                                : t('core.agent.trace.tool.flow_upsert')}
+                          </span>
+                        </Badge>
+                        {flowUpsertInfo.name && (
+                          <span className="min-w-0 max-w-full break-words text-[11px] font-medium text-[var(--rh-text-primary)]">
+                            {flowUpsertInfo.name}
+                          </span>
+                        )}
+                        {flowUpsertInfo.meta && (
+                          <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-muted)]">
+                            {stripCjkInMono(flowUpsertInfo.meta)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {flowRunInfo && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-flow-run-row"
+                      >
+                        <Badge
+                          variant={flowRunInfo.trustRequired ? 'warning' : 'success'}
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <PlayIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.trace.tool.flow_run')}</span>
+                        </Badge>
+                        {flowRunInfo.name && (
+                          <span className="min-w-0 max-w-full break-words text-[11px] font-medium text-[var(--rh-text-primary)]">
+                            {flowRunInfo.name}
+                          </span>
+                        )}
+                        {flowRunInfo.meta && (
+                          <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-muted)]">
+                            {stripCjkInMono(flowRunInfo.meta)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {flowRunsReadInfo && (
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
+                        data-testid="agent-trace-flow-runs-read-row"
+                      >
+                        <Badge
+                          variant="neutral"
+                          className="max-w-full gap-1 whitespace-normal break-all text-left text-[10px]"
+                        >
+                          <ActivityIcon className="h-3 w-3 shrink-0" />
+                          <span>{t('core.agent.trace.tool.flow_runs_read')}</span>
+                        </Badge>
+                        <span className="mono min-w-0 max-w-full break-all text-[10px] text-[var(--rh-text-muted)]">
+                          {stripCjkInMono(flowRunsReadInfo.meta)}
+                        </span>
+                      </div>
+                    )}
+
                     {promotedFromEphemeral && (
                       <div
                         className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/75 bg-[var(--rh-bg-surface)]/80 px-2 py-1"
@@ -1805,26 +2166,58 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
       </div>
     ))}
 
-    {/* Wave 25 D7: Compact Live Sync Diff Card (workflow_update) */}
+    {/* Wave 25/29: Compact Live Sync / Flow Upsert Card (workflow_update & flow_upsert) */}
     {diffCards.map((df) => (
       <div
         key={`diff-${df.key}`}
         data-testid="agent-workflow-diff-card"
+        data-flow-slug={df.workflowId}
         className="flex min-w-0 max-w-full flex-col gap-1.5 overflow-hidden rounded-[var(--rh-radius-md)] border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] p-2.5 text-[11.5px]"
       >
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
           <span className="flex min-w-0 items-center gap-1.5 font-medium text-[var(--rh-brand-text)]">
             <WorkflowIcon className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">
-              {tFallback(locale, 'core.agent.card.diffTitle', '已实时同步至左侧流程', 'Synced live to Playbook')}
+              {df.isUndo
+                ? t('flow.undo.btn')
+                : tFallback(locale, 'core.agent.card.diffTitle', '已实时同步至左侧流程', 'Synced live to Flow')}
             </span>
           </span>
-          {df.trustInvalidated && (
-            <Badge variant="warning" className="shrink-0 text-[9.5px]">
-              {tFallback(locale, 'core.agent.card.diffTrustReset', '信任指纹已重置', 'Trust reset')}
-            </Badge>
-          )}
+          <div className="flex shrink-0 flex-wrap items-center gap-1">
+            {df.hasUndo && !df.isUndo && (
+              <Badge variant="neutral" className="shrink-0 text-[9.5px]">
+                {t('agent.flow.undoAiEditBtn')}
+              </Badge>
+            )}
+            {df.trustInvalidated && (
+              <Badge variant="warning" className="shrink-0 text-[9.5px]">
+                {tFallback(locale, 'core.agent.card.diffTrustReset', '信任指纹已重置', 'Trust reset')}
+              </Badge>
+            )}
+          </div>
         </div>
+        {df.name && df.workflowId && (
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="min-w-0 truncate font-semibold text-[var(--rh-text-primary)]">
+              {df.name}
+            </span>
+            <span className="mono shrink-0 text-[10px] text-[var(--rh-text-muted)]">
+              {stripCjkInMono(df.workflowId)}
+            </span>
+          </div>
+        )}
+        {df.modifiedFiles && df.modifiedFiles.length > 0 && (
+          <div
+            className="flex min-w-0 flex-wrap gap-1"
+            data-testid="agent-flow-upsert-files"
+          >
+            {df.modifiedFiles.slice(0, 6).map((fp) => (
+              <Badge key={fp} variant="neutral" className="mono max-w-full break-all text-[10px]">
+                {stripCjkInMono(fp)}
+              </Badge>
+            ))}
+          </div>
+        )}
         {df.diffs.length > 0 ? (
           <ul className="m-0 flex list-none flex-col gap-0.5 p-0 text-[11px] text-[var(--rh-text-secondary)]">
             {df.diffs.slice(0, 4).map((line, i) => (
@@ -1839,6 +2232,20 @@ export const ToolTraceCollapsible = memo(function ToolTraceCollapsible({
               {df.diffSummary}
             </div>
           )
+        )}
+        {df.workflowId && df.modifiedFiles !== undefined && (
+          <div className="flex flex-wrap items-center justify-end gap-1.5 pt-0.5">
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              data-testid="agent-flow-upsert-open-btn"
+              onClick={() => onReviewWorkflowDraft?.(df.workflowId)}
+            >
+              <span>{t('agent.flow.openFlowBtn')}</span>
+              <ArrowUpRightIcon className="h-3 w-3 shrink-0" />
+            </Button>
+          </div>
         )}
       </div>
     ))}

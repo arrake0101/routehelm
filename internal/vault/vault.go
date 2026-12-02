@@ -36,6 +36,7 @@ const (
 	KindSubscriptionURL = "subscription_url"
 	KindNodeSecret      = "node_secret"
 	KindPublishToken    = "publish_token"
+	KindFlowSecret      = "flow_secret"
 	KindGenericSecret   = "generic_secret"
 
 	ScopeSSH       = "ssh"
@@ -49,6 +50,7 @@ const (
 	ScopeProbe     = "probe"
 	ScopeSub       = "sub"
 	ScopeNode      = "node"
+	ScopeFlow      = "flow"
 	ScopeEphemeral = "ephemeral"
 )
 
@@ -61,7 +63,7 @@ var (
 )
 
 var (
-	reValidVaultRef     = regexp.MustCompile(`^vault://(ssh|providers|scripts|generic|api|proxy|secret|connector|probe|sub|node)/([a-zA-Z0-9._-]+)$`)
+	reValidVaultRef     = regexp.MustCompile(`^vault://(ssh|providers|scripts|generic|api|proxy|secret|connector|probe|sub|node|flow)/([a-zA-Z0-9._-]+)$`)
 	reEphemeralVaultRef = regexp.MustCompile(`^vault://ephemeral/([a-zA-Z0-9._-]+)$`)
 	rePEMBoundary       = regexp.MustCompile(`-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----([\s\S]+?)-----END ([A-Z0-9 ]*PRIVATE KEY)-----`)
 )
@@ -1382,6 +1384,8 @@ func normalizeKind(kind string) string {
 		return KindProbeWriteSecret
 	case KindProbeReadToken:
 		return KindProbeReadToken
+	case KindFlowSecret:
+		return KindFlowSecret
 	default:
 		return KindGenericSecret
 	}
@@ -1411,6 +1415,8 @@ func normalizeScope(scope, kind string) string {
 		return ScopeSub
 	case ScopeNode:
 		return ScopeNode
+	case ScopeFlow:
+		return ScopeFlow
 	}
 	switch normalizeKind(kind) {
 	case KindSSHPassword, KindSSHPrivateKey:
@@ -1431,6 +1437,8 @@ func normalizeScope(scope, kind string) string {
 		return ScopeSub
 	case KindNodeSecret:
 		return ScopeNode
+	case KindFlowSecret:
+		return ScopeFlow
 	default:
 		return ScopeGeneric
 	}

@@ -10,12 +10,13 @@ import {
 import { AgentCapabilitiesModal } from '@/features/agent/AgentCapabilitiesModal';
 import { AgentComposer } from '@/features/agent/AgentComposer';
 import { AgentDrawer, type AgentUiNavDirective } from '@/features/agent/AgentDrawer';
+import { AgentMessageList } from '@/features/agent/AgentMessageList';
 import { HitlApprovalCard } from '@/features/agent/HitlApprovalCard';
 import { ThinkingBar } from '@/features/agent/ThinkingBar';
 import { ToolTraceCollapsible } from '@/features/agent/ToolTraceCollapsible';
 import { AgentSettingsTab } from '@/features/settings/AgentSettingsTab';
 import type { UIMessagePart } from '@/lib/agent-types';
-import { AgentApi, LogsApi } from '@/lib/bridge';
+import { AgentApi, FlowApi, LogsApi } from '@/lib/bridge';
 import { hasCjk } from '@/lib/i18n';
 import { defaultSettings } from '@/lib/settings-schema';
 
@@ -1144,7 +1145,12 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
       expect.objectContaining({
         prompt: '把端口改成 20443',
         contextRefs: expect.arrayContaining([
-          expect.objectContaining({ type: 'workflow', id: 'wf-active-1', label: '日本主机每日巡检' }),
+          expect.objectContaining({
+            type: 'flow',
+            id: 'flow:wf-active-1',
+            label: 'flow:wf-active-1',
+            slug: 'wf-active-1',
+          }),
         ]),
       }),
     );
@@ -1805,5 +1811,382 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
     fireEvent.click(sendNextBtn);
     await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(3));
     expect(sendSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('Wave 29 C3: reverses L1 smart-mode CTA hierarchy (session auto-grant PRIMARY, approve-once secondary) while keeping L2 strictly single-use (zh-CN & en-US)', async () => {
+    const onApprove = vi.fn().mockResolvedValue(undefined);
+    const onApproveWithScope = vi.fn().mockResolvedValue(undefined);
+
+    const { container, rerender } = render(
+      <>
+        <HitlApprovalCard
+          locale="zh-CN"
+          part={{
+            type: 'approval-request',
+            approvalId: 'w29-l1',
+            approvalKind: 'ssh_exec',
+            approvalStatus: 'pending',
+            summary: '重启节点服务',
+            command: 'systemctl restart sing-box',
+            riskTier: 'L1',
+            canGrantSessionHost: true,
+          }}
+          onApprove={onApprove}
+          onApproveWithScope={onApproveWithScope}
+          onReject={vi.fn().mockResolvedValue(undefined)}
+          onRetryHost={vi.fn().mockResolvedValue(undefined)}
+        />
+        <HitlApprovalCard
+          locale="zh-CN"
+          part={{
+            type: 'approval-request',
+            approvalId: 'w29-l2',
+            approvalKind: 'ssh_exec',
+            approvalStatus: 'pending',
+            summary: '高危目录清理',
+            command: 'rm -rf /tmp/stale',
+            riskTier: 'L2',
+            canGrantSessionHost: true,
+          }}
+          onApprove={onApprove}
+          onApproveWithScope={onApproveWithScope}
+          onReject={vi.fn().mockResolvedValue(undefined)}
+          onRetryHost={vi.fn().mockResolvedValue(undefined)}
+        />
+      </>,
+    );
+
+    const l1PrimaryGrant = screen.getByTestId('agent-hitl-grant-session-btn-w29-l1');
+    const l1SecondaryOnce = screen.getByTestId('agent-hitl-approve-btn-w29-l1');
+    expect(l1PrimaryGrant).toHaveAttribute('data-cta-tier', 'primary');
+    expect(l1SecondaryOnce).toHaveAttribute('data-cta-tier', 'secondary');
+    expect(l1PrimaryGrant.textContent).toContain('批准并本会话自动执行此主机');
+    expect(l1SecondaryOnce.textContent).toContain('仅批本次');
+
+    // L2 card MUST NOT render session auto-grant button
+    expect(screen.queryByTestId('agent-hitl-grant-session-btn-w29-l2')).not.toBeInTheDocument();
+    expect(screen.getByTestId('agent-hitl-approve-btn-w29-l2')).toHaveAttribute('data-cta-tier', 'primary');
+
+    await act(async () => {
+      fireEvent.click(l1PrimaryGrant);
+    });
+    expect(onApproveWithScope).toHaveBeenCalledWith('w29-l1', 'systemctl restart sing-box', true);
+    await act(async () => {
+      fireEvent.click(l1SecondaryOnce);
+    });
+    expect(onApprove).toHaveBeenCalledWith('w29-l1', 'systemctl restart sing-box', undefined, undefined);
+    assertStrictAsciiMono(container);
+
+    // Switch to en-US and verify zero CJK + exact reversed CTA labels
+    rerender(
+      <HitlApprovalCard
+        locale="en-US"
+        part={{
+          type: 'approval-request',
+          approvalId: 'w29-l1-en',
+          approvalKind: 'ssh_exec',
+          approvalStatus: 'pending',
+          summary: 'Restart sing-box service',
+          command: 'systemctl restart sing-box',
+          riskTier: 'L1',
+          canGrantSessionHost: true,
+        }}
+        onApprove={onApprove}
+        onApproveWithScope={onApproveWithScope}
+        onReject={vi.fn().mockResolvedValue(undefined)}
+        onRetryHost={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    const enCard = screen.getByTestId('agent-hitl-card-w29-l1-en');
+    expect(hasCjk(enCard.textContent || '')).toBe(false);
+    expect(screen.getByTestId('agent-hitl-grant-session-btn-w29-l1-en')).toHaveAttribute('data-cta-tier', 'primary');
+    expect(screen.getByTestId('agent-hitl-approve-btn-w29-l1-en')).toHaveAttribute('data-cta-tier', 'secondary');
+  });
+
+  it('Wave 29 C3: renders flow_run L2 Line-Level Diff & Declared Effects approval card with strict ASCII mono even when diff contains CJK comments', async () => {
+    const onApprove = vi.fn().mockResolvedValue(undefined);
+    const diffPayload = {
+      slug: '5-step-onboard',
+      firstTrust: false,
+      trusted: false,
+      readOnly: false,
+      oldDigest: 'aaa111222333444555',
+      newDigest: 'bbb666777888999000',
+      declaredEffects: ['host.tags', 'sub.nodes', 'probe.enroll'],
+      changedFiles: [
+        {
+          path: 'scripts/03-deploy-singbox/run.sh',
+          status: 'modified',
+          lines: [
+            { kind: 'context', oldLine: 1, newLine: 1, text: '#!/usr/bin/env bash' },
+            { kind: 'remove', oldLine: 2, text: 'PORT=443' },
+            { kind: 'add', newLine: 2, text: 'PORT=20443 # 修改监听端口为 20443' },
+          ],
+        },
+      ],
+      summary: 'Modified sing-box listen port',
+    };
+
+    const { container, rerender } = render(
+      <HitlApprovalCard
+        locale="zh-CN"
+        part={{
+          type: 'approval-request',
+          approvalId: 'hitl-flow-diff-1',
+          approvalKind: 'flow_run',
+          approvalStatus: 'pending',
+          summary: '信任并运行流程 5-step-onboard',
+          riskTier: 'L2',
+          canGrantSessionHost: true, // L2 MUST ignore and forbid session grant
+          flowSlug: '5-step-onboard',
+          flowTrustDiff: diffPayload,
+        }}
+        onApprove={onApprove}
+        onReject={vi.fn().mockResolvedValue(undefined)}
+        onRetryHost={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    expect(screen.queryByTestId('agent-hitl-grant-session-btn-hitl-flow-diff-1')).not.toBeInTheDocument();
+    expect(screen.getByTestId('agent-hitl-flow-trust-hitl-flow-diff-1')).toBeInTheDocument();
+    const effectsEl = screen.getByTestId('agent-hitl-flow-effects-hitl-flow-diff-1');
+    expect(effectsEl.textContent).toContain('host.tags');
+    expect(effectsEl.textContent).toContain('sub.nodes');
+    expect(effectsEl.textContent).toContain('probe.enroll');
+    const diffEl = screen.getByTestId('agent-hitl-flow-diff-hitl-flow-diff-1');
+    expect(diffEl.textContent).toContain('scripts/03-deploy-singbox/run.sh');
+    expect(diffEl.textContent).toContain('PORT=20443');
+    // Crucial: CJK comment inside diff MUST NOT violate strict ASCII .mono!
+    assertStrictAsciiMono(container);
+
+    const trustBtn = screen.getByTestId('agent-hitl-approve-btn-hitl-flow-diff-1');
+    expect(trustBtn.textContent).toContain('信任此代码版本并运行');
+    fireEvent.click(trustBtn);
+    await vi.waitFor(() =>
+      expect(onApprove).toHaveBeenCalledWith('hitl-flow-diff-1', undefined, undefined, undefined),
+    );
+
+    // en-US parity with zero CJK in UI chrome
+    rerender(
+      <HitlApprovalCard
+        locale="en-US"
+        part={{
+          type: 'approval-request',
+          approvalId: 'hitl-flow-diff-en',
+          approvalKind: 'flow_run',
+          approvalStatus: 'pending',
+          summary: 'Trust and run flow 5-step-onboard',
+          riskTier: 'L2',
+          flowSlug: '5-step-onboard',
+          flowTrustDiff: {
+            ...diffPayload,
+            changedFiles: [
+              {
+                path: 'scripts/03-deploy-singbox/run.sh',
+                status: 'modified',
+                lines: [{ kind: 'add', newLine: 2, text: 'PORT=20443' }],
+              },
+            ],
+          },
+        }}
+        onApprove={onApprove}
+        onReject={vi.fn().mockResolvedValue(undefined)}
+        onRetryHost={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    const enFlowCard = screen.getByTestId('agent-hitl-card-hitl-flow-diff-en');
+    expect(hasCjk(enFlowCard.textContent || '')).toBe(false);
+    expect(screen.getByTestId('agent-hitl-approve-btn-hitl-flow-diff-en').textContent).toContain(
+      'Trust This Version & Run',
+    );
+  });
+
+  it('Wave 29 C3: renders all 5 Flow v2 tools, /flow orphan tool-result draft card, FlowApi @flow:<slug> attachment & agent_rescue handoff', async () => {
+    const onReviewDraft = vi.fn();
+    const onOpenRun = vi.fn();
+
+    const { container } = render(
+      <ToolTraceCollapsible
+        locale="zh-CN"
+        isOlderTurn={true}
+        isStreaming={false}
+        onReviewWorkflowDraft={onReviewDraft}
+        onOpenWorkflowRun={onOpenRun}
+        toolCalls={[
+          { type: 'tool-call', toolCallId: 'f1', toolName: 'flow_list', status: 'ok', args: {} },
+          { type: 'tool-call', toolCallId: 'f2', toolName: 'flow_inspect', status: 'ok', args: { slug: '5-step-onboard' } },
+          {
+            type: 'tool-call',
+            toolCallId: 'f3',
+            toolName: 'flow_upsert',
+            status: 'ok',
+            args: { slug: '5-step-onboard', files: { 'scripts/03-deploy-singbox/run.sh': 'echo ok' } },
+          },
+          { type: 'tool-call', toolCallId: 'f4', toolName: 'flow_run', status: 'ok', args: { slug: '5-step-onboard' } },
+          { type: 'tool-call', toolCallId: 'f5', toolName: 'flow_runs_read', status: 'ok', args: { slug: '5-step-onboard' } },
+        ]}
+        toolResults={[
+          {
+            type: 'tool-result',
+            toolCallId: 'f1',
+            toolName: 'flow_list',
+            status: 'ok',
+            result: { count: 2, flows: [{ slug: '5-step-onboard' }, { slug: 'daily-inspect' }] },
+          },
+          {
+            type: 'tool-result',
+            toolCallId: 'f2',
+            toolName: 'flow_inspect',
+            status: 'ok',
+            result: { summary: { slug: '5-step-onboard', name: '新机 5 步上线', stepCount: 5, fileCount: 6 } },
+          },
+          {
+            type: 'tool-result',
+            toolCallId: 'f3',
+            toolName: 'flow_upsert',
+            status: 'ok',
+            result: { summary: { slug: '5-step-onboard', name: '新机 5 步上线', hasUndo: true, readOnly: false } },
+          },
+          {
+            type: 'tool-result',
+            toolCallId: 'f4',
+            toolName: 'flow_run',
+            status: 'ok',
+            result: {
+              run: { id: 'run-v2-1', slug: '5-step-onboard', flowName: '新机 5 步上线', status: 'passed', summary: '全部 5 步通过' },
+              hosts: { 'h-1': { status: 'passed' } },
+            },
+          },
+          {
+            type: 'tool-result',
+            toolCallId: 'f5',
+            toolName: 'flow_runs_read',
+            status: 'ok',
+            result: { slug: '5-step-onboard', count: 3, runs: [] },
+          },
+        ]}
+      />,
+    );
+
+    // Inline Flow upsert & run cards render immediately below collapsed trace
+    expect(screen.getByTestId('agent-flow-upsert-files').textContent).toContain('scripts/03-deploy-singbox/run.sh');
+    fireEvent.click(screen.getByTestId('agent-flow-upsert-open-btn'));
+    expect(onReviewDraft).toHaveBeenCalledWith('5-step-onboard');
+    fireEvent.click(screen.getByTestId('agent-workflow-run-open-btn'));
+    expect(onOpenRun).toHaveBeenCalledWith('5-step-onboard', 'run-v2-1');
+
+    // Expand trace to verify all 5 Flow v2 structured rows
+    fireEvent.click(screen.getByTestId('agent-tool-trace-trigger'));
+    expect(screen.getByTestId('agent-trace-flow-list-row')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-trace-flow-inspect-row')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-trace-flow-upsert-row')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-trace-flow-run-row')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-trace-flow-runs-read-row')).toBeInTheDocument();
+    assertStrictAsciiMono(container);
+
+    // Orphan tool-result from deterministic `/flow` distillation MUST synthesize trace + Draft Review Card!
+    render(
+      <AgentMessageList
+        sessionId="sess-distill"
+        streaming={false}
+        locale="zh-CN"
+        onCopy={vi.fn()}
+        onFork={vi.fn()}
+        onApproveHitl={vi.fn().mockResolvedValue(undefined)}
+        onRejectHitl={vi.fn().mockResolvedValue(undefined)}
+        onRetryHost={vi.fn().mockResolvedValue(undefined)}
+        messages={[
+          {
+            id: 'msg-distill-1',
+            sessionId: 'sess-distill',
+            seq: 2,
+            role: 'assistant',
+            plainText: '已从成功轨迹沉淀流程草稿。',
+            createdAt: '2026-12-02T12:00:00Z',
+            parts: [
+              {
+                type: 'tool-result',
+                toolCallId: 'flow_distill_a1b2c3d4',
+                toolName: 'flow_upsert',
+                status: 'ok',
+                result: {
+                  slug: 'nginx-reload-flow',
+                  name: 'Nginx 校验重载流程',
+                  stepCount: 2,
+                  files: ['flow.yaml', 'scripts/01-check/run.sh'],
+                },
+              },
+              { type: 'text', text: '已从成功轨迹沉淀流程草稿。' },
+            ],
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByTestId('agent-workflow-draft-card')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-workflow-draft-card').textContent).toContain('Nginx 校验重载流程');
+
+    // AgentDrawer uses FlowApi.listFlows(), shows activeFlow @flow:<slug> pill & handles agent_rescue seed!
+    const listFlowsSpy = vi.spyOn(FlowApi, 'listFlows').mockResolvedValue([
+      {
+        slug: '5-step-onboard',
+        name: '新机 5 步上线',
+        description: '',
+        origin: 'template',
+        readOnly: false,
+        stepCount: 5,
+        fileCount: 6,
+        codeDigest: 'abc',
+        declaredEffects: [],
+        hasUndo: false,
+        modTime: '2026-12-02T12:00:00Z',
+        dirPath: 'flows/5-step-onboard',
+        trusted: true,
+        schedules: [],
+      },
+    ]);
+    const sendSpy = vi.spyOn(AgentApi, 'sendMessage').mockResolvedValue({
+      sessionId: 'sess-rescue',
+      messageId: 'm-u-r1',
+      runId: 'run-rescue-1',
+    });
+
+    const { container: drawerContainer } = render(
+      <AgentDrawer
+        open={true}
+        settings={defaultSettings()}
+        locale="zh-CN"
+        activeFlow={{ slug: '5-step-onboard', name: '新机 5 步上线' }}
+        contextSeed={{
+          nonce: 901,
+          hostIds: ['h-jp-1'],
+          contextRefs: [],
+          prompt: '步骤 03-deploy-singbox 端口被占用，请诊断并修复',
+          flowSlug: '5-step-onboard',
+          flowRunId: 'run-fail-9',
+          flowStepId: '03-deploy-singbox',
+          startNewChat: true,
+        }}
+        onClose={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+      />,
+    );
+
+    await vi.waitFor(() => expect(listFlowsSpy).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('agent-active-workflow-pill').textContent).toContain('@flow:5-step-onboard');
+    const rescueBanner = screen.getByTestId('agent-flow-rescue-banner');
+    expect(rescueBanner.textContent).toContain('@flow:5-step-onboard');
+    expect(rescueBanner.textContent).toContain('03-deploy-singbox');
+    assertStrictAsciiMono(drawerContainer);
+
+    // Sending rescue prompt includes @flow:5-step-onboard ref automatically
+    fireEvent.click(screen.getByTestId('agent-composer-send-btn'));
+    await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1));
+    expect(sendSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contextRefs: expect.arrayContaining([
+          expect.objectContaining({ type: 'flow', id: 'flow:5-step-onboard', slug: '5-step-onboard' }),
+        ]),
+      }),
+    );
   });
 });

@@ -2,6 +2,7 @@ package vault
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -163,5 +164,183 @@ b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW`
 	}
 	if scrubbedHeaders["safeRef"] != "vault://providers/oai-1" {
 		t.Fatalf("expected vault ref preserved, got %v", scrubbedHeaders["safeRef"])
+	}
+}
+
+
+func TestScrubSourceCodePreservesShellSyntaxAndBlocksSecrets(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	v, err := OpenWithKey(db, testKey32())
+	if err != nil {
+		t.Fatalf("OpenWithKey: %v", err)
+	}
+
+	const activeSecret = "RegisteredFlowSecret_2026!"
+	meta, err := v.Store(ctx, ScopeFlow, "Flow Secret", KindFlowSecret, SecretPayload{
+		Secret: activeSecret,
+	})
+	if err != nil {
+		t.Fatalf("Store: %v", err)
+	}
+
+	// 1. Clean shell/YAML source code MUST survive ScrubSourceCode byte-identically!
+	cleanShell := strings.Join([]string{
+		"#!/usr/bin/env sh",
+		"set -eu",
+		`REALITY_PRIVATE_KEY="${REALITY_PRIVATE_KEY:-}"`,
+		`REALITY_PRIVATE_KEY="$(printf '%s\n' "$KP" | awk '/PrivateKey:/{print $2}')"`,
+		`printf 'anytls_password=%s\n' "$PASS" > "$RH_SECRETS_FILE"`,
+		`curl -H "Authorization: Bearer $API_SECRET" "https://user:${PASS}@example.com/api"`,
+		`# vault handle: ` + meta.Ref,
+	}, "\n")
+	if got := v.ScrubSourceCode(cleanShell); got != cleanShell {
+		t.Fatalf("ScrubSourceCode mangled clean shell script!\nwant:\n%s\ngot:\n%s", cleanShell, got)
+	}
+
+	// 2. Registered Vault secrets & structured secrets MUST STILL be scrubbed in ScrubSourceCode!
+	dirtyShell := strings.Join([]string{
+		`REALITY_PRIVATE_KEY="${REALITY_PRIVATE_KEY:-}"`,
+		`echo "` + activeSecret + `"`,
+		`TOKEN=sk-proj-1234567890abcdef123456`,
+		`GH=ghp_1234567890abcdefghij1234567890`,
+		`SLACK=xoxb-1234567890-abcdef123456`,
+		`URL=https://admin:RealHardcodedPass99@db.example.com/app`,
+		`Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9`,
+		"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ==\n-----END PRIVATE KEY-----",
+	}, "\n")
+	scrubbed := v.ScrubSourceCode(dirtyShell)
+	for _, leaked := range []string{
+		activeSecret,
+		"sk-proj-1234567890abcdef123456",
+		"ghp_1234567890abcdefghij1234567890",
+		"xoxb-1234567890-abcdef123456",
+		"RealHardcodedPass99",
+		"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+		"MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ==",
+	} {
+		if strings.Contains(scrubbed, leaked) {
+			t.Fatalf("ScrubSourceCode leaked %q in:\n%s", leaked, scrubbed)
+		}
+	}
+	if !strings.Contains(scrubbed, `REALITY_PRIVATE_KEY="${REALITY_PRIVATE_KEY:-}"`) {
+		t.Fatalf("ScrubSourceCode mangled clean line alongside secrets:\n%s", scrubbed)
+	}
+
+	// 3. ScrubSourceAny preserves file-path keys containing "password" while scrubbing secrets inside them
+	payload := map[string]any{
+		"fileContents": map[string]string{
+			"scripts/01-rotate-password/run.sh": cleanShell + "\n# leaked " + activeSecret,
+		},
+		"apiKey": "must-still-be-redacted-if-non-path",
+	}
+	out, ok := v.ScrubSourceAny(payload).(map[string]any)
+	if !ok {
+		t.Fatalf("ScrubSourceAny unexpected type: %T", out)
+	}
+	if out["apiKey"] != RedactedPlaceholder {
+		t.Fatalf("ScrubSourceAny should still redact sensitive non-path field apiKey, got %v", out["apiKey"])
+	}
+	fc := out["fileContents"].(map[string]string)
+	scriptOut := fc["scripts/01-rotate-password/run.sh"]
+	if !strings.Contains(scriptOut, `${REALITY_PRIVATE_KEY:-}`) || strings.Contains(scriptOut, activeSecret) {
+		t.Fatalf("ScrubSourceAny mishandled password-named script path:\n%s", scriptOut)
+	}
+}
+
+func TestScrubJSONAndReKVSecretEscapeSafety(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	v, err := OpenWithKey(db, testKey32())
+	if err != nil {
+		t.Fatalf("OpenWithKey: %v", err)
+	}
+	const activeSecret = "VaultActiveSecret#2026Z"
+	meta, err := v.Store(ctx, ScopeFlow, "CFSM Secret", KindAPIKey, SecretPayload{
+		Secret: activeSecret,
+	})
+	if err != nil {
+		t.Fatalf("Store: %v", err)
+	}
+
+	// 1. Repeated ScrubText passes on JSON-escaped template / already-redacted KV pairs MUST NEVER eat \" escapes.
+	samples := []string{
+		`{"yaml":"cfsm_api_secret: \"{{params.cfsm_api_secret}}\"\n"}`,
+		`{"yaml":"cfsm_api_secret: \"[REDACTED_SECRET]\"\n"}`,
+		`{"yaml":"api_token: \"{{vault://flow/abc}}\"\n"}`,
+	}
+	for _, sample := range samples {
+		cur := sample
+		for pass := 1; pass <= 3; pass++ {
+			cur = v.ScrubText(cur)
+			if !json.Valid([]byte(cur)) {
+				t.Fatalf("ScrubText pass %d corrupted valid JSON!\ninput:  %s\noutput: %s", pass, sample, cur)
+			}
+		}
+		if cur != sample {
+			t.Fatalf("ScrubText unexpectedly mutated safe JSON sample!\nwant: %s\ngot:  %s", sample, cur)
+		}
+	}
+
+	// 2. ScrubJSON over realistic PartsJSON (flow_inspect/flow_upsert + sensitive numeric fields + real secrets).
+	parts := []map[string]any{
+		{
+			"type":     "tool-result",
+			"toolName": "flow_inspect",
+			"result": map[string]any{
+				"rawYaml": "params:\n  cfsm_api_secret: \"{{params.cfsm_api_secret}}\"\n  leaked: " + activeSecret + "\n",
+				"fileContents": map[string]any{
+					"scripts/03-deploy-singbox/run.sh": "REALITY_PRIVATE_KEY=\"${REALITY_PRIVATE_KEY:-}\"\nawk '/PrivateKey:/{print $2}'\n# leak: sk-proj-1234567890abcdef123456\n",
+				},
+			},
+		},
+		{
+			"type": "data",
+			"payload": map[string]any{
+				"token_count":     json.Number("9007199254740993"),
+				"secret_version":  json.Number("2"),
+				"cfsm_api_secret": "{{params.cfsm_api_secret}}",
+				"api_key":         meta.Ref,
+				"password":        "RealHardcodedPass99",
+			},
+		},
+	}
+	rawBytes, err := json.Marshal(parts)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	pass1 := v.ScrubJSON(string(rawBytes))
+	if !json.Valid([]byte(pass1)) {
+		t.Fatalf("ScrubJSON pass 1 produced invalid JSON: %s", pass1)
+	}
+	pass2 := v.ScrubJSON(pass1)
+	pass3 := v.ScrubJSON(pass2)
+	if pass2 != pass1 || pass3 != pass1 {
+		t.Fatalf("ScrubJSON is not idempotent across repeated passes!\npass1: %s\npass2: %s\npass3: %s", pass1, pass2, pass3)
+	}
+	// Real secrets MUST be gone.
+	for _, leaked := range []string{activeSecret, "sk-proj-1234567890abcdef123456", "RealHardcodedPass99"} {
+		if strings.Contains(pass1, leaked) {
+			t.Fatalf("ScrubJSON leaked %q in: %s", leaked, pass1)
+		}
+	}
+	// Template placeholders, Vault refs, shell syntax, and 64-bit json.Number precision MUST be preserved.
+	for _, mustKeep := range []string{
+		`{{params.cfsm_api_secret}}`,
+		`${REALITY_PRIVATE_KEY:-}`,
+		`awk '/PrivateKey:/{print $2}'`,
+		meta.Ref,
+		`9007199254740993`,
+	} {
+		if !strings.Contains(pass1, mustKeep) {
+			t.Fatalf("ScrubJSON failed to preserve %q in: %s", mustKeep, pass1)
+		}
+	}
+
+	// 3. Malformed non-JSON input falls back safely to ScrubText without panic and still redacts secrets.
+	malformed := `{"broken": "cfsm_api_secret=` + activeSecret + `"`
+	fb := v.ScrubJSON(malformed)
+	if strings.Contains(fb, activeSecret) {
+		t.Fatalf("ScrubJSON fallback leaked secret: %s", fb)
 	}
 }

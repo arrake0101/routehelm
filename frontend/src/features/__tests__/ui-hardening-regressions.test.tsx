@@ -45,6 +45,7 @@ import { LiveLogBar } from '@/features/shell/LiveLogBar';
 import {
   AgentApi,
   ConnectorsApi,
+  FlowApi,
   HostsApi,
   SftpApi,
   ShellApi,
@@ -617,7 +618,7 @@ describe('P0/P1 UI Hardening Regressions', () => {
       expect(hasCjk(el.textContent ?? '')).toBe(false);
     }
 
-    vi.spyOn(HostsApi, 'listWorkflowRuns').mockRejectedValueOnce(new Error('SQLite busy'));
+    vi.spyOn(FlowApi, 'listHostRuns').mockRejectedValueOnce(new Error('SQLite busy'));
     vi.spyOn(HostsApi, 'listLogs').mockResolvedValueOnce([]);
     render(
       <HostFlowsLogsTab
@@ -799,31 +800,29 @@ describe('P0/P1 UI Hardening Regressions', () => {
     unmountOv();
 
     // 4. HostFlowsLogsTab renders localized partial & aborted run statuses cleanly
-    vi.spyOn(HostsApi, 'listWorkflowRuns').mockResolvedValueOnce([
+    vi.spyOn(FlowApi, 'listHostRuns').mockResolvedValueOnce([
       {
         id: 'run-partial-1',
-        hostId: overageHost.id,
-        workflowId: 'wf-1',
-        workflowName: 'Fleet Hardening',
+        slug: 'fleet-hardening',
+        flowName: 'Fleet Hardening',
         triggerSource: 'manual',
         status: 'partial',
+        codeDigest: 'sha256:abc',
+        hostIds: [overageHost.id],
         summary: '2/3 hosts passed',
-        logsJson: '[]',
-        zeroWrite: false,
         startedAt: '2026-11-30T00:00:00Z',
         finishedAt: '2026-11-30T00:01:00Z',
         createdAt: '2026-11-30T00:00:00Z',
       },
       {
         id: 'run-aborted-2',
-        hostId: overageHost.id,
-        workflowId: 'wf-2',
-        workflowName: 'Audit Flow',
+        slug: 'audit-flow',
+        flowName: 'Audit Flow',
         triggerSource: 'manual',
         status: 'aborted',
+        codeDigest: 'sha256:def',
+        hostIds: [overageHost.id],
         summary: 'Cancelled by operator',
-        logsJson: '[]',
-        zeroWrite: true,
         startedAt: '2026-11-30T00:02:00Z',
         finishedAt: '2026-11-30T00:02:30Z',
         createdAt: '2026-11-30T00:02:00Z',

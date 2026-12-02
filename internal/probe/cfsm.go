@@ -380,7 +380,7 @@ func findPanelNode(parsed any, nodeKey string) map[string]any {
 }
 
 func extractNodeTimestamp(m map[string]any) time.Time {
-	for _, key := range []string{"lastHeartbeat", "last_seen", "updatedAt", "updated_at", "timestamp", "ts"} {
+	for _, key := range []string{"last_updated", "lastUpdated", "reportTs", "report_ts", "lastHeartbeat", "last_seen", "updatedAt", "updated_at", "timestamp", "ts"} {
 		v, ok := m[key]
 		if !ok || v == nil {
 			continue

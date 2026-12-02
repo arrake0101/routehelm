@@ -1,4 +1,16 @@
-import { ActivityIcon, BotIcon, GlobeIcon, KeyRoundIcon, PaletteIcon, PlugIcon, XIcon } from 'lucide-react';
+import {
+  ActivityIcon,
+  BotIcon,
+  DownloadIcon,
+  FolderOpenIcon,
+  GlobeIcon,
+  HardDriveIcon,
+  KeyRoundIcon,
+  Loader2,
+  PaletteIcon,
+  PlugIcon,
+  XIcon,
+} from 'lucide-react';
 import type * as React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -7,6 +19,11 @@ import {
   AlertTitle,
   Badge,
   Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  Input,
   Tabs,
   TabsList,
   TabsTab,
@@ -16,10 +33,14 @@ import {
   VaultApi,
   type BackupSnapshotInfo,
   type CredentialMeta,
+  type DataDirInfoDTO,
   type HostRecord,
+  type LegacyImportReport,
+  type ManagedSingBoxInfo,
+  type MigrateDataDirResult,
   type UpdaterStatus,
 } from '@/lib/bridge';
-import { translate, type LocaleInfo } from '@/lib/i18n';
+import { hasCjk, stripCjkInMono, translate, type LocaleInfo } from '@/lib/i18n';
 import type { ProbeHubStatus } from '@/lib/probe-types';
 import {
   applyOpsToSettings,
@@ -38,6 +59,317 @@ import { SettingsJsonEditor } from './SettingsJsonEditor';
 import { VaultTab } from './VaultTab';
 
 export type SettingsTabId = 'appearance' | 'agent' | 'connectors' | 'probeHub' | 'vault' | 'general';
+
+function StorageAndRuntimeCard({
+  effectiveLocale,
+  onRefreshVault,
+}: {
+  effectiveLocale: string;
+  onRefreshVault: () => void;
+}): React.ReactElement {
+  const t = (k: string, vars?: Record<string, string | number>) => translate(effectiveLocale, k, vars);
+  const [dataDirInfo, setDataDirInfo] = useState<DataDirInfoDTO | null>(null);
+  const [singBoxInfo, setSingBoxInfo] = useState<ManagedSingBoxInfo | null>(null);
+  const [migrateOpen, setMigrateOpen] = useState(false);
+  const [migrateTarget, setMigrateTarget] = useState('');
+  const [migrating, setMigrating] = useState(false);
+  const [migrateResult, setMigrateResult] = useState<MigrateDataDirResult | null>(null);
+  const [importingLegacy, setImportingLegacy] = useState(false);
+  const [legacyReport, setLegacyReport] = useState<LegacyImportReport | null>(null);
+  const [downloadingSingBox, setDownloadingSingBox] = useState(false);
+  const [storageError, setStorageError] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.all([
+      SettingsApi.getDataDirInfo().catch(() => null),
+      SettingsApi.getManagedSingBoxStatus().catch(() => null),
+    ]).then(([info, sb]) => {
+      if (cancelled) return;
+      if (info) {
+        setDataDirInfo(info);
+        setMigrateTarget(info.dataDir);
+      }
+      if (sb) {
+        setSingBoxInfo(sb);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleOpenDataDir = async () => {
+    setStorageError('');
+    try {
+      await SettingsApi.openDataDir();
+    } catch (e) {
+      setStorageError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleMigrate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = migrateTarget.trim();
+    if (!clean || migrating) return;
+    setStorageError('');
+    setMigrating(true);
+    try {
+      const res = await SettingsApi.migrateDataDir(clean);
+      setMigrateResult(res);
+      setMigrateOpen(false);
+      const refreshed = await SettingsApi.getDataDirInfo().catch(() => null);
+      if (refreshed) setDataDirInfo(refreshed);
+    } catch (err) {
+      setStorageError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMigrating(false);
+    }
+  };
+
+  const handleImportLegacy = async () => {
+    if (importingLegacy) return;
+    setStorageError('');
+    setImportingLegacy(true);
+    try {
+      const report = await SettingsApi.importLegacyDataDir(dataDirInfo?.legacyDir || '');
+      setLegacyReport(report);
+      onRefreshVault();
+      const refreshed = await SettingsApi.getDataDirInfo().catch(() => null);
+      if (refreshed) setDataDirInfo(refreshed);
+    } catch (err) {
+      setStorageError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setImportingLegacy(false);
+    }
+  };
+
+  const handleDownloadSingBox = async () => {
+    if (downloadingSingBox) return;
+    setStorageError('');
+    setDownloadingSingBox(true);
+    try {
+      const next = await SettingsApi.downloadManagedSingBox('');
+      setSingBoxInfo(next);
+    } catch (err) {
+      setStorageError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDownloadingSingBox(false);
+    }
+  };
+
+  const renderSafePath = (val: string, testId: string) => (
+    <span
+      data-testid={testId}
+      className={`${hasCjk(val) ? '' : 'mono '}min-w-0 flex-1 break-all text-[11.5px] text-[var(--rh-text-primary)]`}
+    >
+      {hasCjk(val) ? val : stripCjkInMono(val)}
+    </span>
+  );
+
+  return (
+    <div className="px-4 pt-4 pb-0">
+      <Card data-testid="settings-storage-card">
+        <CardHeader className="flex-nowrap items-center justify-between gap-2">
+          <CardTitle className="flex min-w-0 items-center gap-1.5 text-[13px]">
+            <HardDriveIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-primary)]" />
+            <span className="truncate">{t('storage.sectionTitle')}</span>
+          </CardTitle>
+          {dataDirInfo?.mode && (
+            <Badge variant="neutral" className="mono shrink-0">
+              {stripCjkInMono(dataDirInfo.mode)}
+            </Badge>
+          )}
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3 text-[12px]">
+          {storageError && (
+            <Alert variant="danger" data-testid="settings-storage-error">
+              <span className="min-w-0 flex-1">{storageError}</span>
+              <Button
+                size="xs"
+                variant="ghost"
+                aria-label={t('core.agent.drawer.close')}
+                onClick={() => setStorageError('')}
+              >
+                <XIcon className="h-3.5 w-3.5" />
+              </Button>
+            </Alert>
+          )}
+
+          {migrateResult && (
+            <Alert variant="success" data-testid="settings-migrate-success">
+              <span>{t('storage.migrateRestartHint', { files: migrateResult.filesCopied })}</span>
+            </Alert>
+          )}
+
+          {legacyReport && (
+            <Alert variant="success" data-testid="settings-legacy-import-success">
+              <span>
+                {t('storage.legacyImportedSummary', {
+                  hosts: legacyReport.hostsImported,
+                  creds: legacyReport.credentialsImported,
+                })}
+              </span>
+            </Alert>
+          )}
+
+          <div className="flex flex-col gap-1.5 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/50 p-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-[var(--rh-text-secondary)]">
+                {t('storage.dataDirLabel')}
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Button
+                  size="xs"
+                  variant="outline"
+                  data-testid="settings-open-datadir-btn"
+                  onClick={() => void handleOpenDataDir()}
+                >
+                  <FolderOpenIcon className="h-3 w-3" />
+                  <span>{t('storage.openDirBtn')}</span>
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  data-testid="settings-migrate-toggle-btn"
+                  onClick={() => setMigrateOpen((v) => !v)}
+                >
+                  <span>{t('storage.migrateBtn')}</span>
+                </Button>
+              </div>
+            </div>
+            {renderSafePath(dataDirInfo?.dataDir || '--', 'settings-datadir-path')}
+
+            <div className="mt-1 border-t border-[var(--rh-border-subtle)] pt-1.5">
+              <div className="text-[11px] font-medium text-[var(--rh-text-secondary)]">
+                {t('storage.cacheDirLabel')}
+              </div>
+              {renderSafePath(dataDirInfo?.cacheDir || '--', 'settings-cachedir-path')}
+            </div>
+
+            {migrateOpen && (
+              <form
+                onSubmit={(e) => void handleMigrate(e)}
+                data-testid="settings-migrate-form"
+                className="mt-2 flex flex-col gap-2 border-t border-[var(--rh-border-subtle)] pt-2"
+              >
+                <label className="flex flex-col gap-1 text-[11px] text-[var(--rh-text-secondary)]">
+                  <span>{t('storage.migrateTargetLabel')}</span>
+                  <Input
+                    value={migrateTarget}
+                    onChange={(e) => setMigrateTarget(e.target.value)}
+                    placeholder={t('storage.migrateTargetPlaceholder')}
+                    aria-label={t('storage.migrateTargetLabel')}
+                    data-testid="settings-migrate-target-input"
+                  />
+                </label>
+                <div className="flex justify-end gap-1.5">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => setMigrateOpen(false)}
+                  >
+                    {t('core.confirm.cancel')}
+                  </Button>
+                  <Button
+                    type="submit"
+                    size="xs"
+                    variant="primary"
+                    disabled={migrating || !migrateTarget.trim()}
+                    data-testid="settings-migrate-confirm-btn"
+                  >
+                    {migrating && <Loader2 className="h-3 w-3 animate-spin" />}
+                    <span>{t('storage.migrateConfirmBtn')}</span>
+                  </Button>
+                </div>
+              </form>
+            )}
+          </div>
+
+          {dataDirInfo?.legacyDetected && (
+            <Alert variant="warning" data-testid="settings-legacy-import-banner">
+              <div className="flex min-w-0 flex-1 flex-col gap-1">
+                <AlertTitle>{t('storage.legacyBannerTitle')}</AlertTitle>
+                <AlertDescription>{t('storage.legacyBannerDesc')}</AlertDescription>
+                {dataDirInfo.legacyDir && (
+                  <span
+                    className={`${hasCjk(dataDirInfo.legacyDir) ? '' : 'mono '}truncate text-[11px] text-[var(--rh-text-muted)]`}
+                  >
+                    {hasCjk(dataDirInfo.legacyDir)
+                      ? dataDirInfo.legacyDir
+                      : stripCjkInMono(dataDirInfo.legacyDir)}
+                  </span>
+                )}
+              </div>
+              <Button
+                size="xs"
+                variant="primary"
+                disabled={importingLegacy}
+                data-testid="settings-legacy-import-btn"
+                onClick={() => void handleImportLegacy()}
+                className="shrink-0"
+              >
+                {importingLegacy && <Loader2 className="h-3 w-3 animate-spin" />}
+                <span>{t('storage.legacyImportBtn')}</span>
+              </Button>
+            </Alert>
+          )}
+
+          <div
+            data-testid="settings-singbox-row"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/50 p-2.5"
+          >
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium text-[var(--rh-text-primary)]">
+                  {t('storage.singBoxTitle')}
+                </span>
+                {singBoxInfo?.installed ? (
+                  <Badge variant="success" data-testid="settings-singbox-status-badge">
+                    {t('storage.singBoxInstalled', {
+                      version: singBoxInfo.version || singBoxInfo.source || 'ready',
+                    })}
+                  </Badge>
+                ) : (
+                  <Badge variant="warning" data-testid="settings-singbox-status-badge">
+                    {t('storage.singBoxMissing')}
+                  </Badge>
+                )}
+              </div>
+              {(singBoxInfo?.path || singBoxInfo?.expectedPath) &&
+                renderSafePath(
+                  singBoxInfo.path || singBoxInfo.expectedPath,
+                  'settings-singbox-path',
+                )}
+            </div>
+            {!singBoxInfo?.installed && (
+              <Button
+                size="xs"
+                variant="primary"
+                disabled={downloadingSingBox}
+                data-testid="settings-singbox-download-btn"
+                onClick={() => void handleDownloadSingBox()}
+                className="shrink-0"
+              >
+                {downloadingSingBox ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <DownloadIcon className="h-3 w-3" />
+                )}
+                <span>
+                  {downloadingSingBox
+                    ? t('storage.singBoxDownloading')
+                    : t('storage.singBoxDownloadBtn')}
+                </span>
+              </Button>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
 
 export interface SettingsWorkspaceProps {
   settings: Settings;
@@ -669,28 +1001,34 @@ export function SettingsWorkspace({
                 />
               )}
               {activeTab === 'general' && (
-                <GeneralI18nTab
-                  settings={settings}
-                  locales={locales}
-                  effectiveLocale={effectiveLocale}
-                  updaterStatus={updaterStatus}
-                  snapshots={snapshots}
-                  updaterBusy={updaterBusy}
-                  updaterError={updaterError}
-                  onClearUpdaterError={onClearUpdaterError}
-                  onLowRiskPatch={(ops) => void handleLowRiskImmediate(ops)}
-                  onHighRiskPatch={(ops) => void handleProposeHighRisk(ops)}
-                  onLocalesReloaded={onLocalesReloaded}
-                  onCheckUpdates={onCheckUpdates}
-                  onDownloadUpdate={onDownloadUpdate}
-                  onCancelDownload={onCancelDownload}
-                  onSkipVersion={onSkipVersion}
-                  onToggleInstallOnQuit={onToggleInstallOnQuit}
-                  onRestartAndUpdate={onRestartAndUpdate}
-                  onCancelWait={onCancelWait}
-                  onCreateSnapshot={onCreateSnapshot}
-                  onRollbackSnapshot={onRollbackSnapshot}
-                />
+                <div className="flex flex-col">
+                  <StorageAndRuntimeCard
+                    effectiveLocale={effectiveLocale}
+                    onRefreshVault={onRefreshVault}
+                  />
+                  <GeneralI18nTab
+                    settings={settings}
+                    locales={locales}
+                    effectiveLocale={effectiveLocale}
+                    updaterStatus={updaterStatus}
+                    snapshots={snapshots}
+                    updaterBusy={updaterBusy}
+                    updaterError={updaterError}
+                    onClearUpdaterError={onClearUpdaterError}
+                    onLowRiskPatch={(ops) => void handleLowRiskImmediate(ops)}
+                    onHighRiskPatch={(ops) => void handleProposeHighRisk(ops)}
+                    onLocalesReloaded={onLocalesReloaded}
+                    onCheckUpdates={onCheckUpdates}
+                    onDownloadUpdate={onDownloadUpdate}
+                    onCancelDownload={onCancelDownload}
+                    onSkipVersion={onSkipVersion}
+                    onToggleInstallOnQuit={onToggleInstallOnQuit}
+                    onRestartAndUpdate={onRestartAndUpdate}
+                    onCancelWait={onCancelWait}
+                    onCreateSnapshot={onCreateSnapshot}
+                    onRollbackSnapshot={onRollbackSnapshot}
+                  />
+                </div>
               )}
             </>
           )}

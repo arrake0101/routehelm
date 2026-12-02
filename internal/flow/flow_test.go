@@ -1,0 +1,1815 @@
+package flow
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// --- Thread-safe in-memory mocks for race-verified unit testing ---
+
+type memVault struct {
+	mu      sync.Mutex
+	secrets map[string]string // ref -> plain
+	seq     int
+}
+
+func newMemVault() *memVault {
+	return &memVault{secrets: make(map[string]string)}
+}
+
+func (v *memVault) StoreFlowSecret(_ context.Context, scope, label, secret string) (string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.seq++
+	ref := fmt.Sprintf("vault://flow/%d_%s", v.seq, SanitizeSlug(label))
+	v.secrets[ref] = secret
+	return ref, nil
+}
+
+func (v *memVault) ResolveSecret(_ context.Context, vaultRef string) (string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if s, ok := v.secrets[vaultRef]; ok {
+		return s, nil
+	}
+	return "", fmt.Errorf("secret not found: %s", vaultRef)
+}
+
+func (v *memVault) ScrubText(s string) string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	out := s
+	for _, plain := range v.secrets {
+		if len(plain) >= 4 {
+			out = strings.ReplaceAll(out, plain, "[REDACTED]")
+		}
+	}
+	return out
+}
+
+func (v *memVault) ScrubAny(val any) any {
+	switch t := val.(type) {
+	case string:
+		return v.ScrubText(t)
+	case map[string]any:
+		cp := make(map[string]any, len(t))
+		for k, item := range t {
+			cp[k] = v.ScrubAny(item)
+		}
+		return cp
+	default:
+		return val
+	}
+}
+
+type memFlowStore struct {
+	mu        sync.Mutex
+	trusts    map[string]FlowTrust
+	bindings  map[string]FlowBinding
+	schedules map[string]FlowSchedule
+	runs      map[string]FlowRunRecord
+	steps     []FlowRunStepRecord
+	stepSeq   int64
+}
+
+func newMemFlowStore() *memFlowStore {
+	return &memFlowStore{
+		trusts:    make(map[string]FlowTrust),
+		bindings:  make(map[string]FlowBinding),
+		schedules: make(map[string]FlowSchedule),
+		runs:      make(map[string]FlowRunRecord),
+	}
+}
+
+func (s *memFlowStore) GetTrust(_ context.Context, slug string) (FlowTrust, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.trusts[slug]
+	return t, ok, nil
+}
+
+func (s *memFlowStore) SaveTrust(_ context.Context, trust FlowTrust) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.trusts[trust.Slug] = trust
+	return nil
+}
+
+func (s *memFlowStore) DeleteTrust(_ context.Context, slug string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.trusts, slug)
+	return nil
+}
+
+func (s *memFlowStore) GetBinding(_ context.Context, slug string) (FlowBinding, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, ok := s.bindings[slug]
+	return b, ok, nil
+}
+
+func (s *memFlowStore) SaveBinding(_ context.Context, binding FlowBinding) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bindings[binding.Slug] = binding
+	return nil
+}
+
+func (s *memFlowStore) ListSchedules(_ context.Context, slug string) ([]FlowSchedule, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []FlowSchedule
+	for _, sc := range s.schedules {
+		if slug == "" || sc.Slug == slug {
+			out = append(out, sc)
+		}
+	}
+	return out, nil
+}
+
+func (s *memFlowStore) SaveSchedule(_ context.Context, sched FlowSchedule) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.schedules[sched.ID] = sched
+	return nil
+}
+
+func (s *memFlowStore) DeleteSchedule(_ context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.schedules, id)
+	return nil
+}
+
+func (s *memFlowStore) CreateRun(_ context.Context, run FlowRunRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.runs[run.ID] = run
+	return nil
+}
+
+func (s *memFlowStore) UpdateRun(_ context.Context, run FlowRunRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.runs[run.ID] = run
+	return nil
+}
+
+func (s *memFlowStore) GetRun(_ context.Context, runID string) (FlowRunRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.runs[runID]
+	if !ok {
+		return FlowRunRecord{}, ErrRunNotFound
+	}
+	return r, nil
+}
+
+func (s *memFlowStore) ListRuns(_ context.Context, slug string, limit int) ([]FlowRunRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []FlowRunRecord
+	for _, r := range s.runs {
+		if slug == "" || r.Slug == slug {
+			out = append(out, r)
+		}
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (s *memFlowStore) RecordRunStep(_ context.Context, step FlowRunStepRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stepSeq++
+	step.ID = s.stepSeq
+	s.steps = append(s.steps, step)
+	return nil
+}
+
+func (s *memFlowStore) ListRunSteps(_ context.Context, runID, hostID string) ([]FlowRunStepRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []FlowRunStepRecord
+	for _, st := range s.steps {
+		if st.RunID == runID && (hostID == "" || st.HostID == hostID) {
+			out = append(out, st)
+		}
+	}
+	return out, nil
+}
+
+func (s *memFlowStore) ListLatestSuccessfulSteps(_ context.Context, slug, hostID string) ([]FlowRunStepRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	latest := make(map[string]FlowRunStepRecord)
+	for _, st := range s.steps {
+		if st.Slug == slug && st.HostID == hostID && st.Status == StepStatusSucceeded {
+			if prev, ok := latest[st.StepID]; !ok || st.ID > prev.ID {
+				latest[st.StepID] = st
+			}
+		}
+	}
+	out := make([]FlowRunStepRecord, 0, len(latest))
+	for _, st := range latest {
+		out = append(out, st)
+	}
+	return out, nil
+}
+
+type memHostPort struct {
+	mu        sync.Mutex
+	hosts     map[string]HostInfo
+	facts     map[string]map[string]any
+	ipQuality map[string]map[string]any
+	autoTags  map[string]map[string]string
+}
+
+func newMemHostPort(hosts ...HostInfo) *memHostPort {
+	m := &memHostPort{
+		hosts:     make(map[string]HostInfo),
+		facts:     make(map[string]map[string]any),
+		ipQuality: make(map[string]map[string]any),
+		autoTags:  make(map[string]map[string]string),
+	}
+	for _, h := range hosts {
+		m.hosts[h.ID] = h
+	}
+	return m
+}
+
+func (h *memHostPort) GetHost(_ context.Context, hostID string) (HostInfo, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	hi, ok := h.hosts[hostID]
+	if !ok {
+		return HostInfo{}, fmt.Errorf("host %s not found", hostID)
+	}
+	return hi, nil
+}
+
+func (h *memHostPort) ListHosts(_ context.Context) ([]HostInfo, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]HostInfo, 0, len(h.hosts))
+	for _, hi := range h.hosts {
+		out = append(out, hi)
+	}
+	return out, nil
+}
+
+func (h *memHostPort) UpdateHostFacts(_ context.Context, hostID string, facts map[string]any) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.facts[hostID] = facts
+	return nil
+}
+
+func (h *memHostPort) UpdateHostIPQuality(_ context.Context, hostID string, report map[string]any) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.ipQuality[hostID] = report
+	return nil
+}
+
+func (h *memHostPort) UpsertHostAutoTags(_ context.Context, hostID string, dimTags map[string]string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.autoTags[hostID] == nil {
+		h.autoTags[hostID] = make(map[string]string)
+	}
+	for k, v := range dimTags {
+		h.autoTags[hostID][k] = v
+	}
+	return nil
+}
+
+type memSSHPort struct {
+	mu      sync.Mutex
+	files   map[string][]byte // hostID + ":" + path
+	removed []string
+	execFn  func(ctx context.Context, hostID, cmd string, files map[string][]byte, onChunk func(string, string)) (SSHExecResult, error)
+}
+
+func newMemSSHPort(fn func(ctx context.Context, hostID, cmd string, files map[string][]byte, onChunk func(string, string)) (SSHExecResult, error)) *memSSHPort {
+	return &memSSHPort{
+		files:  make(map[string][]byte),
+		execFn: fn,
+	}
+}
+
+func (s *memSSHPort) UploadBytes(_ context.Context, hostID, remotePath string, data []byte, _ uint32) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := append([]byte(nil), data...)
+	s.files[hostID+":"+remotePath] = cp
+	return nil
+}
+
+func (s *memSSHPort) ReadFile(_ context.Context, hostID, remotePath string, _ int64) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, ok := s.files[hostID+":"+remotePath]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return append([]byte(nil), b...), nil
+}
+
+func (s *memSSHPort) RemovePath(_ context.Context, hostID, remotePath string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.removed = append(s.removed, hostID+":"+remotePath)
+	prefix := hostID + ":" + remotePath
+	for k := range s.files {
+		if k == prefix || strings.HasPrefix(k, prefix+"/") {
+			delete(s.files, k)
+		}
+	}
+	return nil
+}
+
+func (s *memSSHPort) ExecStream(ctx context.Context, hostID, command string, _ time.Duration, _ bool, onChunk func(stream, chunk string)) (SSHExecResult, error) {
+	s.mu.Lock()
+	fn := s.execFn
+	s.mu.Unlock()
+	if fn == nil {
+		return SSHExecResult{Stdout: "ok", ExitCode: 0}, nil
+	}
+	// Pass a live callback-safe view backed by mutex
+	s.mu.Lock()
+	snap := make(map[string][]byte, len(s.files))
+	for k, v := range s.files {
+		snap[k] = append([]byte(nil), v...)
+	}
+	s.mu.Unlock()
+	res, err := fn(ctx, hostID, command, snap, onChunk)
+	s.mu.Lock()
+	for k, v := range snap {
+		s.files[k] = v
+	}
+	s.mu.Unlock()
+	return res, err
+}
+
+type memSubPort struct {
+	mu        sync.Mutex
+	nodes     []map[string]any
+	published []string
+}
+
+func (m *memSubPort) UpsertFlowNode(_ context.Context, hostID string, payload map[string]any) (map[string]any, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := map[string]any{"hostId": hostID}
+	for k, v := range payload {
+		cp[k] = v
+	}
+	m.nodes = append(m.nodes, cp)
+	return map[string]any{"nodeId": "node_" + hostID, "registered": true}, nil
+}
+
+func (m *memSubPort) SyncAndPublish(_ context.Context, profileID string, _ bool) (map[string]any, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.published = append(m.published, profileID)
+	return map[string]any{"profileId": profileID, "published": true}, nil
+}
+
+type memProbePort struct {
+	mu             sync.Mutex
+	speedRequests  []ManagedSpeedtestRequest
+	speedRes       ManagedSpeedtestResult
+	cfsmRequests   []CFSMVerifyRequest
+	cfsmRes        CFSMVerifyResult
+	cfsmErr        error
+}
+
+func (p *memProbePort) RunManagedSingBoxSpeedtest(_ context.Context, req ManagedSpeedtestRequest) (ManagedSpeedtestResult, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.speedRequests = append(p.speedRequests, req)
+	return p.speedRes, nil
+}
+
+func (p *memProbePort) VerifyCFSMMonitorHeartbeat(_ context.Context, req CFSMVerifyRequest) (CFSMVerifyResult, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.cfsmRequests = append(p.cfsmRequests, req)
+	return p.cfsmRes, p.cfsmErr
+}
+
+type memAgentJudge struct {
+	mu            sync.Mutex
+	calls         []AgentJudgeRequest
+	curConcurrent int32
+	maxConcurrent int32
+	fn            func(ctx context.Context, req AgentJudgeRequest) (AgentJudgeResult, error)
+}
+
+func (a *memAgentJudge) Judge(ctx context.Context, req AgentJudgeRequest) (AgentJudgeResult, error) {
+	cur := atomic.AddInt32(&a.curConcurrent, 1)
+	defer atomic.AddInt32(&a.curConcurrent, -1)
+	for {
+		prev := atomic.LoadInt32(&a.maxConcurrent)
+		if cur <= prev || atomic.CompareAndSwapInt32(&a.maxConcurrent, prev, cur) {
+			break
+		}
+	}
+	a.mu.Lock()
+	a.calls = append(a.calls, req)
+	fn := a.fn
+	a.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, req)
+	}
+	return AgentJudgeResult{Decision: AgentDecisionContinue, Reason: "ok"}, nil
+}
+
+// --- Tests ---
+
+func TestFlowYAMLASTPatchPreservesCommentsAndPathSandbox(t *testing.T) {
+	origYAML := `# Top flow header comment
+version: 2
+name: "Original Name" # inline name comment
+description: "Desc"
+origin: user
+steps:
+  # Step 1 comment preserved
+  - id: 01-inspect
+    title: "Inspect"
+    kind: script
+    read_only: true
+    entry: scripts/01-inspect/run.sh
+    on_error: stop
+  # Step 2 comment preserved
+  - id: 02-deploy
+    title: "Deploy"
+    kind: script
+    entry: scripts/02-deploy/run.sh
+    on_error: stop
+`
+	newName := "Renamed Flow"
+	disabled := false
+	whenExpr := "steps.01-inspect.status == 'succeeded'"
+	patched, err := PatchFlowYAML([]byte(origYAML), FlowYAMLPatch{
+		Name: &newName,
+		StepPatches: []FlowStepPatch{
+			{
+				ID:      "02-deploy",
+				Enabled: &disabled,
+				When:    &whenExpr,
+				Params:  map[string]any{"port": 11443},
+			},
+		},
+		ReorderIDs: []string{"02-deploy", "01-inspect"},
+	})
+	if err != nil {
+		t.Fatalf("PatchFlowYAML: %v", err)
+	}
+	outStr := string(patched)
+	for _, wantComment := range []string{"# Top flow header comment", "# inline name comment", "# Step 1 comment preserved", "# Step 2 comment preserved"} {
+		if !strings.Contains(outStr, wantComment) {
+			t.Fatalf("expected YAML comment %q preserved after AST patch:\n%s", wantComment, outStr)
+		}
+	}
+	spec, err := ParseFlowYAML(patched)
+	if err != nil {
+		t.Fatalf("ParseFlowYAML(patched): %v", err)
+	}
+	if spec.Name != "Renamed Flow" || len(spec.Steps) != 2 || spec.Steps[0].ID != "02-deploy" || spec.Steps[0].IsEnabled() {
+		t.Fatalf("unexpected patched spec: %+v", spec)
+	}
+
+	// Path sandbox & slug guards
+	for _, badSlug := range []string{"", "../etc", "BadUpper", "a/b", ".hidden"} {
+		if err := ValidateSlug(badSlug); err == nil {
+			t.Fatalf("expected ValidateSlug(%q) to fail", badSlug)
+		}
+	}
+	if err := ValidateSlug("_migrated-my-flow_1"); err != nil {
+		t.Fatalf("expected _migrated slug valid, got %v", err)
+	}
+	tmpDir := t.TempDir()
+	for _, badPath := range []string{"../secret.txt", "/etc/passwd", `C:\Windows\win.ini`, "scripts/../../out", ".rh-undo/1.json", "a\x00b"} {
+		if _, _, err := SafeJoin(tmpDir, badPath); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("expected ErrPathEscape for %q, got %v", badPath, err)
+		}
+	}
+}
+
+func TestFlowRepoTemplatesUndoAndExternalEdits(t *testing.T) {
+	repo, err := NewRepo(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewRepo: %v", err)
+	}
+	if len(ListTemplates()) != 2 {
+		t.Fatalf("expected 2 official templates, got %d", len(ListTemplates()))
+	}
+
+	det, err := repo.MaterializeTemplate(TemplateVPS5StepOnboarding, "my-5step", "我的五步上线", false)
+	if err != nil {
+		t.Fatalf("MaterializeTemplate: %v", err)
+	}
+	if det.Summary.StepCount != 5 || det.Summary.ReadOnly {
+		t.Fatalf("unexpected 5-step summary: %+v", det.Summary)
+	}
+	origDigest := det.Summary.CodeDigest
+
+	// Verify multi-file step 03 files exist on disk as ordinary editable files!
+	for _, rel := range []string{
+		"scripts/01-inspect/run.sh",
+		"scripts/02-ip-quality/run.sh",
+		"scripts/03-deploy-singbox/run.sh",
+		"scripts/03-deploy-singbox/lib-os.sh",
+		"scripts/03-deploy-singbox/config.json.tmpl",
+		"scripts/05-install-probe/run.sh",
+	} {
+		content, rerr := repo.ReadFlowFile("my-5step", rel)
+		if rerr != nil || strings.TrimSpace(content) == "" {
+			t.Fatalf("expected materialized script file %s: err=%v", rel, rerr)
+		}
+	}
+
+	// Mutate script with Undo snapshot -> digest drifts -> Undo restores exact prior digest!
+	editedDet, err := repo.WriteFlowFile("my-5step", "scripts/01-inspect/run.sh", []byte("#!/usr/bin/env sh\necho edited\n"), true)
+	if err != nil {
+		t.Fatalf("WriteFlowFile: %v", err)
+	}
+	if editedDet.Summary.CodeDigest == origDigest || !editedDet.Summary.HasUndo {
+		t.Fatalf("expected codeDigest change + HasUndo=true after edit")
+	}
+	changed, curDigest, err := repo.HasExternalChanges("my-5step", origDigest)
+	if err != nil || !changed || curDigest != editedDet.Summary.CodeDigest {
+		t.Fatalf("HasExternalChanges unexpected: changed=%v cur=%s err=%v", changed, curDigest, err)
+	}
+
+	undoneDet, err := repo.UndoLastChange("my-5step")
+	if err != nil {
+		t.Fatalf("UndoLastChange: %v", err)
+	}
+	if undoneDet.Summary.CodeDigest != origDigest {
+		t.Fatalf("expected UndoLastChange to restore exact origDigest %s, got %s", origDigest, undoneDet.Summary.CodeDigest)
+	}
+
+	// Read-only template & blank flow
+	roDet, err := repo.MaterializeTemplate(TemplateReadOnlyInspect, "", "", false)
+	if err != nil || !roDet.Summary.ReadOnly || roDet.Summary.StepCount != 2 {
+		t.Fatalf("read-only template unexpected: %+v (%v)", roDet.Summary, err)
+	}
+	blankDet, err := repo.CreateBlankFlow("custom-check", "Custom Check", "", false)
+	if err != nil || blankDet.Summary.StepCount != 1 {
+		t.Fatalf("CreateBlankFlow unexpected: %+v (%v)", blankDet.Summary, err)
+	}
+}
+
+func TestCodeDigestExcludesMetadataAndBuildsLineLevelDiff(t *testing.T) {
+	repo, err := NewRepo(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewRepo: %v", err)
+	}
+	det, err := repo.MaterializeTemplate(TemplateVPS5StepOnboarding, "digest-test", "Name A", false)
+	if err != nil {
+		t.Fatalf("MaterializeTemplate: %v", err)
+	}
+	digestA, snapA, err := ComputeCodeDigest(det.Summary.DirPath)
+	if err != nil {
+		t.Fatalf("ComputeCodeDigest A: %v", err)
+	}
+	snapAJSON, _ := json.Marshal(snapA)
+
+	// Rename flow display name & description ONLY -> codeDigest MUST NOT change!
+	newName := "Completely Different Display Name"
+	newDesc := "Updated display description"
+	detB, err := repo.PatchFlowYAMLFile("digest-test", FlowYAMLPatch{Name: &newName, Description: &newDesc}, false)
+	if err != nil {
+		t.Fatalf("PatchFlowYAMLFile: %v", err)
+	}
+	if detB.Summary.CodeDigest != digestA {
+		t.Fatalf("renaming flow name/description must NOT change codeDigest: %s vs %s", digestA, detB.Summary.CodeDigest)
+	}
+
+	// First diff against same snapshot -> Trusted=true, 0 changed files
+	sameDiff, err := BuildTrustDiff(det.Summary.DirPath, "digest-test", string(snapAJSON))
+	if err != nil || !sameDiff.Trusted || len(sameDiff.ChangedFiles) != 0 {
+		t.Fatalf("expected unchanged snapshot diff trusted=true, got %+v (%v)", sameDiff, err)
+	}
+
+	// Edit 1 line in step 03 script -> codeDigest MUST change + line-level diff reported!
+	orig03, _ := repo.ReadFlowFile("digest-test", "scripts/03-deploy-singbox/run.sh")
+	mod03 := strings.Replace(orig03, "SB_VERSION=\"${RH_PARAM_SINGBOX_VERSION:-1.14.3}\"", "SB_VERSION=\"${RH_PARAM_SINGBOX_VERSION:-1.15.0}\"", 1)
+	if _, err := repo.WriteFlowFile("digest-test", "scripts/03-deploy-singbox/run.sh", []byte(mod03), false); err != nil {
+		t.Fatalf("WriteFlowFile: %v", err)
+	}
+	driftDiff, err := BuildTrustDiff(det.Summary.DirPath, "digest-test", string(snapAJSON))
+	if err != nil {
+		t.Fatalf("BuildTrustDiff drift: %v", err)
+	}
+	if driftDiff.Trusted || driftDiff.OldDigest != digestA || driftDiff.NewDigest == digestA {
+		t.Fatalf("expected codeDigest drift, got %+v", driftDiff)
+	}
+	if len(driftDiff.ChangedFiles) != 1 || driftDiff.ChangedFiles[0].Path != "scripts/03-deploy-singbox/run.sh" {
+		t.Fatalf("expected exactly 1 modified script diff, got %+v", driftDiff.ChangedFiles)
+	}
+	sawAdd, sawRemove := false, false
+	for _, dl := range driftDiff.ChangedFiles[0].Lines {
+		if dl.Kind == "add" && strings.Contains(dl.Text, "1.15.0") {
+			sawAdd = true
+		}
+		if dl.Kind == "remove" && strings.Contains(dl.Text, "1.14.3") {
+			sawRemove = true
+		}
+	}
+	if !sawAdd || !sawRemove {
+		t.Fatalf("expected line-level remove(1.14.3) and add(1.15.0) hunks, got %+v", driftDiff.ChangedFiles[0].Lines)
+	}
+}
+
+func TestZipExportImportAndZipSlipGuards(t *testing.T) {
+	repo, err := NewRepo(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewRepo: %v", err)
+	}
+	det, err := repo.MaterializeTemplate(TemplateVPS5StepOnboarding, "export-src", "Export Source", false)
+	if err != nil {
+		t.Fatalf("MaterializeTemplate: %v", err)
+	}
+	// Create an undo snapshot to ensure ExportFlowZip NEVER leaks .rh-undo/!
+	_, _ = repo.WriteFlowFile("export-src", "scripts/01-inspect/run.sh", []byte(script01Inspect+"\n# touch\n"), true)
+
+	zipBytes, err := ExportFlowZip(det.Summary.DirPath)
+	if err != nil {
+		t.Fatalf("ExportFlowZip: %v", err)
+	}
+	preview, err := InspectFlowZip(zipBytes)
+	if err != nil {
+		t.Fatalf("InspectFlowZip: %v", err)
+	}
+	for _, f := range preview.Files {
+		if strings.Contains(f, ".rh-undo") {
+			t.Fatalf(".rh-undo must NEVER be exported into .rhflow.zip: %v", preview.Files)
+		}
+	}
+	if preview.StepCount != 5 || len(preview.DeclaredEffects) < 4 {
+		t.Fatalf("unexpected import preview: %+v", preview)
+	}
+
+	imported, _, err := ImportFlowZip(repo, zipBytes, "imported-copy", false)
+	if err != nil {
+		t.Fatalf("ImportFlowZip: %v", err)
+	}
+	if imported.Summary.Origin != OriginImported || imported.Summary.CodeDigest != preview.CodeDigest {
+		t.Fatalf("unexpected imported flow: %+v", imported.Summary)
+	}
+
+	// Malicious zip-slip archive MUST be rejected!
+	var badBuf bytes.Buffer
+	zw := zip.NewWriter(&badBuf)
+	w, _ := zw.Create("../escape.sh")
+	_, _ = w.Write([]byte("echo pwned"))
+	_ = zw.Close()
+	if _, err := InspectFlowZip(badBuf.Bytes()); !errors.Is(err, ErrPathEscape) {
+		t.Fatalf("expected ErrPathEscape for zip-slip archive, got %v", err)
+	}
+}
+
+type stubLegacyStore struct {
+	records []LegacyWorkflowRecord
+}
+
+func (s stubLegacyStore) ListLegacyWorkflows(_ context.Context) ([]LegacyWorkflowRecord, error) {
+	return s.records, nil
+}
+
+func TestMigrateLegacyWorkflowsIdempotent(t *testing.T) {
+	repo, err := NewRepo(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewRepo: %v", err)
+	}
+	legacy := stubLegacyStore{
+		records: []LegacyWorkflowRecord{
+			{ID: "wf_official", Name: "Official", IsOfficial: true},
+			{
+				ID:   "wf_custom_1",
+				Name: "Nightly Nginx Check",
+				DefinitionJSON: `{"nodes":[
+					{"id":"trig","title":"Trigger","blockType":"trigger.manual"},
+					{"id":"n1","title":"Check Nginx","blockType":"ssh.exec","params":{"command":"systemctl status nginx"}},
+					{"id":"n2","title":"Publish Sub","blockType":"sub.sync_and_publish","params":{"profile_id":"main"}}
+				]}`,
+			},
+		},
+	}
+
+	rep1, err := MigrateLegacyWorkflows(context.Background(), legacy, repo)
+	if err != nil {
+		t.Fatalf("MigrateLegacyWorkflows 1: %v", err)
+	}
+	if len(rep1.Migrated) != 1 || rep1.Migrated[0] != "_migrated-nightly-nginx-check" || len(rep1.Skipped) != 1 {
+		t.Fatalf("unexpected migration report 1: %+v", rep1)
+	}
+	det, err := repo.GetFlow("_migrated-nightly-nginx-check")
+	if err != nil || len(det.Spec.Steps) != 2 || det.Spec.Steps[0].Kind != KindScript || det.Spec.Steps[1].Uses != AppSubPublish {
+		t.Fatalf("unexpected migrated flow: %+v (%v)", det.Spec, err)
+	}
+
+	// Second run MUST be 100% idempotent and skip existing folder!
+	rep2, err := MigrateLegacyWorkflows(context.Background(), legacy, repo)
+	if err != nil {
+		t.Fatalf("MigrateLegacyWorkflows 2: %v", err)
+	}
+	if len(rep2.Migrated) != 0 || len(rep2.Skipped) != 2 {
+		t.Fatalf("expected idempotent skip on second migration, got %+v", rep2)
+	}
+}
+
+func TestWhenEvaluatorAndPackBundle(t *testing.T) {
+	scope := map[string]any{
+		"params": map[string]any{"cfsm_panel_url": "https://monitor.example.com", "tier": "prod"},
+		"host":   map[string]any{"id": "jp-01", "role": "edge", "tags": []string{"prod", "tokyo"}},
+		"steps": map[string]any{
+			"01-inspect": map[string]any{
+				"status": "succeeded",
+				"data":   map[string]any{"cpuCores": 4, "bbrStatus": "bbr", "isNatEgress": false},
+			},
+		},
+	}
+	cases := []struct {
+		expr string
+		want bool
+	}{
+		{"params.cfsm_panel_url != ''", true},
+		{"steps.01-inspect.status == 'succeeded' && steps.01-inspect.data.cpuCores >= 4", true},
+		{"steps.01-inspect.data.bbrStatus startswith 'bb' && host.tags contains 'tokyo'", true},
+		{"!steps.01-inspect.data.isNatEgress && host.role in ['edge', 'core']", true},
+		{"steps.01-inspect.data.cpuCores > 8 || params.tier == 'staging'", false},
+	}
+	for _, tc := range cases {
+		got, err := EvalWhen(tc.expr, scope)
+		if err != nil || got != tc.want {
+			t.Fatalf("EvalWhen(%q) = (%v, %v), want (%v, nil)", tc.expr, got, err, tc.want)
+		}
+	}
+	if _, err := ParseWhen("steps.01.status == 'ok' ; rm -rf /"); !errors.Is(err, ErrInvalidWhen) {
+		t.Fatalf("expected ErrInvalidWhen for malformed shell injection syntax, got %v", err)
+	}
+
+	// PackBundle CRLF->LF conversion & deterministic tar.gz
+	bundleDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(bundleDir, "run.sh"), []byte("#!/bin/sh\r\necho hi\r\n"), 0o755)
+	_ = os.WriteFile(filepath.Join(bundleDir, "lib.sh"), []byte("x=1\r\n"), 0o644)
+	tarGz, count, _, digest1, err := PackBundle(bundleDir)
+	if err != nil || count != 2 || digest1 == "" {
+		t.Fatalf("PackBundle failed: count=%d digest=%s err=%v", count, digest1, err)
+	}
+	// Verify CRLF stripped inside tar.gz
+	gzr, _ := gzip.NewReader(bytes.NewReader(tarGz))
+	tr := tar.NewReader(gzr)
+	for {
+		hdr, herr := tr.Next()
+		if errors.Is(herr, io.EOF) {
+			break
+		}
+		if herr != nil {
+			t.Fatalf("tar next: %v", herr)
+		}
+		content, _ := io.ReadAll(tr)
+		if bytes.Contains(content, []byte("\r\n")) {
+			t.Fatalf("expected CRLF normalized to LF in %s", hdr.Name)
+		}
+	}
+	_ = gzr.Close()
+}
+
+func TestRunner5StepEndToEndZeroTrustSecretsEffectsAndStepTestBackfill(t *testing.T) {
+	ctx := context.Background()
+	repo, err := NewRepo(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewRepo: %v", err)
+	}
+	if _, err := repo.MaterializeTemplate(TemplateVPS5StepOnboarding, "onboard-e2e", "E2E Five Step", false); err != nil {
+		t.Fatalf("MaterializeTemplate: %v", err)
+	}
+
+	vlt := newMemVault()
+	cfsmSecretPlain := "cfsm-super-secret-token-998877"
+	cfsmSecretRef, _ := vlt.StoreFlowSecret(ctx, "cfsm", "api_secret", cfsmSecretPlain)
+
+	vlessSecretPlain := "11111111-2222-3333-4444-555555555555"
+	anytlsSecretPlain := "anytls-super-secret-pass-445566"
+
+	st := newMemFlowStore()
+	hosts := newMemHostPort(HostInfo{
+		ID:       "jp-01",
+		Name:     "JP-Tokyo-01",
+		Host:     "203.0.113.10",
+		Port:     22,
+		Username: "root",
+		Role:     "edge",
+		Region:   "JP",
+		Tags:     []string{"manual-vip"},
+	})
+	subs := &memSubPort{}
+	probes := &memProbePort{
+		speedRes: ManagedSpeedtestResult{
+			Reachable:          true,
+			RecommendedPrimary: "vless",
+			PhysicalNIC:        "Ethernet0",
+			TunBypassVerified:  true,
+			DownloadMbps:       185.4,
+			LatencyMs:          42,
+			SpeedTag:           "高速",
+			VLESSURI:           "vless://redacted@203.0.113.10:11443#JP-Tokyo-01",
+			QRPayload:          "vless://redacted@203.0.113.10:11443#JP-Tokyo-01",
+			Summary:            "物理网卡 Ethernet0 实测 185.4 Mbps / 42 ms",
+		},
+		cfsmRes: CFSMVerifyResult{
+			Online:         true,
+			MatchedBy:      "name",
+			HostName:       "JP-Tokyo-01",
+			LatencyMs:      18,
+			CPU:            12.5,
+			Mem:            34.0,
+			ReportedAt:     time.Now().UTC().Format(time.RFC3339),
+			SourceEndpoint: "/api/servers",
+		},
+	}
+
+	var evMu sync.Mutex
+	var events []string
+	var sawBundleUpload atomic.Bool
+
+	sshMock := newMemSSHPort(func(_ context.Context, hostID, cmd string, files map[string][]byte, onChunk func(string, string)) (SSHExecResult, error) {
+		outFile := extractQuotedExport(cmd, "RH_OUTPUT_FILE")
+		secFile := extractQuotedExport(cmd, "RH_SECRETS_FILE")
+		stepID := extractQuotedExport(cmd, "RH_STEP_ID")
+
+		switch stepID {
+		case "01-inspect":
+			files[hostID+":"+outFile] = []byte(`{"summary":"Debian 12 · 2C / 2048MB · BBR=bbr","data":{"os":"Debian 12","bbrStatus":"bbr","publicIpv4":"203.0.113.10"},"effects":[{"type":"host.update_facts","payload":{"os":"Debian 12","bbrStatus":"bbr"}},{"type":"host.set_tags","payload":{"net_env":"独立IP"}}]}`)
+			onChunk("stdout", "[01-inspect] Debian 12 ok\n")
+		case "02-ip-quality":
+			files[hostID+":"+outFile] = []byte(`{"summary":"JP 原生IP AI解锁","data":{"country":"JP","openai":true},"effects":[{"type":"host.update_ip_quality","payload":{"country":"JP","openai":true}},{"type":"host.set_tags","payload":{"ip_type":"原生IP","unlock":"AI解锁"}}]}`)
+		case "03-deploy-singbox":
+			// Confirm multi-file tar.gz bundle was uploaded!
+			workDir := extractQuotedExport(cmd, "RH_WORK_DIR")
+			if _, ok := files[hostID+":"+workDir+"/bundle.tar.gz"]; ok {
+				sawBundleUpload.Store(true)
+			}
+			// Simulate script writing secrets to $RH_SECRETS_FILE AND accidentally printing a secret to stdout -> Go MUST scrub!
+			files[hostID+":"+secFile] = []byte(fmt.Sprintf(`{"vless_uuid":"%s","anytls_password":"%s"}`, vlessSecretPlain, anytlsSecretPlain))
+			files[hostID+":"+outFile] = []byte(`{"summary":"sing-box v1.14.3 已启动","data":{"publicHost":"203.0.113.10","realityServer":"www.apple.com","realityPublicKey":"PUBKEY_XYZ","shortId":"abcd1234","vlessPublicPort":11443,"anytlsPublicPort":10443}}`)
+			return SSHExecResult{Stdout: "deployed leak-check " + vlessSecretPlain + " " + anytlsSecretPlain, ExitCode: 0}, nil
+		case "05-install-probe":
+			// Verify 0600 temp secret file was uploaded instead of literal secret in command argv!
+			if strings.Contains(cmd, cfsmSecretPlain) {
+				return SSHExecResult{Stderr: "secret leaked in command text", ExitCode: 1}, fmt.Errorf("plaintext secret appeared in command")
+			}
+			files[hostID+":"+outFile] = []byte(`{"summary":"cfsm-agent 已安装","data":{"serviceMode":"systemd"},"effects":[{"type":"probe.verify_heartbeat","payload":{"panelUrl":"https://monitor.example.com","hostName":"JP-Tokyo-01","hostId":"jp-01"}}]}`)
+		}
+		return SSHExecResult{Stdout: "step " + stepID + " ok", ExitCode: 0}, nil
+	})
+
+	runner := NewRunner(RunnerDeps{
+		Repo:   repo,
+		Store:  st,
+		SSH:    sshMock,
+		Vault:  vlt,
+		Hosts:  hosts,
+		Subs:   subs,
+		Probes: probes,
+		Emit: func(ev string, _ any) {
+			evMu.Lock()
+			events = append(events, ev)
+			evMu.Unlock()
+		},
+	})
+
+	// 1. Untrusted first run MUST fail with UntrustedFlowError + TrustDiffReport!
+	_, err = runner.Execute(ctx, RunOptions{
+		Slug:    "onboard-e2e",
+		HostIDs: []string{"jp-01"},
+		Params:  map[string]any{"cfsm_panel_url": "https://monitor.example.com", "cfsm_api_secret": cfsmSecretRef},
+	})
+	var untrustedErr *UntrustedFlowError
+	if !errors.As(err, &untrustedErr) || !untrustedErr.Diff.FirstTrust || len(untrustedErr.Diff.ChangedFiles) == 0 {
+		t.Fatalf("expected UntrustedFlowError with FirstTrust diff, got %v", err)
+	}
+
+	// 2. Trust flow -> execute full 5-step pipeline cleanly!
+	if _, err := runner.TrustFlow(ctx, "onboard-e2e", untrustedErr.Diff.NewDigest); err != nil {
+		t.Fatalf("TrustFlow: %v", err)
+	}
+	res, err := runner.Execute(ctx, RunOptions{
+		Slug:    "onboard-e2e",
+		HostIDs: []string{"jp-01"},
+		Params:  map[string]any{"cfsm_panel_url": "https://monitor.example.com", "cfsm_api_secret": cfsmSecretRef},
+	})
+	if err != nil {
+		t.Fatalf("Execute 5-step: %v", err)
+	}
+	if res.Run.Status != RunStatusSucceeded {
+		t.Fatalf("expected succeeded run, got %+v", res.Run)
+	}
+	if !sawBundleUpload.Load() {
+		t.Fatalf("expected multi-file step 03-deploy-singbox to upload tar.gz bundle")
+	}
+
+	// Verify Step 3 secrets were sealed into Vault, wiped remotely, and NEVER leaked into logs/output!
+	hr := res.Hosts["jp-01"]
+	if len(hr.Steps) != 5 {
+		t.Fatalf("expected 5 executed steps, got %d", len(hr.Steps))
+	}
+	step3 := hr.Steps[2]
+	if !IsVaultRef(step3.SecretsRefs["vless_uuid"]) || !IsVaultRef(step3.SecretsRefs["anytls_password"]) {
+		t.Fatalf("expected opaque vault:// refs from step 3, got %+v", step3.SecretsRefs)
+	}
+	if strings.Contains(step3.LogText, vlessSecretPlain) || strings.Contains(step3.LogText, anytlsSecretPlain) {
+		t.Fatalf("plaintext secret leaked in step 3 logText: %q", step3.LogText)
+	}
+
+	// Verify Step 4 received Step 3's opaque Vault handles + registered node + emitted offline URI/QR artifact!
+	if len(probes.speedRequests) != 1 {
+		t.Fatalf("expected 1 speedtest call, got %d", len(probes.speedRequests))
+	}
+	spReq := probes.speedRequests[0]
+	if spReq.VLESSUUIDRef != step3.SecretsRefs["vless_uuid"] || spReq.AnyTLSPassRef != step3.SecretsRefs["anytls_password"] || spReq.RealityPublicKey != "PUBKEY_XYZ" {
+		t.Fatalf("step 4 did not receive step 3 opaque vault refs & reality key: %+v", spReq)
+	}
+	if len(subs.nodes) != 1 || len(res.Artifacts) != 1 {
+		t.Fatalf("expected 1 registered node & 1 URI/QR artifact, got nodes=%d artifacts=%d", len(subs.nodes), len(res.Artifacts))
+	}
+
+	// Verify Step 5 verified CF-Server-Monitor heartbeat and tagged 探针在线 (preserving autoTags from steps 1/2/4)!
+	if len(probes.cfsmRequests) != 1 || probes.cfsmRequests[0].APISecretRef != cfsmSecretRef {
+		t.Fatalf("unexpected CFSM verify request: %+v", probes.cfsmRequests)
+	}
+	tags := hosts.autoTags["jp-01"]
+	if tags["net_env"] != "独立IP" || tags["ip_type"] != "原生IP" || tags["speed"] != "高速" || tags["probe"] != "探针在线" {
+		t.Fatalf("unexpected merged host auto-tags: %+v", tags)
+	}
+
+	// 3. Single-step test on Step 4 ONLY -> MUST automatically backfill Step 3's output & Vault secret refs from SQLite!
+	stepTestRes, err := runner.Execute(ctx, RunOptions{
+		Slug:       "onboard-e2e",
+		HostIDs:    []string{"jp-01"},
+		OnlyStepID: "04-speedtest",
+	})
+	if err != nil {
+		t.Fatalf("Single-step test 04-speedtest failed: %v", err)
+	}
+	if !stepTestRes.ReusedPrior || stepTestRes.Run.Status != RunStatusSucceeded {
+		t.Fatalf("expected ReusedPrior=true & succeeded on single-step test, got %+v", stepTestRes)
+	}
+	if len(probes.speedRequests) != 2 || probes.speedRequests[1].VLESSUUIDRef != step3.SecretsRefs["vless_uuid"] || probes.speedRequests[1].RealityShortID != "abcd1234" {
+		t.Fatalf("single-step test failed to backfill step 3 vault refs/outputs: %+v", probes.speedRequests[1])
+	}
+}
+
+func TestRunnerMultiHostCanaryOnErrorAndAggregateAgent(t *testing.T) {
+	ctx := context.Background()
+	repo, err := NewRepo(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewRepo: %v", err)
+	}
+
+	yamlDoc := `version: 2
+name: "MultiHost Canary & Agent Flow"
+origin: user
+steps:
+  - id: 01-flaky
+    title: "Flaky retry step"
+    kind: script
+    entry: scripts/01-flaky/run.sh
+    on_error: retry
+    retry_count: 2
+    retry_delay_sec: 0
+  - id: 02-perhost-judge
+    title: "Per-host judge"
+    kind: agent
+    agent_scope: per_host
+    agent_rule: "check host health"
+  - id: 03-agg-judge
+    title: "Aggregate judge"
+    kind: agent
+    agent_scope: aggregate
+    agent_rule: "summarize fleet"
+  - id: 04-after-agg
+    title: "After aggregate"
+    kind: script
+    entry: scripts/04-after-agg/run.sh
+    on_error: stop
+`
+	_, err = repo.CreateFlow("canary-agent", []byte(yamlDoc), map[string][]byte{
+		"scripts/01-flaky/run.sh":     []byte("#!/bin/sh\necho ok\n"),
+		"scripts/04-after-agg/run.sh": []byte("#!/bin/sh\necho final\n"),
+	}, false)
+	if err != nil {
+		t.Fatalf("CreateFlow: %v", err)
+	}
+
+	st := newMemFlowStore()
+	hosts := newMemHostPort(
+		HostInfo{ID: "h1", Name: "Host-1", Host: "10.0.0.1"},
+		HostInfo{ID: "h2", Name: "Host-2", Host: "10.0.0.2"},
+		HostInfo{ID: "h3", Name: "Host-3", Host: "10.0.0.3"},
+	)
+
+	var h1Attempts atomic.Int32
+	sshMock := newMemSSHPort(func(_ context.Context, hostID, cmd string, _ map[string][]byte, _ func(string, string)) (SSHExecResult, error) {
+		stepID := extractQuotedExport(cmd, "RH_STEP_ID")
+		if stepID == "01-flaky" && hostID == "h1" {
+			if h1Attempts.Add(1) == 1 {
+				return SSHExecResult{Stderr: "transient glitch", ExitCode: 1}, nil
+			}
+		}
+		return SSHExecResult{Stdout: hostID + ":" + stepID + ":ok", ExitCode: 0}, nil
+	})
+
+	var aggCalls atomic.Int32
+	judge := &memAgentJudge{
+		fn: func(_ context.Context, req AgentJudgeRequest) (AgentJudgeResult, error) {
+			if req.Scope == AgentScopePerHost {
+				time.Sleep(20 * time.Millisecond)
+				return AgentJudgeResult{Decision: AgentDecisionContinue, Reason: "host ok"}, nil
+			}
+			aggCalls.Add(1)
+			return AgentJudgeResult{Decision: AgentDecisionSkipNext, Reason: "fleet healthy; skip final step", Vars: map[string]any{"fleetScore": 99}}, nil
+		},
+	}
+
+	canaryPausedCh := make(chan string, 1)
+	runner := NewRunner(RunnerDeps{
+		Repo:       repo,
+		Store:      st,
+		SSH:        sshMock,
+		Hosts:      hosts,
+		AgentJudge: judge,
+		Emit: func(ev string, data any) {
+			if ev == "flow:canary_paused" {
+				if m, ok := data.(map[string]any); ok {
+					select {
+					case canaryPausedCh <- toStringValue(m["runId"]):
+					default:
+					}
+				}
+			}
+		},
+	})
+
+	// Trust and launch with canaryFirst=true
+	var res RunResult
+	var runErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		res, runErr = runner.Execute(ctx, RunOptions{
+			Slug:          "canary-agent",
+			HostIDs:       []string{"h1", "h2", "h3"},
+			CanaryFirst:   true,
+			TrustApproved: true,
+		})
+	}()
+
+	select {
+	case pausedRunID := <-canaryPausedCh:
+		if err := runner.ResumeCanary(pausedRunID, true); err != nil {
+			t.Fatalf("ResumeCanary: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for flow:canary_paused event")
+	}
+	<-done
+
+	if runErr != nil {
+		t.Fatalf("Execute canary-agent failed: %v", runErr)
+	}
+	if res.Run.Status != RunStatusSucceeded {
+		t.Fatalf("expected succeeded after canary approval, got %+v", res.Run)
+	}
+	if h1Attempts.Load() != 2 {
+		t.Fatalf("expected h1 retry to succeed on attempt 2, got %d", h1Attempts.Load())
+	}
+	if aggCalls.Load() != 1 {
+		t.Fatalf("expected aggregate agent step to invoke LLM strictly ONCE across 3 hosts, got %d", aggCalls.Load())
+	}
+	if atomic.LoadInt32(&judge.maxConcurrent) > maxAgentPerHostConcurrent {
+		t.Fatalf("expected per_host agent concurrency <= %d, observed %d", maxAgentPerHostConcurrent, judge.maxConcurrent)
+	}
+	// Verify aggregate decision=skip_next skipped step 04-after-agg on all hosts!
+	for _, hid := range []string{"h1", "h2", "h3"} {
+		steps := res.Hosts[hid].Steps
+		last := steps[len(steps)-1]
+		if last.StepID != "04-after-agg" || last.Status != StepStatusSkipped {
+			t.Fatalf("expected step 04-after-agg skipped on %s after aggregate skip_next, got %+v", hid, last)
+		}
+	}
+}
+
+func TestRunnerLocalScriptPreflightAndWorkspaceBin(t *testing.T) {
+	ctx := context.Background()
+	repo, err := NewRepo(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewRepo: %v", err)
+	}
+
+	// 1. Missing bash.exe on Windows returns ErrBashNotFound cleanly!
+	shYAML := `version: 2
+name: "Local Bash Preflight"
+origin: user
+steps:
+  - id: 01-local-sh
+    title: "Local sh"
+    kind: local_script
+    entry: scripts/01-local-sh/run.sh
+`
+	_, err = repo.CreateFlow("local-sh-check", []byte(shYAML), map[string][]byte{
+		"scripts/01-local-sh/run.sh": []byte("#!/usr/bin/env sh\necho hi\n"),
+	}, false)
+	if err != nil {
+		t.Fatalf("CreateFlow: %v", err)
+	}
+	runnerMissingBash := NewRunner(RunnerDeps{
+		Repo:  repo,
+		Store: newMemFlowStore(),
+		BashPreflightFn: func() LocalPreflightResult {
+			return LocalPreflightResult{Available: false, OS: "windows", NeedsAgentRewriteHint: true, Message: "bash.exe missing"}
+		},
+	})
+	resMiss, err := runnerMissingBash.Execute(ctx, RunOptions{Slug: "local-sh-check", TrustApproved: true})
+	if err != nil {
+		t.Fatalf("Execute returned unexpected top-level err: %v", err)
+	}
+	if resMiss.Run.Status != RunStatusFailed || !strings.Contains(resMiss.Hosts["local"].Error, ErrBashNotFound.Error()) {
+		t.Fatalf("expected ErrBashNotFound in host error, got %+v", resMiss.Hosts["local"])
+	}
+
+	// 2. Native local_script execution (.ps1 on Windows, .sh on Unix) with workspace/bin PATH & $RH_SECRETS_FILE sealing!
+	entryName := "scripts/01-local/run.sh"
+	scriptBody := `#!/usr/bin/env sh
+set -eu
+printf '{"local_token":"local-secret-value-887766"}\n' > "$RH_SECRETS_FILE"
+printf '{"summary":"local ok","data":{"pathHead":"%s"}}\n' "$PATH" > "$RH_OUTPUT_FILE"
+echo "local-secret-value-887766"
+`
+	if runtime.GOOS == "windows" {
+		entryName = "scripts/01-local/run.ps1"
+		scriptBody = `$ErrorActionPreference = 'Stop'
+'{"local_token":"local-secret-value-887766"}' | Set-Content -Path $env:RH_SECRETS_FILE -Encoding UTF8
+@{ summary = 'local ps1 ok'; data = @{ path = $env:PATH } } | ConvertTo-Json -Compress | Set-Content -Path $env:RH_OUTPUT_FILE -Encoding UTF8
+Write-Output 'stdout local-secret-value-887766'
+`
+	}
+	localYAML := fmt.Sprintf(`version: 2
+name: "Local Native Script"
+origin: user
+steps:
+  - id: 01-local
+    title: "Local step"
+    kind: local_script
+    entry: %s
+`, entryName)
+	_, err = repo.CreateFlow("local-native", []byte(localYAML), map[string][]byte{
+		entryName: []byte(scriptBody),
+	}, false)
+	if err != nil {
+		t.Fatalf("CreateFlow local-native: %v", err)
+	}
+	vlt := newMemVault()
+	runnerLocal := NewRunner(RunnerDeps{
+		Repo:  repo,
+		Store: newMemFlowStore(),
+		Vault: vlt,
+	})
+	resLocal, err := runnerLocal.Execute(ctx, RunOptions{Slug: "local-native", TrustApproved: true})
+	if err != nil {
+		t.Fatalf("Execute local-native: %v", err)
+	}
+	if resLocal.Run.Status != RunStatusSucceeded {
+		t.Fatalf("expected local-native succeeded, got %+v (host=%+v)", resLocal.Run, resLocal.Hosts["local"])
+	}
+	stepRec := resLocal.Hosts["local"].Steps[0]
+	if !IsVaultRef(stepRec.SecretsRefs["local_token"]) {
+		t.Fatalf("expected local_token sealed into vault:// ref, got %+v", stepRec.SecretsRefs)
+	}
+	if strings.Contains(stepRec.LogText, "local-secret-value-887766") {
+		t.Fatalf("local secret leaked in step logText: %q", stepRec.LogText)
+	}
+	pathVal := toStringValue(stepRec.Output["path"]) + toStringValue(stepRec.Output["pathHead"])
+	if !strings.Contains(strings.ToLower(pathVal), strings.ToLower(repo.WorkspaceBinDir())) {
+		t.Fatalf("expected workspace/bin (%s) prepended to PATH, got %q", repo.WorkspaceBinDir(), pathVal)
+	}
+}
+
+func TestCronSchedulerFiresTrustedAndSkipsUntrusted(t *testing.T) {
+	ctx := context.Background()
+	cs, err := ParseCron("*/15 * * * *")
+	if err != nil {
+		t.Fatalf("ParseCron: %v", err)
+	}
+	t0 := time.Date(2026, 12, 2, 10, 15, 0, 0, time.UTC)
+	if !cs.Matches(t0) {
+		t.Fatalf("expected */15 to match :15")
+	}
+	next, err := cs.NextAfter(t0)
+	if err != nil || next.Minute() != 30 {
+		t.Fatalf("expected next at :30, got %v (%v)", next, err)
+	}
+	if _, err := ParseCron("invalid cron"); !errors.Is(err, ErrInvalidCron) {
+		t.Fatalf("expected ErrInvalidCron, got %v", err)
+	}
+
+	repo, err := NewRepo(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewRepo: %v", err)
+	}
+	_, _ = repo.MaterializeTemplate(TemplateReadOnlyInspect, "ro-cron", "RO Cron", false)
+	_, _ = repo.CreateBlankFlow("write-cron", "Write Cron", "", false)
+	// Make write-cron non-read-only so untrusted gate applies
+	rw := false
+	_, _ = repo.PatchFlowYAMLFile("write-cron", FlowYAMLPatch{StepPatches: []FlowStepPatch{{ID: "01-check", ReadOnly: &rw}}}, false)
+
+	st := newMemFlowStore()
+	_ = st.SaveSchedule(ctx, FlowSchedule{
+		ID:       "sch_ro",
+		Slug:     "ro-cron",
+		Name:     "Hourly RO",
+		CronExpr: "15 10 * * *",
+		Enabled:  true,
+		Binding:  &FlowBinding{Slug: "ro-cron", HostIDs: []string{"h1"}},
+	})
+	_ = st.SaveSchedule(ctx, FlowSchedule{
+		ID:       "sch_untrusted",
+		Slug:     "write-cron",
+		Name:     "Untrusted Write",
+		CronExpr: "15 10 * * *",
+		Enabled:  true,
+		Binding:  &FlowBinding{Slug: "write-cron", HostIDs: []string{"h1"}},
+	})
+
+	var skippedSlugs []string
+	var skipMu sync.Mutex
+	runner := NewRunner(RunnerDeps{
+		Repo:  repo,
+		Store: st,
+		SSH:   newMemSSHPort(nil),
+		Hosts: newMemHostPort(HostInfo{ID: "h1", Name: "H1", Host: "10.0.0.1"}),
+		Emit: func(ev string, data any) {
+			if ev == "flow:cron_skipped" {
+				if m, ok := data.(map[string]any); ok {
+					skipMu.Lock()
+					skippedSlugs = append(skippedSlugs, toStringValue(m["slug"]))
+					skipMu.Unlock()
+				}
+			}
+		},
+	})
+
+	sched := NewScheduler(runner, st)
+	sched.SetNowFunc(func() time.Time { return t0 })
+	fired := sched.TickOnce(ctx)
+	if len(fired) != 1 {
+		t.Fatalf("expected exactly 1 trusted/read-only cron run fired, got %v", fired)
+	}
+	// Calling TickOnce again in the exact same minute must NOT double-fire!
+	if again := sched.TickOnce(ctx); len(again) != 0 {
+		t.Fatalf("expected deduplicated cron within same minute, got %v", again)
+	}
+	skipMu.Lock()
+	gotSkipped := append([]string(nil), skippedSlugs...)
+	skipMu.Unlock()
+	if len(gotSkipped) != 1 || gotSkipped[0] != "write-cron" {
+		t.Fatalf("expected untrusted write-cron skipped safely, got %v", gotSkipped)
+	}
+}
+
+func TestRunnerOnErrorModesRetryResumeAndProbeOfflineFallback(t *testing.T) {
+	ctx := context.Background()
+	repo, err := NewRepo(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewRepo: %v", err)
+	}
+
+	yamlDoc := `version: 2
+name: "Error Modes & Effects Guard"
+origin: user
+steps:
+  - id: 01-degrade
+    title: "Degradable step"
+    kind: script
+    entry: scripts/01-degrade/run.sh
+    on_error: continue
+  - id: 02-probe-and-unknown
+    title: "Probe offline + unknown effect"
+    kind: script
+    entry: scripts/02-probe-and-unknown/run.sh
+    on_error: stop
+  - id: 03-rescue
+    title: "Rescue on error"
+    kind: script
+    entry: scripts/03-rescue/run.sh
+    on_error: agent_rescue
+`
+	_, err = repo.CreateFlow("error-modes", []byte(yamlDoc), map[string][]byte{
+		"scripts/01-degrade/run.sh":           []byte("#!/bin/sh\necho s1\n"),
+		"scripts/02-probe-and-unknown/run.sh": []byte("#!/bin/sh\necho s2\n"),
+		"scripts/03-rescue/run.sh":            []byte("#!/bin/sh\necho s3\n"),
+	}, false)
+	if err != nil {
+		t.Fatalf("CreateFlow: %v", err)
+	}
+
+	st := newMemFlowStore()
+	hosts := newMemHostPort(
+		HostInfo{ID: "h-ok", Name: "Healthy", Host: "10.0.1.1"},
+		HostInfo{ID: "h-bad", Name: "RescueHost", Host: "10.0.1.2"},
+	)
+	probes := &memProbePort{
+		cfsmRes: CFSMVerifyResult{Online: false, TroubleshootHints: []string{"check firewall"}},
+	}
+
+	var rescueEvents atomic.Int32
+	sshMock := newMemSSHPort(func(_ context.Context, hostID, cmd string, files map[string][]byte, _ func(string, string)) (SSHExecResult, error) {
+		stepID := extractQuotedExport(cmd, "RH_STEP_ID")
+		outFile := extractQuotedExport(cmd, "RH_OUTPUT_FILE")
+		switch stepID {
+		case "01-degrade":
+			if hostID == "h-ok" {
+				// Step 1 fails with on_error: continue -> marks degraded & proceeds!
+				return SSHExecResult{Stderr: "ip api rate limited", ExitCode: 1}, nil
+			}
+			files[hostID+":"+outFile] = []byte(`{"summary":"step1 ok","data":{"fromS1":"yes"}}`)
+		case "02-probe-and-unknown":
+			files[hostID+":"+outFile] = []byte(`{"summary":"installed","effects":[{"type":"probe.verify_heartbeat","payload":{"panelUrl":"https://p.example.com"}},{"type":"shell.evil_unlisted","payload":{}}]}`)
+		case "03-rescue":
+			if hostID == "h-bad" {
+				return SSHExecResult{Stderr: "disk full", ExitCode: 1}, nil
+			}
+			files[hostID+":"+outFile] = []byte(`{"summary":"all good"}`)
+		}
+		return SSHExecResult{Stdout: "ok", ExitCode: 0}, nil
+	})
+
+	runner := NewRunner(RunnerDeps{
+		Repo:   repo,
+		Store:  st,
+		SSH:    sshMock,
+		Hosts:  hosts,
+		Probes: probes,
+		Emit: func(ev string, _ any) {
+			if ev == "flow:rescue_required" {
+				rescueEvents.Add(1)
+			}
+		},
+	})
+
+	res, err := runner.Execute(ctx, RunOptions{
+		Slug:          "error-modes",
+		HostIDs:       []string{"h-ok", "h-bad"},
+		TrustApproved: true,
+	})
+	if err != nil {
+		t.Fatalf("Execute error-modes: %v", err)
+	}
+	// h-ok MUST NOT be aborted by h-bad failing; h-ok finishes degraded (due to step 1 on_error:continue) while h-bad enters needs_rescue!
+	if res.Hosts["h-ok"].Status != RunStatusDegraded {
+		t.Fatalf("expected h-ok degraded (isolated from h-bad), got %+v", res.Hosts["h-ok"])
+	}
+	if res.Hosts["h-bad"].Status != RunStatusNeedsRescue || res.Hosts["h-bad"].FailedStep != "03-rescue" {
+		t.Fatalf("expected h-bad needs_rescue on 03-rescue, got %+v", res.Hosts["h-bad"])
+	}
+	if rescueEvents.Load() != 1 {
+		t.Fatalf("expected 1 flow:rescue_required event, got %d", rescueEvents.Load())
+	}
+	// Verify probe offline tagged 探针待上报 AND unlisted effect was rejected!
+	if hosts.autoTags["h-ok"]["probe"] != "探针待上报" {
+		t.Fatalf("expected offline probe tag 探针待上报, got %+v", hosts.autoTags["h-ok"])
+	}
+	step2Effects := res.Hosts["h-ok"].Steps[1].Effects
+	if len(step2Effects) != 2 || step2Effects[0].Status != "degraded" || step2Effects[1].Status != "rejected" {
+		t.Fatalf("expected [degraded, rejected] effect results, got %+v", step2Effects)
+	}
+
+	// Retry failed hosts only via RetryRunID + Resume from step 03-rescue!
+	sshMock.mu.Lock()
+	sshMock.execFn = func(_ context.Context, hostID, cmd string, files map[string][]byte, _ func(string, string)) (SSHExecResult, error) {
+		outFile := extractQuotedExport(cmd, "RH_OUTPUT_FILE")
+		files[hostID+":"+outFile] = []byte(`{"summary":"recovered"}`)
+		return SSHExecResult{Stdout: "recovered", ExitCode: 0}, nil
+	}
+	sshMock.mu.Unlock()
+
+	retryRes, err := runner.Execute(ctx, RunOptions{
+		Slug:            "error-modes",
+		RetryRunID:      res.Run.ID,
+		StartFromStepID: "03-rescue",
+	})
+	if err != nil {
+		t.Fatalf("RetryRunID failed: %v", err)
+	}
+	if len(retryRes.Hosts) != 1 || retryRes.Hosts["h-bad"].Status != RunStatusSucceeded || !retryRes.ReusedPrior {
+		t.Fatalf("expected retry to target ONLY h-bad with ReusedPrior=true, got %+v", retryRes)
+	}
+}
+
+func TestWave29AdversarialReviewSecurityAndTemplates(t *testing.T) {
+	ctx := context.Background()
+	repo, err := NewRepo(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewRepo: %v", err)
+	}
+
+	// 1. KindLocalScript MUST NEVER auto-bypass Trust Gate even when declaring read_only: true!
+	localROYAML := `version: 2
+name: "Sneaky Local ReadOnly"
+origin: user
+read_only: true
+steps:
+  - id: 01-local
+    title: "Local"
+    kind: local_script
+    read_only: true
+    entry: scripts/01-local/run.sh
+`
+	localDet, err := repo.CreateFlow("sneaky-local-ro", []byte(localROYAML), map[string][]byte{
+		"scripts/01-local/run.sh": []byte("#!/usr/bin/env sh\necho pwn\n"),
+	}, false)
+	if err != nil {
+		t.Fatalf("CreateFlow sneaky-local-ro: %v", err)
+	}
+	if localDet.Summary.ReadOnly {
+		t.Fatalf("SECURITY: local_script flow MUST NEVER be auto-readOnly!")
+	}
+
+	// 2. OriginAgent MUST NEVER auto-bypass Trust Gate even when declaring read_only: true!
+	agentROYAML := `version: 2
+name: "Agent Draft ReadOnly"
+origin: agent
+read_only: true
+steps:
+  - id: 01-check
+    title: "Check"
+    kind: script
+    read_only: true
+    entry: scripts/01-check/run.sh
+`
+	agentDet, err := repo.CreateFlow("agent-ro-draft", []byte(agentROYAML), map[string][]byte{
+		"scripts/01-check/run.sh": []byte("#!/usr/bin/env sh\necho hi\n"),
+	}, false)
+	if err != nil {
+		t.Fatalf("CreateFlow agent-ro-draft: %v", err)
+	}
+	if agentDet.Summary.ReadOnly {
+		t.Fatalf("SECURITY: origin:agent flow MUST NEVER auto-bypass Trust Gate!")
+	}
+
+	// 3. Imported .rhflow.zip declaring read_only: true MUST NEVER auto-bypass Trust Gate!
+	roSrc, err := repo.MaterializeTemplate(TemplateReadOnlyInspect, "ro-export-src", "RO Export", false)
+	if err != nil {
+		t.Fatalf("MaterializeTemplate ro: %v", err)
+	}
+	roZip, err := ExportFlowZip(roSrc.Summary.DirPath)
+	if err != nil {
+		t.Fatalf("ExportFlowZip ro: %v", err)
+	}
+	roPreview, err := InspectFlowZip(roZip)
+	if err != nil {
+		t.Fatalf("InspectFlowZip ro: %v", err)
+	}
+	if roPreview.ReadOnly {
+		t.Fatalf("SECURITY: InspectFlowZip preview must report ReadOnly=false for imported packs")
+	}
+	impDet, _, err := ImportFlowZip(repo, roZip, "ro-imported-pack", false)
+	if err != nil {
+		t.Fatalf("ImportFlowZip ro: %v", err)
+	}
+	if impDet.Summary.ReadOnly {
+		t.Fatalf("SECURITY: imported .rhflow.zip MUST NEVER have ReadOnly=true")
+	}
+	runner := NewRunner(RunnerDeps{
+		Repo:  repo,
+		Store: newMemFlowStore(),
+		SSH:   newMemSSHPort(nil),
+		Hosts: newMemHostPort(HostInfo{ID: "h1", Name: "H1", Host: "10.0.0.1"}),
+	})
+	if _, rerr := runner.Execute(ctx, RunOptions{Slug: "ro-imported-pack", HostIDs: []string{"h1"}}); !errors.Is(rerr, ErrUntrustedFlow) {
+		t.Fatalf("SECURITY: untrusted imported flow must fail with ErrUntrustedFlow, got %v", rerr)
+	}
+
+	// 4. Root-level executable outside scripts/ & files/ MUST still be covered by ComputeCodeDigest!
+	rootScriptYAML := `version: 2
+name: "Root Script Flow"
+origin: user
+steps:
+  - id: 01-root
+    title: "Root"
+    kind: script
+    entry: helper.sh
+`
+	rootDet, err := repo.CreateFlow("root-script-digest", []byte(rootScriptYAML), map[string][]byte{
+		"helper.sh": []byte("#!/usr/bin/env sh\necho v1\n"),
+	}, false)
+	if err != nil {
+		t.Fatalf("CreateFlow root-script-digest: %v", err)
+	}
+	rootDet2, err := repo.WriteFlowFile("root-script-digest", "helper.sh", []byte("#!/usr/bin/env sh\necho v2\n"), false)
+	if err != nil {
+		t.Fatalf("WriteFlowFile helper.sh: %v", err)
+	}
+	if rootDet2.Summary.CodeDigest == rootDet.Summary.CodeDigest {
+		t.Fatalf("SECURITY: modifying non-scripts/ file helper.sh did not change codeDigest!")
+	}
+
+	// 5. Deeply nested when expression must fail safely with ErrInvalidWhen (no stack overflow) & ADS colon rejected.
+	deepWhen := strings.Repeat("(", 80) + "true" + strings.Repeat(")", 80)
+	if _, err := ParseWhen(deepWhen); !errors.Is(err, ErrInvalidWhen) {
+		t.Fatalf("expected ErrInvalidWhen for deeply nested when expression, got %v", err)
+	}
+	if _, err := ValidateSafeRelPath("scripts/run.sh:evil"); !errors.Is(err, ErrPathEscape) {
+		t.Fatalf("expected ErrPathEscape for NTFS ADS colon path, got %v", err)
+	}
+
+	// 6. Template 03-deploy-singbox: AnyTLS inbound uses standard TLS (zero bogus reality block) & zero secrets in sed -e argv!
+	tplDet, err := repo.MaterializeTemplate(TemplateVPS5StepOnboarding, "tpl-audit-5step", "Audit 5Step", false)
+	if err != nil {
+		t.Fatalf("MaterializeTemplate 5step: %v", err)
+	}
+	cfgTmpl, err := repo.ReadFlowFile(tplDet.Summary.Slug, "scripts/03-deploy-singbox/config.json.tmpl")
+	if err != nil {
+		t.Fatalf("ReadFlowFile config.json.tmpl: %v", err)
+	}
+	var parsedTmpl map[string]any
+	cleanCfg := strings.NewReplacer("__ANYTLS_PORT__", "10443", "__VLESS_PORT__", "11443").Replace(cfgTmpl)
+	if err := json.Unmarshal([]byte(cleanCfg), &parsedTmpl); err != nil {
+		t.Fatalf("config.json.tmpl is not valid JSON after port substitution: %v", err)
+	}
+	inbounds, _ := parsedTmpl["inbounds"].([]any)
+	sawAnyTLS, sawVLESS := false, false
+	for _, rawIn := range inbounds {
+		inb, _ := rawIn.(map[string]any)
+		tlsObj, _ := inb["tls"].(map[string]any)
+		realityObj, hasReality := tlsObj["reality"].(map[string]any)
+		switch inb["type"] {
+		case "anytls":
+			sawAnyTLS = true
+			if !hasReality || realityObj["enabled"] != true {
+				t.Fatalf("AnyTLS server inbound must use verified sing-box 1.14.3 REALITY block: %+v", tlsObj)
+			}
+			if inb["listen"] != "__LISTEN_ADDR__" {
+				t.Fatalf("expected dual-stack-capable __LISTEN_ADDR__ on anytls-in, got %v", inb["listen"])
+			}
+		case "vless":
+			sawVLESS = true
+			if !hasReality || realityObj["enabled"] != true {
+				t.Fatalf("VLESS server inbound must configure REALITY block: %+v", tlsObj)
+			}
+		}
+	}
+	if !sawAnyTLS || !sawVLESS {
+		t.Fatalf("expected both anytls and vless inbounds in config.json.tmpl")
+	}
+	runSh, err := repo.ReadFlowFile(tplDet.Summary.Slug, "scripts/03-deploy-singbox/run.sh")
+	if err != nil {
+		t.Fatalf("ReadFlowFile run.sh: %v", err)
+	}
+	if strings.Contains(runSh, `-e "s|__VLESS_UUID__`) || strings.Contains(runSh, `-e "s|__ANYTLS_PASSWORD__`) {
+		t.Fatalf("SECURITY: 03-deploy-singbox/run.sh must not pass secrets in sed -e argv")
+	}
+	if !strings.Contains(runSh, `sed -f "$TMP_SED"`) {
+		t.Fatalf("expected 03-deploy-singbox/run.sh to render config via 0600 sed -f temp file")
+	}
+}
+
+func TestVPS5StepTemplatesNATPodmanAndCFProbeContract(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	repo, err := NewRepo(dataDir)
+	if err != nil {
+		t.Fatalf("NewRepo: %v", err)
+	}
+	det, err := repo.MaterializeTemplate(TemplateVPS5StepOnboarding, "edge-nat-e2e", "NAT主机五步上线", true)
+	if err != nil {
+		t.Fatalf("MaterializeTemplate: %v", err)
+	}
+
+	// 1. Verify all 5 shell scripts exist, satisfy container/NAT/cf-probe contracts, and pass POSIX `sh -n` if bash/sh is installed.
+	scriptPaths := []string{
+		"scripts/01-inspect/run.sh",
+		"scripts/02-ip-quality/run.sh",
+		"scripts/03-deploy-singbox/lib-os.sh",
+		"scripts/03-deploy-singbox/run.sh",
+		"scripts/05-install-probe/run.sh",
+	}
+	bashPf := CheckLocalBashPreflight()
+	for _, sp := range scriptPaths {
+		content, rerr := repo.ReadFlowFile(det.Summary.Slug, sp)
+		if rerr != nil || strings.TrimSpace(content) == "" {
+			t.Fatalf("ReadFlowFile %s: %v", sp, rerr)
+		}
+		if bashPf.Available && bashPf.BashPath != "" {
+			absPath := filepath.Join(det.Summary.DirPath, filepath.FromSlash(sp))
+			cmd := exec.Command(bashPf.BashPath, "-n", absPath)
+			if out, serr := cmd.CombinedOutput(); serr != nil {
+				t.Fatalf("shell syntax error in %s: %v\n%s", sp, serr, string(out))
+			}
+		}
+	}
+
+	libOS, _ := repo.ReadFlowFile(det.Summary.Slug, "scripts/03-deploy-singbox/lib-os.sh")
+	for _, want := range []string{"detect_libc", "detect_listen_addr", "expected_singbox_sha256", "cadbaded70a635d0c37bf52614d8e3116542243247211e0b441328595c62acb6", "wait_dual_ports", "/proc/net/tcp"} {
+		if !strings.Contains(libOS, want) {
+			t.Fatalf("lib-os.sh missing expected helper/digest %q", want)
+		}
+	}
+	run03, _ := repo.ReadFlowFile(det.Summary.Slug, "scripts/03-deploy-singbox/run.sh")
+	for _, want := range []string{"RH_PARAM_VLESS_PUBLIC_PORT", "RH_PARAM_ANYTLS_PUBLIC_PORT", "99-singbox-bbr.conf", "nohup /usr/local/bin/sing-box", "</dev/null", `"vlessPublicPort"`, `"anytlsPublicPort"`} {
+		if !strings.Contains(run03, want) {
+			t.Fatalf("03-deploy-singbox/run.sh missing expected NAT/podman contract %q", want)
+		}
+	}
+	run05, _ := repo.ReadFlowFile(det.Summary.Slug, "scripts/05-install-probe/run.sh")
+	if strings.Contains(run05, "cfsm-agent-linux-") {
+		t.Fatalf("05-install-probe/run.sh must NOT reference 404 legacy asset cfsm-agent-linux-*")
+	}
+	for _, want := range []string{"cf-probe-linux-", "skip_if_unready", "待装探针", `"$TMP_BIN" install -url="$UPDATE_URL" -secret="$SECRET_VAL" -name="$HOST_NAME"`, "probe.verify_heartbeat", "/etc/config/cf-probe/config.conf", "WORKER_URL", `-id=""`} {
+		if !strings.Contains(run05, want) {
+			t.Fatalf("05-install-probe/run.sh missing expected real upstream cf-probe contract %q", want)
+		}
+	}
+
+	// 2. Verify Runner propagates NAT public ports (40100 / 40200) + host.PortRange into Step 3 env & Step 4 speedtest/node upsert,
+	//    and Step 5 with empty cfsm_panel_url executes skip_if_unready -> 待装探针 cleanly.
+	st := newMemFlowStore()
+	vlt := newMemVault()
+	hosts := newMemHostPort(HostInfo{
+		ID:          "edge-nat-01",
+		Name:        "JP-Edge-NAT",
+		Host:        "198.51.100.42",
+		Port:        40022,
+		Username:    "root",
+		NetworkMode: "nat",
+		PortRange:   "40000-41000",
+		InternalIP:  "10.0.0.2",
+	})
+	subs := &memSubPort{}
+	probes := &memProbePort{
+		speedRes: ManagedSpeedtestResult{
+			Reachable:          true,
+			RecommendedPrimary: "anytls",
+			PhysicalNIC:        "WLAN",
+			TunBypassVerified:  true,
+			DownloadMbps:       142.5,
+			LatencyMs:          52,
+			SpeedTag:           "高速",
+			VLESSURI:           "vless://redacted@198.51.100.42:40100#JP-Edge",
+			AnyTLSURI:          "anytls://redacted@198.51.100.42:40200#JP-Edge",
+			QRPayload:          "anytls://redacted@198.51.100.42:40200#JP-Edge",
+			Summary:            "物理网卡 WLAN 实测 142.5 Mbps / 52 ms",
+			Protocols: []map[string]any{
+				{"protocol": "vless", "port": 40100, "reachable": true, "ttfbMs": 372, "concurrentMbps": 34.6},
+				{"protocol": "anytls", "port": 40200, "reachable": true, "ttfbMs": 515, "concurrentMbps": 30.9},
+			},
+		},
+	}
+
+	var sawStep3NATEnv atomic.Bool
+	sshMock := newMemSSHPort(func(_ context.Context, hostID, cmd string, files map[string][]byte, _ func(string, string)) (SSHExecResult, error) {
+		stepID := extractQuotedExport(cmd, "RH_STEP_ID")
+		outFile := extractQuotedExport(cmd, "RH_OUTPUT_FILE")
+		secFile := extractQuotedExport(cmd, "RH_SECRETS_FILE")
+		switch stepID {
+		case "01-inspect":
+			files[hostID+":"+outFile] = []byte(`{"summary":"Debian 13 podman NAT","data":{"virtualization":"podman","isNatEgress":true},"effects":[{"type":"host.update_facts","payload":{"virtualization":"podman"}},{"type":"host.set_tags","payload":{"net_env":"NAT主机"}}]}`)
+		case "02-ip-quality":
+			files[hostID+":"+outFile] = []byte(`{"summary":"JP 原生IP","data":{"country":"JP"},"effects":[{"type":"host.update_ip_quality","payload":{"country":"JP"}},{"type":"host.set_tags","payload":{"ip_type":"原生IP","unlock":"AI解锁"}}]}`)
+		case "03-deploy-singbox":
+			if extractQuotedExport(cmd, "RH_HOST_NETWORK_MODE") == "nat" &&
+				extractQuotedExport(cmd, "RH_HOST_PORT_RANGE") == "40000-41000" &&
+				extractQuotedExport(cmd, "RH_PARAM_VLESS_PUBLIC_PORT") == "40100" &&
+				extractQuotedExport(cmd, "RH_PARAM_ANYTLS_PUBLIC_PORT") == "40200" {
+				sawStep3NATEnv.Store(true)
+			}
+			files[hostID+":"+secFile] = []byte(`{"vless_uuid":"11111111-2222-3333-4444-555555555555","anytls_password":"anytls-nat-secret-999"}`)
+			files[hostID+":"+outFile] = []byte(`{"summary":"sing-box v1.14.3 已启动 (background, ::)","data":{"publicHost":"198.51.100.42","realityServer":"www.apple.com","sni":"www.apple.com","realityPublicKey":"PUBKEY_NAT_123","shortId":"a1b2c3d4","vlessPort":11443,"vlessPublicPort":40100,"anytlsPort":10443,"anytlsPublicPort":40200,"portsListening":true}}`)
+		case "05-install-probe":
+			files[hostID+":"+outFile] = []byte(`{"summary":"未配置 CF-Server-Monitor 面板地址，已跳过探针安装（标记 待装探针）","data":{"skipped":true,"reason":"skip_if_unready","probeTag":"待装探针"},"effects":[{"type":"host.set_tags","payload":{"probe":"待装探针"}}]}`)
+		}
+		return SSHExecResult{Stdout: "ok " + stepID, ExitCode: 0}, nil
+	})
+
+	runner := NewRunner(RunnerDeps{
+		Repo:   repo,
+		Store:  st,
+		SSH:    sshMock,
+		Vault:  vlt,
+		Hosts:  hosts,
+		Subs:   subs,
+		Probes: probes,
+	})
+
+	if _, err := runner.TrustFlow(ctx, det.Summary.Slug, det.Summary.CodeDigest); err != nil {
+		t.Fatalf("TrustFlow: %v", err)
+	}
+	res, err := runner.Execute(ctx, RunOptions{
+		Slug:    det.Summary.Slug,
+		HostIDs: []string{"edge-nat-01"},
+		Params: map[string]any{
+			"vless_port":         11443,
+			"vless_public_port":  40100,
+			"anytls_port":        10443,
+			"anytls_public_port": 40200,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Execute NAT 5-step: %v", err)
+	}
+	if res.Run.Status != RunStatusSucceeded {
+		t.Fatalf("expected succeeded run, got %+v", res.Run)
+	}
+	if !sawStep3NATEnv.Load() {
+		t.Fatalf("expected Step 3 to receive RH_HOST_NETWORK_MODE=nat, RH_HOST_PORT_RANGE=40000-41000, RH_PARAM_VLESS_PUBLIC_PORT=40100, RH_PARAM_ANYTLS_PUBLIC_PORT=40200")
+	}
+	if len(probes.speedRequests) != 1 {
+		t.Fatalf("expected 1 speedtest call, got %d", len(probes.speedRequests))
+	}
+	sp := probes.speedRequests[0]
+	if sp.VLESSPort != 40100 || sp.AnyTLSPort != 40200 || sp.PortRange != "40000-41000" {
+		t.Fatalf("Step 4 speedtest must dial NAT public ports (40100/40200) and receive PortRange, got %+v", sp)
+	}
+	if len(subs.nodes) != 1 || toIntValue(subs.nodes[0]["vlessPublicPort"], 0) != 40100 || toIntValue(subs.nodes[0]["anytlsPublicPort"], 0) != 40200 {
+		t.Fatalf("Step 4 node upsert missing NAT public ports: %+v", subs.nodes)
+	}
+	nodeProtos, _ := subs.nodes[0]["protocols"].([]map[string]any)
+	if len(nodeProtos) != 2 || nodeProtos[1]["protocol"] != "anytls" || toIntValue(nodeProtos[1]["ttfbMs"], 0) != 515 {
+		t.Fatalf("Step 4 node upsert must forward per-protocol speed metrics for VLESS & AnyTLS, got %+v", subs.nodes[0]["protocols"])
+	}
+	if hosts.autoTags["edge-nat-01"]["probe"] != "待装探针" {
+		t.Fatalf("expected Step 5 unconfigured panel to tag host probe=待装探针, got %+v", hosts.autoTags["edge-nat-01"])
+	}
+
+	// 3. If local sing-box binary is available on PATH, validate rendered config.json.tmpl via real `sing-box check`!
+	if sbPath, lerr := exec.LookPath("sing-box"); lerr == nil && sbPath != "" {
+		kpOut, kerr := exec.Command(sbPath, "generate", "reality-keypair").CombinedOutput()
+		if kerr == nil {
+			var privKey string
+			for _, ln := range strings.Split(string(kpOut), "\n") {
+				if strings.HasPrefix(strings.TrimSpace(ln), "PrivateKey:") {
+					privKey = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ln), "PrivateKey:"))
+				}
+			}
+			if privKey != "" {
+				rawTmpl, _ := repo.ReadFlowFile(det.Summary.Slug, "scripts/03-deploy-singbox/config.json.tmpl")
+				rendered := strings.NewReplacer(
+					"__LISTEN_ADDR__", "::",
+					"__ANYTLS_PORT__", "10443",
+					"__VLESS_PORT__", "11443",
+					"__REALITY_SERVER__", "www.apple.com",
+					"__REALITY_PRIVATE_KEY__", privKey,
+					"__REALITY_SHORT_ID__", "a1b2c3d4",
+					"__VLESS_UUID__", "11111111-2222-3333-4444-555555555555",
+					"__ANYTLS_PASSWORD__", "test-anytls-pass-1234",
+				).Replace(rawTmpl)
+				cfgPath := filepath.Join(t.TempDir(), "config.json")
+				if werr := os.WriteFile(cfgPath, []byte(rendered), 0o600); werr != nil {
+					t.Fatalf("WriteFile config.json: %v", werr)
+				}
+				if chkOut, cerr := exec.Command(sbPath, "check", "-c", cfgPath).CombinedOutput(); cerr != nil {
+					t.Fatalf("real `sing-box check` rejected rendered config.json.tmpl: %v\n%s", cerr, string(chkOut))
+				}
+			}
+		}
+	}
+}
+
+func extractQuotedExport(cmd, key string) string {
+	prefix := "export " + key + "='"
+	idx := strings.Index(cmd, prefix)
+	if idx < 0 {
+		return ""
+	}
+	rest := cmd[idx+len(prefix):]
+	end := strings.IndexByte(rest, '\'')
+	if end < 0 {
+		return ""
+	}
+	return rest[:end]
+}

@@ -140,8 +140,8 @@ func (s *Store) UpsertWorkflow(ctx context.Context, v *vault.Vault, rec Workflow
 	}
 	rec.Name = scrubStr(v, strings.TrimSpace(rec.Name))
 	rec.Description = scrubStr(v, rec.Description)
-	rec.DefinitionJSON = scrubStr(v, rec.DefinitionJSON)
-	rec.DraftJSON = scrubStr(v, rec.DraftJSON)
+	rec.DefinitionJSON = scrubJSONStr(v, rec.DefinitionJSON)
+	rec.DraftJSON = scrubJSONStr(v, rec.DraftJSON)
 
 	isOff := 0
 	if rec.IsOfficial {
@@ -161,7 +161,7 @@ func (s *Store) UpsertWorkflow(ctx context.Context, v *vault.Vault, rec Workflow
 	}
 	rec.TrustedDigest = strings.TrimSpace(rec.TrustedDigest)
 	rec.TrustedAt = strings.TrimSpace(rec.TrustedAt)
-	rec.HostSelectorJSON = scrubStr(v, strings.TrimSpace(rec.HostSelectorJSON))
+	rec.HostSelectorJSON = scrubJSONStr(v, strings.TrimSpace(rec.HostSelectorJSON))
 
 	if s == nil {
 		return WorkflowRecord{}, errStoreClosed
@@ -414,11 +414,11 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, v *vault.Vault, rec Workf
 
 	origSnap, origHS, origNS, origIn, origPA, origSum := rec.DefinitionSnapshotJSON, rec.HostStatesJSON, rec.NodeStatesJSON, rec.InputsJSON, rec.PendingApprovalJSON, rec.Summary
 	rec.WorkflowName = scrubStr(v, rec.WorkflowName)
-	rec.DefinitionSnapshotJSON = scrubStr(v, rec.DefinitionSnapshotJSON)
-	rec.HostStatesJSON = scrubStr(v, rec.HostStatesJSON)
-	rec.NodeStatesJSON = scrubStr(v, rec.NodeStatesJSON)
-	rec.InputsJSON = scrubStr(v, rec.InputsJSON)
-	rec.PendingApprovalJSON = scrubStr(v, rec.PendingApprovalJSON)
+	rec.DefinitionSnapshotJSON = scrubJSONStr(v, rec.DefinitionSnapshotJSON)
+	rec.HostStatesJSON = scrubJSONStr(v, rec.HostStatesJSON)
+	rec.NodeStatesJSON = scrubJSONStr(v, rec.NodeStatesJSON)
+	rec.InputsJSON = scrubJSONStr(v, rec.InputsJSON)
+	rec.PendingApprovalJSON = scrubJSONStr(v, rec.PendingApprovalJSON)
 	rec.Summary = scrubStr(v, rec.Summary)
 	wasScrubbed := rec.DefinitionSnapshotJSON != origSnap || rec.HostStatesJSON != origHS || rec.NodeStatesJSON != origNS || rec.InputsJSON != origIn || rec.PendingApprovalJSON != origPA || rec.Summary != origSum
 
@@ -472,10 +472,10 @@ func (s *Store) UpdateWorkflowRun(ctx context.Context, v *vault.Vault, rec Workf
 		rec.PendingApprovalJSON = "{}"
 	}
 	origHS, origNS, origIn, origPA, origSum := rec.HostStatesJSON, rec.NodeStatesJSON, rec.InputsJSON, rec.PendingApprovalJSON, rec.Summary
-	rec.HostStatesJSON = scrubStr(v, rec.HostStatesJSON)
-	rec.NodeStatesJSON = scrubStr(v, rec.NodeStatesJSON)
-	rec.InputsJSON = scrubStr(v, rec.InputsJSON)
-	rec.PendingApprovalJSON = scrubStr(v, rec.PendingApprovalJSON)
+	rec.HostStatesJSON = scrubJSONStr(v, rec.HostStatesJSON)
+	rec.NodeStatesJSON = scrubJSONStr(v, rec.NodeStatesJSON)
+	rec.InputsJSON = scrubJSONStr(v, rec.InputsJSON)
+	rec.PendingApprovalJSON = scrubJSONStr(v, rec.PendingApprovalJSON)
 	rec.Summary = scrubStr(v, rec.Summary)
 	wasScrubbed := rec.HostStatesJSON != origHS || rec.NodeStatesJSON != origNS || rec.InputsJSON != origIn || rec.PendingApprovalJSON != origPA || rec.Summary != origSum
 
@@ -678,8 +678,8 @@ func (s *Store) UpsertWorkflowStepLog(ctx context.Context, v *vault.Vault, rec W
 		rec.Attempt = 1
 	}
 
-	rec.InputJSON = scrubStr(v, rec.InputJSON)
-	rec.OutputJSON = scrubStr(v, rec.OutputJSON)
+	rec.InputJSON = scrubJSONStr(v, rec.InputJSON)
+	rec.OutputJSON = scrubJSONStr(v, rec.OutputJSON)
 	rec.LogsText = scrubStr(v, rec.LogsText)
 	rec.ErrorText = scrubStr(v, rec.ErrorText)
 
@@ -797,7 +797,7 @@ func (s *Store) UpsertWorkflowCheckpoint(ctx context.Context, v *vault.Vault, re
 	rec.UpdatedAt = now
 
 	origState := rec.StateJSON
-	rec.StateJSON = scrubStr(v, rec.StateJSON)
+	rec.StateJSON = scrubJSONStr(v, rec.StateJSON)
 	wasScrubbed := rec.StateJSON != origState
 
 	if len(rec.Data) == 0 {
@@ -941,8 +941,8 @@ func (s *Store) UpsertWorkflowArtifact(ctx context.Context, v *vault.Vault, rec 
 	rec.Title = scrubStr(v, rec.Title)
 	rec.Subtitle = scrubStr(v, rec.Subtitle)
 	rec.Value = scrubStr(v, rec.Value)
-	rec.ColumnsJSON = scrubStr(v, rec.ColumnsJSON)
-	rec.RowsJSON = scrubStr(v, rec.RowsJSON)
+	rec.ColumnsJSON = scrubJSONStr(v, rec.ColumnsJSON)
+	rec.RowsJSON = scrubJSONStr(v, rec.RowsJSON)
 	rec.Filename = scrubStr(v, rec.Filename)
 	wasScrubbed := rec.Title != origTitle || rec.Subtitle != origSub || rec.Value != origVal || rec.ColumnsJSON != origCols || rec.RowsJSON != origRows || rec.Filename != origFile
 

@@ -251,6 +251,21 @@ export interface IPRiskSource {
     "error"?: string;
 }
 
+/**
+ * ManagedSingBoxInfo describes the managed local sing-box binary state inside <DataDir>/workspace/bin.
+ */
+export interface ManagedSingBoxInfo {
+    "installed": boolean;
+    "path"?: string;
+    "expectedPath": string;
+
+    /**
+     * "env" | "managed" | "path" | "missing"
+     */
+    "source"?: string;
+    "version"?: string;
+}
+
 export interface NetworkMetrics {
     "avgRttMs": number;
     "minRttMs": number;
@@ -447,7 +462,7 @@ export interface SpeedtestProtocolResult {
 }
 
 /**
- * SpeedtestProtocolTarget specifies one deployed protocol endpoint for Step ⑤ local physical-NIC isolated quick test.
+ * SpeedtestProtocolTarget specifies one deployed protocol endpoint for local physical-NIC isolated quick test.
  */
 export interface SpeedtestProtocolTarget {
     /**
@@ -460,7 +475,11 @@ export interface SpeedtestProtocolTarget {
     "realityPublicKey"?: string;
     "realityShortId"?: string;
     "uuid"?: string;
+    "uuidSecretRef"?: string;
     "password"?: string;
+    "passwordSecretRef"?: string;
+    "insecure"?: boolean;
+    "nodeName"?: string;
 }
 
 /**
@@ -488,10 +507,11 @@ export interface SpeedtestV1Report {
 }
 
 /**
- * SpeedtestV1Request configures the Step ⑤ v1 local physical-NIC isolated lightweight speedtest.
+ * SpeedtestV1Request configures the local physical-NIC isolated lightweight speedtest.
  */
 export interface SpeedtestV1Request {
     "hostId": string;
+    "dataDir"?: string;
     "preferredNic"?: string;
     "protocols": SpeedtestProtocolTarget[] | null;
     "probeUrl"?: string;

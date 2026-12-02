@@ -346,11 +346,21 @@ async function seedDemoData(baseUrl) {
     await rpc(baseUrl, 'HostService.AddHost', h);
   }
 
-  // 2. Clone Wave 26 Official Template 01 (clean linear 5-step onboarding: facts -> ipq -> singbox -> speed -> cfsm)
-  const cloned = await rpc(baseUrl, 'WorkflowService.CloneTemplate', {
-    templateId: 'tpl-01-deploy-speedtest',
-    customName: '新主机五步上线与隔离快测',
-    targetHostIds: ['jp-tokyo-01', 'sg-bgp-02'],
+  // Confirm isolated DataDir so first-launch confirmation modal does not obscure audit screenshots
+  await rpc(baseUrl, 'SettingsService.ConfirmDataDir', { targetDir: '' }).catch(() => {});
+
+  // 2. Materialize Wave 29 Official Flow v2 Template (linear 5-step onboarding: 01-inspect -> 05-install-probe)
+  const createdFlow = await rpc(baseUrl, 'FlowService.CreateFlow', {
+    templateId: 'vps-5step-onboarding',
+    slug: 'vps-5step-onboarding',
+    name: '新主机五步上线与隔离快测',
+    overwrite: true,
+  });
+  const flowSlug = createdFlow?.detail?.slug || 'vps-5step-onboarding';
+  await rpc(baseUrl, 'FlowService.UpdateBinding', {
+    slug: flowSlug,
+    mode: 'static',
+    hostIds: ['jp-tokyo-01', 'sg-bgp-02'],
   });
 
   // 3. Seed realistic Agent sessions (active chat with Markdown + tool trace, plus 3 history categories)
@@ -394,7 +404,7 @@ async function seedDemoData(baseUrl) {
   }
 
   return {
-    workflowId: cloned.id,
+    flowSlug,
     primarySessionId: sendAck.sessionId,
   };
 }
@@ -643,39 +653,39 @@ async function main() {
     await page.getByTestId('agent-history-back-btn').click();
     await page.getByTestId('agent-close-btn').click();
 
-    // 06 & 07: Light Workflow Ultimate Playbook (v6.1) + Focused Step Detail Modal (Wave 25)
+    // 06 & 07: Light Flow v2 Minimalist Workspace + On-Demand Right Step Inspector (Wave 29)
     await page.getByTestId('rail-workflows').click();
-    await page.getByTestId('runbook-flow-view').waitFor({ state: 'visible' });
-    await page.getByTestId('workflow-sidebar').waitFor({ state: 'visible' });
-    await page.getByTestId('playbook-hosts-bar').waitFor({ state: 'visible' });
-    await page.getByTestId('wf-trust-badge-btn').waitFor({ state: 'visible' });
-    const seededItem = page.getByTestId(`wf-sidebar-select-${seeded.workflowId}`);
+    await page.getByTestId('flow-workspace').waitFor({ state: 'visible' });
+    await page.getByTestId('flow-sidebar').waitFor({ state: 'visible' });
+    await page.getByTestId('flow-hosts-bar').waitFor({ state: 'visible' });
+    await page.getByTestId('flow-trust-pill').waitFor({ state: 'visible' });
+    const seededItem = page.getByTestId(`flow-sidebar-item-${seeded.flowSlug}`);
     if (await seededItem.isVisible().catch(() => false)) {
       await seededItem.click();
     }
-    await page.locator('[data-testid^="runbook-step-row-"]').first().waitFor({ state: 'visible' });
-    for (const stepId of ['step1_facts', 'step2_ipq', 'step3_singbox', 'step4_speed', 'step5_cfsm']) {
-      const visible = await page.getByTestId(`runbook-step-row-${stepId}`).isVisible().catch(() => false);
+    await page.locator('[data-testid^="flow-step-row-"]').first().waitFor({ state: 'visible' });
+    for (const stepId of ['01-inspect', '02-ip-quality', '03-deploy-singbox', '04-speedtest', '05-install-probe']) {
+      const visible = await page.getByTestId(`flow-step-row-${stepId}`).isVisible().catch(() => false);
       if (!visible) {
-        customViolations.push(`07-light-workflow-hub.png: Wave 26 5-step tpl-01 missing row runbook-step-row-${stepId}`);
+        customViolations.push(`07-light-workflow-hub.png: Wave 29 5-step flow missing row flow-step-row-${stepId}`);
       }
     }
     const strayOutlineLight = await page.getByTestId('runbook-outline').count();
     if (strayOutlineLight > 0) {
-      customViolations.push('07-light-workflow-hub.png: removed runbook-outline rail still rendered');
+      customViolations.push('07-light-workflow-hub.png: removed legacy runbook-outline rail still rendered');
     }
     const strayTopologyBtn = await page.getByTestId('wf-topology-btn').count();
     if (strayTopologyBtn > 0) {
-      customViolations.push('07-light-workflow-hub.png: removed wf-topology-btn still rendered');
+      customViolations.push('07-light-workflow-hub.png: removed legacy wf-topology-btn still rendered');
     }
     await snap('07-light-workflow-hub.png', { expect100vh: true, expectComposer: false });
 
-    // Open Focused Step Detail Modal on first step row to verify Wave 25 Modal B density at 1280x800
-    await page.locator('[data-testid^="runbook-step-row-"]').first().click();
-    await page.getByTestId('step-detail-modal').waitFor({ state: 'visible' });
+    // Open On-Demand Right Step Inspector on first step row to verify Wave 29 inspector layout at 1280x800
+    await page.locator('[data-testid^="flow-step-row-"]').first().click();
+    await page.getByTestId('flow-step-inspector').waitFor({ state: 'visible' });
     await snap('06-light-workflow-canvas.png', { expect100vh: true, expectComposer: false });
-    await page.keyboard.press('Escape');
-    await page.getByTestId('step-detail-modal').waitFor({ state: 'hidden' });
+    await page.getByTestId('flow-inspector-close-btn').click();
+    await page.getByTestId('flow-step-inspector').waitFor({ state: 'hidden' });
 
     // 08 & 09: Light Settings Appearance & Agent (with Agent drawer open to stress-test width!)
     await page.getByTestId('rail-settings').click();
@@ -712,12 +722,12 @@ async function main() {
     await page.keyboard.press('Escape');
     await page.getByTestId('agent-capabilities-modal').waitFor({ state: 'hidden' });
 
-    // 11: Dark Workflow Ultimate Playbook (Wave 25 v6.1)
+    // 11: Dark Flow v2 Minimalist Workspace (Wave 29)
     await page.getByTestId('agent-close-btn').click();
     await page.getByTestId('rail-workflows').click();
-    await page.getByTestId('runbook-flow-view').waitFor({ state: 'visible' });
-    await page.getByTestId('playbook-hosts-bar').waitFor({ state: 'visible' });
-    await page.locator('[data-testid^="runbook-step-row-"]').first().waitFor({ state: 'visible' });
+    await page.getByTestId('flow-workspace').waitFor({ state: 'visible' });
+    await page.getByTestId('flow-hosts-bar').waitFor({ state: 'visible' });
+    await page.locator('[data-testid^="flow-step-row-"]').first().waitFor({ state: 'visible' });
     await snap('11-dark-workflow-canvas.png', { expect100vh: true, expectComposer: false });
 
     const allViolations = [

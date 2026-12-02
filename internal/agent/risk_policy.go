@@ -11,10 +11,135 @@ import (
 )
 
 const (
-	RiskTierL0 = "L0"
-	RiskTierL1 = "L1"
-	RiskTierL2 = "L2"
+	RiskTierL0         = "L0"
+	RiskTierL1         = "L1"
+	RiskTierL2         = "L2"
+	LocalOpsGrantScope = "_local_ops"
 )
+
+// PolicyRequest is the unified input evaluated by EvaluateToolPolicy across ALL Agent tools.
+type PolicyRequest struct {
+	Autonomy  string
+	SessionID string
+	ToolKind  string
+	Action    string
+	HostIDs   []string
+	Command   string
+	Path      string
+	ModeOctal string
+	Payload   map[string]any
+}
+
+// EvaluateToolPolicy is the single unified PolicyEngine for every Agent tool (L0 / L1 / L2).
+// - L0: always auto-executes (read-only tools, expanded L0 SSH, flow_upsert local draft, read-only/trusted flow_run).
+// - L1: respects strict / smart (+ in-memory session grant) / auto_ops across SSH/SFTP write, subscription CRUD/publish,
+//       probe hub regular config, terminal snippets, connector POST/PUT/PATCH writes, and connector skill save.
+// - L2: hard red line — NEVER auto-executes in ANY mode and NEVER grants session scope!
+func EvaluateToolPolicy(
+	req PolicyRequest,
+	hasSessionGrant func(sessionID, scopeKey string) bool,
+) RiskDecision {
+	kind := strings.ToLower(strings.TrimSpace(req.ToolKind))
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if action == "" && req.Payload != nil {
+		action = strings.ToLower(strings.TrimSpace(stringArg(req.Payload, "action")))
+	}
+
+	allHostIDs := append([]string(nil), req.HostIDs...)
+	if len(allHostIDs) == 0 && req.Payload != nil {
+		if hids := stringSliceArg(req.Payload, "hostIds"); len(hids) > 0 {
+			allHostIDs = hids
+		} else if subReq, ok := req.Payload["request"].(map[string]any); ok {
+			if hids := stringSliceArg(subReq, "hostIds"); len(hids) > 0 {
+				allHostIDs = hids
+			} else if hid := strings.TrimSpace(stringArg(subReq, "hostId")); hid != "" {
+				allHostIDs = []string{hid}
+			}
+		}
+	}
+	singleHost := ""
+	if len(allHostIDs) == 1 {
+		singleHost = strings.TrimSpace(allHostIDs[0])
+	}
+	if singleHost == "" && req.Payload != nil {
+		if hid := strings.TrimSpace(stringArg(req.Payload, "hostId")); hid != "" {
+			singleHost = hid
+		}
+	}
+
+	switch kind {
+	case "ssh_exec":
+		return EvaluateSSHRisk(req.Autonomy, req.SessionID, req.HostIDs, req.Command, hasSessionGrant)
+	case "sftp_transfer", "sftp_write":
+		return EvaluateSFTPWriteRisk(req.Autonomy, req.SessionID, singleHost, req.Path, hasSessionGrant)
+	case "sftp_chmod":
+		return EvaluateSFTPChmodRisk(req.Autonomy, req.SessionID, singleHost, req.Path, req.ModeOctal, hasSessionGrant)
+	case "flow_upsert":
+		return decideAutoByAutonomy(req.Autonomy, RiskTierL0, "local_flow_draft_with_undo", req.SessionID, "", hasSessionGrant)
+	case "flow_run":
+		if req.Payload != nil && (boolArg(req.Payload, "readOnly") || boolArg(req.Payload, "trusted")) {
+			return decideAutoByAutonomy(req.Autonomy, RiskTierL0, "trusted_or_readonly_flow", req.SessionID, "", hasSessionGrant)
+		}
+		return decideAutoByAutonomy(req.Autonomy, RiskTierL2, "untrusted_write_flow", req.SessionID, "", hasSessionGrant)
+
+	case "sub_source_manage", "sub_node_manage", "sub_routing_save":
+		return decideAutoByAutonomy(req.Autonomy, RiskTierL1, "reversible_subscription_manage", req.SessionID, LocalOpsGrantScope, hasSessionGrant)
+
+	case "sub_profile_publish":
+		if action == "revoke" {
+			return decideAutoByAutonomy(req.Autonomy, RiskTierL2, "destructive_subscription_revoke", req.SessionID, "", hasSessionGrant)
+		}
+		return decideAutoByAutonomy(req.Autonomy, RiskTierL1, "reversible_subscription_publish", req.SessionID, LocalOpsGrantScope, hasSessionGrant)
+
+	case "probe_hub_manage":
+		// Multi-host agent deployment and master secret rotation stay L2; single-host or regular Probe Hub config is L1!
+		if len(allHostIDs) > 1 {
+			return decideAutoByAutonomy(req.Autonomy, RiskTierL2, "multihost_probe_deploy", req.SessionID, "", hasSessionGrant)
+		}
+		if action == "rotate_tokens" {
+			return decideAutoByAutonomy(req.Autonomy, RiskTierL2, "destructive_probe_token_rotation", req.SessionID, "", hasSessionGrant)
+		}
+		scope := LocalOpsGrantScope
+		if singleHost != "" {
+			scope = singleHost
+		}
+		return decideAutoByAutonomy(req.Autonomy, RiskTierL1, "reversible_probe_hub_manage", req.SessionID, scope, hasSessionGrant)
+
+	case "terminal_snippet_manage":
+		return decideAutoByAutonomy(req.Autonomy, RiskTierL1, "reversible_terminal_snippet", req.SessionID, LocalOpsGrantScope, hasSessionGrant)
+
+	case "connector_save_skill":
+		return decideAutoByAutonomy(req.Autonomy, RiskTierL1, "reversible_local_skill_save", req.SessionID, LocalOpsGrantScope, hasSessionGrant)
+
+	case "connector_http_call":
+		switch strings.ToUpper(action) {
+		case "GET", "HEAD", "OPTIONS":
+			return decideAutoByAutonomy(req.Autonomy, RiskTierL0, "readonly_connector_http", req.SessionID, "", hasSessionGrant)
+		case "DELETE":
+			return decideAutoByAutonomy(req.Autonomy, RiskTierL2, "destructive_connector_delete", req.SessionID, "", hasSessionGrant)
+		default:
+			return decideAutoByAutonomy(req.Autonomy, RiskTierL1, "reversible_connector_write", req.SessionID, LocalOpsGrantScope, hasSessionGrant)
+		}
+
+	case "workflow_save":
+		return decideAutoByAutonomy(req.Autonomy, RiskTierL1, "reversible_workflow_save", req.SessionID, LocalOpsGrantScope, hasSessionGrant)
+
+	case "workflow_test_step":
+		if len(req.HostIDs) > 1 || (req.Command != "" && func() bool { l2, _ := IsHighRiskL2SSHCommand(req.Command); return l2 }()) {
+			return decideAutoByAutonomy(req.Autonomy, RiskTierL2, "high_risk_step_test", req.SessionID, "", hasSessionGrant)
+		}
+		if singleHost != "" {
+			return decideAutoByAutonomy(req.Autonomy, RiskTierL1, "single_host_step_test", req.SessionID, singleHost, hasSessionGrant)
+		}
+		return decideAutoByAutonomy(req.Autonomy, RiskTierL2, "local_or_unscoped_step_test", req.SessionID, "", hasSessionGrant)
+
+	case "connector_register", "settings_patch", "workflow_multihost", "custom_node_manage", "custom_node_save":
+		return decideAutoByAutonomy(req.Autonomy, RiskTierL2, "high_risk_"+kind, req.SessionID, "", hasSessionGrant)
+
+	default:
+		return decideAutoByAutonomy(req.Autonomy, RiskTierL2, "default_high_risk", req.SessionID, "", hasSessionGrant)
+	}
+}
 
 // RiskDecision captures D8 3-tier risk classification + 3-mode autonomy evaluation
 // for an Agent tool invocation.
@@ -205,9 +330,12 @@ func canRecordGrantSessionHost(kind, payloadJSON, editedCommand, currentAutonomy
 	if tier != RiskTierL1 || !boolArg(raw, "canGrantSessionHost") {
 		return "", false
 	}
-	// Only single-host reversible tools are eligible for session host grant.
+	// Eligible L1 tools for RAM-only session grant (L2 red lines are strictly excluded above & below).
 	switch kind {
-	case "ssh_exec", "sftp_transfer", "sftp_chmod":
+	case "ssh_exec", "sftp_transfer", "sftp_chmod",
+		"sub_source_manage", "sub_node_manage", "sub_routing_save", "sub_profile_publish",
+		"probe_hub_manage", "terminal_snippet_manage", "connector_http_call", "connector_save_skill",
+		"workflow_save", "workflow_test_step":
 	default:
 		return "", false
 	}
@@ -227,16 +355,29 @@ func canRecordGrantSessionHost(kind, payloadJSON, editedCommand, currentAutonomy
 			return "", false
 		}
 	}
+	if kind == "sub_profile_publish" && strings.EqualFold(stringArg(raw, "action"), "revoke") {
+		return "", false
+	}
+	if scope := strings.TrimSpace(stringArg(raw, "grantScope")); scope != "" {
+		return scope, true
+	}
 	hids := stringSliceArg(raw, "hostIds")
 	if len(hids) == 0 {
 		if single := strings.TrimSpace(stringArg(raw, "hostId")); single != "" {
 			hids = []string{single}
 		}
 	}
-	if len(hids) != 1 || strings.TrimSpace(hids[0]) == "" {
-		return "", false
+	if len(hids) == 1 && strings.TrimSpace(hids[0]) != "" {
+		return strings.TrimSpace(hids[0]), true
 	}
-	return strings.TrimSpace(hids[0]), true
+	// Non-host-specific L1 tools use the shared LocalOpsGrantScope within this session.
+	switch kind {
+	case "sub_source_manage", "sub_node_manage", "sub_routing_save", "sub_profile_publish",
+		"probe_hub_manage", "terminal_snippet_manage", "connector_http_call", "connector_save_skill",
+		"workflow_save":
+		return LocalOpsGrantScope, true
+	}
+	return "", false
 }
 
 // --- Wave 25 D8 Manager RPCs (ApproveHITLWithScope, ApproveHITLBatch, RejectHITLBatch) ---
@@ -350,11 +491,19 @@ func uniqueCleanStrings(in []string) []string {
 
 func defaultRiskTierForHITLKind(kind string) string {
 	switch kind {
-	case "workflow_save":
+	case "workflow_save", "sub_source_manage", "sub_node_manage", "sub_routing_save",
+		"sub_profile_publish", "probe_hub_manage", "terminal_snippet_manage", "connector_save_skill":
 		return RiskTierL1
 	default:
 		return RiskTierL2
 	}
+}
+
+func (r *CapabilityRegistry) currentAutonomy() string {
+	if r == nil || r.cfg == nil {
+		return "smart"
+	}
+	return config.NormalizeAutonomy(r.cfg.Get().Agent.Autonomy)
 }
 
 // helper error sentinel guard if needed

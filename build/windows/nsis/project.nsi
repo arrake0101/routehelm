@@ -102,12 +102,18 @@ Section
     !insertmacro wails.writeUninstaller
 SectionEnd
 
-Section "uninstall" 
+Section "uninstall"
     !insertmacro wails.setShellContext
 
-    RMDir /r "$AppData\${PRODUCT_EXECUTABLE}" # Remove the WebView2 DataPath
+    ; Clear disposable WebView2 cache only (never touch user data!)
+    RMDir /r "$LOCALAPPDATA\RouteHelm\webview2"
+    RMDir /r "$AppData\${PRODUCT_EXECUTABLE}"
 
-    RMDir /r $INSTDIR
+    ; Remove ONLY installed application binary/uninstaller & shortcuts — NEVER run `RMDir /r $INSTDIR`,
+    ; so user data inside `$INSTDIR\data\` (SQLite DB, Vault key, flows/, skills/, workspace/) is preserved!
+    Delete "$INSTDIR\${PRODUCT_EXECUTABLE}"
+    Delete "$INSTDIR\uninstall.exe"
+    RMDir "$INSTDIR"
 
     Delete "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk"
     Delete "$DESKTOP\${INFO_PRODUCTNAME}.lnk"

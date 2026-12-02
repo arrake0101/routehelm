@@ -273,12 +273,27 @@ func ListPhysicalNICs() ([]PhysicalNICInfo, error) {
 			MAC:         ifc.HardwareAddr.String(),
 		})
 	}
-	// Deterministic priority: Ethernet / WLAN with IPv4 first, then alphabetically
+	// Deterministic priority: IPv4-capable primary physical adapters (Ethernet / WLAN / Wi-Fi) first, then alphabetically
+	nicScore := func(nic PhysicalNICInfo) int {
+		low := strings.ToLower(strings.TrimSpace(nic.Name))
+		switch {
+		case strings.HasPrefix(low, "ethernet") || strings.HasPrefix(low, "eth") || strings.HasPrefix(low, "en") || strings.Contains(low, "以太网"):
+			return 0
+		case nic.IsWireless || strings.Contains(low, "wlan") || strings.Contains(low, "wi-fi") || strings.Contains(low, "wifi"):
+			return 1
+		default:
+			return 2
+		}
+	}
 	sort.Slice(out, func(i, j int) bool {
 		iHasV4 := len(out[i].IPv4) > 0
 		jHasV4 := len(out[j].IPv4) > 0
 		if iHasV4 != jHasV4 {
 			return iHasV4
+		}
+		si, sj := nicScore(out[i]), nicScore(out[j])
+		if si != sj {
+			return si < sj
 		}
 		return out[i].Name < out[j].Name
 	})

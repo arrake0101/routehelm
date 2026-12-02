@@ -171,7 +171,7 @@ type UISettings struct {
 }
 
 // ExportSettings is preserved as an optional legacy compatibility struct so existing
-// ~/.routehelm/settings.json files containing export.refundTicketLocale remain valid.
+// settings.json files containing export.refundTicketLocale remain valid.
 type ExportSettings struct {
 	RefundTicketLocale string `json:"refundTicketLocale,omitempty"`
 }

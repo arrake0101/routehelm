@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,21 +35,15 @@ func init() {
 	application.RegisterEvent[any]("agent:session_updated")
 	application.RegisterEvent[any]("agent:hitl")
 	application.RegisterEvent[any]("agent:providers")
-	application.RegisterEvent[any]("workflow:event")
-	application.RegisterEvent[any]("workflow:updated")
-	application.RegisterEvent[any]("workflow:run")
-	application.RegisterEvent[any]("workflow:step")
-	application.RegisterEvent[any]("workflow:step_log")
-	application.RegisterEvent[any]("workflow:custom_node")
-	application.RegisterEvent[any]("workflow:approval")
-	application.RegisterEvent[any]("workflow:artifact")
-	application.RegisterEvent[any]("workflow:run_updated")
-	application.RegisterEvent[any]("workflow:draft_preview")
-	application.RegisterEvent[any]("workflow:notification")
 	application.RegisterEvent[any]("subscription:updated")
 	application.RegisterEvent[any]("subscription:published")
 	application.RegisterEvent[any]("updater:event")
 	application.RegisterEvent[any]("shell:quit_blocked")
+	application.RegisterEvent[any]("flow:updated")
+	application.RegisterEvent[any]("flow:run")
+	application.RegisterEvent[any]("flow:step")
+	application.RegisterEvent[any]("flow:step_log")
+	application.RegisterEvent[any]("flow:artifact")
 }
 
 type trayMenuLabels struct {
@@ -164,6 +159,10 @@ func buildTrayTooltip(deps *Deps) string {
 }
 
 func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
+	webView2Path := strings.TrimSpace(deps.Paths.WebView2Dir)
+	if webView2Path == "" && strings.TrimSpace(deps.Paths.CacheDir) != "" {
+		webView2Path = filepath.Join(deps.Paths.CacheDir, "webview2")
+	}
 	wailsApp := application.New(application.Options{
 		Name:        "RouteHelm",
 		Description: "RouteHelm Desktop Host Operations Workbench & Visual Workflow Orchestrator",
@@ -177,7 +176,7 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 			application.NewService(deps.SSHSvc),
 			application.NewService(deps.SFTPSvc),
 			application.NewService(deps.AgentSvc),
-			application.NewService(deps.WorkflowSvc),
+			application.NewService(deps.FlowSvc),
 			application.NewService(deps.SubscriptionSvc),
 			application.NewService(deps.ProbeSvc),
 			application.NewService(deps.UpdaterSvc),
@@ -187,7 +186,7 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 		},
 		Windows: application.WindowsOptions{
 			DisableQuitOnLastWindowClosed: true,
-			WebviewUserDataPath:           deps.Paths.WebView2Dir,
+			WebviewUserDataPath:           webView2Path,
 		},
 		Server: application.ServerOptions{
 			Host: "127.0.0.1",

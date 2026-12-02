@@ -1,0 +1,1881 @@
+package flow
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+const (
+	defaultStepTimeoutSec     = 120
+	defaultMaxHostConcurrency = 4
+	maxAgentPerHostConcurrent = 2
+	maxOutputFileReadBytes    = 4 << 20 // 4 MiB
+	maxSecretsFileReadBytes   = 256 << 10
+)
+
+// RunnerDeps wires external domain ports into the unified linear Flow execution engine.
+type RunnerDeps struct {
+	Repo       *Repo
+	Store      FlowStorePort
+	SSH        SSHPort
+	Vault      VaultPort
+	Hosts      HostPort
+	Subs       SubscriptionPort
+	Probes     ProbePort
+	AgentJudge AgentJudgePort
+	Connectors ConnectorPort
+	Emit       EventEmitter
+	// BashPreflightFn can be overridden in unit tests to simulate missing bash.exe on Windows.
+	BashPreflightFn func() LocalPreflightResult
+}
+
+type activeFlowRun struct {
+	id       string
+	cancel   context.CancelFunc
+	canaryCh chan bool // buffered(1): true=approve remaining hosts, false=abort batch
+}
+
+// Runner is the single pure-Go linear execution engine for RouteHelm Flow v2.
+// Handles single-host, multi-host concurrent (Hosts × Steps), canaryFirst pause/resume,
+// single-step test with prior-output backfill, resume-from-step, retry failed hosts, and Cron.
+type Runner struct {
+	repo            *Repo
+	store           FlowStorePort
+	ssh             SSHPort
+	vault           VaultPort
+	hosts           HostPort
+	subs            SubscriptionPort
+	probes          ProbePort
+	agentJudge      AgentJudgePort
+	connectors      ConnectorPort
+	emit            EventEmitter
+	bashPreflightFn func() LocalPreflightResult
+
+	mu              sync.Mutex
+	activeRuns      map[string]*activeFlowRun
+	hostLocks       map[string]*sync.Mutex
+	agentPerHostSem chan struct{}
+}
+
+// NewRunner constructs a Flow v2 Runner with clean port interfaces.
+func NewRunner(deps RunnerDeps) *Runner {
+	preflight := deps.BashPreflightFn
+	if preflight == nil {
+		preflight = CheckLocalBashPreflight
+	}
+	return &Runner{
+		repo:            deps.Repo,
+		store:           deps.Store,
+		ssh:             deps.SSH,
+		vault:           deps.Vault,
+		hosts:           deps.Hosts,
+		subs:            deps.Subs,
+		probes:          deps.Probes,
+		agentJudge:      deps.AgentJudge,
+		connectors:      deps.Connectors,
+		emit:            deps.Emit,
+		bashPreflightFn: preflight,
+		activeRuns:      make(map[string]*activeFlowRun),
+		hostLocks:       make(map[string]*sync.Mutex),
+		agentPerHostSem: make(chan struct{}, maxAgentPerHostConcurrent),
+	}
+}
+
+func (r *Runner) lockHost(hostID string) func() {
+	id := strings.TrimSpace(hostID)
+	if id == "" || id == "local" {
+		return func() {}
+	}
+	r.mu.Lock()
+	l, ok := r.hostLocks[id]
+	if !ok {
+		l = &sync.Mutex{}
+		r.hostLocks[id] = l
+	}
+	r.mu.Unlock()
+	l.Lock()
+	return l.Unlock
+}
+
+func (r *Runner) emitEvent(event string, data any) {
+	if r.emit == nil {
+		return
+	}
+	payload := data
+	if r.vault != nil {
+		payload = r.vault.ScrubAny(data)
+	}
+	r.emit(event, payload)
+}
+
+// CheckTrust evaluates whether slug's live codeDigest matches the stored trust anchor.
+func (r *Runner) CheckTrust(ctx context.Context, slug string) (TrustDiffReport, error) {
+	flowDir, err := r.repo.FlowDir(slug)
+	if err != nil {
+		return TrustDiffReport{}, err
+	}
+	var prevJSON string
+	if r.store != nil {
+		if tr, ok, gerr := r.store.GetTrust(ctx, slug); gerr == nil && ok {
+			prevJSON = tr.TrustedSnapshotJSON
+		}
+	}
+	rep, err := BuildTrustDiff(flowDir, slug, prevJSON)
+	if err != nil {
+		return TrustDiffReport{}, err
+	}
+	if rep.ReadOnly {
+		rep.Trusted = true
+		rep.FirstTrust = false
+	}
+	return rep, nil
+}
+
+// TrustFlow records the current executable codeDigest & snapshot as trusted in local SQLite.
+// If expectedDigest is non-empty, verifies the live disk digest matches to prevent TOCTOU drift.
+func (r *Runner) TrustFlow(ctx context.Context, slug, expectedDigest string) (FlowTrust, error) {
+	flowDir, err := r.repo.FlowDir(slug)
+	if err != nil {
+		return FlowTrust{}, err
+	}
+	digest, snap, err := ComputeCodeDigest(flowDir)
+	if err != nil {
+		return FlowTrust{}, err
+	}
+	if exp := strings.TrimSpace(expectedDigest); exp != "" && exp != digest {
+		return FlowTrust{}, fmt.Errorf("%w: flow %q changed on disk during review (expected %s, live %s)", ErrUntrustedFlow, slug, exp[:minInt(12, len(exp))], digest[:minInt(12, len(digest))])
+	}
+	snapJSON, err := json.Marshal(snap)
+	if err != nil {
+		return FlowTrust{}, err
+	}
+	trust := FlowTrust{
+		Slug:                slug,
+		CodeDigest:          digest,
+		TrustedAt:           time.Now().UTC().Format(time.RFC3339),
+		TrustedSnapshotJSON: string(snapJSON),
+	}
+	if r.store != nil {
+		if err := r.store.SaveTrust(ctx, trust); err != nil {
+			return FlowTrust{}, err
+		}
+	}
+	return trust, nil
+}
+
+// ResumeCanary unblocks a canaryFirst run waiting after host #1 succeeded.
+func (r *Runner) ResumeCanary(runID string, approve bool) error {
+	r.mu.Lock()
+	ar := r.activeRuns[strings.TrimSpace(runID)]
+	r.mu.Unlock()
+	if ar == nil {
+		return fmt.Errorf("%w: %s", ErrRunNotFound, runID)
+	}
+	select {
+	case ar.canaryCh <- approve:
+		return nil
+	default:
+		return fmt.Errorf("canary decision already delivered for run %s", runID)
+	}
+}
+
+// CancelRun cancels an in-flight run cleanly.
+func (r *Runner) CancelRun(runID string) error {
+	r.mu.Lock()
+	ar := r.activeRuns[strings.TrimSpace(runID)]
+	r.mu.Unlock()
+	if ar == nil {
+		return fmt.Errorf("%w: %s", ErrRunNotFound, runID)
+	}
+	ar.cancel()
+	return nil
+}
+
+// Execute runs a flow linearly across one or more target hosts, returning the complete structured RunResult.
+func (r *Runner) Execute(ctx context.Context, opts RunOptions) (RunResult, error) {
+	if r.repo == nil {
+		return RunResult{}, fmt.Errorf("flow repo unavailable")
+	}
+	slug := strings.TrimSpace(opts.Slug)
+	det, err := r.repo.GetFlow(slug)
+	if err != nil {
+		return RunResult{}, err
+	}
+	flowDir := det.Summary.DirPath
+	digest, snap, err := ComputeCodeDigest(flowDir)
+	if err != nil {
+		return RunResult{}, err
+	}
+
+	// 1. Pure Code-Digest Trust Gate (read-only flows never prompt!).
+	if !snap.ReadOnly {
+		var prevSnapJSON string
+		trusted := false
+		if r.store != nil {
+			if tr, ok, gerr := r.store.GetTrust(ctx, slug); gerr == nil && ok {
+				prevSnapJSON = tr.TrustedSnapshotJSON
+				if tr.CodeDigest == digest {
+					trusted = true
+				}
+			}
+		}
+		if !trusted {
+			if opts.TrustApproved {
+				if _, terr := r.TrustFlow(ctx, slug, digest); terr != nil {
+					return RunResult{}, terr
+				}
+			} else {
+				diff, derr := BuildTrustDiff(flowDir, slug, prevSnapJSON)
+				if derr != nil {
+					return RunResult{}, derr
+				}
+				return RunResult{}, &UntrustedFlowError{Slug: slug, Diff: diff}
+			}
+		}
+	}
+
+	// 2. Resolve effective parameters & target hosts (completely decoupled from flow.yaml!).
+	binding := FlowBinding{}
+	if r.store != nil {
+		if b, ok, berr := r.store.GetBinding(ctx, slug); berr == nil && ok {
+			binding = b
+		}
+	}
+	effParams := mergeFlowParams(det.Spec.Params, binding.Params, opts.Params)
+
+	hostInfos, err := r.resolveTargetHosts(ctx, det.Spec, binding, opts)
+	if err != nil {
+		return RunResult{}, err
+	}
+	hostIDs := make([]string, 0, len(hostInfos))
+	for _, h := range hostInfos {
+		hostIDs = append(hostIDs, h.ID)
+	}
+
+	// 3. Determine step range (full run, single-step test, or resume from step index/ID).
+	startIdx, endIdx, err := resolveStepWindow(det.Spec.Steps, opts)
+	if err != nil {
+		return RunResult{}, err
+	}
+
+	runID := strings.TrimSpace(opts.RunID)
+	if runID == "" {
+		runID = "flr_" + uuid.NewString()[:12]
+	}
+	triggerSource := strings.TrimSpace(opts.TriggerSource)
+	if triggerSource == "" {
+		switch {
+		case strings.TrimSpace(opts.OnlyStepID) != "":
+			triggerSource = "step_test"
+		case strings.TrimSpace(opts.RetryRunID) != "":
+			triggerSource = "retry"
+		case startIdx > 0:
+			triggerSource = "resume"
+		default:
+			triggerSource = "manual"
+		}
+	}
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	runRec := FlowRunRecord{
+		ID:            runID,
+		Slug:          slug,
+		FlowName:      det.Spec.Name,
+		TriggerSource: triggerSource,
+		Status:        RunStatusRunning,
+		CodeDigest:    digest,
+		HostIDs:       hostIDs,
+		StartedAt:     nowStr,
+		CreatedAt:     nowStr,
+	}
+	if r.store != nil {
+		if err := r.store.CreateRun(ctx, runRec); err != nil {
+			return RunResult{}, err
+		}
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	ar := &activeFlowRun{
+		id:       runID,
+		cancel:   cancel,
+		canaryCh: make(chan bool, 1),
+	}
+	r.mu.Lock()
+	r.activeRuns[runID] = ar
+	r.mu.Unlock()
+	defer func() {
+		cancel()
+		r.mu.Lock()
+		delete(r.activeRuns, runID)
+		r.mu.Unlock()
+	}()
+
+	r.emitEvent("flow:run_started", map[string]any{
+		"runId":         runID,
+		"slug":          slug,
+		"flowName":      det.Spec.Name,
+		"triggerSource": triggerSource,
+		"hostIds":       hostIDs,
+	})
+
+	// 4. Initialize per-host execution state & auto-backfill prior outputs for single-step test / resume!
+	hostScopes := make(map[string]*hostExecState, len(hostInfos))
+	reusedPrior := false
+	for _, hi := range hostInfos {
+		st := &hostExecState{
+			host:        hi,
+			stepData:    make(map[string]map[string]any),
+			stepSecrets: make(map[string]map[string]string),
+			stepStatus:  make(map[string]string),
+			result: HostRunResult{
+				HostID:   hi.ID,
+				HostName: hi.Name,
+				Status:   RunStatusRunning,
+			},
+		}
+		if (opts.OnlyStepID != "" || startIdx > 0) && r.store != nil {
+			if priorSteps, perr := r.store.ListLatestSuccessfulSteps(ctx, slug, hi.ID); perr == nil && len(priorSteps) > 0 {
+				for _, ps := range priorSteps {
+					if ps.StepIndex < startIdx {
+						if ps.Output != nil {
+							st.stepData[ps.StepID] = ps.Output
+						}
+						if len(ps.SecretsRefs) > 0 {
+							st.stepSecrets[ps.StepID] = ps.SecretsRefs
+						}
+						st.stepStatus[ps.StepID] = ps.Status
+						reusedPrior = true
+					}
+				}
+			}
+		}
+		for sid, ov := range opts.OverridePriorOutputs {
+			if ov != nil {
+				st.stepData[sid] = ov
+				if st.stepStatus[sid] == "" {
+					st.stepStatus[sid] = StepStatusPassed
+				}
+				reusedPrior = true
+			}
+		}
+		hostScopes[hi.ID] = st
+	}
+
+	// 5. Partition steps by aggregate agent barriers so `agent_scope: aggregate` runs ONCE across all hosts!
+	segments := splitStepSegments(det.Spec.Steps, startIdx, endIdx)
+
+	canaryFirst := opts.CanaryFirst || (opts.OnlyStepID == "" && opts.RetryRunID == "" && !opts.CanaryFirst && binding.CanaryFirst && triggerSource == "manual")
+	maxConc := opts.MaxConcurrency
+	if maxConc <= 0 {
+		maxConc = defaultMaxHostConcurrency
+	}
+
+	var allArtifacts []map[string]any
+	var aggSteps []FlowRunStepRecord
+	var artMu sync.Mutex
+	canaryAborted := false
+	aggregateStopped := false
+
+	appendArtifacts := func(arts []map[string]any) {
+		if len(arts) == 0 {
+			return
+		}
+		artMu.Lock()
+		allArtifacts = append(allArtifacts, arts...)
+		artMu.Unlock()
+	}
+
+	// Execute segments sequentially; inside each non-aggregate segment, execute hosts concurrently (or canaryFirst on segment 0).
+	for segIdx, seg := range segments {
+		if runCtx.Err() != nil || canaryAborted || aggregateStopped {
+			break
+		}
+
+		if seg.aggregateStepIdx >= 0 {
+			// Single aggregate AI judge step across all active hosts (1 LLM call total!)
+			step := det.Spec.Steps[seg.aggregateStepIdx]
+			if !step.IsEnabled() {
+				continue
+			}
+			rec, decision, serr := r.execAggregateAgentStep(runCtx, runID, det, step, seg.aggregateStepIdx, hostInfos, hostScopes, effParams)
+			aggSteps = append(aggSteps, rec)
+			if r.store != nil {
+				_ = r.store.RecordRunStep(context.Background(), rec)
+			}
+			if serr != nil || decision == AgentDecisionStop || decision == AgentDecisionPauseForHuman {
+				aggregateStopped = true
+				for _, hi := range hostInfos {
+					hs := hostScopes[hi.ID]
+					if hs.result.Status == RunStatusRunning {
+						if decision == AgentDecisionPauseForHuman {
+							hs.result.Status = RunStatusPaused
+						} else {
+							hs.result.Status = RunStatusFailed
+							hs.result.Error = rec.Summary
+						}
+					}
+				}
+				break
+			}
+			if decision == AgentDecisionSkipNext && segIdx+1 < len(segments) {
+				segments[segIdx+1].skipFirstStep = true
+			}
+			continue
+		}
+
+		// Per-host linear segment
+		runHostBatch := func(batch []HostInfo) {
+			sem := make(chan struct{}, maxConc)
+			var wg sync.WaitGroup
+			for _, hi := range batch {
+				hs := hostScopes[hi.ID]
+				if hs.halted {
+					continue
+				}
+				wg.Add(1)
+				go func(info HostInfo, state *hostExecState) {
+					defer wg.Done()
+					select {
+					case sem <- struct{}{}:
+					case <-runCtx.Done():
+						state.halted = true
+						state.result.Status = RunStatusAborted
+						return
+					}
+					defer func() { <-sem }()
+
+					unlockHost := r.lockHost(info.ID)
+					defer unlockHost()
+
+					arts := r.execHostSegment(runCtx, runID, flowDir, det, seg, state, effParams)
+					appendArtifacts(arts)
+				}(hi, hs)
+			}
+			wg.Wait()
+		}
+
+		if segIdx == 0 && canaryFirst && len(hostInfos) > 1 {
+			// Execute Canary host #1 alone first
+			runHostBatch(hostInfos[:1])
+			firstState := hostScopes[hostInfos[0].ID]
+			if firstState.halted && (firstState.result.Status == RunStatusFailed || firstState.result.Status == RunStatusNeedsRescue || firstState.result.Status == RunStatusAborted) {
+				canaryAborted = true
+				for _, hi := range hostInfos[1:] {
+					hostScopes[hi.ID].halted = true
+					hostScopes[hi.ID].result.Status = RunStatusAborted
+					hostScopes[hi.ID].result.Error = "canary host failed; remaining hosts skipped"
+				}
+				break
+			}
+
+			// Pause for explicit canary acceptance before fanning out to remaining hosts
+			runRec.Status = RunStatusWaitingCanary
+			if r.store != nil {
+				_ = r.store.UpdateRun(context.Background(), runRec)
+			}
+			r.emitEvent("flow:canary_paused", map[string]any{
+				"runId":          runID,
+				"slug":           slug,
+				"canaryHostId":   hostInfos[0].ID,
+				"canaryHostName": hostInfos[0].Name,
+				"remainingCount": len(hostInfos) - 1,
+			})
+
+			approved := false
+			select {
+			case approved = <-ar.canaryCh:
+			case <-runCtx.Done():
+				approved = false
+			}
+			if !approved {
+				canaryAborted = true
+				for _, hi := range hostInfos[1:] {
+					hostScopes[hi.ID].halted = true
+					hostScopes[hi.ID].result.Status = RunStatusAborted
+					hostScopes[hi.ID].result.Error = "canary approval declined"
+				}
+				break
+			}
+			runRec.Status = RunStatusRunning
+			if r.store != nil {
+				_ = r.store.UpdateRun(context.Background(), runRec)
+			}
+			runHostBatch(hostInfos[1:])
+		} else {
+			runHostBatch(hostInfos)
+		}
+	}
+
+	// 6. Aggregate final per-host & run-level statuses cleanly.
+	hostsOut := make(map[string]HostRunResult, len(hostInfos))
+	passedHosts, degradedHosts, failedHosts, rescueHosts, pausedHosts, abortedHosts := 0, 0, 0, 0, 0, 0
+	for _, hi := range hostInfos {
+		hs := hostScopes[hi.ID]
+		if hs.result.Status == RunStatusRunning {
+			if hs.hadDegraded {
+				hs.result.Status = RunStatusDegraded
+			} else {
+				hs.result.Status = RunStatusPassed
+			}
+		}
+		switch hs.result.Status {
+		case RunStatusPassed:
+			passedHosts++
+		case RunStatusDegraded:
+			degradedHosts++
+		case RunStatusNeedsRescue:
+			rescueHosts++
+		case RunStatusPaused:
+			pausedHosts++
+		case RunStatusAborted:
+			abortedHosts++
+		default:
+			failedHosts++
+		}
+		hostsOut[hi.ID] = hs.result
+	}
+
+	switch {
+	case runCtx.Err() != nil && errors.Is(runCtx.Err(), context.Canceled):
+		runRec.Status = RunStatusAborted
+	case canaryAborted && failedHosts == 0 && rescueHosts == 0:
+		runRec.Status = RunStatusAborted
+	case rescueHosts > 0:
+		runRec.Status = RunStatusNeedsRescue
+	case failedHosts > 0:
+		runRec.Status = RunStatusFailed
+	case pausedHosts > 0:
+		runRec.Status = RunStatusPaused
+	case degradedHosts > 0:
+		runRec.Status = RunStatusDegraded
+	default:
+		runRec.Status = RunStatusPassed
+	}
+
+	runRec.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+	runRec.Summary = fmt.Sprintf("完成 %d/%d 台主机 (通过:%d 降级:%d 失败:%d 需修复:%d 取消:%d)",
+		passedHosts+degradedHosts, len(hostInfos), passedHosts, degradedHosts, failedHosts, rescueHosts, abortedHosts)
+	if r.store != nil {
+		_ = r.store.UpdateRun(context.Background(), runRec)
+	}
+
+	r.emitEvent("flow:run_finished", map[string]any{
+		"runId":   runID,
+		"slug":    slug,
+		"status":  runRec.Status,
+		"summary": runRec.Summary,
+	})
+
+	return RunResult{
+		Run:         runRec,
+		Hosts:       hostsOut,
+		Aggregate:   aggSteps,
+		Artifacts:   allArtifacts,
+		ReusedPrior: reusedPrior,
+	}, nil
+}
+
+type hostExecState struct {
+	host        HostInfo
+	stepData    map[string]map[string]any
+	stepSecrets map[string]map[string]string
+	stepStatus  map[string]string
+	halted      bool
+	hadDegraded bool
+	skipNext    bool
+	result      HostRunResult
+}
+
+func (s *hostExecState) buildScope(params map[string]any) map[string]any {
+	stepsMap := make(map[string]any, len(s.stepStatus)+len(s.stepData))
+	seen := make(map[string]bool)
+	for id := range s.stepStatus {
+		seen[id] = true
+	}
+	for id := range s.stepData {
+		seen[id] = true
+	}
+	for id := range s.stepSecrets {
+		seen[id] = true
+	}
+	for id := range seen {
+		secAny := make(map[string]any, len(s.stepSecrets[id]))
+		for k, v := range s.stepSecrets[id] {
+			secAny[k] = v
+		}
+		stepsMap[id] = map[string]any{
+			"status":  s.stepStatus[id],
+			"data":    s.stepData[id],
+			"secrets": secAny,
+		}
+	}
+	hostMap := map[string]any{
+		"id":          s.host.ID,
+		"name":        s.host.Name,
+		"host":        s.host.Host,
+		"publicIp":    s.host.Host,
+		"port":        s.host.Port,
+		"username":    s.host.Username,
+		"role":        s.host.Role,
+		"region":      s.host.Region,
+		"provider":    s.host.Provider,
+		"networkMode": s.host.NetworkMode,
+		"portRange":   s.host.PortRange,
+		"internalIp":  s.host.InternalIP,
+		"tags":        s.host.Tags,
+		"autoTags":    s.host.AutoTags,
+	}
+	return map[string]any{
+		"params": params,
+		"host":   hostMap,
+		"steps":  stepsMap,
+	}
+}
+
+type stepSegment struct {
+	indices          []int
+	aggregateStepIdx int // >=0 means this segment is a single aggregate agent step
+	skipFirstStep    bool
+}
+
+func splitStepSegments(steps []FlowStep, startIdx, endIdx int) []stepSegment {
+	var segs []stepSegment
+	var cur []int
+	for i := startIdx; i <= endIdx; i++ {
+		st := steps[i]
+		if st.Kind == KindAgent && strings.TrimSpace(st.AgentScope) == AgentScopeAggregate {
+			if len(cur) > 0 {
+				segs = append(segs, stepSegment{indices: cur, aggregateStepIdx: -1})
+				cur = nil
+			}
+			segs = append(segs, stepSegment{aggregateStepIdx: i})
+			continue
+		}
+		cur = append(cur, i)
+	}
+	if len(cur) > 0 {
+		segs = append(segs, stepSegment{indices: cur, aggregateStepIdx: -1})
+	}
+	return segs
+}
+
+func (r *Runner) execHostSegment(
+	ctx context.Context,
+	runID string,
+	flowDir string,
+	det FlowDetail,
+	seg stepSegment,
+	state *hostExecState,
+	effParams map[string]any,
+) []map[string]any {
+	var artifacts []map[string]any
+	for pos, stepIdx := range seg.indices {
+		if ctx.Err() != nil {
+			state.halted = true
+			state.result.Status = RunStatusAborted
+			return artifacts
+		}
+		step := det.Spec.Steps[stepIdx]
+		now := time.Now().UTC()
+
+		if !step.IsEnabled() || (pos == 0 && seg.skipFirstStep) || state.skipNext {
+			state.skipNext = false
+			rec := FlowRunStepRecord{
+				RunID:      runID,
+				Slug:       det.Summary.Slug,
+				HostID:     state.host.ID,
+				StepID:     step.ID,
+				StepIndex:  stepIdx,
+				Kind:       step.Kind,
+				Status:     StepStatusSkipped,
+				Summary:    "已跳过",
+				StartedAt:  now.Format(time.RFC3339),
+				FinishedAt: now.Format(time.RFC3339),
+			}
+			state.stepStatus[step.ID] = StepStatusSkipped
+			state.result.Steps = append(state.result.Steps, rec)
+			if r.store != nil {
+				_ = r.store.RecordRunStep(context.Background(), rec)
+			}
+			r.emitEvent("flow:step_update", rec)
+			continue
+		}
+
+		// Safe AST `when` condition evaluation
+		if strings.TrimSpace(step.When) != "" {
+			matched, werr := EvalWhen(step.When, state.buildScope(effParams))
+			if werr != nil || !matched {
+				reason := "条件不满足，已跳过"
+				if werr != nil {
+					reason = "条件解析错误: " + werr.Error()
+				}
+				rec := FlowRunStepRecord{
+					RunID:      runID,
+					Slug:       det.Summary.Slug,
+					HostID:     state.host.ID,
+					StepID:     step.ID,
+					StepIndex:  stepIdx,
+					Kind:       step.Kind,
+					Status:     StepStatusSkipped,
+					Summary:    reason,
+					StartedAt:  now.Format(time.RFC3339),
+					FinishedAt: now.Format(time.RFC3339),
+				}
+				state.stepStatus[step.ID] = StepStatusSkipped
+				state.result.Steps = append(state.result.Steps, rec)
+				if r.store != nil {
+					_ = r.store.RecordRunStep(context.Background(), rec)
+				}
+				r.emitEvent("flow:step_update", rec)
+				continue
+			}
+		}
+
+		r.emitEvent("flow:step_update", FlowRunStepRecord{
+			RunID:     runID,
+			Slug:      det.Summary.Slug,
+			HostID:    state.host.ID,
+			StepID:    step.ID,
+			StepIndex: stepIdx,
+			Kind:      step.Kind,
+			Status:    StepStatusRunning,
+			StartedAt: now.Format(time.RFC3339),
+		})
+
+		// Execute step with on_error retry support
+		policy := step.EffectiveOnError()
+		maxAttempts := 1
+		if policy == OnErrorRetry {
+			retries := step.RetryCount
+			if retries <= 0 {
+				retries = 2
+			}
+			maxAttempts = 1 + retries
+		}
+
+		var rec FlowRunStepRecord
+		var stepArts []map[string]any
+		var agentDecision string
+		var stepErr error
+
+		for attempt := 1; attempt <= maxAttempts; attempt++ {
+			rec, stepArts, agentDecision, stepErr = r.execSingleHostStep(ctx, runID, flowDir, det, step, stepIdx, state, effParams)
+			if stepErr == nil || ctx.Err() != nil {
+				break
+			}
+			if attempt < maxAttempts {
+				delay := time.Duration(step.RetryDelaySec) * time.Second
+				if delay <= 0 {
+					delay = 200 * time.Millisecond
+				}
+				timer := time.NewTimer(delay)
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					stepErr = ctx.Err()
+				}
+				if ctx.Err() != nil {
+					break
+				}
+			}
+		}
+
+		artifacts = append(artifacts, stepArts...)
+
+		if stepErr != nil {
+			if ctx.Err() != nil && errors.Is(ctx.Err(), context.Canceled) {
+				rec.Status = StepStatusAborted
+				state.halted = true
+				state.result.Status = RunStatusAborted
+			} else {
+				switch policy {
+				case OnErrorContinue:
+					rec.Status = StepStatusDegraded
+					state.hadDegraded = true
+				case OnErrorAgentRescue:
+					rec.Status = StepStatusNeedsRescue
+					state.halted = true
+					state.result.Status = RunStatusNeedsRescue
+					state.result.FailedStep = step.ID
+					state.result.Error = rec.Summary
+					r.emitEvent("flow:rescue_required", map[string]any{
+						"runId":   runID,
+						"slug":    det.Summary.Slug,
+						"hostId":  state.host.ID,
+						"stepId":  step.ID,
+						"summary": rec.Summary,
+						"logText": rec.LogText,
+					})
+				default:
+					rec.Status = StepStatusFailed
+					state.halted = true
+					state.result.Status = RunStatusFailed
+					state.result.FailedStep = step.ID
+					state.result.Error = rec.Summary
+				}
+			}
+		} else if step.Kind == KindAgent {
+			switch agentDecision {
+			case AgentDecisionStop:
+				rec.Status = StepStatusFailed
+				state.halted = true
+				state.result.Status = RunStatusFailed
+				state.result.FailedStep = step.ID
+				state.result.Error = rec.Summary
+			case AgentDecisionPauseForHuman:
+				rec.Status = StepStatusPaused
+				state.halted = true
+				state.result.Status = RunStatusPaused
+				state.result.FailedStep = step.ID
+			case AgentDecisionSkipNext:
+				state.skipNext = true
+			}
+		}
+
+		state.stepStatus[step.ID] = rec.Status
+		if rec.Output != nil {
+			state.stepData[step.ID] = rec.Output
+		}
+		if len(rec.SecretsRefs) > 0 {
+			state.stepSecrets[step.ID] = rec.SecretsRefs
+		}
+		state.result.Steps = append(state.result.Steps, rec)
+		if r.store != nil {
+			_ = r.store.RecordRunStep(context.Background(), rec)
+		}
+		r.emitEvent("flow:step_update", rec)
+
+		if state.halted {
+			return artifacts
+		}
+	}
+	return artifacts
+}
+
+func (r *Runner) execSingleHostStep(
+	ctx context.Context,
+	runID string,
+	flowDir string,
+	det FlowDetail,
+	step FlowStep,
+	stepIdx int,
+	state *hostExecState,
+	effParams map[string]any,
+) (FlowRunStepRecord, []map[string]any, string, error) {
+	started := time.Now().UTC()
+	timeout := time.Duration(step.TimeoutSec) * time.Second
+	if timeout <= 0 {
+		timeout = defaultStepTimeoutSec * time.Second
+	}
+	stepCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	scope := state.buildScope(effParams)
+	resolvedStepParams := ResolveTemplateMap(step.Params, scope)
+	mergedParams := make(map[string]any, len(effParams)+len(resolvedStepParams))
+	for k, v := range effParams {
+		mergedParams[k] = v
+	}
+	for k, v := range resolvedStepParams {
+		mergedParams[k] = v
+	}
+
+	rec := FlowRunStepRecord{
+		RunID:     runID,
+		Slug:      det.Summary.Slug,
+		HostID:    state.host.ID,
+		StepID:    step.ID,
+		StepIndex: stepIdx,
+		Kind:      step.Kind,
+		Status:    StepStatusPassed,
+		StartedAt: started.Format(time.RFC3339),
+	}
+
+	var arts []map[string]any
+	var decision string
+	var err error
+
+	switch step.Kind {
+	case KindScript:
+		arts, err = r.execRemoteScriptStep(stepCtx, runID, flowDir, det, step, state, mergedParams, started, &rec)
+	case KindLocalScript:
+		arts, err = r.execLocalScriptStep(stepCtx, runID, flowDir, det, step, state, mergedParams, started, &rec)
+	case KindApp:
+		arts, err = r.execAppStep(stepCtx, runID, det, step, state, mergedParams, &rec)
+	case KindAgent:
+		decision, err = r.execPerHostAgentStep(stepCtx, runID, det, step, state, scope, &rec)
+	default:
+		err = fmt.Errorf("unsupported step kind %q", step.Kind)
+	}
+
+	rec.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+	rec.DurationMs = time.Since(started).Milliseconds()
+	if err != nil {
+		rec.Status = StepStatusFailed
+		if rec.Summary == "" {
+			rec.Summary = ScrubPlainValues(err.Error(), nil, r.vault)
+		}
+	}
+	return rec, arts, decision, err
+}
+
+func (r *Runner) execRemoteScriptStep(
+	ctx context.Context,
+	runID string,
+	flowDir string,
+	det FlowDetail,
+	step FlowStep,
+	state *hostExecState,
+	stepParams map[string]any,
+	started time.Time,
+	rec *FlowRunStepRecord,
+) ([]map[string]any, error) {
+	if r.ssh == nil {
+		return nil, fmt.Errorf("ssh port unavailable for remote script step %s", step.ID)
+	}
+	src, err := ResolveStepScriptSource(flowDir, step)
+	if err != nil {
+		return nil, err
+	}
+
+	safeStepSeg := SanitizeSlug(step.ID)
+	workDir := fmt.Sprintf("/tmp/rh-run-%s/%s", runID, safeStepSeg)
+	outputPath := path.Join(workDir, "output.json")
+	secretsPath := path.Join(workDir, "secrets.json")
+
+	// Track any resolved input secret values strictly in memory for scrubbing + immediate cleanup.
+	var tempSecretPlain []string
+	var envLines []string
+	envLines = append(envLines,
+		"export RH_RUN_ID="+ShellQuote(runID),
+		"export RH_FLOW_SLUG="+ShellQuote(det.Summary.Slug),
+		"export RH_STEP_ID="+ShellQuote(step.ID),
+		"export RH_WORK_DIR="+ShellQuote(workDir),
+		"export RH_OUTPUT_FILE="+ShellQuote(outputPath),
+		"export RH_SECRETS_FILE="+ShellQuote(secretsPath),
+		"export RH_HOST_ID="+ShellQuote(state.host.ID),
+		"export RH_HOST_NAME="+ShellQuote(state.host.Name),
+		"export RH_HOST_ADDR="+ShellQuote(state.host.Host),
+		"export RH_HOST_REGION="+ShellQuote(state.host.Region),
+		"export RH_HOST_ROLE="+ShellQuote(state.host.Role),
+		"export RH_HOST_NETWORK_MODE="+ShellQuote(state.host.NetworkMode),
+		"export RH_HOST_PORT_RANGE="+ShellQuote(state.host.PortRange),
+		"export RH_HOST_INTERNAL_IP="+ShellQuote(state.host.InternalIP),
+	)
+
+	// Upload script or multi-file tar.gz bundle into isolated remote workDir.
+	if src.IsBundle {
+		tarBytes, _, _, _, perr := PackBundle(src.RootDir)
+		if perr != nil {
+			return nil, fmt.Errorf("pack bundle %s: %w", step.ID, perr)
+		}
+		bundleRemote := path.Join(workDir, "bundle.tar.gz")
+		if uerr := r.ssh.UploadBytes(ctx, state.host.ID, bundleRemote, tarBytes, 0o600); uerr != nil {
+			return nil, fmt.Errorf("upload bundle: %w", uerr)
+		}
+	} else {
+		rawScript, rerr := os.ReadFile(src.FilePath)
+		if rerr != nil {
+			return nil, rerr
+		}
+		rawScript = bytes.ReplaceAll(rawScript, []byte("\r\n"), []byte("\n"))
+		entryRemote := path.Join(workDir, src.EntryRel)
+		if uerr := r.ssh.UploadBytes(ctx, state.host.ID, entryRemote, rawScript, 0o700); uerr != nil {
+			return nil, fmt.Errorf("upload script: %w", uerr)
+		}
+	}
+
+	// Inject RH_PARAM_* env vars; Vault secret refs are uploaded strictly as 0600 temp files!
+	paramKeys := sortedMapKeys(stepParams)
+	for _, k := range paramKeys {
+		envKey := "RH_PARAM_" + sanitizeEnvName(k)
+		valStr := toStringValue(stepParams[k])
+		if IsVaultRef(valStr) && r.vault != nil {
+			plain, rerr := r.vault.ResolveSecret(ctx, valStr)
+			if rerr != nil {
+				return nil, fmt.Errorf("resolve secret param %s: %w", k, rerr)
+			}
+			tempSecretPlain = append(tempSecretPlain, plain)
+			secFileRemote := path.Join(workDir, fmt.Sprintf(".sec_%s", sanitizeEnvName(k)))
+			if uerr := r.ssh.UploadBytes(ctx, state.host.ID, secFileRemote, []byte(plain), 0o600); uerr != nil {
+				return nil, fmt.Errorf("upload 0600 secret param file: %w", uerr)
+			}
+			envLines = append(envLines, fmt.Sprintf("export %s_FILE=%s", envKey, ShellQuote(secFileRemote)))
+			envLines = append(envLines, fmt.Sprintf("export %s=\"$(cat %s)\"", envKey, ShellQuote(secFileRemote)))
+			continue
+		}
+		envLines = append(envLines, fmt.Sprintf("export %s=%s", envKey, ShellQuote(valStr)))
+	}
+
+	// Build remote shell invocation; remove temp bundle & secret inputs on exit, leave output/secrets for Go to pull & immediately wipe!
+	var cmdBuilder strings.Builder
+	cmdBuilder.WriteString("set -eu\n")
+	cmdBuilder.WriteString("mkdir -p " + ShellQuote(workDir) + " && chmod 0700 " + ShellQuote(workDir) + "\n")
+	cmdBuilder.WriteString("cd " + ShellQuote(workDir) + "\n")
+	cmdBuilder.WriteString("trap 'rm -f " + ShellQuote(path.Join(workDir, "bundle.tar.gz")) + " " + ShellQuote(workDir) + "/.sec_*' EXIT INT TERM\n")
+	if src.IsBundle {
+		cmdBuilder.WriteString("tar -xzf " + ShellQuote(path.Join(workDir, "bundle.tar.gz")) + " -C " + ShellQuote(workDir) + "\n")
+	}
+	for _, line := range envLines {
+		cmdBuilder.WriteString(line + "\n")
+	}
+	entryTarget := "./" + src.EntryRel
+	cmdBuilder.WriteString("chmod +x " + ShellQuote(entryTarget) + " 2>/dev/null || true\n")
+	cmdBuilder.WriteString("sh " + ShellQuote(entryTarget) + "\n")
+
+	// Always remove the entire remote temp workdir (including secrets.json) once we pull outputs.
+	defer func() {
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = r.ssh.RemovePath(cleanCtx, state.host.ID, secretsPath)
+		_ = r.ssh.RemovePath(cleanCtx, state.host.ID, workDir)
+		cleanCancel()
+	}()
+
+	var logBuf strings.Builder
+	timeout := time.Duration(step.TimeoutSec) * time.Second
+	if timeout <= 0 {
+		timeout = defaultStepTimeoutSec * time.Second
+	}
+	res, execErr := r.ssh.ExecStream(ctx, state.host.ID, cmdBuilder.String(), timeout, !step.ReadOnly, func(stream, chunk string) {
+		cleanChunk := ScrubPlainValues(chunk, tempSecretPlain, r.vault)
+		logBuf.WriteString(cleanChunk)
+		r.emitEvent("flow:step_log", map[string]any{
+			"runId":  runID,
+			"slug":   det.Summary.Slug,
+			"hostId": state.host.ID,
+			"stepId": step.ID,
+			"stream": stream,
+			"chunk":  cleanChunk,
+		})
+	})
+
+	// 1. Pull $RH_SECRETS_FILE first, immediately wipe on remote, and seal into local Vault!
+	var sealedPlain []string
+	if rawSec, rserr := r.ssh.ReadFile(ctx, state.host.ID, secretsPath, maxSecretsFileReadBytes); rserr == nil && len(bytes.TrimSpace(rawSec)) > 0 {
+		_ = r.ssh.RemovePath(context.Background(), state.host.ID, secretsPath)
+		refs, plainVals, serr := SealSecretsIntoVault(ctx, r.vault, det.Summary.Slug, state.host.ID, step.ID, rawSec)
+		sealedPlain = append(sealedPlain, plainVals...)
+		if serr != nil {
+			return nil, serr
+		}
+		rec.SecretsRefs = refs
+	}
+	allPlain := append(tempSecretPlain, sealedPlain...)
+
+	// 2. Pull $RH_OUTPUT_FILE and parse structured envelope.
+	rawOut, _ := r.ssh.ReadFile(ctx, state.host.ID, outputPath, maxOutputFileReadBytes)
+	cleanStdout := ScrubPlainValues(res.Stdout, allPlain, r.vault)
+	cleanStderr := ScrubPlainValues(res.Stderr, allPlain, r.vault)
+	env := ParseStepOutputEnvelope(rawOut, cleanStdout)
+
+	rec.Summary = ScrubPlainValues(env.Summary, allPlain, r.vault)
+	if env.Data != nil {
+		if scrubbedData, ok := ScrubAnyValue(env.Data, allPlain, r.vault).(map[string]any); ok {
+			rec.Output = scrubbedData
+		}
+	}
+	fullLog := logBuf.String()
+	if fullLog == "" {
+		fullLog = cleanStdout
+		if cleanStderr != "" {
+			if fullLog != "" {
+				fullLog += "\n"
+			}
+			fullLog += cleanStderr
+		}
+	}
+	rec.LogText = ScrubPlainValues(fullLog, allPlain, r.vault)
+
+	if execErr != nil || res.ExitCode != 0 {
+		if execErr != nil {
+			return nil, fmt.Errorf("remote script %s failed: %w", step.ID, execErr)
+		}
+		return nil, fmt.Errorf("remote script %s exited with code %d", step.ID, res.ExitCode)
+	}
+
+	// 3. Dispatch allowlisted declarative effects (host.*, node.upsert, probe.verify_heartbeat, artifact.emit).
+	effResults, arts := DispatchEffects(ctx, EffectDeps{
+		Hosts:  r.hosts,
+		Subs:   r.subs,
+		Probes: r.probes,
+		Vault:  r.vault,
+		Emit:   r.emit,
+	}, runID, det.Summary.Slug, step.ID, state.host, started, stepParams, allPlain, env.Effects)
+	rec.Effects = effResults
+
+	return arts, nil
+}
+
+func (r *Runner) execLocalScriptStep(
+	ctx context.Context,
+	runID string,
+	flowDir string,
+	det FlowDetail,
+	step FlowStep,
+	state *hostExecState,
+	stepParams map[string]any,
+	started time.Time,
+	rec *FlowRunStepRecord,
+) ([]map[string]any, error) {
+	src, err := ResolveStepScriptSource(flowDir, step)
+	if err != nil {
+		return nil, err
+	}
+
+	// Preflight check on Windows / POSIX for .sh scripts
+	ext := strings.ToLower(filepath.Ext(src.EntryRel))
+	var interpreter string
+	var interpArgs []string
+	switch ext {
+	case ".ps1":
+		interpreter = "pwsh"
+		if _, lerr := exec.LookPath("pwsh"); lerr != nil {
+			interpreter = "powershell"
+		}
+		interpArgs = []string{"-NoProfile", "-ExecutionPolicy", "Bypass", "-File"}
+	case ".py":
+		interpreter = "python3"
+		if _, lerr := exec.LookPath("python3"); lerr != nil {
+			interpreter = "python"
+		}
+	default:
+		pf := r.bashPreflightFn()
+		if !pf.Available {
+			return nil, fmt.Errorf("%w: %s", ErrBashNotFound, pf.Message)
+		}
+		interpreter = pf.BashPath
+	}
+
+	safeStepSeg := SanitizeSlug(step.ID)
+	workDir := filepath.Join(r.repo.WorkspaceRunsDir(), runID, safeStepSeg+"-"+SanitizeSlug(state.host.ID))
+	if err := os.MkdirAll(workDir, 0o700); err != nil {
+		return nil, err
+	}
+	outputPath := filepath.Join(workDir, "output.json")
+	secretsPath := filepath.Join(workDir, "secrets.json")
+	var tempSecretFiles []string
+	var tempSecretPlain []string
+	defer func() {
+		_ = os.Remove(secretsPath)
+		for _, sf := range tempSecretFiles {
+			_ = os.Remove(sf)
+		}
+	}()
+
+	// Copy script or bundle files into isolated workspace/runs dir (CRLF -> LF for .sh).
+	if src.IsBundle {
+		if err := copyDirClean(src.RootDir, workDir); err != nil {
+			return nil, err
+		}
+	} else {
+		raw, rerr := os.ReadFile(src.FilePath)
+		if rerr != nil {
+			return nil, rerr
+		}
+		if ext == ".sh" || ext == ".bash" {
+			raw = bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
+		}
+		if werr := os.WriteFile(filepath.Join(workDir, src.EntryRel), raw, 0o700); werr != nil {
+			return nil, werr
+		}
+	}
+
+	entryAbs := filepath.Join(workDir, filepath.FromSlash(src.EntryRel))
+	args := append(interpArgs, entryAbs)
+	cmd := exec.CommandContext(ctx, interpreter, args...)
+	cmd.Dir = workDir
+
+	// Prepend <DataDir>/workspace/bin to PATH so managed tools (sing-box, etc.) are first-class!
+	binDir := r.repo.WorkspaceBinDir()
+	_ = os.MkdirAll(binDir, 0o755)
+	env := os.Environ()
+	pathUpdated := false
+	for i, kv := range env {
+		if strings.HasPrefix(strings.ToUpper(kv), "PATH=") {
+			idx := strings.IndexByte(kv, '=')
+			env[i] = kv[:idx+1] + binDir + string(os.PathListSeparator) + kv[idx+1:]
+			pathUpdated = true
+			break
+		}
+	}
+	if !pathUpdated {
+		env = append(env, "PATH="+binDir)
+	}
+	env = append(env,
+		"RH_RUN_ID="+runID,
+		"RH_FLOW_SLUG="+det.Summary.Slug,
+		"RH_STEP_ID="+step.ID,
+		"RH_WORK_DIR="+workDir,
+		"RH_OUTPUT_FILE="+outputPath,
+		"RH_SECRETS_FILE="+secretsPath,
+		"RH_HOST_ID="+state.host.ID,
+		"RH_HOST_NAME="+state.host.Name,
+		"RH_HOST_ADDR="+state.host.Host,
+		"RH_HOST_NETWORK_MODE="+state.host.NetworkMode,
+		"RH_HOST_PORT_RANGE="+state.host.PortRange,
+		"RH_HOST_INTERNAL_IP="+state.host.InternalIP,
+	)
+
+	for _, k := range sortedMapKeys(stepParams) {
+		envKey := "RH_PARAM_" + sanitizeEnvName(k)
+		valStr := toStringValue(stepParams[k])
+		if IsVaultRef(valStr) && r.vault != nil {
+			plain, rerr := r.vault.ResolveSecret(ctx, valStr)
+			if rerr != nil {
+				return nil, fmt.Errorf("resolve secret param %s: %w", k, rerr)
+			}
+			tempSecretPlain = append(tempSecretPlain, plain)
+			sf := filepath.Join(workDir, ".sec_"+sanitizeEnvName(k))
+			if werr := os.WriteFile(sf, []byte(plain), 0o600); werr != nil {
+				return nil, werr
+			}
+			tempSecretFiles = append(tempSecretFiles, sf)
+			env = append(env, envKey+"_FILE="+sf, envKey+"="+plain)
+			continue
+		}
+		env = append(env, envKey+"="+valStr)
+	}
+	cmd.Env = env
+
+	var stdoutBuf, stderrBuf bytes.Buffer
+	cmd.Stdout = &stdoutBuf
+	cmd.Stderr = &stderrBuf
+
+	runErr := cmd.Run()
+
+	// Pull & immediately wipe local $RH_SECRETS_FILE
+	var sealedPlain []string
+	if rawSec, rserr := os.ReadFile(secretsPath); rserr == nil && len(bytes.TrimSpace(rawSec)) > 0 {
+		_ = os.Remove(secretsPath)
+		refs, plainVals, serr := SealSecretsIntoVault(ctx, r.vault, det.Summary.Slug, state.host.ID, step.ID, rawSec)
+		sealedPlain = append(sealedPlain, plainVals...)
+		if serr != nil {
+			return nil, serr
+		}
+		rec.SecretsRefs = refs
+	}
+	allPlain := append(tempSecretPlain, sealedPlain...)
+
+	rawOut, _ := os.ReadFile(outputPath)
+	cleanStdout := ScrubPlainValues(stdoutBuf.String(), allPlain, r.vault)
+	cleanStderr := ScrubPlainValues(stderrBuf.String(), allPlain, r.vault)
+	envOut := ParseStepOutputEnvelope(rawOut, cleanStdout)
+
+	rec.Summary = ScrubPlainValues(envOut.Summary, allPlain, r.vault)
+	if envOut.Data != nil {
+		if scrubbedData, ok := ScrubAnyValue(envOut.Data, allPlain, r.vault).(map[string]any); ok {
+			rec.Output = scrubbedData
+		}
+	}
+	fullLog := cleanStdout
+	if cleanStderr != "" {
+		if fullLog != "" {
+			fullLog += "\n"
+		}
+		fullLog += cleanStderr
+	}
+	rec.LogText = ScrubPlainValues(fullLog, allPlain, r.vault)
+
+	if runErr != nil {
+		return nil, fmt.Errorf("local_script %s failed: %w", step.ID, runErr)
+	}
+
+	effResults, arts := DispatchEffects(ctx, EffectDeps{
+		Hosts:  r.hosts,
+		Subs:   r.subs,
+		Probes: r.probes,
+		Vault:  r.vault,
+		Emit:   r.emit,
+	}, runID, det.Summary.Slug, step.ID, state.host, started, stepParams, allPlain, envOut.Effects)
+	rec.Effects = effResults
+
+	return arts, nil
+}
+
+func (r *Runner) execAppStep(
+	ctx context.Context,
+	runID string,
+	det FlowDetail,
+	step FlowStep,
+	state *hostExecState,
+	stepParams map[string]any,
+	rec *FlowRunStepRecord,
+) ([]map[string]any, error) {
+	switch strings.TrimSpace(step.Uses) {
+	case AppSpeedtestAndRegister:
+		if r.probes == nil {
+			return nil, fmt.Errorf("probe port unavailable for %s", AppSpeedtestAndRegister)
+		}
+		publicHost := strings.TrimSpace(toStringValue(stepParams["public_host"]))
+		if publicHost == "" {
+			publicHost = state.host.Host
+		}
+		vlessListenPort := toIntValue(stepParams["vless_port"], 11443)
+		vlessPublicPort := toIntValue(stepParams["vless_public_port"], 0)
+		if vlessPublicPort <= 0 {
+			vlessPublicPort = vlessListenPort
+		}
+		anytlsListenPort := toIntValue(stepParams["anytls_port"], 10443)
+		anytlsPublicPort := toIntValue(stepParams["anytls_public_port"], 0)
+		if anytlsPublicPort <= 0 {
+			anytlsPublicPort = anytlsListenPort
+		}
+		req := ManagedSpeedtestRequest{
+			DataDir:          r.repo.DataDir(),
+			HostID:           state.host.ID,
+			HostName:         state.host.Name,
+			PublicHost:       publicHost,
+			PortRange:        state.host.PortRange,
+			PreferredNIC:     strings.TrimSpace(toStringValue(stepParams["preferred_nic"])),
+			VLESSPort:        vlessPublicPort,
+			AnyTLSPort:       anytlsPublicPort,
+			VLESSUUIDRef:     strings.TrimSpace(toStringValue(stepParams["vless_uuid_ref"])),
+			AnyTLSPassRef:    strings.TrimSpace(toStringValue(stepParams["anytls_pass_ref"])),
+			RealityServer:    strings.TrimSpace(toStringValue(stepParams["reality_server"])),
+			RealityPublicKey: strings.TrimSpace(toStringValue(stepParams["reality_public_key"])),
+			RealityShortID:   strings.TrimSpace(toStringValue(stepParams["reality_short_id"])),
+			TimeoutSec:       toIntValue(stepParams["timeout_sec"], 60),
+		}
+		res, err := r.probes.RunManagedSingBoxSpeedtest(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		rec.Summary = res.Summary
+		if rec.Summary == "" {
+			rec.Summary = fmt.Sprintf("物理网卡真测速完成: %.1f Mbps / %.0f ms (%s)", res.DownloadMbps, res.LatencyMs, res.RecommendedPrimary)
+		}
+		rec.Output = map[string]any{
+			"reachable":          res.Reachable,
+			"recommendedPrimary": res.RecommendedPrimary,
+			"physicalNic":        res.PhysicalNIC,
+			"tunBypassVerified":  res.TunBypassVerified,
+			"downloadMbps":       res.DownloadMbps,
+			"latencyMs":          res.LatencyMs,
+			"speedTag":           res.SpeedTag,
+			"vlessPublicPort":    vlessPublicPort,
+			"anytlsPublicPort":   anytlsPublicPort,
+			"protocols":          res.Protocols,
+		}
+		var effResults []EffectExecutionResult
+		var arts []map[string]any
+
+		// Auto-register self-hosted node in internal/subscription
+		if r.subs != nil && res.Reachable {
+			nodePayload := map[string]any{
+				"hostId":             state.host.ID,
+				"hostName":           state.host.Name,
+				"publicHost":         publicHost,
+				"hostPortRange":      state.host.PortRange,
+				"networkMode":        state.host.NetworkMode,
+				"recommendedPrimary": res.RecommendedPrimary,
+				"vlessPort":          vlessPublicPort,
+				"anytlsPort":         anytlsPublicPort,
+				"vlessListenPort":    vlessListenPort,
+				"anytlsListenPort":   anytlsListenPort,
+				"vlessPublicPort":    vlessPublicPort,
+				"anytlsPublicPort":   anytlsPublicPort,
+				"vlessUuidRef":       req.VLESSUUIDRef,
+				"anytlsPassRef":      req.AnyTLSPassRef,
+				"realityServer":      req.RealityServer,
+				"realityPublicKey":   req.RealityPublicKey,
+				"realityShortId":     req.RealityShortID,
+				"downloadMbps":       res.DownloadMbps,
+				"latencyMs":          res.LatencyMs,
+				"protocols":          res.Protocols,
+			}
+			nodeOut, nerr := r.subs.UpsertFlowNode(ctx, state.host.ID, nodePayload)
+			if nerr != nil {
+				effResults = append(effResults, EffectExecutionResult{Type: EffectNodeUpsert, Status: "error", Message: nerr.Error()})
+			} else {
+				effResults = append(effResults, EffectExecutionResult{Type: EffectNodeUpsert, Status: "ok", Message: "self-hosted node registered", Data: nodeOut})
+			}
+		}
+
+		// Auto-tag speed dimension on host (preserving manual tags_json!)
+		if r.hosts != nil && state.host.ID != "" && res.Reachable {
+			speedTag := strings.TrimSpace(res.SpeedTag)
+			if speedTag == "" {
+				switch {
+				case res.DownloadMbps >= 100:
+					speedTag = "高速"
+				case res.DownloadMbps >= 20:
+					speedTag = "可用"
+				default:
+					speedTag = "偏慢"
+				}
+			}
+			if terr := r.hosts.UpsertHostAutoTags(ctx, state.host.ID, map[string]string{"speed": speedTag}); terr == nil {
+				effResults = append(effResults, EffectExecutionResult{Type: EffectHostSetTags, Status: "ok", Message: "speed tag: " + speedTag})
+			}
+		}
+
+		// Emit offline VLESS/AnyTLS URI & QR artifact
+		if res.VLESSURI != "" || res.AnyTLSURI != "" || res.QRPayload != "" {
+			art := map[string]any{
+				"runId":  runID,
+				"slug":   det.Summary.Slug,
+				"stepId": step.ID,
+				"hostId": state.host.ID,
+				"kind":   "singbox_share_bundle",
+				"payload": map[string]any{
+					"recommendedPrimary": res.RecommendedPrimary,
+					"vlessUri":           res.VLESSURI,
+					"anytlsUri":          res.AnyTLSURI,
+					"qrPayload":          res.QRPayload,
+				},
+			}
+			arts = append(arts, art)
+			r.emitEvent("flow:artifact", art)
+			effResults = append(effResults, EffectExecutionResult{Type: EffectArtifactEmit, Status: "ok", Message: "offline URI/QR emitted"})
+		}
+
+		rec.Effects = effResults
+		if !res.Reachable {
+			return arts, fmt.Errorf("managed sing-box speedtest failed: protocols unreachable on %s", publicHost)
+		}
+		return arts, nil
+
+	case AppSubPublish:
+		if r.subs == nil {
+			return nil, fmt.Errorf("subscription port unavailable for %s", AppSubPublish)
+		}
+		profileID := strings.TrimSpace(toStringValue(stepParams["profile_id"]))
+		syncExt := isTruthy(stepParams["sync_external"])
+		out, err := r.subs.SyncAndPublish(ctx, profileID, syncExt)
+		if err != nil {
+			return nil, err
+		}
+		rec.Output = out
+		rec.Summary = "订阅配置已同步并发布"
+		return nil, nil
+
+	case AppAPICall:
+		if r.connectors == nil {
+			return nil, fmt.Errorf("connector port unavailable for %s", AppAPICall)
+		}
+		connID := strings.TrimSpace(toStringValue(stepParams["connector_id"]))
+		epID := strings.TrimSpace(toStringValue(stepParams["endpoint_id"]))
+		out, err := r.connectors.CallAPI(ctx, connID, epID, stepParams)
+		if err != nil {
+			return nil, err
+		}
+		rec.Output = out
+		rec.Summary = fmt.Sprintf("外部连接器 %s/%s 调用成功", connID, epID)
+		return nil, nil
+
+	default:
+		return nil, fmt.Errorf("unsupported app uses %q", step.Uses)
+	}
+}
+
+func (r *Runner) execPerHostAgentStep(
+	ctx context.Context,
+	runID string,
+	det FlowDetail,
+	step FlowStep,
+	state *hostExecState,
+	scope map[string]any,
+	rec *FlowRunStepRecord,
+) (string, error) {
+	if r.agentJudge == nil {
+		return AgentDecisionStop, fmt.Errorf("agent judge port unavailable for step %s", step.ID)
+	}
+	// Bound per-host agent concurrency to 2 to prevent LLM rate-limit bursts.
+	select {
+	case r.agentPerHostSem <- struct{}{}:
+	case <-ctx.Done():
+		return AgentDecisionStop, ctx.Err()
+	}
+	defer func() { <-r.agentPerHostSem }()
+
+	res, err := r.agentJudge.Judge(ctx, AgentJudgeRequest{
+		FlowSlug: det.Summary.Slug,
+		FlowName: det.Spec.Name,
+		RunID:    runID,
+		StepID:   step.ID,
+		Scope:    AgentScopePerHost,
+		HostID:   state.host.ID,
+		Rule:     step.AgentRule,
+		Context:  scope,
+	})
+	if err != nil {
+		return AgentDecisionStop, err
+	}
+	dec := normalizeAgentDecision(res.Decision)
+	rec.Summary = res.Reason
+	if rec.Summary == "" {
+		rec.Summary = "Agent 决策: " + dec
+	}
+	out := map[string]any{
+		"decision": dec,
+		"reason":   res.Reason,
+		"modelId":  res.ModelID,
+	}
+	for k, v := range res.Vars {
+		out[k] = v
+	}
+	rec.Output = out
+	return dec, nil
+}
+
+func (r *Runner) execAggregateAgentStep(
+	ctx context.Context,
+	runID string,
+	det FlowDetail,
+	step FlowStep,
+	stepIdx int,
+	hostInfos []HostInfo,
+	hostScopes map[string]*hostExecState,
+	effParams map[string]any,
+) (FlowRunStepRecord, string, error) {
+	started := time.Now().UTC()
+	rec := FlowRunStepRecord{
+		RunID:     runID,
+		Slug:      det.Summary.Slug,
+		HostID:    "aggregate",
+		StepID:    step.ID,
+		StepIndex: stepIdx,
+		Kind:      step.Kind,
+		Status:    StepStatusPassed,
+		StartedAt: started.Format(time.RFC3339),
+	}
+	if r.agentJudge == nil {
+		rec.Status = StepStatusFailed
+		rec.Summary = "agent judge port unavailable"
+		rec.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+		return rec, AgentDecisionStop, fmt.Errorf("agent judge port unavailable")
+	}
+
+	hostsSummary := make(map[string]any, len(hostInfos))
+	for _, hi := range hostInfos {
+		hs := hostScopes[hi.ID]
+		hostsSummary[hi.ID] = map[string]any{
+			"hostName": hi.Name,
+			"status":   hs.result.Status,
+			"steps":    hs.stepData,
+		}
+	}
+	res, err := r.agentJudge.Judge(ctx, AgentJudgeRequest{
+		FlowSlug: det.Summary.Slug,
+		FlowName: det.Spec.Name,
+		RunID:    runID,
+		StepID:   step.ID,
+		Scope:    AgentScopeAggregate,
+		Rule:     step.AgentRule,
+		Context: map[string]any{
+			"params": effParams,
+			"hosts":  hostsSummary,
+		},
+	})
+	rec.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+	rec.DurationMs = time.Since(started).Milliseconds()
+	if err != nil {
+		rec.Status = StepStatusFailed
+		rec.Summary = ScrubPlainValues(err.Error(), nil, r.vault)
+		r.emitEvent("flow:step_update", rec)
+		return rec, AgentDecisionStop, err
+	}
+
+	dec := normalizeAgentDecision(res.Decision)
+	rec.Summary = res.Reason
+	if rec.Summary == "" {
+		rec.Summary = "汇总决策: " + dec
+	}
+	out := map[string]any{
+		"decision": dec,
+		"reason":   res.Reason,
+		"modelId":  res.ModelID,
+	}
+	for k, v := range res.Vars {
+		out[k] = v
+	}
+	rec.Output = out
+	// Share aggregate vars into every host's stepData for downstream `when` / template access.
+	for _, hi := range hostInfos {
+		hs := hostScopes[hi.ID]
+		hs.stepData[step.ID] = out
+		hs.stepStatus[step.ID] = StepStatusPassed
+	}
+	if dec == AgentDecisionStop {
+		rec.Status = StepStatusFailed
+	} else if dec == AgentDecisionPauseForHuman {
+		rec.Status = StepStatusPaused
+	}
+	r.emitEvent("flow:step_update", rec)
+	return rec, dec, nil
+}
+
+func (r *Runner) resolveTargetHosts(ctx context.Context, spec FlowSpec, binding FlowBinding, opts RunOptions) ([]HostInfo, error) {
+	var requestedIDs []string
+
+	// 1. Retry failed hosts from a previous run
+	if retryID := strings.TrimSpace(opts.RetryRunID); retryID != "" && r.store != nil {
+		if steps, err := r.store.ListRunSteps(ctx, retryID, ""); err == nil {
+			failedSet := make(map[string]bool)
+			for _, st := range steps {
+				if st.HostID != "" && st.HostID != "aggregate" && (st.Status == StepStatusFailed || st.Status == StepStatusNeedsRescue || st.Status == StepStatusAborted) {
+					failedSet[st.HostID] = true
+				}
+			}
+			for id := range failedSet {
+				requestedIDs = append(requestedIDs, id)
+			}
+			sort.Strings(requestedIDs)
+		}
+	}
+
+	// 2. Explicit RunOptions.HostIDs override saved binding
+	if len(opts.HostIDs) > 0 {
+		requestedIDs = opts.HostIDs
+	} else if len(requestedIDs) == 0 {
+		if strings.EqualFold(binding.Mode, "dynamic") && r.hosts != nil {
+			all, err := r.hosts.ListHosts(ctx)
+			if err != nil {
+				return nil, err
+			}
+			for _, h := range all {
+				if hostMatchesSelector(h, binding.Selector) {
+					requestedIDs = append(requestedIDs, h.ID)
+				}
+			}
+		} else {
+			requestedIDs = binding.HostIDs
+		}
+	}
+
+	// Deduplicate preserving order
+	seen := make(map[string]bool, len(requestedIDs))
+	cleanIDs := make([]string, 0, len(requestedIDs))
+	for _, id := range requestedIDs {
+		cid := strings.TrimSpace(id)
+		if cid != "" && !seen[cid] {
+			seen[cid] = true
+			cleanIDs = append(cleanIDs, cid)
+		}
+	}
+
+	if len(cleanIDs) == 0 {
+		if flowRequiresRemoteHost(spec) {
+			return nil, fmt.Errorf("%w: at least one target host is required", ErrFlowInvalid)
+		}
+		return []HostInfo{{ID: "local", Name: "localhost", Host: "127.0.0.1"}}, nil
+	}
+
+	out := make([]HostInfo, 0, len(cleanIDs))
+	for _, id := range cleanIDs {
+		if r.hosts != nil && id != "local" {
+			hi, err := r.hosts.GetHost(ctx, id)
+			if err != nil {
+				return nil, fmt.Errorf("resolve host %q: %w", id, err)
+			}
+			out = append(out, hi)
+		} else {
+			out = append(out, HostInfo{ID: id, Name: id})
+		}
+	}
+	return out, nil
+}
+
+func flowRequiresRemoteHost(spec FlowSpec) bool {
+	for _, st := range spec.Steps {
+		if st.IsEnabled() && st.Kind == KindScript {
+			return true
+		}
+	}
+	return false
+}
+
+func hostMatchesSelector(h HostInfo, sel map[string]any) bool {
+	if len(sel) == 0 {
+		return true
+	}
+	if role := strings.TrimSpace(toStringValue(sel["role"])); role != "" && !strings.EqualFold(h.Role, role) {
+		return false
+	}
+	if region := strings.TrimSpace(toStringValue(sel["region"])); region != "" && !strings.EqualFold(h.Region, region) {
+		return false
+	}
+	if tag := strings.TrimSpace(toStringValue(sel["tag"])); tag != "" {
+		found := false
+		for _, t := range h.Tags {
+			if strings.EqualFold(t, tag) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			for _, v := range h.AutoTags {
+				if strings.EqualFold(v, tag) {
+					found = true
+					break
+				}
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+func resolveStepWindow(steps []FlowStep, opts RunOptions) (int, int, error) {
+	if len(steps) == 0 {
+		return 0, 0, fmt.Errorf("%w: flow has no steps", ErrFlowInvalid)
+	}
+	if onlyID := strings.TrimSpace(opts.OnlyStepID); onlyID != "" {
+		for i, st := range steps {
+			if st.ID == onlyID {
+				return i, i, nil
+			}
+		}
+		return 0, 0, fmt.Errorf("%w: step %q not found", ErrFlowNotFound, onlyID)
+	}
+	startIdx := opts.StartFromIndex
+	if fromID := strings.TrimSpace(opts.StartFromStepID); fromID != "" {
+		found := -1
+		for i, st := range steps {
+			if st.ID == fromID {
+				found = i
+				break
+			}
+		}
+		if found < 0 {
+			return 0, 0, fmt.Errorf("%w: start step %q not found", ErrFlowNotFound, fromID)
+		}
+		startIdx = found
+	}
+	if startIdx < 0 || startIdx >= len(steps) {
+		return 0, 0, fmt.Errorf("%w: start index %d out of range", ErrFlowInvalid, startIdx)
+	}
+	return startIdx, len(steps) - 1, nil
+}
+
+func mergeFlowParams(decls []FlowParam, bound map[string]any, override map[string]any) map[string]any {
+	out := make(map[string]any)
+	for _, p := range decls {
+		if p.Default != nil {
+			out[p.Name] = p.Default
+		}
+	}
+	for k, v := range bound {
+		if v != nil {
+			out[k] = v
+		}
+	}
+	for k, v := range override {
+		if v != nil {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func normalizeAgentDecision(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case AgentDecisionContinue:
+		return AgentDecisionContinue
+	case AgentDecisionStop:
+		return AgentDecisionStop
+	case AgentDecisionSkipNext:
+		return AgentDecisionSkipNext
+	case AgentDecisionPauseForHuman:
+		return AgentDecisionPauseForHuman
+	default:
+		return AgentDecisionContinue
+	}
+}
+
+func sanitizeEnvName(raw string) string {
+	var b strings.Builder
+	for _, r := range strings.ToUpper(strings.TrimSpace(raw)) {
+		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	if b.Len() == 0 {
+		return "PARAM"
+	}
+	return b.String()
+}
+
+func toIntValue(v any, def int) int {
+	switch t := v.(type) {
+	case int:
+		if t > 0 {
+			return t
+		}
+	case int64:
+		if t > 0 {
+			return int(t)
+		}
+	case float64:
+		if t > 0 {
+			return int(t)
+		}
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(t)); err == nil && n > 0 {
+			return n
+		}
+	}
+	return def
+}
+
+func copyDirClean(srcDir, dstDir string) error {
+	return filepath.Walk(srcDir, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, rerr := filepath.Rel(srcDir, p)
+		if rerr != nil || rel == "." {
+			return rerr
+		}
+		if defaultBundleIgnoreNames[info.Name()] {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		target := filepath.Join(dstDir, rel)
+		if info.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		data, rberr := os.ReadFile(p)
+		if rberr != nil {
+			return rberr
+		}
+		ext := strings.ToLower(filepath.Ext(rel))
+		if ext == ".sh" || ext == ".bash" {
+			data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+		}
+		mode := os.FileMode(0o644)
+		if runtime.GOOS != "windows" && (ext == ".sh" || ext == ".bash" || ext == ".py") {
+			mode = 0o755
+		}
+		return os.WriteFile(target, data, mode)
+	})
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

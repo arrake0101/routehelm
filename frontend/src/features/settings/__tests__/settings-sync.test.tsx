@@ -294,7 +294,7 @@ describe('Settings Two-Way Sync, Hot Preview & HITL Gate', () => {
     await waitFor(() => expect(rotateSpy).toHaveBeenCalled());
 
     fireEvent.click(screen.getByTestId('settings-nav-general'));
-    const reloadBtn = await screen.findByRole('button', { name: /重载 ~\/\.routehelm\/locales|Reload/i });
+    const reloadBtn = await screen.findByRole('button', { name: /重载外部语言包|Reload External Locales/i });
     fireEvent.click(reloadBtn);
     await waitFor(() => expect(reloadSpy).toHaveBeenCalledTimes(1));
 

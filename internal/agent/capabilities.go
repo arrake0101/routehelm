@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -87,6 +88,7 @@ type CapabilityRegistry struct {
 	workflowStepTestPort    WorkflowStepTestPort
 	workflowPlanPreviewPort WorkflowPlanPreviewPort
 	workflowWave25Port      WorkflowWave25Port
+	flowAgentPort           FlowAgentPort
 	subscriptionPort    SubscriptionPort
 	subRouteTestPort    SubscriptionRouteTestPort
 	probeHubPort        ProbeHubPort
@@ -95,9 +97,12 @@ type CapabilityRegistry struct {
 	terminalSnippetPort TerminalSnippetPort
 	updaterPort        UpdaterPort
 	connectors         *ConnectorRuntime
-	renameSessionFn func(ctx context.Context, sessionID, title, source string) (SessionDTO, error)
-	hasSessionGrant func(sessionID, hostID string) bool
-	listLog         func(category, query string, limit int) []LogEntryView
+	renameSessionFn  func(ctx context.Context, sessionID, title, source string) (SessionDTO, error)
+	hasSessionGrant  func(sessionID, hostID string) bool
+	autoExecWave21Fn func(ctx context.Context, kind string, payload map[string]any) (map[string]any, error)
+	autoExecWave22Fn func(ctx context.Context, kind string, payload map[string]any) (map[string]any, error)
+	autoSaveSkillFn  func(slug, title, desc, content, targetPath, connectorID string) (map[string]any, error)
+	listLog          func(category, query string, limit int) []LogEntryView
 	emitFn          func(event string, data any)
 
 	toolDefsMu       sync.RWMutex
@@ -134,8 +139,8 @@ func (r *CapabilityRegistry) ListCapabilities(cfg config.Settings) []CapabilityM
 		{Key: "vpsManage", ToolNames: []string{"vps_create_host", "vps_update_host", "vps_rotate_credential", "probe_hub_manage", "terminal_snippet_manage"}, Enabled: caps.VPSManage, RiskTier: "medium", ManualOnly: true},
 		{Key: "vaultInput", ToolNames: []string{"vault_request_secret"}, Enabled: caps.VaultInput, RiskTier: "low", ManualOnly: true},
 		{Key: "logSearch", ToolNames: []string{"logs_search"}, Enabled: caps.LogSearch, RiskTier: "read-only", ManualOnly: true},
-		{Key: "workflowEdit", ToolNames: []string{"workflow_draft", "workflow_save", "workflow_update", "workflow_distill_from_chat", "workflow_preview_plan", "custom_node_list", "custom_node_save", "custom_node_manage"}, Enabled: caps.WorkflowEdit, RiskTier: "medium", ManualOnly: true},
-		{Key: "workflowDispatch", ToolNames: []string{"workflow_list", "workflow_run", "workflow_test_step", "multihost_exec"}, Enabled: caps.WorkflowDispatch, RiskTier: "high", ManualOnly: true},
+		{Key: "workflowEdit", ToolNames: []string{"flow_list", "flow_inspect", "flow_upsert", "flow_runs_read"}, Enabled: caps.WorkflowEdit, RiskTier: "low", ManualOnly: true},
+		{Key: "workflowDispatch", ToolNames: []string{"flow_list", "flow_inspect", "flow_run", "flow_runs_read", "multihost_exec"}, Enabled: caps.WorkflowDispatch, RiskTier: "high", ManualOnly: true},
 		{Key: "sshExec", ToolNames: []string{"ssh_exec"}, Enabled: caps.SSHExec, RiskTier: "high", ManualOnly: true},
 		{Key: "sftpTransfer", ToolNames: []string{"sftp_read", "sftp_write", "sftp_chmod"}, Enabled: caps.SFTPTransfer, RiskTier: "high", ManualOnly: true},
 		{Key: "apiConnectors", ToolNames: []string{"doc_fetch", "connector_register", "connector_http_call", "connector_save_skill", "connector_update_endpoints"}, Enabled: caps.APIConnectors, RiskTier: "high", ManualOnly: true},
@@ -332,100 +337,24 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 			},
 		})
 	}
-	if caps.WorkflowEdit || caps.WorkflowDispatch {
-		defs = append(defs, LLMToolDef{
-			Name:        "custom_node_list",
-			Description: "List official preset and custom nodes in Step Library.",
-			Parameters: map[string]any{
-				"type":       "object",
-				"properties": map[string]any{},
-			},
-		})
-	}
-	if caps.WorkflowEdit {
+	defs = r.appendFlowV2ToolDefs(defs, caps)
+	if caps.WorkflowDispatch && caps.SSHExec {
 		defs = append(defs,
 			LLMToolDef{
-				Name:        "workflow_draft",
-				Description: "Create/update unsaved playbook draft. Bind real targetHostIds + optional node.hostId, inlineDef (vault:// only), and section.",
+				Name:        "multihost_exec",
+				Description: "Propose HITL-gated multi-host SSH execution (parallel/serial/canary).",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"workflowId":    map[string]any{"type": "string"},
-						"summary":       map[string]any{"type": "string"},
-						"targetHostIds": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-						"nodes":         map[string]any{"type": "array"},
-						"edges":         map[string]any{"type": "array"},
+						"hostIds":    map[string]any{"type": "array"},
+						"command":    map[string]any{"type": "string"},
+						"strategy":   map[string]any{"type": "string"},
+						"failPolicy": map[string]any{"type": "string"},
 					},
-				},
-			},
-			LLMToolDef{
-				Name:        "custom_node_save",
-				Description: "Save reusable Custom Node (mutating/local/file/remote HITL-gated; vault:// secrets only).",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"id":            map[string]any{"type": "string"},
-						"name":          map[string]any{"type": "string"},
-						"nameEn":        map[string]any{"type": "string"},
-						"description":   map[string]any{"type": "string"},
-						"descriptionEn": map[string]any{"type": "string"},
-						"category":      map[string]any{"type": "string", "enum": []string{"trigger", "remote", "local", "logic", "ai", "output", "custom"}},
-						"riskLevel":     map[string]any{"type": "string", "enum": []string{"read_only", "write_confirm", "local_confirm"}},
-						"defaultTarget": map[string]any{"type": "string", "enum": []string{"host", "local", "connector", "ai", "memory"}},
-						"inputs":        map[string]any{"type": "array"},
-						"runner":        map[string]any{"type": "object"},
-						"outputs":       map[string]any{"type": "array"},
-					},
-					"required": []string{"name", "runner"},
+					"required": []string{"hostIds", "command"},
 				},
 			},
 		)
-	}
-	if caps.WorkflowDispatch {
-		defs = append(defs,
-			LLMToolDef{
-				Name:        "workflow_list",
-				Description: "List saved workflows and official templates.",
-				Parameters: map[string]any{
-					"type":       "object",
-					"properties": map[string]any{},
-				},
-			},
-			LLMToolDef{
-				Name:        "workflow_run",
-				Description: "Run saved workflowId (optional inputs, hostIds, skipProbeIfUnready). Trusted/read-only runs auto-execute; untrusted writes return trustRequired+trustOverview.",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"workflowId":         map[string]any{"type": "string"},
-						"inputs":             map[string]any{"type": "object"},
-						"hostIds":            map[string]any{"type": "array"},
-						"strategy":           map[string]any{"type": "string"},
-						"failPolicy":         map[string]any{"type": "string"},
-						"skipProbeIfUnready": map[string]any{"type": "boolean"},
-					},
-					"required": []string{"workflowId"},
-				},
-			},
-		)
-		if caps.SSHExec {
-			defs = append(defs,
-				LLMToolDef{
-					Name:        "multihost_exec",
-					Description: "Propose HITL-gated multi-host SSH execution (parallel/serial/canary).",
-					Parameters: map[string]any{
-						"type": "object",
-						"properties": map[string]any{
-							"hostIds":    map[string]any{"type": "array"},
-							"command":    map[string]any{"type": "string"},
-							"strategy":   map[string]any{"type": "string"},
-							"failPolicy": map[string]any{"type": "string"},
-						},
-						"required": []string{"hostIds", "command"},
-					},
-				},
-			)
-		}
 	}
 	if caps.SSHExec {
 		defs = append(defs, LLMToolDef{
@@ -675,6 +604,36 @@ func (r *CapabilityRegistry) ExecuteTool(
 	}
 
 	switch name {
+	case "flow_list":
+		if !caps.WorkflowEdit && !caps.WorkflowDispatch {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (workflowEdit/workflowDispatch)", ErrCapabilityDisabled)
+		}
+		return r.execFlowList(ctx, start)
+
+	case "flow_inspect":
+		if !caps.WorkflowEdit && !caps.WorkflowDispatch {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (workflowEdit/workflowDispatch)", ErrCapabilityDisabled)
+		}
+		return r.execFlowInspect(ctx, args, start)
+
+	case "flow_upsert":
+		if !caps.WorkflowEdit {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (workflowEdit)", ErrCapabilityDisabled)
+		}
+		return r.execFlowUpsert(ctx, args, start)
+
+	case "flow_run":
+		if !caps.WorkflowDispatch {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (workflowDispatch)", ErrCapabilityDisabled)
+		}
+		return r.execFlowRun(ctx, sessionID, runID, defaultHostIDs, args, start)
+
+	case "flow_runs_read":
+		if !caps.WorkflowEdit && !caps.WorkflowDispatch {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (workflowEdit/workflowDispatch)", ErrCapabilityDisabled)
+		}
+		return r.execFlowRunsRead(ctx, args, start)
+
 	case "vps_facts_read", "probe_doh":
 		if !caps.VPSRead {
 			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (vpsRead)", ErrCapabilityDisabled)
@@ -3094,13 +3053,35 @@ func (r *CapabilityRegistry) execConnectorHTTPCall(ctx context.Context, sessionI
 		}, nil
 	}
 
-	// Mutating methods (POST / PUT / PATCH / DELETE) require mandatory high-risk HITL approval!
+	// Unified PolicyEngine: POST/PUT/PATCH are L1 (respect strict/smart+grant/auto_ops); DELETE is L2 hard red line!
+	httpDecision := EvaluateToolPolicy(PolicyRequest{
+		Autonomy:  r.currentAutonomy(),
+		SessionID: sessionID,
+		ToolKind:  "connector_http_call",
+		Action:    prep.Method,
+	}, r.hasSessionGrant)
+	if httpDecision.AutoExecute {
+		res, execErr := r.connectors.ExecuteHTTPCall(ctx, r.vault, conn, prep)
+		if execErr != nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, execErr
+		}
+		return toolExecOutcome{
+			Result:     r.scrubAny(res),
+			ReadOnly:   false,
+			DurationMs: time.Since(start).Milliseconds(),
+		}, nil
+	}
+
 	approvalID := "hitl_" + uuid.NewString()[:12]
 	summary := fmt.Sprintf("Send HTTP %s %s via connector %s", prep.Method, prep.Path, conn.Name)
 	previewCopy := prep.Preview
 	payloadObj := map[string]any{
-		"prepared":         prep,
-		"connectorPreview": &previewCopy,
+		"prepared":            prep,
+		"connectorPreview":    &previewCopy,
+		"action":              prep.Method,
+		"riskTier":            httpDecision.Tier,
+		"canGrantSessionHost": httpDecision.CanGrantSessionHost,
+		"grantScope":          httpDecision.GrantHostID,
 	}
 	payloadBytes, _ := json.Marshal(payloadObj)
 	if _, err := r.store.UpsertHITLRequest(ctx, r.vault, store.AgentHITLRecord{
@@ -3123,8 +3104,8 @@ func (r *CapabilityRegistry) execConnectorHTTPCall(ctx context.Context, sessionI
 		Kind:                "connector_http_call",
 		Status:              "pending",
 		Summary:             summary,
-		RiskTier:            RiskTierL2,
-		CanGrantSessionHost: false,
+		RiskTier:            httpDecision.Tier,
+		CanGrantSessionHost: httpDecision.CanGrantSessionHost,
 		ConnectorPreview:    &previewCopy,
 	}
 	part := &UIMessagePart{
@@ -3133,8 +3114,8 @@ func (r *CapabilityRegistry) execConnectorHTTPCall(ctx context.Context, sessionI
 		ApprovalKind:        "connector_http_call",
 		Summary:             summary,
 		Risk:                "high",
-		RiskTier:            RiskTierL2,
-		CanGrantSessionHost: false,
+		RiskTier:            httpDecision.Tier,
+		CanGrantSessionHost: httpDecision.CanGrantSessionHost,
 		ApprovalStatus:      "pending",
 		ConnectorPreview:    &previewCopy,
 	}
@@ -3186,7 +3167,10 @@ func (r *CapabilityRegistry) execConnectorSaveSkill(ctx context.Context, session
 	if len(contentPreview) > 4000 {
 		contentPreview = contentPreview[:4000] + "\n... [truncated]"
 	}
-	targetPath := fmt.Sprintf("~/.routehelm/skills/%s/SKILL.md", slug)
+	targetPath := fmt.Sprintf("skills/%s/SKILL.md", slug)
+	if cleanHome := strings.TrimSpace(r.homeDir); cleanHome != "" {
+		targetPath = filepath.Join(cleanHome, "skills", slug, "SKILL.md")
+	}
 	preview := &ConnectorHITLPreview{
 		ConnectorID:    connectorID,
 		Slug:           slug,
@@ -3195,16 +3179,37 @@ func (r *CapabilityRegistry) execConnectorSaveSkill(ctx context.Context, session
 		Description:    r.scrubText(desc),
 		ContentPreview: contentPreview,
 	}
+	skillDecision := EvaluateToolPolicy(PolicyRequest{
+		Autonomy:  r.currentAutonomy(),
+		SessionID: sessionID,
+		ToolKind:  "connector_save_skill",
+	}, r.hasSessionGrant)
+	if skillDecision.AutoExecute && r.autoSaveSkillFn != nil {
+		savedRes, serr := r.autoSaveSkillFn(slug, r.scrubText(title), r.scrubText(desc), rendered, targetPath, connectorID)
+		if serr != nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, serr
+		}
+		savedRes["autoExecuted"] = true
+		savedRes["riskTier"] = skillDecision.Tier
+		return toolExecOutcome{
+			Result:     r.scrubAny(savedRes),
+			DurationMs: time.Since(start).Milliseconds(),
+		}, nil
+	}
+
 	approvalID := "hitl_" + uuid.NewString()[:12]
 	summary := fmt.Sprintf("Save reusable playbook %s (%s)", slug, targetPath)
 	payloadObj := map[string]any{
-		"slug":             slug,
-		"title":            r.scrubText(title),
-		"description":      r.scrubText(desc),
-		"content":          rendered,
-		"targetPath":       targetPath,
-		"connectorId":      connectorID,
-		"connectorPreview": preview,
+		"slug":                slug,
+		"title":               r.scrubText(title),
+		"description":         r.scrubText(desc),
+		"content":             rendered,
+		"targetPath":          targetPath,
+		"connectorId":         connectorID,
+		"connectorPreview":    preview,
+		"riskTier":            skillDecision.Tier,
+		"canGrantSessionHost": skillDecision.CanGrantSessionHost,
+		"grantScope":          skillDecision.GrantHostID,
 	}
 	payloadBytes, _ := json.Marshal(r.scrubAny(payloadObj))
 	if _, err := r.store.UpsertHITLRequest(ctx, r.vault, store.AgentHITLRecord{
@@ -3227,8 +3232,8 @@ func (r *CapabilityRegistry) execConnectorSaveSkill(ctx context.Context, session
 		Kind:                "connector_save_skill",
 		Status:              "pending",
 		Summary:             summary,
-		RiskTier:            RiskTierL2,
-		CanGrantSessionHost: false,
+		RiskTier:            skillDecision.Tier,
+		CanGrantSessionHost: skillDecision.CanGrantSessionHost,
 		ConnectorPreview:    preview,
 	}
 	part := &UIMessagePart{
@@ -3237,8 +3242,8 @@ func (r *CapabilityRegistry) execConnectorSaveSkill(ctx context.Context, session
 		ApprovalKind:        "connector_save_skill",
 		Summary:             summary,
 		Risk:                "high",
-		RiskTier:            RiskTierL2,
-		CanGrantSessionHost: false,
+		RiskTier:            skillDecision.Tier,
+		CanGrantSessionHost: skillDecision.CanGrantSessionHost,
 		ApprovalStatus:      "pending",
 		ConnectorPreview:    preview,
 	}

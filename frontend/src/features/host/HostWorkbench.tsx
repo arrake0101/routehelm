@@ -73,7 +73,8 @@ export interface HostWorkbenchProps {
   onSaveTerminalSnippets?: (snippets: TerminalSnippet[]) => Promise<void> | void;
   onRunWorkflow: (hostIds: string[]) => void;
   onLaunchFiveStepProvision?: (host: HostRecord) => void;
-  onOpenWorkflowRun?: (workflowId: string, runId: string, hostId: string) => void;
+  onLaunchReadOnlyInspect?: (host: HostRecord) => void;
+  onOpenWorkflowRun?: (slug: string, runId: string, hostId: string) => void;
   onAskAgent: (payload: {
     hostIds: string[];
     prompt: string;
@@ -104,6 +105,7 @@ function HostWorkbenchImpl({
   onSaveTerminalSnippets,
   onRunWorkflow,
   onLaunchFiveStepProvision,
+  onLaunchReadOnlyInspect,
   onOpenWorkflowRun,
   onAskAgent,
 }: HostWorkbenchProps): React.ReactElement {
@@ -483,7 +485,11 @@ function HostWorkbenchImpl({
                     probeHubStatus={probeHubStatus}
                     monthlyQuotaWarnPct={settings.probeHub?.monthlyQuotaWarnPct}
                     onProbe={() => void handleProbe(selectedHost.id)}
-                    onRunReadOnlyAudit={() => void handleRunReadOnlyAudit(selectedHost.id)}
+                    onRunReadOnlyAudit={
+                      onLaunchReadOnlyInspect
+                        ? () => onLaunchReadOnlyInspect(selectedHost)
+                        : () => void handleRunReadOnlyAudit(selectedHost.id)
+                    }
                     onProbeDirect={() => void handleProbeDirect(selectedHost.id)}
                     onLaunchFiveStepProvision={
                       onLaunchFiveStepProvision ?? ((h) => onRunWorkflow([h.id]))

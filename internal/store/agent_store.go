@@ -125,6 +125,13 @@ func scrubStr(v *vault.Vault, s string) string {
 	return v.ScrubText(s)
 }
 
+func scrubJSONStr(v *vault.Vault, s string) string {
+	if v == nil || s == "" {
+		return s
+	}
+	return v.ScrubJSON(s)
+}
+
 func (s *Store) CreateChatSession(ctx context.Context, v *vault.Vault, rec ChatSessionRecord) (ChatSessionRecord, error) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if strings.TrimSpace(rec.ID) == "" {
@@ -164,7 +171,7 @@ INSERT INTO chat_sessions (
 	created_at, updated_at
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rec.ID, rec.Title, rec.Category, pinnedInt, archivedInt, unreadInt,
-		rec.ParentSessionID, rec.ForkMessageID, scrubStr(v, rec.HostIDsJSON),
+		rec.ParentSessionID, rec.ForkMessageID, scrubJSONStr(v, rec.HostIDsJSON),
 		rec.WorkflowID, rec.WorkflowRunID, rec.WorkflowNodeID,
 		rec.ProviderID, rec.ModelID, scrubStr(v, rec.CompactedSummary), rec.CompactedBeforeSeq,
 		rec.CreatedAt, rec.UpdatedAt,
@@ -512,9 +519,9 @@ func (s *Store) AppendChatMessage(ctx context.Context, v *vault.Vault, msg ChatM
 	}
 
 	origParts, origPlain, origCtx := msg.PartsJSON, msg.PlainText, msg.ContextRefsJSON
-	msg.PartsJSON = scrubStr(v, msg.PartsJSON)
+	msg.PartsJSON = scrubJSONStr(v, msg.PartsJSON)
 	msg.PlainText = scrubStr(v, msg.PlainText)
-	msg.ContextRefsJSON = scrubStr(v, msg.ContextRefsJSON)
+	msg.ContextRefsJSON = scrubJSONStr(v, msg.ContextRefsJSON)
 	wasScrubbed := msg.PartsJSON != origParts || msg.PlainText != origPlain || msg.ContextRefsJSON != origCtx
 
 	if s == nil {
@@ -584,7 +591,7 @@ INSERT INTO chat_messages (
 
 func (s *Store) UpdateChatMessage(ctx context.Context, v *vault.Vault, msg ChatMessageRecord) error {
 	origParts, origPlain := msg.PartsJSON, msg.PlainText
-	msg.PartsJSON = scrubStr(v, msg.PartsJSON)
+	msg.PartsJSON = scrubJSONStr(v, msg.PartsJSON)
 	msg.PlainText = scrubStr(v, msg.PlainText)
 	wasScrubbed := msg.PartsJSON != origParts || msg.PlainText != origPlain
 	if s == nil {
@@ -1291,7 +1298,7 @@ func (s *Store) UpsertHITLRequest(ctx context.Context, v *vault.Vault, req Agent
 			pt, _ := tmp["patchToken"].(string)
 			delete(tmp, "patchToken")
 			if b, err := json.Marshal(tmp); err == nil {
-				scrubbed := scrubStr(v, string(b))
+				scrubbed := scrubJSONStr(v, string(b))
 				var tmp2 map[string]any
 				if json.Unmarshal([]byte(scrubbed), &tmp2) == nil {
 					if pt != "" {
@@ -1303,12 +1310,12 @@ func (s *Store) UpsertHITLRequest(ctx context.Context, v *vault.Vault, req Agent
 				}
 			}
 		} else {
-			req.PayloadJSON = scrubStr(v, req.PayloadJSON)
+			req.PayloadJSON = scrubJSONStr(v, req.PayloadJSON)
 		}
 	} else {
-		req.PayloadJSON = scrubStr(v, req.PayloadJSON)
+		req.PayloadJSON = scrubJSONStr(v, req.PayloadJSON)
 	}
-	req.ResultJSON = scrubStr(v, req.ResultJSON)
+	req.ResultJSON = scrubJSONStr(v, req.ResultJSON)
 
 	if s == nil {
 		return AgentHITLRecord{}, errStoreClosed
@@ -1459,7 +1466,7 @@ func (s *Store) ResolveHITLRequest(ctx context.Context, v *vault.Vault, id, stat
 	if strings.TrimSpace(resultJSON) == "" {
 		resultJSON = "{}"
 	}
-	scrubbedResult := scrubStr(v, resultJSON)
+	scrubbedResult := scrubJSONStr(v, resultJSON)
 	if s == nil {
 		return AgentHITLRecord{}, errStoreClosed
 	}
@@ -1607,8 +1614,8 @@ func (s *Store) CreateSecretPrompt(ctx context.Context, v *vault.Vault, rec Agen
 	}
 	rec.Label = scrubStr(v, rec.Label)
 	rec.Description = scrubStr(v, rec.Description)
-	rec.PayloadJSON = scrubStr(v, rec.PayloadJSON)
-	rec.ResultJSON = scrubStr(v, rec.ResultJSON)
+	rec.PayloadJSON = scrubJSONStr(v, rec.PayloadJSON)
+	rec.ResultJSON = scrubJSONStr(v, rec.ResultJSON)
 	now := time.Now().UTC()
 	rec.CreatedAt = now.Format(time.RFC3339Nano)
 	if strings.TrimSpace(rec.ExpiresAt) == "" {
@@ -1766,7 +1773,7 @@ func (s *Store) ResolveSecretPrompt(ctx context.Context, v *vault.Vault, id, sta
 	if strings.TrimSpace(resultJSON) == "" {
 		resultJSON = "{}"
 	}
-	scrubbedResult := scrubStr(v, resultJSON)
+	scrubbedResult := scrubJSONStr(v, resultJSON)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 
 	s.mu.RLock()

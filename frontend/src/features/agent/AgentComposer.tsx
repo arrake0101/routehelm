@@ -213,10 +213,16 @@ function AgentComposerImpl({
     }
     for (const wf of workflows) {
       items.push({
-        ref: { type: 'workflow', id: `workflow:${wf.id}`, label: wf.name },
-        display: `@wf:${wf.name}`,
-        meta: 'workflow',
-        searchKey: `${wf.name} ${wf.id} workflow`.toLowerCase(),
+        ref: {
+          type: 'flow',
+          id: `flow:${wf.id}`,
+          label: `flow:${wf.id}`,
+          slug: wf.id,
+          path: wf.id,
+        },
+        display: `@flow:${wf.id}`,
+        meta: 'flow',
+        searchKey: `${wf.name} ${wf.id} flow workflow`.toLowerCase(),
       });
     }
     items.push({
@@ -438,12 +444,7 @@ function AgentComposerImpl({
           >
             <span className="mono shrink-0 font-semibold text-[var(--rh-brand-text)]">/flow</span>
             <span className="min-w-0 flex-1 text-[var(--rh-text-secondary)]">
-              {tFallback(
-                locale,
-                'core.agent.slash.flowDesc',
-                '将本次对话中成功跑通的操作提纯固化为可复用流程（自动剔除失败试错）',
-                'Distill successful ops from this chat into a reusable playbook (strips failed retries)',
-              )}
+              {t('agent.flow.slashDesc')}
             </span>
           </button>
         </div>
@@ -866,19 +867,21 @@ function AgentComposerImpl({
                             key={wf.id}
                             type="button"
                             aria-label={`${t('core.agent.composer.attachWorkflow')} ${wf.name}`}
-                            className="flex cursor-pointer items-center justify-between rounded-[var(--rh-radius-sm)] px-2 py-1.5 text-left text-[11.5px] hover:bg-[var(--rh-bg-subtle)]"
+                            className="flex cursor-pointer items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] px-2 py-1.5 text-left text-[11.5px] hover:bg-[var(--rh-bg-subtle)]"
                             onClick={() => {
                               onAddContextRef({
-                                type: 'workflow',
-                                id: `workflow:${wf.id}`,
-                                label: wf.name,
+                                type: 'flow',
+                                id: `flow:${wf.id}`,
+                                label: `flow:${wf.id}`,
+                                slug: wf.id,
+                                path: wf.id,
                               });
                               setCtxOpen(false);
                             }}
                           >
-                            <span className="truncate font-medium">@wf:{wf.name}</span>
-                            <span className="mono text-[10px] text-[var(--rh-text-muted)]">
-                              {stripCjkInMono(wf.id)}
+                            <span className="truncate font-medium">{wf.name}</span>
+                            <span className="mono shrink-0 text-[10px] text-[var(--rh-text-muted)]">
+                              @{stripCjkInMono(`flow:${wf.id}`)}
                             </span>
                           </button>
                         ))}

@@ -98,62 +98,59 @@ func TestWave25CapabilitiesPromptAndActiveWorkflowContext(t *testing.T) {
 		t.Fatalf("CreateSession: %v", err)
 	}
 
-	// 1. Exact 13 capabilities; workflowEdit includes workflow_update & workflow_distill_from_chat.
+	// 1. Exact 13 capabilities; workflowEdit includes flow_upsert & flow_inspect (Flow v2).
 	caps := mgr.ListCapabilities()
 	if len(caps) != 13 {
 		t.Fatalf("expected 13 capabilities, got %d", len(caps))
 	}
-	var hasUpdate, hasDistill bool
+	var hasUpsert, hasInspect bool
 	for _, c := range caps {
 		if c.Key == "workflowEdit" {
 			for _, tn := range c.ToolNames {
-				if tn == "workflow_update" {
-					hasUpdate = true
+				if tn == "flow_upsert" {
+					hasUpsert = true
 				}
-				if tn == "workflow_distill_from_chat" {
-					hasDistill = true
+				if tn == "flow_inspect" {
+					hasInspect = true
 				}
 			}
 		}
 	}
-	if !hasUpdate || !hasDistill {
-		t.Fatalf("expected workflow_update & workflow_distill_from_chat under workflowEdit")
+	if !hasUpsert || !hasInspect {
+		t.Fatalf("expected flow_upsert & flow_inspect under workflowEdit")
 	}
 
-	// 2. Disable workflowEdit -> hides & blocks both tools.
+	// 2. Disable workflowEdit -> hides & blocks flow_upsert.
 	setCapTest(t, cfg, config.PatchOp{Path: "agent.capabilities.workflowEdit", Value: false})
 	for _, td := range mgr.caps.ToolDefinitions(cfg.Get()) {
-		if td.Name == "workflow_update" || td.Name == "workflow_distill_from_chat" {
+		if td.Name == "flow_upsert" || td.Name == "workflow_update" || td.Name == "workflow_distill_from_chat" {
 			t.Fatalf("%s must be hidden when workflowEdit=false", td.Name)
 		}
 	}
-	if _, err := mustExecTool(t, mgr, sess.ID, "workflow_update", map[string]any{"workflowId": "wf-1", "name": "X"}); !errors.Is(err, ErrCapabilityDisabled) {
-		t.Fatalf("expected ErrCapabilityDisabled for workflow_update, got %v", err)
-	}
-	if _, err := mustExecTool(t, mgr, sess.ID, "workflow_distill_from_chat", nil); !errors.Is(err, ErrCapabilityDisabled) {
-		t.Fatalf("expected ErrCapabilityDisabled for workflow_distill_from_chat, got %v", err)
+	if _, err := mustExecTool(t, mgr, sess.ID, "flow_upsert", map[string]any{"slug": "wf-1", "name": "X"}); !errors.Is(err, ErrCapabilityDisabled) {
+		t.Fatalf("expected ErrCapabilityDisabled for flow_upsert, got %v", err)
 	}
 
-	// 3. Capability-gated system prompt omits disabled workflowEdit guidance and teaches /flow, workflow_update, workflow_distill_from_chat & TrustDigest when enabled;
-	// hydrateContextRefsForLLM surfaces (workflowId: <id>) for active workflow ContextRef!
+	// 3. Capability-gated system prompt omits disabled workflowEdit guidance and teaches /flow, flow_upsert & codeDigest when enabled;
+	// hydrateContextRefsForLLM surfaces (flowSlug: <slug>) for active flow/workflow ContextRef!
 	msgsDisabled := mgr.buildLLMMessages(ctx, sess.ID, "zh-CN", nil)
-	if len(msgsDisabled) == 0 || strings.Contains(msgsDisabled[0].Content, "TrustDigest") {
-		t.Fatalf("expected capability-gated system prompt to omit workflowEdit TrustDigest guidance when workflowEdit=false")
+	if len(msgsDisabled) == 0 || strings.Contains(msgsDisabled[0].Content, "Use flow_upsert") {
+		t.Fatalf("expected capability-gated system prompt to omit flow_upsert guidance when workflowEdit=false")
 	}
 	setCapTest(t, cfg, config.PatchOp{Path: "agent.capabilities.workflowEdit", Value: true})
 	msgs := mgr.buildLLMMessages(ctx, sess.ID, "zh-CN", nil)
 	if len(msgs) == 0 ||
-		!strings.Contains(msgs[0].Content, "workflow_update") ||
-		!strings.Contains(msgs[0].Content, "workflow_distill_from_chat") ||
+		!strings.Contains(msgs[0].Content, "flow_upsert") ||
+		!strings.Contains(msgs[0].Content, "flow_run") ||
 		!strings.Contains(msgs[0].Content, "/flow") ||
-		!strings.Contains(msgs[0].Content, "TrustDigest") {
-		t.Fatalf("expected system prompt to include Wave 25 bidirectional /flow & TrustDigest guidance")
+		!strings.Contains(msgs[0].Content, "codeDigest") {
+		t.Fatalf("expected system prompt to include Flow v2 bidirectional /flow & codeDigest guidance")
 	}
 	hydrated := mgr.hydrateContextRefsForLLM(ctx, []ContextRef{
-		{Type: "workflow", ID: "wf-daily-01", Label: "Daily Edge Patrol"},
+		{Type: "flow", ID: "flow:daily-edge-patrol", Label: "Daily Edge Patrol"},
 	})
-	if !strings.Contains(hydrated, "(workflowId: wf-daily-01)") {
-		t.Fatalf("expected hydrateContextRefsForLLM to include workflowId, got %q", hydrated)
+	if !strings.Contains(hydrated, "(flowSlug: daily-edge-patrol)") {
+		t.Fatalf("expected hydrateContextRefsForLLM to include flowSlug, got %q", hydrated)
 	}
 }
 

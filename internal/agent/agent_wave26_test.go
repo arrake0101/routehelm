@@ -351,15 +351,14 @@ func TestWave26WorkflowPreviewPlanAndRunPreFlightAndSkipProbe(t *testing.T) {
 		t.Fatalf("expected status=updated, got %+v", updMap)
 	}
 
-	// 5. System prompt includes Wave 26 autoTags, mutedAutoTags, preFlightChecks, skipProbeIfUnready & dynamic auto-tag examples!
+	// 5. System prompt includes Wave 26 autoTags, mutedAutoTags & Flow v2 guidance!
 	msgs := mgr.buildLLMMessages(ctx, sess.ID, "zh-CN", nil)
 	if len(msgs) == 0 ||
 		!strings.Contains(msgs[0].Content, "autoTags") ||
 		!strings.Contains(msgs[0].Content, "mutedAutoTags") ||
 		!strings.Contains(msgs[0].Content, "原生IP") ||
 		!strings.Contains(msgs[0].Content, "待装探针") ||
-		!strings.Contains(msgs[0].Content, "preFlightChecks") ||
-		!strings.Contains(msgs[0].Content, "skipProbeIfUnready") {
-		t.Fatalf("expected system prompt to include Wave 26 auto-tag & pre-flight guidance")
+		!strings.Contains(msgs[0].Content, "flow_run") {
+		t.Fatalf("expected system prompt to include auto-tag & Flow v2 guidance")
 	}
 }

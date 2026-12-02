@@ -155,4 +155,19 @@ func TestSFTPChmodAndChunkedProgress(t *testing.T) {
 	if _, err := mgr.Chmod(ctx, prof.HostID, "/readonly/locked.conf", "0644"); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("expected os.ErrPermission on /readonly path, got %v", err)
 	}
+
+	// 5. UploadSecretBytesMode & UploadBytes automatically create missing nested parent dirs (e.g. /tmp/rh-run-.../01-inspect/run.sh)
+	nestedScript := "/tmp/rh-run-nested-test/01-inspect/run.sh"
+	scriptBody := []byte("#!/usr/bin/env sh\necho ok\n")
+	if err := mgr.UploadSecretBytesMode(ctx, prof.HostID, nestedScript, scriptBody, 0o700); err != nil {
+		t.Fatalf("UploadSecretBytesMode nested path failed: %v", err)
+	}
+	readBack, err := mgr.ReadBytes(ctx, prof.HostID, nestedScript, 1024)
+	if err != nil || !bytes.Equal(readBack, scriptBody) {
+		t.Fatalf("ReadBytes nested script mismatch: err=%v body=%q", err, string(readBack))
+	}
+	nestedBundle := "/tmp/rh-run-nested-test/03-deploy/bundle.tar.gz"
+	if err := mgr.UploadBytes(ctx, prof.HostID, nestedBundle, []byte("tar-bytes")); err != nil {
+		t.Fatalf("UploadBytes nested path failed: %v", err)
+	}
 }

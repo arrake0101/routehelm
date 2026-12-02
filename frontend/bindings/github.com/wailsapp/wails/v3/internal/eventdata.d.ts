@@ -15,6 +15,11 @@ declare module "@wailsio/runtime" {
             "agent:session_updated": any;
             "agent:stream": any;
             "agent:ui_nav": any;
+            "flow:artifact": any;
+            "flow:run": any;
+            "flow:step": any;
+            "flow:step_log": any;
+            "flow:updated": any;
             "i18n:updated": any;
             "logs:entry": any;
             "probe:telemetry": any;
@@ -33,17 +38,6 @@ declare module "@wailsio/runtime" {
             "updater:event": any;
             "vault:updated": any;
             "vps:updated": any;
-            "workflow:approval": any;
-            "workflow:artifact": any;
-            "workflow:custom_node": any;
-            "workflow:draft_preview": any;
-            "workflow:event": any;
-            "workflow:notification": any;
-            "workflow:run": any;
-            "workflow:run_updated": any;
-            "workflow:step": any;
-            "workflow:step_log": any;
-            "workflow:updated": any;
         }
     }
 }

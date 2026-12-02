@@ -468,7 +468,7 @@ func (s *Store) UpsertProxyNode(ctx context.Context, v *vault.Vault, rec ProxyNo
 	}
 	rec.UpdatedAt = now
 	if v != nil {
-		rec.ConfigJSON = v.ScrubText(rec.ConfigJSON)
+		rec.ConfigJSON = v.ScrubJSON(rec.ConfigJSON)
 		rec.IPQualitySummary = v.ScrubText(rec.IPQualitySummary)
 	}
 	_, err = db.ExecContext(ctx, `

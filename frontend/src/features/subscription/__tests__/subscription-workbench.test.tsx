@@ -6,7 +6,6 @@ import { hasCjk } from '@/lib/i18n';
 import { enUS } from '@/lib/locales/en-US';
 import { zhCN } from '@/lib/locales/zh-CN';
 import { resetStandaloneSubscriptionState } from '@/lib/subscription-standalone';
-import { STANDALONE_CUSTOM_NODES_6 } from '@/lib/workflow-standalone';
 import { SubscriptionWorkbench } from '../SubscriptionWorkbench';
 
 const MOCK_HOSTS: HostRecord[] = [
@@ -400,12 +399,6 @@ describe('Wave 20 Nodes & Subscriptions Workbench (4 Tabs, Hard Security Guards,
       }
       view.unmount();
     }
-
-    // Verify 6th official transparent preset node exists in STANDALONE_CUSTOM_NODES_6
-    expect(STANDALONE_CUSTOM_NODES_6).toHaveLength(6);
-    expect(STANDALONE_CUSTOM_NODES_6.some((n) => n.id === 'official.sub.sync_and_publish')).toBe(
-      true,
-    );
 
     // Verify Wave 9 banned jargon does NOT appear in any Wave 20 locale value (zh-CN / en-US)
     const bannedPatterns = [/\bVPS\b/i, /\bHostFacts\b/i, /\bHITL\b/i, /物理网卡/, /积木/, /金丝雀/, /硬熔断/];

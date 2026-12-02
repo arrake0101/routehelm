@@ -17,10 +17,11 @@ import {
   TableRow,
 } from '@/components/ui';
 import {
+  FlowApi,
   HostsApi,
+  type FlowRunRecord,
   type HostLogRecord,
   type HostRecord,
-  type HostWorkflowRunRecord,
 } from '@/lib/bridge';
 import { stripCjkInMono, translate } from '@/lib/i18n';
 
@@ -28,7 +29,7 @@ export interface HostFlowsLogsTabProps {
   host: HostRecord;
   locale: string;
   onAskAgent: (payload: { hostIds: string[]; prompt: string }) => void;
-  onOpenWorkflowRun?: (workflowId: string, runId: string, hostId: string) => void;
+  onOpenWorkflowRun?: (slug: string, runId: string, hostId: string) => void;
 }
 
 export function HostFlowsLogsTab({
@@ -38,7 +39,7 @@ export function HostFlowsLogsTab({
   onOpenWorkflowRun,
 }: HostFlowsLogsTabProps): React.ReactElement {
   const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
-  const [runs, setRuns] = useState<HostWorkflowRunRecord[]>([]);
+  const [runs, setRuns] = useState<FlowRunRecord[]>([]);
   const [logs, setLogs] = useState<HostLogRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
@@ -49,7 +50,7 @@ export function HostFlowsLogsTab({
     setLogs([]);
     setErrorMsg('');
     setLoading(true);
-    void Promise.all([HostsApi.listWorkflowRuns(host.id, 50), HostsApi.listLogs(host.id, 100)])
+    void Promise.all([FlowApi.listHostRuns(host.id, 50), HostsApi.listLogs(host.id, 100)])
       .then(([r, l]) => {
         if (cancelled) return;
         setRuns(r);
@@ -136,40 +137,44 @@ export function HostFlowsLogsTab({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {runs.map((run) => (
-                  <TableRow key={run.id}>
-                    <TableCell className="font-medium">{run.workflowName}</TableCell>
-                    <TableCell>
-                      <Badge variant={runStatusBadge(run.status)}>
-                        {(() => {
-                          const key = `host.logs.runStatus.${run.status}`;
-                          const resolved = t(key);
-                          return resolved === key ? run.status : resolved;
-                        })()}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="text-[11.5px] text-[var(--rh-text-secondary)]">
-                      {run.summary}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center gap-1">
-                        {onOpenWorkflowRun && (
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            aria-label={`${t('workflow.action.openReplay')} ${run.workflowName}`}
-                            data-testid={`host-run-open-${run.id}`}
-                            onClick={() =>
-                              onOpenWorkflowRun(run.workflowId, run.workflowRunId || run.id, host.id)
-                            }
-                          >
-                            <ExternalLinkIcon className="h-3 w-3" />
-                          </Button>
-                        )}
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ))}
+                {runs.map((run) => {
+                  const displayName = run.flowName || run.slug;
+                  return (
+                    <TableRow key={run.id}>
+                      <TableCell className="font-medium">{displayName}</TableCell>
+                      <TableCell>
+                        <Badge variant={runStatusBadge(run.status)}>
+                          {(() => {
+                            const key = `host.logs.runStatus.${run.status}`;
+                            const resolved = t(key);
+                            if (resolved !== key) return resolved;
+                            const flowKey = `flow.run.status.${run.status}`;
+                            const flowResolved = t(flowKey);
+                            return flowResolved === flowKey ? run.status : flowResolved;
+                          })()}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-[11.5px] text-[var(--rh-text-secondary)]">
+                        {run.summary}
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex items-center gap-1">
+                          {onOpenWorkflowRun && (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              aria-label={`${t('workflow.action.openReplay')} ${displayName}`}
+                              data-testid={`host-run-open-${run.id}`}
+                              onClick={() => onOpenWorkflowRun(run.slug, run.id, host.id)}
+                            >
+                              <ExternalLinkIcon className="h-3 w-3" />
+                            </Button>
+                          )}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           )}

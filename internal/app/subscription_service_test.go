@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -14,7 +15,6 @@ import (
 	"routehelm/internal/subscription"
 	"routehelm/internal/testfixtures/sshserver"
 	"routehelm/internal/vault"
-	"routehelm/internal/workflow"
 )
 
 // TestWave20_SubscriptionServiceHTTPBridge_Palette_And_OfficialCustomNode verifies:
@@ -202,76 +202,56 @@ func TestWave20_SubscriptionServiceHTTPBridge_Palette_And_OfficialCustomNode(t *
 		t.Fatalf("expected nav-subscriptions in en-US command palette, got %+v", enItems)
 	}
 
-	// 7. 6th Official Preset Custom Node (official.sub.sync_and_publish) end-to-end execution through workflow.Manager!
-	cnsRes := callRPC(t, ts.URL, "WorkflowService.ListCustomNodes", map[string]any{}, http.StatusOK)
-	cnsArr, _ := cnsRes["result"].([]any)
-	var foundPreset6 bool
-	for _, item := range cnsArr {
-		m, _ := item.(map[string]any)
-		if m["id"] == "official.sub.sync_and_publish" {
-			foundPreset6 = true
-		}
-	}
-	if !foundPreset6 {
-		t.Fatalf("expected 6th official preset custom node official.sub.sync_and_publish in ListCustomNodes")
-	}
-
-	wfDef := workflow.Definition{
-		Version: 2,
-		Name:    "Wave 20 Sync & Publish E2E",
-		Nodes: []workflow.Node{
-			{ID: "trg", Type: "trigger.form", Target: "memory"},
-			{
-				ID:           "n_sub_pub",
-				Type:         workflow.CustomNodeType,
-				CustomNodeID: "official.sub.sync_and_publish",
-				Label:        "Sync & Publish Subscription",
-				Target:       "memory",
-				Config: map[string]any{
-					"subscriptionProfileId": profID,
-					"syncExternalSources":   false,
-				},
-			},
-		},
-		Edges: []workflow.Edge{
-			{ID: "e1", Source: "trg", SourceHandle: "out", Target: "n_sub_pub"},
-		},
-	}
-	savedWFRes := callRPC(t, ts.URL, "WorkflowService.SaveWorkflow", wfDef, http.StatusOK)
-	savedWFID, _ := savedWFRes["result"].(map[string]any)["id"].(string)
-
-	runRes := callRPC(t, ts.URL, "WorkflowService.StartRun", map[string]any{
-		"workflowId": savedWFID,
-		"hostIds":    []string{"jp-tokyo-01"},
-		"inputs":     map[string]any{},
+	// 7. Flow v2 app.sub_publish end-to-end execution through FlowService (trust gate -> 0-popup trusted run)!
+	subFlowYAML := fmt.Sprintf(`version: 2
+name: "Wave 29 Sync & Publish Flow"
+steps:
+  - id: 01-sub-pub
+    title: "Sync & Publish Subscription"
+    kind: app
+    uses: app.sub_publish
+    params:
+      profile_id: %q
+      sync_external: false
+`, profID)
+	_ = callRPC(t, ts.URL, "FlowService.CreateFlow", map[string]any{
+		"slug":    "sub-sync-publish",
+		"name":    "Wave 29 Sync & Publish Flow",
+		"rawYaml": subFlowYAML,
 	}, http.StatusOK)
-	runMap, _ := runRes["result"].(map[string]any)
-	// official.sub.sync_and_publish is write_confirm: Wave 25 TrustDigest gate blocks untrusted run first!
-	if runMap["status"] != "waiting_trust" {
-		raw, _ := json.MarshalIndent(runMap, "", "  ")
-		t.Fatalf("expected untrusted official.sub.sync_and_publish workflow to return waiting_trust, got:\n%s", string(raw))
+
+	runRes := callRPC(t, ts.URL, "FlowService.RunFlow", map[string]any{
+		"slug":            "sub-sync-publish",
+		"hostIdsOverride": []string{"jp-tokyo-01"},
+	}, http.StatusOK)
+	runWrap, _ := runRes["result"].(map[string]any)
+	// Untrusted mutating Flow v2 MUST return needsTrust: true + trustDiff!
+	if runWrap["needsTrust"] != true {
+		raw, _ := json.MarshalIndent(runWrap, "", "  ")
+		t.Fatalf("expected untrusted app.sub_publish flow to return needsTrust=true, got:\n%s", string(raw))
 	}
-	trustOv, _ := runMap["trustOverview"].(map[string]any)
-	digest, _ := trustOv["currentDigest"].(string)
+	trustDiff, _ := runWrap["trustDiff"].(map[string]any)
+	digest, _ := trustDiff["newDigest"].(string)
 	if digest == "" {
-		t.Fatalf("expected trustOverview.currentDigest, got %+v", runMap)
+		t.Fatalf("expected trustDiff.newDigest, got %+v", runWrap)
 	}
-	_ = callRPC(t, ts.URL, "WorkflowService.TrustWorkflow", map[string]any{
-		"workflowId":     savedWFID,
+	_ = callRPC(t, ts.URL, "FlowService.TrustFlow", map[string]any{
+		"slug":           "sub-sync-publish",
 		"expectedDigest": digest,
 	}, http.StatusOK)
-	runRes2 := callRPC(t, ts.URL, "WorkflowService.StartRun", map[string]any{
-		"workflowId": savedWFID,
-		"hostIds":    []string{"jp-tokyo-01"},
-		"inputs":     map[string]any{},
+	runRes2 := callRPC(t, ts.URL, "FlowService.RunFlow", map[string]any{
+		"slug":            "sub-sync-publish",
+		"hostIdsOverride": []string{"jp-tokyo-01"},
 	}, http.StatusOK)
-	runMap, _ = runRes2["result"].(map[string]any)
-	if runMap["status"] != "passed" {
-		raw, _ := json.MarshalIndent(runMap, "", "  ")
-		t.Fatalf("expected trusted official.sub.sync_and_publish workflow run to pass with 0 popups, got:\n%s", string(raw))
+	runWrap2, _ := runRes2["result"].(map[string]any)
+	resObj, _ := runWrap2["result"].(map[string]any)
+	runRec, _ := resObj["run"].(map[string]any)
+	if runRec["status"] != "succeeded" {
+		raw, _ := json.MarshalIndent(runWrap2, "", "  ")
+		t.Fatalf("expected trusted app.sub_publish flow run to succeed with 0 popups, got:\n%s", string(raw))
 	}
-	runJSON, _ := json.Marshal(runMap)
+	runJSON, _ := json.Marshal(runWrap2)
 	if !strings.Contains(string(runJSON), `"published":true`) || !strings.Contains(string(runJSON), `"verifyStatus":"verified"`) {
-		t.Fatalf("expected workflow step output to contain published:true & verifyStatus:verified, got:\n%s", string(runJSON))
+		t.Fatalf("expected flow step output to contain published:true & verifyStatus:verified, got:\n%s", string(runJSON))
 	}
 }

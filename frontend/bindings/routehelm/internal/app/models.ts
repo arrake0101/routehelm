@@ -6,6 +6,9 @@
 import * as config$0 from "../config/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as flow$0 from "../flow/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as i18n$0 from "../i18n/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -68,6 +71,96 @@ export interface BootstrapState {
     "recentLogs": LogEntry[] | null;
     "themePresets": config$0.ThemePreset[] | null;
     "homeDir": string;
+    "dataDir": string;
+    "cacheDir": string;
+    "dataDirMode"?: string;
+    "needsDataDirConfirm"?: boolean;
+    "legacyDir"?: string;
+    "legacyDetected"?: boolean;
+}
+
+export interface CreateFlowRequest {
+    /**
+     * "vps-5step-onboarding" | "read-only-inspect" | "blank" | ""
+     */
+    "templateId"?: string;
+    "slug"?: string;
+    "name"?: string;
+    "description"?: string;
+    "rawYaml"?: string;
+    "files"?: { [_ in string]?: string } | null;
+    "overwrite"?: boolean;
+}
+
+export interface DataDirInfoDTO {
+    "dataDir": string;
+    "cacheDir": string;
+    "flowsDir": string;
+    "skillsDir": string;
+    "workspaceBinDir": string;
+    "workspaceRunsDir": string;
+    "webView2Dir": string;
+    "bootstrapPath"?: string;
+    "mode": string;
+    "portable": boolean;
+    "needsConfirm": boolean;
+    "legacyDir"?: string;
+    "legacyDetected": boolean;
+}
+
+export interface ExportFlowZipResult {
+    "slug": string;
+    "filename": string;
+    "zipBase64": string;
+    "sizeBytes": number;
+}
+
+export interface FlowFullDTO {
+    "detail": flow$0.FlowDetail;
+    "trust"?: flow$0.FlowTrust | null;
+    "trustDiff": flow$0.TrustDiffReport;
+    "binding"?: flow$0.FlowBinding | null;
+    "schedules": flow$0.FlowSchedule[] | null;
+    "runs": flow$0.FlowRunRecord[] | null;
+}
+
+export interface FlowListItemDTO {
+    "slug": string;
+    "name": string;
+    "description": string;
+    "origin": string;
+    "readOnly": boolean;
+    "stepCount": number;
+    "fileCount": number;
+    "codeDigest": string;
+    "declaredEffects": string[] | null;
+    "hasUndo": boolean;
+    "modTime": string;
+    "dirPath": string;
+    "trusted": boolean;
+    "trustedDigest"?: string;
+    "trustedAt"?: string;
+    "binding"?: flow$0.FlowBinding | null;
+    "schedules": flow$0.FlowSchedule[] | null;
+    "lastRun"?: flow$0.FlowRunRecord | null;
+}
+
+export interface FlowRunDetailDTO {
+    "run": flow$0.FlowRunRecord;
+    "steps": flow$0.FlowRunStepRecord[] | null;
+}
+
+export interface ImportFlowZipRequest {
+    "zipBase64"?: string;
+    "zipPath"?: string;
+    "targetSlug"?: string;
+    "overwrite"?: boolean;
+    "inspectOnly"?: boolean;
+}
+
+export interface ImportFlowZipResult {
+    "preview": flow$0.ImportPreview;
+    "flow"?: FlowFullDTO | null;
 }
 
 export enum LogCategory {
@@ -110,6 +203,26 @@ export interface QuitGuardStatus {
     "counts": updater$0.ActiveTaskCounts;
 }
 
+export interface RunFlowRequest {
+    "slug": string;
+    "hostIdsOverride"?: string[] | null;
+    "params"?: { [_ in string]?: any } | null;
+    "canaryFirst"?: boolean;
+    "onlyStepId"?: string;
+    "startFromStepId"?: string;
+    "retryRunId"?: string;
+    "trustCodeDigest"?: string;
+    "triggerSource"?: string;
+}
+
+export interface RunFlowResponse {
+    "needsTrust"?: boolean;
+    "trustDiff"?: flow$0.TrustDiffReport | null;
+    "singBoxMissing"?: boolean;
+    "result"?: flow$0.RunResult | null;
+    "error"?: string;
+}
+
 export interface StoreCredentialInput {
     "scope": string;
     "label": string;
@@ -117,6 +230,12 @@ export interface StoreCredentialInput {
     "secret": string;
     "passphrase"?: string;
     "username"?: string;
+}
+
+export interface UpdateFlowMetaRequest {
+    "slug": string;
+    "patch": flow$0.FlowYAMLPatch;
+    "recordUndo": boolean;
 }
 
 export interface UpdateHostInput {
@@ -173,4 +292,11 @@ export interface UpsertConnectorInput {
     "endpoints"?: config$0.ConnectorEndpoint[] | null;
     "enabled": boolean;
     "notes"?: string;
+}
+
+export interface WriteFlowFileRequest {
+    "slug": string;
+    "relPath": string;
+    "content": string;
+    "recordUndo": boolean;
 }

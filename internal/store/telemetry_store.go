@@ -39,8 +39,8 @@ func (s *Store) UpsertHostTelemetryCache(ctx context.Context, v *vault.Vault, re
 		sparklineJSON = "[]"
 	}
 	if v != nil {
-		frameJSON = v.ScrubText(frameJSON)
-		sparklineJSON = v.ScrubText(sparklineJSON)
+		frameJSON = v.ScrubJSON(frameJSON)
+		sparklineJSON = v.ScrubJSON(sparklineJSON)
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	_, err = db.ExecContext(ctx, `
@@ -102,8 +102,8 @@ ON CONFLICT(host_id) DO UPDATE SET
 			sparklineJSON = "[]"
 		}
 		if v != nil {
-			frameJSON = v.ScrubText(frameJSON)
-			sparklineJSON = v.ScrubText(sparklineJSON)
+			frameJSON = v.ScrubJSON(frameJSON)
+			sparklineJSON = v.ScrubJSON(sparklineJSON)
 		}
 		if _, err := stmt.ExecContext(ctx, hostID, frameJSON, sparklineJSON, boolToInt(rec.Online), strings.TrimSpace(rec.ReportedAt), now); err != nil {
 			return err

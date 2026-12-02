@@ -31,8 +31,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		headless       = fs.Bool("headless", os.Getenv("ROUTEHELM_HEADLESS") == "1", "run headless HTTP/JSON-RPC + SSE server")
 		httpAddr       = fs.String("http-addr", defaultAddr, "headless HTTP listen address")
 		listen         = fs.String("listen", "", "alias for --http-addr")
-		homeDir        = fs.String("home-dir", "", "override runtime home dir (defaults to ROUTEHELM_HOME or ~/.routehelm)")
-		dataDir        = fs.String("data-dir", "", "alias for --home-dir")
+		homeDir        = fs.String("home-dir", "", "alias for --data-dir")
+		dataDir        = fs.String("data-dir", "", "override visible runtime data directory (defaults to ROUTEHELM_DATA_DIR / ROUTEHELM_HOME / bootstrap.json)")
 		smokeExit      = fs.Bool("smoke-exit", false, "initialize runtime dependencies cleanly and exit 0")
 		probeHub       = fs.Bool("probe-hub", false, "run standalone loopback-only Probe Hub receiver daemon")
 		probeHubListen = fs.String("probe-hub-listen", envOr("PROBE_HUB_LISTEN", "127.0.0.1:19080"), "Probe Hub loopback listen address (127.0.0.1:<port>)")
@@ -57,21 +57,13 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return nil
 	}
 
-	resolvedHome := strings.TrimSpace(*homeDir)
+	resolvedHome := strings.TrimSpace(*dataDir)
 	if resolvedHome == "" {
-		resolvedHome = strings.TrimSpace(*dataDir)
+		resolvedHome = strings.TrimSpace(*homeDir)
 	}
-	var (
-		paths config.HomePaths
-		err   error
-	)
-	if resolvedHome != "" {
-		paths, err = config.ResolveHomePathsAt(resolvedHome)
-	} else {
-		paths, err = config.ResolveHomePaths()
-	}
+	paths, err := config.ResolveHomePathsWithOverride(resolvedHome)
 	if err != nil {
-		return fmt.Errorf("resolve home paths: %w", err)
+		return fmt.Errorf("resolve runtime data paths: %w", err)
 	}
 
 	deps, err := app.NewDeps(paths)

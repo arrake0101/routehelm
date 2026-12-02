@@ -19,9 +19,14 @@ import (
 )
 
 var (
-	reTarExtract = regexp.MustCompile(`tar -xzf '([^']+)' -C '([^']+)'`)
-	reEnvSource  = regexp.MustCompile(`\. '([^']+\.env)'`)
-	reSingleQuot = regexp.MustCompile(`'([^']+)'`)
+	reTarExtract       = regexp.MustCompile(`tar -xzf '([^']+)' -C '([^']+)'`)
+	reEnvSource        = regexp.MustCompile(`\. '([^']+\.env)'`)
+	reSingleQuot       = regexp.MustCompile(`'([^']+)'`)
+	reFlowWorkDir      = regexp.MustCompile(`cd '(/tmp/rh-run-[^']+)'`)
+	reFlowOutputFile   = regexp.MustCompile(`export RH_OUTPUT_FILE='([^']+)'`)
+	reFlowSecretsFile  = regexp.MustCompile(`export RH_SECRETS_FILE='([^']+)'`)
+	reFlowEntryScript  = regexp.MustCompile(`sh '\./([^']+)'`)
+	reFlowHostID       = regexp.MustCompile(`export RH_HOST_ID='([^']*)'`)
 )
 
 func (s *Server) handleExec(rt *profileRuntime, cmd string, ch gossh.Channel, cancelCh <-chan struct{}) uint32 {
@@ -39,6 +44,73 @@ func (s *Server) handleExec(rt *profileRuntime, cmd string, ch gossh.Channel, ca
 		}
 		_, _ = io.WriteString(ch, "stream-chunk-2-secret=sk-test-secret-TOKEN12345\n")
 		_, _ = io.WriteString(ch.Stderr(), "stream-stderr-line-3\n")
+		return 0
+	}
+
+	// 0a-flow. Wave 29 Flow v2 remote step simulation (supports single-file + multi-file bundles, $RH_OUTPUT_FILE & $RH_SECRETS_FILE)
+	if wm := reFlowWorkDir.FindStringSubmatch(trimmed); len(wm) == 2 && strings.Contains(trimmed, "RH_OUTPUT_FILE=") {
+		rt.recordAudit("exec:flow_v2", trimmed, true)
+		workRemote := wm[1]
+		workDisk, _, errW := resolveJailedPath(rt.fsRoot, workRemote)
+		if errW != nil {
+			_, _ = io.WriteString(ch.Stderr(), "invalid flow workdir\n")
+			return 1
+		}
+		_ = os.MkdirAll(workDisk, 0o700)
+		if tm := reTarExtract.FindStringSubmatch(trimmed); len(tm) == 3 {
+			if tarDisk, _, e1 := resolveJailedPath(rt.fsRoot, tm[1]); e1 == nil {
+				_ = extractTarGzJailed(tarDisk, workDisk)
+				_ = os.Remove(tarDisk)
+			}
+		}
+		hostID := rt.profile.HostID
+		if hm := reFlowHostID.FindStringSubmatch(trimmed); len(hm) == 2 && hm[1] != "" {
+			hostID = hm[1]
+		}
+		var scriptBody string
+		if em := reFlowEntryScript.FindStringSubmatch(trimmed); len(em) == 2 {
+			if raw, rerr := os.ReadFile(filepath.Join(workDisk, filepath.FromSlash(em[1]))); rerr == nil {
+				scriptBody = string(raw)
+			}
+		}
+		// If the test script declares `# RH_MOCK_SECRET_PARTS <key> <partA> <partB>`, assemble & write to jailed $RH_SECRETS_FILE!
+		secretLines := []string{}
+		emittedSecrets := []string{}
+		for _, line := range strings.Split(strings.ReplaceAll(scriptBody, "\r\n", "\n"), "\n") {
+			l := strings.TrimSpace(line)
+			if strings.HasPrefix(l, "# RH_MOCK_SECRET_PARTS ") {
+				fields := strings.Fields(strings.TrimPrefix(l, "# RH_MOCK_SECRET_PARTS "))
+				if len(fields) >= 3 {
+					val := strings.Join(fields[1:], "")
+					secretLines = append(secretLines, fields[0]+"="+val)
+					emittedSecrets = append(emittedSecrets, val)
+				}
+			}
+		}
+		if len(secretLines) > 0 {
+			if sm := reFlowSecretsFile.FindStringSubmatch(trimmed); len(sm) == 2 {
+				if secDisk, _, es := resolveJailedPath(rt.fsRoot, sm[1]); es == nil {
+					_ = os.WriteFile(secDisk, []byte(strings.Join(secretLines, "\n")+"\n"), 0o600)
+				}
+			}
+		}
+		summary := "flow step ok on " + hostID
+		if len(emittedSecrets) > 0 {
+			// Intentionally echo secret in stdout & summary so Flow v2 ScrubPlainValues is strictly proven!
+			_, _ = fmt.Fprintf(ch, "flow-stdout secret=%s host=%s\n", emittedSecrets[0], hostID)
+			summary = "sealed " + emittedSecrets[0] + " on " + hostID
+		} else {
+			_, _ = fmt.Fprintf(ch, "flow-ok host=%s\n", hostID)
+		}
+		if om := reFlowOutputFile.FindStringSubmatch(trimmed); len(om) == 2 {
+			if outDisk, _, eo := resolveJailedPath(rt.fsRoot, om[1]); eo == nil {
+				outBytes, _ := json.Marshal(map[string]any{
+					"summary": summary,
+					"data":    map[string]any{"host": hostID, "ok": true},
+				})
+				_ = os.WriteFile(outDisk, outBytes, 0o600)
+			}
+		}
 		return 0
 	}
 

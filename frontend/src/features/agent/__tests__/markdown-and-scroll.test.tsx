@@ -14,7 +14,7 @@ import {
   splitSafeDetailsSegments,
 } from '@/features/agent/MarkdownMessage';
 import type { UIMessage } from '@/lib/agent-types';
-import { AgentApi, HostsApi, LogsApi, VaultApi, WorkflowApi } from '@/lib/bridge';
+import { AgentApi, FlowApi, HostsApi, LogsApi, VaultApi } from '@/lib/bridge';
 import * as i18nModule from '@/lib/i18n';
 import { hasCjk } from '@/lib/i18n';
 import { defaultSettings } from '@/lib/settings-schema';
@@ -1174,7 +1174,7 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
       models: [],
       latencyMs: 0,
     });
-    const wfSpy = vi.spyOn(WorkflowApi, 'listWorkflows').mockResolvedValue([]);
+    const wfSpy = vi.spyOn(FlowApi, 'listFlows').mockResolvedValue([]);
     const sessSpy = vi.spyOn(AgentApi, 'listSessions').mockResolvedValue([]);
     const unreadSpy = vi.spyOn(AgentApi, 'unreadCronCount').mockResolvedValue(0);
     const vaultSpy = vi.spyOn(VaultApi, 'list').mockResolvedValue([]);
@@ -1193,13 +1193,14 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
     // Topic filter MUST be passed to LogsApi.subscribe
     expect(subscribedEvents).toBeDefined();
     expect(subscribedEvents).toContain('agent:stream');
+    expect(subscribedEvents).toContain('flow:updated');
     expect(subscribedEvents).not.toContain('probe:telemetry');
     expect(subscribedEvents).not.toContain('ssh:data');
 
     // While closed, events mark dirty flags with ZERO background RPCs
     await act(async () => {
       subscribedHandler?.('vault:updated', {});
-      subscribedHandler?.('workflow:updated', {});
+      subscribedHandler?.('flow:updated', {});
       subscribedHandler?.('agent:session', {});
     });
     expect(vaultSpy).not.toHaveBeenCalled();
@@ -1258,7 +1259,7 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
     expect(unreadSpy).toHaveBeenCalledTimes(1);
     expect(vaultSpy).not.toHaveBeenCalled();
 
-    // Close, trigger dirty workflow:updated & agent:session while closed, then reopen -> flushes dirty flags once!
+    // Close, trigger dirty flow:updated & agent:session while closed, then reopen -> flushes dirty flags once!
     rerenderDrawer(
       <AgentDrawer
         open={false}
@@ -1270,7 +1271,7 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
       />,
     );
     await act(async () => {
-      subscribedHandler?.('workflow:updated', {});
+      subscribedHandler?.('flow:updated', {});
       subscribedHandler?.('agent:session', {});
     });
     expect(wfSpy).toHaveBeenCalledTimes(1);

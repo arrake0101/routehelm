@@ -943,7 +943,19 @@ func buildSingBoxOutbound(n ProxyNode, tag, detourTag string, secrets map[string
 			if sni := strFromAny(pub["sni"]); sni != "" {
 				tlsObj["server_name"] = sni
 			}
-			if ins, _ := pub["insecure"].(bool); ins {
+			if fp := strFromAny(pub["fp"]); fp != "" {
+				tlsObj["utls"] = map[string]any{"enabled": true, "fingerprint": fp}
+			}
+			if strings.EqualFold(strFromAny(pub["security"]), "reality") || strFromAny(pub["pbk"]) != "" {
+				if _, hasUTLS := tlsObj["utls"]; !hasUTLS {
+					tlsObj["utls"] = map[string]any{"enabled": true, "fingerprint": "chrome"}
+				}
+				tlsObj["reality"] = map[string]any{
+					"enabled":    true,
+					"public_key": strFromAny(pub["pbk"]),
+					"short_id":   strFromAny(pub["shortId"]),
+				}
+			} else if ins, _ := pub["insecure"].(bool); ins {
 				tlsObj["insecure"] = true
 			}
 			ob["tls"] = tlsObj
@@ -1458,6 +1470,18 @@ func buildNodeShareURI(n ProxyNode, secrets map[string]string, redact bool) stri
 		q := url.Values{}
 		if v := strFromAny(pub["sni"]); v != "" {
 			q.Set("sni", v)
+		}
+		if v := strFromAny(pub["fp"]); v != "" {
+			q.Set("fp", v)
+		}
+		if pbk := strFromAny(pub["pbk"]); pbk != "" {
+			q.Set("pbk", pbk)
+			if sid := strFromAny(pub["shortId"]); sid != "" {
+				q.Set("sid", sid)
+			}
+			q.Set("insecure", "0")
+		} else if ins, _ := pub["insecure"].(bool); ins {
+			q.Set("insecure", "1")
 		}
 		return fmt.Sprintf("anytls://%s@%s?%s#%s", url.PathEscape(sec("password")), hostPort, q.Encode(), frag)
 	case "hysteria2":
