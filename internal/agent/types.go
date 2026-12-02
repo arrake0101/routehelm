@@ -150,8 +150,9 @@ type MessageDTO struct {
 }
 
 type SessionDetail struct {
-	Session  SessionDTO   `json:"session"`
-	Messages []MessageDTO `json:"messages"`
+	Session     SessionDTO   `json:"session"`
+	Messages    []MessageDTO `json:"messages"`
+	ActiveRunID string       `json:"activeRunId,omitempty"`
 }
 
 type SessionUpdatedEvent struct {
@@ -199,6 +200,7 @@ type SendMessageInput struct {
 	Category           string       `json:"category,omitempty"`
 	Scenario           string       `json:"scenario,omitempty"` // "chat" | "patrol"
 	RetryFromMessageID string       `json:"retryFromMessageId,omitempty"`
+	Interrupt          bool         `json:"interrupt,omitempty"`
 }
 
 type SendMessageAck struct {
@@ -266,6 +268,8 @@ type StreamEvent struct {
 	RunID      string         `json:"runId"`
 	MessageID  string         `json:"messageId"`
 	EventType  string         `json:"eventType"` // "start" | "part" | "finish" | "error" | "aborted"
+	StopReason string         `json:"stopReason,omitempty"` // "stop" | "length" | "max_tool_rounds" | "waiting_hitl" | "awaiting_secret_input" | "aborted" | "error"
+	Truncated  bool           `json:"truncated,omitempty"`
 	Part       *UIMessagePart `json:"part,omitempty"`
 	ProviderID string         `json:"providerId,omitempty"`
 	ModelID    string         `json:"modelId,omitempty"`

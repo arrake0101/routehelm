@@ -6,14 +6,17 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from './tooltip';
 interface PromptInputContextValue {
   isLoading: boolean;
   disabled: boolean;
+  allowSubmitWhileLoading: boolean;
   maxHeight: number;
   minHeight: number;
   onSubmit?: () => void;
+  onCtrlEnter?: () => void;
 }
 
 const PromptInputContext = createContext<PromptInputContextValue>({
   isLoading: false,
   disabled: false,
+  allowSubmitWhileLoading: false,
   maxHeight: 156,
   minHeight: 40,
 });
@@ -21,9 +24,13 @@ const PromptInputContext = createContext<PromptInputContextValue>({
 export interface PromptInputProps extends React.HTMLAttributes<HTMLDivElement> {
   isLoading?: boolean;
   disabled?: boolean;
+  /** Wave 28: Allow Enter submission while isLoading (e.g. AGY-style mid-run queueing) */
+  allowSubmitWhileLoading?: boolean;
   minHeight?: number;
   maxHeight?: number;
   onSubmit?: () => void;
+  /** Wave 28: Ctrl/Cmd+Enter handler (e.g. AGY-style immediate steer/send-now while running) */
+  onCtrlEnter?: () => void;
   children: React.ReactNode;
 }
 
@@ -34,16 +41,26 @@ export interface PromptInputProps extends React.HTMLAttributes<HTMLDivElement> {
 export function PromptInput({
   isLoading = false,
   disabled = false,
+  allowSubmitWhileLoading = false,
   minHeight = 40,
   maxHeight = 156,
   onSubmit,
+  onCtrlEnter,
   className,
   children,
   ...props
 }: PromptInputProps): React.ReactElement {
   const ctxValue = useMemo<PromptInputContextValue>(
-    () => ({ isLoading, disabled, minHeight, maxHeight, onSubmit }),
-    [isLoading, disabled, minHeight, maxHeight, onSubmit],
+    () => ({
+      isLoading,
+      disabled,
+      allowSubmitWhileLoading,
+      minHeight,
+      maxHeight,
+      onSubmit,
+      onCtrlEnter,
+    }),
+    [isLoading, disabled, allowSubmitWhileLoading, minHeight, maxHeight, onSubmit, onCtrlEnter],
   );
 
   return (
@@ -93,8 +110,15 @@ export const PromptInputTextarea = React.forwardRef<HTMLTextAreaElement, PromptI
     },
     forwardedRef,
   ) {
-    const { isLoading, disabled: ctxDisabled, minHeight, maxHeight, onSubmit } =
-      useContext(PromptInputContext);
+    const {
+      isLoading,
+      disabled: ctxDisabled,
+      allowSubmitWhileLoading,
+      minHeight,
+      maxHeight,
+      onSubmit,
+      onCtrlEnter,
+    } = useContext(PromptInputContext);
     const innerRef = useRef<HTMLTextAreaElement | null>(null);
     const localComposingRef = useRef(false);
     const resizeRafRef = useRef<number | null>(null);
@@ -199,7 +223,26 @@ export const PromptInputTextarea = React.forwardRef<HTMLTextAreaElement, PromptI
       ) {
         return;
       }
-      if (e.key === 'Enter' && !e.shiftKey && onSubmit && !isLoading) {
+      if (
+        e.key === 'Enter' &&
+        (e.ctrlKey || e.metaKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        onCtrlEnter
+      ) {
+        e.preventDefault();
+        onCtrlEnter();
+        return;
+      }
+      if (
+        e.key === 'Enter' &&
+        !e.shiftKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        onSubmit &&
+        (!isLoading || allowSubmitWhileLoading)
+      ) {
         e.preventDefault();
         onSubmit();
       }

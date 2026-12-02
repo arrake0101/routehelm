@@ -1200,4 +1200,610 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
     await vi.waitFor(() => expect(batchApproveSpy).toHaveBeenCalledWith(['b-1', 'b-2'], false));
     assertStrictAsciiMono(container);
   });
+
+  it('Wave 28 Req 1: Fork-from-here opens Route A ConfirmDialog with preview, cancels safely, and confirms fork cleanly (zh-CN & en-US)', async () => {
+    vi.spyOn(LogsApi, 'subscribe').mockImplementation(() => () => {});
+    vi.spyOn(AgentApi, 'listSessions').mockResolvedValue([
+      {
+        id: 'sess-fork-1',
+        title: '节点排障会话',
+        category: 'manual',
+        pinned: false,
+        archived: false,
+        unread: false,
+        hostIds: [],
+        createdAt: '2026-12-02T10:00:00Z',
+        updatedAt: '2026-12-02T10:00:00Z',
+        messageCount: 3,
+      },
+    ]);
+    vi.spyOn(AgentApi, 'getSession').mockResolvedValue({
+      session: {
+        id: 'sess-fork-1',
+        title: '节点排障会话',
+        category: 'manual',
+        pinned: false,
+        archived: false,
+        unread: false,
+        hostIds: [],
+        createdAt: '2026-12-02T10:00:00Z',
+        updatedAt: '2026-12-02T10:00:00Z',
+        messageCount: 3,
+      },
+      messages: [
+        {
+          id: 'm-u-1',
+          sessionId: 'sess-fork-1',
+          seq: 1,
+          role: 'user',
+          parts: [{ type: 'text', text: '检查日本节点 443 端口' }],
+          plainText: '检查日本节点 443 端口',
+          createdAt: '2026-12-02T10:00:00Z',
+        },
+        {
+          id: 'm-a-1',
+          sessionId: 'sess-fork-1',
+          seq: 2,
+          role: 'assistant',
+          parts: [{ type: 'text', text: 'JP-Tokyo-01 443 端口监听正常，TLS 握手延迟 38ms。' }],
+          plainText: 'JP-Tokyo-01 443 端口监听正常，TLS 握手延迟 38ms。',
+          modelId: 'qwen3-32b',
+          createdAt: '2026-12-02T10:00:05Z',
+        },
+        {
+          id: 'm-u-2',
+          sessionId: 'sess-fork-1',
+          seq: 3,
+          role: 'user',
+          parts: [{ type: 'text', text: '再测一次新加坡节点' }],
+          plainText: '再测一次新加坡节点',
+          createdAt: '2026-12-02T10:01:00Z',
+        },
+      ],
+    });
+    const forkSpy = vi.spyOn(AgentApi, 'forkSession').mockResolvedValue({
+      session: {
+        id: 'sess-fork-branch',
+        title: '节点排障会话 (Branch)',
+        category: 'manual',
+        pinned: false,
+        archived: false,
+        unread: false,
+        hostIds: [],
+        createdAt: '2026-12-02T10:02:00Z',
+        updatedAt: '2026-12-02T10:02:00Z',
+        messageCount: 2,
+      },
+      messages: [
+        {
+          id: 'm-u-1',
+          sessionId: 'sess-fork-branch',
+          seq: 1,
+          role: 'user',
+          parts: [{ type: 'text', text: '检查日本节点 443 端口' }],
+          plainText: '检查日本节点 443 端口',
+          createdAt: '2026-12-02T10:00:00Z',
+        },
+        {
+          id: 'm-a-1',
+          sessionId: 'sess-fork-branch',
+          seq: 2,
+          role: 'assistant',
+          parts: [{ type: 'text', text: 'JP-Tokyo-01 443 端口监听正常，TLS 握手延迟 38ms。' }],
+          plainText: 'JP-Tokyo-01 443 端口监听正常，TLS 握手延迟 38ms。',
+          modelId: 'qwen3-32b',
+          createdAt: '2026-12-02T10:00:05Z',
+        },
+      ],
+    });
+
+    const { container, rerender } = render(
+      <AgentDrawer
+        open={true}
+        settings={defaultSettings()}
+        locale="zh-CN"
+        onClose={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+      />,
+    );
+
+    // Open history and load session
+    fireEvent.click(screen.getByTestId('agent-history-toggle-btn'));
+    fireEvent.click(await screen.findByText('节点排障会话'));
+    const forkBtn = await screen.findByTestId('agent-msg-fork-m-a-1');
+
+    // Click Fork -> MUST open ConfirmDialog first without calling forkSession!
+    fireEvent.click(forkBtn);
+    expect(forkSpy).not.toHaveBeenCalled();
+    const confirmDlg = screen.getByTestId('agent-fork-confirm-dialog');
+    expect(confirmDlg).toBeInTheDocument();
+    expect(screen.getByTestId('agent-fork-confirm-preview').textContent).toContain('JP-Tokyo-01 443');
+    expect(confirmDlg.textContent).not.toContain('agent.fork.');
+    assertStrictAsciiMono(confirmDlg);
+
+    // Cancel closes dialog without calling forkSession
+    fireEvent.click(screen.getByTestId('agent-fork-confirm-dialog-cancel'));
+    expect(screen.queryByTestId('agent-fork-confirm-dialog')).not.toBeInTheDocument();
+    expect(forkSpy).not.toHaveBeenCalled();
+
+    // Switch to en-US and verify zero CJK in Fork ConfirmDialog labels
+    rerender(
+      <AgentDrawer
+        open={true}
+        settings={defaultSettings()}
+        locale="en-US"
+        onClose={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('agent-msg-fork-m-a-1'));
+    const enDlg = screen.getByTestId('agent-fork-confirm-dialog');
+    expect(enDlg.textContent).not.toContain('agent.fork.');
+    expect(enDlg.textContent).toContain('Fork');
+
+    // Confirm invokes AgentApi.forkSession and switches to branched session
+    fireEvent.click(screen.getByTestId('agent-fork-confirm-dialog-confirm'));
+    await vi.waitFor(() => expect(forkSpy).toHaveBeenCalledWith('sess-fork-1', 'm-a-1'));
+    await vi.waitFor(() => {
+      expect(screen.queryByTestId('agent-fork-confirm-dialog')).not.toBeInTheDocument();
+    });
+    assertStrictAsciiMono(container);
+  });
+
+  it('Wave 28 Req 2A: enforces runId isolation, activeRunId re-attach on loadSession & sse:reconnected, and renders truncated 1-click Continue banner', async () => {
+    let streamHandler: ((ev: string, data: unknown) => void) | null = null;
+    let subscribedEvents: readonly string[] | undefined;
+    vi.spyOn(LogsApi, 'subscribe').mockImplementation((cb, opts) => {
+      streamHandler = cb;
+      subscribedEvents = opts?.events;
+      return () => {};
+    });
+    const sendSpy = vi
+      .spyOn(AgentApi, 'sendMessage')
+      .mockResolvedValueOnce({
+        sessionId: 'sess-w28-iso',
+        messageId: 'msg-u-1',
+        runId: 'run-old',
+      })
+      .mockResolvedValueOnce({
+        sessionId: 'sess-w28-iso',
+        messageId: 'msg-u-2',
+        runId: 'run-new',
+      })
+      .mockResolvedValueOnce({
+        sessionId: 'sess-w28-iso',
+        messageId: 'msg-u-3',
+        runId: 'run-cont',
+      });
+
+    const getSessionSpy = vi.spyOn(AgentApi, 'getSession').mockResolvedValue({
+      session: {
+        id: 'sess-w28-iso',
+        title: 'Isolation Session',
+        category: 'manual',
+        pinned: false,
+        archived: false,
+        unread: false,
+        hostIds: [],
+        createdAt: '2026-12-02T10:00:00Z',
+        updatedAt: '2026-12-02T10:00:00Z',
+        messageCount: 2,
+      },
+      messages: [
+        {
+          id: 'msg-u-2',
+          sessionId: 'sess-w28-iso',
+          seq: 1,
+          role: 'user',
+          parts: [{ type: 'text', text: 'Steer now' }],
+          plainText: 'Steer now',
+          createdAt: '2026-12-02T10:00:01Z',
+        },
+        {
+          id: 'msg-a-2',
+          sessionId: 'sess-w28-iso',
+          seq: 2,
+          role: 'assistant',
+          parts: [{ type: 'text', text: 'Partial output before cutoff...' }],
+          plainText: 'Partial output before cutoff...',
+          createdAt: '2026-12-02T10:00:05Z',
+        },
+      ],
+      activeRunId: 'run-new',
+    });
+
+    render(
+      <AgentDrawer
+        open={true}
+        settings={defaultSettings()}
+        locale="zh-CN"
+        onClose={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+      />,
+    );
+
+    expect(subscribedEvents).toContain('sse:reconnected');
+
+    // Start run-old
+    const textarea = screen.getByTestId('agent-composer-textarea');
+    fireEvent.change(textarea, { target: { value: 'Initial query' } });
+    fireEvent.click(screen.getByTestId('agent-composer-send-btn'));
+    await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('agent-composer-stop-btn')).toHaveAttribute('data-spinning', 'true');
+
+    // Type new instruction while running and press Ctrl+Enter -> atomic interrupt: true (starts run-new)
+    fireEvent.change(textarea, { target: { value: 'Steer now' } });
+    fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true });
+    await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(2));
+    expect(sendSpy.mock.calls[1][0]).toEqual(
+      expect.objectContaining({
+        sessionId: 'sess-w28-iso',
+        prompt: 'Steer now',
+        interrupt: true,
+      }),
+    );
+
+    // Trailing aborted/part event from stale run-old MUST NOT kill run-new or clear spinning Stop button!
+    act(() => {
+      streamHandler?.('agent:stream', {
+        sessionId: 'sess-w28-iso',
+        runId: 'run-old',
+        messageId: 'msg-a-old',
+        eventType: 'part',
+        part: { type: 'text', text: 'STALE-LEAK-TEXT' },
+      });
+      streamHandler?.('agent:stream', {
+        sessionId: 'sess-w28-iso',
+        runId: 'run-old',
+        eventType: 'aborted',
+        stopReason: 'aborted',
+      });
+    });
+    expect(screen.getByTestId('agent-composer-stop-btn')).toBeInTheDocument();
+    expect(screen.queryByText(/STALE-LEAK-TEXT/)).not.toBeInTheDocument();
+
+    // sse:reconnected resyncs session and keeps activeRunId ('run-new') attached
+    act(() => {
+      streamHandler?.('sse:reconnected', { reconnectedAt: Date.now() });
+    });
+    await vi.waitFor(() => expect(getSessionSpy).toHaveBeenCalledWith('sess-w28-iso'));
+    expect(screen.getByTestId('agent-composer-stop-btn')).toBeInTheDocument();
+
+    // Now run-new finishes with truncated=true (stopReason: 'max_tool_rounds') -> shows Continue banner!
+    getSessionSpy.mockResolvedValueOnce({
+      session: {
+        id: 'sess-w28-iso',
+        title: 'Isolation Session',
+        category: 'manual',
+        pinned: false,
+        archived: false,
+        unread: false,
+        hostIds: [],
+        createdAt: '2026-12-02T10:00:00Z',
+        updatedAt: '2026-12-02T10:00:00Z',
+        messageCount: 2,
+      },
+      messages: [
+        {
+          id: 'msg-u-2',
+          sessionId: 'sess-w28-iso',
+          seq: 1,
+          role: 'user',
+          parts: [{ type: 'text', text: 'Steer now' }],
+          plainText: 'Steer now',
+          createdAt: '2026-12-02T10:00:01Z',
+        },
+        {
+          id: 'msg-a-2',
+          sessionId: 'sess-w28-iso',
+          seq: 2,
+          role: 'assistant',
+          parts: [{ type: 'text', text: 'Partial output before cutoff...' }],
+          plainText: 'Partial output before cutoff...',
+          createdAt: '2026-12-02T10:00:05Z',
+        },
+      ],
+    });
+    act(() => {
+      streamHandler?.('agent:stream', {
+        sessionId: 'sess-w28-iso',
+        runId: 'run-new',
+        eventType: 'finish',
+        stopReason: 'max_tool_rounds',
+        truncated: true,
+      });
+    });
+    const truncBanner = await screen.findByTestId('agent-truncated-banner');
+    expect(truncBanner).toBeInTheDocument();
+    expect(truncBanner.textContent).not.toContain('agent.truncated.');
+
+    // Click 1-click Continue -> dispatches continuation prompt!
+    fireEvent.click(screen.getByTestId('agent-continue-truncated-btn'));
+    await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(3));
+    expect(screen.queryByTestId('agent-truncated-banner')).not.toBeInTheDocument();
+  });
+
+  it('Wave 28 Req 2B: AGY-style mid-run Queue (Enter), Edit/Remove/Clear, auto-FIFO ONLY on clean finish (paused on waiting_hitl/aborted), and queue-row Send Now (interrupt: true)', async () => {
+    let streamHandler: ((ev: string, data: unknown) => void) | null = null;
+    vi.spyOn(LogsApi, 'subscribe').mockImplementation((cb) => {
+      streamHandler = cb;
+      return () => {};
+    });
+    const sendSpy = vi
+      .spyOn(AgentApi, 'sendMessage')
+      .mockResolvedValueOnce({
+        sessionId: 'sess-w28-q',
+        messageId: 'msg-q-u1',
+        runId: 'run-q-1',
+      })
+      .mockResolvedValueOnce({
+        sessionId: 'sess-w28-q',
+        messageId: 'msg-q-u2',
+        runId: 'run-q-2',
+      })
+      .mockResolvedValueOnce({
+        sessionId: 'sess-w28-q',
+        messageId: 'msg-q-u3',
+        runId: 'run-q-3',
+      });
+    vi.spyOn(AgentApi, 'getSession').mockResolvedValue({
+      session: {
+        id: 'sess-w28-q',
+        title: 'Queue Session',
+        category: 'manual',
+        pinned: false,
+        archived: false,
+        unread: false,
+        hostIds: [],
+        createdAt: '2026-12-02T10:00:00Z',
+        updatedAt: '2026-12-02T10:00:00Z',
+        messageCount: 2,
+      },
+      messages: [
+        {
+          id: 'msg-q-u1',
+          sessionId: 'sess-w28-q',
+          seq: 1,
+          role: 'user',
+          parts: [{ type: 'text', text: 'Step 1 check' }],
+          plainText: 'Step 1 check',
+          createdAt: '2026-12-02T10:00:00Z',
+        },
+        {
+          id: 'msg-q-a1',
+          sessionId: 'sess-w28-q',
+          seq: 2,
+          role: 'assistant',
+          parts: [{ type: 'text', text: 'Step 1 done.' }],
+          plainText: 'Step 1 done.',
+          createdAt: '2026-12-02T10:00:03Z',
+        },
+      ],
+    });
+
+    const { container } = render(
+      <AgentDrawer
+        open={true}
+        settings={defaultSettings()}
+        locale="en-US"
+        onClose={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+      />,
+    );
+
+    const textarea = screen.getByTestId('agent-composer-textarea') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: 'Step 1 check' } });
+    fireEvent.click(screen.getByTestId('agent-composer-send-btn'));
+    await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1));
+
+    // While running, typing reveals mid-run Queue & Send Now controls without disabling textarea
+    fireEvent.change(textarea, { target: { value: 'Queued follow-up A' } });
+    expect(screen.getByTestId('agent-composer-midrun-actions')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-composer-queue-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-composer-steer-btn')).toBeInTheDocument();
+
+    // Press Enter while running -> queues item A (does NOT call sendMessage yet!)
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+    expect(textarea.value).toBe('');
+    expect(screen.getByTestId('agent-queue-bar')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-queue-bar').textContent).toContain('Queued follow-up A');
+
+    // Queue a second item B and third item C
+    fireEvent.change(textarea, { target: { value: 'Queued follow-up B' } });
+    fireEvent.click(screen.getByTestId('agent-composer-queue-btn'));
+    fireEvent.change(textarea, { target: { value: 'Queued follow-up C' } });
+    fireEvent.click(screen.getByTestId('agent-composer-queue-btn'));
+
+    const qItems = screen.getAllByTestId(/^agent-queue-item-/);
+    expect(qItems).toHaveLength(3);
+
+    // Zero CJK in en-US queue bar & composer!
+    expect(hasCjk(screen.getByTestId('agent-queue-bar').textContent || '')).toBe(false);
+    expect(screen.getByTestId('agent-queue-bar').textContent).not.toContain('agent.queue.');
+    assertStrictAsciiMono(container);
+
+    // Edit item C -> pulls text back into composer and removes item C from queue
+    const itemCId = qItems[2].getAttribute('data-testid')!.replace('agent-queue-item-', '');
+    fireEvent.click(screen.getByTestId(`agent-queue-edit-${itemCId}`));
+    expect(textarea.value).toBe('Queued follow-up C');
+    expect(screen.getAllByTestId(/^agent-queue-item-/)).toHaveLength(2);
+    fireEvent.change(textarea, { target: { value: '' } });
+
+    // Clean finish on run-q-1 -> auto-dequeues FIFO head ('Queued follow-up A') and dispatches run-q-2!
+    act(() => {
+      streamHandler?.('agent:stream', {
+        sessionId: 'sess-w28-q',
+        runId: 'run-q-1',
+        eventType: 'finish',
+        stopReason: 'stop',
+      });
+    });
+    await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(2));
+    expect(sendSpy.mock.calls[1][0]).toEqual(
+      expect.objectContaining({
+        sessionId: 'sess-w28-q',
+        prompt: 'Queued follow-up A',
+      }),
+    );
+    expect(screen.getAllByTestId(/^agent-queue-item-/)).toHaveLength(1);
+
+    // Queue-row Send Now on item B while run-q-2 is running -> interrupts immediately with interrupt: true!
+    const remainingItemBId = screen
+      .getAllByTestId(/^agent-queue-item-/)[0]
+      .getAttribute('data-testid')!
+      .replace('agent-queue-item-', '');
+    fireEvent.click(screen.getByTestId(`agent-queue-send-now-${remainingItemBId}`));
+    await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(3));
+    expect(sendSpy.mock.calls[2][0]).toEqual(
+      expect.objectContaining({
+        sessionId: 'sess-w28-q',
+        prompt: 'Queued follow-up B',
+        interrupt: true,
+      }),
+    );
+    expect(screen.queryByTestId('agent-queue-bar')).not.toBeInTheDocument();
+
+    // Queue another item D, then finish with stopReason='waiting_hitl' -> MUST NOT auto-dispatch!
+    fireEvent.change(textarea, { target: { value: 'Wait for HITL first' } });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    expect(screen.getByTestId('agent-queue-bar')).toBeInTheDocument();
+
+    act(() => {
+      streamHandler?.('agent:stream', {
+        sessionId: 'sess-w28-q',
+        runId: 'run-q-3',
+        eventType: 'finish',
+        stopReason: 'waiting_hitl',
+      });
+    });
+    await vi.waitFor(() => {
+      expect(screen.getByTestId('agent-queue-send-next-btn')).toBeInTheDocument();
+    });
+    expect(sendSpy).toHaveBeenCalledTimes(3);
+
+    // Clear removes remaining paused queue cleanly
+    fireEvent.click(screen.getByTestId('agent-queue-clear-btn'));
+    expect(screen.queryByTestId('agent-queue-bar')).not.toBeInTheDocument();
+  });
+
+  it('Wave 28 Phase 2 Regression: in-flight interrupt:true ignores untracked background aborted SSE and double-click Send Next never duplicates', async () => {
+    let streamHandler: ((ev: string, data: unknown) => void) | null = null;
+    vi.spyOn(LogsApi, 'subscribe').mockImplementation((cb) => {
+      streamHandler = cb;
+      return () => {};
+    });
+
+    const seedDetail = {
+      session: {
+        id: 'sess-w28-adv',
+        title: 'Interrupt Race',
+        category: 'manual' as const,
+        createdAt: '2026-12-02T00:00:00Z',
+        updatedAt: '2026-12-02T00:00:00Z',
+        messageCount: 1,
+        hostIds: [],
+        pinned: false,
+        archived: false,
+        unread: false,
+      },
+      messages: [
+        {
+          id: 'msg-u-0',
+          sessionId: 'sess-w28-adv',
+          seq: 1,
+          role: 'user' as const,
+          parts: [{ type: 'text' as const, text: 'Initial prompt' }],
+          plainText: 'Initial prompt',
+          createdAt: '2026-12-02T00:00:00Z',
+        },
+      ],
+      activeRunId: 'run-old',
+    };
+    vi.spyOn(AgentApi, 'listSessions').mockResolvedValue([seedDetail.session]);
+    vi.spyOn(AgentApi, 'getSession').mockResolvedValue(seedDetail);
+
+    let resolveSteer!: (val: { sessionId: string; runId: string; messageId: string }) => void;
+    const steerPromise = new Promise<{ sessionId: string; runId: string; messageId: string }>(
+      (resolve) => {
+        resolveSteer = resolve;
+      },
+    );
+    const sendSpy = vi
+      .spyOn(AgentApi, 'sendMessage')
+      .mockResolvedValueOnce({ sessionId: 'sess-w28-adv', runId: 'run-old', messageId: 'msg-u-0' })
+      .mockReturnValueOnce(steerPromise)
+      .mockResolvedValue({ sessionId: 'sess-w28-adv', runId: 'run-q-once', messageId: 'msg-q-once' });
+
+    render(
+      <AgentDrawer
+        open={true}
+        settings={defaultSettings()}
+        locale="en-US"
+        onClose={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+      />,
+    );
+
+    const textarea = screen.getByTestId('agent-composer-textarea') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: 'Initial prompt' } });
+    fireEvent.click(screen.getByTestId('agent-composer-send-btn'));
+    await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId('agent-composer-stop-btn')).toBeInTheDocument();
+    });
+
+    // User triggers Ctrl+Enter Send Now (interrupt: true) while an untracked background cont_* is running
+    fireEvent.change(textarea, { target: { value: 'Pivot immediately' } });
+    fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true });
+    expect(sendSpy).toHaveBeenCalledTimes(2);
+    expect(sendSpy.mock.calls[1][0]).toEqual(
+      expect.objectContaining({
+        sessionId: 'sess-w28-adv',
+        prompt: 'Pivot immediately',
+        interrupt: true,
+      }),
+    );
+
+    // Untracked background cont_* emits aborted BEFORE transport.send resolves -> MUST NOT kill in-flight steer!
+    act(() => {
+      streamHandler?.('agent:stream', {
+        sessionId: 'sess-w28-adv',
+        runId: 'cont_untracked_bg',
+        eventType: 'aborted',
+        stopReason: 'aborted',
+      });
+    });
+
+    // Now resolve the steer RPC -> active streaming MUST latch onto run-new-steer!
+    await act(async () => {
+      resolveSteer({
+        sessionId: 'sess-w28-adv',
+        runId: 'run-new-steer',
+        messageId: 'msg-u-steer',
+      });
+      await steerPromise;
+    });
+    expect(screen.getByTestId('agent-composer-stop-btn')).toBeInTheDocument();
+
+    // Queue 1 follow-up, pause on aborted, then click Send Next twice synchronously -> MUST dispatch ONCE!
+    fireEvent.change(textarea, { target: { value: 'Single dispatch only' } });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    expect(screen.getByTestId('agent-queue-bar')).toBeInTheDocument();
+
+    act(() => {
+      streamHandler?.('agent:stream', {
+        sessionId: 'sess-w28-adv',
+        runId: 'run-new-steer',
+        eventType: 'aborted',
+        stopReason: 'aborted',
+      });
+    });
+
+    const sendNextBtn = await screen.findByTestId('agent-queue-send-next-btn');
+    fireEvent.click(sendNextBtn);
+    fireEvent.click(sendNextBtn);
+    await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(3));
+    expect(sendSpy).toHaveBeenCalledTimes(3);
+  });
 });

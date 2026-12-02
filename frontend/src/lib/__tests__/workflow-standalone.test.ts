@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { localizeWorkflowText } from '@/features/workflow/workflowLocalization';
-import { LogsApi, WorkflowApi } from '@/lib/bridge';
+import { AgentApi, LogsApi, WorkflowApi } from '@/lib/bridge';
 import {
   ensureLocaleLoaded,
   hasCjk,
@@ -372,6 +372,85 @@ describe('Wave 16 validateWorkflowClient & Standalone Catalog', () => {
       expect(hasCjk(localized), `CJK leaked in en-US placeholder for ${raw}: ${localized}`).toBe(
         false,
       );
+    }
+  });
+
+  it('Wave 28: standalone AgentApi exposes activeRunId, supports interrupt:true cleanly, and includes Wave 28 i18n keys', async () => {
+    const events: Array<{ runId: string; eventType: string; stopReason?: string }> = [];
+    const unsub = LogsApi.subscribe(
+      (ev, data) => {
+        if (ev === 'agent:stream' && data && typeof data === 'object') {
+          const d = data as { runId: string; eventType: string; stopReason?: string };
+          events.push({ runId: d.runId, eventType: d.eventType, stopReason: d.stopReason });
+        }
+      },
+      { events: ['agent:stream'] },
+    );
+
+    const sess = await AgentApi.createSession({ title: 'Wave 28 Interrupt Test' });
+    const ack1 = await AgentApi.sendMessage({ sessionId: sess.id, prompt: 'First check' });
+    const detailWhileRunning = await AgentApi.getSession(sess.id);
+    expect(detailWhileRunning.activeRunId).toBe(ack1.runId);
+
+    // Interrupt with second message before first finishes
+    const ack2 = await AgentApi.sendMessage({
+      sessionId: sess.id,
+      prompt: 'Steer immediately',
+      interrupt: true,
+    });
+    expect(ack2.runId).not.toBe(ack1.runId);
+
+    // Wait for second mock stream to complete
+    await new Promise((r) => setTimeout(r, 40));
+    unsub();
+
+    expect(
+      events.some(
+        (e) => e.runId === ack1.runId && e.eventType === 'aborted' && e.stopReason === 'aborted',
+      ),
+    ).toBe(true);
+    expect(events.some((e) => e.runId === ack1.runId && e.eventType === 'finish')).toBe(false);
+    expect(
+      events.some(
+        (e) => e.runId === ack2.runId && e.eventType === 'finish' && e.stopReason === 'stop',
+      ),
+    ).toBe(true);
+
+    const detailAfter = await AgentApi.getSession(sess.id);
+    expect(detailAfter.activeRunId).toBeUndefined();
+
+    // Verify all 23 Wave 28 keys resolve cleanly in zh-CN & en-US with 0 CJK in en-US
+    const w28Keys = [
+      'agent.fork.confirmTitle',
+      'agent.fork.confirmDesc',
+      'agent.fork.confirmDescWithPreview',
+      'agent.fork.confirmBtn',
+      'agent.fork.keptHint',
+      'agent.composer.runningPlaceholder',
+      'agent.composer.queueBtn',
+      'agent.composer.queueShortcutHint',
+      'agent.composer.sendNowBtn',
+      'agent.composer.sendNowShortcutHint',
+      'agent.composer.stopTooltip',
+      'agent.composer.sendingTooltip',
+      'agent.queue.title',
+      'agent.queue.clearAll',
+      'agent.queue.sendNextBtn',
+      'agent.queue.sendNowTooltip',
+      'agent.queue.editTooltip',
+      'agent.queue.removeTooltip',
+      'agent.queue.pausedHint',
+      'agent.queue.refsCount',
+      'agent.truncated.lengthTitle',
+      'agent.truncated.maxRoundsTitle',
+      'agent.truncated.continueBtn',
+    ];
+    for (const k of w28Keys) {
+      const zh = translate('zh-CN', k, { count: 2, preview: 'hi' });
+      const en = translate('en-US', k, { count: 2, preview: 'hi' });
+      expect(zh, `missing zh-CN key ${k}`).not.toBe(k);
+      expect(en, `missing en-US key ${k}`).not.toBe(k);
+      expect(hasCjk(en), `CJK leaked in en-US key ${k}: ${en}`).toBe(false);
     }
   });
 });

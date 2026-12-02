@@ -47,6 +47,32 @@ type LLMTurnResult struct {
 	Text       string
 	ToolCalls  []LLMToolCall
 	Usage      TokenUsage
+	StopReason string // canonical: "stop" | "length" | "tool_calls" | "content_filter"
+}
+
+func normalizeLLMStopReason(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return ""
+	case "stop", "end_turn", "stop_sequence":
+		return "stop"
+	case "length", "max_tokens":
+		return "length"
+	case "tool_calls", "function_call", "tool_use":
+		return "tool_calls"
+	case "content_filter", "refusal":
+		return "content_filter"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+func isAnthropicMaxTokensError(statusCode int, body string) bool {
+	if statusCode != http.StatusBadRequest {
+		return false
+	}
+	lower := strings.ToLower(body)
+	return strings.Contains(lower, "max_tokens")
 }
 
 type StreamDeltaCallback func(kind string, text string)
@@ -75,9 +101,13 @@ type LLMClient struct {
 	detectedMagpieModels   []string
 }
 
+var (
+	llmResponseHeaderTimeout = 120 * time.Second
+	llmStreamIdleTimeout     = 120 * time.Second
+	anthropicMaxTokensTiers  = []int{16384, 8192, 4096}
+)
+
 const (
-	llmResponseHeaderTimeout = 45 * time.Second
-	llmStreamIdleTimeout     = 60 * time.Second
 	llmMaxNonStreamRespBytes = 8 * 1024 * 1024 // 8 MiB cap on non-streaming JSON body
 )
 
@@ -572,7 +602,8 @@ func (c *LLMClient) callOpenAIStream(
 			} `json:"error"`
 			Usage   *openAIUsagePayload `json:"usage"`
 			Choices []struct {
-				Message struct {
+				FinishReason string `json:"finish_reason"`
+				Message      struct {
 					Content          string `json:"content"`
 					ReasoningContent string `json:"reasoning_content"`
 					ToolCalls        []struct {
@@ -595,6 +626,7 @@ func (c *LLMClient) callOpenAIStream(
 			res.Usage = j.Usage.toTokenUsage()
 		}
 		if len(j.Choices) > 0 {
+			res.StopReason = normalizeLLMStopReason(j.Choices[0].FinishReason)
 			m := j.Choices[0].Message
 			res.Reasoning = c.scrub(m.ReasoningContent)
 			res.Text = c.scrub(m.Content)
@@ -647,6 +679,7 @@ func (c *LLMClient) callOpenAIStream(
 	toolMap := make(map[int]*LLMToolCall)
 	sawDone := false
 	sawFinish := false
+	lastFinishReason := ""
 
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -704,8 +737,9 @@ func (c *LLMClient) callOpenAIStream(
 			}
 		}
 		for _, ch := range chunk.Choices {
-			if ch.FinishReason != nil && *ch.FinishReason != "" {
+			if ch.FinishReason != nil && strings.TrimSpace(*ch.FinishReason) != "" {
 				sawFinish = true
+				lastFinishReason = normalizeLLMStopReason(*ch.FinishReason)
 			}
 			if ch.Delta.ReasoningContent != "" {
 				if clean := reasonScrub.Push(ch.Delta.ReasoningContent); clean != "" {
@@ -764,8 +798,26 @@ func (c *LLMClient) callOpenAIStream(
 		res.ToolCalls = append(res.ToolCalls, tc)
 	}
 
+	res.StopReason = lastFinishReason
 	if !sawDone && !sawFinish {
-		return res, errors.New("SSE stream dropped unexpectedly before completion")
+		// Accept clean EOF from OpenAI-compatible proxies that omit `data: [DONE]` / `finish_reason`
+		// ONLY when we received substantive valid output (and every tool call has valid JSON args).
+		hasValidOutput := strings.TrimSpace(res.Text) != ""
+		if len(res.ToolCalls) > 0 {
+			for _, tc := range res.ToolCalls {
+				trimmedArgs := strings.TrimSpace(tc.Arguments)
+				if strings.TrimSpace(tc.Name) == "" || (trimmedArgs != "" && !json.Valid([]byte(trimmedArgs))) {
+					return res, errors.New("SSE stream dropped unexpectedly before completion")
+				}
+			}
+			hasValidOutput = true
+		}
+		if !hasValidOutput {
+			return res, errors.New("SSE stream dropped unexpectedly before completion")
+		}
+		if res.StopReason == "" {
+			res.StopReason = "stop"
+		}
 	}
 	return res, nil
 }
@@ -887,10 +939,9 @@ func (c *LLMClient) callAnthropicStream(
 	}
 
 	payload := map[string]any{
-		"model":      model,
-		"max_tokens": 4096,
-		"stream":     true,
-		"messages":   anthMsgs,
+		"model":    model,
+		"stream":   true,
+		"messages": anthMsgs,
 	}
 	if sysBlocks := buildAnthropicSystemBlocks(sysParts); len(sysBlocks) > 0 {
 		payload["system"] = sysBlocks
@@ -908,46 +959,64 @@ func (c *LLMClient) callAnthropicStream(
 		payload["tools"] = anthTools
 	}
 
-	bodyBytes, err := json.Marshal(payload)
-	if err != nil {
-		return LLMTurnResult{}, err
-	}
 	secret, err := c.resolveSecretHeader(ctx, cand)
 	if err != nil {
 		return LLMTurnResult{}, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return LLMTurnResult{}, err
+	tiers := anthropicMaxTokensTiers
+	if len(tiers) == 0 {
+		tiers = []int{16384, 8192, 4096}
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
-	req.Header.Set("anthropic-version", "2023-06-01")
-	if secret != "" {
-		req.Header.Set("x-api-key", secret)
-	}
+	var resp *http.Response
+	for idx, maxTok := range tiers {
+		payload["max_tokens"] = maxTok
+		bodyBytes, merr := json.Marshal(payload)
+		if merr != nil {
+			return LLMTurnResult{}, merr
+		}
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+		if rerr != nil {
+			return LLMTurnResult{}, rerr
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "text/event-stream")
+		req.Header.Set("anthropic-version", "2023-06-01")
+		if secret != "" {
+			req.Header.Set("x-api-key", secret)
+		}
 
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return LLMTurnResult{}, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		curResp, derr := c.httpClient.Do(req)
+		if derr != nil {
+			return LLMTurnResult{}, derr
+		}
+		if curResp.StatusCode >= 200 && curResp.StatusCode < 300 {
+			resp = curResp
+			break
+		}
+		errBody, _ := io.ReadAll(io.LimitReader(curResp.Body, 4096))
+		_ = curResp.Body.Close()
+		errStr := strings.TrimSpace(string(errBody))
+		if idx+1 < len(tiers) && isAnthropicMaxTokensError(curResp.StatusCode, errStr) {
+			continue
+		}
 		return LLMTurnResult{}, &httpStatusError{
-			statusCode: resp.StatusCode,
-			body:       c.scrub(strings.TrimSpace(string(errBody))),
+			statusCode: curResp.StatusCode,
+			body:       c.scrub(errStr),
 		}
 	}
+	if resp == nil {
+		return LLMTurnResult{}, errors.New("anthropic request failed without HTTP response")
+	}
+	defer resp.Body.Close()
 
 	res := LLMTurnResult{ProviderID: cand.id, ModelID: model}
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "application/json") {
 		// Non-stream fallback Anthropic JSON response (bounded with io.LimitReader)
 		var j struct {
-			Model string `json:"model"`
-			Error *struct {
+			Model      string `json:"model"`
+			StopReason string `json:"stop_reason"`
+			Error      *struct {
 				Type    string `json:"type"`
 				Message string `json:"message"`
 			} `json:"error"`
@@ -969,6 +1038,9 @@ func (c *LLMClient) callAnthropicStream(
 		}
 		if j.Model != "" {
 			res.ModelID = j.Model
+		}
+		if sr := normalizeLLMStopReason(j.StopReason); sr != "" {
+			res.StopReason = sr
 		}
 		if j.Usage != nil {
 			res.Usage = j.Usage.toTokenUsage()
@@ -1051,8 +1123,9 @@ func (c *LLMClient) callAnthropicStream(
 				Message string `json:"message"`
 			} `json:"error"`
 			Message *struct {
-				Model string                 `json:"model"`
-				Usage *anthropicUsagePayload `json:"usage"`
+				Model      string                 `json:"model"`
+				StopReason string                 `json:"stop_reason"`
+				Usage      *anthropicUsagePayload `json:"usage"`
 			} `json:"message"`
 			Usage        *anthropicUsagePayload `json:"usage"`
 			ContentBlock struct {
@@ -1066,6 +1139,7 @@ func (c *LLMClient) callAnthropicStream(
 				Text        string `json:"text"`
 				Thinking    string `json:"thinking"`
 				PartialJSON string `json:"partial_json"`
+				StopReason  string `json:"stop_reason"`
 			} `json:"delta"`
 		}
 		if err := json.Unmarshal([]byte(dataStr), &ev); err != nil {
@@ -1077,6 +1151,9 @@ func (c *LLMClient) callAnthropicStream(
 				if ev.Message.Model != "" {
 					res.ModelID = ev.Message.Model
 				}
+				if sr := normalizeLLMStopReason(ev.Message.StopReason); sr != "" {
+					res.StopReason = sr
+				}
 				if ev.Message.Usage != nil {
 					anthUsage.merge(*ev.Message.Usage)
 				}
@@ -1084,6 +1161,9 @@ func (c *LLMClient) callAnthropicStream(
 		case "message_delta":
 			if ev.Usage != nil {
 				anthUsage.merge(*ev.Usage)
+			}
+			if sr := normalizeLLMStopReason(ev.Delta.StopReason); sr != "" {
+				res.StopReason = sr
 			}
 		case "error":
 			flushScrubbers()
@@ -1157,7 +1237,23 @@ func (c *LLMClient) callAnthropicStream(
 		res.ToolCalls = append(res.ToolCalls, tc)
 	}
 	if !sawStop {
-		return res, errors.New("Anthropic SSE stream dropped unexpectedly before message_stop")
+		// Accept clean EOF from Anthropic-compatible proxies that omit `message_stop`
+		// after already delivering valid text/reasoning/tool output (or hitting max_tokens).
+		hasValidOutput := res.StopReason == "length" || strings.TrimSpace(res.Text) != "" || strings.TrimSpace(res.Reasoning) != ""
+		if len(res.ToolCalls) > 0 {
+			for _, tc := range res.ToolCalls {
+				trimmedArgs := strings.TrimSpace(tc.Arguments)
+				if strings.TrimSpace(tc.Name) == "" || (trimmedArgs != "" && !json.Valid([]byte(trimmedArgs))) {
+					if res.StopReason != "length" {
+						return res, errors.New("Anthropic SSE stream dropped unexpectedly before message_stop")
+					}
+				}
+			}
+			hasValidOutput = true
+		}
+		if !hasValidOutput {
+			return res, errors.New("Anthropic SSE stream dropped unexpectedly before message_stop")
+		}
 	}
 	return res, nil
 }

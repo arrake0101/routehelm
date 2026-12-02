@@ -307,6 +307,7 @@ export interface SendMessageInput {
      */
     "scenario"?: string;
     "retryFromMessageId"?: string;
+    "interrupt"?: boolean;
 }
 
 export interface SessionDTO {
@@ -337,6 +338,7 @@ export interface SessionDTO {
 export interface SessionDetail {
     "session": SessionDTO;
     "messages": MessageDTO[] | null;
+    "activeRunId"?: string;
 }
 
 export interface SessionFilter {

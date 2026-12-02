@@ -211,6 +211,7 @@ export interface UIMessage {
 export interface AgentSessionDetail {
   session: AgentSession;
   messages: UIMessage[];
+  activeRunId?: string;
 }
 
 export interface SendMessageInput {
@@ -223,6 +224,7 @@ export interface SendMessageInput {
   category?: AgentSessionCategory;
   scenario?: 'chat' | 'patrol';
   retryFromMessageId?: string;
+  interrupt?: boolean;
 }
 
 export interface SendMessageAck {
@@ -293,6 +295,15 @@ export interface CapabilityMeta {
   manualOnly: boolean;
 }
 
+export type AgentStreamStopReason =
+  | 'stop'
+  | 'length'
+  | 'max_tool_rounds'
+  | 'waiting_hitl'
+  | 'awaiting_secret_input'
+  | 'aborted'
+  | 'error';
+
 export interface AgentStreamEvent {
   sessionId: string;
   runId: string;
@@ -303,6 +314,8 @@ export interface AgentStreamEvent {
   modelId?: string;
   latencyMs?: number;
   error?: string;
+  stopReason?: AgentStreamStopReason | string;
+  truncated?: boolean;
 }
 
 export interface AgentHITLState {

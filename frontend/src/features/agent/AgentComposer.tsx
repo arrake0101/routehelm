@@ -1,4 +1,16 @@
-import { ArrowUpIcon, PlusIcon, ShieldCheckIcon, SparklesIcon, SquareIcon, XIcon } from 'lucide-react';
+import {
+  ArrowUpIcon,
+  ListOrderedIcon,
+  ListPlusIcon,
+  Loader2Icon,
+  PencilIcon,
+  PlusIcon,
+  ShieldCheckIcon,
+  SparklesIcon,
+  SquareIcon,
+  XIcon,
+  ZapIcon,
+} from 'lucide-react';
 import type * as React from 'react';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -31,6 +43,13 @@ import { ModelPickerPopover } from './ModelPickerPopover';
 export type CanonicalAutonomyMode = AgentAutonomyMode;
 export { normalizeAgentAutonomy };
 
+export interface AgentQueuedPrompt {
+  id: string;
+  text: string;
+  contextRefs: AgentContextRef[];
+  createdAt: number;
+}
+
 function tFallback(locale: string, key: string, zhFallback: string, enFallback: string): string {
   const resolved = translate(locale, key);
   if (resolved !== key) return resolved;
@@ -57,6 +76,10 @@ export interface AgentComposerProps {
   focusTick?: number;
   /** Wave 25 D7: show lightweight `/flow` distill pill when current session has successful ops tools */
   canDistillSession?: boolean;
+  /** Wave 28: Per-session FIFO queued prompts awaiting dispatch */
+  queuedPrompts?: AgentQueuedPrompt[];
+  /** Wave 28: True when auto-dispatch is paused (e.g. awaiting approval/error/abort) while items remain */
+  queuePaused?: boolean;
   onDraftChange?: (val: string) => void;
   onAddContextRef: (ref: AgentContextRef) => void;
   onRemoveContextRef: (id: string) => void;
@@ -67,6 +90,20 @@ export interface AgentComposerProps {
   onOpenAgentSettings: () => void;
   onSend: (draftText?: string) => void;
   onStop: () => void;
+  /** Wave 28: Enqueue a prompt while the Agent is running (default Enter while running) */
+  onQueuePrompt?: (draftText: string) => void;
+  /** Wave 28: Atomically interrupt current run & immediately steer (Ctrl/Cmd+Enter while running) */
+  onSteerNow?: (draftText: string) => void;
+  /** Wave 28: Immediately interrupt & send a specific queued item */
+  onSendQueuedNow?: (queueId: string) => void;
+  /** Wave 28: Pull a queued item back into the composer for editing */
+  onEditQueued?: (queueId: string) => void;
+  /** Wave 28: Remove a specific queued item */
+  onRemoveQueued?: (queueId: string) => void;
+  /** Wave 28: Clear all queued items for this session */
+  onClearQueue?: () => void;
+  /** Wave 28: Manually send the head queued item when idle/paused */
+  onSendNextQueued?: () => void;
 }
 
 interface MentionCandidate {
@@ -93,6 +130,8 @@ function AgentComposerImpl({
   sending = false,
   focusTick = 0,
   canDistillSession = false,
+  queuedPrompts = [],
+  queuePaused = false,
   onDraftChange,
   onAddContextRef,
   onRemoveContextRef,
@@ -103,8 +142,15 @@ function AgentComposerImpl({
   onOpenAgentSettings,
   onSend,
   onStop,
+  onQueuePrompt,
+  onSteerNow,
+  onSendQueuedNow,
+  onEditQueued,
+  onRemoveQueued,
+  onClearQueue,
+  onSendNextQueued,
 }: AgentComposerProps): React.ReactElement {
-  const t = (k: string) => translate(locale, k);
+  const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
   const isControlled = controlledDraft !== undefined;
   const [localDraft, setLocalDraft] = useState<string>(() => draftSeed?.text ?? '');
   const lastSeedNonceRef = useRef<number | null>(draftSeed?.nonce ?? null);
@@ -233,16 +279,50 @@ function AgentComposerImpl({
     });
   };
 
-  const triggerSend = () => {
-    if (streaming || sending) return;
-    const trimmed = draft.trim();
-    if (!trimmed) return;
+  const isActiveRun = streaming || sending;
+  const hasDraftText = draft.trim().length > 0;
+  const canQueueOrSteer = Boolean(onQueuePrompt || onSteerNow);
+
+  const clearComposerAfterSubmit = () => {
     if (!isControlled) {
       setLocalDraft('');
     }
     setMentionQuery(null);
     setMentionRange(null);
     setSlashDismissed(false);
+  };
+
+  const triggerSend = () => {
+    const trimmed = draft.trim();
+    if (!trimmed) return;
+    if (isActiveRun) {
+      if (onQueuePrompt) {
+        clearComposerAfterSubmit();
+        onQueuePrompt(trimmed);
+      } else if (onSteerNow) {
+        clearComposerAfterSubmit();
+        onSteerNow(trimmed);
+      }
+      return;
+    }
+    clearComposerAfterSubmit();
+    onSend(trimmed);
+  };
+
+  const triggerSteerNow = () => {
+    const trimmed = draft.trim();
+    if (!trimmed) return;
+    if (isActiveRun) {
+      if (onSteerNow) {
+        clearComposerAfterSubmit();
+        onSteerNow(trimmed);
+      } else if (onQueuePrompt) {
+        clearComposerAfterSubmit();
+        onQueuePrompt(trimmed);
+      }
+      return;
+    }
+    clearComposerAfterSubmit();
     onSend(trimmed);
   };
 
@@ -417,8 +497,143 @@ function AgentComposerImpl({
         </div>
       )}
 
+      {/* Wave 28: AGY-Style Compact Per-Session Queue Bar Above Composer */}
+      {queuedPrompts.length > 0 && (
+        <div
+          data-testid="agent-queue-bar"
+          className="mb-1.5 flex min-w-0 max-w-full flex-col gap-1 overflow-hidden rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/75 p-1.5 text-[11px]"
+        >
+          <div className="flex min-w-0 items-center justify-between gap-1.5 px-1">
+            <div className="flex min-w-0 items-center gap-1.5 font-medium text-[var(--rh-text-secondary)]">
+              <ListOrderedIcon className="h-3 w-3 shrink-0 text-[var(--rh-agent-text)]" aria-hidden="true" />
+              <span className="truncate">
+                {t('agent.queue.title', { count: queuedPrompts.length })}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {!isActiveRun && onSendNextQueued && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="primary"
+                  data-testid="agent-queue-send-next-btn"
+                  onClick={onSendNextQueued}
+                  className="h-5 px-1.5 text-[10px]"
+                >
+                  <ArrowUpIcon className="h-2.5 w-2.5" />
+                  <span>{t('agent.queue.sendNextBtn')}</span>
+                </Button>
+              )}
+              {onClearQueue && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  data-testid="agent-queue-clear-btn"
+                  onClick={onClearQueue}
+                  className="h-5 px-1.5 text-[10px] text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]"
+                >
+                  {t('agent.queue.clearAll')}
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {queuePaused && !isActiveRun && (
+            <div
+              data-testid="agent-queue-paused-hint"
+              className="rounded-[var(--rh-radius-sm)] bg-[var(--rh-warning-soft)]/55 px-2 py-0.5 text-[10.5px] leading-snug text-[var(--rh-warning-text)]"
+            >
+              {t('agent.queue.pausedHint')}
+            </div>
+          )}
+
+          <div className="flex max-h-[120px] flex-col gap-1 overflow-y-auto">
+            {queuedPrompts.map((item, idx) => (
+              <div
+                key={item.id}
+                data-testid={`agent-queue-item-${item.id}`}
+                className="flex min-w-0 items-center gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]/80 bg-[var(--rh-bg-surface)] px-2 py-1"
+              >
+                <span className="mono shrink-0 text-[10px] text-[var(--rh-text-muted)]">
+                  {idx + 1}.
+                </span>
+                <span
+                  className="min-w-0 flex-1 truncate text-[11px] text-[var(--rh-text-primary)]"
+                  title={item.text}
+                >
+                  {item.text}
+                </span>
+                {item.contextRefs.length > 0 && (
+                  <Badge
+                    variant="neutral"
+                    title={t('agent.queue.refsCount', { count: item.contextRefs.length })}
+                    aria-label={t('agent.queue.refsCount', { count: item.contextRefs.length })}
+                    className="mono shrink-0 px-1 py-0 text-[9.5px]"
+                  >
+                    @{item.contextRefs.length}
+                  </Badge>
+                )}
+                <div className="flex shrink-0 items-center gap-0.5">
+                  {onSendQueuedNow && (
+                    <PromptInputAction tooltip={t('agent.queue.sendNowTooltip')}>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        aria-label={t('agent.queue.sendNowTooltip')}
+                        data-testid={`agent-queue-send-now-${item.id}`}
+                        onClick={() => onSendQueuedNow(item.id)}
+                        className="h-5 w-5 text-[var(--rh-brand-text)] hover:bg-[var(--rh-primary-soft)]"
+                      >
+                        <ZapIcon className="h-3 w-3" />
+                      </Button>
+                    </PromptInputAction>
+                  )}
+                  {onEditQueued && (
+                    <PromptInputAction tooltip={t('agent.queue.editTooltip')}>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        aria-label={t('agent.queue.editTooltip')}
+                        data-testid={`agent-queue-edit-${item.id}`}
+                        onClick={() => onEditQueued(item.id)}
+                        className="h-5 w-5 text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]"
+                      >
+                        <PencilIcon className="h-2.5 w-2.5" />
+                      </Button>
+                    </PromptInputAction>
+                  )}
+                  {onRemoveQueued && (
+                    <PromptInputAction tooltip={t('agent.queue.removeTooltip')}>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        aria-label={t('agent.queue.removeTooltip')}
+                        data-testid={`agent-queue-remove-${item.id}`}
+                        onClick={() => onRemoveQueued(item.id)}
+                        className="h-5 w-5 text-[var(--rh-text-muted)] hover:text-[var(--rh-danger)]"
+                      >
+                        <XIcon className="h-3 w-3" />
+                      </Button>
+                    </PromptInputAction>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Sleek Authentic prompt-kit Floating Pill Composer (no hard divider, no empty top chip row) */}
-      <PromptInput isLoading={streaming || sending} onSubmit={triggerSend}>
+      <PromptInput
+        isLoading={isActiveRun}
+        allowSubmitWhileLoading={canQueueOrSteer}
+        onSubmit={triggerSend}
+        onCtrlEnter={triggerSteerNow}
+      >
         {/* Optional compact @ Context strip — renders ONLY when chips are attached */}
         {hasContextChips && (
           <div
@@ -477,7 +692,11 @@ function AgentComposerImpl({
           rows={2}
           aria-label={t('core.agent.composer.inputLabel')}
           data-testid="agent-composer-textarea"
-          placeholder={t('core.agent.composer.placeholder')}
+          placeholder={
+            isActiveRun && canQueueOrSteer
+              ? t('agent.composer.runningPlaceholder')
+              : t('core.agent.composer.placeholder')
+          }
           value={draft}
           onFocus={() => {
             cancelMentionBlurTimer();
@@ -557,6 +776,45 @@ function AgentComposerImpl({
             }
           }}
         />
+
+        {/* Wave 28: Mid-Run AGY-Style Queue & Send-Now Strip (appears ONLY when running + user typed text; zero 376px squeeze) */}
+        {isActiveRun && hasDraftText && canQueueOrSteer && (
+          <div
+            data-testid="agent-composer-midrun-actions"
+            className="flex min-w-0 flex-wrap items-center justify-end gap-1.5 border-t border-[var(--rh-border-subtle)]/60 px-1.5 pt-1.5 pb-0.5"
+          >
+            {onQueuePrompt && (
+              <PromptInputAction tooltip={t('agent.composer.queueShortcutHint')}>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="primary"
+                  data-testid="agent-composer-queue-btn"
+                  onClick={triggerSend}
+                  className="h-6 gap-1 rounded-full px-2.5 text-[11px]"
+                >
+                  <ListPlusIcon className="h-3 w-3 shrink-0" />
+                  <span>{t('agent.composer.queueBtn')}</span>
+                </Button>
+              </PromptInputAction>
+            )}
+            {onSteerNow && (
+              <PromptInputAction tooltip={t('agent.composer.sendNowShortcutHint')}>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="agent"
+                  data-testid="agent-composer-steer-btn"
+                  onClick={triggerSteerNow}
+                  className="h-6 gap-1 rounded-full px-2.5 text-[11px]"
+                >
+                  <ZapIcon className="h-3 w-3 shrink-0" />
+                  <span>{t('agent.composer.sendNowBtn')}</span>
+                </Button>
+              </PromptInputAction>
+            )}
+          </div>
+        )}
 
         {/* Single-Row Seamless PromptInputActions Bar (no border-t, authentic prompt-kit tooltips) */}
         <PromptInputActions className="justify-between px-1 pt-1">
@@ -699,17 +957,26 @@ function AgentComposerImpl({
             </PromptInputAction>
           </div>
 
-          {streaming ? (
-            <PromptInputAction tooltip={t('core.agent.composer.stopTooltip')}>
+          {isActiveRun ? (
+            <PromptInputAction
+              tooltip={
+                streaming ? t('agent.composer.stopTooltip') : t('agent.composer.sendingTooltip')
+              }
+            >
               <Button
                 size="icon"
                 variant="danger"
                 aria-label={t('core.agent.composer.stop')}
                 data-testid="agent-composer-stop-btn"
+                data-spinning="true"
                 onClick={onStop}
-                className="h-7 w-7 shrink-0 rounded-full shadow-[var(--rh-shadow-card)]"
+                className="relative h-7 w-7 shrink-0 rounded-full shadow-[var(--rh-shadow-card)]"
               >
-                <SquareIcon className="h-3 w-3" />
+                <Loader2Icon
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 m-auto h-6 w-6 animate-spin opacity-60 motion-reduce:animate-none"
+                />
+                <SquareIcon className="relative h-2.5 w-2.5 fill-current" />
               </Button>
             </PromptInputAction>
           ) : (
@@ -717,7 +984,7 @@ function AgentComposerImpl({
               <Button
                 size="icon"
                 variant="primary"
-                disabled={sending || !draft.trim()}
+                disabled={!hasDraftText}
                 aria-label={t('core.agent.composer.send')}
                 data-testid="agent-composer-send-btn"
                 onClick={triggerSend}

@@ -779,6 +779,7 @@ interface HttpSseHub {
   base: string;
   token: string;
   es: EventSource;
+  hasConnectedOnce: boolean;
   lastSseRev: number;
   subscribers: Set<FilteredSubscriber>;
 }
@@ -889,6 +890,10 @@ interface StandaloneState {
   workflows: WorkflowDefinition[] | null;
   workflowRuns: RunDetail[] | null;
   activeRuns: Set<string>;
+  activeRunMeta: Map<
+    string,
+    { sessionId: string; messageId: string; timer: ReturnType<typeof setTimeout> | null }
+  >;
   updaterStatus: UpdaterStatus;
   snapshots: BackupSnapshotInfo[];
   listeners: Set<(ev: string, data: unknown) => void>;
@@ -1501,6 +1506,7 @@ const standalone: StandaloneState = {
   workflows: null,
   workflowRuns: null,
   activeRuns: new Set(),
+  activeRunMeta: new Map(),
   updaterStatus: {
     currentVersion: '1.0.0',
     channel: 'stable',
@@ -2466,9 +2472,25 @@ export const LogsApi = {
           base,
           token,
           es: new EventSource(eventsUrl),
+          hasConnectedOnce: false,
           lastSseRev: 0,
           subscribers: new Set(),
         };
+        hub.es.addEventListener('open', () => {
+          if (!hub.hasConnectedOnce) {
+            hub.hasConnectedOnce = true;
+            return;
+          }
+          const payload = { reconnectedAt: Date.now() };
+          for (const s of [...hub.subscribers]) {
+            if (s.filter && !s.filter.has('sse:reconnected')) continue;
+            try {
+              s.handler('sse:reconnected', payload);
+            } catch {
+              // isolate subscriber errors so other listeners continue receiving events
+            }
+          }
+        });
         for (const ev of allEvents) {
           hub.es.addEventListener(ev, (e) => {
             const msgEv = e as MessageEvent;
@@ -2531,7 +2553,7 @@ export const LogsApi = {
       const bindTopics = (rt: typeof import('@wailsio/runtime')) => {
         if (hub.disposed) return;
         for (const ev of topicsToBind) {
-          if (hub.boundTopics.has(ev)) continue;
+          if (ev === 'sse:reconnected' || hub.boundTopics.has(ev)) continue;
           const u = rt.Events.On(ev, (eventObj: { data: unknown }) => {
             if (hub.disposed) return;
             const payload = eventObj?.data;
@@ -3642,9 +3664,17 @@ export const AgentApi = {
     const sess = standalone.agentSessions.find((s) => s.id === sessionId);
     if (!sess) throw new Error(`Session not found: ${sessionId}`);
     const msgs = standalone.agentMessages.get(sessionId) ?? [];
+    let activeRunId = '';
+    for (const [rid, meta] of standalone.activeRunMeta.entries()) {
+      if (meta.sessionId === sessionId && standalone.activeRuns.has(rid)) {
+        activeRunId = rid;
+        break;
+      }
+    }
     return {
       session: { ...sess, messageCount: msgs.length },
       messages: msgs.map((m) => ({ ...m, parts: [...m.parts] })),
+      ...(activeRunId ? { activeRunId } : {}),
     };
   },
 
@@ -3873,12 +3903,29 @@ export const AgentApi = {
       sessId = created.id;
     }
 
+    if (input.interrupt) {
+      for (const [prevRunId, meta] of Array.from(standalone.activeRunMeta.entries())) {
+        if (meta.sessionId !== sessId) continue;
+        if (meta.timer !== null) clearTimeout(meta.timer);
+        standalone.activeRuns.delete(prevRunId);
+        standalone.activeRunMeta.delete(prevRunId);
+        emitStandalone('agent:stream', {
+          sessionId: sessId,
+          runId: prevRunId,
+          messageId: meta.messageId,
+          eventType: 'aborted',
+          stopReason: 'aborted',
+        });
+      }
+    }
+
     const existing = standalone.agentMessages.get(sessId) ?? [];
     const retryTargetIdx = input.retryFromMessageId
       ? existing.findIndex((m) => m.id === input.retryFromMessageId && m.role === 'assistant')
       : -1;
+    const uniqueSuffix = Math.random().toString(36).slice(2, 6);
     const userMsg: UIMessage = {
-      id: `msg-u-${Date.now().toString(36)}`,
+      id: `msg-u-${Date.now().toString(36)}-${uniqueSuffix}`,
       sessionId: sessId,
       seq: existing.length + 1,
       role: 'user',
@@ -3887,9 +3934,11 @@ export const AgentApi = {
       contextRefs: input.contextRefs,
       createdAt: new Date().toISOString(),
     };
-    const runId = `run-${Date.now().toString(36)}`;
+    const runId = `run-${Date.now().toString(36)}-${uniqueSuffix}`;
     const assistantId =
-      retryTargetIdx >= 0 ? existing[retryTargetIdx].id : `msg-a-${Date.now().toString(36)}`;
+      retryTargetIdx >= 0
+        ? existing[retryTargetIdx].id
+        : `msg-a-${Date.now().toString(36)}-${uniqueSuffix}`;
     const modelId = input.modelId || standalone.settings.agent.routing.primary;
     const providerId = input.providerId || standalone.settings.agent.routing.primary;
 
@@ -3994,8 +4043,18 @@ export const AgentApi = {
     }
 
     standalone.activeRuns.add(runId);
-    setTimeout(() => {
+    emitStandalone('agent:stream', {
+      sessionId: sessId,
+      runId,
+      messageId: assistantId,
+      eventType: 'start',
+      providerId,
+      modelId,
+    });
+    const timer = setTimeout(() => {
+      if (!standalone.activeRuns.has(runId)) return;
       standalone.activeRuns.delete(runId);
+      standalone.activeRunMeta.delete(runId);
       for (const p of assistantParts) {
         emitStandalone('agent:stream', {
           sessionId: sessId,
@@ -4013,8 +4072,11 @@ export const AgentApi = {
         providerId,
         modelId,
         latencyMs: 320,
+        stopReason: wantsMutate ? 'waiting_hitl' : 'stop',
+        truncated: false,
       });
     }, 10);
+    standalone.activeRunMeta.set(runId, { sessionId: sessId, messageId: assistantId, timer });
 
     return { sessionId: sessId, runId, messageId: userMsg.id };
   },
@@ -4024,7 +4086,21 @@ export const AgentApi = {
       await callBackend('AgentService.StopRun', { runId }, [runId]);
       return;
     }
+    const meta = standalone.activeRunMeta.get(runId);
+    if (meta?.timer !== null && meta?.timer !== undefined) {
+      clearTimeout(meta.timer);
+    }
     standalone.activeRuns.delete(runId);
+    standalone.activeRunMeta.delete(runId);
+    if (meta) {
+      emitStandalone('agent:stream', {
+        sessionId: meta.sessionId,
+        runId,
+        messageId: meta.messageId,
+        eventType: 'aborted',
+        stopReason: 'aborted',
+      });
+    }
   },
 
   async approveHitl(

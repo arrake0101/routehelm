@@ -1,8 +1,10 @@
 import {
+  AlertTriangleIcon,
   ArrowLeftIcon,
   CheckIcon,
   HistoryIcon,
   PencilIcon,
+  PlayIcon,
   PlusIcon,
   Settings2Icon,
   ShieldAlertIcon,
@@ -12,7 +14,7 @@ import {
 } from 'lucide-react';
 import type * as React from 'react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Badge, Button, Checkbox, Input } from '@/components/ui';
+import { Alert, Badge, Button, Checkbox, ConfirmDialog, Input } from '@/components/ui';
 import { createRouteHelmChatTransport } from '@/lib/agent-transport';
 import type {
   AgentContextRef,
@@ -20,11 +22,13 @@ import type {
   AgentHITLState,
   AgentSession,
   AgentSessionCategory,
+  AgentSessionDetail,
   AgentStreamEvent,
   MagpieStatus,
   ModelsDevCatalog,
   ResolveSecretInputPayload,
   SecretPromptState,
+  SendMessageInput,
   UIMessage,
   UIMessagePart,
 } from '@/lib/agent-types';
@@ -42,7 +46,11 @@ import {
 import { hasCjk, resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
 import type { AgentCapabilities, HITLApprovalCard, Settings } from '@/lib/settings-schema';
 import { AgentCapabilitiesModal } from './AgentCapabilitiesModal';
-import { AgentComposer, type CanonicalAutonomyMode } from './AgentComposer';
+import {
+  AgentComposer,
+  type AgentQueuedPrompt,
+  type CanonicalAutonomyMode,
+} from './AgentComposer';
 import { AgentHistoryView } from './AgentHistoryView';
 import { AgentMessageList } from './AgentMessageList';
 import { AgentHitlActionContext, type HitlRiskTier } from './HitlApprovalCard';
@@ -78,6 +86,7 @@ export interface AgentDrawerProps {
 }
 
 const MAGPIE_PROBE_TTL_MS = 15_000;
+const NEW_CHAT_QUEUE_KEY = '__new_chat__';
 
 const AGENT_DRAWER_SUBSCRIBE_EVENTS = [
   'agent:stream',
@@ -89,7 +98,60 @@ const AGENT_DRAWER_SUBSCRIBE_EVENTS = [
   'agent:session_updated',
   'agent:providers',
   'agent:ui_nav',
+  'sse:reconnected',
 ] as const;
+
+interface ForkConfirmTarget {
+  sessionId: string;
+  messageId: string;
+  preview: string;
+}
+
+function queueKeyForSession(sid: string): string {
+  return sid || NEW_CHAT_QUEUE_KEY;
+}
+
+function hasPendingApprovalOrSecret(msgs: UIMessage[]): boolean {
+  for (let i = msgs.length - 1; i >= 0; i -= 1) {
+    const m = msgs[i];
+    if (m.role !== 'assistant') continue;
+    for (const p of m.parts) {
+      if (p.type === 'approval-request' && (p.approvalStatus === 'pending' || !p.approvalStatus)) {
+        return true;
+      }
+      if (
+        p.type === 'secret-input-request' &&
+        p.secretPrompt?.status === 'awaiting_secret_input'
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function buildMessageSnippet(msgs: UIMessage[], idx: number): string {
+  const extract = (m?: UIMessage): string => {
+    if (!m) return '';
+    const raw = (
+      m.plainText ||
+      m.parts
+        .filter((p) => p.type === 'text' && p.text)
+        .map((p) => p.text)
+        .join(' ')
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
+    return raw.length > 96 ? `${raw.slice(0, 93)}...` : raw;
+  };
+  const primary = extract(msgs[idx]);
+  if (primary) return primary;
+  for (let i = idx - 1; i >= 0; i -= 1) {
+    const fallback = extract(msgs[i]);
+    if (fallback) return fallback;
+  }
+  return '';
+}
 
 const DISTILLABLE_OPS_TOOLS = new Set([
   'ssh_exec',
@@ -212,8 +274,36 @@ function AgentDrawerImpl({
   const [batchExcludedIds, setBatchExcludedIds] = useState<Set<string>>(() => new Set());
   const [batchBusy, setBatchBusy] = useState(false);
 
+  // Wave 28: Fork confirmation dialog, per-session AGY message queue, and truncated continue notice
+  const [forkConfirmTarget, setForkConfirmTarget] = useState<ForkConfirmTarget | null>(null);
+  const [forkBusy, setForkBusy] = useState(false);
+  const [forkError, setForkError] = useState('');
+  const [queuesBySession, setQueuesBySession] = useState<Record<string, AgentQueuedPrompt[]>>({});
+  const [pausedQueueSessions, setPausedQueueSessions] = useState<Record<string, boolean>>({});
+  const [truncatedNotice, setTruncatedNotice] = useState<{
+    sessionId: string;
+    stopReason: string;
+  } | null>(null);
+
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const queuesBySessionRef = useRef(queuesBySession);
+  queuesBySessionRef.current = queuesBySession;
+  const updateQueues = useCallback(
+    (
+      updater: (
+        prev: Record<string, AgentQueuedPrompt[]>,
+      ) => Record<string, AgentQueuedPrompt[]>,
+    ) => {
+      const next = updater(queuesBySessionRef.current);
+      if (next === queuesBySessionRef.current) return;
+      queuesBySessionRef.current = next;
+      setQueuesBySession(next);
+    },
+    [],
+  );
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
   const editingTitleRef = useRef(editingTitle);
@@ -222,6 +312,7 @@ function AgentDrawerImpl({
   const streamingRunIdRef = useRef(streamingRunId);
   streamingRunIdRef.current = streamingRunId;
   const sendingRef = useRef(false);
+  const interruptingSendRef = useRef(false);
   const rewindingRef = useRef(false);
   const forkingRef = useRef(false);
   const compactingRef = useRef(false);
@@ -360,36 +451,65 @@ function AgentDrawerImpl({
     }
   }, [historyCategory, historyQuery, historyShowArchived]);
 
-  const loadSession = useCallback(async (sid: string) => {
-    discardPendingStreamDeltas();
-    sendEpochRef.current += 1;
-    pendingNewChatSendRef.current = false;
-    streamingRunIdRef.current = '';
-    setStreamingRunId('');
-    const epoch = sendEpochRef.current;
-    if (!sid) {
-      activeSessionIdRef.current = '';
-      setActiveSessionId('');
-      setMessages([]);
-      return;
-    }
-    try {
-      const detail = await AgentApi.getSession(sid);
-      if (epoch !== sendEpochRef.current) return;
-      activeSessionIdRef.current = detail.session.id;
-      setActiveSessionId(detail.session.id);
-      setMessages(detail.messages);
-      if (detail.session.unread) {
-        await AgentApi.markSessionRead(sid);
-        void refreshUnread();
+  const loadSession = useCallback(
+    async (
+      sid: string,
+      opts?: { preserveRunningOnSameSession?: boolean },
+    ): Promise<AgentSessionDetail | null> => {
+      const isSameSession = sid !== '' && sid === activeSessionIdRef.current;
+      const preserveRunning = Boolean(opts?.preserveRunningOnSameSession && isSameSession);
+
+      if (!preserveRunning) {
+        discardPendingStreamDeltas();
+        sendEpochRef.current += 1;
+        pendingNewChatSendRef.current = false;
+        interruptingSendRef.current = false;
+        streamingRunIdRef.current = '';
+        setStreamingRunId('');
+        sendingRef.current = false;
+        setSending(false);
       }
-    } catch {
-      if (epoch !== sendEpochRef.current) return;
-      activeSessionIdRef.current = '';
-      setActiveSessionId('');
-      setMessages([]);
-    }
-  }, [discardPendingStreamDeltas, refreshUnread]);
+
+      const epoch = sendEpochRef.current;
+      if (!sid) {
+        activeSessionIdRef.current = '';
+        setActiveSessionId('');
+        setMessages([]);
+        setTruncatedNotice(null);
+        return null;
+      }
+      try {
+        const detail = await AgentApi.getSession(sid);
+        if (epoch !== sendEpochRef.current) return null;
+        activeSessionIdRef.current = detail.session.id;
+        setActiveSessionId(detail.session.id);
+        setMessages(detail.messages);
+        const backendActiveRun =
+          typeof detail.activeRunId === 'string' ? detail.activeRunId.trim() : '';
+        if (backendActiveRun && !finishedRunsRef.current.has(backendActiveRun)) {
+          streamingRunIdRef.current = backendActiveRun;
+          setStreamingRunId(backendActiveRun);
+        } else if (!preserveRunning) {
+          streamingRunIdRef.current = '';
+          setStreamingRunId('');
+        }
+        if (detail.session.unread) {
+          await AgentApi.markSessionRead(sid);
+          void refreshUnread();
+        }
+        return detail;
+      } catch {
+        if (epoch !== sendEpochRef.current) return null;
+        if (!preserveRunning) {
+          activeSessionIdRef.current = '';
+          setActiveSessionId('');
+          setMessages([]);
+        }
+        return null;
+      }
+    },
+    [discardPendingStreamDeltas, refreshUnread],
+  );
 
   const refreshUnreadRef = useRef(refreshUnread);
   refreshUnreadRef.current = refreshUnread;
@@ -511,6 +631,8 @@ function AgentDrawerImpl({
     if (!open) {
       setView('chat');
       setCapsModalOpen(false);
+      setForkConfirmTarget(null);
+      setForkError('');
     }
   }, [open]);
 
@@ -606,9 +728,33 @@ function AgentDrawerImpl({
     });
   }, [workflows]);
 
+  const migrateNewChatQueue = useCallback(
+    (realSessionId: string) => {
+      if (!realSessionId) return;
+      updateQueues((prev) => {
+        const pending = prev[NEW_CHAT_QUEUE_KEY];
+        if (!pending || pending.length === 0) return prev;
+        const existing = prev[realSessionId] ?? [];
+        const next = { ...prev, [realSessionId]: [...existing, ...pending] };
+        delete next[NEW_CHAT_QUEUE_KEY];
+        return next;
+      });
+    },
+    [updateQueues],
+  );
+
+  const dispatchNextQueuedRef = useRef<((targetSessionId: string) => void) | null>(null);
+
   // Subscribe once to real-time agent:* events so activeSessionId changes never tear down SSE EventSource
   useEffect(() => {
     const unsub = LogsApi.subscribe((ev, data) => {
+      if (ev === 'sse:reconnected') {
+        const sid = activeSessionIdRef.current;
+        if (sid) {
+          void loadSessionRef.current(sid, { preserveRunningOnSameSession: true });
+        }
+        return;
+      }
       if (ev === 'agent:stream' && data) {
         const se = data as AgentStreamEvent;
         const curSid = activeSessionIdRef.current;
@@ -619,19 +765,41 @@ function AgentDrawerImpl({
         if (!matchesSession && !matchesRun && !matchesPendingNewSend) {
           return;
         }
+        // Wave 28: Strict runId isolation — never let an older/canceled/stale run interfere with active run,
+        // and while an interrupt:true steer request is awaiting the new run's start/ack, ignore trailing
+        // part/finish/aborted/error events from any background run being canceled on the backend.
+        const isStaleRun = Boolean(
+          se.runId &&
+            ((curRun !== '' && se.runId !== curRun) || finishedRunsRef.current.has(se.runId)),
+        );
+        const awaitingInterruptedNewRun = interruptingSendRef.current && curRun === '';
         if (se.eventType === 'start') {
+          if (se.runId && finishedRunsRef.current.has(se.runId)) {
+            return;
+          }
+          interruptingSendRef.current = false;
           flushPendingStreamDeltas();
           setStreamError('');
+          setTruncatedNotice(null);
           if (se.sessionId && curSid === '' && pendingNewChatSendRef.current) {
             pendingNewChatSendRef.current = false;
             activeSessionIdRef.current = se.sessionId;
             setActiveSessionId(se.sessionId);
+            migrateNewChatQueue(se.sessionId);
           }
           if (se.runId && !finishedRunsRef.current.has(se.runId)) {
             streamingRunIdRef.current = se.runId;
             setStreamingRunId(se.runId);
           }
         } else if (se.eventType === 'part' && se.part) {
+          if (isStaleRun || awaitingInterruptedNewRun) {
+            return;
+          }
+          // Re-latch streamingRunId if a start event was missed (e.g. fast reconnect)
+          if (se.runId && curRun === '' && !finishedRunsRef.current.has(se.runId) && matchesSession) {
+            streamingRunIdRef.current = se.runId;
+            setStreamingRunId(se.runId);
+          }
           const part = se.part;
           const isBatchableDelta =
             Boolean(se.messageId) && (part.type === 'text' || part.type === 'reasoning');
@@ -652,30 +820,102 @@ function AgentDrawerImpl({
             applyStreamEventsBatch([se]);
           }
         } else if (se.eventType === 'finish' || se.eventType === 'aborted') {
-          flushPendingStreamDeltas();
+          // Strict runId isolation: trailing finish/aborted from an older or canceled run MUST NOT interfere
+          if (isStaleRun || awaitingInterruptedNewRun) {
+            if (se.runId) {
+              finishedRunsRef.current.add(se.runId);
+            }
+            return;
+          }
           if (se.runId) {
             finishedRunsRef.current.add(se.runId);
           }
+          flushPendingStreamDeltas();
           streamingRunIdRef.current = '';
           setStreamingRunId('');
-          if (se.sessionId) {
-            activeSessionIdRef.current = se.sessionId;
-            setActiveSessionId(se.sessionId);
-            void loadSessionRef.current(se.sessionId);
+          sendingRef.current = false;
+          setSending(false);
+          const stopReason = (
+            se.stopReason || (se.eventType === 'aborted' ? 'aborted' : 'stop')
+          ).toLowerCase();
+          const isTruncated = Boolean(
+            se.truncated || stopReason === 'length' || stopReason === 'max_tool_rounds',
+          );
+          const isAwaitingUserAction =
+            stopReason === 'waiting_hitl' || stopReason === 'awaiting_secret_input';
+          const targetSid = se.sessionId || curSid;
+          const qKey = queueKeyForSession(targetSid);
+
+          if (isTruncated && targetSid) {
+            setTruncatedNotice({ sessionId: targetSid, stopReason });
+          } else {
+            setTruncatedNotice((prev) => (prev && prev.sessionId === targetSid ? null : prev));
           }
+
+          const shouldAutoDispatch =
+            se.eventType === 'finish' &&
+            !isTruncated &&
+            !isAwaitingUserAction &&
+            stopReason !== 'aborted' &&
+            stopReason !== 'error';
+
+          if (!shouldAutoDispatch && (queuesBySessionRef.current[qKey]?.length ?? 0) > 0) {
+            setPausedQueueSessions((prev) => ({ ...prev, [qKey]: true }));
+          }
+
+          const reloadPromise: Promise<AgentSessionDetail | null> = se.sessionId
+            ? (() => {
+                activeSessionIdRef.current = se.sessionId;
+                setActiveSessionId(se.sessionId);
+                return loadSessionRef.current(se.sessionId);
+              })()
+            : Promise.resolve(null);
+
+          if (shouldAutoDispatch && targetSid) {
+            void reloadPromise.then((detail) => {
+              if (activeSessionIdRef.current !== targetSid) return;
+              if (streamingRunIdRef.current || sendingRef.current) return;
+              if (detail?.activeRunId && !finishedRunsRef.current.has(detail.activeRunId)) return;
+              const checkMsgs = detail ? detail.messages : messagesRef.current;
+              if (hasPendingApprovalOrSecret(checkMsgs)) {
+                if ((queuesBySessionRef.current[qKey]?.length ?? 0) > 0) {
+                  setPausedQueueSessions((prev) => ({ ...prev, [qKey]: true }));
+                }
+                return;
+              }
+              if ((queuesBySessionRef.current[qKey]?.length ?? 0) > 0) {
+                dispatchNextQueuedRef.current?.(targetSid);
+              }
+            });
+          }
+
           if (openRef.current) {
             void refreshSessionsRef.current();
           } else {
             dirtySessionsRef.current = true;
           }
         } else if (se.eventType === 'error') {
-          flushPendingStreamDeltas();
+          // Strict runId isolation: stale run errors never terminate a newer active run or steer request
+          if (isStaleRun || awaitingInterruptedNewRun) {
+            if (se.runId) {
+              finishedRunsRef.current.add(se.runId);
+            }
+            return;
+          }
           if (se.runId) {
             finishedRunsRef.current.add(se.runId);
           }
+          flushPendingStreamDeltas();
           streamingRunIdRef.current = '';
           setStreamingRunId('');
+          sendingRef.current = false;
+          setSending(false);
           setStreamError(se.error || translate(localeRef.current, 'core.agent.drawer.execFailed'));
+          const targetSid = se.sessionId || curSid;
+          const qKey = queueKeyForSession(targetSid);
+          if ((queuesBySessionRef.current[qKey]?.length ?? 0) > 0) {
+            setPausedQueueSessions((prev) => ({ ...prev, [qKey]: true }));
+          }
           if (se.sessionId) {
             activeSessionIdRef.current = se.sessionId;
             setActiveSessionId(se.sessionId);
@@ -846,7 +1086,7 @@ function AgentDrawerImpl({
       discardPendingStreamDeltas();
       unsub();
     };
-  }, [applyStreamEventsBatch, discardPendingStreamDeltas, flushPendingStreamDeltas]);
+  }, [applyStreamEventsBatch, discardPendingStreamDeltas, flushPendingStreamDeltas, migrateNewChatQueue]);
 
   useEffect(() => {
     if (!open || view !== 'chat' || !activeSessionId) {
@@ -860,11 +1100,29 @@ function AgentDrawerImpl({
     titleInputRef.current?.select();
   }, [editingTitle]);
 
-  const handleSendRef = useRef<((overridePrompt?: string) => Promise<void>) | null>(null);
+  const handleSendRef = useRef<
+    | ((
+        overridePrompt?: string,
+        opts?: {
+          skipUserBubble?: boolean;
+          retryFromMessageId?: string;
+          contextRefsOverride?: AgentContextRef[];
+          interrupt?: boolean;
+        },
+      ) => Promise<void>)
+    | null
+  >(null);
   const handleStopRef = useRef<(() => Promise<void>) | null>(null);
   const handleChangeAutonomyRef = useRef<((next: CanonicalAutonomyMode) => void) | null>(null);
   const handleRewindMessageRef = useRef<((msg: UIMessage) => Promise<void>) | null>(null);
-  const handleForkRef = useRef<((messageId: string) => Promise<void>) | null>(null);
+  const handleForkRef = useRef<((messageId: string) => void) | null>(null);
+  const handleQueuePromptRef = useRef<((draftText: string) => void) | null>(null);
+  const handleSteerNowRef = useRef<((draftText: string) => void) | null>(null);
+  const handleSendQueuedNowRef = useRef<((queueId: string) => void) | null>(null);
+  const handleEditQueuedRef = useRef<((queueId: string) => void) | null>(null);
+  const handleRemoveQueuedRef = useRef<((queueId: string) => void) | null>(null);
+  const handleClearQueueRef = useRef<(() => void) | null>(null);
+  const handleSendNextQueuedRef = useRef<(() => void) | null>(null);
 
   const handleCopyMessage = useCallback((txt: string) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -877,7 +1135,35 @@ function AgentDrawerImpl({
   }, []);
 
   const handleStableFork = useCallback((mid: string) => {
-    void handleForkRef.current?.(mid);
+    handleForkRef.current?.(mid);
+  }, []);
+
+  const handleComposerQueue = useCallback((draftText: string) => {
+    handleQueuePromptRef.current?.(draftText);
+  }, []);
+
+  const handleComposerSteerNow = useCallback((draftText: string) => {
+    handleSteerNowRef.current?.(draftText);
+  }, []);
+
+  const handleComposerSendQueuedNow = useCallback((queueId: string) => {
+    handleSendQueuedNowRef.current?.(queueId);
+  }, []);
+
+  const handleComposerEditQueued = useCallback((queueId: string) => {
+    handleEditQueuedRef.current?.(queueId);
+  }, []);
+
+  const handleComposerRemoveQueued = useCallback((queueId: string) => {
+    handleRemoveQueuedRef.current?.(queueId);
+  }, []);
+
+  const handleComposerClearQueue = useCallback(() => {
+    handleClearQueueRef.current?.();
+  }, []);
+
+  const handleComposerSendNextQueued = useCallback(() => {
+    handleSendNextQueuedRef.current?.();
   }, []);
 
   const handleResolveSecretInput = useCallback(
@@ -1239,15 +1525,39 @@ function AgentDrawerImpl({
 
   const handleSend = async (
     overridePrompt?: string,
-    opts?: { skipUserBubble?: boolean; retryFromMessageId?: string; contextRefsOverride?: AgentContextRef[] },
+    opts?: {
+      skipUserBubble?: boolean;
+      retryFromMessageId?: string;
+      contextRefsOverride?: AgentContextRef[];
+      interrupt?: boolean;
+    },
   ) => {
-    if (sendingRef.current) return;
+    if (sendingRef.current && !opts?.interrupt) return;
     const text = (overridePrompt ?? '').trim();
     if (!text) return;
+
+    if (opts?.interrupt) {
+      flushPendingStreamDeltas();
+      const prevRunId = streamingRunIdRef.current;
+      if (prevRunId) {
+        finishedRunsRef.current.add(prevRunId);
+      }
+      streamingRunIdRef.current = '';
+      setStreamingRunId('');
+      sendEpochRef.current += 1;
+      interruptingSendRef.current = true;
+    }
+
     sendingRef.current = true;
     setSending(true);
     setStreamError('');
     setPendingSeedCard('');
+    setTruncatedNotice(null);
+    setForkConfirmTarget(null);
+    setForkError('');
+
+    const activeQKey = queueKeyForSession(activeSessionIdRef.current);
+    setPausedQueueSessions((prev) => (prev[activeQKey] ? { ...prev, [activeQKey]: false } : prev));
 
     const baseRefs = opts?.contextRefsOverride ?? contextRefs;
     const effectiveRefs = [...baseRefs];
@@ -1289,7 +1599,7 @@ function AgentDrawerImpl({
       const optimisticUser: UIMessage = {
         id: tempUserId,
         sessionId: activeSessionIdRef.current || '',
-        seq: messages.length + 1,
+        seq: messagesRef.current.length + 1,
         role: 'user',
         parts: [{ type: 'text', text }],
         plainText: text,
@@ -1306,7 +1616,7 @@ function AgentDrawerImpl({
     const epoch = sendEpochRef.current;
 
     try {
-      const ack = await transport.send({
+      const sendPayload: SendMessageInput = {
         sessionId: activeSessionIdRef.current || undefined,
         prompt: text,
         contextRefs: effectiveRefs,
@@ -1314,10 +1624,13 @@ function AgentDrawerImpl({
         providerId: hasManualModelOverride ? selectedProviderId : undefined,
         modelId: hasManualModelOverride ? selectedModelId : undefined,
         retryFromMessageId: opts?.retryFromMessageId,
-      });
+        ...(opts?.interrupt ? { interrupt: true } : {}),
+      };
+      const ack = await transport.send(sendPayload);
       if (epoch !== sendEpochRef.current) {
         return;
       }
+      interruptingSendRef.current = false;
       pendingNewChatSendRef.current = false;
       const latchedDifferent =
         wasEmptySession &&
@@ -1325,6 +1638,7 @@ function AgentDrawerImpl({
         activeSessionIdRef.current !== ack.sessionId;
       activeSessionIdRef.current = ack.sessionId;
       setActiveSessionId(ack.sessionId);
+      migrateNewChatQueue(ack.sessionId);
 
       if (!opts?.skipUserBubble) {
         setMessages((prev) => {
@@ -1350,6 +1664,7 @@ function AgentDrawerImpl({
       if (epoch !== sendEpochRef.current) {
         return;
       }
+      interruptingSendRef.current = false;
       pendingNewChatSendRef.current = false;
       if (!opts?.skipUserBubble) {
         setMessages((prev) => prev.filter((m) => m.id !== tempUserId));
@@ -1359,24 +1674,177 @@ function AgentDrawerImpl({
       setStreamingRunId('');
       setStreamError(e instanceof Error ? e.message : String(e));
     } finally {
-      sendingRef.current = false;
-      setSending(false);
+      if (epoch === sendEpochRef.current) {
+        interruptingSendRef.current = false;
+        sendingRef.current = false;
+        setSending(false);
+      }
     }
   };
 
   const handleStop = async () => {
     const rid = streamingRunIdRef.current || streamingRunId;
-    if (!rid) return;
+    const qKey = queueKeyForSession(activeSessionIdRef.current);
+    if ((queuesBySessionRef.current[qKey]?.length ?? 0) > 0) {
+      setPausedQueueSessions((prev) => ({ ...prev, [qKey]: true }));
+    }
+    if (!rid) {
+      if (sendingRef.current) {
+        sendEpochRef.current += 1;
+        interruptingSendRef.current = false;
+        pendingNewChatSendRef.current = false;
+        sendingRef.current = false;
+        setSending(false);
+      }
+      return;
+    }
     try {
       await transport.abort(rid);
     } catch {
       // Run may have already terminated right before Stop clicked; never throw unhandled error
     } finally {
       finishedRunsRef.current.add(rid);
+      interruptingSendRef.current = false;
       streamingRunIdRef.current = '';
       setStreamingRunId('');
+      sendingRef.current = false;
+      setSending(false);
     }
   };
+
+  const handleQueuePrompt = (draftText: string) => {
+    const trimmed = draftText.trim();
+    if (!trimmed) return;
+    const qKey = queueKeyForSession(activeSessionIdRef.current);
+    const snapshotRefs = [...contextRefs];
+    const entry: AgentQueuedPrompt = {
+      id: `q-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+      text: trimmed,
+      contextRefs: snapshotRefs,
+      createdAt: Date.now(),
+    };
+    updateQueues((prev) => ({
+      ...prev,
+      [qKey]: [...(prev[qKey] ?? []), entry],
+    }));
+    setPausedQueueSessions((prev) => (prev[qKey] ? { ...prev, [qKey]: false } : prev));
+  };
+
+  const handleSteerNow = (draftText: string) => {
+    const trimmed = draftText.trim();
+    if (!trimmed) return;
+    void handleSend(trimmed, { interrupt: true });
+  };
+
+  const handleSendQueuedNow = (queueId: string) => {
+    const qKey = queueKeyForSession(activeSessionIdRef.current);
+    const list = queuesBySessionRef.current[qKey] ?? [];
+    const target = list.find((item) => item.id === queueId);
+    if (!target) return;
+    let becameEmpty = false;
+    updateQueues((prev) => {
+      const cur = prev[qKey] ?? [];
+      const next = cur.filter((item) => item.id !== queueId);
+      if (next.length === 0) {
+        becameEmpty = true;
+        const copy = { ...prev };
+        delete copy[qKey];
+        return copy;
+      }
+      return { ...prev, [qKey]: next };
+    });
+    if (becameEmpty) {
+      setPausedQueueSessions((prev) => (prev[qKey] ? { ...prev, [qKey]: false } : prev));
+    }
+    const isCurrentlyRunning = Boolean(streamingRunIdRef.current || sendingRef.current);
+    void handleSend(target.text, {
+      contextRefsOverride: target.contextRefs.length > 0 ? target.contextRefs : undefined,
+      interrupt: isCurrentlyRunning,
+    });
+  };
+
+  const handleEditQueued = (queueId: string) => {
+    const qKey = queueKeyForSession(activeSessionIdRef.current);
+    const list = queuesBySessionRef.current[qKey] ?? [];
+    const target = list.find((item) => item.id === queueId);
+    if (!target) return;
+    let becameEmpty = false;
+    updateQueues((prev) => {
+      const cur = prev[qKey] ?? [];
+      const next = cur.filter((item) => item.id !== queueId);
+      if (next.length === 0) {
+        becameEmpty = true;
+        const copy = { ...prev };
+        delete copy[qKey];
+        return copy;
+      }
+      return { ...prev, [qKey]: next };
+    });
+    if (becameEmpty) {
+      setPausedQueueSessions((prev) => (prev[qKey] ? { ...prev, [qKey]: false } : prev));
+    }
+    applyDraftSeed(target.text);
+    if (target.contextRefs.length > 0) {
+      setContextRefs([...target.contextRefs]);
+    }
+    setComposerFocusTick((v) => v + 1);
+  };
+
+  const handleRemoveQueued = (queueId: string) => {
+    const qKey = queueKeyForSession(activeSessionIdRef.current);
+    let becameEmpty = false;
+    updateQueues((prev) => {
+      const cur = prev[qKey] ?? [];
+      const next = cur.filter((item) => item.id !== queueId);
+      if (next.length === 0) {
+        becameEmpty = true;
+        const copy = { ...prev };
+        delete copy[qKey];
+        return copy;
+      }
+      return { ...prev, [qKey]: next };
+    });
+    if (becameEmpty) {
+      setPausedQueueSessions((prev) => (prev[qKey] ? { ...prev, [qKey]: false } : prev));
+    }
+  };
+
+  const handleClearQueue = () => {
+    const qKey = queueKeyForSession(activeSessionIdRef.current);
+    updateQueues((prev) => {
+      if (!(qKey in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[qKey];
+      return copy;
+    });
+    setPausedQueueSessions((prev) => (prev[qKey] ? { ...prev, [qKey]: false } : prev));
+  };
+
+  const dispatchNextQueuedForSession = (targetSessionId: string) => {
+    const qKey = queueKeyForSession(targetSessionId);
+    const list = queuesBySessionRef.current[qKey] ?? [];
+    if (list.length === 0) return;
+    const [head, ...rest] = list;
+    updateQueues((prev) => {
+      if (rest.length === 0) {
+        const copy = { ...prev };
+        delete copy[qKey];
+        return copy;
+      }
+      return { ...prev, [qKey]: rest };
+    });
+    setPausedQueueSessions((prev) => (prev[qKey] ? { ...prev, [qKey]: false } : prev));
+    void handleSend(head.text, {
+      contextRefsOverride: head.contextRefs.length > 0 ? head.contextRefs : undefined,
+    });
+  };
+
+  const handleSendNextQueued = () => {
+    if (streamingRunIdRef.current || sendingRef.current) return;
+    dispatchNextQueuedForSession(activeSessionIdRef.current);
+  };
+
+  dispatchNextQueuedRef.current = dispatchNextQueuedForSession;
 
   const handleRewindMessage = async (clickedMsg: UIMessage) => {
     if (!activeSessionId || streamingRunIdRef.current || sendingRef.current || rewindingRef.current) {
@@ -1428,20 +1896,49 @@ function AgentDrawerImpl({
     }
   };
 
-  const handleFork = async (messageId: string) => {
-    if (!activeSessionId || forkingRef.current) return;
+  const requestForkConfirmation = (messageId: string) => {
+    const sid = activeSessionIdRef.current;
+    if (!sid || forkingRef.current || streamingRunIdRef.current || sendingRef.current) {
+      return;
+    }
+    const idx = messagesRef.current.findIndex((m) => m.id === messageId);
+    const preview = idx >= 0 ? buildMessageSnippet(messagesRef.current, idx) : '';
+    setForkError('');
+    setForkConfirmTarget({
+      sessionId: sid,
+      messageId,
+      preview,
+    });
+  };
+
+  const executeConfirmedFork = async (sourceSessionId: string, messageId: string) => {
+    if (!sourceSessionId || forkingRef.current) return;
     forkingRef.current = true;
+    setForkBusy(true);
+    setForkError('');
     try {
       discardPendingStreamDeltas();
-      const forked = await AgentApi.forkSession(activeSessionId, messageId);
+      const forked = await AgentApi.forkSession(sourceSessionId, messageId);
+      sendEpochRef.current += 1;
+      pendingNewChatSendRef.current = false;
+      interruptingSendRef.current = false;
+      streamingRunIdRef.current = '';
+      setStreamingRunId('');
+      sendingRef.current = false;
+      setSending(false);
       activeSessionIdRef.current = forked.session.id;
       setActiveSessionId(forked.session.id);
       setMessages(forked.messages);
+      setTruncatedNotice(null);
+      setForkConfirmTarget(null);
       await refreshSessions();
     } catch (e) {
-      setStreamError(e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      setForkError(msg);
+      setStreamError(msg);
     } finally {
       forkingRef.current = false;
+      setForkBusy(false);
     }
   };
 
@@ -1490,7 +1987,14 @@ function AgentDrawerImpl({
   handleStopRef.current = handleStop;
   handleChangeAutonomyRef.current = handleChangeAutonomy;
   handleRewindMessageRef.current = handleRewindMessage;
-  handleForkRef.current = handleFork;
+  handleForkRef.current = requestForkConfirmation;
+  handleQueuePromptRef.current = handleQueuePrompt;
+  handleSteerNowRef.current = handleSteerNow;
+  handleSendQueuedNowRef.current = handleSendQueuedNow;
+  handleEditQueuedRef.current = handleEditQueued;
+  handleRemoveQueuedRef.current = handleRemoveQueued;
+  handleClearQueueRef.current = handleClearQueue;
+  handleSendNextQueuedRef.current = handleSendNextQueued;
 
   const handleToggleCapability = (key: keyof AgentCapabilities, next: boolean) => {
     setCapsModalOpen(false);
@@ -1545,18 +2049,43 @@ function AgentDrawerImpl({
     setView('chat');
     sendEpochRef.current += 1;
     pendingNewChatSendRef.current = false;
+    interruptingSendRef.current = false;
+    sendingRef.current = false;
+    setSending(false);
     activeSessionIdRef.current = '';
     setActiveSessionId('');
     streamingRunIdRef.current = '';
     setStreamingRunId('');
     setMessages([]);
     setStreamError('');
+    setTruncatedNotice(null);
     setPendingSeedCard('');
     setDismissedFocusedHostIds(new Set());
+    updateQueues((prev) => {
+      if (!(NEW_CHAT_QUEUE_KEY in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[NEW_CHAT_QUEUE_KEY];
+      return copy;
+    });
+    setPausedQueueSessions((prev) =>
+      prev[NEW_CHAT_QUEUE_KEY] ? { ...prev, [NEW_CHAT_QUEUE_KEY]: false } : prev,
+    );
     setComposerFocusTick((v) => v + 1);
   };
 
+  const activeQueueKey = queueKeyForSession(activeSessionId);
+  const activeQueuedPrompts = queuesBySession[activeQueueKey] ?? [];
+  const isActiveQueuePaused = Boolean(pausedQueueSessions[activeQueueKey]);
+  const showTruncatedBanner = Boolean(
+    truncatedNotice &&
+      truncatedNotice.sessionId === activeSessionId &&
+      !streamingRunId &&
+      !sending,
+  );
+  const isZhLocaleFlag = resolveEffectiveLocale(locale).toLowerCase().startsWith('zh');
+
   return (
+    <>
     <aside
       className="rh-drawer"
       aria-label={t('core.agent.drawer.title')}
@@ -1760,7 +2289,7 @@ function AgentDrawerImpl({
           busySessionId={busyHistorySessionId}
           locale={locale}
           onSelectSession={(sid) => {
-            void loadSession(sid);
+            void loadSession(sid, { preserveRunningOnSameSession: sid === activeSessionIdRef.current });
             setView('chat');
           }}
           onCategoryChange={setHistoryCategory}
@@ -1798,15 +2327,26 @@ function AgentDrawerImpl({
               discardPendingStreamDeltas();
               sendEpochRef.current += 1;
               pendingNewChatSendRef.current = false;
+              interruptingSendRef.current = false;
               streamingRunIdRef.current = '';
               setStreamingRunId('');
+              sendingRef.current = false;
+              setSending(false);
             }
             void AgentApi.deleteSession(sid)
               .then(() => {
-                if (sid === activeSessionId) {
+                updateQueues((prev) => {
+                  if (!(sid in prev)) return prev;
+                  const copy = { ...prev };
+                  delete copy[sid];
+                  return copy;
+                });
+                setPausedQueueSessions((prev) => (prev[sid] ? { ...prev, [sid]: false } : prev));
+                if (sid === activeSessionIdRef.current) {
                   activeSessionIdRef.current = '';
                   setActiveSessionId('');
                   setMessages([]);
+                  setTruncatedNotice(null);
                 }
                 void refreshSessions();
               })
@@ -2023,6 +2563,52 @@ function AgentDrawerImpl({
             );
           })()}
 
+          {/* Wave 28: Explicit Truncated Reply Banner with 1-Click Continue */}
+          {showTruncatedBanner && truncatedNotice && (
+            <div
+              data-testid="agent-truncated-banner"
+              className="mx-2.5 mb-1.5 flex shrink-0 items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-warning-border)] bg-[var(--rh-warning-soft)]/55 px-2.5 py-1.5 text-[11px] text-[var(--rh-text-primary)]"
+            >
+              <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                <AlertTriangleIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-warning)]" />
+                <span className="min-w-0 flex-1 leading-snug">
+                  {truncatedNotice.stopReason === 'max_tool_rounds'
+                    ? t('agent.truncated.maxRoundsTitle')
+                    : t('agent.truncated.lengthTitle')}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="primary"
+                  data-testid="agent-continue-truncated-btn"
+                  onClick={() => {
+                    setTruncatedNotice(null);
+                    void handleSend(
+                      isZhLocaleFlag
+                        ? '请继续刚才未完成的内容。'
+                        : 'Please continue from where you left off.',
+                    );
+                  }}
+                >
+                  <PlayIcon className="h-2.5 w-2.5" />
+                  <span>{t('agent.truncated.continueBtn')}</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  aria-label={t('core.agent.drawer.close')}
+                  onClick={() => setTruncatedNotice(null)}
+                  className="h-5 w-5"
+                >
+                  <XIcon className="h-3 w-3" />
+                </Button>
+              </div>
+            </div>
+          )}
+
           <AgentComposer
             settings={settings}
             locale={locale}
@@ -2039,6 +2625,8 @@ function AgentDrawerImpl({
             sending={sending}
             focusTick={composerFocusTick}
             canDistillSession={canDistillSession}
+            queuedPrompts={activeQueuedPrompts}
+            queuePaused={isActiveQueuePaused}
             onAddContextRef={handleAddContextRef}
             onRemoveContextRef={handleRemoveContextRef}
             onDismissActiveHost={handleDismissActiveHost}
@@ -2048,6 +2636,13 @@ function AgentDrawerImpl({
             onOpenAgentSettings={onOpenAgentSettings}
             onSend={handleComposerSend}
             onStop={handleComposerStop}
+            onQueuePrompt={handleComposerQueue}
+            onSteerNow={handleComposerSteerNow}
+            onSendQueuedNow={handleComposerSendQueuedNow}
+            onEditQueued={handleComposerEditQueued}
+            onRemoveQueued={handleComposerRemoveQueued}
+            onClearQueue={handleComposerClearQueue}
+            onSendNextQueued={handleComposerSendNextQueued}
           />
         </>
       )}
@@ -2061,6 +2656,47 @@ function AgentDrawerImpl({
         onOpenFullSettings={onOpenAgentSettings}
       />
     </aside>
+
+    {/* Wave 28: Route A Fork-from-here Confirmation Dialog */}
+    <ConfirmDialog
+      open={Boolean(forkConfirmTarget)}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && !forkBusy) {
+          setForkConfirmTarget(null);
+          setForkError('');
+        }
+      }}
+      title={t('agent.fork.confirmTitle')}
+      description={t('agent.fork.confirmDesc')}
+      detail={
+        forkConfirmTarget ? (
+          <div
+            data-testid="agent-fork-confirm-preview"
+            className="flex flex-col gap-1.5 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/70 p-2.5 text-[11.5px]"
+          >
+            {forkConfirmTarget.preview && (
+              <p className="m-0 line-clamp-3 break-words leading-relaxed text-[var(--rh-text-primary)]">
+                {forkConfirmTarget.preview}
+              </p>
+            )}
+            <div className="text-[11px] text-[var(--rh-text-muted)]">
+              {t('agent.fork.keptHint')}
+            </div>
+          </div>
+        ) : undefined
+      }
+      confirmLabel={t('agent.fork.confirmBtn')}
+      cancelLabel={t('core.confirm.cancel')}
+      confirmVariant="primary"
+      busy={forkBusy}
+      error={forkError || null}
+      testId="agent-fork-confirm-dialog"
+      onConfirm={async () => {
+        if (!forkConfirmTarget) return;
+        await executeConfirmedFork(forkConfirmTarget.sessionId, forkConfirmTarget.messageId);
+      }}
+    />
+    </>
   );
 }
 

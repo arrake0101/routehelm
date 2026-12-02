@@ -33,6 +33,178 @@ type SSEEvent struct {
 	ID    string `json:"-"`
 }
 
+const (
+	sseSubscriberBufferSize = 512
+	sseTerminalSendGrace    = 50 * time.Millisecond
+)
+
+type sseSubscriber struct {
+	evictMu   sync.Mutex
+	sendMu    sync.RWMutex
+	closed    bool
+	ch        chan SSEEvent
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func (s *sseSubscriber) signalDone() {
+	if s == nil {
+		return
+	}
+	s.closeOnce.Do(func() {
+		if s.done != nil {
+			close(s.done)
+		}
+	})
+}
+
+func (s *sseSubscriber) close() {
+	if s == nil {
+		return
+	}
+	// Close done FIRST to wake any grace-waiting terminal send holding sendMu.RLock(),
+	// then acquire sendMu.Lock() so ch is never closed concurrently with a channel send.
+	s.signalDone()
+	s.sendMu.Lock()
+	if !s.closed {
+		s.closed = true
+		if s.ch != nil {
+			close(s.ch)
+		}
+	}
+	s.sendMu.Unlock()
+}
+
+func isTerminalAgentStreamEvent(ev SSEEvent) bool {
+	if ev.Event != "agent:stream" || ev.Data == nil {
+		return false
+	}
+	var et string
+	switch d := ev.Data.(type) {
+	case agent.StreamEvent:
+		et = d.EventType
+	case *agent.StreamEvent:
+		if d != nil {
+			et = d.EventType
+		}
+	case map[string]any:
+		if s, ok := d["eventType"].(string); ok {
+			et = s
+		}
+	case map[string]string:
+		et = d["eventType"]
+	}
+	switch strings.ToLower(strings.TrimSpace(et)) {
+	case "finish", "aborted", "error":
+		return true
+	default:
+		return false
+	}
+}
+
+func deliverSSEEvent(sub *sseSubscriber, ev SSEEvent, terminal bool, appDone <-chan struct{}) {
+	if sub == nil || sub.ch == nil {
+		return
+	}
+	// Fast non-blocking path under per-subscriber sendMu.RLock() (never holds Deps.mu).
+	sub.sendMu.RLock()
+	if sub.closed {
+		sub.sendMu.RUnlock()
+		return
+	}
+	select {
+	case sub.ch <- ev:
+		sub.sendMu.RUnlock()
+		return
+	default:
+	}
+	sub.sendMu.RUnlock()
+	if !terminal {
+		return
+	}
+
+	// Terminal agent:stream protection: evict 1 oldest non-terminal head entry atomically
+	// under sendMu.Lock() so concurrent non-terminal floods cannot steal the freed slot.
+	sub.evictMu.Lock()
+	defer sub.evictMu.Unlock()
+
+	sub.sendMu.Lock()
+	if sub.closed {
+		sub.sendMu.Unlock()
+		return
+	}
+	select {
+	case sub.ch <- ev:
+		sub.sendMu.Unlock()
+		return
+	default:
+	}
+
+	var poppedTerminals []SSEEvent
+	evictedNonTerminal := false
+	for i := 0; i < 8; i++ {
+		select {
+		case old, ok := <-sub.ch:
+			if !ok {
+				sub.sendMu.Unlock()
+				return
+			}
+			if !isTerminalAgentStreamEvent(old) {
+				evictedNonTerminal = true
+			} else {
+				poppedTerminals = append(poppedTerminals, old)
+			}
+		default:
+			i = 8
+		}
+		if evictedNonTerminal {
+			break
+		}
+	}
+
+	toDeliver := append(poppedTerminals, ev)
+	var remaining []SSEEvent
+	for _, item := range toDeliver {
+		select {
+		case sub.ch <- item:
+		default:
+			remaining = append(remaining, item)
+		}
+	}
+	sub.sendMu.Unlock()
+
+	if len(remaining) == 0 {
+		return
+	}
+
+	// Only reached if all 8 popped head items were already terminal events: wait up to
+	// sseTerminalSendGrace under sendMu.RLock() (woken immediately by sub.done / appDone).
+	sub.sendMu.RLock()
+	defer sub.sendMu.RUnlock()
+	if sub.closed {
+		return
+	}
+	for _, item := range remaining {
+		select {
+		case sub.ch <- item:
+			continue
+		default:
+		}
+		timer := time.NewTimer(sseTerminalSendGrace)
+		select {
+		case sub.ch <- item:
+			timer.Stop()
+		case <-sub.done:
+			timer.Stop()
+			return
+		case <-appDone:
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
 type Deps struct {
 	Paths  config.HomePaths
 	Store  *store.Store
@@ -65,8 +237,10 @@ type Deps struct {
 	emitFns             []func(event string, data any)
 	pathPickerFn        func(mode string) (string, error)
 	minimizeToTrayFn    func() error
-	sseSubs             map[uint64]chan SSEEvent
+	sseSubs             map[uint64]*sseSubscriber
 	sseClosed           bool
+	sseDone             chan struct{}
+	sseCloseOnce        sync.Once
 	nextSub             uint64
 	settingsEmitMu      sync.Mutex
 	lastSettingsEmitRev uint64
@@ -108,7 +282,8 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 		Store:    st,
 		Vault:    v,
 		Config:   cfgMgr,
-		sseSubs:  make(map[uint64]chan SSEEvent),
+		sseSubs:  make(map[uint64]*sseSubscriber),
+		sseDone:  make(chan struct{}),
 		bgCtx:    bgCtx,
 		bgCancel: bgCancel,
 	}
@@ -322,14 +497,24 @@ func (d *Deps) Close() error {
 	if d == nil {
 		return nil
 	}
-	// Close all SSE subscribers immediately so headless HTTP Shutdown does not hang waiting on open SSE streams.
+	// Signal any grace-waiting terminal sends immediately, detach subscribers under d.mu.Lock(),
+	// then close each subscriber outside d.mu so Close() never nests d.mu with per-subscriber locks.
+	d.sseCloseOnce.Do(func() {
+		if d.sseDone != nil {
+			close(d.sseDone)
+		}
+	})
 	d.mu.Lock()
 	d.sseClosed = true
-	for id, ch := range d.sseSubs {
+	toClose := make([]*sseSubscriber, 0, len(d.sseSubs))
+	for id, sub := range d.sseSubs {
 		delete(d.sseSubs, id)
-		close(ch)
+		toClose = append(toClose, sub)
 	}
 	d.mu.Unlock()
+	for _, sub := range toClose {
+		sub.close()
+	}
 
 	d.bgMu.Lock()
 	d.bgClosed = true
@@ -414,24 +599,36 @@ func (d *Deps) PickLocalPath(mode string) (string, error) {
 }
 
 func (d *Deps) SubscribeEvents() (<-chan SSEEvent, func()) {
-	ch := make(chan SSEEvent, 64)
+	sub := &sseSubscriber{
+		ch:   make(chan SSEEvent, sseSubscriberBufferSize),
+		done: make(chan struct{}),
+	}
 	d.mu.Lock()
 	if d.sseClosed {
 		d.mu.Unlock()
-		close(ch)
-		return ch, func() {}
+		sub.close()
+		return sub.ch, func() {}
+	}
+	if d.sseSubs == nil {
+		d.sseSubs = make(map[uint64]*sseSubscriber)
 	}
 	id := d.nextSub
 	d.nextSub++
-	d.sseSubs[id] = ch
+	d.sseSubs[id] = sub
 	d.mu.Unlock()
-	return ch, func() {
+	return sub.ch, func() {
+		var toClose *sseSubscriber
 		d.mu.Lock()
 		if existing, ok := d.sseSubs[id]; ok {
 			delete(d.sseSubs, id)
-			close(existing)
+			toClose = existing
 		}
 		d.mu.Unlock()
+		if toClose != nil {
+			toClose.close()
+		} else {
+			sub.close()
+		}
 	}
 }
 
@@ -533,19 +730,25 @@ func (d *Deps) emitInternal(event string, data any, evID string) {
 		fn(event, scrubbed)
 	}
 	// In HTTP headless mode, PTY bytes stream over dedicated /api/ws/ssh/* WebSockets;
-	// do not flood the 64-slot SSE bus with ssh:data and starve agent:stream / hitl / settings events!
+	// do not flood the 512-slot SSE bus with ssh:data and starve agent:stream / hitl / settings events!
 	if event == "ssh:data" {
 		return
 	}
 	ev := SSEEvent{Event: event, Data: scrubbed, ID: evID}
+	terminal := isTerminalAgentStreamEvent(ev)
 	d.mu.RLock()
-	for _, ch := range d.sseSubs {
-		select {
-		case ch <- ev:
-		default:
+	appDone := d.sseDone
+	var subs []*sseSubscriber
+	if len(d.sseSubs) > 0 {
+		subs = make([]*sseSubscriber, 0, len(d.sseSubs))
+		for _, sub := range d.sseSubs {
+			subs = append(subs, sub)
 		}
 	}
 	d.mu.RUnlock()
+	for _, sub := range subs {
+		deliverSSEEvent(sub, ev, terminal, appDone)
+	}
 }
 
 // --- ShellService ---

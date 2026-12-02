@@ -11,17 +11,17 @@
 | 维度 | 当前基线 |
 | --- | --- |
 | 产品图谱 | `9` 大业务模块 · `11` 个桌面界面 · `29` 项激活特性（`100%` 自动化验证通过） |
-| 桌面与无头契约 | `13` 个类型化后端服务 · `188` 个方法 · `36` 项实时事件（Wails v3 + 无头 Bearer/SSE/WebSocket 1:1 对齐；裁剪桌面二进制 `33.43 MB` `-25.9%`） |
+| 桌面与无头契约 | `13` 个类型化后端服务 · `188` 个方法 · `36` 项实时事件（Wails v3 + 无头 Bearer/WS/512 槽位终态保护 SSE 1:1 对齐；裁剪桌面二进制 `33.49 MB`） |
 | 数据底座 | `modernc.org/sqlite v1.62.0`（纯 Go 零 CGO、WAL v14、6 组复合索引、FTS5 全文索引、启动与 24h 有界留存清理且保护活跃/待确认运行） |
-| AI 运维助手 | `13` 项显式能力开关（默认 `11/13`）、LLM 前缀缓存与精简工具描述（`-52.2%` 样板令牌 + 真实缓存命中遥测）、`/flow` 双向流程闭环、D8 三级审批减负、本地 Magpie 自动发现 |
-| 前端组件与首屏性能 | `34` 项 Route A 统一封装原语（`@base-ui/react 1.9`，零 `@radix-ui/*`）、压缩 `dist` `3.57 MB`、冷启动仅加载 `3` 项静态资源 `1,047 KiB`（`-64.0%`，零 `xyflow`/`elk`/`parse5`/`rehype-raw`）、外部状态库与托盘隐藏休眠 |
-| 国际化与质量门禁 | `zh-CN` / `en-US` 四文件精简严格对齐 **`1,485`** 词条（`en-US` 懒加载 + `rh-locale` 零中文闪烁）、`.mono` 纯 ASCII 零中文、`17` 个 Go 核心包 + `tests/e2e` `-race`、`108` 份受限文件门禁、`34` 套件 `223` 条前端单测、`12` 屏双主题视觉回归 |
+| AI 运维助手 | `13` 项显式能力开关（默认 `11/13`）、LLM 前缀缓存（`-52.2%` 样板令牌）、20 轮防断流与截断一键继续生成、分叉二次确认、运行中 FIFO 排队与原子立即转向发送、`/flow` 双向闭环与 D8 三级审批 |
+| 前端组件与首屏性能 | `34` 项 Route A 统一封装原语（`@base-ui/react 1.9`，零 `@radix-ui/*`）、压缩 `dist` `3.59 MB`、冷启动仅加载 `3` 项核心静态资源（零 `xyflow`/`elk`/`parse5`/`rehype-raw`）、外部状态库与托盘隐藏休眠 |
+| 国际化与质量门禁 | `zh-CN` / `en-US` 四文件严格对齐 **`1,508`** 词条（`en-US` 懒加载 + `rh-locale` 零中文闪烁）、`.mono` 纯 ASCII 零中文、`17` 个 Go 核心包 + `tests/e2e` `-race`、`108` 份受限文件门禁、`34` 套件 `228` 条前端单测、`12` 屏双主题视觉回归 |
 
 ---
 
 ## 九大核心模块
 
-1. **桌面外壳、全局导航与极限冷启瘦身**：`30px` 无框标题栏、`52px ↔ 172px` 可收缩导轨（主机管理 / 流程编排 / 节点与订阅 / 设置）、`100vh` 桌面锁栏、`Ctrl/Cmd+K` 全局命令面板、底部脱敏实时日志条、无头随机 Bearer 鉴权桥接，以及基于 Wails 原生同步关闭钩子的系统托盘常驻与动态双语托盘菜单；生产构建压缩 `dist` 仅 `3.57 MB`、冷启动首屏仅加载 `3` 项静态资源共 `1,047 KiB`（`-64.0%`）、剥离调试符号后的桌面二进制仅 `33.43 MB`（`-25.9%`），运行时采用基于 `useSyncExternalStore` 的外部状态库、单例 `WailsEventHub` 主题过滤及 `document.hidden` 托盘隐藏态休眠机制。
+1. **桌面外壳、全局导航与极限冷启瘦身**：`30px` 无框标题栏、`52px ↔ 172px` 可收缩导轨（主机管理 / 流程编排 / 节点与订阅 / 设置）、`100vh` 桌面锁栏、`Ctrl/Cmd+K` 全局命令面板、底部脱敏实时日志条、无头随机 Bearer 与 512 槽位终态保护 SSE 鉴权桥接，以及基于 Wails 原生同步关闭钩子的系统托盘常驻与动态双语托盘菜单；生产构建压缩 `dist` 仅 `3.59 MB`、冷启动首屏仅加载 `3` 项核心静态资源、剥离调试符号后的桌面二进制仅 `33.49 MB`（较 `45.13 MB` 基线缩减 `25.8%`），运行时采用基于 `useSyncExternalStore` 的外部状态库、单例 `WailsEventHub` 主题过滤及 `document.hidden` 托盘隐藏态休眠机制。
 2. **主机资产、双模探针中枢与全能工作台**：
    - `232px` 资产树（IPv6 规范化、4 模式 SSH 管理通道策略：系统路由 / SOCKS5·HTTPS 代理 / 防环 3 跳跳板机 / 绑定本机网卡直连、实时在线呼吸态与微负载），并内置 **SQLite v14 双层 6 维主机自动标签体系**（手动标签 100% 不自动覆写，独立自动标签覆盖网络环境 / IP 类型 / 风控等级 / 解锁能力 / 测速档位 / 探针状态，幂等同维覆盖、失效自动摘除、支持概览与编辑浮层一键静音永不复活；侧栏限 `3 + +N` 合并展示并提供按频次动态排序的角色/生效标签筛选条）。
    - 主机概览：统一标签卡（自动标签来源提示、一键静音/恢复与独立手动标签）、并发多路复用与 SSH 连接池复用的快速 POSIX 系统与容器画像（Podman / `systemd`·`OpenRC` / NAT 出口 / `fd91::` DNS 健检）、独立本机网卡直连探活自证、隐私模式 `xykt/IPQuality` 多源风控降级容错与解锁矩阵、按维度原子增量合并、一键「只读验机 (①②)」与「5 步上线 (①→⑤)」移交。
@@ -37,13 +37,14 @@
    - **`sing-box 1.12+/1.14+` 与 `Clash/Mihomo (.yaml)` 双格式分级编译器**共享同一套节点池与 L0/L1（含 `process_name`）/L2 分级分流策略，提供确定性四层分流命中测试器（`SimulateRoute`）与发布前三重门禁（严选隔离、本机 `sing-box check -c` / Mihomo 环路与 CSV 防注入校验、100% 脱敏预览）。
    - 复用已纳管公网主机实现 SFTP 原子写入（`.tmp -> 0644 -> .bak -> mv`）、经安全确认的只读托管目录初始化、源站 HTTP `200 OK` + SHA-256 验活、令牌轮换与立即撤销（旧链返回 `404`）、受控本地 `0600` 导出、`sing-box://` 与 `clash://` 客户端直导及本地离线纯 JS SVG 二维码交付。
 5. **通用 AI 运维助手与外部服务连接器**：
-   - 按需懒加载 `376px` `Ctrl/Cmd+J` 抽屉集成全套 MIT `prompt-kit` 原语、**零 `parse5` 安全 Markdown 引擎（`-38.5%` 体积，完整保留 `<details>`/`<summary>` 折叠卡与零 XSS）**、**7 核心语言预置 + 其余按需异步动态加载的离线 `@shikijs/*`（`-75.1%` 体积 + `150ms` 流式节流）**、`use-stick-to-bottom` 智能贴底、O(1) 轮次记忆化、五态回复生命周期、原子 SQLite FTS5 撤回重发与会话分叉。
+   - 按需懒加载 `376px` `Ctrl/Cmd+J` 抽屉集成全套 MIT `prompt-kit` 原语、**零 `parse5` 安全 Markdown 引擎（`-38.5%` 体积，完整保留 `<details>`/`<summary>` 折叠卡与零 XSS）**、**7 核心语言预置 + 其余按需异步动态加载的离线 `@shikijs/*`（`-75.1%` 体积 + `150ms` 流式节流）**、`use-stick-to-bottom` 智能贴底、O(1) 轮次记忆化、五态回复生命周期、原子 SQLite FTS5 撤回重发，以及经 Route A `<ConfirmDialog>` 二次确认防误触且原会话无损的「从此分叉」。
+   - **防中途断流、运行中排队与原子立即转向发送（AGY 逻辑）**：工具与自动续跑轮次上限提升至 `20` 轮并配无工具总结兜底、Anthropic 默认 `max_tokens: 16384`（预流 400 自动降级 `8192 → 4096`）、`120s` 响应头/流空闲超时与 `5m` 续跑超时、512 槽位终态保护 SSE 与 `ActiveRunID` 重连重挂、`length`/`max_tool_rounds` 截断一键「继续生成」；运行期输入框常开可编辑，空输入呈旋转停止环，按 `Enter` 默认加入单会话 FIFO 队列条（支持编辑/删除/清空/发下一条，仅在干净 `finish` 时自动续发），按 `Ctrl/Cmd+Enter` 或「立即发送」原子触发 `interrupt: true` 保留已输出前半截并立即转向执行。
    - **LLM 令牌经济与前缀缓存**：按已启用能力裁剪系统提示词与精简工具描述（固定样板令牌降低 `52.2%`）、分离静态可缓存前缀与动态锚定 `@` 上下文、支持 Anthropic `cache_control: ephemeral`、`12 KB` 有界工具输出信封（全量保留 `vault://` 句柄与控制字段）、历史工具输出老化衰减及真实 OpenAI/Anthropic 令牌与缓存命中遥测。
    - **`/flow` 双向闭环与 D8 三级审批减负**：Agent 抽屉隐式感知当前流程，输入框严格仅提供唯一斜杠命令 `/flow`（将真实成功工具记录脱敏提纯为待审阅未信任草稿流程），纯自然语言调用 `workflow_update` / `workflow_run` 实时联动并经 `workflow:updated` 刷新界面与失效旧信任；内置对抗级词法/语法 L0 只读 SSH 分类器（严阻 `$VAR`/通配符/参数走私与敏感路径，同步拦截 `sftp_read` 敏感路径）、L0/L1/L2 三级风险分级、`3` 档自主模式（`smart` / `auto_ops` / `strict`）、仅限 L1 单机的 RAM 会话授权（L2 红线永不降级）与同轮多待批自动合并清单。
    - `13` 项细粒度能力开关与 `18` 项跨全模块受控工具覆盖主机（含自动标签只读回显与独立静音设置）、订阅、探针、活剧本编排与执行（含脱敏前置检查与显式跳过透传）、自定义节点及配置补丁；支持五层端口无关本地 Magpie 自动发现、`models.dev` 目录同步与主备降级路由，以及默认关闭、手动开启的「一次学习、永久复用」外部服务连接器（24h 磁盘文档缓存、兼容桌面 TUN Fake-IP 与系统代理的零信任 SSRF 防护、128 槽双维隔离加密内存临时句柄）。
 6. **凭据保险箱与全链路脱敏**：Windows DPAPI / 跨平台 Argon2id（`RHK1`）+ AES-256-GCM 加密存储，全链路仅以 `vault://<scope>/<id>` 句柄流转；针对主机、订阅链接、节点凭据、发布令牌、探针写入主密钥与桌面端只读令牌实施严格跨作用域/跨类型隔离与覆盖自包含步骤 `InlineDef` 在内的全表引用防删扫描；内置 **Zero-Alloc 零分配脱敏快路径（`0 B/op`）**、日志总线内部预脱敏防绕过标记、流式滚动脱敏与 Gob 二进制等长安全脱敏。
 7. **声明式配置与语义主题引擎**：`~/.routehelm/settings.json` 单一真源，零外部校验库（零 `zod`）的前后端 100% 对齐校验器，支持表单与 JSON 源码双向同步、分级变更 Diff 安全确认、`.spec/tokens.css` 60 项语义令牌「航舵晨光 / Obsidian Charcoal v2」双主题预设、WCAG 对比度审计与脱敏主题切片导入导出。
-8. **国际化与多语言引擎**：内置 `zh-CN` / `en-US` 精简后四文件 `1,485/1,485` 严格一致词条（清理 `543` 项冗余死键、Go 紧凑 JSON `-75.1 KB`，`en-US` 独立按需懒加载并经 `rh-locale` 挂载前零中文闪烁预水合）与 `~/.routehelm/locales/*.json` 外部语言包安全回退，支持界面与 AI 回复语言策略分离及全应用 `.mono` 纯 ASCII 约束。
+8. **国际化与多语言引擎**：内置 `zh-CN` / `en-US` 四文件 `1,508/1,508` 严格一致词条（Go 紧凑 JSON 瘦身，`en-US` 独立按需懒加载并经 `rh-locale` 挂载前零中文闪烁预水合）与 `~/.routehelm/locales/*.json` 外部语言包安全回退，支持界面与 AI 回复语言策略分离及全应用 `.mono` 纯 ASCII 约束。
 9. **软件自动更新与运行中任务退出保护**：静默定时检查（默认 `notify-only`）、代理/镜像断点续传、生产构建公钥强约束下的 SHA-256 + Ed25519 双重验签与重启前复检、含主密钥可解密预检的一致性快照回滚，以及检测活跃 SSH/SFTP/工作流/待确认会话的三选一防误关保护（含「收起至托盘」）。
 
 ---
@@ -51,7 +52,7 @@
 ## 技术栈
 
 - **后端（Pure-Go `CGO_ENABLED=0`）**：Go `1.27.4` · Wails `v3.1.0` · `modernc.org/sqlite v1.62.0` · `github.com/cloudwego/eino v0.9.23` · `gopkg.in/yaml.v3` · `golang.org/x/crypto` · `golang.org/x/sys` · `github.com/pkg/sftp` · `github.com/coder/websocket`
-- **前端**：React `19` · TypeScript `5.8` · Vite `7`（esbuild 生产压缩 `dist` `3.57 MB`） · Tailwind CSS `v4.3` · `@base-ui/react ^1.9.0`（`34` 项 Route A 原语） · MIT `prompt-kit` · 零 `parse5` 安全 `streamdown` · `@shikijs/*`（7 核心语言 + 异步按需加载） · `qrcode`（纯 JS SVG） · `@xterm/xterm ^6.0.0`（按需懒加载，零前端拓扑画布与 `parse5` 产物）
+- **前端**：React `19` · TypeScript `5.8` · Vite `7`（esbuild 生产压缩 `dist` `3.59 MB`） · Tailwind CSS `v4.3` · `@base-ui/react ^1.9.0`（`34` 项 Route A 原语） · MIT `prompt-kit` · 零 `parse5` 安全 `streamdown` · `@shikijs/*`（7 核心语言 + 异步按需加载） · `qrcode`（纯 JS SVG） · `@xterm/xterm ^6.0.0`（按需懒加载，零前端拓扑画布与 `parse5` 产物）
 - **质量与自动化工具链**：`go test -race` · Vitest `5.1` + Testing Library · ESLint `9`（Route A 封装边界静态门禁） · Playwright 无头 Chromium 12 屏双主题巡检 · Spec 1.2 图谱验证
 
 ---
@@ -65,7 +66,7 @@ routehelm/
 │   ├── agent/               # AI 助手引擎、LLM 令牌经济与前缀缓存、13 项能力总线、D8 词法只读分类与 /flow 闭环
 │   ├── app/                 # 13 个 Wails 服务（188 方法/36 事件）、无头 HTTP/SSE/WS 桥接与系统托盘
 │   ├── config/              # settings.json 声明式校验（含 3 档自主模式）、分级风险补丁与路径解析
-│   ├── i18n/                # 后端紧凑 JSON 词条（1,485 键）与外部语言包安全回退
+│   ├── i18n/                # 后端紧凑 JSON 词条（1,508 键）与外部语言包安全回退
 │   ├── netsec/              # 兼容桌面 TUN Fake-IP 与系统代理的零信任 SSRF 防护与长连接池
 │   ├── probe/               # 并发画像、6 维自动标签、本机网卡探活、IPQuality、1 点增量探针中枢与真实心跳验收
 │   ├── ssh/                 # 4 模式 SSH 传输、单飞连接池与 SFTP 复用、PTY 会话池与限流权限客户端
@@ -82,7 +83,7 @@ routehelm/
 │   └── src/
 │       ├── components/      # 34 项 Route A UI 原语（彻底移除废弃前端画布封装）
 │       ├── features/        # shell / host / workflow（v6.1 极简活剧本与 5 大懒加载弹窗）/ subscription / agent / settings
-│       ├── lib/             # 外部运行时状态库、单例事件总线、懒加载独立预览夹具与 1,485 键词条（en-US 懒加载）
+│       ├── lib/             # 外部运行时状态库、单例事件总线、懒加载独立预览夹具与 1,508 键词条（en-US 懒加载）
 │       └── styles/          # 主题令牌集成与工作台样式
 ├── build/                   # Windows / macOS / Linux 跨平台打包配置与图标资源
 ├── scripts/                 # 12 屏双主题自动化视觉巡检脚本（visual-audit.mjs）
@@ -141,7 +142,7 @@ task test
 
 # 分别运行后端测试、前端单测与静态门禁
 task test:go      # go test -race -count=1 ./cmd/... ./internal/...
-task test:fe      # npm --prefix frontend run test（Vitest 34 套件 / 223 单测）
+task test:fe      # npm --prefix frontend run test（Vitest 34 套件 / 228 单测）
 task lint         # go vet + 前端 UI 边界 + TypeScript 类型检查 + ESLint
 
 # 自动化 12 屏双主题视觉巡检（隔离临时目录，不触碰真实配置）

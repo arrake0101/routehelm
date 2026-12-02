@@ -28,12 +28,21 @@ const (
 	recentHistoryToolRunes     = 900
 	agedHistoryToolRunes       = 240
 	recentHistoryMessageWindow = 4 // last 2 turns keep full 900-rune tool summaries
+	maxToolRoundsWrapUpPrompt  = "The tool call limit for this turn has been reached. Do not call any more tools. Concisely summarize your findings, completed steps, and what remains to be done so the user can continue if needed."
+)
+
+var (
+	defaultMaxToolRounds         = 20
+	defaultMaxContinuationRounds = 20
+	defaultContinuationTimeout   = 5 * time.Minute
+	defaultInterruptWaitTimeout  = 5 * time.Second
 )
 
 type activeRun struct {
 	id             string
 	sessionID      string
 	isContinuation bool
+	createdSeq     uint64
 	cancel         context.CancelFunc
 	done           chan struct{}
 }
@@ -69,14 +78,17 @@ type Manager struct {
 	skillsSig      string
 	skillsLoaded   bool
 
-	mu                  sync.Mutex
-	closed              bool
-	continuationTimeout time.Duration
-	activeRuns          map[string]*activeRun
-	sessionSendLocks    map[string]*sync.Mutex
-	sessionRunSems      map[string]chan struct{}
-	retryLocks          map[string]*sync.Mutex
-	sessionHostGrants   map[string]map[string]bool
+	mu                    sync.Mutex
+	closed                bool
+	continuationTimeout   time.Duration
+	maxToolRounds         int
+	maxContinuationRounds int
+	activeRunSeq          uint64
+	activeRuns            map[string]*activeRun
+	sessionSendLocks      map[string]*sync.Mutex
+	sessionRunSems        map[string]chan struct{}
+	retryLocks            map[string]*sync.Mutex
+	sessionHostGrants     map[string]map[string]bool
 }
 
 func (m *Manager) lockSessionSend(sessionID string) func() {
@@ -175,6 +187,57 @@ func (m *Manager) SetContinuationTimeout(d time.Duration) {
 	m.mu.Lock()
 	m.continuationTimeout = d
 	m.mu.Unlock()
+}
+
+func (m *Manager) SetMaxToolRounds(n int) {
+	m.mu.Lock()
+	m.maxToolRounds = n
+	m.mu.Unlock()
+}
+
+func (m *Manager) SetMaxContinuationRounds(n int) {
+	m.mu.Lock()
+	m.maxContinuationRounds = n
+	m.mu.Unlock()
+}
+
+func (m *Manager) effectiveMaxToolRounds() int {
+	m.mu.Lock()
+	n := m.maxToolRounds
+	m.mu.Unlock()
+	if n > 0 {
+		return n
+	}
+	if defaultMaxToolRounds > 0 {
+		return defaultMaxToolRounds
+	}
+	return 20
+}
+
+func (m *Manager) effectiveMaxContinuationRounds() int {
+	m.mu.Lock()
+	n := m.maxContinuationRounds
+	m.mu.Unlock()
+	if n > 0 {
+		return n
+	}
+	if defaultMaxContinuationRounds > 0 {
+		return defaultMaxContinuationRounds
+	}
+	return 20
+}
+
+func hasMalformedToolCallArgs(calls []LLMToolCall) bool {
+	for _, tc := range calls {
+		if strings.TrimSpace(tc.Name) == "" {
+			return true
+		}
+		trimmed := strings.TrimSpace(tc.Arguments)
+		if trimmed != "" && !json.Valid([]byte(trimmed)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Manager) isClosed() bool {
@@ -1076,13 +1139,15 @@ func (m *Manager) startPostSecretContinuation(rec store.AgentSecretPromptRecord,
 	}
 	timeout := m.continuationTimeout
 	if timeout <= 0 {
-		timeout = 90 * time.Second
+		timeout = defaultContinuationTimeout
 	}
 	runCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	m.activeRunSeq++
 	ar := &activeRun{
 		id:             contID,
 		sessionID:      rec.SessionID,
 		isContinuation: true,
+		createdSeq:     m.activeRunSeq,
 		cancel:         cancel,
 		done:           make(chan struct{}),
 	}
@@ -1113,6 +1178,14 @@ func (m *Manager) executePostSecretContinuation(
 	}
 	releaseSem, semErr := m.acquireSessionRunSem(ctx, rec.SessionID)
 	if semErr != nil {
+		if errors.Is(semErr, context.Canceled) && !m.isClosed() {
+			m.emit("agent:stream", StreamEvent{
+				SessionID:  rec.SessionID,
+				RunID:      ar.id,
+				EventType:  "aborted",
+				StopReason: "aborted",
+			})
+		}
 		return
 	}
 	defer releaseSem()
@@ -1153,6 +1226,14 @@ func (m *Manager) executePostSecretContinuation(
 		ModelID:    modelID,
 	})
 	if err != nil {
+		if errors.Is(err, context.Canceled) && !m.isClosed() {
+			m.emit("agent:stream", StreamEvent{
+				SessionID:  sessionID,
+				RunID:      ar.id,
+				EventType:  "aborted",
+				StopReason: "aborted",
+			})
+		}
 		return
 	}
 
@@ -1229,10 +1310,19 @@ func (m *Manager) runContinuationToolLoop(
 ) {
 	var textAccum strings.Builder
 	var parts []UIMessagePart
+	var totalUsage TokenUsage
 	finalProvider, finalModel := providerID, modelID
 	var llmErr error
 	pausedForHITL := false
 	pausedForSecret := false
+
+	usageSnapshot := func() *TokenUsage {
+		if totalUsage.IsZero() {
+			return nil
+		}
+		cp := totalUsage
+		return &cp
+	}
 
 	persistMsg := func(persistCtx context.Context) {
 		b, _ := json.Marshal(m.scrubAny(parts))
@@ -1241,10 +1331,19 @@ func (m *Manager) runContinuationToolLoop(
 		assistantMsg.ProviderID = finalProvider
 		assistantMsg.ModelID = finalModel
 		assistantMsg.LatencyMs = time.Since(start).Milliseconds()
+		if !totalUsage.IsZero() {
+			if ub, uerr := json.Marshal(totalUsage); uerr == nil {
+				assistantMsg.TokenUsageJSON = string(ub)
+			}
+		}
 		_ = m.store.UpdateChatMessage(persistCtx, m.vault, assistantMsg)
 	}
 
-	const maxContinuationRounds = 6
+	maxContinuationRounds := m.effectiveMaxContinuationRounds()
+	var lastStopReason string
+	truncated := false
+	exhaustedToolRounds := false
+
 	for round := 0; round < maxContinuationRounds; round++ {
 		if ctx.Err() != nil {
 			llmErr = ctx.Err()
@@ -1308,11 +1407,22 @@ func (m *Manager) runContinuationToolLoop(
 			finalProvider = turnRes.ProviderID
 			finalModel = turnRes.ModelID
 		}
+		if !turnRes.Usage.IsZero() {
+			totalUsage.Add(turnRes.Usage)
+		}
 		if err != nil {
 			llmErr = err
 			break
 		}
+		lastStopReason = turnRes.StopReason
+		if turnRes.StopReason == "length" && hasMalformedToolCallArgs(turnRes.ToolCalls) {
+			truncated = true
+			break
+		}
 		if len(turnRes.ToolCalls) == 0 {
+			if turnRes.StopReason == "length" {
+				truncated = true
+			}
 			break
 		}
 
@@ -1418,7 +1528,7 @@ func (m *Manager) runContinuationToolLoop(
 			llmMsgs = append(llmMsgs, LLMMessage{
 				Role:       "tool",
 				ToolCallID: tc.ID,
-				Content:    m.scrubText(string(resBytes)),
+				Content:    boundToolResultForLLM(m.scrubText(string(resBytes)), maxLLMToolResultRunes),
 			})
 		}
 
@@ -1427,6 +1537,89 @@ func (m *Manager) runContinuationToolLoop(
 		persistCancel()
 		if pausedForHITL || pausedForSecret {
 			break
+		}
+		if round == maxContinuationRounds-1 {
+			exhaustedToolRounds = true
+		}
+	}
+
+	if llmErr == nil && !pausedForHITL && !pausedForSecret && exhaustedToolRounds {
+		if ctx.Err() != nil {
+			llmErr = ctx.Err()
+		} else {
+			curCfg := m.cfg.Get()
+			wrapUpMsgs := append(append([]LLMMessage(nil), llmMsgs...), LLMMessage{
+				Role:    "user",
+				Content: maxToolRoundsWrapUpPrompt,
+			})
+			textPartIdx := -1
+			reasoningPartIdx := -1
+			wrapRes, wrapErr := m.llm.StreamWithFailover(
+				ctx,
+				curCfg,
+				providerID,
+				modelID,
+				"chat",
+				wrapUpMsgs,
+				nil,
+				func(kind, delta string) {
+					if delta == "" {
+						return
+					}
+					cleanDelta := m.scrubText(delta)
+					if kind == "reasoning" {
+						if reasoningPartIdx < 0 {
+							parts = append(parts, UIMessagePart{Type: "reasoning", Text: cleanDelta})
+							reasoningPartIdx = len(parts) - 1
+						} else {
+							parts[reasoningPartIdx].Text += cleanDelta
+						}
+						m.emit("agent:stream", StreamEvent{
+							SessionID: sessionID,
+							RunID:     ar.id,
+							MessageID: assistantMsg.ID,
+							EventType: "part",
+							Part:      &UIMessagePart{Type: "reasoning", Text: cleanDelta},
+						})
+						return
+					}
+					if kind != "text" {
+						return
+					}
+					textAccum.WriteString(cleanDelta)
+					if textPartIdx < 0 {
+						parts = append(parts, UIMessagePart{Type: "text", Text: cleanDelta})
+						textPartIdx = len(parts) - 1
+					} else {
+						parts[textPartIdx].Text += cleanDelta
+					}
+					m.emit("agent:stream", StreamEvent{
+						SessionID: sessionID,
+						RunID:     ar.id,
+						MessageID: assistantMsg.ID,
+						EventType: "part",
+						Part:      &UIMessagePart{Type: "text", Text: cleanDelta},
+					})
+				},
+				nil,
+			)
+			if wrapRes.ProviderID != "" {
+				finalProvider = wrapRes.ProviderID
+				finalModel = wrapRes.ModelID
+			}
+			if !wrapRes.Usage.IsZero() {
+				totalUsage.Add(wrapRes.Usage)
+			}
+			if wrapErr != nil && errors.Is(wrapErr, context.Canceled) {
+				llmErr = wrapErr
+			} else {
+				truncated = true
+				if wrapRes.StopReason == "length" {
+					lastStopReason = "length"
+				} else {
+					lastStopReason = "max_tool_rounds"
+				}
+			}
 		}
 	}
 
@@ -1452,9 +1645,31 @@ func (m *Manager) runContinuationToolLoop(
 			RunID:      ar.id,
 			MessageID:  assistantMsg.ID,
 			EventType:  "aborted",
+			StopReason: "aborted",
 			ProviderID: finalProvider,
 			ModelID:    finalModel,
 			LatencyMs:  time.Since(start).Milliseconds(),
+			Usage:      usageSnapshot(),
+		})
+		return
+	}
+
+	if !pausedForHITL && !pausedForSecret && llmErr != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded) && len(parts) > 0 {
+		// Preserve partial streamed text/tool parts and emit explicit error instead of disguising a mid-stream failure as clean finish.
+		persistCtx, persistCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer persistCancel()
+		persistMsg(persistCtx)
+		m.emit("agent:stream", StreamEvent{
+			SessionID:  sessionID,
+			RunID:      ar.id,
+			MessageID:  assistantMsg.ID,
+			EventType:  "error",
+			StopReason: "error",
+			ProviderID: finalProvider,
+			ModelID:    finalModel,
+			LatencyMs:  assistantMsg.LatencyMs,
+			Error:      m.scrubText(llmErr.Error()),
+			Usage:      usageSnapshot(),
 		})
 		return
 	}
@@ -1486,14 +1701,30 @@ func (m *Manager) runContinuationToolLoop(
 	defer persistCancel()
 	persistMsg(persistCtx)
 
+	finalStopReason := "stop"
+	switch {
+	case pausedForHITL:
+		finalStopReason = "waiting_hitl"
+	case pausedForSecret:
+		finalStopReason = "awaiting_secret_input"
+	case truncated && lastStopReason == "length":
+		finalStopReason = "length"
+	case exhaustedToolRounds:
+		finalStopReason = "max_tool_rounds"
+		truncated = true
+	}
+
 	m.emit("agent:stream", StreamEvent{
 		SessionID:  sessionID,
 		RunID:      ar.id,
 		MessageID:  assistantMsg.ID,
 		EventType:  "finish",
+		StopReason: finalStopReason,
+		Truncated:  truncated,
 		ProviderID: finalProvider,
 		ModelID:    finalModel,
 		LatencyMs:  assistantMsg.LatencyMs,
+		Usage:      usageSnapshot(),
 	})
 }
 
@@ -1586,8 +1817,9 @@ func (m *Manager) GetSession(ctx context.Context, sessionID string) (SessionDeta
 		dtoMsgs = append(dtoMsgs, messageRecordToDTO(msg))
 	}
 	return SessionDetail{
-		Session:  sessionRecordToDTO(rec),
-		Messages: dtoMsgs,
+		Session:     sessionRecordToDTO(rec),
+		Messages:    dtoMsgs,
+		ActiveRunID: m.activeRunIDForSession(sessionID),
 	}, nil
 }
 
@@ -1683,27 +1915,7 @@ func (m *Manager) UpdateSession(ctx context.Context, in UpdateSessionInput) (Ses
 func (m *Manager) DeleteSession(ctx context.Context, sessionID string) error {
 	sid := strings.TrimSpace(sessionID)
 	// Cancel any active runs or continuations tied to this session before removing it from SQLite.
-	m.mu.Lock()
-	var toCancel []*activeRun
-	for _, ar := range m.activeRuns {
-		if ar.sessionID == sid {
-			toCancel = append(toCancel, ar)
-		}
-	}
-	m.mu.Unlock()
-	for _, ar := range toCancel {
-		ar.cancel()
-	}
-	if len(toCancel) > 0 {
-		deadline := time.NewTimer(2 * time.Second)
-		for _, ar := range toCancel {
-			select {
-			case <-ar.done:
-			case <-deadline.C:
-			}
-		}
-		deadline.Stop()
-	}
+	m.cancelSessionActiveRuns(ctx, sid, 2*time.Second)
 
 	if err := m.store.DeleteChatSession(ctx, sessionID); err != nil {
 		if errors.Is(err, store.ErrSessionNotFound) {
@@ -1732,19 +1944,66 @@ func (m *Manager) ForkSession(ctx context.Context, sessionID, messageID, newTitl
 	return m.GetSession(ctx, rec.ID)
 }
 
-func (m *Manager) hasActiveRunForSession(sessionID string) bool {
+func (m *Manager) activeRunIDForSession(sessionID string) string {
 	sid := strings.TrimSpace(sessionID)
 	if sid == "" {
-		return false
+		return ""
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	var best *activeRun
 	for _, ar := range m.activeRuns {
-		if ar != nil && ar.sessionID == sid {
-			return true
+		if ar == nil || ar.sessionID != sid {
+			continue
+		}
+		if best == nil || ar.createdSeq > best.createdSeq {
+			best = ar
 		}
 	}
-	return false
+	if best == nil {
+		return ""
+	}
+	return best.id
+}
+
+func (m *Manager) hasActiveRunForSession(sessionID string) bool {
+	return m.activeRunIDForSession(sessionID) != ""
+}
+
+func (m *Manager) cancelSessionActiveRuns(ctx context.Context, sessionID string, maxWait time.Duration) int {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return 0
+	}
+	if maxWait <= 0 {
+		maxWait = defaultInterruptWaitTimeout
+	}
+	m.mu.Lock()
+	var toCancel []*activeRun
+	for _, ar := range m.activeRuns {
+		if ar != nil && ar.sessionID == sid {
+			toCancel = append(toCancel, ar)
+		}
+	}
+	m.mu.Unlock()
+	if len(toCancel) == 0 {
+		return 0
+	}
+	for _, ar := range toCancel {
+		ar.cancel()
+	}
+	timer := time.NewTimer(maxWait)
+	defer timer.Stop()
+	for _, ar := range toCancel {
+		select {
+		case <-ar.done:
+		case <-ctx.Done():
+			return len(toCancel)
+		case <-timer.C:
+			return len(toCancel)
+		}
+	}
+	return len(toCancel)
 }
 
 func (m *Manager) cleanupTruncatedEphemeralSecrets(kept, deleted []store.ChatMessageRecord) {
@@ -2022,6 +2281,17 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (SendMes
 	if _, err := m.store.GetChatSession(ctx, sessionID); err != nil {
 		return SendMessageAck{}, fmt.Errorf("%w: %s", ErrSessionNotFound, sessionID)
 	}
+	if in.Interrupt {
+		// Atomically cancel ALL active runs (run_* and cont_*) for this session and await their
+		// clean partial persistence / blank-row cleanup BEFORE appending the new user message.
+		m.cancelSessionActiveRuns(ctx, sessionID, defaultInterruptWaitTimeout)
+		if m.hasActiveRunForSession(sessionID) && ctx.Err() == nil {
+			m.cancelSessionActiveRuns(ctx, sessionID, time.Second)
+		}
+		if ctx.Err() != nil {
+			return SendMessageAck{}, ctx.Err()
+		}
+	}
 	// Persist mid-session model switch & newly attached hostIds onto chat_sessions so post-HITL
 	// and post-Secret continuations keep the user's selected model and host scope.
 	_ = m.store.UpdateChatSessionRuntimeMeta(ctx, sessionID, in.ProviderID, in.ModelID, hostIDs)
@@ -2096,18 +2366,19 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (SendMes
 	})
 
 	runCtx, cancel := context.WithCancel(context.Background())
-	ar := &activeRun{
-		id:        runID,
-		sessionID: sessionID,
-		cancel:    cancel,
-		done:      make(chan struct{}),
-	}
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		cancel()
-		close(ar.done)
 		return SendMessageAck{}, errors.New("agent manager is closed")
+	}
+	m.activeRunSeq++
+	ar := &activeRun{
+		id:         runID,
+		sessionID:  sessionID,
+		createdSeq: m.activeRunSeq,
+		cancel:     cancel,
+		done:       make(chan struct{}),
 	}
 	m.activeRuns[runID] = ar
 	m.mu.Unlock()
@@ -2169,6 +2440,14 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID, user
 	releaseSem, semErr := m.acquireSessionRunSem(ctx, sessionID)
 	if semErr != nil {
 		_ = m.store.UpdateAgentRunStatus(context.Background(), m.vault, ar.id, "aborted", "")
+		if !m.isClosed() {
+			m.emit("agent:stream", StreamEvent{
+				SessionID:  sessionID,
+				RunID:      ar.id,
+				EventType:  "aborted",
+				StopReason: "aborted",
+			})
+		}
 		return
 	}
 	defer releaseSem()
@@ -2203,7 +2482,29 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID, user
 			ModelID:    in.ModelID,
 		})
 		if err != nil {
-			_ = m.store.UpdateAgentRunStatus(context.Background(), m.vault, ar.id, "failed", err.Error())
+			if errors.Is(err, context.Canceled) {
+				_ = m.store.UpdateAgentRunStatus(context.Background(), m.vault, ar.id, "aborted", "")
+				if !m.isClosed() {
+					m.emit("agent:stream", StreamEvent{
+						SessionID:  sessionID,
+						RunID:      ar.id,
+						EventType:  "aborted",
+						StopReason: "aborted",
+					})
+				}
+				return
+			}
+			cleanErr := m.scrubText(err.Error())
+			_ = m.store.UpdateAgentRunStatus(context.Background(), m.vault, ar.id, "failed", cleanErr)
+			if !m.isClosed() {
+				m.emit("agent:stream", StreamEvent{
+					SessionID:  sessionID,
+					RunID:      ar.id,
+					EventType:  "error",
+					StopReason: "error",
+					Error:      cleanErr,
+				})
+			}
 			return
 		}
 	}
@@ -2255,8 +2556,11 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID, user
 
 	var finalProvider, finalModel string
 	var runErr error
+	var lastStopReason string
+	truncated := false
+	exhaustedToolRounds := false
 
-	const maxToolRounds = 6
+	maxToolRounds := m.effectiveMaxToolRounds()
 	for round := 0; round < maxToolRounds; round++ {
 		if ctx.Err() != nil {
 			runErr = ctx.Err()
@@ -2324,8 +2628,16 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID, user
 			runErr = err
 			break
 		}
+		lastStopReason = turnRes.StopReason
+		if turnRes.StopReason == "length" && hasMalformedToolCallArgs(turnRes.ToolCalls) {
+			truncated = true
+			break
+		}
 
 		if len(turnRes.ToolCalls) == 0 {
+			if turnRes.StopReason == "length" {
+				truncated = true
+			}
 			break
 		}
 
@@ -2458,6 +2770,7 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID, user
 				RunID:      ar.id,
 				MessageID:  assistantMsg.ID,
 				EventType:  "finish",
+				StopReason: "waiting_hitl",
 				ProviderID: finalProvider,
 				ModelID:    finalModel,
 				LatencyMs:  time.Since(start).Milliseconds(),
@@ -2472,6 +2785,7 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID, user
 				RunID:      ar.id,
 				MessageID:  assistantMsg.ID,
 				EventType:  "finish",
+				StopReason: "awaiting_secret_input",
 				ProviderID: finalProvider,
 				ModelID:    finalModel,
 				LatencyMs:  time.Since(start).Milliseconds(),
@@ -2479,18 +2793,102 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID, user
 			})
 			return
 		}
+		if round == maxToolRounds-1 {
+			exhaustedToolRounds = true
+		}
 	}
 
-	persistParts(finalProvider, finalModel)
+	if runErr == nil && exhaustedToolRounds {
+		if ctx.Err() != nil {
+			runErr = ctx.Err()
+		} else {
+			curCfg := m.cfg.Get()
+			wrapUpMsgs := append(append([]LLMMessage(nil), llmMsgs...), LLMMessage{
+				Role:    "user",
+				Content: maxToolRoundsWrapUpPrompt,
+			})
+			var reasoningPartIdx = -1
+			var textPartIdx = -1
+			wrapRes, wrapErr := m.llm.StreamWithFailover(
+				ctx,
+				curCfg,
+				in.ProviderID,
+				in.ModelID,
+				scenario,
+				wrapUpMsgs,
+				nil,
+				func(kind, delta string) {
+					if kind == "reasoning" {
+						if reasoningPartIdx < 0 {
+							parts = append(parts, UIMessagePart{Type: "reasoning", Text: delta})
+							reasoningPartIdx = len(parts) - 1
+						} else {
+							parts[reasoningPartIdx].Text += delta
+						}
+						m.emit("agent:stream", StreamEvent{
+							SessionID: sessionID,
+							RunID:     ar.id,
+							MessageID: assistantMsg.ID,
+							EventType: "part",
+							Part:      &UIMessagePart{Type: "reasoning", Text: delta},
+						})
+					} else if kind == "text" {
+						textAccum.WriteString(delta)
+						if textPartIdx < 0 {
+							parts = append(parts, UIMessagePart{Type: "text", Text: delta})
+							textPartIdx = len(parts) - 1
+						} else {
+							parts[textPartIdx].Text += delta
+						}
+						m.emit("agent:stream", StreamEvent{
+							SessionID: sessionID,
+							RunID:     ar.id,
+							MessageID: assistantMsg.ID,
+							EventType: "part",
+							Part:      &UIMessagePart{Type: "text", Text: delta},
+						})
+					}
+				},
+				func(fromP, toP, reason string) {
+					m.logEvent("warn", "agent.failover", fmt.Sprintf("Provider %s failed (%s); failing over to %s", fromP, reason, toP), nil)
+				},
+			)
+			if wrapRes.ProviderID != "" {
+				finalProvider = wrapRes.ProviderID
+				finalModel = wrapRes.ModelID
+			}
+			if !wrapRes.Usage.IsZero() {
+				totalUsage.Add(wrapRes.Usage)
+			}
+			if wrapErr != nil && errors.Is(wrapErr, context.Canceled) {
+				runErr = wrapErr
+			} else {
+				truncated = true
+				if wrapRes.StopReason == "length" {
+					lastStopReason = "length"
+				} else {
+					lastStopReason = "max_tool_rounds"
+				}
+			}
+		}
+	}
 
 	if runErr != nil {
 		if errors.Is(runErr, context.Canceled) {
+			if existingAssistant == nil && strings.TrimSpace(textAccum.String()) == "" && len(parts) == 0 {
+				cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_ = m.store.DeleteChatMessage(cleanCtx, assistantMsg.ID)
+				cleanCancel()
+			} else {
+				persistParts(finalProvider, finalModel)
+			}
 			_ = m.store.UpdateAgentRunStatus(context.Background(), m.vault, ar.id, "aborted", "")
 			m.emit("agent:stream", StreamEvent{
 				SessionID:  sessionID,
 				RunID:      ar.id,
 				MessageID:  assistantMsg.ID,
 				EventType:  "aborted",
+				StopReason: "aborted",
 				ProviderID: finalProvider,
 				ModelID:    finalModel,
 				LatencyMs:  time.Since(start).Milliseconds(),
@@ -2498,6 +2896,7 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID, user
 			})
 			return
 		}
+		persistParts(finalProvider, finalModel)
 		cleanErr := m.scrubText(runErr.Error())
 		_ = m.store.UpdateAgentRunStatus(context.Background(), m.vault, ar.id, "failed", cleanErr)
 		m.emit("agent:stream", StreamEvent{
@@ -2505,6 +2904,7 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID, user
 			RunID:      ar.id,
 			MessageID:  assistantMsg.ID,
 			EventType:  "error",
+			StopReason: "error",
 			ProviderID: finalProvider,
 			ModelID:    finalModel,
 			LatencyMs:  time.Since(start).Milliseconds(),
@@ -2514,12 +2914,24 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID, user
 		return
 	}
 
+	persistParts(finalProvider, finalModel)
+	finalStopReason := "stop"
+	switch {
+	case truncated && lastStopReason == "length":
+		finalStopReason = "length"
+	case exhaustedToolRounds:
+		finalStopReason = "max_tool_rounds"
+		truncated = true
+	}
+
 	_ = m.store.UpdateAgentRunStatus(context.Background(), m.vault, ar.id, "completed", "")
 	m.emit("agent:stream", StreamEvent{
 		SessionID:  sessionID,
 		RunID:      ar.id,
 		MessageID:  assistantMsg.ID,
 		EventType:  "finish",
+		StopReason: finalStopReason,
+		Truncated:  truncated,
 		ProviderID: finalProvider,
 		ModelID:    finalModel,
 		LatencyMs:  time.Since(start).Milliseconds(),
@@ -3725,13 +4137,15 @@ func (m *Manager) startPostHITLContinuation(rec store.AgentHITLRecord, st HITLSt
 	}
 	timeout := m.continuationTimeout
 	if timeout <= 0 {
-		timeout = 90 * time.Second
+		timeout = defaultContinuationTimeout
 	}
 	runCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	m.activeRunSeq++
 	ar := &activeRun{
 		id:             contID,
 		sessionID:      rec.SessionID,
 		isContinuation: true,
+		createdSeq:     m.activeRunSeq,
 		cancel:         cancel,
 		done:           make(chan struct{}),
 	}
@@ -3763,6 +4177,14 @@ func (m *Manager) executePostHITLContinuation(
 	}
 	releaseSem, semErr := m.acquireSessionRunSem(ctx, rec.SessionID)
 	if semErr != nil {
+		if errors.Is(semErr, context.Canceled) && !m.isClosed() {
+			m.emit("agent:stream", StreamEvent{
+				SessionID:  rec.SessionID,
+				RunID:      ar.id,
+				EventType:  "aborted",
+				StopReason: "aborted",
+			})
+		}
 		return
 	}
 	defer releaseSem()
@@ -3803,6 +4225,14 @@ func (m *Manager) executePostHITLContinuation(
 		ModelID:    modelID,
 	})
 	if err != nil {
+		if errors.Is(err, context.Canceled) && !m.isClosed() {
+			m.emit("agent:stream", StreamEvent{
+				SessionID:  sessionID,
+				RunID:      ar.id,
+				EventType:  "aborted",
+				StopReason: "aborted",
+			})
+		}
 		return
 	}
 

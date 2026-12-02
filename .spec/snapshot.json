@@ -3,34 +3,34 @@
   "charter": {
     "goal": "交付面向实际使用的 RouteHelm v1 跨平台桌面主机运维工作台与可视化流程编排器",
     "form": "desktop",
-    "form_note": "Go 1.27.4 + Wails v3.1（13服务/188方法/36事件+托盘/裁剪二进制33.43MB -25.9%）+ sqlite（零CGO WAL v14/6复合索引/留存清理）+ Eino v0.9.23（五步线性/前置亮灯/指纹信任）+ SSH池与探针1点增量推送；React 19 + TS 5.8 + Vite 7（压缩dist 3.57MB/冷启3资源1,047KiB -64%/零parse5与画布/外部状态库+隐藏休眠）+ @base-ui/react 1.9（34项Route A）+ LLM前缀缓存(-52%令牌) + 13能力/60令牌/1,485键",
+    "form_note": "Go 1.27.4 + Wails v3.1（13服务/188方法/36事件+托盘/裁剪二进制33.49MB）+ sqlite（零CGO WAL v14/6复合索引/留存清理）+ Eino v0.9.23（五步线性/前置亮灯/指纹信任）+ SSH池与探针1点增量；React 19 + TS 5.8 + Vite 7（压缩dist 3.59MB/冷启3资源/零parse5与画布/外部状态库+隐藏休眠）+ @base-ui/react 1.9（34项Route A）+ Agent 20轮防断流/排队与立即发送/分叉确认 + 13能力/60令牌/1,508键",
     "non_goals": [
       "不做外部 Agent CLI 网关（Codex/AGY/Claude Code）",
       "不做第三方外部 Sub-Store 后端、多租户 SaaS 或外部云数据库",
       "不用假数据或桩实现替代真实协议客户端"
     ],
-    "updated_at": "2026-12-02T08:57:55.061Z"
+    "updated_at": "2026-12-02T11:27:26.114Z"
   },
   "modules": [
     {
       "id": "M_AGENT",
       "title": "通用 Agent 底座与能力总线",
       "kind": "module",
-      "responsibility": "五层 Magpie 发现、LLM 令牌经济与前缀缓存（按能力裁剪提示与工具描述 -52.2%、Anthropic 临时缓存与锚定 @上下文、12 KB 有界工具输出与历史老化衰减、真实令牌/缓存遥测）、13 项能力与 /flow 双向闭环、D8 词法只读 SSH/三级风险/3 档自主/RAM 放行与同轮合并、懒加载抽屉+零 parse5 安全 Markdown（-38.5%）+7 语言异步 Shiki（-75.1%/150ms 节流）",
+      "responsibility": "五层 Magpie 发现、LLM 令牌经济与前缀缓存（-52.2% 样板令牌 + 16384 自动降级 + 120s 流超时/5m 续跑/20 轮工具循环与总结兜底 + 截断一键继续生成）、分叉二次确认、运行中常开输入框（旋转停止环 + 单会话 FIFO 队列自动续发 + 原子 interrupt 立即转向发送）、13 项能力与 /flow 闭环、D8 三级审批减负、懒加载抽屉与零 parse5/7 语言 Shiki",
       "layout": "",
       "prototype": "",
       "created_at": "2026-11-27T20:53:25.312Z",
-      "updated_at": "2026-12-02T08:57:55.065Z"
+      "updated_at": "2026-12-02T11:27:26.117Z"
     },
     {
       "id": "M_I18N",
       "title": "国际化与多语言引擎",
       "kind": "module",
-      "responsibility": "内置 zh-CN/en-US（裁剪冗余后 1,485 键四文件严格一致、Go 紧凑 JSON 瘦身 -75.1 KB）与 ~/.routehelm/locales/*.json 安全回退、en-US 按需懒加载与 rh-locale 挂载前零中文闪烁预水合、全界面含自动标签/线性 5 步/步骤 ⑤ 排障与占位符/v6.1 弹窗/D8 三级审批/托盘双语化、双语言策略分离及等宽纯 ASCII 隔离",
+      "responsibility": "内置 zh-CN/en-US（1,508 键四文件严格一致、Go 紧凑 JSON 瘦身）与 ~/.routehelm/locales/*.json 安全回退、en-US 按需懒加载与 rh-locale 挂载前零中文闪烁预水合、全界面含分叉确认/运行中排队与立即发送/截断继续生成/自动标签/线性 5 步/v6.1 弹窗/D8 三级审批/托盘双语化、双语言策略分离及等宽纯 ASCII 隔离",
       "layout": "",
       "prototype": "",
       "created_at": "2026-11-27T20:53:25.312Z",
-      "updated_at": "2026-12-02T08:57:55.065Z"
+      "updated_at": "2026-12-02T11:27:26.118Z"
     },
     {
       "id": "M_SETTINGS",
@@ -46,11 +46,11 @@
       "id": "M_SHELL",
       "title": "桌面导航骨架与全局外壳",
       "kind": "module",
-      "responsibility": "Wails v3.1.0（13 服务/188 方法/36 项事件，裁剪桌面二进制 33.43 MB -25.9%）30px 无框标题栏与 52px↔172px 导轨、100vh 锁栏、⌘K 命令面板、底部日志条、无头随机 Bearer 桥接、压缩 dist 3.57 MB 与冷启仅 3 资源 1,047 KiB（-64%）、外部状态库（useSyncExternalStore）与隐藏托盘休眠、单例事件总线主题过滤、34 项 Route A 原语与 Playwright 12 屏巡检",
+      "responsibility": "Wails v3.1.0（13 服务/188 方法/36 项事件，裁剪桌面二进制 33.49 MB）30px 无框标题栏与 52px↔172px 导轨、100vh 锁栏、⌘K 命令面板、底部日志条、无头随机 Bearer 与 512 槽位终态保护 SSE 桥接、压缩 dist 3.59 MB 与冷启仅 3 资源、外部状态库与隐藏托盘休眠、单例事件总线主题过滤、34 项 Route A 原语与 Playwright 12 屏巡检",
       "layout": "",
       "prototype": "",
       "created_at": "2026-11-27T20:53:25.312Z",
-      "updated_at": "2026-12-02T08:57:55.064Z"
+      "updated_at": "2026-12-02T11:27:26.116Z"
     },
     {
       "id": "M_VAULT",
@@ -107,7 +107,7 @@
     {
       "id": "S_SHELL",
       "title": "全局桌面外壳、导航导轨与命令面板",
-      "responsibility": "基于 Wails v3.1.0（13 服务/188 方法/36 事件，裁剪二进制 33.43 MB）与无头随机 Bearer/WS 桥接，承载 30px 无框标题栏、52px↔172px 导轨、100vh 锁栏、⌘K 命令面板、底部日志条、压缩 dist 3.57 MB 冷启仅 3 静态资源（1,047 KiB，-64%）、外部状态库与隐藏托盘休眠、单例事件总线、34 项 Route A 原语及 Playwright 12 屏基线",
+      "responsibility": "基于 Wails v3.1.0（13 服务/188 方法/36 事件，裁剪二进制 33.49 MB）与无头随机 Bearer/WS/512 槽位终态保护 SSE 桥接，承载 30px 无框标题栏、52px↔172px 导轨、100vh 锁栏、⌘K 命令面板、底部日志条、压缩 dist 3.59 MB 冷启仅 3 静态资源、外部状态库与隐藏托盘休眠、单例事件总线、34 项 Route A 原语及 Playwright 12 屏基线",
       "layout": "桌面 >1024px 严格锁定 100vh：30px 顶栏 + 52px/172px 左导轨 + 独立滚动自适应主区 + 32px/186px 常驻底部实时日志条",
       "prototype": ".spec/prototypes/shell/",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
@@ -118,13 +118,13 @@
         "F_VISUAL_AUDIT_PIPELINE"
       ],
       "created_at": "2026-11-27T20:53:25.314Z",
-      "updated_at": "2026-12-02T08:57:55.066Z"
+      "updated_at": "2026-12-02T11:27:26.119Z"
     },
     {
       "id": "S_AGENT_DRAWER",
       "title": "全局可折叠 Agent 抽屉、能力就地弹窗与会话历史",
-      "responsibility": "按需懒加载 376px ⌘J 抽屉：MIT prompt-kit 原语（34 项 Route A）、零 parse5 安全 Markdown（支持折叠卡与防 XSS）、7 核心语言异步 Shiki（150ms 节流）与 O(1) 记忆化、LLM 前缀缓存与真实令牌/缓存命中统计、隐式流程感知、唯一 /flow 斜杠命令、3 档自主模式、13 项能力、D8 合并审批清单与四类历史",
-      "layout": "40px 单行顶栏（含内联标题编辑）+ 隐式当前流程感知条 + 智能贴底五态防水平溢出对话/单头历史流（含快捷推荐卡、折叠 Reasoning/Tool 行、三键操作栏、D8 单条与合并审批清单卡、/flow 草稿审阅卡、内联凭据卡与回底按钮）+ 浮动无内分割线 PromptInput 输入卡（仅 /flow 斜杠提示、3 档自主模式、选模浮层与 13 项能力弹窗）",
+      "responsibility": "按需懒加载 376px ⌘J 抽屉：MIT prompt-kit 原语（34 项 Route A）、零 parse5 安全 Markdown、7 语言异步 Shiki 与 O(1) 记忆化、LLM 前缀缓存与 20 轮防断流/截断一键继续生成、分叉二次确认弹窗、运行中常开输入框与旋转停止环、单会话 FIFO 队列条与原子中断立即发送、唯一 /flow 斜杠命令、3 档自主模式、D8 合并审批清单与四类历史",
+      "layout": "40px 单行顶栏（含内联标题编辑）+ 隐式当前流程感知条 + 智能贴底五态防水平溢出对话/历史流（含折叠 Reasoning/Tool 行、三键操作栏配分叉确认弹窗、截断继续生成横幅、D8 单条与合并审批卡、/flow 审阅卡、内联凭据卡）+ 紧凑 FIFO 队列条 + 浮动常开 PromptInput（旋转停止环、加入队列/立即发送、仅 /flow 提示、3 档自主模式与 13 项能力弹窗）",
       "prototype": ".spec/prototypes/agent-drawer/",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
       "features": [
@@ -138,7 +138,7 @@
         "F_AGENT_VERCEL_SDK"
       ],
       "created_at": "2026-11-27T20:53:25.315Z",
-      "updated_at": "2026-12-02T08:57:55.067Z"
+      "updated_at": "2026-12-02T11:27:26.120Z"
     },
     {
       "id": "S_HOST_WORKSPACE",
@@ -288,25 +288,25 @@
       "id": "F_SHELL_FRAME",
       "parent_id": "M_SHELL",
       "title": "30px 无框可拖拽标题栏、52px↔172px 收缩导轨与无头本地桥接鉴权",
-      "rule": "构建跨平台桌面应用核心外壳与安全本地通信底座，包含 30px 无框可拖拽标题栏、52px↔172px 无障碍收缩导轨、顶层渲染错误边界、含统一确认/密钥输入原语的 Route A 封装层，以及无头模式逐次随机 Bearer 令牌鉴权与严格本地 Origin 防护。\n\n### 业务场景与交互流程\n- 启动后直接呈现 30px 极简标题栏，集成面包屑、居中拖拽区、唯一主题切换按钮（支持浅色/暗色及 `auto` 实时跟随系统配色变化）、多选项语言下拉选择器与窗口控制按钮；左侧导轨在 52px 纯图标态与 172px 展开态间平滑切换，补齐 `aria-current` 与 `aria-expanded` 语义且快捷键提示不被裁切。\n- 所有破坏性删除、回滚与高风险动作（删除主机、删除/放弃 SFTP 修改、删除保险箱凭据、删除连接器、删除模型提供商、删除工作流、回滚快照，节点晋升严选、初始化发布主机、轮换或撤销订阅链接、删除订阅源/分流方案，以及探针中枢兜底主机 `/probe/*` 初始化与探针密钥轮换）统一弹出应用内 `<ConfirmDialog>` 确认；左侧导轨与 `⌘K` 全局命令面板完整集成「主机管理 / 工作流 / 节点与订阅 / 设置」四大一级入口及「探针中枢设置」一键直达，所有密钥字段统一使用带显隐切换与关闭擦除能力的 `<SecretInput>`，彻底消除浏览器原生阻塞弹窗。\n\n### 核心设计机制\n- 无头 HTTP 桥接（含 `coder/websocket` 终端升级）在每次进程启动时生成 32 字节密码学随机十六进制会话令牌，经首屏 HTML `<meta name=\"rh-bridge-token\">` 注入前端；全部 RPC、Agent、SFTP 与实时事件/WebSocket 端点强制校验 `Authorization: Bearer`（流式与下载端点兼容 `?token=`），仅健康检查保持免鉴权，CORS 响应头严格限制于本地回环与桌面协议白名单来源，并显式通过 `Access-Control-Expose-Headers` 暴露 `X-RouteHelm-Settings-Rev` 供前端读取配置版本，阻断恶意网页跨站劫持本地控制面。\n- 桌面端基于 `Wails v3.1.0`（`@wailsio/runtime 3.1.0`，暴露 13 个类型化后端服务、188 个方法与 36 项事件（含 Wave 26 `HostService.SetHostMutedAutoTags`，Wave 25 `GetTrustOverview`/`TrustWorkflow`/`RevokeWorkflowTrust`/`RetryFailedHosts`/`GenerateStepFromPrompt`/`DistillWorkflowFromSession`/`ResolveHostSelector`、`ApproveHITLWithScope`/`ApproveHITLBatch`/`RejectHITLBatch` 与 `workflow:updated` 实时事件，以及既有全模块服务与流式事件））运行，无头端通过 JSON-RPC + SSE + `github.com/coder/websocket v1.8.14` 保持 100% 契约一致（注册 `agent:ui_nav` 与 `settings:preview`，无头模式终端字节流专走鉴权 WebSocket，后端命令面板按 `[ipv6]:port` 规范拼接 IPv6 目标）。前端采用 `React 19`、`TypeScript 5.8`、`Vite 7` 显式生产 esbuild 压缩（`dist` 总量 `3.57 MB`）+ 路由与组件级 `React.lazy`（Agent 抽屉、流程 5 大弹窗、独立浏览器预览夹具 `standalone-runtime` 与 `en-US` 语言包均按需懒加载，Route A 统一封装 `34` 项），实现冷启动首屏仅加载 3 项核心静态资源共 `1,047 KiB`（较基线 `2,908 KiB` 缩减 `64.0%`）且 `dist/` 彻底零 `xyflow`/`elk`/`parse5`/`rehype-raw`/画布文件；生产构建经剥离调试符号后纯 Go 桌面二进制由 `45.13 MB` 缩减至 `33.43 MB`（`-25.9%`）；运行时采用基于 `useSyncExternalStore` 的外部状态库、单例 `WailsEventHub` 主题过滤及 `document.hidden` 托盘隐藏态暂停高频刷新与有界待刷队列（`<= 256` 帧并在恢复可见时单次刷新）；桌面端通过 Wails 原生同步前置钩子 `RegisterHook(WindowClosing)` 与 `quitting` 原子标记实现 `ui.closeToTray` 窗口隐藏至系统托盘（不中断后台探针 WS 与定时工作流）、防误关弹窗「后台继续运行（收起至托盘）」及随语言实时刷新的动态双语托盘菜单、`Tailwind CSS v4.3`、`lucide-react` 与 `ESLint 9` 扁平规则（`no-restricted-imports` 严格守卫 Route A 封装边界）。\n\n### 确定性验收规则与异常边界\n1. 无头模式下未携带有效随机令牌访问任意 RPC/Agent/SFTP 接口必须返回 `401`，携带非本地第三方 `Origin` 的跨站请求不得获得通配符放行头；合法本地 Origin 预检正确暴露 `X-RouteHelm-Settings-Rev` 且页面加载控制台零异常。\n2. 仅顶栏存在全局主题入口且 `auto` 主题随系统配色即时联动；UI 边界静态扫描（`108` 受控文件 / `34` UI 封装）100% 通过，冷启动首屏仅加载 3 项核心静态资源（`1,047 KiB`，重型终端/抽屉/流程/Shiki/Markdown/独立预览/`en-US` 预载数均为 `0`），生产构建产物禁包数为 `0` 且裁剪桌面二进制稳定在 `33.43 MB` 级，托盘最小化与双语菜单切换无竞态，在 `1280x800`、`720x800` 与 `390x844` 视口下零横向溢出、零控件重叠。",
+      "rule": "构建跨平台桌面应用核心外壳与安全本地通信底座，包含 30px 无框可拖拽标题栏、52px↔172px 无障碍收缩导轨、顶层渲染错误边界、含统一确认/密钥输入原语的 Route A 封装层，以及无头模式逐次随机 Bearer 令牌鉴权与严格本地 Origin 防护。\n\n### 业务场景与交互流程\n- 启动后直接呈现 30px 极简标题栏，集成面包屑、居中拖拽区、唯一主题切换按钮（支持浅色/暗色及 `auto` 实时跟随系统配色变化）、多选项语言下拉选择器与窗口控制按钮；左侧导轨在 52px 纯图标态与 172px 展开态间平滑切换，补齐 `aria-current` 与 `aria-expanded` 语义且快捷键提示不被裁切。\n- 所有破坏性删除、回滚与高风险动作（删除主机、删除/放弃 SFTP 修改、删除保险箱凭据、删除连接器、删除模型提供商、删除工作流、回滚快照，节点晋升严选、初始化发布主机、轮换或撤销订阅链接、删除订阅源/分流方案，以及探针中枢兜底主机 `/probe/*` 初始化与探针密钥轮换）统一弹出应用内 `<ConfirmDialog>` 确认；左侧导轨与 `⌘K` 全局命令面板完整集成「主机管理 / 工作流 / 节点与订阅 / 设置」四大一级入口及「探针中枢设置」一键直达，所有密钥字段统一使用带显隐切换与关闭擦除能力的 `<SecretInput>`，彻底消除浏览器原生阻塞弹窗。\n\n### 核心设计机制\n- 无头 HTTP 桥接（含 `coder/websocket` 终端升级）在每次进程启动时生成 32 字节密码学随机十六进制会话令牌，经首屏 HTML `<meta name=\"rh-bridge-token\">` 注入前端；全部 RPC、Agent、SFTP 与实时事件/WebSocket 端点强制校验 `Authorization: Bearer`（流式与下载端点兼容 `?token=`），仅健康检查保持免鉴权，CORS 响应头严格限制于本地回环与桌面协议白名单来源，并显式通过 `Access-Control-Expose-Headers` 暴露 `X-RouteHelm-Settings-Rev` 供前端读取配置版本，阻断恶意网页跨站劫持本地控制面。\n- 桌面端基于 `Wails v3.1.0`（`@wailsio/runtime 3.1.0`，暴露 13 个类型化后端服务、188 个方法与 36 项事件（含 Wave 26 `HostService.SetHostMutedAutoTags`，Wave 25 `GetTrustOverview`/`TrustWorkflow`/`RevokeWorkflowTrust`/`RetryFailedHosts`/`GenerateStepFromPrompt`/`DistillWorkflowFromSession`/`ResolveHostSelector`、`ApproveHITLWithScope`/`ApproveHITLBatch`/`RejectHITLBatch` 与 `workflow:updated` 实时事件，以及既有全模块服务与流式事件））运行，无头端通过 JSON-RPC + 512 槽位终态事件保护 SSE（快照派发免持全局锁、`evictMu`/`sendMu` 原子防并发槽位窃取与 `sse:reconnected` 重连同步）+ `github.com/coder/websocket v1.8.14` 保持 100% 契约一致（注册 `agent:ui_nav` 与 `settings:preview`，无头模式终端字节流专走鉴权 WebSocket，后端命令面板按 `[ipv6]:port` 规范拼接 IPv6 目标）。前端采用 `React 19`、`TypeScript 5.8`、`Vite 7` 显式生产 esbuild 压缩（`dist` 总量 `3.59 MB`）+ 路由与组件级 `React.lazy`（Agent 抽屉、流程 5 大弹窗、独立浏览器预览夹具 `standalone-runtime` 与 `en-US` 语言包均按需懒加载，Route A 统一封装 `34` 项），实现冷启动首屏仅加载 3 项核心静态资源且 `dist/` 彻底零 `xyflow`/`elk`/`parse5`/`rehype-raw`/画布文件；生产构建经剥离调试符号后纯 Go 桌面二进制稳定在 `33.49 MB`（较 `45.13 MB` 基线缩减约 `25.8%`）；运行时采用基于 `useSyncExternalStore` 的外部状态库、单例 `WailsEventHub` 主题过滤及 `document.hidden` 托盘隐藏态暂停高频刷新与有界待刷队列（`<= 256` 帧并在恢复可见时单次刷新）；桌面端通过 Wails 原生同步前置钩子 `RegisterHook(WindowClosing)` 与 `quitting` 原子标记实现 `ui.closeToTray` 窗口隐藏至系统托盘（不中断后台探针 WS 与定时工作流）、防误关弹窗「后台继续运行（收起至托盘）」及随语言实时刷新的动态双语托盘菜单、`Tailwind CSS v4.3`、`lucide-react` 与 `ESLint 9` 扁平规则（`no-restricted-imports` 严格守卫 Route A 封装边界）。\n\n### 确定性验收规则与异常边界\n1. 无头模式下未携带有效随机令牌访问任意 RPC/Agent/SFTP 接口必须返回 `401`，携带非本地第三方 `Origin` 的跨站请求不得获得通配符放行头；合法本地 Origin 预检正确暴露 `X-RouteHelm-Settings-Rev` 且页面加载控制台零异常。\n2. 仅顶栏存在全局主题入口且 `auto` 主题随系统配色即时联动；UI 边界静态扫描（`108` 受控文件 / `34` UI 封装）100% 通过，冷启动首屏仅加载 3 项核心静态资源（`1,047 KiB`，重型终端/抽屉/流程/Shiki/Markdown/独立预览/`en-US` 预载数均为 `0`），生产构建产物禁包数为 `0` 且裁剪桌面二进制稳定在 `33.49 MB` 级，托盘最小化与双语菜单切换无竞态，在 `1280x800`、`720x800` 与 `390x844` 视口下零横向溢出、零控件重叠。",
       "deps": [],
       "plan": "active",
       "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
-      "feat_hash": "a45660de48a34830",
+      "feat_hash": "a73fc78dc739ba69",
       "created_at": "2026-11-27T20:53:25.322Z",
-      "updated_at": "2026-12-02T08:57:55.070Z"
+      "updated_at": "2026-12-02T11:27:26.122Z"
     },
     {
       "id": "F_I18N_ENGINE",
       "parent_id": "M_I18N",
       "title": "多语言引擎、外部语言包回退与等宽纯 ASCII 约束",
-      "rule": "内置简体中文（`zh-CN`）与英文（`en-US`）精简裁剪后的完整 1,485 键双语词条（清理 543 项废弃冗余键、后端紧凑 JSON 瘦身 `-75.1 KB`，`en-US` 按需懒加载配 `rh-locale` 零中文闪烁预水合），支持顶栏多选项语言下拉与 `~/.routehelm/locales/*.json` 外部语言包安全回退，提供界面与 Agent 双语言策略并全链路保障全视图双语本地化与等宽区纯 ASCII。\n\n### 业务场景与交互流程\n- 用户可在顶栏多选项语言下拉中切换内置 `zh-CN`/`en-US` 或外部语言包（未安装日语包时展示禁用态 `日本語` / `ja-JP` 预览项），亦可在「设置 · 通用与多语言」通过全本地化下拉选择界面显示语言、Agent 默认回复语言策略、更新检查周期、更新策略、通道与代理模式，无任何原始英文枚举键裸露。\n- 切换至 `en-US` 后，外观预设名称、凭据类型与作用域、外部服务连接器鉴权方式与已学习接口/绑定技能标签、本地 Magpie 发现来源徽章与 models.dev 目录来源/折叠空态提示、主机网络模式与 SSH 按需连接面板、命令面板分组标签、Agent 五态回复提示/撤回重发与分叉操作提示/输入区工具提示/实时单行工具调用/选模分页加载更多/代码复制/回底按钮提示、工作流 12 项原子节点、分类标签、目标徽章、分支端口、批处理容器策略、动态双语系统托盘菜单与关闭至托盘设置、Clash/Mihomo 编译与四层分流命中测试器、SSH 快捷指令与双机安全广播、SFTP 权限弹窗与离线高亮语法报错、探针中枢设置页与三网折线/配额告警、13 项 Agent 能力开关与新工具轨迹、节点与订阅四标签工作台（节点池/外部订阅源/分流策略/发布与二维码及全部安全确认弹窗）、4 套内置官方模板、6 套官方透明预设节点、6 维主机自动标签与静音恢复/动态筛选条、线性 5 步上线与步骤 ②/④ 止损提示、步骤 ⑤ 服务端与目标机 11 项前置检查/三选一降级/真实心跳与全双语排障提示、208px 极简流程左栏、5 大独立弹窗、`/flow` 草稿审阅与 D8 三级审批减负/3 档自主模式、VariablePicker 上游自定义节点输出与实时流式日志、4 模式 SSH 管理通道、本机网卡直连自证、IPQuality 降级风控与多机运行状态均 100% 切换为自然英文，零残留硬编码中文、原始英文风险标签或内部工程术语；全应用 13 项能力风险徽章均采用非等宽本地化标签渲染。\n\n### 核心设计机制\n- 前后端四份中英文词条表经清理 543 项冗余死键后由自动化一致性测试强制校验 1,485/1,485 键全集零差异、零缺失、零悬空引用与零重复前缀（后端嵌入紧凑 JSON 净省 `75.1 KB`）；前端仅将默认 `zh-CN` 随首屏就绪，`en-US`（`86.49 kB`）按需懒加载并经 `localStorage` `rh-locale` 在挂载前异步预水合（加载失败自动重置承诺支持重试），实现直接以英文刷新第 0 帧零中文闪烁；外部语言包遇到缺失键时安全回退至内置 `en-US`。\n- 严格隔离自然语言文案与技术等宽区域（SSH 终端、Diff 视图、JSON 编辑器、协议标识、版本号徽章、连接器 HTTP 方法/路径、代码块、IPv6 地址与语言代码标签），移除本地化状态徽章上的等宽类并对含中文代码块自动切换安全无衬线容器，并将中文 Windows 本机网卡名称（如 `以太网`/`本地连接`）拆分至无衬线标签并列于 `.mono` 纯 ASCII IP 地址及 ASCII `|` 分隔符，双层保障 `.mono` 容器零 CJK 字符错位且零可见 `[non-ascii-redacted]` 占位符。\n\n### 确定性验收规则与异常边界\n1. 前后端四份语言文件保持 `1,485/1,485` 键 100% 严格一致；加载部分覆盖的外部语言包时，已覆盖词条即时生效且缺失词条无报错回退 `en-US`。\n2. 在 `zh-CN` 与 `en-US` 双语全屏巡检下，所有下拉选项、Agent 五态与撤回重发/分叉/Tooltip 文案、选模加载更多、连接器已学习接口与绑定技能徽章、本地 Magpie 发现来源与 models.dev 目录来源、SSH 就绪连接面板、内置工作流模板、6 维自动标签、线性 5 步上线与步骤 ⑤ 前置检查/超时排障/真实心跳状态、v6.1 活剧本与 5 大独立弹窗、`/flow` 审阅卡、D8 批量审批清单、步骤详情输入框占位符及运行状态均无原始枚举键与 `en-US` 中文泄漏，且默认中文冷启动零拉取 `en-US` 分包、英文直接重载零中文闪烁，全应用 `.mono` 等宽区 CJK 字符计数严格为 `0`。",
+      "rule": "内置简体中文（`zh-CN`）与英文（`en-US`）精简裁剪并同步 Wave 28 后的完整 1,508 键双语词条（清理 543 项废弃冗余键、后端紧凑 JSON 瘦身 `-75.1 KB`，`en-US` 按需懒加载配 `rh-locale` 零中文闪烁预水合），支持顶栏多选项语言下拉与 `~/.routehelm/locales/*.json` 外部语言包安全回退，提供界面与 Agent 双语言策略并全链路保障全视图双语本地化与等宽区纯 ASCII。\n\n### 业务场景与交互流程\n- 用户可在顶栏多选项语言下拉中切换内置 `zh-CN`/`en-US` 或外部语言包（未安装日语包时展示禁用态 `日本語` / `ja-JP` 预览项），亦可在「设置 · 通用与多语言」通过全本地化下拉选择界面显示语言、Agent 默认回复语言策略、更新检查周期、更新策略、通道与代理模式，无任何原始英文枚举键裸露。\n- 切换至 `en-US` 后，外观预设名称、凭据类型与作用域、外部服务连接器鉴权方式与已学习接口/绑定技能标签、本地 Magpie 发现来源徽章与 models.dev 目录来源/折叠空态提示、主机网络模式与 SSH 按需连接面板、命令面板分组标签、Agent 五态回复提示/撤回重发与分叉二次确认弹窗/运行中 FIFO 排队与立即发送/截断一键继续生成/输入区工具提示/实时单行工具调用/选模分页加载更多/代码复制/回底按钮提示、工作流 12 项原子节点、分类标签、目标徽章、分支端口、批处理容器策略、动态双语系统托盘菜单与关闭至托盘设置、Clash/Mihomo 编译与四层分流命中测试器、SSH 快捷指令与双机安全广播、SFTP 权限弹窗与离线高亮语法报错、探针中枢设置页与三网折线/配额告警、13 项 Agent 能力开关与新工具轨迹、节点与订阅四标签工作台（节点池/外部订阅源/分流策略/发布与二维码及全部安全确认弹窗）、4 套内置官方模板、6 套官方透明预设节点、6 维主机自动标签与静音恢复/动态筛选条、线性 5 步上线与步骤 ②/④ 止损提示、步骤 ⑤ 服务端与目标机 11 项前置检查/三选一降级/真实心跳与全双语排障提示、208px 极简流程左栏、5 大独立弹窗、`/flow` 草稿审阅与 D8 三级审批减负/3 档自主模式、VariablePicker 上游自定义节点输出与实时流式日志、4 模式 SSH 管理通道、本机网卡直连自证、IPQuality 降级风控与多机运行状态均 100% 切换为自然英文，零残留硬编码中文、原始英文风险标签或内部工程术语；全应用 13 项能力风险徽章均采用非等宽本地化标签渲染。\n\n### 核心设计机制\n- 前后端四份中英文词条表经清理 543 项冗余死键后由自动化一致性测试强制校验 1,508/1,508 键全集零差异、零缺失、零悬空引用与零重复前缀（后端嵌入紧凑 JSON 净省 `75.1 KB`）；前端仅将默认 `zh-CN` 随首屏就绪，`en-US`（`86.49 kB`）按需懒加载并经 `localStorage` `rh-locale` 在挂载前异步预水合（加载失败自动重置承诺支持重试），实现直接以英文刷新第 0 帧零中文闪烁；外部语言包遇到缺失键时安全回退至内置 `en-US`。\n- 严格隔离自然语言文案与技术等宽区域（SSH 终端、Diff 视图、JSON 编辑器、协议标识、版本号徽章、连接器 HTTP 方法/路径、代码块、IPv6 地址与语言代码标签），移除本地化状态徽章上的等宽类并对含中文代码块自动切换安全无衬线容器，并将中文 Windows 本机网卡名称（如 `以太网`/`本地连接`）拆分至无衬线标签并列于 `.mono` 纯 ASCII IP 地址及 ASCII `|` 分隔符，双层保障 `.mono` 容器零 CJK 字符错位且零可见 `[non-ascii-redacted]` 占位符。\n\n### 确定性验收规则与异常边界\n1. 前后端四份语言文件保持 `1,508/1,508` 键 100% 严格一致；加载部分覆盖的外部语言包时，已覆盖词条即时生效且缺失词条无报错回退 `en-US`。\n2. 在 `zh-CN` 与 `en-US` 双语全屏巡检下，所有下拉选项、Agent 五态与撤回重发/分叉/Tooltip 文案、选模加载更多、连接器已学习接口与绑定技能徽章、本地 Magpie 发现来源与 models.dev 目录来源、SSH 就绪连接面板、内置工作流模板、6 维自动标签、线性 5 步上线与步骤 ⑤ 前置检查/超时排障/真实心跳状态、v6.1 活剧本与 5 大独立弹窗、`/flow` 审阅卡、D8 批量审批清单、步骤详情输入框占位符及运行状态均无原始枚举键与 `en-US` 中文泄漏，且默认中文冷启动零拉取 `en-US` 分包、英文直接重载零中文闪烁，全应用 `.mono` 等宽区 CJK 字符计数严格为 `0`。",
       "deps": [],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "7cacbaf0f003cee7",
+      "feat_hash": "ef99e948b165534c",
       "created_at": "2026-11-27T20:53:25.323Z",
-      "updated_at": "2026-12-02T08:57:55.080Z"
+      "updated_at": "2026-12-02T11:27:26.126Z"
     },
     {
       "id": "F_SHELL_PALETTE_LOG",
@@ -424,30 +424,30 @@
       "id": "F_AGENT_PROVIDERS",
       "parent_id": "M_AGENT",
       "title": "端口无关智能本地 Magpie 发现、models.dev 同步与主备降级路由",
-      "rule": "启动时通过五层端口无关智能发现引擎自动定位任意端口运行的本地 Magpie 服务（零硬编码盘符、零黑框闪烁、先指纹校验后鉴权），展示透明的发现来源与版本徽章，并提供紧凑可折叠、有界滚动且支持全量即时检索的 models.dev 目录同步与主备降级路由。\n\n### 业务场景与交互流程\n- 应用启动或点击「重新探测」时，无论本地 Magpie 监听在默认端口还是任意自定义/临时端口，系统均按五层优先级自动发现并拉取模型列表；在「设置 · 模型与 AI 助手」清晰呈现连接状态徽章、本地化非等宽发现来源徽章（绝不泄漏原始枚举键）与纯 ASCII 等宽版本徽章（如 `v0.1.5106`），在窄宽及展开 376px 抽屉时优雅折行零重叠。\n- models.dev 目录区域采用本地化来源说明（在线同步 / 本地缓存 / 内置目录，零原始英文 `cache`/`seed` 裸露），未搜索且未展开时默认仅紧凑展示前 8 个提供商（1–2 行，避免数百个提供商铺满页面），并提供「展开其余 N 个提供商 / 收起列表」切换按钮；点击展开后全部提供商收纳于 `220px` 高的有界内部滚动容器中不撑破 100vh 设置页，搜索框即便在折叠态也即时检索全部 300+ 提供商并在零命中时给出本地化空状态，清空搜索自动恢复 8 项紧凑预览。\n- 支持对模型提供商执行新增/编辑/启停与经 `<ConfirmDialog>` 确认的删除操作，并分别配置主对话、备用降级与低成本后台巡检模型（`patrol`）；抽屉模型选择器未手动覆盖时自动保留后端 `fallbackRoute` 优先级降级，手动切换后持久化锁定至当前会话。\n\n### 核心设计机制\n- **五层端口无关发现级联**：1）显式配置/环境层（`ROUTEHELM_MAGPIE_URL` > 用户自定义端点 > `MAGPIE_URL`/`MAGPIE_ADDR`/`MAGPIE_PORT`）；2）动态元数据层（跨任意盘符自动扫描 `MAGPIE_DATA_DIR`、`MAGPIE_HOME`、运行中 `magpie*` 进程可执行目录、`SCOOP`/`SCOOP_GLOBAL`、`LookPath(\"magpie\")` 符号链接与 Windows Scoop `.shim` 解析及 OS 标准配置目录中的 `gateway.json`/`config.json`）；3）本机活跃进程监听探测层（Windows 纯 Go 经 `golang.org/x/sys` 调用 Win32 `GetExtendedTcpTable` 与 `QueryFullProcessImageNameW` 实现无子进程、无黑框 `<20ms` 枚举，Unix 经 Linux `/proc` 与限时 macOS `lsof` 枚举，精确提取 `magpie*` 进程的回环/通配任意端口监听并排除非回环局域网绑定）；4）有界只读 CLI 兜底层（Windows 隐藏窗口限时查询）；5）最终默认 `3425` 兜底层（仅在前四层无结果时为 Docker/WSL2 端口转发兜底，废除盲目猜测历史端口）。\n- **先指纹校验后鉴权与同源重定向防护**：探测客户端首先无鉴权请求 `GET /` 验证 `{\"name\":\"magpie\"}` 身份并提取 `version` 与 `pid`，仅在确认真实 Magpie 身份（或显式用户固定端点）后才附带凭据保险箱令牌；全部非固定且非活跃进程确认的候选（`metadata`/`cli`/`fallback`）均强制验证根路径身份以防陈旧配置指向已被其他服务复用的端口；探测客户端强制执行 3 跳上限、严格同源拦截（阻断跨主机重定向伪造）、重定向敏感头剥离及本地回环绕过系统代理。\n- **传输超时、降级一致性与有界目录呈现**：远端提供商端点拒绝内嵌 `user:pass@` URL 凭据；双协议（`openai-compat` / `anthropic-compat`）SSE 与工具调用 LLM HTTP 客户端强制 45s 响应头超时与 60s 流式空闲超时；一旦上游吐出首个流式增量（post-delta）或用户显式锁定模型，严禁中途静默切换模型拼接答复；结构化提取统一走低成本 `patrol` 槽位；前端目录列表在展开态与宽泛搜索结果态统一限定于 `220px` 内部滚动容器并严格保持 `.mono` 纯 ASCII。\n\n### 确定性验收规则与异常边界\n1. 在本地 Magpie 运行于任意非默认临时端口、经 `MAGPIE_DATA_DIR`/`gateway.json` 或 Scoop `.shim` 部署时，不依赖默认端口号即可通过 `metadata` 或 `process` 层自动发现并展示来源与纯 ASCII 版本号；面对 300+ 提供商的 models.dev 缓存目录时默认仅展示 8 项紧凑预览、点击展开在 `220px` 有界滚动区内展示全量并可切回收起、折叠态搜索可直达第 300+ 项并在清空后恢复紧凑态，全程零 100vh 溢出与零 `.mono` 中文混排。\n2. 探测遇到伪造重定向、陈旧配置文件指向的无关 OpenAI 服务或非 Magpie 端口时立即拒绝，发往非 Magpie 服务的 Bearer 凭据数与跨主机跳转请求数严格为 `0`；主端点首包前报错自动降级备用端点，首包后中断绝不跨模型拼接答复。",
+      "rule": "启动时通过五层端口无关智能发现引擎自动定位任意端口运行的本地 Magpie 服务（零硬编码盘符、零黑框闪烁、先指纹校验后鉴权），展示透明的发现来源与版本徽章，并提供紧凑可折叠、有界滚动且支持全量即时检索的 models.dev 目录同步与主备降级路由。\n\n### 业务场景与交互流程\n- 应用启动或点击「重新探测」时，无论本地 Magpie 监听在默认端口还是任意自定义/临时端口，系统均按五层优先级自动发现并拉取模型列表；在「设置 · 模型与 AI 助手」清晰呈现连接状态徽章、本地化非等宽发现来源徽章（绝不泄漏原始枚举键）与纯 ASCII 等宽版本徽章（如 `v0.1.5106`），在窄宽及展开 376px 抽屉时优雅折行零重叠。\n- models.dev 目录区域采用本地化来源说明（在线同步 / 本地缓存 / 内置目录，零原始英文 `cache`/`seed` 裸露），未搜索且未展开时默认仅紧凑展示前 8 个提供商（1–2 行，避免数百个提供商铺满页面），并提供「展开其余 N 个提供商 / 收起列表」切换按钮；点击展开后全部提供商收纳于 `220px` 高的有界内部滚动容器中不撑破 100vh 设置页，搜索框即便在折叠态也即时检索全部 300+ 提供商并在零命中时给出本地化空状态，清空搜索自动恢复 8 项紧凑预览。\n- 支持对模型提供商执行新增/编辑/启停与经 `<ConfirmDialog>` 确认的删除操作，并分别配置主对话、备用降级与低成本后台巡检模型（`patrol`）；抽屉模型选择器未手动覆盖时自动保留后端 `fallbackRoute` 优先级降级，手动切换后持久化锁定至当前会话。\n\n### 核心设计机制\n- **五层端口无关发现级联**：1）显式配置/环境层（`ROUTEHELM_MAGPIE_URL` > 用户自定义端点 > `MAGPIE_URL`/`MAGPIE_ADDR`/`MAGPIE_PORT`）；2）动态元数据层（跨任意盘符自动扫描 `MAGPIE_DATA_DIR`、`MAGPIE_HOME`、运行中 `magpie*` 进程可执行目录、`SCOOP`/`SCOOP_GLOBAL`、`LookPath(\"magpie\")` 符号链接与 Windows Scoop `.shim` 解析及 OS 标准配置目录中的 `gateway.json`/`config.json`）；3）本机活跃进程监听探测层（Windows 纯 Go 经 `golang.org/x/sys` 调用 Win32 `GetExtendedTcpTable` 与 `QueryFullProcessImageNameW` 实现无子进程、无黑框 `<20ms` 枚举，Unix 经 Linux `/proc` 与限时 macOS `lsof` 枚举，精确提取 `magpie*` 进程的回环/通配任意端口监听并排除非回环局域网绑定）；4）有界只读 CLI 兜底层（Windows 隐藏窗口限时查询）；5）最终默认 `3425` 兜底层（仅在前四层无结果时为 Docker/WSL2 端口转发兜底，废除盲目猜测历史端口）。\n- **先指纹校验后鉴权与同源重定向防护**：探测客户端首先无鉴权请求 `GET /` 验证 `{\"name\":\"magpie\"}` 身份并提取 `version` 与 `pid`，仅在确认真实 Magpie 身份（或显式用户固定端点）后才附带凭据保险箱令牌；全部非固定且非活跃进程确认的候选（`metadata`/`cli`/`fallback`）均强制验证根路径身份以防陈旧配置指向已被其他服务复用的端口；探测客户端强制执行 3 跳上限、严格同源拦截（阻断跨主机重定向伪造）、重定向敏感头剥离及本地回环绕过系统代理。\n- **传输超时、降级一致性与有界目录呈现**：远端提供商端点拒绝内嵌 `user:pass@` URL 凭据；双协议（`openai-compat` / `anthropic-compat`）SSE 与工具调用 LLM HTTP 客户端升级为 **120s 响应头与流式分片空闲超时**（取消固定总时长误杀长推理），Anthropic 端点默认输出上限提升至 `16384` 并支持预流 HTTP `400` 自动降级重试（`16384 → 8192 → 4096`，严格仅限首包前防重复吐字），同时在流结束时严密校验 `finish_reason`/`stop_reason` 拦截代理空流静默丢包并透传 `length` 截断标记；一旦上游吐出首个流式增量（post-delta）或用户显式锁定模型，严禁中途静默切换模型拼接答复；结构化提取统一走低成本 `patrol` 槽位；前端目录列表在展开态与宽泛搜索结果态统一限定于 `220px` 内部滚动容器并严格保持 `.mono` 纯 ASCII。\n\n### 确定性验收规则与异常边界\n1. 在本地 Magpie 运行于任意非默认临时端口、经 `MAGPIE_DATA_DIR`/`gateway.json` 或 Scoop `.shim` 部署时，不依赖默认端口号即可通过 `metadata` 或 `process` 层自动发现并展示来源与纯 ASCII 版本号；面对 300+ 提供商的 models.dev 缓存目录时默认仅展示 8 项紧凑预览、点击展开在 `220px` 有界滚动区内展示全量并可切回收起、折叠态搜索可直达第 300+ 项并在清空后恢复紧凑态，全程零 100vh 溢出与零 `.mono` 中文混排。\n2. 探测遇到伪造重定向、陈旧配置文件指向的无关 OpenAI 服务或非 Magpie 端口时立即拒绝，发往非 Magpie 服务的 Bearer 凭据数与跨主机跳转请求数严格为 `0`；主端点首包前报错自动降级备用端点，首包后中断绝不跨模型拼接答复。",
       "deps": [
         "F_SETTINGS_SCHEMA",
         "F_VAULT_STORE"
       ],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "7bc1cb15078ed53d",
+      "feat_hash": "88b9975bda4daa1f",
       "created_at": "2026-11-27T20:53:25.326Z",
-      "updated_at": "2026-11-30T13:43:08.221Z"
+      "updated_at": "2026-12-02T11:27:26.123Z"
     },
     {
       "id": "F_AGENT_SESSIONS",
       "parent_id": "M_AGENT",
       "title": "四类自动来源会话管理、标题重命名、原子撤回重发与分叉压缩",
-      "rule": "按手动对话、定时日志报告、异常自动诊断与多机批量操作自动归类持久化会话，支持双通道实时重命名、真实 `@` 上下文水合、`vault://` 句柄跨轮保留、会话模型切换持久化、原子撤回重发（同步截断后续全部历史与清理孤儿状态）及安全分叉与严格边界约束的增量折叠压缩。\n\n### 业务场景与交互流程\n- 用户可在 Agent 抽屉顶栏点击编辑图标或双击标题直接内联修改当前会话名称，模型亦可在对话中调用 `session_rename` 自动归纳重命名；在会话中途切换模型后新模型绑定同步持久化于该会话。\n- 输入 `@host`、`@settings` 或 `@workflow` 挂载上下文胶囊发送后，后端实时水合对应主机画像、配置摘要或工作流结构供模型精准诊断；点击任意已完成回复或用户气泡的「撤回重发」可将当轮提问与 `@` 上下文完整放回输入框编辑重发，并彻底清除当轮及之后全部后续对话；点击「从此分叉」可在历史节点派生独立分支而不改动原会话；切换「会话历史」支持四类筛选、归档恢复、导出与长上下文压缩。\n\n### 核心设计机制\n- 底层基于 **SQLite WAL v14**（`modernc.org/sqlite v1.62.0`、Pure-Go 零 CGO、6 复合索引、`FTS5` 全文索引与有界留存清理且严格保护待确认/待录入凭据运行）持久化消息与分片；统一 `RenameSession` 服务对标题执行空白清理、控制字符折叠、凭据脱敏、空值拒绝与 80 字符截断并同步更新 `FTS5` 索引及 `agent:session_updated` 事件；跨轮消息组装实施 **LLM 令牌经济与前缀缓存优化**：按已启用能力动态裁剪系统提示词与精简工具描述（固定请求样板令牌降低 `52.2%`），将 100% 静态可缓存系统前缀与动态锚定 `@` 上下文分离并为 Anthropic 端点精准挂载 `cache_control: ephemeral`（自动跳过空白文本块防 HTTP 400 且省略空系统块），工具输出严格限幅 `12 KB` 有界信封（全量扫描保留全部 `vault://` 句柄并提炼顶层控制字段 `ok`/`error`/`status`/`runId`/`hostId`/`workflowId`），历史轮次旧工具结果按轮龄自动衰减压缩，并持久化记录真实 OpenAI/Anthropic 输入输出令牌与缓存命中遥测。\n- `RewindSession` 与 `RetryFromMessageID` 均通过单事务 `TruncateChatMessagesFromSeq` 原子截断目标及后续消息：同步清理被删消息的全文检索记录（完整保留会话标题索引行）、取消孤立的待确认卡片/待录入凭据卡与挂起运行态、重置失效的压缩摘要并将受影响幸存消息恢复为未压缩态、精准驱逐仅属于被截断轮次的临时凭据句柄（保留幸存轮次句柄），并拒绝向正在流式运行的会话执行撤回或重试（返回 `409 session_busy`）。\n- `ForkChatSession` 分叉时冻结未完结的挂起确认/凭据卡片并继承既有压缩摘要；`CompactSession` 折叠历史摘要且严格约束压缩边界不越过未纳入摘要的近期消息；后台定时与异常诊断会话与前台手动会话彻底隔离。\n\n### 确定性验收规则与异常边界\n1. 对 3–4 轮对话的第 2 轮触发 `RewindSession` 后，SQLite 与界面同步仅保留第 1 轮（第 2–4 轮、对应全文索引、孤儿挂起确认/凭据卡与失效压缩摘要全部原子清理），编辑重发后跨整页刷新零陈旧后续轮次残留；通过 `RetryFromMessageID` 重试中间轮次同样截断其后全部历史；对运行中会话调用撤回返回 `409 session_busy`，不存在的消息返回 `404 not_found`。\n2. 携带 `@host`/`@settings`/`@workflow` 引用发送消息后模型可读取水合后的结构化只读上下文且 `vault://` 句柄跨轮保留；从含挂起卡片或既有摘要的会话分叉时冻结挂起卡片并保留原会话完整不受影响。",
+      "rule": "按手动对话、定时日志报告、异常自动诊断与多机批量操作自动归类持久化会话，支持双通道实时重命名、真实 `@` 上下文水合、`vault://` 句柄跨轮保留、会话模型切换持久化、原子撤回重发（同步截断后续全部历史与清理孤儿状态）及安全分叉与严格边界约束的增量折叠压缩。\n\n### 业务场景与交互流程\n- 用户可在 Agent 抽屉顶栏点击编辑图标或双击标题直接内联修改当前会话名称，模型亦可在对话中调用 `session_rename` 自动归纳重命名；在会话中途切换模型后新模型绑定同步持久化于该会话。\n- 输入 `@host`、`@settings` 或 `@workflow` 挂载上下文胶囊发送后，后端实时水合对应主机画像、配置摘要或工作流结构供模型精准诊断；点击任意已完成回复或用户气泡的「撤回重发」可将当轮提问与 `@` 上下文完整放回输入框编辑重发，并彻底清除当轮及之后全部后续对话；点击「从此分叉」弹出 Route A `<ConfirmDialog>` 二次确认（展示目标消息摘要、保留与截断条数及不修改原会话的清晰说明，并强绑定当前会话防串台），确认后派生独立分支而不改动原会话；切换「会话历史」支持四类筛选、归档恢复、导出与长上下文压缩。\n\n### 核心设计机制\n- 底层基于 **SQLite WAL v14**（`modernc.org/sqlite v1.62.0`、Pure-Go 零 CGO、6 复合索引、`FTS5` 全文索引与有界留存清理且严格保护待确认/待录入凭据运行）持久化消息与分片；统一 `RenameSession` 服务对标题执行空白清理、控制字符折叠、凭据脱敏、空值拒绝与 80 字符截断并同步更新 `FTS5` 索引及 `agent:session_updated` 事件；跨轮消息组装实施 **LLM 令牌经济与前缀缓存优化**：按已启用能力动态裁剪系统提示词与精简工具描述（固定请求样板令牌降低 `52.2%`），将 100% 静态可缓存系统前缀与动态锚定 `@` 上下文分离并为 Anthropic 端点精准挂载 `cache_control: ephemeral`（自动跳过空白文本块防 HTTP 400 且省略空系统块），工具输出严格限幅 `12 KB` 有界信封（全量扫描保留全部 `vault://` 句柄并提炼顶层控制字段 `ok`/`error`/`status`/`runId`/`hostId`/`workflowId`），历史轮次旧工具结果按轮龄自动衰减压缩，并持久化记录真实 OpenAI/Anthropic 输入输出令牌与缓存命中遥测。\n- `RewindSession` 与 `RetryFromMessageID` 均通过单事务 `TruncateChatMessagesFromSeq` 原子截断目标及后续消息：同步清理被删消息的全文检索记录（完整保留会话标题索引行）、取消孤立的待确认卡片/待录入凭据卡与挂起运行态、重置失效的压缩摘要并将受影响幸存消息恢复为未压缩态、精准驱逐仅属于被截断轮次的临时凭据句柄（保留幸存轮次句柄），并拒绝向正在流式运行的会话执行撤回或重试（返回 `409 session_busy`）。\n- `ForkChatSession` 分叉时冻结未完结的挂起确认/凭据卡片并继承既有压缩摘要；`SessionDetail.ActiveRunID` 支持刷新或 SSE 重连后无缝重新挂载运行态；工具调用与审批后自动续跑轮次上限由 `6` 提升至 **`20`** 并在达上限时自动追加一轮无工具总结兜底（保留全部已执行工具片段与累计令牌统计，透传 `StopReason: \"max_tool_rounds\"` 与 `Truncated: true`）；`SendMessage(interrupt: true)` 在每会话发送锁保护下原子中止当前运行、落库保留已生成前半截并立即启动新转向运行（无锁反转零死锁）；`CompactSession` 折叠历史摘要且严格约束压缩边界；后台定时与异常诊断会话与前台手动会话彻底隔离。\n\n### 确定性验收规则与异常边界\n1. 对 3–4 轮对话的第 2 轮触发 `RewindSession` 后，SQLite 与界面同步仅保留第 1 轮（第 2–4 轮、对应全文索引、孤儿挂起确认/凭据卡与失效压缩摘要全部原子清理），编辑重发后跨整页刷新零陈旧后续轮次残留；通过 `RetryFromMessageID` 重试中间轮次同样截断其后全部历史；对运行中会话调用撤回返回 `409 session_busy`，不存在的消息返回 `404 not_found`。\n2. 携带 `@host`/`@settings`/`@workflow` 引用发送消息后模型可读取水合后的结构化只读上下文且 `vault://` 句柄跨轮保留；从含挂起卡片或既有摘要的会话分叉时冻结挂起卡片并保留原会话完整不受影响。",
       "deps": [
         "F_AGENT_PROVIDERS"
       ],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "f8da1b1b433608c4",
+      "feat_hash": "32c140861aed78ed",
       "created_at": "2026-11-27T20:53:25.326Z",
-      "updated_at": "2026-12-02T08:57:55.077Z"
+      "updated_at": "2026-12-02T11:27:26.124Z"
     },
     {
       "id": "F_HOST_SFTP_LOGS",
@@ -466,8 +466,8 @@
     {
       "id": "F_AGENT_DRAWER_HITL",
       "parent_id": "M_AGENT",
-      "title": "376px 现代 Agent 抽屉、原子撤回重发、内联凭据卡与单/多机人工确认卡",
-      "rule": "实现快捷键 `Ctrl/Cmd+J` 唤起的 376px 全局 Agent 抽屉，整合基于原味 `prompt-kit` 原语的五态回复流、默认折叠实时单行工具行、原子撤回重发（含后续历史与挂起确认清理）、实时错误状态透传、单/多机人工确认卡、内联零信任凭据卡及并发受控的多步自动续跑闭环。\n\n### 业务场景与交互流程\n- 在任意视图按 `Ctrl/Cmd+J` 展开 376px 抽屉：流式推理期间按五态生命周期推进，`Reasoning` 思考条与 `Tool` 单行工具轨迹行始终默认折叠（执行工具时单行展示当前调用的工具名与微光提示，用户按需点击展开垂直 `StepsTimeline`）；已完成消息下方提供「复制」「撤回重发」「从此分叉」三项操作，用户气泡悬停亦可直接触发「撤回重发」，回填当轮提问与 `@` 上下文至聚焦输入框并立即清空当轮及之后全部消息。\n- 当 Agent 调用 `vps_create_host`、`vps_rotate_credential`、`connector_register` 或 `vault_request_secret` 需要凭据时，对话流内联呈现标题堆叠防挤压的 `InlineVaultInputCard`，提交或取消后立即擦除前端内存明文并继续多步续跑；已过期凭据卡可直接取消并渲染只读 `expired` 终态。\n- 工作流失败节点快捷入口与交付产物面板支持一键「交给 AI 助手排障」，自动唤起抽屉并以新诊断会话注入结构化 `workflow`、`logs` 与 `hostIds` 上下文胶囊；触发高风险写操作时内联呈现层级清晰的确认卡：审批过期或执行失败时卡片即时持久化并转为只读 `expired` / `failed` 终态徽章并展示脱敏错误；工作流调度卡片隐藏单机 SSH 重试入口，审批拒绝自动清理孤立新建凭据；配置 Diff 确认弹窗底部按钮在 800px 视口内始终可见。\n\n### 核心设计机制\n- 后端提供受鉴权保护的 `RewindSession`（RPC 与 `POST /api/agent/sessions/{id}/rewind`）并在 `RewindSession` 与 `RetryFromMessageID` 路径统一调用单事务 `TruncateChatMessagesFromSeq`：原子删除目标及后续消息、清理全文检索消息行、取消所有指向被删轮次的待确认/待录入凭据卡与暂停运行态、重置失效摘要并驱逐仅属于被截断轮次的临时凭据句柄；流式运行期间调用撤回返回 `409 session_busy`。\n- 主推理与续跑循环发射 `tool-result` SSE 分片时同步透传真实执行状态（`ok`/`error`）；批准/拒绝/取消路径执行原子 SQLite 认领守卫与 `90s` 单会话并发受控续跑循环；前端集成全套 MIT `prompt-kit` 原语、`streamdown` 流式 Markdown、纯 JS 离线 `@shikijs/*` 与 `use-stick-to-bottom` 贴底滚动容器，撤回操作递增 `sendEpoch` 阻断异步会话重载竞态，通过 `React.memo` 隔离已完成轮次与输入草稿并严格维持 376px `scrollWidth <= clientWidth`。\n\n### 确定性验收规则与异常边界\n1. 对接本地模拟 LLM 完整验证五态流转、默认折叠 `Reasoning`/`Tool` 原语、流式 `tool-result` 失败态即时显示、3 轮对话撤回至第 2 轮后 SQLite 与 UI 同步清除第 2–3 轮及孤立挂起确认/凭据卡并回填第 2 轮提问与 `@` 上下文，以及 `RetryFromMessageID` 截断后续全部轮次。\n2. `InlineVaultInputCard` 零信任提交→明文擦除→90s 并发受控多步续跑、已过期卡片转只读 `expired`、失败 `connector_http_call` 转只读 `failed`、`RetryHost` 拒绝工作流卡片、376px 抽屉与 `HitlDiffModal` 零溢出零裁切均 100% 通过。",
+      "title": "376px 现代 Agent 抽屉、运行中排队/立即发送、分叉确认与防断流闭环",
+      "rule": "实现快捷键 `Ctrl/Cmd+J` 唤起的 376px 全局 Agent 抽屉，整合原味 `prompt-kit` 五态回复流、运行期常开输入框与旋转停止环、AGY 风格单会话 FIFO 队列与原子 `interrupt: true` 立即转向发送、Route A 分叉二次确认、20 轮防断流与截断一键「继续生成」、原子撤回重发、单/多机人工确认卡、内联凭据卡及 5 分钟并发受控自动续跑闭环。\n\n### 业务场景与交互流程\n- 在任意视图按 `Ctrl/Cmd+J` 展开 376px 抽屉：流式推理期间按五态生命周期推进，`Reasoning` 思考条与 `Tool` 单行工具轨迹行始终默认折叠（执行工具时单行展示当前调用的工具名与微光提示，用户按需点击展开垂直 `StepsTimeline`）；已完成消息下方提供「复制」「撤回重发」「从此分叉」三项操作，用户气泡悬停亦可直接触发「撤回重发」，回填当轮提问与 `@` 上下文至聚焦输入框并立即清空当轮及之后全部消息；点击「从此分叉」先经 Route A `<ConfirmDialog>` 展示消息预览与保留/截断条数确认，防止单次误触切走当前对话。\n- **运行期排队与原子立即转向（AGY 逻辑）及截断恢复**：模型运行或流式输出期间，输入框始终保持可编辑；输入框为空时发送位呈现旋转停止按钮（`data-spinning=\"true\"`）；输入新指令按 `Enter` 默认「加入队列」至输入框上方的紧凑单会话 FIFO 队列条（支持查看条数、立即发送、回填编辑、单条删除、清空与暂停态「发送下一条」），仅在当前运行干净 `finish` 时自动顺序续发队首，遇到待审批、待录凭据、手动停止、报错或截断时严格保留队列绝不误发；按 `Ctrl/Cmd+Enter` 或点击「立即发送」则原子发送 `interrupt: true` 中止当前运行、保留前半截已输出内容并即刻转向新指令；当回复因 `length` 或 `max_tool_rounds` 截断时呈现醒目提示条与一键「继续生成」按钮。\n- 当 Agent 调用 `vps_create_host`、`vps_rotate_credential`、`connector_register` 或 `vault_request_secret` 需要凭据时，对话流内联呈现标题堆叠防挤压的 `InlineVaultInputCard`，提交或取消后立即擦除前端内存明文并继续多步续跑；已过期凭据卡可直接取消并渲染只读 `expired` 终态。\n- 工作流失败节点快捷入口与交付产物面板支持一键「交给 AI 助手排障」，自动唤起抽屉并以新诊断会话注入结构化 `workflow`、`logs` 与 `hostIds` 上下文胶囊；触发高风险写操作时内联呈现层级清晰的确认卡：审批过期或执行失败时卡片即时持久化并转为只读 `expired` / `failed` 终态徽章并展示脱敏错误；工作流调度卡片隐藏单机 SSH 重试入口，审批拒绝自动清理孤立新建凭据；配置 Diff 确认弹窗底部按钮在 800px 视口内始终可见。\n\n### 核心设计机制\n- 后端提供受鉴权保护的 `RewindSession`（RPC 与 `POST /api/agent/sessions/{id}/rewind`）并在 `RewindSession` 与 `RetryFromMessageID` 路径统一调用单事务 `TruncateChatMessagesFromSeq`：原子删除目标及后续消息、清理全文检索消息行、取消所有指向被删轮次的待确认/待录入凭据卡与暂停运行态、重置失效摘要并驱逐仅属于被截断轮次的临时凭据句柄；流式运行期间调用撤回返回 `409 session_busy`。\n- 主推理与续跑循环发射 `tool-result` SSE 分片时同步透传真实执行状态（`ok`/`error`）；批准/拒绝/取消路径执行原子 SQLite 认领守卫与 **`5 分钟` 单会话 20 轮并发受控续跑循环**（完整累计令牌统计并在取消时发射一致 `aborted` 事件）；前端严格按 `runId` 过滤流事件、在 `sse:reconnected` 时按 `ActiveRunID` 恢复挂载、以 `interruptingSendRef` 吸收 `interrupt: true` 过渡期陈旧终态事件防误清运行态，并以同步 `queuesBySessionRef` 杜绝连点重复出队；前端集成全套 MIT `prompt-kit` 原语、`streamdown` 流式 Markdown、纯 JS 离线 `@shikijs/*` 与 `use-stick-to-bottom` 贴底滚动容器，撤回操作递增 `sendEpoch` 阻断异步会话重载竞态，通过 `React.memo` 隔离已完成轮次与输入草稿并严格维持 376px `scrollWidth <= clientWidth`。\n\n### 确定性验收规则与异常边界\n1. 对接本地模拟 LLM 完整验证五态流转、默认折叠 `Reasoning`/`Tool` 原语、流式 `tool-result` 失败态即时显示、3 轮对话撤回至第 2 轮后 SQLite 与 UI 同步清除第 2–3 轮及孤立挂起确认/凭据卡并回填第 2 轮提问与 `@` 上下文，以及 `RetryFromMessageID` 截断后续全部轮次。\n2. `InlineVaultInputCard` 零信任提交→明文擦除→5 分钟 20 轮并发受控多步续跑、已过期卡片转只读 `expired`、失败 `connector_http_call` 转只读 `failed`、`RetryHost` 拒绝工作流卡片、376px 抽屉与 `HitlDiffModal` 零溢出零裁切均 100% 通过。",
       "deps": [
         "F_AGENT_CAPABILITIES",
         "F_AGENT_SESSIONS",
@@ -475,9 +475,9 @@
       ],
       "plan": "active",
       "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
-      "feat_hash": "b802f8aee253ef4b",
+      "feat_hash": "775ef69417cd8d0e",
       "created_at": "2026-11-27T20:53:25.327Z",
-      "updated_at": "2026-11-30T15:46:25.897Z"
+      "updated_at": "2026-12-02T11:27:26.124Z"
     },
     {
       "id": "F_AGENT_VERCEL_SDK",
@@ -601,22 +601,22 @@
       "id": "F_UI_POLISH_V2",
       "parent_id": "M_SHELL",
       "title": "高保真桌面 UI 精修、全套原味 prompt-kit 与 v6.1 极简活剧本视觉体系",
-      "rule": "全面对齐 Figma v2 与 Linear 级桌面工艺质感：精简收敛至 34 项 Route A UI 封装原语（涵盖基础组件与全套 10 项 MIT `prompt-kit` AI 对话原语，彻底移除已废弃的 6 项前端画布原语）、全视图双语本地化零枚举裸露、376px 抽屉五态零卡顿对话与 D8 三级审批减负/`/flow` 闭环，以及 v6.1 极简环境分区活剧本（208px 左栏、44px 单行顶栏、恒定 1 行双模主机条、零默认代码墙与零前端拓扑画布、5 大专注独立弹窗与高对比度离线二维码产物交付）的旗舰桌面体验。\n\n### 业务场景与交互流程\n- 桌面端任意视图在 `zh-CN`/`en-US` 与浅/暗双主题下保持 100vh 严丝合缝锁栏：外观预设、通用设置 6 组下拉、凭据类型与作用域、连接器鉴权与已学习接口徽章、主机网络模式、命令面板分组及工作流 208px 左栏/恒定 1 行主机条/环境分区步骤行/5 大独立弹窗与 D8 批量审批卡全部展示精准自然语言标签，零原始枚举键与重复词前缀。\n- 376px Agent 抽屉采用圆润浮动胶囊 `PromptInput` 与 Base UI 工具提示，在较长英文文案下底栏控件仍稳居单行，五态回复生命周期、默认折叠 `Reasoning`/`Tool` 原语、离线高亮 `CodeBlock` 复制反馈、已配置分页选模浮层、三键操作栏（复制/撤回重发/从此分叉）与回底悬浮按钮协调克制，`InlineVaultInputCard` 标题独占首行零挤压，宽 7 列 Markdown 表格具备容器内横向滚动与清晰提示，`HitlDiffModal` 底部批准栏始终留在视口内；全应用所有危险删除与回滚统一收口为精致应用内 `<ConfirmDialog>`。\n\n### 核心设计机制\n- 收敛 Route A 薄封装层至 34 项统一 UI 原语（`@base-ui/react ^1.9.0` + 10 项 MIT `prompt-kit` + `Tailwind CSS v4.3` + `lucide-react` + `class-variance-authority`，零 `@radix-ui/*`、零 WASM、零运行时 CDN、60 项 `--rh-*` 语义令牌零缺失、完整遵守 `prefers-reduced-motion`），108 份受限业务视图 100% 通过 `ESLint 9` 零警告、UI 边界静态门禁与 `Vitest 5.1`（34 套件 / 223 单测），生产压缩 `dist` 仅 `3.57 MB`、冷启动首屏仅加载 3 项静态资源 `1,047 KiB`（`-64.0%`）、彻底零 `xyflow`/`elk`/`parse5`/`rehype-raw`/画布产物、裁剪桌面二进制 `33.43 MB`（`-25.9%`），支持 `rh-locale` 零闪烁预水合、外部状态库与隐藏托盘休眠，涵盖 6 维主机自动标签侧栏合并（限 3+N）与动态频次筛选条、线性 5 步上线与步骤 ⑤ 前置亮灯/三选一降级/真实心跳全双语闭环、v6.1 极简环境分区活剧本与 5 大独立弹窗、版本指纹信任总览、`/flow` 草稿审阅与 D8 合并审批清单、Clash/Mihomo 与分流模拟器、SSH 分屏广播与 SFTP 权限/Shiki 预览、系统托盘设置、探针中枢与 13 项 Agent 能力、节点与订阅四标签工作台（含亮暗双语与纯 ASCII 掩码 `********`）、单行失败策略与历史选择器、激活批次标签、单关闭按钮弹窗、中文网卡名/地区与本地路径无损分离（零 `[non-ascii-redacted]`）及离线二维码静区严格满足浅/暗双主题高对比度规范。\n- 优化桌面字体栈、滚动容器 `minWidth: 0` 约束与等宽纯 ASCII 隔离，确保所有局部组件遵循 `.spec/tokens.css` 60 项语义变量且通过 Playwright 12 屏双主题自动化视觉审计。\n\n### 确定性验收规则与异常边界\n1. 在 1280×800 浅/暗双主题与 `zh-CN`/`en-US` 双语下，全部 12 屏自动化视觉巡检与全流程交互验证保持 `0` 违规、`0` 横向溢出、`0` 控件重叠、`0` 缺失 CSS 变量与 `0` 控制台报错。\n2. 376px 英文 Agent 抽屉底栏控件顶边距完全齐平（单行不折行），宽表格与确认卡不撑宽抽屉，全应用确认交互 100% 经 `<ConfirmDialog>` 完成，UI 边界静态检查覆盖全部 34 项原语与 108 份业务文件 100% 通过。",
+      "rule": "全面对齐 Figma v2 与 Linear 级桌面工艺质感：精简收敛至 34 项 Route A UI 封装原语（涵盖基础组件与全套 10 项 MIT `prompt-kit` AI 对话原语，彻底移除已废弃的 6 项前端画布原语）、全视图双语本地化零枚举裸露、376px 抽屉五态零卡顿对话与 D8 三级审批减负/`/flow` 闭环，以及 v6.1 极简环境分区活剧本（208px 左栏、44px 单行顶栏、恒定 1 行双模主机条、零默认代码墙与零前端拓扑画布、5 大专注独立弹窗与高对比度离线二维码产物交付）的旗舰桌面体验。\n\n### 业务场景与交互流程\n- 桌面端任意视图在 `zh-CN`/`en-US` 与浅/暗双主题下保持 100vh 严丝合缝锁栏：外观预设、通用设置 6 组下拉、凭据类型与作用域、连接器鉴权与已学习接口徽章、主机网络模式、命令面板分组及工作流 208px 左栏/恒定 1 行主机条/环境分区步骤行/5 大独立弹窗与 D8 批量审批卡全部展示精准自然语言标签，零原始枚举键与重复词前缀。\n- 376px Agent 抽屉采用圆润浮动胶囊 `PromptInput` 与 Base UI 工具提示，在较长英文文案下底栏控件仍稳居单行，五态回复生命周期、默认折叠 `Reasoning`/`Tool` 原语、离线高亮 `CodeBlock` 复制反馈、已配置分页选模浮层、三键操作栏（复制/撤回重发/从此分叉）与回底悬浮按钮协调克制，`InlineVaultInputCard` 标题独占首行零挤压，宽 7 列 Markdown 表格具备容器内横向滚动与清晰提示，`HitlDiffModal` 底部批准栏始终留在视口内；全应用所有危险删除与回滚统一收口为精致应用内 `<ConfirmDialog>`。\n\n### 核心设计机制\n- 收敛 Route A 薄封装层至 34 项统一 UI 原语（`@base-ui/react ^1.9.0` + 10 项 MIT `prompt-kit` + `Tailwind CSS v4.3` + `lucide-react` + `class-variance-authority`，零 `@radix-ui/*`、零 WASM、零运行时 CDN、60 项 `--rh-*` 语义令牌零缺失、完整遵守 `prefers-reduced-motion`），108 份受限业务视图 100% 通过 `ESLint 9` 零警告、UI 边界静态门禁与 `Vitest 5.1`（34 套件 / 228 单测），生产压缩 `dist` 仅 `3.59 MB`、冷启动首屏仅加载 3 项核心静态资源、彻底零 `xyflow`/`elk`/`parse5`/`rehype-raw`/画布产物、裁剪桌面二进制 `33.49 MB`，376px 抽屉内分叉确认弹窗、紧凑 FIFO 队列条、运行中排队/立即发送与截断继续生成横幅零横向溢出，支持 `rh-locale` 零闪烁预水合、外部状态库与隐藏托盘休眠，涵盖 6 维主机自动标签侧栏合并（限 3+N）与动态频次筛选条、线性 5 步上线与步骤 ⑤ 前置亮灯/三选一降级/真实心跳全双语闭环、v6.1 极简环境分区活剧本与 5 大独立弹窗、版本指纹信任总览、`/flow` 草稿审阅与 D8 合并审批清单、Clash/Mihomo 与分流模拟器、SSH 分屏广播与 SFTP 权限/Shiki 预览、系统托盘设置、探针中枢与 13 项 Agent 能力、节点与订阅四标签工作台（含亮暗双语与纯 ASCII 掩码 `********`）、单行失败策略与历史选择器、激活批次标签、单关闭按钮弹窗、中文网卡名/地区与本地路径无损分离（零 `[non-ascii-redacted]`）及离线二维码静区严格满足浅/暗双主题高对比度规范。\n- 优化桌面字体栈、滚动容器 `minWidth: 0` 约束与等宽纯 ASCII 隔离，确保所有局部组件遵循 `.spec/tokens.css` 60 项语义变量且通过 Playwright 12 屏双主题自动化视觉审计。\n\n### 确定性验收规则与异常边界\n1. 在 1280×800 浅/暗双主题与 `zh-CN`/`en-US` 双语下，全部 12 屏自动化视觉巡检与全流程交互验证保持 `0` 违规、`0` 横向溢出、`0` 控件重叠、`0` 缺失 CSS 变量与 `0` 控制台报错。\n2. 376px 英文 Agent 抽屉底栏控件顶边距完全齐平（单行不折行），宽表格与确认卡不撑宽抽屉，全应用确认交互 100% 经 `<ConfirmDialog>` 完成，UI 边界静态检查覆盖全部 34 项原语与 108 份业务文件 100% 通过。",
       "deps": [
         "F_SHELL_FRAME",
         "F_WF_CANVAS_INSPECTOR"
       ],
       "plan": "active",
       "verify_cmd": "npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist",
-      "feat_hash": "897889437d70901d",
+      "feat_hash": "27b79f537eb28fae",
       "created_at": "2026-11-29T08:55:39.355Z",
-      "updated_at": "2026-12-02T08:57:55.080Z"
+      "updated_at": "2026-12-02T11:27:26.126Z"
     },
     {
       "id": "F_AGENT_UX_REFINEMENT",
       "parent_id": "M_AGENT",
       "title": "Agent 原味 prompt-kit 全套原语、五态零卡顿交互、高鲁棒 Markdown 与撤回重发",
-      "rule": "基于全套原味自由开源 `prompt-kit` Route A 原语（纳入 34 项统一 UI 封装体系）交付现代商业级桌面 AI 对话体验，并原生融入 Wave 25 `/flow` 双向流程闭环、隐式当前流程感知与 D8 三级审批减负交互：清晰五态生命周期、始终默认折叠实时单行工具行、三键操作栏（复制/撤回重发/从此分叉）、零卡顿 IME/rAF 隔离、已配置点击分页选模浮层，以及支持嵌套围栏自动修复、安全折叠卡、GFM 任务清单与纯 JS 离线多语言高亮的高鲁棒 Markdown 渲染。\n\n### 业务场景与交互流程\n- 输入区采用克制高级的 `rounded-[22px]` 浮动胶囊式 `PromptInput`（柔和双主题聚焦阴影，无刺眼双蓝描边、无内部硬水平分割线、无空白占位顶栏）：仅在存在聚焦主机胶囊或已挂载 `@` 上下文时才渲染紧凑顶栏芯片；将 `+` 上下文入口收进底栏左侧圆形图标按钮并配 Base UI `Tooltip`（展开上下文浮层时自动抑制悬浮提示避免遮挡），右侧配圆形发送/中止按钮，全底栏在 376px 英文抽屉下保持单行齐平（`Perms 11/13`）。在流程页打开抽屉时顶栏下方自动展示「已自动感知当前流程」提示条（隐式注入流程上下文供自然语言直改直跑）；输入框键入 `/` **严格仅提供唯一斜杠命令 `/flow`**（严禁扩展 `/edit`/`/run`），触发后渲染「流程草稿已生成 · 待审阅」跳转卡直达活剧本草稿审阅态；底栏支持切换 3 档自主模式（智能免打扰/自动运维/严格确认），当同轮产生多项待批时自动合并为「本轮待执行清单」批量确认卡（L2 红线项绝不渲染会话放行按钮，拒绝后矩阵行准确转为 `REJECTED` 零残留 `PENDING`）。中英文高速连打与中文 IME 组合零父级重绘且不误弹 `@` 补全，发送失败自动恢复草稿。\n- 选模浮层（`ModelPickerPopover`）仅在打开时按需挂载，**仅展示已配置且已启用的模型渠道**（本地 Magpie 与已启用提供商，绝不倾倒未配置 models.dev 目录）；每组首屏仅渲染前 10 个模型（置顶当前选中模型），点击底部「加载更多（剩余 N 个）」每次显式追加 15 项（绝不随滚动自动加载）。\n- 助手回复完整呈现五态反馈（`waiting`→`thinking`→`tool-calling`→`streaming`→`completed`）：`ThinkingBar` 基于 `prompt-kit` `Reasoning` 原语、`ToolTraceCollapsible` 基于 `prompt-kit` `Tool`+`StepsTimeline` 原语，两者均始终默认折叠且惰性挂载内容区（执行期单行展示实时工具名，点击展开垂直时间线）。已完成回复下方 `MessageActionBar` 基于 `MessageActions`/`MessageAction` 精简呈现 **3 项高频动作**：**复制**（带勾选反馈）、**撤回重发**（用户消息气泡悬停亦支持，回填提示词与 `@` 上下文并原子清空当轮及后续历史）、**从此分叉**。\n- Markdown 消息体高保真渲染丰富内容：支持主题化 `<details>`/`<summary>` 可折叠手风琴卡片（内部 Markdown 与纯文本均正常排版）、无冗余圆点的 GFM 任务清单（`[x]`/`[ ]` 配主题复选框）、三级嵌套列表（圆点→空心圆→方块）、删除线（`<del>`）、带横向滚动提示的 376px 宽表格，以及通过 `CodeBlock`/`CodeBlockGroup`/`CodeBlockCode` 渲染的纯 JS 离线 Shiki 代码高亮（覆盖运维脚本、配置、`markdown`/`md`、`js`/`ts` 等）；即便模型误用三反引号包裹含内层代码块的 `markdown` 示例，前端亦在流式与静默态自动修复为完整单块不撕裂。\n\n### 核心设计机制\n- **高鲁棒安全 Markdown 与系统提示词协同**：前端内置 O(N) 单遍零回溯嵌套 Markdown 围栏规范化器（`normalizeNestedMarkdownFences`），追踪外层 `markdown`/`md` 与内层带语言围栏深度（区分非 Markdown 内层 heredoc，不破坏合法四反引号块），仅对存在嵌套的 `markdown`/`md` 外层自动提升反引号数量；同时后端 Agent 系统提示词内置 Markdown 排版规范，引导模型直接输出渲染态 Markdown 并在展示嵌套源码时优先使用四反引号外围栏。\n- **零 XSS 净化与等宽安全护栏**：采用 **零 `parse5` / 零 `rehype-raw` 安全 Markdown 解析管线**（彻底移除重型 HTML DOM 依赖，Markdown 分包缩减 `38.5%`），通过轻量确定性解析器原生支持 `<details>`/`<summary>` 折叠卡（兼容闭合标签空白并追踪折叠内围栏代码块）、`<kbd>`、`<del>` 与只读任务复选框，100% 剥离 `<script>`/`<iframe>`/`<svg>`/`<form>`/`on*` 与危险协议链接且零 `dangerouslySetInnerHTML`，并对含中文的代码块、`<kbd>` 与 `<pre>` 强制无衬线回退维持零 `.mono` CJK；抽屉本体与 `streamdown`、`@shikijs/*` 均按需懒加载（冷启零加载），Shiki 精简为 **7 门核心运维语言预置 + 其余语言按需异步动态加载**（高亮分包缩减 `75.1%`，零 WASM/零 CDN），并施加 `150ms` 流式高亮节流。\n- **全套原味 `prompt-kit` 封装与零卡顿架构**：全部 34 项 Route A UI 原语基于 `@base-ui/react ^1.9.0` 与 10 项完整 MIT `prompt-kit` AI 原语（彻底清理已废弃的前端画布原语，零 `@radix-ui/*`、0 缺失 `--rh-*` CSS 变量、遵守 `prefers-reduced-motion`）；`AgentComposer` 内部隔离 `localDraft`、rAF 合批、O(1) `React.memo` 冻结已完成轮次（配合 150ms 流式 Shiki 节流）并配 `sendEpoch` 撤回竞态守卫，滚轮上滑立即让出贴底控制权并显示回底按钮。\n\n### 确定性验收规则与异常边界\n1. 冷启动首屏零加载 Agent 抽屉与 Markdown/Shiki 分包；在按需打开的 376px 浅/暗双主题抽屉下，零 `parse5` 完整 GFM 展示与核心/异步语言高亮（H1–H3、删除线、无多余圆点任务清单、三级嵌套列表、横滑表格、`bash`/`json`/`markdown`/`js`/`ts` 无双层 `<pre>` 离线高亮代码块、可点击展开的 `<details>`/`<summary>` 折叠卡）与模型误发嵌套三反引号 `markdown` 示例均渲染完好零撕裂；注入 `<script>`/`<img onerror>`/`<iframe>`/`<svg onload>`/`<form>`/`<details ontoggle>`/`javascript:` 与中文 `<kbd>`/`<pre>` 时触发 XSS 为 `0`、危险标签/属性残留为 `0` 且 `.mono`/`code`/`pre`/`kbd` 中文计数严格为 `0`。\n2. `PromptInput` 无内部分割线且空上下文无冗余顶栏；选模浮层 `<50ms` 响应、仅展示已配置渠道且首屏 10 项/+15 点击加载；多轮对话「撤回重发」原子清除当轮及后续历史并回填聚焦提问与 `@` 上下文，「从此分叉」无损保留原会话；五态流转与默认折叠 `Reasoning`/`Tool` 原语全部通过。",
+      "rule": "基于全套原味自由开源 `prompt-kit` Route A 原语（纳入 34 项统一 UI 封装体系）交付现代商业级桌面 AI 对话体验，并原生融入 Wave 25 `/flow` 双向流程闭环、隐式当前流程感知与 D8 三级审批减负交互：清晰五态生命周期、始终默认折叠实时单行工具行、三键操作栏（复制/撤回重发/从此分叉）、零卡顿 IME/rAF 隔离、已配置点击分页选模浮层，以及支持嵌套围栏自动修复、安全折叠卡、GFM 任务清单与纯 JS 离线多语言高亮的高鲁棒 Markdown 渲染。\n\n### 业务场景与交互流程\n- 输入区采用克制高级的 `rounded-[22px]` 浮动胶囊式 `PromptInput`（柔和双主题聚焦阴影，无刺眼双蓝描边、无内部硬水平分割线、无空白占位顶栏）：仅在存在聚焦主机胶囊或已挂载 `@` 上下文时才渲染紧凑顶栏芯片；将 `+` 上下文入口收进底栏左侧圆形图标按钮并配 Base UI `Tooltip`（展开上下文浮层时自动抑制悬浮提示避免遮挡），右侧配圆形发送/中止按钮，全底栏在 376px 英文抽屉下保持单行齐平（`Perms 11/13`）。在流程页打开抽屉时顶栏下方自动展示「已自动感知当前流程」提示条（隐式注入流程上下文供自然语言直改直跑）；输入框键入 `/` **严格仅提供唯一斜杠命令 `/flow`**（严禁扩展 `/edit`/`/run`），触发后渲染「流程草稿已生成 · 待审阅」跳转卡直达活剧本草稿审阅态；底栏支持切换 3 档自主模式（智能免打扰/自动运维/严格确认），当同轮产生多项待批时自动合并为「本轮待执行清单」批量确认卡（L2 红线项绝不渲染会话放行按钮，拒绝后矩阵行准确转为 `REJECTED` 零残留 `PENDING`）。中英文高速连打与中文 IME 组合零父级重绘且不误弹 `@` 补全，发送失败自动恢复草稿。\n- 选模浮层（`ModelPickerPopover`）仅在打开时按需挂载，**仅展示已配置且已启用的模型渠道**（本地 Magpie 与已启用提供商，绝不倾倒未配置 models.dev 目录）；每组首屏仅渲染前 10 个模型（置顶当前选中模型），点击底部「加载更多（剩余 N 个）」每次显式追加 15 项（绝不随滚动自动加载）。\n- 助手回复完整呈现五态反馈（`waiting`→`thinking`→`tool-calling`→`streaming`→`completed`）：`ThinkingBar` 基于 `prompt-kit` `Reasoning` 原语、`ToolTraceCollapsible` 基于 `prompt-kit` `Tool`+`StepsTimeline` 原语，两者均始终默认折叠且惰性挂载内容区（执行期单行展示实时工具名，点击展开垂直时间线）。已完成回复下方 `MessageActionBar` 基于 `MessageActions`/`MessageAction` 精简呈现 **3 项高频动作**：**复制**（带勾选反馈）、**撤回重发**（用户消息气泡悬停亦支持，回填提示词与 `@` 上下文并原子清空当轮及后续历史）、**从此分叉**（经 Route A `<ConfirmDialog>` 展示目标消息预览与无损说明二次确认）；运行期输入框常开可编排，旋转停止环、单会话紧凑 FIFO 队列条、运行中「加入队列 / 立即发送」双动作及截断「继续生成」横幅在 376px 中英文抽屉内严丝合缝零横向溢出。\n- Markdown 消息体高保真渲染丰富内容：支持主题化 `<details>`/`<summary>` 可折叠手风琴卡片（内部 Markdown 与纯文本均正常排版）、无冗余圆点的 GFM 任务清单（`[x]`/`[ ]` 配主题复选框）、三级嵌套列表（圆点→空心圆→方块）、删除线（`<del>`）、带横向滚动提示的 376px 宽表格，以及通过 `CodeBlock`/`CodeBlockGroup`/`CodeBlockCode` 渲染的纯 JS 离线 Shiki 代码高亮（覆盖运维脚本、配置、`markdown`/`md`、`js`/`ts` 等）；即便模型误用三反引号包裹含内层代码块的 `markdown` 示例，前端亦在流式与静默态自动修复为完整单块不撕裂。\n\n### 核心设计机制\n- **高鲁棒安全 Markdown 与系统提示词协同**：前端内置 O(N) 单遍零回溯嵌套 Markdown 围栏规范化器（`normalizeNestedMarkdownFences`），追踪外层 `markdown`/`md` 与内层带语言围栏深度（区分非 Markdown 内层 heredoc，不破坏合法四反引号块），仅对存在嵌套的 `markdown`/`md` 外层自动提升反引号数量；同时后端 Agent 系统提示词内置 Markdown 排版规范，引导模型直接输出渲染态 Markdown 并在展示嵌套源码时优先使用四反引号外围栏。\n- **零 XSS 净化与等宽安全护栏**：采用 **零 `parse5` / 零 `rehype-raw` 安全 Markdown 解析管线**（彻底移除重型 HTML DOM 依赖，Markdown 分包缩减 `38.5%`），通过轻量确定性解析器原生支持 `<details>`/`<summary>` 折叠卡（兼容闭合标签空白并追踪折叠内围栏代码块）、`<kbd>`、`<del>` 与只读任务复选框，100% 剥离 `<script>`/`<iframe>`/`<svg>`/`<form>`/`on*` 与危险协议链接且零 `dangerouslySetInnerHTML`，并对含中文的代码块、`<kbd>` 与 `<pre>` 强制无衬线回退维持零 `.mono` CJK；抽屉本体与 `streamdown`、`@shikijs/*` 均按需懒加载（冷启零加载），Shiki 精简为 **7 门核心运维语言预置 + 其余语言按需异步动态加载**（高亮分包缩减 `75.1%`，零 WASM/零 CDN），并施加 `150ms` 流式高亮节流。\n- **全套原味 `prompt-kit` 封装与零卡顿架构**：全部 34 项 Route A UI 原语基于 `@base-ui/react ^1.9.0` 与 10 项完整 MIT `prompt-kit` AI 原语（彻底清理已废弃的前端画布原语，零 `@radix-ui/*`、0 缺失 `--rh-*` CSS 变量、遵守 `prefers-reduced-motion`）；`AgentComposer` 内部隔离 `localDraft`、rAF 合批、O(1) `React.memo` 冻结已完成轮次（配合 150ms 流式 Shiki 节流）并配 `sendEpoch` 撤回竞态守卫，滚轮上滑立即让出贴底控制权并显示回底按钮。\n\n### 确定性验收规则与异常边界\n1. 冷启动首屏零加载 Agent 抽屉与 Markdown/Shiki 分包；在按需打开的 376px 浅/暗双主题抽屉下，零 `parse5` 完整 GFM 展示与核心/异步语言高亮（H1–H3、删除线、无多余圆点任务清单、三级嵌套列表、横滑表格、`bash`/`json`/`markdown`/`js`/`ts` 无双层 `<pre>` 离线高亮代码块、可点击展开的 `<details>`/`<summary>` 折叠卡）与模型误发嵌套三反引号 `markdown` 示例均渲染完好零撕裂；注入 `<script>`/`<img onerror>`/`<iframe>`/`<svg onload>`/`<form>`/`<details ontoggle>`/`javascript:` 与中文 `<kbd>`/`<pre>` 时触发 XSS 为 `0`、危险标签/属性残留为 `0` 且 `.mono`/`code`/`pre`/`kbd` 中文计数严格为 `0`。\n2. `PromptInput` 无内部分割线且空上下文无冗余顶栏；选模浮层 `<50ms` 响应、仅展示已配置渠道且首屏 10 项/+15 点击加载；多轮对话「撤回重发」原子清除当轮及后续历史并回填聚焦提问与 `@` 上下文，「从此分叉」经 `<ConfirmDialog>` 二次确认且无损保留原会话；运行中旋转停止、FIFO 排队编辑/删除/自动续发、原子 `interrupt: true` 立即转向及截断一键继续生成在 376px 中英文抽屉零溢出全部通过。",
       "deps": [
         "F_AGENT_CAPABILITIES",
         "F_AGENT_DRAWER_HITL",
@@ -625,9 +625,9 @@
       ],
       "plan": "active",
       "verify_cmd": "go test -race -count=1 ./cmd/... ./internal/...",
-      "feat_hash": "29d219eca4646021",
+      "feat_hash": "ec8374b20b839fa2",
       "created_at": "2026-11-29T08:55:39.658Z",
-      "updated_at": "2026-12-02T08:57:55.078Z"
+      "updated_at": "2026-12-02T11:27:26.125Z"
     },
     {
       "id": "F_AGENT_API_CONNECTORS",
@@ -937,7 +937,7 @@
       "scene": "AI助手会话与人工确认闭环",
       "from_state": "空闲会话",
       "to_state": "流式推理与只读排查",
-      "trigger_event": "按需懒加载 Agent 抽屉并选定模型后，经静态可缓存前缀（-52.2% 样板令牌 + Anthropic 临时缓存控制）与锚定 @上下文提交自然语言（唯一 /flow 命令、3 档自主模式与 12 KB 有界工具信封），以零 parse5 安全 Markdown 与 7 语言异步 Shiki 流式呈现",
+      "trigger_event": "按需懒加载抽屉后经静态可缓存前缀（-52.2% 样板令牌）与锚定 @上下文提交自然语言（唯一 /flow、3 档自主模式、运行期输入框常开：回车加入单会话 FIFO 队列，Ctrl/Cmd+Enter 原子 interrupt 立即转向，分叉经确认弹窗），以零 parse5 Markdown 与异步 Shiki 流式呈现",
       "features": [
         "F_AGENT_DRAWER_HITL",
         "F_AGENT_PROVIDERS",
@@ -946,7 +946,7 @@
       ],
       "is_terminal": false,
       "created_at": "2026-11-27T23:38:00.552Z",
-      "updated_at": "2026-12-02T08:57:55.082Z"
+      "updated_at": "2026-12-02T11:27:26.128Z"
     },
     {
       "id": "FL_AGT_2",
@@ -1001,7 +1001,7 @@
       "scene": "AI助手会话与人工确认闭环",
       "from_state": "执行与多机进度回流",
       "to_state": "已完成",
-      "trigger_event": "执行完毕后进入有界多步续跑工具循环并输出安全 Markdown 总结（含超时/中止清理）写入分类历史",
+      "trigger_event": "执行完毕后进入有界 20 轮续跑循环（5 分钟超时、超轮次追加无工具总结兜底并完整累计令牌遥测），输出安全 Markdown 写入历史；干净 finish 自动续发 FIFO 队首，遇 length/max_tool_rounds 截断提供一键继续生成",
       "features": [
         "F_AGENT_DRAWER_HITL",
         "F_AGENT_SESSIONS",
@@ -1009,7 +1009,7 @@
       ],
       "is_terminal": true,
       "created_at": "2026-11-27T23:38:00.553Z",
-      "updated_at": "2026-11-30T06:19:02.534Z"
+      "updated_at": "2026-12-02T11:27:26.128Z"
     },
     {
       "id": "FL_AGT_6",
@@ -1691,9 +1691,9 @@
         "M_SHELL"
       ],
       "status": "resolved",
-      "answer": "已固化全自动验收闭环：Vitest 5.1（34 套件/223 单测，含 1,485/1,485 四文件词条对齐与运行时性能回归）、ESLint 9（108 份受限业务文件 / 34 项 Route A 原语门禁）、go test -race（17/17 内部包 + tests/e2e 共 18/18 包全绿）、Playwright 12 屏巡检、冷启 3 资源 1,047 KiB（dist 3.57 MB，0 xyflow/elk/parse5/rehype-raw）与裁剪二进制 33.43 MB 核验及 spec ui-check",
+      "answer": "已固化全自动验收闭环：Vitest 5.1（34 套件/228 单测，含 1,508/1,508 四文件词条对齐与排队/中断/分叉回归）、ESLint 9（108 份受限业务文件 / 34 项 Route A 原语门禁）、go test -race（17/17 内部包 + tests/e2e 共 18/18 包全绿）、Playwright 12 屏巡检、冷启 3 资源（dist 3.59 MB，0 xyflow/elk/parse5/rehype-raw）与裁剪二进制 33.49 MB 核验及 spec ui-check",
       "created_at": "2026-11-30T13:43:08.256Z",
-      "resolved_at": "2026-12-02T08:57:55.083Z"
+      "resolved_at": "2026-12-02T11:27:26.129Z"
     },
     {
       "id": "Q9",
@@ -1858,6 +1858,19 @@
       "answer": "已于 Wave 27 全量落地并经独立审查（修复 8 项安全与并发问题：自包含节点信任绕过封堵、日志预脱敏标记防绕过、留存清理保护待确认运行、SSH 池引用计数防并发关闭、乱序折线与同步 TTL 修复、Anthropic 空白块防护、隐藏队列封顶与零 parse5 折叠容错）及双语亮暗实机 E2E（修复压缩构建、rh-locale 零中文闪烁与英文占位符）验收：SQLite v14、裁剪二进制 33.43 MB（-25.9%）、冷启 1,047 KiB（-64.0%）、dist 3.57 MB（0 禁包）、1,485 键四文件对齐、Vitest 34 套件 223 单测、Go 17/17 + E2E -race 与 12/12 视觉审计全绿",
       "created_at": "2026-12-02T08:57:55.083Z",
       "resolved_at": "2026-12-02T08:57:55.083Z"
+    },
+    {
+      "id": "Q20",
+      "ask": "Wave 28 智能助手分叉二次确认、中途断流根治与运行中排队/立即发送交互拍板：① 「从此分叉」接入 Route A 确认弹窗（展示目标消息摘要、保留/截断条数与不修改原会话说明）；② 根治中途截断与断流（工具与续跑轮次上限由 6 提至 20 并追加无工具总结兜底，Anthropic 最大输出 16384 配预流 400 自动降级 8192→4096，透传 length/max_tool_rounds 截断态并支持一键继续生成，请求头/流空闲超时升至 120s、续跑升至 5 分钟，SSE 缓冲扩至 512 槽位配终态保护与重连同步，前端严格按 runId 隔离并支持 ActiveRunID 重挂）；③ 参考 AGY 运行中交互（输入框常开可编辑、空输入旋转停止环、回车默认加入单会话 FIFO 队列并支持编辑/删除/清空/发下一条且仅在干净 finish 时自动续发、Ctrl/Cmd+Enter 或按钮原子 interrupt:true 立即中断并保留前半截转向发送）（推荐）",
+      "blocks": [
+        "M_AGENT",
+        "M_I18N",
+        "M_SHELL"
+      ],
+      "status": "resolved",
+      "answer": "已于 Wave 28 全量落地并经独立审查（修复 SSE 事件锁粒度与并发槽位窃取、续跑令牌累计与取消事件对齐、Anthropic 空流静默断包防护、前端 interrupt 竞态吸收与同步队列防双击、分叉弹窗会话绑定等 4 项问题）及双语亮暗 376px 实机 E2E 零缺陷验收：分叉二次确认防误触且原会话无损；20 轮工具循环/16384 降级/120s 与 5m 超时/512 槽位终态保护/截断一键继续生成闭环稳定；运行中旋转停止、FIFO 排队自动续发与原子中断立即发送流畅零溢出；4 文件 i18n 1,508 键、Vitest 34 套件 228 单测、Go 17/17 + E2E -race、裁剪二进制 33.49 MB 与 12/12 视觉审计全绿",
+      "created_at": "2026-12-02T11:27:26.128Z",
+      "resolved_at": "2026-12-02T11:27:26.129Z"
     }
   ]
 }
