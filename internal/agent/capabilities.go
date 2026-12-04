@@ -93,6 +93,7 @@ type CapabilityRegistry struct {
 	subRouteTestPort    SubscriptionRouteTestPort
 	probeHubPort        ProbeHubPort
 	directNICPort       DirectNICPort
+	proxyStatusPort     ProxyStatusPort
 	sftpChmodPort       SFTPChmodPort
 	terminalSnippetPort TerminalSnippetPort
 	updaterPort        UpdaterPort
@@ -144,7 +145,7 @@ func (r *CapabilityRegistry) ListCapabilities(cfg config.Settings) []CapabilityM
 		{Key: "sshExec", ToolNames: []string{"ssh_exec"}, Enabled: caps.SSHExec, RiskTier: "high", ManualOnly: true},
 		{Key: "sftpTransfer", ToolNames: []string{"sftp_read", "sftp_write", "sftp_chmod"}, Enabled: caps.SFTPTransfer, RiskTier: "high", ManualOnly: true},
 		{Key: "apiConnectors", ToolNames: []string{"doc_fetch", "connector_register", "connector_http_call", "connector_save_skill", "connector_update_endpoints"}, Enabled: caps.APIConnectors, RiskTier: "high", ManualOnly: true},
-		{Key: "subscriptionRead", ToolNames: []string{"sub_overview_read", "sub_preview_compile", "sub_route_test"}, Enabled: caps.SubscriptionRead, RiskTier: "read-only", ManualOnly: true},
+		{Key: "subscriptionRead", ToolNames: []string{"sub_overview_read", "sub_preview_compile", "sub_route_test", "proxy_status_read"}, Enabled: caps.SubscriptionRead, RiskTier: "read-only", ManualOnly: true},
 		{Key: "subscriptionManage", ToolNames: []string{"sub_source_manage", "sub_node_manage", "sub_routing_save", "sub_profile_publish"}, Enabled: caps.SubscriptionManage, RiskTier: "high", ManualOnly: true},
 	}
 }
@@ -170,11 +171,11 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 	if caps.UINav {
 		defs = append(defs, LLMToolDef{
 			Name:        "ui_nav",
-			Description: "Navigate RouteHelm UI (hosts: overview|ssh|sftp|logs; workflows: hub|canvas|replay; subscriptions: nodes|sources|routing|publish; settings: appearance|agent|connectors|vault|probeHub|general).",
+			Description: "Navigate RouteHelm UI (hosts: overview|ssh|sftp|logs; workflows: hub|canvas|replay; subscriptions: nodes|sources|routing|publish; proxy: overview|groups|connections|rules|logs|tools; settings: appearance|agent|connectors|vault|probeHub|localProxy|general).",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"route":      map[string]any{"type": "string", "enum": []string{"hosts", "workflows", "subscriptions", "settings"}},
+					"route":      map[string]any{"type": "string", "enum": []string{"hosts", "workflows", "subscriptions", "proxy", "settings"}},
 					"hostId":     map[string]any{"type": "string"},
 					"workflowId": map[string]any{"type": "string"},
 					"tab":        map[string]any{"type": "string"},
@@ -511,6 +512,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 	defs = r.appendWave23ToolDefs(defs, caps)
 	defs = r.appendWave24ToolDefs(defs, caps)
 	defs = r.appendWave25ToolDefs(defs, caps)
+	defs = r.appendProxyDiagnosticToolDefs(defs, caps)
 
 	defs = append(defs,
 		LLMToolDef{
@@ -804,6 +806,12 @@ func (r *CapabilityRegistry) ExecuteTool(
 			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (subscriptionRead)", ErrCapabilityDisabled)
 		}
 		return r.execSubRouteTest(ctx, args, start)
+
+	case "proxy_status_read":
+		if !caps.SubscriptionRead {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (subscriptionRead)", ErrCapabilityDisabled)
+		}
+		return r.execProxyStatusRead(ctx, args, start)
 
 	case "terminal_snippet_manage":
 		if !caps.VPSManage {

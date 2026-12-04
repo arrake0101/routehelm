@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -427,5 +428,97 @@ func TestNormalizeConnectorEndpointsUTF8AndSingleLineSanitization(t *testing.T) 
 	}
 	if err := ValidateSettings(s); err != nil {
 		t.Fatalf("expected ValidateSettings to accept normalized 240-rune CJK summaries (matching TS length<=300), got: %v", err)
+	}
+}
+
+func TestLocalProxyLegacyUpgradeAndValidation(t *testing.T) {
+	// Legacy settings.json without localProxy key must upgrade cleanly with safe defaults.
+	paths, err := ResolveHomePathsAt(t.TempDir())
+	if err != nil {
+		t.Fatalf("ResolveHomePathsAt: %v", err)
+	}
+	mgr, err := NewManager(paths.SettingsPath)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	rawDefault, err := mgr.GetRawJSON()
+	if err != nil {
+		t.Fatalf("GetRawJSON: %v", err)
+	}
+	// Strip the localProxy block to simulate a pre-Wave31 settings.json
+	var rawMap map[string]any
+	if err := os.WriteFile(paths.SettingsPath, []byte(rawDefault), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	rawMap, err = structToMap(mgr.Get())
+	if err != nil {
+		t.Fatalf("structToMap: %v", err)
+	}
+	delete(rawMap, "localProxy")
+	legacyBytes, err := json.MarshalIndent(rawMap, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal legacy map: %v", err)
+	}
+	parsed, err := ParseAndValidateJSON(legacyBytes)
+	if err != nil {
+		t.Fatalf("ParseAndValidateJSON on legacy settings.json without localProxy failed: %v", err)
+	}
+	lp := parsed.LocalProxy
+	if lp.MixedHost != "127.0.0.1" || lp.MixedPort != 7897 || lp.AllowLAN || lp.AutoRestore || lp.LastRunning || lp.LastSystemProxy {
+		t.Fatalf("unexpected upgraded localProxy numeric/bool defaults: %+v", lp)
+	}
+	if lp.LastMode != "rule" || lp.TunMode != "disabled" || lp.ActiveSourceKind != "subscription_profile" || lp.ActiveProfileID != "" {
+		t.Fatalf("unexpected upgraded localProxy enum defaults: %+v", lp)
+	}
+	if lp.BypassList != DefaultLocalProxyBypassList {
+		t.Fatalf("expected default bypassList %q, got %q", DefaultLocalProxyBypassList, lp.BypassList)
+	}
+
+	// Verify localProxy.* is classified as RiskLow (non-HITL)
+	if got := ClassifyPath("localProxy"); got != RiskLow {
+		t.Fatalf("expected ClassifyPath(localProxy)=low, got %s", got)
+	}
+	if got := ClassifyPath("localProxy.mixedPort"); got != RiskLow {
+		t.Fatalf("expected ClassifyPath(localProxy.mixedPort)=low, got %s", got)
+	}
+	out, err := mgr.Patch(PatchRequest{
+		Caller: "user",
+		Ops: []PatchOp{
+			{Path: "localProxy.mixedPort", Value: 17897},
+			{Path: "localProxy.allowLan", Value: true},
+			{Path: "localProxy.mirrorUrl", Value: "https://ghproxy.example.com/{url}"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("low-risk localProxy patch failed: %v", err)
+	}
+	if !out.Applied || out.HITLCard != nil {
+		t.Fatalf("expected localProxy patch to apply without HITL, got %+v", out)
+	}
+	if out.Settings.LocalProxy.MixedPort != 17897 || !out.Settings.LocalProxy.AllowLAN {
+		t.Fatalf("unexpected patched localProxy settings: %+v", out.Settings.LocalProxy)
+	}
+
+	// Validation rejects invalid port, mode, tunMode, UNC customBinPath, credential mirrorUrl
+	badCases := []struct {
+		name   string
+		mutate func(*LocalProxySettings)
+	}{
+		{"port_zero", func(c *LocalProxySettings) { c.MixedPort = 0 }},
+		{"port_high", func(c *LocalProxySettings) { c.MixedPort = 70000 }},
+		{"bad_mode", func(c *LocalProxySettings) { c.LastMode = "turbo" }},
+		{"bad_tun", func(c *LocalProxySettings) { c.TunMode = "enabled" }},
+		{"bad_source", func(c *LocalProxySettings) { c.ActiveSourceKind = "magic" }},
+		{"unc_bin", func(c *LocalProxySettings) { c.CustomBinPath = `\\server\share\sing-box.exe` }},
+		{"cred_mirror", func(c *LocalProxySettings) { c.MirrorURL = "https://user:pass@mirror.example.com" }},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := DefaultSettings()
+			tc.mutate(&s.LocalProxy)
+			if err := ValidateSettings(s); err == nil {
+				t.Fatalf("expected ValidateSettings to fail for %s", tc.name)
+			}
+		})
 	}
 }

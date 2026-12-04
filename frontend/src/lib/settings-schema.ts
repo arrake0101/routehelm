@@ -1,8 +1,16 @@
 import {
+  MONITOR_DASHBOARD_LAYOUTS,
   PROBE_HUB_MODES,
   defaultProbeHubSettings,
   type ProbeHubSettings,
 } from './probe-types';
+import {
+  DEFAULT_LOCAL_PROXY_SETTINGS,
+  type LocalProxySettings,
+  type ProxyMode,
+  type ProxySourceKind,
+  type ProxyTunMode,
+} from './proxy-types';
 
 export const SETTINGS_SCHEMA_ID = 'routehelm://schemas/settings.v1.json';
 
@@ -175,6 +183,68 @@ export interface UpdaterSettings {
   installOnQuit: boolean;
 }
 
+export interface LocalProxySettingsSchema extends LocalProxySettings {
+  lastRunning?: boolean;
+  lastSystemProxy?: boolean;
+  lastMode?: ProxyMode;
+}
+
+export function defaultLocalProxySettings(): LocalProxySettingsSchema {
+  return {
+    ...DEFAULT_LOCAL_PROXY_SETTINGS,
+    lastRunning: false,
+    lastSystemProxy: false,
+    lastMode: 'rule',
+  };
+}
+
+export function normalizeLocalProxySettings(
+  raw?: Partial<LocalProxySettingsSchema> | null,
+): LocalProxySettingsSchema {
+  const base = defaultLocalProxySettings();
+  if (!raw || typeof raw !== 'object') {
+    return base;
+  }
+  const mixedPort =
+    typeof raw.mixedPort === 'number' &&
+    Number.isInteger(raw.mixedPort) &&
+    raw.mixedPort >= 1 &&
+    raw.mixedPort <= 65535
+      ? raw.mixedPort
+      : base.mixedPort;
+  const tunMode: ProxyTunMode =
+    raw.tunMode === 'disabled' || raw.tunMode === 'reserved' ? raw.tunMode : base.tunMode;
+  const activeSourceKind: ProxySourceKind =
+    raw.activeSourceKind === 'subscription_profile' || raw.activeSourceKind === 'external_file'
+      ? raw.activeSourceKind
+      : base.activeSourceKind;
+  const lastMode: ProxyMode =
+    raw.lastMode === 'rule' || raw.lastMode === 'global' || raw.lastMode === 'direct'
+      ? raw.lastMode
+      : (base.lastMode ?? 'rule');
+
+  return {
+    mixedHost:
+      typeof raw.mixedHost === 'string' && raw.mixedHost.trim()
+        ? raw.mixedHost.trim()
+        : base.mixedHost,
+    mixedPort,
+    allowLan: typeof raw.allowLan === 'boolean' ? raw.allowLan : base.allowLan,
+    autoRestore: typeof raw.autoRestore === 'boolean' ? raw.autoRestore : base.autoRestore,
+    bypassList: typeof raw.bypassList === 'string' ? raw.bypassList : base.bypassList,
+    customBinPath: typeof raw.customBinPath === 'string' ? raw.customBinPath : base.customBinPath,
+    mirrorUrl: typeof raw.mirrorUrl === 'string' ? raw.mirrorUrl : base.mirrorUrl,
+    tunMode,
+    activeSourceKind,
+    activeProfileId:
+      typeof raw.activeProfileId === 'string' ? raw.activeProfileId : base.activeProfileId,
+    lastRunning: typeof raw.lastRunning === 'boolean' ? raw.lastRunning : base.lastRunning,
+    lastSystemProxy:
+      typeof raw.lastSystemProxy === 'boolean' ? raw.lastSystemProxy : base.lastSystemProxy,
+    lastMode,
+  };
+}
+
 export interface Settings {
   $schema: string;
   appearance: AppearanceSettings;
@@ -186,6 +256,7 @@ export interface Settings {
   updater: UpdaterSettings;
   connectors?: ConnectorConfig[];
   probeHub?: ProbeHubSettings;
+  localProxy?: LocalProxySettingsSchema;
 }
 
 export interface PatchOp {
@@ -342,6 +413,7 @@ export function defaultSettings(): Settings {
     },
     connectors: [],
     probeHub: defaultProbeHubSettings(),
+    localProxy: defaultLocalProxySettings(),
   };
 }
 
@@ -359,6 +431,8 @@ export function classifyPath(path: string): RiskTier {
     p.startsWith('ui.') ||
     p === 'export' ||
     p.startsWith('export.') ||
+    p === 'localProxy' ||
+    p.startsWith('localProxy.') ||
     p === 'agent.replyLanguage'
   ) {
     return 'low';
@@ -396,6 +470,7 @@ const TOP_LEVEL_KEYS = new Set([
   'updater',
   'connectors',
   'probeHub',
+  'localProxy',
 ]);
 
 const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -819,7 +894,18 @@ export function validateSettingsClient(raw: unknown): {
     } else {
       const ph = s.probeHub;
       if (ph.mode !== undefined && !PROBE_HUB_MODES.includes(ph.mode)) {
-        errors.push('probeHub.mode must be auto, cloudflare, host, or disabled');
+        errors.push('probeHub.mode must be auto, cloudflare, cfsm, host, or disabled');
+      }
+      if (ph.d1DatabaseId !== undefined && typeof ph.d1DatabaseId !== 'string') {
+        errors.push('probeHub.d1DatabaseId must be a string');
+      }
+      if (ph.dashboardLayout !== undefined && (ph.dashboardLayout as string) !== '') {
+        if (
+          typeof ph.dashboardLayout !== 'string' ||
+          !MONITOR_DASHBOARD_LAYOUTS.includes(ph.dashboardLayout)
+        ) {
+          errors.push('probeHub.dashboardLayout must be cards, compact, table, or atlas');
+        }
       }
       if (ph.fallbackPort !== undefined && ph.fallbackPort !== 0) {
         if (
@@ -841,7 +927,12 @@ export function validateSettingsClient(raw: unknown): {
           errors.push('probeHub.monthlyQuotaWarnPct must be an integer between 50 and 100');
         }
       }
-      for (const urlKey of ['cfWorkerUrl', 'fallbackPublicBaseUrl'] as const) {
+      for (const urlKey of [
+        'endpoint',
+        'defaultThemeUrl',
+        'cfWorkerUrl',
+        'fallbackPublicBaseUrl',
+      ] as const) {
         const val = ph[urlKey];
         if (val !== undefined && val !== '') {
           if (typeof val !== 'string') {
@@ -869,7 +960,13 @@ export function validateSettingsClient(raw: unknown): {
           }
         }
       }
-      for (const refKey of ['cfTokenSecretRef', 'writeSecretRef', 'readSecretRef'] as const) {
+      for (const refKey of [
+        'cfTokenSecretRef',
+        'apiSecretRef',
+        'appPasswordRef',
+        'writeSecretRef',
+        'readSecretRef',
+      ] as const) {
         const val = ph[refKey];
         if (val !== undefined && val !== '') {
           if (typeof val !== 'string') {
@@ -882,6 +979,69 @@ export function validateSettingsClient(raw: unknown): {
               `probeHub.${refKey} must be a vault://probe/ handle (plaintext secrets forbidden)`,
             );
           }
+        }
+      }
+    }
+  }
+
+  if (s.localProxy !== undefined && s.localProxy !== null) {
+    if (!isPlainObject(s.localProxy)) {
+      errors.push('localProxy must be an object');
+    } else {
+      const lp = s.localProxy;
+      if (lp.mixedHost !== undefined && typeof lp.mixedHost !== 'string') {
+        errors.push('localProxy.mixedHost must be a string');
+      }
+      if (lp.mixedPort !== undefined) {
+        if (
+          typeof lp.mixedPort !== 'number' ||
+          !Number.isInteger(lp.mixedPort) ||
+          lp.mixedPort < 1 ||
+          lp.mixedPort > 65535
+        ) {
+          errors.push('localProxy.mixedPort must be an integer between 1 and 65535');
+        }
+      }
+      for (const boolKey of [
+        'allowLan',
+        'autoRestore',
+        'lastRunning',
+        'lastSystemProxy',
+      ] as const) {
+        const val = lp[boolKey];
+        if (val !== undefined && typeof val !== 'boolean') {
+          errors.push(`localProxy.${boolKey} must be a boolean`);
+        }
+      }
+      for (const strKey of ['bypassList', 'customBinPath', 'activeProfileId'] as const) {
+        const val = lp[strKey];
+        if (val !== undefined && typeof val !== 'string') {
+          errors.push(`localProxy.${strKey} must be a string`);
+        }
+      }
+      if (lp.mirrorUrl !== undefined && lp.mirrorUrl !== '') {
+        if (typeof lp.mirrorUrl !== 'string') {
+          errors.push('localProxy.mirrorUrl must be a string');
+        } else if (lp.mirrorUrl.trim() !== '') {
+          validateHttpUrlField('localProxy.mirrorUrl', lp.mirrorUrl, errors);
+        }
+      }
+      if (lp.tunMode !== undefined && (lp.tunMode as string) !== '') {
+        if (lp.tunMode !== 'disabled' && lp.tunMode !== 'reserved') {
+          errors.push('localProxy.tunMode must be disabled or reserved');
+        }
+      }
+      if (lp.activeSourceKind !== undefined && (lp.activeSourceKind as string) !== '') {
+        if (
+          lp.activeSourceKind !== 'subscription_profile' &&
+          lp.activeSourceKind !== 'external_file'
+        ) {
+          errors.push('localProxy.activeSourceKind must be subscription_profile or external_file');
+        }
+      }
+      if (lp.lastMode !== undefined && (lp.lastMode as string) !== '') {
+        if (lp.lastMode !== 'rule' && lp.lastMode !== 'global' && lp.lastMode !== 'direct') {
+          errors.push('localProxy.lastMode must be rule, global, or direct');
         }
       }
     }

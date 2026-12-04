@@ -1,0 +1,782 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RouteHelm — 新一代透明「命令 · 反馈 · 下一步」流程交互原型</title>
+  <link rel="stylesheet" href="../../tokens.css" />
+  <link rel="stylesheet" href="../proto-base.css" />
+  <style>
+    .demo-layout {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(320px, 1fr);
+      gap: 12px;
+      padding: 12px 14px;
+      overflow-y: auto;
+      align-items: start;
+    }
+    .step-chain {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+    .step-card {
+      background: var(--rh-bg-surface);
+      border: 1px solid var(--rh-border-default);
+      border-radius: var(--rh-radius-md);
+      box-shadow: var(--rh-shadow-card);
+      overflow: hidden;
+      cursor: pointer;
+      transition: border-color 0.15s ease;
+    }
+    .step-card.is-selected {
+      border-color: var(--rh-primary);
+      box-shadow: 0 0 0 2px var(--rh-primary-soft);
+    }
+    .step-card.is-passed {
+      border-left: 3px solid var(--rh-success);
+    }
+    .step-card.is-failed {
+      border-left: 3px solid var(--rh-danger);
+    }
+    .step-card.is-skipped {
+      opacity: 0.62;
+    }
+    .step-head {
+      padding: 9px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .step-cmd-box {
+      margin: 0 12px 10px;
+      padding: 8px 10px;
+      border-radius: var(--rh-radius-sm);
+      background: var(--rh-bg-terminal);
+      color: var(--rh-term-fg);
+      border: 1px solid var(--rh-border-subtle);
+      font-size: 12px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .step-extract-bar {
+      padding: 7px 12px;
+      border-top: 1px solid var(--rh-border-subtle);
+      background: var(--rh-bg-subtle);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .step-rules-foot {
+      padding: 7px 12px;
+      border-top: 1px solid var(--rh-border-subtle);
+      background: var(--rh-bg-canvas);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 11.5px;
+    }
+    .rule-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 4px 8px;
+      border-radius: var(--rh-radius-sm);
+      color: var(--rh-text-muted);
+      flex-wrap: wrap;
+    }
+    .rule-row.is-matched {
+      background: var(--rh-primary-soft);
+      border: 1px solid var(--rh-primary-border);
+      color: var(--rh-text-primary);
+      font-weight: 500;
+    }
+    .step-arrow {
+      display: flex;
+      justify-content: center;
+      color: var(--rh-text-muted);
+      height: 14px;
+      align-items: center;
+    }
+    .xray-col {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+    }
+    .ctx-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 9px;
+      border-radius: var(--rh-radius-sm);
+      border: 1px solid var(--rh-border-subtle);
+      background: var(--rh-bg-subtle);
+      font-size: 11.5px;
+      flex-wrap: wrap;
+    }
+    .is-hidden {
+      display: none !important;
+    }
+    @media (max-width: 1024px) {
+      .demo-layout {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="rh-app">
+    <header class="rh-titlebar">
+      <div class="rh-titlebar-left">
+        <span class="rh-titlebar-crumb">RouteHelm 流程重构原型 · 命令 → 反馈 → 下一步 (远端主机 + 本机协同)</span>
+      </div>
+      <div class="rh-titlebar-drag" aria-hidden="true"></div>
+      <div class="rh-titlebar-actions">
+        <button class="rh-btn rh-btn-sm" type="button" id="btnThemeToggle">切换浅色/暗色</button>
+      </div>
+    </header>
+
+    <div class="rh-shell-body">
+      <nav class="rh-rail" aria-label="主导航">
+        <div class="rh-rail-group">
+          <a class="rh-rail-item" href="../host-workspace/overview.html" title="主机">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/></svg>
+          </a>
+          <a class="rh-rail-item is-active" href="default.html" title="流程">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="9" width="4.5" height="4.5" rx="1"/><path d="M6.5 4.75h2.5a1.5 1.5 0 0 1 1.5 1.5V9"/></svg>
+          </a>
+        </div>
+        <div class="rh-rail-group">
+          <a class="rh-rail-item" href="../settings-general/default.html" title="设置">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.2"/></svg>
+          </a>
+        </div>
+      </nav>
+
+      <div class="rh-main-col">
+        <!-- Top Action Bar -->
+        <div class="rh-pane-header">
+          <div class="rh-row-wrap">
+            <strong>VPS 节点部署与本机真测速</strong>
+            <span class="rh-badge rh-badge-success"><span class="rh-dot rh-dot-success"></span><span class="mono" id="hostLabel">jp-tokyo-01 (45.76.210.88)</span></span>
+            <div class="rh-segmented" role="tablist" aria-label="演示场景">
+              <button type="button" class="rh-segmented-btn is-active scenario-btn" data-scenario="normal">1. 新机部署+本机测速</button>
+              <button type="button" class="rh-segmented-btn scenario-btn" data-scenario="skip">2. 已装服务(按反馈跳步)</button>
+              <button type="button" class="rh-segmented-btn scenario-btn" data-scenario="error">3. 端口冲突(拦截与AI修复)</button>
+            </div>
+          </div>
+
+          <div class="rh-row-wrap">
+            <div class="rh-segmented">
+              <button type="button" id="btnViewPlaybook" class="rh-segmented-btn is-active">透明步骤流</button>
+              <button type="button" id="btnViewYaml" class="rh-segmented-btn">底层极简 YAML</button>
+            </div>
+            <button type="button" class="rh-btn rh-btn-sm" id="btnStepNext">单步执行: 第 1 步</button>
+            <button type="button" class="rh-btn rh-btn-sm rh-btn-primary" id="btnAutoPlay">自动演示全流程</button>
+            <button type="button" class="rh-btn rh-btn-sm" id="btnReset">重置</button>
+          </div>
+        </div>
+
+        <!-- Live Narrative Strip -->
+        <div class="rh-banner is-preview" id="narrativeBanner">
+          <div class="rh-row-wrap" style="min-width: 0; flex: 1;">
+            <span class="rh-badge rh-badge-primary" id="narrativeBadge">准备就绪</span>
+            <span id="narrativeText" style="font-size: 12px;">点击「单步执行」逐拍观察：远端 SSH 执行命令 → 自动提取反馈 → 决定下一步去向（或切回本机测速）。</span>
+          </div>
+          <span class="mono rh-muted" id="progressCounter" style="font-size: 11.5px;">已处理: 0 / 4 步</span>
+        </div>
+
+        <!-- Playbook Workspace -->
+        <main class="demo-layout" id="playbookWorkspace">
+          <section class="step-chain" aria-label="因果步骤列表">
+            <div class="rh-row-wrap" style="justify-content: space-between; margin-bottom: 2px;">
+              <div class="rh-row-wrap" style="font-size: 12px;">
+                <strong>步骤-反馈因果链</strong>
+                <span class="rh-badge rh-badge-primary">远端主机 SSH</span>
+                <span class="rh-badge rh-badge-success">本机执行 Local</span>
+              </div>
+              <button type="button" class="rh-btn rh-btn-sm" id="btnAddStep">+ 添加步骤</button>
+            </div>
+            <div id="stepsContainer" class="step-chain"></div>
+          </section>
+
+          <aside class="xray-col" aria-label="实时过程透视">
+            <div class="rh-card">
+              <div class="rh-card-header">
+                <strong id="inspectorTitle">第 1 步 · 探测主机环境与服务状态</strong>
+                <span class="rh-badge mono" id="inspectorWhereBadge">SSH -&gt; 主机端执行</span>
+              </div>
+              <div class="rh-card-body" style="display: flex; flex-direction: column; gap: 10px;">
+                <div>
+                  <div class="rh-row-wrap" style="justify-content: space-between; margin-bottom: 4px; font-size: 11.5px;">
+                    <span class="rh-muted" id="inspectorActionType">实际执行指令</span>
+                    <span class="mono rh-muted" id="inspectorMeta">待执行</span>
+                  </div>
+                  <div class="rh-term"><pre id="inspectorCmd"></pre></div>
+                </div>
+
+                <div>
+                  <div class="rh-row-wrap" style="justify-content: space-between; margin-bottom: 4px; font-size: 11.5px;">
+                    <span class="rh-muted">实时输出回显 (stdout / stderr)</span>
+                    <span class="rh-badge mono" id="inspectorExitBadge">待运行</span>
+                  </div>
+                  <div class="rh-term" style="min-height: 132px; max-height: 220px; overflow-y: auto;"><pre id="terminalWell"></pre></div>
+                </div>
+
+                <div style="padding: 8px 10px; border-radius: var(--rh-radius-sm); background: var(--rh-bg-subtle); border: 1px solid var(--rh-border-subtle); font-size: 12px;">
+                  <div class="rh-muted" style="font-size: 11px; margin-bottom: 2px;">本步反馈如何推进下一步？</div>
+                  <div id="decisionExplainContent">执行后将根据退出码与提取结果匹配下一步规则。</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="rh-card">
+              <div class="rh-card-header">
+                <strong>共享数据上下文 (远端 ↔ 本机自动流转)</strong>
+                <span class="rh-badge mono" id="contextCountLabel">0 项变量</span>
+              </div>
+              <div class="rh-card-body" id="contextPoolBody" style="display: flex; flex-direction: column; gap: 6px;"></div>
+            </div>
+          </aside>
+        </main>
+
+        <!-- Minimal YAML View -->
+        <section class="rh-center is-hidden" id="yamlWorkspace" style="padding: 14px;">
+          <div class="rh-card">
+            <div class="rh-card-header">
+              <strong>底层极简流程定义（对比旧版：无多文件包、无 $RH_OUTPUT_FILE 样板代码）</strong>
+              <span class="rh-badge mono">flow.yaml</span>
+            </div>
+            <div class="rh-card-body">
+              <div class="rh-term"><pre id="yamlPreview"></pre></div>
+            </div>
+          </div>
+        </section>
+
+        <footer class="rh-logbar">
+          <span class="mono rh-muted" style="font-size: 11.5px;">[flow.v3.demo] 持久 SSH 会话池复用 · 本机物理网卡测速串行锁已就绪</span>
+          <span class="rh-badge">Interactive Prototype</span>
+        </footer>
+      </div>
+    </div>
+
+    <!-- Step Editor Modal -->
+    <div class="rh-modal-backdrop is-hidden" id="editorModal">
+      <div class="rh-modal rh-modal-sm">
+        <div class="rh-card-header">
+          <strong id="editorModalTitle">编辑步骤</strong>
+          <button type="button" class="rh-btn rh-btn-sm" id="btnCloseEditor">关闭</button>
+        </div>
+        <div class="rh-card-body" style="display: flex; flex-direction: column; gap: 10px;">
+          <div class="rh-grid-2">
+            <div>
+              <label style="display: block; font-size: 11.5px; margin-bottom: 4px;" class="rh-muted">1. 在哪里执行？</label>
+              <select class="rh-select" id="editWhere" aria-label="执行位置">
+                <option value="host">远端主机 (SSH 命令)</option>
+                <option value="local">本机执行 (测速 / 本地探测)</option>
+              </select>
+            </div>
+            <div>
+              <label style="display: block; font-size: 11.5px; margin-bottom: 4px;" class="rh-muted">步骤标题</label>
+              <input class="rh-input" id="editTitle" aria-label="步骤标题" />
+            </div>
+          </div>
+          <div>
+            <label style="display: block; font-size: 11.5px; margin-bottom: 4px;" class="rh-muted">2. 执行命令或本地动作（可直接写 {{listen_port}} 引用上游反馈）</label>
+            <textarea class="rh-textarea mono" rows="3" id="editCmd" aria-label="执行命令"></textarea>
+          </div>
+          <div class="rh-grid-2">
+            <div>
+              <label style="display: block; font-size: 11.5px; margin-bottom: 4px;" class="rh-muted">3. 自动提取变量 (逗号分隔)</label>
+              <input class="rh-input mono" id="editExtracts" aria-label="提取变量" />
+            </div>
+            <div>
+              <label style="display: block; font-size: 11.5px; margin-bottom: 4px;" class="rh-muted">异常策略</label>
+              <select class="rh-select" id="editOnError" aria-label="异常策略">
+                <option value="stop">立即停机保留现场</option>
+                <option value="retry_2">自动重试 2 次</option>
+                <option value="agent_assist">AI 结合报错诊断修复</option>
+              </select>
+            </div>
+          </div>
+          <div class="rh-row" style="justify-content: flex-end; margin-top: 4px;">
+            <button type="button" class="rh-btn" id="btnCancelEditor">取消</button>
+            <button type="button" class="rh-btn rh-btn-primary" id="btnSaveEditor">保存步骤</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    document.getElementById('btnThemeToggle').addEventListener('click', function () {
+      var root = document.documentElement;
+      root.setAttribute('data-theme', root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+    });
+
+    function createBaseSteps() {
+      return [
+        {
+          id: 'step_1_probe',
+          where: 'host',
+          whereLabel: '远端主机 SSH',
+          title: '探测主机环境与服务状态',
+          cmd: 'uname -sr && sysctl -n net.ipv4.tcp_congestion_control\nsystemctl is-active sing-box || true',
+          extractKeys: ['kernel', 'bbr', 'service_state'],
+          onError: 'stop',
+          rules: [
+            { id: 'r_installed', condText: '若反馈 service_state == "active" (已运行)', targetText: '直接跳至 第 3 步 [本机真测速]' },
+            { id: 'r_need_install', condText: '若反馈 service_state == "inactive" (未部署)', targetText: '继续 第 2 步 [远端安装启动]' }
+          ]
+        },
+        {
+          id: 'step_2_deploy',
+          where: 'host',
+          whereLabel: '远端主机 SSH',
+          title: '在主机安装并启动协议服务',
+          cmd: 'sing-box check -c /etc/sing-box/config.json\nsystemctl restart sing-box && ss -tlnp | grep sing-box',
+          extractKeys: ['listen_port', 'protocol'],
+          onError: 'agent_assist',
+          rules: [
+            { id: 'r_deploy_ok', condText: '若 exit_code == 0 且提取到 listen_port', targetText: '将端口传给 第 3 步 [本机真测速]' },
+            { id: 'r_deploy_err', condText: '若 exit_code != 0 (端口冲突/配置错误)', targetText: '拦截后续步骤并给出 AI 诊断建议' }
+          ]
+        },
+        {
+          id: 'step_3_speedtest',
+          where: 'local',
+          whereLabel: '本机执行 Local',
+          title: '本机物理网卡直连测速 (消费远端反馈端口)',
+          cmd: 'local.speedtest --target {{host.ip}}:{{listen_port}} --nic physical-auto --bypass-proxy',
+          extractKeys: ['download_mbps', 'latency_ms', 'grade'],
+          onError: 'retry_2',
+          rules: [
+            { id: 'r_fast', condText: '若本机实测 download_mbps >= 50 Mbps', targetText: '继续 第 4 步 [远端开启自启收尾]' },
+            { id: 'r_slow', condText: '若吞吐过低 (< 50 Mbps)', targetText: '告警并等待人工确认' }
+          ]
+        },
+        {
+          id: 'step_4_finalize',
+          where: 'host',
+          whereLabel: '远端主机 SSH',
+          title: '固化主机开机自启并写入测速标记',
+          cmd: 'systemctl enable sing-box\necho "verified_mbps={{download_mbps}}ms={{latency_ms}}" > /etc/sing-box/.rh-verified',
+          extractKeys: ['autostart'],
+          onError: 'stop',
+          rules: [
+            { id: 'r_done', condText: '若 exit_code == 0', targetText: '流程闭环完成' }
+          ]
+        }
+      ];
+    }
+
+    var SCENARIO_CONFIG = {
+      normal: {
+        hostLabel: 'jp-tokyo-01 (45.76.210.88)',
+        outcomes: {
+          0: {
+            status: 'passed', exitCode: 0, durationMs: 310,
+            lines: ['$ uname -sr && sysctl -n net.ipv4.tcp_congestion_control', 'Linux 6.8.0-45-generic', 'bbr', '$ systemctl is-active sing-box || true', 'inactive'],
+            extracted: { kernel: { val: 'Linux 6.8', note: '系统内核' }, bbr: { val: 'bbr', note: '已开启 BBR' }, service_state: { val: 'inactive', note: '未部署' } },
+            matchedRuleId: 'r_need_install', nextIdx: 1,
+            explain: '命令返回 exit=0，输出为 "inactive" -> 命中规则「未部署」，推进至第 2 步远端部署。'
+          },
+          1: {
+            status: 'passed', exitCode: 0, durationMs: 1180,
+            lines: ['$ sing-box check -c /etc/sing-box/config.json', 'configuration ok', '$ systemctl restart sing-box && ss -tlnp | grep sing-box', 'LISTEN 0 4096 *:24443 *:* users:(("sing-box",pid=4192,fd=7))'],
+            extracted: { listen_port: { val: '24443', note: '传给本机测速 ->' }, protocol: { val: 'vless+reality', note: '监听协议' } },
+            matchedRuleId: 'r_deploy_ok', nextIdx: 2,
+            explain: '远端启动成功 (exit=0)，提取监听端口 listen_port=24443 并自动传给第 3 步本机测速。'
+          },
+          2: {
+            status: 'passed', exitCode: 0, durationMs: 2450,
+            lines: ['[本机 Local] 绑定物理网卡 Ethernet0，绕过系统代理 TUN', '[本机 Local] 实测目标: 45.76.210.88:24443 (来自第 2 步反馈)', '[本机 Local] 首包延迟: 38 ms | 并发吞吐: 326.4 Mbps -> 高速'],
+            extracted: { download_mbps: { val: '326.4', note: '本机实测 Mbps' }, latency_ms: { val: '38', note: '延迟 ms' }, grade: { val: '高速', note: '质量分级' } },
+            matchedRuleId: 'r_fast', nextIdx: 3,
+            explain: '本机实测 326.4 Mbps >= 50 Mbps 达标，切回远端主机执行第 4 步固化自启。'
+          },
+          3: {
+            status: 'passed', exitCode: 0, durationMs: 260,
+            lines: ['$ systemctl enable sing-box', 'Created symlink multi-user.target.wants/sing-box.service.', 'done'],
+            extracted: { autostart: { val: 'enabled', note: '开机自启' } },
+            matchedRuleId: 'r_done', nextIdx: 99,
+            explain: '远端收尾命令 exit=0，全流程闭环完成。'
+          }
+        }
+      },
+      skip: {
+        hostLabel: 'hk-edge-02 (103.214.16.9)',
+        outcomes: {
+          0: {
+            status: 'passed', exitCode: 0, durationMs: 240,
+            lines: ['$ systemctl is-active sing-box || true', 'active', '# 检测到存量监听端口: 20443'],
+            extracted: { service_state: { val: 'active', note: '已在运行!' }, listen_port: { val: '20443', note: '存量端口传给本机 ->' } },
+            matchedRuleId: 'r_installed', skippedIndices: [1], nextIdx: 2,
+            explain: '反馈 service_state="active" -> 命中跳转规则，自动跳过第 2 步重装，直接进入本机测速！'
+          },
+          2: {
+            status: 'passed', exitCode: 0, durationMs: 1920,
+            lines: ['[本机 Local] 直连存量端口 103.214.16.9:20443', '[本机 Local] 延迟: 19 ms | 吞吐: 485.0 Mbps -> 高速'],
+            extracted: { download_mbps: { val: '485.0', note: '本机实测 Mbps' }, latency_ms: { val: '19', note: '延迟 ms' } },
+            matchedRuleId: 'r_fast', nextIdx: 3,
+            explain: '本机测速达标 (485.0 Mbps)，进入第 4 步刷新记录。'
+          },
+          3: {
+            status: 'passed', exitCode: 0, durationMs: 190,
+            lines: ['$ systemctl enable sing-box', 'done'],
+            extracted: { autostart: { val: 'enabled', note: '已刷新' } },
+            matchedRuleId: 'r_done', nextIdx: 99,
+            explain: '流程完成，第 2 步跳过原因全程清晰可查。'
+          }
+        }
+      },
+      error: {
+        hostLabel: 'us-lax-nat-03 (172.93.101.44)',
+        outcomes: {
+          0: {
+            status: 'passed', exitCode: 0, durationMs: 290,
+            lines: ['$ systemctl is-active sing-box || true', 'inactive'],
+            extracted: { service_state: { val: 'inactive', note: '待安装' } },
+            matchedRuleId: 'r_need_install', nextIdx: 1,
+            explain: '服务未运行，进入第 2 步安装启动。'
+          },
+          1: {
+            status: 'failed', exitCode: 1, durationMs: 640,
+            lines: ['$ systemctl restart sing-box', '[stderr] FATAL listen tcp :24443: bind: address already in use (nginx pid=1088)'],
+            extracted: { conflict_port: { val: '24443', note: '端口被占用' } },
+            matchedRuleId: 'r_deploy_err', nextIdx: -1,
+            aiDiagnosis: 'AI 诊断反馈：stderr 表明 24443 端口被 nginx 占用。建议改用空闲端口 24444 重试当前步（保留第 1 步结果）。',
+            explain: '远端命令 exit=1 报错！立即拦截后续步骤并提供一键切空闲端口续跑。'
+          }
+        }
+      }
+    };
+
+    var currentScenario = 'normal';
+    var steps = createBaseSteps();
+    var stepStates = {};
+    var contextVars = {};
+    var nextPointer = 0;
+    var selectedStepIdx = 0;
+    var autoTimer = null;
+    var editingIdx = -1;
+
+    function escapeHtml(s) {
+      return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    function stopAutoTimer() {
+      if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
+      document.getElementById('btnAutoPlay').textContent = '自动演示全流程';
+    }
+
+    function interpolateVars(raw) {
+      return raw.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, function (_, key) {
+        if (key === 'host.ip') {
+          var m = SCENARIO_CONFIG[currentScenario].hostLabel.match(/\(([0-9.]+)\)/);
+          return m ? m[1] : '45.76.210.88';
+        }
+        return contextVars[key] ? contextVars[key].val : ('{{' + key + '}}');
+      });
+    }
+
+    function resetSimulation(keepCustom) {
+      stopAutoTimer();
+      if (!keepCustom) steps = createBaseSteps();
+      stepStates = {};
+      contextVars = {};
+      nextPointer = 0;
+      selectedStepIdx = 0;
+      document.getElementById('hostLabel').textContent = SCENARIO_CONFIG[currentScenario].hostLabel;
+      document.getElementById('narrativeBadge').textContent = '准备就绪';
+      document.getElementById('narrativeText').textContent = '点击「单步执行」逐拍观察：远端 SSH 执行命令 → 自动提取反馈 → 决定下一步去向（或切回本机测速）。';
+      renderAll();
+    }
+
+    window.applyAiFix = function () {
+      contextVars['listen_port'] = { val: '24444', note: '切换空闲端口 ->', fromStepIndex: 2 };
+      stepStates[1] = {
+        status: 'passed', exitCode: 0, durationMs: 820,
+        lines: ['# 已采纳修复：切换监听端口至 24444 重试本步', '$ systemctl restart sing-box && ss -tlnp | grep sing-box', 'LISTEN 0 4096 *:24444 *:* users:(("sing-box",pid=4310))'],
+        extracted: { listen_port: { val: '24444', note: '新端口传给本机 ->' } },
+        matchedRuleId: 'r_deploy_ok', nextIdx: 2,
+        explain: '改用空闲端口 24444 重试成功 (exit=0)，可继续第 3 步本机测速。'
+      };
+      SCENARIO_CONFIG.error.outcomes[2] = {
+        status: 'passed', exitCode: 0, durationMs: 2100,
+        lines: ['[本机 Local] 直连新端口 172.93.101.44:24444', '[本机 Local] 延迟: 142 ms | 吞吐: 168.5 Mbps -> 可用'],
+        extracted: { download_mbps: { val: '168.5', note: '实测 Mbps' }, latency_ms: { val: '142', note: '延迟 ms' } },
+        matchedRuleId: 'r_fast', nextIdx: 3,
+        explain: '本机使用新端口 24444 测速通过，推进至第 4 步收尾。'
+      };
+      SCENARIO_CONFIG.error.outcomes[3] = SCENARIO_CONFIG.normal.outcomes[3];
+      nextPointer = 2;
+      selectedStepIdx = 1;
+      document.getElementById('narrativeBadge').textContent = '已修复第 2 步';
+      document.getElementById('narrativeText').textContent = '已改用空闲端口 24444 启动成功，继续点击「单步执行」进入本机测速。';
+      renderAll();
+    };
+
+    function stepOnce() {
+      if (nextPointer === 99 || nextPointer === -1 || nextPointer >= steps.length) { stopAutoTimer(); return; }
+      var idx = nextPointer;
+      var step = steps[idx];
+      selectedStepIdx = idx;
+      var preset = SCENARIO_CONFIG[currentScenario].outcomes[idx];
+      var outcome = preset ? JSON.parse(JSON.stringify(preset)) : {
+        status: 'passed', exitCode: 0, durationMs: 210,
+        lines: ['$ ' + interpolateVars(step.cmd), 'ok'],
+        extracted: {}, matchedRuleId: step.rules[0] ? step.rules[0].id : '',
+        nextIdx: idx + 1 < steps.length ? idx + 1 : 99,
+        explain: '自定义步骤返回 exit=0，继续下一步。'
+      };
+      stepStates[idx] = outcome;
+      Object.keys(outcome.extracted || {}).forEach(function (k) {
+        contextVars[k] = { val: outcome.extracted[k].val, note: outcome.extracted[k].note, fromStepIndex: idx + 1 };
+      });
+      if (outcome.skippedIndices) {
+        outcome.skippedIndices.forEach(function (si) {
+          if (steps[si]) {
+            stepStates[si] = {
+              status: 'skipped', exitCode: null, durationMs: 0,
+              lines: ['# 已按第 ' + (idx + 1) + ' 步命令反馈自动跳过（服务已在运行）'],
+              extracted: {}, explain: '上游反馈服务已在线，无需重复部署。'
+            };
+          }
+        });
+      }
+      nextPointer = outcome.nextIdx;
+      if (nextPointer >= steps.length && nextPointer !== 99 && nextPointer !== -1) nextPointer = 99;
+
+      if (outcome.status === 'failed') {
+        stopAutoTimer();
+        document.getElementById('narrativeBadge').textContent = '异常拦截';
+        document.getElementById('narrativeText').textContent = outcome.explain;
+      } else if (nextPointer === 99) {
+        stopAutoTimer();
+        document.getElementById('narrativeBadge').textContent = '执行完成';
+        document.getElementById('narrativeText').textContent = '全流程已按实时命令反馈执行完毕！点击任意步骤卡片可回看详细回显与变量流转。';
+      } else {
+        document.getElementById('narrativeBadge').textContent = '推进中';
+        document.getElementById('narrativeText').textContent = outcome.explain;
+      }
+      renderAll();
+    }
+
+    function renderAll() {
+      document.querySelectorAll('.scenario-btn').forEach(function (b) {
+        b.classList.toggle('is-active', b.getAttribute('data-scenario') === currentScenario);
+      });
+      var btnStep = document.getElementById('btnStepNext');
+      btnStep.textContent = nextPointer === 99 ? '已全部完成' : (nextPointer === -1 ? '等待异常处理' : ('单步执行: 第 ' + (nextPointer + 1) + ' 步'));
+      document.getElementById('progressCounter').textContent = '已处理: ' + Object.keys(stepStates).length + ' / ' + steps.length + ' 步';
+
+      var container = document.getElementById('stepsContainer');
+      container.innerHTML = '';
+      steps.forEach(function (step, idx) {
+        var st = stepStates[idx];
+        var card = document.createElement('article');
+        card.className = 'step-card' +
+          (selectedStepIdx === idx ? ' is-selected' : '') +
+          (st && st.status === 'passed' ? ' is-passed' : '') +
+          (st && st.status === 'failed' ? ' is-failed' : '') +
+          (st && st.status === 'skipped' ? ' is-skipped' : '');
+        card.onclick = function () { selectedStepIdx = idx; renderAll(); };
+
+        var whereBadge = step.where === 'host'
+          ? '<span class="rh-badge rh-badge-primary">远端主机 SSH</span>'
+          : '<span class="rh-badge rh-badge-success">本机执行 Local</span>';
+
+        var statusBadge = '<span class="rh-badge">待执行</span>';
+        if (nextPointer === idx) statusBadge = '<span class="rh-badge rh-badge-primary">下一步待跑</span>';
+        if (st) {
+          if (st.status === 'passed') statusBadge = '<span class="rh-badge rh-badge-success mono">PASS · exit=0 · ' + st.durationMs + 'ms</span>';
+          else if (st.status === 'failed') statusBadge = '<span class="rh-badge rh-badge-danger mono">FAIL · exit=' + st.exitCode + '</span>';
+          else statusBadge = '<span class="rh-badge">已按反馈跳过</span>';
+        }
+
+        var extHtml = '';
+        if (st && st.extracted && Object.keys(st.extracted).length > 0) {
+          extHtml = '<div class="step-extract-bar"><span class="rh-muted" style="font-size:11px;">提取反馈:</span>' +
+            Object.keys(st.extracted).map(function (k) {
+              var it = st.extracted[k];
+              return '<span class="rh-badge mono">' + escapeHtml(k) + '=' + escapeHtml(it.val) + ' (' + escapeHtml(it.note) + ')</span>';
+            }).join('') + '</div>';
+        }
+
+        var rescueHtml = '';
+        if (st && st.status === 'failed' && st.aiDiagnosis) {
+          rescueHtml = '<div class="rh-hitl-card is-agent" style="margin: 0 12px 10px;" onclick="event.stopPropagation()">' +
+            '<div style="font-size: 12px;">' + escapeHtml(st.aiDiagnosis) + '</div>' +
+            '<div><button type="button" class="rh-btn rh-btn-sm rh-btn-primary" onclick="window.applyAiFix()">采纳修复: 改用空闲端口 24444 重试本步</button></div>' +
+          '</div>';
+        }
+
+        var rulesHtml = (step.rules || []).map(function (r) {
+          var m = st && st.matchedRuleId === r.id;
+          return '<div class="rule-row' + (m ? ' is-matched' : '') + '">' +
+            '<span>' + (m ? '命中反馈: ' : '规则: ') + escapeHtml(r.condText) + '</span>' +
+            '<span class="mono">-&gt; ' + escapeHtml(r.targetText) + '</span></div>';
+        }).join('');
+
+        card.innerHTML =
+          '<div class="step-head">' +
+            '<div class="rh-row-wrap"><span class="rh-badge mono">' + (idx + 1) + '</span>' + whereBadge + '<strong>' + escapeHtml(step.title) + '</strong></div>' +
+            '<div class="rh-row">' + statusBadge + '<button type="button" class="rh-btn rh-btn-sm edit-btn" data-idx="' + idx + '">编辑</button></div>' +
+          '</div>' +
+          '<pre class="step-cmd-box mono">' + escapeHtml(interpolateVars(step.cmd)) + '</pre>' +
+          extHtml + rescueHtml +
+          '<div class="step-rules-foot">' + rulesHtml + '</div>';
+
+        container.appendChild(card);
+        if (idx < steps.length - 1) {
+          var arr = document.createElement('div');
+          arr.className = 'step-arrow';
+          arr.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><line x1="8" y1="1" x2="8" y2="13"/><polyline points="4.5,9.5 8,13.5 11.5,9.5"/></svg>';
+          container.appendChild(arr);
+        }
+      });
+
+      document.querySelectorAll('.edit-btn').forEach(function (b) {
+        b.onclick = function (e) { e.stopPropagation(); openEditor(parseInt(b.getAttribute('data-idx'), 10)); };
+      });
+
+      // Inspector
+      var cur = steps[selectedStepIdx] || steps[0];
+      var cst = stepStates[selectedStepIdx];
+      document.getElementById('inspectorTitle').textContent = '第 ' + (selectedStepIdx + 1) + ' 步 · ' + cur.title;
+      document.getElementById('inspectorWhereBadge').textContent = cur.where === 'host' ? 'SSH -> 主机端执行' : 'Local -> 本机端执行';
+      document.getElementById('inspectorCmd').textContent = interpolateVars(cur.cmd);
+      if (!cst) {
+        document.getElementById('inspectorMeta').textContent = '待执行';
+        document.getElementById('inspectorExitBadge').textContent = '未运行';
+        document.getElementById('inspectorExitBadge').className = 'rh-badge mono';
+        document.getElementById('terminalWell').textContent = '# 点击顶部「单步执行」查看此步骤实时终端输出与变量提取结果。';
+        document.getElementById('decisionExplainContent').textContent = '尚未执行本步骤。';
+      } else {
+        document.getElementById('inspectorMeta').textContent = cst.status === 'skipped' ? '已跳过' : ('耗时 ' + cst.durationMs + ' ms');
+        document.getElementById('inspectorExitBadge').textContent = cst.status === 'skipped' ? 'SKIPPED' : ('exit_code = ' + cst.exitCode);
+        document.getElementById('inspectorExitBadge').className = 'rh-badge mono ' + (cst.status === 'passed' ? 'rh-badge-success' : (cst.status === 'failed' ? 'rh-badge-danger' : ''));
+        document.getElementById('terminalWell').textContent = (cst.lines || []).join('\n');
+        document.getElementById('decisionExplainContent').textContent = cst.explain || '';
+      }
+
+      // Context Pool
+      var cKeys = Object.keys(contextVars);
+      document.getElementById('contextCountLabel').textContent = cKeys.length + ' 项变量';
+      var pool = document.getElementById('contextPoolBody');
+      if (cKeys.length === 0) {
+        pool.innerHTML = '<span class="rh-muted" style="font-size: 12px;">运行步骤后提取出的端口、IP、测速结果会自动展示在此，供后续远端或本机步骤共享使用。</span>';
+      } else {
+        pool.innerHTML = cKeys.map(function (k) {
+          var v = contextVars[k];
+          return '<div class="ctx-row"><span class="mono"><strong>{{' + escapeHtml(k) + '}}</strong> = ' + escapeHtml(v.val) + '</span><span class="rh-muted">第' + v.fromStepIndex + '步 · ' + escapeHtml(v.note) + '</span></div>';
+        }).join('');
+      }
+
+      // YAML
+      var y = ['# 极简命令-反馈流程定义 (单一清晰结构，零隐藏样板)', 'name: "VPS 节点部署与本机真测速"', 'steps:'];
+      steps.forEach(function (s) {
+        y.push('  - id: ' + s.id);
+        y.push('    title: "' + s.title + '"');
+        y.push('    where: ' + s.where);
+        y.push('    run: |');
+        s.cmd.split('\n').forEach(function (l) { y.push('      ' + l); });
+        if (s.extractKeys && s.extractKeys.length) y.push('    extract: [' + s.extractKeys.join(', ') + ']');
+        y.push('    on_error: ' + s.onError);
+      });
+      document.getElementById('yamlPreview').textContent = y.join('\n');
+    }
+
+    function openEditor(idx) {
+      editingIdx = idx;
+      if (idx >= 0 && steps[idx]) {
+        var s = steps[idx];
+        document.getElementById('editorModalTitle').textContent = '编辑第 ' + (idx + 1) + ' 步';
+        document.getElementById('editWhere').value = s.where;
+        document.getElementById('editTitle').value = s.title;
+        document.getElementById('editCmd').value = s.cmd;
+        document.getElementById('editExtracts').value = (s.extractKeys || []).join(', ');
+        document.getElementById('editOnError').value = s.onError;
+      } else {
+        document.getElementById('editorModalTitle').textContent = '添加步骤';
+        document.getElementById('editWhere').value = 'host';
+        document.getElementById('editTitle').value = '检查防火墙端口规则';
+        document.getElementById('editCmd').value = 'ufw status || iptables -L -n | head -n 5';
+        document.getElementById('editExtracts').value = 'fw_status';
+        document.getElementById('editOnError').value = 'stop';
+      }
+      document.getElementById('editorModal').classList.remove('is-hidden');
+    }
+
+    function closeEditor() {
+      document.getElementById('editorModal').classList.add('is-hidden');
+    }
+
+    document.querySelectorAll('.scenario-btn').forEach(function (b) {
+      b.onclick = function () { currentScenario = b.getAttribute('data-scenario'); resetSimulation(false); };
+    });
+    document.getElementById('btnStepNext').onclick = function () { stopAutoTimer(); stepOnce(); };
+    document.getElementById('btnAutoPlay').onclick = function () {
+      if (autoTimer) { stopAutoTimer(); return; }
+      if (nextPointer === 99 || nextPointer === -1) resetSimulation(true);
+      document.getElementById('btnAutoPlay').textContent = '暂停演示';
+      stepOnce();
+      autoTimer = setInterval(function () {
+        if (nextPointer === 99 || nextPointer === -1) { stopAutoTimer(); return; }
+        stepOnce();
+      }, 1300);
+    };
+    document.getElementById('btnReset').onclick = function () { resetSimulation(false); };
+    document.getElementById('btnViewPlaybook').onclick = function () {
+      document.getElementById('playbookWorkspace').classList.remove('is-hidden');
+      document.getElementById('yamlWorkspace').classList.add('is-hidden');
+      document.getElementById('btnViewPlaybook').classList.add('is-active');
+      document.getElementById('btnViewYaml').classList.remove('is-active');
+    };
+    document.getElementById('btnViewYaml').onclick = function () {
+      document.getElementById('playbookWorkspace').classList.add('is-hidden');
+      document.getElementById('yamlWorkspace').classList.remove('is-hidden');
+      document.getElementById('btnViewYaml').classList.add('is-active');
+      document.getElementById('btnViewPlaybook').classList.remove('is-active');
+    };
+    document.getElementById('btnAddStep').onclick = function () { openEditor(-1); };
+    document.getElementById('btnCloseEditor').onclick = closeEditor;
+    document.getElementById('btnCancelEditor').onclick = closeEditor;
+    document.getElementById('btnSaveEditor').onclick = function () {
+      var where = document.getElementById('editWhere').value;
+      var title = document.getElementById('editTitle').value.trim() || '新步骤';
+      var cmd = document.getElementById('editCmd').value.trim() || 'echo ok';
+      var ex = document.getElementById('editExtracts').value.split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+      var oe = document.getElementById('editOnError').value;
+      var obj = {
+        id: editingIdx >= 0 ? steps[editingIdx].id : ('step_' + (steps.length + 1)),
+        where: where,
+        whereLabel: where === 'host' ? '远端主机 SSH' : '本机执行 Local',
+        title: title,
+        cmd: cmd,
+        extractKeys: ex,
+        onError: oe,
+        rules: editingIdx >= 0 ? steps[editingIdx].rules : [{ id: 'r_ok', condText: '若 exit_code == 0', targetText: '流程完成' }]
+      };
+      if (editingIdx >= 0) steps[editingIdx] = obj;
+      else steps.push(obj);
+      closeEditor();
+      resetSimulation(true);
+    };
+
+    resetSimulation(false);
+  </script>
+</body>
+</html>

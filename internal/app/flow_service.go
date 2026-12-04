@@ -574,12 +574,17 @@ func (s *FlowService) runFlowCtx(ctx context.Context, req RunFlowRequest) (RunFl
 		s.activeCount.Add(-1)
 	}()
 
+	// Wave 30 zero-repeat Step 5 inheritance: automatically fill blank cfsm_panel_url /
+	// cfsm_api_secret from the connected native CF-Server-Monitor ProbeHub settings unless
+	// explicitly overridden by caller params or the flow binding.
+	runParams := s.mergeDefaultCFSMParams(ctx, cleanSlug, req.Params)
+
 	res, err := s.deps.FlowRunner.Execute(ctx, flow.RunOptions{
 		RunID:           runID,
 		Slug:            cleanSlug,
 		TriggerSource:   req.TriggerSource,
 		HostIDs:         req.HostIDsOverride,
-		Params:          req.Params,
+		Params:          runParams,
 		CanaryFirst:     req.CanaryFirst,
 		TrustApproved:   trustApproved,
 		OnlyStepID:      req.OnlyStepID,
@@ -618,6 +623,58 @@ func (s *FlowService) runFlowCtx(ctx context.Context, req RunFlowRequest) (RunFl
 		}
 	}
 	return RunFlowResponse{SingBoxMissing: singBoxMissing, Result: &res}, nil
+}
+
+func (s *FlowService) mergeDefaultCFSMParams(ctx context.Context, slug string, reqParams map[string]any) map[string]any {
+	if s == nil || s.deps == nil || s.deps.Config == nil {
+		return reqParams
+	}
+	hubCfg := s.deps.Config.Get().ProbeHub
+	if !probe.IsNativeCFSMHub(hubCfg) {
+		return reqParams
+	}
+	_, panelEP := probe.ResolveActiveHub(hubCfg)
+	secretRef := strings.TrimSpace(hubCfg.APISecretRef)
+	if panelEP == "" && secretRef == "" {
+		return reqParams
+	}
+
+	// Check whether caller params or saved binding already specify non-empty values.
+	hasNonEmpty := func(m map[string]any, key string) bool {
+		if m == nil {
+			return false
+		}
+		v, ok := m[key]
+		if !ok || v == nil {
+			return false
+		}
+		return strings.TrimSpace(fmt.Sprintf("%v", v)) != ""
+	}
+
+	var bindParams map[string]any
+	if s.deps.Store != nil {
+		if b, err := s.deps.Store.GetFlowBinding(ctx, slug); err == nil {
+			bindParams = storeFlowBindingToDTO(b).Params
+		}
+	}
+
+	needURL := panelEP != "" && !hasNonEmpty(reqParams, "cfsm_panel_url") && !hasNonEmpty(bindParams, "cfsm_panel_url")
+	needSecret := secretRef != "" && !hasNonEmpty(reqParams, "cfsm_api_secret") && !hasNonEmpty(bindParams, "cfsm_api_secret")
+	if !needURL && !needSecret {
+		return reqParams
+	}
+
+	merged := make(map[string]any, len(reqParams)+2)
+	for k, v := range reqParams {
+		merged[k] = v
+	}
+	if needURL {
+		merged["cfsm_panel_url"] = panelEP
+	}
+	if needSecret {
+		merged["cfsm_api_secret"] = secretRef
+	}
+	return merged
 }
 
 func (s *FlowService) ResumeCanary(runID string, approve bool) error {

@@ -17,6 +17,26 @@ import * as config$0 from "../config/models.js";
 // @ts-ignore: Unused imports
 import * as probe$0 from "../probe/models.js";
 
+export function AdoptPanelServer(req: probe$0.AdoptPanelServerRequest): $CancellablePromise<probe$0.AdoptPanelServerResult> {
+    return $Call.ByID(170113238, req);
+}
+
+export function ApplyCFSMTheme(req: probe$0.ApplyCFSMThemeRequest): $CancellablePromise<probe$0.ApplyCFSMThemeResult> {
+    return $Call.ByID(188982083, req);
+}
+
+export function ClearDeployCFToken(): $CancellablePromise<probe$0.ClearDeployCFTokenResult> {
+    return $Call.ByID(2799766613);
+}
+
+export function ConnectCFServerMonitor(req: probe$0.ConnectCFServerMonitorRequest): $CancellablePromise<probe$0.ConnectCFServerMonitorResult> {
+    return $Call.ByID(469198227, req);
+}
+
+export function DeployCFServerMonitor(req: probe$0.DeployCFServerMonitorRequest): $CancellablePromise<probe$0.DeployCFServerMonitorResult> {
+    return $Call.ByID(3455712150, req);
+}
+
 export function DeployCloudflareHub(req: probe$0.DeployCloudflareHubRequest): $CancellablePromise<probe$0.DeployCloudflareHubResult> {
     return $Call.ByID(1468125968, req);
 }
@@ -33,12 +53,28 @@ export function GetAllTelemetry(): $CancellablePromise<probe$0.HostTelemetryFram
     return $Call.ByID(4063160873);
 }
 
+export function GetCloudflareTokenTemplate(includeCustomDomain: boolean): $CancellablePromise<probe$0.CloudflareTokenTemplate> {
+    return $Call.ByID(2152223747, includeCustomDomain);
+}
+
 export function GetHostTelemetry(hostID: string): $CancellablePromise<probe$0.HostTelemetryFrame | null> {
     return $Call.ByID(589232300, hostID);
 }
 
 export function GetHubStatus(): $CancellablePromise<probe$0.ProbeHubStatus> {
     return $Call.ByID(138603472);
+}
+
+export function ListCFSMThemes(): $CancellablePromise<probe$0.CFSMThemeState> {
+    return $Call.ByID(2481164926);
+}
+
+export function ListPanelServers(): $CancellablePromise<probe$0.CFPanelServerDTO[] | null> {
+    return $Call.ByID(1090591823);
+}
+
+export function PreviewCFSMTheme(themeURL: string): $CancellablePromise<probe$0.PreviewCFSMThemeResult> {
+    return $Call.ByID(1872176919, themeURL);
 }
 
 export function ReconnectHub(): $CancellablePromise<probe$0.ProbeHubStatus> {
@@ -55,4 +91,8 @@ export function SaveHubConfig(cfg: config$0.ProbeHubSettings): $CancellablePromi
 
 export function TestHubConnection(): $CancellablePromise<probe$0.TestHubConnectionResult> {
     return $Call.ByID(3652053388);
+}
+
+export function VerifyCloudflareToken(apiToken: string): $CancellablePromise<probe$0.VerifyCloudflareTokenResult> {
+    return $Call.ByID(279685124, apiToken);
 }

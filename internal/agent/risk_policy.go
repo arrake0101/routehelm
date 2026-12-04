@@ -92,15 +92,19 @@ func EvaluateToolPolicy(
 		return decideAutoByAutonomy(req.Autonomy, RiskTierL1, "reversible_subscription_publish", req.SessionID, LocalOpsGrantScope, hasSessionGrant)
 
 	case "probe_hub_manage":
-		// Multi-host agent deployment and master secret rotation stay L2; single-host or regular Probe Hub config is L1!
+		// Multi-host agent deployment, upstream CF-Server-Monitor deployment, and master secret rotation stay L2;
+		// single-host or regular Probe Hub config/connection/theme/adoption (connect_cfsm, apply_theme, adopt_panel_server, save_config, reconnect) is L1!
 		if len(allHostIDs) > 1 {
 			return decideAutoByAutonomy(req.Autonomy, RiskTierL2, "multihost_probe_deploy", req.SessionID, "", hasSessionGrant)
 		}
 		if action == "rotate_tokens" {
 			return decideAutoByAutonomy(req.Autonomy, RiskTierL2, "destructive_probe_token_rotation", req.SessionID, "", hasSessionGrant)
 		}
+		if action == "deploy_cfsm" {
+			return decideAutoByAutonomy(req.Autonomy, RiskTierL2, "cloudflare_cfsm_deploy", req.SessionID, "", hasSessionGrant)
+		}
 		scope := LocalOpsGrantScope
-		if singleHost != "" {
+		if singleHost != "" && action != "adopt_panel_server" {
 			scope = singleHost
 		}
 		return decideAutoByAutonomy(req.Autonomy, RiskTierL1, "reversible_probe_hub_manage", req.SessionID, scope, hasSessionGrant)
@@ -357,6 +361,12 @@ func canRecordGrantSessionHost(kind, payloadJSON, editedCommand, currentAutonomy
 	}
 	if kind == "sub_profile_publish" && strings.EqualFold(stringArg(raw, "action"), "revoke") {
 		return "", false
+	}
+	if kind == "probe_hub_manage" {
+		act := strings.ToLower(strings.TrimSpace(stringArg(raw, "action")))
+		if act == "deploy_cfsm" || act == "rotate_tokens" {
+			return "", false
+		}
 	}
 	if scope := strings.TrimSpace(stringArg(raw, "grantScope")); scope != "" {
 		return scope, true

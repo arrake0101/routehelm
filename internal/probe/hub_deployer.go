@@ -315,13 +315,14 @@ export default {
 
 // HubDeployDeps carries dependencies required for Cloudflare & Fallback Host Probe Hub deployments.
 type HubDeployDeps struct {
-	Config       *config.Manager
-	Store        *store.Store
-	Vault        *vault.Vault
-	SSH          *ssh.Manager
-	HTTPClient   *http.Client // optional override for tests
-	CFAPIBaseURL string       // defaults to https://api.cloudflare.com/client/v4
-	LogFn        func(category, level, source, msg string, meta map[string]any)
+	Config          *config.Manager
+	Store           *store.Store
+	Vault           *vault.Vault
+	SSH             *ssh.Manager
+	HTTPClient      *http.Client // optional override for tests
+	CFAPIBaseURL    string       // defaults to https://api.cloudflare.com/client/v4
+	ThemeCatalogURL string       // optional override for CFSM-Theme-Store themes.json in tests
+	LogFn           func(category, level, source, msg string, meta map[string]any)
 }
 
 func (d *HubDeployDeps) httpClient() *http.Client {

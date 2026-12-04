@@ -32,11 +32,13 @@ import {
   classifyPath,
   defaultSettings,
   diffSettings,
+  normalizeLocalProxySettings,
   validatePatchPath,
   validateSettingsClient,
   type ConnectorConfig,
   type ConnectorEndpoint,
   type HITLApprovalCard,
+  type LocalProxySettingsSchema,
   type PatchOutcome,
   type PatchRequest,
   type Settings,
@@ -45,10 +47,47 @@ import {
   type ThemeSlice,
   type WCAGReport,
 } from './settings-schema';
+import { standaloneProxyApi } from './proxy-standalone';
+import type {
+  ConnectionsSnapshotDTO,
+  ConnectivityCheckResult,
+  ConnectivityCheckTarget,
+  ExternalProxyProfile,
+  KernelDownloadProgress,
+  LocalProxySettings,
+  ProxyApiBridge,
+  ProxyGroupDTO,
+  ProxyImportExternalInput,
+  ProxyLogEntry,
+  ProxyLogLevel,
+  ProxyMode,
+  ProxyRuleDTO,
+  ProxyRuntimeStatus,
+  ProxySourceKind,
+  ProxyStartInput,
+  ProxySubscriptionProfileOption,
+  ProxyTrafficSample,
+} from './proxy-types';
 import { adaptLegacyTheme, auditThemeWcag, BUILTIN_PRESETS, sanitizeThemeSlice } from './theme';
 import {
+  normalizeCFPanelServerDTO,
+  normalizeCFSMThemeState,
+  normalizeCloudflareTokenTemplate,
   normalizeHostTelemetryFrame,
   normalizeProbeHubStatus,
+  normalizeVerifyCloudflareTokenResult,
+  type AdoptPanelServerRequest,
+  type AdoptPanelServerResult,
+  type ApplyCFSMThemeRequest,
+  type ApplyCFSMThemeResult,
+  type CFPanelServerDTO,
+  type CFSMThemeState,
+  type ClearDeployCFTokenResult,
+  type CloudflareTokenTemplate,
+  type ConnectCFServerMonitorRequest,
+  type ConnectCFServerMonitorResult,
+  type DeployCFServerMonitorRequest,
+  type DeployCFServerMonitorResult,
   type DeployCloudflareHubRequest,
   type DeployCloudflareHubResult,
   type DeployHostHubRequest,
@@ -56,10 +95,12 @@ import {
   type DeployProbeToHostsRequest,
   type DeployProbeToHostsResult,
   type HostTelemetryFrame,
+  type PreviewCFSMThemeResult,
   type ProbeHubSettings,
   type ProbeHubStatus,
   type RotateHubTokensResult,
   type TestHubConnectionResult,
+  type VerifyCloudflareTokenResult,
 } from './probe-types';
 import {
   normalizeCompilePreview,
@@ -135,6 +176,8 @@ export type {
   HostDisplayTag,
 } from './host-tags';
 export * from './flow-types';
+export * from './probe-types';
+export * from './proxy-types';
 export type {
   AgentHITLApproval,
   AgentRiskTier,
@@ -2572,6 +2615,12 @@ export const LogsApi = {
       'updater:event',
       'shell:quit_blocked',
       'shell:minimized_to_tray',
+      'proxy:status',
+      'proxy:traffic',
+      'proxy:memory',
+      'proxy:log',
+      'proxy:connections',
+      'proxy:kernel_progress',
     ] as const;
     const requestedFilter =
       options?.events && options.events.length > 0
@@ -5598,5 +5647,572 @@ export const ProbeApi = {
       eventType: 'telemetry_delta',
     });
     return res;
+  },
+
+  async getCloudflareTokenTemplate(
+    includeCustomDomain = false,
+  ): Promise<CloudflareTokenTemplate> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeCloudflareTokenTemplate(
+        await callBackend<CloudflareTokenTemplate>(
+          'ProbeService.GetCloudflareTokenTemplate',
+          { includeCustomDomain },
+          [includeCustomDomain],
+        ),
+      );
+    }
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneGetCloudflareTokenTemplate(includeCustomDomain);
+  },
+
+  async verifyCloudflareToken(apiToken: string): Promise<VerifyCloudflareTokenResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeVerifyCloudflareTokenResult(
+        await callBackend<VerifyCloudflareTokenResult>(
+          'ProbeService.VerifyCloudflareToken',
+          { apiToken },
+          [apiToken],
+        ),
+      );
+    }
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneVerifyCloudflareToken(apiToken);
+  },
+
+  async deployCFServerMonitor(
+    req: DeployCFServerMonitorRequest,
+  ): Promise<DeployCFServerMonitorResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const res = await callBackend<DeployCFServerMonitorResult>(
+        'ProbeService.DeployCFServerMonitor',
+        req,
+        [req],
+      );
+      return {
+        ...res,
+        ...(res.status ? { status: normalizeProbeHubStatus(res.status) } : {}),
+      };
+    }
+    const rt = await loadStandaloneRuntime();
+    const res = rt.standaloneDeployCFServerMonitor(req);
+    standalone.settings = { ...standalone.settings, probeHub: rt.standaloneGetProbeHubConfig() };
+    emitStandalone('settings:updated', standalone.settings);
+    emitStandalone('probe:telemetry', {
+      status: rt.standaloneGetHubStatus(),
+      frames: rt.standaloneGetAllTelemetry(),
+      eventType: 'status_change',
+    });
+    return res;
+  },
+
+  async connectCFServerMonitor(
+    req: ConnectCFServerMonitorRequest,
+  ): Promise<ConnectCFServerMonitorResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const res = await callBackend<ConnectCFServerMonitorResult>(
+        'ProbeService.ConnectCFServerMonitor',
+        req,
+        [req],
+      );
+      return {
+        ...res,
+        ...(res.status ? { status: normalizeProbeHubStatus(res.status) } : {}),
+      };
+    }
+    const rt = await loadStandaloneRuntime();
+    const res = rt.standaloneConnectCFServerMonitor(req);
+    standalone.settings = { ...standalone.settings, probeHub: rt.standaloneGetProbeHubConfig() };
+    emitStandalone('settings:updated', standalone.settings);
+    emitStandalone('probe:telemetry', {
+      status: rt.standaloneGetHubStatus(),
+      frames: rt.standaloneGetAllTelemetry(),
+      eventType: 'status_change',
+    });
+    return res;
+  },
+
+  async clearDeployCFToken(): Promise<ClearDeployCFTokenResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<ClearDeployCFTokenResult>('ProbeService.ClearDeployCFToken', {}, []);
+    }
+    const rt = await loadStandaloneRuntime();
+    const res = rt.standaloneClearDeployCFToken();
+    standalone.settings = { ...standalone.settings, probeHub: rt.standaloneGetProbeHubConfig() };
+    emitStandalone('settings:updated', standalone.settings);
+    emitStandalone('probe:telemetry', {
+      status: rt.standaloneGetHubStatus(),
+      frames: rt.standaloneGetAllTelemetry(),
+      eventType: 'status_change',
+    });
+    return res;
+  },
+
+  async listPanelServers(): Promise<CFPanelServerDTO[]> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const list =
+        (await callBackend<CFPanelServerDTO[] | null>('ProbeService.ListPanelServers', {}, [])) ??
+        [];
+      return list.map(normalizeCFPanelServerDTO);
+    }
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneListPanelServers();
+  },
+
+  async listCFSMThemes(): Promise<CFSMThemeState> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeCFSMThemeState(
+        await callBackend<CFSMThemeState>('ProbeService.ListCFSMThemes', {}, []),
+      );
+    }
+    const rt = await loadStandaloneRuntime();
+    return rt.standaloneListCFSMThemes();
+  },
+
+  async applyCFSMTheme(req: ApplyCFSMThemeRequest): Promise<ApplyCFSMThemeResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<ApplyCFSMThemeResult>('ProbeService.ApplyCFSMTheme', req, [req]);
+    }
+    const rt = await loadStandaloneRuntime();
+    const res = rt.standaloneApplyCFSMTheme(req);
+    if (res.defaultSaved) {
+      standalone.settings = { ...standalone.settings, probeHub: rt.standaloneGetProbeHubConfig() };
+      emitStandalone('settings:updated', standalone.settings);
+    }
+    return res;
+  },
+
+  async previewCFSMTheme(themeUrl: string): Promise<PreviewCFSMThemeResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<PreviewCFSMThemeResult>(
+        'ProbeService.PreviewCFSMTheme',
+        { themeUrl },
+        [themeUrl],
+      );
+    }
+    const rt = await loadStandaloneRuntime();
+    return rt.standalonePreviewCFSMTheme(themeUrl);
+  },
+
+  async adoptPanelServer(req: AdoptPanelServerRequest): Promise<AdoptPanelServerResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<AdoptPanelServerResult>('ProbeService.AdoptPanelServer', req, [req]);
+    }
+    const rt = await loadStandaloneRuntime();
+    const res = rt.standaloneAdoptPanelServer(req);
+    emitStandalone('probe:telemetry', {
+      status: rt.standaloneGetHubStatus(),
+      frames: rt.standaloneGetAllTelemetry(),
+      eventType: 'status_change',
+    });
+    return res;
+  },
+};
+
+export function subscribeEvent<T = unknown>(
+  eventName: string,
+  cb: (payload: T) => void,
+): () => void {
+  return LogsApi.subscribe(
+    (ev, data) => {
+      if (ev === eventName) {
+        cb(data as T);
+      }
+    },
+    { events: [eventName] },
+  );
+}
+
+function normalizeProxyGroup(group: ProxyGroupDTO): ProxyGroupDTO {
+  return {
+    ...group,
+    all: Array.isArray(group.all) ? group.all : [],
+    nodes: Array.isArray(group.nodes) ? group.nodes : [],
+  };
+}
+
+function normalizeConnectionsSnapshot(
+  raw: ConnectionsSnapshotDTO | null | undefined,
+): ConnectionsSnapshotDTO {
+  const mapList = (list: ConnectionsSnapshotDTO['active'] | null | undefined) =>
+    Array.isArray(list)
+      ? list.map((c) => ({
+          ...c,
+          chains: Array.isArray(c.chains) ? c.chains : [],
+        }))
+      : [];
+  return {
+    uploadTotal: raw?.uploadTotal ?? 0,
+    downloadTotal: raw?.downloadTotal ?? 0,
+    active: mapList(raw?.active),
+    closed: mapList(raw?.closed),
+  };
+}
+
+export const ProxyApi: ProxyApiBridge = {
+  async getStatus(): Promise<ProxyRuntimeStatus> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.getStatus();
+    }
+    return callBackend<ProxyRuntimeStatus>('ProxyService.GetStatus', {}, []);
+  },
+
+  async start(input?: ProxyStartInput): Promise<ProxyRuntimeStatus> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.start(input);
+    }
+    const payload = input ?? {};
+    return callBackend<ProxyRuntimeStatus>('ProxyService.Start', payload, [payload]);
+  },
+
+  async stop(): Promise<ProxyRuntimeStatus> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.stop();
+    }
+    return callBackend<ProxyRuntimeStatus>('ProxyService.Stop', {}, []);
+  },
+
+  async reload(): Promise<ProxyRuntimeStatus> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.reload();
+    }
+    return callBackend<ProxyRuntimeStatus>('ProxyService.Reload', {}, []);
+  },
+
+  async setMode(mode: ProxyMode): Promise<ProxyRuntimeStatus> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.setMode(mode);
+    }
+    return callBackend<ProxyRuntimeStatus>('ProxyService.SetMode', { mode }, [mode]);
+  },
+
+  async setSystemProxy(enabled: boolean): Promise<ProxyRuntimeStatus> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.setSystemProxy(enabled);
+    }
+    return callBackend<ProxyRuntimeStatus>('ProxyService.SetSystemProxy', { enabled }, [enabled]);
+  },
+
+  async selectProfile(
+    sourceKind: ProxySourceKind,
+    profileId: string,
+  ): Promise<ProxyRuntimeStatus> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.selectProfile(sourceKind, profileId);
+    }
+    return callBackend<ProxyRuntimeStatus>(
+      'ProxyService.SelectProfile',
+      { sourceKind, profileId },
+      [sourceKind, profileId],
+    );
+  },
+
+  async getGroups(): Promise<ProxyGroupDTO[]> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.getGroups();
+    }
+    const list =
+      (await callBackend<ProxyGroupDTO[] | null>('ProxyService.GetGroups', {}, [])) ?? [];
+    return list.map(normalizeProxyGroup);
+  },
+
+  async selectGroupNode(group: string, node: string): Promise<ProxyGroupDTO[]> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.selectGroupNode(group, node);
+    }
+    const list =
+      (await callBackend<ProxyGroupDTO[] | null>(
+        'ProxyService.SelectGroupNode',
+        { group, node },
+        [group, node],
+      )) ?? [];
+    return list.map(normalizeProxyGroup);
+  },
+
+  async testNodeDelay(node: string, testUrl?: string, timeoutMs?: number): Promise<number> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.testNodeDelay(node, testUrl, timeoutMs);
+    }
+    const url = testUrl ?? '';
+    const timeout = timeoutMs ?? 5000;
+    return callBackend<number>(
+      'ProxyService.TestNodeDelay',
+      { node, testUrl: url, timeoutMs: timeout },
+      [node, url, timeout],
+    );
+  },
+
+  async testGroupDelay(
+    group: string,
+    testUrl?: string,
+    timeoutMs?: number,
+  ): Promise<Record<string, number>> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.testGroupDelay(group, testUrl, timeoutMs);
+    }
+    const url = testUrl ?? '';
+    const timeout = timeoutMs ?? 5000;
+    return (
+      (await callBackend<Record<string, number> | null>(
+        'ProxyService.TestGroupDelay',
+        { group, testUrl: url, timeoutMs: timeout },
+        [group, url, timeout],
+      )) ?? {}
+    );
+  },
+
+  async getConnections(): Promise<ConnectionsSnapshotDTO> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.getConnections();
+    }
+    const snap = await callBackend<ConnectionsSnapshotDTO | null>(
+      'ProxyService.GetConnections',
+      {},
+      [],
+    );
+    return normalizeConnectionsSnapshot(snap);
+  },
+
+  async closeConnection(id: string): Promise<void> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.closeConnection(id);
+    }
+    await callBackend('ProxyService.CloseConnection', { id }, [id]);
+  },
+
+  async closeAllConnections(): Promise<void> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.closeAllConnections();
+    }
+    await callBackend('ProxyService.CloseAllConnections', {}, []);
+  },
+
+  async getRules(): Promise<ProxyRuleDTO[]> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.getRules();
+    }
+    return (await callBackend<ProxyRuleDTO[] | null>('ProxyService.GetRules', {}, [])) ?? [];
+  },
+
+  async getLogs(level?: ProxyLogLevel): Promise<ProxyLogEntry[]> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.getLogs(level);
+    }
+    const lv = level ?? '';
+    return (
+      (await callBackend<ProxyLogEntry[] | null>('ProxyService.GetLogs', { level: lv }, [lv])) ??
+      []
+    );
+  },
+
+  async clearLogs(): Promise<void> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.clearLogs();
+    }
+    await callBackend('ProxyService.ClearLogs', {}, []);
+  },
+
+  async runConnectivityChecks(
+    targets?: ConnectivityCheckTarget[],
+  ): Promise<ConnectivityCheckResult[]> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.runConnectivityChecks(targets);
+    }
+    const list = targets ?? [];
+    return (
+      (await callBackend<ConnectivityCheckResult[] | null>(
+        'ProxyService.RunConnectivityChecks',
+        { targets: list },
+        [list],
+      )) ?? []
+    );
+  },
+
+  async listExternalProfiles(): Promise<ExternalProxyProfile[]> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.listExternalProfiles();
+    }
+    return (
+      (await callBackend<ExternalProxyProfile[] | null>(
+        'ProxyService.ListExternalProfiles',
+        {},
+        [],
+      )) ?? []
+    );
+  },
+
+  async importExternalProfile(input: ProxyImportExternalInput): Promise<ExternalProxyProfile> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.importExternalProfile(input);
+    }
+    return callBackend<ExternalProxyProfile>('ProxyService.ImportExternalProfile', input, [input]);
+  },
+
+  async deleteExternalProfile(id: string): Promise<void> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.deleteExternalProfile(id);
+    }
+    await callBackend('ProxyService.DeleteExternalProfile', { id }, [id]);
+  },
+
+  async listSubscriptionProfiles(): Promise<ProxySubscriptionProfileOption[]> {
+    if (detectRuntimeMode() === 'standalone') {
+      if (standaloneProxyApi.listSubscriptionProfiles) {
+        return standaloneProxyApi.listSubscriptionProfiles();
+      }
+    }
+    const profiles = await SubscriptionsApi.listSubscriptionProfiles();
+    return profiles.map((p) => ({
+      id: p.id,
+      name: p.name,
+      targetFormat: p.targetFormat,
+      routingProfileId: p.routingProfileId,
+    }));
+  },
+
+  async getSettings(): Promise<LocalProxySettings> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.getSettings();
+    }
+    const raw = await callBackend<Partial<LocalProxySettingsSchema> | null>(
+      'ProxyService.GetSettings',
+      {},
+      [],
+    );
+    return normalizeLocalProxySettings(raw);
+  },
+
+  async saveSettings(settings: LocalProxySettings): Promise<LocalProxySettings> {
+    if (detectRuntimeMode() === 'standalone') {
+      const saved = await standaloneProxyApi.saveSettings(settings);
+      standalone.settings = {
+        ...standalone.settings,
+        localProxy: normalizeLocalProxySettings({
+          ...standalone.settings.localProxy,
+          ...saved,
+        }),
+      };
+      emitStandalone('settings:updated', standalone.settings);
+      return saved;
+    }
+    const saved = await callBackend<Partial<LocalProxySettingsSchema> | null>(
+      'ProxyService.SaveSettings',
+      settings,
+      [settings],
+    );
+    return normalizeLocalProxySettings(saved);
+  },
+
+  async downloadKernel(opts?: {
+    version?: string;
+    mirrorUrl?: string;
+    onProgress?: (progress: KernelDownloadProgress) => void;
+  }): Promise<ProxyRuntimeStatus> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.downloadKernel(opts);
+    }
+    const version = opts?.version ?? '';
+    const mirrorUrl = opts?.mirrorUrl ?? '';
+    const unsub = opts?.onProgress
+      ? subscribeEvent<KernelDownloadProgress>('proxy:kernel_progress', (progress) => {
+          if (progress && typeof progress === 'object') {
+            opts.onProgress?.(progress);
+          }
+        })
+      : null;
+    try {
+      return await callBackend<ProxyRuntimeStatus>(
+        'ProxyService.DownloadKernel',
+        { version, mirrorUrl },
+        [version, mirrorUrl],
+      );
+    } finally {
+      unsub?.();
+    }
+  },
+
+  async cancelKernelDownload(): Promise<void> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.cancelKernelDownload();
+    }
+    await callBackend('ProxyService.CancelKernelDownload', {}, []);
+  },
+
+  async importLocalKernel(srcPath: string): Promise<ProxyRuntimeStatus> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.importLocalKernel(srcPath);
+    }
+    return callBackend<ProxyRuntimeStatus>('ProxyService.ImportLocalKernel', { srcPath }, [
+      srcPath,
+    ]);
+  },
+
+  async clearKernelCache(): Promise<void> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.clearKernelCache();
+    }
+    await callBackend('ProxyService.ClearKernelCache', {}, []);
+  },
+
+  async pickLocalFile(opts?: { title?: string; filters?: string[] }): Promise<string | null> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.pickLocalFile ? standaloneProxyApi.pickLocalFile(opts) : null;
+    }
+    const title = opts?.title ?? '';
+    const picked = await callBackend<string | null>('ProxyService.PickLocalFile', { title }, [
+      title,
+    ]);
+    return typeof picked === 'string' && picked.trim() ? picked.trim() : null;
+  },
+
+  async simulateRoute(input: SimulateRouteInput): Promise<SimulateRouteResult> {
+    return SubscriptionsApi.simulateRoute(input);
+  },
+
+  subscribeStatus(cb: (status: ProxyRuntimeStatus) => void): () => void {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.subscribeStatus ? standaloneProxyApi.subscribeStatus(cb) : () => {};
+    }
+    return subscribeEvent<ProxyRuntimeStatus>('proxy:status', (payload) => {
+      if (payload && typeof payload === 'object') {
+        cb(payload);
+      }
+    });
+  },
+
+  subscribeTraffic(cb: (sample: ProxyTrafficSample) => void): () => void {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.subscribeTraffic
+        ? standaloneProxyApi.subscribeTraffic(cb)
+        : () => {};
+    }
+    return subscribeEvent<ProxyTrafficSample>('proxy:traffic', (payload) => {
+      if (payload && typeof payload === 'object') {
+        cb(payload);
+      }
+    });
+  },
+
+  subscribeLogs(cb: (entry: ProxyLogEntry) => void): () => void {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.subscribeLogs ? standaloneProxyApi.subscribeLogs(cb) : () => {};
+    }
+    return subscribeEvent<ProxyLogEntry>('proxy:log', (payload) => {
+      if (payload && typeof payload === 'object') {
+        cb(payload);
+      }
+    });
+  },
+
+  subscribeKernelProgress(cb: (progress: KernelDownloadProgress) => void): () => void {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.subscribeKernelProgress
+        ? standaloneProxyApi.subscribeKernelProgress(cb)
+        : () => {};
+    }
+    return subscribeEvent<KernelDownloadProgress>('proxy:kernel_progress', (payload) => {
+      if (payload && typeof payload === 'object') {
+        cb(payload);
+      }
+    });
   },
 };

@@ -66,6 +66,7 @@ type Manager struct {
 	subRouteTestPort    SubscriptionRouteTestPort
 	probeHubPort        ProbeHubPort
 	directNICPort       DirectNICPort
+	proxyStatusPort     ProxyStatusPort
 	sftpChmodPort       SFTPChmodPort
 	terminalSnippetPort TerminalSnippetPort
 	workflowHITLCb     WorkflowHITLCallback

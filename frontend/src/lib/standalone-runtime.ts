@@ -28,16 +28,27 @@ import type {
 } from './flow-types';
 
 export {
+  standaloneAdoptPanelServer,
+  standaloneApplyCFSMTheme,
+  standaloneClearDeployCFToken,
+  standaloneConnectCFServerMonitor,
+  standaloneDeployCFServerMonitor,
   standaloneDeployCloudflareHub,
   standaloneDeployHostHub,
   standaloneDeployProbeToHosts,
   standaloneGetAllTelemetry,
+  standaloneGetCloudflareTokenTemplate,
   standaloneGetHostTelemetry,
   standaloneGetHubStatus,
+  standaloneGetProbeHubConfig,
+  standaloneListCFSMThemes,
+  standaloneListPanelServers,
+  standalonePreviewCFSMTheme,
   standaloneReconnectHub,
   standaloneRotateHubTokens,
   standaloneSaveHubConfig,
   standaloneTestHubConnection,
+  standaloneVerifyCloudflareToken,
 } from './probe-standalone';
 
 export {

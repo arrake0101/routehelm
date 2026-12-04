@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"routehelm/internal/agent"
 	"routehelm/internal/config"
 	"routehelm/internal/probe"
 	"routehelm/internal/subscription"
@@ -33,16 +34,25 @@ func (p *ProbeService) GetHostTelemetry(hostID string) *probe.HostTelemetryFrame
 
 func (p *ProbeService) SaveHubConfig(cfg config.ProbeHubSettings) (config.ProbeHubSettings, error) {
 	res, err := p.deps.ProbeHub.SaveHubConfig(context.Background(), cfg)
+	if err == nil && p.deps.ProxySvc != nil {
+		p.deps.ProxySvc.ScheduleAntiLoopReload()
+	}
 	return res, p.deps.scrubErr(err)
 }
 
 func (p *ProbeService) DeployCloudflareHub(req probe.DeployCloudflareHubRequest) (probe.DeployCloudflareHubResult, error) {
 	res, err := p.deps.ProbeHub.DeployCloudflareHub(context.Background(), req)
+	if err == nil && p.deps.ProxySvc != nil {
+		p.deps.ProxySvc.ScheduleAntiLoopReload()
+	}
 	return res, p.deps.scrubErr(err)
 }
 
 func (p *ProbeService) DeployHostHub(req probe.DeployHostHubRequest) (probe.DeployHostHubResult, error) {
 	res, err := p.deps.ProbeHub.DeployHostHub(context.Background(), req)
+	if err == nil && p.deps.ProxySvc != nil {
+		p.deps.ProxySvc.ScheduleAntiLoopReload()
+	}
 	return res, p.deps.scrubErr(err)
 }
 
@@ -62,6 +72,65 @@ func (p *ProbeService) RotateHubTokens(confirm bool) (probe.RotateHubTokensResul
 
 func (p *ProbeService) DeployProbeToHosts(req probe.DeployProbeToHostsRequest) (probe.DeployProbeToHostsResult, error) {
 	res, err := p.deps.ProbeHub.DeployProbeToHosts(context.Background(), req)
+	return res, p.deps.scrubErr(err)
+}
+
+// --- Wave 30 Native huilang-me/CF-Server-Monitor RPCs ---
+
+func (p *ProbeService) GetCloudflareTokenTemplate(includeCustomDomain bool) probe.CloudflareTokenTemplate {
+	return p.deps.ProbeHub.GetCloudflareTokenTemplate(includeCustomDomain)
+}
+
+func (p *ProbeService) VerifyCloudflareToken(apiToken string) (probe.VerifyCloudflareTokenResult, error) {
+	res, err := p.deps.ProbeHub.VerifyCloudflareToken(context.Background(), apiToken)
+	return res, p.deps.scrubErr(err)
+}
+
+func (p *ProbeService) DeployCFServerMonitor(req probe.DeployCFServerMonitorRequest) (probe.DeployCFServerMonitorResult, error) {
+	res, err := p.deps.ProbeHub.DeployCFServerMonitor(context.Background(), req)
+	if err == nil && p.deps.ProxySvc != nil {
+		p.deps.ProxySvc.ScheduleAntiLoopReload()
+	}
+	return res, p.deps.scrubErr(err)
+}
+
+func (p *ProbeService) ConnectCFServerMonitor(req probe.ConnectCFServerMonitorRequest) (probe.ConnectCFServerMonitorResult, error) {
+	res, err := p.deps.ProbeHub.ConnectCFServerMonitor(context.Background(), req)
+	if err == nil && p.deps.ProxySvc != nil {
+		p.deps.ProxySvc.ScheduleAntiLoopReload()
+	}
+	return res, p.deps.scrubErr(err)
+}
+
+func (p *ProbeService) ClearDeployCFToken() (probe.ClearDeployCFTokenResult, error) {
+	res, err := p.deps.ProbeHub.ClearDeployCFToken(context.Background())
+	return res, p.deps.scrubErr(err)
+}
+
+func (p *ProbeService) ListPanelServers() ([]probe.CFPanelServerDTO, error) {
+	res, err := p.deps.ProbeHub.ListPanelServers(context.Background())
+	return res, p.deps.scrubErr(err)
+}
+
+// --- Wave 30B Native CFSM-Theme-Store & Monitor Dashboard Adoption RPCs ---
+
+func (p *ProbeService) ListCFSMThemes() (probe.CFSMThemeState, error) {
+	res, err := p.deps.ProbeHub.ListCFSMThemes(context.Background())
+	return res, p.deps.scrubErr(err)
+}
+
+func (p *ProbeService) ApplyCFSMTheme(req probe.ApplyCFSMThemeRequest) (probe.ApplyCFSMThemeResult, error) {
+	res, err := p.deps.ProbeHub.ApplyCFSMTheme(context.Background(), req)
+	return res, p.deps.scrubErr(err)
+}
+
+func (p *ProbeService) PreviewCFSMTheme(themeURL string) (probe.PreviewCFSMThemeResult, error) {
+	res, err := p.deps.ProbeHub.PreviewCFSMTheme(context.Background(), themeURL)
+	return res, p.deps.scrubErr(err)
+}
+
+func (p *ProbeService) AdoptPanelServer(req probe.AdoptPanelServerRequest) (probe.AdoptPanelServerResult, error) {
+	res, err := p.deps.ProbeHub.AdoptPanelServer(context.Background(), req)
 	return res, p.deps.scrubErr(err)
 }
 
@@ -343,10 +412,12 @@ func (b agentSubscriptionPortBridge) ExportLocalSubscription(ctx context.Context
 	return toJSONMap(res)
 }
 
-// 2. agent.ProbeHubPort adapter
+// 2. agent.ProbeHubPort + agent.CFSMProbeHubPort adapter
 type agentProbeHubPortBridge struct {
 	deps *Deps
 }
+
+var _ agent.CFSMProbeHubPort = (*agentProbeHubPortBridge)(nil)
 
 func (b agentProbeHubPortBridge) GetHubStatus(_ context.Context) (map[string]any, error) {
 	return toJSONMap(b.deps.ProbeHub.GetHubStatus())
@@ -432,6 +503,90 @@ func (b agentProbeHubPortBridge) DeployProbeToHosts(ctx context.Context, raw map
 	return toJSONMap(res)
 }
 
+func (b agentProbeHubPortBridge) GetCloudflareTokenTemplate(_ context.Context, includeCustomDomain bool) (map[string]any, error) {
+	return toJSONMap(b.deps.ProbeHub.GetCloudflareTokenTemplate(includeCustomDomain))
+}
+
+func (b agentProbeHubPortBridge) VerifyCloudflareToken(ctx context.Context, apiToken string) (map[string]any, error) {
+	res, err := b.deps.ProbeHub.VerifyCloudflareToken(ctx, apiToken)
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMap(res)
+}
+
+func (b agentProbeHubPortBridge) DeployCFServerMonitor(ctx context.Context, raw map[string]any) (map[string]any, error) {
+	var req probe.DeployCFServerMonitorRequest
+	if err := decodeFromMap(raw, &req); err != nil {
+		return nil, err
+	}
+	res, err := b.deps.ProbeHub.DeployCFServerMonitor(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMap(res)
+}
+
+func (b agentProbeHubPortBridge) ConnectCFServerMonitor(ctx context.Context, raw map[string]any) (map[string]any, error) {
+	var req probe.ConnectCFServerMonitorRequest
+	if err := decodeFromMap(raw, &req); err != nil {
+		return nil, err
+	}
+	res, err := b.deps.ProbeHub.ConnectCFServerMonitor(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMap(res)
+}
+
+func (b agentProbeHubPortBridge) ClearDeployCFToken(ctx context.Context) (map[string]any, error) {
+	res, err := b.deps.ProbeHub.ClearDeployCFToken(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMap(res)
+}
+
+func (b agentProbeHubPortBridge) ListPanelServers(ctx context.Context) ([]map[string]any, error) {
+	list, err := b.deps.ProbeHub.ListPanelServers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMapSlice(list)
+}
+
+func (b agentProbeHubPortBridge) ListCFSMThemes(ctx context.Context) (map[string]any, error) {
+	res, err := b.deps.ProbeHub.ListCFSMThemes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMap(res)
+}
+
+func (b agentProbeHubPortBridge) ApplyCFSMTheme(ctx context.Context, raw map[string]any) (map[string]any, error) {
+	var req probe.ApplyCFSMThemeRequest
+	if err := decodeFromMap(raw, &req); err != nil {
+		return nil, err
+	}
+	res, err := b.deps.ProbeHub.ApplyCFSMTheme(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMap(res)
+}
+
+func (b agentProbeHubPortBridge) AdoptPanelServer(ctx context.Context, raw map[string]any) (map[string]any, error) {
+	var req probe.AdoptPanelServerRequest
+	if err := decodeFromMap(raw, &req); err != nil {
+		return nil, err
+	}
+	res, err := b.deps.ProbeHub.AdoptPanelServer(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMap(res)
+}
+
 // 3. agent.DirectNICPort adapter
 type agentDirectNICPortBridge struct {
 	deps *Deps
@@ -451,4 +606,77 @@ func (b agentDirectNICPortBridge) ProbePhysicalDirect(_ context.Context, hostID,
 		return nil, err
 	}
 	return toJSONMap(res)
+}
+
+// 4. agent.ProxyStatusPort adapter (read-only local proxy diagnostics; NEVER exposes Clash API port/secret)
+type agentProxyStatusPortBridge struct {
+	deps *Deps
+}
+
+func (b agentProxyStatusPortBridge) GetDiagnosticSnapshot(_ context.Context, logLimit int) (map[string]any, error) {
+	if b.deps == nil || b.deps.ProxySvc == nil {
+		return map[string]any{"running": false, "state": "stopped"}, nil
+	}
+	st, err := b.deps.ProxySvc.GetStatus()
+	if err != nil {
+		return nil, err
+	}
+	logs, _ := b.deps.ProxySvc.GetLogs("warn")
+	if logLimit <= 0 {
+		logLimit = 20
+	}
+	if logLimit > 50 {
+		logLimit = 50
+	}
+	if len(logs) > logLimit {
+		logs = logs[len(logs)-logLimit:]
+	}
+	scrubbedLogs := make([]map[string]any, 0, len(logs))
+	for _, entry := range logs {
+		payload := entry.Payload
+		if b.deps.Vault != nil {
+			payload = b.deps.Vault.ScrubText(payload)
+		}
+		scrubbedLogs = append(scrubbedLogs, map[string]any{
+			"timestamp": entry.Timestamp,
+			"level":     entry.Level,
+			"payload":   payload,
+		})
+	}
+	lastErr := st.LastError
+	if b.deps.Vault != nil && lastErr != "" {
+		lastErr = b.deps.Vault.ScrubText(lastErr)
+	}
+	return map[string]any{
+		"running":             st.Running,
+		"state":               st.State,
+		"uptimeSec":           st.UptimeSec,
+		"mode":                st.Mode,
+		"mixedListen":         st.MixedListen,
+		"mixedPort":           st.MixedPort,
+		"allowLan":            st.AllowLAN,
+		"systemProxyEnabled":  st.SystemProxyEnabled,
+		"sysProxyGuardActive": st.SysProxyGuardActive,
+		"tunMode":             st.TunMode,
+		"activeSourceKind":    st.ActiveSourceKind,
+		"activeProfileId":     st.ActiveProfileID,
+		"activeProfileName":   st.ActiveProfileName,
+		"activeConnections":   st.ActiveConnections,
+		"upRateBps":           st.UpRateBps,
+		"downRateBps":         st.DownRateBps,
+		"upTotalBytes":        st.UpTotalBytes,
+		"downTotalBytes":      st.DownTotalBytes,
+		"memoryBytes":         st.MemoryBytes,
+		"antiLoopHostCount":   st.AntiLoopHostCount,
+		"antiLoopProbeDomain": st.AntiLoopProbeDomain,
+		"lastError":           lastErr,
+		"kernel": map[string]any{
+			"installed": st.KernelInstalled,
+			"version":   st.KernelVersion,
+			"source":    st.KernelSource,
+			"path":      st.KernelPath,
+			"sha256":    st.KernelSHA256,
+		},
+		"recentWarnErrorLogs": scrubbedLogs,
+	}, nil
 }

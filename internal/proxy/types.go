@@ -1,0 +1,236 @@
+package proxy
+
+import (
+	"errors"
+	"fmt"
+)
+
+// Runtime lifecycle states for ProxyRuntimeStatus.State.
+const (
+	StateStopped  = "stopped"
+	StateStarting = "starting"
+	StateRunning  = "running"
+	StateStopping = "stopping"
+	StateError    = "error"
+)
+
+// Routing modes supported by sing-box Clash API.
+const (
+	ModeRule   = "rule"
+	ModeGlobal = "global"
+	ModeDirect = "direct"
+)
+
+// Active configuration source kinds.
+const (
+	SourceSubscriptionProfile = "subscription_profile"
+	SourceExternalFile        = "external_file"
+)
+
+// TUN mode values (Phase 2 reserved).
+const (
+	TunModeDisabled = "disabled"
+	TunModeReserved = "reserved"
+)
+
+// Default local proxy inbound settings.
+const (
+	DefaultMixedHost = "127.0.0.1"
+	DefaultMixedPort = 7897
+)
+
+// Event names emitted via EmitFunc.
+const (
+	EventProxyStatus      = "proxy:status"
+	EventProxyTraffic     = "proxy:traffic"
+	EventProxyMemory      = "proxy:memory"
+	EventProxyLog         = "proxy:log"
+	EventProxyConnections = "proxy:connections"
+)
+
+// Sentinel errors returned by the proxy runtime package.
+var (
+	ErrPortInUse          = errors.New("proxy listen port already in use")
+	ErrKernelMissing      = errors.New("sing-box kernel binary is not installed")
+	ErrNotRunning         = errors.New("proxy sidecar is not running")
+	ErrAlreadyRunning     = errors.New("proxy sidecar is already running")
+	ErrInvalidMode        = errors.New("invalid proxy routing mode")
+	ErrInvalidProfilePath = errors.New("invalid external proxy profile path")
+)
+
+// PortInUseError reports a pre-flight TCP bind conflict before spawning sing-box.
+type PortInUseError struct {
+	Addr string
+	Port int
+	Err  error
+}
+
+func (e *PortInUseError) Error() string {
+	if e == nil {
+		return ErrPortInUse.Error()
+	}
+	if e.Addr != "" {
+		return fmt.Sprintf("proxy port %d (%s) is already in use: %v", e.Port, e.Addr, e.Err)
+	}
+	return fmt.Sprintf("proxy port %d is already in use: %v", e.Port, e.Err)
+}
+
+func (e *PortInUseError) Unwrap() error {
+	return ErrPortInUse
+}
+
+// ProxyRuntimeStatus represents the full runtime snapshot exposed to the UI.
+type ProxyRuntimeStatus struct {
+	Running             bool   `json:"running"`
+	State               string `json:"state"`
+	PID                 int    `json:"pid"`
+	StartedAt           string `json:"startedAt,omitempty"`
+	UptimeSec           int64  `json:"uptimeSec"`
+	KernelVersion       string `json:"kernelVersion"`
+	KernelSource        string `json:"kernelSource"`
+	KernelPath          string `json:"kernelPath"`
+	KernelInstalled     bool   `json:"kernelInstalled"`
+	Mode                string `json:"mode"`
+	MixedListen         string `json:"mixedListen"`
+	MixedPort           int    `json:"mixedPort"`
+	AllowLAN            bool   `json:"allowLan"`
+	SystemProxyEnabled  bool   `json:"systemProxyEnabled"`
+	SysProxyGuardActive bool   `json:"sysProxyGuardActive"`
+	TunMode             string `json:"tunMode"`
+	ActiveSourceKind    string `json:"activeSourceKind"`
+	ActiveProfileID     string `json:"activeProfileId"`
+	ActiveProfileName   string `json:"activeProfileName"`
+	UpRateBps           int64  `json:"upRateBps"`
+	DownRateBps         int64  `json:"downRateBps"`
+	UpTotalBytes        int64  `json:"upTotalBytes"`
+	DownTotalBytes      int64  `json:"downTotalBytes"`
+	MemoryBytes         int64  `json:"memoryBytes"`
+	ActiveConnections   int    `json:"activeConnections"`
+	AntiLoopHostCount   int    `json:"antiLoopHostCount"`
+	AntiLoopProbeDomain string `json:"antiLoopProbeDomain,omitempty"`
+	LastError           string `json:"lastError,omitempty"`
+}
+
+// ProxyGroupDTO describes an outbound proxy group (selector / urltest / fallback).
+type ProxyGroupDTO struct {
+	Name  string              `json:"name"`
+	Type  string              `json:"type"`
+	Now   string              `json:"now"`
+	All   []string            `json:"all"`
+	Nodes []ProxyGroupNodeDTO `json:"nodes"`
+}
+
+// ProxyGroupNodeDTO describes a node inside a proxy group.
+type ProxyGroupNodeDTO struct {
+	Name        string   `json:"name"`
+	Type        string   `json:"type"`
+	DelayMs     int      `json:"delayMs"`
+	SelfHosted  bool     `json:"selfHosted"`
+	HostID      string   `json:"hostId,omitempty"`
+	ProbeOnline *bool    `json:"probeOnline,omitempty"`
+	QuotaPct    *float64 `json:"quotaPct,omitempty"`
+}
+
+// ProxyConnectionDTO represents an active or recently closed proxied connection.
+type ProxyConnectionDTO struct {
+	ID              string   `json:"id"`
+	Host            string   `json:"host"`
+	DestinationIP   string   `json:"destinationIp"`
+	DestinationPort string   `json:"destinationPort"`
+	Network         string   `json:"network"`
+	Type            string   `json:"type"`
+	Process         string   `json:"process"`
+	ProcessPath     string   `json:"processPath"`
+	Rule            string   `json:"rule"`
+	RulePayload     string   `json:"rulePayload"`
+	Chains          []string `json:"chains"`
+	UploadBytes     int64    `json:"uploadBytes"`
+	DownloadBytes   int64    `json:"downloadBytes"`
+	Start           string   `json:"start"`
+	Closed          bool     `json:"closed"`
+}
+
+// ConnectionsSnapshotDTO aggregates traffic totals along with active and recently closed connections.
+type ConnectionsSnapshotDTO struct {
+	UploadTotal   int64                `json:"uploadTotal"`
+	DownloadTotal int64                `json:"downloadTotal"`
+	Active        []ProxyConnectionDTO `json:"active"`
+	Closed        []ProxyConnectionDTO `json:"closed"`
+}
+
+// ProxyRuleDTO represents a single routing rule returned by Clash API /rules.
+type ProxyRuleDTO struct {
+	Index    int    `json:"index"`
+	Type     string `json:"type"`
+	Payload  string `json:"payload"`
+	Proxy    string `json:"proxy"`
+	AntiLoop bool   `json:"antiLoop"`
+}
+
+// ProxyLogEntry represents a single scrubbed sidecar or Clash API log line.
+type ProxyLogEntry struct {
+	Timestamp string `json:"timestamp"`
+	Level     string `json:"level"`
+	Payload   string `json:"payload"`
+}
+
+// ExternalProxyProfile represents a user-imported external sing-box .json/.jsonc configuration.
+type ExternalProxyProfile struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	UpdatedAt string `json:"updatedAt"`
+}
+
+// ConnectivityTarget specifies a target endpoint for proxy reachability testing.
+type ConnectivityTarget struct {
+	Target string `json:"target"`
+	URL    string `json:"url"`
+}
+
+// ConnectivityCheckResult reports the outcome of dialing a target through the active local proxy.
+type ConnectivityCheckResult struct {
+	Target    string `json:"target"`
+	URL       string `json:"url"`
+	Reachable bool   `json:"reachable"`
+	LatencyMs int    `json:"latencyMs"`
+	Error     string `json:"error,omitempty"`
+}
+
+// TrafficSample represents an incremental bandwidth tick from Clash API /traffic.
+type TrafficSample struct {
+	UpRateBps      int64 `json:"upRateBps"`
+	DownRateBps    int64 `json:"downRateBps"`
+	UpTotalBytes   int64 `json:"upTotalBytes"`
+	DownTotalBytes int64 `json:"downTotalBytes"`
+}
+
+// MemorySample represents memory usage reported by Clash API /memory.
+type MemorySample struct {
+	MemoryBytes int64 `json:"memoryBytes"`
+}
+
+// DefaultConnectivityTargets returns the built-in connectivity targets.
+func DefaultConnectivityTargets() []ConnectivityTarget {
+	return []ConnectivityTarget{
+		{Target: "Anthropic", URL: "https://api.anthropic.com/"},
+		{Target: "OpenAI", URL: "https://api.openai.com/"},
+		{Target: "GitHub", URL: "https://github.com/"},
+		{Target: "Google", URL: "https://www.google.com/generate_204"},
+		{Target: "Cloudflare", URL: "https://cp.cloudflare.com/generate_204"},
+	}
+}
+
+// NormalizeMode validates and normalizes a routing mode string.
+func NormalizeMode(mode string) (string, error) {
+	switch mode {
+	case "", ModeRule, "Rule":
+		return ModeRule, nil
+	case ModeGlobal, "Global":
+		return ModeGlobal, nil
+	case ModeDirect, "Direct":
+		return ModeDirect, nil
+	default:
+		return "", fmt.Errorf("%w: %q", ErrInvalidMode, mode)
+	}
+}

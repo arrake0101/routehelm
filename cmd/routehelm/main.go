@@ -15,9 +15,13 @@ import (
 	"routehelm/internal/app"
 	"routehelm/internal/config"
 	"routehelm/internal/probe"
+	"routehelm/internal/proxy"
 )
 
 func main() {
+	if handled, code := proxy.MaybeRunSysProxyGuardCLI(os.Args[1:]); handled {
+		os.Exit(code)
+	}
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		log.Fatalf("%v", err)
 	}
@@ -65,6 +69,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("resolve runtime data paths: %w", err)
 	}
+	_, _ = proxy.RecoverStaleSystemProxy(paths.CacheDir)
+	_ = proxy.CleanupStaleSidecarPID(paths.CacheDir)
 
 	deps, err := app.NewDeps(paths)
 	if err != nil {

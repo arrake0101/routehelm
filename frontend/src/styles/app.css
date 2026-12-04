@@ -140,6 +140,44 @@
   animation: rh-loader-dots 1.15s infinite ease-in-out;
 }
 
+/* Wave 30E: Silky real-time Monitor live pulse & tick highlight */
+@keyframes rh-live-ping {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.72;
+  }
+  70% {
+    transform: scale(2.15);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.15);
+    opacity: 0;
+  }
+}
+
+@keyframes rh-tick-flash {
+  0% {
+    color: var(--rh-primary);
+    opacity: 1;
+  }
+  100% {
+    color: var(--rh-text-muted);
+    opacity: 0.9;
+  }
+}
+
+.rh-live-ping-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: rh-live-ping 2.2s cubic-bezier(0, 0, 0.2, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.rh-tick-flash {
+  animation: rh-tick-flash 750ms ease-out 1;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .rh-text-shimmer {
     animation: none;
@@ -155,5 +193,15 @@
     animation: none;
     opacity: 0.75;
     transform: none;
+  }
+
+  .rh-live-ping-ring {
+    animation: none;
+    opacity: 0;
+    transform: none;
+  }
+
+  .rh-tick-flash {
+    animation: none;
   }
 }

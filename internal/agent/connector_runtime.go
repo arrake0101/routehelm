@@ -679,18 +679,59 @@ func (r *ConnectorRuntime) PrepareHTTPCall(
 		return PreparedHTTPCall{}, fmt.Errorf("%w: %q is outside allowedHosts %v", ErrHostNotAllowed, targetURL.Host, conn.AllowedHosts)
 	}
 
-	// Merge default headers + request headers
+	// Merge default headers + request headers (case-insensitive key deduplication so caller headers cleanly override defaults)
 	mergedHeaders := make(map[string]string)
-	for k, val := range conn.DefaultHeaders {
-		ck := strings.TrimSpace(k)
-		if ck != "" {
-			mergedHeaders[ck] = val
+	setMergedHeader := func(rawKey, val string) {
+		ck := strings.TrimSpace(rawKey)
+		if ck == "" {
+			return
 		}
+		for existingKey := range mergedHeaders {
+			if strings.EqualFold(existingKey, ck) && existingKey != ck {
+				delete(mergedHeaders, existingKey)
+			}
+		}
+		mergedHeaders[ck] = val
 	}
+	for k, val := range conn.DefaultHeaders {
+		setMergedHeader(k, val)
+	}
+	callerProvidedAuth := false
+	callerClearedAuth := false
 	for k, val := range headers {
 		ck := strings.TrimSpace(k)
-		if ck != "" {
-			mergedHeaders[ck] = val
+		if ck == "" {
+			continue
+		}
+		if strings.EqualFold(ck, "Authorization") {
+			callerProvidedAuth = true
+			if strings.TrimSpace(val) == "" {
+				callerClearedAuth = true
+				for existingKey := range mergedHeaders {
+					if strings.EqualFold(existingKey, "Authorization") {
+						delete(mergedHeaders, existingKey)
+					}
+				}
+				continue
+			}
+		}
+		setMergedHeader(ck, val)
+	}
+
+	// Auto-inject Authorization: Bearer {{secretRef}} when authType == "bearer" and no Authorization header was supplied.
+	if !callerProvidedAuth && !callerClearedAuth && strings.EqualFold(strings.TrimSpace(conn.AuthType), "bearer") {
+		secRef := strings.TrimSpace(conn.SecretRef)
+		if secRef != "" && strings.HasPrefix(secRef, "vault://connector/") {
+			hasAuthHeader := false
+			for existingKey, existingVal := range mergedHeaders {
+				if strings.EqualFold(existingKey, "Authorization") && strings.TrimSpace(existingVal) != "" {
+					hasAuthHeader = true
+					break
+				}
+			}
+			if !hasAuthHeader {
+				setMergedHeader("Authorization", "Bearer {{"+secRef+"}}")
+			}
 		}
 	}
 

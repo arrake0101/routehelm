@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -72,6 +73,7 @@ type HubManager struct {
 	hostUpdatedFn HostAutoTagUpdatedHook
 	httpClient    *http.Client
 	cfAPIBase     string
+	cacheDir      string
 
 	mu                 sync.RWMutex
 	pooledHTTP         *http.Client
@@ -162,11 +164,20 @@ func (m *HubManager) CheckHubHealthForPreFlight(ctx context.Context) HubPreFligh
 		Backend:    backend,
 		Endpoint:   RedactEndpointForDisplay(endpoint),
 	}
-	if _, err := m.resolveWriteMasterSecret(ctx, cfg); err == nil {
-		res.HasWriteSecret = true
-	}
-	if _, err := m.resolveReadToken(ctx, cfg); err == nil {
-		res.HasReadToken = true
+	if IsNativeCFSMHub(cfg) {
+		if strings.TrimSpace(cfg.APISecretRef) != "" {
+			if s, err := resolveTokenOrRef(ctx, m.vault, cfg.APISecretRef); err == nil && s != "" {
+				res.HasWriteSecret = true
+				res.HasReadToken = true
+			}
+		}
+	} else {
+		if _, err := m.resolveWriteMasterSecret(ctx, cfg); err == nil {
+			res.HasWriteSecret = true
+		}
+		if _, err := m.resolveReadToken(ctx, cfg); err == nil {
+			res.HasReadToken = true
+		}
 	}
 	if _, err := netsec.ValidatePublicURL(endpoint, allowLoopbackProbeHub()); err != nil {
 		res.Error = err.Error()
@@ -195,11 +206,18 @@ func (m *HubManager) CheckHubHealthForPreFlight(ctx context.Context) HubPreFligh
 		return res
 	}
 
-	probeCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	probeCtx, cancel := context.WithTimeout(ctx, 4000*time.Millisecond)
 	defer cancel()
 	client := m.deployDeps().httpClient()
 	start := time.Now()
-	err := checkHubHealthz(probeCtx, client, endpoint+"/healthz")
+	var err error
+	if IsNativeCFSMHub(cfg) {
+		apiSec, appPass := m.resolveCFSMSecrets(probeCtx, cfg)
+		_, _, _, err = fetchCFSMServersLive(probeCtx, client, endpoint, apiSec, appPass)
+		apiSec, appPass = "", ""
+	} else {
+		err = checkHubHealthz(probeCtx, client, endpoint+"/healthz")
+	}
 	lat := time.Since(start).Milliseconds()
 
 	errMsg := ""
@@ -365,6 +383,15 @@ func (m *HubManager) logMsg(level, source, msg string, meta map[string]any) {
 	}
 }
 
+func isBogusCFSMCacheKey(hostID string) bool {
+	switch strings.ToLower(strings.TrimSpace(hostID)) {
+	case "stats", "regionstats", "sysconfig", "latestreportupdates":
+		return true
+	default:
+		return false
+	}
+}
+
 func (m *HubManager) loadCacheFromStore(ctx context.Context) {
 	if m.store == nil {
 		return
@@ -373,11 +400,19 @@ func (m *HubManager) loadCacheFromStore(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	var bogusIDs []string
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	for _, r := range recs {
+		if isBogusCFSMCacheKey(r.HostID) {
+			bogusIDs = append(bogusIDs, r.HostID)
+			continue
+		}
 		var frame HostTelemetryFrame
 		if err := json.Unmarshal([]byte(r.FrameJSON), &frame); err != nil || strings.TrimSpace(frame.HostID) == "" {
+			continue
+		}
+		if isBogusCFSMCacheKey(frame.HostID) {
+			bogusIDs = append(bogusIDs, r.HostID)
 			continue
 		}
 		if len(frame.Sparkline) == 0 && strings.TrimSpace(r.SparklineJSON) != "" {
@@ -390,6 +425,11 @@ func (m *HubManager) loadCacheFromStore(ctx context.Context) {
 			frame.Sparkline = []TelemetrySparkPoint{}
 		}
 		m.frames[frame.HostID] = frame
+	}
+	m.mu.Unlock()
+
+	for _, id := range bogusIDs {
+		_ = m.store.DeleteHostTelemetryCache(ctx, id)
 	}
 }
 
@@ -508,8 +548,9 @@ func (m *HubManager) getHubStatus(allowCachedHostCount bool) ProbeHubStatus {
 	cachedAt := m.cachedHostCountAt
 	m.mu.RUnlock()
 
+	isNativeCFSM := IsNativeCFSMHub(cfg)
 	totalHosts := frameCount
-	if m.store != nil {
+	if !isNativeCFSM && m.store != nil {
 		hostCount := cachedCount
 		needQuery := !allowCachedHostCount || cachedAt.IsZero() || time.Since(cachedAt) >= 10*time.Second
 		if needQuery {
@@ -529,10 +570,20 @@ func (m *HubManager) getHubStatus(allowCachedHostCount bool) ProbeHubStatus {
 		connState = "disabled"
 	}
 
+	redactedEP := RedactEndpointForDisplay(endpoint)
+	proto := "legacy"
+	if isNativeCFSM {
+		proto = "cfsm"
+	}
+
 	return ProbeHubStatus{
 		ConfiguredMode:   mode,
 		ActiveBackend:    backend,
-		ActiveEndpoint:   RedactEndpointForDisplay(endpoint),
+		ActiveEndpoint:   redactedEP,
+		PanelURL:         redactedEP,
+		HasAPISecret:     strings.TrimSpace(cfg.APISecretRef) != "",
+		HasDeployToken:   strings.TrimSpace(cfg.CFTokenSecretRef) != "",
+		Protocol:         proto,
 		ConnectionState:  connState,
 		LastPushAt:       lastPush,
 		OnlineHosts:      online,
@@ -783,6 +834,10 @@ func (m *HubManager) TestHubConnection(ctx context.Context) (TestHubConnectionRe
 		}, nil
 	}
 
+	if IsNativeCFSMHub(cfg) {
+		return m.testCFSMConnection(ctx, backend, endpoint, cfg)
+	}
+
 	client := m.deployDeps().httpClient()
 	start := time.Now()
 	if err := checkHubHealthz(ctx, client, endpoint+"/healthz"); err != nil {
@@ -952,11 +1007,23 @@ func (m *HubManager) DeployProbeToHosts(ctx context.Context, req DeployProbeToHo
 	if backend == "none" || endpoint == "" {
 		return DeployProbeToHostsResult{}, ErrProbeHubDisabled
 	}
-	writeMaster, err := m.resolveWriteMasterSecret(ctx, cfg)
-	if err != nil {
-		return DeployProbeToHostsResult{}, err
+	nativeCFSM := IsNativeCFSMHub(cfg)
+	var writeMaster string
+	var cfsmAPISecret string
+	if nativeCFSM {
+		cfsmAPISecret, _ = m.resolveCFSMSecrets(ctx, cfg)
+		defer func() { cfsmAPISecret = "" }()
+		if cfsmAPISecret == "" {
+			return DeployProbeToHostsResult{}, fmt.Errorf("%w: CF-Server-Monitor API_SECRET is not configured in Vault", ErrInvalidProbeInput)
+		}
+	} else {
+		var err error
+		writeMaster, err = m.resolveWriteMasterSecret(ctx, cfg)
+		if err != nil {
+			return DeployProbeToHostsResult{}, err
+		}
+		defer func() { writeMaster = "" }()
 	}
-	defer func() { writeMaster = "" }()
 
 	allHosts, err := m.store.ListHosts(ctx)
 	if err != nil {
@@ -990,22 +1057,27 @@ func (m *HubManager) DeployProbeToHosts(ctx context.Context, req DeployProbeToHo
 			})
 			continue
 		}
-		perHostToken := DeriveHostReportToken(writeMaster, h.ID)
+		reportSecret := cfsmAPISecret
+		installHostID := ""
+		if !nativeCFSM {
+			reportSecret = DeriveHostReportToken(writeMaster, h.ID)
+			installHostID = h.ID
+		}
 		script, _, serr := BuildCFSMInstallScript(CFSMInstallConfig{
 			WorkerURL:      endpoint,
 			HostLabel:      h.Name,
-			HostID:         h.ID,
+			HostID:         installHostID,
 			MirrorBase:     req.MirrorBase,
 			Version:        req.Version,
 			TCPPingTargets: req.TCPPingTargets,
-		}, perHostToken)
+		}, reportSecret)
 		if serr != nil {
 			out.Failed++
 			out.Results = append(out.Results, HostProbeDeployItem{
 				HostID:   h.ID,
 				HostName: h.Name,
 				OK:       false,
-				Error:    m.vault.ScrubText(serr.Error(), perHostToken),
+				Error:    m.vault.ScrubText(serr.Error(), reportSecret),
 			})
 			continue
 		}
@@ -1025,7 +1097,7 @@ func (m *HubManager) DeployProbeToHosts(ctx context.Context, req DeployProbeToHo
 				HostID:   h.ID,
 				HostName: h.Name,
 				OK:       false,
-				Error:    m.vault.ScrubText(errMsg, perHostToken),
+				Error:    m.vault.ScrubText(errMsg, reportSecret),
 			})
 			continue
 		}
@@ -1043,10 +1115,50 @@ func (m *HubManager) DeployProbeToHosts(ctx context.Context, req DeployProbeToHo
 
 // --- Passive WebSocket Receiver Loop ---
 
+var (
+	fallbackHTTPPollNanos atomic.Int64
+	fallbackWSRetryNanos  atomic.Int64
+	initialWSBackoffNanos atomic.Int64
+)
+
+func init() {
+	fallbackHTTPPollNanos.Store(int64(5 * time.Second))
+	fallbackWSRetryNanos.Store(int64(30 * time.Second))
+	initialWSBackoffNanos.Store(int64(1 * time.Second))
+}
+
+func getFallbackTimings() (pollInterval, wsRetryInterval, initBackoff time.Duration) {
+	pollInterval = time.Duration(fallbackHTTPPollNanos.Load())
+	if pollInterval <= 0 {
+		pollInterval = 5 * time.Second
+	}
+	wsRetryInterval = time.Duration(fallbackWSRetryNanos.Load())
+	if wsRetryInterval <= 0 {
+		wsRetryInterval = 30 * time.Second
+	}
+	initBackoff = time.Duration(initialWSBackoffNanos.Load())
+	if initBackoff <= 0 {
+		initBackoff = 1 * time.Second
+	}
+	return pollInterval, wsRetryInterval, initBackoff
+}
+
+func setFallbackTimingsForTest(pollInterval, wsRetryInterval, initBackoff time.Duration) func() {
+	prevPoll := fallbackHTTPPollNanos.Swap(int64(pollInterval))
+	prevRetry := fallbackWSRetryNanos.Swap(int64(wsRetryInterval))
+	prevBackoff := initialWSBackoffNanos.Swap(int64(initBackoff))
+	return func() {
+		fallbackHTTPPollNanos.Store(prevPoll)
+		fallbackWSRetryNanos.Store(prevRetry)
+		initialWSBackoffNanos.Store(prevBackoff)
+	}
+}
+
 func (m *HubManager) runLoop(ctx context.Context) {
 	defer m.wg.Done()
 
-	backoff := 1 * time.Second
+	_, _, initBackoff := getFallbackTimings()
+	backoff := initBackoff
 	consecutiveWSFailures := 0
 
 	for {
@@ -1064,41 +1176,59 @@ func (m *HubManager) runLoop(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-m.reconnect:
-				backoff = 1 * time.Second
+				_, _, backoff = getFallbackTimings()
 				consecutiveWSFailures = 0
 			case <-time.After(15 * time.Second):
 			}
 			continue
 		}
 
-		readToken, err := m.resolveReadToken(ctx, cfg)
-		if err != nil {
-			m.setConnState("disconnected", "read token unavailable in Vault")
-			select {
-			case <-ctx.Done():
-				return
-			case <-m.reconnect:
-				backoff = 1 * time.Second
-			case <-time.After(10 * time.Second):
+		nativeCFSM := IsNativeCFSMHub(cfg)
+		var wsErr error
+		if nativeCFSM {
+			apiSec, appPass := m.resolveCFSMSecrets(ctx, cfg)
+			m.setConnState("connecting", "")
+			wsErr = m.runSingleCFSMWSConnection(ctx, endpoint, apiSec, appPass)
+			apiSec, appPass = "", ""
+		} else {
+			readToken, err := m.resolveReadToken(ctx, cfg)
+			if err != nil {
+				m.setConnState("disconnected", "read token unavailable in Vault")
+				select {
+				case <-ctx.Done():
+					return
+				case <-m.reconnect:
+					_, _, backoff = getFallbackTimings()
+				case <-time.After(10 * time.Second):
+				}
+				continue
 			}
-			continue
-		}
 
-		m.setConnState("connecting", "")
-		wsErr := m.runSingleWSConnection(ctx, endpoint, readToken)
-		readToken = ""
+			m.setConnState("connecting", "")
+			wsErr = m.runSingleWSConnection(ctx, endpoint, readToken)
+			readToken = ""
+		}
 		if ctx.Err() != nil {
 			return
 		}
 
 		if wsErr == nil {
 			// Clean reconnect signal
-			backoff = 1 * time.Second
+			_, _, backoff = getFallbackTimings()
 			consecutiveWSFailures = 0
 			continue
 		}
 
-		consecutiveWSFailures++
+		// If the session had previously connected cleanly before dropping, treat this as the first failure.
+		m.mu.RLock()
+		wasConnected := m.connectionState == "connected"
+		m.mu.RUnlock()
+		if wasConnected {
+			consecutiveWSFailures = 1
+			_, _, backoff = getFallbackTimings()
+		} else {
+			consecutiveWSFailures++
+		}
 		cleanErr := wsErr.Error()
 		if m.vault != nil {
 			cleanErr = m.vault.ScrubText(cleanErr)
@@ -1108,18 +1238,82 @@ func (m *HubManager) runLoop(ctx context.Context) {
 		m.wsReconnectCount++
 		m.mu.Unlock()
 
-		// Ultra-low-frequency HTTP /v1/snapshot fallback ONLY after >=2 consecutive WS failures!
-		if consecutiveWSFailures >= 2 {
-			if tok, terr := m.resolveReadToken(ctx, cfg); terr == nil {
-				if frames, herr := m.fetchSnapshotHTTP(ctx, m.deployDeps().httpClient(), endpoint, tok); herr == nil {
-					m.setConnState("fallback_http", cleanErr)
-					m.applySnapshotFrames(ctx, frames, "snapshot_init")
-				} else {
-					m.setConnState("disconnected", cleanErr)
-				}
-			} else {
-				m.setConnState("disconnected", cleanErr)
+		// Snappy HTTP snapshot fallback after >=2 consecutive WS failures (e.g. cloud Worker DO not bound -> 503):
+		// poll HTTP every 5s pushing live telemetry frames, and retry WS dial every 30s (or on m.reconnect).
+		pollHTTPOnce := func(curCfg config.ProbeHubSettings, curEndpoint string, isNative bool) ([]HostTelemetryFrame, error) {
+			if isNative {
+				apiSec, appPass := m.resolveCFSMSecrets(ctx, curCfg)
+				frames, _, _, _, herr := m.fetchCFSMSnapshotFrames(ctx, m.deployDeps().httpClient(), curEndpoint, apiSec, appPass)
+				apiSec, appPass = "", ""
+				return frames, herr
 			}
+			tok, terr := m.resolveReadToken(ctx, curCfg)
+			if terr != nil {
+				return nil, terr
+			}
+			return m.fetchSnapshotHTTP(ctx, m.deployDeps().httpClient(), curEndpoint, tok)
+		}
+
+		if consecutiveWSFailures >= 2 {
+			frames, herr := pollHTTPOnce(cfg, endpoint, nativeCFSM)
+			if herr == nil {
+				if nativeCFSM {
+					m.pruneStaleFrames(ctx, frames)
+				}
+				m.setConnState("fallback_http", cleanErr)
+				m.applySnapshotFrames(ctx, frames, "snapshot_init")
+
+				pollInterval, wsRetryInterval, _ := getFallbackTimings()
+				pollTicker := time.NewTicker(pollInterval)
+				wsRetryTimer := time.NewTimer(wsRetryInterval)
+				reconnReset := false
+				fallbackLoop := true
+				for fallbackLoop {
+					select {
+					case <-ctx.Done():
+						pollTicker.Stop()
+						wsRetryTimer.Stop()
+						return
+					case <-m.reconnect:
+						reconnReset = true
+						fallbackLoop = false
+					case <-wsRetryTimer.C:
+						fallbackLoop = false
+					case <-pollTicker.C:
+						nextCfg := cfg
+						if m.cfgMgr != nil {
+							nextCfg = m.cfgMgr.Get().ProbeHub
+						}
+						nextBackend, nextEP := ResolveActiveHub(nextCfg)
+						if nextBackend == "none" || nextEP == "" || nextEP != endpoint || IsNativeCFSMHub(nextCfg) != nativeCFSM {
+							reconnReset = true
+							fallbackLoop = false
+							break
+						}
+						if nextFrames, perr := pollHTTPOnce(nextCfg, nextEP, nativeCFSM); perr == nil {
+							if nativeCFSM {
+								m.pruneStaleFrames(ctx, nextFrames)
+							}
+							m.applySnapshotFrames(ctx, nextFrames, "telemetry_delta")
+						} else {
+							pErrStr := perr.Error()
+							if m.vault != nil {
+								pErrStr = m.vault.ScrubText(pErrStr)
+							}
+							m.setConnState("disconnected", pErrStr)
+							fallbackLoop = false
+						}
+					}
+				}
+				pollTicker.Stop()
+				wsRetryTimer.Stop()
+				if reconnReset {
+					_, _, backoff = getFallbackTimings()
+					consecutiveWSFailures = 0
+				}
+				continue
+			}
+			m.setConnState("disconnected", cleanErr)
 		} else {
 			m.setConnState("disconnected", cleanErr)
 		}
@@ -1135,7 +1329,7 @@ func (m *HubManager) runLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-m.reconnect:
-			backoff = 1 * time.Second
+			_, _, backoff = getFallbackTimings()
 			consecutiveWSFailures = 0
 		case <-time.After(wait):
 		}
@@ -1325,16 +1519,133 @@ func mergeSparklineRing(prev, incoming []TelemetrySparkPoint) []TelemetrySparkPo
 	return ring
 }
 
+// mergeSparklineChronological merges prev and incoming sparkline points chronologically by TS,
+// preserving fresher 1-second WSS points and non-nil CPU/Rx/Tx metrics across 45s REST reconciliations.
+func mergeSparklineChronological(prev, incoming []TelemetrySparkPoint) []TelemetrySparkPoint {
+	if len(prev) == 0 {
+		if len(incoming) == 0 {
+			return []TelemetrySparkPoint{}
+		}
+		if len(incoming) > MaxSparklinePoints {
+			incoming = incoming[len(incoming)-MaxSparklinePoints:]
+		}
+		return append([]TelemetrySparkPoint(nil), incoming...)
+	}
+	if len(incoming) == 0 {
+		return append([]TelemetrySparkPoint(nil), prev...)
+	}
+	byTS := make(map[string]TelemetrySparkPoint, len(prev)+len(incoming))
+	var untimed []TelemetrySparkPoint
+	for _, pt := range prev {
+		if pt.TS == "" {
+			untimed = append(untimed, pt)
+			continue
+		}
+		byTS[pt.TS] = pt
+	}
+	for _, pt := range incoming {
+		if pt.TS == "" {
+			untimed = append(untimed, pt)
+			continue
+		}
+		if old, exists := byTS[pt.TS]; exists {
+			merged := old
+			if pt.CT > 0 {
+				merged.CT = pt.CT
+			}
+			if pt.CU > 0 {
+				merged.CU = pt.CU
+			}
+			if pt.CM > 0 {
+				merged.CM = pt.CM
+			}
+			if pt.CPUPct != nil {
+				merged.CPUPct = pt.CPUPct
+			}
+			if pt.RxBps != nil {
+				merged.RxBps = pt.RxBps
+			}
+			if pt.TxBps != nil {
+				merged.TxBps = pt.TxBps
+			}
+			byTS[pt.TS] = merged
+		} else {
+			byTS[pt.TS] = pt
+		}
+	}
+	keys := make([]string, 0, len(byTS))
+	for k := range byTS {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]TelemetrySparkPoint, 0, len(keys)+len(untimed))
+	for _, k := range keys {
+		out = append(out, byTS[k])
+	}
+	out = append(out, untimed...)
+	if len(out) > MaxSparklinePoints {
+		out = append([]TelemetrySparkPoint(nil), out[len(out)-MaxSparklinePoints:]...)
+	}
+	return out
+}
+
+// pruneStaleFrames removes any cached frames (and their SQLite host_telemetry_cache rows)
+// that are no longer present in an authoritative CF-Server-Monitor /api/servers snapshot.
+func (m *HubManager) pruneStaleFrames(ctx context.Context, authoritativeFrames []HostTelemetryFrame) int {
+	keep := make(map[string]struct{}, len(authoritativeFrames))
+	for _, f := range authoritativeFrames {
+		id := strings.TrimSpace(f.HostID)
+		if id != "" && !isBogusCFSMCacheKey(id) {
+			keep[id] = struct{}{}
+		}
+	}
+	var removed []string
+	m.mu.Lock()
+	for id := range m.frames {
+		if _, ok := keep[id]; !ok {
+			delete(m.frames, id)
+			delete(m.dirtyCacheHosts, id)
+			removed = append(removed, id)
+		}
+	}
+	m.mu.Unlock()
+	if m.store != nil {
+		for _, id := range removed {
+			_ = m.store.DeleteHostTelemetryCache(ctx, id)
+		}
+	}
+	return len(removed)
+}
+
 func (m *HubManager) applySnapshotFrames(ctx context.Context, frames []HostTelemetryFrame, eventType string) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	validFrames := make([]HostTelemetryFrame, 0, len(frames))
 	m.mu.Lock()
 	for _, f := range frames {
-		if strings.TrimSpace(f.HostID) == "" {
+		if strings.TrimSpace(f.HostID) == "" || isBogusCFSMCacheKey(f.HostID) {
 			continue
 		}
 		if f.Sparkline == nil {
 			f.Sparkline = []TelemetrySparkPoint{}
+		}
+		// Chronologically merge existing live sparkline points with incoming snapshot history so
+		// fresher 1-second WSS points are NEVER wiped during 45s REST reconciliations or 5s polls!
+		if prev, hasPrev := m.frames[f.HostID]; hasPrev {
+			if len(prev.Sparkline) > 0 {
+				f.Sparkline = mergeSparklineChronological(prev.Sparkline, f.Sparkline)
+			}
+			// Never regress fresher live WSS scalar metrics back to an older D1 REST snapshot
+			// during 45s reconciliation while both frames agree the host is online!
+			if prev.Online && f.Online && prev.ReportedAt != "" && f.ReportedAt != "" && prev.ReportedAt > f.ReportedAt {
+				mergedSpark := f.Sparkline
+				agentVer := prev.AgentVersion
+				if agentVer == "" {
+					agentVer = f.AgentVersion
+				}
+				f = prev
+				f.Sparkline = mergedSpark
+				f.AgentVersion = agentVer
+			}
 		}
 		if len(f.Sparkline) > MaxSparklinePoints {
 			f.Sparkline = append([]TelemetrySparkPoint(nil), f.Sparkline[len(f.Sparkline)-MaxSparklinePoints:]...)
@@ -1360,7 +1671,7 @@ func (m *HubManager) applySnapshotFrames(ctx context.Context, frames []HostTelem
 }
 
 func (m *HubManager) applyDeltaFrame(ctx context.Context, frame HostTelemetryFrame, eventType string) {
-	if strings.TrimSpace(frame.HostID) == "" {
+	if strings.TrimSpace(frame.HostID) == "" || isBogusCFSMCacheKey(frame.HostID) {
 		return
 	}
 	now := time.Now().UTC().Format(time.RFC3339)

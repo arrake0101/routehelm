@@ -35,6 +35,7 @@ import {
 } from '@/components/ui';
 import {
   HostsApi,
+  detectRuntimeMode,
   getAllAutoTags,
   parseHostAutoTags,
   type AutoTagTone,
@@ -121,6 +122,23 @@ function formatTagUpdatedAt(raw?: string): string {
   const dt = new Date(raw);
   if (Number.isNaN(dt.getTime())) return raw;
   return dt.toISOString().replace('T', ' ').slice(0, 16);
+}
+
+async function openExternalPanelUrl(rawUrl: string): Promise<void> {
+  const url = rawUrl.trim();
+  if (!url || !/^https?:\/\//i.test(url)) return;
+  if (detectRuntimeMode() === 'wails') {
+    try {
+      const rt = await import('@wailsio/runtime');
+      await rt.Browser.OpenURL(url);
+      return;
+    } catch {
+      // fall through to browser window.open
+    }
+  }
+  if (typeof window !== 'undefined') {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
 }
 
 function HostOverviewTabImpl({
@@ -855,6 +873,19 @@ function HostOverviewTabImpl({
               <Badge variant="neutral" className="mono px-1.5 py-0 text-[10px]">
                 {stripCjkInMono(telemetry.agentVersion)}
               </Badge>
+            )}
+            {probeHubStatus?.panelUrl && /^https?:\/\//i.test(probeHubStatus.panelUrl.trim()) && (
+              <Button
+                size="xs"
+                variant="ghost"
+                title={t('probeHub.cfsm.openPanelTooltip')}
+                aria-label={t('probeHub.cfsm.openPanelBtn')}
+                data-testid="host-open-panel-web-btn"
+                onClick={() => void openExternalPanelUrl(probeHubStatus.panelUrl || '')}
+              >
+                <ExternalLinkIcon className="h-3 w-3" />
+                <span>{t('probeHub.cfsm.openPanelBtn')}</span>
+              </Button>
             )}
             {onOpenProbeHubSettings && (
               <Button

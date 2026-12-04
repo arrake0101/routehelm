@@ -1,13 +1,8 @@
 package probe
 
 import (
-	"archive/tar"
-	"archive/zip"
 	"bytes"
-	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,13 +13,9 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"routehelm/internal/netsec"
 	"routehelm/internal/ssh"
@@ -32,342 +23,11 @@ import (
 )
 
 const (
-	defaultSpeedtestV1URL           = "https://speed.cloudflare.com/__down?bytes=4194304"
-	defaultSpeedtestV1MaxSingle     = 4 // MB (lightweight bounded pass)
-	defaultSpeedtestV1Streams       = 3
-	defaultSpeedtestV1TimeoutSec    = 20
-	defaultManagedSingBoxReleaseURL = "https://github.com/SagerNet/sing-box/releases/download"
-	maxManagedSingBoxArchiveBytes   = 80 << 20 // 80 MiB safety cap
-	maxManagedSingBoxBinaryBytes    = 128 << 20
+	defaultSpeedtestV1URL        = "https://speed.cloudflare.com/__down?bytes=4194304"
+	defaultSpeedtestV1MaxSingle  = 4 // MB (lightweight bounded pass)
+	defaultSpeedtestV1Streams    = 3
+	defaultSpeedtestV1TimeoutSec = 20
 )
-
-var (
-	// ErrManagedSingBoxMissing is returned by RunManagedSingBoxSpeedtest when neither
-	// <DataDir>/workspace/bin/sing-box(.exe) nor PATH has an executable sing-box binary.
-	// Callers MUST surface an explicit actionable prompt (install or specify path) instead of faking 0 Mbps!
-	ErrManagedSingBoxMissing = errors.New("managed sing-box binary not installed")
-)
-
-var (
-	managedSingBoxReleaseMu   sync.RWMutex
-	managedSingBoxReleaseBase string
-	managedSingBoxHTTPClient  *http.Client
-)
-
-// SetManagedSingBoxDownloadOverrideForTest configures a test release base URL and optional HTTP client.
-func SetManagedSingBoxDownloadOverrideForTest(baseURL string, hc *http.Client) {
-	managedSingBoxReleaseMu.Lock()
-	managedSingBoxReleaseBase = strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	managedSingBoxHTTPClient = hc
-	managedSingBoxReleaseMu.Unlock()
-}
-
-// ManagedSingBoxInfo describes the managed local sing-box binary state inside <DataDir>/workspace/bin.
-type ManagedSingBoxInfo struct {
-	Installed    bool   `json:"installed"`
-	Path         string `json:"path,omitempty"`
-	ExpectedPath string `json:"expectedPath"`
-	Source       string `json:"source,omitempty"` // "env" | "managed" | "path" | "missing"
-	Version      string `json:"version,omitempty"`
-}
-
-// ManagedSingBoxPath returns the canonical managed sing-box path under <DataDir>/workspace/bin.
-func ManagedSingBoxPath(dataDir string) string {
-	binName := "sing-box"
-	if runtime.GOOS == "windows" {
-		binName = "sing-box.exe"
-	}
-	clean := strings.TrimSpace(dataDir)
-	if clean == "" {
-		return binName
-	}
-	return filepath.Join(clean, "workspace", "bin", binName)
-}
-
-// ManagedSingBoxStatus checks <DataDir>/workspace/bin/sing-box(.exe), ROUTEHELM_SINGBOX_BIN, and PATH.
-func ManagedSingBoxStatus(dataDir string) ManagedSingBoxInfo {
-	expected := ManagedSingBoxPath(dataDir)
-	binPath, src := findLocalSingBoxBinaryWithSource(dataDir)
-	if binPath == "" {
-		return ManagedSingBoxInfo{
-			Installed:    false,
-			ExpectedPath: expected,
-			Source:       "missing",
-		}
-	}
-	return ManagedSingBoxInfo{
-		Installed:    true,
-		Path:         binPath,
-		ExpectedPath: expected,
-		Source:       src,
-		Version:      detectSingBoxBinaryVersion(binPath),
-	}
-}
-
-func detectSingBoxBinaryVersion(binPath string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, binPath, "version").CombinedOutput()
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(strings.ToLower(line), "sing-box version ") {
-			return strings.TrimSpace(line[len("sing-box version "):])
-		}
-	}
-	return ""
-}
-
-// DownloadManagedSingBox downloads the official SagerNet/sing-box release archive for the current OS/arch,
-// verifies its SHA-256 digest against the release checksums asset, and atomically installs it into
-// <dataDir>/workspace/bin/sing-box(.exe).
-func DownloadManagedSingBox(ctx context.Context, dataDir, version string) (ManagedSingBoxInfo, error) {
-	cleanDir := strings.TrimSpace(dataDir)
-	if cleanDir == "" {
-		return ManagedSingBoxInfo{}, errors.New("dataDir is required to install managed sing-box")
-	}
-	ver := strings.TrimPrefix(strings.TrimSpace(version), "v")
-	if ver == "" {
-		ver = DefaultSingBoxVersion
-	}
-	for _, r := range ver {
-		if !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '.' || r == '-' || r == '_') {
-			return ManagedSingBoxInfo{}, fmt.Errorf("invalid sing-box version %q", ver)
-		}
-	}
-
-	osName, archName, archiveExt, err := singBoxPlatformAssetSpec(runtime.GOOS, runtime.GOARCH)
-	if err != nil {
-		return ManagedSingBoxInfo{}, err
-	}
-	assetName := fmt.Sprintf("sing-box-%s-%s-%s.%s", ver, osName, archName, archiveExt)
-
-	managedSingBoxReleaseMu.RLock()
-	baseURL := managedSingBoxReleaseBase
-	hc := managedSingBoxHTTPClient
-	managedSingBoxReleaseMu.RUnlock()
-
-	if baseURL == "" {
-		baseURL = defaultManagedSingBoxReleaseURL
-	}
-	allowLoop := allowLoopbackCFSMForTest.Load()
-	archiveURL := fmt.Sprintf("%s/v%s/%s", baseURL, ver, assetName)
-	checksumURL := fmt.Sprintf("%s/v%s/sing-box-%s-sha256sums.txt", baseURL, ver, ver)
-
-	if _, err := netsec.ValidatePublicURL(archiveURL, allowLoop); err != nil {
-		return ManagedSingBoxInfo{}, fmt.Errorf("validate sing-box release URL: %w", err)
-	}
-	if _, err := netsec.ValidatePublicURL(checksumURL, allowLoop); err != nil {
-		return ManagedSingBoxInfo{}, fmt.Errorf("validate sing-box checksum URL: %w", err)
-	}
-
-	if hc == nil {
-		hc = netsec.NewSafeHTTPClient(90*time.Second, allowLoop, nil, nil)
-		defer hc.CloseIdleConnections()
-	}
-
-	// 1. Fetch official SHA-256 checksum manifest
-	expectedSHA, err := fetchSingBoxExpectedSHA256(ctx, hc, checksumURL, assetName)
-	if err != nil {
-		return ManagedSingBoxInfo{}, fmt.Errorf("fetch sing-box checksums: %w", err)
-	}
-
-	// 2. Download release archive into bounded memory/temp file and verify SHA-256
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, archiveURL, nil)
-	if err != nil {
-		return ManagedSingBoxInfo{}, err
-	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return ManagedSingBoxInfo{}, fmt.Errorf("download sing-box archive: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return ManagedSingBoxInfo{}, fmt.Errorf("download sing-box archive returned HTTP %d", resp.StatusCode)
-	}
-
-	rawArchive, err := io.ReadAll(io.LimitReader(resp.Body, maxManagedSingBoxArchiveBytes+1))
-	if err != nil {
-		return ManagedSingBoxInfo{}, fmt.Errorf("read sing-box archive: %w", err)
-	}
-	if int64(len(rawArchive)) > maxManagedSingBoxArchiveBytes {
-		return ManagedSingBoxInfo{}, fmt.Errorf("sing-box archive exceeds %d MiB safety limit", maxManagedSingBoxArchiveBytes>>20)
-	}
-
-	sum := sha256.Sum256(rawArchive)
-	gotSHA := hex.EncodeToString(sum[:])
-	if !strings.EqualFold(gotSHA, expectedSHA) {
-		return ManagedSingBoxInfo{}, fmt.Errorf("sing-box SHA-256 mismatch: got %s, expected %s", gotSHA, expectedSHA)
-	}
-
-	// 3. Extract sing-box binary safely and atomically place into <dataDir>/workspace/bin/
-	binBytes, err := extractSingBoxFromArchive(rawArchive, archiveExt)
-	if err != nil {
-		return ManagedSingBoxInfo{}, fmt.Errorf("extract sing-box binary: %w", err)
-	}
-
-	dstPath := ManagedSingBoxPath(cleanDir)
-	if err := os.MkdirAll(filepath.Dir(dstPath), 0o700); err != nil {
-		return ManagedSingBoxInfo{}, fmt.Errorf("create managed bin dir: %w", err)
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(dstPath), "sing-box-*.tmp")
-	if err != nil {
-		return ManagedSingBoxInfo{}, err
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(binBytes); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return ManagedSingBoxInfo{}, err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return ManagedSingBoxInfo{}, err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return ManagedSingBoxInfo{}, err
-	}
-	if err := os.Chmod(tmpPath, 0o755); err != nil {
-		_ = os.Remove(tmpPath)
-		return ManagedSingBoxInfo{}, err
-	}
-	if err := os.Rename(tmpPath, dstPath); err != nil {
-		_ = os.Remove(tmpPath)
-		return ManagedSingBoxInfo{}, fmt.Errorf("install managed sing-box: %w", err)
-	}
-
-	return ManagedSingBoxInfo{
-		Installed:    true,
-		Path:         dstPath,
-		ExpectedPath: dstPath,
-		Source:       "managed",
-		Version:      ver,
-	}, nil
-}
-
-func singBoxPlatformAssetSpec(goos, goarch string) (osName, archName, ext string, err error) {
-	switch goos {
-	case "windows":
-		osName = "windows"
-		ext = "zip"
-	case "linux":
-		osName = "linux"
-		ext = "tar.gz"
-	case "darwin":
-		osName = "darwin"
-		ext = "tar.gz"
-	default:
-		return "", "", "", fmt.Errorf("unsupported OS %q for managed sing-box", goos)
-	}
-	switch goarch {
-	case "amd64", "arm64":
-		archName = goarch
-	default:
-		return "", "", "", fmt.Errorf("unsupported architecture %q for managed sing-box", goarch)
-	}
-	return osName, archName, ext, nil
-}
-
-func fetchSingBoxExpectedSHA256(ctx context.Context, hc *http.Client, checksumURL, assetName string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, checksumURL, nil)
-	if err != nil {
-		return "", err
-	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("checksum manifest returned HTTP %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
-	if err != nil {
-		return "", err
-	}
-	for _, line := range strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		file := strings.TrimPrefix(fields[1], "*")
-		if file == assetName || path.Base(file) == assetName {
-			hash := strings.TrimSpace(fields[0])
-			if len(hash) == 64 {
-				return hash, nil
-			}
-		}
-	}
-	return "", fmt.Errorf("checksum entry for %s not found", assetName)
-}
-
-func extractSingBoxFromArchive(raw []byte, ext string) ([]byte, error) {
-	wantName := "sing-box"
-	if runtime.GOOS == "windows" {
-		wantName = "sing-box.exe"
-	}
-	if ext == "zip" {
-		zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
-		if err != nil {
-			return nil, err
-		}
-		for _, f := range zr.File {
-			if f.FileInfo().IsDir() {
-				continue
-			}
-			if strings.EqualFold(path.Base(strings.ReplaceAll(f.Name, "\\", "/")), wantName) {
-				rc, err := f.Open()
-				if err != nil {
-					return nil, err
-				}
-				defer rc.Close()
-				data, err := io.ReadAll(io.LimitReader(rc, maxManagedSingBoxBinaryBytes+1))
-				if err != nil {
-					return nil, err
-				}
-				if int64(len(data)) > maxManagedSingBoxBinaryBytes {
-					return nil, errors.New("extracted sing-box binary exceeds safety limit")
-				}
-				return data, nil
-			}
-		}
-		return nil, fmt.Errorf("%s not found in zip archive", wantName)
-	}
-
-	gz, err := gzip.NewReader(bytes.NewReader(raw))
-	if err != nil {
-		return nil, err
-	}
-	defer gz.Close()
-	tr := tar.NewReader(gz)
-	for {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		if hdr.Typeflag != tar.TypeReg {
-			continue
-		}
-		if strings.EqualFold(path.Base(strings.ReplaceAll(hdr.Name, "\\", "/")), wantName) {
-			data, err := io.ReadAll(io.LimitReader(tr, maxManagedSingBoxBinaryBytes+1))
-			if err != nil {
-				return nil, err
-			}
-			if int64(len(data)) > maxManagedSingBoxBinaryBytes {
-				return nil, errors.New("extracted sing-box binary exceeds safety limit")
-			}
-			return data, nil
-		}
-	}
-	return nil, fmt.Errorf("%s not found in tar.gz archive", wantName)
-}
 
 // SpeedtestProtocolTarget specifies one deployed protocol endpoint for local physical-NIC isolated quick test.
 type SpeedtestProtocolTarget struct {
@@ -389,6 +49,7 @@ type SpeedtestProtocolTarget struct {
 type SpeedtestV1Request struct {
 	HostID            string                    `json:"hostId"`
 	DataDir           string                    `json:"dataDir,omitempty"`
+	CustomSingBoxPath string                    `json:"customSingBoxPath,omitempty"`
 	PreferredNIC      string                    `json:"preferredNic,omitempty"`
 	Protocols         []SpeedtestProtocolTarget `json:"protocols"`
 	ProbeURL          string                    `json:"probeUrl,omitempty"`
@@ -437,6 +98,7 @@ type ManagedSpeedtestRequest struct {
 	HostID            string                    `json:"hostId"`
 	HostName          string                    `json:"hostName,omitempty"`
 	DataDir           string                    `json:"dataDir"`
+	CustomSingBoxPath string                    `json:"customSingBoxPath,omitempty"`
 	PreferredNIC      string                    `json:"preferredNic,omitempty"`
 	Protocols         []SpeedtestProtocolTarget `json:"protocols"`
 	ProbeURL          string                    `json:"probeUrl,omitempty"`
@@ -522,7 +184,7 @@ func RunManagedSingBoxSpeedtest(ctx context.Context, v *vault.Vault, req Managed
 		out.RunnerMode = "mock"
 		singBoxSrc = "mock"
 	} else {
-		singBoxBin, singBoxSrc = findLocalSingBoxBinaryWithSource(req.DataDir)
+		singBoxBin, singBoxSrc = ResolveSingBoxBinary(req.DataDir, req.CustomSingBoxPath)
 		if singBoxBin == "" {
 			expected := ManagedSingBoxPath(req.DataDir)
 			out.RunnerMode = "missing"
@@ -691,7 +353,7 @@ func RunProtocolQuickSpeedtest(ctx context.Context, req SpeedtestV1Request) (Spe
 	singBoxBin := ""
 	if customRunner != nil {
 		report.RunnerMode = "mock"
-	} else if bin := findLocalSingBoxBinary(req.DataDir); bin != "" {
+	} else if bin, _ := ResolveSingBoxBinary(req.DataDir, req.CustomSingBoxPath); bin != "" {
 		singBoxBin = bin
 		report.RunnerMode = "sing-box-isolated"
 	} else {
@@ -915,29 +577,6 @@ func buildProtocolShareURIs(tgt SpeedtestProtocolTarget, nodeName string) (fullU
 	return fullURI, redactedURI
 }
 
-func findLocalSingBoxBinary(dataDir string) string {
-	p, _ := findLocalSingBoxBinaryWithSource(dataDir)
-	return p
-}
-
-func findLocalSingBoxBinaryWithSource(dataDir string) (string, string) {
-	if custom := strings.TrimSpace(os.Getenv("ROUTEHELM_SINGBOX_BIN")); custom != "" {
-		if st, err := os.Stat(custom); err == nil && !st.IsDir() {
-			return custom, "env"
-		}
-	}
-	if strings.TrimSpace(dataDir) != "" {
-		managed := ManagedSingBoxPath(dataDir)
-		if st, err := os.Stat(managed); err == nil && !st.IsDir() {
-			return managed, "managed"
-		}
-	}
-	if p, err := exec.LookPath("sing-box"); err == nil && p != "" {
-		return p, "path"
-	}
-	return "", "missing"
-}
-
 func canBuildSingBoxOutbound(t SpeedtestProtocolTarget) bool {
 	if t.Host == "" || t.Port <= 0 {
 		return false
@@ -1071,6 +710,7 @@ func runIsolatedSingBoxPass(
 	procCtx, procCancel := context.WithCancel(ctx)
 	defer procCancel()
 	cmd := exec.CommandContext(procCtx, binPath, "run", "-c", tmpPath)
+	applyHideWindow(cmd)
 	var stderrBuf bytes.Buffer
 	cmd.Stderr = &stderrBuf
 	if err := cmd.Start(); err != nil {

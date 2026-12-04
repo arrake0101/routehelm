@@ -26,6 +26,7 @@ import (
 	"routehelm/internal/flow"
 	"routehelm/internal/netsec"
 	"routehelm/internal/probe"
+	"routehelm/internal/proxy"
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
 	"routehelm/internal/subscription"
@@ -451,6 +452,92 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, safeName))
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(data)
+	})
+
+	// Wave 30B REST routes for Native CFSM-Theme-Store & Monitor Dashboard Device Adoption
+	mux.HandleFunc("/api/probe/cfsm/themes", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET", nil)
+			return
+		}
+		if !requireAuth(w, r, false) {
+			return
+		}
+		res, err := deps.ProbeSvc.ListCFSMThemes()
+		if err != nil {
+			_, code, rErr := wrapRes(deps, nil, err)
+			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
+			return
+		}
+		writeJSON(w, http.StatusOK, rpcResponse{Result: res})
+	})
+
+	mux.HandleFunc("/api/probe/cfsm/themes/apply", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST", nil)
+			return
+		}
+		if !requireAuth(w, r, false) {
+			return
+		}
+		var in probe.ApplyCFSMThemeRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
+			writeRPCError(w, http.StatusBadRequest, "bad_json", err.Error(), nil)
+			return
+		}
+		res, err := deps.ProbeSvc.ApplyCFSMTheme(in)
+		if err != nil {
+			_, code, rErr := wrapRes(deps, nil, err)
+			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
+			return
+		}
+		writeJSON(w, http.StatusOK, rpcResponse{Result: res})
+	})
+
+	mux.HandleFunc("/api/probe/cfsm/themes/preview", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST", nil)
+			return
+		}
+		if !requireAuth(w, r, false) {
+			return
+		}
+		var in struct {
+			ThemeURL string `json:"themeUrl"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
+			writeRPCError(w, http.StatusBadRequest, "bad_json", err.Error(), nil)
+			return
+		}
+		res, err := deps.ProbeSvc.PreviewCFSMTheme(in.ThemeURL)
+		if err != nil {
+			_, code, rErr := wrapRes(deps, nil, err)
+			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
+			return
+		}
+		writeJSON(w, http.StatusOK, rpcResponse{Result: res})
+	})
+
+	mux.HandleFunc("/api/probe/cfsm/servers/adopt", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST", nil)
+			return
+		}
+		if !requireAuth(w, r, false) {
+			return
+		}
+		var in probe.AdoptPanelServerRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
+			writeRPCError(w, http.StatusBadRequest, "bad_json", err.Error(), nil)
+			return
+		}
+		res, err := deps.ProbeSvc.AdoptPanelServer(in)
+		if err != nil {
+			_, code, rErr := wrapRes(deps, nil, err)
+			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
+			return
+		}
+		writeJSON(w, http.StatusOK, rpcResponse{Result: res})
 	})
 
 	if assets != nil {
@@ -1909,6 +1996,73 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		}
 		res, err := deps.ProbeSvc.DeployProbeToHosts(in)
 		return wrapRes(res, err)
+	case "ProbeService.GetCloudflareTokenTemplate":
+		var in struct {
+			IncludeCustomDomain bool `json:"includeCustomDomain"`
+		}
+		if trimmed != "" && trimmed != "{}" {
+			if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+				return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+			}
+		}
+		return deps.ProbeSvc.GetCloudflareTokenTemplate(in.IncludeCustomDomain), http.StatusOK, nil
+	case "ProbeService.VerifyCloudflareToken":
+		var in struct {
+			APIToken string `json:"apiToken"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.ProbeSvc.VerifyCloudflareToken(in.APIToken)
+		return wrapRes(res, err)
+	case "ProbeService.DeployCFServerMonitor":
+		var in probe.DeployCFServerMonitorRequest
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.ProbeSvc.DeployCFServerMonitor(in)
+		return wrapRes(res, err)
+	case "ProbeService.ConnectCFServerMonitor":
+		var in probe.ConnectCFServerMonitorRequest
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.ProbeSvc.ConnectCFServerMonitor(in)
+		return wrapRes(res, err)
+	case "ProbeService.ClearDeployCFToken":
+		res, err := deps.ProbeSvc.ClearDeployCFToken()
+		return wrapRes(res, err)
+	case "ProbeService.ListPanelServers":
+		res, err := deps.ProbeSvc.ListPanelServers()
+		return wrapRes(res, err)
+	case "ProbeService.ListCFSMThemes":
+		res, err := deps.ProbeSvc.ListCFSMThemes()
+		return wrapRes(res, err)
+	case "ProbeService.ApplyCFSMTheme":
+		var in probe.ApplyCFSMThemeRequest
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.ProbeSvc.ApplyCFSMTheme(in)
+		return wrapRes(res, err)
+	case "ProbeService.PreviewCFSMTheme":
+		var in struct {
+			ThemeURL string `json:"themeUrl"`
+		}
+		if trimmed != "" && trimmed != "{}" {
+			if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+				return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+			}
+		}
+		res, err := deps.ProbeSvc.PreviewCFSMTheme(in.ThemeURL)
+		return wrapRes(res, err)
+	case "ProbeService.AdoptPanelServer":
+		var in probe.AdoptPanelServerRequest
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.ProbeSvc.AdoptPanelServer(in)
+		return wrapRes(res, err)
 
 	// UpdaterService
 	case "UpdaterService.GetStatus":
@@ -2011,6 +2165,199 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		}
 		return res, http.StatusOK, nil
 
+	// ProxyService (Local Proxy Client & Managed sing-box Kernel)
+	case "ProxyService.GetStatus":
+		res, err := deps.ProxySvc.GetStatus()
+		return wrapRes(res, err)
+	case "ProxyService.Start":
+		var in ProxyStartRequest
+		if trimmed != "" && trimmed != "{}" {
+			if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+				return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+			}
+		}
+		res, err := deps.ProxySvc.Start(in)
+		return wrapRes(res, err)
+	case "ProxyService.Stop":
+		res, err := deps.ProxySvc.Stop()
+		return wrapRes(res, err)
+	case "ProxyService.Reload":
+		res, err := deps.ProxySvc.Reload()
+		return wrapRes(res, err)
+	case "ProxyService.SetMode":
+		var in struct {
+			Mode string `json:"mode"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.ProxySvc.SetMode(in.Mode)
+		return wrapRes(res, err)
+	case "ProxyService.SetSystemProxy":
+		var in struct {
+			Enabled bool `json:"enabled"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.ProxySvc.SetSystemProxy(in.Enabled)
+		return wrapRes(res, err)
+	case "ProxyService.SelectProfile":
+		var in struct {
+			SourceKind string `json:"sourceKind"`
+			ProfileID  string `json:"profileId"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.ProxySvc.SelectProfile(in.SourceKind, in.ProfileID)
+		return wrapRes(res, err)
+	case "ProxyService.GetGroups":
+		res, err := deps.ProxySvc.GetGroups()
+		return wrapRes(res, err)
+	case "ProxyService.SelectGroupNode":
+		var in struct {
+			Group string `json:"group"`
+			Node  string `json:"node"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.ProxySvc.SelectGroupNode(in.Group, in.Node)
+		return wrapRes(res, err)
+	case "ProxyService.TestNodeDelay":
+		var in struct {
+			Node      string `json:"node"`
+			TestURL   string `json:"testUrl"`
+			TimeoutMs int    `json:"timeoutMs"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.ProxySvc.TestNodeDelay(in.Node, in.TestURL, in.TimeoutMs)
+		return wrapRes(res, err)
+	case "ProxyService.TestGroupDelay":
+		var in struct {
+			Group     string `json:"group"`
+			TestURL   string `json:"testUrl"`
+			TimeoutMs int    `json:"timeoutMs"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.ProxySvc.TestGroupDelay(in.Group, in.TestURL, in.TimeoutMs)
+		return wrapRes(res, err)
+	case "ProxyService.GetConnections":
+		res, err := deps.ProxySvc.GetConnections()
+		return wrapRes(res, err)
+	case "ProxyService.CloseConnection":
+		var in struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		err := deps.ProxySvc.CloseConnection(in.ID)
+		return wrapRes(map[string]bool{"ok": err == nil}, err)
+	case "ProxyService.CloseAllConnections":
+		err := deps.ProxySvc.CloseAllConnections()
+		return wrapRes(map[string]bool{"ok": err == nil}, err)
+	case "ProxyService.GetRules":
+		res, err := deps.ProxySvc.GetRules()
+		return wrapRes(res, err)
+	case "ProxyService.GetLogs":
+		var in struct {
+			Level string `json:"level"`
+		}
+		if trimmed != "" && trimmed != "{}" {
+			if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+				return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+			}
+		}
+		res, err := deps.ProxySvc.GetLogs(in.Level)
+		return wrapRes(res, err)
+	case "ProxyService.ClearLogs":
+		err := deps.ProxySvc.ClearLogs()
+		return wrapRes(map[string]bool{"ok": err == nil}, err)
+	case "ProxyService.RunConnectivityChecks":
+		var in struct {
+			Targets []proxy.ConnectivityTarget `json:"targets"`
+		}
+		if trimmed != "" && trimmed != "{}" {
+			if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+				return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+			}
+		}
+		res, err := deps.ProxySvc.RunConnectivityChecks(in.Targets)
+		return wrapRes(res, err)
+	case "ProxyService.ListExternalProfiles":
+		res, err := deps.ProxySvc.ListExternalProfiles()
+		return wrapRes(res, err)
+	case "ProxyService.ImportExternalProfile":
+		var in ProxyImportExternalRequest
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.ProxySvc.ImportExternalProfile(in)
+		return wrapRes(res, err)
+	case "ProxyService.DeleteExternalProfile":
+		var in struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		err := deps.ProxySvc.DeleteExternalProfile(in.ID)
+		return wrapRes(map[string]bool{"ok": err == nil}, err)
+	case "ProxyService.GetSettings":
+		res, err := deps.ProxySvc.GetSettings()
+		return wrapRes(res, err)
+	case "ProxyService.SaveSettings":
+		var in config.LocalProxySettings
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.ProxySvc.SaveSettings(in)
+		return wrapRes(res, err)
+	case "ProxyService.DownloadKernel":
+		var in struct {
+			Version   string `json:"version"`
+			MirrorURL string `json:"mirrorUrl"`
+		}
+		if trimmed != "" && trimmed != "{}" {
+			if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+				return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+			}
+		}
+		res, err := deps.ProxySvc.DownloadKernel(in.Version, in.MirrorURL)
+		return wrapRes(res, err)
+	case "ProxyService.CancelKernelDownload":
+		err := deps.ProxySvc.CancelKernelDownload()
+		return wrapRes(map[string]bool{"ok": err == nil}, err)
+	case "ProxyService.ImportLocalKernel":
+		var in struct {
+			SrcPath string `json:"srcPath"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.ProxySvc.ImportLocalKernel(in.SrcPath)
+		return wrapRes(res, err)
+	case "ProxyService.ClearKernelCache":
+		err := deps.ProxySvc.ClearKernelCache()
+		return wrapRes(map[string]bool{"ok": err == nil}, err)
+	case "ProxyService.PickLocalFile":
+		var in struct {
+			Title string `json:"title"`
+		}
+		if trimmed != "" && trimmed != "{}" {
+			if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+				return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+			}
+		}
+		res, err := deps.ProxySvc.PickLocalFile(in.Title)
+		return wrapRes(res, err)
+
 	default:
 		return nil, http.StatusNotFound, &rpcError{Code: "unknown_method", Message: "unknown rpc method: " + name}
 	}
@@ -2033,6 +2380,24 @@ func wrapRes(deps *Deps, res any, err error) (any, int, *rpcError) {
 			status = http.StatusForbidden
 		}
 		return nil, status, &rpcError{Code: ve.Code, Message: scrub(ve.Error()), Details: ve}
+	}
+	if errors.Is(err, proxy.ErrPortInUse) {
+		return nil, http.StatusConflict, &rpcError{Code: "port_in_use", Message: scrub(err.Error())}
+	}
+	if errors.Is(err, proxy.ErrAlreadyRunning) {
+		return nil, http.StatusConflict, &rpcError{Code: "already_running", Message: scrub(err.Error())}
+	}
+	if errors.Is(err, proxy.ErrKernelMissing) {
+		return nil, http.StatusBadRequest, &rpcError{Code: "kernel_missing", Message: scrub(err.Error())}
+	}
+	if errors.Is(err, proxy.ErrInvalidMode) {
+		return nil, http.StatusBadRequest, &rpcError{Code: "invalid_mode", Message: scrub(err.Error())}
+	}
+	if errors.Is(err, proxy.ErrInvalidProfilePath) {
+		return nil, http.StatusBadRequest, &rpcError{Code: "invalid_profile_path", Message: scrub(err.Error())}
+	}
+	if errors.Is(err, proxy.ErrNotRunning) {
+		return nil, http.StatusBadRequest, &rpcError{Code: "proxy_not_running", Message: scrub(err.Error())}
 	}
 	if errors.Is(err, store.ErrHITLAlreadyClaimed) || errors.Is(err, store.ErrSecretPromptAlreadyClaimed) {
 		return nil, http.StatusConflict, &rpcError{Code: "already_claimed", Message: scrub(err.Error())}

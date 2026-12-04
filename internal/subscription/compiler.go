@@ -13,9 +13,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
+
+	"routehelm/internal/probe"
 )
 
 // CompileArtifact holds the compiled raw bytes (containing resolved secrets strictly in memory)
@@ -217,8 +222,9 @@ func assignUniqueTags(nodes []ProxyNode) map[string]string {
 }
 
 type singBoxCompiler struct {
-	mobile  bool
-	homeDir string
+	mobile            bool
+	homeDir           string
+	customSingBoxPath string
 }
 
 // validateCustomTemplatePath verifies an optional local .jsonc/.json base template path
@@ -424,7 +430,7 @@ func (c singBoxCompiler) Compile(
 	preview.SHA256 = hex.EncodeToString(sum[:])
 
 	// Gate 2: Real `sing-box check -c` (on 0600 temp file deleted immediately) or strict built-in 1.12+ validator
-	valMode, valOK, valMsg := runSingBoxValidationGate(ctx, rawBytes, c.mobile, scrubFn, extraSecrets)
+	valMode, valOK, valMsg := runSingBoxValidationGate(ctx, rawBytes, c.mobile, c.homeDir, c.customSingBoxPath, scrubFn, extraSecrets)
 	preview.ValidatorMode = valMode
 	preview.ValidatorMessage = valMsg
 	preview.Gates = append(preview.Gates, CompileGateResult{
@@ -1120,12 +1126,30 @@ func defaultSRSURLForTag(tag string) string {
 	return "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/" + tag + ".srs"
 }
 
-// runSingBoxValidationGate runs `sing-box check -c <0600 temp file>` when local sing-box is installed,
+func hideConsoleWindowIfWindows(cmd *exec.Cmd) {
+	if cmd == nil || runtime.GOOS != "windows" {
+		return
+	}
+	attr := &syscall.SysProcAttr{}
+	v := reflect.ValueOf(attr).Elem()
+	if f := v.FieldByName("HideWindow"); f.IsValid() && f.CanSet() && f.Kind() == reflect.Bool {
+		f.SetBool(true)
+	}
+	if f := v.FieldByName("CreationFlags"); f.IsValid() && f.CanSet() && f.Kind() == reflect.Uint32 {
+		f.SetUint(0x08000000) // CREATE_NO_WINDOW
+	}
+	cmd.SysProcAttr = attr
+}
+
+// runSingBoxValidationGate runs `sing-box check -c <0600 temp file>` when local sing-box is installed
+// (resolved via ROUTEHELM_SINGBOX_BIN -> custom path -> <homeDir>/workspace/bin/sing-box(.exe) -> bundled -> PATH),
 // else runs our strict built-in sing-box 1.12+ structural validator.
 func runSingBoxValidationGate(
 	ctx context.Context,
 	rawJSON []byte,
 	expectMobileMTU bool,
+	homeDir string,
+	customSingBoxPath string,
 	scrubFn func(string, ...string) string,
 	extraSecrets []string,
 ) (mode string, ok bool, message string) {
@@ -1133,9 +1157,9 @@ func runSingBoxValidationGate(
 	if err := ValidateSingBox112Config(rawJSON, expectMobileMTU); err != nil {
 		return "builtin", false, err.Error()
 	}
-	bin, err := exec.LookPath("sing-box")
-	if err != nil || strings.TrimSpace(bin) == "" {
-		return "builtin", true, "Validated with built-in sing-box 1.12+ compliance checker (local sing-box binary not in PATH)"
+	bin, src := probe.ResolveSingBoxBinary(homeDir, customSingBoxPath)
+	if strings.TrimSpace(bin) == "" {
+		return "builtin", true, "Validated with built-in sing-box 1.12+ compliance checker (local sing-box binary not found)"
 	}
 	tmp, err := os.CreateTemp("", "rh-sb-check-*.json")
 	if err != nil {
@@ -1153,6 +1177,7 @@ func runSingBoxValidationGate(
 	checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(checkCtx, bin, "check", "-c", tmpPath)
+	hideConsoleWindowIfWindows(cmd)
 	out, cerr := cmd.CombinedOutput()
 	if cerr != nil {
 		msg := strings.TrimSpace(string(out))
@@ -1164,7 +1189,7 @@ func runSingBoxValidationGate(
 		}
 		return "sing-box", false, "sing-box check failed: " + msg
 	}
-	return "sing-box", true, "Verified by local `sing-box check -c`"
+	return "sing-box", true, fmt.Sprintf("Verified by local `sing-box check -c` (%s)", src)
 }
 
 // ValidateSingBox112Config enforces sing-box 1.12+ / 1.14+ structural compliance:

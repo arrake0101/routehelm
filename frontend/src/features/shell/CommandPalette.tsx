@@ -35,6 +35,68 @@ function tPalette(locale: string, key: string, fallbackZh: string, fallbackEn: s
   return resolveEffectiveLocale(locale).toLowerCase().startsWith('zh') ? fallbackZh : fallbackEn;
 }
 
+function mergeMonitorNavItem(
+  items: PaletteItem[],
+  query: string,
+  locale: string,
+): PaletteItem[] {
+  if (items.some((item) => item.action === 'route:monitor')) {
+    return items;
+  }
+  const title = tPalette(
+    locale,
+    'core.shell.nav.monitor',
+    '监控大盘',
+    'Monitor',
+  );
+  const subtitle = tPalette(
+    locale,
+    'core.monitor.subtitle',
+    '全舰队实时硬件负载、三网延迟与云端面板主题总览',
+    'Real-time fleet load, multi-carrier latency & cloud panel theme overview',
+  );
+  const trimmed = query.trim().toLowerCase();
+  if (trimmed) {
+    const keywords = [
+      title,
+      subtitle,
+      'monitor',
+      'dashboard',
+      'probe',
+      'telemetry',
+      'cfsm',
+      'theme',
+      'route:monitor',
+      '监控',
+      '监控大盘',
+      '大盘',
+      '探针',
+      '主题',
+      '三网延迟',
+    ]
+      .join(' ')
+      .toLowerCase();
+    if (!keywords.includes(trimmed)) {
+      return items;
+    }
+  }
+  const monitorItem: PaletteItem = {
+    id: 'nav-monitor',
+    group: 'navigation',
+    title,
+    subtitle,
+    action: 'route:monitor',
+  };
+  const hostIdx = items.findIndex((item) => item.action === 'route:hosts');
+  const wfIdx = items.findIndex((item) => item.action === 'route:workflows');
+  if (hostIdx >= 0 && wfIdx >= 0) {
+    const next = [...items];
+    next.splice(hostIdx + 1, 0, monitorItem);
+    return next;
+  }
+  return [...items, monitorItem];
+}
+
 function mergeSubscriptionsNavItem(
   items: PaletteItem[],
   query: string,
@@ -155,12 +217,148 @@ function mergeProbeHubSettingsItem(
   return [...items, probeItem];
 }
 
+function mergeProxyNavItem(
+  items: PaletteItem[],
+  query: string,
+  locale: string,
+): PaletteItem[] {
+  if (items.some((item) => item.action === 'route:proxy')) {
+    return items;
+  }
+  const title = tPalette(
+    locale,
+    'core.shell.palette.proxyTitle',
+    '本机代理',
+    'Local Proxy',
+  );
+  const subtitle = tPalette(
+    locale,
+    'core.shell.palette.proxySubtitle',
+    '托管 sing-box 内核、策略组切换、实时连接与防自环守护',
+    'Managed sing-box core, group switching, live connections & anti-loop guard',
+  );
+  const trimmed = query.trim().toLowerCase();
+  if (trimmed) {
+    const keywords = [
+      title,
+      subtitle,
+      'proxy',
+      'local proxy',
+      'sing-box',
+      'singbox',
+      'clash',
+      'sysproxy',
+      'route:proxy',
+      '本机代理',
+      '代理',
+      '系统代理',
+      '内核',
+      '分流',
+      '连接',
+      '规则',
+    ]
+      .join(' ')
+      .toLowerCase();
+    if (!keywords.includes(trimmed)) {
+      return items;
+    }
+  }
+  const proxyItem: PaletteItem = {
+    id: 'nav-proxy',
+    group: 'navigation',
+    title,
+    subtitle,
+    action: 'route:proxy',
+  };
+  const wfIdx = items.findIndex((item) => item.action === 'route:workflows');
+  const subIdx = items.findIndex((item) => item.action === 'route:subscriptions');
+  if (wfIdx >= 0 && subIdx >= 0) {
+    const next = [...items];
+    next.splice(subIdx + 1, 0, proxyItem);
+    return next;
+  }
+  if (wfIdx >= 0) {
+    const next = [...items];
+    next.splice(wfIdx + 1, 0, proxyItem);
+    return next;
+  }
+  return [...items, proxyItem];
+}
+
+function mergeLocalProxySettingsItem(
+  items: PaletteItem[],
+  query: string,
+  locale: string,
+): PaletteItem[] {
+  if (items.some((item) => item.action === 'settings:localProxy')) {
+    return items;
+  }
+  const title = tPalette(
+    locale,
+    'core.shell.palette.localProxySettingsTitle',
+    '本机代理与内核设置',
+    'Local Proxy & Kernel Settings',
+  );
+  const subtitle = tPalette(
+    locale,
+    'core.shell.palette.localProxySettingsSubtitle',
+    '管理托管 sing-box 内核下载、Mixed 监听端口与系统代理绕过列表',
+    'Manage sing-box kernel downloads, Mixed listener port & system proxy bypass list',
+  );
+  const trimmed = query.trim().toLowerCase();
+  if (trimmed) {
+    const keywords = [
+      title,
+      subtitle,
+      'proxy',
+      'localproxy',
+      'local proxy',
+      'kernel',
+      'sing-box',
+      'mixed',
+      '7897',
+      'bypass',
+      'settings:localProxy',
+      '本机代理与内核',
+      '代理设置',
+      '内核设置',
+      '端口',
+      '绕过',
+    ]
+      .join(' ')
+      .toLowerCase();
+    if (!keywords.includes(trimmed)) {
+      return items;
+    }
+  }
+  const localProxyItem: PaletteItem = {
+    id: 'nav-settings-local-proxy',
+    group: 'settings',
+    title,
+    subtitle,
+    action: 'settings:localProxy',
+  };
+  return [...items, localProxyItem];
+}
+
 function mergeBuiltinPaletteItems(
   items: PaletteItem[],
   query: string,
   locale: string,
 ): PaletteItem[] {
-  return mergeProbeHubSettingsItem(mergeSubscriptionsNavItem(items, query, locale), query, locale);
+  return mergeLocalProxySettingsItem(
+    mergeProbeHubSettingsItem(
+      mergeProxyNavItem(
+        mergeSubscriptionsNavItem(mergeMonitorNavItem(items, query, locale), query, locale),
+        query,
+        locale,
+      ),
+      query,
+      locale,
+    ),
+    query,
+    locale,
+  );
 }
 
 export function CommandPalette({

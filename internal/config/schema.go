@@ -60,6 +60,7 @@ func ParseAndValidateJSON(raw []byte) (Settings, error) {
 	s.Agent.Capabilities.SubscriptionRead = true
 	s.Agent.Capabilities.SubscriptionManage = true
 	s.ProbeHub = DefaultProbeHubSettings()
+	s.LocalProxy = DefaultLocalProxySettings()
 	if err := dec.Decode(&s); err != nil {
 		return Settings{}, &ValidationError{Path: "$", Code: "invalid_json_schema", Message: err.Error()}
 	}
@@ -73,7 +74,7 @@ func ParseAndValidateJSON(raw []byte) (Settings, error) {
 		s.ProbeHub.Mode = "auto"
 	}
 	if strings.TrimSpace(s.ProbeHub.CFWorkerName) == "" {
-		s.ProbeHub.CFWorkerName = "routehelm-probe-hub"
+		s.ProbeHub.CFWorkerName = "cf-server-monitor"
 	}
 	if s.ProbeHub.FallbackPort == 0 {
 		s.ProbeHub.FallbackPort = 19080
@@ -371,15 +372,74 @@ func ValidateSettings(s Settings) error {
 	if err := validateProbeHubSettings(s.ProbeHub, allowLoop); err != nil {
 		return err
 	}
+	if err := validateLocalProxySettings(s.LocalProxy); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateLocalProxySettings(lp LocalProxySettings) error {
+	host := strings.TrimSpace(lp.MixedHost)
+	if host == "" || strings.ContainsAny(host, " \t\r\n\x00/?#") {
+		return &ValidationError{Path: "localProxy.mixedHost", Code: "invalid_host", Message: "mixedHost must be a valid listen host (e.g. 127.0.0.1 or 0.0.0.0)"}
+	}
+	if lp.MixedPort < 1 || lp.MixedPort > 65535 {
+		return &ValidationError{Path: "localProxy.mixedPort", Code: "out_of_range", Message: "mixedPort must be between 1 and 65535"}
+	}
+	switch strings.ToLower(strings.TrimSpace(lp.LastMode)) {
+	case "rule", "global", "direct":
+	default:
+		return &ValidationError{Path: "localProxy.lastMode", Code: "invalid_enum", Message: "lastMode must be rule, global, or direct"}
+	}
+	switch strings.ToLower(strings.TrimSpace(lp.TunMode)) {
+	case "disabled", "reserved":
+	default:
+		return &ValidationError{Path: "localProxy.tunMode", Code: "invalid_enum", Message: "tunMode must be disabled or reserved"}
+	}
+	switch strings.ToLower(strings.TrimSpace(lp.ActiveSourceKind)) {
+	case "subscription_profile", "external_file":
+	default:
+		return &ValidationError{Path: "localProxy.activeSourceKind", Code: "invalid_enum", Message: "activeSourceKind must be subscription_profile or external_file"}
+	}
+	if strings.ContainsAny(lp.BypassList, "\r\n\x00") {
+		return &ValidationError{Path: "localProxy.bypassList", Code: "invalid_value", Message: "bypassList must not contain newlines or NUL bytes"}
+	}
+	if cp := strings.TrimSpace(lp.CustomBinPath); cp != "" {
+		if strings.ContainsAny(cp, "\r\n\x00") || strings.HasPrefix(cp, `\\`) || strings.HasPrefix(cp, "//") {
+			return &ValidationError{Path: "localProxy.customBinPath", Code: "invalid_path", Message: "customBinPath must be a local file path (non-UNC)"}
+		}
+	}
+	if mu := strings.TrimSpace(lp.MirrorURL); mu != "" {
+		if strings.ContainsAny(mu, " \t\r\n\x00") {
+			return &ValidationError{Path: "localProxy.mirrorUrl", Code: "invalid_url", Message: "mirrorUrl must not contain whitespace or control characters"}
+		}
+		if err := validateHTTPURL(strings.ReplaceAll(mu, "{url}", "https://github.com/")); err != nil {
+			return &ValidationError{Path: "localProxy.mirrorUrl", Code: "invalid_url", Message: err.Error()}
+		}
+	}
 	return nil
 }
 
 func validateProbeHubSettings(p ProbeHubSettings, allowLoop bool) error {
 	mode := strings.ToLower(strings.TrimSpace(p.Mode))
 	switch mode {
-	case "", "auto", "cloudflare", "host", "disabled":
+	case "", "auto", "cloudflare", "cfsm", "host", "disabled":
 	default:
-		return &ValidationError{Path: "probeHub.mode", Code: "invalid_enum", Message: "must be auto, cloudflare, host, or disabled"}
+		return &ValidationError{Path: "probeHub.mode", Code: "invalid_enum", Message: "must be auto, cloudflare, cfsm, host, or disabled"}
+	}
+	if ep := strings.TrimSpace(p.Endpoint); ep != "" {
+		u, err := parseProbeHubBaseURL(ep)
+		if err != nil {
+			return &ValidationError{Path: "probeHub.endpoint", Code: "invalid_url", Message: err.Error()}
+		}
+		if err := netsec.ValidatePublicHost(u.Hostname(), allowLoop); err != nil {
+			return &ValidationError{Path: "probeHub.endpoint", Code: "ssrf_blocked", Message: err.Error()}
+		}
+	}
+	if d1 := strings.TrimSpace(p.D1DatabaseID); d1 != "" {
+		if len(d1) > 128 || strings.ContainsAny(d1, " \t\r\n\x00/?#") {
+			return &ValidationError{Path: "probeHub.d1DatabaseId", Code: "invalid_id", Message: "d1DatabaseId must not contain whitespace or control characters"}
+		}
 	}
 	if acc := strings.TrimSpace(p.CFAccountID); acc != "" {
 		if len(acc) > 128 || strings.ContainsAny(acc, " \t\r\n\x00/?#") {
@@ -437,6 +497,22 @@ func validateProbeHubSettings(p ProbeHubSettings, allowLoop bool) error {
 	if p.MonthlyQuotaWarnPct != 0 && (p.MonthlyQuotaWarnPct < 50 || p.MonthlyQuotaWarnPct > 100) {
 		return &ValidationError{Path: "probeHub.monthlyQuotaWarnPct", Code: "out_of_range", Message: "monthlyQuotaWarnPct must be between 50 and 100"}
 	}
+	if themeURL := strings.TrimSpace(p.DefaultThemeURL); themeURL != "" {
+		u, err := parseProbeHubBaseURL(themeURL)
+		if err != nil {
+			return &ValidationError{Path: "probeHub.defaultThemeUrl", Code: "invalid_url", Message: err.Error()}
+		}
+		if err := netsec.ValidatePublicHost(u.Hostname(), allowLoop); err != nil {
+			return &ValidationError{Path: "probeHub.defaultThemeUrl", Code: "ssrf_blocked", Message: err.Error()}
+		}
+	}
+	if layout := strings.ToLower(strings.TrimSpace(p.DashboardLayout)); layout != "" {
+		switch layout {
+		case "cards", "compact", "table", "atlas":
+		default:
+			return &ValidationError{Path: "probeHub.dashboardLayout", Code: "invalid_enum", Message: "dashboardLayout must be one of cards, compact, table, atlas"}
+		}
+	}
 	if ref := strings.TrimSpace(p.CFTokenSecretRef); ref != "" {
 		if !vault.IsValidVaultRef(ref) {
 			return &ValidationError{Path: "probeHub.cfTokenSecretRef", Code: "plaintext_secret_forbidden", Message: "cfTokenSecretRef must be an opaque vault:// handle"}
@@ -449,6 +525,8 @@ func validateProbeHubSettings(p ProbeHubSettings, allowLoop bool) error {
 		path string
 		ref  string
 	}{
+		{"probeHub.apiSecretRef", strings.TrimSpace(p.APISecretRef)},
+		{"probeHub.appPasswordRef", strings.TrimSpace(p.AppPasswordRef)},
 		{"probeHub.writeSecretRef", strings.TrimSpace(p.WriteSecretRef)},
 		{"probeHub.readSecretRef", strings.TrimSpace(p.ReadSecretRef)},
 	} {

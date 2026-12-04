@@ -291,7 +291,6 @@ describe('Wave 21 Dual-Mode Probe Hub, Pure-SVG TelemetrySparkline, Host Live Vi
     fireEvent.click(screen.getByTestId('probe-hub-test-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('probe-hub-notice')).toBeInTheDocument();
-      expect(screen.getByTestId('probe-hub-cf-deploy-btn')).not.toBeDisabled();
     });
 
     // Cloudflare deploy uses password-masked SecretInput and wipes plaintext secret immediately after deploy
@@ -300,14 +299,18 @@ describe('Wave 21 Dual-Mode Probe Hub, Pure-SVG TelemetrySparkline, Host Live Vi
     expect(cfTokenInput.type).toBe('password');
     fireEvent.change(cfAcctInput, { target: { value: 'acct-wave21-test' } });
     fireEvent.change(cfTokenInput, { target: { value: 'cf-super-secret-token-xyz' } });
+    expect(screen.getByTestId('probe-hub-cf-deploy-btn')).not.toBeDisabled();
     fireEvent.click(screen.getByTestId('probe-hub-cf-deploy-btn'));
     await waitFor(() => {
       expect(cfTokenInput.value).toBe('');
     });
     expect(baseElement.textContent).not.toContain('cf-super-secret-token-xyz');
 
+    // Switch to Advanced tab for Rotate Hub Tokens, Host Fallback & Batch Deploy
+    fireEvent.click(screen.getByTestId('probe-hub-tab-advanced'));
+
     // Rotate Hub Tokens requires ConfirmDialog
-    fireEvent.click(screen.getByTestId('probe-hub-rotate-btn'));
+    fireEvent.click(await screen.findByTestId('probe-hub-rotate-btn'));
     expect(await screen.findByTestId('probe-hub-rotate-dialog')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('probe-hub-rotate-dialog-confirm'));
     await waitFor(() => {

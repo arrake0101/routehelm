@@ -542,7 +542,7 @@ func (m *Manager) extractSucceededTrajectorySteps(ctx context.Context, sessionID
 			toolName := strings.TrimSpace(p.ToolName)
 			// Skip pure UI/meta noise tools that aren't operational steps.
 			switch toolName {
-			case "", "ui_nav", "session_rename", "read_skill", "flow_list", "flow_inspect", "flow_runs_read", "flow_upsert", "logs_search":
+			case "", "ui_nav", "session_rename", "read_skill", "flow_list", "flow_inspect", "flow_runs_read", "flow_upsert", "logs_search", "proxy_status_read":
 				continue
 			}
 			step := FlowTrajectoryStep{

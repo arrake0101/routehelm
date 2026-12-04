@@ -1,10 +1,12 @@
 import {
+  ActivityIcon,
   BotIcon,
   CommandIcon,
   SearchIcon,
   ServerIcon,
   SettingsIcon,
   Share2Icon,
+  ShieldCheckIcon,
   WaypointsIcon,
 } from 'lucide-react';
 import type * as React from 'react';
@@ -12,7 +14,7 @@ import { memo } from 'react';
 import { Tooltip, TooltipPopup, TooltipTrigger } from '@/components/ui';
 import { resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
 
-export type ActiveRoute = 'hosts' | 'workflows' | 'subscriptions' | 'settings';
+export type ActiveRoute = 'hosts' | 'monitor' | 'workflows' | 'subscriptions' | 'proxy' | 'settings';
 
 export interface ActiveSessionItem {
   sessionId: string;
@@ -26,6 +28,8 @@ export interface NavRailProps {
   activeRoute: ActiveRoute;
   agentDrawerOpen: boolean;
   locale: string;
+  hasMonitorOfflineAlert?: boolean;
+  hasProxyActive?: boolean;
   hasUpdateNotice?: boolean;
   hasAgentUnread?: boolean;
   activeSessions?: ActiveSessionItem[];
@@ -119,6 +123,8 @@ function NavRailImpl({
   activeRoute,
   agentDrawerOpen,
   locale,
+  hasMonitorOfflineAlert = false,
+  hasProxyActive = false,
   hasUpdateNotice = false,
   hasAgentUnread = false,
   activeSessions = [],
@@ -169,6 +175,17 @@ function NavRailImpl({
         />
         <RailItem
           expanded={expanded}
+          label={tFallback('core.shell.nav.monitor', '监控大盘', 'Monitor')}
+          active={activeRoute === 'monitor'}
+          ariaCurrent={activeRoute === 'monitor' ? 'page' : undefined}
+          badgeDot={hasMonitorOfflineAlert}
+          onClick={() => onSelectRoute('monitor')}
+          onIntent={onPrefetchRoute ? () => onPrefetchRoute('monitor') : undefined}
+          icon={<ActivityIcon className="h-4 w-4 shrink-0" />}
+          testId="nav-monitor"
+        />
+        <RailItem
+          expanded={expanded}
           label={t('core.shell.nav.workflows')}
           active={activeRoute === 'workflows'}
           ariaCurrent={activeRoute === 'workflows' ? 'page' : undefined}
@@ -186,6 +203,17 @@ function NavRailImpl({
           onIntent={onPrefetchRoute ? () => onPrefetchRoute('subscriptions') : undefined}
           icon={<Share2Icon className="h-4 w-4 shrink-0" />}
           testId="nav-subscriptions"
+        />
+        <RailItem
+          expanded={expanded}
+          label={tFallback('core.shell.nav.proxy', '本机代理', 'Local Proxy')}
+          active={activeRoute === 'proxy'}
+          ariaCurrent={activeRoute === 'proxy' ? 'page' : undefined}
+          badgeDot={hasProxyActive}
+          onClick={() => onSelectRoute('proxy')}
+          onIntent={onPrefetchRoute ? () => onPrefetchRoute('proxy') : undefined}
+          icon={<ShieldCheckIcon className="h-4 w-4 shrink-0" />}
+          testId="nav-proxy"
         />
 
         {expanded && activeSessions.length > 0 && (

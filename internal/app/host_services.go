@@ -888,6 +888,12 @@ func (h *HostService) BuildSingBoxClientBundle(req probe.SingBoxClientBundleRequ
 func (h *HostService) RunProtocolQuickSpeedtest(req probe.SpeedtestV1Request) (probe.SpeedtestV1Report, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
+	if strings.TrimSpace(req.DataDir) == "" && h.deps != nil {
+		req.DataDir = h.deps.Paths.DataDir
+	}
+	if strings.TrimSpace(req.CustomSingBoxPath) == "" && h.deps != nil && h.deps.Config != nil {
+		req.CustomSingBoxPath = strings.TrimSpace(h.deps.Config.Get().LocalProxy.CustomBinPath)
+	}
 	rep, err := probe.RunProtocolQuickSpeedtest(ctx, req)
 	if h.deps.Vault != nil {
 		if rep.Error != "" {

@@ -586,11 +586,15 @@ func extractCFSMServerList(parsed any) []map[string]any {
 		}
 		for _, k := range []string{"servers", "nodes", "hosts", "items", "list", "result", "data"} {
 			if sub, ok := v[k]; ok {
-				if list := extractCFSMServerList(sub); len(list) > 0 {
-					// Upstream GET /api/servers also returns in-memory DO latestReportUpdates[]
-					// which reflect live heartbeats seconds before D1 flush updates servers[].last_updated.
+				if _, isArr := sub.([]any); isArr {
+					list := extractCFSMServerList(sub)
+					// Explicit array key found: even when empty (brand-new panel), NEVER fall through
+					// to the generic map loop which would misclassify sysConfig/stats/regionStats as servers!
 					if lru, hasLRU := v["latestReportUpdates"].([]any); hasLRU && len(lru) > 0 {
-						return overlayCFSMLatestReportUpdates(list, lru)
+						if len(list) > 0 {
+							return overlayCFSMLatestReportUpdates(list, lru)
+						}
+						return flattenCFSMReportUpdates(lru)
 					}
 					return list
 				}

@@ -33,7 +33,10 @@ export function Progress({
     >
       <ProgressPrimitive.Track className="h-2 w-full overflow-hidden rounded-[var(--rh-radius-full)] bg-[var(--rh-bg-muted)]">
         <ProgressPrimitive.Indicator
-          className={cn('h-full rounded-[var(--rh-radius-full)] transition-all', barColor)}
+          className={cn(
+            'h-full rounded-[var(--rh-radius-full)] transition-[width] duration-700 ease-out motion-reduce:transition-none',
+            barColor,
+          )}
         />
       </ProgressPrimitive.Track>
     </ProgressPrimitive.Root>

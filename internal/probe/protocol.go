@@ -72,10 +72,14 @@ type HostTelemetryFrame struct {
 
 // ProbeHubStatus summarizes the active Probe Hub backend and passive WS receiver state.
 type ProbeHubStatus struct {
-	ConfiguredMode   string `json:"configuredMode"`   // "auto" | "cloudflare" | "host" | "disabled"
-	ActiveBackend    string `json:"activeBackend"`    // "cloudflare" | "host" | "none"
+	ConfiguredMode   string `json:"configuredMode"`   // "auto" | "cloudflare" | "cfsm" | "host" | "disabled"
+	ActiveBackend    string `json:"activeBackend"`    // "cloudflare" | "cfsm" | "host" | "none"
 	ActiveEndpoint   string `json:"activeEndpoint"`   // redacted public base URL
-	ConnectionState  string `json:"connectionState"`  // "connected" | "connecting" | "fallback_http" | "disconnected" | "disabled"
+	PanelURL         string `json:"panelUrl,omitempty"`
+	HasAPISecret     bool   `json:"hasApiSecret"`
+	HasDeployToken   bool   `json:"hasDeployToken"`
+	Protocol         string `json:"protocol,omitempty"` // "cfsm" | "legacy"
+	ConnectionState  string `json:"connectionState"`    // "connected" | "connecting" | "fallback_http" | "disconnected" | "disabled"
 	LastPushAt       string `json:"lastPushAt,omitempty"`
 	OnlineHosts      int    `json:"onlineHosts"`
 	TotalHosts       int    `json:"totalHosts"`
@@ -302,8 +306,23 @@ func ValidateLoopbackListenAddr(addr string) (string, error) {
 	return net.JoinHostPort(ip.String(), strconv.Itoa(port)), nil
 }
 
-// ResolveActiveHub selects the active Probe Hub backend ("cloudflare" | "host" | "none")
-// and normalized public base endpoint according to Settings.ProbeHub.Mode ("auto" prefers Cloudflare).
+// IsNativeCFSMHub reports whether Settings.ProbeHub is configured for native upstream CF-Server-Monitor protocol.
+func IsNativeCFSMHub(cfg config.ProbeHubSettings) bool {
+	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
+	if mode == "disabled" {
+		return false
+	}
+	if mode == "cfsm" {
+		return true
+	}
+	if strings.TrimSpace(cfg.Endpoint) != "" || strings.TrimSpace(cfg.APISecretRef) != "" || strings.TrimSpace(cfg.AppPasswordRef) != "" {
+		return true
+	}
+	return false
+}
+
+// ResolveActiveHub selects the active Probe Hub backend ("cloudflare" | "cfsm" | "host" | "none")
+// and normalized public base endpoint according to Settings.ProbeHub.Mode.
 func ResolveActiveHub(cfg config.ProbeHubSettings) (backend string, endpoint string) {
 	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
 	if mode == "" {
@@ -313,16 +332,25 @@ func ResolveActiveHub(cfg config.ProbeHubSettings) (backend string, endpoint str
 		return "none", ""
 	}
 
+	cfsmEndpoint := normalizeEndpointBase(cfg.Endpoint)
 	cfEndpoint := normalizeEndpointBase(cfg.CFCustomDomain)
 	if cfEndpoint == "" {
 		cfEndpoint = normalizeEndpointBase(cfg.CFWorkerURL)
 	}
+	if cfsmEndpoint == "" {
+		cfsmEndpoint = cfEndpoint
+	}
 	hostEndpoint := normalizeHostHubBase(cfg.FallbackPublicBaseURL)
 
 	switch mode {
+	case "cfsm":
+		if cfsmEndpoint != "" {
+			return "cfsm", cfsmEndpoint
+		}
+		return "none", ""
 	case "cloudflare":
-		if cfEndpoint != "" {
-			return "cloudflare", cfEndpoint
+		if cfsmEndpoint != "" {
+			return "cloudflare", cfsmEndpoint
 		}
 		return "none", ""
 	case "host":
@@ -330,9 +358,12 @@ func ResolveActiveHub(cfg config.ProbeHubSettings) (backend string, endpoint str
 			return "host", hostEndpoint
 		}
 		return "none", ""
-	default: // "auto": Cloudflare priority -> Fallback host
-		if cfEndpoint != "" {
-			return "cloudflare", cfEndpoint
+	default: // "auto": Native CFSM / Cloudflare priority -> Fallback host
+		if cfsmEndpoint != "" {
+			if IsNativeCFSMHub(cfg) && cfEndpoint == "" {
+				return "cfsm", cfsmEndpoint
+			}
+			return "cloudflare", cfsmEndpoint
 		}
 		if hostEndpoint != "" {
 			return "host", hostEndpoint

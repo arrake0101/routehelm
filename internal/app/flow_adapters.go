@@ -931,13 +931,18 @@ func (a flowProbeAdapter) RunManagedSingBoxSpeedtest(ctx context.Context, req fl
 		})
 	}
 
+	customBin := ""
+	if a.deps != nil && a.deps.Config != nil {
+		customBin = strings.TrimSpace(a.deps.Config.Get().LocalProxy.CustomBinPath)
+	}
 	rep, err := probe.RunManagedSingBoxSpeedtest(ctx, v, probe.ManagedSpeedtestRequest{
-		HostID:       req.HostID,
-		HostName:     req.HostName,
-		DataDir:      dataDir,
-		PreferredNIC: req.PreferredNIC,
-		Protocols:    targets,
-		TimeoutSec:   req.TimeoutSec,
+		HostID:            req.HostID,
+		HostName:          req.HostName,
+		DataDir:           dataDir,
+		CustomSingBoxPath: customBin,
+		PreferredNIC:      req.PreferredNIC,
+		Protocols:         targets,
+		TimeoutSec:        req.TimeoutSec,
 	})
 	if err != nil {
 		return flow.ManagedSpeedtestResult{}, err
@@ -1025,12 +1030,25 @@ func (a flowProbeAdapter) RunManagedSingBoxSpeedtest(ctx context.Context, req fl
 
 func (a flowProbeAdapter) VerifyCFSMMonitorHeartbeat(ctx context.Context, req flow.CFSMVerifyRequest) (flow.CFSMVerifyResult, error) {
 	var v *vault.Vault
+	panelURL := strings.TrimSpace(req.PanelURL)
+	secretRef := strings.TrimSpace(req.APISecretRef)
 	if a.deps != nil {
 		v = a.deps.Vault
+		if a.deps.Config != nil && (panelURL == "" || secretRef == "") {
+			hubCfg := a.deps.Config.Get().ProbeHub
+			if probe.IsNativeCFSMHub(hubCfg) {
+				if panelURL == "" {
+					_, panelURL = probe.ResolveActiveHub(hubCfg)
+				}
+				if secretRef == "" {
+					secretRef = strings.TrimSpace(hubCfg.APISecretRef)
+				}
+			}
+		}
 	}
 	res, err := probe.VerifyCFSMMonitorHeartbeat(ctx, v, probe.CFSMMonitorVerifyRequest{
-		PanelURL:     req.PanelURL,
-		APISecretRef: req.APISecretRef,
+		PanelURL:     panelURL,
+		APISecretRef: secretRef,
 		HostID:       req.HostID,
 		HostName:     req.HostName,
 		HostIP:       req.PublicIP,

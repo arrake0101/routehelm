@@ -1632,3 +1632,111 @@ func TestConnectorHardeningPromptInjectionBudgetSecretDocURLAndConcurrentCache(t
 		t.Fatalf("expected connector_update_endpoints to reject docUrl containing plaintext secret; messages=%s", string(rawDet))
 	}
 }
+
+func TestConnectorBearerAutoInjectAndHeaderPrecedence(t *testing.T) {
+	ctx := context.Background()
+	homeDir := t.TempDir()
+
+	const bearerSecret = "rnm_live_AutoBearerSecret_11223344"
+
+	var mu sync.Mutex
+	var lastAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		lastAuth = r.Header.Get("Authorization")
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("Authorization") != "Bearer "+bearerSecret {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"code":10002,"msg":"authorization required"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"code":0,"msg":"ok","data":{"ok":true}}`))
+	}))
+	defer srv.Close()
+
+	parsedU, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatalf("url.Parse: %v", err)
+	}
+
+	st, err := store.Open(filepath.Join(homeDir, "routehelm.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	v, err := vault.OpenWithKey(st.DB(), []byte("3344556677889900aabbccddeeff1122"))
+	if err != nil {
+		t.Fatalf("vault.OpenWithKey: %v", err)
+	}
+	meta, err := v.StoreWithRef(ctx, "vault://connector/narwhal-auto", "Narwhal API Key", vault.KindConnectorSecret, "", vault.SecretPayload{
+		Secret: bearerSecret,
+	})
+	if err != nil {
+		t.Fatalf("vault.StoreWithRef: %v", err)
+	}
+	otherSSH, err := v.Store(ctx, vault.ScopeSSH, "Other SSH", vault.KindSSHPassword, vault.SecretPayload{
+		Secret: "OtherSSHSecret_998877",
+	})
+	if err != nil {
+		t.Fatalf("vault.Store SSH: %v", err)
+	}
+
+	rt := agent.NewConnectorRuntime()
+	rt.SetAllowLoopbackForTest(true)
+
+	conn := config.ConnectorConfig{
+		ID:             "narwhal-auto",
+		Name:           "Narwhal Cloud",
+		BaseURL:        srv.URL + "/api/v1",
+		AllowedHosts:   []string{parsedU.Host},
+		AuthType:       "bearer",
+		DefaultHeaders: map[string]string{"Accept": "application/json"},
+		SecretRef:      meta.Ref,
+		Enabled:        true,
+	}
+
+	// 1. Omitting headers when authType=="bearer" auto-injects Authorization: Bearer {{secretRef}}
+	prep1, err := rt.PrepareHTTPCall(v, "sess-auto", conn, "GET", "/vms", nil, nil, nil)
+	if err != nil {
+		t.Fatalf("PrepareHTTPCall auto bearer: %v", err)
+	}
+	if got := prep1.Preview.Headers["Authorization"]; got != "Bearer {{"+meta.Ref+"}}" {
+		t.Fatalf("expected preview header Bearer placeholder, got %q", got)
+	}
+	res1, err := rt.ExecuteHTTPCall(ctx, v, conn, prep1)
+	if err != nil || res1["ok"] != true {
+		t.Fatalf("ExecuteHTTPCall auto bearer failed: res=%+v err=%v", res1, err)
+	}
+	mu.Lock()
+	gotAuth1 := lastAuth
+	mu.Unlock()
+	if gotAuth1 != "Bearer "+bearerSecret {
+		t.Fatalf("expected server to receive auto-injected Bearer header, got %q", gotAuth1)
+	}
+
+	// 2. Explicit empty Authorization header opts out of auto-injection (e.g. public endpoint call)
+	prep2, err := rt.PrepareHTTPCall(v, "sess-auto", conn, "GET", "/plans", nil, map[string]string{"authorization": ""}, nil)
+	if err != nil {
+		t.Fatalf("PrepareHTTPCall opt-out auth: %v", err)
+	}
+	if _, exists := prep2.Headers["Authorization"]; exists {
+		t.Fatalf("expected Authorization removed when caller explicitly sets empty value, got %+v", prep2.Headers)
+	}
+	res2, err := rt.ExecuteHTTPCall(ctx, v, conn, prep2)
+	if err != nil {
+		t.Fatalf("ExecuteHTTPCall opt-out auth: %v", err)
+	}
+	if res2["statusCode"] != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without Authorization header, got %v", res2["statusCode"])
+	}
+
+	// 3. Case-insensitive caller override with cross-scope ref is still strictly blocked
+	_, err = rt.PrepareHTTPCall(v, "sess-auto", conn, "GET", "/vms", nil, map[string]string{
+		"authorization": "Bearer {{" + otherSSH.Ref + "}}",
+	}, nil)
+	if !errors.Is(err, agent.ErrCrossScopeVaultForbidden) {
+		t.Fatalf("expected ErrCrossScopeVaultForbidden on lowercase authorization override, got %v", err)
+	}
+}

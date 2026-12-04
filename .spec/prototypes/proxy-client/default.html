@@ -1,0 +1,970 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RouteHelm — 本机代理客户端 (SFW 风格独立面板)</title>
+  <link rel="stylesheet" href="../../tokens.css" />
+  <link rel="stylesheet" href="../proto-base.css" />
+  <style>
+    /* SFW-Style Clean Breathable Sub-Shell inside RouteHelm */
+    .sfw-shell {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      background: var(--rh-bg-canvas);
+      overflow: hidden;
+    }
+
+    /* Left 192px SFW Sub-Sidebar */
+    .sfw-sidebar {
+      width: 192px;
+      min-width: 192px;
+      background: var(--rh-bg-subtle);
+      border-right: 1px solid var(--rh-border-subtle);
+      padding: 18px 12px 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+    .sfw-brand {
+      padding: 0 10px 14px;
+    }
+    .sfw-brand-title {
+      font-family: var(--rh-font-sans);
+      font-size: 14.5px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      line-height: 1.25;
+      color: var(--rh-text-primary);
+      margin: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .sfw-brand-ver {
+      margin-top: 4px;
+      font-size: 12px;
+      color: var(--rh-text-muted);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .sfw-nav {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .sfw-nav-btn {
+      width: 100%;
+      height: 36px;
+      padding: 0 12px;
+      border: none;
+      border-radius: 9px;
+      background: transparent;
+      color: var(--rh-text-secondary);
+      font-size: 13px;
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      cursor: pointer;
+      text-align: left;
+      transition: background-color 0.12s ease, color 0.12s ease;
+    }
+    .sfw-nav-btn:hover {
+      background: var(--rh-bg-muted);
+      color: var(--rh-text-primary);
+    }
+    .sfw-nav-btn.is-active {
+      background: var(--rh-bg-muted);
+      color: var(--rh-text-primary);
+      font-weight: 600;
+    }
+
+    /* Right Main Area */
+    .sfw-main {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--rh-bg-canvas);
+    }
+
+    /* SFW 48px Clean Header Bar: [ 106:10:59 ■ ]  仪表  ... [sliders] */
+    .sfw-header {
+      height: 48px;
+      min-height: 48px;
+      padding: 0 22px;
+      background: var(--rh-bg-surface);
+      border-bottom: 1px solid var(--rh-border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+    .sfw-uptime-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: 30px;
+      padding: 0 11px;
+      border-radius: 8px;
+      border: 1px solid var(--rh-border-subtle);
+      background: var(--rh-bg-muted);
+      color: var(--rh-text-secondary);
+      font-size: 12px;
+      cursor: pointer;
+      transition: background-color 0.12s ease, color 0.12s ease;
+    }
+    .sfw-uptime-btn:hover {
+      border-color: var(--rh-border-strong);
+      color: var(--rh-text-primary);
+    }
+    .sfw-uptime-btn.is-stopped {
+      background: var(--rh-primary);
+      border-color: var(--rh-primary);
+      color: var(--rh-text-on-primary);
+    }
+    .sfw-page-title {
+      font-size: 14.5px;
+      font-weight: 600;
+      color: var(--rh-text-primary);
+      margin: 0;
+    }
+
+    /* Scrollable Spacious Card Container */
+    .sfw-canvas {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding: 20px 24px 28px;
+    }
+    .sfw-container {
+      max-width: 880px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .sfw-view { display: none; flex-direction: column; gap: 14px; }
+    .sfw-view.is-active { display: flex; }
+
+    /* SFW Breathable Rounded White/Surface Cards */
+    .sfw-grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .sfw-card {
+      background: var(--rh-bg-surface);
+      border: 1px solid var(--rh-border-subtle);
+      border-radius: 14px;
+      padding: 18px 20px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+    }
+    .sfw-card-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--rh-text-primary);
+    }
+    .sfw-card-label-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .sfw-card-label-left svg {
+      color: var(--rh-text-muted);
+      flex-shrink: 0;
+    }
+
+    /* Big Traffic Metric + Minimalist Right Sparkline */
+    .sfw-metric-big {
+      font-size: 25px;
+      font-weight: 500;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--rh-text-primary);
+    }
+    .sfw-metric-sub {
+      font-size: 12.5px;
+      color: var(--rh-text-muted);
+      margin-top: 3px;
+    }
+    .sfw-spark-row {
+      display: flex;
+      align-items: flex-end;
+      justify-content: flex-end;
+      margin-top: 2px;
+      height: 38px;
+    }
+
+    /* Clean Key-Value Rows inside Status / Connections Cards */
+    .sfw-stat-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      line-height: 1.6;
+    }
+    .sfw-stat-key { color: var(--rh-text-muted); }
+    .sfw-stat-val { color: var(--rh-text-primary); font-weight: 500; }
+
+    /* Full-Width Pill Mode Switcher: [ Rule | Global | Direct ] */
+    .sfw-mode-track {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      padding: 3px;
+      border-radius: 999px;
+      background: var(--rh-bg-subtle);
+      border: 1px solid var(--rh-border-subtle);
+    }
+    .sfw-mode-pill {
+      height: 31px;
+      border: none;
+      border-radius: 999px;
+      background: transparent;
+      color: var(--rh-text-secondary);
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+    }
+    .sfw-mode-pill.is-active {
+      background: var(--rh-bg-surface);
+      color: var(--rh-text-primary);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+    }
+
+    /* Profile Select Input */
+    .sfw-select {
+      width: 100%;
+      height: 38px;
+      padding: 0 12px;
+      border-radius: 10px;
+      border: 1px solid var(--rh-border-default);
+      background: var(--rh-bg-subtle);
+      color: var(--rh-text-primary);
+      font-size: 13px;
+      cursor: pointer;
+    }
+
+    /* Switch */
+    .sfw-switch {
+      position: relative;
+      width: 38px;
+      height: 21px;
+      border-radius: 999px;
+      border: 1px solid var(--rh-border-strong);
+      background: var(--rh-bg-muted);
+      cursor: pointer;
+      padding: 0;
+      flex-shrink: 0;
+    }
+    .sfw-switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 15px;
+      height: 15px;
+      border-radius: 999px;
+      background: #ffffff;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+      transition: transform 0.14s ease;
+    }
+    .sfw-switch[aria-checked="true"] {
+      background: var(--rh-primary);
+      border-color: var(--rh-primary);
+    }
+    .sfw-switch[aria-checked="true"]::after {
+      transform: translateX(17px);
+    }
+
+    /* Groups Page */
+    .sfw-node-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .sfw-node-item {
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--rh-border-subtle);
+      background: var(--rh-bg-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      cursor: pointer;
+      text-align: left;
+      min-width: 0;
+    }
+    .sfw-node-item:hover {
+      border-color: var(--rh-border-strong);
+    }
+    .sfw-node-item.is-selected {
+      background: var(--rh-primary-soft);
+      border-color: var(--rh-primary);
+    }
+
+    /* Quick Quick-Options Popover (Top-right Sliders button) */
+    .sfw-popover {
+      position: fixed;
+      top: 84px;
+      right: 24px;
+      width: min(280px, calc(100vw - 32px));
+      background: var(--rh-bg-surface);
+      border: 1px solid var(--rh-border-default);
+      border-radius: 12px;
+      box-shadow: var(--rh-shadow-modal);
+      padding: 12px 14px;
+      z-index: 50;
+      display: none;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .sfw-popover.is-open { display: flex; }
+
+    @media (max-width: 860px) {
+      .sfw-shell { flex-direction: column; overflow-y: auto; }
+      .sfw-sidebar {
+        width: 100%;
+        min-width: 0;
+        padding: 10px 12px;
+        border-right: none;
+        border-bottom: 1px solid var(--rh-border-subtle);
+        gap: 8px;
+      }
+      .sfw-brand { padding: 0; display: flex; align-items: baseline; gap: 8px; }
+      .sfw-nav { flex-direction: row; flex-wrap: wrap; }
+      .sfw-nav-btn { width: auto; height: 32px; padding: 0 10px; }
+      .sfw-canvas { overflow: visible; padding: 14px; }
+      .sfw-grid-2, .sfw-node-grid { grid-template-columns: minmax(0, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <div class="rh-app">
+    <!-- RouteHelm Outer 30px Titlebar -->
+    <header class="rh-titlebar">
+      <div class="rh-titlebar-left">
+        <span class="rh-titlebar-crumb">RouteHelm · 本机代理客户端</span>
+      </div>
+      <div class="rh-titlebar-drag" aria-hidden="true"></div>
+      <div class="rh-titlebar-actions">
+        <span class="rh-badge rh-badge-success mono" id="topPill">127.0.0.1:7897 · ON</span>
+        <button class="rh-btn rh-btn-sm" type="button" id="btnThemeToggle">暗色主题</button>
+      </div>
+    </header>
+
+    <div class="rh-shell-body">
+      <!-- RouteHelm OuterCollapsed 52px Primary NavRail -->
+      <nav class="rh-rail" aria-label="RouteHelm 主导航">
+        <div class="rh-rail-group">
+          <a class="rh-rail-item" href="../host-workspace/overview.html" title="主机" aria-label="主机">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <rect x="2" y="2.5" width="12" height="4.5" rx="1" />
+              <rect x="2" y="9" width="12" height="4.5" rx="1" />
+            </svg>
+          </a>
+          <a class="rh-rail-item" href="../host-workspace/overview.html" title="监控大盘" aria-label="监控大盘">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <polyline points="1.5 8.5 4.5 8.5 6.5 3.5 9.5 12.5 11.5 8.5 14.5 8.5" />
+            </svg>
+          </a>
+          <a class="rh-rail-item" href="../workflow-hub/default.html" title="流程" aria-label="流程">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <circle cx="12" cy="5" r="2.2" />
+              <circle cx="5" cy="12" r="2.2" />
+              <circle cx="19" cy="12" r="2.2" />
+              <circle cx="12" cy="19" r="2.2" />
+              <path d="M7.2 12h9.6" />
+            </svg>
+          </a>
+          <a class="rh-rail-item" href="../host-workspace/overview.html" title="节点与订阅" aria-label="节点与订阅">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <circle cx="4" cy="8" r="2" />
+              <circle cx="12" cy="4" r="2" />
+              <circle cx="12" cy="12" r="2" />
+              <path d="M5.8 7.1l4.4-2.2M5.8 8.9l4.4 2.2" />
+            </svg>
+          </a>
+          <a class="rh-rail-item is-active" href="default.html" aria-current="page" title="本机代理 (sing-box)" aria-label="本机代理">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <path d="M8 1.6L2.4 4v4.2c0 3.5 2.4 5.7 5.6 6.6 3.2-.9 5.6-3.1 5.6-6.6V4L8 1.6z" />
+            </svg>
+          </a>
+        </div>
+        <div class="rh-rail-group">
+          <a class="rh-rail-item" href="../agent-drawer/chat.html" title="AI 助手 (Ctrl+J)" aria-label="AI 助手">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.4L8 2z" />
+            </svg>
+          </a>
+          <a class="rh-rail-item" href="../settings-general/default.html" title="设置" aria-label="设置">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <circle cx="8" cy="8" r="2.2" />
+              <path d="M8 2.2v1.3M8 12.5v1.3M2.2 8h1.3M12.5 8h1.3" />
+            </svg>
+          </a>
+        </div>
+      </nav>
+
+      <!-- Official SFW (sing-box for Windows) Style Client Panel -->
+      <div class="sfw-shell">
+        <aside class="sfw-sidebar" aria-label="sing-box 客户端导航">
+          <div>
+            <div class="sfw-brand">
+              <h1 class="sfw-brand-title">
+                <span>本机代理</span>
+                <span class="rh-badge rh-badge-success">运行中</span>
+              </h1>
+              <div class="sfw-brand-ver">
+                <span>托管内核</span>
+                <span class="mono">sing-box 1.14.3</span>
+                <span class="rh-dot rh-dot-success" id="sideDot"></span>
+              </div>
+            </div>
+
+            <div class="sfw-nav" id="sfwNav" role="tablist">
+              <button type="button" class="sfw-nav-btn is-active" data-view="overview" data-title="仪表">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>
+                <span>概述</span>
+              </button>
+              <button type="button" class="sfw-nav-btn" data-view="groups" data-title="组">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7z"/></svg>
+                <span>组</span>
+              </button>
+              <button type="button" class="sfw-nav-btn" data-view="connections" data-title="连接">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5 3v10M5 3L2.5 5.5M5 3l2.5 2.5M11 13V3M11 13l-2.5-2.5M11 13l2.5-2.5"/></svg>
+                <span>连接</span>
+              </button>
+              <button type="button" class="sfw-nav-btn" data-view="logs" data-title="日志">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="2" width="10" height="12" rx="1.5"/><line x1="5.5" y1="5.5" x2="10.5" y2="5.5"/><line x1="5.5" y1="8" x2="10.5" y2="8"/><line x1="5.5" y1="10.5" x2="8.5" y2="10.5"/></svg>
+                <span>日志</span>
+              </button>
+              <button type="button" class="sfw-nav-btn" data-view="tools" data-title="工具">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M5 6.5L7 8l-2 1.5M8.5 9.5H11"/></svg>
+                <span>工具</span>
+              </button>
+            </div>
+          </div>
+
+          <div style="padding: 8px 10px; font-size: 11px; color: var(--rh-text-muted);">
+            <div>Sidecar 隔离模式</div>
+            <div class="mono" style="margin-top: 2px;">127.0.0.1:7897</div>
+          </div>
+        </aside>
+
+        <div class="sfw-main">
+          <!-- Top Bar: [ 106:10:59 ■ ]  仪表  ... [Sliders] -->
+          <header class="sfw-header">
+            <div class="rh-row" style="gap: 12px;">
+              <button type="button" class="sfw-uptime-btn" id="btnCoreToggle" aria-label="停止或启动 sing-box">
+                <span class="mono" id="uptimeText">106:10:59</span>
+                <span id="stopIcon" style="display: inline-block; width: 8px; height: 8px; background: currentColor; border-radius: 1.5px;"></span>
+              </button>
+              <h2 class="sfw-page-title" id="pageTitle">仪表</h2>
+            </div>
+
+            <div class="rh-row" style="gap: 8px;">
+              <a class="rh-btn rh-btn-sm" href="../settings-general/default.html" title="跳转全局设置 · 本机代理与内核">代理设置 ↗</a>
+              <button type="button" class="rh-btn rh-btn-sm rh-btn-ghost" id="btnQuickSliders" aria-label="快捷系统代理开关" title="系统代理快捷设置">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                  <line x1="2" y1="4.5" x2="14" y2="4.5"/><circle cx="6" cy="4.5" r="1.6" fill="var(--rh-bg-surface)"/>
+                  <line x1="2" y1="8" x2="14" y2="8"/><circle cx="10.5" cy="8" r="1.6" fill="var(--rh-bg-surface)"/>
+                  <line x1="2" y1="11.5" x2="14" y2="11.5"/><circle cx="5" cy="11.5" r="1.6" fill="var(--rh-bg-surface)"/>
+                </svg>
+              </button>
+            </div>
+          </header>
+
+          <!-- Main Breathable Content Canvas -->
+          <main class="sfw-canvas">
+            <div class="sfw-container">
+              <!-- VIEW 1: 概述 (仪表) -->
+              <section class="sfw-view is-active" id="view-overview" aria-label="仪表盘概述">
+                <!-- Row 1: 上传 & 下载 -->
+                <div class="sfw-grid-2">
+                  <div class="sfw-card">
+                    <div class="sfw-card-label">
+                      <span class="sfw-card-label-left">
+                        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 12V4M8 4L4.8 7.2M8 4l3.2 3.2"/><line x1="3.5" y1="13.5" x2="12.5" y2="13.5"/></svg>
+                        <span>上传</span>
+                      </span>
+                    </div>
+                    <div>
+                      <div class="sfw-metric-big mono" id="upSpeed">84 B/s</div>
+                      <div class="sfw-metric-sub mono">28.8 GB</div>
+                    </div>
+                    <div class="sfw-spark-row">
+                      <svg width="176" height="36" viewBox="0 0 176 36" aria-hidden="true">
+                        <path d="M2,33 L24,32 L38,29 L48,10 L56,32 L68,31 L78,27 L92,31 L106,30 L118,26 L126,25 L136,31 L150,27 L164,31 L174,31 L174,35 L2,35 Z" fill="var(--rh-bg-muted)" />
+                        <polyline fill="none" stroke="var(--rh-text-primary)" stroke-width="1.5" stroke-linejoin="round" points="2,33 24,32 38,29 48,10 56,32 68,31 78,27 92,31 106,30 118,26 126,25 136,31 150,27 164,31 174,31" />
+                      </svg>
+                    </div>
+                  </div>
+
+                  <div class="sfw-card">
+                    <div class="sfw-card-label">
+                      <span class="sfw-card-label-left">
+                        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 3.5v8M8 11.5l-3.2-3.2M8 11.5l3.2-3.2"/><line x1="3.5" y1="13.5" x2="12.5" y2="13.5"/></svg>
+                        <span>下载</span>
+                      </span>
+                    </div>
+                    <div>
+                      <div class="sfw-metric-big mono" id="downSpeed">2.4 KB/s</div>
+                      <div class="sfw-metric-sub mono">6 GB</div>
+                    </div>
+                    <div class="sfw-spark-row">
+                      <svg width="176" height="36" viewBox="0 0 176 36" aria-hidden="true">
+                        <path d="M2,33 L18,30 L28,32 L36,11 L46,32 L62,29 L74,32 L92,30 L108,32 L122,26 L134,31 L152,29 L166,32 L174,30 L174,35 L2,35 Z" fill="var(--rh-bg-muted)" />
+                        <polyline fill="none" stroke="var(--rh-text-primary)" stroke-width="1.5" stroke-linejoin="round" points="2,33 18,30 28,32 36,11 46,32 62,29 74,32 92,30 108,32 122,26 134,31 152,29 166,32 174,30" />
+                      </svg>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Row 2: 状态 & 连接 -->
+                <div class="sfw-grid-2">
+                  <div class="sfw-card">
+                    <div class="sfw-card-label">
+                      <span class="sfw-card-label-left">
+                        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4.5" y="4.5" width="7" height="7" rx="1.5"/><path d="M6.5 2.5v2M9.5 2.5v2M6.5 11.5v2M9.5 11.5v2M2.5 6.5h2M2.5 9.5h2M11.5 6.5h2M11.5 9.5h2"/></svg>
+                        <span>状态</span>
+                      </span>
+                    </div>
+                    <div class="rh-col" style="gap: 6px;">
+                      <div class="sfw-stat-row">
+                        <span class="sfw-stat-key">内存</span>
+                        <span class="sfw-stat-val mono">96.7 MB</span>
+                      </div>
+                      <div class="sfw-stat-row">
+                        <span class="sfw-stat-key mono">Goroutines</span>
+                        <span class="sfw-stat-val mono">237</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="sfw-card">
+                    <div class="sfw-card-label">
+                      <span class="sfw-card-label-left">
+                        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 12V6a2 2 0 0 1 4 0v4a2 2 0 0 0 4 0V4"/><circle cx="4" cy="12.5" r="1.2"/><circle cx="12" cy="3.5" r="1.2"/></svg>
+                        <span>连接</span>
+                      </span>
+                    </div>
+                    <div class="rh-col" style="gap: 6px;">
+                      <div class="sfw-stat-row">
+                        <span class="sfw-stat-key">入站</span>
+                        <span class="sfw-stat-val mono">69</span>
+                      </div>
+                      <div class="sfw-stat-row">
+                        <span class="sfw-stat-key">出站</span>
+                        <span class="sfw-stat-val mono">77</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Row 3: 模式 (Rule / Global / Direct) -->
+                <div class="sfw-card">
+                  <div class="sfw-card-label">
+                    <span class="sfw-card-label-left">
+                      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="4.5" cy="4" r="1.5"/><circle cx="4.5" cy="12" r="1.5"/><circle cx="11.5" cy="8" r="1.5"/><path d="M4.5 5.5v5M6 4.5c2.5 0 2.5 3.5 4 3.5"/></svg>
+                      <span>模式</span>
+                    </span>
+                  </div>
+                  <div class="sfw-mode-track" id="modeTrack" role="radiogroup" aria-label="代理模式">
+                    <button type="button" class="sfw-mode-pill is-active mono" data-mode="rule">Rule</button>
+                    <button type="button" class="sfw-mode-pill mono" data-mode="global">Global</button>
+                    <button type="button" class="sfw-mode-pill mono" data-mode="direct">Direct</button>
+                  </div>
+                </div>
+
+                <!-- Row 4: 配置 (Profile Selector + System Proxy Row) -->
+                <div class="sfw-card">
+                  <div class="sfw-card-label">
+                    <span class="sfw-card-label-left">
+                      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7z"/></svg>
+                      <span>配置</span>
+                    </span>
+                    <button type="button" class="rh-btn rh-btn-sm rh-btn-ghost" title="从节点与订阅同步配置" aria-label="同步订阅配置">+</button>
+                  </div>
+
+                  <select class="sfw-select" aria-label="当前生效配置">
+                    <option value="claude">claude (桌面主力方案 · 14 节点)</option>
+                    <option value="strict">strict-selfhosted (自建严选池 · 6 节点)</option>
+                  </select>
+
+                  <div class="sfw-stat-row" style="padding-top: 6px; border-top: 1px solid var(--rh-border-subtle);">
+                    <span class="sfw-stat-key" style="font-size: 12.5px;">系统代理 (<span class="mono">127.0.0.1:7897</span> · 已豁免 6 台纳管主机直连)</span>
+                    <button type="button" class="sfw-switch" role="switch" aria-checked="true" id="swOverviewSysProxy" aria-label="系统代理开关"></button>
+                  </div>
+                </div>
+              </section>
+
+              <!-- VIEW 2: 组 (Groups) -->
+              <section class="sfw-view" id="view-groups" aria-label="代理策略组">
+                <div class="sfw-card" data-group="Strict">
+                  <div class="sfw-card-label">
+                    <span class="sfw-card-label-left">
+                      <span class="mono">Strict</span>
+                      <span class="rh-muted" style="font-weight: 400; font-size: 12px;">Selector · 严选组</span>
+                    </span>
+                    <button type="button" class="rh-btn rh-btn-sm btn-ping" aria-label="测速">测速</button>
+                  </div>
+                  <div class="sfw-node-grid">
+                    <button type="button" class="sfw-node-item is-selected">
+                      <div>
+                        <div style="font-weight: 500; font-size: 13px;">JP-Tokyo-01</div>
+                        <div class="mono rh-muted" style="font-size: 11px;">VLESS · Reality</div>
+                      </div>
+                      <span class="mono" style="font-size: 12px; color: var(--rh-success);" data-ms="36">36 ms</span>
+                    </button>
+                    <button type="button" class="sfw-node-item">
+                      <div>
+                        <div style="font-weight: 500; font-size: 13px;">US-West-Chain</div>
+                        <div class="mono rh-muted" style="font-size: 11px;">AnyTLS · Detour</div>
+                      </div>
+                      <span class="mono" style="font-size: 12px; color: var(--rh-warning);" data-ms="138">138 ms</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="sfw-card" data-group="Quality">
+                  <div class="sfw-card-label">
+                    <span class="sfw-card-label-left">
+                      <span class="mono">Quality</span>
+                      <span class="rh-muted" style="font-weight: 400; font-size: 12px;">Selector · 优质组</span>
+                    </span>
+                    <button type="button" class="rh-btn rh-btn-sm btn-ping" aria-label="测速">测速</button>
+                  </div>
+                  <div class="sfw-node-grid">
+                    <button type="button" class="sfw-node-item is-selected">
+                      <div>
+                        <div style="font-weight: 500; font-size: 13px;">SG-BGP-02</div>
+                        <div class="mono rh-muted" style="font-size: 11px;">AnyTLS</div>
+                      </div>
+                      <span class="mono" style="font-size: 12px; color: var(--rh-success);" data-ms="52">52 ms</span>
+                    </button>
+                    <button type="button" class="sfw-node-item">
+                      <div>
+                        <div style="font-weight: 500; font-size: 13px;">TW-Hinet-01</div>
+                        <div class="mono rh-muted" style="font-size: 11px;">Trojan</div>
+                      </div>
+                      <span class="mono" style="font-size: 12px; color: var(--rh-success);" data-ms="44">44 ms</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="sfw-card" data-group="Proxy">
+                  <div class="sfw-card-label">
+                    <span class="sfw-card-label-left">
+                      <span class="mono">Proxy</span>
+                      <span class="rh-muted" style="font-weight: 400; font-size: 12px;">Selector · 默认组</span>
+                    </span>
+                    <button type="button" class="rh-btn rh-btn-sm btn-ping" aria-label="测速">测速</button>
+                  </div>
+                  <div class="sfw-node-grid">
+                    <button type="button" class="sfw-node-item is-selected">
+                      <div>
+                        <div style="font-weight: 500; font-size: 13px;">HK-Edge-01</div>
+                        <div class="mono rh-muted" style="font-size: 11px;">Hysteria2</div>
+                      </div>
+                      <span class="mono" style="font-size: 12px; color: var(--rh-success);" data-ms="21">21 ms</span>
+                    </button>
+                    <button type="button" class="sfw-node-item">
+                      <div>
+                        <div style="font-weight: 500; font-size: 13px;">US-Bandwidth-01</div>
+                        <div class="mono rh-muted" style="font-size: 11px;">VLESS</div>
+                      </div>
+                      <span class="mono" style="font-size: 12px; color: var(--rh-warning);" data-ms="142">142 ms</span>
+                    </button>
+                  </div>
+                </div>
+              </section>
+
+              <!-- VIEW 3: 连接 (Connections) -->
+              <section class="sfw-view" id="view-connections" aria-label="活跃连接">
+                <div class="sfw-card">
+                  <div class="sfw-card-label">
+                    <input class="rh-input" id="connSearch" type="text" placeholder="筛选域名 / 进程 / 出站..." aria-label="筛选连接" style="max-width: 260px;" />
+                    <button type="button" class="rh-btn rh-btn-sm rh-btn-danger" id="btnCloseAll">关闭全部</button>
+                  </div>
+                  <div class="rh-table-wrap">
+                    <table class="rh-table" id="connTbl">
+                      <thead>
+                        <tr>
+                          <th>目标</th>
+                          <th>进程</th>
+                          <th>链路</th>
+                          <th>流量</th>
+                          <th></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td class="mono">api.anthropic.com:443</td>
+                          <td class="mono">Code.exe</td>
+                          <td class="mono">Strict -&gt; JP-Tokyo-01</td>
+                          <td class="mono">2.4 MB</td>
+                          <td><button type="button" class="rh-btn rh-btn-sm kill-btn">关闭</button></td>
+                        </tr>
+                        <tr>
+                          <td class="mono">198.51.100.24:22</td>
+                          <td class="mono">routehelm.exe</td>
+                          <td class="mono">Direct (SSH Guard)</td>
+                          <td class="mono">630 KB</td>
+                          <td><button type="button" class="rh-btn rh-btn-sm kill-btn">关闭</button></td>
+                        </tr>
+                        <tr>
+                          <td class="mono">github.com:443</td>
+                          <td class="mono">git.exe</td>
+                          <td class="mono">Download -&gt; US-Bw-01</td>
+                          <td class="mono">48.2 MB</td>
+                          <td><button type="button" class="rh-btn rh-btn-sm kill-btn">关闭</button></td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </section>
+
+              <!-- VIEW 4: 日志 (Logs) -->
+              <section class="sfw-view" id="view-logs" aria-label="内核日志">
+                <div class="sfw-card">
+                  <div class="sfw-card-label">
+                    <span>实时日志流</span>
+                    <div class="rh-segmented">
+                      <button type="button" class="rh-segmented-btn mono">DEBUG</button>
+                      <button type="button" class="rh-segmented-btn is-active mono">INFO</button>
+                      <button type="button" class="rh-segmented-btn mono">WARN</button>
+                    </div>
+                  </div>
+                  <div class="rh-term" style="min-height: 260px;">
+                    <pre class="mono">+0800 2026-12-04 06:10:02 INFO sing-box started (1.14.3)
++0800 2026-12-04 06:10:02 INFO inbound/mixed[mixed-in]: tcp server started at 127.0.0.1:7897
++0800 2026-12-04 06:10:06 INFO router: matched managed_host_ip 198.51.100.24 => Direct
++0800 2026-12-04 06:10:11 INFO outbound/vless[JP-Tokyo-01]: outbound connection to api.anthropic.com:443</pre>
+                  </div>
+                </div>
+              </section>
+
+              <!-- VIEW 5: 工具 (Tools) -->
+              <section class="sfw-view" id="view-tools" aria-label="网络诊断与防自环工具">
+                <div class="sfw-card">
+                  <div class="sfw-card-label">
+                    <span>连通性检测</span>
+                    <button type="button" class="rh-btn rh-btn-sm" id="btnToolPing">开始检测</button>
+                  </div>
+                  <div class="sfw-grid-2">
+                    <div class="sfw-stat-row"><span>Anthropic API</span><span class="mono" data-tool-ms="38">38 ms</span></div>
+                    <div class="sfw-stat-row"><span>OpenAI API</span><span class="mono" data-tool-ms="54">54 ms</span></div>
+                    <div class="sfw-stat-row"><span>GitHub</span><span class="mono" data-tool-ms="136">136 ms</span></div>
+                    <div class="sfw-stat-row"><span>Cloudflare</span><span class="mono" data-tool-ms="22">22 ms</span></div>
+                  </div>
+                </div>
+
+                <div class="sfw-card">
+                  <div class="sfw-card-label">
+                    <span>RouteHelm 防自环直连豁免台账</span>
+                    <span class="rh-badge rh-badge-success">自动同步</span>
+                  </div>
+                  <div class="rh-col" style="gap: 6px;">
+                    <div class="sfw-stat-row"><span class="sfw-stat-key">纳管 VPS 管理 SSH 地址</span><span class="mono">6 IPs -&gt; Direct</span></div>
+                    <div class="sfw-stat-row"><span class="sfw-stat-key">探针中枢上报与订阅端点</span><span class="mono">probe-hub -&gt; Direct</span></div>
+                    <div class="sfw-stat-row"><span class="sfw-stat-key">本机回环与局域网段</span><span class="mono">127.0.0.1 / RFC1918 -&gt; Direct</span></div>
+                  </div>
+                </div>
+              </section>
+
+              <!-- VIEW 6: 设置 (Settings & Kernel) -->
+              <section class="sfw-view" id="view-settings" aria-label="内核与客户端设置">
+                <div class="sfw-card">
+                  <div class="sfw-card-label">
+                    <span>托管 sing-box 内核</span>
+                    <span class="rh-badge rh-badge-success mono">v1.14.3 · SHA-256 OK</span>
+                  </div>
+                  <div class="sfw-stat-row">
+                    <span class="sfw-stat-key">内核路径</span>
+                    <span class="mono" style="font-size: 12px; overflow-wrap: anywhere;">&lt;DataDir&gt;/workspace/bin/sing-box.exe</span>
+                  </div>
+                  <div class="rh-grid-2">
+                    <input class="rh-input mono" type="text" placeholder="镜像前缀 (可选)" aria-label="下载镜像前缀" />
+                    <input class="rh-input mono" type="text" placeholder="自定义内核路径 (可选)" aria-label="自定义内核路径" />
+                  </div>
+                  <div class="rh-row-wrap" style="justify-content: flex-end;">
+                    <button type="button" class="rh-btn rh-btn-sm">导入本地内核</button>
+                    <button type="button" class="rh-btn rh-btn-sm rh-btn-primary">检查更新</button>
+                  </div>
+                </div>
+
+                <div class="sfw-card">
+                  <div class="sfw-card-label"><span>入站与生命周期守护</span></div>
+                  <div class="sfw-stat-row">
+                    <span class="sfw-stat-key">本地 Mixed 监听端口 (HTTP / SOCKS5)</span>
+                    <input class="rh-input mono" type="text" value="127.0.0.1:7897" aria-label="Mixed 监听端口" style="width: 160px;" />
+                  </div>
+                  <div class="sfw-stat-row">
+                    <span class="sfw-stat-key">启动 RouteHelm 时自动恢复上次代理状态</span>
+                    <button type="button" class="sfw-switch" role="switch" aria-checked="false" aria-label="自动恢复代理"></button>
+                  </div>
+                  <div class="sfw-stat-row">
+                    <span class="sfw-stat-key">TUN 虚拟网卡（需提权服务，二期预留）</span>
+                    <button type="button" class="sfw-switch" role="switch" aria-checked="false" disabled style="opacity: 0.45;" aria-label="TUN 预留"></button>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </main>
+
+          <!-- Top-Right Sliders Quick Popover -->
+          <div class="sfw-popover" id="quickPopover">
+            <div class="sfw-stat-row">
+              <strong>HTTP 系统代理</strong>
+              <button type="button" class="sfw-switch" role="switch" aria-checked="true" id="swPopSysProxy" aria-label="快捷系统代理开关"></button>
+            </div>
+            <div class="sfw-stat-row" style="font-size: 12px;">
+              <span class="sfw-stat-key">Mixed 端口</span>
+              <span class="mono">127.0.0.1:7897</span>
+            </div>
+            <div class="sfw-stat-row" style="font-size: 12px;">
+              <span class="sfw-stat-key">防强杀断网恢复</span>
+              <span class="rh-badge rh-badge-success">已守护</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      var html = document.documentElement;
+      document.getElementById('btnThemeToggle').addEventListener('click', function () {
+        var next = html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        html.setAttribute('data-theme', next);
+        this.textContent = next === 'dark' ? '浅色主题' : '暗色主题';
+      });
+
+      // Left Sub-Navigation
+      var navBtns = document.querySelectorAll('#sfwNav [data-view]');
+      var pageTitle = document.getElementById('pageTitle');
+      navBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var v = btn.getAttribute('data-view');
+          navBtns.forEach(function (b) { b.classList.toggle('is-active', b === btn); });
+          document.querySelectorAll('.sfw-view').forEach(function (sec) {
+            sec.classList.toggle('is-active', sec.id === 'view-' + v);
+          });
+          pageTitle.textContent = btn.getAttribute('data-title');
+        });
+      });
+
+      // Uptime / Stop-Start Button
+      var running = true;
+      var btnToggle = document.getElementById('btnCoreToggle');
+      btnToggle.addEventListener('click', function () {
+        running = !running;
+        btnToggle.classList.toggle('is-stopped', !running);
+        document.getElementById('uptimeText').textContent = running ? '106:10:59' : 'Start';
+        document.getElementById('sideDot').className = running ? 'rh-dot rh-dot-success' : 'rh-dot';
+        document.getElementById('topPill').textContent = running ? '127.0.0.1:7897 · ON' : 'Stopped';
+        document.getElementById('topPill').className = running ? 'rh-badge rh-badge-success mono' : 'rh-badge mono';
+      });
+
+      // Mode pills
+      var modePills = document.querySelectorAll('#modeTrack .sfw-mode-pill');
+      modePills.forEach(function (p) {
+        p.addEventListener('click', function () {
+          modePills.forEach(function (x) { x.classList.remove('is-active'); });
+          p.classList.add('is-active');
+        });
+      });
+
+      // Switches sync
+      var sysOn = true;
+      function syncSys(val) {
+        sysOn = val;
+        document.getElementById('swOverviewSysProxy').setAttribute('aria-checked', sysOn ? 'true' : 'false');
+        document.getElementById('swPopSysProxy').setAttribute('aria-checked', sysOn ? 'true' : 'false');
+      }
+      document.querySelectorAll('.sfw-switch:not([disabled])').forEach(function (sw) {
+        sw.addEventListener('click', function () {
+          var next = sw.getAttribute('aria-checked') !== 'true';
+          if (sw.id === 'swOverviewSysProxy' || sw.id === 'swPopSysProxy') {
+            syncSys(next);
+          } else {
+            sw.setAttribute('aria-checked', next ? 'true' : 'false');
+          }
+        });
+      });
+
+      // Group node select & ping
+      document.querySelectorAll('[data-group]').forEach(function (grp) {
+        var items = grp.querySelectorAll('.sfw-node-item');
+        items.forEach(function (it) {
+          it.addEventListener('click', function () {
+            items.forEach(function (x) { x.classList.remove('is-selected'); });
+            it.classList.add('is-selected');
+          });
+        });
+        var pingBtn = grp.querySelector('.btn-ping');
+        if (pingBtn) {
+          pingBtn.addEventListener('click', function () {
+            grp.querySelectorAll('[data-ms]').forEach(function (m) {
+              var b = parseInt(m.getAttribute('data-ms'), 10) || 40;
+              m.textContent = Math.max(12, b + Math.floor(Math.random() * 15) - 7) + ' ms';
+            });
+          });
+        }
+      });
+
+      // Connections
+      document.querySelectorAll('.kill-btn').forEach(function (b) {
+        b.addEventListener('click', function () {
+          var tr = b.closest('tr');
+          if (tr) tr.remove();
+        });
+      });
+      document.getElementById('btnCloseAll').addEventListener('click', function () {
+        document.querySelectorAll('#connTbl tbody tr').forEach(function (r) { r.remove(); });
+      });
+      document.getElementById('connSearch').addEventListener('input', function (e) {
+        var q = e.target.value.trim().toLowerCase();
+        document.querySelectorAll('#connTbl tbody tr').forEach(function (r) {
+          r.style.display = !q || r.textContent.toLowerCase().indexOf(q) !== -1 ? '' : 'none';
+        });
+      });
+
+      // Tools ping & Quick popover
+      document.getElementById('btnToolPing').addEventListener('click', function () {
+        document.querySelectorAll('[data-tool-ms]').forEach(function (m) {
+          var b = parseInt(m.getAttribute('data-tool-ms'), 10) || 40;
+          m.textContent = Math.max(14, b + Math.floor(Math.random() * 15) - 7) + ' ms';
+        });
+      });
+      var pop = document.getElementById('quickPopover');
+      document.getElementById('btnQuickSliders').addEventListener('click', function () {
+        pop.classList.toggle('is-open');
+      });
+    })();
+  </script>
+</body>
+</html>

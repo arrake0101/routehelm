@@ -129,9 +129,13 @@ export interface PatchRequest {
 
 export interface ProbeHubSettings {
     /**
-     * "auto" | "cloudflare" | "host" | "disabled"
+     * "auto" | "cloudflare" | "cfsm" | "host" | "disabled"
      */
     "mode": string;
+    "endpoint"?: string;
+    "apiSecretRef"?: string;
+    "appPasswordRef"?: string;
+    "d1DatabaseId"?: string;
     "cfAccountId"?: string;
     "cfTokenSecretRef"?: string;
     "cfWorkerName"?: string;
@@ -144,6 +148,12 @@ export interface ProbeHubSettings {
     "readSecretRef"?: string;
     "autoLinkSubscriptions": boolean;
     "monthlyQuotaWarnPct": number;
+    "defaultThemeUrl"?: string;
+
+    /**
+     * "cards" | "compact" | "table" | "atlas"
+     */
+    "dashboardLayout"?: string;
 }
 
 export interface ProviderConfig {

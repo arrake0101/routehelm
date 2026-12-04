@@ -44,13 +44,27 @@ func init() {
 	application.RegisterEvent[any]("flow:step")
 	application.RegisterEvent[any]("flow:step_log")
 	application.RegisterEvent[any]("flow:artifact")
+	application.RegisterEvent[any]("proxy:status")
+	application.RegisterEvent[any]("proxy:traffic")
+	application.RegisterEvent[any]("proxy:memory")
+	application.RegisterEvent[any]("proxy:log")
+	application.RegisterEvent[any]("proxy:connections")
+	application.RegisterEvent[any]("proxy:kernel_progress")
 }
 
 type trayMenuLabels struct {
-	OpenWindow    string
-	Subscriptions string
-	Workflows     string
-	Quit          string
+	OpenWindow     string
+	LocalProxy     string
+	ProxyRunning   string
+	ProxyStopped   string
+	SystemProxyOn  string
+	SystemProxyOff string
+	ModeRule       string
+	ModeGlobal     string
+	ModeDirect     string
+	Subscriptions  string
+	Workflows      string
+	Quit           string
 }
 
 func resolveTrayMenuLabels(deps *Deps) (string, trayMenuLabels) {
@@ -62,23 +76,63 @@ func resolveTrayMenuLabels(deps *Deps) (string, trayMenuLabels) {
 	}
 	isZh := strings.HasPrefix(strings.ToLower(locale), "zh")
 	labels := trayMenuLabels{
-		OpenWindow:    "Open RouteHelm",
-		Subscriptions: "Nodes & Subscriptions",
-		Workflows:     "Workflow Center",
-		Quit:          "Quit RouteHelm",
+		OpenWindow:     "Open RouteHelm",
+		LocalProxy:     "Local Proxy",
+		ProxyRunning:   "Proxy Running",
+		ProxyStopped:   "Proxy Stopped",
+		SystemProxyOn:  "System Proxy: ON",
+		SystemProxyOff: "System Proxy: OFF",
+		ModeRule:       "Mode: Rule",
+		ModeGlobal:     "Mode: Global",
+		ModeDirect:     "Mode: Direct",
+		Subscriptions:  "Nodes & Subscriptions",
+		Workflows:      "Workflow Center",
+		Quit:           "Quit RouteHelm",
 	}
 	if isZh {
 		labels = trayMenuLabels{
-			OpenWindow:    "打开主窗口",
-			Subscriptions: "节点与订阅",
-			Workflows:     "流程中心",
-			Quit:          "退出 RouteHelm",
+			OpenWindow:     "打开主窗口",
+			LocalProxy:     "本机代理",
+			ProxyRunning:   "代理运行中",
+			ProxyStopped:   "代理已停止",
+			SystemProxyOn:  "系统代理：已开启",
+			SystemProxyOff: "系统代理：已关闭",
+			ModeRule:       "规则模式 (Rule)",
+			ModeGlobal:     "全局模式 (Global)",
+			ModeDirect:     "直连模式 (Direct)",
+			Subscriptions:  "节点与订阅",
+			Workflows:      "流程中心",
+			Quit:           "退出 RouteHelm",
 		}
 	}
 	if deps != nil && deps.I18n != nil {
 		cat := deps.I18n.Catalog(locale)
 		if v := strings.TrimSpace(cat["core.tray.openWindow"]); v != "" {
 			labels.OpenWindow = v
+		}
+		if v := strings.TrimSpace(cat["core.tray.localProxy"]); v != "" {
+			labels.LocalProxy = v
+		}
+		if v := strings.TrimSpace(cat["core.tray.proxyRunning"]); v != "" {
+			labels.ProxyRunning = v
+		}
+		if v := strings.TrimSpace(cat["core.tray.proxyStopped"]); v != "" {
+			labels.ProxyStopped = v
+		}
+		if v := strings.TrimSpace(cat["core.tray.systemProxyOn"]); v != "" {
+			labels.SystemProxyOn = v
+		}
+		if v := strings.TrimSpace(cat["core.tray.systemProxyOff"]); v != "" {
+			labels.SystemProxyOff = v
+		}
+		if v := strings.TrimSpace(cat["core.tray.modeRule"]); v != "" {
+			labels.ModeRule = v
+		}
+		if v := strings.TrimSpace(cat["core.tray.modeGlobal"]); v != "" {
+			labels.ModeGlobal = v
+		}
+		if v := strings.TrimSpace(cat["core.tray.modeDirect"]); v != "" {
+			labels.ModeDirect = v
 		}
 		if v := strings.TrimSpace(cat["core.tray.subscriptions"]); v != "" {
 			labels.Subscriptions = v
@@ -152,10 +206,21 @@ func buildTrayTooltip(deps *Deps) string {
 			}
 		}
 	}
-	if isZh {
-		return fmt.Sprintf("RouteHelm · 在线主机 %d/%d · 探针 %s", onlineHosts, totalHosts, hubLabel)
+	proxyTag := ""
+	if deps != nil && deps.Proxy != nil {
+		ps := deps.Proxy.Status()
+		if ps.Running {
+			if isZh {
+				proxyTag = fmt.Sprintf(" · 代理 %s", strings.ToUpper(ps.Mode))
+			} else {
+				proxyTag = fmt.Sprintf(" · Proxy %s", strings.ToUpper(ps.Mode))
+			}
+		}
 	}
-	return fmt.Sprintf("RouteHelm · Hosts %d/%d online · Probe %s", onlineHosts, totalHosts, hubLabel)
+	if isZh {
+		return fmt.Sprintf("RouteHelm · 在线主机 %d/%d · 探针 %s%s", onlineHosts, totalHosts, hubLabel, proxyTag)
+	}
+	return fmt.Sprintf("RouteHelm · Hosts %d/%d online · Probe %s%s", onlineHosts, totalHosts, hubLabel, proxyTag)
 }
 
 func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
@@ -178,6 +243,7 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 			application.NewService(deps.AgentSvc),
 			application.NewService(deps.FlowSvc),
 			application.NewService(deps.SubscriptionSvc),
+			application.NewService(deps.ProxySvc),
 			application.NewService(deps.ProbeSvc),
 			application.NewService(deps.UpdaterSvc),
 		},
@@ -223,11 +289,17 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 		if win != nil {
 			win.Hide()
 		}
+		if deps != nil && deps.Proxy != nil {
+			deps.Proxy.SetWindowHidden(true)
+		}
 		return nil
 	})
 	openMainWindow := func() {
 		winMu.Lock()
 		defer winMu.Unlock()
+		if deps != nil && deps.Proxy != nil {
+			deps.Proxy.SetWindowHidden(false)
+		}
 		if mainWin != nil {
 			mainWin.UnMinimise()
 			mainWin.Show()
@@ -252,6 +324,9 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 					ev.Cancel()
 				}
 				win.Hide()
+				if deps.Proxy != nil {
+					deps.Proxy.SetWindowHidden(true)
+				}
 				deps.Emit("shell:minimized_to_tray", map[string]bool{"ok": true})
 			}
 		})
@@ -276,7 +351,34 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 	var lastTooltip string
 	rebuildTrayMenu := func(force bool) {
 		locale, labels := resolveTrayMenuLabels(deps)
-		sig := locale + "|" + labels.OpenWindow + "|" + labels.Subscriptions + "|" + labels.Workflows + "|" + labels.Quit
+		proxyRunning := false
+		sysProxyOn := false
+		proxyMode := "rule"
+		proxyListen := "127.0.0.1:7897"
+		if deps != nil && deps.Proxy != nil {
+			ps := deps.Proxy.Status()
+			proxyRunning = ps.Running
+			sysProxyOn = ps.SystemProxyEnabled
+			if ps.Mode != "" {
+				proxyMode = ps.Mode
+			}
+			if ps.MixedListen != "" {
+				proxyListen = ps.MixedListen
+			}
+		} else if deps != nil && deps.Config != nil {
+			lp := deps.Config.Get().LocalProxy
+			if lp.LastMode != "" {
+				proxyMode = lp.LastMode
+			}
+		}
+
+		sig := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%v|%v|%s|%s",
+			locale,
+			labels.OpenWindow, labels.LocalProxy, labels.ProxyRunning, labels.ProxyStopped,
+			labels.SystemProxyOn, labels.SystemProxyOff,
+			labels.ModeRule, labels.ModeGlobal, labels.ModeDirect,
+			proxyRunning, sysProxyOn, proxyMode, proxyListen,
+		)
 		trayMu.Lock()
 		if !force && sig == lastMenuSig {
 			trayMu.Unlock()
@@ -289,6 +391,10 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 		menu.Add(labels.OpenWindow).OnClick(func(_ *application.Context) {
 			openMainWindow()
 		})
+		menu.Add(labels.LocalProxy).OnClick(func(_ *application.Context) {
+			openMainWindow()
+			deps.Emit("agent:ui_nav", map[string]any{"route": "proxy"})
+		})
 		menu.Add(labels.Subscriptions).OnClick(func(_ *application.Context) {
 			openMainWindow()
 			deps.Emit("agent:ui_nav", map[string]any{"route": "subscriptions"})
@@ -297,6 +403,59 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 			openMainWindow()
 			deps.Emit("agent:ui_nav", map[string]any{"route": "workflows"})
 		})
+		menu.AddSeparator()
+
+		statusLabel := labels.ProxyStopped
+		if proxyRunning {
+			statusLabel = fmt.Sprintf("● %s (%s)", labels.ProxyRunning, proxyListen)
+		}
+		menu.Add(statusLabel).OnClick(func(_ *application.Context) {
+			openMainWindow()
+			deps.Emit("agent:ui_nav", map[string]any{"route": "proxy"})
+		})
+
+		sysProxyLabel := labels.SystemProxyOff
+		if sysProxyOn {
+			sysProxyLabel = "✓ " + labels.SystemProxyOn
+		}
+		menu.Add(sysProxyLabel).OnClick(func(_ *application.Context) {
+			if deps == nil || deps.ProxySvc == nil {
+				return
+			}
+			go func(currentlyRunning, currentlyEnabled bool) {
+				if !currentlyRunning && !currentlyEnabled {
+					enable := true
+					_, _ = deps.ProxySvc.Start(ProxyStartRequest{SystemProxy: &enable})
+					return
+				}
+				_, _ = deps.ProxySvc.SetSystemProxy(!currentlyEnabled)
+			}(proxyRunning, sysProxyOn)
+		})
+
+		modeItems := []struct {
+			mode  string
+			label string
+		}{
+			{"rule", labels.ModeRule},
+			{"global", labels.ModeGlobal},
+			{"direct", labels.ModeDirect},
+		}
+		for _, mi := range modeItems {
+			mVal := mi.mode
+			text := mi.label
+			if strings.EqualFold(proxyMode, mVal) {
+				text = "✓ " + text
+			}
+			menu.Add(text).OnClick(func(_ *application.Context) {
+				if deps == nil || deps.ProxySvc == nil {
+					return
+				}
+				go func(targetMode string) {
+					_, _ = deps.ProxySvc.SetMode(targetMode)
+				}(mVal)
+			})
+		}
+
 		menu.AddSeparator()
 		menu.Add(labels.Quit).OnClick(func(_ *application.Context) {
 			st := deps.Shell.CanQuit()
@@ -329,7 +488,7 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 	deps.AddEmitter(func(event string, data any) {
 		wailsApp.Event.Emit(event, data)
 		switch event {
-		case "i18n:updated", "settings:updated":
+		case "i18n:updated", "settings:updated", "proxy:status":
 			rebuildTrayMenu(false)
 			refreshTrayTooltip(false)
 		case "probe:telemetry", "vps:updated":

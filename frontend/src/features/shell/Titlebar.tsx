@@ -22,6 +22,8 @@ import {
 } from '@/components/ui';
 import { detectRuntimeMode } from '@/lib/bridge';
 import { hasCjk, stripCjkInMono, translate, type LocaleInfo } from '@/lib/i18n';
+import type { ProxyRuntimeStatus } from '@/lib/proxy-types';
+import { TitlebarProxyChip } from '@/features/proxy/TitlebarProxyChip';
 
 const FALLBACK_LOCALES: LocaleInfo[] = [
   { code: 'zh-CN', name: '简体中文', builtIn: true, coverage: 100, valid: true },
@@ -37,6 +39,7 @@ export interface TitlebarFlowDirBadge {
 export interface TitlebarProps {
   breadcrumb: string;
   flowDirBadge?: TitlebarFlowDirBadge | null;
+  proxyStatus?: ProxyRuntimeStatus | null;
   effectiveMode: 'light' | 'dark';
   locale: string;
   locales?: LocaleInfo[];
@@ -44,12 +47,14 @@ export interface TitlebarProps {
   onToggleRail: () => void;
   onToggleTheme: () => void;
   onSelectLocale: (code: string) => void;
+  onOpenProxy?: () => void;
   onRequestClose?: () => void;
 }
 
 function TitlebarImpl({
   breadcrumb,
   flowDirBadge = null,
+  proxyStatus = null,
   effectiveMode,
   locale,
   locales = FALLBACK_LOCALES,
@@ -57,6 +62,7 @@ function TitlebarImpl({
   onToggleRail,
   onToggleTheme,
   onSelectLocale,
+  onOpenProxy,
   onRequestClose,
 }: TitlebarProps): React.ReactElement {
   const validLocales = locales.filter((item) => item.valid);
@@ -123,6 +129,9 @@ function TitlebarImpl({
       <div className="rh-titlebar-drag" data-wails-drag="" />
 
       <div className="rh-titlebar-actions">
+        {proxyStatus && (
+          <TitlebarProxyChip status={proxyStatus} locale={locale} onClick={onOpenProxy} />
+        )}
         <Menu>
           <MenuTrigger
             render={

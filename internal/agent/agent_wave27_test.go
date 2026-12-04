@@ -42,12 +42,12 @@ func TestWave27BoilerplateTokenDietAndCapabilityGating(t *testing.T) {
 	}
 
 	defTools := mgr.caps.ToolDefinitions(defCfg)
-	if len(defTools) != 30 {
-		t.Fatalf("expected 30 default tools (Wave 29: 11 old workflow tools consolidated into 5 orthogonal Flow v2 tools), got %d", len(defTools))
+	if len(defTools) != 31 {
+		t.Fatalf("expected 31 default tools (Wave 29 30 tools + read-only proxy_status_read), got %d", len(defTools))
 	}
 	defToolsJSON, _ := json.Marshal(defTools)
 	defTotalBytes := len(defSys) + len(defToolsJSON)
-	t.Logf("[Wave29 Measured Default 30-tool] system=%d B, toolsJSON=%d B, total=%d B (~%d est tokens)",
+	t.Logf("[Wave31 Measured Default 31-tool] system=%d B, toolsJSON=%d B, total=%d B (~%d est tokens)",
 		len(defSys), len(defToolsJSON), defTotalBytes, (defTotalBytes+3)/4)
 
 	// Baseline was ~8,354 B system + ~29,051 B tools = ~37,405 B (excl. skills); enforce >50% savings!
@@ -55,7 +55,7 @@ func TestWave27BoilerplateTokenDietAndCapabilityGating(t *testing.T) {
 		t.Fatalf("expected compact default system prompt <=3600 B (was 8354 B), got %d B", len(defSys))
 	}
 	if len(defToolsJSON) > 15500 {
-		t.Fatalf("expected slimmed default 30-tool JSON <=15500 B (was ~29051 B), got %d B", len(defToolsJSON))
+		t.Fatalf("expected slimmed default 31-tool JSON <=15500 B (was ~29051 B), got %d B", len(defToolsJSON))
 	}
 
 	// 2. Cached ToolDefinitions hit & live invalidation when enabling all 13 capabilities
@@ -67,8 +67,8 @@ func TestWave27BoilerplateTokenDietAndCapabilityGating(t *testing.T) {
 	setCapTest(t, cfg, config.PatchOp{Path: "agent.capabilities.apiConnectors", Value: true})
 	allCfg := cfg.Get()
 	allTools := mgr.caps.ToolDefinitions(allCfg)
-	if len(allTools) != 38 {
-		t.Fatalf("expected 38 tools with all 13 capabilities enabled, got %d", len(allTools))
+	if len(allTools) != 39 {
+		t.Fatalf("expected 39 tools with all 13 capabilities enabled, got %d", len(allTools))
 	}
 	allToolsJSON, _ := json.Marshal(allTools)
 	allSys := mgr.buildLLMMessages(ctx, sess.ID, "zh-CN", nil)[0].Content

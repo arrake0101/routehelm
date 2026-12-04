@@ -21,9 +21,11 @@ import {
   I18nApi,
   LogsApi,
   ProbeApi,
+  ProxyApi,
   SettingsApi,
   ShellApi,
   SshApi,
+  SubscriptionsApi,
   UpdaterApi,
   VaultApi,
   type ActiveSessionInfo,
@@ -33,6 +35,8 @@ import {
   type GuardChoice,
   type HostRecord,
   type LogEntry,
+  type MonitorDashboardLayout,
+  type ProxyRuntimeStatus,
   type QuitGuardStatus,
   type SshStreamChunk,
   type UpdaterStatus,
@@ -77,38 +81,59 @@ import type { SettingsTabId, SettingsWorkspaceProps } from '@/features/settings/
 import { CommandPalette } from '@/features/shell/CommandPalette';
 import { AntiKillGuardModal } from '@/features/shell/AntiKillGuardModal';
 import { LiveLogBar } from '@/features/shell/LiveLogBar';
-import { NavRail, type ActiveRoute, type ActiveSessionItem } from '@/features/shell/NavRail';
+import {
+  NavRail,
+  type ActiveRoute,
+  type ActiveSessionItem,
+  type NavRailProps,
+} from '@/features/shell/NavRail';
 import { Titlebar, type TitlebarFlowDirBadge } from '@/features/shell/Titlebar';
+import type { ProxySubViewId } from '@/features/proxy/ProxyWorkbench';
 import type { SubscriptionTabKey } from '@/features/subscription/SubscriptionWorkbench';
 import type { ActiveFlowMeta } from '@/features/flow/FlowWorkspace';
 import type { FlowAskAgentPayload, FlowWorkspaceSeed } from '@/features/flow/flowUtils';
 import type { AgentContextRef, AgentContextSeed } from '@/lib/agent-types';
+import type { SimulateRouteInput } from '@/lib/subscription-types';
 import {
   normalizeProbeTelemetryEvent,
   type ProbeTelemetryEvent,
 } from '@/lib/probe-types';
 
+const loadMonitorDashboard = () =>
+  import('@/features/monitor/MonitorDashboard').then((m) => ({
+    default: m.MonitorDashboard,
+  }));
 const loadFlowWorkspace = () =>
   import('@/features/flow/FlowWorkspace').then((m) => ({ default: m.FlowWorkspace }));
 const loadSubscriptionWorkbench = () =>
   import('@/features/subscription/SubscriptionWorkbench').then((m) => ({
     default: m.SubscriptionWorkbench,
   }));
+const loadProxyWorkbench = () =>
+  import('@/features/proxy/ProxyWorkbench').then((m) => ({
+    default: m.ProxyWorkbench,
+  }));
 const loadSettingsWorkspace = () =>
   import('@/features/settings/SettingsWorkspace').then((m) => ({ default: m.SettingsWorkspace }));
 const loadAgentDrawer = () =>
   import('@/features/agent/AgentDrawer').then((m) => ({ default: m.AgentDrawer }));
 
+const LazyMonitorDashboard = lazy(loadMonitorDashboard);
 const LazyFlowWorkspace = lazy(loadFlowWorkspace);
 const LazySubscriptionWorkbench = lazy(loadSubscriptionWorkbench);
+const LazyProxyWorkbench = lazy(loadProxyWorkbench);
 const LazySettingsWorkspace = lazy(loadSettingsWorkspace);
 const LazyAgentDrawer = lazy(loadAgentDrawer);
 
 export function prefetchRouteWorkspace(route: ActiveRoute): void {
-  if (route === 'workflows') {
+  if (route === 'monitor') {
+    void loadMonitorDashboard().catch(() => {});
+  } else if (route === 'workflows') {
     void loadFlowWorkspace().catch(() => {});
   } else if (route === 'subscriptions') {
     void loadSubscriptionWorkbench().catch(() => {});
+  } else if (route === 'proxy') {
+    void loadProxyWorkbench().catch(() => {});
   } else if (route === 'settings') {
     void loadSettingsWorkspace().catch(() => {});
   }
@@ -119,11 +144,25 @@ export function prefetchAgentDrawer(): void {
 }
 
 export function prefetchLazyWorkspaces(): void {
+  void loadMonitorDashboard().catch(() => {});
   void loadFlowWorkspace().catch(() => {});
   void loadSubscriptionWorkbench().catch(() => {});
+  void loadProxyWorkbench().catch(() => {});
   void loadSettingsWorkspace().catch(() => {});
   prefetchSshTerminalTab();
   void preloadTerminalEngine().catch(() => {});
+}
+
+function NavRailWithMonitorAlert(
+  props: Omit<NavRailProps, 'hasMonitorOfflineAlert'>,
+): React.ReactElement {
+  const probeHubStatus = useProbeHubStatus();
+  const hasMonitorOfflineAlert = Boolean(
+    probeHubStatus &&
+      probeHubStatus.totalHosts > 0 &&
+      probeHubStatus.onlineHosts < probeHubStatus.totalHosts,
+  );
+  return <NavRail {...props} hasMonitorOfflineAlert={hasMonitorOfflineAlert} />;
 }
 
 function SettingsWorkspaceWithProbeStatus(
@@ -266,6 +305,10 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const [subscriptionHosts, setSubscriptionHosts] = useState<HostRecord[]>([]);
   const [subscriptionTab, setSubscriptionTab] = useState<SubscriptionTabKey>('nodes');
   const [subscriptionTabNonce, setSubscriptionTabNonce] = useState(0);
+  const [proxyStatus, setProxyStatus] = useState<ProxyRuntimeStatus | null>(null);
+  const [proxyView, setProxyView] = useState<ProxySubViewId>('overview');
+  const [proxyViewNonce, setProxyViewNonce] = useState(0);
+  const [monitorThemeStoreNonce, setMonitorThemeStoreNonce] = useState(0);
   const [activeSessions, setActiveSessions] = useState<ActiveSessionInfo[]>([]);
   const [railExpanded, setRailExpanded] = useState(false);
   const railExpandedRef = useRef(false);
@@ -579,6 +622,11 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         if (nav.tab === 'overview' || nav.tab === 'ssh' || nav.tab === 'sftp' || nav.tab === 'logs') {
           setHostTab(nav.tab);
         }
+      } else if (nav.route === 'monitor') {
+        setActiveRoute('monitor');
+        if (nav.tab === 'themes' || nav.tab === 'themeStore') {
+          setMonitorThemeStoreNonce((v) => v + 1);
+        }
       } else if (nav.route === 'workflows' || nav.route === 'flows') {
         const targetSlug = nav.flowSlug || nav.workflowId;
         if (targetSlug) {
@@ -600,6 +648,19 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           setSubscriptionTabNonce((v) => v + 1);
         }
         setActiveRoute('subscriptions');
+      } else if (nav.route === 'proxy') {
+        if (
+          nav.tab === 'overview' ||
+          nav.tab === 'groups' ||
+          nav.tab === 'connections' ||
+          nav.tab === 'rules' ||
+          nav.tab === 'logs' ||
+          nav.tab === 'tools'
+        ) {
+          setProxyView(nav.tab);
+          setProxyViewNonce((v) => v + 1);
+        }
+        setActiveRoute('proxy');
       } else if (nav.route === 'settings') {
         setActiveRoute('settings');
         if (
@@ -607,6 +668,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           nav.tab === 'agent' ||
           nav.tab === 'connectors' ||
           nav.tab === 'probeHub' ||
+          nav.tab === 'localProxy' ||
           nav.tab === 'vault' ||
           nav.tab === 'general'
         ) {
@@ -626,6 +688,95 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     setActiveRoute('settings');
     setSettingsTab('probeHub');
   }, []);
+
+  const handleOpenProxy = useCallback(() => {
+    setActiveRoute('proxy');
+  }, []);
+
+  const handleOpenLocalProxySettings = useCallback(() => {
+    setActiveRoute('settings');
+    setSettingsTab('localProxy');
+  }, []);
+
+  const handleEditProxyRoutingPolicy = useCallback(() => {
+    setSubscriptionTab('routing');
+    setSubscriptionTabNonce((v) => v + 1);
+    setActiveRoute('subscriptions');
+  }, []);
+
+  const handleProxySimulateRoute = useCallback(
+    (input: SimulateRouteInput) => SubscriptionsApi.simulateRoute(input),
+    [],
+  );
+
+  const handleOpenMonitorDashboard = useCallback(() => {
+    setActiveRoute('monitor');
+  }, []);
+
+  const handleOpenThemeStore = useCallback(() => {
+    setActiveRoute('monitor');
+    setMonitorThemeStoreNonce((v) => v + 1);
+  }, []);
+
+  const handleMonitorOpenHostSsh = useCallback((hostId: string) => {
+    if (hostId) setSelectedHostId(hostId);
+    setHostTab('ssh');
+    setActiveRoute('hosts');
+  }, []);
+
+  const handleMonitorOpenHostSftp = useCallback((hostId: string) => {
+    if (hostId) setSelectedHostId(hostId);
+    setHostTab('sftp');
+    setActiveRoute('hosts');
+  }, []);
+
+  const handleMonitorOpenHostOverview = useCallback((hostId: string) => {
+    if (hostId) setSelectedHostId(hostId);
+    setHostTab('overview');
+    setActiveRoute('hosts');
+  }, []);
+
+  const handleMonitorRunHostFlow = useCallback(
+    (hostId: string) => {
+      setFlowSeed({
+        nonce: nextFlowSeedNonce(),
+        hostIds: hostId ? [hostId] : [],
+      });
+      setActiveRoute('workflows');
+    },
+    [nextFlowSeedNonce],
+  );
+
+  const handleMonitorOpenSubscriptions = useCallback(() => {
+    setActiveRoute('subscriptions');
+  }, []);
+
+  const handleRefreshHosts = useCallback(() => {
+    setHostsRefreshTick((v) => v + 1);
+  }, []);
+
+  const handleSaveMonitorDashboardLayout = useCallback(
+    async (layout: MonitorDashboardLayout) => {
+      await enqueueSettingsMutation(async () => {
+        const res = await SettingsApi.patch({
+          caller: 'user',
+          ops: [{ path: 'probeHub.dashboardLayout', value: layout }],
+        });
+        if (res.settings) {
+          userCommittedSettingsRef.current = true;
+          userDirtyPreviewRef.current = false;
+          applyCommittedSettings(res.settings);
+        }
+      });
+    },
+    [applyCommittedSettings, enqueueSettingsMutation],
+  );
+
+  useEffect(() => {
+    if (activeRoute !== 'monitor' && monitorThemeStoreNonce > 0) {
+      setMonitorThemeStoreNonce(0);
+    }
+  }, [activeRoute, monitorThemeStoreNonce]);
 
   const handleSaveTerminalSnippets = useCallback(
     async (nextSnippets: TerminalSnippet[]) => {
@@ -650,6 +801,60 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       setAgentMounted(true);
     }
   }, [agentOpen, agentSeed]);
+
+  // Subscribe to Local Proxy status; pause high-frequency updates while hidden/minimized to tray and re-sync on wake
+  useEffect(() => {
+    let active = true;
+    let pendingStatus: ProxyRuntimeStatus | null = null;
+    let pausedWhileHidden = false;
+
+    const syncStatus = () => {
+      void ProxyApi.getStatus()
+        .then((st) => {
+          if (active) setProxyStatus(st);
+        })
+        .catch(() => {});
+    };
+
+    syncStatus();
+
+    const unsubStatus = ProxyApi.subscribeStatus
+      ? ProxyApi.subscribeStatus((next) => {
+          if (!active) return;
+          if (typeof document !== 'undefined' && document.hidden) {
+            pendingStatus = next;
+            pausedWhileHidden = true;
+            return;
+          }
+          setProxyStatus(next);
+        })
+      : undefined;
+
+    const handleVisibilityChange = () => {
+      if (!active || typeof document === 'undefined' || document.hidden) return;
+      if (pendingStatus) {
+        const flushed = pendingStatus;
+        pendingStatus = null;
+        setProxyStatus(flushed);
+      }
+      if (pausedWhileHidden) {
+        pausedWhileHidden = false;
+      }
+      syncStatus();
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    return () => {
+      active = false;
+      unsubStatus?.();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
+  }, []);
 
   // Defer UpdaterApi.listSnapshots() until Settings -> General is actually visited
   const snapshotsLoadedRef = useRef(false);
@@ -1279,6 +1484,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
 
   const handlePaletteAction = (action: string) => {
     if (action === 'route:hosts') setActiveRoute('hosts');
+    else if (action === 'route:monitor') setActiveRoute('monitor');
     else if (action === 'action:add-host') {
       setActiveRoute('hosts');
       setAddHostTick((v) => v + 1);
@@ -1291,6 +1497,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       setActiveRoute('hosts');
     } else if (action === 'route:workflows') setActiveRoute('workflows');
     else if (action === 'route:subscriptions') setActiveRoute('subscriptions');
+    else if (action === 'route:proxy') setActiveRoute('proxy');
     else if (action.startsWith('flow:template:') || action.startsWith('workflow:template:')) {
       const rawTpl = action.startsWith('flow:template:')
         ? action.slice('flow:template:'.length)
@@ -1510,11 +1717,15 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const breadcrumb =
     activeRoute === 'hosts'
       ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.hosts')}`
-      : activeRoute === 'workflows'
-        ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.workflows')}`
-        : activeRoute === 'subscriptions'
-          ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.subscriptions')}`
-          : `RouteHelm / ${translate(effectiveLocale, 'core.settings.title')} / ${translate(effectiveLocale, `core.settings.tab.${settingsTab}`)}`;
+      : activeRoute === 'monitor'
+        ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.monitor')}`
+        : activeRoute === 'workflows'
+          ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.workflows')}`
+          : activeRoute === 'subscriptions'
+            ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.subscriptions')}`
+            : activeRoute === 'proxy'
+              ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.proxy')}`
+              : `RouteHelm / ${translate(effectiveLocale, 'core.settings.title')} / ${translate(effectiveLocale, `core.settings.tab.${settingsTab}`)}`;
 
   return (
     <TooltipProvider>
@@ -1522,6 +1733,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         <Titlebar
           breadcrumb={breadcrumb}
           flowDirBadge={titlebarFlowDirBadge}
+          proxyStatus={proxyStatus}
           effectiveMode={effectiveMode}
           locale={effectiveLocale}
           locales={locales}
@@ -1529,15 +1741,17 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           onToggleRail={handleToggleRailSync}
           onToggleTheme={handleToggleThemeSync}
           onSelectLocale={handleSelectLocaleSync}
+          onOpenProxy={handleOpenProxy}
           onRequestClose={handleRequestCloseSync}
         />
 
         <div className="rh-shell-body">
-          <NavRail
+          <NavRailWithMonitorAlert
             expanded={railExpanded}
             activeRoute={activeRoute}
             agentDrawerOpen={agentOpen}
             locale={effectiveLocale}
+            hasProxyActive={Boolean(proxyStatus?.running)}
             hasAgentUnread={unreadCronCount > 0}
             hasUpdateNotice={Boolean(updaterStatus.updateAvailable && !updaterStatus.skipped)}
             activeSessions={navActiveSessions}
@@ -1609,6 +1823,35 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                   onAskAgent={handleHostAskAgent}
                 />
               )}
+              {activeRoute === 'monitor' && (
+                <Suspense
+                  fallback={
+                    <div
+                      className="flex flex-1 items-center justify-center gap-2 p-6 text-[12px] text-[var(--rh-text-muted)]"
+                      data-testid="workspace-lazy-fallback"
+                    >
+                      <Loader2 className="h-4 w-4 animate-spin text-[var(--rh-primary)]" />
+                      <span>{translate(effectiveLocale, 'core.shell.lazyLoading')}</span>
+                    </div>
+                  }
+                >
+                  <LazyMonitorDashboard
+                    locale={effectiveLocale}
+                    settings={settings}
+                    hostsRefreshTick={hostsRefreshTick}
+                    openThemeStoreNonce={monitorThemeStoreNonce}
+                    onOpenHostSsh={handleMonitorOpenHostSsh}
+                    onOpenHostSftp={handleMonitorOpenHostSftp}
+                    onOpenHostOverview={handleMonitorOpenHostOverview}
+                    onRunHostFlow={handleMonitorRunHostFlow}
+                    onOpenSubscriptions={handleMonitorOpenSubscriptions}
+                    onOpenProbeSettings={handleOpenProbeHubSettings}
+                    onAskAgent={handleHostAskAgent}
+                    onRefreshHosts={handleRefreshHosts}
+                    onSaveDashboardLayout={handleSaveMonitorDashboardLayout}
+                  />
+                </Suspense>
+              )}
               {activeRoute === 'workflows' && (
                 <Suspense
                   fallback={
@@ -1653,6 +1896,31 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                     hosts={subscriptionHosts}
                     initialTab={subscriptionTab}
                     onJumpToHost={handleJumpToHost}
+                  />
+                </Suspense>
+              )}
+              {activeRoute === 'proxy' && (
+                <Suspense
+                  fallback={
+                    <div
+                      className="flex flex-1 items-center justify-center gap-2 p-6 text-[12px] text-[var(--rh-text-muted)]"
+                      data-testid="workspace-lazy-fallback"
+                    >
+                      <Loader2 className="h-4 w-4 animate-spin text-[var(--rh-primary)]" />
+                      <span>{translate(effectiveLocale, 'core.shell.lazyLoading')}</span>
+                    </div>
+                  }
+                >
+                  <LazyProxyWorkbench
+                    key={`proxy-${proxyViewNonce}`}
+                    locale={effectiveLocale}
+                    api={ProxyApi}
+                    initialView={proxyView}
+                    onOpenGlobalProxySettings={handleOpenLocalProxySettings}
+                    onEditRoutingPolicy={handleEditProxyRoutingPolicy}
+                    onJumpToHost={handleJumpToHost}
+                    onSimulateRoute={handleProxySimulateRoute}
+                    onStatusChange={setProxyStatus}
                   />
                 </Suspense>
               )}
@@ -1721,6 +1989,9 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                     onCancelWait={() => void handleCancelWait()}
                     onCreateSnapshot={() => void handleCreateSnapshot()}
                     onRollbackSnapshot={(id) => handleRollbackSnapshot(id)}
+                    onOpenMonitorDashboard={handleOpenMonitorDashboard}
+                    onOpenThemeStore={handleOpenThemeStore}
+                    onProxyStatusMutated={setProxyStatus}
                   />
                 </Suspense>
               )}

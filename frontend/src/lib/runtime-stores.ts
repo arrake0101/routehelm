@@ -110,7 +110,11 @@ export function isSameProbeHubStatus(
     a.onlineHosts === b.onlineHosts &&
     a.totalHosts === b.totalHosts &&
     a.lastError === b.lastError &&
-    a.wsReconnectCount === b.wsReconnectCount
+    a.wsReconnectCount === b.wsReconnectCount &&
+    (a.panelUrl ?? '') === (b.panelUrl ?? '') &&
+    Boolean(a.hasApiSecret) === Boolean(b.hasApiSecret) &&
+    Boolean(a.hasDeployToken) === Boolean(b.hasDeployToken) &&
+    (a.protocol ?? '') === (b.protocol ?? '')
   );
 }
 
@@ -154,9 +158,46 @@ export function useProbeHubStatus(override?: ProbeHubStatus | null): ProbeHubSta
 }
 
 // --- 3. Telemetry By Host External Store (full + per-host granularity + delta sparkline merge) ---
+const BOGUS_TELEMETRY_HOST_IDS = new Set([
+  'stats',
+  'regionstats',
+  'sysconfig',
+  'latestreportupdates',
+]);
+
+export function isBogusTelemetryHostId(hostId: string | undefined | null): boolean {
+  if (!hostId) return true;
+  const trimmed = hostId.trim().toLowerCase();
+  return !trimmed || BOGUS_TELEMETRY_HOST_IDS.has(trimmed);
+}
+
 let telemetrySnapshot: Record<string, HostTelemetryFrame> = EMPTY_TELEMETRY_MAP;
 const telemetryAllListeners = new Set<Listener>();
 const telemetryHostListeners = new Map<string, Set<Listener>>();
+
+function mergePointFields(
+  base: TelemetrySparklinePoint,
+  overlay: TelemetrySparklinePoint,
+): TelemetrySparklinePoint {
+  return {
+    ts: overlay.ts || base.ts,
+    CT: overlay.CT > 0 ? overlay.CT : base.CT,
+    CU: overlay.CU > 0 ? overlay.CU : base.CU,
+    CM: overlay.CM > 0 ? overlay.CM : base.CM,
+    cpuPct:
+      typeof overlay.cpuPct === 'number' && Number.isFinite(overlay.cpuPct)
+        ? overlay.cpuPct
+        : base.cpuPct,
+    rxBps:
+      typeof overlay.rxBps === 'number' && Number.isFinite(overlay.rxBps) && overlay.rxBps > 0
+        ? overlay.rxBps
+        : base.rxBps ?? overlay.rxBps,
+    txBps:
+      typeof overlay.txBps === 'number' && Number.isFinite(overlay.txBps) && overlay.txBps > 0
+        ? overlay.txBps
+        : base.txBps ?? overlay.txBps,
+  };
+}
 
 function mergeSparklinePoints(
   prevPoints: TelemetrySparklinePoint[] | undefined,
@@ -165,18 +206,18 @@ function mergeSparklinePoints(
 ): TelemetrySparklinePoint[] {
   const prev = Array.isArray(prevPoints) ? prevPoints : [];
   const next = Array.isArray(incomingPoints) ? incomingPoints : [];
-  if (isSnapshotInit) {
-    return next.length > MAX_SPARKLINE_POINTS ? next.slice(-MAX_SPARKLINE_POINTS) : next;
-  }
   if (next.length === 0) {
     return prev;
   }
-  if (next.length <= 2 && prev.length > 0) {
+  if (prev.length === 0) {
+    return next.length > MAX_SPARKLINE_POINTS ? next.slice(-MAX_SPARKLINE_POINTS) : next;
+  }
+  if (!isSnapshotInit && next.length <= 2) {
     const merged = prev.slice();
     for (const pt of next) {
       const last = merged[merged.length - 1];
       if (last && pt.ts && last.ts === pt.ts) {
-        merged[merged.length - 1] = pt;
+        merged[merged.length - 1] = mergePointFields(last, pt);
       } else if (!last || !pt.ts || !last.ts || pt.ts > last.ts) {
         merged.push(pt);
       } else {
@@ -186,7 +227,7 @@ function mergeSparklinePoints(
         for (let i = merged.length - 1; i >= 0; i -= 1) {
           const curTs = merged[i].ts;
           if (curTs === pt.ts) {
-            merged[i] = pt;
+            merged[i] = mergePointFields(merged[i], pt);
             replaced = true;
             break;
           }
@@ -205,7 +246,38 @@ function mergeSparklinePoints(
       ? merged.slice(-MAX_SPARKLINE_POINTS)
       : merged;
   }
-  return next.length > MAX_SPARKLINE_POINTS ? next.slice(-MAX_SPARKLINE_POINTS) : next;
+
+  // Multi-point snapshot_init or reconcile: preserve fresher live WSS points chronologically
+  // so 2-second curves never jump backward or reset when a snapshot arrives.
+  const byTs = new Map<string, TelemetrySparklinePoint>();
+  const untimestamped: TelemetrySparklinePoint[] = [];
+  for (const pt of next) {
+    if (pt.ts) {
+      const existing = byTs.get(pt.ts);
+      byTs.set(pt.ts, existing ? mergePointFields(existing, pt) : pt);
+    } else {
+      untimestamped.push(pt);
+    }
+  }
+  const nextLastTs = next[next.length - 1]?.ts || '';
+  for (const pt of prev) {
+    if (!pt.ts) continue;
+    const existing = byTs.get(pt.ts);
+    if (existing) {
+      byTs.set(pt.ts, mergePointFields(existing, pt));
+    } else if (!nextLastTs || pt.ts > nextLastTs || !isSnapshotInit) {
+      byTs.set(pt.ts, pt);
+    }
+  }
+  const combined = Array.from(byTs.values()).sort((a, b) =>
+    a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0,
+  );
+  if (untimestamped.length > 0) {
+    combined.push(...untimestamped);
+  }
+  return combined.length > MAX_SPARKLINE_POINTS
+    ? combined.slice(-MAX_SPARKLINE_POINTS)
+    : combined;
 }
 
 function emitTelemetry(changedHostIds: Iterable<string>): void {
@@ -268,7 +340,7 @@ export function setInitialTelemetry(frames: HostTelemetryFrame[]): void {
   const next: Record<string, HostTelemetryFrame> = { ...telemetrySnapshot };
   const changed: string[] = [];
   for (const frame of frames) {
-    if (!frame?.hostId) continue;
+    if (!frame?.hostId || isBogusTelemetryHostId(frame.hostId)) continue;
     // Do not overwrite fresher live SSE frames with stale initial fetch
     if (!next[frame.hostId]) {
       next[frame.hostId] = frame;
@@ -292,7 +364,7 @@ export function applyTelemetryEvent(parsed: ProbeTelemetryEvent): void {
   const changed: string[] = [];
 
   for (const incoming of frames) {
-    if (!incoming?.hostId) continue;
+    if (!incoming?.hostId || isBogusTelemetryHostId(incoming.hostId)) continue;
     const prev = telemetrySnapshot[incoming.hostId];
     const mergedSparkline = mergeSparklinePoints(
       prev?.sparkline,
@@ -318,7 +390,7 @@ export function applyTelemetryFramesBatch(
   const next: Record<string, HostTelemetryFrame> = { ...telemetrySnapshot };
   const changed: string[] = [];
   for (const incoming of frames) {
-    if (!incoming?.hostId) continue;
+    if (!incoming?.hostId || isBogusTelemetryHostId(incoming.hostId)) continue;
     const prev = next[incoming.hostId];
     const mergedSparkline = mergeSparklinePoints(
       prev?.sparkline,
@@ -359,7 +431,7 @@ export function applyTelemetryEventsBatch(events: ProbeTelemetryEvent[]): void {
       next = { ...telemetrySnapshot };
     }
     for (const incoming of frames) {
-      if (!incoming?.hostId) continue;
+      if (!incoming?.hostId || isBogusTelemetryHostId(incoming.hostId)) continue;
       const prev = next[incoming.hostId];
       const mergedSparkline = mergeSparklinePoints(
         prev?.sparkline,

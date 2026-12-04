@@ -1,0 +1,860 @@
+package probe
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unicode"
+
+	"routehelm/internal/netsec"
+)
+
+const (
+	defaultManagedSingBoxReleaseURL    = "https://github.com/SagerNet/sing-box/releases/download"
+	defaultManagedSingBoxReleaseAPIURL = "https://api.github.com/repos/SagerNet/sing-box/releases/tags"
+	maxManagedSingBoxArchiveBytes      = 80 << 20  // 80 MiB safety cap
+	maxManagedSingBoxBinaryBytes       = 128 << 20 // 128 MiB safety cap
+	maxGitHubReleaseAPIBytes           = 4 << 20   // 4 MiB safety cap for GitHub release JSON
+)
+
+var (
+	// ErrManagedSingBoxMissing is returned by RunManagedSingBoxSpeedtest when no
+	// executable sing-box binary is available via env, custom path, managed dir, bundled dir, or PATH.
+	// Callers MUST surface an explicit actionable prompt (install or specify path) instead of faking 0 Mbps!
+	ErrManagedSingBoxMissing = errors.New("managed sing-box binary not installed")
+
+	errChecksumManifestNotFound = errors.New("checksum manifest not found (HTTP 404)")
+)
+
+var (
+	managedSingBoxReleaseMu      sync.RWMutex
+	managedSingBoxReleaseBase    string
+	managedSingBoxReleaseAPIBase string
+	managedSingBoxHTTPClient     *http.Client
+	managedSingBoxExecPathFn     = os.Executable
+)
+
+// SetManagedSingBoxDownloadOverrideForTest configures a test release base URL and optional HTTP client.
+func SetManagedSingBoxDownloadOverrideForTest(baseURL string, hc *http.Client) {
+	managedSingBoxReleaseMu.Lock()
+	managedSingBoxReleaseBase = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	managedSingBoxHTTPClient = hc
+	managedSingBoxReleaseMu.Unlock()
+}
+
+func setSingBoxReleaseAPIBaseForTest(apiBaseURL string) {
+	managedSingBoxReleaseMu.Lock()
+	managedSingBoxReleaseAPIBase = strings.TrimRight(strings.TrimSpace(apiBaseURL), "/")
+	managedSingBoxReleaseMu.Unlock()
+}
+
+func setSingBoxExecutablePathFnForTest(fn func() (string, error)) {
+	managedSingBoxReleaseMu.Lock()
+	if fn == nil {
+		managedSingBoxExecPathFn = os.Executable
+	} else {
+		managedSingBoxExecPathFn = fn
+	}
+	managedSingBoxReleaseMu.Unlock()
+}
+
+// ManagedSingBoxInfo describes the managed local sing-box binary state.
+type ManagedSingBoxInfo struct {
+	Installed    bool   `json:"installed"`
+	Path         string `json:"path,omitempty"`
+	ExpectedPath string `json:"expectedPath"`
+	Source       string `json:"source,omitempty"` // "env" | "custom" | "managed" | "bundled" | "path" | "missing"
+	Version      string `json:"version,omitempty"`
+	SHA256       string `json:"sha256,omitempty"`
+}
+
+// DownloadManagedSingBoxOptions configures managed sing-box download, mirror proxy, and progress reporting.
+type DownloadManagedSingBoxOptions struct {
+	DataDir    string
+	Version    string
+	MirrorURL  string
+	ProgressFn func(downloaded, total int64)
+}
+
+func singBoxBinaryName() string {
+	if runtime.GOOS == "windows" {
+		return "sing-box.exe"
+	}
+	return "sing-box"
+}
+
+// ManagedSingBoxPath returns the canonical managed sing-box path under <DataDir>/workspace/bin.
+func ManagedSingBoxPath(dataDir string) string {
+	binName := singBoxBinaryName()
+	clean := strings.TrimSpace(dataDir)
+	if clean == "" {
+		return binName
+	}
+	return filepath.Join(clean, "workspace", "bin", binName)
+}
+
+func isSafeExistingLocalBinary(p string) bool {
+	if p == "" || strings.ContainsRune(p, 0) {
+		return false
+	}
+	if strings.HasPrefix(p, `\\`) || strings.HasPrefix(p, "//") {
+		return false
+	}
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
+}
+
+// ResolveSingBoxBinary resolves the active sing-box executable with strict priority:
+//  1. ROUTEHELM_SINGBOX_BIN environment variable (source="env")
+//  2. customPath user setting (source="custom")
+//  3. <DataDir>/workspace/bin/sing-box(.exe) (source="managed")
+//     and <exeDir>/bin/sing-box(.exe) (source="bundled")
+//  4. exec.LookPath("sing-box") (source="path")
+//  5. missing ("", "missing")
+func ResolveSingBoxBinary(dataDir, customPath string) (binPath, source string) {
+	if envPath := strings.TrimSpace(os.Getenv("ROUTEHELM_SINGBOX_BIN")); envPath != "" {
+		if isSafeExistingLocalBinary(envPath) {
+			return envPath, "env"
+		}
+	}
+	if cp := strings.TrimSpace(customPath); cp != "" {
+		if isSafeExistingLocalBinary(cp) {
+			return cp, "custom"
+		}
+	}
+	if strings.TrimSpace(dataDir) != "" {
+		managed := ManagedSingBoxPath(dataDir)
+		if isSafeExistingLocalBinary(managed) {
+			return managed, "managed"
+		}
+	}
+	managedSingBoxReleaseMu.RLock()
+	exeFn := managedSingBoxExecPathFn
+	managedSingBoxReleaseMu.RUnlock()
+	if exeFn != nil {
+		if exePath, err := exeFn(); err == nil && strings.TrimSpace(exePath) != "" {
+			bundled := filepath.Join(filepath.Dir(exePath), "bin", singBoxBinaryName())
+			if isSafeExistingLocalBinary(bundled) {
+				return bundled, "bundled"
+			}
+		}
+	}
+	if p, err := exec.LookPath("sing-box"); err == nil && strings.TrimSpace(p) != "" {
+		return p, "path"
+	}
+	return "", "missing"
+}
+
+// ManagedSingBoxStatusWithCustom resolves sing-box status honoring an optional user-configured custom binary path.
+func ManagedSingBoxStatusWithCustom(dataDir, customPath string) ManagedSingBoxInfo {
+	expected := ManagedSingBoxPath(dataDir)
+	binPath, src := ResolveSingBoxBinary(dataDir, customPath)
+	if binPath == "" {
+		return ManagedSingBoxInfo{
+			Installed:    false,
+			ExpectedPath: expected,
+			Source:       "missing",
+		}
+	}
+	return ManagedSingBoxInfo{
+		Installed:    true,
+		Path:         binPath,
+		ExpectedPath: expected,
+		Source:       src,
+		Version:      detectSingBoxBinaryVersion(binPath),
+		SHA256:       computeFileSHA256(binPath),
+	}
+}
+
+// ManagedSingBoxStatus checks ROUTEHELM_SINGBOX_BIN, <DataDir>/workspace/bin/sing-box(.exe), bundled bin, and PATH.
+func ManagedSingBoxStatus(dataDir string) ManagedSingBoxInfo {
+	return ManagedSingBoxStatusWithCustom(dataDir, "")
+}
+
+func findLocalSingBoxBinary(dataDir string) string {
+	p, _ := ResolveSingBoxBinary(dataDir, "")
+	return p
+}
+
+func findLocalSingBoxBinaryWithSource(dataDir string) (string, string) {
+	return ResolveSingBoxBinary(dataDir, "")
+}
+
+func applyHideWindow(cmd *exec.Cmd) {
+	if cmd == nil || runtime.GOOS != "windows" {
+		return
+	}
+	attr := &syscall.SysProcAttr{}
+	v := reflect.ValueOf(attr).Elem()
+	if f := v.FieldByName("HideWindow"); f.IsValid() && f.CanSet() && f.Kind() == reflect.Bool {
+		f.SetBool(true)
+	}
+	if f := v.FieldByName("CreationFlags"); f.IsValid() && f.CanSet() && f.Kind() == reflect.Uint32 {
+		f.SetUint(0x08000000) // CREATE_NO_WINDOW
+	}
+	cmd.SysProcAttr = attr
+}
+
+func detectSingBoxBinaryVersion(binPath string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	ver, err := detectSingBoxBinaryVersionCtx(ctx, binPath)
+	if err != nil {
+		return ""
+	}
+	return ver
+}
+
+func detectSingBoxBinaryVersionCtx(ctx context.Context, binPath string) (string, error) {
+	cmd := exec.CommandContext(ctx, binPath, "version")
+	applyHideWindow(cmd)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("execute sing-box version: %w", err)
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(strings.ToLower(line), "sing-box version ") {
+			ver := strings.TrimSpace(line[len("sing-box version "):])
+			if ver != "" {
+				return ver, nil
+			}
+		}
+	}
+	return "", errors.New("binary output did not report a valid sing-box version")
+}
+
+func computeFileSHA256(filePath string) string {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, io.LimitReader(f, maxManagedSingBoxBinaryBytes+1)); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// DownloadManagedSingBox downloads the official SagerNet/sing-box release archive for the current OS/arch,
+// verifies its SHA-256 digest against the release checksums asset, and atomically installs it into
+// <dataDir>/workspace/bin/sing-box(.exe).
+func DownloadManagedSingBox(ctx context.Context, dataDir, version string) (ManagedSingBoxInfo, error) {
+	return DownloadManagedSingBoxWithOptions(ctx, DownloadManagedSingBoxOptions{
+		DataDir: dataDir,
+		Version: version,
+	})
+}
+
+// DownloadManagedSingBoxWithOptions downloads a managed sing-box release with optional mirror URL prefix,
+// streaming progress callback, context cancellation, mandatory SHA-256 verification, and atomic install.
+func DownloadManagedSingBoxWithOptions(ctx context.Context, opts DownloadManagedSingBoxOptions) (ManagedSingBoxInfo, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cleanDir := strings.TrimSpace(opts.DataDir)
+	if cleanDir == "" {
+		return ManagedSingBoxInfo{}, errors.New("dataDir is required to install managed sing-box")
+	}
+	ver := strings.TrimPrefix(strings.TrimSpace(opts.Version), "v")
+	if ver == "" {
+		ver = DefaultSingBoxVersion
+	}
+	for _, r := range ver {
+		if !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '.' || r == '-' || r == '_') {
+			return ManagedSingBoxInfo{}, fmt.Errorf("invalid sing-box version %q", ver)
+		}
+	}
+
+	osName, archName, archiveExt, err := singBoxPlatformAssetSpec(runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		return ManagedSingBoxInfo{}, err
+	}
+	assetName := fmt.Sprintf("sing-box-%s-%s-%s.%s", ver, osName, archName, archiveExt)
+	checksumAsset := fmt.Sprintf("sing-box-%s-sha256sums.txt", ver)
+
+	managedSingBoxReleaseMu.RLock()
+	baseURL := managedSingBoxReleaseBase
+	apiBaseURL := managedSingBoxReleaseAPIBase
+	hc := managedSingBoxHTTPClient
+	managedSingBoxReleaseMu.RUnlock()
+
+	allowLoop := allowLoopbackCFSMForTest.Load()
+	archiveURL, err := buildSingBoxDownloadURL(baseURL, opts.MirrorURL, ver, assetName, allowLoop)
+	if err != nil {
+		return ManagedSingBoxInfo{}, fmt.Errorf("validate sing-box release URL: %w", err)
+	}
+	checksumURL, err := buildSingBoxDownloadURL(baseURL, opts.MirrorURL, ver, checksumAsset, allowLoop)
+	if err != nil {
+		return ManagedSingBoxInfo{}, fmt.Errorf("validate sing-box checksum URL: %w", err)
+	}
+
+	if hc == nil {
+		hc = netsec.NewSafeHTTPClient(5*time.Minute, allowLoop, nil, nil)
+		defer hc.CloseIdleConnections()
+	}
+
+	// 1. Fetch official SHA-256 checksum (sha256sums.txt first; on HTTP 404 fall back to GitHub Releases API assets[].digest)
+	expectedSHA, err := fetchSingBoxExpectedSHA256(ctx, hc, checksumURL, assetName)
+	if errors.Is(err, errChecksumManifestNotFound) {
+		releaseAPIURL := buildSingBoxReleaseAPIURL(apiBaseURL, ver)
+		if _, verr := netsec.ValidatePublicURL(releaseAPIURL, allowLoop); verr != nil {
+			return ManagedSingBoxInfo{}, fmt.Errorf("validate sing-box release API URL: %w", verr)
+		}
+		expectedSHA, err = fetchSingBoxGitHubReleaseDigest(ctx, hc, releaseAPIURL, assetName)
+	}
+	if err != nil {
+		return ManagedSingBoxInfo{}, fmt.Errorf("fetch sing-box checksums: %w", err)
+	}
+
+	// 2. Stream release archive into a temp file with progress callbacks and SHA-256 verification
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, archiveURL, nil)
+	if err != nil {
+		return ManagedSingBoxInfo{}, err
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return ManagedSingBoxInfo{}, fmt.Errorf("download sing-box archive: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ManagedSingBoxInfo{}, fmt.Errorf("download sing-box archive returned HTTP %d", resp.StatusCode)
+	}
+
+	archiveTmp, err := os.CreateTemp("", "rh-singbox-archive-*.tmp")
+	if err != nil {
+		return ManagedSingBoxInfo{}, fmt.Errorf("create temp archive file: %w", err)
+	}
+	archiveTmpPath := archiveTmp.Name()
+	defer func() {
+		_ = archiveTmp.Close()
+		_ = os.Remove(archiveTmpPath)
+	}()
+
+	totalBytes := resp.ContentLength
+	hasher := sha256.New()
+	var downloaded int64
+	buf := make([]byte, 32*1024)
+	for {
+		if err := ctx.Err(); err != nil {
+			return ManagedSingBoxInfo{}, fmt.Errorf("download sing-box canceled: %w", err)
+		}
+		n, rerr := resp.Body.Read(buf)
+		if n > 0 {
+			downloaded += int64(n)
+			if downloaded > maxManagedSingBoxArchiveBytes {
+				return ManagedSingBoxInfo{}, fmt.Errorf("sing-box archive exceeds %d MiB safety limit", maxManagedSingBoxArchiveBytes>>20)
+			}
+			if _, werr := archiveTmp.Write(buf[:n]); werr != nil {
+				return ManagedSingBoxInfo{}, fmt.Errorf("write temp sing-box archive: %w", werr)
+			}
+			_, _ = hasher.Write(buf[:n])
+			if opts.ProgressFn != nil {
+				opts.ProgressFn(downloaded, totalBytes)
+			}
+		}
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			return ManagedSingBoxInfo{}, fmt.Errorf("read sing-box archive: %w", rerr)
+		}
+	}
+	if err := archiveTmp.Close(); err != nil {
+		return ManagedSingBoxInfo{}, fmt.Errorf("close temp sing-box archive: %w", err)
+	}
+
+	gotSHA := hex.EncodeToString(hasher.Sum(nil))
+	if !strings.EqualFold(gotSHA, expectedSHA) {
+		return ManagedSingBoxInfo{}, fmt.Errorf("sing-box SHA-256 mismatch: got %s, expected %s", gotSHA, expectedSHA)
+	}
+	if opts.ProgressFn != nil && totalBytes <= 0 {
+		opts.ProgressFn(downloaded, downloaded)
+	}
+
+	// 3. Extract sing-box binary safely into a .tmp file under <dataDir>/workspace/bin/ and rename atomically
+	dstPath := ManagedSingBoxPath(cleanDir)
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o700); err != nil {
+		return ManagedSingBoxInfo{}, fmt.Errorf("create managed bin dir: %w", err)
+	}
+	tmpBin, err := os.CreateTemp(filepath.Dir(dstPath), "sing-box-*.tmp")
+	if err != nil {
+		return ManagedSingBoxInfo{}, err
+	}
+	tmpBinPath := tmpBin.Name()
+	keepTmp := false
+	defer func() {
+		if !keepTmp {
+			_ = tmpBin.Close()
+			_ = os.Remove(tmpBinPath)
+		}
+	}()
+
+	binSHA, err := extractSingBoxFromArchiveFile(ctx, archiveTmpPath, archiveExt, tmpBin)
+	if err != nil {
+		return ManagedSingBoxInfo{}, fmt.Errorf("extract sing-box binary: %w", err)
+	}
+	if err := tmpBin.Sync(); err != nil {
+		return ManagedSingBoxInfo{}, err
+	}
+	if err := tmpBin.Close(); err != nil {
+		return ManagedSingBoxInfo{}, err
+	}
+	if err := os.Chmod(tmpBinPath, 0o755); err != nil {
+		return ManagedSingBoxInfo{}, err
+	}
+	if err := os.Rename(tmpBinPath, dstPath); err != nil {
+		return ManagedSingBoxInfo{}, fmt.Errorf("install managed sing-box: %w", err)
+	}
+	keepTmp = true
+
+	return ManagedSingBoxInfo{
+		Installed:    true,
+		Path:         dstPath,
+		ExpectedPath: dstPath,
+		Source:       "managed",
+		Version:      ver,
+		SHA256:       binSHA,
+	}, nil
+}
+
+func buildSingBoxDownloadURL(overrideBase, mirrorURL, ver, fileName string, allowLoop bool) (string, error) {
+	canonicalBase := defaultManagedSingBoxReleaseURL
+	if strings.TrimSpace(overrideBase) != "" && strings.TrimSpace(mirrorURL) == "" {
+		canonicalBase = strings.TrimRight(strings.TrimSpace(overrideBase), "/")
+	}
+	canonicalURL := fmt.Sprintf("%s/v%s/%s", canonicalBase, ver, fileName)
+
+	mirror := strings.TrimSpace(mirrorURL)
+	var finalURL string
+	if mirror == "" {
+		finalURL = canonicalURL
+	} else {
+		if strings.ContainsAny(mirror, "\r\n\x00 \t") {
+			return "", errors.New("mirrorURL contains invalid whitespace or control characters")
+		}
+		trimmed := strings.TrimRight(mirror, "/")
+		switch {
+		case strings.Contains(trimmed, "{url}"):
+			finalURL = strings.ReplaceAll(trimmed, "{url}", canonicalURL)
+		case strings.HasSuffix(strings.ToLower(trimmed), "/releases/download"):
+			finalURL = fmt.Sprintf("%s/v%s/%s", trimmed, ver, fileName)
+		default:
+			// Standard GitHub mirror proxy prefix (e.g. https://gh-proxy.example/https://github.com/...)
+			finalURL = trimmed + "/" + canonicalURL
+		}
+	}
+
+	if _, err := netsec.ValidatePublicURL(finalURL, allowLoop); err != nil {
+		return "", err
+	}
+	return finalURL, nil
+}
+
+// ImportLocalSingBoxBinary validates a user-supplied local sing-box binary, copies it to a temp file
+// inside <dataDir>/workspace/bin/, verifies it executes `<tmp> version` as a real sing-box binary,
+// computes its SHA-256 digest, and atomically renames it into ManagedSingBoxPath(dataDir).
+func ImportLocalSingBoxBinary(ctx context.Context, dataDir, srcPath string) (ManagedSingBoxInfo, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cleanDir := strings.TrimSpace(dataDir)
+	if cleanDir == "" {
+		return ManagedSingBoxInfo{}, errors.New("dataDir is required to import sing-box binary")
+	}
+	rawSrc := strings.TrimSpace(srcPath)
+	if rawSrc == "" || strings.ContainsRune(rawSrc, 0) || strings.HasPrefix(rawSrc, `\\`) || strings.HasPrefix(rawSrc, "//") {
+		return ManagedSingBoxInfo{}, errors.New("source path must be a local file path (non-UNC)")
+	}
+	absSrc, err := filepath.Abs(rawSrc)
+	if err != nil {
+		return ManagedSingBoxInfo{}, fmt.Errorf("invalid source path: %w", err)
+	}
+	info, err := os.Stat(absSrc)
+	if err != nil {
+		return ManagedSingBoxInfo{}, fmt.Errorf("stat source binary: %w", err)
+	}
+	if info.IsDir() || !info.Mode().IsRegular() {
+		return ManagedSingBoxInfo{}, errors.New("source path must be a regular file")
+	}
+	if info.Size() <= 0 {
+		return ManagedSingBoxInfo{}, errors.New("source binary file is empty")
+	}
+	if info.Size() > maxManagedSingBoxBinaryBytes {
+		return ManagedSingBoxInfo{}, fmt.Errorf("source binary exceeds %d MiB safety limit", maxManagedSingBoxBinaryBytes>>20)
+	}
+
+	dstPath := ManagedSingBoxPath(cleanDir)
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o700); err != nil {
+		return ManagedSingBoxInfo{}, fmt.Errorf("create managed bin dir: %w", err)
+	}
+
+	tmpPattern := "sing-box-import-*.tmp"
+	if runtime.GOOS == "windows" {
+		// Windows CreateProcess requires a valid executable extension to run the staged binary for version check.
+		tmpPattern = "sing-box-import-*.tmp.exe"
+	}
+	tmpFile, err := os.CreateTemp(filepath.Dir(dstPath), tmpPattern)
+	if err != nil {
+		return ManagedSingBoxInfo{}, fmt.Errorf("create temp binary file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	keepTmp := false
+	defer func() {
+		if !keepTmp {
+			_ = tmpFile.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	srcFile, err := os.Open(absSrc)
+	if err != nil {
+		return ManagedSingBoxInfo{}, fmt.Errorf("open source binary: %w", err)
+	}
+	defer srcFile.Close()
+
+	hasher := sha256.New()
+	written, err := copyWithContext(ctx, io.MultiWriter(tmpFile, hasher), io.LimitReader(srcFile, maxManagedSingBoxBinaryBytes+1))
+	if err != nil {
+		return ManagedSingBoxInfo{}, fmt.Errorf("copy source binary: %w", err)
+	}
+	if written == 0 {
+		return ManagedSingBoxInfo{}, errors.New("source binary file is empty")
+	}
+	if written > maxManagedSingBoxBinaryBytes {
+		return ManagedSingBoxInfo{}, fmt.Errorf("source binary exceeds %d MiB safety limit", maxManagedSingBoxBinaryBytes>>20)
+	}
+	if err := tmpFile.Sync(); err != nil {
+		return ManagedSingBoxInfo{}, err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return ManagedSingBoxInfo{}, err
+	}
+	if err := os.Chmod(tmpPath, 0o755); err != nil {
+		return ManagedSingBoxInfo{}, err
+	}
+
+	verCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	ver, err := detectSingBoxBinaryVersionCtx(verCtx, tmpPath)
+	if err != nil {
+		return ManagedSingBoxInfo{}, fmt.Errorf("verify imported sing-box binary: %w", err)
+	}
+
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		return ManagedSingBoxInfo{}, fmt.Errorf("install imported sing-box binary: %w", err)
+	}
+	keepTmp = true
+
+	return ManagedSingBoxInfo{
+		Installed:    true,
+		Path:         dstPath,
+		ExpectedPath: dstPath,
+		Source:       "managed",
+		Version:      ver,
+		SHA256:       hex.EncodeToString(hasher.Sum(nil)),
+	}, nil
+}
+
+// ClearSingBoxCache safely removes <cacheDir>/singbox/cache.db (and SQLite WAL/SHM sidecars)
+// and any cached .srs rule-set files under <cacheDir>/singbox/ without touching runtime PID
+// markers or system-proxy crash-recovery backups.
+func ClearSingBoxCache(cacheDir string) error {
+	clean := strings.TrimSpace(cacheDir)
+	if clean == "" || strings.ContainsRune(clean, 0) || strings.HasPrefix(clean, `\\`) || strings.HasPrefix(clean, "//") {
+		return errors.New("valid local cacheDir is required")
+	}
+	sbDir := filepath.Join(clean, "singbox")
+	st, err := os.Stat(sbDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if !st.IsDir() {
+		return fmt.Errorf("%q is not a directory", sbDir)
+	}
+
+	var firstErr error
+	for _, name := range []string{"cache.db", "cache.db-wal", "cache.db-shm"} {
+		target := filepath.Join(sbDir, name)
+		if rerr := os.Remove(target); rerr != nil && !errors.Is(rerr, os.ErrNotExist) && firstErr == nil {
+			firstErr = rerr
+		}
+	}
+
+	walkErr := filepath.WalkDir(sbDir, func(p string, d fs.DirEntry, werr error) error {
+		if werr != nil {
+			if errors.Is(werr, os.ErrNotExist) {
+				return nil
+			}
+			return werr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if strings.EqualFold(filepath.Ext(d.Name()), ".srs") {
+			if rerr := os.Remove(p); rerr != nil && !errors.Is(rerr, os.ErrNotExist) && firstErr == nil {
+				firstErr = rerr
+			}
+		}
+		return nil
+	})
+	if firstErr != nil {
+		return firstErr
+	}
+	return walkErr
+}
+
+func copyWithContext(ctx context.Context, dst io.Writer, src io.Reader) (int64, error) {
+	buf := make([]byte, 32*1024)
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		n, rerr := src.Read(buf)
+		if n > 0 {
+			wn, werr := dst.Write(buf[:n])
+			total += int64(wn)
+			if werr != nil {
+				return total, werr
+			}
+			if wn != n {
+				return total, io.ErrShortWrite
+			}
+		}
+		if errors.Is(rerr, io.EOF) {
+			return total, nil
+		}
+		if rerr != nil {
+			return total, rerr
+		}
+	}
+}
+
+func singBoxPlatformAssetSpec(goos, goarch string) (osName, archName, ext string, err error) {
+	switch goos {
+	case "windows":
+		osName = "windows"
+		ext = "zip"
+	case "linux":
+		osName = "linux"
+		ext = "tar.gz"
+	case "darwin":
+		osName = "darwin"
+		ext = "tar.gz"
+	default:
+		return "", "", "", fmt.Errorf("unsupported OS %q for managed sing-box", goos)
+	}
+	switch goarch {
+	case "amd64", "arm64":
+		archName = goarch
+	default:
+		return "", "", "", fmt.Errorf("unsupported architecture %q for managed sing-box", goarch)
+	}
+	return osName, archName, ext, nil
+}
+
+func buildSingBoxReleaseAPIURL(overrideAPIBase, ver string) string {
+	base := strings.TrimRight(strings.TrimSpace(overrideAPIBase), "/")
+	if base == "" {
+		base = defaultManagedSingBoxReleaseAPIURL
+	}
+	return fmt.Sprintf("%s/v%s", base, ver)
+}
+
+func isValidSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
+func fetchSingBoxExpectedSHA256(ctx context.Context, hc *http.Client, checksumURL, assetName string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, checksumURL, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return "", errChecksumManifestNotFound
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("checksum manifest returned HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		file := strings.TrimPrefix(fields[1], "*")
+		if file == assetName || path.Base(file) == assetName {
+			hash := strings.TrimSpace(fields[0])
+			if isValidSHA256Hex(hash) {
+				return strings.ToLower(hash), nil
+			}
+		}
+	}
+	return "", fmt.Errorf("checksum entry for %s not found", assetName)
+}
+
+func fetchSingBoxGitHubReleaseDigest(ctx context.Context, hc *http.Client, releaseAPIURL, assetName string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, releaseAPIURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "RouteHelm")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+
+	resp, err := hc.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("github release API returned HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxGitHubReleaseAPIBytes+1))
+	if err != nil {
+		return "", err
+	}
+	if int64(len(body)) > maxGitHubReleaseAPIBytes {
+		return "", fmt.Errorf("github release API payload exceeds %d MiB safety limit", maxGitHubReleaseAPIBytes>>20)
+	}
+
+	var release struct {
+		Assets []struct {
+			Name   string `json:"name"`
+			Digest string `json:"digest"`
+		} `json:"assets"`
+	}
+	if err := json.Unmarshal(body, &release); err != nil {
+		return "", fmt.Errorf("parse github release API JSON: %w", err)
+	}
+	for _, asset := range release.Assets {
+		if asset.Name != assetName {
+			continue
+		}
+		digest := strings.TrimSpace(asset.Digest)
+		if !strings.HasPrefix(strings.ToLower(digest), "sha256:") {
+			return "", fmt.Errorf("github release asset %s has unsupported digest %q", assetName, digest)
+		}
+		hash := strings.TrimSpace(digest[len("sha256:"):])
+		if !isValidSHA256Hex(hash) {
+			return "", fmt.Errorf("github release asset %s has invalid sha256 digest", assetName)
+		}
+		return strings.ToLower(hash), nil
+	}
+	return "", fmt.Errorf("github release asset %s digest not found", assetName)
+}
+
+func extractSingBoxFromArchiveFile(ctx context.Context, archivePath, ext string, dst io.Writer) (string, error) {
+	wantName := singBoxBinaryName()
+	hasher := sha256.New()
+	multi := io.MultiWriter(dst, hasher)
+
+	if ext == "zip" {
+		zr, err := zip.OpenReader(archivePath)
+		if err != nil {
+			return "", err
+		}
+		defer zr.Close()
+		for _, f := range zr.File {
+			if f.FileInfo().IsDir() {
+				continue
+			}
+			if strings.EqualFold(path.Base(strings.ReplaceAll(f.Name, "\\", "/")), wantName) {
+				rc, err := f.Open()
+				if err != nil {
+					return "", err
+				}
+				defer rc.Close()
+				n, err := copyWithContext(ctx, multi, io.LimitReader(rc, maxManagedSingBoxBinaryBytes+1))
+				if err != nil {
+					return "", err
+				}
+				if n > maxManagedSingBoxBinaryBytes {
+					return "", errors.New("extracted sing-box binary exceeds safety limit")
+				}
+				if n == 0 {
+					return "", errors.New("extracted sing-box binary is empty")
+				}
+				return hex.EncodeToString(hasher.Sum(nil)), nil
+			}
+		}
+		return "", fmt.Errorf("%s not found in zip archive", wantName)
+	}
+
+	f, err := os.Open(archivePath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return "", err
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		if strings.EqualFold(path.Base(strings.ReplaceAll(hdr.Name, "\\", "/")), wantName) {
+			n, err := copyWithContext(ctx, multi, io.LimitReader(tr, maxManagedSingBoxBinaryBytes+1))
+			if err != nil {
+				return "", err
+			}
+			if n > maxManagedSingBoxBinaryBytes {
+				return "", errors.New("extracted sing-box binary exceeds safety limit")
+			}
+			if n == 0 {
+				return "", errors.New("extracted sing-box binary is empty")
+			}
+			return hex.EncodeToString(hasher.Sum(nil)), nil
+		}
+	}
+	return "", fmt.Errorf("%s not found in tar.gz archive", wantName)
+}

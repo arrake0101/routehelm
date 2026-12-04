@@ -18,6 +18,7 @@ import (
 	"routehelm/internal/flow"
 	"routehelm/internal/i18n"
 	"routehelm/internal/probe"
+	"routehelm/internal/proxy"
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
 	"routehelm/internal/subscription"
@@ -218,6 +219,7 @@ type Deps struct {
 	FlowRunner   *flow.Runner
 	FlowSched    *flow.Scheduler
 	Subscription *subscription.Manager
+	Proxy        *proxy.Manager
 	Updater      *updater.Manager
 
 	Shell           *ShellService
@@ -231,6 +233,7 @@ type Deps struct {
 	AgentSvc        *AgentService
 	FlowSvc         *FlowService
 	SubscriptionSvc *SubscriptionService
+	ProxySvc        *ProxyService
 	ProbeHub        *probe.HubManager
 	ProbeSvc        *ProbeService
 	UpdaterSvc      *UpdaterService
@@ -416,6 +419,14 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	d.AgentSvc = NewAgentService(d)
 	d.FlowSvc = NewFlowService(d)
 	d.SubscriptionSvc = NewSubscriptionService(d)
+	d.Proxy = newAppProxyManager(d)
+	d.ProxySvc = NewProxyService(d)
+	d.AddEmitter(func(event string, _ any) {
+		if event == "vps:updated" && d.ProxySvc != nil {
+			d.ProxySvc.ScheduleAntiLoopReload()
+		}
+	})
+	d.ProbeHub.SetCacheDir(paths.CacheDir)
 	d.ProbeSvc = NewProbeService(d)
 	d.Agent.SetSubscriptionPort(agentSubscriptionPortBridge{deps: d})
 	d.Agent.SetSubscriptionRouteTestPort(agentSubscriptionPortBridge{deps: d})
@@ -423,6 +434,7 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	d.Agent.SetTerminalSnippetPort(agentTerminalSnippetPortBridge{deps: d})
 	d.Agent.SetProbeHubPort(agentProbeHubPortBridge{deps: d})
 	d.Agent.SetDirectNICPort(agentDirectNICPortBridge{deps: d})
+	d.Agent.SetProxyStatusPort(agentProxyStatusPortBridge{deps: d})
 	d.Agent.SetFlowAgentPort(flowAgentPortAdapter{deps: d})
 	d.FlowSched.Start(d.bgCtx)
 
@@ -439,6 +451,14 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 			return d.inspectActiveTasks(ctx, false)
 		},
 		TerminateTasks: func(_ context.Context) error {
+			if d.ProxySvc != nil {
+				d.ProxySvc.cancelBackgroundTimers()
+			}
+			if d.Proxy != nil {
+				shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = d.Proxy.Shutdown(shutCtx)
+				cancel()
+			}
 			if d.ProbeHub != nil {
 				d.ProbeHub.Close()
 			}
@@ -469,6 +489,7 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	d.UpdaterSvc = NewUpdaterService(d)
 	d.Agent.SetUpdaterPort(agentUpdaterBridge{deps: d})
 	d.Updater.StartScheduleLoop()
+	d.ProxySvc.startAutoRestoreIfConfigured()
 
 	// Run bounded SQLite retention pruning on startup (non-blocking) and daily thereafter.
 	d.goBackground(func(bgCtx context.Context) {
@@ -544,6 +565,14 @@ func (d *Deps) Close() error {
 	if cancel != nil {
 		cancel()
 	}
+	if d.ProxySvc != nil {
+		d.ProxySvc.cancelBackgroundTimers()
+	}
+	if d.Proxy != nil {
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = d.Proxy.Shutdown(shutCtx)
+		shutCancel()
+	}
 	if d.ProbeHub != nil {
 		d.ProbeHub.Close()
 	}
@@ -572,6 +601,25 @@ func (d *Deps) Close() error {
 		return nil
 	}
 	return d.Store.Close()
+}
+
+// Shutdown gracefully stops the local proxy Sidecar and closes all runtime resources.
+func (d *Deps) Shutdown(ctx context.Context) error {
+	if d == nil {
+		return nil
+	}
+	if d.ProxySvc != nil {
+		d.ProxySvc.cancelBackgroundTimers()
+	}
+	if d.Proxy != nil {
+		if ctx == nil {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+		}
+		_ = d.Proxy.Shutdown(ctx)
+	}
+	return d.Close()
 }
 
 func (d *Deps) AddEmitter(fn func(event string, data any)) {
@@ -872,11 +920,13 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 			{ID: "act-add-host", Group: "action", Title: "添加主机", Subtitle: "添加新主机并在凭据保险箱中加密绑定 SSH 凭据", Action: "action:add-host"},
 			{ID: "nav-workflows", Group: "navigation", Title: "可视化流程中心", Subtitle: "打开内置流程模板与可视化编排画布", Action: "route:workflows"},
 			{ID: "nav-subscriptions", Group: "navigation", Title: "节点与订阅", Subtitle: "管理自建与外部节点池、分级路由与订阅发布", Action: "route:subscriptions"},
+			{ID: "nav-proxy", Group: "navigation", Title: "本机代理", Subtitle: "控制本机 sing-box 代理内核、切换节点、查看连接与路由规则", Action: "route:proxy"},
 			{ID: "act-workflow-generate", Group: "workflow", Title: "AI 生成流程草案", Subtitle: "打开 AI 助手面板并开始生成可视化流程", Action: "workflow:generate"},
 			{ID: "nav-settings-appearance", Group: "settings", Title: "设置：外观与主题", Subtitle: "主题风格、界面密度、圆角与对比度检查", Action: "settings:appearance"},
 			{ID: "nav-settings-agent", Group: "settings", Title: "设置：模型与 AI 助手", Subtitle: "模型服务商、权限开关与默认模型路由", Action: "settings:agent"},
 			{ID: "nav-settings-vault", Group: "settings", Title: "设置：凭据保险箱", Subtitle: "管理本地加密凭据与安全句柄引用", Action: "settings:vault"},
 			{ID: "nav-settings-probe-hub", Group: "settings", Title: "设置：探针中枢", Subtitle: "配置双模探针中枢（Cloudflare 优先 / 主机兜底）与实时遥测推送", Action: "settings:probeHub"},
+			{ID: "nav-settings-local-proxy", Group: "settings", Title: "设置：本机代理与内核", Subtitle: "管理 sing-box 内核、端口、局域网共享与绕过列表", Action: "settings:localProxy"},
 			{ID: "nav-settings-general", Group: "settings", Title: "设置：通用与语言", Subtitle: "界面语言与软件更新策略", Action: "settings:general"},
 			{ID: "act-theme-toggle", Group: "action", Title: "切换浅色 / 暗色主题", Subtitle: "在 航舵晨光 与 深空炭黑 主题之间切换", Action: "action:toggle-theme"},
 			{ID: "act-locale-en-us", Group: "settings", Title: "切换界面语言：English (en-US)", Subtitle: "将界面语言切换为 English (en-US)", Action: "locale:set:en-US"},
@@ -891,11 +941,13 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 			{ID: "act-add-host", Group: "action", Title: "Add Host", Subtitle: "Add a new host and bind encrypted SSH credentials in Credential Vault", Action: "action:add-host"},
 			{ID: "nav-workflows", Group: "navigation", Title: "Workflow Center", Subtitle: "Open built-in templates & visual workflow canvas", Action: "route:workflows"},
 			{ID: "nav-subscriptions", Group: "navigation", Title: "Nodes & Subscriptions", Subtitle: "Manage proxy node pools, tiered routing & subscription publishing", Action: "route:subscriptions"},
+			{ID: "nav-proxy", Group: "navigation", Title: "Local Proxy", Subtitle: "Control local sing-box proxy runtime, switch nodes, inspect connections & rules", Action: "route:proxy"},
 			{ID: "act-workflow-generate", Group: "workflow", Title: "Generate Workflow with AI", Subtitle: "Open AI Assistant drawer with workflow authoring context", Action: "workflow:generate"},
 			{ID: "nav-settings-appearance", Group: "settings", Title: "Settings: Appearance & Theme", Subtitle: "Theme presets, density, corner radius & contrast checks", Action: "settings:appearance"},
 			{ID: "nav-settings-agent", Group: "settings", Title: "Settings: Models & AI", Subtitle: "Model providers, permissions & default routing", Action: "settings:agent"},
 			{ID: "nav-settings-vault", Group: "settings", Title: "Settings: Credential Vault", Subtitle: "Manage locally encrypted vault:// credentials", Action: "settings:vault"},
 			{ID: "nav-settings-probe-hub", Group: "settings", Title: "Settings: Probe Hub", Subtitle: "Configure dual-mode Probe Hub (Cloudflare priority / fallback host) & live telemetry push", Action: "settings:probeHub"},
+			{ID: "nav-settings-local-proxy", Group: "settings", Title: "Settings: Local Proxy & Kernel", Subtitle: "Manage sing-box kernel, listen port, LAN sharing & bypass list", Action: "settings:localProxy"},
 			{ID: "nav-settings-general", Group: "settings", Title: "Settings: General & Language", Subtitle: "Interface language & update policy", Action: "settings:general"},
 			{ID: "act-theme-toggle", Group: "action", Title: "Toggle Light / Dark Theme", Subtitle: "Switch between RouteHelm Daylight and Obsidian Charcoal", Action: "action:toggle-theme"},
 			{ID: "act-locale-en-us", Group: "settings", Title: "Switch UI Language: English (en-US)", Subtitle: "Set interface language to English (en-US)", Action: "locale:set:en-US"},
@@ -1704,13 +1756,25 @@ func (s *SettingsService) OpenDataDir() (string, error) {
 }
 
 func (s *SettingsService) GetManagedSingBoxStatus() probe.ManagedSingBoxInfo {
-	return probe.ManagedSingBoxStatus(s.deps.Paths.DataDir)
+	customBin := ""
+	if s != nil && s.deps != nil && s.deps.Config != nil {
+		customBin = strings.TrimSpace(s.deps.Config.Get().LocalProxy.CustomBinPath)
+	}
+	return probe.ManagedSingBoxStatusWithCustom(s.deps.Paths.DataDir, customBin)
 }
 
 func (s *SettingsService) DownloadManagedSingBox(version string) (probe.ManagedSingBoxInfo, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	info, err := probe.DownloadManagedSingBox(ctx, s.deps.Paths.DataDir, strings.TrimSpace(version))
+	mirrorURL := ""
+	if s != nil && s.deps != nil && s.deps.Config != nil {
+		mirrorURL = strings.TrimSpace(s.deps.Config.Get().LocalProxy.MirrorURL)
+	}
+	info, err := probe.DownloadManagedSingBoxWithOptions(ctx, probe.DownloadManagedSingBoxOptions{
+		DataDir:   s.deps.Paths.DataDir,
+		Version:   strings.TrimSpace(version),
+		MirrorURL: mirrorURL,
+	})
 	if err != nil {
 		return probe.ManagedSingBoxInfo{}, s.deps.scrubErr(err)
 	}

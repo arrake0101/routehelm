@@ -42,10 +42,51 @@ type Settings struct {
 	Workflow   WorkflowSettings   `json:"workflow"`
 	Updater    UpdaterSettings    `json:"updater"`
 	ProbeHub   ProbeHubSettings   `json:"probeHub"`
+	LocalProxy LocalProxySettings `json:"localProxy"`
+}
+
+const DefaultLocalProxyBypassList = "localhost;127.*;10.*;172.16.*;192.168.*;[::1];<local>"
+
+type LocalProxySettings struct {
+	MixedHost        string `json:"mixedHost"`
+	MixedPort        int    `json:"mixedPort"`
+	AllowLAN         bool   `json:"allowLan"`
+	AutoRestore      bool   `json:"autoRestore"`
+	LastRunning      bool   `json:"lastRunning"`
+	LastSystemProxy  bool   `json:"lastSystemProxy"`
+	LastMode         string `json:"lastMode"`
+	BypassList       string `json:"bypassList"`
+	CustomBinPath    string `json:"customBinPath"`
+	MirrorURL        string `json:"mirrorUrl"`
+	TunMode          string `json:"tunMode"`
+	ActiveSourceKind string `json:"activeSourceKind"`
+	ActiveProfileID  string `json:"activeProfileId"`
+}
+
+func DefaultLocalProxySettings() LocalProxySettings {
+	return LocalProxySettings{
+		MixedHost:        "127.0.0.1",
+		MixedPort:        7897,
+		AllowLAN:         false,
+		AutoRestore:      false,
+		LastRunning:      false,
+		LastSystemProxy:  false,
+		LastMode:         "rule",
+		BypassList:       DefaultLocalProxyBypassList,
+		CustomBinPath:    "",
+		MirrorURL:        "",
+		TunMode:          "disabled",
+		ActiveSourceKind: "subscription_profile",
+		ActiveProfileID:  "",
+	}
 }
 
 type ProbeHubSettings struct {
-	Mode                  string `json:"mode"` // "auto" | "cloudflare" | "host" | "disabled"
+	Mode                  string `json:"mode"` // "auto" | "cloudflare" | "cfsm" | "host" | "disabled"
+	Endpoint              string `json:"endpoint,omitempty"`
+	APISecretRef          string `json:"apiSecretRef,omitempty"`
+	AppPasswordRef        string `json:"appPasswordRef,omitempty"`
+	D1DatabaseID          string `json:"d1DatabaseId,omitempty"`
 	CFAccountID           string `json:"cfAccountId,omitempty"`
 	CFTokenSecretRef      string `json:"cfTokenSecretRef,omitempty"`
 	CFWorkerName          string `json:"cfWorkerName,omitempty"`
@@ -58,12 +99,14 @@ type ProbeHubSettings struct {
 	ReadSecretRef         string `json:"readSecretRef,omitempty"`
 	AutoLinkSubscriptions bool   `json:"autoLinkSubscriptions"`
 	MonthlyQuotaWarnPct   int    `json:"monthlyQuotaWarnPct"`
+	DefaultThemeURL       string `json:"defaultThemeUrl,omitempty"`
+	DashboardLayout       string `json:"dashboardLayout,omitempty"` // "cards" | "compact" | "table" | "atlas"
 }
 
 func DefaultProbeHubSettings() ProbeHubSettings {
 	return ProbeHubSettings{
 		Mode:                  "auto",
-		CFWorkerName:          "routehelm-probe-hub",
+		CFWorkerName:          "cf-server-monitor",
 		FallbackPort:          19080,
 		AutoLinkSubscriptions: true,
 		MonthlyQuotaWarnPct:   95,
@@ -329,7 +372,8 @@ func DefaultSettings() Settings {
 			AutoBackupConfig: true,
 			InstallOnQuit:    false,
 		},
-		ProbeHub: DefaultProbeHubSettings(),
+		ProbeHub:   DefaultProbeHubSettings(),
+		LocalProxy: DefaultLocalProxySettings(),
 	}
 }
 
@@ -567,6 +611,8 @@ func (m *Manager) VaultRefScanner() vault.SettingsRefScanner {
 			field string
 			ref   string
 		}{
+			{"probeHub.apiSecretRef", strings.TrimSpace(s.ProbeHub.APISecretRef)},
+			{"probeHub.appPasswordRef", strings.TrimSpace(s.ProbeHub.AppPasswordRef)},
 			{"probeHub.cfTokenSecretRef", strings.TrimSpace(s.ProbeHub.CFTokenSecretRef)},
 			{"probeHub.writeSecretRef", strings.TrimSpace(s.ProbeHub.WriteSecretRef)},
 			{"probeHub.readSecretRef", strings.TrimSpace(s.ProbeHub.ReadSecretRef)},
@@ -594,11 +640,15 @@ func (m *Manager) UpdateProbeHubWithRev(cfg ProbeHubSettings) (Settings, uint64,
 	if cfg.Mode == "" {
 		cfg.Mode = "auto"
 	}
+	cfg.Endpoint = strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/")
+	cfg.APISecretRef = strings.TrimSpace(cfg.APISecretRef)
+	cfg.AppPasswordRef = strings.TrimSpace(cfg.AppPasswordRef)
+	cfg.D1DatabaseID = strings.TrimSpace(cfg.D1DatabaseID)
 	cfg.CFAccountID = strings.TrimSpace(cfg.CFAccountID)
 	cfg.CFTokenSecretRef = strings.TrimSpace(cfg.CFTokenSecretRef)
 	cfg.CFWorkerName = strings.ToLower(strings.TrimSpace(cfg.CFWorkerName))
 	if cfg.CFWorkerName == "" {
-		cfg.CFWorkerName = "routehelm-probe-hub"
+		cfg.CFWorkerName = "cf-server-monitor"
 	}
 	cfg.CFWorkerURL = strings.TrimRight(strings.TrimSpace(cfg.CFWorkerURL), "/")
 	cfg.CFCustomDomain = strings.TrimRight(strings.TrimSpace(cfg.CFCustomDomain), "/")
@@ -613,6 +663,45 @@ func (m *Manager) UpdateProbeHubWithRev(cfg ProbeHubSettings) (Settings, uint64,
 		cfg.MonthlyQuotaWarnPct = 95
 	}
 	next.ProbeHub = cfg
+	if err := m.persistLocked(next); err != nil {
+		return cloneSettings(m.current), m.rev, err
+	}
+	m.current = next
+	m.rev++
+	return cloneSettings(next), m.rev, nil
+}
+
+// UpdateLocalProxyWithRev atomically normalizes, validates, and persists LocalProxy settings under m.mu.Lock().
+func (m *Manager) UpdateLocalProxyWithRev(cfg LocalProxySettings) (Settings, uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	next := cloneSettings(m.current)
+	cfg.MixedHost = strings.TrimSpace(cfg.MixedHost)
+	if cfg.MixedHost == "" {
+		cfg.MixedHost = "127.0.0.1"
+	}
+	if cfg.MixedPort == 0 {
+		cfg.MixedPort = 7897
+	}
+	cfg.LastMode = strings.ToLower(strings.TrimSpace(cfg.LastMode))
+	if cfg.LastMode == "" {
+		cfg.LastMode = "rule"
+	}
+	cfg.BypassList = strings.TrimSpace(cfg.BypassList)
+	cfg.CustomBinPath = strings.TrimSpace(cfg.CustomBinPath)
+	cfg.MirrorURL = strings.TrimSpace(cfg.MirrorURL)
+	cfg.TunMode = strings.ToLower(strings.TrimSpace(cfg.TunMode))
+	if cfg.TunMode == "" {
+		cfg.TunMode = "disabled"
+	}
+	cfg.ActiveSourceKind = strings.ToLower(strings.TrimSpace(cfg.ActiveSourceKind))
+	if cfg.ActiveSourceKind == "" {
+		cfg.ActiveSourceKind = "subscription_profile"
+	}
+	cfg.ActiveProfileID = strings.TrimSpace(cfg.ActiveProfileID)
+
+	next.LocalProxy = cfg
 	if err := m.persistLocked(next); err != nil {
 		return cloneSettings(m.current), m.rev, err
 	}

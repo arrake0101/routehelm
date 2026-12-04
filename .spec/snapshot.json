@@ -106,19 +106,20 @@
   "screens": [
     {
       "id": "S_SHELL",
-      "title": "全局桌面外壳、导航导轨与命令面板",
-      "responsibility": "基于 Wails v3.1.0（13 服务/179 方法/30 事件，裁剪发布二进制 26.79 MiB）与无头随机 Bearer/WS/512 槽位终态保护 SSE 桥接，承载 30px 标题栏（含可点击 <DataDir> 目录胶囊）、52px↔172px 导轨、100vh 锁栏、⌘K 命令面板、底部日志条、压缩 dist 3.26 MiB 冷启 3 资源、外部状态库+隐藏休眠、34 项 Route A 原语及 12 屏基线",
-      "layout": "桌面 >1024px 严格锁定 100vh：30px 顶栏 + 52px/172px 左导轨 + 独立滚动自适应主区 + 32px/186px 常驻底部实时日志条",
+      "title": "全局桌面外壳、导航导轨、代理状态胶囊与命令面板",
+      "responsibility": "基于 Wails v3.1.0 与无头随机 Bearer/WS/512 槽位终态保护 SSE 桥接，承载 30px 标题栏（含可点击 <DataDir> 目录胶囊与 TitlebarProxyChip 本机代理状态胶囊）、52px↔172px 导轨（含独立一级「本机代理」入口）、系统托盘（含本机代理启停/系统代理开关/模式切换联动）、100vh 锁栏、⌘K 命令面板、底部日志条、Agent 只读 proxy_status_read 诊断工具接入、外部状态库+隐藏休眠及 34 项 Route A 原语",
+      "layout": "桌面 >1024px 严格锁定 100vh：30px 顶栏（含 TitlebarProxyChip 与 DataDir 胶囊）+ 52px/172px 左导轨（含独立一级本机代理入口）+ 独立滚动自适应主区 + 32px/186px 常驻底部实时日志条 + 系统托盘代理联动菜单",
       "prototype": ".spec/prototypes/shell/",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
       "features": [
+        "F_LOCAL_PROXY_CLIENT",
         "F_SHELL_FRAME",
         "F_SHELL_PALETTE_LOG",
         "F_UI_POLISH_V2",
         "F_VISUAL_AUDIT_PIPELINE"
       ],
       "created_at": "2026-11-27T20:53:25.314Z",
-      "updated_at": "2026-12-02T18:39:15.220Z"
+      "updated_at": "2026-12-03T23:29:27.305Z"
     },
     {
       "id": "S_AGENT_DRAWER",
@@ -252,19 +253,21 @@
     },
     {
       "id": "S_SETTINGS_GENERAL",
-      "title": "设置 · 通用、存储目录与托管 sing-box、多语言、更新与探针中枢",
-      "responsibility": "管理全本地化界面与 Agent 双语言策略（外部语言包重载）、可见数据目录 <DataDir> / 可清理缓存目录 <CacheDir> / 托管 sing-box 状态管理卡（含目录迁移、引导文件隔离与旧目录只读 WAL 一键导入）、关闭最小化至系统托盘、默认 notify-only 软件更新器及含 flows.tar.gz 的快照回滚，并承载「探针中枢」设置页签",
-      "layout": "204px 设置子导航 + i18n 双语言策略卡 + 软件自动更新与快照回滚卡 + 探针中枢双模部署与连接状态页签",
+      "title": "设置 · 通用、存储目录、本机代理与内核、多语言、更新与探针中枢",
+      "responsibility": "管理全本地化界面与 Agent 双语言策略（外部语言包重载）、可见数据目录 <DataDir> / 可清理缓存目录 <CacheDir>、独立「本机代理与内核」（localProxy）子页签（整合托管 sing-box 五级查找来源与 SHA-256 校验下载/镜像/取消/本地导入/缓存清理卡、Mixed 默认 127.0.0.1:7897 端口/局域网共享/自动恢复/绕过列表及二期预留置灰 TUN 开关卡）、关闭最小化至系统托盘、默认 notify-only 软件更新器及快照回滚，并承载「探针中枢」设置页签",
+      "layout": "204px 设置子导航 + 通用与存储目录卡 + 本机代理与内核子页签（托管内核管理卡 + 代理参数与防断网守护卡）+ i18n 双语言策略卡 + 软件自动更新与快照回滚卡 + 探针中枢双模部署页签",
       "prototype": ".spec/prototypes/settings-general/",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
       "features": [
         "F_I18N_ENGINE",
+        "F_LOCAL_PROXY_CLIENT",
         "F_PROBE_HUB_TELEMETRY",
+        "F_SINGBOX_MANAGED_KERNEL",
         "F_UPDATER_POLICY",
         "F_UPDATER_VERIFY_GUARD"
       ],
       "created_at": "2026-11-27T20:53:25.320Z",
-      "updated_at": "2026-12-02T18:39:15.224Z"
+      "updated_at": "2026-12-03T23:29:27.304Z"
     },
     {
       "id": "S_SUBSCRIPTION_HUB",
@@ -280,7 +283,23 @@
         "F_UI_POLISH_V2"
       ],
       "created_at": "2026-11-30T22:37:50.039Z",
-      "updated_at": "2026-12-01T01:17:23.734Z"
+      "updated_at": "2026-12-03T22:23:09.310Z"
+    },
+    {
+      "id": "S_PROXY_CLIENT",
+      "title": "本机代理独立客户端工作台（SFW 极简六运行态视图：概述 / 组 / 连接 / 规则 / 日志 / 工具）",
+      "responsibility": "左侧主导轨独立一级模块「本机代理」：采用官方 SFW (sing-box for Windows) 极简双栏留白风格（左 192px 子导航与底部防自环 SSH 保护徽章 + 顶部 44px [运行时长 ■] 启停/系统代理/重载/设置直达操作条 + 居中呼吸感圆角卡片），严格承载 6 个运行时视图（概述、组、连接、规则、日志、工具），支持双源配置（SubscriptionProfile 内存解析与外部 .json/.jsonc 导入）、缺失内核与端口冲突引导，而全部内核与代理设置统一归口全局「设置 -> 本机代理与内核」",
+      "layout": "左 192px SFW 子导航栏（概述 | 组 | 连接 | 规则 | 日志 | 工具 + 底部防自环保护徽章）+ 右侧 44px 启停与快捷操作顶栏 + 居中宽幅呼吸感圆角卡片工作区（支持容器查询窄视口自适应）",
+      "prototype": ".spec/prototypes/proxy-client/default.html",
+      "figma_url": "",
+      "features": [
+        "F_LOCAL_PROXY_CLIENT",
+        "F_SINGBOX_MANAGED_KERNEL",
+        "F_SUB_ROUTING_COMPILER",
+        "F_UI_POLISH_V2"
+      ],
+      "created_at": "2026-12-03T22:23:09.567Z",
+      "updated_at": "2026-12-03T23:29:27.301Z"
     }
   ],
   "features": [
@@ -723,6 +742,38 @@
       "feat_hash": "32c7159abee03db0",
       "created_at": "2026-12-01T00:05:43.874Z",
       "updated_at": "2026-12-02T18:39:15.244Z"
+    },
+    {
+      "id": "F_SINGBOX_MANAGED_KERNEL",
+      "parent_id": "M_SUBSCRIPTION",
+      "title": "托管 sing-box CLI 内核全生命周期、五级查找、测速校验复用与 Sidecar 防自环编译",
+      "rule": "保持纯 Go（`CGO_ENABLED=0`）无 GPLv3 链接污染与约 33.5 MB 精简发布体量，以受控子进程方式统一管理 `sing-box` 内核的五级发现、SHA-256 校验下载/镜像/取消/本地导入、缓存清理、隔离网卡测速与 `sing-box check -c` 门禁复用，以及本机 Sidecar 双源防自环编译。\n\n### 业务场景与交互流程\n- 用户在全局「设置 -> 本机代理与内核」（`localProxy`）或「本机代理」缺失内核引导横幅中查看当前生效二进制的来源徽章、版本与 SHA-256 摘要，并一键触发在线下载（支持镜像代理前缀重写、实时进度条与随时取消）、导入本机已有的 `sing-box` 可执行文件或清理 `cache.db` 与 `.srs` 规则集缓存（清理过程严格保留系统代理恢复备份与 PID 守护文件）。\n- 在单机隔离网卡测速与订阅编译 `sing-box check -c` 预检门禁场景下，自动复用同一五级二进制解析结果，无需手工修改系统环境变量。\n- 本机代理启动支持双源配置输入：直接选取节点与订阅中台内的 `SubscriptionProfile`（仅在内存中解析 `vault://node/*` 凭据并执行严选隔离守卫），或注册本机外部 `.json`/`.jsonc` 配置文件。\n\n### 核心设计机制\n- **零 GPLv3 链接污染与五级确定性二进制查找**：严格保持 `CGO_ENABLED=0`，按 `ROUTEHELM_SINGBOX_BIN` 环境变量 -> 全局设置 `customBinPath` -> `<DataDir>/workspace/bin/` 托管目录 -> `<exeDir>/bin/` 内置目录 -> 系统 `PATH` 顺序解析二进制，并硬拦截 UNC 网络路径与 NUL 字符；Windows 下全部版本检查、测速与校验子进程隐藏控制台窗口。\n- **供应链完整性与本地导入校验**：在线下载支持镜像前缀重写与公网 URL 安全校验、流式进度与上下文取消，强制校验 `sha256sums.txt`（不匹配即中止并清理临时文件）后原子替换落盘；本地导入强制校验常规文件、大小上限（<= 128 MiB）、沙箱执行 `version` 自检及 SHA-256 计算后原子落盘。\n- **双源 Sidecar 防自环编译**：外部 `.json`/`.jsonc` 读取强制剥离注释、限制体积（<= 4 MiB）并硬拦截 UNC/NUL 及 RouteHelm 内部敏感文件（配置文件、密钥、数据库、备份目录）；编译阶段强制剥离 `tun`/`redirect`/`tproxy`/旧 `mixed` 入站，注入唯一 `mixed-in`（默认 `127.0.0.1:7897`，开启局域网共享时绑定 `0.0.0.0`），确保并复用 `direct` 出站且零 `\"detour\": \"direct\"`，注入仅回环绑定的 `experimental.clash_api` 与可选 `experimental.cache_file`，并在 `sniff`/`hijack-dns` 之后优先前置 RouteHelm 防自环直连规则（纳管 VPS SSH IP/域名 + 探针中枢域名 + 私有/回环 CIDR），最终经 `1.12+` 合规校验放行。\n\n### 非目标（Non-Goals）\n- 不以 Go 模块静态链接或 CGO 方式内嵌 `sing-box` 源码；不内置闭源内核；本期不启用高权限 TUN 入站。\n\n### 确定性验收规则与异常边界\n1. 五级二进制查找严格按 `env -> custom -> managed -> bundled -> path -> missing` 返回生效路径与来源标签，UNC/NUL 路径被硬拒绝；隔离网卡测速与 `sing-box check -c` 均命中同一解析器，仅在全级缺失时于快速测速保留直连回退。\n2. 在线下载遇到 SHA-256 不匹配或主动取消时立即终止且不残留半成品；本地导入非合法 `sing-box` 文件或超大文件被拒绝；清理缓存后系统代理恢复备份与 PID 文件保持完好。\n3. 双源 Sidecar 编译产出严格零 `tun`/`redirect`/`tproxy`、零 `\"detour\": \"direct\"`，包含唯一 `mixed-in`、回环 `clash_api` 与高优先级 RouteHelm 防自环直连规则；外部路径指向 UNC 或内部敏感文件时被硬阻断。",
+      "deps": [
+        "F_SETTINGS_SCHEMA",
+        "F_SUB_ROUTING_COMPILER"
+      ],
+      "plan": "active",
+      "verify_cmd": "go test ./internal/probe/... ./internal/subscription/... ./internal/proxy/...",
+      "feat_hash": "0104ffa537222b7e",
+      "created_at": "2026-12-03T23:29:27.308Z",
+      "updated_at": "2026-12-03T23:29:27.308Z"
+    },
+    {
+      "id": "F_LOCAL_PROXY_CLIENT",
+      "parent_id": "M_SUBSCRIPTION",
+      "title": "独立「本机代理」SFW 六视图工作台、三层防断网系统代理守护与全局壳层联动",
+      "rule": "在左侧主导轨交付独立一级「本机代理」SFW 风格六视图客户端工作台，通过 Go 后端全代理随机回环 Clash API 与三层防强杀断网系统代理守护实现安全可靠的本机代理运维，并与顶栏状态胶囊、系统托盘、全局设置页签及 AI 只读诊断工具深度联动。\n\n### 业务场景与交互流程\n- **独立一级 SFW 六视图运行态工作台**：左侧 `192px` 子导航严格承载 6 个运行态视图——`概述`（实时上传/下载速率与连接统计、`Rule / Global / Direct` 模式热切、双源配置选择与外部 `.json`/`.jsonc` 导入、缺失内核与端口冲突引导横幅）、`组`（策略组卡片、单节点/整组延迟测速、节点热切及跳转关联纳管主机）、`连接`（活跃与已关闭连接筛选、详情弹窗与单条/全量断连）、`规则`（生效路由规则检索并高亮 RouteHelm 防自环直连保护项，支持跳转分流策略与命中测试）、`日志`（实时脱敏日志流检索与清空）、`工具`（连通性探测与出口诊断），底部常驻防自环 SSH 保护状态徽章；顶部 `44px` 操作栏提供 `[运行时长 ■]` 启停胶囊、系统代理快捷开关、热重载及直达「设置 -> 本机代理与内核」入口。\n- **全局设置归口与跨壳层联动**：全部内核与代理静态配置（Mixed 监听地址与默认 `7897` 端口、允许局域网、启动/退出自动恢复、绕过列表及二期预留置灰 `TUN` 开关）统一合并至全局「设置 -> 本机代理与内核」（`localProxy`）；顶栏常驻 `TitlebarProxyChip` 状态胶囊，系统托盘提供代理启停、系统代理开关与模式切换联动，Agent 能力总线提供只读 `proxy_status_read` 诊断工具。\n\n### 核心设计机制\n- **后端全代理鉴权与安全隔离**：启动前执行监听端口冲突预检，动态分配仅绑定 `127.0.0.1` 的随机 Clash API 端口与 32 字节随机十六进制 Bearer 密钥，运行时配置以 `0600` 权限落盘缓存目录并在停止时覆零安全删除；前端永不直连 Clash API，控制指令、延迟测试、流量/内存/日志流全部经由 Go 后端服务与事件通道脱敏转发，窗口隐藏时自动暂停高频拉取。\n- **三层防强杀断网系统代理守护**：启用系统代理前原子写入 `0600` 备份快照并强制合并回环及本地服务绕过列表（保护 WebView2 与本地桥接）；运行期建立三层防护——（1）OS 进程组 / Windows Job Object（`KILL_ON_JOB_CLOSE`）绑定子进程随主进程同步终止，并结合 PID 文件与镜像名校验清理孤儿进程；（2）独立 `--sysproxy-guard` 轻量子守护进程阻塞监视父进程退出，异常崩溃或强杀时即时回滚系统代理；（3）下次冷启动执行 `RecoverStaleSystemProxy` 扫描未清理备份完成兜底还原。\n- **界面与边界约束**：严格遵守 Route A 基础组件封装层与双主题语义令牌，等宽数值与日志区严格纯 ASCII 渲染，支持窄容器零横向溢出。\n\n### 非目标（Non-Goals）\n- 不在「本机代理」面板内重复维护独立设置子页（所有静态参数统一收敛至全局「设置 -> 本机代理与内核」）；本期不启用 TUN 虚拟网卡驱动；绝不向前端或局域网暴露 Clash API 端口与 Bearer 密钥。\n\n### 确定性验收规则与异常边界\n1. 独立「本机代理」六视图（`概述 / 组 / 连接 / 规则 / 日志 / 工具`）完成启停、模式热切、策略组选点测速、连接过滤断连、防自环规则高亮、双源外部 `.json`/`.jsonc` 导入，并通过 Route A 边界检查与多视口原型自检。\n2. 监听端口冲突时返回结构化错误并展示冲突横幅；内核缺失时展示下载/导入引导而不崩溃；模拟主进程异常退出或残留备份快照冷启动后，系统代理完整恢复至原始状态并移除备份快照。\n3. `TitlebarProxyChip`、系统托盘控制与全局「设置 -> 本机代理与内核」状态双向同步；`proxy_status_read` 仅输出脱敏运行摘要，密钥与凭据零泄露。",
+      "deps": [
+        "F_SETTINGS_SCHEMA",
+        "F_SHELL_FRAME",
+        "F_SINGBOX_MANAGED_KERNEL",
+        "F_SUB_ROUTING_COMPILER"
+      ],
+      "plan": "active",
+      "verify_cmd": "npm --prefix frontend run test -- --run src/features/proxy/__tests__/proxy-workbench.test.tsx",
+      "feat_hash": "86de3fea8f28f852",
+      "created_at": "2026-12-03T23:29:27.314Z",
+      "updated_at": "2026-12-03T23:29:27.314Z"
     }
   ],
   "flows": [
@@ -1589,6 +1640,62 @@
       "is_terminal": true,
       "created_at": "2026-12-01T00:05:43.879Z",
       "updated_at": "2026-12-01T00:05:43.879Z"
+    },
+    {
+      "id": "FL_LOCAL_PROXY_LIFECYCLE",
+      "scene": "本机托管 sing-box 代理运行与三层防断网守护闭环",
+      "from_state": "内核待就绪",
+      "to_state": "内核就绪并完成防自环编译",
+      "trigger_event": "通过五级二进制查找（环境变量/自定义路径/托管目录/内置目录/PATH）或经 SHA-256 校验下载/本地导入就绪 sing-box，选取内存 SubscriptionProfile 或外部 .json/.jsonc 执行去 TUN、零 detour:direct 与高优先级 RouteHelm 防自环直连规则编译并校验端口无冲突",
+      "features": [
+        "F_SINGBOX_MANAGED_KERNEL",
+        "F_SUB_ROUTING_COMPILER"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-12-03T23:29:27.315Z",
+      "updated_at": "2026-12-03T23:29:27.315Z"
+    },
+    {
+      "id": "FL_LOCAL_PROXY_LIFECYCLE_2",
+      "scene": "本机托管 sing-box 代理运行与三层防断网守护闭环",
+      "from_state": "内核就绪并完成防自环编译",
+      "to_state": "Sidecar 运行与策略热切测速",
+      "trigger_event": "在 OS Job Object/进程组内无黑框拉起 sing-box Sidecar（监听 Mixed 127.0.0.1:7897 与随机回环 Clash API + 随机 Bearer 密钥），按需原子备份并启用系统代理同时拉起 --sysproxy-guard 守护进程，顶栏 TitlebarProxyChip 与系统托盘同步在线态",
+      "features": [
+        "F_LOCAL_PROXY_CLIENT",
+        "F_SINGBOX_MANAGED_KERNEL"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-12-03T23:29:27.316Z",
+      "updated_at": "2026-12-03T23:29:27.316Z"
+    },
+    {
+      "id": "FL_LOCAL_PROXY_LIFECYCLE_3",
+      "scene": "本机托管 sing-box 代理运行与三层防断网守护闭环",
+      "from_state": "Sidecar 运行与策略热切测速",
+      "to_state": "Sidecar 运行与策略热切测速",
+      "trigger_event": "在 SFW 六视图工作台或系统托盘经 Go 后端代理执行 Rule/Global/Direct 模式热切、策略组选节点与 URLTest 测速、连接筛选断连、防自环规则查看、配置热重载或由 Agent 只读调用 proxy_status_read 诊断状态",
+      "features": [
+        "F_LOCAL_PROXY_CLIENT",
+        "F_SETTINGS_SCHEMA"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-12-03T23:29:27.316Z",
+      "updated_at": "2026-12-03T23:29:27.316Z"
+    },
+    {
+      "id": "FL_LOCAL_PROXY_LIFECYCLE_4",
+      "scene": "本机托管 sing-box 代理运行与三层防断网守护闭环",
+      "from_state": "Sidecar 运行与策略热切测速",
+      "to_state": "已停机并三层安全还原系统代理",
+      "trigger_event": "用户手动停机/退出触发优雅停止与原子还原并覆零清理运行时配置，或遭遇崩溃/强杀时由 Windows Job Object 终止子进程、--sysproxy-guard 守护进程自动回滚系统代理，以及下次启动 RecoverStaleSystemProxy 兜底还原并清除残留备份",
+      "features": [
+        "F_LOCAL_PROXY_CLIENT",
+        "F_SINGBOX_MANAGED_KERNEL"
+      ],
+      "is_terminal": true,
+      "created_at": "2026-12-03T23:29:27.316Z",
+      "updated_at": "2026-12-03T23:29:27.316Z"
     }
   ],
   "questions": [
@@ -1889,6 +1996,18 @@
       "answer": "已于 Wave 29 全量落地并通过对抗安全/隐私审计与真机 5 步端到端验收：卸载旧图框架并清理 22 份旧流程前端；740px 居中弹窗与 AI 抽屉无挤压共存；BootstrapPath 隔离与只读旧库 WAL 迁移；ScrubSourceCode 与 ScrubJSON 防源码误损与 JSON 破坏；SFTP 自动建父目录、sing-box 1.14.3 AnyTLS+REALITY/NAT/Podman 与真实上游 cf-probe v1.1.4/CFSM 闭环；SQLite v15、13 服务/179 方法/30 事件、1,342 键、Go 16/16+E2E -race、Vitest 26/177、dist 3.26 MiB、裁剪二进制 26.79 MiB（-40.6%）与 12/12 视觉全绿",
       "created_at": "2026-12-02T18:39:15.251Z",
       "resolved_at": "2026-12-02T18:39:15.251Z"
+    },
+    {
+      "id": "Q22",
+      "ask": "独立「本机代理」SFW 风格客户端面板原型（S_PROXY_CLIENT：概述/组/连接/日志/工具/设置）与默认参数（127.0.0.1:7897、防强杀断网守护、托盘联动）是否对齐确认并开始编码？",
+      "blocks": [
+        "M_SUBSCRIPTION",
+        "S_PROXY_CLIENT"
+      ],
+      "status": "resolved",
+      "answer": "已拍板：1) CGO_ENABLED=0零GPLv3(~33.5MB)托管sing-box CLI Sidecar，五级查找(ROUTEHELM_SINGBOX_BIN/customBinPath/<DataDir>/workspace/bin/<exeDir>/bin/PATH)，SHA-256下载/镜像/取消/导入，复用至隔离测速与check -c；2) 独立一级NavRail「本机代理」(S_PROXY_CLIENT, default.html)六视图(概述/组/连接/规则/日志/工具)，设置归口「设置->本机代理与内核」(localProxy)；3) Mixed 127.0.0.1:7897、回环随机Clash API+Bearer由Go代理、双源(SubscriptionProfile+.json/.jsonc)、去tun(二期置灰)/零detour:direct/防自环(VPS SSH+探针域+私网)、三层防断网(Job Object/--sysproxy-guard/RecoverStaleSystemProxy)。",
+      "created_at": "2026-12-03T22:23:10.356Z",
+      "resolved_at": "2026-12-03T23:28:51.283Z"
     }
   ]
 }

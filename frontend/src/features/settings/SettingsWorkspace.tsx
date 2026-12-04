@@ -9,6 +9,7 @@ import {
   Loader2,
   PaletteIcon,
   PlugIcon,
+  ShieldCheckIcon,
   XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
@@ -29,6 +30,7 @@ import {
   TabsTab,
 } from '@/components/ui';
 import {
+  ProxyApi,
   SettingsApi,
   VaultApi,
   type BackupSnapshotInfo,
@@ -38,6 +40,7 @@ import {
   type LegacyImportReport,
   type ManagedSingBoxInfo,
   type MigrateDataDirResult,
+  type ProxyRuntimeStatus,
   type UpdaterStatus,
 } from '@/lib/bridge';
 import { hasCjk, stripCjkInMono, translate, type LocaleInfo } from '@/lib/i18n';
@@ -54,11 +57,19 @@ import { AppearanceTab } from './AppearanceTab';
 import { ConnectorsTab } from './ConnectorsTab';
 import { GeneralI18nTab } from './GeneralI18nTab';
 import { HitlDiffModal } from './HitlDiffModal';
+import { LocalProxySettingsTab } from './LocalProxySettingsTab';
 import { ProbeHubTab } from './ProbeHubTab';
 import { SettingsJsonEditor } from './SettingsJsonEditor';
 import { VaultTab } from './VaultTab';
 
-export type SettingsTabId = 'appearance' | 'agent' | 'connectors' | 'probeHub' | 'vault' | 'general';
+export type SettingsTabId =
+  | 'appearance'
+  | 'agent'
+  | 'connectors'
+  | 'probeHub'
+  | 'localProxy'
+  | 'vault'
+  | 'general';
 
 function StorageAndRuntimeCard({
   effectiveLocale,
@@ -378,6 +389,7 @@ export interface SettingsWorkspaceProps {
   externalHitlCard?: HITLApprovalCard | null;
   hitlManagedByParent?: boolean;
   activeTab: SettingsTabId;
+  initialTab?: SettingsTabId;
   effectiveLocale: string;
   locales: LocaleInfo[];
   credentials: CredentialMeta[];
@@ -404,6 +416,9 @@ export interface SettingsWorkspaceProps {
   onCancelWait?: () => void;
   onCreateSnapshot?: () => void;
   onRollbackSnapshot?: (snapshotId: string) => void | Promise<void>;
+  onOpenMonitorDashboard?: () => void;
+  onOpenThemeStore?: () => void;
+  onProxyStatusMutated?: (status: ProxyRuntimeStatus) => void;
 }
 
 export function SettingsWorkspace({
@@ -413,6 +428,7 @@ export function SettingsWorkspace({
   externalHitlCard,
   hitlManagedByParent = false,
   activeTab,
+  initialTab,
   effectiveLocale,
   locales,
   credentials,
@@ -439,6 +455,9 @@ export function SettingsWorkspace({
   onCancelWait,
   onCreateSnapshot,
   onRollbackSnapshot,
+  onOpenMonitorDashboard,
+  onOpenThemeStore,
+  onProxyStatusMutated,
 }: SettingsWorkspaceProps): React.ReactElement {
   const [viewMode, setViewMode] = useState<'form' | 'json'>('form');
   const [rawJson, setRawJson] = useState(() => JSON.stringify(settings, null, 2));
@@ -489,6 +508,16 @@ export function SettingsWorkspace({
   const committedJson = useMemo(() => JSON.stringify(committedSettings, null, 2), [committedSettings]);
   const lastCommittedJsonRef = useRef(committedJson);
   const prevExternalHitlRef = useRef(externalHitlCard);
+  const lastAppliedInitialTabRef = useRef<SettingsTabId | undefined>(undefined);
+
+  useEffect(() => {
+    if (initialTab && initialTab !== lastAppliedInitialTabRef.current) {
+      lastAppliedInitialTabRef.current = initialTab;
+      if (initialTab !== activeTab) {
+        onChangeTab(initialTab);
+      }
+    }
+  }, [initialTab, activeTab, onChangeTab]);
 
   useEffect(() => {
     if (viewMode !== 'json') {
@@ -726,11 +755,22 @@ export function SettingsWorkspace({
     });
   };
 
-  const navItems: Array<{ id: SettingsTabId; labelKey: string; icon: React.ReactNode }> = [
+  const navItems: Array<{
+    id: SettingsTabId;
+    labelKey: string;
+    icon: React.ReactNode;
+    testId?: string;
+  }> = [
     { id: 'appearance', labelKey: 'core.settings.tab.appearance', icon: <PaletteIcon className="h-3.5 w-3.5" /> },
     { id: 'agent', labelKey: 'core.settings.tab.agent', icon: <BotIcon className="h-3.5 w-3.5" /> },
     { id: 'connectors', labelKey: 'core.settings.tab.connectors', icon: <PlugIcon className="h-3.5 w-3.5" /> },
     { id: 'probeHub', labelKey: 'core.settings.tab.probeHub', icon: <ActivityIcon className="h-3.5 w-3.5" /> },
+    {
+      id: 'localProxy',
+      labelKey: 'settings.tabs.localProxy',
+      icon: <ShieldCheckIcon className="h-3.5 w-3.5" />,
+      testId: 'settings-tab-local-proxy',
+    },
     { id: 'vault', labelKey: 'core.settings.tab.vault', icon: <KeyRoundIcon className="h-3.5 w-3.5" /> },
     { id: 'general', labelKey: 'core.settings.tab.general', icon: <GlobeIcon className="h-3.5 w-3.5" /> },
   ];
@@ -751,7 +791,7 @@ export function SettingsWorkspace({
                 aria-label={t(item.labelKey)}
                 aria-current={active ? 'page' : undefined}
                 onClick={() => onChangeTab(item.id)}
-                data-testid={`settings-nav-${item.id}`}
+                data-testid={item.testId ?? `settings-nav-${item.id}`}
                 className={[
                   'flex w-full cursor-pointer items-center gap-2 rounded-[var(--rh-radius-md)] border px-2.5 py-2 text-left text-[12.5px] font-medium transition-colors',
                   active
@@ -895,6 +935,9 @@ export function SettingsWorkspace({
                       appearance: res.settings.appearance,
                       terminal: res.settings.terminal,
                       ui: res.settings.ui,
+                      ...(res.settings.localProxy !== undefined
+                        ? { localProxy: res.settings.localProxy }
+                        : {}),
                       agent: {
                         ...committedSettings.agent,
                         replyLanguage: res.settings.agent.replyLanguage,
@@ -991,7 +1034,22 @@ export function SettingsWorkspace({
                     emitSettingsUpdate(fresh, false);
                     onRefreshVault();
                   }}
+                  onOpenMonitorDashboard={onOpenMonitorDashboard}
+                  onOpenThemeStore={onOpenThemeStore}
                 />
+              )}
+              {activeTab === 'localProxy' && (
+                <div className="p-4">
+                  <LocalProxySettingsTab
+                    locale={effectiveLocale}
+                    api={ProxyApi}
+                    onStatusMutated={onProxyStatusMutated}
+                    onSettingsSaved={async () => {
+                      const fresh = await SettingsApi.get().catch(() => null);
+                      if (fresh) emitSettingsUpdate(fresh, false);
+                    }}
+                  />
+                </div>
               )}
               {activeTab === 'vault' && (
                 <VaultTab
