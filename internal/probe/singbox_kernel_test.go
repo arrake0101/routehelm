@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func buildFakeSingBoxBinary(t *testing.T, versionOutput string) string {
@@ -607,6 +608,326 @@ func TestDownloadManagedSingBoxFallbackToGitHubReleaseAPIDigestOn404(t *testing.
 	}
 	if _, err := os.Stat(ManagedSingBoxPath(failDir2)); !os.IsNotExist(err) {
 		t.Fatalf("tampered download must not install target binary")
+	}
+}
+
+func TestManagedSingBoxStatusMetadataCacheAndInvalidation(t *testing.T) {
+	bin1 := buildFakeSingBoxBinary(t, "sing-box version 1.14.3")
+	bin2 := buildFakeSingBoxBinary(t, "sing-box version 1.14.4-extra-payload")
+
+	t.Setenv("ROUTEHELM_SINGBOX_BIN", "")
+	t.Setenv("PATH", t.TempDir())
+	setSingBoxExecutablePathFnForTest(func() (string, error) {
+		return filepath.Join(t.TempDir(), "routehelm"), nil
+	})
+	t.Cleanup(func() { setSingBoxExecutablePathFnForTest(nil) })
+
+	dataDir := t.TempDir()
+	targetBin := ManagedSingBoxPath(dataDir)
+	if err := os.MkdirAll(filepath.Dir(targetBin), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	raw1, err := os.ReadFile(bin1)
+	if err != nil {
+		t.Fatalf("read bin1: %v", err)
+	}
+	if err := os.WriteFile(targetBin, raw1, 0o755); err != nil {
+		t.Fatalf("write targetBin: %v", err)
+	}
+	wantSum1 := sha256.Sum256(raw1)
+	wantHex1 := hex.EncodeToString(wantSum1[:])
+
+	beforeMisses := singBoxMetaCacheMisses.Load()
+	st1 := ManagedSingBoxStatusWithCustom(dataDir, "")
+	afterFirst := singBoxMetaCacheMisses.Load()
+	if afterFirst-beforeMisses != 1 {
+		t.Fatalf("expected 1 cache miss on first status call, got %d", afterFirst-beforeMisses)
+	}
+	if !st1.Installed || st1.Version != "1.14.3" || st1.SHA256 != wantHex1 {
+		t.Fatalf("unexpected st1: %+v", st1)
+	}
+
+	// Repeated calls (including concurrent readers) must hit cache with ZERO extra misses
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			st := ManagedSingBoxStatusWithCustom(dataDir, "")
+			if !st.Installed || st.Version != "1.14.3" || st.SHA256 != wantHex1 {
+				t.Errorf("unexpected cached status: %+v", st)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := singBoxMetaCacheMisses.Load(); got != afterFirst {
+		t.Fatalf("expected 0 cache misses on repeated calls, got +%d", got-afterFirst)
+	}
+
+	// Changing mtime invalidates cache automatically
+	newTime := time.Now().Add(5 * time.Second)
+	if err := os.Chtimes(targetBin, newTime, newTime); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	_ = ManagedSingBoxStatusWithCustom(dataDir, "")
+	afterMtime := singBoxMetaCacheMisses.Load()
+	if afterMtime-afterFirst != 1 {
+		t.Fatalf("expected cache invalidation on mtime change, misses delta=%d", afterMtime-afterFirst)
+	}
+
+	// Replacing binary with different content/size refreshes version & SHA256
+	raw2, err := os.ReadFile(bin2)
+	if err != nil {
+		t.Fatalf("read bin2: %v", err)
+	}
+	if err := os.WriteFile(targetBin, raw2, 0o755); err != nil {
+		t.Fatalf("overwrite targetBin: %v", err)
+	}
+	t2 := newTime.Add(5 * time.Second)
+	_ = os.Chtimes(targetBin, t2, t2)
+	wantSum2 := sha256.Sum256(raw2)
+	wantHex2 := hex.EncodeToString(wantSum2[:])
+
+	st2 := ManagedSingBoxStatusWithCustom(dataDir, "")
+	if st2.Version != "1.14.4-extra-payload" || st2.SHA256 != wantHex2 {
+		t.Fatalf("expected refreshed metadata (1.14.4-extra-payload / %s), got %+v", wantHex2, st2)
+	}
+	if singBoxMetaCacheMisses.Load()-afterMtime != 1 {
+		t.Fatalf("expected 1 miss after binary replacement")
+	}
+}
+
+func TestDownloadManagedSingBoxMirrorAPIFallbackAndPinnedDigest(t *testing.T) {
+	SetAllowLoopbackCFSMForTest(true)
+	t.Cleanup(func() {
+		SetAllowLoopbackCFSMForTest(false)
+		SetManagedSingBoxDownloadOverrideForTest("", nil)
+		setSingBoxReleaseAPIBaseForTest("")
+		setPinnedSingBoxDigestOverrideForTest(nil)
+	})
+	t.Setenv("ROUTEHELM_SINGBOX_BIN", "")
+	t.Setenv("PATH", t.TempDir())
+
+	// 0. Verify all 6 official pinned v1.14.3 digests are present and valid 64-char SHA-256 hex
+	expectedOfficialAssets := []string{
+		"sing-box-1.14.3-windows-amd64.zip",
+		"sing-box-1.14.3-windows-arm64.zip",
+		"sing-box-1.14.3-linux-amd64.tar.gz",
+		"sing-box-1.14.3-linux-arm64.tar.gz",
+		"sing-box-1.14.3-darwin-amd64.tar.gz",
+		"sing-box-1.14.3-darwin-arm64.tar.gz",
+	}
+	for _, asset := range expectedOfficialAssets {
+		sum, ok := lookupPinnedSingBoxSHA256(DefaultSingBoxVersion, asset)
+		if !ok || !isValidSHA256Hex(sum) {
+			t.Fatalf("missing or invalid official pinned digest for %s: ok=%v sum=%q", asset, ok, sum)
+		}
+	}
+
+	osName, archName, ext, err := singBoxPlatformAssetSpec(runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		t.Skipf("unsupported platform %s/%s: %v", runtime.GOOS, runtime.GOARCH, err)
+	}
+	ver := DefaultSingBoxVersion
+	assetName := fmt.Sprintf("sing-box-%s-%s-%s.%s", ver, osName, archName, ext)
+	fakeBinary := []byte("MIRROR-API-AND-PINNED-FALLBACK-BINARY")
+	archiveBytes := makeFakeSingBoxArchive(t, ver, osName, archName, ext, fakeBinary)
+	archiveSum := sha256.Sum256(archiveBytes)
+	validArchiveSHA := hex.EncodeToString(archiveSum[:])
+
+	var mu sync.Mutex
+	var requestedURIs []string
+	apiStatus := http.StatusOK
+	serveArchive := archiveBytes
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requestedURIs = append(requestedURIs, r.RequestURI)
+		st := apiStatus
+		arch := serveArchive
+		mu.Unlock()
+
+		switch {
+		case strings.Contains(r.RequestURI, "sha256sums.txt"):
+			w.WriteHeader(http.StatusNotFound)
+		case strings.Contains(r.RequestURI, "api.github.com/repos/SagerNet/sing-box/releases/tags/"):
+			if st != http.StatusOK {
+				w.WriteHeader(st)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"assets":[{"name":%q,"digest":"sha256:%s"}]}`, assetName, validArchiveSHA)
+		case strings.Contains(r.RequestURI, assetName):
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(arch)))
+			_, _ = w.Write(arch)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. MirrorURL full prefix rewrites GitHub API URL too
+	info, err := DownloadManagedSingBoxWithOptions(context.Background(), DownloadManagedSingBoxOptions{
+		DataDir:   t.TempDir(),
+		Version:   ver,
+		MirrorURL: srv.URL + "/",
+	})
+	if err != nil {
+		t.Fatalf("DownloadManagedSingBoxWithOptions mirrored API: %v", err)
+	}
+	if !info.Installed || info.Version != ver {
+		t.Fatalf("unexpected info: %+v", info)
+	}
+	mu.Lock()
+	sawMirroredAPI := false
+	for _, u := range requestedURIs {
+		if strings.Contains(u, "/https://api.github.com/repos/SagerNet/sing-box/releases/tags/v"+ver) {
+			sawMirroredAPI = true
+		}
+	}
+	requestedURIs = nil
+	mu.Unlock()
+	if !sawMirroredAPI {
+		t.Fatalf("expected MirrorURL to rewrite GitHub Releases API URL")
+	}
+
+	// 2. MirrorURL {url} template rewrites GitHub API URL too
+	if _, err := DownloadManagedSingBoxWithOptions(context.Background(), DownloadManagedSingBoxOptions{
+		DataDir:   t.TempDir(),
+		Version:   ver,
+		MirrorURL: srv.URL + "/proxy?u={url}",
+	}); err != nil {
+		t.Fatalf("DownloadManagedSingBoxWithOptions {url} mirrored API: %v", err)
+	}
+	mu.Lock()
+	sawTemplateAPI := false
+	for _, u := range requestedURIs {
+		if strings.Contains(u, "/proxy?u=https://api.github.com/repos/SagerNet/sing-box/releases/tags/v"+ver) {
+			sawTemplateAPI = true
+		}
+	}
+	mu.Unlock()
+	if !sawTemplateAPI {
+		t.Fatalf("expected {url} MirrorURL to rewrite GitHub Releases API URL")
+	}
+
+	// 3. When BOTH sha256sums.txt (404) and api.github.com (403 rate-limited) fail,
+	//    verified pinned digest fallback succeeds for matching official archive...
+	mu.Lock()
+	apiStatus = http.StatusForbidden
+	mu.Unlock()
+	setPinnedSingBoxDigestOverrideForTest(map[string]map[string]string{
+		ver: {assetName: validArchiveSHA},
+	})
+	if _, err := DownloadManagedSingBoxWithOptions(context.Background(), DownloadManagedSingBoxOptions{
+		DataDir:   t.TempDir(),
+		Version:   ver,
+		MirrorURL: srv.URL + "/",
+	}); err != nil {
+		t.Fatalf("expected pinned fallback digest to succeed when API returns 403, got %v", err)
+	}
+
+	// 4. ...but STILL fails closed on SHA-256 mismatch against pinned digest...
+	mu.Lock()
+	serveArchive = append(append([]byte(nil), archiveBytes...), byte('X'))
+	mu.Unlock()
+	if _, err := DownloadManagedSingBoxWithOptions(context.Background(), DownloadManagedSingBoxOptions{
+		DataDir:   t.TempDir(),
+		Version:   ver,
+		MirrorURL: srv.URL + "/",
+	}); err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
+		t.Fatalf("expected SHA-256 mismatch against pinned digest, got %v", err)
+	}
+
+	// 5. ...and STILL fails closed for unknown version (no pinned digest)!
+	mu.Lock()
+	serveArchive = archiveBytes
+	mu.Unlock()
+	if _, err := DownloadManagedSingBoxWithOptions(context.Background(), DownloadManagedSingBoxOptions{
+		DataDir:   t.TempDir(),
+		Version:   "9.99.9",
+		MirrorURL: srv.URL + "/",
+	}); err == nil {
+		t.Fatalf("expected fail-closed error for unknown version without pinned digest")
+	}
+}
+
+func TestReplaceBinaryAtomicallyRenameAsideAndRollback(t *testing.T) {
+	// 1. Rename-aside path succeeds when initial rename(tmp, dst) fails while dst exists
+	dir1 := t.TempDir()
+	dst1 := filepath.Join(dir1, "sing-box.exe")
+	tmp1 := filepath.Join(dir1, "sing-box-new.tmp")
+	if err := os.WriteFile(dst1, []byte("old-binary"), 0o755); err != nil {
+		t.Fatalf("write dst1: %v", err)
+	}
+	if err := os.WriteFile(tmp1, []byte("new-binary"), 0o755); err != nil {
+		t.Fatalf("write tmp1: %v", err)
+	}
+	firstRenameBlocked := false
+	err := replaceBinaryAtomicallyWithOps(tmp1, dst1, true, func(oldpath, newpath string) error {
+		if !firstRenameBlocked && oldpath == tmp1 && newpath == dst1 {
+			firstRenameBlocked = true
+			return errors.New("simulated windows sharing violation")
+		}
+		return os.Rename(oldpath, newpath)
+	}, os.Remove)
+	if err != nil {
+		t.Fatalf("expected rename-aside to succeed, got %v", err)
+	}
+	got1, err := os.ReadFile(dst1)
+	if err != nil || string(got1) != "new-binary" {
+		t.Fatalf("expected dst1 to contain new-binary, got %q (err=%v)", string(got1), err)
+	}
+	if _, err := os.Stat(dst1 + ".old"); !os.IsNotExist(err) {
+		t.Fatalf("expected .old file cleaned up after rename-aside")
+	}
+
+	// 2. Rollback path restores .old -> dst if second rename(tmp, dst) fails
+	dir2 := t.TempDir()
+	dst2 := filepath.Join(dir2, "sing-box.exe")
+	tmp2 := filepath.Join(dir2, "sing-box-new.tmp")
+	if err := os.WriteFile(dst2, []byte("original-good-binary"), 0o755); err != nil {
+		t.Fatalf("write dst2: %v", err)
+	}
+	if err := os.WriteFile(tmp2, []byte("replacement-binary"), 0o755); err != nil {
+		t.Fatalf("write tmp2: %v", err)
+	}
+	err = replaceBinaryAtomicallyWithOps(tmp2, dst2, true, func(oldpath, newpath string) error {
+		if oldpath == tmp2 && newpath == dst2 {
+			return errors.New("simulated persistent lock on tmp->dst")
+		}
+		return os.Rename(oldpath, newpath)
+	}, os.Remove)
+	if err == nil {
+		t.Fatalf("expected error when second rename fails")
+	}
+	got2, err := os.ReadFile(dst2)
+	if err != nil || string(got2) != "original-good-binary" {
+		t.Fatalf("expected rollback to restore original-good-binary, got %q (err=%v)", string(got2), err)
+	}
+}
+
+func TestLockedBufferConcurrentWriteReadRace(t *testing.T) {
+	var lb lockedBuffer
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(2)
+		go func(id int) {
+			defer wg.Done()
+			for j := 0; j < 200; j++ {
+				_, _ = fmt.Fprintf(&lb, "stderr line %d-%d\n", id, j)
+			}
+		}(i)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 200; j++ {
+				_ = lb.String()
+			}
+		}()
+	}
+	wg.Wait()
+	if lb.String() == "" {
+		t.Fatalf("expected non-empty captured output")
 	}
 }
 

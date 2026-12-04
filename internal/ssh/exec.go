@@ -13,10 +13,14 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 )
 
+const maxMetaOutputBytes = 5 << 20 // 5 MiB bounded cap for suppressed metadata trailer
+
 type ExecOptions struct {
-	Timeout        time.Duration
-	MaxOutputBytes int
-	Mutating       bool
+	Timeout            time.Duration
+	MaxOutputBytes     int
+	Mutating           bool
+	Stdin              io.Reader
+	SuppressFromMarker string
 }
 
 type ExecResult struct {
@@ -25,6 +29,7 @@ type ExecResult struct {
 	ExitCode   int    `json:"exitCode"`
 	Stdout     string `json:"stdout"`
 	Stderr     string `json:"stderr"`
+	MetaOutput string `json:"-"`
 	DurationMs int64  `json:"durationMs"`
 	Truncated  bool   `json:"truncated"`
 }
@@ -70,27 +75,60 @@ func (b *boundedBuffer) Truncated() bool {
 // streamingOutputWriter records bounded output while flushing scrubbed lines/chunks
 // in real time via onChunk (with PEM private-key block buffering so multi-line keys
 // are redacted as a unit before ever hitting the event bus).
+// When suppressMarker is non-empty, the first occurrence of suppressMarker and all
+// subsequent bytes are routed strictly into metaBuf — never into buf or onChunk.
 type streamingOutputWriter struct {
-	buf          *boundedBuffer
-	stream       string
-	scrubFn      func(string) string
-	onChunk      func(stream, chunk string)
-	cbMu         *sync.Mutex
-	mu           sync.Mutex
-	pending      bytes.Buffer
-	inPEM        bool
-	pemTruncated bool
-	pemBuffer    bytes.Buffer
+	buf            *boundedBuffer
+	metaBuf        *boundedBuffer
+	suppressMarker []byte
+	stream         string
+	scrubFn        func(string) string
+	onChunk        func(stream, chunk string)
+	cbMu           *sync.Mutex
+	mu             sync.Mutex
+	pending        bytes.Buffer
+	inMeta         bool
+	inPEM          bool
+	pemTruncated   bool
+	pemBuffer      bytes.Buffer
 }
 
 func (w *streamingOutputWriter) Write(p []byte) (int, error) {
-	_, _ = w.buf.Write(p)
-	if w.onChunk == nil || len(p) == 0 {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if len(w.suppressMarker) == 0 {
+		_, _ = w.buf.Write(p)
+		if w.onChunk == nil {
+			return len(p), nil
+		}
+		var toEmit []string
+		w.mu.Lock()
+		w.pending.Write(p)
+		toEmit = w.drainPendingNoMarkerLocked()
+		w.mu.Unlock()
+		w.emitChunks(toEmit)
 		return len(p), nil
 	}
+
 	var toEmit []string
 	w.mu.Lock()
+	if w.inMeta {
+		if w.metaBuf != nil {
+			_, _ = w.metaBuf.Write(p)
+		}
+		w.mu.Unlock()
+		return len(p), nil
+	}
 	w.pending.Write(p)
+	toEmit = w.drainPendingWithMarkerLocked(false)
+	w.mu.Unlock()
+	w.emitChunks(toEmit)
+	return len(p), nil
+}
+
+func (w *streamingOutputWriter) drainPendingNoMarkerLocked() []string {
+	var toEmit []string
 	for {
 		data := w.pending.Bytes()
 		idx := bytes.IndexByte(data, '\n')
@@ -106,58 +144,186 @@ func (w *streamingOutputWriter) Write(p []byte) (int, error) {
 			} else if !w.inPEM && w.pending.Len() >= 2048 {
 				chunk := w.pending.String()
 				w.pending.Reset()
-				if strings.Contains(chunk, "-----BEGIN ") {
-					w.inPEM = true
-					w.pemTruncated = false
-					w.pemBuffer.Reset()
-					w.pemBuffer.WriteString(chunk)
-				} else {
-					toEmit = append(toEmit, chunk)
-				}
+				w.processPartialChunkForEmitLocked(chunk, &toEmit)
 			}
 			break
 		}
 		line := string(data[:idx+1])
 		w.pending.Next(idx + 1)
-		if !w.inPEM && strings.Contains(line, "-----BEGIN ") {
-			w.inPEM = true
-			w.pemTruncated = false
-			w.pemBuffer.Reset()
-			w.pemBuffer.WriteString(line)
-			continue
+		w.processLineForEmitLocked(line, &toEmit)
+	}
+	return toEmit
+}
+
+func (w *streamingOutputWriter) drainPendingWithMarkerLocked(flushing bool) []string {
+	var toEmit []string
+	marker := w.suppressMarker
+	for w.pending.Len() > 0 {
+		data := w.pending.Bytes()
+		if mIdx := bytes.Index(data, marker); mIdx >= 0 {
+			var prefix []byte
+			if mIdx > 0 {
+				prefix = append([]byte(nil), data[:mIdx]...)
+			}
+			metaPart := append([]byte(nil), data[mIdx:]...)
+			w.pending.Reset()
+			w.inMeta = true
+			if len(prefix) > 0 {
+				_, _ = w.buf.Write(prefix)
+				w.collectEmitBytesLocked(prefix, &toEmit)
+			}
+			w.flushPEMLocked(&toEmit)
+			if w.metaBuf != nil {
+				_, _ = w.metaBuf.Write(metaPart)
+			}
+			break
 		}
-		if w.inPEM {
-			if strings.Contains(line, "-----END ") {
-				if !w.pemTruncated {
-					w.pemBuffer.WriteString(line)
-					toEmit = append(toEmit, w.pemBuffer.String())
-				}
-				w.pemBuffer.Reset()
-				w.inPEM = false
-				w.pemTruncated = false
-			} else if !w.pemTruncated {
-				w.pemBuffer.WriteString(line)
-				if w.pemBuffer.Len() >= 16384 {
-					toEmit = append(toEmit, "[REDACTED_SECRET]\n")
-					w.pemBuffer.Reset()
-					w.pemTruncated = true
-				}
+
+		nlIdx := bytes.IndexByte(data, '\n')
+		if nlIdx >= 0 {
+			line := append([]byte(nil), data[:nlIdx+1]...)
+			w.pending.Next(nlIdx + 1)
+			_, _ = w.buf.Write(line)
+			if w.onChunk != nil {
+				w.processLineForEmitLocked(string(line), &toEmit)
 			}
 			continue
 		}
-		toEmit = append(toEmit, line)
+
+		if flushing {
+			rem := append([]byte(nil), data...)
+			w.pending.Reset()
+			_, _ = w.buf.Write(rem)
+			w.collectEmitBytesLocked(rem, &toEmit)
+			break
+		}
+
+		// Bound memory on gigantic single-line output without newlines while holding
+		// len(marker)-1 trailing bytes so a marker straddling the 2048B boundary can never leak.
+		const partialLimit = 2048
+		if len(data) >= partialLimit {
+			keep := len(marker) - 1
+			if keep < 0 {
+				keep = 0
+			}
+			safeLen := len(data) - keep
+			if safeLen > 0 {
+				chunk := append([]byte(nil), data[:safeLen]...)
+				w.pending.Next(safeLen)
+				_, _ = w.buf.Write(chunk)
+				if w.onChunk != nil {
+					w.processPartialChunkForEmitLocked(string(chunk), &toEmit)
+				}
+			}
+		}
+		break
 	}
-	w.mu.Unlock()
-	w.emitChunks(toEmit)
-	return len(p), nil
+	return toEmit
+}
+
+func (w *streamingOutputWriter) collectEmitBytesLocked(b []byte, toEmit *[]string) {
+	if w.onChunk == nil || len(b) == 0 {
+		return
+	}
+	rem := b
+	for len(rem) > 0 {
+		nl := bytes.IndexByte(rem, '\n')
+		if nl >= 0 {
+			w.processLineForEmitLocked(string(rem[:nl+1]), toEmit)
+			rem = rem[nl+1:]
+			continue
+		}
+		if w.inPEM {
+			if !w.pemTruncated {
+				w.pemBuffer.Write(rem)
+			}
+		} else {
+			*toEmit = append(*toEmit, string(rem))
+		}
+		break
+	}
+}
+
+func (w *streamingOutputWriter) processPartialChunkForEmitLocked(chunk string, toEmit *[]string) {
+	if w.inPEM {
+		if !w.pemTruncated {
+			w.pemBuffer.WriteString(chunk)
+			if w.pemBuffer.Len() >= 16384 {
+				*toEmit = append(*toEmit, "[REDACTED_SECRET]\n")
+				w.pemBuffer.Reset()
+				w.pemTruncated = true
+			}
+		}
+		return
+	}
+	if strings.Contains(chunk, "-----BEGIN ") {
+		w.inPEM = true
+		w.pemTruncated = false
+		w.pemBuffer.Reset()
+		w.pemBuffer.WriteString(chunk)
+		return
+	}
+	*toEmit = append(*toEmit, chunk)
+}
+
+func (w *streamingOutputWriter) processLineForEmitLocked(line string, toEmit *[]string) {
+	if !w.inPEM && strings.Contains(line, "-----BEGIN ") {
+		w.inPEM = true
+		w.pemTruncated = false
+		w.pemBuffer.Reset()
+		w.pemBuffer.WriteString(line)
+		return
+	}
+	if w.inPEM {
+		if strings.Contains(line, "-----END ") {
+			if !w.pemTruncated {
+				w.pemBuffer.WriteString(line)
+				*toEmit = append(*toEmit, w.pemBuffer.String())
+			}
+			w.pemBuffer.Reset()
+			w.inPEM = false
+			w.pemTruncated = false
+		} else if !w.pemTruncated {
+			w.pemBuffer.WriteString(line)
+			if w.pemBuffer.Len() >= 16384 {
+				*toEmit = append(*toEmit, "[REDACTED_SECRET]\n")
+				w.pemBuffer.Reset()
+				w.pemTruncated = true
+			}
+		}
+		return
+	}
+	*toEmit = append(*toEmit, line)
+}
+
+func (w *streamingOutputWriter) flushPEMLocked(toEmit *[]string) {
+	if !w.inPEM {
+		return
+	}
+	if w.onChunk != nil && !w.pemTruncated && w.pemBuffer.Len() > 0 {
+		*toEmit = append(*toEmit, w.pemBuffer.String())
+	}
+	w.pemBuffer.Reset()
+	w.inPEM = false
+	w.pemTruncated = false
 }
 
 func (w *streamingOutputWriter) Flush() {
-	if w.onChunk == nil {
-		return
-	}
 	var toEmit []string
 	w.mu.Lock()
+	if len(w.suppressMarker) > 0 {
+		if !w.inMeta && w.pending.Len() > 0 {
+			toEmit = w.drainPendingWithMarkerLocked(true)
+		}
+		w.flushPEMLocked(&toEmit)
+		w.mu.Unlock()
+		w.emitChunks(toEmit)
+		return
+	}
+	if w.onChunk == nil {
+		w.mu.Unlock()
+		return
+	}
 	if w.inPEM {
 		if !w.pemTruncated {
 			if w.pending.Len() > 0 {
@@ -261,13 +427,20 @@ func (m *Manager) ExecStream(ctx context.Context, hostID, command string, opts E
 
 	stdoutBuf := &boundedBuffer{limit: maxBytes}
 	stderrBuf := &boundedBuffer{limit: maxBytes}
+	suppressMarker := strings.Trim(opts.SuppressFromMarker, "\r\n")
+	var metaBuf *boundedBuffer
+	if suppressMarker != "" {
+		metaBuf = &boundedBuffer{limit: maxMetaOutputBytes}
+	}
 	var cbMu sync.Mutex
 	stdoutWriter := &streamingOutputWriter{
-		buf:     stdoutBuf,
-		stream:  "stdout",
-		scrubFn: m.scrub,
-		onChunk: onChunk,
-		cbMu:    &cbMu,
+		buf:            stdoutBuf,
+		metaBuf:        metaBuf,
+		suppressMarker: []byte(suppressMarker),
+		stream:         "stdout",
+		scrubFn:        m.scrub,
+		onChunk:        onChunk,
+		cbMu:           &cbMu,
 	}
 	stderrWriter := &streamingOutputWriter{
 		buf:     stderrBuf,
@@ -278,6 +451,9 @@ func (m *Manager) ExecStream(ctx context.Context, hostID, command string, opts E
 	}
 	sess.Stdout = io.Writer(stdoutWriter)
 	sess.Stderr = io.Writer(stderrWriter)
+	if opts.Stdin != nil {
+		sess.Stdin = opts.Stdin
+	}
 
 	if err := sess.Start(cmd); err != nil {
 		if isClosedTransportErr(err) {
@@ -324,12 +500,18 @@ func (m *Manager) ExecStream(ctx context.Context, hostID, command string, opts E
 		}
 	}
 
+	metaOut := ""
+	if metaBuf != nil {
+		metaOut = metaBuf.String()
+	}
+
 	res := ExecResult{
 		HostID:     hostID,
 		Command:    m.scrub(cmd),
 		ExitCode:   exitCode,
 		Stdout:     m.scrub(stdoutBuf.String()),
 		Stderr:     m.scrub(stderrBuf.String()),
+		MetaOutput: metaOut,
 		DurationMs: time.Since(start).Milliseconds(),
 		Truncated:  stdoutBuf.Truncated() || stderrBuf.Truncated(),
 	}
@@ -343,8 +525,12 @@ func (m *Manager) ExecStream(ctx context.Context, hostID, command string, opts E
 	if exitCode != 0 || retErr != nil {
 		level = "warn"
 	}
+	auditCmd := res.Command
+	if len(auditCmd) > 512 {
+		auditCmd = auditCmd[:512] + "...[truncated]"
+	}
 	m.logEvent(context.Background(), hostID, "agent_audit", level, "ssh.exec",
-		fmt.Sprintf("Executed command on %s (exit=%d, mutating=%v): %s", hostID, exitCode, opts.Mutating, res.Command), nil)
+		fmt.Sprintf("Executed command on %s (exit=%d, mutating=%v): %s", hostID, exitCode, opts.Mutating, auditCmd), nil)
 
 	return res, retErr
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -41,17 +42,19 @@ var UnixLoopbackBypassEntries = []string{
 
 // DarwinServiceProxyState captures per-service macOS networksetup proxy configuration.
 type DarwinServiceProxyState struct {
-	Service       string   `json:"service"`
-	HTTPEnabled   bool     `json:"httpEnabled"`
-	HTTPServer    string   `json:"httpServer,omitempty"`
-	HTTPPort      int      `json:"httpPort,omitempty"`
-	HTTPSEnabled  bool     `json:"httpsEnabled"`
-	HTTPSServer   string   `json:"httpsServer,omitempty"`
-	HTTPSPort     int      `json:"httpsPort,omitempty"`
-	SOCKSEnabled  bool     `json:"socksEnabled"`
-	SOCKSServer   string   `json:"socksServer,omitempty"`
-	SOCKSPort     int      `json:"socksPort,omitempty"`
-	BypassDomains []string `json:"bypassDomains,omitempty"`
+	Service          string   `json:"service"`
+	HTTPEnabled      bool     `json:"httpEnabled"`
+	HTTPServer       string   `json:"httpServer,omitempty"`
+	HTTPPort         int      `json:"httpPort,omitempty"`
+	HTTPSEnabled     bool     `json:"httpsEnabled"`
+	HTTPSServer      string   `json:"httpsServer,omitempty"`
+	HTTPSPort        int      `json:"httpsPort,omitempty"`
+	SOCKSEnabled     bool     `json:"socksEnabled"`
+	SOCKSServer      string   `json:"socksServer,omitempty"`
+	SOCKSPort        int      `json:"socksPort,omitempty"`
+	AutoProxyEnabled bool     `json:"autoProxyEnabled,omitempty"`
+	AutoProxyURL     string   `json:"autoProxyUrl,omitempty"`
+	BypassDomains    []string `json:"bypassDomains,omitempty"`
 }
 
 // SysProxyState captures a platform-neutral + platform-detail snapshot of OS system proxy settings.
@@ -61,6 +64,10 @@ type SysProxyState struct {
 	Bypass           string                    `json:"bypass,omitempty"`
 	HasServer        bool                      `json:"hasServer,omitempty"`
 	HasBypass        bool                      `json:"hasBypass,omitempty"`
+	AutoConfigURL    string                    `json:"autoConfigUrl,omitempty"`
+	HasAutoConfigURL bool                      `json:"hasAutoConfigUrl,omitempty"`
+	IsRestore        bool                      `json:"isRestore,omitempty"`
+	OwnerPID         int                       `json:"ownerPid,omitempty"`
 	Platform         string                    `json:"platform,omitempty"`
 	Services         []DarwinServiceProxyState `json:"services,omitempty"`
 	LinuxMode        string                    `json:"linuxMode,omitempty"`
@@ -83,6 +90,10 @@ type SysProxyBackend interface {
 // GuardProcess represents a running detached sysproxy-guard helper process.
 type GuardProcess interface {
 	Stop() error
+}
+
+type guardExitWaiter interface {
+	Done() <-chan struct{}
 }
 
 // GuardSpawner launches the detached sysproxy-guard child process.
@@ -162,14 +173,23 @@ func ParseBypassEntries(bypass string) []string {
 }
 
 // NormalizeSysProxyServer formats host:port for local system proxy configuration,
-// rewriting wildcard bind addresses (0.0.0.0 / :: / empty) to 127.0.0.1.
+// rewriting wildcard/unspecified bind addresses (0.0.0.0 / :: / ::0 / empty) to 127.0.0.1.
 func NormalizeSysProxyServer(host string, port int) (string, string, int, error) {
 	if port <= 0 || port > 65535 {
 		return "", "", 0, fmt.Errorf("invalid system proxy port: %d", port)
 	}
 	h := strings.TrimSpace(host)
-	if h == "" || h == "0.0.0.0" || h == "::" || h == "[::]" {
+	unbracketed := strings.Trim(h, "[]")
+	if unbracketed == "" {
 		h = DefaultMixedHost
+	} else if addr, err := netip.ParseAddr(unbracketed); err == nil {
+		if addr.IsUnspecified() {
+			h = DefaultMixedHost
+		} else {
+			h = addr.Unmap().String()
+		}
+	} else {
+		h = unbracketed
 	}
 	return net.JoinHostPort(h, strconv.Itoa(port)), h, port, nil
 }
@@ -183,6 +203,8 @@ type SysProxyController struct {
 	guardProc    GuardProcess
 	enabled      bool
 	guardActive  bool
+	activeServer string
+	activeBypass string
 }
 
 // NewSysProxyController constructs a SysProxyController using the provided backend and guard spawner
@@ -208,17 +230,71 @@ func (c *SysProxyController) Enabled() bool {
 	return c.enabled
 }
 
+func (c *SysProxyController) refreshGuardStateLocked() bool {
+	if c.guardProc == nil {
+		c.guardActive = false
+		return false
+	}
+	if waiter, ok := c.guardProc.(guardExitWaiter); ok && waiter.Done() != nil {
+		select {
+		case <-waiter.Done():
+			c.guardProc = nil
+			c.guardActive = false
+			return false
+		default:
+		}
+	}
+	return c.guardActive
+}
+
+func (c *SysProxyController) ensureGuardLocked(backupPath string) {
+	if c.refreshGuardStateLocked() {
+		return
+	}
+	if c.guardSpawner == nil {
+		return
+	}
+	gp, gerr := c.guardSpawner.Spawn(backupPath, os.Getpid())
+	if gerr != nil || gp == nil {
+		return
+	}
+	c.guardProc = gp
+	c.guardActive = true
+	if waiter, ok := gp.(guardExitWaiter); ok && waiter.Done() != nil {
+		doneCh := waiter.Done()
+		go func(proc GuardProcess, ch <-chan struct{}) {
+			<-ch
+			c.mu.Lock()
+			if c.guardProc == proc {
+				c.guardProc = nil
+				c.guardActive = false
+			}
+			c.mu.Unlock()
+		}(gp, doneCh)
+	}
+}
+
 // GuardActive reports whether the detached crash-recovery guard process is currently active.
 func (c *SysProxyController) GuardActive() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.guardActive
+	return c.refreshGuardStateLocked()
 }
 
 // Enable backs up the current OS proxy state to <CacheDir>/singbox/sysproxy-backup.json (0600)
 // if not already backed up, merges mandatory loopback bypasses, applies the new proxy,
-// and launches the detached sysproxy-guard watcher.
+// and launches the detached sysproxy-guard watcher (respawning it if killed).
 func (c *SysProxyController) Enable(host string, port int, userBypass string) error {
+	return c.enableInternal(host, port, userBypass, false)
+}
+
+// SyncEnabled keeps the active OS system proxy & guard intact without rewriting HKCU/OS settings
+// when already enabled with the exact same normalized server and bypass list (used during Reload).
+func (c *SysProxyController) SyncEnabled(host string, port int, userBypass string) error {
+	return c.enableInternal(host, port, userBypass, true)
+}
+
+func (c *SysProxyController) enableInternal(host string, port int, userBypass string, skipIfUnchanged bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -226,8 +302,17 @@ func (c *SysProxyController) Enable(host string, port int, userBypass string) er
 	if err != nil {
 		return err
 	}
-
+	mergedBypass := MergeBypassList(userBypass, runtime.GOOS)
 	backupPath := SysProxyBackupPath(c.cacheDir)
+
+	if skipIfUnchanged && c.enabled && c.activeServer == server && c.activeBypass == mergedBypass {
+		if _, statErr := os.Stat(backupPath); statErr == nil {
+			c.ensureGuardLocked(backupPath)
+			return nil
+		}
+	}
+
+	createdBackup := false
 	if _, statErr := os.Stat(backupPath); os.IsNotExist(statErr) {
 		orig, readErr := c.backend.Read()
 		if readErr != nil {
@@ -236,13 +321,14 @@ func (c *SysProxyController) Enable(host string, port int, userBypass string) er
 		if orig.Platform == "" {
 			orig.Platform = runtime.GOOS
 		}
+		orig.OwnerPID = os.Getpid()
 		orig.CapturedAt = time.Now().UTC().Format(time.RFC3339)
 		if err := writeSysProxyBackup(backupPath, orig); err != nil {
 			return fmt.Errorf("write system proxy backup: %w", err)
 		}
+		createdBackup = true
 	}
 
-	mergedBypass := MergeBypassList(userBypass, runtime.GOOS)
 	target := SysProxyState{
 		Enabled:   true,
 		Server:    server,
@@ -252,21 +338,21 @@ func (c *SysProxyController) Enable(host string, port int, userBypass string) er
 		Platform:  runtime.GOOS,
 	}
 	if err := c.backend.Apply(target); err != nil {
+		if createdBackup {
+			_ = os.Remove(backupPath)
+		}
 		return fmt.Errorf("apply system proxy: %w", err)
 	}
 	c.enabled = true
+	c.activeServer = server
+	c.activeBypass = mergedBypass
 
-	// Spawn detached guard if not already running.
-	if c.guardProc == nil && c.guardSpawner != nil {
-		if gp, gerr := c.guardSpawner.Spawn(backupPath, os.Getpid()); gerr == nil && gp != nil {
-			c.guardProc = gp
-			c.guardActive = true
-		}
-	}
+	// Spawn detached guard if not already running (or if previous guard exited).
+	c.ensureGuardLocked(backupPath)
 	return nil
 }
 
-// Restore restores the backed-up OS proxy state, deletes sysproxy-backup.json,
+// Restore restores the backed-up OS proxy state verbatim, deletes sysproxy-backup.json,
 // and stops the detached sysproxy-guard helper if running.
 func (c *SysProxyController) Restore() error {
 	c.mu.Lock()
@@ -277,13 +363,14 @@ func (c *SysProxyController) Restore() error {
 	if backup, ok, err := readSysProxyBackup(backupPath); err != nil {
 		restoreErr = err
 	} else if ok {
+		backup.IsRestore = true
 		if err := c.backend.Apply(backup); err != nil {
 			restoreErr = fmt.Errorf("restore system proxy from backup: %w", err)
 		} else {
 			_ = os.Remove(backupPath)
 		}
 	} else if c.enabled {
-		if err := c.backend.Apply(SysProxyState{Enabled: false, Platform: runtime.GOOS}); err != nil {
+		if err := c.backend.Apply(SysProxyState{Enabled: false, IsRestore: true, Platform: runtime.GOOS}); err != nil {
 			restoreErr = fmt.Errorf("disable system proxy: %w", err)
 		}
 	}
@@ -295,8 +382,50 @@ func (c *SysProxyController) Restore() error {
 	c.guardActive = false
 	if restoreErr == nil {
 		c.enabled = false
+		c.activeServer = ""
+		c.activeBypass = ""
 	}
 	return restoreErr
+}
+
+// RecoverStaleRuntime performs multi-instance-safe startup recovery:
+// restores stale system proxy, cleans up stale sing-box PID, and securely deletes
+// runtime-config.json ONLY when OwnerPID <= 0 or the owning RouteHelm process is no longer alive.
+func RecoverStaleRuntime(cacheDir string) (bool, error) {
+	return RecoverStaleRuntimeWithBackend(cacheDir, DefaultSysProxyBackend())
+}
+
+// RecoverStaleRuntimeWithBackend performs multi-instance-safe startup recovery with an injected backend.
+func RecoverStaleRuntimeWithBackend(cacheDir string, backend SysProxyBackend) (bool, error) {
+	if strings.TrimSpace(cacheDir) == "" {
+		return false, nil
+	}
+	if hasLiveRuntimeOwner(cacheDir) {
+		return false, nil
+	}
+	recovered, err := RecoverStaleSystemProxyWithBackend(cacheDir, backend)
+	_ = CleanupStaleSidecarPID(cacheDir)
+	if !hasLiveRuntimeOwner(cacheDir) {
+		secureDeleteFile(RuntimeConfigPath(cacheDir))
+	}
+	return recovered, err
+}
+
+func hasLiveRuntimeOwner(cacheDir string) bool {
+	if strings.TrimSpace(cacheDir) == "" {
+		return false
+	}
+	if backup, ok, err := readSysProxyBackup(SysProxyBackupPath(cacheDir)); err == nil && ok {
+		if backup.OwnerPID > 0 && isProcessAlive(backup.OwnerPID) {
+			return true
+		}
+	}
+	if rec, err := readSidecarPIDRecord(SidecarPIDPath(cacheDir)); err == nil {
+		if rec.OwnerPID > 0 && isProcessAlive(rec.OwnerPID) {
+			return true
+		}
+	}
+	return false
 }
 
 // RecoverStaleSystemProxy restores OS proxy settings if a stale sysproxy-backup.json
@@ -325,6 +454,10 @@ func restoreBackupFileWithBackend(backupPath string, backend SysProxyBackend) (b
 	if !ok {
 		return false, nil
 	}
+	if backup.OwnerPID > 0 && isProcessAlive(backup.OwnerPID) {
+		return false, nil
+	}
+	backup.IsRestore = true
 	if err := backend.Apply(backup); err != nil {
 		return false, fmt.Errorf("apply backup system proxy: %w", err)
 	}

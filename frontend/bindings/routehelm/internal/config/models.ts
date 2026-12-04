@@ -93,6 +93,22 @@ export interface HITLApprovalCard {
     "unifiedDiff": string;
 }
 
+export interface LocalProxySettings {
+    "mixedHost": string;
+    "mixedPort": number;
+    "allowLan": boolean;
+    "autoRestore": boolean;
+    "lastRunning": boolean;
+    "lastSystemProxy": boolean;
+    "lastMode": string;
+    "bypassList": string;
+    "customBinPath": string;
+    "mirrorUrl": string;
+    "tunMode": string;
+    "activeSourceKind": string;
+    "activeProfileId": string;
+}
+
 /**
  * MigrateDataDirResult reports the outcome of a verified DataDir copy + bootstrap pointer switch.
  */
@@ -186,6 +202,7 @@ export interface Settings {
     "workflow": WorkflowSettings;
     "updater": UpdaterSettings;
     "probeHub": ProbeHubSettings;
+    "localProxy": LocalProxySettings;
 }
 
 export interface TerminalPalette {

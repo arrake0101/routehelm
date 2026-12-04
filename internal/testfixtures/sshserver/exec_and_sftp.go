@@ -606,6 +606,14 @@ func (s *Server) handleExec(rt *profileRuntime, cmd string, ch gossh.Channel, ca
 		return 0
 	}
 
+	// 13b. Stdin echo helper for `sh -s` unit tests (reads stdin from SSH channel and writes it to stdout)
+	if trimmed == "sh -s" {
+		rt.recordAudit("exec:sh_stdin", trimmed, false)
+		data, _ := io.ReadAll(io.LimitReader(ch, 256<<10))
+		_, _ = ch.Write(data)
+		return 0
+	}
+
 	// 14. Generic read-only vs mutating classification
 	mutating := isMutatingCommand(trimmed)
 	rt.recordAudit("exec:cmd", trimmed, mutating)

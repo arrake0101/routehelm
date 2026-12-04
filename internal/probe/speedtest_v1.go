@@ -711,7 +711,7 @@ func runIsolatedSingBoxPass(
 	defer procCancel()
 	cmd := exec.CommandContext(procCtx, binPath, "run", "-c", tmpPath)
 	applyHideWindow(cmd)
-	var stderrBuf bytes.Buffer
+	var stderrBuf lockedBuffer
 	cmd.Stderr = &stderrBuf
 	if err := cmd.Start(); err != nil {
 		res.Error = fmt.Sprintf("start isolated sing-box: %v", err)
@@ -945,4 +945,30 @@ func SpeedtestRowsForArtifact(rep SpeedtestV1Report) []map[string]any {
 		})
 	}
 	return rows
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	const maxStderrCapture = 64 * 1024
+	if b.buf.Len() < maxStderrCapture {
+		rem := maxStderrCapture - b.buf.Len()
+		if len(p) > rem {
+			_, _ = b.buf.Write(p[:rem])
+		} else {
+			_, _ = b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

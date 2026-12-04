@@ -20,7 +20,7 @@ import (
 
 const (
 	defaultPollInterval = 1 * time.Second
-	defaultReadyTimeout = 8 * time.Second
+	defaultReadyTimeout = 25 * time.Second
 	defaultEmitThrottle = 500 * time.Millisecond
 )
 
@@ -54,6 +54,7 @@ type CompileResult struct {
 	AntiLoopProbeDomain string
 	AntiLoopCIDRs       []string
 	AntiLoopDomains     []string
+	DirectTag           string
 	ProfileName         string
 }
 
@@ -119,10 +120,12 @@ type Manager struct {
 	activeSecrets       []string
 	antiLoopCIDRs       map[string]struct{}
 	antiLoopDomains     map[string]struct{}
+	antiLoopDirectTag   string
 	lastCustomBinPath   string
 	lastSystemBypass    string
 	lastTrafficEmitTime time.Time
 	lastMemoryEmitTime  time.Time
+	hasConnTotals       bool
 	lastLogBuf          *logRingBuffer
 }
 
@@ -174,25 +177,51 @@ func NewManager(cfg ManagerConfig) *Manager {
 }
 
 // RecoverOnStartup cleans any stale runtime-config.json and leftover sing-box PID,
-// and restores OS system proxy settings if sysproxy-backup.json was left behind by a crash.
+// and restores OS system proxy settings if sysproxy-backup.json was left behind by a crash
+// (skipping cleanup if another live RouteHelm instance owns them).
 func (m *Manager) RecoverOnStartup() (bool, error) {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 
-	if m.cacheDir != "" {
-		secureDeleteFile(RuntimeConfigPath(m.cacheDir))
-		_ = CleanupStaleSidecarPID(m.cacheDir)
-	}
-	return RecoverStaleSystemProxyWithBackend(m.cacheDir, m.sysProxy.backend)
+	return RecoverStaleRuntimeWithBackend(m.cacheDir, m.sysProxy.backend)
 }
 
-// Status returns a consistent snapshot of the current ProxyRuntimeStatus.
+// IsRunning reports cheaply whether the sing-box Sidecar process is currently running.
+func (m *Manager) IsRunning() bool {
+	m.mu.RLock()
+	running := m.proc != nil
+	m.mu.RUnlock()
+	return running
+}
+
+// IsRunningOrStarting reports cheaply whether the sing-box Sidecar is currently running or starting.
+func (m *Manager) IsRunningOrStarting() bool {
+	m.mu.RLock()
+	active := m.proc != nil || m.status.State == StateStarting
+	m.mu.RUnlock()
+	return active
+}
+
+// SetKernelInfo updates the Manager's cached kernel metadata (used after install/import/settings change).
+func (m *Manager) SetKernelInfo(ki KernelInfo, customBinPath string) {
+	m.mu.Lock()
+	m.lastCustomBinPath = strings.TrimSpace(customBinPath)
+	if m.proc == nil {
+		m.refreshKernelInfoLocked(ki)
+	}
+	m.mu.Unlock()
+}
+
+// Status returns a consistent snapshot of the current ProxyRuntimeStatus without spawning subprocesses.
 func (m *Manager) Status() ProxyRuntimeStatus {
 	m.mu.RLock()
 	st := m.status
+	if len(m.status.ModeList) > 0 {
+		st.ModeList = append([]string(nil), m.status.ModeList...)
+	} else {
+		st.ModeList = nil
+	}
 	started := m.startedAt
-	resolveFn := m.resolveKernelFn
-	customBin := m.lastCustomBinPath
 	m.mu.RUnlock()
 
 	if st.Running && !started.IsZero() {
@@ -204,41 +233,30 @@ func (m *Manager) Status() ProxyRuntimeStatus {
 	} else {
 		st.UptimeSec = 0
 	}
-	if !st.Running && resolveFn != nil {
-		ki := resolveFn(customBin)
-		st.KernelInstalled = ki.Installed
-		st.KernelPath = ki.Path
-		st.KernelSource = ki.Source
-		st.KernelVersion = ki.Version
-	}
 	st.SystemProxyEnabled = m.sysProxy.Enabled()
 	st.SysProxyGuardActive = m.sysProxy.GuardActive()
 	return st
 }
 
-// Start compiles the sing-box config, checks port availability, spawns the sing-box sidecar
-// attached to OS lifecycle controls, waits for Clash API readiness, and optionally enables system proxy.
-func (m *Manager) Start(ctx context.Context, opts StartOptions) (ProxyRuntimeStatus, error) {
-	m.opMu.Lock()
-	defer m.opMu.Unlock()
-
-	return m.startLocked(ctx, opts)
+type preparedStart struct {
+	opts        StartOptions
+	mode        string
+	mixedHost   string
+	mixedPort   int
+	mixedListen string
+	kernel      KernelInfo
+	clashAddr   string
+	secret      string
+	compileRes  CompileResult
 }
 
-func (m *Manager) startLocked(ctx context.Context, opts StartOptions) (ProxyRuntimeStatus, error) {
-	m.mu.RLock()
-	alreadyRunning := m.proc != nil
-	m.mu.RUnlock()
-	if alreadyRunning {
-		return m.Status(), ErrAlreadyRunning
-	}
-
-	mode, err := NormalizeMode(opts.Mode)
+func (m *Manager) resolveStartInputs(opts StartOptions) (mode, mixedHost string, mixedPort int, mixedListen string, kernel KernelInfo, err error) {
+	mode, err = NormalizeMode(opts.Mode)
 	if err != nil {
-		return m.Status(), err
+		return "", "", 0, "", KernelInfo{}, err
 	}
 
-	mixedHost := strings.TrimSpace(opts.MixedListenHost)
+	mixedHost = strings.TrimSpace(opts.MixedListenHost)
 	if mixedHost == "" {
 		if opts.AllowLAN {
 			mixedHost = "0.0.0.0"
@@ -246,74 +264,37 @@ func (m *Manager) startLocked(ctx context.Context, opts StartOptions) (ProxyRunt
 			mixedHost = DefaultMixedHost
 		}
 	}
-	mixedPort := opts.MixedPort
+	mixedPort = opts.MixedPort
 	if mixedPort <= 0 {
 		mixedPort = DefaultMixedPort
 	}
-	mixedListen := net.JoinHostPort(mixedHost, strconv.Itoa(mixedPort))
+	mixedListen = net.JoinHostPort(mixedHost, strconv.Itoa(mixedPort))
 
 	if m.resolveKernelFn == nil && m.sidecarCmdFn == nil {
-		return m.Status(), ErrKernelMissing
+		return "", "", 0, "", KernelInfo{}, ErrKernelMissing
 	}
-	var kernel KernelInfo
 	if m.resolveKernelFn != nil {
 		kernel = m.resolveKernelFn(opts.CustomBinPath)
 	}
 	if m.sidecarCmdFn == nil && (!kernel.Installed || strings.TrimSpace(kernel.Path) == "") {
-		m.mu.Lock()
-		m.refreshKernelInfoLocked(kernel)
-		m.status.LastError = ErrKernelMissing.Error()
-		m.mu.Unlock()
-		st := m.Status()
-		m.emit(EventProxyStatus, st)
-		return st, ErrKernelMissing
+		return mode, mixedHost, mixedPort, mixedListen, kernel, ErrKernelMissing
 	}
-
 	if m.compileFn == nil {
-		return m.Status(), errors.New("proxy compile callback is not configured")
+		return "", "", 0, "", kernel, errors.New("proxy compile callback is not configured")
 	}
+	return mode, mixedHost, mixedPort, mixedListen, kernel, nil
+}
 
-	// Pre-flight TCP port conflict check BEFORE starting sing-box.
-	if err := checkPortAvailable(mixedHost, mixedPort); err != nil {
-		m.mu.Lock()
-		m.refreshKernelInfoLocked(kernel)
-		m.status.State = StateError
-		m.status.Running = false
-		m.status.MixedListen = mixedListen
-		m.status.MixedPort = mixedPort
-		m.status.AllowLAN = opts.AllowLAN
-		m.status.LastError = err.Error()
-		m.mu.Unlock()
-		st := m.Status()
-		m.emit(EventProxyStatus, st)
-		return st, err
-	}
-
+func (m *Manager) compilePrepared(ctx context.Context, opts StartOptions, mode, mixedHost string, mixedPort int, mixedListen string, kernel KernelInfo) (preparedStart, error) {
 	clashPort, err := allocateLoopbackPort()
 	if err != nil {
-		return m.Status(), fmt.Errorf("allocate clash api port: %w", err)
+		return preparedStart{}, fmt.Errorf("allocate clash api port: %w", err)
 	}
 	clashAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(clashPort))
 	secret, err := GenerateClashSecret()
 	if err != nil {
-		return m.Status(), err
+		return preparedStart{}, err
 	}
-
-	m.mu.Lock()
-	m.refreshKernelInfoLocked(kernel)
-	m.lastCustomBinPath = opts.CustomBinPath
-	m.lastSystemBypass = opts.SystemProxyBypass
-	m.status.State = StateStarting
-	m.status.Running = false
-	m.status.Mode = mode
-	m.status.MixedListen = mixedListen
-	m.status.MixedPort = mixedPort
-	m.status.AllowLAN = opts.AllowLAN
-	m.status.ActiveSourceKind = opts.SourceKind
-	m.status.ActiveProfileID = opts.ProfileID
-	m.status.LastError = ""
-	m.mu.Unlock()
-	m.emit(EventProxyStatus, m.Status())
 
 	cacheFilePath := ""
 	if m.cacheDir != "" {
@@ -334,6 +315,102 @@ func (m *Manager) startLocked(ctx context.Context, opts StartOptions) (ProxyRunt
 		CacheFilePath:    cacheFilePath,
 	})
 	if err != nil {
+		return preparedStart{}, err
+	}
+
+	return preparedStart{
+		opts:        opts,
+		mode:        mode,
+		mixedHost:   mixedHost,
+		mixedPort:   mixedPort,
+		mixedListen: mixedListen,
+		kernel:      kernel,
+		clashAddr:   clashAddr,
+		secret:      secret,
+		compileRes:  compileRes,
+	}, nil
+}
+
+// Start compiles the sing-box config, checks port availability, spawns the sing-box sidecar
+// attached to OS lifecycle controls, waits for Clash API readiness, and optionally enables system proxy.
+func (m *Manager) Start(ctx context.Context, opts StartOptions) (ProxyRuntimeStatus, error) {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+
+	return m.startLocked(ctx, opts)
+}
+
+func (m *Manager) startLocked(ctx context.Context, opts StartOptions) (ProxyRuntimeStatus, error) {
+	m.mu.RLock()
+	alreadyRunning := m.proc != nil
+	m.mu.RUnlock()
+	if alreadyRunning {
+		return m.Status(), ErrAlreadyRunning
+	}
+
+	mode, mixedHost, mixedPort, mixedListen, kernel, err := m.resolveStartInputs(opts)
+	if err != nil {
+		if errors.Is(err, ErrKernelMissing) {
+			m.mu.Lock()
+			m.refreshKernelInfoLocked(kernel)
+			m.status.LastError = ErrKernelMissing.Error()
+			m.mu.Unlock()
+			st := m.Status()
+			m.emit(EventProxyStatus, st)
+			return st, ErrKernelMissing
+		}
+		return m.Status(), err
+	}
+
+	// Pre-flight TCP port conflict check BEFORE starting sing-box.
+	if err := checkPortAvailable(mixedHost, mixedPort); err != nil {
+		m.mu.Lock()
+		m.refreshKernelInfoLocked(kernel)
+		m.status.State = StateError
+		m.status.Running = false
+		m.status.MixedListen = mixedListen
+		m.status.MixedPort = mixedPort
+		m.status.AllowLAN = opts.AllowLAN
+		m.status.LastError = err.Error()
+		m.mu.Unlock()
+		st := m.Status()
+		m.emit(EventProxyStatus, st)
+		return st, err
+	}
+
+	m.mu.Lock()
+	m.refreshKernelInfoLocked(kernel)
+	m.lastCustomBinPath = opts.CustomBinPath
+	m.lastSystemBypass = opts.SystemProxyBypass
+	m.status.State = StateStarting
+	m.status.Running = false
+	m.status.Mode = mode
+	m.status.MixedListen = mixedListen
+	m.status.MixedPort = mixedPort
+	m.status.AllowLAN = opts.AllowLAN
+	m.status.ActiveSourceKind = opts.SourceKind
+	m.status.ActiveProfileID = opts.ProfileID
+	m.status.LastError = ""
+	m.mu.Unlock()
+	m.emit(EventProxyStatus, m.Status())
+
+	prep, err := m.compilePrepared(ctx, opts, mode, mixedHost, mixedPort, mixedListen, kernel)
+	if err != nil {
+		m.markStartError(err)
+		return m.Status(), err
+	}
+
+	return m.launchPreparedLocked(ctx, prep, false)
+}
+
+func (m *Manager) launchPreparedLocked(ctx context.Context, prep preparedStart, keptSysProxy bool) (ProxyRuntimeStatus, error) {
+	opts := prep.opts
+	compileRes := prep.compileRes
+
+	failAndCleanupSysProxy := func(err error) (ProxyRuntimeStatus, error) {
+		if keptSysProxy && m.sysProxy.Enabled() {
+			_ = m.sysProxy.Restore()
+		}
 		m.markStartError(err)
 		return m.Status(), err
 	}
@@ -341,13 +418,12 @@ func (m *Manager) startLocked(ctx context.Context, opts StartOptions) (ProxyRunt
 	// Write ephemeral runtime config with 0600 inside <CacheDir>/singbox/runtime-config.json.
 	cfgPath := RuntimeConfigPath(m.cacheDir)
 	if err := writeFileAtomic(cfgPath, compileRes.ConfigJSON, 0o600); err != nil {
-		m.markStartError(fmt.Errorf("write runtime config: %w", err))
-		return m.Status(), err
+		return failAndCleanupSysProxy(fmt.Errorf("write runtime config: %w", err))
 	}
 
 	// Build secrets list for scrubbing (Clash secret, Clash API address, and any node secrets from compiler).
 	secrets := make([]string, 0, 3+len(compileRes.ExtraSecrets))
-	secrets = append(secrets, secret, "http://"+clashAddr, clashAddr)
+	secrets = append(secrets, prep.secret, "http://"+prep.clashAddr, prep.clashAddr)
 	for _, s := range compileRes.ExtraSecrets {
 		if trimmed := strings.TrimSpace(s); trimmed != "" {
 			secrets = append(secrets, trimmed)
@@ -356,8 +432,8 @@ func (m *Manager) startLocked(ctx context.Context, opts StartOptions) (ProxyRunt
 	scrubber := m.buildScrubber(secrets)
 
 	clashClient := NewClashClient(ClashClientOptions{
-		BaseURL:   "http://" + clashAddr,
-		Secret:    secret,
+		BaseURL:   "http://" + prep.clashAddr,
+		Secret:    prep.secret,
 		ScrubFunc: scrubber,
 	})
 	clashClient.SetWindowHidden(m.windowHidden.Load())
@@ -365,66 +441,75 @@ func (m *Manager) startLocked(ctx context.Context, opts StartOptions) (ProxyRunt
 	// Build sidecar exec.Cmd.
 	var cmd *exec.Cmd
 	if m.sidecarCmdFn != nil {
-		cmd = m.sidecarCmdFn(context.Background(), kernel.Path, cfgPath)
+		cmd = m.sidecarCmdFn(context.Background(), prep.kernel.Path, cfgPath)
 	} else {
-		cmd = exec.Command(kernel.Path, "run", "-c", cfgPath)
+		cmd = exec.Command(prep.kernel.Path, "run", "-c", cfgPath)
 	}
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
 		secureDeleteFile(cfgPath)
-		m.markStartError(err)
-		return m.Status(), err
+		return failAndCleanupSysProxy(err)
 	}
 	stderrPipe, err := cmd.StderrPipe()
 	if err != nil {
 		secureDeleteFile(cfgPath)
-		m.markStartError(err)
-		return m.Status(), err
+		return failAndCleanupSysProxy(err)
 	}
 
-	proc, err := startSidecarProcess(cmd, SidecarPIDPath(m.cacheDir), kernel.Path)
+	proc, err := startSidecarProcess(cmd, SidecarPIDPath(m.cacheDir), prep.kernel.Path)
 	if err != nil {
 		secureDeleteFile(cfgPath)
-		m.markStartError(fmt.Errorf("start sing-box process: %w", err))
-		return m.Status(), err
+		return failAndCleanupSysProxy(fmt.Errorf("start sing-box process: %w", err))
 	}
 
-	// Pump stdout/stderr lines into scrubbed log ring buffer.
-	var pipeWG sync.WaitGroup
-	pipeWG.Add(2)
+	// Pump stdout/stderr lines into scrubbed log ring buffer, tracked in m.streamWG so Stop/crash joins them cleanly.
+	m.streamWG.Add(2)
 	go func() {
-		defer pipeWG.Done()
+		defer m.streamWG.Done()
 		m.pipeProcessLogs(clashClient, stdoutPipe, "INFO")
 	}()
 	go func() {
-		defer pipeWG.Done()
+		defer m.streamWG.Done()
 		m.pipeProcessLogs(clashClient, stderrPipe, "WARN")
 	}()
 
 	// Wait until Clash API responds or child process exits early.
-	if err := m.waitForClashReady(ctx, clashClient, proc); err != nil {
+	clashCfg, err := m.waitForClashReady(ctx, clashClient, proc)
+	if err != nil {
 		_ = proc.Stop(2 * time.Second)
-		pipesDone := make(chan struct{})
-		go func() {
-			pipeWG.Wait()
-			close(pipesDone)
-		}()
-		select {
-		case <-pipesDone:
-		case <-time.After(300 * time.Millisecond):
-		}
+		m.streamWG.Wait()
 		m.mu.Lock()
 		m.copyLogsToFallbackLocked(clashClient)
 		m.mu.Unlock()
 		secureDeleteFile(cfgPath)
 		scrubbedErr := errors.New(scrubber(err.Error()))
-		m.markStartError(scrubbedErr)
-		return m.Status(), scrubbedErr
+		return failAndCleanupSysProxy(scrubbedErr)
 	}
+
+	activeMode := strings.TrimSpace(clashCfg.Mode)
+	if activeMode == "" {
+		activeMode = prep.mode
+	}
+	modeList := cloneNonEmptyStrings(clashCfg.ModeList)
+
+	groupCount := 0
+	probeCtx, probeCancel := context.WithTimeout(ctx, 2*time.Second)
+	if groups, gerr := clashClient.GetProxies(probeCtx); gerr == nil {
+		groupCount = len(groups)
+	}
+	probeCancel()
 
 	streamCtx, streamCancel := context.WithCancel(context.Background())
 
+	directTag := strings.ToLower(strings.TrimSpace(compileRes.DirectTag))
+	if directTag == "" {
+		directTag = "direct"
+	}
+
 	m.mu.Lock()
+	m.refreshKernelInfoLocked(prep.kernel)
+	m.lastCustomBinPath = opts.CustomBinPath
+	m.lastSystemBypass = opts.SystemProxyBypass
 	m.proc = proc
 	m.clash = clashClient
 	m.streamCancel = streamCancel
@@ -433,9 +518,20 @@ func (m *Manager) startLocked(ctx context.Context, opts StartOptions) (ProxyRunt
 	m.startedAt = time.Now().UTC()
 	m.antiLoopCIDRs = toLowerSet(compileRes.AntiLoopCIDRs)
 	m.antiLoopDomains = toLowerSet(compileRes.AntiLoopDomains)
+	m.antiLoopDirectTag = directTag
+	m.hasConnTotals = false
 	m.status.Running = true
 	m.status.State = StateRunning
 	m.status.PID = proc.PID()
+	m.status.Mode = activeMode
+	m.status.ModeList = modeList
+	m.status.GroupCount = groupCount
+	m.status.HasGroups = groupCount > 0
+	m.status.MixedListen = prep.mixedListen
+	m.status.MixedPort = prep.mixedPort
+	m.status.AllowLAN = opts.AllowLAN
+	m.status.ActiveSourceKind = opts.SourceKind
+	m.status.ActiveProfileID = opts.ProfileID
 	m.status.StartedAt = m.startedAt.Format(time.RFC3339)
 	m.status.UptimeSec = 0
 	m.status.ActiveProfileName = compileRes.ProfileName
@@ -451,9 +547,9 @@ func (m *Manager) startLocked(ctx context.Context, opts StartOptions) (ProxyRunt
 	m.mu.Unlock()
 
 	if opts.EnableSystemProxy {
-		if err := m.sysProxy.Enable(mixedHost, mixedPort, opts.SystemProxyBypass); err != nil {
-			// Roll back sidecar if enabling system proxy fails.
-			_ = m.stopLocked(context.Background())
+		if err := m.sysProxy.SyncEnabled(prep.mixedHost, prep.mixedPort, opts.SystemProxyBypass); err != nil {
+			// Roll back sidecar if enabling/updating system proxy fails.
+			_ = m.stopProcessLocked(context.Background(), false, true)
 			m.markStartError(err)
 			return m.Status(), err
 		}
@@ -473,19 +569,26 @@ func (m *Manager) Stop(ctx context.Context) (ProxyRuntimeStatus, error) {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 
-	err := m.stopLocked(ctx)
+	err := m.stopProcessLocked(ctx, false, true)
 	return m.Status(), err
 }
 
-func (m *Manager) stopLocked(_ context.Context) error {
+func (m *Manager) stopLocked(ctx context.Context) error {
+	return m.stopProcessLocked(ctx, false, true)
+}
+
+func (m *Manager) stopProcessLocked(_ context.Context, keepSysProxy bool, emitStatus bool) error {
 	m.mu.Lock()
 	proc := m.proc
 	cancel := m.streamCancel
 	clash := m.clash
-	if proc == nil && !m.sysProxy.Enabled() {
+	if proc == nil && (keepSysProxy || !m.sysProxy.Enabled()) {
 		m.status.Running = false
 		m.status.State = StateStopped
 		m.status.PID = 0
+		m.status.ModeList = nil
+		m.status.GroupCount = 0
+		m.status.HasGroups = false
 		m.mu.Unlock()
 		return nil
 	}
@@ -495,15 +598,18 @@ func (m *Manager) stopLocked(_ context.Context) error {
 	m.clash = nil
 	m.streamCancel = nil
 	m.activeSecrets = nil
-	if clash != nil {
-		m.copyLogsToFallbackLocked(clash)
-	}
+	m.hasConnTotals = false
 	m.mu.Unlock()
 
-	m.emit(EventProxyStatus, m.Status())
+	if emitStatus {
+		m.emit(EventProxyStatus, m.Status())
+	}
 
-	// Restore OS system proxy BEFORE killing sing-box so apps never hit a dead proxy port.
-	sysErr := m.sysProxy.Restore()
+	// Restore OS system proxy BEFORE killing sing-box unless Reload is keeping it active across swap.
+	var sysErr error
+	if !keepSysProxy {
+		sysErr = m.sysProxy.Restore()
+	}
 
 	if cancel != nil {
 		cancel()
@@ -518,9 +624,16 @@ func (m *Manager) stopLocked(_ context.Context) error {
 	}
 
 	m.mu.Lock()
+	// Snapshot logs AFTER proc.Stop() and m.streamWG.Wait() so final shutdown/error lines are captured.
+	if clash != nil {
+		m.copyLogsToFallbackLocked(clash)
+	}
 	m.status.Running = false
 	m.status.State = StateStopped
 	m.status.PID = 0
+	m.status.ModeList = nil
+	m.status.GroupCount = 0
+	m.status.HasGroups = false
 	m.status.StartedAt = ""
 	m.status.UptimeSec = 0
 	m.status.UpRateBps = 0
@@ -533,23 +646,96 @@ func (m *Manager) stopLocked(_ context.Context) error {
 	}
 	m.mu.Unlock()
 
-	m.emit(EventProxyStatus, m.Status())
+	if emitStatus {
+		m.emit(EventProxyStatus, m.Status())
+	}
 	return sysErr
 }
 
-// Reload restarts the Sidecar with updated options while cleanly restoring/re-enabling system proxy.
+// Reload compiles the updated config BEFORE stopping the running Sidecar so compile errors
+// never disrupt the running proxy, and keeps OS System Proxy + guard active across process swap
+// when opts.EnableSystemProxy is true and System Proxy was already enabled.
 func (m *Manager) Reload(ctx context.Context, opts StartOptions) (ProxyRuntimeStatus, error) {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 
-	wasSysProxy := m.sysProxy.Enabled()
-	if err := m.stopLocked(ctx); err != nil {
+	return m.reloadLocked(ctx, opts)
+}
+
+// ReloadIfRunning atomically reloads the Sidecar only if it is currently running under m.opMu.
+// Returns (status, reloaded, err); when not running, returns (status, false, nil) without starting it.
+func (m *Manager) ReloadIfRunning(ctx context.Context, opts StartOptions) (ProxyRuntimeStatus, bool, error) {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+
+	m.mu.RLock()
+	running := m.proc != nil
+	m.mu.RUnlock()
+	if !running {
+		return m.Status(), false, nil
+	}
+	st, err := m.reloadLocked(ctx, opts)
+	return st, true, err
+}
+
+func (m *Manager) reloadLocked(ctx context.Context, opts StartOptions) (ProxyRuntimeStatus, error) {
+	mode, mixedHost, mixedPort, mixedListen, kernel, err := m.resolveStartInputs(opts)
+	if err != nil {
 		return m.Status(), err
 	}
-	if !opts.EnableSystemProxy && wasSysProxy {
-		opts.EnableSystemProxy = true
+
+	// Compile BEFORE stopping the running Sidecar so invalid configs/profiles never kill the live proxy!
+	prep, err := m.compilePrepared(ctx, opts, mode, mixedHost, mixedPort, mixedListen, kernel)
+	if err != nil {
+		return m.Status(), err
 	}
-	return m.startLocked(ctx, opts)
+
+	wasSysProxy := m.sysProxy.Enabled()
+	keepSysProxy := wasSysProxy && opts.EnableSystemProxy
+
+	if err := m.stopProcessLocked(ctx, keepSysProxy, !keepSysProxy); err != nil {
+		if keepSysProxy && m.sysProxy.Enabled() {
+			_ = m.sysProxy.Restore()
+		}
+		return m.Status(), err
+	}
+
+	// Now that the old process has exited, verify target MixedPort is free before launching.
+	if err := checkPortAvailable(prep.mixedHost, prep.mixedPort); err != nil {
+		if keepSysProxy && m.sysProxy.Enabled() {
+			_ = m.sysProxy.Restore()
+		}
+		m.mu.Lock()
+		m.refreshKernelInfoLocked(prep.kernel)
+		m.status.State = StateError
+		m.status.Running = false
+		m.status.MixedListen = prep.mixedListen
+		m.status.MixedPort = prep.mixedPort
+		m.status.AllowLAN = opts.AllowLAN
+		m.status.LastError = err.Error()
+		m.mu.Unlock()
+		st := m.Status()
+		m.emit(EventProxyStatus, st)
+		return st, err
+	}
+
+	m.mu.Lock()
+	m.refreshKernelInfoLocked(prep.kernel)
+	m.lastCustomBinPath = opts.CustomBinPath
+	m.lastSystemBypass = opts.SystemProxyBypass
+	m.status.State = StateStarting
+	m.status.Running = false
+	m.status.Mode = prep.mode
+	m.status.MixedListen = prep.mixedListen
+	m.status.MixedPort = prep.mixedPort
+	m.status.AllowLAN = opts.AllowLAN
+	m.status.ActiveSourceKind = opts.SourceKind
+	m.status.ActiveProfileID = opts.ProfileID
+	m.status.LastError = ""
+	m.mu.Unlock()
+	m.emit(EventProxyStatus, m.Status())
+
+	return m.launchPreparedLocked(ctx, prep, keepSysProxy)
 }
 
 // Shutdown cleanly restores system proxy and terminates the Sidecar on application exit.
@@ -598,21 +784,67 @@ func (m *Manager) SetSystemProxy(enabled bool, bypass string) error {
 	return nil
 }
 
-// SetMode hot-switches routing mode ("rule" | "global" | "direct") via Clash API PATCH /configs.
-func (m *Manager) SetMode(ctx context.Context, mode string) error {
-	norm, err := NormalizeMode(mode)
+// SetSavedMode validates and stores a preferred routing mode while the sidecar is stopped.
+func (m *Manager) SetSavedMode(mode string) (string, error) {
+	validMode, err := ValidateMode(mode)
 	if err != nil {
-		return err
+		return "", err
 	}
+	m.mu.Lock()
+	m.status.Mode = validMode
+	m.mu.Unlock()
+	return validMode, nil
+}
+
+// SetMode hot-switches routing mode via Clash API PATCH /configs.
+// When ModeList is populated from GET /configs, mode is matched case-insensitively
+// against ModeList (rejecting unknown modes with ErrInvalidMode) and patched using
+// the canonical casing from ModeList.
+func (m *Manager) SetMode(ctx context.Context, mode string) error {
 	clash, err := m.requireClash()
 	if err != nil {
 		return err
 	}
-	if err := clash.PatchMode(ctx, norm); err != nil {
+
+	m.mu.RLock()
+	modeList := append([]string(nil), m.status.ModeList...)
+	m.mu.RUnlock()
+
+	var targetMode string
+	if len(modeList) > 0 {
+		matched, ok := MatchModeInList(mode, modeList)
+		if !ok {
+			return fmt.Errorf("%w: %q is not in active mode list", ErrInvalidMode, mode)
+		}
+		targetMode = matched
+	} else {
+		validMode, verr := ValidateMode(mode)
+		if verr != nil {
+			return verr
+		}
+		targetMode = validMode
+	}
+
+	if err := clash.PatchMode(ctx, targetMode); err != nil {
 		return err
 	}
+
+	activeMode := targetMode
+	var refreshedList []string
+	if cfg, cfgErr := clash.GetConfigs(ctx); cfgErr == nil {
+		if mStr := strings.TrimSpace(cfg.Mode); mStr != "" {
+			activeMode = mStr
+		}
+		if len(cfg.ModeList) > 0 {
+			refreshedList = cloneNonEmptyStrings(cfg.ModeList)
+		}
+	}
+
 	m.mu.Lock()
-	m.status.Mode = norm
+	m.status.Mode = activeMode
+	if len(refreshedList) > 0 {
+		m.status.ModeList = refreshedList
+	}
 	m.mu.Unlock()
 	m.emit(EventProxyStatus, m.Status())
 	return nil
@@ -628,6 +860,12 @@ func (m *Manager) GetGroups(ctx context.Context) ([]ProxyGroupDTO, error) {
 	if err != nil {
 		return nil, err
 	}
+	m.mu.Lock()
+	if m.proc != nil {
+		m.status.GroupCount = len(groups)
+		m.status.HasGroups = len(groups) > 0
+	}
+	m.mu.Unlock()
 	if m.enrichNodesFn != nil {
 		groups = m.enrichNodesFn(groups)
 	}
@@ -673,8 +911,13 @@ func (m *Manager) GetConnections(ctx context.Context) (ConnectionsSnapshotDTO, e
 	}
 	m.mu.Lock()
 	m.status.ActiveConnections = len(snap.Active)
-	m.status.UpTotalBytes = snap.UploadTotal
-	m.status.DownTotalBytes = snap.DownloadTotal
+	if !m.hasConnTotals || snap.UploadTotal >= m.status.UpTotalBytes {
+		m.status.UpTotalBytes = snap.UploadTotal
+	}
+	if !m.hasConnTotals || snap.DownloadTotal >= m.status.DownTotalBytes {
+		m.status.DownTotalBytes = snap.DownloadTotal
+	}
+	m.hasConnTotals = true
 	m.mu.Unlock()
 	return snap, nil
 }
@@ -710,10 +953,11 @@ func (m *Manager) GetRules(ctx context.Context) ([]ProxyRuleDTO, error) {
 	m.mu.RLock()
 	cidrs := m.antiLoopCIDRs
 	domains := m.antiLoopDomains
+	directTag := m.antiLoopDirectTag
 	m.mu.RUnlock()
 
 	for i := range rules {
-		if m.isAntiLoopRule(rules[i], cidrs, domains) {
+		if m.isAntiLoopRuleWithDirectTag(rules[i], cidrs, domains, directTag) {
 			rules[i].AntiLoop = true
 		}
 	}
@@ -792,6 +1036,7 @@ func (m *Manager) RunConnectivityChecks(ctx context.Context, targets []Connectiv
 
 	m.mu.RLock()
 	running := m.proc != nil
+	mixedListen := m.status.MixedListen
 	port := m.status.MixedPort
 	m.mu.RUnlock()
 
@@ -808,7 +1053,15 @@ func (m *Manager) RunConnectivityChecks(ctx context.Context, targets []Connectiv
 		return results
 	}
 
-	proxyURL, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", port))
+	listenHost := DefaultMixedHost
+	if h, _, err := net.SplitHostPort(mixedListen); err == nil && strings.TrimSpace(h) != "" {
+		listenHost = h
+	}
+	dialServer, _, _, err := NormalizeSysProxyServer(listenHost, port)
+	if err != nil {
+		dialServer = net.JoinHostPort(DefaultMixedHost, strconv.Itoa(port))
+	}
+	proxyURL, _ := url.Parse("http://" + dialServer)
 	transport := &http.Transport{
 		Proxy: http.ProxyURL(proxyURL),
 		DialContext: (&net.Dialer{
@@ -881,8 +1134,7 @@ func (m *Manager) startBackgroundLoops(ctx context.Context, clash *ClashClient, 
 				m.mu.Lock()
 				m.status.UpRateBps = upBps
 				m.status.DownRateBps = downBps
-				m.status.UpTotalBytes += upBps
-				m.status.DownTotalBytes += downBps
+				// Keep /connections as the authoritative cumulative total baseline to avoid drift/backward jumps.
 				sample := TrafficSample{
 					UpRateBps:      upBps,
 					DownRateBps:    downBps,
@@ -921,12 +1173,12 @@ func (m *Manager) startBackgroundLoops(ctx context.Context, clash *ClashClient, 
 		})
 	}()
 
-	// 3. Log stream
+	// 3. Log stream (debug level so GetLogs("debug") and proxy:log include debug entries)
 	m.streamWG.Add(1)
 	go func() {
 		defer m.streamWG.Done()
 		m.runStreamLoop(ctx, func(sctx context.Context) error {
-			return clash.StreamLogs(sctx, "info", func(entry ProxyLogEntry) {
+			return clash.StreamLogs(sctx, "debug", func(entry ProxyLogEntry) {
 				if !m.windowHidden.Load() {
 					m.emit(EventProxyLog, entry)
 				}
@@ -938,6 +1190,9 @@ func (m *Manager) startBackgroundLoops(ctx context.Context, clash *ClashClient, 
 	m.streamWG.Add(1)
 	go func() {
 		defer m.streamWG.Done()
+		if !m.windowHidden.Load() {
+			m.pollConnectionsOnce(ctx, clash)
+		}
 		ticker := time.NewTicker(m.pollInterval)
 		defer ticker.Stop()
 		for {
@@ -971,12 +1226,13 @@ func (m *Manager) pollConnectionsOnce(ctx context.Context, clash *ClashClient) {
 	}
 	m.mu.Lock()
 	m.status.ActiveConnections = len(snap.Active)
-	if snap.UploadTotal > m.status.UpTotalBytes {
+	if !m.hasConnTotals || snap.UploadTotal >= m.status.UpTotalBytes {
 		m.status.UpTotalBytes = snap.UploadTotal
 	}
-	if snap.DownloadTotal > m.status.DownTotalBytes {
+	if !m.hasConnTotals || snap.DownloadTotal >= m.status.DownTotalBytes {
 		m.status.DownTotalBytes = snap.DownloadTotal
 	}
+	m.hasConnTotals = true
 	m.mu.Unlock()
 	if !m.windowHidden.Load() {
 		m.emit(EventProxyConnections, snap)
@@ -989,9 +1245,14 @@ func (m *Manager) runStreamLoop(ctx context.Context, fn func(context.Context) er
 		if ctx.Err() != nil {
 			return
 		}
+		start := time.Now()
 		err := fn(ctx)
-		if err == nil || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return
+		}
+		// Reconnect even on clean nil EOF while ctx is still live; reset backoff after healthy stream duration.
+		if err == nil && time.Since(start) > 5*time.Second {
+			backoff = 200 * time.Millisecond
 		}
 		select {
 		case <-ctx.Done():
@@ -1008,6 +1269,9 @@ func (m *Manager) watchUnexpectedExit(proc *sidecarProcess, clash *ClashClient) 
 	<-proc.Done()
 	waitErr := proc.WaitErr()
 
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+
 	m.mu.Lock()
 	if m.intentionalStop || m.proc != proc {
 		m.mu.Unlock()
@@ -1018,7 +1282,7 @@ func (m *Manager) watchUnexpectedExit(proc *sidecarProcess, clash *ClashClient) 
 	m.clash = nil
 	m.streamCancel = nil
 	m.activeSecrets = nil
-	m.copyLogsToFallbackLocked(clash)
+	m.hasConnTotals = false
 	m.mu.Unlock()
 
 	// Layer 2 anti-disconnect recovery: immediately restore OS system proxy if enabled!
@@ -1041,9 +1305,14 @@ func (m *Manager) watchUnexpectedExit(proc *sidecarProcess, clash *ClashClient) 
 	}
 
 	m.mu.Lock()
+	// Snapshot logs AFTER streamWG.Wait() so final crash lines from stdout/stderr pipes are preserved.
+	m.copyLogsToFallbackLocked(clash)
 	m.status.Running = false
 	m.status.State = StateError
 	m.status.PID = 0
+	m.status.ModeList = nil
+	m.status.GroupCount = 0
+	m.status.HasGroups = false
 	m.status.StartedAt = ""
 	m.status.UptimeSec = 0
 	m.status.UpRateBps = 0
@@ -1057,7 +1326,7 @@ func (m *Manager) watchUnexpectedExit(proc *sidecarProcess, clash *ClashClient) 
 	m.emit(EventProxyStatus, m.Status())
 }
 
-func (m *Manager) waitForClashReady(ctx context.Context, clash *ClashClient, proc *sidecarProcess) error {
+func (m *Manager) waitForClashReady(ctx context.Context, clash *ClashClient, proc *sidecarProcess) (ClashConfig, error) {
 	deadline := time.NewTimer(m.readyTimeout)
 	defer deadline.Stop()
 	ticker := time.NewTicker(40 * time.Millisecond)
@@ -1065,23 +1334,23 @@ func (m *Manager) waitForClashReady(ctx context.Context, clash *ClashClient, pro
 
 	for {
 		checkCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-		_, err := clash.GetConfigs(checkCtx)
+		cfg, err := clash.GetConfigs(checkCtx)
 		cancel()
 		if err == nil {
-			return nil
+			return cfg, nil
 		}
 
 		select {
 		case <-proc.Done():
 			werr := proc.WaitErr()
 			if werr != nil {
-				return fmt.Errorf("sing-box exited during startup: %w", werr)
+				return ClashConfig{}, fmt.Errorf("sing-box exited during startup: %w", werr)
 			}
-			return errors.New("sing-box exited immediately during startup")
+			return ClashConfig{}, errors.New("sing-box exited immediately during startup")
 		case <-ctx.Done():
-			return ctx.Err()
+			return ClashConfig{}, ctx.Err()
 		case <-deadline.C:
-			return fmt.Errorf("timed out waiting for sing-box Clash API readiness: %w", err)
+			return ClashConfig{}, fmt.Errorf("timed out waiting for sing-box Clash API readiness: %w", err)
 		case <-ticker.C:
 		}
 	}
@@ -1103,7 +1372,7 @@ func parseProcessLogLevel(cleanLine, defaultLevel string) string {
 			prefix string
 			level  string
 		}{
-			{"TRACE", "DEBUG"},
+			{"TRACE", "TRACE"},
 			{"DEBUG", "DEBUG"},
 			{"INFO", "INFO"},
 			{"WARNING", "WARN"},
@@ -1189,9 +1458,28 @@ func (m *Manager) markStartError(err error) {
 	m.status.Running = false
 	m.status.State = StateError
 	m.status.PID = 0
+	m.status.ModeList = nil
+	m.status.GroupCount = 0
+	m.status.HasGroups = false
 	m.status.LastError = err.Error()
 	m.mu.Unlock()
 	m.emit(EventProxyStatus, m.Status())
+}
+
+func cloneNonEmptyStrings(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, s := range items {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func (m *Manager) refreshKernelInfoLocked(ki KernelInfo) {
@@ -1296,7 +1584,19 @@ func extractRulePayloadValues(payload string) []string {
 }
 
 func (m *Manager) isAntiLoopRule(rule ProxyRuleDTO, cidrs, domains map[string]struct{}) bool {
-	if unwrapRuleProxy(rule.Proxy) != "direct" {
+	m.mu.RLock()
+	directTag := m.antiLoopDirectTag
+	m.mu.RUnlock()
+	return m.isAntiLoopRuleWithDirectTag(rule, cidrs, domains, directTag)
+}
+
+func (m *Manager) isAntiLoopRuleWithDirectTag(rule ProxyRuleDTO, cidrs, domains map[string]struct{}, directTag string) bool {
+	wantDirect := strings.ToLower(strings.TrimSpace(directTag))
+	if wantDirect == "" {
+		wantDirect = "direct"
+	}
+	gotProxy := unwrapRuleProxy(rule.Proxy)
+	if gotProxy != wantDirect && gotProxy != "direct" {
 		return false
 	}
 	payload := strings.ToLower(strings.TrimSpace(rule.Payload))

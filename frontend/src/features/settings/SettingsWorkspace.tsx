@@ -74,9 +74,11 @@ export type SettingsTabId =
 function StorageAndRuntimeCard({
   effectiveLocale,
   onRefreshVault,
+  onProxyStatusMutated,
 }: {
   effectiveLocale: string;
   onRefreshVault: () => void;
+  onProxyStatusMutated?: (status: ProxyRuntimeStatus) => void;
 }): React.ReactElement {
   const t = (k: string, vars?: Record<string, string | number>) => translate(effectiveLocale, k, vars);
   const [dataDirInfo, setDataDirInfo] = useState<DataDirInfoDTO | null>(null);
@@ -105,8 +107,21 @@ function StorageAndRuntimeCard({
         setSingBoxInfo(sb);
       }
     });
+    const unsubProxy = ProxyApi.subscribeStatus
+      ? ProxyApi.subscribeStatus((st) => {
+          if (cancelled) return;
+          setSingBoxInfo((prev) => ({
+            installed: st.kernelInstalled,
+            path: st.kernelPath || prev?.path || '',
+            expectedPath: prev?.expectedPath || st.kernelPath || '',
+            source: st.kernelSource || prev?.source || 'missing',
+            version: st.kernelVersion || prev?.version || '',
+          }));
+        })
+      : undefined;
     return () => {
       cancelled = true;
+      unsubProxy?.();
     };
   }, []);
 
@@ -160,8 +175,14 @@ function StorageAndRuntimeCard({
     setStorageError('');
     setDownloadingSingBox(true);
     try {
+      // Delegates through SettingsApi.downloadManagedSingBox -> ProxyApi.downloadKernel
+      // so standalone and desktop remain 100% unified and ProxyWorkbench status refreshes.
       const next = await SettingsApi.downloadManagedSingBox('');
       setSingBoxInfo(next);
+      const freshProxyStatus = await ProxyApi.getStatus().catch(() => null);
+      if (freshProxyStatus) {
+        onProxyStatusMutated?.(freshProxyStatus);
+      }
     } catch (err) {
       setStorageError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -507,6 +528,7 @@ export function SettingsWorkspace({
 
   const committedJson = useMemo(() => JSON.stringify(committedSettings, null, 2), [committedSettings]);
   const lastCommittedJsonRef = useRef(committedJson);
+  const jsonDirtyRef = useRef(false);
   const prevExternalHitlRef = useRef(externalHitlCard);
   const lastAppliedInitialTabRef = useRef<SettingsTabId | undefined>(undefined);
 
@@ -521,13 +543,16 @@ export function SettingsWorkspace({
 
   useEffect(() => {
     if (viewMode !== 'json') {
+      jsonDirtyRef.current = false;
       setRawJson(JSON.stringify(settings, null, 2));
       lastCommittedJsonRef.current = committedJson;
       return;
     }
     if (committedJson !== lastCommittedJsonRef.current) {
       lastCommittedJsonRef.current = committedJson;
-      setRawJson(committedJson);
+      if (!jsonDirtyRef.current) {
+        setRawJson(committedJson);
+      }
     }
   }, [settings, committedJson, viewMode]);
 
@@ -536,6 +561,7 @@ export function SettingsWorkspace({
     const hadExternal = Boolean(prevExternalHitlRef.current);
     prevExternalHitlRef.current = externalHitlCard;
     if (hadExternal && !externalHitlCard && viewMode === 'json') {
+      jsonDirtyRef.current = false;
       setRawJson(committedJson);
       lastCommittedJsonRef.current = committedJson;
     }
@@ -696,6 +722,7 @@ export function SettingsWorkspace({
             presentHitlCard(res.hitlCard);
             return;
           }
+          jsonDirtyRef.current = false;
           setRawJson(JSON.stringify(res.settings, null, 2));
           emitSettingsUpdate(res.settings, false);
         } catch (e) {
@@ -722,6 +749,7 @@ export function SettingsWorkspace({
         hitlRejectCleanupRef.current.delete(token);
         setHitlCard(null);
         onClearExternalHitlCard?.();
+        jsonDirtyRef.current = false;
         setRawJson(JSON.stringify(next, null, 2));
         emitSettingsUpdate(next, false);
         onRefreshVault();
@@ -744,6 +772,7 @@ export function SettingsWorkspace({
         setHitlCard(null);
         onClearExternalHitlCard?.();
         const saved = await SettingsApi.get();
+        jsonDirtyRef.current = false;
         setRawJson(JSON.stringify(saved, null, 2));
         emitSettingsUpdate(saved, false);
       } catch (e) {
@@ -924,6 +953,7 @@ export function SettingsWorkspace({
               locale={effectiveLocale}
               saving={savingRaw}
               onChangeRaw={(nextRaw) => {
+                jsonDirtyRef.current = true;
                 setRawJson(nextRaw);
                 setWorkspaceError('');
                 try {
@@ -935,9 +965,6 @@ export function SettingsWorkspace({
                       appearance: res.settings.appearance,
                       terminal: res.settings.terminal,
                       ui: res.settings.ui,
-                      ...(res.settings.localProxy !== undefined
-                        ? { localProxy: res.settings.localProxy }
-                        : {}),
                       agent: {
                         ...committedSettings.agent,
                         replyLanguage: res.settings.agent.replyLanguage,
@@ -1043,10 +1070,25 @@ export function SettingsWorkspace({
                   <LocalProxySettingsTab
                     locale={effectiveLocale}
                     api={ProxyApi}
+                    syncedSettings={committedSettings.localProxy ?? settings.localProxy}
                     onStatusMutated={onProxyStatusMutated}
                     onSettingsSaved={async () => {
-                      const fresh = await SettingsApi.get().catch(() => null);
-                      if (fresh) emitSettingsUpdate(fresh, false);
+                      await runSerializedCommitted(async () => {
+                        const fresh = await SettingsApi.get().catch(() => null);
+                        if (!fresh) return;
+                        if (dirtyPreview) {
+                          setLocalSaved(fresh);
+                          emitSettingsUpdate(
+                            {
+                              ...fresh,
+                              appearance: latestPreviewSettingsRef.current.appearance,
+                            },
+                            true,
+                          );
+                        } else {
+                          emitSettingsUpdate(fresh, false);
+                        }
+                      });
                     }}
                   />
                 </div>
@@ -1063,6 +1105,7 @@ export function SettingsWorkspace({
                   <StorageAndRuntimeCard
                     effectiveLocale={effectiveLocale}
                     onRefreshVault={onRefreshVault}
+                    onProxyStatusMutated={onProxyStatusMutated}
                   />
                   <GeneralI18nTab
                     settings={settings}

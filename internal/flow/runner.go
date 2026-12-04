@@ -3,6 +3,9 @@ package flow
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,8 +27,12 @@ const (
 	defaultStepTimeoutSec     = 120
 	defaultMaxHostConcurrency = 4
 	maxAgentPerHostConcurrent = 2
-	maxOutputFileReadBytes    = 4 << 20 // 4 MiB
-	maxSecretsFileReadBytes   = 256 << 10
+	maxOutputFileReadBytes    = 4 << 20   // 4 MiB (SFTP pull hard cap)
+	maxSecretsFileReadBytes   = 256 << 10 // 256 KiB
+	fastInlineScriptMaxBytes  = 16 << 10  // 16 KiB raw script -> Fast Path A (direct exec, 0 stdin RTT)
+	fastInlineCmdMaxBytes     = 64 << 10  // 64 KiB total exec command safety cap for Fast Path A
+	fastStdinBundleMaxBytes   = 512 << 10 // 512 KiB packed tar.gz -> Fast Path B (sh -s stdin)
+	fastInlineOutputMaxBytes  = 2 << 20   // 2 MiB output.json inline base64 cap (fits inside 5 MiB MetaOutput)
 )
 
 // RunnerDeps wires external domain ports into the unified linear Flow execution engine.
@@ -935,6 +942,230 @@ func (r *Runner) execSingleHostStep(
 	return rec, arts, decision, err
 }
 
+type secretParamFile struct {
+	envKey     string
+	remotePath string
+	plain      string
+}
+
+type fastExecMeta struct {
+	HasMeta     bool
+	RawSec      []byte
+	RawOut      []byte
+	NeedSFTP    bool
+	NeedSFTPSec bool
+	NeedSFTPOut bool
+	HasExitCode bool
+	ExitCode    int
+}
+
+func newFastExecNonce() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return hex.EncodeToString(b[:])
+	}
+	return strings.ReplaceAll(uuid.NewString(), "-", "")
+}
+
+func wrapBase6476(b []byte) string {
+	enc := base64.StdEncoding.EncodeToString(b)
+	if len(enc) <= 76 {
+		return enc
+	}
+	var sb strings.Builder
+	sb.Grow(len(enc) + len(enc)/76 + 2)
+	for i := 0; i < len(enc); i += 76 {
+		end := i + 76
+		if end > len(enc) {
+			end = len(enc)
+		}
+		sb.WriteString(enc[i:end])
+		if end < len(enc) {
+			sb.WriteByte('\n')
+		}
+	}
+	return sb.String()
+}
+
+func parseFastExecMeta(marker, meta string) fastExecMeta {
+	var out fastExecMeta
+	if marker == "" || meta == "" {
+		return out
+	}
+	idx := strings.Index(meta, marker)
+	if idx < 0 {
+		return out
+	}
+	out.HasMeta = true
+	rest := meta[idx+len(marker):]
+	for _, rawLine := range strings.Split(rest, "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		switch {
+		case strings.HasPrefix(line, "__RH_SEC_B64:"):
+			b64 := strings.TrimSpace(strings.TrimPrefix(line, "__RH_SEC_B64:"))
+			if b64 != "" {
+				if decoded, err := base64.StdEncoding.DecodeString(b64); err == nil {
+					out.RawSec = decoded
+				}
+			}
+		case strings.HasPrefix(line, "__RH_OUT_B64:"):
+			b64 := strings.TrimSpace(strings.TrimPrefix(line, "__RH_OUT_B64:"))
+			if b64 != "" {
+				if decoded, err := base64.StdEncoding.DecodeString(b64); err == nil {
+					out.RawOut = decoded
+				}
+			}
+		case strings.HasPrefix(line, "__RH_NEED_SFTP:"):
+			out.NeedSFTP = true
+			spec := strings.TrimPrefix(line, "__RH_NEED_SFTP:")
+			for _, tok := range strings.Split(spec, ":") {
+				if tok == "sec=1" {
+					out.NeedSFTPSec = true
+				} else if tok == "out=1" {
+					out.NeedSFTPOut = true
+				}
+			}
+		case strings.HasPrefix(line, "__RH_EXIT:"):
+			rcStr := strings.TrimSpace(strings.TrimPrefix(line, "__RH_EXIT:"))
+			if rc, err := strconv.Atoi(rcStr); err == nil {
+				out.HasExitCode = true
+				out.ExitCode = rc
+			}
+		}
+	}
+	return out
+}
+
+func buildFastRemoteWrapper(
+	nonce string,
+	marker string,
+	runDir string,
+	workDir string,
+	outputPath string,
+	secretsPath string,
+	entryRel string,
+	isBundle bool,
+	rawScript []byte,
+	tarBytes []byte,
+	inlineSingleLine bool,
+	envLines []string,
+	secretParams []secretParamFile,
+) string {
+	entryTarget := "./" + entryRel
+	var b strings.Builder
+	b.Grow(len(rawScript)*2 + len(tarBytes)*2 + 2048)
+
+	b.WriteString("umask 077\n")
+	b.WriteString("set -eu\n")
+	b.WriteString("__rh_run_dir=" + ShellQuote(runDir) + "\n")
+	b.WriteString("__rh_work_dir=" + ShellQuote(workDir) + "\n")
+	b.WriteString("__rh_out_file=" + ShellQuote(outputPath) + "\n")
+	b.WriteString("__rh_sec_file=" + ShellQuote(secretsPath) + "\n")
+	b.WriteString("__rh_b64d() {\n")
+	b.WriteString("  if command -v base64 >/dev/null 2>&1; then\n")
+	b.WriteString("    base64 -d\n")
+	b.WriteString("  elif command -v openssl >/dev/null 2>&1; then\n")
+	b.WriteString("    tr -d '\\r\\n' | openssl base64 -d -A\n")
+	b.WriteString("  elif command -v python3 >/dev/null 2>&1; then\n")
+	b.WriteString("    python3 -c 'import sys,base64; sys.stdout.buffer.write(base64.b64decode(sys.stdin.read()))'\n")
+	b.WriteString("  else\n")
+	b.WriteString("    echo 'routehelm: base64 decoder unavailable' >&2\n")
+	b.WriteString("    return 127\n")
+	b.WriteString("  fi\n")
+	b.WriteString("}\n")
+	b.WriteString("__rh_b64e() {\n")
+	b.WriteString("  if command -v base64 >/dev/null 2>&1; then\n")
+	b.WriteString("    base64 | tr -d '\\r\\n'\n")
+	b.WriteString("  elif command -v openssl >/dev/null 2>&1; then\n")
+	b.WriteString("    openssl base64 -A | tr -d '\\r\\n'\n")
+	b.WriteString("  elif command -v python3 >/dev/null 2>&1; then\n")
+	b.WriteString("    python3 -c 'import sys,base64; sys.stdout.write(base64.b64encode(sys.stdin.buffer.read()).decode(\"ascii\"))'\n")
+	b.WriteString("  else\n")
+	b.WriteString("    return 127\n")
+	b.WriteString("  fi\n")
+	b.WriteString("}\n")
+	b.WriteString("mkdir -p \"$__rh_work_dir\" && chmod 0700 \"$__rh_work_dir\" && cd \"$__rh_work_dir\"\n")
+	b.WriteString("trap 'rm -rf \"$__rh_work_dir\" 2>/dev/null || true; rmdir \"$__rh_run_dir\" 2>/dev/null || true' INT TERM\n")
+
+	if isBundle {
+		delim := "__RH_BUNDLE_" + nonce + "__"
+		b.WriteString("__rh_b64d <<'" + delim + "' | tar -xzf - -C \"$__rh_work_dir\"\n")
+		b.WriteString(wrapBase6476(tarBytes) + "\n")
+		b.WriteString(delim + "\n")
+	} else {
+		if parent := path.Dir(entryTarget); parent != "." && parent != "" {
+			b.WriteString("mkdir -p " + ShellQuote(parent) + "\n")
+		}
+		if len(rawScript) == 0 {
+			b.WriteString(": > " + ShellQuote(entryTarget) + "\n")
+		} else if inlineSingleLine {
+			b.WriteString("printf '%s' " + ShellQuote(base64.StdEncoding.EncodeToString(rawScript)) + " | __rh_b64d > " + ShellQuote(entryTarget) + "\n")
+		} else {
+			delim := "__RH_SCRIPT_" + nonce + "__"
+			b.WriteString("__rh_b64d <<'" + delim + "' > " + ShellQuote(entryTarget) + "\n")
+			b.WriteString(wrapBase6476(rawScript) + "\n")
+			b.WriteString(delim + "\n")
+		}
+	}
+	b.WriteString("chmod 0700 " + ShellQuote(entryTarget) + " 2>/dev/null || true\n")
+
+	for idx, sp := range secretParams {
+		if len(sp.plain) == 0 {
+			b.WriteString(": > " + ShellQuote(sp.remotePath) + "\n")
+		} else {
+			delim := fmt.Sprintf("__RH_SEC_%s_%d__", nonce, idx)
+			b.WriteString("__rh_b64d <<'" + delim + "' > " + ShellQuote(sp.remotePath) + "\n")
+			b.WriteString(wrapBase6476([]byte(sp.plain)) + "\n")
+			b.WriteString(delim + "\n")
+		}
+		b.WriteString("chmod 0600 " + ShellQuote(sp.remotePath) + "\n")
+		b.WriteString(fmt.Sprintf("export %s_FILE=%s\n", sp.envKey, ShellQuote(sp.remotePath)))
+		b.WriteString(fmt.Sprintf("export %s=\"$(cat %s)\"\n", sp.envKey, ShellQuote(sp.remotePath)))
+	}
+
+	for _, line := range envLines {
+		b.WriteString(line + "\n")
+	}
+
+	b.WriteString("__rh_rc=0\n")
+	b.WriteString("set +e\n")
+	b.WriteString("sh " + ShellQuote(entryTarget) + "\n")
+	b.WriteString("__rh_rc=$?\n")
+	b.WriteString("rm -f \"$__rh_work_dir\"/.sec_* 2>/dev/null || true\n")
+
+	b.WriteString("__rh_has_b64=0\n")
+	b.WriteString("if command -v base64 >/dev/null 2>&1 || command -v openssl >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1; then __rh_has_b64=1; fi\n")
+	b.WriteString("__rh_sec_sz=0\n")
+	b.WriteString("[ -f \"$__rh_sec_file\" ] && __rh_sec_sz=$(wc -c < \"$__rh_sec_file\" 2>/dev/null | tr -d ' \\t\\r\\n' || echo 0)\n")
+	b.WriteString("__rh_out_sz=0\n")
+	b.WriteString("[ -f \"$__rh_out_file\" ] && __rh_out_sz=$(wc -c < \"$__rh_out_file\" 2>/dev/null | tr -d ' \\t\\r\\n' || echo 0)\n")
+	b.WriteString("[ -z \"$__rh_sec_sz\" ] && __rh_sec_sz=0\n")
+	b.WriteString("[ -z \"$__rh_out_sz\" ] && __rh_out_sz=0\n")
+	b.WriteString("printf '%s\\n' " + ShellQuote(marker) + "\n")
+	b.WriteString(fmt.Sprintf("if [ \"$__rh_has_b64\" -eq 1 ] && [ \"$__rh_sec_sz\" -le %d ] && [ \"$__rh_out_sz\" -le %d ]; then\n", maxSecretsFileReadBytes, fastInlineOutputMaxBytes))
+	b.WriteString("  if [ \"$__rh_sec_sz\" -gt 0 ]; then\n")
+	b.WriteString("    printf '__RH_SEC_B64:'\n")
+	b.WriteString("    __rh_b64e < \"$__rh_sec_file\"\n")
+	b.WriteString("    printf '\\n'\n")
+	b.WriteString("  fi\n")
+	b.WriteString("  if [ \"$__rh_out_sz\" -gt 0 ]; then\n")
+	b.WriteString("    printf '__RH_OUT_B64:'\n")
+	b.WriteString("    __rh_b64e < \"$__rh_out_file\"\n")
+	b.WriteString("    printf '\\n'\n")
+	b.WriteString("  fi\n")
+	b.WriteString("  printf '__RH_EXIT:%s\\n' \"$__rh_rc\"\n")
+	b.WriteString("  rm -rf \"$__rh_work_dir\" 2>/dev/null || true\n")
+	b.WriteString("  rmdir \"$__rh_run_dir\" 2>/dev/null || true\n")
+	b.WriteString("else\n")
+	b.WriteString("  __rh_need_sec=0; [ \"$__rh_sec_sz\" -gt 0 ] && __rh_need_sec=1\n")
+	b.WriteString("  __rh_need_out=0; [ \"$__rh_out_sz\" -gt 0 ] && __rh_need_out=1\n")
+	b.WriteString("  printf '__RH_NEED_SFTP:sec=%s:out=%s\\n' \"$__rh_need_sec\" \"$__rh_need_out\"\n")
+	b.WriteString("  printf '__RH_EXIT:%s\\n' \"$__rh_rc\"\n")
+	b.WriteString("fi\n")
+	b.WriteString("exit \"$__rh_rc\"\n")
+	return b.String()
+}
+
 func (r *Runner) execRemoteScriptStep(
 	ctx context.Context,
 	runID string,
@@ -955,12 +1186,32 @@ func (r *Runner) execRemoteScriptStep(
 	}
 
 	safeStepSeg := SanitizeSlug(step.ID)
-	workDir := fmt.Sprintf("/tmp/rh-run-%s/%s", runID, safeStepSeg)
+	runDir := fmt.Sprintf("/tmp/rh-run-%s", runID)
+	workDir := fmt.Sprintf("%s/%s", runDir, safeStepSeg)
 	outputPath := path.Join(workDir, "output.json")
 	secretsPath := path.Join(workDir, "secrets.json")
 
+	// Read local script or pack multi-file bundle once before deciding Fast Path vs SFTP fallback.
+	var rawScript []byte
+	var tarBytes []byte
+	if src.IsBundle {
+		var perr error
+		tarBytes, _, _, _, perr = PackBundle(src.RootDir)
+		if perr != nil {
+			return nil, fmt.Errorf("pack bundle %s: %w", step.ID, perr)
+		}
+	} else {
+		var rerr error
+		rawScript, rerr = os.ReadFile(src.FilePath)
+		if rerr != nil {
+			return nil, rerr
+		}
+		rawScript = bytes.ReplaceAll(rawScript, []byte("\r\n"), []byte("\n"))
+	}
+
 	// Track any resolved input secret values strictly in memory for scrubbing + immediate cleanup.
 	var tempSecretPlain []string
+	var secretParams []secretParamFile
 	var envLines []string
 	envLines = append(envLines,
 		"export RH_RUN_ID="+ShellQuote(runID),
@@ -979,29 +1230,7 @@ func (r *Runner) execRemoteScriptStep(
 		"export RH_HOST_INTERNAL_IP="+ShellQuote(state.host.InternalIP),
 	)
 
-	// Upload script or multi-file tar.gz bundle into isolated remote workDir.
-	if src.IsBundle {
-		tarBytes, _, _, _, perr := PackBundle(src.RootDir)
-		if perr != nil {
-			return nil, fmt.Errorf("pack bundle %s: %w", step.ID, perr)
-		}
-		bundleRemote := path.Join(workDir, "bundle.tar.gz")
-		if uerr := r.ssh.UploadBytes(ctx, state.host.ID, bundleRemote, tarBytes, 0o600); uerr != nil {
-			return nil, fmt.Errorf("upload bundle: %w", uerr)
-		}
-	} else {
-		rawScript, rerr := os.ReadFile(src.FilePath)
-		if rerr != nil {
-			return nil, rerr
-		}
-		rawScript = bytes.ReplaceAll(rawScript, []byte("\r\n"), []byte("\n"))
-		entryRemote := path.Join(workDir, src.EntryRel)
-		if uerr := r.ssh.UploadBytes(ctx, state.host.ID, entryRemote, rawScript, 0o700); uerr != nil {
-			return nil, fmt.Errorf("upload script: %w", uerr)
-		}
-	}
-
-	// Inject RH_PARAM_* env vars; Vault secret refs are uploaded strictly as 0600 temp files!
+	// Resolve RH_PARAM_* env vars & Vault secret refs before transport dispatch.
 	paramKeys := sortedMapKeys(stepParams)
 	for _, k := range paramKeys {
 		envKey := "RH_PARAM_" + sanitizeEnvName(k)
@@ -1013,46 +1242,23 @@ func (r *Runner) execRemoteScriptStep(
 			}
 			tempSecretPlain = append(tempSecretPlain, plain)
 			secFileRemote := path.Join(workDir, fmt.Sprintf(".sec_%s", sanitizeEnvName(k)))
-			if uerr := r.ssh.UploadBytes(ctx, state.host.ID, secFileRemote, []byte(plain), 0o600); uerr != nil {
-				return nil, fmt.Errorf("upload 0600 secret param file: %w", uerr)
-			}
-			envLines = append(envLines, fmt.Sprintf("export %s_FILE=%s", envKey, ShellQuote(secFileRemote)))
-			envLines = append(envLines, fmt.Sprintf("export %s=\"$(cat %s)\"", envKey, ShellQuote(secFileRemote)))
+			secretParams = append(secretParams, secretParamFile{
+				envKey:     envKey,
+				remotePath: secFileRemote,
+				plain:      plain,
+			})
 			continue
 		}
 		envLines = append(envLines, fmt.Sprintf("export %s=%s", envKey, ShellQuote(valStr)))
 	}
 
-	// Build remote shell invocation; remove temp bundle & secret inputs on exit, leave output/secrets for Go to pull & immediately wipe!
-	var cmdBuilder strings.Builder
-	cmdBuilder.WriteString("set -eu\n")
-	cmdBuilder.WriteString("mkdir -p " + ShellQuote(workDir) + " && chmod 0700 " + ShellQuote(workDir) + "\n")
-	cmdBuilder.WriteString("cd " + ShellQuote(workDir) + "\n")
-	cmdBuilder.WriteString("trap 'rm -f " + ShellQuote(path.Join(workDir, "bundle.tar.gz")) + " " + ShellQuote(workDir) + "/.sec_*' EXIT INT TERM\n")
-	if src.IsBundle {
-		cmdBuilder.WriteString("tar -xzf " + ShellQuote(path.Join(workDir, "bundle.tar.gz")) + " -C " + ShellQuote(workDir) + "\n")
-	}
-	for _, line := range envLines {
-		cmdBuilder.WriteString(line + "\n")
-	}
-	entryTarget := "./" + src.EntryRel
-	cmdBuilder.WriteString("chmod +x " + ShellQuote(entryTarget) + " 2>/dev/null || true\n")
-	cmdBuilder.WriteString("sh " + ShellQuote(entryTarget) + "\n")
-
-	// Always remove the entire remote temp workdir (including secrets.json) once we pull outputs.
-	defer func() {
-		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = r.ssh.RemovePath(cleanCtx, state.host.ID, secretsPath)
-		_ = r.ssh.RemovePath(cleanCtx, state.host.ID, workDir)
-		cleanCancel()
-	}()
-
-	var logBuf strings.Builder
 	timeout := time.Duration(step.TimeoutSec) * time.Second
 	if timeout <= 0 {
 		timeout = defaultStepTimeoutSec * time.Second
 	}
-	res, execErr := r.ssh.ExecStream(ctx, state.host.ID, cmdBuilder.String(), timeout, !step.ReadOnly, func(stream, chunk string) {
+
+	var logBuf strings.Builder
+	onChunk := func(stream, chunk string) {
 		cleanChunk := ScrubPlainValues(chunk, tempSecretPlain, r.vault)
 		logBuf.WriteString(cleanChunk)
 		r.emitEvent("flow:step_log", map[string]any{
@@ -1063,13 +1269,150 @@ func (r *Runner) execRemoteScriptStep(
 			"stream": stream,
 			"chunk":  cleanChunk,
 		})
-	})
+	}
 
-	// 1. Pull $RH_SECRETS_FILE first, immediately wipe on remote, and seal into local Vault!
+	var (
+		res           SSHExecResult
+		execErr       error
+		rawSec        []byte
+		rawOut        []byte
+		usedFastPath  bool
+		remoteCleaned bool
+	)
+
+	if fastPort, ok := r.ssh.(FastSSHPort); ok && (!src.IsBundle || len(tarBytes) <= fastStdinBundleMaxBytes) {
+		nonce := newFastExecNonce()
+		marker := "__RH_META_BEGIN_" + nonce
+		preferInline := !src.IsBundle && len(rawScript) <= fastInlineScriptMaxBytes && len(secretParams) == 0
+		wrapper := buildFastRemoteWrapper(
+			nonce, marker, runDir, workDir, outputPath, secretsPath,
+			src.EntryRel, src.IsBundle, rawScript, tarBytes,
+			preferInline, envLines, secretParams,
+		)
+		if preferInline && len(wrapper) <= fastInlineCmdMaxBytes {
+			// Fast Path A: non-secret small single-file script passed inline (0 SFTP, 0 stdin RTT).
+			res, execErr = fastPort.ExecStreamFast(ctx, state.host.ID, wrapper, nil, marker, timeout, !step.ReadOnly, onChunk)
+		} else {
+			// Fast Path B: secrets, larger scripts, or bundles <= 512 KiB streamed via sh -s stdin (0 SFTP, 0 secrets in argv).
+			if preferInline {
+				// Rebuild with wrapped heredoc when non-secret env lines exceeded inline command cap.
+				wrapper = buildFastRemoteWrapper(
+					nonce, marker, runDir, workDir, outputPath, secretsPath,
+					src.EntryRel, src.IsBundle, rawScript, tarBytes,
+					false, envLines, secretParams,
+				)
+			}
+			res, execErr = fastPort.ExecStreamFast(ctx, state.host.ID, "sh -s", strings.NewReader(wrapper), marker, timeout, !step.ReadOnly, onChunk)
+		}
+
+		// Ultra-rare fallback: remote host has none of base64/openssl/python3 -> retry via legacy SFTP path.
+		if execErr == nil && res.ExitCode == 127 && !strings.Contains(res.MetaOutput, marker) && strings.Contains(res.Stderr, "base64 decoder unavailable") {
+			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = r.ssh.RemovePath(cleanCtx, state.host.ID, workDir)
+			cleanCancel()
+			logBuf.Reset()
+		} else {
+			usedFastPath = true
+			meta := parseFastExecMeta(marker, res.MetaOutput)
+			res.MetaOutput = ""
+			if meta.HasExitCode {
+				res.ExitCode = meta.ExitCode
+			}
+			if meta.HasMeta && !meta.NeedSFTP {
+				remoteCleaned = true
+				rawSec = meta.RawSec
+				rawOut = meta.RawOut
+			} else {
+				defer func() {
+					cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					_ = r.ssh.RemovePath(cleanCtx, state.host.ID, workDir)
+					cleanCancel()
+				}()
+				if meta.HasMeta && meta.NeedSFTP {
+					if meta.NeedSFTPSec {
+						if b, rserr := r.ssh.ReadFile(ctx, state.host.ID, secretsPath, maxSecretsFileReadBytes); rserr == nil {
+							_ = r.ssh.RemovePath(context.Background(), state.host.ID, secretsPath)
+							rawSec = b
+						}
+					}
+					if meta.NeedSFTPOut {
+						rawOut, _ = r.ssh.ReadFile(ctx, state.host.ID, outputPath, maxOutputFileReadBytes)
+					}
+				} else if ctx.Err() == nil && execErr == nil {
+					// Trailer missing (e.g. abnormal shell exit before marker); best-effort SFTP pull.
+					if b, rserr := r.ssh.ReadFile(ctx, state.host.ID, secretsPath, maxSecretsFileReadBytes); rserr == nil {
+						_ = r.ssh.RemovePath(context.Background(), state.host.ID, secretsPath)
+						rawSec = b
+					}
+					rawOut, _ = r.ssh.ReadFile(ctx, state.host.ID, outputPath, maxOutputFileReadBytes)
+				}
+			}
+		}
+	}
+
+	if !usedFastPath {
+		// Legacy / oversized-bundle (>512 KiB) SFTP fallback path.
+		if src.IsBundle {
+			bundleRemote := path.Join(workDir, "bundle.tar.gz")
+			if uerr := r.ssh.UploadBytes(ctx, state.host.ID, bundleRemote, tarBytes, 0o600); uerr != nil {
+				return nil, fmt.Errorf("upload bundle: %w", uerr)
+			}
+		} else {
+			entryRemote := path.Join(workDir, src.EntryRel)
+			if uerr := r.ssh.UploadBytes(ctx, state.host.ID, entryRemote, rawScript, 0o700); uerr != nil {
+				return nil, fmt.Errorf("upload script: %w", uerr)
+			}
+		}
+
+		// Always remove the entire remote temp workdir (including secrets.json) once we pull outputs.
+		defer func() {
+			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = r.ssh.RemovePath(cleanCtx, state.host.ID, workDir)
+			cleanCancel()
+		}()
+
+		sftpEnvLines := append([]string(nil), envLines...)
+		for _, sp := range secretParams {
+			if uerr := r.ssh.UploadBytes(ctx, state.host.ID, sp.remotePath, []byte(sp.plain), 0o600); uerr != nil {
+				return nil, fmt.Errorf("upload 0600 secret param file: %w", uerr)
+			}
+			sftpEnvLines = append(sftpEnvLines, fmt.Sprintf("export %s_FILE=%s", sp.envKey, ShellQuote(sp.remotePath)))
+			sftpEnvLines = append(sftpEnvLines, fmt.Sprintf("export %s=\"$(cat %s)\"", sp.envKey, ShellQuote(sp.remotePath)))
+		}
+
+		// Build remote shell invocation; remove temp bundle & secret inputs on exit, leave output/secrets for Go to pull & immediately wipe!
+		var cmdBuilder strings.Builder
+		cmdBuilder.WriteString("set -eu\n")
+		cmdBuilder.WriteString("mkdir -p " + ShellQuote(workDir) + " && chmod 0700 " + ShellQuote(workDir) + "\n")
+		cmdBuilder.WriteString("cd " + ShellQuote(workDir) + "\n")
+		cmdBuilder.WriteString("trap 'rm -f " + ShellQuote(path.Join(workDir, "bundle.tar.gz")) + " " + ShellQuote(workDir) + "/.sec_*' EXIT INT TERM\n")
+		if src.IsBundle {
+			cmdBuilder.WriteString("tar -xzf " + ShellQuote(path.Join(workDir, "bundle.tar.gz")) + " -C " + ShellQuote(workDir) + "\n")
+		}
+		for _, line := range sftpEnvLines {
+			cmdBuilder.WriteString(line + "\n")
+		}
+		entryTarget := "./" + src.EntryRel
+		cmdBuilder.WriteString("chmod +x " + ShellQuote(entryTarget) + " 2>/dev/null || true\n")
+		cmdBuilder.WriteString("sh " + ShellQuote(entryTarget) + "\n")
+
+		res, execErr = r.ssh.ExecStream(ctx, state.host.ID, cmdBuilder.String(), timeout, !step.ReadOnly, onChunk)
+
+		if b, rserr := r.ssh.ReadFile(ctx, state.host.ID, secretsPath, maxSecretsFileReadBytes); rserr == nil && len(bytes.TrimSpace(b)) > 0 {
+			_ = r.ssh.RemovePath(context.Background(), state.host.ID, secretsPath)
+			rawSec = b
+		}
+		rawOut, _ = r.ssh.ReadFile(ctx, state.host.ID, outputPath, maxOutputFileReadBytes)
+	}
+	_ = remoteCleaned
+
+	// 1. Seal $RH_SECRETS_FILE into local Vault immediately and record plain values for scrubbing!
 	var sealedPlain []string
-	if rawSec, rserr := r.ssh.ReadFile(ctx, state.host.ID, secretsPath, maxSecretsFileReadBytes); rserr == nil && len(bytes.TrimSpace(rawSec)) > 0 {
-		_ = r.ssh.RemovePath(context.Background(), state.host.ID, secretsPath)
+	if len(bytes.TrimSpace(rawSec)) > 0 {
 		refs, plainVals, serr := SealSecretsIntoVault(ctx, r.vault, det.Summary.Slug, state.host.ID, step.ID, rawSec)
+		for i := range rawSec {
+			rawSec[i] = 0
+		}
 		sealedPlain = append(sealedPlain, plainVals...)
 		if serr != nil {
 			return nil, serr
@@ -1078,8 +1421,7 @@ func (r *Runner) execRemoteScriptStep(
 	}
 	allPlain := append(tempSecretPlain, sealedPlain...)
 
-	// 2. Pull $RH_OUTPUT_FILE and parse structured envelope.
-	rawOut, _ := r.ssh.ReadFile(ctx, state.host.ID, outputPath, maxOutputFileReadBytes)
+	// 2. Parse $RH_OUTPUT_FILE / stdout envelope with full scrubbing.
 	cleanStdout := ScrubPlainValues(res.Stdout, allPlain, r.vault)
 	cleanStderr := ScrubPlainValues(res.Stderr, allPlain, r.vault)
 	env := ParseStepOutputEnvelope(rawOut, cleanStdout)

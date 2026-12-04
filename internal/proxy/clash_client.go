@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -41,10 +42,11 @@ func GenerateClashSecret() (string, error) {
 
 // ClashConfig is the subset of /configs returned by sing-box Clash API.
 type ClashConfig struct {
-	Mode      string `json:"mode"`
-	MixedPort int    `json:"mixed-port"`
-	AllowLAN  bool   `json:"allow-lan"`
-	LogLevel  string `json:"log-level"`
+	Mode      string   `json:"mode"`
+	ModeList  []string `json:"mode-list"`
+	MixedPort int      `json:"mixed-port"`
+	AllowLAN  bool     `json:"allow-lan"`
+	LogLevel  string   `json:"log-level"`
 }
 
 // ClashClientOptions configures a ClashClient instance.
@@ -73,6 +75,7 @@ type ClashClient struct {
 
 	connMu       sync.Mutex
 	lastActive   map[string]ProxyConnectionDTO
+	lastPollAt   time.Time
 	closedBuf    []ProxyConnectionDTO
 	closedCap    int
 	windowHidden atomic.Bool
@@ -195,13 +198,13 @@ func (c *ClashClient) GetConfigs(ctx context.Context) (ClashConfig, error) {
 	return cfg, nil
 }
 
-// PatchMode hot-switches routing mode via PATCH /configs.
+// PatchMode hot-switches routing mode via PATCH /configs, preserving canonical casing.
 func (c *ClashClient) PatchMode(ctx context.Context, mode string) error {
-	norm, err := NormalizeMode(mode)
+	validMode, err := ValidateMode(mode)
 	if err != nil {
 		return err
 	}
-	return c.doJSON(ctx, http.MethodPatch, "/configs", map[string]string{"mode": norm}, nil)
+	return c.doJSON(ctx, http.MethodPatch, "/configs", map[string]string{"mode": validMode}, nil)
 }
 
 type clashProxyRaw struct {
@@ -228,12 +231,17 @@ func (c *ClashClient) GetProxies(ctx context.Context) ([]ProxyGroupDTO, error) {
 
 	groups := make([]ProxyGroupDTO, 0)
 	for name, raw := range resp.Proxies {
-		if len(raw.All) == 0 && !isProxyGroupType(raw.Type) {
+		if len(raw.All) == 0 {
 			continue
 		}
 		gName := raw.Name
 		if gName == "" {
 			gName = name
+		}
+		// Real sing-box 1.12+/1.14+ always synthesizes a virtual "GLOBAL" Fallback entry in GET /proxies
+		// even when the config defines zero selector/urltest groups.
+		if strings.EqualFold(gName, "GLOBAL") && strings.EqualFold(strings.TrimSpace(raw.Type), "Fallback") {
+			continue
 		}
 		nodes := make([]ProxyGroupNodeDTO, 0, len(raw.All))
 		for _, memberName := range raw.All {
@@ -398,6 +406,11 @@ type clashConnectionsResp struct {
 		Metadata    struct {
 			Network         string `json:"network"`
 			Type            string `json:"type"`
+			SourceIP        string `json:"sourceIP"`
+			SourcePort      string `json:"sourcePort"`
+			Inbound         string `json:"inbound"`
+			InboundName     string `json:"inboundName"`
+			InboundType     string `json:"inboundType"`
 			Host            string `json:"host"`
 			DestinationIP   string `json:"destinationIP"`
 			DestinationPort string `json:"destinationPort"`
@@ -407,16 +420,50 @@ type clashConnectionsResp struct {
 	} `json:"connections"`
 }
 
-// GetConnections fetches GET /connections and merges active connections with
-// the bounded closed-connections ring buffer (last 100 closed connections).
+func resolveConnectionInbound(metaType, metaInbound, metaInboundName, metaInboundType string) (inbound, inboundType string) {
+	inbound = strings.TrimSpace(metaInbound)
+	if inbound == "" {
+		inbound = strings.TrimSpace(metaInboundName)
+	}
+	inboundType = strings.TrimSpace(metaInboundType)
+	rawType := strings.TrimSpace(metaType)
+	if left, right, hasSlash := strings.Cut(rawType, "/"); hasSlash {
+		if inboundType == "" {
+			inboundType = strings.TrimSpace(left)
+		}
+		if inbound == "" {
+			inbound = strings.TrimSpace(right)
+		}
+	}
+	if inboundType == "" {
+		inboundType = rawType
+	}
+	return inbound, inboundType
+}
+
+func formatConnectionSource(sourceIP, sourcePort string) string {
+	ip := strings.TrimSpace(sourceIP)
+	port := strings.TrimSpace(sourcePort)
+	if ip == "" {
+		return ""
+	}
+	if port != "" {
+		return net.JoinHostPort(ip, port)
+	}
+	return ip
+}
+
+// GetConnections fetches GET /connections, computes per-connection upload/download rates
+// across consecutive polls, and merges active connections with the bounded closed-connections
+// ring buffer (last 100 closed connections) with ClosedAt stamped on close transitions.
 func (c *ClashClient) GetConnections(ctx context.Context) (ConnectionsSnapshotDTO, error) {
 	var resp clashConnectionsResp
 	if err := c.doJSON(ctx, http.MethodGet, "/connections", nil, &resp); err != nil {
 		return ConnectionsSnapshotDTO{}, err
 	}
 
+	now := time.Now().UTC()
 	active := make([]ProxyConnectionDTO, 0, len(resp.Connections))
-	curMap := make(map[string]ProxyConnectionDTO, len(resp.Connections))
 	for _, item := range resp.Connections {
 		host := strings.TrimSpace(item.Metadata.Host)
 		if host == "" {
@@ -424,6 +471,16 @@ func (c *ClashClient) GetConnections(ctx context.Context) (ConnectionsSnapshotDT
 		}
 		chains := make([]string, len(item.Chains))
 		copy(chains, item.Chains)
+		inbound, inboundType := resolveConnectionInbound(
+			item.Metadata.Type,
+			item.Metadata.Inbound,
+			item.Metadata.InboundName,
+			item.Metadata.InboundType,
+		)
+		outbound := ""
+		if len(chains) > 0 {
+			outbound = chains[0]
+		}
 		dto := ProxyConnectionDTO{
 			ID:              item.ID,
 			Host:            host,
@@ -431,6 +488,10 @@ func (c *ClashClient) GetConnections(ctx context.Context) (ConnectionsSnapshotDT
 			DestinationPort: item.Metadata.DestinationPort,
 			Network:         item.Metadata.Network,
 			Type:            item.Metadata.Type,
+			Inbound:         inbound,
+			InboundType:     inboundType,
+			Outbound:        outbound,
+			Source:          formatConnectionSource(item.Metadata.SourceIP, item.Metadata.SourcePort),
 			Process:         item.Metadata.Process,
 			ProcessPath:     item.Metadata.ProcessPath,
 			Rule:            item.Rule,
@@ -442,12 +503,9 @@ func (c *ClashClient) GetConnections(ctx context.Context) (ConnectionsSnapshotDT
 			Closed:          false,
 		}
 		active = append(active, dto)
-		if dto.ID != "" {
-			curMap[dto.ID] = dto
-		}
 	}
 
-	closed := c.recordClosedConnectionsLocked(curMap)
+	active, closed := c.reconcileConnectionsLocked(active, now)
 	return ConnectionsSnapshotDTO{
 		UploadTotal:   resp.UploadTotal,
 		DownloadTotal: resp.DownloadTotal,
@@ -456,14 +514,44 @@ func (c *ClashClient) GetConnections(ctx context.Context) (ConnectionsSnapshotDT
 	}, nil
 }
 
-func (c *ClashClient) recordClosedConnectionsLocked(curActive map[string]ProxyConnectionDTO) []ProxyConnectionDTO {
+func (c *ClashClient) reconcileConnectionsLocked(active []ProxyConnectionDTO, now time.Time) ([]ProxyConnectionDTO, []ProxyConnectionDTO) {
 	c.connMu.Lock()
 	defer c.connMu.Unlock()
 
+	elapsedSec := 0.0
+	if !c.lastPollAt.IsZero() {
+		elapsedSec = now.Sub(c.lastPollAt).Seconds()
+	}
+
+	curMap := make(map[string]ProxyConnectionDTO, len(active))
+	for i := range active {
+		dto := active[i]
+		if dto.ID != "" {
+			if prev, ok := c.lastActive[dto.ID]; ok && elapsedSec > 0 {
+				upDelta := dto.UploadBytes - prev.UploadBytes
+				if upDelta < 0 {
+					upDelta = 0
+				}
+				downDelta := dto.DownloadBytes - prev.DownloadBytes
+				if downDelta < 0 {
+					downDelta = 0
+				}
+				dto.UpRateBps = int64(math.Round(float64(upDelta) / elapsedSec))
+				dto.DownRateBps = int64(math.Round(float64(downDelta) / elapsedSec))
+			}
+			active[i] = dto
+			curMap[dto.ID] = dto
+		}
+	}
+
+	closedAt := now.Format(time.RFC3339)
 	var newlyClosed []ProxyConnectionDTO
 	for id, prev := range c.lastActive {
-		if _, stillActive := curActive[id]; !stillActive {
+		if _, stillActive := curMap[id]; !stillActive {
 			prev.Closed = true
+			prev.ClosedAt = closedAt
+			prev.UpRateBps = 0
+			prev.DownRateBps = 0
 			newlyClosed = append(newlyClosed, prev)
 		}
 	}
@@ -484,11 +572,12 @@ func (c *ClashClient) recordClosedConnectionsLocked(curActive map[string]ProxyCo
 		}
 		c.closedBuf = combined
 	}
-	c.lastActive = curActive
+	c.lastActive = curMap
+	c.lastPollAt = now
 
 	out := make([]ProxyConnectionDTO, len(c.closedBuf))
 	copy(out, c.closedBuf)
-	return out
+	return active, out
 }
 
 // CloseConnection closes a single connection via DELETE /connections/{id}.
@@ -601,7 +690,7 @@ func (c *ClashClient) streamJSONLines(ctx context.Context, path string, onLine f
 		HTTPHeader: headers,
 	})
 	if err == nil {
-		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
+		defer func() { _ = conn.CloseNow() }()
 		conn.SetReadLimit(1 << 20)
 		for {
 			_, data, rerr := conn.Read(ctx)
@@ -620,10 +709,20 @@ func (c *ClashClient) streamJSONLines(ctx context.Context, path string, onLine f
 		}
 	}
 
+	// Ensure any failed WebSocket upgrade response body is drained and closed so connections aren't leaked.
+	statusCode := 0
+	if resp != nil {
+		statusCode = resp.StatusCode
+		if resp.Body != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+		}
+	}
+
 	// If server rejected WebSocket upgrade with HTTP 200 (chunked NDJSON) or upgrade not supported,
 	// fall back to streaming HTTP GET.
-	if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
-		return &clashHTTPStatusError{StatusCode: resp.StatusCode, Path: path}
+	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+		return &clashHTTPStatusError{StatusCode: statusCode, Path: path}
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -737,7 +836,9 @@ func toWebSocketURL(raw string) (string, error) {
 
 func normalizeLogLevel(level string) string {
 	switch strings.ToLower(strings.TrimSpace(level)) {
-	case "debug", "trace":
+	case "trace":
+		return "TRACE"
+	case "debug":
 		return "DEBUG"
 	case "warn", "warning":
 		return "WARN"

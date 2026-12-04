@@ -524,6 +524,27 @@ func TestWave20_Proof2_SingBox112Compiler_StrictGuard_DetourCycle_JSONC_ZeroSecr
 	if !foundDetourOnExit {
 		t.Fatalf("expected detour field on JP-Strict-Exit outbound")
 	}
+	// Verify built-in singbox_mobile config emits clash_mode rules & canonical default_mode: "Rule"
+	expObj, _ := cfg["experimental"].(map[string]any)
+	clashAPIObj, _ := expObj["clash_api"].(map[string]any)
+	if clashAPIObj["default_mode"] != "Rule" {
+		t.Fatalf("expected built-in singbox_mobile experimental.clash_api.default_mode == \"Rule\", got %+v", clashAPIObj)
+	}
+	routeObj, _ := cfg["route"].(map[string]any)
+	routeRules, _ := routeObj["rules"].([]any)
+	var sawDirectMode, sawGlobalMode bool
+	for _, item := range routeRules {
+		r, _ := item.(map[string]any)
+		if r["clash_mode"] == "Direct" && r["outbound"] == "Direct" {
+			sawDirectMode = true
+		}
+		if r["clash_mode"] == "Global" && r["outbound"] == "Proxy" {
+			sawGlobalMode = true
+		}
+	}
+	if !sawDirectMode || !sawGlobalMode {
+		t.Fatalf("expected built-in singbox_mobile route.rules to emit clash_mode Direct (%v) and Global (%v)", sawDirectMode, sawGlobalMode)
+	}
 	_ = nodeA
 
 	// Local .jsonc comment-stripped base template escape hatch test

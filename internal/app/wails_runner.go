@@ -67,6 +67,19 @@ type trayMenuLabels struct {
 	Quit           string
 }
 
+func trayModeLabel(mode string, labels trayMenuLabels) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "rule":
+		return labels.ModeRule
+	case "global":
+		return labels.ModeGlobal
+	case "direct":
+		return labels.ModeDirect
+	default:
+		return strings.TrimSpace(mode)
+	}
+}
+
 func resolveTrayMenuLabels(deps *Deps) (string, trayMenuLabels) {
 	locale := "zh-CN"
 	if deps != nil && deps.Config != nil {
@@ -157,10 +170,8 @@ func buildTrayTooltip(deps *Deps) string {
 	isZh := strings.HasPrefix(strings.ToLower(locale), "zh")
 
 	totalHosts := 0
-	if deps != nil && deps.Store != nil {
-		if hosts, err := deps.Store.ListHosts(context.Background()); err == nil {
-			totalHosts = len(hosts)
-		}
+	if deps != nil {
+		totalHosts = deps.cachedHostCount(context.Background())
 	}
 	onlineHosts := 0
 	hubLabel := "Off"
@@ -263,14 +274,21 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 	var winMu sync.Mutex
 	var mainWin *application.WebviewWindow
 	var quitting atomic.Bool
-	deps.SetLocalPathPicker(func(mode string) (string, error) {
+	deps.SetLocalPathPickerWithTitle(func(mode, title string) (string, error) {
 		dlg := wailsApp.Dialog.OpenFile()
+		cleanTitle := strings.TrimSpace(title)
 		if mode == "dir" {
-			dlg.SetTitle("Select Local Script Directory / Bundle")
+			if cleanTitle == "" {
+				cleanTitle = "Select Local Script Directory / Bundle"
+			}
+			dlg.SetTitle(cleanTitle)
 			dlg.CanChooseFiles(false)
 			dlg.CanChooseDirectories(true)
 		} else {
-			dlg.SetTitle("Select Local Script File")
+			if cleanTitle == "" {
+				cleanTitle = "Select Local Script File"
+			}
+			dlg.SetTitle(cleanTitle)
 			dlg.CanChooseFiles(true)
 			dlg.CanChooseDirectories(false)
 		}
@@ -330,6 +348,21 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 				deps.Emit("shell:minimized_to_tray", map[string]bool{"ok": true})
 			}
 		})
+		win.OnWindowEvent(events.Common.WindowMinimise, func(_ *application.WindowEvent) {
+			if deps != nil && deps.Proxy != nil {
+				deps.Proxy.SetWindowHidden(true)
+			}
+		})
+		win.OnWindowEvent(events.Common.WindowRestore, func(_ *application.WindowEvent) {
+			if deps != nil && deps.Proxy != nil {
+				deps.Proxy.SetWindowHidden(false)
+			}
+		})
+		win.OnWindowEvent(events.Common.WindowUnMinimise, func(_ *application.WindowEvent) {
+			if deps != nil && deps.Proxy != nil {
+				deps.Proxy.SetWindowHidden(false)
+			}
+		})
 		win.OnWindowEvent(events.Common.WindowClosing, func(_ *application.WindowEvent) {
 			winMu.Lock()
 			if mainWin == win {
@@ -355,6 +388,7 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 		sysProxyOn := false
 		proxyMode := "rule"
 		proxyListen := "127.0.0.1:7897"
+		var modeList []string
 		if deps != nil && deps.Proxy != nil {
 			ps := deps.Proxy.Status()
 			proxyRunning = ps.Running
@@ -365,6 +399,9 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 			if ps.MixedListen != "" {
 				proxyListen = ps.MixedListen
 			}
+			if ps.Running && len(ps.ModeList) > 1 {
+				modeList = append([]string(nil), ps.ModeList...)
+			}
 		} else if deps != nil && deps.Config != nil {
 			lp := deps.Config.Get().LocalProxy
 			if lp.LastMode != "" {
@@ -372,12 +409,12 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 			}
 		}
 
-		sig := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%v|%v|%s|%s",
+		sig := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%v|%v|%s|%s|%s",
 			locale,
 			labels.OpenWindow, labels.LocalProxy, labels.ProxyRunning, labels.ProxyStopped,
 			labels.SystemProxyOn, labels.SystemProxyOff,
 			labels.ModeRule, labels.ModeGlobal, labels.ModeDirect,
-			proxyRunning, sysProxyOn, proxyMode, proxyListen,
+			proxyRunning, sysProxyOn, proxyMode, proxyListen, strings.Join(modeList, ","),
 		)
 		trayMu.Lock()
 		if !force && sig == lastMenuSig {
@@ -432,28 +469,22 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 			}(proxyRunning, sysProxyOn)
 		})
 
-		modeItems := []struct {
-			mode  string
-			label string
-		}{
-			{"rule", labels.ModeRule},
-			{"global", labels.ModeGlobal},
-			{"direct", labels.ModeDirect},
-		}
-		for _, mi := range modeItems {
-			mVal := mi.mode
-			text := mi.label
-			if strings.EqualFold(proxyMode, mVal) {
-				text = "✓ " + text
-			}
-			menu.Add(text).OnClick(func(_ *application.Context) {
-				if deps == nil || deps.ProxySvc == nil {
-					return
+		if proxyRunning && len(modeList) > 1 {
+			for _, mVal := range modeList {
+				target := mVal
+				text := trayModeLabel(target, labels)
+				if strings.EqualFold(proxyMode, target) {
+					text = "✓ " + text
 				}
-				go func(targetMode string) {
-					_, _ = deps.ProxySvc.SetMode(targetMode)
-				}(mVal)
-			})
+				menu.Add(text).OnClick(func(_ *application.Context) {
+					if deps == nil || deps.ProxySvc == nil {
+						return
+					}
+					go func(targetMode string) {
+						_, _ = deps.ProxySvc.SetMode(targetMode)
+					}(target)
+				})
+			}
 		}
 
 		menu.AddSeparator()

@@ -37,6 +37,7 @@ import {
   type LogEntry,
   type MonitorDashboardLayout,
   type ProxyRuntimeStatus,
+  type ProxyTrafficSample,
   type QuitGuardStatus,
   type SshStreamChunk,
   type UpdaterStatus,
@@ -61,6 +62,8 @@ import { applyThemeState, resolveEffectiveMode } from '@/lib/theme';
 import {
   applyTelemetryEventsBatch,
   pushLogEntries,
+  pushProxyTrafficSample,
+  recordProxyStatusTraffic,
   setInitialLogs,
   setInitialTelemetry,
   setProbeHubStatus,
@@ -802,16 +805,33 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     }
   }, [agentOpen, agentSeed]);
 
-  // Subscribe to Local Proxy status; pause high-frequency updates while hidden/minimized to tray and re-sync on wake
+  // Subscribe to Local Proxy status & live traffic; pause high-frequency updates while hidden/minimized to tray and re-sync on wake
   useEffect(() => {
     let active = true;
     let pendingStatus: ProxyRuntimeStatus | null = null;
+    let pendingTraffic: ProxyTrafficSample | null = null;
     let pausedWhileHidden = false;
+
+    const applyTrafficToStatus = (sample: ProxyTrafficSample) => {
+      setProxyStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              upRateBps: sample.upRateBps,
+              downRateBps: sample.downRateBps,
+              upTotalBytes: sample.upTotalBytes ?? prev.upTotalBytes,
+              downTotalBytes: sample.downTotalBytes ?? prev.downTotalBytes,
+            }
+          : prev,
+      );
+    };
 
     const syncStatus = () => {
       void ProxyApi.getStatus()
         .then((st) => {
-          if (active) setProxyStatus(st);
+          if (!active) return;
+          setProxyStatus(st);
+          recordProxyStatusTraffic(st.upRateBps, st.downRateBps);
         })
         .catch(() => {});
     };
@@ -821,6 +841,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     const unsubStatus = ProxyApi.subscribeStatus
       ? ProxyApi.subscribeStatus((next) => {
           if (!active) return;
+          recordProxyStatusTraffic(next.upRateBps, next.downRateBps);
           if (typeof document !== 'undefined' && document.hidden) {
             pendingStatus = next;
             pausedWhileHidden = true;
@@ -830,12 +851,30 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         })
       : undefined;
 
+    const unsubTraffic = ProxyApi.subscribeTraffic
+      ? ProxyApi.subscribeTraffic((sample) => {
+          if (!active) return;
+          pushProxyTrafficSample(sample.upRateBps, sample.downRateBps, sample.timestampMs);
+          if (typeof document !== 'undefined' && document.hidden) {
+            pendingTraffic = sample;
+            pausedWhileHidden = true;
+            return;
+          }
+          applyTrafficToStatus(sample);
+        })
+      : undefined;
+
     const handleVisibilityChange = () => {
       if (!active || typeof document === 'undefined' || document.hidden) return;
       if (pendingStatus) {
         const flushed = pendingStatus;
         pendingStatus = null;
         setProxyStatus(flushed);
+      }
+      if (pendingTraffic) {
+        const flushedTraffic = pendingTraffic;
+        pendingTraffic = null;
+        applyTrafficToStatus(flushedTraffic);
       }
       if (pausedWhileHidden) {
         pausedWhileHidden = false;
@@ -850,6 +889,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     return () => {
       active = false;
       unsubStatus?.();
+      unsubTraffic?.();
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
@@ -1024,9 +1064,22 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
             return;
           }
           const next = data as Settings;
-          userCommittedSettingsRef.current = true;
-          userDirtyPreviewRef.current = false;
-          applyCommittedSettings(next);
+          const appearanceUnchanged =
+            JSON.stringify(next.appearance) === JSON.stringify(savedSettingsRef.current.appearance);
+          if (dirtyPreviewRef.current && appearanceUnchanged) {
+            savedSettingsRef.current = next;
+            setSavedSettings(next);
+            const mergedPreview: Settings = {
+              ...next,
+              appearance: settingsRef.current.appearance,
+            };
+            settingsRef.current = mergedPreview;
+            setSettings(mergedPreview);
+          } else {
+            userCommittedSettingsRef.current = true;
+            userDirtyPreviewRef.current = false;
+            applyCommittedSettings(next);
+          }
           setHitlError('');
           setPendingHitlCard(null);
         } else if (ev === 'settings:preview' && data && typeof data === 'object') {
@@ -1912,10 +1965,10 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                   }
                 >
                   <LazyProxyWorkbench
-                    key={`proxy-${proxyViewNonce}`}
                     locale={effectiveLocale}
                     api={ProxyApi}
                     initialView={proxyView}
+                    viewNonce={proxyViewNonce}
                     onOpenGlobalProxySettings={handleOpenLocalProxySettings}
                     onEditRoutingPolicy={handleEditProxyRoutingPolicy}
                     onJumpToHost={handleJumpToHost}

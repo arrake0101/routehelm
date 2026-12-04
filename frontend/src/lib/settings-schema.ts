@@ -431,8 +431,6 @@ export function classifyPath(path: string): RiskTier {
     p.startsWith('ui.') ||
     p === 'export' ||
     p.startsWith('export.') ||
-    p === 'localProxy' ||
-    p.startsWith('localProxy.') ||
     p === 'agent.replyLanguage'
   ) {
     return 'low';

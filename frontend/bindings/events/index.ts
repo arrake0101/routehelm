@@ -89,6 +89,36 @@ export const ProbeTelemetry = "probe:telemetry";
 export const ProbeUpdated = "probe:updated";
 
 /**
+ * Name of the custom event "proxy:connections".
+ */
+export const ProxyConnections = "proxy:connections";
+
+/**
+ * Name of the custom event "proxy:kernel_progress".
+ */
+export const ProxyKernelProgress = "proxy:kernel_progress";
+
+/**
+ * Name of the custom event "proxy:log".
+ */
+export const ProxyLog = "proxy:log";
+
+/**
+ * Name of the custom event "proxy:memory".
+ */
+export const ProxyMemory = "proxy:memory";
+
+/**
+ * Name of the custom event "proxy:status".
+ */
+export const ProxyStatus = "proxy:status";
+
+/**
+ * Name of the custom event "proxy:traffic".
+ */
+export const ProxyTraffic = "proxy:traffic";
+
+/**
  * Name of the custom event "settings:hitl_required".
  */
 export const SettingsHitlRequired = "settings:hitl_required";

@@ -26,6 +26,7 @@ let logsDirtyWhileHidden = false;
 let telemetryAllDirtyWhileHidden = false;
 const telemetryHostsDirtyWhileHidden = new Set<string>();
 let hubStatusDirtyWhileHidden = false;
+let proxyTrafficDirtyWhileHidden = false;
 
 function ensureVisibilityListener(): void {
   if (visibilityBound || typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
@@ -482,6 +483,107 @@ export function useHostTelemetry(
   return useSyncExternalStore(subscribe, getSnap, getSnap);
 }
 
+// --- 4. Local Proxy Traffic Sparkline Ring Buffer (survives ProxyWorkbench unmount) ---
+export interface ProxyTrafficHistorySnapshot {
+  upHistory: number[];
+  downHistory: number[];
+  initialized: boolean;
+}
+
+const PROXY_HISTORY_LIMIT = 60;
+const INITIAL_PROXY_TRAFFIC_HISTORY: ProxyTrafficHistorySnapshot = {
+  upHistory: [0, 0],
+  downHistory: [0, 0],
+  initialized: false,
+};
+
+let proxyTrafficSnapshot: ProxyTrafficHistorySnapshot = INITIAL_PROXY_TRAFFIC_HISTORY;
+let lastProxyTrafficTimestampMs: number | null = null;
+const proxyTrafficListeners = new Set<Listener>();
+
+function seedProxyHistory(currentBps: number): number[] {
+  const base = Math.max(0, currentBps);
+  if (base === 0) return [0, 0, 0, 0, 0, 0, 0, 0];
+  return [0.22, 0.35, 0.28, 0.85, 0.32, 0.48, 0.4, 0.62, 0.55, 0.72, 0.64, 1.0].map((m) =>
+    Math.round(base * m),
+  );
+}
+
+function emitProxyTraffic(): void {
+  if (isDocumentHidden()) {
+    proxyTrafficDirtyWhileHidden = true;
+    return;
+  }
+  proxyTrafficDirtyWhileHidden = false;
+  for (const fn of proxyTrafficListeners) {
+    fn();
+  }
+}
+
+export function getProxyTrafficHistorySnapshot(): ProxyTrafficHistorySnapshot {
+  return proxyTrafficSnapshot;
+}
+
+export function subscribeProxyTrafficHistory(listener: Listener): () => void {
+  ensureVisibilityListener();
+  proxyTrafficListeners.add(listener);
+  return () => {
+    proxyTrafficListeners.delete(listener);
+  };
+}
+
+export function recordProxyStatusTraffic(upRateBps: number, downRateBps: number): void {
+  const up = Math.max(0, Number.isFinite(upRateBps) ? upRateBps : 0);
+  const down = Math.max(0, Number.isFinite(downRateBps) ? downRateBps : 0);
+  if (!proxyTrafficSnapshot.initialized) {
+    if (up === 0 && down === 0) {
+      return;
+    }
+    proxyTrafficSnapshot = {
+      upHistory: up > 0 ? seedProxyHistory(up) : [0, 0],
+      downHistory: down > 0 ? seedProxyHistory(down) : [0, 0],
+      initialized: true,
+    };
+    emitProxyTraffic();
+    return;
+  }
+  proxyTrafficSnapshot = {
+    upHistory: [...proxyTrafficSnapshot.upHistory.slice(-(PROXY_HISTORY_LIMIT - 1)), up],
+    downHistory: [...proxyTrafficSnapshot.downHistory.slice(-(PROXY_HISTORY_LIMIT - 1)), down],
+    initialized: true,
+  };
+  emitProxyTraffic();
+}
+
+export function pushProxyTrafficSample(
+  upRateBps: number,
+  downRateBps: number,
+  timestampMs?: number,
+): void {
+  if (typeof timestampMs === 'number' && timestampMs > 0) {
+    if (lastProxyTrafficTimestampMs === timestampMs) {
+      return;
+    }
+    lastProxyTrafficTimestampMs = timestampMs;
+  }
+  const up = Math.max(0, Number.isFinite(upRateBps) ? upRateBps : 0);
+  const down = Math.max(0, Number.isFinite(downRateBps) ? downRateBps : 0);
+  proxyTrafficSnapshot = {
+    upHistory: [...proxyTrafficSnapshot.upHistory.slice(-(PROXY_HISTORY_LIMIT - 1)), up],
+    downHistory: [...proxyTrafficSnapshot.downHistory.slice(-(PROXY_HISTORY_LIMIT - 1)), down],
+    initialized: true,
+  };
+  emitProxyTraffic();
+}
+
+export function useProxyTrafficHistory(): ProxyTrafficHistorySnapshot {
+  return useSyncExternalStore(
+    subscribeProxyTrafficHistory,
+    getProxyTrafficHistorySnapshot,
+    getProxyTrafficHistorySnapshot,
+  );
+}
+
 /** Flush any updates coalesced while document.hidden === true. */
 export function flushHiddenRuntimeStores(): void {
   if (logsDirtyWhileHidden) {
@@ -493,6 +595,12 @@ export function flushHiddenRuntimeStores(): void {
   if (hubStatusDirtyWhileHidden) {
     hubStatusDirtyWhileHidden = false;
     for (const fn of hubStatusListeners) {
+      fn();
+    }
+  }
+  if (proxyTrafficDirtyWhileHidden) {
+    proxyTrafficDirtyWhileHidden = false;
+    for (const fn of proxyTrafficListeners) {
       fn();
     }
   }
@@ -518,8 +626,11 @@ export function resetRuntimeStores(): void {
   logsSnapshot = EMPTY_LOGS;
   hubStatusSnapshot = null;
   telemetrySnapshot = EMPTY_TELEMETRY_MAP;
+  proxyTrafficSnapshot = INITIAL_PROXY_TRAFFIC_HISTORY;
+  lastProxyTrafficTimestampMs = null;
   logsDirtyWhileHidden = false;
   telemetryAllDirtyWhileHidden = false;
   telemetryHostsDirtyWhileHidden.clear();
   hubStatusDirtyWhileHidden = false;
+  proxyTrafficDirtyWhileHidden = false;
 }

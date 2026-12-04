@@ -3,6 +3,7 @@ package flow
 import (
 	"context"
 	"errors"
+	"io"
 	"time"
 )
 
@@ -442,9 +443,10 @@ type HostInfo struct {
 
 // SSHExecResult holds stdout/stderr/exit code from a remote SSH command.
 type SSHExecResult struct {
-	Stdout   string
-	Stderr   string
-	ExitCode int
+	Stdout     string
+	Stderr     string
+	MetaOutput string `json:"-"`
+	ExitCode   int
 }
 
 // SSHPort abstracts remote command execution and file transfer for script steps.
@@ -453,6 +455,13 @@ type SSHPort interface {
 	UploadBytes(ctx context.Context, hostID, remotePath string, data []byte, mode uint32) error
 	ReadFile(ctx context.Context, hostID, remotePath string, maxBytes int64) ([]byte, error)
 	RemovePath(ctx context.Context, hostID, remotePath string) error
+}
+
+// FastSSHPort is an optional extension of SSHPort supporting stdin streaming
+// and suppressed-trailer demuxing so remote script steps execute in a single SSH round-trip.
+type FastSSHPort interface {
+	SSHPort
+	ExecStreamFast(ctx context.Context, hostID, command string, stdin io.Reader, suppressMarker string, timeout time.Duration, mutating bool, onChunk func(stream, chunk string)) (SSHExecResult, error)
 }
 
 // VaultPort seals flow-generated secrets into local encrypted Vault and scrubs logs.

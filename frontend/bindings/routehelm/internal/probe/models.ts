@@ -498,7 +498,7 @@ export interface IPRiskSource {
 }
 
 /**
- * ManagedSingBoxInfo describes the managed local sing-box binary state inside <DataDir>/workspace/bin.
+ * ManagedSingBoxInfo describes the managed local sing-box binary state.
  */
 export interface ManagedSingBoxInfo {
     "installed": boolean;
@@ -506,10 +506,11 @@ export interface ManagedSingBoxInfo {
     "expectedPath": string;
 
     /**
-     * "env" | "managed" | "path" | "missing"
+     * "env" | "custom" | "managed" | "bundled" | "path" | "missing"
      */
     "source"?: string;
     "version"?: string;
+    "sha256"?: string;
 }
 
 export interface NetworkMetrics {
@@ -776,6 +777,7 @@ export interface SpeedtestV1Report {
 export interface SpeedtestV1Request {
     "hostId": string;
     "dataDir"?: string;
+    "customSingBoxPath"?: string;
     "preferredNic"?: string;
     "protocols": SpeedtestProtocolTarget[] | null;
     "probeUrl"?: string;

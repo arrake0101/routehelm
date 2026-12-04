@@ -83,7 +83,15 @@ func DefaultGuardSpawner() GuardSpawner {
 }
 
 type osGuardProcess struct {
-	cmd *exec.Cmd
+	cmd    *exec.Cmd
+	doneCh chan struct{}
+}
+
+func (p *osGuardProcess) Done() <-chan struct{} {
+	if p == nil {
+		return nil
+	}
+	return p.doneCh
 }
 
 func (p *osGuardProcess) Stop() error {
@@ -108,11 +116,13 @@ func (s *osGuardSpawner) Spawn(backupPath string, parentPID int) (GuardProcess, 
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	// Reap child asynchronously to avoid zombies on Unix if parent stays alive.
+	doneCh := make(chan struct{})
+	// Reap child asynchronously to avoid zombies on Unix and notify SysProxyController on exit.
 	go func() {
 		_ = cmd.Wait()
+		close(doneCh)
 	}()
-	return &osGuardProcess{cmd: cmd}, nil
+	return &osGuardProcess{cmd: cmd, doneCh: doneCh}, nil
 }
 
 type noopGuardProcess struct{}

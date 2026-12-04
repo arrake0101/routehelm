@@ -11,6 +11,11 @@ import {
   DialogPopup,
   DialogTitle,
   Input,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
   Table,
   TableBody,
   TableCell,
@@ -18,9 +23,10 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui';
-import { hasCjk } from '@/lib/i18n';
 import {
   formatBytesAscii,
+  formatSpeedAscii,
+  isPureAscii,
   safeMonoAscii,
   tFallback,
   type ConnectionsSnapshotDTO,
@@ -36,6 +42,88 @@ export interface ProxyConnectionsViewProps {
   onCloseAllConnections: () => void | Promise<void>;
 }
 
+type ConnectionStateFilter = 'active' | 'closed' | 'all';
+type ConnectionSortBy = 'date' | 'rate' | 'total';
+
+const CONN_TAB_STORAGE_KEY = 'rh-proxy-conn-tab';
+const CONN_SORT_STORAGE_KEY = 'rh-proxy-conn-sort';
+
+function loadConnTab(): ConnectionStateFilter {
+  try {
+    const raw = window.localStorage?.getItem(CONN_TAB_STORAGE_KEY);
+    if (raw === 'active' || raw === 'closed' || raw === 'all') return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return 'active';
+}
+
+function loadConnSort(): ConnectionSortBy {
+  try {
+    const raw = window.localStorage?.getItem(CONN_SORT_STORAGE_KEY);
+    if (raw === 'date' || raw === 'rate' || raw === 'total') return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return 'date';
+}
+
+function matchesStructuredToken(conn: ProxyConnectionDTO, rawToken: string): boolean {
+  const token = rawToken.trim().toLowerCase();
+  if (!token) return true;
+
+  const colonIdx = token.indexOf(':');
+  if (colonIdx > 0) {
+    const prefix = token.slice(0, colonIdx);
+    const val = token.slice(colonIdx + 1).trim();
+    if (!val) return true;
+
+    if (prefix === 'network') {
+      return (conn.network || '').toLowerCase().includes(val);
+    }
+    if (prefix === 'inbound') {
+      return `${conn.inbound || ''} ${conn.inboundType || ''}`.toLowerCase().includes(val);
+    }
+    if (prefix === 'inbound.type') {
+      return (conn.inboundType || '').toLowerCase().includes(val);
+    }
+    if (prefix === 'outbound') {
+      return `${conn.outbound || ''} ${conn.chains.join(' ')}`.toLowerCase().includes(val);
+    }
+    if (prefix === 'destination') {
+      return `${conn.host || ''}:${conn.destinationPort} ${conn.destinationIp || ''}:${conn.destinationPort}`
+        .toLowerCase()
+        .includes(val);
+    }
+    if (prefix === 'source') {
+      return (conn.source || '').toLowerCase().includes(val);
+    }
+    if (prefix === 'process') {
+      return `${conn.process || ''} ${conn.processPath || ''}`.toLowerCase().includes(val);
+    }
+  }
+
+  const hay = [
+    conn.host,
+    conn.destinationIp,
+    conn.destinationPort,
+    conn.network,
+    conn.type,
+    conn.inbound || '',
+    conn.inboundType || '',
+    conn.outbound || '',
+    conn.source || '',
+    conn.process,
+    conn.processPath,
+    conn.rule,
+    conn.rulePayload,
+    conn.chains.join(' '),
+  ]
+    .join(' ')
+    .toLowerCase();
+  return hay.includes(token);
+}
+
 export function ProxyConnectionsView({
   locale,
   snapshot,
@@ -47,30 +135,71 @@ export function ProxyConnectionsView({
   const t = (key: string, zh: string, en: string, vars?: Record<string, string | number>) =>
     tFallback(locale, key, zh, en, vars);
 
-  const [tab, setTab] = useState<'active' | 'closed'>('active');
+  const [tab, setTab] = useState<ConnectionStateFilter>(() => loadConnTab());
+  const [sortBy, setSortBy] = useState<ConnectionSortBy>(() => loadConnSort());
   const [keyword, setKeyword] = useState('');
   const [selectedConn, setSelectedConn] = useState<ProxyConnectionDTO | null>(null);
 
-  const sourceList = tab === 'active' ? snapshot.active : snapshot.closed;
+  const handleTabChange = (next: ConnectionStateFilter) => {
+    setTab(next);
+    try {
+      window.localStorage?.setItem(CONN_TAB_STORAGE_KEY, next);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSortChange = (next: ConnectionSortBy) => {
+    setSortBy(next);
+    try {
+      window.localStorage?.setItem(CONN_SORT_STORAGE_KEY, next);
+    } catch {
+      // ignore
+    }
+  };
+
+  const sourceList = useMemo(() => {
+    if (tab === 'active') return snapshot.active;
+    if (tab === 'closed') return snapshot.closed;
+    return [...snapshot.active, ...snapshot.closed];
+  }, [tab, snapshot.active, snapshot.closed]);
 
   const filtered = useMemo(() => {
-    const q = keyword.trim().toLowerCase();
-    if (!q) return sourceList;
-    return sourceList.filter((item) => {
-      const hay = [
-        item.host,
-        item.destinationIp,
-        item.destinationPort,
-        item.process,
-        item.rule,
-        item.rulePayload,
-        item.chains.join(' '),
-      ]
-        .join(' ')
-        .toLowerCase();
-      return hay.includes(q);
+    const tokens = keyword
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    const matched =
+      tokens.length === 0
+        ? sourceList
+        : sourceList.filter((item) => tokens.every((tok) => matchesStructuredToken(item, tok)));
+
+    return [...matched].sort((a, b) => {
+      if (sortBy === 'rate') {
+        const ra = (a.upRateBps ?? 0) + (a.downRateBps ?? 0);
+        const rb = (b.upRateBps ?? 0) + (b.downRateBps ?? 0);
+        if (rb !== ra) return rb - ra;
+      }
+      if (sortBy === 'total') {
+        const ta = a.uploadBytes + a.downloadBytes;
+        const tb = b.uploadBytes + b.downloadBytes;
+        if (tb !== ta) return tb - ta;
+      }
+      const da = Date.parse(a.start) || 0;
+      const db = Date.parse(b.start) || 0;
+      return db - da;
     });
-  }, [sourceList, keyword]);
+  }, [sourceList, keyword, sortBy]);
+
+  const totalAllCount = snapshot.active.length + snapshot.closed.length;
+  const showActionsColumn = tab === 'active' || tab === 'all';
+
+  const sortLabel =
+    sortBy === 'rate'
+      ? t('proxy.connections.sortRate', '按实时速率', 'By Rate')
+      : sortBy === 'total'
+        ? t('proxy.connections.sortTotal', '按总流量', 'By Total')
+        : t('proxy.connections.sortDate', '按时间', 'By Date');
 
   return (
     <section
@@ -78,65 +207,87 @@ export function ProxyConnectionsView({
       aria-label={t('proxy.connections.aria', '连接列表', 'Connections')}
       data-testid="proxy-view-connections"
     >
-      <div className="flex min-w-0 flex-col gap-3 rounded-[14px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-5 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+      <div className="flex min-w-0 flex-col gap-3 rounded-[var(--rh-radius-lg)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-5 py-4 shadow-[var(--rh-shadow-card)]">
         {/* Controls */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <div
-              className="inline-flex rounded-[8px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] p-0.5"
+              className="inline-flex rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] p-0.5"
               role="tablist"
               aria-label={t('proxy.connections.tabAria', '连接状态筛选', 'Connection state filter')}
             >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === 'active'}
-                data-testid="proxy-conn-tab-active"
-                onClick={() => setTab('active')}
-                className={
-                  tab === 'active'
-                    ? 'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[6px] bg-[var(--rh-bg-surface)] px-2.5 text-[12px] font-medium text-[var(--rh-text-primary)] shadow-xs'
-                    : 'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[6px] px-2.5 text-[12px] text-[var(--rh-text-secondary)] hover:text-[var(--rh-text-primary)]'
-                }
-              >
-                <span>{t('proxy.connections.active', '活动', 'Active')}</span>
-                <span className="mono text-[11px] text-[var(--rh-text-muted)]">
-                  {snapshot.active.length}
-                </span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === 'closed'}
-                data-testid="proxy-conn-tab-closed"
-                onClick={() => setTab('closed')}
-                className={
-                  tab === 'closed'
-                    ? 'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[6px] bg-[var(--rh-bg-surface)] px-2.5 text-[12px] font-medium text-[var(--rh-text-primary)] shadow-xs'
-                    : 'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[6px] px-2.5 text-[12px] text-[var(--rh-text-secondary)] hover:text-[var(--rh-text-primary)]'
-                }
-              >
-                <span>{t('proxy.connections.closed', '已关闭', 'Closed')}</span>
-                <span className="mono text-[11px] text-[var(--rh-text-muted)]">
-                  {snapshot.closed.length}
-                </span>
-              </button>
+              {(
+                [
+                  { id: 'active', label: t('proxy.connections.active', '活动', 'Active'), count: snapshot.active.length },
+                  { id: 'closed', label: t('proxy.connections.closed', '已关闭', 'Closed'), count: snapshot.closed.length },
+                  { id: 'all', label: t('proxy.connections.all', '全部', 'All'), count: totalAllCount },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === item.id}
+                  data-testid={`proxy-conn-tab-${item.id}`}
+                  onClick={() => handleTabChange(item.id)}
+                  className={
+                    tab === item.id
+                      ? 'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[6px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-2.5 text-[12px] font-medium text-[var(--rh-text-primary)] shadow-[var(--rh-shadow-card)] [[data-theme=dark]_&]:border-[var(--rh-border-default)] [[data-theme=dark]_&]:bg-[var(--rh-bg-muted)]'
+                      : 'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[6px] border border-transparent px-2.5 text-[12px] text-[var(--rh-text-secondary)] hover:text-[var(--rh-text-primary)]'
+                  }
+                >
+                  <span>{item.label}</span>
+                  <span className="mono text-[11px] text-[var(--rh-text-muted)]">
+                    {item.count}
+                  </span>
+                </button>
+              ))}
             </div>
 
-            <div className="relative min-w-[180px] flex-1 @[540px]:w-[250px] @[540px]:flex-none">
+            <div className="relative min-w-[180px] flex-1 @[540px]:w-[240px] @[540px]:flex-none">
               <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--rh-text-muted)]" />
               <Input
                 value={keyword}
                 onChange={(e) => setKeyword(e.target.value)}
                 placeholder={t(
                   'proxy.connections.searchPlaceholder',
-                  '筛选域名 / 进程 / 规则 / 链路...',
-                  'Filter host / process / rule / chain...',
+                  '搜索或 network: / inbound: / outbound: / process:...',
+                  'Filter or network: / inbound: / outbound: / process:...',
                 )}
                 aria-label={t('proxy.connections.searchAria', '筛选连接', 'Filter connections')}
                 data-testid="proxy-conn-search"
                 className="pl-8"
               />
+            </div>
+
+            <div className="w-[132px] shrink-0">
+              <Select
+                value={sortBy}
+                onValueChange={(val) => {
+                  if (val === 'date' || val === 'rate' || val === 'total') {
+                    handleSortChange(val);
+                  }
+                }}
+              >
+                <SelectTrigger
+                  aria-label={t('proxy.connections.sortAria', '连接排序方式', 'Sort connections by')}
+                  data-testid="proxy-conn-sort"
+                  className="h-8 text-[12px]"
+                >
+                  <SelectValue>{sortLabel}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="date" data-testid="proxy-conn-sort-date">
+                    {t('proxy.connections.sortDate', '按时间', 'By Date')}
+                  </SelectItem>
+                  <SelectItem value="rate" data-testid="proxy-conn-sort-rate">
+                    {t('proxy.connections.sortRate', '按实时速率', 'By Rate')}
+                  </SelectItem>
+                  <SelectItem value="total" data-testid="proxy-conn-sort-total">
+                    {t('proxy.connections.sortTotal', '按总流量', 'By Total')}
+                  </SelectItem>
+                </SelectPopup>
+              </Select>
             </div>
           </div>
 
@@ -154,7 +305,7 @@ export function ProxyConnectionsView({
                   : t('proxy.connections.pause', '暂停刷新', 'Pause')}
               </span>
             </Button>
-            {tab === 'active' && (
+            {showActionsColumn && (
               <Button
                 size="sm"
                 variant="danger"
@@ -178,14 +329,14 @@ export function ProxyConnectionsView({
                 <TableHead>{t('proxy.connections.colProcess', '进程', 'Process')}</TableHead>
                 <TableHead>{t('proxy.connections.colChain', '链路', 'Chain')}</TableHead>
                 <TableHead>{t('proxy.connections.colTraffic', '流量', 'Traffic')}</TableHead>
-                {tab === 'active' && <TableHead className="w-[72px] text-right" />}
+                {showActionsColumn && <TableHead className="w-[72px] text-right" />}
               </TableRow>
             </TableHeader>
             <TableBody>
               {filtered.length === 0 ? (
                 <TableRow>
                   <TableCell
-                    colSpan={tab === 'active' ? 5 : 4}
+                    colSpan={showActionsColumn ? 5 : 4}
                     className="py-8 text-center text-[12px] text-[var(--rh-text-muted)]"
                   >
                     {t('proxy.connections.empty', '当前没有匹配的连接记录。', 'No matching connections.')}
@@ -194,50 +345,98 @@ export function ProxyConnectionsView({
               ) : (
                 filtered.map((conn) => {
                   const targetStr = `${conn.host || conn.destinationIp}:${conn.destinationPort}`;
-                  const chainStr = conn.chains.join(' -> ');
+                  const chainStr = conn.chains.join(' -> ') || conn.outbound || 'Direct';
+                  const processStr = conn.process || '-';
+                  const inboundSuffix = conn.inbound ? ` | ${conn.inbound}` : '';
+                  const metaLine = `${conn.network.toUpperCase()} | ${conn.rule}${inboundSuffix}`;
                   const totalBytes = conn.uploadBytes + conn.downloadBytes;
+                  const hasLiveRate =
+                    !conn.closed && ((conn.upRateBps ?? 0) > 0 || (conn.downRateBps ?? 0) > 0);
                   return (
                     <TableRow
                       key={conn.id}
+                      tabIndex={0}
                       data-testid={`proxy-conn-row-${conn.id}`}
                       onClick={() => setSelectedConn(conn)}
-                      className="cursor-pointer"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          const targetEl = e.target as HTMLElement | null;
+                          if (targetEl && targetEl !== e.currentTarget && targetEl.closest('button')) {
+                            return;
+                          }
+                          e.preventDefault();
+                          setSelectedConn(conn);
+                        }
+                      }}
+                      className="cursor-pointer outline-none focus-visible:bg-[var(--rh-bg-muted)]"
                     >
                       <TableCell>
-                        <div className={hasCjk(targetStr) ? 'font-medium' : 'mono font-medium'}>
-                          {hasCjk(targetStr) ? targetStr : safeMonoAscii(targetStr)}
+                        <div className="flex items-center gap-1.5">
+                          <span className={isPureAscii(targetStr) ? 'mono font-medium' : 'font-medium'}>
+                            {isPureAscii(targetStr) ? safeMonoAscii(targetStr) : targetStr}
+                          </span>
+                          {tab === 'all' && (
+                            <Badge variant={conn.closed ? 'neutral' : 'success'}>
+                              {conn.closed
+                                ? t('proxy.connections.closed', '已关闭', 'Closed')
+                                : t('proxy.connections.active', '活动', 'Active')}
+                            </Badge>
+                          )}
                         </div>
-                        <div className="mono text-[10.5px] text-[var(--rh-text-muted)]">
-                          {safeMonoAscii(`${conn.network.toUpperCase()} | ${conn.rule}`)}
+                        <div
+                          className={
+                            isPureAscii(metaLine)
+                              ? 'mono text-[10.5px] text-[var(--rh-text-muted)]'
+                              : 'text-[10.5px] text-[var(--rh-text-muted)]'
+                          }
+                        >
+                          {isPureAscii(metaLine) ? safeMonoAscii(metaLine) : metaLine}
                         </div>
                       </TableCell>
                       <TableCell>
-                        <span className={hasCjk(conn.process) ? '' : 'mono'}>
-                          {hasCjk(conn.process) ? conn.process : safeMonoAscii(conn.process || '-')}
+                        <span className={isPureAscii(processStr) ? 'mono' : ''}>
+                          {isPureAscii(processStr) ? safeMonoAscii(processStr) : processStr}
                         </span>
                       </TableCell>
                       <TableCell>
-                        <span className={hasCjk(chainStr) ? '' : 'mono'}>
-                          {hasCjk(chainStr) ? chainStr : safeMonoAscii(chainStr || 'Direct')}
+                        <span className={isPureAscii(chainStr) ? 'mono' : ''}>
+                          {isPureAscii(chainStr) ? safeMonoAscii(chainStr) : chainStr}
                         </span>
                       </TableCell>
                       <TableCell>
-                        <span className="mono">{formatBytesAscii(totalBytes)}</span>
-                      </TableCell>
-                      {tab === 'active' && (
-                        <TableCell className="text-right">
-                          <Button
-                            size="xs"
-                            variant="default"
-                            data-testid={`proxy-conn-close-${conn.id}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void onCloseConnection(conn.id);
-                            }}
+                        <div className="mono">{formatBytesAscii(totalBytes)}</div>
+                        {hasLiveRate && (
+                          <div
+                            className="flex items-center gap-1.5 text-[10.5px] text-[var(--rh-text-muted)]"
+                            data-testid={`proxy-conn-rate-${conn.id}`}
                           >
-                            <XIcon className="h-3 w-3" />
-                            <span>{t('proxy.connections.close', '关闭', 'Close')}</span>
-                          </Button>
+                            <span>
+                              <span>↑</span>
+                              <span className="mono">{formatSpeedAscii(conn.upRateBps ?? 0)}</span>
+                            </span>
+                            <span>
+                              <span>↓</span>
+                              <span className="mono">{formatSpeedAscii(conn.downRateBps ?? 0)}</span>
+                            </span>
+                          </div>
+                        )}
+                      </TableCell>
+                      {showActionsColumn && (
+                        <TableCell className="text-right">
+                          {!conn.closed && (
+                            <Button
+                              size="xs"
+                              variant="default"
+                              data-testid={`proxy-conn-close-${conn.id}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void onCloseConnection(conn.id);
+                              }}
+                            >
+                              <XIcon className="h-3 w-3" />
+                              <span>{t('proxy.connections.close', '关闭', 'Close')}</span>
+                            </Button>
+                          )}
                         </TableCell>
                       )}
                     </TableRow>
@@ -266,9 +465,14 @@ export function ProxyConnectionsView({
             </DialogTitle>
             {selectedConn && (
               <DialogDescription>
-                <span className="mono">
-                  {safeMonoAscii(`${selectedConn.host || selectedConn.destinationIp}:${selectedConn.destinationPort}`)}
-                </span>
+                {(() => {
+                  const targetLabel = `${selectedConn.host || selectedConn.destinationIp}:${selectedConn.destinationPort}`;
+                  return (
+                    <span className={isPureAscii(targetLabel) ? 'mono' : ''}>
+                      {isPureAscii(targetLabel) ? safeMonoAscii(targetLabel) : targetLabel}
+                    </span>
+                  );
+                })()}
               </DialogDescription>
             )}
           </DialogHeader>
@@ -277,8 +481,26 @@ export function ProxyConnectionsView({
               <DetailRow
                 label="ID"
                 value={selectedConn.id}
-                mono
+                mono={isPureAscii(selectedConn.id)}
               />
+              {(selectedConn.inbound || selectedConn.inboundType) && (
+                <DetailRow
+                  label={t('proxy.connections.inbound', '入站', 'Inbound')}
+                  value={
+                    selectedConn.inboundType && selectedConn.inbound
+                      ? `${selectedConn.inboundType}/${selectedConn.inbound}`
+                      : selectedConn.inbound || selectedConn.inboundType || '-'
+                  }
+                  mono={isPureAscii(`${selectedConn.inboundType || ''}${selectedConn.inbound || ''}`)}
+                />
+              )}
+              {selectedConn.source && (
+                <DetailRow
+                  label={t('proxy.connections.source', '源地址', 'Source')}
+                  value={selectedConn.source}
+                  mono={isPureAscii(selectedConn.source)}
+                />
+              )}
               <DetailRow
                 label={t('proxy.connections.destIp', '目标 IP', 'Destination IP')}
                 value={`${selectedConn.destinationIp}:${selectedConn.destinationPort}`}
@@ -292,28 +514,50 @@ export function ProxyConnectionsView({
               <DetailRow
                 label={t('proxy.connections.colProcess', '进程', 'Process')}
                 value={selectedConn.processPath || selectedConn.process || '-'}
-                mono={!hasCjk(selectedConn.processPath || selectedConn.process || '')}
+                mono={isPureAscii(selectedConn.processPath || selectedConn.process || '-')}
               />
               <DetailRow
                 label={t('proxy.connections.rule', '命中规则', 'Matched Rule')}
                 value={`${selectedConn.rule}${selectedConn.rulePayload ? ` (${selectedConn.rulePayload})` : ''}`}
-                mono={!hasCjk(selectedConn.rulePayload)}
+                mono={isPureAscii(`${selectedConn.rule}${selectedConn.rulePayload || ''}`)}
+              />
+              <DetailRow
+                label={t('proxy.connections.outbound', '出站', 'Outbound')}
+                value={selectedConn.outbound || selectedConn.chains[selectedConn.chains.length - 1] || 'Direct'}
+                mono={isPureAscii(
+                  selectedConn.outbound || selectedConn.chains[selectedConn.chains.length - 1] || 'Direct',
+                )}
               />
               <DetailRow
                 label={t('proxy.connections.colChain', '出站链路', 'Outbound Chain')}
-                value={selectedConn.chains.join(' -> ')}
-                mono={!hasCjk(selectedConn.chains.join(' '))}
+                value={selectedConn.chains.join(' -> ') || 'Direct'}
+                mono={isPureAscii(selectedConn.chains.join(' '))}
               />
               <DetailRow
                 label={t('proxy.connections.trafficSplit', '上传 / 下载', 'Up / Down')}
                 value={`${formatBytesAscii(selectedConn.uploadBytes)} / ${formatBytesAscii(selectedConn.downloadBytes)}`}
                 mono
               />
+              {!selectedConn.closed &&
+                ((selectedConn.upRateBps ?? 0) > 0 || (selectedConn.downRateBps ?? 0) > 0) && (
+                  <DetailRow
+                    label={t('proxy.connections.liveRate', '实时速率', 'Live Rate')}
+                    value={`${formatSpeedAscii(selectedConn.upRateBps ?? 0)} / ${formatSpeedAscii(selectedConn.downRateBps ?? 0)}`}
+                    mono
+                  />
+                )}
               <DetailRow
-                label={t('proxy.connections.startTime', '建立时间', 'Started At')}
+                label={t('proxy.connections.startTime', '建立时间', 'Created At')}
                 value={selectedConn.start}
                 mono
               />
+              {selectedConn.closedAt && (
+                <DetailRow
+                  label={t('proxy.connections.closedAt', '关闭时间', 'Closed At')}
+                  value={selectedConn.closedAt}
+                  mono
+                />
+              )}
               <div className="flex items-center justify-between pt-1">
                 <span className="text-[var(--rh-text-muted)]">
                   {t('proxy.connections.state', '状态', 'State')}
@@ -362,7 +606,13 @@ function DetailRow({
   return (
     <div className="flex items-start justify-between gap-4 border-b border-[var(--rh-border-subtle)]/60 pb-1.5">
       <span className="shrink-0 text-[var(--rh-text-muted)]">{label}</span>
-      <span className={mono ? 'mono text-right break-all text-[var(--rh-text-primary)]' : 'text-right break-all text-[var(--rh-text-primary)]'}>
+      <span
+        className={
+          mono
+            ? 'mono text-right break-all text-[var(--rh-text-primary)]'
+            : 'text-right break-all text-[var(--rh-text-primary)]'
+        }
+      >
         {mono ? safeMonoAscii(value) : value}
       </span>
     </div>

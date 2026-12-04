@@ -330,22 +330,40 @@ json_escape() {
 fetch_text() {
   url="$1"
   fam="$2"
+  cto="${3:-2}"
+  mto="${4:-4}"
   if command -v curl >/dev/null 2>&1; then
     if [ -n "$fam" ]; then
-      curl "-${fam}" -fsS --connect-timeout 4 -m 8 "$url" 2>/dev/null || true
+      curl "-${fam}" -fsS --connect-timeout "$cto" -m "$mto" "$url" 2>/dev/null || true
     else
-      curl -fsS --connect-timeout 4 -m 8 "$url" 2>/dev/null || true
+      curl -fsS --connect-timeout "$cto" -m "$mto" "$url" 2>/dev/null || true
     fi
   elif command -v wget >/dev/null 2>&1; then
     if [ -n "$fam" ]; then
-      wget "-${fam}" -qO- -T 6 "$url" 2>/dev/null || true
+      wget "-${fam}" -qO- -T "$mto" "$url" 2>/dev/null || true
     else
-      wget -qO- -T 6 "$url" 2>/dev/null || true
+      wget -qO- -T "$mto" "$url" 2>/dev/null || true
     fi
   elif command -v python3 >/dev/null 2>&1; then
-    python3 -c "import urllib.request,sys; print(urllib.request.urlopen(sys.argv[1], timeout=6).read().decode().strip())" "$url" 2>/dev/null || true
+    python3 -c "import urllib.request,sys; print(urllib.request.urlopen(sys.argv[1], timeout=int(sys.argv[2])).read().decode().strip())" "$url" "$mto" 2>/dev/null || true
   fi
 }
+
+# Probe public IPv4 & IPv6 concurrently (overlapping with local system inspection) so IPv4-only hosts never stall on IPv6.
+PROBE_PFX="${RH_WORK_DIR:-/tmp}/.rh_insp_$$"
+(
+  v4="$(fetch_text 'https://api.ipify.org' '4' 2 4 | tr -d ' \r\n')"
+  if [ -z "$v4" ]; then
+    v4="$(fetch_text 'https://ifconfig.me/ip' '4' 2 4 | tr -d ' \r\n')"
+  fi
+  printf '%s' "$v4" > "${PROBE_PFX}_v4"
+) &
+PID_V4=$!
+(
+  v6="$(fetch_text 'https://api6.ipify.org' '6' 2 3 | tr -d ' \r\n')"
+  printf '%s' "$v6" > "${PROBE_PFX}_v6"
+) &
+PID_V6=$!
 
 OS_NAME="$(. /etc/os-release 2>/dev/null && printf '%s' "${PRETTY_NAME:-${NAME:-linux}}" || uname -s)"
 KERNEL="$(uname -r 2>/dev/null || echo unknown)"
@@ -426,11 +444,11 @@ if grep -qiE '^[[:space:]]*nameserver[[:space:]]+f[cd][0-9a-f]{2}:' /etc/resolv.
   DNS_WARN="broken_ula_ipv6_dns"
 fi
 
-PUB_V4="$(fetch_text 'https://api.ipify.org' '4' | tr -d ' \r\n')"
-if [ -z "$PUB_V4" ]; then
-  PUB_V4="$(fetch_text 'https://ifconfig.me/ip' '4' | tr -d ' \r\n')"
-fi
-PUB_V6="$(fetch_text 'https://api6.ipify.org' '6' | tr -d ' \r\n')"
+wait "$PID_V4" 2>/dev/null || true
+wait "$PID_V6" 2>/dev/null || true
+PUB_V4="$(cat "${PROBE_PFX}_v4" 2>/dev/null | tr -d ' \r\n' || true)"
+PUB_V6="$(cat "${PROBE_PFX}_v6" 2>/dev/null | tr -d ' \r\n' || true)"
+rm -f "${PROBE_PFX}_v4" "${PROBE_PFX}_v6" 2>/dev/null || true
 
 LOCAL_IPS=""
 if command -v ip >/dev/null 2>&1; then
@@ -517,20 +535,20 @@ json_escape() {
 fetch_json() {
   url="$1"
   if command -v curl >/dev/null 2>&1; then
-    curl -4 -fsS --connect-timeout 5 -m 10 -H 'Accept: application/json' "$url" 2>/dev/null || true
+    curl -4 -fsS --connect-timeout 3 -m 6 -H 'Accept: application/json' "$url" 2>/dev/null || true
   elif command -v wget >/dev/null 2>&1; then
-    wget -4 -qO- -T 8 "$url" 2>/dev/null || true
+    wget -4 -qO- -T 6 "$url" 2>/dev/null || true
   fi
 }
 
 check_http_code() {
   url="$1"
   if command -v curl >/dev/null 2>&1; then
-    curl -4 -sS -o /dev/null -w '%{http_code}' --connect-timeout 5 -m 10 -L \
+    curl -4 -sS -o /dev/null -w '%{http_code}' --connect-timeout 3 -m 6 -L \
       -A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' \
       "$url" 2>/dev/null || echo "000"
   elif command -v wget >/dev/null 2>&1; then
-    wget -4 --spider -S -T 8 "$url" 2>&1 | awk '/^  HTTP\//{code=$2} END{print (code==""?"000":code)}'
+    wget -4 --spider -S -T 6 "$url" 2>&1 | awk '/^  HTTP\//{code=$2} END{print (code==""?"000":code)}'
   else
     echo "000"
   fi
@@ -549,9 +567,38 @@ jbool() {
   printf '%s' "$val"
 }
 
-IPPURE_JSON="$(fetch_json 'https://my.ippure.com/v1/info')"
-IPINFO_JSON="$(fetch_json 'https://ipinfo.io/json')"
-IPAPI_JSON="$(fetch_json 'https://api.ipapi.is/')"
+# Run all 10 external HTTPS probes concurrently into $RH_WORK_DIR temp files (~2-3s wall time instead of 12-30s serial).
+PDIR="${RH_WORK_DIR:-/tmp}"
+PFX="${PDIR}/.p_$$"
+(fetch_json 'https://my.ippure.com/v1/info' > "${PFX}_ippure" 2>/dev/null || true) &
+(fetch_json 'https://ipinfo.io/json' > "${PFX}_ipinfo" 2>/dev/null || true) &
+(fetch_json 'https://api.ipapi.is/' > "${PFX}_ipapi" 2>/dev/null || true) &
+(check_http_code 'https://api.openai.com/v1/models' > "${PFX}_openai" 2>/dev/null || true) &
+(fetch_json 'https://chatgpt.com/cdn-cgi/trace' > "${PFX}_chatgpt" 2>/dev/null || true) &
+(check_http_code 'https://claude.ai/login' > "${PFX}_claude" 2>/dev/null || true) &
+(check_http_code 'https://gemini.google.com/' > "${PFX}_gemini" 2>/dev/null || true) &
+(check_http_code 'https://www.netflix.com/title/81280792' > "${PFX}_netflix" 2>/dev/null || true) &
+(check_http_code 'https://www.youtube.com/premium' > "${PFX}_youtube" 2>/dev/null || true) &
+(check_http_code 'https://www.disneyplus.com/' > "${PFX}_disney" 2>/dev/null || true) &
+wait || true
+
+IPPURE_JSON="$(cat "${PFX}_ippure" 2>/dev/null || true)"
+IPINFO_JSON="$(cat "${PFX}_ipinfo" 2>/dev/null || true)"
+IPAPI_JSON="$(cat "${PFX}_ipapi" 2>/dev/null || true)"
+OPENAI_CODE="$(cat "${PFX}_openai" 2>/dev/null | tr -d ' \r\n' || true)"
+CHATGPT_TRACE="$(cat "${PFX}_chatgpt" 2>/dev/null || true)"
+CLAUDE_CODE="$(cat "${PFX}_claude" 2>/dev/null | tr -d ' \r\n' || true)"
+GEMINI_CODE="$(cat "${PFX}_gemini" 2>/dev/null | tr -d ' \r\n' || true)"
+NETFLIX_CODE="$(cat "${PFX}_netflix" 2>/dev/null | tr -d ' \r\n' || true)"
+YOUTUBE_CODE="$(cat "${PFX}_youtube" 2>/dev/null | tr -d ' \r\n' || true)"
+DISNEY_CODE="$(cat "${PFX}_disney" 2>/dev/null | tr -d ' \r\n' || true)"
+rm -f "${PFX}_ippure" "${PFX}_ipinfo" "${PFX}_ipapi" "${PFX}_openai" "${PFX}_chatgpt" "${PFX}_claude" "${PFX}_gemini" "${PFX}_netflix" "${PFX}_youtube" "${PFX}_disney" 2>/dev/null || true
+[ -z "$OPENAI_CODE" ] && OPENAI_CODE="000"
+[ -z "$CLAUDE_CODE" ] && CLAUDE_CODE="000"
+[ -z "$GEMINI_CODE" ] && GEMINI_CODE="000"
+[ -z "$NETFLIX_CODE" ] && NETFLIX_CODE="000"
+[ -z "$YOUTUBE_CODE" ] && YOUTUBE_CODE="000"
+[ -z "$DISNEY_CODE" ] && DISNEY_CODE="000"
 
 COUNTRY="$(jstr "$IPPURE_JSON" countryCode)"
 [ -z "$COUNTRY" ] && COUNTRY="$(jstr "$IPINFO_JSON" country)"
@@ -590,14 +637,6 @@ else
       ;;
   esac
 fi
-
-OPENAI_CODE="$(check_http_code 'https://api.openai.com/v1/models')"
-CHATGPT_TRACE="$(fetch_json 'https://chatgpt.com/cdn-cgi/trace')"
-CLAUDE_CODE="$(check_http_code 'https://claude.ai/login')"
-GEMINI_CODE="$(check_http_code 'https://gemini.google.com/')"
-NETFLIX_CODE="$(check_http_code 'https://www.netflix.com/title/81280792')"
-YOUTUBE_CODE="$(check_http_code 'https://www.youtube.com/premium')"
-DISNEY_CODE="$(check_http_code 'https://www.disneyplus.com/')"
 
 OPENAI_OK="false"
 if [ "$OPENAI_CODE" = "401" ] || [ "$OPENAI_CODE" = "200" ] || printf '%s' "$CHATGPT_TRACE" | grep -q 'ip='; then

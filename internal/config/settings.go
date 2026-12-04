@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sort"
@@ -680,6 +681,16 @@ func (m *Manager) UpdateLocalProxyWithRev(cfg LocalProxySettings) (Settings, uin
 	cfg.MixedHost = strings.TrimSpace(cfg.MixedHost)
 	if cfg.MixedHost == "" {
 		cfg.MixedHost = "127.0.0.1"
+	}
+	if !cfg.AllowLAN {
+		trimmedHost := strings.Trim(cfg.MixedHost, "[]")
+		if addr, err := netip.ParseAddr(trimmedHost); err == nil {
+			if !addr.IsLoopback() {
+				cfg.MixedHost = "127.0.0.1"
+			}
+		} else if !strings.EqualFold(trimmedHost, "localhost") {
+			cfg.MixedHost = "127.0.0.1"
+		}
 	}
 	if cfg.MixedPort == 0 {
 		cfg.MixedPort = 7897

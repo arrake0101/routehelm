@@ -25,6 +25,10 @@ func (l *linuxSysProxyBackend) Read() (SysProxyState, error) {
 	}
 	state.LinuxMode = gsettingsGet("org.gnome.system.proxy", "mode")
 	state.LinuxIgnoreHosts = gsettingsGet("org.gnome.system.proxy", "ignore-hosts")
+	state.AutoConfigURL = strings.Trim(gsettingsGet("org.gnome.system.proxy", "autoconfig-url"), "'\"")
+	if state.AutoConfigURL != "" {
+		state.HasAutoConfigURL = true
+	}
 	state.LinuxHTTPHost = gsettingsGet("org.gnome.system.proxy.http", "host")
 	state.LinuxHTTPPort, _ = strconv.Atoi(gsettingsGet("org.gnome.system.proxy.http", "port"))
 	state.LinuxHTTPSHost = gsettingsGet("org.gnome.system.proxy.https", "host")
@@ -43,12 +47,11 @@ func (l *linuxSysProxyBackend) Apply(state SysProxyState) error {
 		// Best-effort no-op on headless/non-GNOME Linux environments.
 		return nil
 	}
-	if !state.Enabled {
+	if state.IsRestore || !state.Enabled || state.LinuxMode != "" {
 		mode := strings.Trim(state.LinuxMode, "'\" ")
 		if mode == "" {
 			mode = "none"
 		}
-		_ = exec.Command("gsettings", "set", "org.gnome.system.proxy", "mode", mode).Run()
 		if state.LinuxIgnoreHosts != "" {
 			_ = exec.Command("gsettings", "set", "org.gnome.system.proxy", "ignore-hosts", state.LinuxIgnoreHosts).Run()
 		}
@@ -64,6 +67,10 @@ func (l *linuxSysProxyBackend) Apply(state SysProxyState) error {
 			_ = exec.Command("gsettings", "set", "org.gnome.system.proxy.socks", "host", strings.Trim(state.LinuxSOCKSHost, "'\"")).Run()
 			_ = exec.Command("gsettings", "set", "org.gnome.system.proxy.socks", "port", strconv.Itoa(state.LinuxSOCKSPort)).Run()
 		}
+		if state.HasAutoConfigURL || state.AutoConfigURL != "" {
+			_ = exec.Command("gsettings", "set", "org.gnome.system.proxy", "autoconfig-url", strings.Trim(state.AutoConfigURL, "'\"")).Run()
+		}
+		_ = exec.Command("gsettings", "set", "org.gnome.system.proxy", "mode", mode).Run()
 		return nil
 	}
 

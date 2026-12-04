@@ -74,7 +74,7 @@ func seedSidecarTestProfile(t *testing.T, h *subHarness) (subscription.Subscript
 			UUID:             vlessUUID,
 			Flow:             "xtls-rprx-vision",
 			RealityServer:    "www.microsoft.com",
-			RealityPublicKey: "pubKeySidecar123",
+			RealityPublicKey: "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY",
 			RealityShortID:   "a1b2c3d4",
 			IsPrimary:        true,
 			Region:           "JP",
@@ -242,7 +242,7 @@ func TestCompileForSidecarSubscriptionProfile(t *testing.T) {
 	// 2. Experimental: clash_api + cache_file
 	exp := doc["experimental"].(map[string]any)
 	clashAPI := exp["clash_api"].(map[string]any)
-	if clashAPI["external_controller"] != "127.0.0.1:19090" || clashAPI["secret"] != clashSecret || clashAPI["default_mode"] != "rule" {
+	if clashAPI["external_controller"] != "127.0.0.1:19090" || clashAPI["secret"] != clashSecret || clashAPI["default_mode"] != "Rule" {
 		t.Fatalf("unexpected clash_api: %+v", clashAPI)
 	}
 	cacheFile := exp["cache_file"].(map[string]any)
@@ -250,17 +250,19 @@ func TestCompileForSidecarSubscriptionProfile(t *testing.T) {
 		t.Fatalf("unexpected cache_file: %+v", cacheFile)
 	}
 
-	// 3. Anti-Loop rules immediately after sniff & hijack-dns
+	// 3. Anti-Loop rules immediately after sniff & hijack-dns, followed by clash_mode Direct & Global before L1/L2
 	route := doc["route"].(map[string]any)
 	rules := route["rules"].([]any)
-	if len(rules) < 5 {
-		t.Fatalf("expected >=5 route rules, got %d", len(rules))
+	if len(rules) < 7 {
+		t.Fatalf("expected >=7 route rules, got %d", len(rules))
 	}
 	r0 := rules[0].(map[string]any)
 	r1 := rules[1].(map[string]any)
 	r2 := rules[2].(map[string]any)
 	r3 := rules[3].(map[string]any)
 	r4 := rules[4].(map[string]any)
+	r5 := rules[5].(map[string]any)
+	r6 := rules[6].(map[string]any)
 	if r0["action"] != "sniff" || r1["action"] != "hijack-dns" {
 		t.Fatalf("expected sniff and hijack-dns first, got %+v, %+v", r0, r1)
 	}
@@ -282,6 +284,12 @@ func TestCompileForSidecarSubscriptionProfile(t *testing.T) {
 	}
 	if r4["ip_is_private"] != true || r4["outbound"] != "Direct" {
 		t.Fatalf("expected ip_is_private -> Direct at index 4, got %+v", r4)
+	}
+	if r5["clash_mode"] != "Direct" || r5["outbound"] != "Direct" {
+		t.Fatalf("expected clash_mode Direct -> Direct at index 5, got %+v", r5)
+	}
+	if r6["clash_mode"] != "Global" || r6["outbound"] != "Proxy" {
+		t.Fatalf("expected clash_mode Global -> Proxy at index 6, got %+v", r6)
 	}
 }
 
@@ -428,12 +436,15 @@ func TestCompileForSidecarExternalFileReusesExistingDirectTag(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 	res, err := h.mgr.CompileForSidecar(context.Background(), subscription.SidecarCompileOptions{
-		SourceKind:      "external_file",
+		SourceKind:       "external_file",
 		ExternalFilePath: extPath,
-		DirectBypassIPs: []string{"198.51.100.2"},
+		DirectBypassIPs:  []string{"198.51.100.2"},
 	})
 	if err != nil {
 		t.Fatalf("CompileForSidecar: %v", err)
+	}
+	if res.DirectTag != "DIRECT_OUT" {
+		t.Fatalf("expected DirectTag DIRECT_OUT, got %q", res.DirectTag)
 	}
 	var doc map[string]any
 	_ = json.Unmarshal(res.ConfigJSON, &doc)
@@ -508,4 +519,699 @@ func toStringSlice(v any) []string {
 		}
 	}
 	return out
+}
+
+func TestCompileForSidecarStripsDownloadDetourAndAppliesMirrorURL(t *testing.T) {
+	h := newSubHarness(t)
+	profile, _, _ := seedSidecarTestProfile(t, h)
+	ctx := context.Background()
+
+	// Note: do NOT clear PATH here so if real sing-box 1.14+ is installed on the machine,
+	// CompileForSidecar exercises the real `sing-box check -c` validation gate as well!
+	res, err := h.mgr.CompileForSidecar(ctx, subscription.SidecarCompileOptions{
+		SourceKind:          "subscription_profile",
+		ProfileID:           profile.ID,
+		ClashAPIAddr:        "127.0.0.1:19091",
+		ClashAPISecret:      "mirror-test-secret",
+		MirrorURL:           "https://gh-proxy.example/",
+		DirectBypassDomains: []string{"probe.example.org"},
+	})
+	if err != nil {
+		t.Fatalf("CompileForSidecar with MirrorURL: %v", err)
+	}
+	if res.DirectTag != "Direct" {
+		t.Fatalf("expected DirectTag=Direct, got %q", res.DirectTag)
+	}
+
+	var doc map[string]any
+	if err := json.Unmarshal(res.ConfigJSON, &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	route := doc["route"].(map[string]any)
+	if _, hasAutoDetect := route["auto_detect_interface"]; hasAutoDetect {
+		t.Fatalf("Sidecar config must NOT keep route.auto_detect_interface, got %v", route["auto_detect_interface"])
+	}
+	if route["default_http_client"] != "rh-http-direct" {
+		t.Fatalf("expected route.default_http_client == rh-http-direct, got %v", route["default_http_client"])
+	}
+	httpClients, ok := doc["http_clients"].([]any)
+	if !ok || len(httpClients) == 0 {
+		t.Fatalf("expected top-level http_clients with rh-http-direct, got %+v", doc["http_clients"])
+	}
+	foundDirectHTTP := false
+	for _, item := range httpClients {
+		hc := item.(map[string]any)
+		if hc["tag"] == "rh-http-direct" {
+			if _, hasDetour := hc["detour"]; hasDetour {
+				t.Fatalf("rh-http-direct must NOT have detour, got %+v", hc)
+			}
+			foundDirectHTTP = true
+		}
+	}
+	if !foundDirectHTTP {
+		t.Fatalf("expected rh-http-direct in http_clients, got %+v", httpClients)
+	}
+	ruleSets, ok := route["rule_set"].([]any)
+	if !ok || len(ruleSets) == 0 {
+		t.Fatalf("expected remote rule_set entries in official routing profile")
+	}
+	sawNpmJS := false
+	sawTelegramGeoIP := false
+	for i, item := range ruleSets {
+		rs := item.(map[string]any)
+		if _, hasDetour := rs["download_detour"]; hasDetour {
+			t.Fatalf("rule_set[%d] (%v) must NOT have download_detour in Sidecar config", i, rs["tag"])
+		}
+		if _, hasClient := rs["http_client"]; hasClient {
+			t.Fatalf("rule_set[%d] (%v) must NOT override http_client in Sidecar config", i, rs["tag"])
+		}
+		u, _ := rs["url"].(string)
+		if !strings.HasPrefix(u, "https://gh-proxy.example/https://raw.githubusercontent.com/") {
+			t.Fatalf("expected MirrorURL-rewritten rule_set[%d] url, got %q", i, u)
+		}
+		switch rs["tag"] {
+		case "geosite-npm":
+			if !strings.HasSuffix(u, "/SagerNet/sing-geosite/rule-set/geosite-npmjs.srs") {
+				t.Fatalf("expected geosite-npm mapped to geosite-npmjs.srs, got %q", u)
+			}
+			sawNpmJS = true
+		case "geoip-telegram":
+			if !strings.HasSuffix(u, "/MetaCubeX/meta-rules-dat/sing/geo/geoip/telegram.srs") {
+				t.Fatalf("expected geoip-telegram mapped to MetaCubeX telegram.srs, got %q", u)
+			}
+			sawTelegramGeoIP = true
+		}
+	}
+	if !sawNpmJS || !sawTelegramGeoIP {
+		t.Fatalf("expected geosite-npm (%v) and geoip-telegram (%v) in official routing profile rule_set", sawNpmJS, sawTelegramGeoIP)
+	}
+
+	// Verify {url} template mirror format too
+	resTmpl, err := h.mgr.CompileForSidecar(ctx, subscription.SidecarCompileOptions{
+		SourceKind: "subscription_profile",
+		ProfileID:  profile.ID,
+		MirrorURL:  "https://mirror.example/fetch?target={url}",
+	})
+	if err != nil {
+		t.Fatalf("CompileForSidecar with {url} MirrorURL: %v", err)
+	}
+	var docTmpl map[string]any
+	_ = json.Unmarshal(resTmpl.ConfigJSON, &docTmpl)
+	rs0 := docTmpl["route"].(map[string]any)["rule_set"].([]any)[0].(map[string]any)
+	if u, _ := rs0["url"].(string); !strings.HasPrefix(u, "https://mirror.example/fetch?target=https://raw.githubusercontent.com/") {
+		t.Fatalf("expected {url} template rewritten url, got %q", u)
+	}
+}
+
+func TestCompileForSidecarAntiLoopDNSBypass(t *testing.T) {
+	h := newSubHarness(t)
+	profile, _, _ := seedSidecarTestProfile(t, h)
+	ctx := context.Background()
+
+	// 1. subscription_profile: reuses existing dns_direct and prepends at dns.rules[0]
+	res, err := h.mgr.CompileForSidecar(ctx, subscription.SidecarCompileOptions{
+		SourceKind:          "subscription_profile",
+		ProfileID:           profile.ID,
+		DirectBypassDomains: []string{"https://probe.example.org:8443/v1", "VPS-EDGE.EXAMPLE.COM."},
+	})
+	if err != nil {
+		t.Fatalf("CompileForSidecar subscription_profile: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(res.ConfigJSON, &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	dnsObj := doc["dns"].(map[string]any)
+	dnsRules := dnsObj["rules"].([]any)
+	if len(dnsRules) == 0 {
+		t.Fatalf("expected anti-loop rule in dns.rules")
+	}
+	r0 := dnsRules[0].(map[string]any)
+	if r0["server"] != "dns_direct" {
+		t.Fatalf("expected dns.rules[0].server == dns_direct, got %+v", r0)
+	}
+	gotDomains := toStringSlice(r0["domain"])
+	wantDomains := []string{"probe.example.org", "vps-edge.example.com"}
+	if strings.Join(gotDomains, ",") != strings.Join(wantDomains, ",") {
+		t.Fatalf("expected dns.rules[0].domain %v, got %v", wantDomains, gotDomains)
+	}
+
+	// 2. external_file with ONLY proxy-detoured + fakeip DNS servers -> appends {"type":"local","tag":"rh-dns-direct"}
+	extPath := filepath.Join(t.TempDir(), "fakeip-only-dns.json")
+	extCfg := `{
+  "dns": {
+    "servers": [
+      { "tag": "dns_remote", "type": "https", "server": "1.1.1.1", "detour": "Proxy" },
+      { "tag": "dns_fakeip", "type": "fakeip", "inet4_range": "198.18.0.0/15" }
+    ],
+    "rules": [
+      { "query_type": ["A", "AAAA"], "server": "dns_fakeip" }
+    ],
+    "final": "dns_remote"
+  },
+  "outbounds": [
+    { "type": "vless", "tag": "Proxy", "server": "198.51.100.20", "server_port": 443, "uuid": "11111111-2222-3333-4444-555555555555" }
+  ],
+  "route": { "rules": [], "final": "Proxy" }
+}`
+	if err := os.WriteFile(extPath, []byte(extCfg), 0o600); err != nil {
+		t.Fatalf("write extCfg: %v", err)
+	}
+
+	resExt, err := h.mgr.CompileForSidecar(ctx, subscription.SidecarCompileOptions{
+		SourceKind:          "external_file",
+		ExternalFilePath:    extPath,
+		DirectBypassDomains: []string{"ssh.vps.example", "hub.workers.dev"},
+	})
+	if err != nil {
+		t.Fatalf("CompileForSidecar external fakeip dns: %v", err)
+	}
+	var docExt map[string]any
+	if err := json.Unmarshal(resExt.ConfigJSON, &docExt); err != nil {
+		t.Fatalf("unmarshal ext: %v", err)
+	}
+	dnsExt := docExt["dns"].(map[string]any)
+	servers := dnsExt["servers"].([]any)
+	foundLocal := false
+	for _, it := range servers {
+		srv := it.(map[string]any)
+		if srv["tag"] == "rh-dns-direct" && srv["type"] == "local" {
+			foundLocal = true
+		}
+	}
+	if !foundLocal {
+		t.Fatalf("expected rh-dns-direct local server appended to dns.servers, got %+v", servers)
+	}
+	extRules := dnsExt["rules"].([]any)
+	if len(extRules) < 2 {
+		t.Fatalf("expected prepended anti-loop dns rule + existing rule, got %+v", extRules)
+	}
+	extR0 := extRules[0].(map[string]any)
+	if extR0["server"] != "rh-dns-direct" {
+		t.Fatalf("expected dns.rules[0].server == rh-dns-direct, got %+v", extR0)
+	}
+	if strings.Join(toStringSlice(extR0["domain"]), ",") != "hub.workers.dev,ssh.vps.example" {
+		t.Fatalf("unexpected anti-loop dns domains: %+v", extR0["domain"])
+	}
+}
+
+func TestCompileForSidecarExternalSanitizationHardening(t *testing.T) {
+	h := newSubHarness(t)
+	ctx := context.Background()
+
+	cachePath := filepath.Join(t.TempDir(), "managed-cache.db")
+	extPath := filepath.Join(t.TempDir(), "hardening.jsonc")
+	jsonc := `{
+  "dns": {
+    "servers": [
+      { "tag": "sys_local", "address": "local" },
+      { "tag": "ali_ip", "address": "223.5.5.5" }
+    ]
+  },
+  "inbounds": [
+    { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"] },
+    { "type": "redirect", "tag": "redir-in", "listen_port": 7892 },
+    { "type": "tproxy", "tag": "tproxy-in", "listen_port": 7893 },
+    { "type": "mixed", "tag": "old-mixed", "listen": "127.0.0.1", "listen_port": 1080 },
+    { "type": "http", "tag": "http-in", "listen": "127.0.0.1", "listen_port": 8080 },
+    { "type": "socks", "tag": "socks-in", "listen": "127.0.0.1", "listen_port": 1081 },
+    { "type": "direct", "tag": "direct-in", "listen": "127.0.0.1", "listen_port": 5353 }
+  ],
+  "outbounds": [
+    { "type": "direct", "tag": "DIRECT_OUT" },
+    { "type": "vless", "tag": "Node-1", "server": "198.51.100.44", "server_port": 443, "uuid": "11111111-2222-3333-4444-555555555555" }
+  ],
+  "http_clients": [
+    { "tag": "proxy-http", "detour": "Node-1" }
+  ],
+  "route": {
+    "auto_detect_interface": true,
+    "rules": [],
+    "rule_set": [
+      {
+        "tag": "geosite-cn",
+        "type": "remote",
+        "format": "binary",
+        "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs",
+        "download_detour": "DIRECT",
+        "http_client": "proxy-http"
+      }
+    ],
+    "final": "Node-1"
+  },
+  "experimental": {
+    "cache_file": {
+      "enabled": false,
+      "path": "/some/other/cache.db",
+      "store_fakeip": true,
+      "store_rdrc": true
+    },
+    "clash_api": {
+      "external_controller": "0.0.0.0:9090",
+      "external_ui": "ui",
+      "external_ui_download_url": "https://example.invalid/yacd.zip",
+      "external_ui_download_detour": "direct"
+    }
+  }
+}`
+	if err := os.WriteFile(extPath, []byte(jsonc), 0o600); err != nil {
+		t.Fatalf("write jsonc: %v", err)
+	}
+
+	res, err := h.mgr.CompileForSidecar(ctx, subscription.SidecarCompileOptions{
+		SourceKind:          "external_file",
+		ExternalFilePath:    extPath,
+		MixedPort:           7898,
+		ClashAPIAddr:        "127.0.0.1:19092",
+		ClashAPISecret:      "hardening-secret",
+		CacheFilePath:       cachePath,
+		DirectBypassDomains: []string{"ops.example.com"},
+	})
+	if err != nil {
+		t.Fatalf("CompileForSidecar hardening: %v", err)
+	}
+	if res.DirectTag != "DIRECT_OUT" {
+		t.Fatalf("expected DirectTag DIRECT_OUT, got %q", res.DirectTag)
+	}
+
+	var doc map[string]any
+	if err := json.Unmarshal(res.ConfigJSON, &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	// 1. ALL external inbounds stripped -> ONLY single managed mixed-in remains
+	inbs := doc["inbounds"].([]any)
+	if len(inbs) != 1 {
+		t.Fatalf("expected exactly 1 mixed-in inbound (all http/socks/direct/tun stripped), got %d: %+v", len(inbs), inbs)
+	}
+	inb0 := inbs[0].(map[string]any)
+	if inb0["type"] != "mixed" || inb0["tag"] != "mixed-in" || int(inb0["listen_port"].(float64)) != 7898 {
+		t.Fatalf("unexpected mixed inbound: %+v", inb0)
+	}
+
+	// 2. experimental.cache_file merged (store_fakeip & store_rdrc preserved; enabled & path enforced)
+	exp := doc["experimental"].(map[string]any)
+	cf := exp["cache_file"].(map[string]any)
+	if cf["enabled"] != true || cf["path"] != cachePath || cf["store_fakeip"] != true || cf["store_rdrc"] != true {
+		t.Fatalf("unexpected merged cache_file: %+v", cf)
+	}
+
+	// 3. experimental.clash_api stripped external_ui* keys
+	ca := exp["clash_api"].(map[string]any)
+	for _, forbidden := range []string{"external_ui", "external_ui_download_url", "external_ui_download_detour"} {
+		if _, exists := ca[forbidden]; exists {
+			t.Fatalf("expected %q deleted from clash_api, got %+v", forbidden, ca)
+		}
+	}
+
+	// 4. download_detour & proxy http_client stripped from route.rule_set; route.default_http_client == rh-http-direct; auto_detect_interface stripped
+	routeDoc := doc["route"].(map[string]any)
+	if _, hasAutoDetect := routeDoc["auto_detect_interface"]; hasAutoDetect {
+		t.Fatalf("expected auto_detect_interface stripped from external Sidecar config, got %v", routeDoc["auto_detect_interface"])
+	}
+	if routeDoc["default_http_client"] != "rh-http-direct" {
+		t.Fatalf("expected route.default_http_client == rh-http-direct, got %v", routeDoc["default_http_client"])
+	}
+	rs0 := routeDoc["rule_set"].([]any)[0].(map[string]any)
+	if _, exists := rs0["download_detour"]; exists {
+		t.Fatalf("expected download_detour stripped from rule_set, got %+v", rs0)
+	}
+	if _, exists := rs0["http_client"]; exists {
+		t.Fatalf("expected proxy http_client stripped from rule_set, got %+v", rs0)
+	}
+
+	// 5. Simple legacy dns.servers[].address migrated to typed format
+	dnsServers := doc["dns"].(map[string]any)["servers"].([]any)
+	s0 := dnsServers[0].(map[string]any)
+	s1 := dnsServers[1].(map[string]any)
+	if s0["type"] != "local" || s0["address"] != nil {
+		t.Fatalf("expected address:local migrated to type:local, got %+v", s0)
+	}
+	if s1["type"] != "udp" || s1["server"] != "223.5.5.5" || s1["address"] != nil {
+		t.Fatalf("expected address:223.5.5.5 migrated to type:udp/server:223.5.5.5, got %+v", s1)
+	}
+}
+
+func TestValidateSingBox112ConfigAndSidecarValidationGate(t *testing.T) {
+	// 1. ValidateSingBox112Config rejects download_detour: "direct" (case-insensitive)
+	for _, val := range []string{"direct", "Direct", "DIRECT"} {
+		cfg := fmt.Sprintf(`{
+			"outbounds": [{"type":"direct","tag":"Direct"}],
+			"route": {"rule_set":[{"tag":"rs","type":"remote","format":"binary","url":"https://example.com/a.srs","download_detour":%q}]}
+		}`, val)
+		if err := subscription.ValidateSingBox112Config([]byte(cfg), false); err == nil {
+			t.Fatalf("expected ValidateSingBox112Config to reject download_detour=%q", val)
+		}
+	}
+
+	// 2. ValidateSingBox112Config rejects legacy dns.servers[].address
+	legacyDNSCfg := `{
+		"dns": {"servers": [{"tag": "remote", "address": "https://1.1.1.1/dns-query"}]},
+		"outbounds": [{"type":"direct","tag":"Direct"}]
+	}`
+	if err := subscription.ValidateSingBox112Config([]byte(legacyDNSCfg), false); err == nil || !strings.Contains(err.Error(), `legacy "address"`) {
+		t.Fatalf("expected legacy dns address rejection, got %v", err)
+	}
+
+	// 3. CompileForSidecar rejects unmigratable legacy dns.servers[].address in external_file
+	h := newSubHarness(t)
+	ctx := context.Background()
+	legacyPath := filepath.Join(t.TempDir(), "legacy-dns.json")
+	if err := os.WriteFile(legacyPath, []byte(legacyDNSCfg), 0o600); err != nil {
+		t.Fatalf("write legacy-dns.json: %v", err)
+	}
+	if _, err := h.mgr.CompileForSidecar(ctx, subscription.SidecarCompileOptions{
+		SourceKind:       "external_file",
+		ExternalFilePath: legacyPath,
+	}); err == nil || !errors.Is(err, subscription.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for legacy dns address in external_file, got %v", err)
+	}
+
+	// 4. CompileForSidecar runs sing-box check -c validation gate on external_file and scrubs secrets on failure
+	clashSecret := "super-secret-clash-token-xyz987"
+	failChecker := buildFakeSingBoxChecker(t, true, "sing-box syntax error near "+clashSecret)
+	validExtPath := filepath.Join(t.TempDir(), "valid-for-gate.json")
+	if err := os.WriteFile(validExtPath, []byte(`{"outbounds":[{"type":"direct","tag":"Direct"}]}`), 0o600); err != nil {
+		t.Fatalf("write valid-for-gate.json: %v", err)
+	}
+	t.Setenv("ROUTEHELM_SINGBOX_BIN", failChecker)
+	_, err := h.mgr.CompileForSidecar(ctx, subscription.SidecarCompileOptions{
+		SourceKind:       "external_file",
+		ExternalFilePath: validExtPath,
+		ClashAPIAddr:     "127.0.0.1:19093",
+		ClashAPISecret:   clashSecret,
+	})
+	if err == nil || !errors.Is(err, subscription.ErrInvalidInput) {
+		t.Fatalf("expected sing-box check gate failure on external_file, got %v", err)
+	}
+	if strings.Contains(err.Error(), clashSecret) {
+		t.Fatalf("validation gate error leaked ClashAPISecret: %v", err)
+	}
+}
+
+func collectTestDocClashModes(doc map[string]any) []string {
+	var modes []string
+	seen := map[string]bool{}
+	var walk func(rules []any)
+	walk = func(rules []any) {
+		for _, item := range rules {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if cm, ok := m["clash_mode"].(string); ok && cm != "" && !seen[cm] {
+				seen[cm] = true
+				modes = append(modes, cm)
+			}
+			if nested, ok := m["rules"].([]any); ok {
+				walk(nested)
+			}
+		}
+	}
+	if route, ok := doc["route"].(map[string]any); ok {
+		if rules, ok := route["rules"].([]any); ok {
+			walk(rules)
+		}
+	}
+	if dnsObj, ok := doc["dns"].(map[string]any); ok {
+		if rules, ok := dnsObj["rules"].([]any); ok {
+			walk(rules)
+		}
+	}
+	return modes
+}
+
+func TestCompileForSidecarClashModeAlignment(t *testing.T) {
+	h := newSubHarness(t)
+	profile, _, _ := seedSidecarTestProfile(t, h)
+	ctx := context.Background()
+
+	// Note: intentionally keep PATH intact so real `sing-box check -c` validates every compiled config when installed!
+	t.Run("subscription_profile_emits_clash_mode_rules_and_canonical_default_mode", func(t *testing.T) {
+		cases := []struct {
+			inputMode string
+			wantMode  string
+		}{
+			{"", "Rule"},
+			{"rule", "Rule"},
+			{"global", "Global"},
+			{"direct", "Direct"},
+			{"Global", "Global"},
+		}
+		for _, tc := range cases {
+			res, err := h.mgr.CompileForSidecar(ctx, subscription.SidecarCompileOptions{
+				SourceKind:          "subscription_profile",
+				ProfileID:           profile.ID,
+				ClashAPIAddr:        "127.0.0.1:19094",
+				ClashAPISecret:      "mode-test-secret",
+				DefaultMode:         tc.inputMode,
+				DirectBypassIPs:     []string{"203.0.113.10"},
+				DirectBypassDomains: []string{"ops.routehelm.example"},
+			})
+			if err != nil {
+				t.Fatalf("CompileForSidecar(defaultMode=%q): %v", tc.inputMode, err)
+			}
+
+			var doc map[string]any
+			if err := json.Unmarshal(res.ConfigJSON, &doc); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+
+			clashAPI := doc["experimental"].(map[string]any)["clash_api"].(map[string]any)
+			if clashAPI["default_mode"] != tc.wantMode {
+				t.Fatalf("defaultMode=%q: expected clash_api.default_mode=%q, got %v", tc.inputMode, tc.wantMode, clashAPI["default_mode"])
+			}
+
+			// Verify route.rules placement: sniff, hijack-dns, ip_cidr, domain, ip_is_private, clash_mode Direct, clash_mode Global, then L1/L2, then trailing Rule
+			routeRules := doc["route"].(map[string]any)["rules"].([]any)
+			if len(routeRules) < 8 {
+				t.Fatalf("expected >=8 route rules, got %d", len(routeRules))
+			}
+			r5 := routeRules[5].(map[string]any)
+			r6 := routeRules[6].(map[string]any)
+			if r5["clash_mode"] != "Direct" || r5["outbound"] != "Direct" {
+				t.Fatalf("expected route.rules[5] clash_mode=Direct -> Direct, got %+v", r5)
+			}
+			if r6["clash_mode"] != "Global" || r6["outbound"] != "Proxy" {
+				t.Fatalf("expected route.rules[6] clash_mode=Global -> Proxy, got %+v", r6)
+			}
+			lastRule := routeRules[len(routeRules)-1].(map[string]any)
+			if lastRule["clash_mode"] != "Rule" {
+				t.Fatalf("expected trailing clash_mode=Rule fallback rule, got %+v", lastRule)
+			}
+
+			// Verify dns.rules placement: anti-loop domain bypass at [0], clash_mode Direct & Global BEFORE any L1/L2 rule_set DNS rule
+			dnsRules := doc["dns"].(map[string]any)["rules"].([]any)
+			if dnsRules[0].(map[string]any)["server"] != "dns_direct" || len(toStringSlice(dnsRules[0].(map[string]any)["domain"])) == 0 {
+				t.Fatalf("expected anti-loop DNS bypass at dns.rules[0], got %+v", dnsRules[0])
+			}
+			directDNSIdx, globalDNSIdx, firstRuleSetDNSIdx := -1, -1, -1
+			for i, item := range dnsRules {
+				m := item.(map[string]any)
+				if m["clash_mode"] == "Direct" && m["server"] == "dns_direct" && directDNSIdx == -1 {
+					directDNSIdx = i
+				}
+				if m["clash_mode"] == "Global" && m["server"] == "dns_proxy" && globalDNSIdx == -1 {
+					globalDNSIdx = i
+				}
+				if _, hasRS := m["rule_set"]; hasRS && firstRuleSetDNSIdx == -1 {
+					firstRuleSetDNSIdx = i
+				}
+			}
+			if directDNSIdx <= 0 || globalDNSIdx != directDNSIdx+1 {
+				t.Fatalf("expected dns clash_mode Direct then Global after anti-loop rule, got direct=%d global=%d", directDNSIdx, globalDNSIdx)
+			}
+			if firstRuleSetDNSIdx != -1 && globalDNSIdx >= firstRuleSetDNSIdx {
+				t.Fatalf("expected dns clash_mode rules (%d,%d) before L1/L2 rule_set rules (%d)", directDNSIdx, globalDNSIdx, firstRuleSetDNSIdx)
+			}
+
+			// All 3 canonical modes ("Direct", "Global", "Rule") are declared
+			modes := collectTestDocClashModes(doc)
+			modeSet := map[string]bool{}
+			for _, m := range modes {
+				modeSet[m] = true
+			}
+			for _, want := range []string{"Rule", "Global", "Direct"} {
+				if !modeSet[want] {
+					t.Fatalf("expected mode %q present in compiled doc modes %v", want, modes)
+				}
+			}
+		}
+
+		// Unsupported custom defaultMode on standard subscription_profile is rejected
+		if _, err := h.mgr.CompileForSidecar(ctx, subscription.SidecarCompileOptions{
+			SourceKind:  "subscription_profile",
+			ProfileID:   profile.ID,
+			DefaultMode: "nonexistent_mode",
+		}); !errors.Is(err, subscription.ErrInvalidInput) {
+			t.Fatalf("expected ErrInvalidInput for unsupported subscription_profile defaultMode, got %v", err)
+		}
+	})
+
+	t.Run("external_file_zero_clash_modes_injects_none_and_omits_spurious_default_mode", func(t *testing.T) {
+		extPath := filepath.Join(t.TempDir(), "no-clash-mode.json")
+		cfg := `{
+  "outbounds": [
+    { "type": "selector", "tag": "Proxy", "outbounds": ["Node-1"] },
+    { "type": "vless", "tag": "Node-1", "server": "198.51.100.30", "server_port": 443, "uuid": "11111111-2222-3333-4444-555555555555" },
+    { "type": "direct", "tag": "Direct" }
+  ],
+  "route": {
+    "rules": [
+      { "action": "sniff" },
+      { "domain_suffix": ["example.com"], "outbound": "Proxy" }
+    ],
+    "final": "Proxy"
+  }
+}`
+		if err := os.WriteFile(extPath, []byte(cfg), 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+
+		for _, reqMode := range []string{"", "rule", "global"} {
+			res, err := h.mgr.CompileForSidecar(ctx, subscription.SidecarCompileOptions{
+				SourceKind:       "external_file",
+				ExternalFilePath: extPath,
+				ClashAPIAddr:     "127.0.0.1:19095",
+				ClashAPISecret:   "ext-zero-secret",
+				DefaultMode:      reqMode,
+				DirectBypassIPs:  []string{"198.51.100.30"},
+			})
+			if err != nil {
+				t.Fatalf("CompileForSidecar external zero clash_mode (reqMode=%q): %v", reqMode, err)
+			}
+			var doc map[string]any
+			if err := json.Unmarshal(res.ConfigJSON, &doc); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if modes := collectTestDocClashModes(doc); len(modes) != 0 {
+				t.Fatalf("external_file must NOT inject synthetic clash_mode rules, found %v", modes)
+			}
+			clashAPI := doc["experimental"].(map[string]any)["clash_api"].(map[string]any)
+			if v, exists := clashAPI["default_mode"]; exists {
+				t.Fatalf("expected default_mode omitted for unmatched external_file (reqMode=%q), got %q", reqMode, v)
+			}
+		}
+
+		// When external_file explicitly declares default_mode: "Rule", preserve it even if caller passes unmatched "global"
+		extWithDefaultPath := filepath.Join(t.TempDir(), "explicit-default-mode.json")
+		cfgWithDefault := `{
+  "outbounds": [
+    { "type": "direct", "tag": "Direct" }
+  ],
+  "route": { "rules": [], "final": "Direct" },
+  "experimental": {
+    "clash_api": { "default_mode": "Rule" }
+  }
+}`
+		if err := os.WriteFile(extWithDefaultPath, []byte(cfgWithDefault), 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		resKeep, err := h.mgr.CompileForSidecar(ctx, subscription.SidecarCompileOptions{
+			SourceKind:       "external_file",
+			ExternalFilePath: extWithDefaultPath,
+			ClashAPIAddr:     "127.0.0.1:19095",
+			DefaultMode:      "global",
+		})
+		if err != nil {
+			t.Fatalf("CompileForSidecar external explicit default_mode: %v", err)
+		}
+		var docKeep map[string]any
+		_ = json.Unmarshal(resKeep.ConfigJSON, &docKeep)
+		if got := docKeep["experimental"].(map[string]any)["clash_api"].(map[string]any)["default_mode"]; got != "Rule" {
+			t.Fatalf("expected existing external default_mode \"Rule\" preserved, got %v", got)
+		}
+	})
+
+	t.Run("external_file_custom_clash_modes_and_nested_logical_preserved", func(t *testing.T) {
+		extPath := filepath.Join(t.TempDir(), "custom-gaming-mode.json")
+		cfg := `{
+  "dns": {
+    "servers": [
+      { "tag": "dns_local", "type": "udp", "server": "223.5.5.5" },
+      { "tag": "dns_remote", "type": "https", "server": "1.1.1.1", "detour": "Proxy" }
+    ],
+    "rules": [
+      { "clash_mode": "CN", "server": "dns_local" }
+    ],
+    "final": "dns_remote"
+  },
+  "outbounds": [
+    { "type": "selector", "tag": "Proxy", "outbounds": ["Game-Node"] },
+    { "type": "vless", "tag": "Game-Node", "server": "198.51.100.40", "server_port": 443, "uuid": "11111111-2222-3333-4444-555555555555" },
+    { "type": "direct", "tag": "Direct" }
+  ],
+  "route": {
+    "rules": [
+      { "action": "sniff" },
+      {
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          { "clash_mode": "Gaming" },
+          { "domain_suffix": ["steampowered.com"] }
+        ],
+        "outbound": "Proxy"
+      }
+    ],
+    "final": "Direct"
+  }
+}`
+		if err := os.WriteFile(extPath, []byte(cfg), 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+
+		// Case 1: lowercase "gaming" matches nested logical clash_mode "Gaming" -> canonical "Gaming"
+		resGaming, err := h.mgr.CompileForSidecar(ctx, subscription.SidecarCompileOptions{
+			SourceKind:       "external_file",
+			ExternalFilePath: extPath,
+			ClashAPIAddr:     "127.0.0.1:19096",
+			ClashAPISecret:   "gaming-secret",
+			DefaultMode:      "gaming",
+		})
+		if err != nil {
+			t.Fatalf("CompileForSidecar external custom Gaming: %v", err)
+		}
+		var docGaming map[string]any
+		_ = json.Unmarshal(resGaming.ConfigJSON, &docGaming)
+		if got := docGaming["experimental"].(map[string]any)["clash_api"].(map[string]any)["default_mode"]; got != "Gaming" {
+			t.Fatalf("expected canonical default_mode \"Gaming\", got %v", got)
+		}
+		modes := collectTestDocClashModes(docGaming)
+		if len(modes) != 2 || modes[0] != "Gaming" || modes[1] != "CN" {
+			t.Fatalf("expected only external modes [Gaming CN] preserved without synthetic rules, got %v", modes)
+		}
+
+		// Case 2: lowercase "cn" matches dns.rules clash_mode "CN" -> canonical "CN"
+		resCN, err := h.mgr.CompileForSidecar(ctx, subscription.SidecarCompileOptions{
+			SourceKind:       "external_file",
+			ExternalFilePath: extPath,
+			ClashAPIAddr:     "127.0.0.1:19096",
+			DefaultMode:      "cn",
+		})
+		if err != nil {
+			t.Fatalf("CompileForSidecar external custom CN: %v", err)
+		}
+		var docCN map[string]any
+		_ = json.Unmarshal(resCN.ConfigJSON, &docCN)
+		if got := docCN["experimental"].(map[string]any)["clash_api"].(map[string]any)["default_mode"]; got != "CN" {
+			t.Fatalf("expected canonical default_mode \"CN\", got %v", got)
+		}
+
+		// Case 3: unmatched "rule" with empty existing default_mode -> omits default_mode so sing-box defaults cleanly to "Rule"
+		resRule, err := h.mgr.CompileForSidecar(ctx, subscription.SidecarCompileOptions{
+			SourceKind:       "external_file",
+			ExternalFilePath: extPath,
+			ClashAPIAddr:     "127.0.0.1:19096",
+			DefaultMode:      "rule",
+		})
+		if err != nil {
+			t.Fatalf("CompileForSidecar external custom unmatched rule: %v", err)
+		}
+		var docRule map[string]any
+		_ = json.Unmarshal(resRule.ConfigJSON, &docRule)
+		if v, exists := docRule["experimental"].(map[string]any)["clash_api"].(map[string]any)["default_mode"]; exists {
+			t.Fatalf("expected default_mode omitted when unmatched and empty, got %v", v)
+		}
+	})
 }

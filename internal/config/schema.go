@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
@@ -382,6 +383,16 @@ func validateLocalProxySettings(lp LocalProxySettings) error {
 	host := strings.TrimSpace(lp.MixedHost)
 	if host == "" || strings.ContainsAny(host, " \t\r\n\x00/?#") {
 		return &ValidationError{Path: "localProxy.mixedHost", Code: "invalid_host", Message: "mixedHost must be a valid listen host (e.g. 127.0.0.1 or 0.0.0.0)"}
+	}
+	if !lp.AllowLAN {
+		trimmedHost := strings.Trim(host, "[]")
+		if addr, err := netip.ParseAddr(trimmedHost); err == nil {
+			if !addr.IsLoopback() {
+				return &ValidationError{Path: "localProxy.mixedHost", Code: "lan_disabled", Message: "mixedHost must be loopback (e.g. 127.0.0.1) when allowLan is false"}
+			}
+		} else if !strings.EqualFold(trimmedHost, "localhost") {
+			return &ValidationError{Path: "localProxy.mixedHost", Code: "lan_disabled", Message: "mixedHost must be loopback (e.g. 127.0.0.1) when allowLan is false"}
+		}
 	}
 	if lp.MixedPort < 1 || lp.MixedPort > 65535 {
 		return &ValidationError{Path: "localProxy.mixedPort", Code: "out_of_range", Message: "mixedPort must be between 1 and 65535"}

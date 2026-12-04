@@ -1,18 +1,23 @@
 import {
   AlertTriangleIcon,
   ArrowLeftRightIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
   DownloadIcon,
   ExternalLinkIcon,
   FileCodeIcon,
   FileTextIcon,
   FolderOpenIcon,
+  GlobeIcon,
   LayoutGridIcon,
   LayersIcon,
   ListFilterIcon,
   Loader2,
   PlayIcon,
   RefreshCwIcon,
+  RotateCcwIcon,
   ShieldCheckIcon,
+  SlidersHorizontalIcon,
   SquareIcon,
   TerminalIcon,
   UploadIcon,
@@ -37,12 +42,13 @@ import {
   Progress,
   Switch,
 } from '@/components/ui';
-import { hasCjk } from '@/lib/i18n';
 import { standaloneProxyApi } from '@/lib/proxy-standalone';
 import {
   formatBytesAscii,
   formatUptimeAscii,
   isPortConflictError,
+  isPureAscii,
+  normalizeKernelVersion,
   safeMonoAscii,
   tFallback,
   type ConnectionsSnapshotDTO,
@@ -52,17 +58,31 @@ import {
   type ProxyGroupDTO,
   type ProxyLogEntry,
   type ProxyLogLevel,
+  type ProxyMemorySample,
   type ProxyMode,
   type ProxyRuleDTO,
   type ProxyRuntimeStatus,
   type ProxySourceKind,
   type ProxySubscriptionProfileOption,
+  type ProxyTrafficSample,
 } from '@/lib/proxy-types';
+import {
+  pushProxyTrafficSample,
+  recordProxyStatusTraffic,
+  useProxyTrafficHistory,
+} from '@/lib/runtime-stores';
 import type { SimulateRouteInput, SimulateRouteResult } from '@/lib/subscription-types';
 import { ProxyConnectionsView } from './ProxyConnectionsView';
 import { ProxyGroupsView } from './ProxyGroupsView';
 import { ProxyLogsView } from './ProxyLogsView';
-import { ProxyOverviewView } from './ProxyOverviewView';
+import {
+  DEFAULT_DASHBOARD_CARDS,
+  loadDashboardCards,
+  ProxyOverviewView,
+  saveDashboardCards,
+  type DashboardCardConfig,
+  type DashboardCardId,
+} from './ProxyOverviewView';
 import { ProxyRulesView } from './ProxyRulesView';
 import { ProxyToolsView } from './ProxyToolsView';
 
@@ -72,6 +92,7 @@ export interface ProxyWorkbenchProps {
   locale: string;
   api?: ProxyApiBridge;
   initialView?: ProxySubViewId;
+  viewNonce?: number;
   subscriptionProfiles?: ProxySubscriptionProfileOption[];
   onOpenGlobalProxySettings?: () => void;
   onEditRoutingPolicy?: () => void;
@@ -89,7 +110,10 @@ const INITIAL_STATUS: ProxyRuntimeStatus = {
   kernelSource: 'missing',
   kernelPath: '',
   kernelInstalled: false,
-  mode: 'rule',
+  mode: 'Rule',
+  modeList: [],
+  groupCount: 0,
+  hasGroups: false,
   mixedListen: '127.0.0.1:7897',
   mixedPort: 7897,
   allowLan: false,
@@ -115,20 +139,26 @@ const EMPTY_CONNECTIONS: ConnectionsSnapshotDTO = {
   closed: [],
 };
 
-const HISTORY_LIMIT = 60;
-
-function seedHistory(currentBps: number): number[] {
-  const base = Math.max(0, currentBps);
-  if (base === 0) return [0, 0, 0, 0, 0, 0, 0, 0];
-  return [0.22, 0.35, 0.28, 0.85, 0.32, 0.48, 0.4, 0.62, 0.55, 0.72, 0.64, 1.0].map((m) =>
-    Math.round(base * m),
-  );
+function computeLiveUptimeSec(
+  anchor: { baseUptimeSec: number; receivedAtMs: number; startedAtMs: number },
+  nowMs: number,
+): number {
+  const { baseUptimeSec, receivedAtMs, startedAtMs } = anchor;
+  if (Number.isFinite(startedAtMs)) {
+    const fromStart = Math.floor((nowMs - startedAtMs) / 1000);
+    if (fromStart >= 0 && (baseUptimeSec === 0 || Math.abs(fromStart - baseUptimeSec) <= 3600)) {
+      return fromStart;
+    }
+  }
+  const delta = Math.max(0, Math.floor((nowMs - receivedAtMs) / 1000));
+  return Math.max(0, baseUptimeSec + delta);
 }
 
 export function ProxyWorkbench({
   locale,
   api = standaloneProxyApi,
   initialView = 'overview',
+  viewNonce,
   subscriptionProfiles: propSubscriptionProfiles,
   onOpenGlobalProxySettings,
   onEditRoutingPolicy,
@@ -141,29 +171,56 @@ export function ProxyWorkbench({
 
   const [activeView, setActiveView] = useState<ProxySubViewId>(initialView);
   const [status, setStatus] = useState<ProxyRuntimeStatus>(INITIAL_STATUS);
+  const [statusLoaded, setStatusLoaded] = useState(false);
+  const [displayUptimeSec, setDisplayUptimeSec] = useState<number>(0);
   const [groups, setGroups] = useState<ProxyGroupDTO[]>([]);
+  const [groupsLoaded, setGroupsLoaded] = useState(false);
   const [connections, setConnections] = useState<ConnectionsSnapshotDTO>(EMPTY_CONNECTIONS);
   const [rules, setRules] = useState<ProxyRuleDTO[]>([]);
   const [logs, setLogs] = useState<ProxyLogEntry[]>([]);
+  const [logSeq, setLogSeq] = useState<number>(0);
   const [logLevel, setLogLevel] = useState<ProxyLogLevel>('info');
   const [externalProfiles, setExternalProfiles] = useState<ExternalProxyProfile[]>([]);
   const [fetchedSubProfiles, setFetchedSubProfiles] = useState<ProxySubscriptionProfileOption[]>([]);
 
-  const [upHistory, setUpHistory] = useState<number[]>([0, 0]);
-  const [downHistory, setDownHistory] = useState<number[]>([0, 0]);
+  const { upHistory, downHistory } = useProxyTrafficHistory();
   const [connPaused, setConnPaused] = useState(false);
 
+  const [dashboardCards, setDashboardCards] = useState<DashboardCardConfig[]>(() =>
+    loadDashboardCards(),
+  );
+  const [dashboardItemsOpen, setDashboardItemsOpen] = useState(false);
+
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [refreshingProfileId, setRefreshingProfileId] = useState<string | null>(null);
   const [loadingSubView, setLoadingSubView] = useState(false);
   const [actionError, setActionError] = useState<string>('');
+  const [dismissedLastError, setDismissedLastError] = useState<string>('');
   const [downloadProgress, setDownloadProgress] = useState<KernelDownloadProgress | null>(null);
 
-  // Import external profile dialog
-  const [importExtOpen, setImportExtOpen] = useState(false);
-  const [importExtName, setImportExtName] = useState('');
-  const [importExtPath, setImportExtPath] = useState('');
-  const [importExtError, setImportExtError] = useState('');
-  const [importingExt, setImportingExt] = useState(false);
+  // Add/Import Managed Profile Dialog (Remote URL + Local File/JSON)
+  const [addProfileOpen, setAddProfileOpen] = useState(false);
+  const [addProfileTab, setAddProfileTab] = useState<'remote' | 'local'>('remote');
+  const [addProfileLocalMode, setAddProfileLocalMode] = useState<'file' | 'content'>('file');
+  const [addProfileName, setAddProfileName] = useState('');
+  const [addRemoteUrl, setAddRemoteUrl] = useState('');
+  const [addAutoUpdate, setAddAutoUpdate] = useState(true);
+  const [addAutoUpdateInterval, setAddAutoUpdateInterval] = useState('60');
+  const [addLocalPath, setAddLocalPath] = useState('');
+  const [addLocalContent, setAddLocalContent] = useState('');
+  const [addProfileError, setAddProfileError] = useState('');
+  const [addingProfile, setAddingProfile] = useState(false);
+
+  // Edit Managed Profile Metadata & JSON Dialog
+  const [editProfileTarget, setEditProfileTarget] = useState<ExternalProxyProfile | null>(null);
+  const [editProfileName, setEditProfileName] = useState('');
+  const [editProfileRemoteUrl, setEditProfileRemoteUrl] = useState('');
+  const [editProfileAutoUpdate, setEditProfileAutoUpdate] = useState(true);
+  const [editProfileInterval, setEditProfileInterval] = useState('60');
+  const [editProfileContent, setEditProfileContent] = useState('');
+  const [editProfileLoading, setEditProfileLoading] = useState(false);
+  const [editProfileSaving, setEditProfileSaving] = useState(false);
+  const [editProfileError, setEditProfileError] = useState('');
 
   // Import local kernel dialog
   const [importKernelOpen, setImportKernelOpen] = useState(false);
@@ -173,21 +230,83 @@ export function ProxyWorkbench({
 
   const onStatusChangeRef = useRef(onStatusChange);
   onStatusChangeRef.current = onStatusChange;
+  const activeViewRef = useRef<ProxySubViewId>(activeView);
+  activeViewRef.current = activeView;
+  const connPausedRef = useRef<boolean>(connPaused);
+  connPausedRef.current = connPaused;
+  const navTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  const uptimeAnchorRef = useRef<{ baseUptimeSec: number; receivedAtMs: number; startedAtMs: number }>({
+    baseUptimeSec: 0,
+    receivedAtMs: Date.now(),
+    startedAtMs: Number.NaN,
+  });
+
+  // Sync initialView when parent navigates via directive without remounting
+  useEffect(() => {
+    setActiveView(initialView);
+  }, [initialView, viewNonce]);
+
+  // Reset dismissed error when backend lastError changes
+  useEffect(() => {
+    setDismissedLastError('');
+  }, [status.lastError]);
 
   const applyStatus = useCallback((next: ProxyRuntimeStatus) => {
     setStatus(next);
-    setUpHistory((prev) =>
-      prev.length <= 2 && next.upRateBps > 0
-        ? seedHistory(next.upRateBps)
-        : [...prev.slice(-(HISTORY_LIMIT - 1)), next.upRateBps],
+    setStatusLoaded(true);
+    const nowMs = Date.now();
+    const startedAtMs = next.startedAt ? Date.parse(next.startedAt) : Number.NaN;
+    uptimeAnchorRef.current = {
+      baseUptimeSec: Math.max(0, Math.floor(Number.isFinite(next.uptimeSec) ? next.uptimeSec : 0)),
+      receivedAtMs: nowMs,
+      startedAtMs,
+    };
+    setDisplayUptimeSec(
+      next.running ? computeLiveUptimeSec(uptimeAnchorRef.current, nowMs) : 0,
     );
-    setDownHistory((prev) =>
-      prev.length <= 2 && next.downRateBps > 0
-        ? seedHistory(next.downRateBps)
-        : [...prev.slice(-(HISTORY_LIMIT - 1)), next.downRateBps],
-    );
+    recordProxyStatusTraffic(next.upRateBps, next.downRateBps);
     onStatusChangeRef.current?.(next);
   }, []);
+
+  // Tick live uptime every second while running (paused when window hidden)
+  useEffect(() => {
+    if (!status.running) {
+      setDisplayUptimeSec(0);
+      return;
+    }
+    const updateTick = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      setDisplayUptimeSec(computeLiveUptimeSec(uptimeAnchorRef.current, Date.now()));
+    };
+    updateTick();
+    const timer = window.setInterval(updateTick, 1000);
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        updateTick();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
+    return () => {
+      window.clearInterval(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+    };
+  }, [status.running, status.startedAt, status.uptimeSec]);
+
+  const syncGroups = useCallback(async () => {
+    try {
+      const nextGroups = await api.getGroups();
+      setGroups(nextGroups);
+      setGroupsLoaded(true);
+    } catch {
+      setGroups([]);
+      setGroupsLoaded(true);
+    }
+  }, [api]);
 
   const refreshCore = useCallback(async () => {
     try {
@@ -201,18 +320,43 @@ export function ProxyWorkbench({
       applyStatus(nextStatus);
       setExternalProfiles(nextExt);
       setFetchedSubProfiles(nextSubs);
+      if (nextStatus.running) {
+        await syncGroups();
+      } else {
+        setGroups([]);
+        setGroupsLoaded(false);
+      }
     } catch (err) {
+      setStatusLoaded(true);
       setActionError(err instanceof Error ? err.message : String(err));
     }
-  }, [api, applyStatus]);
+  }, [api, applyStatus, syncGroups]);
+
+  // Whenever running state transitions to true (or reloads/switches profile), sync groups
+  useEffect(() => {
+    if (!statusLoaded) return;
+    if (status.running) {
+      void syncGroups();
+    } else {
+      setGroups([]);
+      setGroupsLoaded(false);
+    }
+  }, [status.running, status.activeProfileId, statusLoaded, syncGroups]);
 
   const refreshActiveViewData = useCallback(
     async (view: ProxySubViewId) => {
+      if (
+        !status.running &&
+        (view === 'groups' || view === 'connections' || view === 'rules')
+      ) {
+        return;
+      }
       setLoadingSubView(true);
       try {
         if (view === 'groups') {
           const g = await api.getGroups();
           setGroups(g);
+          setGroupsLoaded(true);
         } else if (view === 'connections') {
           const c = await api.getConnections();
           setConnections(c);
@@ -222,6 +366,7 @@ export function ProxyWorkbench({
         } else if (view === 'logs') {
           const l = await api.getLogs(logLevel);
           setLogs(l);
+          setLogSeq((v) => v + 1);
         }
       } catch (err) {
         setActionError(err instanceof Error ? err.message : String(err));
@@ -229,19 +374,59 @@ export function ProxyWorkbench({
         setLoadingSubView(false);
       }
     },
-    [api, logLevel],
+    [api, logLevel, status.running],
   );
 
-  // Initial load + subscriptions
+  // Initial load + live subscriptions (paused while document.hidden for zero tray-idle CPU)
   useEffect(() => {
     let active = true;
     void refreshCore();
+
+    let pendingStatus: ProxyRuntimeStatus | null = null;
+    let pendingTraffic: ProxyTrafficSample | null = null;
+    let pendingMemory: ProxyMemorySample | null = null;
+    let pendingConnections: ConnectionsSnapshotDTO | null = null;
+
+    const applyTrafficSample = (sample: ProxyTrafficSample) => {
+      setStatus((prev) => ({
+        ...prev,
+        upRateBps: sample.upRateBps,
+        downRateBps: sample.downRateBps,
+        upTotalBytes: sample.upTotalBytes ?? prev.upTotalBytes,
+        downTotalBytes: sample.downTotalBytes ?? prev.downTotalBytes,
+      }));
+      pushProxyTrafficSample(sample.upRateBps, sample.downRateBps, sample.timestampMs);
+    };
+
+    const applyMemorySample = (sample: ProxyMemorySample) => {
+      setStatus((prev) => ({
+        ...prev,
+        memoryBytes: sample.memoryBytes,
+      }));
+    };
+
+    const applyConnectionsSnapshot = (snap: ConnectionsSnapshotDTO) => {
+      setStatus((prev) => ({
+        ...prev,
+        activeConnections: snap.active.length,
+        upTotalBytes: Math.max(prev.upTotalBytes, snap.uploadTotal),
+        downTotalBytes: Math.max(prev.downTotalBytes, snap.downloadTotal),
+      }));
+      if (activeViewRef.current === 'connections' && !connPausedRef.current) {
+        setConnections(snap);
+      }
+    };
 
     const unsubs: (() => void)[] = [];
     if (api.subscribeStatus) {
       unsubs.push(
         api.subscribeStatus((next) => {
-          if (active) applyStatus(next);
+          if (!active) return;
+          if (typeof document !== 'undefined' && document.hidden) {
+            pendingStatus = next;
+            return;
+          }
+          applyStatus(next);
         }),
       );
     }
@@ -249,15 +434,36 @@ export function ProxyWorkbench({
       unsubs.push(
         api.subscribeTraffic((sample) => {
           if (!active) return;
-          setStatus((prev) => ({
-            ...prev,
-            upRateBps: sample.upRateBps,
-            downRateBps: sample.downRateBps,
-            upTotalBytes: sample.upTotalBytes ?? prev.upTotalBytes,
-            downTotalBytes: sample.downTotalBytes ?? prev.downTotalBytes,
-          }));
-          setUpHistory((prev) => [...prev.slice(-(HISTORY_LIMIT - 1)), sample.upRateBps]);
-          setDownHistory((prev) => [...prev.slice(-(HISTORY_LIMIT - 1)), sample.downRateBps]);
+          if (typeof document !== 'undefined' && document.hidden) {
+            pendingTraffic = sample;
+            pushProxyTrafficSample(sample.upRateBps, sample.downRateBps, sample.timestampMs);
+            return;
+          }
+          applyTrafficSample(sample);
+        }),
+      );
+    }
+    if (api.subscribeMemory) {
+      unsubs.push(
+        api.subscribeMemory((sample) => {
+          if (!active) return;
+          if (typeof document !== 'undefined' && document.hidden) {
+            pendingMemory = sample;
+            return;
+          }
+          applyMemorySample(sample);
+        }),
+      );
+    }
+    if (api.subscribeConnections) {
+      unsubs.push(
+        api.subscribeConnections((snap) => {
+          if (!active) return;
+          if (typeof document !== 'undefined' && document.hidden) {
+            pendingConnections = snap;
+            return;
+          }
+          applyConnectionsSnapshot(snap);
         }),
       );
     }
@@ -265,7 +471,8 @@ export function ProxyWorkbench({
       unsubs.push(
         api.subscribeLogs((entry) => {
           if (!active) return;
-          setLogs((prev) => [...prev.slice(-399), entry]);
+          setLogs((prev) => [...prev.slice(-999), entry]);
+          setLogSeq((v) => v + 1);
         }),
       );
     }
@@ -278,17 +485,49 @@ export function ProxyWorkbench({
       );
     }
 
+    const handleVisibilityChange = () => {
+      if (!active || typeof document === 'undefined' || document.hidden) return;
+      if (pendingStatus) {
+        const flushed = pendingStatus;
+        pendingStatus = null;
+        applyStatus(flushed);
+      }
+      if (pendingTraffic) {
+        const flushed = pendingTraffic;
+        pendingTraffic = null;
+        applyTrafficSample(flushed);
+      }
+      if (pendingMemory) {
+        const flushed = pendingMemory;
+        pendingMemory = null;
+        applyMemorySample(flushed);
+      }
+      if (pendingConnections) {
+        const flushed = pendingConnections;
+        pendingConnections = null;
+        applyConnectionsSnapshot(flushed);
+      }
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
     return () => {
       active = false;
       for (const u of unsubs) u();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
     };
   }, [api, applyStatus, refreshCore]);
 
   // Fetch data when switching sub-views or changing log level
   useEffect(() => {
+    if (!statusLoaded) return;
     if (activeView === 'connections' && connPaused) return;
     void refreshActiveViewData(activeView);
-  }, [activeView, connPaused, refreshActiveViewData]);
+  }, [activeView, connPaused, statusLoaded, refreshActiveViewData]);
 
   const subscriptionProfiles = useMemo(() => {
     if (propSubscriptionProfiles && propSubscriptionProfiles.length > 0) {
@@ -297,37 +536,93 @@ export function ProxyWorkbench({
     return fetchedSubProfiles;
   }, [propSubscriptionProfiles, fetchedSubProfiles]);
 
+  const totalProfilesCount = subscriptionProfiles.length + externalProfiles.length;
+
+  const hasGroups = useMemo(() => {
+    if (!status.running) return false;
+    if (status.hasGroups !== undefined) return status.hasGroups;
+    if (status.groupCount !== undefined) return status.groupCount > 0;
+    return groups.length > 0;
+  }, [status.running, status.hasGroups, status.groupCount, groups.length]);
+
+  // Auto-redirect guard when active sub-view becomes hidden
+  useEffect(() => {
+    if (!statusLoaded) return;
+    if (!status.running) {
+      if (activeView === 'groups' || activeView === 'connections' || activeView === 'rules') {
+        setActiveView('overview');
+      }
+      return;
+    }
+    if (activeView === 'groups') {
+      const definitelyNoGroups =
+        status.hasGroups === false ||
+        (status.groupCount !== undefined && status.groupCount === 0) ||
+        (groupsLoaded && !hasGroups);
+      if (definitelyNoGroups) {
+        setActiveView('overview');
+      }
+    }
+  }, [statusLoaded, status.running, status.hasGroups, status.groupCount, groupsLoaded, hasGroups, activeView]);
+
+  const activeRoutingProfileId = useMemo(() => {
+    if (status.activeSourceKind === 'subscription_profile' && status.activeProfileId) {
+      const matched = subscriptionProfiles.find((p) => p.id === status.activeProfileId);
+      if (matched?.routingProfileId) {
+        return matched.routingProfileId;
+      }
+    }
+    return 'rp_official_tiered';
+  }, [status.activeSourceKind, status.activeProfileId, subscriptionProfiles]);
+
   const navItems: {
     id: ProxySubViewId;
     label: string;
     headerTitle: string;
     icon: React.ComponentType<{ className?: string }>;
-  }[] = useMemo(
-    () => [
+  }[] = useMemo(() => {
+    const items: {
+      id: ProxySubViewId;
+      label: string;
+      headerTitle: string;
+      icon: React.ComponentType<{ className?: string }>;
+    }[] = [
       {
         id: 'overview',
-        label: t('proxy.nav.overview', '概述', 'Overview'),
+        label: status.running
+          ? t('proxy.nav.overview', '概述', 'Overview')
+          : t('proxy.nav.dashboard', '仪表', 'Dashboard'),
         headerTitle: t('proxy.header.overview', '仪表', 'Dashboard'),
         icon: LayoutGridIcon,
       },
-      {
-        id: 'groups',
-        label: t('proxy.nav.groups', '组', 'Groups'),
-        headerTitle: t('proxy.header.groups', '组', 'Groups'),
-        icon: LayersIcon,
-      },
-      {
-        id: 'connections',
-        label: t('proxy.nav.connections', '连接', 'Connections'),
-        headerTitle: t('proxy.header.connections', '连接', 'Connections'),
-        icon: ArrowLeftRightIcon,
-      },
-      {
-        id: 'rules',
-        label: t('proxy.nav.rules', '规则', 'Rules'),
-        headerTitle: t('proxy.header.rules', '规则', 'Rules'),
-        icon: ListFilterIcon,
-      },
+    ];
+
+    if (status.running) {
+      if (hasGroups) {
+        items.push({
+          id: 'groups',
+          label: t('proxy.nav.groups', '组', 'Groups'),
+          headerTitle: t('proxy.header.groups', '组', 'Groups'),
+          icon: LayersIcon,
+        });
+      }
+      items.push(
+        {
+          id: 'connections',
+          label: t('proxy.nav.connections', '连接', 'Connections'),
+          headerTitle: t('proxy.header.connections', '连接', 'Connections'),
+          icon: ArrowLeftRightIcon,
+        },
+        {
+          id: 'rules',
+          label: t('proxy.nav.rules', '规则', 'Rules'),
+          headerTitle: t('proxy.header.rules', '规则', 'Rules'),
+          icon: ListFilterIcon,
+        },
+      );
+    }
+
+    items.push(
       {
         id: 'logs',
         label: t('proxy.nav.logs', '日志', 'Logs'),
@@ -340,11 +635,56 @@ export function ProxyWorkbench({
         headerTitle: t('proxy.header.tools', '工具', 'Tools'),
         icon: TerminalIcon,
       },
-    ],
-    [locale],
-  );
+    );
+
+    return items;
+  }, [locale, status.running, hasGroups]);
 
   const currentNav = navItems.find((item) => item.id === activeView) ?? navItems[0];
+
+  const updateDashboardCards = useCallback((next: DashboardCardConfig[]) => {
+    setDashboardCards(next);
+    saveDashboardCards(next);
+  }, []);
+
+  const handleToggleDashboardCard = (id: DashboardCardId, enabled: boolean) => {
+    if (id === 'profile') return;
+    updateDashboardCards(
+      dashboardCards.map((c) => (c.id === id ? { ...c, enabled } : c)),
+    );
+  };
+
+  const handleMoveDashboardCard = (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= dashboardCards.length) return;
+    const next = [...dashboardCards];
+    const [moved] = next.splice(index, 1);
+    next.splice(target, 0, moved);
+    updateDashboardCards(next);
+  };
+
+  const handleResetDashboardCards = () => {
+    updateDashboardCards(DEFAULT_DASHBOARD_CARDS.map((c) => ({ ...c })));
+  };
+
+  const dashboardCardLabel = (id: DashboardCardId): string => {
+    switch (id) {
+      case 'uploadTraffic':
+        return t('proxy.overview.upload', '上传', 'Upload');
+      case 'downloadTraffic':
+        return t('proxy.overview.download', '下载', 'Download');
+      case 'status':
+        return t('proxy.overview.status', '状态', 'Status');
+      case 'connections':
+        return t('proxy.overview.connections', '连接', 'Connections');
+      case 'systemProxy':
+        return t('proxy.overview.sysHttpProxy', '系统 HTTP 代理', 'System HTTP Proxy');
+      case 'clashMode':
+        return t('proxy.overview.mode', '模式', 'Mode');
+      case 'profile':
+        return t('proxy.overview.profile', '配置', 'Profile');
+    }
+  };
 
   const handleToggleRunning = async () => {
     setActionError('');
@@ -352,6 +692,12 @@ export function ProxyWorkbench({
     try {
       const next = status.running ? await api.stop() : await api.start();
       applyStatus(next);
+      if (next.running) {
+        await syncGroups();
+      } else {
+        setGroups([]);
+        setGroupsLoaded(false);
+      }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -365,6 +711,9 @@ export function ProxyWorkbench({
     try {
       const next = await api.reload();
       applyStatus(next);
+      if (next.running) {
+        await syncGroups();
+      }
       await refreshActiveViewData(activeView);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
@@ -405,6 +754,9 @@ export function ProxyWorkbench({
     try {
       const next = await api.selectProfile(sourceKind, profileId);
       applyStatus(next);
+      if (next.running) {
+        await syncGroups();
+      }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -445,31 +797,174 @@ export function ProxyWorkbench({
     }
   };
 
-  const handleImportExternalSubmit = async (e: React.FormEvent) => {
+  const openAddProfileDialog = () => {
+    setAddProfileError('');
+    setAddProfileName('');
+    setAddRemoteUrl('');
+    setAddAutoUpdate(true);
+    setAddAutoUpdateInterval('60');
+    setAddLocalPath('');
+    setAddLocalContent('');
+    setAddProfileOpen(true);
+  };
+
+  const handleAddProfileSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanPath = importExtPath.trim();
-    if (!cleanPath) {
-      setImportExtError(t('proxy.profile.pathRequired', '请输入本地 .json 或 .jsonc 文件路径', 'Enter a local .json or .jsonc file path'));
+    setAddProfileError('');
+
+    if (addProfileTab === 'remote') {
+      const cleanUrl = addRemoteUrl.trim();
+      if (!cleanUrl) {
+        setAddProfileError(
+          t('proxy.profile.remoteUrlRequired', '请输入有效的远程配置 URL', 'Enter a valid remote profile URL'),
+        );
+        return;
+      }
+      const parsedInterval = Number.parseInt(addAutoUpdateInterval, 10);
+      const intervalMinutes = Number.isFinite(parsedInterval) ? Math.max(15, parsedInterval) : 60;
+      setAddingProfile(true);
+      try {
+        const created = await api.createManagedProfile({
+          type: 'remote',
+          name: addProfileName.trim() || undefined,
+          remoteUrl: cleanUrl,
+          autoUpdate: addAutoUpdate,
+          autoUpdateIntervalMinutes: intervalMinutes,
+        });
+        const updatedList = await api.listExternalProfiles();
+        setExternalProfiles(updatedList);
+        const nextStatus = await api.selectProfile('external_file', created.id);
+        applyStatus(nextStatus);
+        if (nextStatus.running) {
+          await syncGroups();
+        }
+        setAddProfileOpen(false);
+      } catch (err) {
+        setAddProfileError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setAddingProfile(false);
+      }
       return;
     }
-    setImportExtError('');
-    setImportingExt(true);
+
+    // Local profile tab
+    const cleanPath = addLocalPath.trim();
+    const cleanContent = addLocalContent.trim();
+    if (addProfileLocalMode === 'file' && !cleanPath) {
+      setAddProfileError(
+        t('proxy.profile.pathRequired', '请输入本地 .json 或 .jsonc 文件路径', 'Enter a local .json or .jsonc file path'),
+      );
+      return;
+    }
+    if (addProfileLocalMode === 'content' && !cleanContent) {
+      setAddProfileError(
+        t('proxy.profile.contentRequired', '请粘贴或输入 sing-box JSON 配置内容', 'Paste or enter sing-box JSON config content'),
+      );
+      return;
+    }
+
+    setAddingProfile(true);
     try {
-      const created = await api.importExternalProfile({
-        name: importExtName.trim() || undefined,
-        path: cleanPath,
+      const created = await api.createManagedProfile({
+        type: 'local',
+        name: addProfileName.trim() || undefined,
+        sourcePath: addProfileLocalMode === 'file' ? cleanPath : undefined,
+        content: addProfileLocalMode === 'content' ? cleanContent : undefined,
       });
       const updatedList = await api.listExternalProfiles();
       setExternalProfiles(updatedList);
       const nextStatus = await api.selectProfile('external_file', created.id);
       applyStatus(nextStatus);
-      setImportExtOpen(false);
-      setImportExtName('');
-      setImportExtPath('');
+      if (nextStatus.running) {
+        await syncGroups();
+      }
+      setAddProfileOpen(false);
     } catch (err) {
-      setImportExtError(err instanceof Error ? err.message : String(err));
+      setAddProfileError(err instanceof Error ? err.message : String(err));
     } finally {
-      setImportingExt(false);
+      setAddingProfile(false);
+    }
+  };
+
+  const handleOpenEditProfile = async (profile: ExternalProxyProfile) => {
+    setEditProfileTarget(profile);
+    setEditProfileName(profile.name);
+    setEditProfileRemoteUrl(profile.remoteUrl ?? '');
+    setEditProfileAutoUpdate(profile.autoUpdate ?? true);
+    setEditProfileInterval(String(Math.max(15, profile.autoUpdateIntervalMinutes ?? 60)));
+    setEditProfileContent('');
+    setEditProfileError('');
+    setEditProfileLoading(true);
+    try {
+      const content = await api.getProfileContent(profile.id);
+      setEditProfileContent(content);
+    } catch (err) {
+      setEditProfileError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setEditProfileLoading(false);
+    }
+  };
+
+  const handleSaveEditProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editProfileTarget) return;
+    const trimmedName = editProfileName.trim();
+    if (!trimmedName) {
+      setEditProfileError(t('proxy.profile.nameRequired', '请输入配置名称', 'Profile name is required'));
+      return;
+    }
+    setEditProfileError('');
+    setEditProfileSaving(true);
+    try {
+      const isRemote = editProfileTarget.type === 'remote';
+      const parsedInterval = Number.parseInt(editProfileInterval, 10);
+      await api.updateManagedProfile({
+        id: editProfileTarget.id,
+        name: trimmedName,
+        remoteUrl: isRemote ? editProfileRemoteUrl.trim() : undefined,
+        autoUpdate: isRemote ? editProfileAutoUpdate : undefined,
+        autoUpdateIntervalMinutes: isRemote
+          ? Number.isFinite(parsedInterval)
+            ? Math.max(15, parsedInterval)
+            : 60
+          : undefined,
+        content: !isRemote ? editProfileContent : undefined,
+      });
+      const [updatedList, nextStatus] = await Promise.all([
+        api.listExternalProfiles(),
+        api.getStatus(),
+      ]);
+      setExternalProfiles(updatedList);
+      applyStatus(nextStatus);
+      if (nextStatus.running) {
+        await syncGroups();
+      }
+      setEditProfileTarget(null);
+    } catch (err) {
+      setEditProfileError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setEditProfileSaving(false);
+    }
+  };
+
+  const handleRefreshRemoteProfile = async (id: string) => {
+    setActionError('');
+    setRefreshingProfileId(id);
+    try {
+      await api.refreshRemoteProfile(id);
+      const [updatedList, nextStatus] = await Promise.all([
+        api.listExternalProfiles(),
+        api.getStatus(),
+      ]);
+      setExternalProfiles(updatedList);
+      applyStatus(nextStatus);
+      if (nextStatus.running) {
+        await syncGroups();
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRefreshingProfileId(null);
     }
   };
 
@@ -498,25 +993,43 @@ export function ProxyWorkbench({
 
   const handlePickExternalFile = async () => {
     if (!api.pickLocalFile) return;
-    const picked = await api.pickLocalFile({
-      title: t('proxy.profile.pickFile', '选择 sing-box JSON/JSONC 配置', 'Select sing-box JSON/JSONC file'),
-      filters: ['*.json', '*.jsonc'],
-    });
-    if (picked) setImportExtPath(picked);
+    setAddProfileError('');
+    try {
+      const picked = await api.pickLocalFile({
+        title: t('proxy.profile.pickFile', '选择 sing-box JSON/JSONC 配置', 'Select sing-box JSON/JSONC file'),
+        filters: ['*.json', '*.jsonc'],
+      });
+      if (picked) setAddLocalPath(picked);
+    } catch (err) {
+      setAddProfileError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handlePickKernelFile = async () => {
     if (!api.pickLocalFile) return;
-    const picked = await api.pickLocalFile({
-      title: t('proxy.kernel.pickBinary', '选择 sing-box 二进制文件', 'Select sing-box binary'),
-      filters: ['sing-box.exe', 'sing-box', '*'],
-    });
-    if (picked) setImportKernelPath(picked);
+    setImportKernelError('');
+    try {
+      const picked = await api.pickLocalFile({
+        title: t('proxy.kernel.pickBinary', '选择 sing-box 二进制文件', 'Select sing-box binary'),
+        filters: ['sing-box.exe', 'sing-box', '*'],
+      });
+      if (picked) setImportKernelPath(picked);
+    } catch (err) {
+      setImportKernelError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const effectiveSimulateRoute = onSimulateRoute ?? api.simulateRoute;
-  const runtimeErrorText = actionError || status.lastError || '';
+  const visibleStatusError =
+    status.lastError && status.lastError !== dismissedLastError ? status.lastError : '';
+  const runtimeErrorText = actionError || visibleStatusError;
   const portConflict = isPortConflictError(runtimeErrorText);
+  const normalizedCoreVer = normalizeKernelVersion(status.kernelVersion);
+
+  const isTransitioning =
+    status.state === 'starting' || status.state === 'stopping' || busyAction === 'toggle';
+  const canStart = status.kernelInstalled && totalProfilesCount > 0;
+  const toggleDisabled = isTransitioning || (!status.running && !canStart);
 
   return (
     <div
@@ -527,498 +1040,1005 @@ export function ProxyWorkbench({
         className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden @[640px]:flex-row"
         data-testid="proxy-workbench-layout"
       >
-        {/* Left 192px SFW Sub-Sidebar (6 runtime views ONLY; NO Settings tab) */}
-      <aside
-        aria-label={t('proxy.sidebar.aria', '本机代理导航', 'Local Proxy Navigation')}
-        className="flex shrink-0 flex-col justify-between gap-2 border-b border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-3 py-2.5 @[640px]:w-[192px] @[640px]:min-w-[192px] @[640px]:border-r @[640px]:border-b-0 @[640px]:px-3 @[640px]:pt-4 @[640px]:pb-3.5"
-        data-testid="proxy-sidebar"
-      >
-        <div className="flex flex-col gap-2 @[640px]:gap-3">
-          <div className="flex items-center justify-between gap-2 px-1.5 @[640px]:flex-col @[640px]:items-stretch @[640px]:gap-1 @[640px]:px-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <h1 className="m-0 text-[14.5px] leading-tight font-semibold tracking-[-0.01em] text-[var(--rh-text-primary)]">
-                {t('proxy.sidebar.title', '本机代理', 'Local Proxy')}
-              </h1>
-              <Badge
-                variant={status.running ? 'success' : status.state === 'error' ? 'danger' : 'neutral'}
-                data-testid="proxy-sidebar-state-badge"
-              >
-                {status.running
-                  ? t('proxy.state.running', '运行中', 'Running')
-                  : status.state === 'error'
-                    ? t('proxy.state.error', '异常', 'Error')
-                    : t('proxy.state.stopped', '已停止', 'Stopped')}
-              </Badge>
-            </div>
-            <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--rh-text-muted)]">
-              <span>{t('proxy.sidebar.kernelLabel', '内核', 'Core')}</span>
-              <span className="mono truncate" data-testid="proxy-sidebar-kernel-ver">
-                {status.kernelInstalled
-                  ? safeMonoAscii(`sing-box ${status.kernelVersion || 'ok'}`)
-                  : 'sing-box missing'}
-              </span>
-              <span
-                aria-hidden="true"
-                className={
-                  status.running
-                    ? 'inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--rh-success)]'
-                    : 'inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--rh-text-muted)]/50'
-                }
-              />
-            </div>
-          </div>
-
-          <nav
-            role="tablist"
-            aria-label={t('proxy.sidebar.viewsAria', '本机代理视图', 'Local Proxy Views')}
-            className="flex flex-row flex-wrap gap-1 @[640px]:flex-col @[640px]:gap-0.5"
-            data-testid="proxy-subnav"
-          >
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeView === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  data-testid={`proxy-nav-${item.id}`}
-                  onClick={() => setActiveView(item.id)}
-                  className={
-                    isActive
-                      ? 'flex h-8 cursor-pointer items-center gap-2 rounded-[9px] bg-[var(--rh-bg-muted)] px-2.5 text-left text-[13px] font-semibold text-[var(--rh-text-primary)] transition-colors @[640px]:h-9 @[640px]:w-full @[640px]:px-3'
-                      : 'flex h-8 cursor-pointer items-center gap-2 rounded-[9px] bg-transparent px-2.5 text-left text-[13px] font-medium text-[var(--rh-text-secondary)] transition-colors hover:bg-[var(--rh-bg-muted)] hover:text-[var(--rh-text-primary)] @[640px]:h-9 @[640px]:w-full @[640px]:px-3'
-                  }
+        {/* Left 192px SFW Sub-Sidebar (dynamic tabs based on running & hasGroups) */}
+        <aside
+          aria-label={t('proxy.sidebar.aria', '本机代理导航', 'Local Proxy Navigation')}
+          className="flex shrink-0 flex-col justify-between gap-2 border-b border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-3 py-2.5 @[640px]:w-[192px] @[640px]:min-w-[192px] @[640px]:border-r @[640px]:border-b-0 @[640px]:px-3 @[640px]:pt-4 @[640px]:pb-3.5"
+          data-testid="proxy-sidebar"
+        >
+          <div className="flex flex-col gap-2 @[640px]:gap-3">
+            <div className="flex items-center justify-between gap-2 px-1.5 @[640px]:flex-col @[640px]:items-stretch @[640px]:gap-1 @[640px]:px-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h1 className="m-0 text-[14.5px] leading-tight font-semibold tracking-[-0.01em] text-[var(--rh-text-primary)]">
+                  {t('proxy.sidebar.title', '本机代理', 'Local Proxy')}
+                </h1>
+                <Badge
+                  variant={status.running ? 'success' : status.state === 'error' ? 'danger' : 'neutral'}
+                  data-testid="proxy-sidebar-state-badge"
                 >
-                  <Icon className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">{item.label}</span>
-                </button>
-              );
-            })}
-          </nav>
-        </div>
-
-        {/* Bottom Anti-Loop SSH Guard Summary Chip */}
-        <div
-          className="hidden flex-col gap-1 rounded-[10px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-2.5 py-2 text-[11px] text-[var(--rh-text-muted)] @[640px]:flex"
-          data-testid="proxy-antiloop-chip"
-        >
-          <div className="flex items-center gap-1.5 font-medium text-[var(--rh-text-primary)]">
-            <ShieldCheckIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-success)]" />
-            <span className="truncate">
-              {t('proxy.sidebar.antiLoopTitle', '防自环 SSH 守护', 'Anti-Loop SSH Guard')}
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-1">
-            <span>{t('proxy.sidebar.exemptHosts', '直连豁免主机', 'Direct hosts')}</span>
-            <span className="mono text-[var(--rh-text-secondary)]">
-              {status.antiLoopHostCount} IPs
-            </span>
-          </div>
-          <div className="mono truncate text-[10.5px] text-[var(--rh-text-muted)]">
-            {safeMonoAscii(status.mixedListen || `127.0.0.1:${status.mixedPort || 7897}`)}
-          </div>
-        </div>
-      </aside>
-
-      {/* Right Main Column with @container for responsive card stacking */}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--rh-bg-canvas)] [container-type:inline-size]">
-        {/* Top 44px Action Header */}
-        <header
-          className="flex min-h-[44px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-4 py-1.5"
-          data-testid="proxy-header"
-        >
-          <div className="flex min-w-0 items-center gap-2.5">
-            <button
-              type="button"
-              disabled={busyAction === 'toggle'}
-              data-testid="proxy-core-toggle"
-              aria-label={
-                status.running
-                  ? t('proxy.header.stopCore', '停止 sing-box 内核', 'Stop sing-box core')
-                  : t('proxy.header.startCore', '启动 sing-box 内核', 'Start sing-box core')
-              }
-              onClick={() => void handleToggleRunning()}
-              className={
-                status.running
-                  ? 'inline-flex h-[30px] cursor-pointer items-center gap-2 rounded-[8px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-muted)] px-2.5 text-[12px] text-[var(--rh-text-secondary)] transition-colors hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text-primary)] disabled:opacity-55'
-                  : 'inline-flex h-[30px] cursor-pointer items-center gap-2 rounded-[8px] border border-[var(--rh-primary)] bg-[var(--rh-primary)] px-2.5 text-[12px] font-medium text-[var(--rh-text-on-primary)] transition-colors hover:brightness-95 disabled:opacity-55'
-              }
-            >
-              {busyAction === 'toggle' ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : status.running ? (
-                <>
-                  <span className="mono" data-testid="proxy-uptime-text">
-                    {formatUptimeAscii(status.uptimeSec)}
-                  </span>
-                  <SquareIcon className="h-2.5 w-2.5 fill-current" />
-                </>
-              ) : (
-                <>
-                  <PlayIcon className="h-3 w-3 fill-current" />
-                  <span className="mono" data-testid="proxy-uptime-text">
-                    Start
-                  </span>
-                </>
-              )}
-            </button>
-
-            <h2
-              className="m-0 truncate text-[14px] font-semibold text-[var(--rh-text-primary)]"
-              data-testid="proxy-header-title"
-            >
-              {currentNav.headerTitle}
-            </h2>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1.5 text-[12px] text-[var(--rh-text-secondary)]">
-              <span>{t('proxy.header.sysProxy', '系统代理', 'System Proxy')}</span>
-              <Switch
-                checked={status.systemProxyEnabled}
-                disabled={busyAction === 'sysproxy'}
-                aria-label={t('proxy.header.sysProxyAria', '快捷系统代理开关', 'Quick system proxy switch')}
-                data-testid="proxy-header-sysproxy-switch"
-                onCheckedChange={(checked) => void handleToggleSysProxy(checked)}
-              />
+                  {status.running
+                    ? t('proxy.state.running', '运行中', 'Running')
+                    : status.state === 'error'
+                      ? t('proxy.state.error', '异常', 'Error')
+                      : t('proxy.state.stopped', '已停止', 'Stopped')}
+                </Badge>
+              </div>
+              <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--rh-text-muted)]">
+                <span>{t('proxy.sidebar.kernelLabel', '内核', 'Core')}</span>
+                <span className="mono truncate" data-testid="proxy-sidebar-kernel-ver">
+                  {status.kernelInstalled
+                    ? safeMonoAscii(`sing-box ${normalizedCoreVer || 'ok'}`)
+                    : 'sing-box missing'}
+                </span>
+                <span
+                  aria-hidden="true"
+                  className={
+                    status.running
+                      ? 'inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--rh-success)]'
+                      : 'inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--rh-text-muted)]/50'
+                  }
+                />
+              </div>
             </div>
 
-            <Button
-              size="sm"
-              variant="default"
-              disabled={busyAction === 'reload'}
-              data-testid="proxy-reload-btn"
-              onClick={() => void handleReload()}
+            <nav
+              role="tablist"
+              aria-label={t('proxy.sidebar.viewsAria', '本机代理视图', 'Local Proxy Views')}
+              className="flex flex-row flex-wrap gap-1 @[640px]:flex-col @[640px]:gap-0.5"
+              data-testid="proxy-subnav"
+              onKeyDown={(e) => {
+                const keys = ['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Home', 'End'];
+                if (!keys.includes(e.key)) return;
+                const idx = navItems.findIndex((item) => item.id === activeView);
+                if (idx < 0) return;
+                e.preventDefault();
+                let nextIdx = idx;
+                if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+                  nextIdx = (idx + 1) % navItems.length;
+                } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+                  nextIdx = (idx - 1 + navItems.length) % navItems.length;
+                } else if (e.key === 'Home') {
+                  nextIdx = 0;
+                } else if (e.key === 'End') {
+                  nextIdx = navItems.length - 1;
+                }
+                const nextItem = navItems[nextIdx];
+                setActiveView(nextItem.id);
+                navTabRefs.current[nextItem.id]?.focus();
+              }}
             >
-              <RefreshCwIcon className={busyAction === 'reload' ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} />
-              <span>{t('proxy.header.reload', '重载配置', 'Reload')}</span>
-            </Button>
-
-            {onOpenGlobalProxySettings && (
-              <Button
-                size="sm"
-                variant="ghost"
-                data-testid="proxy-open-settings-btn"
-                onClick={onOpenGlobalProxySettings}
-              >
-                <span>{t('proxy.header.settings', '代理设置', 'Proxy Settings')}</span>
-                <ExternalLinkIcon className="h-3 w-3" />
-              </Button>
-            )}
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const isActive = activeView === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    ref={(el) => {
+                      navTabRefs.current[item.id] = el;
+                    }}
+                    id={`proxy-tab-${item.id}`}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    aria-controls={`proxy-tabpanel-${item.id}`}
+                    tabIndex={isActive ? 0 : -1}
+                    data-testid={`proxy-nav-${item.id}`}
+                    onClick={() => setActiveView(item.id)}
+                    className={
+                      isActive
+                        ? 'flex h-8 cursor-pointer items-center gap-2 rounded-[var(--rh-radius-md)] bg-[var(--rh-bg-muted)] px-2.5 text-left text-[13px] font-semibold text-[var(--rh-text-primary)] transition-colors @[640px]:h-9 @[640px]:w-full @[640px]:px-3'
+                        : 'flex h-8 cursor-pointer items-center gap-2 rounded-[var(--rh-radius-md)] bg-transparent px-2.5 text-left text-[13px] font-medium text-[var(--rh-text-secondary)] transition-colors hover:bg-[var(--rh-bg-muted)] hover:text-[var(--rh-text-primary)] @[640px]:h-9 @[640px]:w-full @[640px]:px-3'
+                    }
+                  >
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
           </div>
-        </header>
 
-        {/* Scrollable Content Canvas */}
-        <main className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-4 py-4 @[640px]:px-6 @[640px]:py-5">
-          <div className="mx-auto flex w-full max-w-[880px] min-w-0 flex-col gap-3.5">
-            {/* Missing Kernel Actionable Banner */}
-            {!status.kernelInstalled && (
-              <Alert variant="warning" data-testid="proxy-missing-kernel-banner">
-                <div className="flex min-w-0 flex-1 flex-col gap-2">
-                  <div className="flex items-center gap-2">
-                    <AlertTriangleIcon className="h-4 w-4 shrink-0 text-[var(--rh-warning)]" />
-                    <AlertTitle>
-                      {t(
-                        'proxy.banner.missingKernelTitle',
-                        '尚未安装托管 sing-box 内核',
-                        'Managed sing-box kernel not installed',
-                      )}
-                    </AlertTitle>
-                  </div>
-                  <AlertDescription>
-                    {t(
-                      'proxy.banner.missingKernelDesc',
-                      '一键下载官方 SHA-256 校验版内核，或手动导入本地 sing-box 二进制文件以启用本机代理。',
-                      'Download the official SHA-256 verified binary in one click, or import a local sing-box executable to start local proxy.',
-                    )}
-                  </AlertDescription>
-                  {downloadProgress && downloadProgress.active && (
-                    <div className="flex flex-col gap-1 pt-1" data-testid="proxy-kernel-download-progress">
-                      <div className="flex items-center justify-between text-[11px] text-[var(--rh-text-secondary)]">
-                        <span>
-                          {t('proxy.kernel.downloading', '正在下载并校验内核...', 'Downloading & verifying kernel...')}
-                        </span>
-                        <span className="mono">
-                          {downloadProgress.percent}%
-                          {downloadProgress.totalBytes > 0
-                            ? ` (${formatBytesAscii(downloadProgress.downloadedBytes)} / ${formatBytesAscii(downloadProgress.totalBytes)})`
-                            : ''}
-                        </span>
-                      </div>
-                      <Progress value={downloadProgress.percent} aria-label="Kernel download progress" />
-                    </div>
-                  )}
+          {/* Bottom Anti-Loop SSH Guard Summary Chip */}
+          <div
+            className="hidden flex-col gap-1 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-2.5 py-2 text-[11px] text-[var(--rh-text-muted)] @[640px]:flex"
+            data-testid="proxy-antiloop-chip"
+          >
+            <div className="flex items-center gap-1.5 font-medium text-[var(--rh-text-primary)]">
+              <ShieldCheckIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-success)]" />
+              <span className="truncate">
+                {t('proxy.sidebar.antiLoopTitle', '防自环 SSH 守护', 'Anti-Loop SSH Guard')}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-1">
+              <span>{t('proxy.sidebar.exemptHosts', '直连豁免主机', 'Direct hosts')}</span>
+              <span className="mono text-[var(--rh-text-secondary)]">
+                {status.antiLoopHostCount} IPs
+              </span>
+            </div>
+            <div className="mono truncate text-[10.5px] text-[var(--rh-text-muted)]">
+              {safeMonoAscii(status.mixedListen || `127.0.0.1:${status.mixedPort || 7897}`)}
+            </div>
+          </div>
+        </aside>
+
+        {/* Right Main Column with @container for responsive card stacking */}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--rh-bg-canvas)] [container-type:inline-size]">
+          {/* Top 44px Authentic SFW Header */}
+          <header
+            className="flex min-h-[44px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-4 py-1.5"
+            data-testid="proxy-header"
+          >
+            <div className="flex min-w-0 items-center gap-2.5">
+              <button
+                type="button"
+                disabled={toggleDisabled}
+                aria-busy={isTransitioning ? 'true' : undefined}
+                data-testid="proxy-toggle-btn"
+                title={
+                  isTransitioning
+                    ? t('proxy.header.transitioning', '正在切换内核状态...', 'Updating core state...')
+                    : status.running
+                      ? t('proxy.header.stopCore', '停止 sing-box 内核', 'Stop sing-box core')
+                      : t('proxy.header.startCore', '启动 sing-box 内核', 'Start sing-box core')
+                }
+                aria-label={
+                  isTransitioning
+                    ? t('proxy.header.transitioning', '正在切换内核状态...', 'Updating core state...')
+                    : status.running
+                      ? t('proxy.header.stopCore', '停止 sing-box 内核', 'Stop sing-box core')
+                      : t('proxy.header.startCore', '启动 sing-box 内核', 'Start sing-box core')
+                }
+                onClick={() => void handleToggleRunning()}
+                className={
+                  isTransitioning
+                    ? 'inline-flex h-[30px] w-[30px] cursor-default items-center justify-center rounded-[8px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-muted)] text-[var(--rh-text-secondary)]'
+                    : status.running
+                      ? 'inline-flex h-[30px] cursor-pointer items-center gap-2 rounded-[8px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-muted)] px-2.5 text-[12px] text-[var(--rh-text-secondary)] transition-colors hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text-primary)] disabled:opacity-50'
+                      : 'inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-[8px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-muted)] text-[var(--rh-text-primary)] transition-colors hover:border-[var(--rh-border-strong)] hover:bg-[var(--rh-bg-subtle)] disabled:cursor-not-allowed disabled:opacity-45'
+                }
+              >
+                {isTransitioning ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" data-testid="proxy-toggle-spinner" />
+                ) : status.running ? (
+                  <>
+                    <span className="mono" data-testid="proxy-uptime-text">
+                      {formatUptimeAscii(displayUptimeSec)}
+                    </span>
+                    <SquareIcon className="h-2.5 w-2.5 fill-current" />
+                  </>
+                ) : (
+                  <PlayIcon className="h-3.5 w-3.5 fill-current" />
+                )}
+              </button>
+
+              <h2
+                className="m-0 truncate text-[14px] font-semibold text-[var(--rh-text-primary)]"
+                data-testid="proxy-header-title"
+              >
+                {currentNav.headerTitle}
+              </h2>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {status.running && (
+                <div className="flex items-center gap-1.5 text-[12px] text-[var(--rh-text-secondary)]">
+                  <span>{t('proxy.header.sysProxy', '系统代理', 'System Proxy')}</span>
+                  <Switch
+                    checked={status.systemProxyEnabled}
+                    disabled={busyAction === 'sysproxy'}
+                    aria-label={t('proxy.header.sysProxyAria', '快捷系统代理开关', 'Quick system proxy switch')}
+                    data-testid="proxy-header-sysproxy-switch"
+                    onCheckedChange={(checked) => void handleToggleSysProxy(checked)}
+                  />
                 </div>
-                <AlertAction className="shrink-0 flex-wrap">
-                  {downloadProgress && downloadProgress.active ? (
+              )}
+
+              {status.running && (
+                <Button
+                  size="sm"
+                  variant="default"
+                  disabled={busyAction === 'reload'}
+                  data-testid="proxy-reload-btn"
+                  onClick={() => void handleReload()}
+                >
+                  <RefreshCwIcon className={busyAction === 'reload' ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} />
+                  <span>{t('proxy.header.reload', '重载配置', 'Reload')}</span>
+                </Button>
+              )}
+
+              {activeView === 'overview' && status.running && (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  title={t('proxy.dashboardItems.title', '仪表项目', 'Dashboard Items')}
+                  aria-label={t('proxy.dashboardItems.title', '仪表项目', 'Dashboard Items')}
+                  data-testid="proxy-dashboard-items-btn"
+                  onClick={() => setDashboardItemsOpen(true)}
+                >
+                  <SlidersHorizontalIcon className="h-4 w-4" />
+                </Button>
+              )}
+
+              {onOpenGlobalProxySettings && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  data-testid="proxy-open-settings-btn"
+                  onClick={onOpenGlobalProxySettings}
+                >
+                  <span>{t('proxy.header.settings', '代理设置', 'Proxy Settings')}</span>
+                  <ExternalLinkIcon className="h-3 w-3" />
+                </Button>
+              )}
+            </div>
+          </header>
+
+          {/* Scrollable Content Canvas */}
+          <main className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-4 py-4 @[640px]:px-6 @[640px]:py-5">
+            <div className="mx-auto flex w-full max-w-[880px] min-w-0 flex-col gap-3.5">
+              {/* Missing Kernel Actionable Banner */}
+              {!status.kernelInstalled && (
+                <Alert variant="warning" data-testid="proxy-missing-kernel-banner">
+                  <div className="flex min-w-0 flex-1 flex-col gap-2">
+                    <div className="flex items-center gap-2">
+                      <AlertTriangleIcon className="h-4 w-4 shrink-0 text-[var(--rh-warning)]" />
+                      <AlertTitle>
+                        {t(
+                          'proxy.banner.missingKernelTitle',
+                          '尚未安装托管 sing-box 内核',
+                          'Managed sing-box kernel not installed',
+                        )}
+                      </AlertTitle>
+                    </div>
+                    <AlertDescription>
+                      {t(
+                        'proxy.banner.missingKernelDesc',
+                        '一键下载官方 SHA-256 校验版内核，或手动导入本地 sing-box 二进制文件以启用本机代理。',
+                        'Download the official SHA-256 verified binary in one click, or import a local sing-box executable to start local proxy.',
+                      )}
+                    </AlertDescription>
+                    {downloadProgress && downloadProgress.active && (
+                      <div className="flex flex-col gap-1 pt-1" data-testid="proxy-kernel-download-progress">
+                        <div className="flex items-center justify-between text-[11px] text-[var(--rh-text-secondary)]">
+                          <span>
+                            {t('proxy.kernel.downloading', '正在下载并校验内核...', 'Downloading & verifying kernel...')}
+                          </span>
+                          <span className="mono">
+                            {downloadProgress.percent}%
+                            {downloadProgress.totalBytes > 0
+                              ? ` (${formatBytesAscii(downloadProgress.downloadedBytes)} / ${formatBytesAscii(downloadProgress.totalBytes)})`
+                              : ''}
+                          </span>
+                        </div>
+                        <Progress value={downloadProgress.percent} aria-label="Kernel download progress" />
+                      </div>
+                    )}
+                  </div>
+                  <AlertAction className="shrink-0 flex-wrap">
+                    {downloadProgress && downloadProgress.active ? (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        data-testid="proxy-banner-cancel-download"
+                        onClick={() => void handleCancelDownload()}
+                      >
+                        <XIcon className="h-3.5 w-3.5" />
+                        <span>{t('proxy.common.cancel', '取消', 'Cancel')}</span>
+                      </Button>
+                    ) : (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          disabled={busyAction === 'download'}
+                          data-testid="proxy-banner-download-kernel"
+                          onClick={() => void handleDownloadKernel()}
+                        >
+                          <DownloadIcon className="h-3.5 w-3.5" />
+                          <span>{t('proxy.banner.downloadBtn', '一键下载内核', 'Download Kernel')}</span>
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="default"
+                          data-testid="proxy-banner-import-kernel"
+                          onClick={() => setImportKernelOpen(true)}
+                        >
+                          <UploadIcon className="h-3.5 w-3.5" />
+                          <span>{t('proxy.banner.importBtn', '导入本地二进制', 'Import Local Binary')}</span>
+                        </Button>
+                      </>
+                    )}
+                  </AlertAction>
+                </Alert>
+              )}
+
+              {/* Runtime / Port Conflict Alert Banner */}
+              {runtimeErrorText && (
+                <Alert variant="danger" data-testid="proxy-error-banner">
+                  <div className="flex min-w-0 flex-1 flex-col gap-1">
+                    <AlertTitle>
+                      {portConflict
+                        ? t('proxy.banner.portConflictTitle', '本地 Mixed 监听端口已被占用', 'Local Mixed Port Conflict')
+                        : t('proxy.banner.runtimeErrorTitle', '代理运行异常', 'Proxy Runtime Error')}
+                    </AlertTitle>
+                    <AlertDescription>
+                      <span className={isPureAscii(runtimeErrorText) ? 'mono break-all' : 'break-all'}>
+                        {isPureAscii(runtimeErrorText) ? safeMonoAscii(runtimeErrorText) : runtimeErrorText}
+                      </span>
+                    </AlertDescription>
+                  </div>
+                  <AlertAction>
+                    {portConflict && onOpenGlobalProxySettings && (
+                      <Button size="xs" variant="default" onClick={onOpenGlobalProxySettings}>
+                        <span>{t('proxy.banner.changePort', '修改端口', 'Change Port')}</span>
+                      </Button>
+                    )}
                     <Button
-                      size="sm"
-                      variant="danger"
-                      data-testid="proxy-banner-cancel-download"
-                      onClick={() => void handleCancelDownload()}
+                      size="xs"
+                      variant="ghost"
+                      aria-label={t('proxy.common.dismiss', '关闭提示', 'Dismiss')}
+                      data-testid="proxy-error-dismiss"
+                      onClick={() => {
+                        setActionError('');
+                        if (status.lastError) {
+                          setDismissedLastError(status.lastError);
+                        }
+                      }}
                     >
                       <XIcon className="h-3.5 w-3.5" />
-                      <span>{t('proxy.common.cancel', '取消', 'Cancel')}</span>
                     </Button>
-                  ) : (
-                    <>
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        disabled={busyAction === 'download'}
-                        data-testid="proxy-banner-download-kernel"
-                        onClick={() => void handleDownloadKernel()}
-                      >
-                        <DownloadIcon className="h-3.5 w-3.5" />
-                        <span>{t('proxy.banner.downloadBtn', '一键下载内核', 'Download Kernel')}</span>
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="default"
-                        data-testid="proxy-banner-import-kernel"
-                        onClick={() => setImportKernelOpen(true)}
-                      >
-                        <UploadIcon className="h-3.5 w-3.5" />
-                        <span>{t('proxy.banner.importBtn', '导入本地二进制', 'Import Local Binary')}</span>
-                      </Button>
-                    </>
-                  )}
-                </AlertAction>
-              </Alert>
-            )}
+                  </AlertAction>
+                </Alert>
+              )}
 
-            {/* Runtime / Port Conflict Alert Banner */}
-            {runtimeErrorText && (
-              <Alert variant="danger" data-testid="proxy-error-banner">
-                <div className="flex min-w-0 flex-1 flex-col gap-1">
-                  <AlertTitle>
-                    {portConflict
-                      ? t('proxy.banner.portConflictTitle', '本地 Mixed 监听端口已被占用', 'Local Mixed Port Conflict')
-                      : t('proxy.banner.runtimeErrorTitle', '代理运行异常', 'Proxy Runtime Error')}
-                  </AlertTitle>
-                  <AlertDescription>
-                    <span className={hasCjk(runtimeErrorText) ? 'break-all' : 'mono break-all'}>
-                      {hasCjk(runtimeErrorText) ? runtimeErrorText : safeMonoAscii(runtimeErrorText)}
-                    </span>
-                  </AlertDescription>
-                </div>
-                <AlertAction>
-                  {portConflict && onOpenGlobalProxySettings && (
-                    <Button size="xs" variant="default" onClick={onOpenGlobalProxySettings}>
-                      <span>{t('proxy.banner.changePort', '修改端口', 'Change Port')}</span>
-                    </Button>
-                  )}
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    aria-label={t('proxy.common.dismiss', '关闭提示', 'Dismiss')}
-                    onClick={() => setActionError('')}
-                  >
-                    <XIcon className="h-3.5 w-3.5" />
-                  </Button>
-                </AlertAction>
-              </Alert>
-            )}
+              {/* Active Sub-View */}
+              <div
+                role="tabpanel"
+                id={`proxy-tabpanel-${activeView}`}
+                aria-labelledby={`proxy-tab-${activeView}`}
+              >
+                {activeView === 'overview' && (
+                  <ProxyOverviewView
+                    locale={locale}
+                    status={status}
+                    upHistory={upHistory}
+                    downHistory={downHistory}
+                    subscriptionProfiles={subscriptionProfiles}
+                    externalProfiles={externalProfiles}
+                    dashboardCards={dashboardCards}
+                    busyAction={busyAction}
+                    refreshingProfileId={refreshingProfileId}
+                    onSelectMode={handleSetMode}
+                    onSelectProfile={handleSelectProfile}
+                    onToggleSystemProxy={handleToggleSysProxy}
+                    onOpenAddProfile={openAddProfileDialog}
+                    onEditExternalProfile={(profile) => void handleOpenEditProfile(profile)}
+                    onRefreshRemoteProfile={(id) => void handleRefreshRemoteProfile(id)}
+                    onDeleteExternalProfile={async (id) => {
+                      setActionError('');
+                      try {
+                        await api.deleteExternalProfile(id);
+                        const nextList = await api.listExternalProfiles();
+                        setExternalProfiles(nextList);
+                        if (status.activeSourceKind === 'external_file' && status.activeProfileId === id) {
+                          if (subscriptionProfiles[0]) {
+                            const nextStatus = await api.selectProfile(
+                              'subscription_profile',
+                              subscriptionProfiles[0].id,
+                            );
+                            applyStatus(nextStatus);
+                          } else if (nextList[0]) {
+                            const nextStatus = await api.selectProfile('external_file', nextList[0].id);
+                            applyStatus(nextStatus);
+                          } else {
+                            const nextStatus = await api.getStatus();
+                            applyStatus(nextStatus);
+                          }
+                        } else {
+                          const nextStatus = await api.getStatus();
+                          applyStatus(nextStatus);
+                        }
+                      } catch (err) {
+                        setActionError(err instanceof Error ? err.message : String(err));
+                      }
+                    }}
+                    onEditRoutingPolicy={onEditRoutingPolicy}
+                  />
+                )}
 
-            {/* Active Sub-View */}
-            {activeView === 'overview' && (
-              <ProxyOverviewView
-                locale={locale}
-                status={status}
-                upHistory={upHistory}
-                downHistory={downHistory}
-                subscriptionProfiles={subscriptionProfiles}
-                externalProfiles={externalProfiles}
-                busyAction={busyAction}
-                onSelectMode={handleSetMode}
-                onSelectProfile={handleSelectProfile}
-                onToggleSystemProxy={handleToggleSysProxy}
-                onOpenImportExternal={() => setImportExtOpen(true)}
-                onDeleteExternalProfile={async (id) => {
-                  await api.deleteExternalProfile(id);
-                  const nextList = await api.listExternalProfiles();
-                  setExternalProfiles(nextList);
-                  if (subscriptionProfiles[0]) {
-                    const nextStatus = await api.selectProfile(
-                      'subscription_profile',
-                      subscriptionProfiles[0].id,
-                    );
-                    applyStatus(nextStatus);
-                  }
-                }}
-                onEditRoutingPolicy={onEditRoutingPolicy}
-              />
-            )}
-
-            {activeView === 'groups' && (
-              <ProxyGroupsView
-                locale={locale}
-                groups={groups}
-                loading={loadingSubView}
-                onRefresh={() => refreshActiveViewData('groups')}
-                onSelectNode={async (groupName, nodeName) => {
-                  const updated = await api.selectGroupNode(groupName, nodeName);
-                  setGroups(updated);
-                }}
-                onTestNode={async (nodeName) => {
-                  const rtt = await api.testNodeDelay(nodeName);
-                  setGroups((prev) =>
-                    prev.map((g) => ({
-                      ...g,
-                      nodes: g.nodes.map((n) => (n.name === nodeName ? { ...n, delayMs: rtt } : n)),
-                    })),
-                  );
-                }}
-                onTestGroup={async (groupName) => {
-                  const delays = await api.testGroupDelay(groupName);
-                  setGroups((prev) =>
-                    prev.map((g) =>
-                      g.name !== groupName
-                        ? g
-                        : {
+                {activeView === 'groups' && status.running && (
+                  <ProxyGroupsView
+                    locale={locale}
+                    groups={groups}
+                    loading={loadingSubView}
+                    onRefresh={() => refreshActiveViewData('groups')}
+                    onSelectNode={async (groupName, nodeName) => {
+                      setActionError('');
+                      try {
+                        const updated = await api.selectGroupNode(groupName, nodeName);
+                        setGroups(updated);
+                      } catch (err) {
+                        setActionError(err instanceof Error ? err.message : String(err));
+                      }
+                    }}
+                    onTestNode={async (nodeName) => {
+                      setActionError('');
+                      try {
+                        const rtt = await api.testNodeDelay(nodeName);
+                        setGroups((prev) =>
+                          prev.map((g) => ({
                             ...g,
-                            nodes: g.nodes.map((n) =>
-                              typeof delays[n.name] === 'number'
-                                ? { ...n, delayMs: delays[n.name] }
-                                : n,
-                            ),
-                          },
-                    ),
-                  );
-                }}
-                onJumpToHost={onJumpToHost}
-              />
-            )}
+                            nodes: g.nodes.map((n) => (n.name === nodeName ? { ...n, delayMs: rtt } : n)),
+                          })),
+                        );
+                      } catch (err) {
+                        setActionError(err instanceof Error ? err.message : String(err));
+                      }
+                    }}
+                    onTestGroup={async (groupName) => {
+                      setActionError('');
+                      try {
+                        const delays = await api.testGroupDelay(groupName);
+                        setGroups((prev) =>
+                          prev.map((g) =>
+                            g.name !== groupName
+                              ? g
+                              : {
+                                  ...g,
+                                  nodes: g.nodes.map((n) =>
+                                    typeof delays[n.name] === 'number'
+                                      ? { ...n, delayMs: delays[n.name] }
+                                      : n,
+                                  ),
+                                },
+                          ),
+                        );
+                      } catch (err) {
+                        setActionError(err instanceof Error ? err.message : String(err));
+                      }
+                    }}
+                    onJumpToHost={onJumpToHost}
+                  />
+                )}
 
-            {activeView === 'connections' && (
-              <ProxyConnectionsView
-                locale={locale}
-                snapshot={connections}
-                paused={connPaused}
-                onTogglePause={() => setConnPaused((v) => !v)}
-                onCloseConnection={async (id) => {
-                  await api.closeConnection(id);
-                  const snap = await api.getConnections();
-                  setConnections(snap);
-                }}
-                onCloseAllConnections={async () => {
-                  await api.closeAllConnections();
-                  const snap = await api.getConnections();
-                  setConnections(snap);
-                }}
-              />
-            )}
+                {activeView === 'connections' && status.running && (
+                  <ProxyConnectionsView
+                    locale={locale}
+                    snapshot={connections}
+                    paused={connPaused}
+                    onTogglePause={() => setConnPaused((v) => !v)}
+                    onCloseConnection={async (id) => {
+                      setActionError('');
+                      try {
+                        await api.closeConnection(id);
+                        const snap = await api.getConnections();
+                        setConnections(snap);
+                      } catch (err) {
+                        setActionError(err instanceof Error ? err.message : String(err));
+                      }
+                    }}
+                    onCloseAllConnections={async () => {
+                      setActionError('');
+                      try {
+                        await api.closeAllConnections();
+                        const snap = await api.getConnections();
+                        setConnections(snap);
+                      } catch (err) {
+                        setActionError(err instanceof Error ? err.message : String(err));
+                      }
+                    }}
+                  />
+                )}
 
-            {activeView === 'rules' && (
-              <ProxyRulesView
-                locale={locale}
-                rules={rules}
-                loading={loadingSubView}
-                onRefresh={() => refreshActiveViewData('rules')}
-              />
-            )}
+                {activeView === 'rules' && status.running && (
+                  <ProxyRulesView
+                    locale={locale}
+                    rules={rules}
+                    loading={loadingSubView}
+                    onRefresh={() => refreshActiveViewData('rules')}
+                  />
+                )}
 
-            {activeView === 'logs' && (
-              <ProxyLogsView
-                locale={locale}
-                logs={logs}
-                level={logLevel}
-                onChangeLevel={(lv) => setLogLevel(lv)}
-                onClearLogs={async () => {
-                  await api.clearLogs();
-                  setLogs([]);
-                }}
-              />
-            )}
+                {activeView === 'logs' && (
+                  <ProxyLogsView
+                    locale={locale}
+                    logs={logs}
+                    logSeq={logSeq}
+                    level={logLevel}
+                    onChangeLevel={(lv) => setLogLevel(lv)}
+                    onClearLogs={async () => {
+                      setActionError('');
+                      try {
+                        await api.clearLogs();
+                        setLogs([]);
+                        setLogSeq((v) => v + 1);
+                      } catch (err) {
+                        setActionError(err instanceof Error ? err.message : String(err));
+                      }
+                    }}
+                  />
+                )}
 
-            {activeView === 'tools' && (
-              <ProxyToolsView
-                locale={locale}
-                status={status}
-                onRunConnectivityChecks={() => api.runConnectivityChecks()}
-                onSimulateRoute={effectiveSimulateRoute}
-              />
-            )}
-          </div>
-        </main>
+                {activeView === 'tools' && (
+                  <ProxyToolsView
+                    locale={locale}
+                    status={status}
+                    routingProfileId={activeRoutingProfileId}
+                    onRunConnectivityChecks={() => api.runConnectivityChecks()}
+                    onRunStunTest={(server) => api.runStunTest(server)}
+                    onSimulateRoute={effectiveSimulateRoute}
+                  />
+                )}
+              </div>
+            </div>
+          </main>
+        </div>
       </div>
-      </div>
 
-      {/* Dialog: Import External sing-box JSON/JSONC Profile */}
-      <Dialog open={importExtOpen} onOpenChange={setImportExtOpen}>
+      {/* Dialog: Dashboard Items (仪表项目) */}
+      <Dialog open={dashboardItemsOpen} onOpenChange={setDashboardItemsOpen}>
         <DialogPopup
           closeLabel={t('proxy.common.close', '关闭', 'Close')}
-          data-testid="proxy-import-external-dialog"
+          data-testid="proxy-dashboard-items-dialog"
+        >
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <SlidersHorizontalIcon className="h-4 w-4 text-[var(--rh-primary)]" />
+              <span>{t('proxy.dashboardItems.title', '仪表项目', 'Dashboard Items')}</span>
+            </DialogTitle>
+            <DialogDescription>
+              {t(
+                'proxy.dashboardItems.desc',
+                '控制概述页显示的卡片及其排序；配置卡片始终固定可见。',
+                'Toggle visibility and order of Overview cards; the Profile card stays pinned.',
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-1.5 px-4 py-3">
+            {dashboardCards.map((card, idx) => {
+              const isPermanent = card.id === 'profile';
+              return (
+                <div
+                  key={card.id}
+                  data-testid={`proxy-dash-item-${card.id}`}
+                  className="flex items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-3 py-2 text-[12.5px]"
+                >
+                  <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-0.5">
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        disabled={idx === 0}
+                        aria-label={t('proxy.dashboardItems.moveUp', '上移', 'Move up')}
+                        data-testid={`proxy-dash-up-${card.id}`}
+                        className="h-6 w-6"
+                        onClick={() => handleMoveDashboardCard(idx, -1)}
+                      >
+                        <ChevronUpIcon className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        disabled={idx === dashboardCards.length - 1}
+                        aria-label={t('proxy.dashboardItems.moveDown', '下移', 'Move down')}
+                        data-testid={`proxy-dash-down-${card.id}`}
+                        className="h-6 w-6"
+                        onClick={() => handleMoveDashboardCard(idx, 1)}
+                      >
+                        <ChevronDownIcon className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                    <span className="font-medium text-[var(--rh-text-primary)]">
+                      {dashboardCardLabel(card.id)}
+                    </span>
+                    {isPermanent && (
+                      <Badge variant="neutral">
+                        {t('proxy.dashboardItems.pinned', '固定', 'Pinned')}
+                      </Badge>
+                    )}
+                  </div>
+                  <Switch
+                    checked={isPermanent ? true : card.enabled}
+                    disabled={isPermanent}
+                    aria-label={dashboardCardLabel(card.id)}
+                    data-testid={`proxy-dash-toggle-${card.id}`}
+                    onCheckedChange={(checked) => handleToggleDashboardCard(card.id, checked)}
+                  />
+                </div>
+              );
+            })}
+          </div>
+          <DialogFooter>
+            <Button
+              size="sm"
+              variant="outline"
+              data-testid="proxy-dash-reset-btn"
+              onClick={handleResetDashboardCards}
+            >
+              <RotateCcwIcon className="h-3.5 w-3.5" />
+              <span>{t('proxy.dashboardItems.reset', '恢复默认', 'Reset Default')}</span>
+            </Button>
+            <Button size="sm" variant="primary" onClick={() => setDashboardItemsOpen(false)}>
+              {t('proxy.common.done', '完成', 'Done')}
+            </Button>
+          </DialogFooter>
+        </DialogPopup>
+      </Dialog>
+
+      {/* Dialog: New / Import Managed sing-box Profile (Remote URL + Local File/JSON) */}
+      <Dialog open={addProfileOpen} onOpenChange={setAddProfileOpen}>
+        <DialogPopup
+          closeLabel={t('proxy.common.close', '关闭', 'Close')}
+          data-testid="proxy-add-profile-dialog"
         >
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <FileCodeIcon className="h-4 w-4 text-[var(--rh-primary)]" />
-              <span>{t('proxy.profile.importDialogTitle', '导入外部 sing-box 配置文件', 'Import External sing-box Profile')}</span>
+              <span>{t('proxy.profile.addDialogTitle', '新建 / 导入 sing-box 配置', 'New / Import sing-box Profile')}</span>
             </DialogTitle>
             <DialogDescription>
               {t(
-                'proxy.profile.importDialogDesc',
-                '支持本地 .json / .jsonc 配置文件。RouteHelm 启动时会自动剥离特权 TUN 并注入防自环 SSH 直连规则。',
-                'Supports local .json / .jsonc configs. RouteHelm automatically strips privileged TUN inbounds and injects Anti-Loop SSH Direct rules.',
+                'proxy.profile.addDialogDesc',
+                '支持远程订阅 URL 自动更新或导入/编写本地 JSON 配置，保存前将执行 sing-box 语法校验。',
+                'Supports auto-updating Remote URL configs or local JSON files/content, validated with sing-box check before saving.',
               )}
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={(e) => void handleImportExternalSubmit(e)}>
+          <form onSubmit={(e) => void handleAddProfileSubmit(e)}>
             <div className="flex flex-col gap-3 px-4 py-3">
+              {/* Type Tabs: Remote URL vs Local File */}
+              <div
+                className="grid grid-cols-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] p-0.5"
+                role="tablist"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={addProfileTab === 'remote'}
+                  data-testid="proxy-add-tab-remote"
+                  onClick={() => {
+                    setAddProfileTab('remote');
+                    setAddProfileError('');
+                  }}
+                  className={
+                    addProfileTab === 'remote'
+                      ? 'flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-[6px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] text-[12.5px] font-semibold text-[var(--rh-text-primary)] shadow-[var(--rh-shadow-card)]'
+                      : 'flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-[6px] border border-transparent text-[12.5px] text-[var(--rh-text-secondary)] hover:text-[var(--rh-text-primary)]'
+                  }
+                >
+                  <GlobeIcon className="h-3.5 w-3.5" />
+                  <span>{t('proxy.profile.tabRemote', '远程 URL', 'Remote URL')}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={addProfileTab === 'local'}
+                  data-testid="proxy-add-tab-local"
+                  onClick={() => {
+                    setAddProfileTab('local');
+                    setAddProfileError('');
+                  }}
+                  className={
+                    addProfileTab === 'local'
+                      ? 'flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-[6px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] text-[12.5px] font-semibold text-[var(--rh-text-primary)] shadow-[var(--rh-shadow-card)]'
+                      : 'flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-[6px] border border-transparent text-[12.5px] text-[var(--rh-text-secondary)] hover:text-[var(--rh-text-primary)]'
+                  }
+                >
+                  <FileCodeIcon className="h-3.5 w-3.5" />
+                  <span>{t('proxy.profile.tabLocal', '本地文件', 'Local File')}</span>
+                </button>
+              </div>
+
               <div className="flex flex-col gap-1">
-                <label className="text-[12px] font-medium text-[var(--rh-text-secondary)]">
+                <label
+                  htmlFor="proxy-add-profile-name-input"
+                  className="text-[12px] font-medium text-[var(--rh-text-secondary)]"
+                >
                   {t('proxy.profile.nameLabel', '配置名称（可选）', 'Profile Name (optional)')}
                 </label>
                 <Input
-                  value={importExtName}
-                  onChange={(e) => setImportExtName(e.target.value)}
-                  placeholder="my-singbox.jsonc"
-                  data-testid="proxy-import-ext-name"
+                  id="proxy-add-profile-name-input"
+                  value={addProfileName}
+                  onChange={(e) => setAddProfileName(e.target.value)}
+                  placeholder={
+                    addProfileTab === 'remote'
+                      ? t('proxy.profile.nameAutoPlaceholder', '留空自动从 URL 提取', 'Leave blank to derive from URL')
+                      : 'my-singbox.json'
+                  }
+                  data-testid="proxy-add-name"
                 />
               </div>
-              <div className="flex flex-col gap-1">
-                <label className="text-[12px] font-medium text-[var(--rh-text-secondary)]">
-                  {t('proxy.profile.pathLabel', '本地配置文件路径', 'Local File Path')}
-                </label>
-                <div className="flex items-center gap-2">
-                  <Input
-                    value={importExtPath}
-                    onChange={(e) => setImportExtPath(e.target.value)}
-                    placeholder="C:/path/to/config.jsonc"
-                    data-testid="proxy-import-ext-path"
-                    className="flex-1"
-                  />
-                  {api.pickLocalFile && (
-                    <Button
-                      size="default"
-                      variant="default"
-                      onClick={() => void handlePickExternalFile()}
+
+              {addProfileTab === 'remote' ? (
+                <>
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="proxy-add-remote-url-input"
+                      className="text-[12px] font-medium text-[var(--rh-text-secondary)]"
                     >
-                      <FolderOpenIcon className="h-3.5 w-3.5" />
-                      <span>{t('proxy.common.browse', '浏览', 'Browse')}</span>
-                    </Button>
+                      {t('proxy.profile.remoteUrlLabel', '远程配置 URL', 'Remote Config URL')}
+                    </label>
+                    <Input
+                      id="proxy-add-remote-url-input"
+                      value={addRemoteUrl}
+                      onChange={(e) => setAddRemoteUrl(e.target.value)}
+                      placeholder="https://example.com/sing-box.json"
+                      data-testid="proxy-add-remote-url"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-3 py-2">
+                    <span className="text-[12.5px] text-[var(--rh-text-primary)]">
+                      {t('proxy.profile.autoUpdate', '自动更新', 'Auto Update')}
+                    </span>
+                    <Switch
+                      checked={addAutoUpdate}
+                      aria-label={t('proxy.profile.autoUpdate', '自动更新', 'Auto Update')}
+                      data-testid="proxy-add-auto-update"
+                      onCheckedChange={setAddAutoUpdate}
+                    />
+                  </div>
+                  {addAutoUpdate && (
+                    <div className="flex flex-col gap-1">
+                      <label
+                        htmlFor="proxy-add-interval-input"
+                        className="text-[12px] font-medium text-[var(--rh-text-secondary)]"
+                      >
+                        {t('proxy.profile.intervalLabel', '更新间隔（分钟，最小 15）', 'Update Interval (minutes, min 15)')}
+                      </label>
+                      <Input
+                        id="proxy-add-interval-input"
+                        type="number"
+                        min={15}
+                        value={addAutoUpdateInterval}
+                        onChange={(e) => setAddAutoUpdateInterval(e.target.value)}
+                        data-testid="proxy-add-interval"
+                      />
+                    </div>
                   )}
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="xs"
+                      variant={addProfileLocalMode === 'file' ? 'primary' : 'default'}
+                      data-testid="proxy-add-local-mode-file"
+                      onClick={() => setAddProfileLocalMode('file')}
+                    >
+                      {t('proxy.profile.pickLocalMode', '选择本地文件', 'Choose Local File')}
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant={addProfileLocalMode === 'content' ? 'primary' : 'default'}
+                      data-testid="proxy-add-local-mode-content"
+                      onClick={() => setAddProfileLocalMode('content')}
+                    >
+                      {t('proxy.profile.pasteJsonMode', '粘贴/编辑 JSON 内容', 'Paste / Edit JSON')}
+                    </Button>
+                  </div>
+
+                  {addProfileLocalMode === 'file' ? (
+                    <div className="flex flex-col gap-1">
+                      <label
+                        htmlFor="proxy-add-local-path-input"
+                        className="text-[12px] font-medium text-[var(--rh-text-secondary)]"
+                      >
+                        {t('proxy.profile.pathLabel', '本地配置文件路径', 'Local File Path')}
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <Input
+                          id="proxy-add-local-path-input"
+                          value={addLocalPath}
+                          onChange={(e) => setAddLocalPath(e.target.value)}
+                          placeholder="C:/path/to/config.jsonc"
+                          data-testid="proxy-add-local-path"
+                          className="flex-1"
+                        />
+                        {api.pickLocalFile && (
+                          <Button
+                            size="default"
+                            variant="default"
+                            onClick={() => void handlePickExternalFile()}
+                          >
+                            <FolderOpenIcon className="h-3.5 w-3.5" />
+                            <span>{t('proxy.common.browse', '浏览', 'Browse')}</span>
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-1">
+                      <label
+                        htmlFor="proxy-add-local-content-input"
+                        className="text-[12px] font-medium text-[var(--rh-text-secondary)]"
+                      >
+                        {t('proxy.profile.jsonContentLabel', 'sing-box JSON 配置内容', 'sing-box JSON Content')}
+                      </label>
+                      <textarea
+                        id="proxy-add-local-content-input"
+                        rows={7}
+                        value={addLocalContent}
+                        onChange={(e) => setAddLocalContent(e.target.value)}
+                        placeholder={'{\n  "outbounds": [{ "type": "direct", "tag": "direct" }]\n}'}
+                        data-testid="proxy-add-local-content"
+                        className="w-full rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] p-2.5 text-[12px] text-[var(--rh-text-primary)] outline-none focus-visible:border-[var(--rh-primary)]"
+                      />
+                    </div>
+                  )}
+                </>
+              )}
+
+              {addProfileError && (
+                <div className="text-[12px] text-[var(--rh-danger)]" data-testid="proxy-add-profile-error">
+                  {addProfileError}
                 </div>
-              </div>
-              {importExtError && (
-                <div className="text-[12px] text-[var(--rh-danger)]">{importExtError}</div>
               )}
             </div>
             <DialogFooter>
-              <Button size="sm" variant="outline" onClick={() => setImportExtOpen(false)}>
+              <Button size="sm" variant="outline" onClick={() => setAddProfileOpen(false)}>
                 {t('proxy.common.cancel', '取消', 'Cancel')}
               </Button>
               <Button
                 type="submit"
                 size="sm"
                 variant="primary"
-                disabled={importingExt}
-                data-testid="proxy-import-ext-submit"
+                disabled={addingProfile}
+                data-testid="proxy-add-profile-submit"
               >
-                {importingExt && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                <span>{t('proxy.profile.confirmImport', '导入并切换', 'Import & Activate')}</span>
+                {addingProfile && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>
+                  {addProfileTab === 'remote'
+                    ? t('proxy.profile.confirmCreateRemote', '下载校验并启用', 'Fetch, Check & Activate')
+                    : t('proxy.profile.confirmImport', '导入并切换', 'Import & Activate')}
+                </span>
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogPopup>
+      </Dialog>
+
+      {/* Dialog: Edit Managed Profile Metadata & JSON Content */}
+      <Dialog
+        open={Boolean(editProfileTarget)}
+        onOpenChange={(open) => {
+          if (!open) setEditProfileTarget(null);
+        }}
+      >
+        <DialogPopup
+          closeLabel={t('proxy.common.close', '关闭', 'Close')}
+          data-testid="proxy-edit-profile-dialog"
+        >
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <FileCodeIcon className="h-4 w-4 text-[var(--rh-primary)]" />
+              <span>
+                {editProfileTarget?.type === 'remote'
+                  ? t('proxy.profile.editRemoteTitle', '编辑远程配置 / 查看 JSON', 'Edit Remote Profile / View JSON')
+                  : t('proxy.profile.editLocalTitle', '编辑本地配置与 JSON', 'Edit Local Profile & JSON')}
+              </span>
+            </DialogTitle>
+            <DialogDescription>
+              {editProfileTarget?.type === 'remote'
+                ? t(
+                    'proxy.profile.editRemoteDesc',
+                    '修改远程 URL 将立即重新拉取并校验缓存；下方 JSON 预览为只读。',
+                    'Changing the remote URL immediately refetches and validates the cached JSON (read-only preview below).',
+                  )
+                : t(
+                    'proxy.profile.editLocalDesc',
+                    '保存前将自动运行 sing-box check 校验 JSON 合法性。',
+                    'JSON changes are validated via sing-box check before saving.',
+                  )}
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={(e) => void handleSaveEditProfile(e)}>
+            <div className="flex flex-col gap-3 px-4 py-3">
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor="proxy-edit-profile-name-input"
+                  className="text-[12px] font-medium text-[var(--rh-text-secondary)]"
+                >
+                  {t('proxy.profile.nameRequiredLabel', '配置名称', 'Profile Name')}
+                </label>
+                <Input
+                  id="proxy-edit-profile-name-input"
+                  value={editProfileName}
+                  onChange={(e) => setEditProfileName(e.target.value)}
+                  data-testid="proxy-edit-name"
+                />
+              </div>
+
+              {editProfileTarget?.type === 'remote' && (
+                <>
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="proxy-edit-remote-url-input"
+                      className="text-[12px] font-medium text-[var(--rh-text-secondary)]"
+                    >
+                      {t('proxy.profile.remoteUrlLabel', '远程配置 URL', 'Remote Config URL')}
+                    </label>
+                    <Input
+                      id="proxy-edit-remote-url-input"
+                      value={editProfileRemoteUrl}
+                      onChange={(e) => setEditProfileRemoteUrl(e.target.value)}
+                      data-testid="proxy-edit-remote-url"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-3 py-2">
+                    <span className="text-[12.5px] text-[var(--rh-text-primary)]">
+                      {t('proxy.profile.autoUpdate', '自动更新', 'Auto Update')}
+                    </span>
+                    <Switch
+                      checked={editProfileAutoUpdate}
+                      aria-label={t('proxy.profile.autoUpdate', '自动更新', 'Auto Update')}
+                      data-testid="proxy-edit-auto-update"
+                      onCheckedChange={setEditProfileAutoUpdate}
+                    />
+                  </div>
+                  {editProfileAutoUpdate && (
+                    <div className="flex flex-col gap-1">
+                      <label
+                        htmlFor="proxy-edit-interval-input"
+                        className="text-[12px] font-medium text-[var(--rh-text-secondary)]"
+                      >
+                        {t('proxy.profile.intervalLabel', '更新间隔（分钟，最小 15）', 'Update Interval (minutes, min 15)')}
+                      </label>
+                      <Input
+                        id="proxy-edit-interval-input"
+                        type="number"
+                        min={15}
+                        value={editProfileInterval}
+                        onChange={(e) => setEditProfileInterval(e.target.value)}
+                        data-testid="proxy-edit-interval"
+                      />
+                    </div>
+                  )}
+                </>
+              )}
+
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor="proxy-edit-content-input"
+                  className="text-[12px] font-medium text-[var(--rh-text-secondary)]"
+                >
+                  {editProfileTarget?.type === 'remote'
+                    ? t('proxy.profile.cachedJsonReadonly', '缓存 JSON 内容（只读）', 'Cached JSON Content (read-only)')
+                    : t('proxy.profile.jsonContentLabel', 'sing-box JSON 配置内容', 'sing-box JSON Content')}
+                </label>
+                {editProfileLoading ? (
+                  <div className="flex h-32 items-center justify-center rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]">
+                    <Loader2 className="h-4 w-4 animate-spin text-[var(--rh-text-muted)]" />
+                  </div>
+                ) : (
+                  <textarea
+                    id="proxy-edit-content-input"
+                    rows={8}
+                    readOnly={editProfileTarget?.type === 'remote'}
+                    value={editProfileContent}
+                    onChange={(e) => setEditProfileContent(e.target.value)}
+                    data-testid="proxy-edit-content"
+                    className="w-full rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] p-2.5 text-[12px] text-[var(--rh-text-primary)] outline-none focus-visible:border-[var(--rh-primary)]"
+                  />
+                )}
+              </div>
+
+              {editProfileError && (
+                <div className="text-[12px] text-[var(--rh-danger)]">{editProfileError}</div>
+              )}
+            </div>
+            <DialogFooter>
+              <Button size="sm" variant="outline" onClick={() => setEditProfileTarget(null)}>
+                {t('proxy.common.cancel', '取消', 'Cancel')}
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                variant="primary"
+                disabled={editProfileSaving || editProfileLoading}
+                data-testid="proxy-edit-profile-submit"
+              >
+                {editProfileSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>{t('proxy.common.save', '保存', 'Save')}</span>
               </Button>
             </DialogFooter>
           </form>
@@ -1045,20 +2065,29 @@ export function ProxyWorkbench({
           </DialogHeader>
           <form onSubmit={(e) => void handleImportLocalKernelSubmit(e)}>
             <div className="flex flex-col gap-3 px-4 py-3">
-              <div className="flex items-center gap-2">
-                <Input
-                  value={importKernelPath}
-                  onChange={(e) => setImportKernelPath(e.target.value)}
-                  placeholder="C:/Downloads/sing-box.exe"
-                  data-testid="proxy-import-kernel-path"
-                  className="flex-1"
-                />
-                {api.pickLocalFile && (
-                  <Button size="default" variant="default" onClick={() => void handlePickKernelFile()}>
-                    <FolderOpenIcon className="h-3.5 w-3.5" />
-                    <span>{t('proxy.common.browse', '浏览', 'Browse')}</span>
-                  </Button>
-                )}
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor="proxy-import-kernel-path-input"
+                  className="text-[12px] font-medium text-[var(--rh-text-secondary)]"
+                >
+                  {t('proxy.kernel.pathLabel', '本地 sing-box 二进制路径', 'Local sing-box Binary Path')}
+                </label>
+                <div className="flex items-center gap-2">
+                  <Input
+                    id="proxy-import-kernel-path-input"
+                    value={importKernelPath}
+                    onChange={(e) => setImportKernelPath(e.target.value)}
+                    placeholder="C:/Downloads/sing-box.exe"
+                    data-testid="proxy-import-kernel-path"
+                    className="flex-1"
+                  />
+                  {api.pickLocalFile && (
+                    <Button size="default" variant="default" onClick={() => void handlePickKernelFile()}>
+                      <FolderOpenIcon className="h-3.5 w-3.5" />
+                      <span>{t('proxy.common.browse', '浏览', 'Browse')}</span>
+                    </Button>
+                  )}
+                </div>
               </div>
               {importKernelError && (
                 <div className="text-[12px] text-[var(--rh-danger)]">{importKernelError}</div>

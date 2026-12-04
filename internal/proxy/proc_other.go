@@ -3,6 +3,7 @@
 package proxy
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -94,4 +95,12 @@ func terminateProcessByPID(pid int, grace time.Duration) error {
 	}
 	_ = syscall.Kill(pid, syscall.SIGKILL)
 	return nil
+}
+
+func isProcessAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
 }

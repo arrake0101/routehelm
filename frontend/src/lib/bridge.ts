@@ -52,6 +52,7 @@ import type {
   ConnectionsSnapshotDTO,
   ConnectivityCheckResult,
   ConnectivityCheckTarget,
+  CreateManagedProfileInput,
   ExternalProxyProfile,
   KernelDownloadProgress,
   LocalProxySettings,
@@ -60,6 +61,7 @@ import type {
   ProxyImportExternalInput,
   ProxyLogEntry,
   ProxyLogLevel,
+  ProxyMemorySample,
   ProxyMode,
   ProxyRuleDTO,
   ProxyRuntimeStatus,
@@ -67,6 +69,8 @@ import type {
   ProxyStartInput,
   ProxySubscriptionProfileOption,
   ProxyTrafficSample,
+  STUNCheckResult,
+  UpdateManagedProfileInput,
 } from './proxy-types';
 import { adaptLegacyTheme, auditThemeWcag, BUILTIN_PRESETS, sanitizeThemeSlice } from './theme';
 import {
@@ -2147,25 +2151,31 @@ export const SettingsApi = {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<ManagedSingBoxInfo>('SettingsService.GetManagedSingBoxStatus', {}, []);
     }
+    const st = await standaloneProxyApi.getStatus();
+    standalone.singBoxInfo = {
+      ...standalone.singBoxInfo,
+      installed: st.kernelInstalled,
+      source: st.kernelSource || 'missing',
+      version: st.kernelVersion || '',
+      path: st.kernelPath || '',
+      expectedPath: st.kernelPath || standalone.singBoxInfo.expectedPath,
+    };
     return { ...standalone.singBoxInfo };
   },
 
   async downloadManagedSingBox(version = ''): Promise<ManagedSingBoxInfo> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<ManagedSingBoxInfo>(
-        'SettingsService.DownloadManagedSingBox',
-        { version },
-        [version],
-      );
-    }
-    standalone.singBoxInfo = {
-      ...standalone.singBoxInfo,
-      installed: true,
-      source: 'managed',
-      version: version.trim() || '1.11.4',
-      path: standalone.singBoxInfo.expectedPath,
+    const st = await ProxyApi.downloadKernel({ version });
+    const info: ManagedSingBoxInfo = {
+      installed: st.kernelInstalled,
+      path: st.kernelPath,
+      expectedPath: st.kernelPath || standalone.singBoxInfo.expectedPath,
+      source: st.kernelSource || 'managed',
+      version: st.kernelVersion || version.trim(),
     };
-    return { ...standalone.singBoxInfo };
+    if (detectRuntimeMode() === 'standalone') {
+      standalone.singBoxInfo = { ...info };
+    }
+    return info;
   },
 };
 
@@ -6027,6 +6037,14 @@ export const ProxyApi: ProxyApiBridge = {
     );
   },
 
+  async runStunTest(server?: string): Promise<STUNCheckResult> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.runStunTest(server);
+    }
+    const target = server ?? '';
+    return callBackend<STUNCheckResult>('ProxyService.RunSTUNTest', { server: target }, [target]);
+  },
+
   async listExternalProfiles(): Promise<ExternalProxyProfile[]> {
     if (detectRuntimeMode() === 'standalone') {
       return standaloneProxyApi.listExternalProfiles();
@@ -6045,6 +6063,34 @@ export const ProxyApi: ProxyApiBridge = {
       return standaloneProxyApi.importExternalProfile(input);
     }
     return callBackend<ExternalProxyProfile>('ProxyService.ImportExternalProfile', input, [input]);
+  },
+
+  async createManagedProfile(input: CreateManagedProfileInput): Promise<ExternalProxyProfile> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.createManagedProfile(input);
+    }
+    return callBackend<ExternalProxyProfile>('ProxyService.CreateManagedProfile', input, [input]);
+  },
+
+  async updateManagedProfile(input: UpdateManagedProfileInput): Promise<ExternalProxyProfile> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.updateManagedProfile(input);
+    }
+    return callBackend<ExternalProxyProfile>('ProxyService.UpdateManagedProfile', input, [input]);
+  },
+
+  async refreshRemoteProfile(id: string): Promise<ExternalProxyProfile> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.refreshRemoteProfile(id);
+    }
+    return callBackend<ExternalProxyProfile>('ProxyService.RefreshRemoteProfile', { id }, [id]);
+  },
+
+  async getProfileContent(id: string): Promise<string> {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.getProfileContent(id);
+    }
+    return (await callBackend<string | null>('ProxyService.GetProfileContent', { id }, [id])) ?? '';
   },
 
   async deleteExternalProfile(id: string): Promise<void> {
@@ -6188,6 +6234,34 @@ export const ProxyApi: ProxyApiBridge = {
     return subscribeEvent<ProxyTrafficSample>('proxy:traffic', (payload) => {
       if (payload && typeof payload === 'object') {
         cb(payload);
+      }
+    });
+  },
+
+  subscribeMemory(cb: (sample: ProxyMemorySample) => void): () => void {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.subscribeMemory
+        ? standaloneProxyApi.subscribeMemory(cb)
+        : () => {};
+    }
+    return subscribeEvent<ProxyMemorySample>('proxy:memory', (payload) => {
+      if (payload && typeof payload === 'object') {
+        cb({
+          memoryBytes: typeof payload.memoryBytes === 'number' ? payload.memoryBytes : 0,
+        });
+      }
+    });
+  },
+
+  subscribeConnections(cb: (snapshot: ConnectionsSnapshotDTO) => void): () => void {
+    if (detectRuntimeMode() === 'standalone') {
+      return standaloneProxyApi.subscribeConnections
+        ? standaloneProxyApi.subscribeConnections(cb)
+        : () => {};
+    }
+    return subscribeEvent<ConnectionsSnapshotDTO>('proxy:connections', (payload) => {
+      if (payload && typeof payload === 'object') {
+        cb(normalizeConnectionsSnapshot(payload));
       }
     });
   },

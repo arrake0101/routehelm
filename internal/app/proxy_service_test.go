@@ -7,6 +7,8 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -20,7 +22,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"routehelm/internal/config"
 	"routehelm/internal/probe"
@@ -105,7 +109,11 @@ func TestHelperAppFakeSidecar(t *testing.T) {
 		mu.Lock()
 		m := mode
 		mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{"mode": m})
+		resp := map[string]any{"mode": m}
+		if rawList := strings.TrimSpace(os.Getenv("ROUTEHELM_APP_TEST_MODE_LIST")); rawList != "" {
+			resp["mode-list"] = strings.Split(rawList, ",")
+		}
+		_ = json.NewEncoder(w).Encode(resp)
 	})
 	mux.HandleFunc("/proxies", func(w http.ResponseWriter, r *http.Request) {
 		if !auth(w, r) {
@@ -370,9 +378,9 @@ func TestProxyServiceHTTPBridgeAndErrorMapping(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for SetMode(global), got %d: %s", rec.Code, rec.Body.String())
 	}
-	rec, _ = callProxyRPC(t, handler, "ProxyService.SetMode", map[string]any{"mode": "invalid_mode"})
+	rec, _ = callProxyRPC(t, handler, "ProxyService.SetMode", map[string]any{"mode": "bad\nmode"})
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for invalid mode, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 400 for invalid mode with control char, got %d: %s", rec.Code, rec.Body.String())
 	}
 
 	rec, body = callProxyRPC(t, handler, "ProxyService.SaveSettings", map[string]any{
@@ -797,5 +805,681 @@ func TestWailsTrayLabelsAndTooltipIncludeProxy(t *testing.T) {
 	}
 	if tip := buildTrayTooltip(deps); !strings.Contains(tip, "RouteHelm") {
 		t.Fatalf("unexpected tray tooltip: %q", tip)
+	}
+}
+
+func TestProxyService_HardeningSettingsRevValidationPickTitleAndClearCache(t *testing.T) {
+	deps := newTestProxyDeps(t)
+	handler := NewHTTPHandler(deps, nil)
+
+	// 1. Settings-mutating ProxyService & ProbeService RPCs return X-RouteHelm-Settings-Rev header.
+	rec, _ := callProxyRPC(t, handler, "ProxyService.SetMode", map[string]any{"mode": "global"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("SetMode failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rev1, err := strconv.ParseUint(rec.Header().Get("X-RouteHelm-Settings-Rev"), 10, 64)
+	if err != nil || rev1 == 0 {
+		t.Fatalf("expected positive X-RouteHelm-Settings-Rev on ProxyService.SetMode, got %q", rec.Header().Get("X-RouteHelm-Settings-Rev"))
+	}
+
+	// 2. SaveSettings enforces 127.0.0.1 when AllowLAN=false and returns newer X-RouteHelm-Settings-Rev.
+	rec, _ = callProxyRPC(t, handler, "ProxyService.SaveSettings", map[string]any{
+		"mixedHost": "0.0.0.0",
+		"mixedPort": 17901,
+		"allowLan":  false,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("SaveSettings failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rev2, err := strconv.ParseUint(rec.Header().Get("X-RouteHelm-Settings-Rev"), 10, 64)
+	if err != nil || rev2 <= rev1 {
+		t.Fatalf("expected X-RouteHelm-Settings-Rev > %d on ProxyService.SaveSettings, got %q", rev1, rec.Header().Get("X-RouteHelm-Settings-Rev"))
+	}
+	if deps.Config.Get().LocalProxy.MixedHost != "127.0.0.1" {
+		t.Fatalf("expected SaveSettings to enforce 127.0.0.1 when !AllowLAN, got %q", deps.Config.Get().LocalProxy.MixedHost)
+	}
+
+	// 3. SelectProfile validates existence BEFORE persisting to settings.json.
+	rec, _ = callProxyRPC(t, handler, "ProxyService.SelectProfile", map[string]any{
+		"sourceKind": "subscription_profile",
+		"profileId":  "nonexistent-sub-id",
+	})
+	if rec.Code == http.StatusOK {
+		t.Fatalf("expected SelectProfile to reject nonexistent subscription profile")
+	}
+	if deps.Config.Get().LocalProxy.ActiveProfileID == "nonexistent-sub-id" {
+		t.Fatalf("SelectProfile must not persist nonexistent subscription profile ID")
+	}
+	rec, _ = callProxyRPC(t, handler, "ProxyService.SelectProfile", map[string]any{
+		"sourceKind": "external_file",
+		"profileId":  "nonexistent-ext-id",
+	})
+	if rec.Code == http.StatusOK {
+		t.Fatalf("expected SelectProfile to reject nonexistent external profile")
+	}
+	if deps.Config.Get().LocalProxy.ActiveProfileID == "nonexistent-ext-id" {
+		t.Fatalf("SelectProfile must not persist nonexistent external profile ID")
+	}
+
+	// Valid external profile select succeeds and SaveSettings with empty ActiveProfileID preserves it.
+	extPath := filepath.Join(t.TempDir(), "valid-ext.jsonc")
+	if err := os.WriteFile(extPath, []byte(`{"outbounds":[{"type":"direct","tag":"Direct"}]}`), 0o600); err != nil {
+		t.Fatalf("write ext: %v", err)
+	}
+	prof, err := deps.ProxySvc.ImportExternalProfile(ProxyImportExternalRequest{Name: "Valid Ext", Path: extPath})
+	if err != nil {
+		t.Fatalf("ImportExternalProfile: %v", err)
+	}
+	rec, _ = callProxyRPC(t, handler, "ProxyService.SelectProfile", map[string]any{
+		"sourceKind": "external_file",
+		"profileId":  prof.ID,
+	})
+	if rec.Code != http.StatusOK || rec.Header().Get("X-RouteHelm-Settings-Rev") == "" {
+		t.Fatalf("SelectProfile(valid) failed or missing rev: %d hdr=%q", rec.Code, rec.Header().Get("X-RouteHelm-Settings-Rev"))
+	}
+	savedAfter, err := deps.ProxySvc.SaveSettings(config.LocalProxySettings{
+		MixedHost:        "127.0.0.1",
+		MixedPort:        17902,
+		AllowLAN:         false,
+		BypassList:       "localhost;<local>",
+		ActiveSourceKind: "",
+		ActiveProfileID:  "",
+	})
+	if err != nil {
+		t.Fatalf("SaveSettings preserving active profile failed: %v", err)
+	}
+	if savedAfter.ActiveSourceKind != proxy.SourceExternalFile || savedAfter.ActiveProfileID != prof.ID {
+		t.Fatalf("expected SaveSettings to preserve active external profile (%s), got %+v", prof.ID, savedAfter)
+	}
+
+	// 4. PickLocalFile passes title through to desktop file picker callback.
+	var pickedMode, pickedTitle string
+	deps.SetLocalPathPickerWithTitle(func(mode, title string) (string, error) {
+		pickedMode = mode
+		pickedTitle = title
+		return extPath, nil
+	})
+	gotPath, err := deps.ProxySvc.PickLocalFile("Choose sing-box Config")
+	if err != nil || gotPath != extPath || pickedMode != "file" || pickedTitle != "Choose sing-box Config" {
+		t.Fatalf("PickLocalFile title forwarding failed: path=%q mode=%q title=%q err=%v", gotPath, pickedMode, pickedTitle, err)
+	}
+
+	// 5. ProbeService.SaveHubConfig also returns X-RouteHelm-Settings-Rev.
+	rec, _ = callProxyRPC(t, handler, "ProbeService.SaveHubConfig", map[string]any{
+		"mode":         "disabled",
+		"fallbackPort": 19080,
+	})
+	if rec.Code != http.StatusOK || rec.Header().Get("X-RouteHelm-Settings-Rev") == "" {
+		t.Fatalf("ProbeService.SaveHubConfig missing rev: code=%d rev=%q body=%s", rec.Code, rec.Header().Get("X-RouteHelm-Settings-Rev"), rec.Body.String())
+	}
+}
+
+func TestProxyService_AntiLoopDiffAndClearCacheRestartsSidecar(t *testing.T) {
+	deps := newTestProxyDeps(t)
+	ctx := context.Background()
+
+	if err := deps.Store.UpsertHost(ctx, store.HostRecord{
+		ID: "h1", Name: "VPS-1", Host: "203.0.113.50", Port: 22, Username: "root", CredRef: "vault://ssh/h1",
+	}); err != nil {
+		t.Fatalf("UpsertHost: %v", err)
+	}
+
+	extPath := filepath.Join(t.TempDir(), "antiloop-ext.jsonc")
+	if err := os.WriteFile(extPath, []byte(`{
+		"outbounds": [
+			{"type": "selector", "tag": "Proxy", "outbounds": ["Direct"]},
+			{"type": "direct", "tag": "Direct"}
+		],
+		"route": {
+			"rules": [
+				{"action": "sniff"},
+				{"clash_mode": "direct", "outbound": "Direct"},
+				{"clash_mode": "global", "outbound": "Proxy"}
+			],
+			"final": "Proxy"
+		}
+	}`), 0o600); err != nil {
+		t.Fatalf("write ext: %v", err)
+	}
+
+	fakeSys := &fakeAppSysProxyBackend{}
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	deps.Proxy = proxy.NewManager(proxy.ManagerConfig{
+		DataDir:         deps.Paths.DataDir,
+		CacheDir:        deps.Paths.CacheDir,
+		SysProxyBackend: fakeSys,
+		GuardSpawner:    noopGuardSpawner{},
+		ResolveKernelFunc: func(_ string) proxy.KernelInfo {
+			return proxy.KernelInfo{Installed: true, Path: exePath, Source: "managed", Version: "1.14.3"}
+		},
+		CompileFunc: func(cctx context.Context, req proxy.CompileRequest) (proxy.CompileResult, error) {
+			anti := collectAntiLoopTargets(cctx, deps)
+			compiled, cerr := deps.Subscription.CompileForSidecar(cctx, subscription.SidecarCompileOptions{
+				SourceKind:          req.SourceKind,
+				ProfileID:           req.ProfileID,
+				ExternalFilePath:    req.ExternalFilePath,
+				MixedListenHost:     req.MixedListenHost,
+				MixedPort:           req.MixedPort,
+				AllowLAN:            req.AllowLAN,
+				ClashAPIAddr:        req.ClashAPIAddr,
+				ClashAPISecret:      req.ClashAPISecret,
+				DefaultMode:         req.DefaultMode,
+				CacheFilePath:       req.CacheFilePath,
+				DirectBypassIPs:     anti.RawIPs,
+				DirectBypassDomains: anti.RawDomains,
+			})
+			if cerr != nil {
+				return proxy.CompileResult{}, cerr
+			}
+			deps.ProxySvc.recordAppliedAntiLoop(anti)
+			return proxy.CompileResult{
+				ConfigJSON:          compiled.ConfigJSON,
+				ExtraSecrets:        compiled.ExtraSecrets,
+				AntiLoopHostCount:   anti.HostCount,
+				AntiLoopProbeDomain: anti.ProbeDomain,
+				AntiLoopCIDRs:       anti.CIDRs,
+				AntiLoopDomains:     anti.Domains,
+				DirectTag:           compiled.DirectTag,
+				ProfileName:         compiled.ProfileName,
+			}, nil
+		},
+		ScrubFunc: func(s string) string { return deps.Vault.ScrubText(s) },
+		EmitFunc:  deps.Emit,
+		SidecarCommandFunc: func(cctx context.Context, _ string, configPath string) *exec.Cmd {
+			cmd := exec.CommandContext(cctx, exePath, "-test.run=^TestHelperAppFakeSidecar$", "--", "-c", configPath)
+			cmd.Env = append(os.Environ(), "ROUTEHELM_APP_TEST_FAKE_SIDECAR=1")
+			return cmd
+		},
+	})
+
+	prof, err := deps.ProxySvc.ImportExternalProfile(ProxyImportExternalRequest{Name: "AntiLoop Ext", Path: extPath})
+	if err != nil {
+		t.Fatalf("ImportExternalProfile: %v", err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	freePort := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	lp := deps.Config.Get().LocalProxy
+	lp.MixedPort = freePort
+	if _, err := deps.ProxySvc.SaveSettings(lp); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+
+	enableSys := true
+	st, err := deps.ProxySvc.Start(ProxyStartRequest{
+		SourceKind:  proxy.SourceExternalFile,
+		ProfileID:   prof.ID,
+		Mode:        "global",
+		SystemProxy: &enableSys,
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _, _ = deps.ProxySvc.Stop() }()
+
+	// 1. Anti-loop diff: unchanged hosts -> antiLoopTargetsChanged must be false!
+	if deps.ProxySvc.antiLoopTargetsChanged(collectAntiLoopTargets(ctx, deps)) {
+		t.Fatalf("expected antiLoopTargetsChanged=false when hosts unchanged")
+	}
+	// Adding a new VPS IP -> antiLoopTargetsChanged must become true!
+	if err := deps.Store.UpsertHost(ctx, store.HostRecord{
+		ID: "h2", Name: "VPS-2", Host: "198.51.100.88", Port: 22, Username: "root", CredRef: "vault://ssh/h2",
+	}); err != nil {
+		t.Fatalf("UpsertHost h2: %v", err)
+	}
+	if !deps.ProxySvc.antiLoopTargetsChanged(collectAntiLoopTargets(ctx, deps)) {
+		t.Fatalf("expected antiLoopTargetsChanged=true after adding new host IP")
+	}
+
+	// 2. ClearKernelCache while running stops Sidecar, removes cache.db, and restarts preserving Mode=global & SystemProxy=true!
+	cacheDBPath := filepath.Join(deps.Paths.CacheDir, "singbox", "cache.db")
+	if err := os.MkdirAll(filepath.Dir(cacheDBPath), 0o700); err != nil {
+		t.Fatalf("mkdir cache: %v", err)
+	}
+	if err := os.WriteFile(cacheDBPath, []byte("fake-bbolt-cache"), 0o600); err != nil {
+		t.Fatalf("write fake cache.db: %v", err)
+	}
+	origPID := st.PID
+	if err := deps.ProxySvc.ClearKernelCache(); err != nil {
+		t.Fatalf("ClearKernelCache while running failed: %v", err)
+	}
+	if _, err := os.Stat(cacheDBPath); !os.IsNotExist(err) {
+		t.Fatalf("expected cache.db deleted by ClearKernelCache, stat err=%v", err)
+	}
+	afterClear, err := deps.ProxySvc.GetStatus()
+	if err != nil {
+		t.Fatalf("GetStatus after ClearKernelCache: %v", err)
+	}
+	if !afterClear.Running || afterClear.PID == origPID || afterClear.Mode != "global" || !afterClear.SystemProxyEnabled {
+		t.Fatalf("expected Sidecar restarted after ClearKernelCache preserving Mode=global & SystemProxy=true, got %+v (origPID=%d)", afterClear, origPID)
+	}
+}
+
+func TestProxyService_ManagedRemoteLocalProfilesVaultAndAutoUpdate(t *testing.T) {
+	defer proxy.SetRemoteProfileAllowLoopbackForTest(true)()
+
+	deps := newTestProxyDeps(t)
+	handler := NewHTTPHandler(deps, nil)
+
+	const (
+		validConfigV1 = `{"outbounds":[{"type":"selector","tag":"Proxy","outbounds":["Direct"]},{"type":"direct","tag":"Direct"}],"route":{"rules":[{"action":"sniff"},{"clash_mode":"Direct","outbound":"Direct"},{"clash_mode":"Global","outbound":"Proxy"}],"final":"Proxy"}}`
+		validConfigV2 = `{"outbounds":[{"type":"selector","tag":"Proxy","outbounds":["Direct"]},{"type":"direct","tag":"Direct"}],"route":{"rules":[{"action":"sniff"},{"clash_mode":"Direct","outbound":"Direct"},{"clash_mode":"Global","outbound":"Proxy"},{"domain":["example.org"],"outbound":"Direct"}],"final":"Proxy"}}`
+		invalidConfig = `{"outbounds": "not-an-array"`
+	)
+
+	var (
+		mu             sync.Mutex
+		servedBody     = validConfigV1
+		fetchCount     int
+		lastAuthHeader string
+		lastUA         string
+	)
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		fetchCount++
+		lastAuthHeader = r.Header.Get("Authorization")
+		lastUA = r.Header.Get("User-Agent")
+		body := servedBody
+		mu.Unlock()
+		if r.URL.Path == "/bad.json" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(invalidConfig))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer remoteSrv.Close()
+
+	// Wire fake Sidecar so we can test diff-based hot-reload cleanly.
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	deps.Proxy = proxy.NewManager(proxy.ManagerConfig{
+		DataDir:         deps.Paths.DataDir,
+		CacheDir:        deps.Paths.CacheDir,
+		SysProxyBackend: &fakeAppSysProxyBackend{},
+		GuardSpawner:    noopGuardSpawner{},
+		ResolveKernelFunc: func(_ string) proxy.KernelInfo {
+			return proxy.KernelInfo{Installed: true, Path: exePath, Source: "managed", Version: "1.14.3"}
+		},
+		CompileFunc: func(cctx context.Context, req proxy.CompileRequest) (proxy.CompileResult, error) {
+			compiled, cerr := deps.Subscription.CompileForSidecar(cctx, subscription.SidecarCompileOptions{
+				SourceKind:       req.SourceKind,
+				ProfileID:        req.ProfileID,
+				ExternalFilePath: req.ExternalFilePath,
+				MixedListenHost:  req.MixedListenHost,
+				MixedPort:        req.MixedPort,
+				AllowLAN:         req.AllowLAN,
+				ClashAPIAddr:     req.ClashAPIAddr,
+				ClashAPISecret:   req.ClashAPISecret,
+				DefaultMode:      req.DefaultMode,
+				CacheFilePath:    req.CacheFilePath,
+			})
+			if cerr != nil {
+				return proxy.CompileResult{}, cerr
+			}
+			return proxy.CompileResult{
+				ConfigJSON:   compiled.ConfigJSON,
+				ExtraSecrets: compiled.ExtraSecrets,
+				DirectTag:    compiled.DirectTag,
+				ProfileName:  compiled.ProfileName,
+			}, nil
+		},
+		ScrubFunc: func(s string) string { return deps.Vault.ScrubText(s) },
+		EmitFunc:  deps.Emit,
+		SidecarCommandFunc: func(cctx context.Context, _ string, configPath string) *exec.Cmd {
+			cmd := exec.CommandContext(cctx, exePath, "-test.run=^TestHelperAppFakeSidecar$", "--", "-c", configPath)
+			cmd.Env = append(os.Environ(), "ROUTEHELM_APP_TEST_FAKE_SIDECAR=1", "ROUTEHELM_APP_TEST_MODE_LIST=Rule,Global,Direct")
+			return cmd
+		},
+	})
+
+	// 1. Invalid remote JSON MUST be rejected BEFORE saving.
+	rec, _ := callProxyRPC(t, handler, "ProxyService.CreateManagedProfile", map[string]any{
+		"name":      "Broken Remote",
+		"type":      "remote",
+		"remoteUrl": remoteSrv.URL + "/bad.json",
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting invalid remote config, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if list, _ := deps.ProxySvc.ListExternalProfiles(); len(list) != 0 {
+		t.Fatalf("expected 0 saved profiles after failed validation, got %d", len(list))
+	}
+
+	// 2. Create valid remote profile with Basic-Auth credentials embedded in URL.
+	authRemoteURL := strings.Replace(remoteSrv.URL, "http://", "http://subuser:UltraSecretPass42@", 1) + "/sub.json"
+	rec, body := callProxyRPC(t, handler, "ProxyService.CreateManagedProfile", map[string]any{
+		"name":                      "My Sub",
+		"type":                      "remote",
+		"remoteUrl":                 authRemoteURL,
+		"autoUpdate":                true,
+		"autoUpdateIntervalMinutes": 5, // clamped to 15
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("CreateManagedProfile(remote) failed: %d %s", rec.Code, rec.Body.String())
+	}
+	resMap, _ := body["result"].(map[string]any)
+	remoteID, _ := resMap["id"].(string)
+	remoteURLOut, _ := resMap["remoteUrl"].(string)
+	if remoteID == "" || resMap["type"] != "remote" || strings.Contains(remoteURLOut, "UltraSecretPass42") {
+		t.Fatalf("unexpected remote profile DTO: %+v", resMap)
+	}
+	if int(resMap["autoUpdateIntervalMinutes"].(float64)) != 15 {
+		t.Fatalf("expected interval clamped to 15, got %v", resMap["autoUpdateIntervalMinutes"])
+	}
+
+	// Verify User-Agent and Basic Auth header were sent, and index.json contains NO plaintext password.
+	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("subuser:UltraSecretPass42"))
+	mu.Lock()
+	gotUA, gotAuth := lastUA, lastAuthHeader
+	mu.Unlock()
+	if gotUA != proxy.RemoteProfileUserAgent || gotAuth != wantAuth {
+		t.Fatalf("expected UA=%q Auth=%q, got UA=%q Auth=%q", proxy.RemoteProfileUserAgent, wantAuth, gotUA, gotAuth)
+	}
+	indexBytes, err := os.ReadFile(proxy.ExternalProfilesIndexPath(deps.Paths.DataDir))
+	if err != nil {
+		t.Fatalf("read index.json: %v", err)
+	}
+	if strings.Contains(string(indexBytes), "UltraSecretPass42") {
+		t.Fatalf("plaintext password leaked into index.json!")
+	}
+	if !strings.Contains(string(indexBytes), "vault://proxy/") {
+		t.Fatalf("expected vault://proxy/ authSecretRef stored in index.json, got %s", string(indexBytes))
+	}
+
+	// 3. GetProfileContent reads cached offline JSON.
+	rec, body = callProxyRPC(t, handler, "ProxyService.GetProfileContent", map[string]any{"id": remoteID})
+	if rec.Code != http.StatusOK || body["result"] != validConfigV1 {
+		t.Fatalf("unexpected GetProfileContent: code=%d body=%+v", rec.Code, body)
+	}
+
+	// 4. Create local profile with same name -> deduplicated to "My Sub (1)".
+	rec, body = callProxyRPC(t, handler, "ProxyService.CreateManagedProfile", map[string]any{
+		"name":    "My Sub",
+		"type":    "local",
+		"content": validConfigV1,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("CreateManagedProfile(local) failed: %d %s", rec.Code, rec.Body.String())
+	}
+	localMap, _ := body["result"].(map[string]any)
+	localID, _ := localMap["id"].(string)
+	if localMap["name"] != "My Sub (1)" || localMap["type"] != "local" {
+		t.Fatalf("expected deduplicated local profile 'My Sub (1)', got %+v", localMap)
+	}
+
+	// 5. Start Sidecar with active remote profile, then test unchanged vs changed RefreshRemoteProfile!
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	freePort := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	lp := deps.Config.Get().LocalProxy
+	lp.MixedPort = freePort
+	_, _ = deps.ProxySvc.SaveSettings(lp)
+
+	st, err := deps.ProxySvc.Start(ProxyStartRequest{
+		SourceKind: proxy.SourceExternalFile,
+		ProfileID:  remoteID,
+	})
+	if err != nil {
+		t.Fatalf("Start remote profile: %v", err)
+	}
+	defer func() { _, _ = deps.ProxySvc.Stop() }()
+	origPID := st.PID
+
+	// Refresh with UNCHANGED content -> Vault Basic-Auth sent, NO reload (same PID).
+	mu.Lock()
+	lastAuthHeader = ""
+	mu.Unlock()
+	rec, _ = callProxyRPC(t, handler, "ProxyService.RefreshRemoteProfile", map[string]any{"id": remoteID})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("RefreshRemoteProfile(unchanged) failed: %d %s", rec.Code, rec.Body.String())
+	}
+	mu.Lock()
+	gotAuthAfterRefresh := lastAuthHeader
+	mu.Unlock()
+	if gotAuthAfterRefresh != wantAuth {
+		t.Fatalf("expected Vault-resolved Basic Auth header on refresh, got %q", gotAuthAfterRefresh)
+	}
+	if curSt, _ := deps.ProxySvc.GetStatus(); curSt.PID != origPID {
+		t.Fatalf("expected NO hot-reload when remote content unchanged, origPID=%d curPID=%d", origPID, curSt.PID)
+	}
+
+	// Refresh with CHANGED content -> updates offline cache & hot-reloads Sidecar (new PID)!
+	mu.Lock()
+	servedBody = validConfigV2
+	mu.Unlock()
+	rec, _ = callProxyRPC(t, handler, "ProxyService.RefreshRemoteProfile", map[string]any{"id": remoteID})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("RefreshRemoteProfile(changed) failed: %d %s", rec.Code, rec.Body.String())
+	}
+	curSt, _ := deps.ProxySvc.GetStatus()
+	if !curSt.Running || curSt.PID == origPID {
+		t.Fatalf("expected Sidecar hot-reloaded after remote content changed, origPID=%d cur=%+v", origPID, curSt)
+	}
+	updatedContent, err := deps.ProxySvc.GetProfileContent(remoteID)
+	if err != nil || updatedContent != validConfigV2 {
+		t.Fatalf("expected updated cached content V2, got err=%v content=%q", err, updatedContent)
+	}
+
+	// 6. UpdateManagedProfile on local profile updates content cleanly.
+	rec, _ = callProxyRPC(t, handler, "ProxyService.UpdateManagedProfile", map[string]any{
+		"id":      localID,
+		"name":    "Local Edited",
+		"content": validConfigV2,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("UpdateManagedProfile(local) failed: %d %s", rec.Code, rec.Body.String())
+	}
+	localContent, _ := deps.ProxySvc.GetProfileContent(localID)
+	if localContent != validConfigV2 {
+		t.Fatalf("expected local edited content persisted")
+	}
+
+	// 7. Auto-update scheduler: backdate LastUpdated > interval -> runDueRemoteProfileUpdates fetches it!
+	profRec, authRef, _, _ := deps.Proxy.GetExternalProfileRecord(remoteID)
+	profRec.LastUpdated = time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339)
+	_, _ = deps.Proxy.UpsertManagedProfile(profRec, authRef, false)
+
+	mu.Lock()
+	beforeAutoFetches := fetchCount
+	mu.Unlock()
+	if n := deps.ProxySvc.runDueRemoteProfileUpdates(context.Background()); n != 1 {
+		t.Fatalf("expected runDueRemoteProfileUpdates to refresh 1 due remote profile, got %d", n)
+	}
+	mu.Lock()
+	afterAutoFetches := fetchCount
+	mu.Unlock()
+	if afterAutoFetches != beforeAutoFetches+1 {
+		t.Fatalf("expected 1 fetch from auto-updater, got %d -> %d", beforeAutoFetches, afterAutoFetches)
+	}
+
+	// 8. Deleting active remote profile removes its managed file, Vault credential, and falls back ActiveProfileID to localID.
+	managedPath := profRec.Path
+	rec, _ = callProxyRPC(t, handler, "ProxyService.DeleteExternalProfile", map[string]any{"id": remoteID})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DeleteExternalProfile(remote) failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, statErr := os.Stat(managedPath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected managed remote profile file deleted on delete, stat err=%v", statErr)
+	}
+	if _, _, verr := deps.Vault.Resolve(context.Background(), authRef); verr == nil {
+		t.Fatalf("expected Vault authSecretRef %q deleted after profile deletion", authRef)
+	}
+	if gotActive := deps.Config.Get().LocalProxy.ActiveProfileID; gotActive != localID {
+		t.Fatalf("expected ActiveProfileID fallback to remaining profile %q, got %q", localID, gotActive)
+	}
+}
+
+func TestProxyService_DynamicModeListAndSTUNRPC(t *testing.T) {
+	deps := newTestProxyDeps(t)
+	handler := NewHTTPHandler(deps, nil)
+
+	// Start local UDP mock STUN responder returning XOR-MAPPED-ADDRESS 198.51.100.25:43210.
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen udp4 mock stun: %v", err)
+	}
+	defer func() { _ = pc.Close() }()
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, addr, rerr := pc.ReadFrom(buf)
+			if rerr != nil {
+				return
+			}
+			if n < 20 {
+				continue
+			}
+			const magic uint32 = 0x2112A442
+			pkt := make([]byte, 32)
+			binary.BigEndian.PutUint16(pkt[0:2], 0x0101)
+			binary.BigEndian.PutUint16(pkt[2:4], 12)
+			binary.BigEndian.PutUint32(pkt[4:8], magic)
+			copy(pkt[8:20], buf[8:20])
+			binary.BigEndian.PutUint16(pkt[20:22], 0x0020)
+			binary.BigEndian.PutUint16(pkt[22:24], 8)
+			pkt[25] = 0x01
+			binary.BigEndian.PutUint16(pkt[26:28], uint16(43210)^uint16(magic>>16))
+			ip4 := net.ParseIP("198.51.100.25").To4()
+			var cookie [4]byte
+			binary.BigEndian.PutUint32(cookie[:], magic)
+			for i := 0; i < 4; i++ {
+				pkt[28+i] = ip4[i] ^ cookie[i]
+			}
+			_, _ = pc.WriteTo(pkt, addr)
+		}
+	}()
+
+	// 1. RunSTUNTest over HTTP RPC succeeds against local UDP mock responder.
+	rec, body := callProxyRPC(t, handler, "ProxyService.RunSTUNTest", map[string]any{
+		"server": pc.LocalAddr().String(),
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("RunSTUNTest failed: %d %s", rec.Code, rec.Body.String())
+	}
+	stunRes, _ := body["result"].(map[string]any)
+	if stunRes["reachable"] != true || stunRes["mappedAddress"] != "198.51.100.25:43210" {
+		t.Fatalf("unexpected STUN RPC result: %+v", stunRes)
+	}
+
+	// Invalid server syntax -> 400.
+	rec, _ = callProxyRPC(t, handler, "ProxyService.RunSTUNTest", map[string]any{
+		"server": "bad\nserver",
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid STUN server, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Dynamic custom ModeList via HTTP RPC SetMode.
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	var started atomic.Bool
+	deps.Proxy = proxy.NewManager(proxy.ManagerConfig{
+		DataDir:         deps.Paths.DataDir,
+		CacheDir:        deps.Paths.CacheDir,
+		SysProxyBackend: &fakeAppSysProxyBackend{},
+		GuardSpawner:    noopGuardSpawner{},
+		ResolveKernelFunc: func(_ string) proxy.KernelInfo {
+			return proxy.KernelInfo{Installed: true, Path: exePath, Source: "managed", Version: "1.14.3"}
+		},
+		CompileFunc: func(_ context.Context, req proxy.CompileRequest) (proxy.CompileResult, error) {
+			started.Store(true)
+			raw, _ := json.Marshal(map[string]any{
+				"experimental": map[string]any{
+					"clash_api": map[string]any{
+						"external_controller": req.ClashAPIAddr,
+						"secret":              req.ClashAPISecret,
+						"default_mode":        "Rule",
+					},
+				},
+			})
+			return proxy.CompileResult{ConfigJSON: raw, ProfileName: "CustomModes"}, nil
+		},
+		EmitFunc: deps.Emit,
+		SidecarCommandFunc: func(cctx context.Context, _ string, configPath string) *exec.Cmd {
+			cmd := exec.CommandContext(cctx, exePath, "-test.run=^TestHelperAppFakeSidecar$", "--", "-c", configPath)
+			cmd.Env = append(os.Environ(), "ROUTEHELM_APP_TEST_FAKE_SIDECAR=1", "ROUTEHELM_APP_TEST_MODE_LIST=CN,Gaming,Rule")
+			return cmd
+		},
+	})
+
+	extPath := filepath.Join(t.TempDir(), "custom-modes.json")
+	_ = os.WriteFile(extPath, []byte(`{"outbounds":[{"type":"direct","tag":"Direct"}]}`), 0o600)
+	prof, err := deps.ProxySvc.ImportExternalProfile(ProxyImportExternalRequest{Name: "Custom", Path: extPath})
+	if err != nil {
+		t.Fatalf("ImportExternalProfile: %v", err)
+	}
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	freePort := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	lp := deps.Config.Get().LocalProxy
+	lp.MixedPort = freePort
+	_, _ = deps.ProxySvc.SaveSettings(lp)
+
+	st, err := deps.ProxySvc.Start(ProxyStartRequest{
+		SourceKind: proxy.SourceExternalFile,
+		ProfileID:  prof.ID,
+	})
+	if err != nil || !started.Load() {
+		t.Fatalf("Start custom modes failed: %v", err)
+	}
+	defer func() { _, _ = deps.ProxySvc.Stop() }()
+	if len(st.ModeList) != 3 || st.ModeList[1] != "Gaming" || !st.HasGroups || st.GroupCount != 1 {
+		t.Fatalf("unexpected custom ModeList/HasGroups on Start: %+v", st)
+	}
+
+	// Lowercase "gaming" -> matches canonical "Gaming" -> 200 OK.
+	rec, body = callProxyRPC(t, handler, "ProxyService.SetMode", map[string]any{"mode": "gaming"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("SetMode(gaming) failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if mRes, _ := body["result"].(map[string]any); mRes["mode"] != "Gaming" {
+		t.Fatalf("expected canonical mode Gaming, got %+v", mRes)
+	}
+
+	// Unknown mode while running -> 400 invalid_mode.
+	rec, body = callProxyRPC(t, handler, "ProxyService.SetMode", map[string]any{"mode": "not_in_list"})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for mode not in ModeList, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if errObj, _ := body["error"].(map[string]any); errObj["code"] != "invalid_mode" {
+		t.Fatalf("expected error.code=invalid_mode, got %+v", errObj)
+	}
+
+	// Switching from custom external mode ("Gaming") to subscription_profile must fall back to standard mode
+	// instead of passing "Gaming" into CompileForSidecar(subscription_profile).
+	if _, err := deps.Store.UpsertSubscriptionProfile(context.Background(), deps.Vault, store.SubscriptionProfileRecord{
+		ID:               "sub-fallback-1",
+		Name:             "Built-in Sub",
+		TargetFormat:     "singbox_desktop",
+		RoutingProfileID: subscription.OfficialRoutingProfileID,
+	}); err != nil {
+		t.Fatalf("UpsertSubscriptionProfile: %v", err)
+	}
+	subOpts, _, err := deps.ProxySvc.buildStartOptions(context.Background(), ProxyStartRequest{
+		SourceKind: proxy.SourceSubscriptionProfile,
+		ProfileID:  "sub-fallback-1",
+		Mode:       "Gaming",
+	})
+	if err != nil {
+		t.Fatalf("buildStartOptions(subscription_profile) after custom mode failed: %v", err)
+	}
+	if subOpts.Mode != proxy.ModeRule && subOpts.Mode != proxy.ModeGlobal && subOpts.Mode != proxy.ModeDirect {
+		t.Fatalf("expected standard fallback mode for subscription_profile, got %q", subOpts.Mode)
 	}
 }

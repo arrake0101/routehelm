@@ -34,8 +34,9 @@ type SidecarCompileOptions struct {
 	AllowLAN            bool     `json:"allowLan,omitempty"`
 	ClashAPIAddr        string   `json:"clashApiAddr,omitempty"` // "127.0.0.1:<port>"
 	ClashAPISecret      string   `json:"clashApiSecret,omitempty"`
-	DefaultMode         string   `json:"defaultMode,omitempty"` // "rule" | "global" | "direct"
+	DefaultMode         string   `json:"defaultMode,omitempty"` // "Rule" | "Global" | "Direct" or custom clash_mode
 	CacheFilePath       string   `json:"cacheFilePath,omitempty"`
+	MirrorURL           string   `json:"mirrorUrl,omitempty"` // optional GitHub mirror proxy for remote .srs rule-sets
 	DirectBypassIPs     []string `json:"directBypassIps,omitempty"`
 	DirectBypassDomains []string `json:"directBypassDomains,omitempty"`
 	CustomSingBoxPath   string   `json:"customSingBoxPath,omitempty"`
@@ -45,6 +46,7 @@ type SidecarCompileOptions struct {
 type SidecarCompileResult struct {
 	ConfigJSON        []byte   `json:"-"`
 	ExtraSecrets      []string `json:"-"`
+	DirectTag         string   `json:"directTag,omitempty"`
 	DirectIPCount     int      `json:"directIpCount"`
 	DirectDomainCount int      `json:"directDomainCount"`
 	NodeCount         int      `json:"nodeCount"`
@@ -89,14 +91,9 @@ func (m *Manager) CompileForSidecar(ctx context.Context, opts SidecarCompileOpti
 		mixedHost = defaultSidecarMixedHost
 	}
 
-	defaultMode := strings.ToLower(strings.TrimSpace(opts.DefaultMode))
-	if defaultMode == "" {
-		defaultMode = "rule"
-	}
-	switch defaultMode {
-	case "rule", "global", "direct":
-	default:
-		return SidecarCompileResult{}, fmt.Errorf("%w: unsupported defaultMode %q", ErrInvalidInput, opts.DefaultMode)
+	rawDefaultMode := strings.TrimSpace(opts.DefaultMode)
+	if strings.ContainsAny(rawDefaultMode, "\r\n\x00") {
+		return SidecarCompileResult{}, fmt.Errorf("%w: defaultMode contains invalid control characters", ErrInvalidInput)
 	}
 
 	clashAPIAddr := strings.TrimSpace(opts.ClashAPIAddr)
@@ -104,6 +101,11 @@ func (m *Manager) CompileForSidecar(ctx context.Context, opts SidecarCompileOpti
 		if err := validateLoopbackHostPort(clashAPIAddr); err != nil {
 			return SidecarCompileResult{}, fmt.Errorf("%w: invalid clashApiAddr: %v", ErrInvalidInput, err)
 		}
+	}
+
+	mirrorURL := strings.TrimSpace(opts.MirrorURL)
+	if mirrorURL != "" && strings.ContainsAny(mirrorURL, "\r\n\x00 \t") {
+		return SidecarCompileResult{}, fmt.Errorf("%w: mirrorUrl contains invalid whitespace or control characters", ErrInvalidInput)
 	}
 
 	var (
@@ -192,22 +194,36 @@ func (m *Manager) CompileForSidecar(ctx context.Context, opts SidecarCompileOpti
 		doc = map[string]any{}
 	}
 
-	// 1. Strip ALL tun / privileged inbounds and ensure/replace a single mixed inbound.
+	// 1. Strip ALL existing listener inbounds and enforce ONLY the single managed mixed-in inbound.
 	sanitizeSidecarInbounds(doc, mixedHost, mixedPort)
 
-	// 2. Ensure a direct outbound exists (reusing existing direct tag if present) and strip any legacy "detour": "direct".
+	// 2. Ensure a direct outbound exists (reusing existing direct tag if present) and strip any legacy direct detours.
 	directTag := ensureDirectOutbound(doc)
 	stripDirectDetours(doc, directTag)
 
-	// 3. Inject experimental.clash_api and optional experimental.cache_file.
-	injectSidecarExperimental(doc, clashAPIAddr, opts.ClashAPISecret, defaultMode, strings.TrimSpace(opts.CacheFilePath))
+	// 3. Strip deprecated/deadlocking download_detour from remote rule-sets and optionally apply MirrorURL.
+	sanitizeSidecarRuleSets(doc, mirrorURL)
+
+	// 4. For external configs, migrate simple legacy dns.servers[].address ("local" or plain IP) to sing-box 1.14 typed format.
+	if sourceKind == "external_file" {
+		migrateSimpleLegacyDNSServers(doc)
+	}
+
+	// 5. Inject experimental.clash_api (stripping external_ui*) and merge experimental.cache_file.
+	if err := injectSidecarExperimental(doc, sourceKind, clashAPIAddr, opts.ClashAPISecret, rawDefaultMode, strings.TrimSpace(opts.CacheFilePath)); err != nil {
+		wipeSecrets(extraSecrets)
+		return SidecarCompileResult{}, err
+	}
 	if sec := strings.TrimSpace(opts.ClashAPISecret); sec != "" {
 		extraSecrets = append(extraSecrets, sec)
 	}
 
-	// 4. Canonicalize and prepend RouteHelm Anti-Loop Direct rules at the top of route.rules.
+	// 6. Canonicalize and prepend RouteHelm Anti-Loop Direct rules at the top of route.rules and dns.rules,
+	//    and ensure route.default_domain_resolver is set when a dns section exists (required by sing-box 1.14+).
 	bypassCIDRs, bypassDomains := normalizeAntiLoopTargets(opts.DirectBypassIPs, opts.DirectBypassDomains)
 	injectAntiLoopRouteRules(doc, directTag, bypassCIDRs, bypassDomains)
+	injectAntiLoopDNSRules(doc, bypassDomains)
+	ensureSidecarDefaultDomainResolver(doc)
 
 	finalBytes, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
@@ -216,16 +232,37 @@ func (m *Manager) CompileForSidecar(ctx context.Context, opts SidecarCompileOpti
 	}
 	finalBytes = append(finalBytes, '\n')
 
-	// Final hard invariant gate: sing-box 1.12+/1.14+ structural compliance (zero "detour": "direct", etc.)
-	if err := ValidateSingBox112Config(finalBytes, false); err != nil {
+	// Final hard invariant gate: built-in sing-box 1.12+/1.14+ compliance + `sing-box check -c` when installed.
+	scrubFn := func(s string, extras ...string) string {
+		if m != nil {
+			return m.scrubWithExtras(s, extras)
+		}
+		out := s
+		for _, sec := range extras {
+			if sec != "" {
+				out = strings.ReplaceAll(out, sec, "[REDACTED]")
+			}
+		}
+		return out
+	}
+	if _, validOK, validMsg := runSingBoxValidationGate(
+		ctx,
+		finalBytes,
+		false,
+		homeDir,
+		strings.TrimSpace(opts.CustomSingBoxPath),
+		scrubFn,
+		extraSecrets,
+	); !validOK {
 		wipeSecrets(extraSecrets)
 		clear(finalBytes)
-		return SidecarCompileResult{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		return SidecarCompileResult{}, fmt.Errorf("%w: %s", ErrInvalidInput, validMsg)
 	}
 
 	return SidecarCompileResult{
 		ConfigJSON:        finalBytes,
 		ExtraSecrets:      extraSecrets,
+		DirectTag:         directTag,
 		DirectIPCount:     len(bypassCIDRs),
 		DirectDomainCount: len(bypassDomains),
 		NodeCount:         nodeCount,
@@ -376,32 +413,16 @@ func readBoundedRegularFile(absPath string, maxBytes int64) ([]byte, error) {
 }
 
 func sanitizeSidecarInbounds(doc map[string]any, mixedHost string, mixedPort int) {
-	mixedInbound := map[string]any{
-		"type":        "mixed",
-		"tag":         "mixed-in",
-		"listen":      mixedHost,
-		"listen_port": mixedPort,
+	// Strip ALL existing listener inbounds (tun, redirect, tproxy, mixed, http, socks, direct, etc.)
+	// and emit ONLY the single managed mixed-in inbound to avoid unexpected port conflicts.
+	doc["inbounds"] = []any{
+		map[string]any{
+			"type":        "mixed",
+			"tag":         "mixed-in",
+			"listen":      mixedHost,
+			"listen_port": mixedPort,
+		},
 	}
-
-	cleaned := make([]any, 0, 2)
-	cleaned = append(cleaned, mixedInbound)
-
-	if existing, ok := doc["inbounds"].([]any); ok {
-		for _, item := range existing {
-			inb, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			tp := strings.ToLower(strings.TrimSpace(strFromAny(inb["type"])))
-			tag := strings.TrimSpace(strFromAny(inb["tag"]))
-			// Strip all privileged/TUN inbounds and replace any existing mixed inbound with our managed one.
-			if tp == "tun" || tp == "redirect" || tp == "tproxy" || tp == "mixed" || tag == "mixed-in" {
-				continue
-			}
-			cleaned = append(cleaned, inb)
-		}
-	}
-	doc["inbounds"] = cleaned
 }
 
 func ensureDirectOutbound(doc map[string]any) string {
@@ -431,10 +452,12 @@ func ensureDirectOutbound(doc map[string]any) string {
 func stripDirectDetours(v any, directTag string) {
 	switch x := v.(type) {
 	case map[string]any:
-		if det, ok := x["detour"].(string); ok {
-			d := strings.TrimSpace(det)
-			if strings.EqualFold(d, "direct") || (directTag != "" && strings.EqualFold(d, directTag)) {
-				delete(x, "detour")
+		for _, key := range []string{"detour", "download_detour", "external_ui_download_detour"} {
+			if det, ok := x[key].(string); ok {
+				d := strings.TrimSpace(det)
+				if strings.EqualFold(d, "direct") || (directTag != "" && strings.EqualFold(d, directTag)) {
+					delete(x, key)
+				}
 			}
 		}
 		for _, child := range x {
@@ -447,7 +470,126 @@ func stripDirectDetours(v any, directTag string) {
 	}
 }
 
-func injectSidecarExperimental(doc map[string]any, clashAPIAddr, clashAPISecret, defaultMode, cacheFilePath string) {
+func sanitizeSidecarRuleSets(doc map[string]any, mirrorURL string) {
+	routeObj, ok := doc["route"].(map[string]any)
+	if !ok || routeObj == nil {
+		return
+	}
+	ruleSets, ok := routeObj["rule_set"].([]any)
+	if !ok {
+		return
+	}
+	hasRemote := false
+	for _, item := range ruleSets {
+		rs, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		// Strip legacy download_detour in Sidecar configs: eliminates sing-box 1.14 deprecation warning
+		// and prevents cold-start bootstrap deadlock when an untested/dead proxy node blocks router init.
+		delete(rs, "download_detour")
+		if strings.EqualFold(strings.TrimSpace(strFromAny(rs["type"])), "remote") {
+			hasRemote = true
+			// Clear any per-ruleset proxy http_client override so remote .srs fetches use route.default_http_client directly.
+			delete(rs, "http_client")
+			if mirrorURL != "" {
+				if rawURL := strings.TrimSpace(strFromAny(rs["url"])); rawURL != "" {
+					rs["url"] = rewriteSidecarRuleSetMirrorURL(rawURL, mirrorURL)
+				}
+			}
+		}
+	}
+	if hasRemote {
+		// sing-box 1.14+ requires an explicit direct http_client + route.default_http_client;
+		// otherwise it falls back to an implicit HTTP client using route.final (proxy outbound),
+		// emitting a deprecation warning and deadlocking cold start if the default node is unreachable.
+		routeObj["default_http_client"] = ensureDirectHTTPClient(doc)
+		doc["route"] = routeObj
+	}
+}
+
+func ensureDirectHTTPClient(doc map[string]any) string {
+	clients, _ := doc["http_clients"].([]any)
+	usedTags := make(map[string]bool, len(clients))
+	for _, item := range clients {
+		hc, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		tag := strings.TrimSpace(strFromAny(hc["tag"]))
+		if tag == "" {
+			continue
+		}
+		usedTags[tag] = true
+		if tag == "rh-http-direct" && strings.TrimSpace(strFromAny(hc["detour"])) == "" {
+			return tag
+		}
+	}
+	tag := "rh-http-direct"
+	for suffix := 1; usedTags[tag]; suffix++ {
+		tag = fmt.Sprintf("rh-http-direct-%d", suffix)
+	}
+	clients = append(clients, map[string]any{
+		"tag": tag,
+	})
+	doc["http_clients"] = clients
+	return tag
+}
+
+func rewriteSidecarRuleSetMirrorURL(rawURL, mirrorURL string) string {
+	mirror := strings.TrimRight(strings.TrimSpace(mirrorURL), "/")
+	if mirror == "" {
+		return rawURL
+	}
+	lowerURL := strings.ToLower(rawURL)
+	if !strings.HasPrefix(lowerURL, "https://raw.githubusercontent.com/") &&
+		!strings.HasPrefix(lowerURL, "https://github.com/") {
+		return rawURL
+	}
+	if strings.Contains(mirror, "{url}") {
+		return strings.ReplaceAll(mirror, "{url}", rawURL)
+	}
+	if strings.HasSuffix(strings.ToLower(mirror), "/releases/download") {
+		return rawURL
+	}
+	return mirror + "/" + rawURL
+}
+
+func migrateSimpleLegacyDNSServers(doc map[string]any) {
+	dnsObj, ok := doc["dns"].(map[string]any)
+	if !ok || dnsObj == nil {
+		return
+	}
+	servers, ok := dnsObj["servers"].([]any)
+	if !ok {
+		return
+	}
+	for _, item := range servers {
+		srv, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		addrVal, hasAddr := srv["address"]
+		if !hasAddr || strings.TrimSpace(strFromAny(srv["type"])) != "" {
+			continue
+		}
+		addr := strings.TrimSpace(strFromAny(addrVal))
+		if strings.EqualFold(addr, "local") {
+			srv["type"] = "local"
+			delete(srv, "address")
+			delete(srv, "address_resolver")
+			continue
+		}
+		if ip, err := netip.ParseAddr(strings.Trim(addr, "[]")); err == nil {
+			srv["type"] = "udp"
+			srv["server"] = ip.Unmap().String()
+			delete(srv, "address")
+			delete(srv, "address_resolver")
+		}
+	}
+}
+
+func injectSidecarExperimental(doc map[string]any, sourceKind, clashAPIAddr, clashAPISecret, defaultMode, cacheFilePath string) error {
 	exp, _ := doc["experimental"].(map[string]any)
 	if exp == nil {
 		exp = map[string]any{}
@@ -459,6 +601,9 @@ func injectSidecarExperimental(doc map[string]any, clashAPIAddr, clashAPISecret,
 			clashAPI[k] = v
 		}
 	}
+	delete(clashAPI, "external_ui")
+	delete(clashAPI, "external_ui_download_url")
+	delete(clashAPI, "external_ui_download_detour")
 	if clashAPIAddr != "" {
 		clashAPI["external_controller"] = clashAPIAddr
 	}
@@ -467,16 +612,128 @@ func injectSidecarExperimental(doc map[string]any, clashAPIAddr, clashAPISecret,
 	} else {
 		delete(clashAPI, "secret")
 	}
-	clashAPI["default_mode"] = defaultMode
+
+	resolvedDefaultMode, err := resolveSidecarDefaultMode(doc, sourceKind, defaultMode, strFromAny(clashAPI["default_mode"]))
+	if err != nil {
+		return err
+	}
+	if resolvedDefaultMode != "" {
+		clashAPI["default_mode"] = resolvedDefaultMode
+	} else {
+		delete(clashAPI, "default_mode")
+	}
 	exp["clash_api"] = clashAPI
 
 	if cacheFilePath != "" {
-		exp["cache_file"] = map[string]any{
-			"enabled": true,
-			"path":    cacheFilePath,
+		cacheFile := map[string]any{}
+		if existing, ok := exp["cache_file"].(map[string]any); ok {
+			for k, v := range existing {
+				cacheFile[k] = v
+			}
 		}
+		cacheFile["enabled"] = true
+		cacheFile["path"] = cacheFilePath
+		exp["cache_file"] = cacheFile
 	}
 	doc["experimental"] = exp
+	return nil
+}
+
+// collectDocClashModes scans route.rules and dns.rules (including nested logical rules)
+// for non-empty clash_mode strings, preserving first-seen canonical casing.
+func collectDocClashModes(doc map[string]any) []string {
+	if doc == nil {
+		return nil
+	}
+	var modes []string
+	seen := make(map[string]struct{})
+	addMode := func(raw string) {
+		m := strings.TrimSpace(raw)
+		if m == "" {
+			return
+		}
+		if _, exists := seen[m]; exists {
+			return
+		}
+		seen[m] = struct{}{}
+		modes = append(modes, m)
+	}
+
+	var walkRules func(rules []any)
+	walkRules = func(rules []any) {
+		for _, item := range rules {
+			rule, ok := item.(map[string]any)
+			if !ok || rule == nil {
+				continue
+			}
+			if cm, ok := rule["clash_mode"].(string); ok {
+				addMode(cm)
+			}
+			if nested, ok := rule["rules"].([]any); ok {
+				walkRules(nested)
+			}
+		}
+	}
+
+	if routeObj, ok := doc["route"].(map[string]any); ok && routeObj != nil {
+		if rules, ok := routeObj["rules"].([]any); ok {
+			walkRules(rules)
+		}
+	}
+	if dnsObj, ok := doc["dns"].(map[string]any); ok && dnsObj != nil {
+		if rules, ok := dnsObj["rules"].([]any); ok {
+			walkRules(rules)
+		}
+	}
+	return modes
+}
+
+func resolveSidecarDefaultMode(doc map[string]any, sourceKind, requestedMode, existingDefaultMode string) (string, error) {
+	req := strings.TrimSpace(requestedMode)
+	existing := strings.TrimSpace(existingDefaultMode)
+	docModes := collectDocClashModes(doc)
+
+	matchCanonical := func(target string, candidates []string) (string, bool) {
+		for _, c := range candidates {
+			if strings.EqualFold(c, target) {
+				return c, true
+			}
+		}
+		return "", false
+	}
+
+	if sourceKind == "external_file" {
+		if req != "" {
+			if canonical, ok := matchCanonical(req, docModes); ok {
+				return canonical, nil
+			}
+			if existing != "" && strings.EqualFold(existing, req) {
+				return existing, nil
+			}
+		}
+		if existing != "" {
+			return existing, nil
+		}
+		return "", nil
+	}
+
+	// subscription_profile: preserve canonical casing matching doc modes or ["Rule", "Global", "Direct"].
+	if req == "" {
+		if existing != "" {
+			return existing, nil
+		}
+		return "Rule", nil
+	}
+	if canonical, ok := matchCanonical(req, docModes); ok {
+		return canonical, nil
+	}
+	if existing != "" && strings.EqualFold(existing, req) {
+		return existing, nil
+	}
+	if canonical, ok := matchCanonical(req, []string{"Rule", "Global", "Direct"}); ok {
+		return canonical, nil
+	}
+	return "", fmt.Errorf("%w: unsupported defaultMode %q", ErrInvalidInput, requestedMode)
 }
 
 func normalizeAntiLoopTargets(rawIPs, rawDomains []string) (cidrs []string, domains []string) {
@@ -570,6 +827,9 @@ func injectAntiLoopRouteRules(doc map[string]any, directTag string, bypassCIDRs,
 			"final": directTag,
 		}
 	}
+	// Sidecar is strictly Mixed-only (TUN inbounds are stripped). Keeping auto_detect_interface:true
+	// binds sockets off the OS routing table on hosts with active TUN/VPN/Tailscale interfaces and hangs DNS.
+	delete(routeObj, "auto_detect_interface")
 
 	existingRules, _ := routeObj["rules"].([]any)
 	prefixEnd := 0
@@ -615,6 +875,104 @@ func injectAntiLoopRouteRules(doc map[string]any, directTag string, bypassCIDRs,
 	}
 
 	routeObj["rules"] = merged
+	doc["route"] = routeObj
+}
+
+func findOrEnsureDirectDNSTag(dnsObj map[string]any) string {
+	servers, _ := dnsObj["servers"].([]any)
+	usedTags := make(map[string]bool, len(servers))
+	var (
+		directDNSTag   string
+		fallbackDirect string
+	)
+	for _, item := range servers {
+		srv, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		tag := strings.TrimSpace(strFromAny(srv["tag"]))
+		if tag != "" {
+			usedTags[tag] = true
+		}
+		if tag == "" {
+			continue
+		}
+		if strings.TrimSpace(strFromAny(srv["detour"])) != "" {
+			continue
+		}
+		tp := strings.ToLower(strings.TrimSpace(strFromAny(srv["type"])))
+		if tp == "fakeip" || tp == "rcode" || tp == "hosts" {
+			continue
+		}
+		if strings.EqualFold(tag, "dns_direct") || tp == "local" {
+			directDNSTag = tag
+			break
+		}
+		if fallbackDirect == "" {
+			fallbackDirect = tag
+		}
+	}
+
+	if directDNSTag == "" {
+		directDNSTag = fallbackDirect
+	}
+	if directDNSTag == "" {
+		tag := "rh-dns-direct"
+		for suffix := 1; usedTags[tag]; suffix++ {
+			tag = fmt.Sprintf("rh-dns-direct-%d", suffix)
+		}
+		servers = append(servers, map[string]any{
+			"type": "local",
+			"tag":  tag,
+		})
+		dnsObj["servers"] = servers
+		directDNSTag = tag
+	}
+	return directDNSTag
+}
+
+func injectAntiLoopDNSRules(doc map[string]any, bypassDomains []string) {
+	if len(bypassDomains) == 0 {
+		return
+	}
+	dnsObj, ok := doc["dns"].(map[string]any)
+	if !ok || dnsObj == nil {
+		return
+	}
+
+	directDNSTag := findOrEnsureDirectDNSTag(dnsObj)
+
+	existingRules, _ := dnsObj["rules"].([]any)
+	antiLoopDNSRule := map[string]any{
+		"domain": bypassDomains,
+		"server": directDNSTag,
+	}
+	merged := make([]any, 0, len(existingRules)+1)
+	merged = append(merged, antiLoopDNSRule)
+	merged = append(merged, existingRules...)
+	dnsObj["rules"] = merged
+	doc["dns"] = dnsObj
+}
+
+func ensureSidecarDefaultDomainResolver(doc map[string]any) {
+	dnsObj, ok := doc["dns"].(map[string]any)
+	if !ok || dnsObj == nil {
+		return
+	}
+	servers, _ := dnsObj["servers"].([]any)
+	if len(servers) == 0 {
+		return
+	}
+	routeObj, ok := doc["route"].(map[string]any)
+	if !ok || routeObj == nil {
+		return
+	}
+	if routeObj["default_domain_resolver"] != nil {
+		if s, ok := routeObj["default_domain_resolver"].(string); !ok || strings.TrimSpace(s) != "" {
+			return
+		}
+	}
+	routeObj["default_domain_resolver"] = findOrEnsureDirectDNSTag(dnsObj)
 	doc["route"] = routeObj
 }
 

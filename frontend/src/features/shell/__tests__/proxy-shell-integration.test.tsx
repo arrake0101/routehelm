@@ -1,8 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
-import { ProxyApi, type ProxyRuntimeStatus } from '@/lib/bridge';
+import { ProxyApi, type ProxyRuntimeStatus, type ProxyTrafficSample } from '@/lib/bridge';
 import { resetStandaloneProxyApi } from '@/lib/proxy-standalone';
+import {
+  getProxyTrafficHistorySnapshot,
+  resetRuntimeStores,
+} from '@/lib/runtime-stores';
 import {
   classifyPath,
   defaultSettings,
@@ -13,6 +17,7 @@ import {
 describe('Local Proxy Shell, Settings & Schema Integration', () => {
   afterEach(() => {
     cleanup();
+    resetRuntimeStores();
     vi.restoreAllMocks();
     resetStandaloneProxyApi();
     Object.defineProperty(document, 'hidden', { configurable: true, value: false });
@@ -21,6 +26,7 @@ describe('Local Proxy Shell, Settings & Schema Integration', () => {
   it('validates and classifies localProxy settings and normalizes partial objects safely', () => {
     const clean = defaultSettings();
     expect(clean.localProxy?.mixedPort).toBe(7897);
+    expect(clean.localProxy?.activeProfileId).toBe('');
     expect(validateSettingsClient(clean).valid).toBe(true);
 
     // Partial legacy settings without localProxy remain valid
@@ -28,10 +34,10 @@ describe('Local Proxy Shell, Settings & Schema Integration', () => {
     delete withoutProxy.localProxy;
     expect(validateSettingsClient(withoutProxy).valid).toBe(true);
 
-    // localProxy.* paths are low-risk (non-HITL)
-    expect(classifyPath('localProxy')).toBe('low');
-    expect(classifyPath('localProxy.mixedPort')).toBe('low');
-    expect(classifyPath('localProxy.allowLan')).toBe('low');
+    // localProxy.* paths are high-risk (matching backend RiskHigh for HITL safety)
+    expect(classifyPath('localProxy')).toBe('high');
+    expect(classifyPath('localProxy.mixedPort')).toBe('high');
+    expect(classifyPath('localProxy.allowLan')).toBe('high');
 
     // Invalid mixedPort rejected
     const badPortLow = { ...clean, localProxy: { ...clean.localProxy!, mixedPort: 0 } };
@@ -150,6 +156,110 @@ describe('Local Proxy Shell, Settings & Schema Integration', () => {
     await waitFor(() => {
       expect(screen.getByTestId('titlebar-proxy-chip')).toHaveAttribute('data-proxy-state', 'stopped');
       expect(getStatusSpy.mock.calls.length).toBeGreaterThan(callsBeforeHide);
+    });
+  });
+
+  it('updates TitlebarProxyChip live via subscribeTraffic and preserves sparkline history across route changes', async () => {
+    let trafficCb: ((s: ProxyTrafficSample) => void) | null = null;
+    vi.spyOn(ProxyApi, 'subscribeTraffic').mockImplementation((cb) => {
+      trafficCb = cb;
+      return () => {
+        trafficCb = null;
+      };
+    });
+
+    render(<App />);
+    const metrics = await screen.findByTestId('titlebar-proxy-chip-metrics');
+    expect(metrics).toBeInTheDocument();
+
+    act(() => {
+      trafficCb?.({
+        upRateBps: 512 * 1024,
+        downRateBps: 2.5 * 1024 * 1024,
+        timestampMs: 1001,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('titlebar-proxy-chip-metrics')).toHaveTextContent(':7897 | 3.0M');
+    });
+
+    const histBeforeNav = getProxyTrafficHistorySnapshot();
+    expect(histBeforeNav.downHistory[histBeforeNav.downHistory.length - 1]).toBe(2.5 * 1024 * 1024);
+
+    // Navigate to Proxy -> away to Settings -> back to Proxy: sparkline store stays intact
+    fireEvent.click(screen.getByTestId('nav-proxy'));
+    await screen.findByTestId('proxy-workbench', undefined, { timeout: 5000 });
+    fireEvent.click(screen.getByTestId('rail-settings'));
+    await screen.findByTestId('settings-workspace', undefined, { timeout: 5000 });
+    fireEvent.click(screen.getByTestId('nav-proxy'));
+    await screen.findByTestId('proxy-workbench', undefined, { timeout: 5000 });
+
+    const histAfterNav = getProxyTrafficHistorySnapshot();
+    expect(histAfterNav.downHistory).toContain(2.5 * 1024 * 1024);
+  });
+
+  it('saves LocalProxySettingsTab without wiping uncommitted Appearance preview and unifies StorageAndRuntimeCard kernel download', async () => {
+    resetStandaloneProxyApi({
+      status: {
+        running: false,
+        state: 'stopped',
+        kernelInstalled: false,
+        kernelSource: 'missing',
+        kernelVersion: '',
+        kernelPath: '',
+      },
+    });
+    const downloadKernelSpy = vi.spyOn(ProxyApi, 'downloadKernel');
+
+    render(<App initialRoute="settings" />);
+
+    // 1. Trigger uncommitted Appearance dark preview
+    const darkPreset = await screen.findByTestId('preset-obsidian-charcoal-v2', undefined, {
+      timeout: 5000,
+    });
+    fireEvent.click(darkPreset);
+    await screen.findByTestId('hot-preview-banner');
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+
+    // 2. Switch to Local Proxy settings tab, edit port & save -> Appearance dark preview MUST NOT be wiped
+    fireEvent.click(screen.getByTestId('settings-tab-local-proxy'));
+    const portInput = await screen.findByTestId('settings-mixed-port-input');
+    fireEvent.change(portInput, { target: { value: '7899' } });
+    fireEvent.click(screen.getByTestId('settings-proxy-save-btn'));
+    await screen.findByTestId('local-proxy-settings-feedback');
+
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+    fireEvent.click(screen.getByTestId('settings-nav-appearance'));
+    await screen.findByTestId('hot-preview-banner');
+
+    // 3. Switch to General -> StorageAndRuntimeCard sing-box download delegates to ProxyApi.downloadKernel
+    fireEvent.click(screen.getByTestId('settings-nav-general'));
+    const downloadBtn = await screen.findByTestId('settings-singbox-download-btn');
+    fireEvent.click(downloadBtn);
+    await waitFor(() => {
+      expect(downloadKernelSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('settings-singbox-status-badge').textContent).toContain('1.14.3');
+    });
+  });
+
+  it('syncs TitlebarProxyChip and SFW stopped-state sidebar/cards when toggling core from ProxyWorkbench', async () => {
+    render(<App />);
+    const chip = await screen.findByTestId('titlebar-proxy-chip');
+    expect(chip).toHaveAttribute('data-proxy-state', 'sysproxy');
+
+    fireEvent.click(chip);
+    await screen.findByTestId('proxy-workbench', undefined, { timeout: 5000 });
+    await screen.findByTestId('proxy-card-upload');
+    expect(screen.getByTestId('proxy-sysproxy-card')).toBeInTheDocument();
+
+    // Stop core via authentic SFW toggle button
+    fireEvent.click(screen.getByTestId('proxy-toggle-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('titlebar-proxy-chip')).toHaveAttribute('data-proxy-state', 'stopped');
+      expect(screen.queryByTestId('proxy-card-upload')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('proxy-nav-groups')).not.toBeInTheDocument();
+      expect(screen.getByTestId('proxy-card-profile')).toBeInTheDocument();
     });
   });
 });

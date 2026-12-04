@@ -29,9 +29,10 @@ import (
 var ErrInvalidInput = errors.New("invalid input parameters")
 
 type SSEEvent struct {
-	Event string `json:"event"`
-	Data  any    `json:"data"`
-	ID    string `json:"-"`
+	Event   string `json:"event"`
+	Data    any    `json:"data"`
+	ID      string `json:"-"`
+	RawJSON []byte `json:"-"`
 }
 
 const (
@@ -238,17 +239,23 @@ type Deps struct {
 	ProbeSvc        *ProbeService
 	UpdaterSvc      *UpdaterService
 
-	mu                  sync.RWMutex
-	emitFns             []func(event string, data any)
-	pathPickerFn        func(mode string) (string, error)
-	minimizeToTrayFn    func() error
-	sseSubs             map[uint64]*sseSubscriber
-	sseClosed           bool
-	sseDone             chan struct{}
-	sseCloseOnce        sync.Once
-	nextSub             uint64
-	settingsEmitMu      sync.Mutex
-	lastSettingsEmitRev uint64
+	mu                    sync.RWMutex
+	emitFns               []func(event string, data any)
+	pathPickerFn          func(mode string) (string, error)
+	pathPickerWithTitleFn func(mode, title string) (string, error)
+	minimizeToTrayFn      func() error
+	sseSubs               map[uint64]*sseSubscriber
+	sseClosed             bool
+	sseDone               chan struct{}
+	sseCloseOnce          sync.Once
+	nextSub               uint64
+	settingsEmitMu        sync.Mutex
+	lastSettingsEmitRev   uint64
+
+	hostCountMu          sync.Mutex
+	cachedHostCountVal   int
+	cachedHostCountAt    time.Time
+	cachedHostCountValid bool
 
 	bgMu     sync.Mutex
 	bgCtx    context.Context
@@ -421,9 +428,13 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	d.SubscriptionSvc = NewSubscriptionService(d)
 	d.Proxy = newAppProxyManager(d)
 	d.ProxySvc = NewProxyService(d)
+	v.AddRefScanner(d.ProxySvc.vaultRefScanner())
 	d.AddEmitter(func(event string, _ any) {
-		if event == "vps:updated" && d.ProxySvc != nil {
-			d.ProxySvc.ScheduleAntiLoopReload()
+		if event == "vps:updated" {
+			d.invalidateHostCountCache()
+			if d.ProxySvc != nil {
+				d.ProxySvc.scheduleAntiLoopReload()
+			}
 		}
 	})
 	d.ProbeHub.SetCacheDir(paths.CacheDir)
@@ -490,6 +501,7 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	d.Agent.SetUpdaterPort(agentUpdaterBridge{deps: d})
 	d.Updater.StartScheduleLoop()
 	d.ProxySvc.startAutoRestoreIfConfigured()
+	d.ProxySvc.startRemoteProfileAutoUpdater()
 
 	// Run bounded SQLite retention pruning on startup (non-blocking) and daily thereafter.
 	d.goBackground(func(bgCtx context.Context) {
@@ -514,6 +526,52 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 		"homeDir": paths.HomeDir,
 	})
 	return d, nil
+}
+
+func (d *Deps) isClosing() bool {
+	if d == nil {
+		return true
+	}
+	d.bgMu.Lock()
+	closed := d.bgClosed
+	d.bgMu.Unlock()
+	return closed
+}
+
+func (d *Deps) invalidateHostCountCache() {
+	if d == nil {
+		return
+	}
+	d.hostCountMu.Lock()
+	d.cachedHostCountValid = false
+	d.hostCountMu.Unlock()
+}
+
+func (d *Deps) cachedHostCount(ctx context.Context) int {
+	if d == nil || d.Store == nil {
+		return 0
+	}
+	d.hostCountMu.Lock()
+	if d.cachedHostCountValid && time.Since(d.cachedHostCountAt) < 2*time.Second {
+		n := d.cachedHostCountVal
+		d.hostCountMu.Unlock()
+		return n
+	}
+	d.hostCountMu.Unlock()
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	n := 0
+	if hosts, err := d.Store.ListHosts(ctx); err == nil {
+		n = len(hosts)
+	}
+	d.hostCountMu.Lock()
+	d.cachedHostCountVal = n
+	d.cachedHostCountAt = time.Now()
+	d.cachedHostCountValid = true
+	d.hostCountMu.Unlock()
+	return n
 }
 
 func (d *Deps) goBackground(fn func(ctx context.Context)) bool {
@@ -568,6 +626,9 @@ func (d *Deps) Close() error {
 	if d.ProxySvc != nil {
 		d.ProxySvc.cancelBackgroundTimers()
 	}
+	// Wait for all tracked background goroutines (AutoRestore, debounced Anti-Loop reload, probes)
+	// to exit BEFORE Proxy.Shutdown() so no in-flight background task can resurrect Sidecar after shutdown!
+	d.bgWG.Wait()
 	if d.Proxy != nil {
 		shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = d.Proxy.Shutdown(shutCtx)
@@ -588,7 +649,6 @@ func (d *Deps) Close() error {
 	if d.Agent != nil {
 		_ = d.Agent.Close()
 	}
-	d.bgWG.Wait()
 	if d.SSH != nil {
 		_ = d.SSH.CloseAll()
 	}
@@ -637,6 +697,12 @@ func (d *Deps) SetLocalPathPicker(fn func(mode string) (string, error)) {
 	d.pathPickerFn = fn
 }
 
+func (d *Deps) SetLocalPathPickerWithTitle(fn func(mode, title string) (string, error)) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.pathPickerWithTitleFn = fn
+}
+
 func (d *Deps) SetMinimizeToTray(fn func() error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -660,14 +726,24 @@ func (d *Deps) MinimizeToTray() error {
 }
 
 func (d *Deps) PickLocalPath(mode string) (string, error) {
+	return d.PickLocalPathWithTitle(mode, "")
+}
+
+func (d *Deps) PickLocalPathWithTitle(mode, title string) (string, error) {
 	d.mu.RLock()
+	fnWithTitle := d.pathPickerWithTitleFn
 	fn := d.pathPickerFn
 	d.mu.RUnlock()
+	cleanMode := strings.ToLower(strings.TrimSpace(mode))
+	cleanTitle := strings.TrimSpace(title)
+	if fnWithTitle != nil {
+		return fnWithTitle(cleanMode, cleanTitle)
+	}
 	if fn == nil {
 		// Graceful fallback in headless HTTP mode: empty string tells UI to use manual path input
 		return "", nil
 	}
-	return fn(strings.ToLower(strings.TrimSpace(mode)))
+	return fn(cleanMode)
 }
 
 func (d *Deps) SubscribeEvents() (<-chan SSEEvent, func()) {
@@ -762,6 +838,14 @@ func (d *Deps) emitInternal(event string, data any, evID string) {
 			if event != "logs:entry" || !typed.preScrubbed {
 				scrubbed = d.Vault.ScrubAny(data)
 			}
+		case proxy.ProxyLogEntry:
+			// Fast typed path: ClashClient.scrub already scrubbed proxy log entries via d.Vault.ScrubText.
+			if event != proxy.EventProxyLog {
+				if typed.Payload != "" {
+					typed.Payload = d.Vault.ScrubText(typed.Payload)
+				}
+			}
+			scrubbed = typed
 		case ssh.StreamChunk:
 			// Fast typed path for high-frequency PTY chunks without reflection overhead.
 			if typed.Data != "" {
@@ -818,6 +902,12 @@ func (d *Deps) emitInternal(event string, data any, evID string) {
 		}
 	}
 	d.mu.RUnlock()
+	if len(subs) == 0 {
+		return
+	}
+	if raw, merr := json.Marshal(ev.Data); merr == nil {
+		ev.RawJSON = raw
+	}
 	for _, sub := range subs {
 		deliverSSEEvent(sub, ev, terminal, appDone)
 	}
@@ -1260,6 +1350,7 @@ func (s *SettingsService) saveRawJSONWithRev(raw, caller, approvalToken string) 
 	if strings.TrimSpace(caller) == "" {
 		caller = "user"
 	}
+	prev := s.deps.Config.Get()
 	out, rev, err := s.deps.Config.SaveRawJSONWithRev(raw, caller, approvalToken)
 	if errors.Is(err, config.ErrHITLRequired) {
 		out.HITLCard = scrubHITLCardPreserveToken(s.deps.Vault, out.HITLCard)
@@ -1274,6 +1365,9 @@ func (s *SettingsService) saveRawJSONWithRev(raw, caller, approvalToken string) 
 		if s.deps.Updater != nil {
 			s.deps.Updater.OnSettingsUpdated()
 		}
+		if s.deps.ProxySvc != nil {
+			s.deps.ProxySvc.OnSettingsUpdated(prev, out.Settings)
+		}
 		s.deps.emitSettingsUpdated(rev, out.Settings)
 		s.deps.Logs.Publish(CategoryConfig, "info", "settings.raw", "settings.json saved after schema validation", nil)
 	}
@@ -1286,6 +1380,7 @@ func (s *SettingsService) Patch(req config.PatchRequest) (config.PatchOutcome, e
 }
 
 func (s *SettingsService) patchWithRev(req config.PatchRequest) (config.PatchOutcome, uint64, error) {
+	prev := s.deps.Config.Get()
 	out, rev, err := s.deps.Config.PatchWithRev(req)
 	if errors.Is(err, config.ErrHITLRequired) {
 		out.HITLCard = scrubHITLCardPreserveToken(s.deps.Vault, out.HITLCard)
@@ -1303,6 +1398,9 @@ func (s *SettingsService) patchWithRev(req config.PatchRequest) (config.PatchOut
 		if s.deps.Updater != nil {
 			s.deps.Updater.OnSettingsUpdated()
 		}
+		if s.deps.ProxySvc != nil {
+			s.deps.ProxySvc.OnSettingsUpdated(prev, out.Settings)
+		}
 		s.deps.emitSettingsUpdated(rev, out.Settings)
 		s.deps.Logs.Publish(CategoryConfig, "info", "settings.patch", "Applied settings patch", map[string]any{
 			"caller": req.Caller,
@@ -1318,12 +1416,16 @@ func (s *SettingsService) ApprovePatch(token string) (config.Settings, error) {
 }
 
 func (s *SettingsService) approvePatchWithRev(token string) (config.Settings, uint64, error) {
+	prev := s.deps.Config.Get()
 	next, rev, err := s.deps.Config.ApprovePatchWithRev(token)
 	if err != nil {
 		return next, rev, s.deps.scrubErr(err)
 	}
 	if s.deps.Updater != nil {
 		s.deps.Updater.OnSettingsUpdated()
+	}
+	if s.deps.ProxySvc != nil {
+		s.deps.ProxySvc.OnSettingsUpdated(prev, next)
 	}
 	s.deps.emitSettingsUpdated(rev, next)
 	s.deps.Logs.Publish(CategoryConfig, "info", "settings.hitl", "Approved HITL patch and persisted settings.json", nil)
@@ -1344,12 +1446,16 @@ func (s *SettingsService) UndoLast() (config.Settings, error) {
 }
 
 func (s *SettingsService) undoLastWithRev() (config.Settings, uint64, error) {
+	before := s.deps.Config.Get()
 	prev, rev, err := s.deps.Config.UndoLastWithRev()
 	if err != nil {
 		return prev, rev, s.deps.scrubErr(err)
 	}
 	if s.deps.Updater != nil {
 		s.deps.Updater.OnSettingsUpdated()
+	}
+	if s.deps.ProxySvc != nil {
+		s.deps.ProxySvc.OnSettingsUpdated(before, prev)
 	}
 	s.deps.emitSettingsUpdated(rev, prev)
 	s.deps.Logs.Publish(CategoryConfig, "info", "settings.undo", "Reverted last settings.json change", nil)
@@ -1764,6 +1870,19 @@ func (s *SettingsService) GetManagedSingBoxStatus() probe.ManagedSingBoxInfo {
 }
 
 func (s *SettingsService) DownloadManagedSingBox(version string) (probe.ManagedSingBoxInfo, error) {
+	// Route through ProxyService.DownloadKernel so downloads share kernelMu, staging,
+	// safe Sidecar stop/swap/restart, progress events, and proxy:status updates.
+	if s != nil && s.deps != nil && s.deps.ProxySvc != nil && s.deps.Proxy != nil {
+		if _, err := s.deps.ProxySvc.DownloadKernel(strings.TrimSpace(version), ""); err != nil {
+			return probe.ManagedSingBoxInfo{}, s.deps.scrubErr(err)
+		}
+		info := s.GetManagedSingBoxStatus()
+		s.deps.Logs.Publish(CategorySystem, "info", "settings.singbox", "Installed managed sing-box binary at "+info.Path, map[string]any{
+			"path":    info.Path,
+			"version": info.Version,
+		})
+		return info, nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	mirrorURL := ""

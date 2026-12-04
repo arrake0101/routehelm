@@ -31,6 +31,7 @@ func (d *darwinSysProxyBackend) Read() (SysProxyState, error) {
 		sp.HTTPEnabled, sp.HTTPServer, sp.HTTPPort = readDarwinProxyTuple("-getwebproxy", svc)
 		sp.HTTPSEnabled, sp.HTTPSServer, sp.HTTPSPort = readDarwinProxyTuple("-getsecurewebproxy", svc)
 		sp.SOCKSEnabled, sp.SOCKSServer, sp.SOCKSPort = readDarwinProxyTuple("-getsocksfirewallproxy", svc)
+		sp.AutoProxyEnabled, sp.AutoProxyURL = readDarwinAutoProxy(svc)
 		sp.BypassDomains = readDarwinBypassDomains(svc)
 		if sp.HTTPEnabled || sp.HTTPSEnabled || sp.SOCKSEnabled {
 			state.Enabled = true
@@ -38,13 +39,18 @@ func (d *darwinSysProxyBackend) Read() (SysProxyState, error) {
 				state.Server = net.JoinHostPort(sp.HTTPServer, strconv.Itoa(sp.HTTPPort))
 			}
 		}
+		if sp.AutoProxyEnabled && state.AutoConfigURL == "" && sp.AutoProxyURL != "" {
+			state.AutoConfigURL = sp.AutoProxyURL
+			state.HasAutoConfigURL = true
+		}
 		state.Services = append(state.Services, sp)
 	}
 	return state, nil
 }
 
 func (d *darwinSysProxyBackend) Apply(state SysProxyState) error {
-	if !state.Enabled && len(state.Services) > 0 {
+	// Verbatim restore whenever per-service backup snapshots exist (even if original proxy was enabled).
+	if len(state.Services) > 0 && (state.IsRestore || !state.Enabled || state.CapturedAt != "") {
 		for _, sp := range state.Services {
 			restoreDarwinService(sp)
 		}
@@ -56,11 +62,12 @@ func (d *darwinSysProxyBackend) Apply(state SysProxyState) error {
 		return err
 	}
 
-	if !state.Enabled {
+	if !state.Enabled || state.IsRestore {
 		for _, svc := range services {
 			_ = exec.Command("networksetup", "-setwebproxystate", svc, "off").Run()
 			_ = exec.Command("networksetup", "-setsecurewebproxystate", svc, "off").Run()
 			_ = exec.Command("networksetup", "-setsocksfirewallproxystate", svc, "off").Run()
+			_ = exec.Command("networksetup", "-setautoproxystate", svc, "off").Run()
 		}
 		return nil
 	}
@@ -71,6 +78,7 @@ func (d *darwinSysProxyBackend) Apply(state SysProxyState) error {
 	}
 	bypass := ParseBypassEntries(MergeBypassList(state.Bypass, "darwin"))
 	for _, svc := range services {
+		_ = exec.Command("networksetup", "-setautoproxystate", svc, "off").Run()
 		_ = exec.Command("networksetup", "-setwebproxy", svc, host, portStr).Run()
 		_ = exec.Command("networksetup", "-setsecurewebproxy", svc, host, portStr).Run()
 		_ = exec.Command("networksetup", "-setsocksfirewallproxy", svc, host, portStr).Run()
@@ -104,12 +112,44 @@ func restoreDarwinService(sp DarwinServiceProxyState) {
 	} else {
 		_ = exec.Command("networksetup", "-setsocksfirewallproxystate", sp.Service, "off").Run()
 	}
+	if sp.AutoProxyEnabled && sp.AutoProxyURL != "" {
+		_ = exec.Command("networksetup", "-setautoproxyurl", sp.Service, sp.AutoProxyURL).Run()
+		_ = exec.Command("networksetup", "-setautoproxystate", sp.Service, "on").Run()
+	} else {
+		_ = exec.Command("networksetup", "-setautoproxystate", sp.Service, "off").Run()
+	}
 	if len(sp.BypassDomains) > 0 {
 		args := append([]string{"-setproxybypassdomains", sp.Service}, sp.BypassDomains...)
 		_ = exec.Command("networksetup", args...).Run()
 	} else {
 		_ = exec.Command("networksetup", "-setproxybypassdomains", sp.Service, "Empty").Run()
 	}
+}
+
+func readDarwinAutoProxy(service string) (bool, string) {
+	out, err := exec.Command("networksetup", "-getautoproxyurl", service).Output()
+	if err != nil {
+		return false, ""
+	}
+	var enabled bool
+	var pacURL string
+	for _, line := range strings.Split(string(out), "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(k))
+		val := strings.TrimSpace(v)
+		switch key {
+		case "enabled":
+			enabled = strings.EqualFold(val, "yes")
+		case "url":
+			if !strings.EqualFold(val, "(null)") {
+				pacURL = val
+			}
+		}
+	}
+	return enabled, pacURL
 }
 
 func listActiveDarwinServices() ([]string, error) {

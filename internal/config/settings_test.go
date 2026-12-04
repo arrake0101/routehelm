@@ -474,32 +474,59 @@ func TestLocalProxyLegacyUpgradeAndValidation(t *testing.T) {
 		t.Fatalf("expected default bypassList %q, got %q", DefaultLocalProxyBypassList, lp.BypassList)
 	}
 
-	// Verify localProxy.* is classified as RiskLow (non-HITL)
-	if got := ClassifyPath("localProxy"); got != RiskLow {
-		t.Fatalf("expected ClassifyPath(localProxy)=low, got %s", got)
-	}
-	if got := ClassifyPath("localProxy.mixedPort"); got != RiskLow {
-		t.Fatalf("expected ClassifyPath(localProxy.mixedPort)=low, got %s", got)
+	// Verify localProxy and localProxy.* are classified as RiskHigh (HITL required for Patch/Agent).
+	for _, p := range []string{
+		"localProxy",
+		"localProxy.customBinPath",
+		"localProxy.allowLan",
+		"localProxy.mirrorUrl",
+		"localProxy.bypassList",
+		"localProxy.mixedHost",
+		"localProxy.mixedPort",
+		"localProxy.activeSourceKind",
+		"localProxy.activeProfileId",
+		"localProxy.tunMode",
+		"localProxy.autoRestore",
+	} {
+		if got := ClassifyPath(p); got != RiskHigh {
+			t.Fatalf("expected ClassifyPath(%s)=high, got %s", p, got)
+		}
 	}
 	out, err := mgr.Patch(PatchRequest{
-		Caller: "user",
+		Caller: "agent",
 		Ops: []PatchOp{
 			{Path: "localProxy.mixedPort", Value: 17897},
 			{Path: "localProxy.allowLan", Value: true},
 			{Path: "localProxy.mirrorUrl", Value: "https://ghproxy.example.com/{url}"},
 		},
 	})
+	if err != ErrHITLRequired {
+		t.Fatalf("expected ErrHITLRequired for localProxy patch without approval, got err=%v out=%+v", err, out)
+	}
+	if out.Applied || out.HITLCard == nil || out.HITLCard.Token == "" {
+		t.Fatalf("expected unapplied outcome with HITLCard, got %+v", out)
+	}
+	approved, err := mgr.ApprovePatch(out.HITLCard.Token)
 	if err != nil {
-		t.Fatalf("low-risk localProxy patch failed: %v", err)
+		t.Fatalf("ApprovePatch for localProxy failed: %v", err)
 	}
-	if !out.Applied || out.HITLCard != nil {
-		t.Fatalf("expected localProxy patch to apply without HITL, got %+v", out)
-	}
-	if out.Settings.LocalProxy.MixedPort != 17897 || !out.Settings.LocalProxy.AllowLAN {
-		t.Fatalf("unexpected patched localProxy settings: %+v", out.Settings.LocalProxy)
+	if approved.LocalProxy.MixedPort != 17897 || !approved.LocalProxy.AllowLAN {
+		t.Fatalf("unexpected approved localProxy settings: %+v", approved.LocalProxy)
 	}
 
-	// Validation rejects invalid port, mode, tunMode, UNC customBinPath, credential mirrorUrl
+	// Direct UI save via UpdateLocalProxyWithRev bypasses HITL and enforces loopback when !AllowLAN.
+	directLP := approved.LocalProxy
+	directLP.AllowLAN = false
+	directLP.MixedHost = "0.0.0.0"
+	directUpdated, _, err := mgr.UpdateLocalProxyWithRev(directLP)
+	if err != nil {
+		t.Fatalf("UpdateLocalProxyWithRev failed: %v", err)
+	}
+	if directUpdated.LocalProxy.MixedHost != "127.0.0.1" {
+		t.Fatalf("expected UpdateLocalProxyWithRev to enforce 127.0.0.1 when !AllowLAN, got %q", directUpdated.LocalProxy.MixedHost)
+	}
+
+	// Validation rejects invalid port, mode, tunMode, UNC customBinPath, credential mirrorUrl, and non-loopback host when !AllowLAN.
 	badCases := []struct {
 		name   string
 		mutate func(*LocalProxySettings)
@@ -511,6 +538,8 @@ func TestLocalProxyLegacyUpgradeAndValidation(t *testing.T) {
 		{"bad_source", func(c *LocalProxySettings) { c.ActiveSourceKind = "magic" }},
 		{"unc_bin", func(c *LocalProxySettings) { c.CustomBinPath = `\\server\share\sing-box.exe` }},
 		{"cred_mirror", func(c *LocalProxySettings) { c.MirrorURL = "https://user:pass@mirror.example.com" }},
+		{"lan_disabled_wildcard", func(c *LocalProxySettings) { c.AllowLAN = false; c.MixedHost = "0.0.0.0" }},
+		{"lan_disabled_ipv6_wildcard", func(c *LocalProxySettings) { c.AllowLAN = false; c.MixedHost = "::" }},
 	}
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -34,11 +34,12 @@ import {
   Progress,
   Switch,
 } from '@/components/ui';
-import { hasCjk, stripCjkInMono } from '@/lib/i18n';
 import { standaloneProxyApi } from '@/lib/proxy-standalone';
 import {
   DEFAULT_LOCAL_PROXY_SETTINGS,
   formatBytesAscii,
+  isPureAscii,
+  normalizeKernelVersion,
   safeMonoAscii,
   tFallback,
   type KernelDownloadProgress,
@@ -50,8 +51,9 @@ import {
 export interface LocalProxySettingsTabProps {
   locale: string;
   api?: ProxyApiBridge;
+  syncedSettings?: LocalProxySettings | null;
   onStatusMutated?: (status: ProxyRuntimeStatus) => void;
-  onSettingsSaved?: (settings: LocalProxySettings) => void;
+  onSettingsSaved?: (settings: LocalProxySettings) => void | Promise<void>;
 }
 
 function sourceBadgeLabel(source: string, locale: string): string {
@@ -75,6 +77,7 @@ function sourceBadgeLabel(source: string, locale: string): string {
 export function LocalProxySettingsTab({
   locale,
   api = standaloneProxyApi,
+  syncedSettings,
   onStatusMutated,
   onSettingsSaved,
 }: LocalProxySettingsTabProps): React.ReactElement {
@@ -82,7 +85,12 @@ export function LocalProxySettingsTab({
     tFallback(locale, key, zh, en, vars);
 
   const [status, setStatus] = useState<ProxyRuntimeStatus | null>(null);
-  const [form, setForm] = useState<LocalProxySettings>(DEFAULT_LOCAL_PROXY_SETTINGS);
+  const [form, setForm] = useState<LocalProxySettings>(() =>
+    syncedSettings ? { ...DEFAULT_LOCAL_PROXY_SETTINGS, ...syncedSettings } : DEFAULT_LOCAL_PROXY_SETTINGS,
+  );
+  const [portInput, setPortInput] = useState<string>(() =>
+    String(syncedSettings?.mixedPort ?? DEFAULT_LOCAL_PROXY_SETTINGS.mixedPort),
+  );
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [clearingCache, setClearingCache] = useState(false);
@@ -102,6 +110,7 @@ export function LocalProxySettingsTab({
       const [st, cfg] = await Promise.all([api.getStatus(), api.getSettings()]);
       setStatus(st);
       setForm(cfg);
+      setPortInput(String(cfg.mixedPort));
       setDirty(false);
     } catch (err) {
       setFeedback({
@@ -135,6 +144,19 @@ export function LocalProxySettingsTab({
     };
   }, [api, loadAll]);
 
+  // Keep form synced with live settings whenever user has no uncommitted local edits
+  useEffect(() => {
+    if (!syncedSettings || dirty) return;
+    setForm((prev) => {
+      const next: LocalProxySettings = { ...DEFAULT_LOCAL_PROXY_SETTINGS, ...syncedSettings };
+      if (JSON.stringify(prev) === JSON.stringify(next)) {
+        return prev;
+      }
+      setPortInput(String(next.mixedPort));
+      return next;
+    });
+  }, [syncedSettings, dirty]);
+
   const updateField = <K extends keyof LocalProxySettings>(
     key: K,
     value: LocalProxySettings[K],
@@ -145,7 +167,8 @@ export function LocalProxySettingsTab({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const port = Number(form.mixedPort);
+    const rawPort = portInput.trim();
+    const port = rawPort === '' ? Number.NaN : Number(rawPort);
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
       setFeedback({
         tone: 'danger',
@@ -156,6 +179,20 @@ export function LocalProxySettingsTab({
     setSaving(true);
     setFeedback(null);
     try {
+      // Always merge latest activeSourceKind & activeProfileId from live settings/status so
+      // saving port/bypass never overwrites a profile selected in ProxyWorkbench, tray, or Agent.
+      const liveSettings = await api.getSettings().catch(() => null);
+      const latestActiveSourceKind =
+        liveSettings?.activeSourceKind ??
+        syncedSettings?.activeSourceKind ??
+        status?.activeSourceKind ??
+        form.activeSourceKind;
+      const latestActiveProfileId =
+        liveSettings?.activeProfileId ??
+        syncedSettings?.activeProfileId ??
+        status?.activeProfileId ??
+        form.activeProfileId;
+
       const saved = await api.saveSettings({
         ...form,
         mixedHost: form.mixedHost.trim() || '127.0.0.1',
@@ -163,10 +200,13 @@ export function LocalProxySettingsTab({
         mirrorUrl: form.mirrorUrl.trim(),
         customBinPath: form.customBinPath.trim(),
         bypassList: form.bypassList.trim(),
+        activeSourceKind: latestActiveSourceKind,
+        activeProfileId: latestActiveProfileId,
       });
       setForm(saved);
+      setPortInput(String(saved.mixedPort));
       setDirty(false);
-      onSettingsSaved?.(saved);
+      await onSettingsSaved?.(saved);
       const nextStatus = await api.getStatus();
       setStatus(nextStatus);
       onStatusMutated?.(nextStatus);
@@ -272,9 +312,13 @@ export function LocalProxySettingsTab({
   };
 
   const kernelPath = status?.kernelPath || '';
-  const kernelPathHasCjk = hasCjk(kernelPath);
+  const kernelPathAscii = isPureAscii(kernelPath);
   const kernelInstalled = Boolean(status?.kernelInstalled);
-  const shaShort = status?.kernelSha256 ? status.kernelSha256.slice(0, 12) : '';
+  const normalizedVer = normalizeKernelVersion(status?.kernelVersion);
+  const shaShort = (status?.kernelSha256 ?? '').trim().slice(0, 12);
+  const kernelBadgeLabel = [normalizedVer, shaShort ? `SHA-256 ${shaShort}` : '']
+    .filter(Boolean)
+    .join(' | ');
 
   return (
     <div
@@ -304,14 +348,10 @@ export function LocalProxySettingsTab({
               <Badge variant={kernelInstalled ? 'success' : 'warning'} data-testid="kernel-source-badge">
                 {sourceBadgeLabel(status?.kernelSource ?? 'missing', locale)}
               </Badge>
-              {kernelInstalled && (
+              {kernelInstalled && kernelBadgeLabel && (
                 <Badge variant="success" data-testid="kernel-sha256-badge">
                   <CheckCircle2Icon className="h-3 w-3" />
-                  <span className="mono">
-                    {safeMonoAscii(
-                      `v${status?.kernelVersion || '1.14.3'}${shaShort ? ` | SHA-256 ${shaShort}` : ' | SHA-256 OK'}`,
-                    )}
-                  </span>
+                  <span className="mono">{safeMonoAscii(kernelBadgeLabel)}</span>
                 </Badge>
               )}
             </CardTitle>
@@ -361,15 +401,15 @@ export function LocalProxySettingsTab({
             <span
               data-testid="settings-kernel-path-display"
               className={
-                kernelPathHasCjk
-                  ? 'break-all text-[var(--rh-text-primary)]'
-                  : 'mono break-all text-[var(--rh-text-primary)]'
+                kernelPath && kernelPathAscii
+                  ? 'mono break-all text-[var(--rh-text-primary)]'
+                  : 'break-all text-[var(--rh-text-primary)]'
               }
             >
               {kernelPath
-                ? kernelPathHasCjk
-                  ? kernelPath
-                  : stripCjkInMono(kernelPath)
+                ? kernelPathAscii
+                  ? safeMonoAscii(kernelPath)
+                  : kernelPath
                 : t('proxy.settings.kernelNotFound', '未检测到可用二进制', 'No binary detected')}
             </span>
           </div>
@@ -395,10 +435,14 @@ export function LocalProxySettingsTab({
           {/* Mirror Prefix & Custom Binary Path */}
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <div className="flex flex-col gap-1">
-              <label className="text-[12px] font-medium text-[var(--rh-text-secondary)]">
+              <label
+                htmlFor="local-proxy-mirror-url"
+                className="text-[12px] font-medium text-[var(--rh-text-secondary)]"
+              >
                 {t('proxy.settings.mirrorUrl', 'GitHub 下载镜像前缀（可选）', 'GitHub Download Mirror Prefix (optional)')}
               </label>
               <Input
+                id="local-proxy-mirror-url"
                 value={form.mirrorUrl}
                 onChange={(e) => updateField('mirrorUrl', e.target.value)}
                 placeholder="https://ghproxy.example.com/"
@@ -408,11 +452,15 @@ export function LocalProxySettingsTab({
             </div>
 
             <div className="flex flex-col gap-1">
-              <label className="text-[12px] font-medium text-[var(--rh-text-secondary)]">
+              <label
+                htmlFor="local-proxy-custom-bin"
+                className="text-[12px] font-medium text-[var(--rh-text-secondary)]"
+              >
                 {t('proxy.settings.customBinPath', '自定义 sing-box 路径（可选）', 'Custom sing-box Binary Path (optional)')}
               </label>
               <div className="flex items-center gap-1.5">
                 <Input
+                  id="local-proxy-custom-bin"
                   value={form.customBinPath}
                   onChange={(e) => updateField('customBinPath', e.target.value)}
                   placeholder="C:/tools/sing-box.exe"
@@ -425,10 +473,17 @@ export function LocalProxySettingsTab({
                     size="default"
                     variant="default"
                     onClick={async () => {
-                      const picked = await api.pickLocalFile?.({
-                        title: t('proxy.kernel.pickBinary', '选择 sing-box 二进制', 'Select sing-box binary'),
-                      });
-                      if (picked) updateField('customBinPath', picked);
+                      try {
+                        const picked = await api.pickLocalFile?.({
+                          title: t('proxy.kernel.pickBinary', '选择 sing-box 二进制', 'Select sing-box binary'),
+                        });
+                        if (picked) updateField('customBinPath', picked);
+                      } catch (err) {
+                        setFeedback({
+                          tone: 'danger',
+                          message: err instanceof Error ? err.message : String(err),
+                        });
+                      }
                     }}
                   >
                     <FolderOpenIcon className="h-3.5 w-3.5" />
@@ -487,10 +542,14 @@ export function LocalProxySettingsTab({
         <CardContent className="flex flex-col gap-3.5">
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <div className="flex flex-col gap-1">
-              <label className="text-[12px] font-medium text-[var(--rh-text-secondary)]">
+              <label
+                htmlFor="local-proxy-mixed-host"
+                className="text-[12px] font-medium text-[var(--rh-text-secondary)]"
+              >
                 {t('proxy.settings.mixedHost', 'Mixed 监听主机', 'Mixed Listen Host')}
               </label>
               <Input
+                id="local-proxy-mixed-host"
                 value={form.mixedHost}
                 onChange={(e) => updateField('mixedHost', e.target.value)}
                 placeholder="127.0.0.1"
@@ -500,15 +559,27 @@ export function LocalProxySettingsTab({
             </div>
 
             <div className="flex flex-col gap-1">
-              <label className="text-[12px] font-medium text-[var(--rh-text-secondary)]">
+              <label
+                htmlFor="local-proxy-mixed-port"
+                className="text-[12px] font-medium text-[var(--rh-text-secondary)]"
+              >
                 {t('proxy.settings.mixedPort', 'Mixed 监听端口 (HTTP / SOCKS5)', 'Mixed Listen Port (HTTP / SOCKS5)')}
               </label>
               <Input
+                id="local-proxy-mixed-port"
                 type="number"
                 min={1}
                 max={65535}
-                value={String(form.mixedPort)}
-                onChange={(e) => updateField('mixedPort', Number(e.target.value) || 0)}
+                value={portInput}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setPortInput(raw);
+                  setDirty(true);
+                  const parsed = raw.trim() === '' ? Number.NaN : Number(raw);
+                  if (Number.isInteger(parsed)) {
+                    setForm((prev) => ({ ...prev, mixedPort: parsed }));
+                  }
+                }}
                 aria-label={t('proxy.settings.mixedPort', 'Mixed 监听端口', 'Mixed Listen Port')}
                 data-testid="settings-mixed-port-input"
               />
@@ -516,10 +587,14 @@ export function LocalProxySettingsTab({
           </div>
 
           <div className="flex flex-col gap-1">
-            <label className="text-[12px] font-medium text-[var(--rh-text-secondary)]">
+            <label
+              htmlFor="local-proxy-bypass-list"
+              className="text-[12px] font-medium text-[var(--rh-text-secondary)]"
+            >
               {t('proxy.settings.bypassList', '系统代理绕过列表', 'System Proxy Bypass List')}
             </label>
             <Input
+              id="local-proxy-bypass-list"
               value={form.bypassList}
               onChange={(e) => updateField('bypassList', e.target.value)}
               placeholder="localhost;127.*;10.*;172.16.*;192.168.*;[::1];<local>"
@@ -605,6 +680,11 @@ export function LocalProxySettingsTab({
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-1">
+            {dirty && (
+              <Badge variant="warning" data-testid="local-proxy-dirty-badge">
+                {t('proxy.settings.unsavedChanges', '有未保存的更改', 'Unsaved changes')}
+              </Badge>
+            )}
             <Button
               type="submit"
               size="default"
@@ -640,28 +720,42 @@ export function LocalProxySettingsTab({
           </DialogHeader>
           <form onSubmit={(e) => void handleImportBinarySubmit(e)}>
             <div className="flex flex-col gap-3 px-4 py-3">
-              <div className="flex items-center gap-2">
-                <Input
-                  value={importPath}
-                  onChange={(e) => setImportPath(e.target.value)}
-                  placeholder="C:/Downloads/sing-box.exe"
-                  data-testid="settings-import-kernel-path-input"
-                  className="flex-1"
-                />
-                {api.pickLocalFile && (
-                  <Button
-                    size="default"
-                    variant="default"
-                    onClick={async () => {
-                      const picked = await api.pickLocalFile?.({
-                        title: t('proxy.kernel.pickBinary', '选择 sing-box 二进制', 'Select sing-box binary'),
-                      });
-                      if (picked) setImportPath(picked);
-                    }}
-                  >
-                    <FolderOpenIcon className="h-3.5 w-3.5" />
-                  </Button>
-                )}
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor="local-proxy-import-kernel-path"
+                  className="text-[12px] font-medium text-[var(--rh-text-secondary)]"
+                >
+                  {t('proxy.kernel.pathLabel', '本地 sing-box 二进制路径', 'Local sing-box Binary Path')}
+                </label>
+                <div className="flex items-center gap-2">
+                  <Input
+                    id="local-proxy-import-kernel-path"
+                    value={importPath}
+                    onChange={(e) => setImportPath(e.target.value)}
+                    placeholder="C:/Downloads/sing-box.exe"
+                    data-testid="settings-import-kernel-path-input"
+                    className="flex-1"
+                  />
+                  {api.pickLocalFile && (
+                    <Button
+                      size="default"
+                      variant="default"
+                      onClick={async () => {
+                        setImportError('');
+                        try {
+                          const picked = await api.pickLocalFile?.({
+                            title: t('proxy.kernel.pickBinary', '选择 sing-box 二进制', 'Select sing-box binary'),
+                          });
+                          if (picked) setImportPath(picked);
+                        } catch (err) {
+                          setImportError(err instanceof Error ? err.message : String(err));
+                        }
+                      }}
+                    >
+                      <FolderOpenIcon className="h-3.5 w-3.5" />
+                    </Button>
+                  )}
+                </div>
               </div>
               {importError && <div className="text-[12px] text-[var(--rh-danger)]">{importError}</div>}
             </div>

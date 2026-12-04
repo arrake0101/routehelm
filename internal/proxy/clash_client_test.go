@@ -425,3 +425,211 @@ func TestClashClient_LogRingBufferCapacity(t *testing.T) {
 		t.Fatalf("expected limited tail of 10 starting at line-440, got len=%d first=%q", len(limited), limited[0].Payload)
 	}
 }
+
+func TestClashClient_ModeListAndEnrichedConnectionsRates(t *testing.T) {
+	secret := "test-secret-enriched"
+	var step atomic.Int32
+	var patchedMode atomic.Value
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+secret {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/configs":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"mode":      "Rule",
+				"mode-list": []string{"CN", "Gaming", "Rule"},
+			})
+		case r.Method == http.MethodPatch && r.URL.Path == "/configs":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			patchedMode.Store(body["mode"])
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/connections":
+			switch step.Load() {
+			case 0:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"uploadTotal":   1000,
+					"downloadTotal": 2000,
+					"connections": []map[string]any{
+						{
+							"id":       "conn-live",
+							"upload":   1000,
+							"download": 2000,
+							"start":    "2026-12-04T01:00:00Z",
+							"chains":   []string{"Tokyo-01", "Proxy"},
+							"rule":     "DOMAIN-SUFFIX",
+							"metadata": map[string]any{
+								"network":         "tcp",
+								"type":            "mixed/mixed-in",
+								"sourceIP":        "127.0.0.1",
+								"sourcePort":      "54321",
+								"host":            "api.github.com",
+								"destinationIP":   "140.82.114.6",
+								"destinationPort": "443",
+							},
+						},
+						{
+							"id":       "conn-closing",
+							"upload":   500,
+							"download": 800,
+							"start":    "2026-12-04T01:00:01Z",
+							"chains":   []string{"Direct"},
+							"rule":     "IP-CIDR",
+							"metadata": map[string]any{
+								"network":         "udp",
+								"type":            "Mixed",
+								"inbound":         "mixed-in",
+								"inboundType":     "mixed",
+								"sourceIP":        "127.0.0.1",
+								"sourcePort":      "55555",
+								"destinationIP":   "1.1.1.1",
+								"destinationPort": "53",
+							},
+						},
+					},
+				})
+			default:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"uploadTotal":   5000,
+					"downloadTotal": 12000,
+					"connections": []map[string]any{
+						{
+							"id":       "conn-live",
+							"upload":   5000,
+							"download": 12000,
+							"start":    "2026-12-04T01:00:00Z",
+							"chains":   []string{"Tokyo-01", "Proxy"},
+							"rule":     "DOMAIN-SUFFIX",
+							"metadata": map[string]any{
+								"network":         "tcp",
+								"type":            "mixed/mixed-in",
+								"sourceIP":        "127.0.0.1",
+								"sourcePort":      "54321",
+								"host":            "api.github.com",
+								"destinationIP":   "140.82.114.6",
+								"destinationPort": "443",
+							},
+						},
+					},
+				})
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClashClient(ClashClientOptions{BaseURL: srv.URL, Secret: secret})
+	ctx := context.Background()
+
+	cfg, err := client.GetConfigs(ctx)
+	if err != nil {
+		t.Fatalf("GetConfigs failed: %v", err)
+	}
+	if cfg.Mode != "Rule" || len(cfg.ModeList) != 3 || cfg.ModeList[0] != "CN" || cfg.ModeList[1] != "Gaming" {
+		t.Fatalf("unexpected ModeList from GetConfigs: %+v", cfg)
+	}
+	if err := client.PatchMode(ctx, "Gaming"); err != nil {
+		t.Fatalf("PatchMode(Gaming) failed: %v", err)
+	}
+	if got, _ := patchedMode.Load().(string); got != "Gaming" {
+		t.Fatalf("expected canonical mode Gaming patched, got %q", got)
+	}
+
+	snap1, err := client.GetConnections(ctx)
+	if err != nil {
+		t.Fatalf("first GetConnections failed: %v", err)
+	}
+	if len(snap1.Active) != 2 {
+		t.Fatalf("expected 2 active connections, got %d", len(snap1.Active))
+	}
+	c0 := snap1.Active[0]
+	if c0.Inbound != "mixed-in" || c0.InboundType != "mixed" || c0.Outbound != "Tokyo-01" || c0.Source != "127.0.0.1:54321" {
+		t.Fatalf("unexpected enriched metadata on conn-live: %+v", c0)
+	}
+
+	time.Sleep(60 * time.Millisecond)
+	step.Store(1)
+	snap2, err := client.GetConnections(ctx)
+	if err != nil {
+		t.Fatalf("second GetConnections failed: %v", err)
+	}
+	if len(snap2.Active) != 1 || snap2.Active[0].UpRateBps <= 0 || snap2.Active[0].DownRateBps <= 0 {
+		t.Fatalf("expected positive per-connection rates on second poll, got %+v", snap2.Active)
+	}
+	if len(snap2.Closed) != 1 || snap2.Closed[0].ID != "conn-closing" || !snap2.Closed[0].Closed || snap2.Closed[0].ClosedAt == "" {
+		t.Fatalf("expected closed connection with ClosedAt stamped, got %+v", snap2.Closed)
+	}
+	if _, perr := time.Parse(time.RFC3339, snap2.Closed[0].ClosedAt); perr != nil {
+		t.Fatalf("expected RFC3339 ClosedAt, got %q: %v", snap2.Closed[0].ClosedAt, perr)
+	}
+}
+
+func TestClashClient_GetProxiesSkipsSyntheticGlobalFallbackAndEmptyGroups(t *testing.T) {
+	secret := "test-secret-global-fallback"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+secret {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"proxies": map[string]any{
+				"GLOBAL": map[string]any{
+					"name": "GLOBAL",
+					"type": "Fallback",
+					"now":  "direct",
+					"all":  []string{},
+				},
+				"EmptySelector": map[string]any{
+					"name": "EmptySelector",
+					"type": "Selector",
+					"now":  "",
+					"all":  []string{},
+				},
+				"direct": map[string]any{
+					"name": "direct",
+					"type": "Direct",
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	client := NewClashClient(ClashClientOptions{BaseURL: srv.URL, Secret: secret})
+	groups, err := client.GetProxies(context.Background())
+	if err != nil {
+		t.Fatalf("GetProxies failed: %v", err)
+	}
+	if len(groups) != 0 {
+		t.Fatalf("expected 0 groups when only synthetic GLOBAL Fallback and empty groups exist, got %+v", groups)
+	}
+
+	// Also verify synthetic GLOBAL Fallback with non-empty standalone outbounds is skipped.
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"proxies": map[string]any{
+				"GLOBAL": map[string]any{
+					"name": "GLOBAL",
+					"type": "Fallback",
+					"now":  "node-1",
+					"all":  []string{"node-1", "direct"},
+				},
+				"node-1": map[string]any{"name": "node-1", "type": "VLESS"},
+				"direct": map[string]any{"name": "direct", "type": "Direct"},
+			},
+		})
+	}))
+	defer srv2.Close()
+
+	client2 := NewClashClient(ClashClientOptions{BaseURL: srv2.URL, Secret: secret})
+	groups2, err := client2.GetProxies(context.Background())
+	if err != nil {
+		t.Fatalf("GetProxies(srv2) failed: %v", err)
+	}
+	if len(groups2) != 0 {
+		t.Fatalf("expected 0 groups for synthetic GLOBAL Fallback with standalone outbounds, got %+v", groups2)
+	}
+}

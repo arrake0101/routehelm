@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"net/netip"
 	"net/url"
+	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,13 +23,21 @@ import (
 	"routehelm/internal/proxy"
 	"routehelm/internal/store"
 	"routehelm/internal/subscription"
+	"routehelm/internal/vault"
+
+	"github.com/google/uuid"
 )
 
 const (
 	EventProxyKernelProgress = "proxy:kernel_progress"
 
 	antiLoopReloadDebounce = 1500 * time.Millisecond
+	antiLoopCacheTTL       = 2 * time.Second
+	proxyStartRPCTimeout   = 35 * time.Second
+	remoteProfileTimeout   = 35 * time.Second
 )
+
+var remoteProfileAutoUpdateTick = 1 * time.Minute
 
 // ProxyRuntimeStatusDTO embeds proxy.ProxyRuntimeStatus and adds kernelSha256
 // for 1:1 parity with frontend/src/lib/proxy-types.ts.
@@ -60,22 +71,124 @@ type ProxyImportExternalRequest struct {
 	Path string `json:"path"`
 }
 
+// CreateManagedProfileRequest matches CreateManagedProfileInput in proxy-types.ts.
+type CreateManagedProfileRequest struct {
+	Name                      string `json:"name,omitempty"`
+	Type                      string `json:"type"` // "local" | "remote"
+	Content                   string `json:"content,omitempty"`
+	SourcePath                string `json:"sourcePath,omitempty"`
+	RemoteURL                 string `json:"remoteUrl,omitempty"`
+	AutoUpdate                bool   `json:"autoUpdate"`
+	AutoUpdateIntervalMinutes int    `json:"autoUpdateIntervalMinutes,omitempty"`
+}
+
+// UpdateManagedProfileRequest matches UpdateManagedProfileInput in proxy-types.ts.
+type UpdateManagedProfileRequest struct {
+	ID                        string  `json:"id"`
+	Name                      string  `json:"name"`
+	RemoteURL                 string  `json:"remoteUrl,omitempty"`
+	AutoUpdate                bool    `json:"autoUpdate"`
+	AutoUpdateIntervalMinutes int     `json:"autoUpdateIntervalMinutes,omitempty"`
+	Content                   *string `json:"content,omitempty"`
+}
+
 // ProxyService exposes the Local Proxy Client & Managed sing-box Kernel module
 // over both Wails v3 bindings and headless HTTP JSON-RPC.
 type ProxyService struct {
 	deps *Deps
 
+	lpMu     sync.Mutex
+	kernelMu sync.Mutex
+
 	dlMu     sync.Mutex
 	dlCancel context.CancelFunc
+	dlDone   chan struct{}
 	dlSeq    uint64
 
 	reloadMu    sync.Mutex
 	reloadTimer *time.Timer
 	reloadGen   uint64
+
+	autoRestoreMu        sync.Mutex
+	autoRestoreCancel    context.CancelFunc
+	autoRestoreCancelled bool
+
+	customModeMu sync.Mutex
+	customMode   string
+
+	autoUpdateMu       sync.Mutex
+	remoteLastAttempts map[string]time.Time
+
+	antiLoopMu          sync.Mutex
+	appliedCIDRs        []string
+	appliedDomains      []string
+	hasAppliedAntiLoop  bool
+	cachedAntiLoop      antiLoopSnapshot
+	cachedAntiLoopAt    time.Time
+	cachedAntiLoopValid bool
 }
 
 func NewProxyService(deps *Deps) *ProxyService {
-	return &ProxyService{deps: deps}
+	return &ProxyService{
+		deps:               deps,
+		remoteLastAttempts: make(map[string]time.Time),
+	}
+}
+
+func (s *ProxyService) invalidateAntiLoopCache() {
+	if s == nil {
+		return
+	}
+	s.antiLoopMu.Lock()
+	s.cachedAntiLoopValid = false
+	s.antiLoopMu.Unlock()
+}
+
+func (s *ProxyService) recordAppliedAntiLoop(snap antiLoopSnapshot) {
+	if s == nil {
+		return
+	}
+	s.antiLoopMu.Lock()
+	s.appliedCIDRs = append([]string(nil), snap.CIDRs...)
+	s.appliedDomains = append([]string(nil), snap.Domains...)
+	s.hasAppliedAntiLoop = true
+	s.cachedAntiLoop = snap
+	s.cachedAntiLoopAt = time.Now()
+	s.cachedAntiLoopValid = true
+	s.antiLoopMu.Unlock()
+}
+
+func (s *ProxyService) antiLoopTargetsChanged(snap antiLoopSnapshot) bool {
+	if s == nil {
+		return true
+	}
+	s.antiLoopMu.Lock()
+	defer s.antiLoopMu.Unlock()
+	if !s.hasAppliedAntiLoop {
+		return true
+	}
+	return !slices.Equal(s.appliedCIDRs, snap.CIDRs) || !slices.Equal(s.appliedDomains, snap.Domains)
+}
+
+func (s *ProxyService) getCachedAntiLoopSummary(ctx context.Context) antiLoopSnapshot {
+	if s == nil || s.deps == nil {
+		return antiLoopSnapshot{}
+	}
+	s.antiLoopMu.Lock()
+	if s.cachedAntiLoopValid && time.Since(s.cachedAntiLoopAt) < antiLoopCacheTTL {
+		snap := s.cachedAntiLoop
+		s.antiLoopMu.Unlock()
+		return snap
+	}
+	s.antiLoopMu.Unlock()
+
+	snap := collectAntiLoopTargets(ctx, s.deps)
+	s.antiLoopMu.Lock()
+	s.cachedAntiLoop = snap
+	s.cachedAntiLoopAt = time.Now()
+	s.cachedAntiLoopValid = true
+	s.antiLoopMu.Unlock()
+	return snap
 }
 
 func newAppProxyManager(d *Deps) *proxy.Manager {
@@ -110,8 +223,11 @@ func newAppProxyManager(d *Deps) *proxy.Manager {
 			}
 			anti := collectAntiLoopTargets(ctx, d)
 			customBin := ""
+			mirrorURL := ""
 			if d.Config != nil {
-				customBin = strings.TrimSpace(d.Config.Get().LocalProxy.CustomBinPath)
+				lp := d.Config.Get().LocalProxy
+				customBin = strings.TrimSpace(lp.CustomBinPath)
+				mirrorURL = strings.TrimSpace(lp.MirrorURL)
 			}
 			cacheFilePath := strings.TrimSpace(req.CacheFilePath)
 			if cacheFilePath == "" && cacheDir != "" {
@@ -129,12 +245,16 @@ func newAppProxyManager(d *Deps) *proxy.Manager {
 				ClashAPISecret:      req.ClashAPISecret,
 				DefaultMode:         req.DefaultMode,
 				CacheFilePath:       cacheFilePath,
+				MirrorURL:           mirrorURL,
 				DirectBypassIPs:     anti.RawIPs,
 				DirectBypassDomains: anti.RawDomains,
 				CustomSingBoxPath:   customBin,
 			})
 			if err != nil {
 				return proxy.CompileResult{}, err
+			}
+			if d.ProxySvc != nil {
+				d.ProxySvc.recordAppliedAntiLoop(anti)
 			}
 			return proxy.CompileResult{
 				ConfigJSON:          compiled.ConfigJSON,
@@ -143,6 +263,7 @@ func newAppProxyManager(d *Deps) *proxy.Manager {
 				AntiLoopProbeDomain: anti.ProbeDomain,
 				AntiLoopCIDRs:       anti.CIDRs,
 				AntiLoopDomains:     anti.Domains,
+				DirectTag:           compiled.DirectTag,
 				ProfileName:         compiled.ProfileName,
 			}, nil
 		},
@@ -390,6 +511,49 @@ func (s *ProxyService) effectiveDataDir() string {
 	return strings.TrimSpace(s.deps.Paths.HomeDir)
 }
 
+func enforceLocalProxyMixedHost(mixedHost string, allowLAN bool) string {
+	host := strings.TrimSpace(mixedHost)
+	if !allowLAN {
+		trimmed := strings.Trim(host, "[]")
+		if addr, err := netip.ParseAddr(trimmed); err == nil {
+			if addr.IsLoopback() {
+				return addr.Unmap().String()
+			}
+			return proxy.DefaultMixedHost
+		}
+		if strings.EqualFold(trimmed, "localhost") {
+			return "localhost"
+		}
+		return proxy.DefaultMixedHost
+	}
+	if host == "" || host == "127.0.0.1" {
+		return "0.0.0.0"
+	}
+	return host
+}
+
+func (s *ProxyService) opContext(timeout time.Duration) (context.Context, context.CancelFunc) {
+	base := context.Background()
+	if s != nil && s.deps != nil && s.deps.bgCtx != nil {
+		base = s.deps.bgCtx
+	}
+	return context.WithTimeout(base, timeout)
+}
+
+func (s *ProxyService) syncManagerKernelInfo(customBinPath string) {
+	if s == nil || s.deps == nil || s.deps.Proxy == nil {
+		return
+	}
+	cp := strings.TrimSpace(customBinPath)
+	kInfo := probe.ManagedSingBoxStatusWithCustom(s.effectiveDataDir(), cp)
+	s.deps.Proxy.SetKernelInfo(proxy.KernelInfo{
+		Installed: kInfo.Installed,
+		Path:      kInfo.Path,
+		Source:    kInfo.Source,
+		Version:   kInfo.Version,
+	}, cp)
+}
+
 func (s *ProxyService) enrichStatus(ctx context.Context, base proxy.ProxyRuntimeStatus) ProxyRuntimeStatusDTO {
 	lp := s.localProxySettings()
 	kInfo := probe.ManagedSingBoxStatusWithCustom(s.effectiveDataDir(), lp.CustomBinPath)
@@ -404,22 +568,19 @@ func (s *ProxyService) enrichStatus(ctx context.Context, base proxy.ProxyRuntime
 		base.KernelVersion = kInfo.Version
 	}
 
-	// Always populate Anti-Loop host count & Probe Hub domain even when stopped.
-	anti := collectAntiLoopTargets(ctx, s.deps)
-	if !base.Running || base.AntiLoopHostCount == 0 {
-		base.AntiLoopHostCount = anti.HostCount
-	}
-	if !base.Running || base.AntiLoopProbeDomain == "" {
-		base.AntiLoopProbeDomain = anti.ProbeDomain
+	// Always populate Anti-Loop host count & Probe Hub domain using short-TTL cache (invalidated on host/probe mutations).
+	if !base.Running || base.AntiLoopHostCount == 0 || base.AntiLoopProbeDomain == "" {
+		anti := s.getCachedAntiLoopSummary(ctx)
+		if !base.Running || base.AntiLoopHostCount == 0 {
+			base.AntiLoopHostCount = anti.HostCount
+		}
+		if !base.Running || base.AntiLoopProbeDomain == "" {
+			base.AntiLoopProbeDomain = anti.ProbeDomain
+		}
 	}
 
 	if !base.Running {
-		host := strings.TrimSpace(lp.MixedHost)
-		if lp.AllowLAN && (host == "" || host == "127.0.0.1") {
-			host = "0.0.0.0"
-		} else if host == "" {
-			host = proxy.DefaultMixedHost
-		}
+		host := enforceLocalProxyMixedHost(lp.MixedHost, lp.AllowLAN)
 		port := lp.MixedPort
 		if port <= 0 {
 			port = proxy.DefaultMixedPort
@@ -427,7 +588,9 @@ func (s *ProxyService) enrichStatus(ctx context.Context, base proxy.ProxyRuntime
 		base.MixedListen = net.JoinHostPort(host, strconv.Itoa(port))
 		base.MixedPort = port
 		base.AllowLAN = lp.AllowLAN
-		if lp.LastMode != "" {
+		if cm := s.getCustomMode(); cm != "" {
+			base.Mode = cm
+		} else if lp.LastMode != "" {
 			base.Mode = lp.LastMode
 		}
 		if lp.TunMode != "" {
@@ -550,16 +713,27 @@ func (s *ProxyService) resolveStartTarget(ctx context.Context, req ProxyStartReq
 	}
 }
 
-func (s *ProxyService) persistLocalProxy(lp config.LocalProxySettings) (config.LocalProxySettings, error) {
+func (s *ProxyService) patchLocalProxyLocked(mutate func(lp *config.LocalProxySettings)) (config.LocalProxySettings, uint64, error) {
 	if s == nil || s.deps == nil || s.deps.Config == nil {
-		return lp, nil
+		lp := config.DefaultLocalProxySettings()
+		if mutate != nil {
+			mutate(&lp)
+		}
+		return lp, 0, nil
+	}
+	s.lpMu.Lock()
+	defer s.lpMu.Unlock()
+
+	lp := s.deps.Config.Get().LocalProxy
+	if mutate != nil {
+		mutate(&lp)
 	}
 	nextSettings, rev, err := s.deps.Config.UpdateLocalProxyWithRev(lp)
 	if err != nil {
-		return s.localProxySettings(), err
+		return s.deps.Config.Get().LocalProxy, s.deps.Config.Revision(), err
 	}
 	s.deps.emitSettingsUpdated(rev, nextSettings)
-	return nextSettings.LocalProxy, nil
+	return nextSettings.LocalProxy, rev, nil
 }
 
 func (s *ProxyService) buildStartOptions(ctx context.Context, req ProxyStartRequest) (proxy.StartOptions, config.LocalProxySettings, error) {
@@ -570,7 +744,19 @@ func (s *ProxyService) buildStartOptions(ctx context.Context, req ProxyStartRequ
 	}
 	mode := strings.TrimSpace(req.Mode)
 	if mode == "" {
-		mode = strings.TrimSpace(lp.LastMode)
+		if sourceKind != proxy.SourceSubscriptionProfile {
+			if cm := s.getCustomMode(); cm != "" {
+				mode = cm
+			}
+		}
+		if mode == "" {
+			mode = strings.TrimSpace(lp.LastMode)
+		}
+	}
+	if sourceKind == proxy.SourceSubscriptionProfile {
+		if _, ok := isStandardConfigMode(mode); !ok {
+			mode = persistableConfigMode(lp.LastMode, proxy.ModeRule)
+		}
 	}
 	normMode, err := proxy.NormalizeMode(mode)
 	if err != nil {
@@ -580,13 +766,7 @@ func (s *ProxyService) buildStartOptions(ctx context.Context, req ProxyStartRequ
 	if req.SystemProxy != nil {
 		enableSysProxy = *req.SystemProxy
 	}
-	mixedHost := strings.TrimSpace(lp.MixedHost)
-	if lp.AllowLAN && (mixedHost == "" || mixedHost == "127.0.0.1") {
-		mixedHost = "0.0.0.0"
-	}
-	if mixedHost == "" {
-		mixedHost = proxy.DefaultMixedHost
-	}
+	mixedHost := enforceLocalProxyMixedHost(lp.MixedHost, lp.AllowLAN)
 	mixedPort := lp.MixedPort
 	if mixedPort <= 0 {
 		mixedPort = proxy.DefaultMixedPort
@@ -615,28 +795,44 @@ func (s *ProxyService) GetStatus() (ProxyRuntimeStatusDTO, error) {
 
 // Start compiles the active profile with Anti-Loop rules and launches the sing-box Sidecar.
 func (s *ProxyService) Start(req ProxyStartRequest) (ProxyRuntimeStatusDTO, error) {
-	if s == nil || s.deps == nil || s.deps.Proxy == nil {
-		return ProxyRuntimeStatusDTO{}, errors.New("proxy runtime unavailable")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
+	st, _, err := s.startWithRev(req)
+	return st, err
+}
 
-	opts, lp, err := s.buildStartOptions(ctx, req)
+func (s *ProxyService) startWithRev(req ProxyStartRequest) (ProxyRuntimeStatusDTO, uint64, error) {
+	s.cancelPendingAutoRestore()
+	ctx, cancel := s.opContext(proxyStartRPCTimeout)
+	defer cancel()
+	return s.startWithContext(ctx, req)
+}
+
+func (s *ProxyService) startWithContext(ctx context.Context, req ProxyStartRequest) (ProxyRuntimeStatusDTO, uint64, error) {
+	if s == nil || s.deps == nil || s.deps.Proxy == nil {
+		return ProxyRuntimeStatusDTO{}, 0, errors.New("proxy runtime unavailable")
+	}
+	if s.deps.isClosing() || (ctx != nil && ctx.Err() != nil) {
+		return s.enrichStatus(context.Background(), s.deps.Proxy.Status()), 0, context.Canceled
+	}
+
+	opts, _, err := s.buildStartOptions(ctx, req)
 	if err != nil {
-		return s.enrichStatus(ctx, s.deps.Proxy.Status()), s.deps.scrubErr(err)
+		return s.enrichStatus(ctx, s.deps.Proxy.Status()), 0, s.deps.scrubErr(err)
 	}
 
 	st, err := s.deps.Proxy.Start(ctx, opts)
 	if err != nil {
-		return s.enrichStatus(ctx, st), s.deps.scrubErr(err)
+		return s.enrichStatus(ctx, st), 0, s.deps.scrubErr(err)
 	}
 
-	lp.ActiveSourceKind = opts.SourceKind
-	lp.ActiveProfileID = opts.ProfileID
-	lp.LastRunning = true
-	lp.LastMode = st.Mode
-	lp.LastSystemProxy = st.SystemProxyEnabled
-	_, _ = s.persistLocalProxy(lp)
+	// Re-read fresh settings under lpMu and patch ONLY runtime fields so concurrent SaveSettings edits are never clobbered.
+	s.syncCustomModeFromActive(st.Mode)
+	_, rev, _ := s.patchLocalProxyLocked(func(lp *config.LocalProxySettings) {
+		lp.ActiveSourceKind = opts.SourceKind
+		lp.ActiveProfileID = opts.ProfileID
+		lp.LastRunning = true
+		lp.LastMode = persistableConfigMode(st.Mode, lp.LastMode)
+		lp.LastSystemProxy = st.SystemProxyEnabled
+	})
 
 	enriched := s.enrichStatus(ctx, st)
 	if s.deps.Logs != nil {
@@ -646,130 +842,319 @@ func (s *ProxyService) Start(req ProxyStartRequest) (ProxyRuntimeStatusDTO, erro
 			"antiLoopHostCount": enriched.AntiLoopHostCount,
 		})
 	}
-	return enriched, nil
+	return enriched, rev, nil
 }
 
 // Stop stops the Sidecar, restores System Proxy, and marks lastRunning=false.
 func (s *ProxyService) Stop() (ProxyRuntimeStatusDTO, error) {
+	st, _, err := s.stopWithRev()
+	return st, err
+}
+
+func (s *ProxyService) stopWithRev() (ProxyRuntimeStatusDTO, uint64, error) {
 	if s == nil || s.deps == nil || s.deps.Proxy == nil {
-		return ProxyRuntimeStatusDTO{}, errors.New("proxy runtime unavailable")
+		return ProxyRuntimeStatusDTO{}, 0, errors.New("proxy runtime unavailable")
 	}
+	s.cancelPendingAutoRestore()
+	s.cancelReloadTimer()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	st, err := s.deps.Proxy.Stop(ctx)
-	lp := s.localProxySettings()
-	lp.LastRunning = false
-	lp.LastSystemProxy = false
-	_, _ = s.persistLocalProxy(lp)
+	_, rev, _ := s.patchLocalProxyLocked(func(lp *config.LocalProxySettings) {
+		lp.LastRunning = false
+		lp.LastSystemProxy = false
+	})
 
 	enriched := s.enrichStatus(ctx, st)
 	if s.deps.Logs != nil {
 		s.deps.Logs.Publish(CategorySystem, "info", "proxy.stop", "Stopped local proxy sidecar and restored system proxy", nil)
 	}
-	return enriched, s.deps.scrubErr(err)
+	return enriched, rev, s.deps.scrubErr(err)
 }
 
 // Reload recompiles the active profile with fresh Anti-Loop rules and restarts the Sidecar.
 func (s *ProxyService) Reload() (ProxyRuntimeStatusDTO, error) {
-	if s == nil || s.deps == nil || s.deps.Proxy == nil {
-		return ProxyRuntimeStatusDTO{}, errors.New("proxy runtime unavailable")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	st, _, err := s.reloadWithRev()
+	return st, err
+}
+
+func (s *ProxyService) reloadWithRev() (ProxyRuntimeStatusDTO, uint64, error) {
+	ctx, cancel := s.opContext(proxyStartRPCTimeout)
 	defer cancel()
+	return s.reloadWithRequest(ctx, ProxyStartRequest{}, false)
+}
+
+func (s *ProxyService) reloadIfRunning(ctx context.Context) (ProxyRuntimeStatusDTO, bool, error) {
+	if s == nil || s.deps == nil || s.deps.Proxy == nil {
+		return ProxyRuntimeStatusDTO{}, false, errors.New("proxy runtime unavailable")
+	}
+	if s.deps.isClosing() || (ctx != nil && ctx.Err() != nil) {
+		return s.enrichStatus(context.Background(), s.deps.Proxy.Status()), false, context.Canceled
+	}
+	if !s.deps.Proxy.IsRunning() {
+		return s.enrichStatus(ctx, s.deps.Proxy.Status()), false, nil
+	}
+	st, _, err := s.reloadWithRequest(ctx, ProxyStartRequest{}, true)
+	if err != nil {
+		return st, false, err
+	}
+	return st, st.Running, nil
+}
+
+func (s *ProxyService) reloadWithRequest(ctx context.Context, overrideReq ProxyStartRequest, onlyIfRunning bool) (ProxyRuntimeStatusDTO, uint64, error) {
+	if s == nil || s.deps == nil || s.deps.Proxy == nil {
+		return ProxyRuntimeStatusDTO{}, 0, errors.New("proxy runtime unavailable")
+	}
+	if s.deps.isClosing() || (ctx != nil && ctx.Err() != nil) {
+		return s.enrichStatus(context.Background(), s.deps.Proxy.Status()), 0, context.Canceled
+	}
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = s.opContext(proxyStartRPCTimeout)
+		defer cancel()
+	}
 
 	cur := s.deps.Proxy.Status()
 	sysProxy := cur.SystemProxyEnabled
-	opts, lp, err := s.buildStartOptions(ctx, ProxyStartRequest{
-		Mode:        cur.Mode,
-		SystemProxy: &sysProxy,
+	req := overrideReq
+	if strings.TrimSpace(req.Mode) == "" {
+		req.Mode = cur.Mode
+	}
+	if req.SystemProxy == nil {
+		req.SystemProxy = &sysProxy
+	}
+
+	opts, _, err := s.buildStartOptions(ctx, req)
+	if err != nil {
+		return s.enrichStatus(ctx, cur), 0, s.deps.scrubErr(err)
+	}
+
+	var st proxy.ProxyRuntimeStatus
+	if onlyIfRunning {
+		var reloaded bool
+		st, reloaded, err = s.deps.Proxy.ReloadIfRunning(ctx, opts)
+		if err != nil {
+			return s.enrichStatus(ctx, st), 0, s.deps.scrubErr(err)
+		}
+		if !reloaded {
+			return s.enrichStatus(ctx, st), 0, nil
+		}
+	} else {
+		st, err = s.deps.Proxy.Reload(ctx, opts)
+		if err != nil {
+			return s.enrichStatus(ctx, st), 0, s.deps.scrubErr(err)
+		}
+	}
+
+	// Re-read fresh settings under lpMu and patch ONLY runtime fields.
+	s.syncCustomModeFromActive(st.Mode)
+	_, rev, _ := s.patchLocalProxyLocked(func(lp *config.LocalProxySettings) {
+		lp.ActiveSourceKind = opts.SourceKind
+		lp.ActiveProfileID = opts.ProfileID
+		lp.LastRunning = st.Running
+		lp.LastMode = persistableConfigMode(st.Mode, lp.LastMode)
+		lp.LastSystemProxy = st.SystemProxyEnabled
 	})
-	if err != nil {
-		return s.enrichStatus(ctx, cur), s.deps.scrubErr(err)
-	}
 
-	st, err := s.deps.Proxy.Reload(ctx, opts)
-	if err != nil {
-		return s.enrichStatus(ctx, st), s.deps.scrubErr(err)
-	}
-
-	lp.ActiveSourceKind = opts.SourceKind
-	lp.ActiveProfileID = opts.ProfileID
-	lp.LastRunning = st.Running
-	lp.LastMode = st.Mode
-	lp.LastSystemProxy = st.SystemProxyEnabled
-	_, _ = s.persistLocalProxy(lp)
-
-	return s.enrichStatus(ctx, st), nil
+	return s.enrichStatus(ctx, st), rev, nil
 }
 
-// SetMode switches routing mode ("rule" | "global" | "direct").
-func (s *ProxyService) SetMode(mode string) (ProxyRuntimeStatusDTO, error) {
-	if s == nil || s.deps == nil || s.deps.Proxy == nil {
-		return ProxyRuntimeStatusDTO{}, errors.New("proxy runtime unavailable")
+func isStandardConfigMode(mode string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case proxy.ModeRule:
+		return proxy.ModeRule, true
+	case proxy.ModeGlobal:
+		return proxy.ModeGlobal, true
+	case proxy.ModeDirect:
+		return proxy.ModeDirect, true
+	default:
+		return "", false
 	}
-	norm, err := proxy.NormalizeMode(mode)
-	if err != nil {
-		return s.enrichStatus(context.Background(), s.deps.Proxy.Status()), s.deps.scrubErr(err)
+}
+
+func persistableConfigMode(mode, fallback string) string {
+	if std, ok := isStandardConfigMode(mode); ok {
+		return std
+	}
+	if std, ok := isStandardConfigMode(fallback); ok {
+		return std
+	}
+	return proxy.ModeRule
+}
+
+func (s *ProxyService) getCustomMode() string {
+	if s == nil {
+		return ""
+	}
+	s.customModeMu.Lock()
+	cm := s.customMode
+	s.customModeMu.Unlock()
+	return cm
+}
+
+func (s *ProxyService) setCustomMode(mode string) {
+	if s == nil {
+		return
+	}
+	s.customModeMu.Lock()
+	s.customMode = strings.TrimSpace(mode)
+	s.customModeMu.Unlock()
+}
+
+func (s *ProxyService) syncCustomModeFromActive(mode string) {
+	if _, ok := isStandardConfigMode(mode); ok {
+		s.setCustomMode("")
+		return
+	}
+	if trimmed := strings.TrimSpace(mode); trimmed != "" {
+		s.setCustomMode(trimmed)
+	}
+}
+
+// SetMode switches routing mode (built-in or custom mode from active ModeList).
+func (s *ProxyService) SetMode(mode string) (ProxyRuntimeStatusDTO, error) {
+	st, _, err := s.setModeWithRev(mode)
+	return st, err
+}
+
+func (s *ProxyService) setModeWithRev(mode string) (ProxyRuntimeStatusDTO, uint64, error) {
+	if s == nil || s.deps == nil || s.deps.Proxy == nil {
+		return ProxyRuntimeStatusDTO{}, 0, errors.New("proxy runtime unavailable")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	if s.deps.Proxy.Status().Running {
-		if err := s.deps.Proxy.SetMode(ctx, norm); err != nil {
-			return s.enrichStatus(ctx, s.deps.Proxy.Status()), s.deps.scrubErr(err)
+	var effectiveMode string
+	if s.deps.Proxy.IsRunning() {
+		if err := s.deps.Proxy.SetMode(ctx, mode); err != nil {
+			return s.enrichStatus(ctx, s.deps.Proxy.Status()), 0, s.deps.scrubErr(err)
 		}
+		effectiveMode = s.deps.Proxy.Status().Mode
+	} else {
+		validMode, err := s.deps.Proxy.SetSavedMode(mode)
+		if err != nil {
+			return s.enrichStatus(ctx, s.deps.Proxy.Status()), 0, s.deps.scrubErr(err)
+		}
+		effectiveMode = validMode
 	}
 
-	lp := s.localProxySettings()
-	lp.LastMode = norm
-	_, _ = s.persistLocalProxy(lp)
+	var rev uint64
+	if std, ok := isStandardConfigMode(effectiveMode); ok {
+		s.setCustomMode("")
+		_, rev, _ = s.patchLocalProxyLocked(func(lp *config.LocalProxySettings) {
+			lp.LastMode = std
+		})
+	} else {
+		s.setCustomMode(effectiveMode)
+	}
 
 	enriched := s.enrichStatus(ctx, s.deps.Proxy.Status())
 	if !enriched.Running {
 		s.deps.Emit(proxy.EventProxyStatus, enriched)
 	}
-	return enriched, nil
+	return enriched, rev, nil
 }
 
 // SetSystemProxy toggles OS system proxy pointing to the active Sidecar inbound.
 func (s *ProxyService) SetSystemProxy(enabled bool) (ProxyRuntimeStatusDTO, error) {
+	st, _, err := s.setSystemProxyWithRev(enabled)
+	return st, err
+}
+
+func (s *ProxyService) setSystemProxyWithRev(enabled bool) (ProxyRuntimeStatusDTO, uint64, error) {
 	if s == nil || s.deps == nil || s.deps.Proxy == nil {
-		return ProxyRuntimeStatusDTO{}, errors.New("proxy runtime unavailable")
+		return ProxyRuntimeStatusDTO{}, 0, errors.New("proxy runtime unavailable")
 	}
 	lp := s.localProxySettings()
 	if err := s.deps.Proxy.SetSystemProxy(enabled, lp.BypassList); err != nil {
-		return s.enrichStatus(context.Background(), s.deps.Proxy.Status()), s.deps.scrubErr(err)
+		return s.enrichStatus(context.Background(), s.deps.Proxy.Status()), 0, s.deps.scrubErr(err)
 	}
-	lp.LastSystemProxy = enabled
-	_, _ = s.persistLocalProxy(lp)
-	return s.enrichStatus(context.Background(), s.deps.Proxy.Status()), nil
+	_, rev, _ := s.patchLocalProxyLocked(func(cur *config.LocalProxySettings) {
+		cur.LastSystemProxy = enabled
+	})
+	return s.enrichStatus(context.Background(), s.deps.Proxy.Status()), rev, nil
 }
 
-// SelectProfile persists the chosen configuration source/profile and hot-reloads if running.
+func (s *ProxyService) validateProfileExists(ctx context.Context, kind, pid string) error {
+	switch kind {
+	case proxy.SourceSubscriptionProfile:
+		if pid == "" {
+			return nil
+		}
+		if s.deps.Store == nil {
+			return errors.New("subscription store unavailable")
+		}
+		if _, err := s.deps.Store.GetSubscriptionProfile(ctx, pid); err != nil {
+			return fmt.Errorf("%w: subscription profile %q not found", ErrInvalidInput, pid)
+		}
+		return nil
+	case proxy.SourceExternalFile:
+		if pid == "" {
+			return fmt.Errorf("%w: external profile id is required", proxy.ErrInvalidProfilePath)
+		}
+		profiles, err := s.deps.Proxy.ListExternalProfiles()
+		if err != nil {
+			return err
+		}
+		for _, p := range profiles {
+			if p.ID == pid {
+				if st, serr := os.Stat(p.Path); serr != nil || st.IsDir() {
+					return fmt.Errorf("%w: external profile file %q not accessible", proxy.ErrInvalidProfilePath, p.Path)
+				}
+				return nil
+			}
+		}
+		return fmt.Errorf("%w: external profile %q not found", proxy.ErrInvalidProfilePath, pid)
+	default:
+		return fmt.Errorf("%w: unsupported sourceKind %q", ErrInvalidInput, kind)
+	}
+}
+
+// SelectProfile validates the chosen configuration source/profile before persisting and hot-reloads if running.
 func (s *ProxyService) SelectProfile(sourceKind, profileID string) (ProxyRuntimeStatusDTO, error) {
+	st, _, err := s.selectProfileWithRev(sourceKind, profileID)
+	return st, err
+}
+
+func (s *ProxyService) selectProfileWithRev(sourceKind, profileID string) (ProxyRuntimeStatusDTO, uint64, error) {
 	if s == nil || s.deps == nil || s.deps.Proxy == nil {
-		return ProxyRuntimeStatusDTO{}, errors.New("proxy runtime unavailable")
+		return ProxyRuntimeStatusDTO{}, 0, errors.New("proxy runtime unavailable")
 	}
 	kind := strings.ToLower(strings.TrimSpace(sourceKind))
 	if kind != proxy.SourceSubscriptionProfile && kind != proxy.SourceExternalFile {
-		return s.enrichStatus(context.Background(), s.deps.Proxy.Status()), fmt.Errorf("%w: unsupported sourceKind %q", ErrInvalidInput, sourceKind)
+		return s.enrichStatus(context.Background(), s.deps.Proxy.Status()), 0, fmt.Errorf("%w: unsupported sourceKind %q", ErrInvalidInput, sourceKind)
 	}
 	pid := strings.TrimSpace(profileID)
+	ctx, cancel := s.opContext(proxyStartRPCTimeout)
+	defer cancel()
 
-	lp := s.localProxySettings()
-	lp.ActiveSourceKind = kind
-	lp.ActiveProfileID = pid
-	if _, err := s.persistLocalProxy(lp); err != nil {
-		return s.enrichStatus(context.Background(), s.deps.Proxy.Status()), s.deps.scrubErr(err)
+	// Validate profile existence BEFORE mutating settings.json!
+	if err := s.validateProfileExists(ctx, kind, pid); err != nil {
+		return s.enrichStatus(ctx, s.deps.Proxy.Status()), 0, s.deps.scrubErr(err)
 	}
 
-	if s.deps.Proxy.Status().Running {
-		return s.Reload()
+	if s.deps.Proxy.IsRunning() {
+		// Reload with the target profile first; Proxy.Reload compiles BEFORE stopping the running Sidecar,
+		// so a bad config leaves both the running Sidecar and settings.json untouched!
+		return s.reloadWithRequest(ctx, ProxyStartRequest{
+			SourceKind: kind,
+			ProfileID:  pid,
+		}, false)
 	}
-	enriched := s.enrichStatus(context.Background(), s.deps.Proxy.Status())
+
+	_, rev, err := s.patchLocalProxyLocked(func(lp *config.LocalProxySettings) {
+		lp.ActiveSourceKind = kind
+		lp.ActiveProfileID = pid
+	})
+	if err != nil {
+		return s.enrichStatus(ctx, s.deps.Proxy.Status()), 0, s.deps.scrubErr(err)
+	}
+
+	enriched := s.enrichStatus(ctx, s.deps.Proxy.Status())
 	s.deps.Emit(proxy.EventProxyStatus, enriched)
-	return enriched, nil
+	return enriched, rev, nil
 }
 
 // GetGroups returns outbound proxy groups enriched with self-hosted VPS probe & quota metadata.
@@ -908,7 +1293,9 @@ func (s *ProxyService) GetRules() ([]proxy.ProxyRuleDTO, error) {
 
 func proxyLogSeverity(level string) int {
 	switch strings.ToLower(strings.TrimSpace(level)) {
-	case "debug", "trace":
+	case "trace":
+		return 5
+	case "debug":
 		return 10
 	case "info", "":
 		return 20
@@ -931,7 +1318,7 @@ func (s *ProxyService) GetLogs(level string) ([]proxy.ProxyLogEntry, error) {
 		return []proxy.ProxyLogEntry{}, nil
 	}
 	lv := strings.ToLower(strings.TrimSpace(level))
-	if lv == "" || lv == "all" || lv == "debug" {
+	if lv == "" || lv == "all" || lv == "trace" {
 		return all, nil
 	}
 	minSev := proxyLogSeverity(lv)
@@ -967,6 +1354,436 @@ func (s *ProxyService) RunConnectivityChecks(targets []proxy.ConnectivityTarget)
 	return res, nil
 }
 
+// RunSTUNTest performs a pure-Go RFC 5389 UDP STUN Binding Request against server
+// (defaulting to stun.cloudflare.com:3478 with a 4s timeout).
+func (s *ProxyService) RunSTUNTest(server string) (proxy.STUNCheckResult, error) {
+	if s == nil || s.deps == nil {
+		return proxy.STUNCheckResult{}, errors.New("proxy service unavailable")
+	}
+	ctx, cancel := s.opContext(6 * time.Second)
+	defer cancel()
+
+	res, err := proxy.RunSTUNTest(ctx, server)
+	if err != nil {
+		if errors.Is(err, proxy.ErrInvalidSTUNServer) {
+			return res, s.deps.scrubErr(err)
+		}
+		if res.Error != "" {
+			res.Error = s.deps.scrubErr(errors.New(res.Error)).Error()
+		}
+		return res, nil
+	}
+	return res, nil
+}
+
+func (s *ProxyService) vaultRefScanner() vault.SettingsRefScanner {
+	return func(_ context.Context) (map[string][]vault.CredentialRefUsage, error) {
+		out := make(map[string][]vault.CredentialRefUsage)
+		if s == nil || s.deps == nil || s.deps.Proxy == nil {
+			return out, nil
+		}
+		refs, err := s.deps.Proxy.ListAuthSecretRefs()
+		if err != nil {
+			return out, err
+		}
+		for profileID, ref := range refs {
+			if ref == "" {
+				continue
+			}
+			out[ref] = append(out[ref], vault.CredentialRefUsage{
+				CredRef:   ref,
+				OwnerType: "proxy_profile",
+				OwnerID:   profileID,
+				Field:     "authSecretRef",
+			})
+		}
+		return out, nil
+	}
+}
+
+func (s *ProxyService) storeRemoteProfileAuth(ctx context.Context, profileID, username, password string) (string, error) {
+	if s == nil || s.deps == nil || s.deps.Vault == nil {
+		return "", nil
+	}
+	if username == "" && password == "" {
+		return "", nil
+	}
+	meta, err := s.deps.Vault.Store(ctx, vault.ScopeProxy, "proxy-profile:"+profileID, vault.KindProxySecret, vault.SecretPayload{
+		Username: username,
+		Secret:   password,
+	})
+	if err != nil {
+		return "", err
+	}
+	return meta.Ref, nil
+}
+
+func (s *ProxyService) resolveRemoteProfileAuth(ctx context.Context, authSecretRef string) (string, string, error) {
+	ref := strings.TrimSpace(authSecretRef)
+	if ref == "" || s == nil || s.deps == nil || s.deps.Vault == nil {
+		return "", "", nil
+	}
+	payload, _, err := s.deps.Vault.Resolve(ctx, ref)
+	if err != nil {
+		return "", "", err
+	}
+	return payload.Username, payload.Secret, nil
+}
+
+func (s *ProxyService) deleteRemoteProfileAuth(ctx context.Context, authSecretRef string) {
+	ref := strings.TrimSpace(authSecretRef)
+	if ref == "" || s == nil || s.deps == nil || s.deps.Vault == nil {
+		return
+	}
+	_ = s.deps.Vault.Delete(ctx, ref)
+}
+
+func (s *ProxyService) validateExternalConfigContent(ctx context.Context, content []byte) error {
+	if s == nil || s.deps == nil || s.deps.Subscription == nil {
+		return errors.New("subscription validator unavailable")
+	}
+	if len(content) == 0 {
+		return fmt.Errorf("%w: profile content is empty", ErrInvalidInput)
+	}
+	if len(content) > 4*1024*1024 {
+		return fmt.Errorf("%w: profile content exceeds 4 MiB limit", proxy.ErrInvalidProfilePath)
+	}
+	profilesDir := proxy.ExternalProfilesDir(s.effectiveDataDir())
+	if err := os.MkdirAll(profilesDir, 0o700); err != nil {
+		return fmt.Errorf("create proxy profiles directory: %w", err)
+	}
+	stagePath := filepath.Join(profilesDir, ".stage-"+uuid.NewString()+".json")
+	if err := os.WriteFile(stagePath, content, 0o600); err != nil {
+		return fmt.Errorf("stage profile for validation: %w", err)
+	}
+	defer func() { _ = os.Remove(stagePath) }()
+
+	lp := s.localProxySettings()
+	_, err := s.deps.Subscription.CompileForSidecar(ctx, subscription.SidecarCompileOptions{
+		SourceKind:        proxy.SourceExternalFile,
+		ExternalFilePath:  stagePath,
+		CustomSingBoxPath: strings.TrimSpace(lp.CustomBinPath),
+		MirrorURL:         strings.TrimSpace(lp.MirrorURL),
+	})
+	return err
+}
+
+// CreateManagedProfile creates a validated local (pasted JSON/JSONC or file import) or
+// remote URL profile, persisting an offline cache under <DataDir>/proxy_profiles/<id>.json.
+func (s *ProxyService) CreateManagedProfile(req CreateManagedProfileRequest) (proxy.ExternalProxyProfile, error) {
+	if s == nil || s.deps == nil || s.deps.Proxy == nil {
+		return proxy.ExternalProxyProfile{}, errors.New("proxy runtime unavailable")
+	}
+	ctx, cancel := s.opContext(remoteProfileTimeout)
+	defer cancel()
+
+	pType := strings.ToLower(strings.TrimSpace(req.Type))
+	if pType == "" {
+		if strings.TrimSpace(req.RemoteURL) != "" {
+			pType = proxy.ProfileTypeRemote
+		} else {
+			pType = proxy.ProfileTypeLocal
+		}
+	}
+	if pType != proxy.ProfileTypeLocal && pType != proxy.ProfileTypeRemote {
+		return proxy.ExternalProxyProfile{}, fmt.Errorf("%w: unsupported profile type %q", ErrInvalidInput, req.Type)
+	}
+
+	profileID := uuid.NewString()
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	var (
+		contentBytes  []byte
+		displayName   = strings.TrimSpace(req.Name)
+		scrubbedURL   string
+		authSecretRef string
+		autoUpdate    bool
+		intervalMin   int
+		lastUpdated   string
+	)
+
+	switch pType {
+	case proxy.ProfileTypeLocal:
+		if strings.TrimSpace(req.Content) != "" {
+			contentBytes = []byte(req.Content)
+			if displayName == "" {
+				displayName = "Local Profile"
+			}
+		} else if strings.TrimSpace(req.SourcePath) != "" {
+			absPath, err := proxy.ValidateExternalProfilePath(req.SourcePath)
+			if err != nil {
+				return proxy.ExternalProxyProfile{}, s.deps.scrubErr(err)
+			}
+			raw, err := os.ReadFile(absPath)
+			if err != nil {
+				return proxy.ExternalProxyProfile{}, s.deps.scrubErr(fmt.Errorf("%w: %v", proxy.ErrInvalidProfilePath, err))
+			}
+			contentBytes = raw
+			if displayName == "" {
+				displayName = strings.TrimSuffix(filepath.Base(absPath), filepath.Ext(absPath))
+			}
+		} else {
+			return proxy.ExternalProxyProfile{}, fmt.Errorf("%w: local profile requires content or sourcePath", ErrInvalidInput)
+		}
+
+		if err := s.validateExternalConfigContent(ctx, contentBytes); err != nil {
+			return proxy.ExternalProxyProfile{}, s.deps.scrubErr(err)
+		}
+
+	case proxy.ProfileTypeRemote:
+		body, parsed, err := proxy.FetchRemoteProfile(ctx, req.RemoteURL, "", "")
+		if err != nil {
+			return proxy.ExternalProxyProfile{}, s.deps.scrubErr(err)
+		}
+		if err := s.validateExternalConfigContent(ctx, body); err != nil {
+			return proxy.ExternalProxyProfile{}, s.deps.scrubErr(err)
+		}
+		contentBytes = body
+		scrubbedURL = parsed.ScrubbedURL
+		autoUpdate = req.AutoUpdate
+		intervalMin = proxy.NormalizeAutoUpdateIntervalMinutes(req.AutoUpdateIntervalMinutes)
+		lastUpdated = now
+		if displayName == "" {
+			displayName = proxy.DeriveRemoteProfileName(scrubbedURL)
+		}
+		if parsed.HasAuth {
+			ref, serr := s.storeRemoteProfileAuth(ctx, profileID, parsed.Username, parsed.Password)
+			if serr != nil {
+				return proxy.ExternalProxyProfile{}, s.deps.scrubErr(serr)
+			}
+			authSecretRef = ref
+		}
+	}
+
+	managedPath, err := s.deps.Proxy.WriteManagedProfileContent(profileID, contentBytes)
+	if err != nil {
+		s.deleteRemoteProfileAuth(ctx, authSecretRef)
+		return proxy.ExternalProxyProfile{}, s.deps.scrubErr(err)
+	}
+
+	prof := proxy.ExternalProxyProfile{
+		ID:                        profileID,
+		Name:                      displayName,
+		Type:                      pType,
+		Path:                      managedPath,
+		RemoteURL:                 scrubbedURL,
+		AutoUpdate:                autoUpdate,
+		AutoUpdateIntervalMinutes: intervalMin,
+		LastUpdated:               lastUpdated,
+		UpdatedAt:                 now,
+	}
+	saved, err := s.deps.Proxy.UpsertManagedProfile(prof, authSecretRef, true)
+	if err != nil {
+		_ = os.Remove(managedPath)
+		s.deleteRemoteProfileAuth(ctx, authSecretRef)
+		return proxy.ExternalProxyProfile{}, s.deps.scrubErr(err)
+	}
+	return saved, nil
+}
+
+// UpdateManagedProfile updates metadata and/or content/remoteUrl of an existing managed profile,
+// validating before saving and hot-reloading the Sidecar if this profile is active and running.
+func (s *ProxyService) UpdateManagedProfile(req UpdateManagedProfileRequest) (proxy.ExternalProxyProfile, error) {
+	if s == nil || s.deps == nil || s.deps.Proxy == nil {
+		return proxy.ExternalProxyProfile{}, errors.New("proxy runtime unavailable")
+	}
+	cleanID := strings.TrimSpace(req.ID)
+	if cleanID == "" {
+		return proxy.ExternalProxyProfile{}, fmt.Errorf("%w: profile id is required", ErrInvalidInput)
+	}
+
+	ctx, cancel := s.opContext(remoteProfileTimeout)
+	defer cancel()
+
+	existing, existingAuthRef, found, err := s.deps.Proxy.GetExternalProfileRecord(cleanID)
+	if err != nil {
+		return proxy.ExternalProxyProfile{}, s.deps.scrubErr(err)
+	}
+	if !found {
+		return proxy.ExternalProxyProfile{}, fmt.Errorf("%w: external profile %q not found", proxy.ErrInvalidProfilePath, cleanID)
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	updated := existing
+	newAuthRef := existingAuthRef
+	oldAuthRefToDelete := ""
+	contentChanged := false
+
+	if name := strings.TrimSpace(req.Name); name != "" {
+		updated.Name = name
+	}
+
+	if updated.Type == proxy.ProfileTypeRemote {
+		updated.AutoUpdate = req.AutoUpdate
+		updated.AutoUpdateIntervalMinutes = proxy.NormalizeAutoUpdateIntervalMinutes(req.AutoUpdateIntervalMinutes)
+
+		if rawURL := strings.TrimSpace(req.RemoteURL); rawURL != "" {
+			parsed, perr := proxy.ParseAndScrubRemoteURL(rawURL)
+			if perr != nil {
+				return proxy.ExternalProxyProfile{}, s.deps.scrubErr(perr)
+			}
+			if parsed.ScrubbedURL != existing.RemoteURL || parsed.HasAuth {
+				body, _, ferr := proxy.FetchRemoteProfile(ctx, rawURL, "", "")
+				if ferr != nil {
+					return proxy.ExternalProxyProfile{}, s.deps.scrubErr(ferr)
+				}
+				if verr := s.validateExternalConfigContent(ctx, body); verr != nil {
+					return proxy.ExternalProxyProfile{}, s.deps.scrubErr(verr)
+				}
+				oldHash, _ := proxy.FileSHA256(existing.Path)
+				newHash := proxy.ContentSHA256(body)
+
+				managedPath, werr := s.deps.Proxy.WriteManagedProfileContent(cleanID, body)
+				if werr != nil {
+					return proxy.ExternalProxyProfile{}, s.deps.scrubErr(werr)
+				}
+				updated.Path = managedPath
+				updated.RemoteURL = parsed.ScrubbedURL
+				updated.LastUpdated = now
+				contentChanged = oldHash != newHash
+
+				if parsed.HasAuth {
+					ref, serr := s.storeRemoteProfileAuth(ctx, cleanID, parsed.Username, parsed.Password)
+					if serr != nil {
+						return proxy.ExternalProxyProfile{}, s.deps.scrubErr(serr)
+					}
+					if existingAuthRef != "" && existingAuthRef != ref {
+						oldAuthRefToDelete = existingAuthRef
+					}
+					newAuthRef = ref
+				} else if parsed.ScrubbedURL != existing.RemoteURL && existingAuthRef != "" {
+					oldAuthRefToDelete = existingAuthRef
+					newAuthRef = ""
+				}
+			}
+		}
+	} else {
+		if req.Content != nil {
+			contentBytes := []byte(*req.Content)
+			if verr := s.validateExternalConfigContent(ctx, contentBytes); verr != nil {
+				return proxy.ExternalProxyProfile{}, s.deps.scrubErr(verr)
+			}
+			oldHash, _ := proxy.FileSHA256(existing.Path)
+			newHash := proxy.ContentSHA256(contentBytes)
+			managedPath, werr := s.deps.Proxy.WriteManagedProfileContent(cleanID, contentBytes)
+			if werr != nil {
+				return proxy.ExternalProxyProfile{}, s.deps.scrubErr(werr)
+			}
+			updated.Path = managedPath
+			contentChanged = oldHash != newHash
+		}
+	}
+
+	updated.UpdatedAt = now
+	saved, err := s.deps.Proxy.UpsertManagedProfile(updated, newAuthRef, true)
+	if err != nil {
+		if newAuthRef != "" && newAuthRef != existingAuthRef {
+			s.deleteRemoteProfileAuth(ctx, newAuthRef)
+		}
+		return proxy.ExternalProxyProfile{}, s.deps.scrubErr(err)
+	}
+	if oldAuthRefToDelete != "" {
+		s.deleteRemoteProfileAuth(ctx, oldAuthRefToDelete)
+	}
+
+	if contentChanged {
+		s.reloadIfExternalProfileActive(ctx, cleanID)
+	}
+	return saved, nil
+}
+
+// RefreshRemoteProfile re-downloads and validates a remote profile, updates LastUpdated,
+// and hot-reloads Sidecar ONLY if the downloaded content changed and this profile is active and running.
+func (s *ProxyService) RefreshRemoteProfile(id string) (proxy.ExternalProxyProfile, error) {
+	ctx, cancel := s.opContext(remoteProfileTimeout)
+	defer cancel()
+	return s.refreshRemoteProfileWithContext(ctx, id)
+}
+
+func (s *ProxyService) refreshRemoteProfileWithContext(ctx context.Context, id string) (proxy.ExternalProxyProfile, error) {
+	if s == nil || s.deps == nil || s.deps.Proxy == nil {
+		return proxy.ExternalProxyProfile{}, errors.New("proxy runtime unavailable")
+	}
+	cleanID := strings.TrimSpace(id)
+	if cleanID == "" {
+		return proxy.ExternalProxyProfile{}, fmt.Errorf("%w: profile id is required", ErrInvalidInput)
+	}
+	existing, authRef, found, err := s.deps.Proxy.GetExternalProfileRecord(cleanID)
+	if err != nil {
+		return proxy.ExternalProxyProfile{}, s.deps.scrubErr(err)
+	}
+	if !found {
+		return proxy.ExternalProxyProfile{}, fmt.Errorf("%w: external profile %q not found", proxy.ErrInvalidProfilePath, cleanID)
+	}
+	if existing.Type != proxy.ProfileTypeRemote || strings.TrimSpace(existing.RemoteURL) == "" {
+		return proxy.ExternalProxyProfile{}, fmt.Errorf("%w: profile %q is not a remote profile", ErrInvalidInput, cleanID)
+	}
+
+	authUser, authPass, rerr := s.resolveRemoteProfileAuth(ctx, authRef)
+	if rerr != nil {
+		return proxy.ExternalProxyProfile{}, s.deps.scrubErr(rerr)
+	}
+
+	body, parsed, err := proxy.FetchRemoteProfile(ctx, existing.RemoteURL, authUser, authPass)
+	if err != nil {
+		return proxy.ExternalProxyProfile{}, s.deps.scrubErr(err)
+	}
+	if err := s.validateExternalConfigContent(ctx, body); err != nil {
+		return proxy.ExternalProxyProfile{}, s.deps.scrubErr(err)
+	}
+
+	oldHash, oldErr := proxy.FileSHA256(existing.Path)
+	newHash := proxy.ContentSHA256(body)
+	changed := oldErr != nil || oldHash != newHash
+
+	updated := existing
+	updated.RemoteURL = parsed.ScrubbedURL
+	if changed {
+		managedPath, werr := s.deps.Proxy.WriteManagedProfileContent(cleanID, body)
+		if werr != nil {
+			return proxy.ExternalProxyProfile{}, s.deps.scrubErr(werr)
+		}
+		updated.Path = managedPath
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	updated.LastUpdated = now
+	updated.UpdatedAt = now
+
+	saved, err := s.deps.Proxy.UpsertManagedProfile(updated, authRef, false)
+	if err != nil {
+		return proxy.ExternalProxyProfile{}, s.deps.scrubErr(err)
+	}
+	if changed {
+		s.reloadIfExternalProfileActive(ctx, cleanID)
+	}
+	return saved, nil
+}
+
+func (s *ProxyService) reloadIfExternalProfileActive(ctx context.Context, profileID string) {
+	if s == nil || s.deps == nil || s.deps.Proxy == nil || !s.deps.Proxy.IsRunning() {
+		return
+	}
+	st := s.deps.Proxy.Status()
+	lp := s.localProxySettings()
+	isActive := (st.ActiveSourceKind == proxy.SourceExternalFile && st.ActiveProfileID == profileID) ||
+		(lp.ActiveSourceKind == proxy.SourceExternalFile && lp.ActiveProfileID == profileID)
+	if !isActive {
+		return
+	}
+	if _, _, err := s.reloadIfRunning(ctx); err != nil && s.deps.Logs != nil {
+		s.deps.Logs.Publish(CategorySystem, "warn", "proxy.profile", "Hot-reload after profile update failed: "+s.deps.scrubErr(err).Error(), nil)
+	}
+}
+
+// GetProfileContent returns the raw JSON/JSONC content (<= 4 MiB) of a registered external profile.
+func (s *ProxyService) GetProfileContent(id string) (string, error) {
+	if s == nil || s.deps == nil || s.deps.Proxy == nil {
+		return "", errors.New("proxy runtime unavailable")
+	}
+	content, err := s.deps.Proxy.ReadExternalProfileContent(strings.TrimSpace(id))
+	return content, s.deps.scrubErr(err)
+}
+
 // ListExternalProfiles returns registered external sing-box .json/.jsonc profiles.
 func (s *ProxyService) ListExternalProfiles() ([]proxy.ExternalProxyProfile, error) {
 	if s == nil || s.deps == nil || s.deps.Proxy == nil {
@@ -993,19 +1810,40 @@ func (s *ProxyService) ImportExternalProfile(req ProxyImportExternalRequest) (pr
 
 // DeleteExternalProfile removes a registered external profile from the index.
 func (s *ProxyService) DeleteExternalProfile(id string) error {
+	_, err := s.deleteExternalProfileWithRev(id)
+	return err
+}
+
+func (s *ProxyService) deleteExternalProfileWithRev(id string) (uint64, error) {
 	if s == nil || s.deps == nil || s.deps.Proxy == nil {
-		return errors.New("proxy runtime unavailable")
+		return 0, errors.New("proxy runtime unavailable")
 	}
 	cleanID := strings.TrimSpace(id)
-	if err := s.deps.Proxy.DeleteExternalProfile(cleanID); err != nil {
-		return s.deps.scrubErr(err)
+	_, authRef, _, err := s.deps.Proxy.DeleteExternalProfileWithMeta(cleanID)
+	if err != nil {
+		return 0, s.deps.scrubErr(err)
 	}
-	lp := s.localProxySettings()
-	if lp.ActiveSourceKind == proxy.SourceExternalFile && lp.ActiveProfileID == cleanID {
-		lp.ActiveProfileID = ""
-		_, _ = s.persistLocalProxy(lp)
+	if authRef != "" {
+		s.deleteRemoteProfileAuth(context.Background(), authRef)
 	}
-	return nil
+	s.autoUpdateMu.Lock()
+	delete(s.remoteLastAttempts, cleanID)
+	s.autoUpdateMu.Unlock()
+
+	var rev uint64
+	if lp := s.localProxySettings(); lp.ActiveSourceKind == proxy.SourceExternalFile && lp.ActiveProfileID == cleanID {
+		fallbackID := ""
+		if remaining, lerr := s.deps.Proxy.ListExternalProfiles(); lerr == nil && len(remaining) > 0 {
+			fallbackID = remaining[0].ID
+		}
+		_, rev, _ = s.patchLocalProxyLocked(func(cur *config.LocalProxySettings) {
+			if cur.ActiveSourceKind == proxy.SourceExternalFile && cur.ActiveProfileID == cleanID {
+				cur.ActiveProfileID = fallbackID
+			}
+		})
+		s.deps.Emit(proxy.EventProxyStatus, s.enrichStatus(context.Background(), s.deps.Proxy.Status()))
+	}
+	return rev, nil
 }
 
 // GetSettings returns the current LocalProxySettings from settings.json.
@@ -1019,56 +1857,202 @@ func (s *ProxyService) GetSettings() (config.LocalProxySettings, error) {
 // SaveSettings persists LocalProxySettings, updates system proxy bypass if enabled,
 // and reloads the Sidecar if inbound or binary settings changed while running.
 func (s *ProxyService) SaveSettings(in config.LocalProxySettings) (config.LocalProxySettings, error) {
+	saved, _, err := s.saveSettingsWithRev(in)
+	return saved, err
+}
+
+func (s *ProxyService) saveSettingsWithRev(in config.LocalProxySettings) (config.LocalProxySettings, uint64, error) {
 	if s == nil || s.deps == nil || s.deps.Config == nil {
-		return config.DefaultLocalProxySettings(), errors.New("config manager unavailable")
-	}
-	prev := s.deps.Config.Get().LocalProxy
-
-	// Preserve runtime state flags not exposed in the LocalProxySettings UI form.
-	in.LastRunning = prev.LastRunning
-	in.LastSystemProxy = prev.LastSystemProxy
-	if strings.TrimSpace(in.LastMode) == "" {
-		in.LastMode = prev.LastMode
-	}
-	if strings.TrimSpace(in.TunMode) == "" {
-		in.TunMode = prev.TunMode
-	}
-	if strings.TrimSpace(in.ActiveSourceKind) == "" {
-		in.ActiveSourceKind = prev.ActiveSourceKind
+		return config.DefaultLocalProxySettings(), 0, errors.New("config manager unavailable")
 	}
 
-	saved, err := s.persistLocalProxy(in)
+	var prev config.LocalProxySettings
+	saved, rev, err := s.patchLocalProxyLocked(func(cur *config.LocalProxySettings) {
+		prev = *cur
+		next := in
+		// Preserve runtime state flags not exposed in the LocalProxySettings UI form.
+		next.LastRunning = cur.LastRunning
+		next.LastSystemProxy = cur.LastSystemProxy
+		if strings.TrimSpace(next.LastMode) == "" {
+			next.LastMode = cur.LastMode
+		}
+		if strings.TrimSpace(next.TunMode) == "" {
+			next.TunMode = cur.TunMode
+		}
+		if strings.TrimSpace(next.ActiveSourceKind) == "" {
+			next.ActiveSourceKind = cur.ActiveSourceKind
+		}
+		if strings.TrimSpace(next.ActiveProfileID) == "" && strings.EqualFold(strings.TrimSpace(next.ActiveSourceKind), strings.TrimSpace(cur.ActiveSourceKind)) {
+			next.ActiveProfileID = cur.ActiveProfileID
+		}
+		// Enforce loopback listen host whenever AllowLAN is false.
+		if !next.AllowLAN {
+			next.MixedHost = enforceLocalProxyMixedHost(next.MixedHost, false)
+		}
+		*cur = next
+	})
 	if err != nil {
-		return prev, s.deps.scrubErr(err)
+		return prev, rev, s.deps.scrubErr(err)
 	}
 
 	if s.deps.Proxy != nil {
-		st := s.deps.Proxy.Status()
+		if prev.CustomBinPath != saved.CustomBinPath {
+			s.syncManagerKernelInfo(saved.CustomBinPath)
+		}
 		inboundChanged := prev.MixedHost != saved.MixedHost ||
 			prev.MixedPort != saved.MixedPort ||
 			prev.AllowLAN != saved.AllowLAN ||
 			prev.CustomBinPath != saved.CustomBinPath ||
 			prev.ActiveSourceKind != saved.ActiveSourceKind ||
-			prev.ActiveProfileID != saved.ActiveProfileID
+			prev.ActiveProfileID != saved.ActiveProfileID ||
+			prev.MirrorURL != saved.MirrorURL
 
-		if st.Running {
+		if s.deps.Proxy.IsRunning() {
 			if inboundChanged {
-				if _, rerr := s.Reload(); rerr != nil {
-					return saved, s.deps.scrubErr(rerr)
+				if _, rrev, rerr := s.reloadWithRev(); rerr != nil {
+					return saved, rev, s.deps.scrubErr(rerr)
+				} else if rrev > rev {
+					rev = rrev
 				}
-			} else if prev.BypassList != saved.BypassList && st.SystemProxyEnabled {
+			} else if prev.BypassList != saved.BypassList && s.deps.Proxy.Status().SystemProxyEnabled {
 				if serr := s.deps.Proxy.SetSystemProxy(true, saved.BypassList); serr != nil {
-					return saved, s.deps.scrubErr(serr)
+					return saved, rev, s.deps.scrubErr(serr)
 				}
 			}
 		} else {
-			s.deps.Emit(proxy.EventProxyStatus, s.enrichStatus(context.Background(), st))
+			s.deps.Emit(proxy.EventProxyStatus, s.enrichStatus(context.Background(), s.deps.Proxy.Status()))
 		}
 	}
-	return saved, nil
+	return saved, rev, nil
+}
+
+// OnSettingsUpdated reconciles Local Proxy runtime & Anti-Loop rules when settings.json is modified
+// via SettingsService (Patch / SaveRawJSON / ApprovePatch / UndoLast).
+func (s *ProxyService) OnSettingsUpdated(prev, next config.Settings) {
+	if s == nil || s.deps == nil {
+		return
+	}
+	if prev.ProbeHub != next.ProbeHub {
+		s.invalidateAntiLoopCache()
+		s.scheduleAntiLoopReload()
+	}
+	if prev.LocalProxy == next.LocalProxy || s.deps.Proxy == nil {
+		return
+	}
+	if prev.LocalProxy.CustomBinPath != next.LocalProxy.CustomBinPath {
+		s.syncManagerKernelInfo(next.LocalProxy.CustomBinPath)
+	}
+	if !s.deps.Proxy.IsRunning() {
+		s.deps.Emit(proxy.EventProxyStatus, s.enrichStatus(context.Background(), s.deps.Proxy.Status()))
+		return
+	}
+	inboundChanged := prev.LocalProxy.MixedHost != next.LocalProxy.MixedHost ||
+		prev.LocalProxy.MixedPort != next.LocalProxy.MixedPort ||
+		prev.LocalProxy.AllowLAN != next.LocalProxy.AllowLAN ||
+		prev.LocalProxy.CustomBinPath != next.LocalProxy.CustomBinPath ||
+		prev.LocalProxy.ActiveSourceKind != next.LocalProxy.ActiveSourceKind ||
+		prev.LocalProxy.ActiveProfileID != next.LocalProxy.ActiveProfileID ||
+		prev.LocalProxy.MirrorURL != next.LocalProxy.MirrorURL
+
+	if inboundChanged {
+		s.deps.goBackground(func(bgCtx context.Context) {
+			if _, _, err := s.reloadIfRunning(bgCtx); err != nil && s.deps.Logs != nil {
+				s.deps.Logs.Publish(CategorySystem, "warn", "proxy.settings", "Reload after settings update failed: "+s.deps.scrubErr(err).Error(), nil)
+			}
+		})
+		return
+	}
+	if prev.LocalProxy.BypassList != next.LocalProxy.BypassList && s.deps.Proxy.Status().SystemProxyEnabled {
+		_ = s.deps.Proxy.SetSystemProxy(true, next.LocalProxy.BypassList)
+	}
+	if prev.LocalProxy.LastMode != next.LocalProxy.LastMode && strings.TrimSpace(next.LocalProxy.LastMode) != "" {
+		ctx, cancel := s.opContext(5 * time.Second)
+		defer cancel()
+		_ = s.deps.Proxy.SetMode(ctx, next.LocalProxy.LastMode)
+	}
+}
+
+func (s *ProxyService) isDownloadSuperseded(mySeq uint64) bool {
+	s.dlMu.Lock()
+	superseded := s.dlSeq != mySeq
+	s.dlMu.Unlock()
+	return superseded
+}
+
+func replaceManagedBinaryFile(srcPath, dstPath string) error {
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o700); err != nil {
+		return err
+	}
+	if err := os.Rename(srcPath, dstPath); err == nil {
+		return nil
+	}
+	// Windows rename-aside fallback when destination is transiently held or rename over existing fails.
+	oldPath := dstPath + ".old"
+	_ = os.Remove(oldPath)
+	movedOld := false
+	if _, statErr := os.Stat(dstPath); statErr == nil {
+		if rerr := os.Rename(dstPath, oldPath); rerr == nil {
+			movedOld = true
+		}
+	}
+	if err := os.Rename(srcPath, dstPath); err == nil {
+		if movedOld {
+			_ = os.Remove(oldPath)
+		}
+		return nil
+	}
+	// Cross-device fallback: copy to sibling temp file and rename.
+	in, err := os.Open(srcPath)
+	if err != nil {
+		if movedOld {
+			_ = os.Rename(oldPath, dstPath)
+		}
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(dstPath), "sing-box-swap-*.tmp")
+	if err != nil {
+		_ = in.Close()
+		if movedOld {
+			_ = os.Rename(oldPath, dstPath)
+		}
+		return err
+	}
+	tmpPath := tmp.Name()
+	_, copyErr := io.Copy(tmp, in)
+	_ = in.Close()
+	syncErr := tmp.Sync()
+	closeErr := tmp.Close()
+	if copyErr != nil || syncErr != nil || closeErr != nil {
+		_ = os.Remove(tmpPath)
+		if movedOld {
+			_ = os.Rename(oldPath, dstPath)
+		}
+		if copyErr != nil {
+			return copyErr
+		}
+		if syncErr != nil {
+			return syncErr
+		}
+		return closeErr
+	}
+	_ = os.Chmod(tmpPath, 0o755)
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		_ = os.Remove(tmpPath)
+		if movedOld {
+			_ = os.Rename(oldPath, dstPath)
+		}
+		return err
+	}
+	if movedOld {
+		_ = os.Remove(oldPath)
+	}
+	_ = os.Remove(srcPath)
+	return nil
 }
 
 // DownloadKernel downloads and SHA-256 verifies the official sing-box binary with cancelable progress events.
+// Downloads and verifies into a staging directory BEFORE stopping the running Sidecar, and serializes
+// kernel installation under kernelMu so concurrent downloads never race on Windows binary swap.
 func (s *ProxyService) DownloadKernel(version, mirrorURL string) (ProxyRuntimeStatusDTO, error) {
 	if s == nil || s.deps == nil || s.deps.Proxy == nil {
 		return ProxyRuntimeStatusDTO{}, errors.New("proxy runtime unavailable")
@@ -1079,26 +2063,45 @@ func (s *ProxyService) DownloadKernel(version, mirrorURL string) (ProxyRuntimeSt
 		mirror = strings.TrimSpace(s.localProxySettings().MirrorURL)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := s.opContext(5 * time.Minute)
+	myDone := make(chan struct{})
+
 	s.dlMu.Lock()
-	if s.dlCancel != nil {
-		s.dlCancel()
-	}
+	prevCancel := s.dlCancel
+	prevDone := s.dlDone
 	s.dlSeq++
 	mySeq := s.dlSeq
 	s.dlCancel = cancel
+	s.dlDone = myDone
 	s.dlMu.Unlock()
+
+	if prevCancel != nil {
+		prevCancel()
+	}
+	if prevDone != nil {
+		<-prevDone
+	}
+
 	defer func() {
 		cancel()
 		s.dlMu.Lock()
 		if s.dlSeq == mySeq {
 			s.dlCancel = nil
+			s.dlDone = nil
 		}
 		s.dlMu.Unlock()
+		close(myDone)
 	}()
 
+	s.kernelMu.Lock()
+	defer s.kernelMu.Unlock()
+
+	if s.isDownloadSuperseded(mySeq) || ctx.Err() != nil {
+		return s.enrichStatus(context.Background(), s.deps.Proxy.Status()), context.Canceled
+	}
+
 	emitProgress := func(p KernelDownloadProgressDTO) {
-		if s.deps != nil {
+		if s.deps != nil && !s.isDownloadSuperseded(mySeq) {
 			s.deps.Emit(EventProxyKernelProgress, p)
 		}
 	}
@@ -1110,29 +2113,43 @@ func (s *ProxyService) DownloadKernel(version, mirrorURL string) (ProxyRuntimeSt
 		Version: ver,
 	})
 
-	// If Sidecar is currently running using the managed binary path, stop before replacing on Windows.
-	wasRunning := false
-	wasSysProxy := false
-	curSt := s.deps.Proxy.Status()
+	// Stage download + SHA-256 verification + extraction BEFORE stopping the running Sidecar!
 	managedPath := probe.ManagedSingBoxPath(s.effectiveDataDir())
-	if curSt.Running && strings.EqualFold(filepath.Clean(curSt.KernelPath), filepath.Clean(managedPath)) {
-		wasRunning = true
-		wasSysProxy = curSt.SystemProxyEnabled
-		_, _ = s.deps.Proxy.Stop(context.Background())
+	if err := os.MkdirAll(filepath.Dir(managedPath), 0o700); err != nil {
+		scrubbedErr := s.deps.scrubErr(err)
+		emitProgress(KernelDownloadProgressDTO{
+			Active:  false,
+			Stage:   "error",
+			Version: ver,
+			Error:   scrubbedErr.Error(),
+		})
+		return s.enrichStatus(context.Background(), s.deps.Proxy.Status()), scrubbedErr
 	}
+	stageDir, err := os.MkdirTemp(filepath.Dir(managedPath), ".rh-singbox-stage-*")
+	if err != nil {
+		scrubbedErr := s.deps.scrubErr(err)
+		emitProgress(KernelDownloadProgressDTO{
+			Active:  false,
+			Stage:   "error",
+			Version: ver,
+			Error:   scrubbedErr.Error(),
+		})
+		return s.enrichStatus(context.Background(), s.deps.Proxy.Status()), scrubbedErr
+	}
+	defer func() { _ = os.RemoveAll(stageDir) }()
 
 	var lastEmit time.Time
 	info, err := probe.DownloadManagedSingBoxWithOptions(ctx, probe.DownloadManagedSingBoxOptions{
-		DataDir:   s.effectiveDataDir(),
+		DataDir:   stageDir,
 		Version:   ver,
 		MirrorURL: mirror,
 		ProgressFn: func(downloaded, total int64) {
 			now := time.Now()
 			pct := 0
 			if total > 0 {
-				pct = int((downloaded * 100) / total)
-				if pct > 99 {
-					pct = 99
+				pct = int((downloaded * 97) / total)
+				if pct > 97 {
+					pct = 97
 				}
 			}
 			if !lastEmit.IsZero() && now.Sub(lastEmit) < 120*time.Millisecond && downloaded != total {
@@ -1150,6 +2167,10 @@ func (s *ProxyService) DownloadKernel(version, mirrorURL string) (ProxyRuntimeSt
 		},
 	})
 	if err != nil {
+		if s.isDownloadSuperseded(mySeq) {
+			// Superseded by a newer DownloadKernel call: suppress "cancelled" emit & stale restart.
+			return s.enrichStatus(context.Background(), s.deps.Proxy.Status()), context.Canceled
+		}
 		stage := "error"
 		if errors.Is(err, context.Canceled) {
 			stage = "cancelled"
@@ -1161,11 +2182,53 @@ func (s *ProxyService) DownloadKernel(version, mirrorURL string) (ProxyRuntimeSt
 			Version: ver,
 			Error:   scrubbedErr.Error(),
 		})
-		if wasRunning {
-			_, _ = s.Start(ProxyStartRequest{SystemProxy: &wasSysProxy})
+		return s.enrichStatus(context.Background(), s.deps.Proxy.Status()), scrubbedErr
+	}
+
+	if s.isDownloadSuperseded(mySeq) || ctx.Err() != nil {
+		return s.enrichStatus(context.Background(), s.deps.Proxy.Status()), context.Canceled
+	}
+
+	emitProgress(KernelDownloadProgressDTO{
+		Active:  true,
+		Percent: 98,
+		Stage:   "verifying",
+		Version: info.Version,
+	})
+	emitProgress(KernelDownloadProgressDTO{
+		Active:  true,
+		Percent: 99,
+		Stage:   "extracting",
+		Version: info.Version,
+	})
+
+	// Stop Sidecar only right before swapping the binary on disk, preserving Mode & SystemProxyEnabled.
+	wasRunning := false
+	wasSysProxy := false
+	wasMode := ""
+	if s.deps.Proxy.IsRunningOrStarting() {
+		curSt := s.deps.Proxy.Status()
+		wasRunning = true
+		wasSysProxy = curSt.SystemProxyEnabled
+		wasMode = curSt.Mode
+		_, _ = s.deps.Proxy.Stop(context.Background())
+	}
+
+	if err := replaceManagedBinaryFile(info.Path, managedPath); err != nil {
+		scrubbedErr := s.deps.scrubErr(fmt.Errorf("install managed sing-box: %w", err))
+		emitProgress(KernelDownloadProgressDTO{
+			Active:  false,
+			Stage:   "error",
+			Version: info.Version,
+			Error:   scrubbedErr.Error(),
+		})
+		if wasRunning && !s.isDownloadSuperseded(mySeq) {
+			_, _ = s.Start(ProxyStartRequest{Mode: wasMode, SystemProxy: &wasSysProxy})
 		}
 		return s.enrichStatus(context.Background(), s.deps.Proxy.Status()), scrubbedErr
 	}
+
+	s.syncManagerKernelInfo(s.localProxySettings().CustomBinPath)
 
 	emitProgress(KernelDownloadProgressDTO{
 		Active:  false,
@@ -1174,15 +2237,15 @@ func (s *ProxyService) DownloadKernel(version, mirrorURL string) (ProxyRuntimeSt
 		Version: info.Version,
 	})
 	if s.deps.Logs != nil {
-		s.deps.Logs.Publish(CategorySystem, "info", "proxy.kernel", fmt.Sprintf("Installed managed sing-box kernel v%s (%s)", info.Version, info.Path), map[string]any{
+		s.deps.Logs.Publish(CategorySystem, "info", "proxy.kernel", fmt.Sprintf("Installed managed sing-box kernel v%s (%s)", info.Version, managedPath), map[string]any{
 			"version": info.Version,
-			"path":    info.Path,
+			"path":    managedPath,
 			"sha256":  info.SHA256,
 		})
 	}
 
-	if wasRunning {
-		return s.Start(ProxyStartRequest{SystemProxy: &wasSysProxy})
+	if wasRunning && !s.isDownloadSuperseded(mySeq) {
+		return s.Start(ProxyStartRequest{Mode: wasMode, SystemProxy: &wasSysProxy})
 	}
 	enriched := s.enrichStatus(context.Background(), s.deps.Proxy.Status())
 	s.deps.Emit(proxy.EventProxyStatus, enriched)
@@ -1208,23 +2271,32 @@ func (s *ProxyService) ImportLocalKernel(srcPath string) (ProxyRuntimeStatusDTO,
 	if s == nil || s.deps == nil || s.deps.Proxy == nil {
 		return ProxyRuntimeStatusDTO{}, errors.New("proxy runtime unavailable")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	s.kernelMu.Lock()
+	defer s.kernelMu.Unlock()
+
+	ctx, cancel := s.opContext(30 * time.Second)
 	defer cancel()
 
-	curSt := s.deps.Proxy.Status()
-	wasRunning := curSt.Running
-	wasSysProxy := curSt.SystemProxyEnabled
-	if wasRunning {
+	wasRunning := false
+	wasSysProxy := false
+	wasMode := ""
+	if s.deps.Proxy.IsRunningOrStarting() {
+		curSt := s.deps.Proxy.Status()
+		wasRunning = true
+		wasSysProxy = curSt.SystemProxyEnabled
+		wasMode = curSt.Mode
 		_, _ = s.deps.Proxy.Stop(context.Background())
 	}
 
 	info, err := probe.ImportLocalSingBoxBinary(ctx, s.effectiveDataDir(), strings.TrimSpace(srcPath))
 	if err != nil {
 		if wasRunning {
-			_, _ = s.Start(ProxyStartRequest{SystemProxy: &wasSysProxy})
+			_, _ = s.Start(ProxyStartRequest{Mode: wasMode, SystemProxy: &wasSysProxy})
 		}
 		return s.enrichStatus(ctx, s.deps.Proxy.Status()), s.deps.scrubErr(err)
 	}
+
+	s.syncManagerKernelInfo(s.localProxySettings().CustomBinPath)
 
 	if s.deps.Logs != nil {
 		s.deps.Logs.Publish(CategorySystem, "info", "proxy.kernel", fmt.Sprintf("Imported local sing-box kernel v%s", info.Version), map[string]any{
@@ -1235,7 +2307,7 @@ func (s *ProxyService) ImportLocalKernel(srcPath string) (ProxyRuntimeStatusDTO,
 	}
 
 	if wasRunning {
-		return s.Start(ProxyStartRequest{SystemProxy: &wasSysProxy})
+		return s.Start(ProxyStartRequest{Mode: wasMode, SystemProxy: &wasSysProxy})
 	}
 	enriched := s.enrichStatus(ctx, s.deps.Proxy.Status())
 	s.deps.Emit(proxy.EventProxyStatus, enriched)
@@ -1243,32 +2315,58 @@ func (s *ProxyService) ImportLocalKernel(srcPath string) (ProxyRuntimeStatusDTO,
 }
 
 // ClearKernelCache removes sing-box cache.db and cached .srs rule-sets while keeping crash backups.
+// If Sidecar is running or starting, stops it first so Windows releases cache.db locks, then restarts
+// with preserved Mode and SystemProxyEnabled.
 func (s *ProxyService) ClearKernelCache() error {
 	if s == nil || s.deps == nil {
 		return errors.New("proxy service unavailable")
 	}
+	s.kernelMu.Lock()
+	defer s.kernelMu.Unlock()
+
 	cacheDir := strings.TrimSpace(s.deps.Paths.CacheDir)
 	if cacheDir == "" {
 		cacheDir = filepath.Join(s.deps.Paths.HomeDir, "cache")
 	}
-	return s.deps.scrubErr(probe.ClearSingBoxCache(cacheDir))
+
+	wasRunning := false
+	wasSysProxy := false
+	wasMode := ""
+	if s.deps.Proxy != nil && s.deps.Proxy.IsRunningOrStarting() {
+		curSt := s.deps.Proxy.Status()
+		wasRunning = true
+		wasSysProxy = curSt.SystemProxyEnabled
+		wasMode = curSt.Mode
+		_, _ = s.deps.Proxy.Stop(context.Background())
+	}
+
+	clearErr := probe.ClearSingBoxCache(cacheDir)
+
+	if wasRunning {
+		if _, rerr := s.Start(ProxyStartRequest{Mode: wasMode, SystemProxy: &wasSysProxy}); rerr != nil && clearErr == nil {
+			clearErr = rerr
+		}
+	}
+	return s.deps.scrubErr(clearErr)
 }
 
-// PickLocalFile opens the desktop file picker (or returns "" in headless HTTP mode).
-func (s *ProxyService) PickLocalFile(_ string) (string, error) {
+// PickLocalFile opens the desktop file picker with an optional title (or returns "" in headless HTTP mode).
+func (s *ProxyService) PickLocalFile(title string) (string, error) {
 	if s == nil || s.deps == nil {
 		return "", nil
 	}
-	p, err := s.deps.PickLocalPath("file")
+	p, err := s.deps.PickLocalPathWithTitle("file", title)
 	return p, s.deps.scrubErr(err)
 }
 
-// ScheduleAntiLoopReload debounces Sidecar reloads when VPS hosts or Probe Hub domains change.
-func (s *ProxyService) ScheduleAntiLoopReload() {
+// scheduleAntiLoopReload debounces Sidecar reloads when VPS hosts or Probe Hub domains change,
+// diffing fresh Anti-Loop targets against last applied targets so unchanged host events never restart Sidecar.
+func (s *ProxyService) scheduleAntiLoopReload() {
 	if s == nil || s.deps == nil || s.deps.Proxy == nil {
 		return
 	}
-	if !s.deps.Proxy.Status().Running {
+	s.invalidateAntiLoopCache()
+	if !s.deps.Proxy.IsRunning() || s.deps.isClosing() {
 		return
 	}
 
@@ -1288,23 +2386,29 @@ func (s *ProxyService) ScheduleAntiLoopReload() {
 		s.reloadTimer = nil
 		s.reloadMu.Unlock()
 
-		if s.deps == nil || s.deps.Proxy == nil || !s.deps.Proxy.Status().Running {
+		if s.deps == nil || s.deps.Proxy == nil {
 			return
 		}
-		if s.deps.bgCtx != nil && s.deps.bgCtx.Err() != nil {
-			return
-		}
-		if _, err := s.Reload(); err != nil && s.deps.Logs != nil {
-			s.deps.Logs.Publish(CategorySystem, "warn", "proxy.antiloop", "Debounced Anti-Loop reload failed: "+s.deps.scrubErr(err).Error(), nil)
-		}
+		s.deps.goBackground(func(bgCtx context.Context) {
+			if bgCtx.Err() != nil || !s.deps.Proxy.IsRunning() {
+				return
+			}
+			// Diff fresh Anti-Loop CIDRs & Domains against last applied set before reloading!
+			fresh := collectAntiLoopTargets(bgCtx, s.deps)
+			if !s.antiLoopTargetsChanged(fresh) {
+				return
+			}
+			if _, _, err := s.reloadIfRunning(bgCtx); err != nil && s.deps.Logs != nil {
+				s.deps.Logs.Publish(CategorySystem, "warn", "proxy.antiloop", "Debounced Anti-Loop reload failed: "+s.deps.scrubErr(err).Error(), nil)
+			}
+		})
 	})
 }
 
-func (s *ProxyService) cancelBackgroundTimers() {
+func (s *ProxyService) cancelReloadTimer() {
 	if s == nil {
 		return
 	}
-	_ = s.CancelKernelDownload()
 	s.reloadMu.Lock()
 	if s.reloadTimer != nil {
 		s.reloadTimer.Stop()
@@ -1312,6 +2416,29 @@ func (s *ProxyService) cancelBackgroundTimers() {
 	}
 	s.reloadGen++
 	s.reloadMu.Unlock()
+}
+
+func (s *ProxyService) cancelPendingAutoRestore() {
+	if s == nil {
+		return
+	}
+	s.autoRestoreMu.Lock()
+	s.autoRestoreCancelled = true
+	cancel := s.autoRestoreCancel
+	s.autoRestoreCancel = nil
+	s.autoRestoreMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (s *ProxyService) cancelBackgroundTimers() {
+	if s == nil {
+		return
+	}
+	_ = s.CancelKernelDownload()
+	s.cancelPendingAutoRestore()
+	s.cancelReloadTimer()
 }
 
 // startAutoRestoreIfConfigured restores the Sidecar asynchronously on app startup
@@ -1325,17 +2452,112 @@ func (s *ProxyService) startAutoRestoreIfConfigured() {
 		return
 	}
 	s.deps.goBackground(func(bgCtx context.Context) {
-		if bgCtx.Err() != nil {
+		arCtx, arCancel := context.WithCancel(bgCtx)
+		s.autoRestoreMu.Lock()
+		if s.autoRestoreCancelled || bgCtx.Err() != nil {
+			s.autoRestoreMu.Unlock()
+			arCancel()
 			return
 		}
-		sysProxy := lp.LastSystemProxy
-		if _, err := s.Start(ProxyStartRequest{
-			SourceKind:  lp.ActiveSourceKind,
-			ProfileID:   lp.ActiveProfileID,
-			Mode:        lp.LastMode,
+		s.autoRestoreCancel = arCancel
+		s.autoRestoreMu.Unlock()
+		defer func() {
+			arCancel()
+			s.autoRestoreMu.Lock()
+			s.autoRestoreCancel = nil
+			s.autoRestoreMu.Unlock()
+		}()
+
+		curLP := s.localProxySettings()
+		if !curLP.AutoRestore || !curLP.LastRunning || arCtx.Err() != nil {
+			return
+		}
+		sysProxy := curLP.LastSystemProxy
+		if _, _, err := s.startWithContext(arCtx, ProxyStartRequest{
+			SourceKind:  curLP.ActiveSourceKind,
+			ProfileID:   curLP.ActiveProfileID,
+			Mode:        curLP.LastMode,
 			SystemProxy: &sysProxy,
-		}); err != nil && s.deps.Logs != nil {
+		}); err != nil && !errors.Is(err, context.Canceled) && s.deps.Logs != nil {
 			s.deps.Logs.Publish(CategorySystem, "warn", "proxy.autorestore", "Auto-restore local proxy skipped: "+s.deps.scrubErr(err).Error(), nil)
 		}
 	})
+}
+
+// startRemoteProfileAutoUpdater launches a background loop tracked in deps.bgWG that periodically
+// checks remote profiles with AutoUpdate enabled and refreshes any profile whose interval has elapsed.
+func (s *ProxyService) startRemoteProfileAutoUpdater() {
+	if s == nil || s.deps == nil || s.deps.Proxy == nil {
+		return
+	}
+	s.deps.goBackground(func(bgCtx context.Context) {
+		tickInterval := remoteProfileAutoUpdateTick
+		if tickInterval <= 0 {
+			tickInterval = time.Minute
+		}
+		ticker := time.NewTicker(tickInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-bgCtx.Done():
+				return
+			case <-ticker.C:
+				s.runDueRemoteProfileUpdates(bgCtx)
+			}
+		}
+	})
+}
+
+func (s *ProxyService) runDueRemoteProfileUpdates(ctx context.Context) int {
+	if s == nil || s.deps == nil || s.deps.Proxy == nil || s.deps.isClosing() {
+		return 0
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return 0
+	}
+	profiles, err := s.deps.Proxy.ListExternalProfiles()
+	if err != nil || len(profiles) == 0 {
+		return 0
+	}
+
+	now := time.Now().UTC()
+	updatedCount := 0
+	for _, p := range profiles {
+		if ctx != nil && ctx.Err() != nil {
+			break
+		}
+		if p.Type != proxy.ProfileTypeRemote || !p.AutoUpdate || strings.TrimSpace(p.RemoteURL) == "" {
+			continue
+		}
+		interval := time.Duration(proxy.NormalizeAutoUpdateIntervalMinutes(p.AutoUpdateIntervalMinutes)) * time.Minute
+
+		var baseline time.Time
+		if ts := strings.TrimSpace(p.LastUpdated); ts != "" {
+			if parsed, perr := time.Parse(time.RFC3339, ts); perr == nil {
+				baseline = parsed
+			}
+		}
+		s.autoUpdateMu.Lock()
+		if lastAttempt, ok := s.remoteLastAttempts[p.ID]; ok && lastAttempt.After(baseline) {
+			baseline = lastAttempt
+		}
+		if !baseline.IsZero() && now.Sub(baseline) < interval {
+			s.autoUpdateMu.Unlock()
+			continue
+		}
+		s.remoteLastAttempts[p.ID] = now
+		s.autoUpdateMu.Unlock()
+
+		refCtx, cancel := context.WithTimeout(ctx, remoteProfileTimeout)
+		_, rerr := s.refreshRemoteProfileWithContext(refCtx, p.ID)
+		cancel()
+		if rerr != nil {
+			if !errors.Is(rerr, context.Canceled) && s.deps.Logs != nil {
+				s.deps.Logs.Publish(CategorySystem, "warn", "proxy.autoupdate", fmt.Sprintf("Auto-update remote profile %q failed: %s", p.Name, s.deps.scrubErr(rerr).Error()), nil)
+			}
+			continue
+		}
+		updatedCount++
+	}
+	return updatedCount
 }

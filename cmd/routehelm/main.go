@@ -69,8 +69,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("resolve runtime data paths: %w", err)
 	}
-	_, _ = proxy.RecoverStaleSystemProxy(paths.CacheDir)
-	_ = proxy.CleanupStaleSidecarPID(paths.CacheDir)
+	if !*smokeExit {
+		_, _ = proxy.RecoverStaleRuntime(paths.CacheDir)
+	}
 
 	deps, err := app.NewDeps(paths)
 	if err != nil {

@@ -21,6 +21,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -42,8 +43,34 @@ var (
 	// Callers MUST surface an explicit actionable prompt (install or specify path) instead of faking 0 Mbps!
 	ErrManagedSingBoxMissing = errors.New("managed sing-box binary not installed")
 
-	errChecksumManifestNotFound = errors.New("checksum manifest not found (HTTP 404)")
+	errChecksumManifestNotFound    = errors.New("checksum manifest not found (HTTP 404)")
+	errGitHubReleaseAPIUnreachable = errors.New("github release API unreachable")
 )
+
+// pinnedOfficialSingBoxSHA256 holds verified SHA-256 archive digests from the official
+// SagerNet/sing-box DefaultSingBoxVersion (1.14.3) GitHub release. Used ONLY when both
+// sha256sums.txt (HTTP 404) and api.github.com (network/mirror/HTTP error) are unreachable.
+var pinnedOfficialSingBoxSHA256 = map[string]map[string]string{
+	"1.14.3": {
+		"sing-box-1.14.3-darwin-amd64.tar.gz": "6d002b74d03b478547349cc10af89e007868596e5aa931816d45da9f544715a9",
+		"sing-box-1.14.3-darwin-arm64.tar.gz": "0360ce634a04c26a6b4fd957517987bb4f6c8950f63435ce3c5af2fcae5860c5",
+		"sing-box-1.14.3-linux-amd64.tar.gz":  "e2bdf179c15a3652955dc44867e33ca0965c9c9b91b34267dcc5a5d639a5feee",
+		"sing-box-1.14.3-linux-arm64.tar.gz":  "29dae24d76bea3bc62d07dd3e60cfc12003de7debbd6b768df9be9c68360174e",
+		"sing-box-1.14.3-windows-amd64.zip":   "d8b86ef58936dba9230ec6a57ffa4243933f3c14ef4809828b6c553440ed1518",
+		"sing-box-1.14.3-windows-arm64.zip":   "195b35424c6e3f5913954c7f08c5d8ba2d2199f6d18eb27a3972a5a29cdaa78c",
+	},
+}
+
+type singBoxMetaCacheKey struct {
+	cleanPath       string
+	fileSize        int64
+	modTimeUnixNano int64
+}
+
+type singBoxMetaCacheEntry struct {
+	version string
+	sha256  string
+}
 
 var (
 	managedSingBoxReleaseMu      sync.RWMutex
@@ -51,6 +78,11 @@ var (
 	managedSingBoxReleaseAPIBase string
 	managedSingBoxHTTPClient     *http.Client
 	managedSingBoxExecPathFn     = os.Executable
+	pinnedSingBoxDigestOverride  map[string]map[string]string
+
+	singBoxMetaCacheMu     sync.RWMutex
+	singBoxMetaCache       = make(map[singBoxMetaCacheKey]singBoxMetaCacheEntry)
+	singBoxMetaCacheMisses atomic.Int64
 )
 
 // SetManagedSingBoxDownloadOverrideForTest configures a test release base URL and optional HTTP client.
@@ -75,6 +107,109 @@ func setSingBoxExecutablePathFnForTest(fn func() (string, error)) {
 		managedSingBoxExecPathFn = fn
 	}
 	managedSingBoxReleaseMu.Unlock()
+}
+
+func setPinnedSingBoxDigestOverrideForTest(table map[string]map[string]string) {
+	managedSingBoxReleaseMu.Lock()
+	pinnedSingBoxDigestOverride = table
+	managedSingBoxReleaseMu.Unlock()
+}
+
+func lookupPinnedSingBoxSHA256(ver, assetName string) (string, bool) {
+	managedSingBoxReleaseMu.RLock()
+	override := pinnedSingBoxDigestOverride
+	managedSingBoxReleaseMu.RUnlock()
+	if override != nil {
+		if assets, ok := override[ver]; ok {
+			if sum, ok := assets[assetName]; ok && isValidSHA256Hex(sum) {
+				return strings.ToLower(sum), true
+			}
+		}
+		return "", false
+	}
+	if ver != DefaultSingBoxVersion {
+		return "", false
+	}
+	assets, ok := pinnedOfficialSingBoxSHA256[ver]
+	if !ok {
+		return "", false
+	}
+	sum, ok := assets[assetName]
+	if !ok || !isValidSHA256Hex(sum) {
+		return "", false
+	}
+	return strings.ToLower(sum), true
+}
+
+func cachedSingBoxBinaryMetadata(binPath string) (version, sha256Hex string) {
+	cleanPath := filepath.Clean(strings.TrimSpace(binPath))
+	if cleanPath == "" || cleanPath == "." {
+		return "", ""
+	}
+	st, err := os.Stat(cleanPath)
+	if err != nil || st.IsDir() {
+		return "", ""
+	}
+	key := singBoxMetaCacheKey{
+		cleanPath:       cleanPath,
+		fileSize:        st.Size(),
+		modTimeUnixNano: st.ModTime().UnixNano(),
+	}
+	singBoxMetaCacheMu.RLock()
+	if entry, ok := singBoxMetaCache[key]; ok {
+		singBoxMetaCacheMu.RUnlock()
+		return entry.version, entry.sha256
+	}
+	singBoxMetaCacheMu.RUnlock()
+
+	singBoxMetaCacheMisses.Add(1)
+	ver := detectSingBoxBinaryVersion(cleanPath)
+	sum := computeFileSHA256(cleanPath)
+
+	singBoxMetaCacheMu.Lock()
+	for k := range singBoxMetaCache {
+		if k.cleanPath == cleanPath {
+			delete(singBoxMetaCache, k)
+		}
+	}
+	if len(singBoxMetaCache) >= 64 {
+		clear(singBoxMetaCache)
+	}
+	singBoxMetaCache[key] = singBoxMetaCacheEntry{
+		version: ver,
+		sha256:  sum,
+	}
+	singBoxMetaCacheMu.Unlock()
+	return ver, sum
+}
+
+func storeSingBoxBinaryMetadataCache(binPath, ver, sum string) {
+	cleanPath := filepath.Clean(strings.TrimSpace(binPath))
+	if cleanPath == "" || cleanPath == "." {
+		return
+	}
+	singBoxMetaCacheMu.Lock()
+	defer singBoxMetaCacheMu.Unlock()
+	for k := range singBoxMetaCache {
+		if k.cleanPath == cleanPath {
+			delete(singBoxMetaCache, k)
+		}
+	}
+	st, err := os.Stat(cleanPath)
+	if err != nil || st.IsDir() {
+		return
+	}
+	if len(singBoxMetaCache) >= 64 {
+		clear(singBoxMetaCache)
+	}
+	singBoxMetaCache[singBoxMetaCacheKey{
+		cleanPath:       cleanPath,
+		fileSize:        st.Size(),
+		modTimeUnixNano: st.ModTime().UnixNano(),
+	}] = singBoxMetaCacheEntry{
+		version: ver,
+		sha256:  sum,
+	}
 }
 
 // ManagedSingBoxInfo describes the managed local sing-box binary state.
@@ -175,13 +310,14 @@ func ManagedSingBoxStatusWithCustom(dataDir, customPath string) ManagedSingBoxIn
 			Source:       "missing",
 		}
 	}
+	ver, sum := cachedSingBoxBinaryMetadata(binPath)
 	return ManagedSingBoxInfo{
 		Installed:    true,
 		Path:         binPath,
 		ExpectedPath: expected,
 		Source:       src,
-		Version:      detectSingBoxBinaryVersion(binPath),
-		SHA256:       computeFileSHA256(binPath),
+		Version:      ver,
+		SHA256:       sum,
 	}
 }
 
@@ -314,14 +450,24 @@ func DownloadManagedSingBoxWithOptions(ctx context.Context, opts DownloadManaged
 		defer hc.CloseIdleConnections()
 	}
 
-	// 1. Fetch official SHA-256 checksum (sha256sums.txt first; on HTTP 404 fall back to GitHub Releases API assets[].digest)
+	// 1. Fetch official SHA-256 checksum:
+	//    (a) sha256sums.txt first
+	//    (b) on HTTP 404, fall back to GitHub Releases API assets[].digest (rewritten through MirrorURL if full URL proxy)
+	//    (c) ONLY if api.github.com is also unreachable (network/mirror/non-200 error), fall back to verified pinned digest
+	//        for official DefaultSingBoxVersion (1.14.3); still fails closed on any unknown version or SHA-256 mismatch!
 	expectedSHA, err := fetchSingBoxExpectedSHA256(ctx, hc, checksumURL, assetName)
 	if errors.Is(err, errChecksumManifestNotFound) {
-		releaseAPIURL := buildSingBoxReleaseAPIURL(apiBaseURL, ver)
-		if _, verr := netsec.ValidatePublicURL(releaseAPIURL, allowLoop); verr != nil {
-			return ManagedSingBoxInfo{}, fmt.Errorf("validate sing-box release API URL: %w", verr)
+		releaseAPIURL, uerr := buildSingBoxReleaseAPIURLWithMirror(apiBaseURL, opts.MirrorURL, ver, allowLoop)
+		if uerr != nil {
+			return ManagedSingBoxInfo{}, fmt.Errorf("validate sing-box release API URL: %w", uerr)
 		}
 		expectedSHA, err = fetchSingBoxGitHubReleaseDigest(ctx, hc, releaseAPIURL, assetName)
+		if err != nil && ctx.Err() == nil && errors.Is(err, errGitHubReleaseAPIUnreachable) {
+			if pinnedSHA, ok := lookupPinnedSingBoxSHA256(ver, assetName); ok {
+				expectedSHA = pinnedSHA
+				err = nil
+			}
+		}
 	}
 	if err != nil {
 		return ManagedSingBoxInfo{}, fmt.Errorf("fetch sing-box checksums: %w", err)
@@ -423,10 +569,11 @@ func DownloadManagedSingBoxWithOptions(ctx context.Context, opts DownloadManaged
 	if err := os.Chmod(tmpBinPath, 0o755); err != nil {
 		return ManagedSingBoxInfo{}, err
 	}
-	if err := os.Rename(tmpBinPath, dstPath); err != nil {
+	if err := replaceBinaryAtomically(tmpBinPath, dstPath); err != nil {
 		return ManagedSingBoxInfo{}, fmt.Errorf("install managed sing-box: %w", err)
 	}
 	keepTmp = true
+	storeSingBoxBinaryMetadataCache(dstPath, ver, binSHA)
 
 	return ManagedSingBoxInfo{
 		Installed:    true,
@@ -561,10 +708,12 @@ func ImportLocalSingBoxBinary(ctx context.Context, dataDir, srcPath string) (Man
 		return ManagedSingBoxInfo{}, fmt.Errorf("verify imported sing-box binary: %w", err)
 	}
 
-	if err := os.Rename(tmpPath, dstPath); err != nil {
+	if err := replaceBinaryAtomically(tmpPath, dstPath); err != nil {
 		return ManagedSingBoxInfo{}, fmt.Errorf("install imported sing-box binary: %w", err)
 	}
 	keepTmp = true
+	binSHA := hex.EncodeToString(hasher.Sum(nil))
+	storeSingBoxBinaryMetadataCache(dstPath, ver, binSHA)
 
 	return ManagedSingBoxInfo{
 		Installed:    true,
@@ -572,7 +721,7 @@ func ImportLocalSingBoxBinary(ctx context.Context, dataDir, srcPath string) (Man
 		ExpectedPath: dstPath,
 		Source:       "managed",
 		Version:      ver,
-		SHA256:       hex.EncodeToString(hasher.Sum(nil)),
+		SHA256:       binSHA,
 	}, nil
 }
 
@@ -685,6 +834,76 @@ func buildSingBoxReleaseAPIURL(overrideAPIBase, ver string) string {
 	return fmt.Sprintf("%s/v%s", base, ver)
 }
 
+func buildSingBoxReleaseAPIURLWithMirror(overrideAPIBase, mirrorURL, ver string, allowLoop bool) (string, error) {
+	canonicalBase := defaultManagedSingBoxReleaseAPIURL
+	if strings.TrimSpace(overrideAPIBase) != "" && strings.TrimSpace(mirrorURL) == "" {
+		canonicalBase = strings.TrimRight(strings.TrimSpace(overrideAPIBase), "/")
+	}
+	canonicalURL := fmt.Sprintf("%s/v%s", canonicalBase, ver)
+
+	mirror := strings.TrimSpace(mirrorURL)
+	var finalURL string
+	if mirror == "" {
+		finalURL = canonicalURL
+	} else {
+		if strings.ContainsAny(mirror, "\r\n\x00 \t") {
+			return "", errors.New("mirrorURL contains invalid whitespace or control characters")
+		}
+		trimmed := strings.TrimRight(mirror, "/")
+		switch {
+		case strings.Contains(trimmed, "{url}"):
+			finalURL = strings.ReplaceAll(trimmed, "{url}", canonicalURL)
+		case strings.HasSuffix(strings.ToLower(trimmed), "/releases/download"):
+			// Release-assets-only mirror cannot proxy api.github.com; keep canonical API URL.
+			finalURL = canonicalURL
+		default:
+			// Full URL mirror proxy prefix (e.g. https://gh-proxy.example/https://api.github.com/...)
+			finalURL = trimmed + "/" + canonicalURL
+		}
+	}
+	if _, err := netsec.ValidatePublicURL(finalURL, allowLoop); err != nil {
+		return "", err
+	}
+	return finalURL, nil
+}
+
+// replaceBinaryAtomically moves tmpPath onto dstPath. On Windows, if direct os.Rename fails
+// while dstPath exists (e.g., transient antivirus/process handle), it renames dstPath aside
+// to dstPath+".old", moves tmpPath into place, best-effort removes ".old", and rolls back
+// ".old" -> dstPath if the second rename fails.
+func replaceBinaryAtomically(tmpPath, dstPath string) error {
+	return replaceBinaryAtomicallyWithOps(tmpPath, dstPath, runtime.GOOS == "windows", os.Rename, os.Remove)
+}
+
+func replaceBinaryAtomicallyWithOps(
+	tmpPath, dstPath string,
+	allowRenameAside bool,
+	renameFn func(oldpath, newpath string) error,
+	removeFn func(name string) error,
+) error {
+	err := renameFn(tmpPath, dstPath)
+	if err == nil {
+		return nil
+	}
+	if !allowRenameAside {
+		return err
+	}
+	if _, statErr := os.Stat(dstPath); statErr != nil {
+		return err
+	}
+	oldPath := dstPath + ".old"
+	_ = removeFn(oldPath)
+	if rerr := renameFn(dstPath, oldPath); rerr != nil {
+		return fmt.Errorf("%w (rename-aside failed: %v)", err, rerr)
+	}
+	if rerr := renameFn(tmpPath, dstPath); rerr != nil {
+		_ = renameFn(oldPath, dstPath)
+		return fmt.Errorf("install replacement binary: %w", rerr)
+	}
+	_ = removeFn(oldPath)
+	return nil
+}
+
 func isValidSHA256Hex(s string) bool {
 	if len(s) != 64 {
 		return false
@@ -740,15 +959,21 @@ func fetchSingBoxGitHubReleaseDigest(ctx context.Context, hc *http.Client, relea
 
 	resp, err := hc.Do(req)
 	if err != nil {
-		return "", err
+		if ctx.Err() != nil {
+			return "", err
+		}
+		return "", fmt.Errorf("%w: %v", errGitHubReleaseAPIUnreachable, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("github release API returned HTTP %d", resp.StatusCode)
+		return "", fmt.Errorf("%w: github release API returned HTTP %d", errGitHubReleaseAPIUnreachable, resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxGitHubReleaseAPIBytes+1))
 	if err != nil {
-		return "", err
+		if ctx.Err() != nil {
+			return "", err
+		}
+		return "", fmt.Errorf("%w: %v", errGitHubReleaseAPIUnreachable, err)
 	}
 	if int64(len(body)) > maxGitHubReleaseAPIBytes {
 		return "", fmt.Errorf("github release API payload exceeds %d MiB safety limit", maxGitHubReleaseAPIBytes>>20)
@@ -761,7 +986,7 @@ func fetchSingBoxGitHubReleaseDigest(ctx context.Context, hc *http.Client, relea
 		} `json:"assets"`
 	}
 	if err := json.Unmarshal(body, &release); err != nil {
-		return "", fmt.Errorf("parse github release API JSON: %w", err)
+		return "", fmt.Errorf("%w: parse github release API JSON: %v", errGitHubReleaseAPIUnreachable, err)
 	}
 	for _, asset := range release.Assets {
 		if asset.Name != assetName {

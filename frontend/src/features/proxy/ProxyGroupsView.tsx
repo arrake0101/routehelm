@@ -3,10 +3,10 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   ExternalLinkIcon,
-  GaugeIcon,
   Loader2,
   RefreshCwIcon,
   ShieldCheckIcon,
+  ZapIcon,
 } from 'lucide-react';
 import type * as React from 'react';
 import { useState } from 'react';
@@ -17,8 +17,8 @@ import {
   CollapsiblePanel,
   CollapsibleTrigger,
 } from '@/components/ui';
-import { hasCjk } from '@/lib/i18n';
 import {
+  isPureAscii,
   safeMonoAscii,
   tFallback,
   type ProxyGroupDTO,
@@ -36,11 +36,67 @@ export interface ProxyGroupsViewProps {
   onJumpToHost?: (hostId: string) => void;
 }
 
+const DISPLAY_TYPE_MAP: Record<string, string> = {
+  vless: 'VLESS',
+  vmess: 'VMess',
+  shadowsocks: 'Shadowsocks',
+  ss: 'Shadowsocks',
+  shadowsocksr: 'ShadowsocksR',
+  ssr: 'ShadowsocksR',
+  anytls: 'AnyTLS',
+  hysteria: 'Hysteria',
+  hysteria2: 'Hysteria2',
+  hy2: 'Hysteria2',
+  trojan: 'Trojan',
+  tuic: 'TUIC',
+  wireguard: 'WireGuard',
+  wg: 'WireGuard',
+  socks: 'SOCKS',
+  socks5: 'SOCKS5',
+  http: 'HTTP',
+  https: 'HTTPS',
+  direct: 'Direct',
+  block: 'Block',
+  dns: 'DNS',
+  selector: 'Selector',
+  urltest: 'URLTest',
+  'url-test': 'URLTest',
+  fallback: 'Fallback',
+  loadbalance: 'LoadBalance',
+  'load-balance': 'LoadBalance',
+  ssh: 'SSH',
+  tor: 'Tor',
+  shadowtls: 'ShadowTLS',
+  tailscale: 'Tailscale',
+};
+
+export function proxyDisplayType(raw?: string | null): string {
+  const clean = (raw ?? '').trim();
+  if (!clean) return 'Outbound';
+  const slashIdx = clean.indexOf('/');
+  if (slashIdx > 0) {
+    const head = clean.slice(0, slashIdx).trim();
+    const rest = clean.slice(slashIdx + 1).trim();
+    const mappedHead = DISPLAY_TYPE_MAP[head.toLowerCase()] ?? head;
+    return rest ? `${mappedHead} / ${rest}` : mappedHead;
+  }
+  return DISPLAY_TYPE_MAP[clean.toLowerCase()] ?? clean;
+}
+
 function rttToneClass(delayMs: number): string {
   if (!delayMs || delayMs <= 0) return 'text-[var(--rh-text-muted)]';
-  if (delayMs <= 80) return 'text-[var(--rh-success)]';
-  if (delayMs <= 180) return 'text-[var(--rh-warning)]';
+  if (delayMs < 800) return 'text-[var(--rh-success)]';
+  if (delayMs < 1500) return 'text-[var(--rh-warning)]';
   return 'text-[var(--rh-danger)]';
+}
+
+function rttDotClass(delayMs: number): string {
+  if (!delayMs || delayMs <= 0) {
+    return 'border border-[var(--rh-border-default)] bg-[var(--rh-bg-muted)]';
+  }
+  if (delayMs < 800) return 'bg-[var(--rh-success)]';
+  if (delayMs < 1500) return 'bg-[var(--rh-warning)]';
+  return 'bg-[var(--rh-danger)]';
 }
 
 function sortNodesByRtt(nodes: ProxyGroupNodeDTO[], enabled: boolean): ProxyGroupNodeDTO[] {
@@ -99,9 +155,12 @@ export function ProxyGroupsView({
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-[12px] text-[var(--rh-text-muted)]">
-          {t('proxy.groups.summary', '共 {{count}} 个策略组，点击节点切换出站或点击延迟测速', '{{count}} groups · click a node to switch or click RTT to ping', {
-            count: groups.length,
-          })}
+          {t(
+            'proxy.groups.summary',
+            '共 {{count}} 个策略组，点击节点切换出站或点击延迟测速',
+            '{{count}} groups · click a node to switch or click RTT to ping',
+            { count: groups.length },
+          )}
         </div>
         <div className="flex items-center gap-1.5">
           <Button
@@ -127,15 +186,17 @@ export function ProxyGroupsView({
       </div>
 
       {groups.length === 0 ? (
-        <div className="rounded-[14px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-5 py-8 text-center text-[12.5px] text-[var(--rh-text-muted)]">
+        <div className="rounded-[var(--rh-radius-lg)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-5 py-8 text-center text-[12.5px] text-[var(--rh-text-muted)] shadow-[var(--rh-shadow-card)]">
           {t('proxy.groups.empty', '暂无可用策略组，请先启动本机代理内核。', 'No outbound groups available. Start the local proxy first.')}
         </div>
       ) : (
         groups.map((group) => {
           const isOpen = !collapsedMap[group.name];
           const isStrict = group.name.toLowerCase() === 'strict';
+          const isSelectable = group.type.toLowerCase() === 'selector';
           const isTestingGroup = Boolean(testingGroups[group.name]);
           const renderedNodes = sortNodesByRtt(group.nodes, sortByLatency);
+          const groupTypeLabel = proxyDisplayType(group.type);
 
           return (
             <Collapsible
@@ -144,11 +205,14 @@ export function ProxyGroupsView({
               onOpenChange={(open) =>
                 setCollapsedMap((prev) => ({ ...prev, [group.name]: !open }))
               }
-              className="min-w-0 rounded-[14px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-5 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+              className="min-w-0 rounded-[var(--rh-radius-lg)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-5 py-4 shadow-[var(--rh-shadow-card)]"
               data-testid={`proxy-group-${group.name}`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <CollapsibleTrigger className="flex min-w-0 items-center gap-2 text-left">
+                <CollapsibleTrigger
+                  className="flex min-w-0 items-center gap-2 text-left"
+                  data-testid={`proxy-group-toggle-${group.name}`}
+                >
                   {isOpen ? (
                     <ChevronDownIcon className="h-4 w-4 shrink-0 text-[var(--rh-text-muted)]" />
                   ) : (
@@ -156,15 +220,15 @@ export function ProxyGroupsView({
                   )}
                   <span
                     className={
-                      hasCjk(group.name)
-                        ? 'text-[13.5px] font-semibold text-[var(--rh-text-primary)]'
-                        : 'mono text-[13.5px] font-semibold text-[var(--rh-text-primary)]'
+                      isPureAscii(group.name)
+                        ? 'mono text-[13.5px] font-semibold text-[var(--rh-text-primary)]'
+                        : 'text-[13.5px] font-semibold text-[var(--rh-text-primary)]'
                     }
                   >
-                    {hasCjk(group.name) ? group.name : safeMonoAscii(group.name)}
+                    {isPureAscii(group.name) ? safeMonoAscii(group.name) : group.name}
                   </span>
                   <span className="mono text-[11.5px] text-[var(--rh-text-muted)]">
-                    {safeMonoAscii(group.type)}
+                    {safeMonoAscii(groupTypeLabel)}
                   </span>
                   {isStrict && (
                     <Badge variant="primary" data-testid="proxy-strict-badge">
@@ -174,56 +238,112 @@ export function ProxyGroupsView({
                   )}
                   {group.now && (
                     <Badge variant="neutral">
-                      <span className={hasCjk(group.now) ? '' : 'mono'}>
-                        {hasCjk(group.now) ? group.now : safeMonoAscii(group.now)}
+                      <span className={isPureAscii(group.now) ? 'mono' : ''}>
+                        {isPureAscii(group.now) ? safeMonoAscii(group.now) : group.now}
                       </span>
                     </Badge>
                   )}
                 </CollapsibleTrigger>
 
-                <Button
-                  size="xs"
-                  variant="default"
-                  disabled={isTestingGroup}
-                  data-testid={`proxy-group-ping-${group.name}`}
-                  onClick={() => void handleTestGroup(group.name)}
-                >
-                  {isTestingGroup ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    <GaugeIcon className="h-3 w-3" />
-                  )}
-                  <span>{t('proxy.groups.testSpeed', '测速', 'URLTest')}</span>
-                </Button>
+                <div className="flex items-center gap-1.5">
+                  <Badge variant="neutral" data-testid={`proxy-group-count-${group.name}`}>
+                    <span className="mono">{group.nodes.length}</span>
+                  </Badge>
+                  <Button
+                    size="xs"
+                    variant="default"
+                    disabled={isTestingGroup}
+                    data-testid={`proxy-group-ping-${group.name}`}
+                    onClick={() => void handleTestGroup(group.name)}
+                  >
+                    {isTestingGroup ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <ZapIcon className="h-3 w-3" />
+                    )}
+                    <span>{t('proxy.groups.testSpeed', '测速', 'URLTest')}</span>
+                  </Button>
+                </div>
               </div>
+
+              {/* SFW Collapsed Latency Dot-Grid Summary */}
+              {!isOpen && renderedNodes.length > 0 && (
+                <div
+                  className="mt-2.5 flex flex-wrap items-center gap-1.5 pl-6"
+                  data-testid={`proxy-group-dotgrid-${group.name}`}
+                >
+                  {renderedNodes.map((node) => {
+                    const selected = group.now === node.name;
+                    const tooltipText =
+                      node.delayMs > 0 ? `${node.name} (${node.delayMs}ms)` : `${node.name} (--)`;
+                    return (
+                      <span
+                        key={node.name}
+                        title={tooltipText}
+                        data-testid={`proxy-group-dot-${group.name}-${node.name}`}
+                        data-selected={selected ? 'true' : 'false'}
+                        className={`relative inline-flex h-[11px] w-[11px] shrink-0 items-center justify-center rounded-[3px] ${rttDotClass(node.delayMs)}`}
+                      >
+                        {selected && (
+                          <span
+                            aria-hidden="true"
+                            className="h-[5px] w-[5px] rounded-full bg-white shadow-xs"
+                          />
+                        )}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
 
               <CollapsiblePanel className="mt-3">
                 <div className="grid grid-cols-1 gap-2 @[520px]:grid-cols-2">
                   {renderedNodes.map((node) => {
                     const selected = group.now === node.name;
                     const nodeTesting = Boolean(testingNodes[node.name]);
+                    const nodeTypeText = proxyDisplayType(node.type);
                     return (
                       <div
                         key={node.name}
-                        role="button"
-                        tabIndex={0}
-                        aria-pressed={selected}
-                        data-testid={`proxy-node-${group.name}-${node.name}`}
-                        data-selected={selected ? 'true' : 'false'}
-                        onClick={() => void onSelectNode(group.name, node.name)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            void onSelectNode(group.name, node.name);
-                          }
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          void handleTestNode(e, node.name);
                         }}
                         className={
                           selected
-                            ? 'flex min-w-0 cursor-pointer items-center justify-between gap-2 rounded-[10px] border border-[var(--rh-primary)] bg-[var(--rh-primary-soft)] px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[var(--rh-primary)]'
-                            : 'flex min-w-0 cursor-pointer items-center justify-between gap-2 rounded-[10px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-3 py-2.5 text-left transition-colors outline-none hover:border-[var(--rh-border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--rh-primary)]'
+                            ? 'flex min-w-0 items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-primary)] bg-[var(--rh-primary-soft)] px-3 py-2.5 transition-colors'
+                            : isSelectable
+                              ? 'flex min-w-0 items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-3 py-2.5 transition-colors hover:border-[var(--rh-border-strong)]'
+                              : 'flex min-w-0 items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-3 py-2.5 transition-colors'
                         }
                       >
-                        <div className="min-w-0 flex-1">
+                        <button
+                          type="button"
+                          disabled={!isSelectable}
+                          aria-pressed={selected}
+                          aria-disabled={!isSelectable}
+                          title={
+                            isSelectable
+                              ? undefined
+                              : t(
+                                  'proxy.groups.autoManagedGroup',
+                                  '该策略组由内核自动选择节点，不支持手动切换',
+                                  'Auto-managed group; manual node selection is disabled',
+                                )
+                          }
+                          data-testid={`proxy-node-${group.name}-${node.name}`}
+                          data-selected={selected ? 'true' : 'false'}
+                          onClick={() => {
+                            if (isSelectable) {
+                              void onSelectNode(group.name, node.name);
+                            }
+                          }}
+                          className={
+                            isSelectable
+                              ? 'min-w-0 flex-1 cursor-pointer rounded-[4px] border-0 bg-transparent p-0 text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--rh-primary)]'
+                              : 'min-w-0 flex-1 cursor-default rounded-[4px] border-0 bg-transparent p-0 text-left outline-none'
+                          }
+                        >
                           <div className="flex items-center gap-1.5">
                             {node.selfHosted && (
                               <span
@@ -245,8 +365,14 @@ export function ProxyGroupsView({
                             </span>
                           </div>
                           <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                            <span className="mono text-[11px] text-[var(--rh-text-muted)]">
-                              {safeMonoAscii(node.type || 'outbound')}
+                            <span
+                              className={
+                                isPureAscii(nodeTypeText)
+                                  ? 'mono text-[11px] text-[var(--rh-text-muted)]'
+                                  : 'text-[11px] text-[var(--rh-text-muted)]'
+                              }
+                            >
+                              {isPureAscii(nodeTypeText) ? safeMonoAscii(nodeTypeText) : nodeTypeText}
                             </span>
                             {node.selfHosted && typeof node.quotaPct === 'number' && (
                               <span className="mono text-[10.5px] text-[var(--rh-text-muted)]">
@@ -254,7 +380,7 @@ export function ProxyGroupsView({
                               </span>
                             )}
                           </div>
-                        </div>
+                        </button>
 
                         <div className="flex shrink-0 items-center gap-1.5">
                           {node.selfHosted && node.hostId && onJumpToHost && (
@@ -262,10 +388,7 @@ export function ProxyGroupsView({
                               size="xs"
                               variant="ghost"
                               data-testid={`proxy-node-host-${node.name}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onJumpToHost(node.hostId!);
-                              }}
+                              onClick={() => onJumpToHost(node.hostId!)}
                               className="h-6 px-1.5 text-[11px]"
                             >
                               <span>{t('proxy.groups.jumpHost', '主机', 'Host')}</span>

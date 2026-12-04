@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1812,4 +1813,403 @@ func extractQuotedExport(cmd, key string) string {
 		return ""
 	}
 	return rest[:end]
+}
+
+type fastExecCall struct {
+	HostID         string
+	Command        string
+	StdinText      string
+	HasStdin       bool
+	SuppressMarker string
+	Mutating       bool
+}
+
+type memFastSSHPort struct {
+	*memSSHPort
+	fastMu      sync.Mutex
+	fastCalls   []fastExecCall
+	uploadCount atomic.Int32
+	readCount   atomic.Int32
+	removeCount atomic.Int32
+	fastExecFn  func(ctx context.Context, call fastExecCall, files map[string][]byte, onChunk func(stream, chunk string)) (SSHExecResult, error)
+}
+
+func newMemFastSSHPort(fn func(ctx context.Context, call fastExecCall, files map[string][]byte, onChunk func(stream, chunk string)) (SSHExecResult, error)) *memFastSSHPort {
+	return &memFastSSHPort{
+		memSSHPort: newMemSSHPort(nil),
+		fastExecFn: fn,
+	}
+}
+
+func (f *memFastSSHPort) UploadBytes(ctx context.Context, hostID, remotePath string, data []byte, mode uint32) error {
+	f.uploadCount.Add(1)
+	return f.memSSHPort.UploadBytes(ctx, hostID, remotePath, data, mode)
+}
+
+func (f *memFastSSHPort) ReadFile(ctx context.Context, hostID, remotePath string, maxBytes int64) ([]byte, error) {
+	f.readCount.Add(1)
+	return f.memSSHPort.ReadFile(ctx, hostID, remotePath, maxBytes)
+}
+
+func (f *memFastSSHPort) RemovePath(ctx context.Context, hostID, remotePath string) error {
+	f.removeCount.Add(1)
+	return f.memSSHPort.RemovePath(ctx, hostID, remotePath)
+}
+
+func (f *memFastSSHPort) ExecStreamFast(ctx context.Context, hostID, command string, stdin io.Reader, suppressMarker string, _ time.Duration, mutating bool, onChunk func(stream, chunk string)) (SSHExecResult, error) {
+	var stdinStr string
+	hasStdin := stdin != nil
+	if stdin != nil {
+		b, _ := io.ReadAll(stdin)
+		stdinStr = string(b)
+	}
+	call := fastExecCall{
+		HostID:         hostID,
+		Command:        command,
+		StdinText:      stdinStr,
+		HasStdin:       hasStdin,
+		SuppressMarker: suppressMarker,
+		Mutating:       mutating,
+	}
+	f.fastMu.Lock()
+	f.fastCalls = append(f.fastCalls, call)
+	fn := f.fastExecFn
+	f.fastMu.Unlock()
+	if fn == nil {
+		return SSHExecResult{ExitCode: 0}, nil
+	}
+	f.memSSHPort.mu.Lock()
+	snap := make(map[string][]byte, len(f.memSSHPort.files))
+	for k, v := range f.memSSHPort.files {
+		snap[k] = append([]byte(nil), v...)
+	}
+	f.memSSHPort.mu.Unlock()
+
+	res, err := fn(ctx, call, snap, onChunk)
+
+	f.memSSHPort.mu.Lock()
+	for k, v := range snap {
+		f.memSSHPort.files[k] = v
+	}
+	f.memSSHPort.mu.Unlock()
+	return res, err
+}
+
+func TestWave31FastSingleShotExecPathsAndFallbacks(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	repo, err := NewRepo(dataDir)
+	if err != nil {
+		t.Fatalf("NewRepo: %v", err)
+	}
+	st := newMemFlowStore()
+	v := newMemVault()
+	hosts := newMemHostPort(HostInfo{ID: "h-fast", Name: "fast-node", Host: "203.0.113.10", Port: 22, Username: "root"})
+
+	// Seed a Vault secret ref for Fast Path B test
+	secretPlain := "rh-top-secret-api-token-98765"
+	secretRef, err := v.StoreFlowSecret(ctx, "flow", "api_token", secretPlain)
+	if err != nil {
+		t.Fatalf("StoreFlowSecret: %v", err)
+	}
+
+	// 1. Fast Path A: small non-secret single-file script (<=16KiB, 0 Vault params) -> 0 SFTP, 0 stdin, inline output.json
+	t.Run("FastPathA_ZeroSFTP_InlineOutput", func(t *testing.T) {
+		yamlA := `version: 2
+name: "Fast Path A"
+read_only: true
+steps:
+  - id: 01-profile
+    title: "Profile"
+    kind: script
+    read_only: true
+    entry: scripts/01-profile/run.sh
+`
+		if _, err := repo.CreateFlow("w31-fast-a", []byte(yamlA), map[string][]byte{
+			"scripts/01-profile/run.sh": []byte("#!/usr/bin/env sh\necho 'host ok'\n"),
+		}, true); err != nil {
+			t.Fatalf("CreateFlow A: %v", err)
+		}
+
+		var emittedLogs strings.Builder
+		var logMu sync.Mutex
+		outJSON := `{"summary":"fast-a-ok","data":{"cores":4}}`
+		sshMock := newMemFastSSHPort(func(_ context.Context, call fastExecCall, _ map[string][]byte, onChunk func(string, string)) (SSHExecResult, error) {
+			if call.HasStdin {
+				t.Errorf("Fast Path A must not use stdin (0 stdin RTT)")
+			}
+			if !strings.Contains(call.Command, "umask 077") || !strings.Contains(call.Command, call.SuppressMarker) {
+				t.Errorf("Fast Path A wrapper missing umask/marker")
+			}
+			if onChunk != nil {
+				onChunk("stdout", "host ok\n")
+			}
+			meta := call.SuppressMarker + "\n__RH_OUT_B64:" + base64.StdEncoding.EncodeToString([]byte(outJSON)) + "\n__RH_EXIT:0\n"
+			return SSHExecResult{Stdout: "host ok\n", MetaOutput: meta, ExitCode: 0}, nil
+		})
+
+		runner := NewRunner(RunnerDeps{
+			Repo:  repo,
+			Store: st,
+			SSH:   sshMock,
+			Vault: v,
+			Hosts: hosts,
+			Emit: func(ev string, data any) {
+				if ev == "flow:step_log" {
+					if m, ok := data.(map[string]any); ok {
+						if c, ok2 := m["chunk"].(string); ok2 {
+							logMu.Lock()
+							emittedLogs.WriteString(c)
+							logMu.Unlock()
+						}
+					}
+				}
+			},
+		})
+
+		res, rerr := runner.Execute(ctx, RunOptions{Slug: "w31-fast-a", HostIDs: []string{"h-fast"}})
+		if rerr != nil || res.Run.Status != RunStatusSucceeded {
+			t.Fatalf("Execute Fast Path A failed: err=%v run=%+v", rerr, res.Run)
+		}
+		if sshMock.uploadCount.Load() != 0 || sshMock.readCount.Load() != 0 || sshMock.removeCount.Load() != 0 {
+			t.Fatalf("expected 0 SFTP calls on Fast Path A, got upload=%d read=%d remove=%d",
+				sshMock.uploadCount.Load(), sshMock.readCount.Load(), sshMock.removeCount.Load())
+		}
+		stepRec := res.Hosts["h-fast"].Steps[0]
+		if stepRec.Summary != "fast-a-ok" || toIntValue(stepRec.Output["cores"], 0) != 4 {
+			t.Fatalf("unexpected Fast Path A output: summary=%q output=%+v", stepRec.Summary, stepRec.Output)
+		}
+		if strings.Contains(stepRec.LogText, "__RH_META_BEGIN_") || strings.Contains(emittedLogs.String(), "__RH_OUT_B64") {
+			t.Fatalf("suppressed trailer leaked into LogText/events")
+		}
+	})
+
+	// 2. Fast Path B: Vault secret param + inline secrets.json sealing + zero-leak verification
+	t.Run("FastPathB_VaultSecretParam_InlineSecretsSeal", func(t *testing.T) {
+		yamlB := `version: 2
+name: "Fast Path B Secret"
+steps:
+  - id: 01-secret
+    title: "Secret Step"
+    kind: script
+    entry: scripts/01-secret/run.sh
+    params:
+      api_token: "` + secretRef + `"
+`
+		if _, err := repo.CreateFlow("w31-fast-b", []byte(yamlB), map[string][]byte{
+			"scripts/01-secret/run.sh": []byte("#!/usr/bin/env sh\necho 'running secret step'\n"),
+		}, true); err != nil {
+			t.Fatalf("CreateFlow B: %v", err)
+		}
+
+		emittedSecVal := "generated-singbox-uuid-abcde-99999"
+		secJSON := `{"generated_key":"` + emittedSecVal + `"}`
+		outJSON := `{"summary":"sealed-ok","data":{"status":"ready"}}`
+		var streamedAll strings.Builder
+		var streamMu sync.Mutex
+
+		sshMock := newMemFastSSHPort(func(_ context.Context, call fastExecCall, _ map[string][]byte, onChunk func(string, string)) (SSHExecResult, error) {
+			if call.Command != "sh -s" {
+				t.Errorf("Fast Path B must run 'sh -s', got %q", call.Command)
+			}
+			if !call.HasStdin {
+				t.Errorf("Fast Path B must stream script + secrets via Stdin")
+			}
+			if strings.Contains(call.Command, secretPlain) {
+				t.Errorf("Vault secret leaked into exec command argv!")
+			}
+			if !strings.Contains(call.StdinText, "chmod 0600") || !strings.Contains(call.StdinText, base64.StdEncoding.EncodeToString([]byte(secretPlain))) {
+				t.Errorf("Fast Path B stdin missing 0600 base64 secret injection")
+			}
+			if onChunk != nil {
+				onChunk("stdout", "running secret step with "+secretPlain+"\n")
+			}
+			meta := call.SuppressMarker + "\n" +
+				"__RH_SEC_B64:" + base64.StdEncoding.EncodeToString([]byte(secJSON)) + "\n" +
+				"__RH_OUT_B64:" + base64.StdEncoding.EncodeToString([]byte(outJSON)) + "\n" +
+				"__RH_EXIT:0\n"
+			return SSHExecResult{Stdout: "running secret step with " + secretPlain + "\n", MetaOutput: meta, ExitCode: 0}, nil
+		})
+
+		runner := NewRunner(RunnerDeps{
+			Repo:  repo,
+			Store: st,
+			SSH:   sshMock,
+			Vault: v,
+			Hosts: hosts,
+			Emit: func(ev string, data any) {
+				if ev == "flow:step_log" {
+					if m, ok := data.(map[string]any); ok {
+						if c, ok2 := m["chunk"].(string); ok2 {
+							streamMu.Lock()
+							streamedAll.WriteString(c)
+							streamMu.Unlock()
+						}
+					}
+				}
+			},
+		})
+
+		res, rerr := runner.Execute(ctx, RunOptions{Slug: "w31-fast-b", HostIDs: []string{"h-fast"}, TrustApproved: true})
+		if rerr != nil || res.Run.Status != RunStatusSucceeded {
+			t.Fatalf("Execute Fast Path B failed: err=%v run=%+v", rerr, res.Run)
+		}
+		if sshMock.uploadCount.Load() != 0 || sshMock.readCount.Load() != 0 || sshMock.removeCount.Load() != 0 {
+			t.Fatalf("expected 0 SFTP calls on Fast Path B, got upload=%d read=%d remove=%d",
+				sshMock.uploadCount.Load(), sshMock.readCount.Load(), sshMock.removeCount.Load())
+		}
+		stepRec := res.Hosts["h-fast"].Steps[0]
+		ref := stepRec.SecretsRefs["generated_key"]
+		if !IsVaultRef(ref) {
+			t.Fatalf("expected generated_key sealed into Vault ref, got %+v", stepRec.SecretsRefs)
+		}
+		resolved, _ := v.ResolveSecret(ctx, ref)
+		if resolved != emittedSecVal {
+			t.Fatalf("Vault secret mismatch: got %q want %q", resolved, emittedSecVal)
+		}
+		for _, forbidden := range []string{secretPlain, emittedSecVal, "__RH_META_BEGIN_", "__RH_SEC_B64"} {
+			if strings.Contains(stepRec.LogText, forbidden) || strings.Contains(streamedAll.String(), forbidden) {
+				t.Fatalf("secret/trailer %q leaked into logs/stream", forbidden)
+			}
+		}
+	})
+
+	// 3. Non-zero exit code preservation + inline output still parsed
+	t.Run("FastPathA_NonZeroExitPreserved", func(t *testing.T) {
+		yamlFail := `version: 2
+name: "Fast Path NonZero"
+read_only: true
+steps:
+  - id: 01-fail
+    title: "Fail Step"
+    kind: script
+    read_only: true
+    entry: scripts/01-fail/run.sh
+`
+		if _, err := repo.CreateFlow("w31-fast-fail", []byte(yamlFail), map[string][]byte{
+			"scripts/01-fail/run.sh": []byte("#!/usr/bin/env sh\nexit 42\n"),
+		}, true); err != nil {
+			t.Fatalf("CreateFlow fail: %v", err)
+		}
+
+		outJSON := `{"summary":"diagnostic-failure","data":{"code":42}}`
+		sshMock := newMemFastSSHPort(func(_ context.Context, call fastExecCall, _ map[string][]byte, _ func(string, string)) (SSHExecResult, error) {
+			meta := call.SuppressMarker + "\n__RH_OUT_B64:" + base64.StdEncoding.EncodeToString([]byte(outJSON)) + "\n__RH_EXIT:42\n"
+			return SSHExecResult{Stdout: "boom\n", MetaOutput: meta, ExitCode: 42}, nil
+		})
+		runner := NewRunner(RunnerDeps{Repo: repo, Store: st, SSH: sshMock, Vault: v, Hosts: hosts})
+		res, err := runner.Execute(ctx, RunOptions{Slug: "w31-fast-fail", HostIDs: []string{"h-fast"}})
+		if err != nil {
+			t.Fatalf("Execute returned unexpected top-level error: %v", err)
+		}
+		if res.Run.Status != RunStatusFailed {
+			t.Fatalf("expected failed run status, got %s", res.Run.Status)
+		}
+		stepRec := res.Hosts["h-fast"].Steps[0]
+		if stepRec.Status != StepStatusFailed || stepRec.Summary != "diagnostic-failure" {
+			t.Fatalf("expected failed step with inline summary preserved, got %+v", stepRec)
+		}
+		if sshMock.removeCount.Load() != 0 {
+			t.Fatalf("expected inline cleanup on non-zero exit (0 RemovePath calls), got %d", sshMock.removeCount.Load())
+		}
+	})
+
+	// 4. __RH_NEED_SFTP fallback pulls secrets.json + output.json via SFTP and runs RemovePath cleanup
+	t.Run("FastPath_NeedSFTP_Fallback", func(t *testing.T) {
+		yamlFB := `version: 2
+name: "Fast Path SFTP Fallback"
+read_only: true
+steps:
+  - id: 01-bigout
+    title: "Big Output"
+    kind: script
+    read_only: true
+    entry: scripts/01-bigout/run.sh
+`
+		if _, err := repo.CreateFlow("w31-fast-fb", []byte(yamlFB), map[string][]byte{
+			"scripts/01-bigout/run.sh": []byte("#!/usr/bin/env sh\necho big\n"),
+		}, true); err != nil {
+			t.Fatalf("CreateFlow fb: %v", err)
+		}
+
+		sshMock := newMemFastSSHPort(func(_ context.Context, call fastExecCall, files map[string][]byte, _ func(string, string)) (SSHExecResult, error) {
+			workDir := extractQuotedExport(call.Command, "RH_WORK_DIR")
+			files["h-fast:"+workDir+"/output.json"] = []byte(`{"summary":"pulled-via-sftp","data":{"large":true}}`)
+			files["h-fast:"+workDir+"/secrets.json"] = []byte(`{"sftp_key":"sftp-secret-value-12345"}`)
+			meta := call.SuppressMarker + "\n__RH_NEED_SFTP:sec=1:out=1\n__RH_EXIT:0\n"
+			return SSHExecResult{Stdout: "big\n", MetaOutput: meta, ExitCode: 0}, nil
+		})
+		runner := NewRunner(RunnerDeps{Repo: repo, Store: st, SSH: sshMock, Vault: v, Hosts: hosts})
+		res, err := runner.Execute(ctx, RunOptions{Slug: "w31-fast-fb", HostIDs: []string{"h-fast"}})
+		if err != nil || res.Run.Status != RunStatusSucceeded {
+			t.Fatalf("Execute NeedSFTP failed: err=%v run=%+v", err, res.Run)
+		}
+		if sshMock.readCount.Load() != 2 {
+			t.Fatalf("expected 2 SFTP ReadFile calls (sec+out), got %d", sshMock.readCount.Load())
+		}
+		if sshMock.removeCount.Load() < 1 {
+			t.Fatalf("expected RemovePath cleanup on NeedSFTP fallback, got %d", sshMock.removeCount.Load())
+		}
+		stepRec := res.Hosts["h-fast"].Steps[0]
+		if stepRec.Summary != "pulled-via-sftp" || !IsVaultRef(stepRec.SecretsRefs["sftp_key"]) {
+			t.Fatalf("unexpected NeedSFTP fallback result: %+v", stepRec)
+		}
+	})
+
+	// 5. Fast Path B multi-file bundle <= 512 KiB streams tar.gz over stdin with 0 SFTP calls
+	t.Run("FastPathB_Bundle_ZeroSFTP", func(t *testing.T) {
+		yamlBun := `version: 2
+name: "Fast Bundle"
+steps:
+  - id: 01-bun
+    title: "Bundle Step"
+    kind: script
+    script_dir: scripts/01-bun
+    entry: run.sh
+`
+		if _, err := repo.CreateFlow("w31-fast-bun", []byte(yamlBun), map[string][]byte{
+			"scripts/01-bun/run.sh": []byte("#!/usr/bin/env sh\n. ./lib.sh\n"),
+			"scripts/01-bun/lib.sh": []byte("echo from-bundle\n"),
+		}, true); err != nil {
+			t.Fatalf("CreateFlow bun: %v", err)
+		}
+
+		sshMock := newMemFastSSHPort(func(_ context.Context, call fastExecCall, _ map[string][]byte, _ func(string, string)) (SSHExecResult, error) {
+			if call.Command != "sh -s" || !call.HasStdin || !strings.Contains(call.StdinText, "tar -xzf -") {
+				t.Errorf("expected bundle to stream via sh -s + tar -xzf -, got cmd=%q hasStdin=%v", call.Command, call.HasStdin)
+			}
+			meta := call.SuppressMarker + "\n__RH_OUT_B64:" + base64.StdEncoding.EncodeToString([]byte(`{"summary":"bundle-ok"}`)) + "\n__RH_EXIT:0\n"
+			return SSHExecResult{Stdout: "from-bundle\n", MetaOutput: meta, ExitCode: 0}, nil
+		})
+		runner := NewRunner(RunnerDeps{Repo: repo, Store: st, SSH: sshMock, Vault: v, Hosts: hosts})
+		res, err := runner.Execute(ctx, RunOptions{Slug: "w31-fast-bun", HostIDs: []string{"h-fast"}, TrustApproved: true})
+		if err != nil || res.Run.Status != RunStatusSucceeded {
+			t.Fatalf("Execute bundle failed: err=%v run=%+v", err, res.Run)
+		}
+		if sshMock.uploadCount.Load() != 0 || sshMock.readCount.Load() != 0 || sshMock.removeCount.Load() != 0 {
+			t.Fatalf("expected 0 SFTP calls for <=512KiB bundle")
+		}
+	})
+
+	// 6. Parallelized official template scripts sanity check
+	t.Run("ParallelOfficialTemplates", func(t *testing.T) {
+		det, err := repo.MaterializeTemplate(TemplateVPS5StepOnboarding, "w31-tpl-check", "", true)
+		if err != nil {
+			t.Fatalf("MaterializeTemplate: %v", err)
+		}
+		s1, err := repo.ReadFlowFile(det.Summary.Slug, "scripts/01-inspect/run.sh")
+		if err != nil {
+			t.Fatalf("read 01-inspect: %v", err)
+		}
+		if !strings.Contains(s1, "PID_V4=$!") || !strings.Contains(s1, "PID_V6=$!") || !strings.Contains(s1, "wait \"$PID_V4\"") {
+			t.Fatalf("script01Inspect must probe IPv4 & IPv6 concurrently")
+		}
+		s2, err := repo.ReadFlowFile(det.Summary.Slug, "scripts/02-ip-quality/run.sh")
+		if err != nil {
+			t.Fatalf("read 02-ip-quality: %v", err)
+		}
+		if !strings.Contains(s2, "--connect-timeout 3 -m 6") || !strings.Contains(s2, "wait || true") || !strings.Contains(s2, "${PFX}_disney") {
+			t.Fatalf("script02IPQuality must run all 10 HTTPS probes concurrently with 3s/6s timeouts")
+		}
+	})
 }

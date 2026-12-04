@@ -30,6 +30,7 @@ func RuntimeConfigPath(cacheDir string) string {
 
 type sidecarPIDRecord struct {
 	PID       int    `json:"pid"`
+	OwnerPID  int    `json:"ownerPid,omitempty"`
 	Binary    string `json:"binary,omitempty"`
 	StartedAt string `json:"startedAt,omitempty"`
 }
@@ -43,6 +44,7 @@ func writeSidecarPIDFile(pidPath string, pid int, binary string) error {
 	}
 	rec := sidecarPIDRecord{
 		PID:       pid,
+		OwnerPID:  os.Getpid(),
 		Binary:    binary,
 		StartedAt: time.Now().UTC().Format(time.RFC3339),
 	}
@@ -54,37 +56,45 @@ func writeSidecarPIDFile(pidPath string, pid int, binary string) error {
 	return writeFileAtomic(pidPath, raw, 0o600)
 }
 
-func readSidecarPIDFile(pidPath string) (int, error) {
+func readSidecarPIDRecord(pidPath string) (sidecarPIDRecord, error) {
 	raw, err := os.ReadFile(pidPath)
 	if err != nil {
-		return 0, err
+		return sidecarPIDRecord{}, err
 	}
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" {
-		return 0, os.ErrNotExist
+		return sidecarPIDRecord{}, os.ErrNotExist
 	}
 	if strings.HasPrefix(trimmed, "{") {
 		var rec sidecarPIDRecord
 		if err := json.Unmarshal([]byte(trimmed), &rec); err == nil && rec.PID > 0 {
-			return rec.PID, nil
+			return rec, nil
 		}
 	}
 	pid, err := strconv.Atoi(trimmed)
 	if err != nil || pid <= 0 {
-		return 0, fmt.Errorf("invalid pid file content")
+		return sidecarPIDRecord{}, fmt.Errorf("invalid pid file content")
 	}
-	return pid, nil
+	return sidecarPIDRecord{PID: pid}, nil
 }
 
-// CleanupStaleSidecarPID checks <CacheDir>/singbox/sidecar.pid, verifies that the
-// referenced process image name contains "sing-box" before terminating it, and removes
-// the stale PID marker. It never terminates the current process or unrelated processes.
+func readSidecarPIDFile(pidPath string) (int, error) {
+	rec, err := readSidecarPIDRecord(pidPath)
+	if err != nil {
+		return 0, err
+	}
+	return rec.PID, nil
+}
+
+// CleanupStaleSidecarPID checks <CacheDir>/singbox/sidecar.pid, skips cleanup if the owning
+// RouteHelm instance (OwnerPID) is still alive, verifies that the referenced process image name
+// contains "sing-box" before terminating it, and removes the stale PID marker.
 func CleanupStaleSidecarPID(cacheDir string) error {
 	if strings.TrimSpace(cacheDir) == "" {
 		return nil
 	}
 	pidPath := SidecarPIDPath(cacheDir)
-	pid, err := readSidecarPIDFile(pidPath)
+	rec, err := readSidecarPIDRecord(pidPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -92,16 +102,19 @@ func CleanupStaleSidecarPID(cacheDir string) error {
 		_ = os.Remove(pidPath)
 		return nil
 	}
-	defer func() { _ = os.Remove(pidPath) }()
-
-	if pid <= 0 || pid == os.Getpid() {
+	if rec.OwnerPID > 0 && isProcessAlive(rec.OwnerPID) {
 		return nil
 	}
-	imgName, ok := lookupProcessImageName(pid)
+	defer func() { _ = os.Remove(pidPath) }()
+
+	if rec.PID <= 0 || rec.PID == os.Getpid() {
+		return nil
+	}
+	imgName, ok := lookupProcessImageName(rec.PID)
 	if !ok || !isSingBoxImageName(imgName) {
 		return nil
 	}
-	return terminateProcessByPID(pid, 2*time.Second)
+	return terminateProcessByPID(rec.PID, 2*time.Second)
 }
 
 func isSingBoxImageName(name string) bool {

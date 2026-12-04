@@ -983,6 +983,27 @@ func (m *Manager) Remove(ctx context.Context, hostID, remotePath string) error {
 	return nil
 }
 
+// RemoveTempPath recursively deletes an internal temporary RouteHelm path under /tmp/rh-
+// without marking the host mutated or emitting vps:updated (safe for read-only Flow cleanup).
+func (m *Manager) RemoveTempPath(ctx context.Context, hostID, remotePath string) error {
+	clean, err := CleanRemotePath(remotePath)
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(clean, "/tmp/rh-") || clean == "/tmp/rh-" {
+		return fmt.Errorf("%w: refusing non-temp recursive cleanup outside /tmp/rh-: %s", ErrInvalidPath, clean)
+	}
+	cmd := "rm -rf -- " + ShellQuote(clean)
+	if parent := path.Dir(clean); strings.HasPrefix(parent, "/tmp/rh-run-") && parent != "/tmp/rh-run-" {
+		cmd += "; rmdir -- " + ShellQuote(parent) + " 2>/dev/null || true"
+	}
+	_, err = m.ExecCommand(ctx, hostID, cmd, ExecOptions{
+		Timeout:  5 * time.Second,
+		Mutating: false,
+	})
+	return err
+}
+
 func (m *Manager) Rename(ctx context.Context, hostID, oldPath, newPath string) error {
 	oldClean, err := CleanRemotePath(oldPath)
 	if err != nil {

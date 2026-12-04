@@ -2,7 +2,9 @@ package ssh_test
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -81,5 +83,72 @@ func TestExecCommandAlongsidePTYZeroWriteAndScrub(t *testing.T) {
 	}
 	if !truncRes.Truncated || len(truncRes.Stdout) > 8 {
 		t.Fatalf("expected truncated <= 8 bytes, got %+v", truncRes)
+	}
+}
+
+func TestExecStreamStdinAndSuppressFromMarkerZeroLeak(t *testing.T) {
+	_, st, _, mgr := setupSSHTestEnv(t)
+	ctx := context.Background()
+
+	marker := "__RH_META_BEGIN_aabbccddeeff00112233445566778899"
+	secretB64 := "c3VwZXItc2VjcmV0LWZsb3ctdG9rZW4="
+	stdinPayload := "visible line 1\nvisible line 2\n" + marker + "\n__RH_SEC_B64:" + secretB64 + "\n__RH_EXIT:0\n"
+
+	var mu sync.Mutex
+	var chunks strings.Builder
+	res, err := mgr.ExecStream(ctx, "jp-tokyo-01", "sh -s", ssh.ExecOptions{
+		Timeout:            5 * time.Second,
+		Mutating:           false,
+		Stdin:              strings.NewReader(stdinPayload),
+		SuppressFromMarker: marker,
+	}, func(stream, chunk string) {
+		mu.Lock()
+		if stream == "stdout" {
+			chunks.WriteString(chunk)
+		}
+		mu.Unlock()
+	})
+	if err != nil {
+		t.Fatalf("ExecStream sh -s: %v", err)
+	}
+	if res.ExitCode != 0 {
+		t.Fatalf("expected exit 0, got %d", res.ExitCode)
+	}
+	if res.Command != "sh -s" {
+		t.Fatalf("expected clean command 'sh -s', got %q", res.Command)
+	}
+	if res.Stdout != "visible line 1\nvisible line 2\n" {
+		t.Fatalf("unexpected stdout: %q", res.Stdout)
+	}
+	if chunks.String() != "visible line 1\nvisible line 2\n" {
+		t.Fatalf("unexpected streamed chunks: %q", chunks.String())
+	}
+	if strings.Contains(res.Stdout, marker) || strings.Contains(res.Stdout, secretB64) ||
+		strings.Contains(chunks.String(), marker) || strings.Contains(chunks.String(), secretB64) {
+		t.Fatalf("suppressed trailer leaked into stdout/chunks")
+	}
+	if !strings.Contains(res.MetaOutput, "__RH_SEC_B64:"+secretB64) {
+		t.Fatalf("expected MetaOutput to capture suppressed trailer, got %q", res.MetaOutput)
+	}
+
+	// ExecResult JSON marshaling MUST omit MetaOutput (`json:"-"`)
+	encoded, jerr := json.Marshal(res)
+	if jerr != nil {
+		t.Fatalf("json.Marshal(ExecResult): %v", jerr)
+	}
+	if strings.Contains(string(encoded), secretB64) || strings.Contains(string(encoded), marker) {
+		t.Fatalf("MetaOutput leaked into ExecResult JSON: %s", string(encoded))
+	}
+
+	// RemoveTempPath refuses paths outside /tmp/rh- and does NOT mark host mutated
+	if rerr := mgr.RemoveTempPath(ctx, "jp-tokyo-01", "/etc/passwd"); rerr == nil {
+		t.Fatalf("expected RemoveTempPath to reject path outside /tmp/rh-")
+	}
+	if rerr := mgr.RemoveTempPath(ctx, "jp-tokyo-01", "/tmp/rh-run-test/01-step"); rerr != nil {
+		t.Fatalf("RemoveTempPath valid temp dir: %v", rerr)
+	}
+	mutated, merr := st.HasHostMutated(ctx, "jp-tokyo-01")
+	if merr != nil || mutated {
+		t.Fatalf("expected RemoveTempPath to leave host non-mutated, mutated=%v err=%v", mutated, merr)
 	}
 }

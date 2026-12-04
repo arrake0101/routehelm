@@ -87,7 +87,7 @@ func ClassifyPath(path string) RiskTier {
 	case p == "export" || strings.HasPrefix(p, "export."):
 		return RiskLow
 	case p == "localProxy" || strings.HasPrefix(p, "localProxy."):
-		return RiskLow
+		return RiskHigh
 	case p == "agent.capabilities" || strings.HasPrefix(p, "agent.capabilities."):
 		return RiskHigh
 	case p == "agent.autonomy":

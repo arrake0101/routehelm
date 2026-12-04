@@ -92,6 +92,23 @@ export interface CreateFlowRequest {
     "overwrite"?: boolean;
 }
 
+/**
+ * CreateManagedProfileRequest matches CreateManagedProfileInput in proxy-types.ts.
+ */
+export interface CreateManagedProfileRequest {
+    "name"?: string;
+
+    /**
+     * "local" | "remote"
+     */
+    "type": string;
+    "content"?: string;
+    "sourcePath"?: string;
+    "remoteUrl"?: string;
+    "autoUpdate": boolean;
+    "autoUpdateIntervalMinutes"?: number;
+}
+
 export interface DataDirInfoDTO {
     "dataDir": string;
     "cacheDir": string;
@@ -197,6 +214,63 @@ export interface PaletteItem {
     "shortcut"?: string;
 }
 
+/**
+ * ProxyImportExternalRequest matches ProxyImportExternalInput in proxy-types.ts.
+ */
+export interface ProxyImportExternalRequest {
+    "name"?: string;
+    "path": string;
+}
+
+/**
+ * ProxyRuntimeStatusDTO embeds proxy.ProxyRuntimeStatus and adds kernelSha256
+ * for 1:1 parity with frontend/src/lib/proxy-types.ts.
+ */
+export interface ProxyRuntimeStatusDTO {
+    "running": boolean;
+    "state": string;
+    "pid": number;
+    "startedAt"?: string;
+    "uptimeSec": number;
+    "kernelVersion": string;
+    "kernelSource": string;
+    "kernelPath": string;
+    "kernelInstalled": boolean;
+    "mode": string;
+    "modeList": string[] | null;
+    "groupCount": number;
+    "hasGroups": boolean;
+    "mixedListen": string;
+    "mixedPort": number;
+    "allowLan": boolean;
+    "systemProxyEnabled": boolean;
+    "sysProxyGuardActive": boolean;
+    "tunMode": string;
+    "activeSourceKind": string;
+    "activeProfileId": string;
+    "activeProfileName": string;
+    "upRateBps": number;
+    "downRateBps": number;
+    "upTotalBytes": number;
+    "downTotalBytes": number;
+    "memoryBytes": number;
+    "activeConnections": number;
+    "antiLoopHostCount": number;
+    "antiLoopProbeDomain"?: string;
+    "lastError"?: string;
+    "kernelSha256"?: string;
+}
+
+/**
+ * ProxyStartRequest matches ProxyStartInput in proxy-types.ts.
+ */
+export interface ProxyStartRequest {
+    "sourceKind"?: string;
+    "profileId"?: string;
+    "mode"?: string;
+    "systemProxy"?: boolean | null;
+}
+
 export interface QuitGuardStatus {
     "allowed": boolean;
     "reasons"?: string[] | null;
@@ -269,6 +343,18 @@ export interface UpdateHostInput {
     "consoleNote"?: string;
     "notes"?: string;
     "replaceOptional"?: boolean;
+}
+
+/**
+ * UpdateManagedProfileRequest matches UpdateManagedProfileInput in proxy-types.ts.
+ */
+export interface UpdateManagedProfileRequest {
+    "id": string;
+    "name": string;
+    "remoteUrl"?: string;
+    "autoUpdate": boolean;
+    "autoUpdateIntervalMinutes"?: number;
+    "content"?: string | null;
 }
 
 export interface UpsertConnectorInput {

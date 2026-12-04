@@ -702,6 +702,15 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 		})
 	}
 
+	hasDNSServer := func(tag string) bool {
+		for _, s := range dnsServers {
+			if strFromAny(s["tag"]) == tag {
+				return true
+			}
+		}
+		return false
+	}
+
 	dnsRules := make([]map[string]any, 0)
 	if routing.L0Baseline.BlockAAAA {
 		dnsRules = append(dnsRules, map[string]any{
@@ -715,12 +724,27 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 			"action":     "reject",
 		})
 	}
+	if routing.L0Baseline.DNSSplitBySlot {
+		dnsRules = append(dnsRules, map[string]any{
+			"clash_mode": "Direct",
+			"server":     "dns_direct",
+		})
+		if hasDNSServer("dns_proxy") {
+			dnsRules = append(dnsRules, map[string]any{
+				"clash_mode": "Global",
+				"server":     "dns_proxy",
+			})
+		}
+	}
 
-	// Build Route rules (modern sing-box 1.12+ actions + L1 custom rules + L2 .srs rule sets)
+	// Build Route rules (modern sing-box 1.12+ actions + clash_mode + L1 custom rules + L2 .srs rule sets)
+	globalOutboundTag := resolveGlobalOutboundTag(selectors)
 	routeRules := []map[string]any{
 		{"action": "sniff"},
 		{"protocol": "dns", "action": "hijack-dns"},
 		{"ip_is_private": true, "outbound": "Direct"},
+		{"clash_mode": "Direct", "outbound": "Direct"},
+		{"clash_mode": "Global", "outbound": globalOutboundTag},
 	}
 
 	ruleSetMap := make(map[string]map[string]any)
@@ -864,6 +888,11 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 	if finalOutbound == "" {
 		finalOutbound = "Direct"
 	}
+	// Trailing Rule fallback keeps "Rule" in sing-box's CalculateModeList even when default_mode is "Global" or "Direct".
+	routeRules = append(routeRules, map[string]any{
+		"clash_mode": "Rule",
+		"outbound":   finalOutbound,
+	})
 	dnsFinal := "dns_proxy"
 	if !hasSelector("Proxy") {
 		dnsFinal = "dns_direct"
@@ -893,6 +922,11 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 		"inbounds":  inbounds,
 		"outbounds": allOutbounds,
 		"route":     routeObj,
+		"experimental": map[string]any{
+			"clash_api": map[string]any{
+				"default_mode": "Rule",
+			},
+		},
 	}
 	return doc, nil
 }
@@ -1066,6 +1100,22 @@ func applySlotAction(rule map[string]any, slot string, hasSelector func(string) 
 	rule["outbound"] = ob
 }
 
+func resolveGlobalOutboundTag(selectors []map[string]any) string {
+	for _, s := range selectors {
+		if strFromAny(s["tag"]) == "Proxy" {
+			return "Proxy"
+		}
+	}
+	for _, s := range selectors {
+		if strings.EqualFold(strings.TrimSpace(strFromAny(s["type"])), "selector") {
+			if tag := strings.TrimSpace(strFromAny(s["tag"])); tag != "" {
+				return tag
+			}
+		}
+	}
+	return "Direct"
+}
+
 func slotToOutboundTag(slot string, hasSelector func(string) bool) string {
 	switch strings.ToLower(strings.TrimSpace(slot)) {
 	case "strict":
@@ -1120,6 +1170,12 @@ func dnsTagForSlot(slot string, hasSelector func(string) bool) string {
 }
 
 func defaultSRSURLForTag(tag string) string {
+	switch tag {
+	case "geosite-npm":
+		return "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-npmjs.srs"
+	case "geoip-telegram":
+		return "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/telegram.srs"
+	}
 	if strings.HasPrefix(tag, "geoip-") {
 		return "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/" + tag + ".srs"
 	}
@@ -1244,6 +1300,20 @@ func ValidateSingBox112Config(rawJSON []byte, expectMobileMTU bool) error {
 			return fmt.Errorf("outbound %q references unknown detour tag %q", strFromAny(ob["tag"]), det)
 		}
 	}
+	// Reject legacy sing-box 1.11 dns.servers[].address (removed in sing-box 1.14.0)
+	if dnsObj, ok := doc["dns"].(map[string]any); ok {
+		if servers, ok := dnsObj["servers"].([]any); ok {
+			for i, item := range servers {
+				srv, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				if _, hasAddr := srv["address"]; hasAddr {
+					return fmt.Errorf(`sing-box 1.14+ violation: dns.servers[%d] uses legacy "address" field (use typed "type"/"server" format instead)`, i)
+				}
+			}
+		}
+	}
 	if expectMobileMTU {
 		if inbs, ok := doc["inbounds"].([]any); ok {
 			for _, it := range inbs {
@@ -1263,9 +1333,11 @@ func ValidateSingBox112Config(rawJSON []byte, expectMobileMTU bool) error {
 func checkNoDirectDetour(v any) error {
 	switch x := v.(type) {
 	case map[string]any:
-		if det, ok := x["detour"].(string); ok {
-			if strings.EqualFold(strings.TrimSpace(det), "direct") {
-				return errors.New(`sing-box 1.12+ violation: forbidden "detour": "direct" detected`)
+		for _, key := range []string{"detour", "download_detour", "external_ui_download_detour"} {
+			if det, ok := x[key].(string); ok {
+				if strings.EqualFold(strings.TrimSpace(det), "direct") {
+					return fmt.Errorf(`sing-box 1.12+ violation: forbidden %q: "direct" detected`, key)
+				}
 			}
 		}
 		for _, child := range x {

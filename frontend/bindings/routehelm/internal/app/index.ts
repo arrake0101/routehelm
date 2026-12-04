@@ -7,6 +7,7 @@ import * as HostService from "./hostservice.js";
 import * as I18nService from "./i18nservice.js";
 import * as LogService from "./logservice.js";
 import * as ProbeService from "./probeservice.js";
+import * as ProxyService from "./proxyservice.js";
 import * as SFTPService from "./sftpservice.js";
 import * as SSHService from "./sshservice.js";
 import * as SettingsService from "./settingsservice.js";
@@ -21,6 +22,7 @@ export {
     I18nService,
     LogService,
     ProbeService,
+    ProxyService,
     SFTPService,
     SSHService,
     SettingsService,
@@ -39,6 +41,7 @@ export type {
     AddHostResult,
     BootstrapState,
     CreateFlowRequest,
+    CreateManagedProfileRequest,
     DataDirInfoDTO,
     ExportFlowZipResult,
     FlowFullDTO,
@@ -48,12 +51,16 @@ export type {
     ImportFlowZipResult,
     LogEntry,
     PaletteItem,
+    ProxyImportExternalRequest,
+    ProxyRuntimeStatusDTO,
+    ProxyStartRequest,
     QuitGuardStatus,
     RunFlowRequest,
     RunFlowResponse,
     StoreCredentialInput,
     UpdateFlowMetaRequest,
     UpdateHostInput,
+    UpdateManagedProfileRequest,
     UpsertConnectorInput,
     WriteFlowFileRequest
 } from "./models.js";

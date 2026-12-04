@@ -33,17 +33,26 @@ func (p *ProbeService) GetHostTelemetry(hostID string) *probe.HostTelemetryFrame
 }
 
 func (p *ProbeService) SaveHubConfig(cfg config.ProbeHubSettings) (config.ProbeHubSettings, error) {
+	res, _, err := p.saveHubConfigWithRev(cfg)
+	return res, err
+}
+
+func (p *ProbeService) saveHubConfigWithRev(cfg config.ProbeHubSettings) (config.ProbeHubSettings, uint64, error) {
 	res, err := p.deps.ProbeHub.SaveHubConfig(context.Background(), cfg)
 	if err == nil && p.deps.ProxySvc != nil {
-		p.deps.ProxySvc.ScheduleAntiLoopReload()
+		p.deps.ProxySvc.scheduleAntiLoopReload()
 	}
-	return res, p.deps.scrubErr(err)
+	var rev uint64
+	if err == nil && p.deps.Config != nil {
+		rev = p.deps.Config.Revision()
+	}
+	return res, rev, p.deps.scrubErr(err)
 }
 
 func (p *ProbeService) DeployCloudflareHub(req probe.DeployCloudflareHubRequest) (probe.DeployCloudflareHubResult, error) {
 	res, err := p.deps.ProbeHub.DeployCloudflareHub(context.Background(), req)
 	if err == nil && p.deps.ProxySvc != nil {
-		p.deps.ProxySvc.ScheduleAntiLoopReload()
+		p.deps.ProxySvc.scheduleAntiLoopReload()
 	}
 	return res, p.deps.scrubErr(err)
 }
@@ -51,7 +60,7 @@ func (p *ProbeService) DeployCloudflareHub(req probe.DeployCloudflareHubRequest)
 func (p *ProbeService) DeployHostHub(req probe.DeployHostHubRequest) (probe.DeployHostHubResult, error) {
 	res, err := p.deps.ProbeHub.DeployHostHub(context.Background(), req)
 	if err == nil && p.deps.ProxySvc != nil {
-		p.deps.ProxySvc.ScheduleAntiLoopReload()
+		p.deps.ProxySvc.scheduleAntiLoopReload()
 	}
 	return res, p.deps.scrubErr(err)
 }
@@ -89,7 +98,7 @@ func (p *ProbeService) VerifyCloudflareToken(apiToken string) (probe.VerifyCloud
 func (p *ProbeService) DeployCFServerMonitor(req probe.DeployCFServerMonitorRequest) (probe.DeployCFServerMonitorResult, error) {
 	res, err := p.deps.ProbeHub.DeployCFServerMonitor(context.Background(), req)
 	if err == nil && p.deps.ProxySvc != nil {
-		p.deps.ProxySvc.ScheduleAntiLoopReload()
+		p.deps.ProxySvc.scheduleAntiLoopReload()
 	}
 	return res, p.deps.scrubErr(err)
 }
@@ -97,7 +106,7 @@ func (p *ProbeService) DeployCFServerMonitor(req probe.DeployCFServerMonitorRequ
 func (p *ProbeService) ConnectCFServerMonitor(req probe.ConnectCFServerMonitorRequest) (probe.ConnectCFServerMonitorResult, error) {
 	res, err := p.deps.ProbeHub.ConnectCFServerMonitor(context.Background(), req)
 	if err == nil && p.deps.ProxySvc != nil {
-		p.deps.ProxySvc.ScheduleAntiLoopReload()
+		p.deps.ProxySvc.scheduleAntiLoopReload()
 	}
 	return res, p.deps.scrubErr(err)
 }
@@ -444,6 +453,9 @@ func (b agentProbeHubPortBridge) SaveHubConfig(ctx context.Context, raw map[stri
 	if err != nil {
 		return nil, err
 	}
+	if b.deps.ProxySvc != nil {
+		b.deps.ProxySvc.scheduleAntiLoopReload()
+	}
 	return toJSONMap(saved)
 }
 
@@ -456,6 +468,9 @@ func (b agentProbeHubPortBridge) DeployCloudflareHub(ctx context.Context, raw ma
 	if err != nil {
 		return nil, err
 	}
+	if b.deps.ProxySvc != nil {
+		b.deps.ProxySvc.scheduleAntiLoopReload()
+	}
 	return toJSONMap(res)
 }
 
@@ -467,6 +482,9 @@ func (b agentProbeHubPortBridge) DeployHostHub(ctx context.Context, raw map[stri
 	res, err := b.deps.ProbeHub.DeployHostHub(ctx, req)
 	if err != nil {
 		return nil, err
+	}
+	if b.deps.ProxySvc != nil {
+		b.deps.ProxySvc.scheduleAntiLoopReload()
 	}
 	return toJSONMap(res)
 }
@@ -524,6 +542,9 @@ func (b agentProbeHubPortBridge) DeployCFServerMonitor(ctx context.Context, raw 
 	if err != nil {
 		return nil, err
 	}
+	if b.deps.ProxySvc != nil {
+		b.deps.ProxySvc.scheduleAntiLoopReload()
+	}
 	return toJSONMap(res)
 }
 
@@ -535,6 +556,9 @@ func (b agentProbeHubPortBridge) ConnectCFServerMonitor(ctx context.Context, raw
 	res, err := b.deps.ProbeHub.ConnectCFServerMonitor(ctx, req)
 	if err != nil {
 		return nil, err
+	}
+	if b.deps.ProxySvc != nil {
+		b.deps.ProxySvc.scheduleAntiLoopReload()
 	}
 	return toJSONMap(res)
 }

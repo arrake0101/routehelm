@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -405,6 +406,25 @@ func (a flowSSHAdapter) ExecStream(ctx context.Context, hostID, command string, 
 	}, err
 }
 
+func (a flowSSHAdapter) ExecStreamFast(ctx context.Context, hostID, command string, stdin io.Reader, suppressMarker string, timeout time.Duration, mutating bool, onChunk func(stream, chunk string)) (flow.SSHExecResult, error) {
+	if a.ssh == nil {
+		return flow.SSHExecResult{}, errors.New("ssh manager unavailable")
+	}
+	res, err := a.ssh.ExecStream(ctx, hostID, command, ssh.ExecOptions{
+		Timeout:            timeout,
+		MaxOutputBytes:     2 << 20,
+		Mutating:           mutating,
+		Stdin:              stdin,
+		SuppressFromMarker: suppressMarker,
+	}, onChunk)
+	return flow.SSHExecResult{
+		Stdout:     res.Stdout,
+		Stderr:     res.Stderr,
+		MetaOutput: res.MetaOutput,
+		ExitCode:   res.ExitCode,
+	}, err
+}
+
 func (a flowSSHAdapter) UploadBytes(ctx context.Context, hostID, remotePath string, data []byte, mode uint32) error {
 	if a.ssh == nil {
 		return errors.New("ssh manager unavailable")
@@ -431,6 +451,9 @@ func (a flowSSHAdapter) ReadFile(ctx context.Context, hostID, remotePath string,
 func (a flowSSHAdapter) RemovePath(ctx context.Context, hostID, remotePath string) error {
 	if a.ssh == nil {
 		return errors.New("ssh manager unavailable")
+	}
+	if strings.HasPrefix(strings.TrimSpace(remotePath), "/tmp/rh-") {
+		return a.ssh.RemoveTempPath(ctx, hostID, remotePath)
 	}
 	return a.ssh.Remove(ctx, hostID, remotePath)
 }

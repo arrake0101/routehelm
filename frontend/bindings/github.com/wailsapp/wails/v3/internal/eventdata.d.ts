@@ -24,6 +24,12 @@ declare module "@wailsio/runtime" {
             "logs:entry": any;
             "probe:telemetry": any;
             "probe:updated": any;
+            "proxy:connections": any;
+            "proxy:kernel_progress": any;
+            "proxy:log": any;
+            "proxy:memory": any;
+            "proxy:status": any;
+            "proxy:traffic": any;
             "settings:hitl_required": any;
             "settings:preview": any;
             "settings:updated": any;

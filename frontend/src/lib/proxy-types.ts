@@ -3,13 +3,13 @@ import type { SimulateRouteInput, SimulateRouteResult, SubscriptionProfile } fro
 
 export type ProxyRuntimeState = 'stopped' | 'starting' | 'running' | 'stopping' | 'error';
 
-export type ProxyMode = 'rule' | 'global' | 'direct';
+export type ProxyMode = string;
 
 export type ProxySourceKind = 'subscription_profile' | 'external_file';
 
 export type ProxyTunMode = 'disabled' | 'reserved';
 
-export type ProxyLogLevel = 'debug' | 'info' | 'warn' | 'error';
+export type ProxyLogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error';
 
 export type ProxyKernelSource = 'env' | 'custom' | 'managed' | 'bundled' | 'path' | 'missing' | string;
 
@@ -25,6 +25,9 @@ export interface ProxyRuntimeStatus {
   kernelInstalled: boolean;
   kernelSha256?: string;
   mode: ProxyMode;
+  modeList?: string[];
+  groupCount?: number;
+  hasGroups?: boolean;
   mixedListen: string;
   mixedPort: number;
   allowLan: boolean;
@@ -70,6 +73,10 @@ export interface ProxyConnectionDTO {
   destinationPort: string;
   network: string;
   type: string;
+  inbound?: string;
+  inboundType?: string;
+  outbound?: string;
+  source?: string;
   process: string;
   processPath: string;
   rule: string;
@@ -77,7 +84,10 @@ export interface ProxyConnectionDTO {
   chains: string[];
   uploadBytes: number;
   downloadBytes: number;
+  upRateBps?: number;
+  downRateBps?: number;
   start: string;
+  closedAt?: string;
   closed: boolean;
 }
 
@@ -105,8 +115,41 @@ export interface ProxyLogEntry {
 export interface ExternalProxyProfile {
   id: string;
   name: string;
+  type?: 'local' | 'remote';
   path: string;
+  remoteUrl?: string;
+  autoUpdate?: boolean;
+  autoUpdateIntervalMinutes?: number;
+  lastUpdated?: string;
   updatedAt: string;
+}
+
+export interface CreateManagedProfileInput {
+  name?: string;
+  type: 'local' | 'remote';
+  content?: string;
+  sourcePath?: string;
+  remoteUrl?: string;
+  autoUpdate?: boolean;
+  autoUpdateIntervalMinutes?: number;
+}
+
+export interface UpdateManagedProfileInput {
+  id: string;
+  name: string;
+  remoteUrl?: string;
+  autoUpdate?: boolean;
+  autoUpdateIntervalMinutes?: number;
+  content?: string;
+}
+
+export interface STUNCheckResult {
+  server: string;
+  reachable: boolean;
+  mappedAddress: string;
+  natBehavior: string;
+  latencyMs: number;
+  error?: string;
 }
 
 export interface ConnectivityCheckTarget {
@@ -153,6 +196,10 @@ export interface ProxyTrafficSample {
   timestampMs?: number;
 }
 
+export interface ProxyMemorySample {
+  memoryBytes: number;
+}
+
 export interface ProxyStartInput {
   sourceKind?: ProxySourceKind;
   profileId?: string;
@@ -192,8 +239,13 @@ export interface ProxyApiBridge {
   getLogs(level?: ProxyLogLevel): Promise<ProxyLogEntry[]>;
   clearLogs(): Promise<void>;
   runConnectivityChecks(targets?: ConnectivityCheckTarget[]): Promise<ConnectivityCheckResult[]>;
+  runStunTest(server?: string): Promise<STUNCheckResult>;
   listExternalProfiles(): Promise<ExternalProxyProfile[]>;
   importExternalProfile(input: ProxyImportExternalInput): Promise<ExternalProxyProfile>;
+  createManagedProfile(input: CreateManagedProfileInput): Promise<ExternalProxyProfile>;
+  updateManagedProfile(input: UpdateManagedProfileInput): Promise<ExternalProxyProfile>;
+  refreshRemoteProfile(id: string): Promise<ExternalProxyProfile>;
+  getProfileContent(id: string): Promise<string>;
   deleteExternalProfile(id: string): Promise<void>;
   listSubscriptionProfiles?(): Promise<ProxySubscriptionProfileOption[]>;
   getSettings(): Promise<LocalProxySettings>;
@@ -210,6 +262,8 @@ export interface ProxyApiBridge {
   simulateRoute?(input: SimulateRouteInput): Promise<SimulateRouteResult>;
   subscribeStatus?(cb: (status: ProxyRuntimeStatus) => void): () => void;
   subscribeTraffic?(cb: (sample: ProxyTrafficSample) => void): () => void;
+  subscribeMemory?(cb: (sample: ProxyMemorySample) => void): () => void;
+  subscribeConnections?(cb: (snapshot: ConnectionsSnapshotDTO) => void): () => void;
   subscribeLogs?(cb: (entry: ProxyLogEntry) => void): () => void;
   subscribeKernelProgress?(cb: (progress: KernelDownloadProgress) => void): () => void;
 }
@@ -227,7 +281,7 @@ export const DEFAULT_LOCAL_PROXY_SETTINGS: LocalProxySettings = {
   mirrorUrl: '',
   tunMode: 'disabled',
   activeSourceKind: 'subscription_profile',
-  activeProfileId: 'sp_desktop_claude',
+  activeProfileId: '',
 };
 
 export const DEFAULT_CONNECTIVITY_TARGETS: ConnectivityCheckTarget[] = [
@@ -257,6 +311,16 @@ export function tFallback(
     }
   }
   return text;
+}
+
+export function isPureAscii(value: string | null | undefined): boolean {
+  if (!value) return true;
+  return /^[\x00-\x7f]*$/.test(value);
+}
+
+export function normalizeKernelVersion(version?: string | null): string {
+  const clean = (version ?? '').trim().replace(/^v+/i, '');
+  return clean ? `v${clean}` : '';
 }
 
 export function safeMonoAscii(value: string | number | null | undefined): string {

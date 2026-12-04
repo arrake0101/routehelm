@@ -17,13 +17,101 @@ const (
 	maxExternalProfileBytes   = 4 * 1024 * 1024
 )
 
+// ExternalProfilesDir returns <DataDir>/proxy_profiles.
+func ExternalProfilesDir(dataDir string) string {
+	return filepath.Join(dataDir, externalProfilesDirName)
+}
+
 // ExternalProfilesIndexPath returns <DataDir>/proxy_profiles/index.json.
 func ExternalProfilesIndexPath(dataDir string) string {
 	return filepath.Join(dataDir, externalProfilesDirName, externalProfilesIndexName)
 }
 
+// ManagedProfileFilePath returns <DataDir>/proxy_profiles/<id>.json.
+func ManagedProfileFilePath(dataDir, id string) string {
+	return filepath.Join(dataDir, externalProfilesDirName, strings.TrimSpace(id)+".json")
+}
+
+// IsManagedProfileFile reports whether filePath resides strictly inside <DataDir>/proxy_profiles/
+// (excluding index.json).
+func IsManagedProfileFile(dataDir, filePath string) bool {
+	if strings.TrimSpace(dataDir) == "" || strings.TrimSpace(filePath) == "" {
+		return false
+	}
+	dirAbs, err := filepath.Abs(ExternalProfilesDir(dataDir))
+	if err != nil {
+		return false
+	}
+	fileAbs, err := filepath.Abs(filePath)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(dirAbs, fileAbs)
+	if err != nil || rel == "" || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+		return false
+	}
+	if strings.EqualFold(filepath.Base(fileAbs), externalProfilesIndexName) {
+		return false
+	}
+	return true
+}
+
+type externalProfileRecord struct {
+	ExternalProxyProfile
+	AuthSecretRef string `json:"authSecretRef,omitempty"`
+}
+
 type externalProfilesIndex struct {
-	Profiles []ExternalProxyProfile `json:"profiles"`
+	Profiles []externalProfileRecord `json:"profiles"`
+}
+
+func normalizeExternalProfileRecord(rec *externalProfileRecord) {
+	if rec == nil {
+		return
+	}
+	t := strings.ToLower(strings.TrimSpace(rec.Type))
+	if t != ProfileTypeRemote {
+		t = ProfileTypeLocal
+	}
+	rec.Type = t
+	if rec.Type == ProfileTypeRemote {
+		rec.RemoteURL = ScrubRemoteURL(rec.RemoteURL)
+		rec.AutoUpdateIntervalMinutes = NormalizeAutoUpdateIntervalMinutes(rec.AutoUpdateIntervalMinutes)
+	} else {
+		rec.RemoteURL = ""
+		rec.AutoUpdate = false
+		rec.AutoUpdateIntervalMinutes = 0
+		rec.LastUpdated = ""
+		rec.AuthSecretRef = ""
+	}
+}
+
+// UniqueProfileName returns desired if unused among existing records (excluding excludeID),
+// otherwise appends " (1)", " (2)", ... until unique (case-insensitive).
+func UniqueProfileName(existing []ExternalProxyProfile, desired, excludeID string) string {
+	base := strings.TrimSpace(desired)
+	if base == "" {
+		base = "Profile"
+	}
+	used := make(map[string]struct{}, len(existing))
+	for _, p := range existing {
+		if excludeID != "" && p.ID == excludeID {
+			continue
+		}
+		if n := strings.ToLower(strings.TrimSpace(p.Name)); n != "" {
+			used[n] = struct{}{}
+		}
+	}
+	if _, exists := used[strings.ToLower(base)]; !exists {
+		return base
+	}
+	for i := 1; i < 10000; i++ {
+		cand := fmt.Sprintf("%s (%d)", base, i)
+		if _, exists := used[strings.ToLower(cand)]; !exists {
+			return cand
+		}
+	}
+	return fmt.Sprintf("%s (%s)", base, uuid.NewString()[:8])
 }
 
 // ValidateExternalProfilePath ensures path points to a readable local .json/.jsonc file
@@ -94,29 +182,101 @@ func (m *Manager) RegisterExternalProfile(name, filePath string) (ExternalProxyP
 	for i := range idx.Profiles {
 		if strings.EqualFold(filepath.Clean(idx.Profiles[i].Path), filepath.Clean(absPath)) {
 			idx.Profiles[i].Name = displayName
+			idx.Profiles[i].Type = ProfileTypeLocal
 			idx.Profiles[i].Path = absPath
 			idx.Profiles[i].UpdatedAt = now
+			normalizeExternalProfileRecord(&idx.Profiles[i])
 			if err := writeExternalProfilesIndex(m.dataDir, idx); err != nil {
 				return ExternalProxyProfile{}, err
 			}
-			return idx.Profiles[i], nil
+			return idx.Profiles[i].ExternalProxyProfile, nil
 		}
 	}
 
-	prof := ExternalProxyProfile{
-		ID:        uuid.NewString(),
-		Name:      displayName,
-		Path:      absPath,
-		UpdatedAt: now,
+	rec := externalProfileRecord{
+		ExternalProxyProfile: ExternalProxyProfile{
+			ID:        uuid.NewString(),
+			Name:      displayName,
+			Type:      ProfileTypeLocal,
+			Path:      absPath,
+			UpdatedAt: now,
+		},
 	}
-	idx.Profiles = append(idx.Profiles, prof)
+	normalizeExternalProfileRecord(&rec)
+	idx.Profiles = append(idx.Profiles, rec)
 	if err := writeExternalProfilesIndex(m.dataDir, idx); err != nil {
 		return ExternalProxyProfile{}, err
 	}
-	return prof, nil
+	return rec.ExternalProxyProfile, nil
 }
 
-// ListExternalProfiles returns all registered external .json/.jsonc profiles.
+// UpsertManagedProfile creates or updates a managed local/remote profile record in index.json.
+func (m *Manager) UpsertManagedProfile(prof ExternalProxyProfile, authSecretRef string, deduplicateName bool) (ExternalProxyProfile, error) {
+	m.profilesMu.Lock()
+	defer m.profilesMu.Unlock()
+
+	idx, err := readExternalProfilesIndex(m.dataDir)
+	if err != nil {
+		return ExternalProxyProfile{}, err
+	}
+
+	existingDTOs := make([]ExternalProxyProfile, len(idx.Profiles))
+	for i := range idx.Profiles {
+		existingDTOs[i] = idx.Profiles[i].ExternalProxyProfile
+	}
+
+	rec := externalProfileRecord{
+		ExternalProxyProfile: prof,
+		AuthSecretRef:        strings.TrimSpace(authSecretRef),
+	}
+	if strings.TrimSpace(rec.ID) == "" {
+		rec.ID = uuid.NewString()
+	}
+	if deduplicateName {
+		rec.Name = UniqueProfileName(existingDTOs, rec.Name, rec.ID)
+	}
+	if strings.TrimSpace(rec.UpdatedAt) == "" {
+		rec.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	normalizeExternalProfileRecord(&rec)
+
+	replaced := false
+	for i := range idx.Profiles {
+		if idx.Profiles[i].ID == rec.ID {
+			idx.Profiles[i] = rec
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		idx.Profiles = append(idx.Profiles, rec)
+	}
+	if err := writeExternalProfilesIndex(m.dataDir, idx); err != nil {
+		return ExternalProxyProfile{}, err
+	}
+	return rec.ExternalProxyProfile, nil
+}
+
+// WriteManagedProfileContent atomically writes profile bytes (0600) to <DataDir>/proxy_profiles/<id>.json.
+func (m *Manager) WriteManagedProfileContent(id string, content []byte) (string, error) {
+	cleanID := strings.TrimSpace(id)
+	if cleanID == "" {
+		return "", fmt.Errorf("%w: profile id is required", ErrInvalidProfilePath)
+	}
+	if strings.TrimSpace(m.dataDir) == "" {
+		return "", fmt.Errorf("dataDir is required to persist managed profile content")
+	}
+	if len(content) > maxExternalProfileBytes {
+		return "", fmt.Errorf("%w: profile content exceeds 4 MiB limit", ErrInvalidProfilePath)
+	}
+	targetPath := ManagedProfileFilePath(m.dataDir, cleanID)
+	if err := writeFileAtomic(targetPath, content, 0o600); err != nil {
+		return "", fmt.Errorf("write managed profile content: %w", err)
+	}
+	return targetPath, nil
+}
+
+// ListExternalProfiles returns all registered external .json/.jsonc profiles (scrubbed DTOs).
 func (m *Manager) ListExternalProfiles() ([]ExternalProxyProfile, error) {
 	m.profilesMu.Lock()
 	defer m.profilesMu.Unlock()
@@ -126,16 +286,88 @@ func (m *Manager) ListExternalProfiles() ([]ExternalProxyProfile, error) {
 		return nil, err
 	}
 	out := make([]ExternalProxyProfile, len(idx.Profiles))
-	copy(out, idx.Profiles)
+	for i := range idx.Profiles {
+		out[i] = idx.Profiles[i].ExternalProxyProfile
+	}
 	return out, nil
 }
 
+// GetExternalProfileRecord looks up a profile by ID and returns its DTO plus internal authSecretRef.
+func (m *Manager) GetExternalProfileRecord(id string) (ExternalProxyProfile, string, bool, error) {
+	cleanID := strings.TrimSpace(id)
+	if cleanID == "" {
+		return ExternalProxyProfile{}, "", false, fmt.Errorf("profile id is required")
+	}
+	m.profilesMu.Lock()
+	defer m.profilesMu.Unlock()
+
+	idx, err := readExternalProfilesIndex(m.dataDir)
+	if err != nil {
+		return ExternalProxyProfile{}, "", false, err
+	}
+	for _, rec := range idx.Profiles {
+		if rec.ID == cleanID {
+			return rec.ExternalProxyProfile, rec.AuthSecretRef, true, nil
+		}
+	}
+	return ExternalProxyProfile{}, "", false, nil
+}
+
+// ListAuthSecretRefs returns a map of profileID -> vault:// authSecretRef for all remote profiles
+// carrying Vault-backed Basic-Auth credentials.
+func (m *Manager) ListAuthSecretRefs() (map[string]string, error) {
+	m.profilesMu.Lock()
+	defer m.profilesMu.Unlock()
+
+	idx, err := readExternalProfilesIndex(m.dataDir)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string)
+	for _, rec := range idx.Profiles {
+		if ref := strings.TrimSpace(rec.AuthSecretRef); ref != "" {
+			out[rec.ID] = ref
+		}
+	}
+	return out, nil
+}
+
+// ReadExternalProfileContent reads the raw JSON/JSONC content (<= 4 MiB) of a registered profile.
+func (m *Manager) ReadExternalProfileContent(id string) (string, error) {
+	prof, _, found, err := m.GetExternalProfileRecord(id)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", fmt.Errorf("%w: external profile %q not found", ErrInvalidProfilePath, strings.TrimSpace(id))
+	}
+	absPath, err := ValidateExternalProfilePath(prof.Path)
+	if err != nil {
+		return "", err
+	}
+	raw, err := os.ReadFile(absPath)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrInvalidProfilePath, err)
+	}
+	if len(raw) > maxExternalProfileBytes {
+		return "", fmt.Errorf("%w: file exceeds 4 MiB limit", ErrInvalidProfilePath)
+	}
+	return string(raw), nil
+}
+
 // DeleteExternalProfile removes a registered external profile by ID from index.json
-// without deleting the user's underlying config file on disk.
+// and deletes its managed <DataDir>/proxy_profiles/<id>.json file when managed.
 func (m *Manager) DeleteExternalProfile(id string) error {
+	_, _, _, err := m.DeleteExternalProfileWithMeta(id)
+	return err
+}
+
+// DeleteExternalProfileWithMeta deletes a profile from index.json, removes its managed file
+// if stored inside <DataDir>/proxy_profiles/, and returns its deleted path and authSecretRef.
+func (m *Manager) DeleteExternalProfileWithMeta(id string) (deletedPath, authSecretRef string, removedManagedFile bool, err error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return fmt.Errorf("profile id is required")
+		return "", "", false, fmt.Errorf("profile id is required")
 	}
 
 	m.profilesMu.Lock()
@@ -143,28 +375,39 @@ func (m *Manager) DeleteExternalProfile(id string) error {
 
 	idx, err := readExternalProfilesIndex(m.dataDir)
 	if err != nil {
-		return err
+		return "", "", false, err
 	}
-	filtered := make([]ExternalProxyProfile, 0, len(idx.Profiles))
+	filtered := make([]externalProfileRecord, 0, len(idx.Profiles))
 	for _, p := range idx.Profiles {
 		if p.ID == id {
+			deletedPath = p.Path
+			authSecretRef = p.AuthSecretRef
 			continue
 		}
 		filtered = append(filtered, p)
 	}
 	idx.Profiles = filtered
-	return writeExternalProfilesIndex(m.dataDir, idx)
+	if err := writeExternalProfilesIndex(m.dataDir, idx); err != nil {
+		return "", "", false, err
+	}
+
+	if deletedPath != "" && IsManagedProfileFile(m.dataDir, deletedPath) {
+		if rerr := os.Remove(deletedPath); rerr == nil {
+			removedManagedFile = true
+		}
+	}
+	return deletedPath, authSecretRef, removedManagedFile, nil
 }
 
 func readExternalProfilesIndex(dataDir string) (externalProfilesIndex, error) {
 	if strings.TrimSpace(dataDir) == "" {
-		return externalProfilesIndex{Profiles: []ExternalProxyProfile{}}, nil
+		return externalProfilesIndex{Profiles: []externalProfileRecord{}}, nil
 	}
 	p := ExternalProfilesIndexPath(dataDir)
 	raw, err := os.ReadFile(p)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return externalProfilesIndex{Profiles: []ExternalProxyProfile{}}, nil
+			return externalProfilesIndex{Profiles: []externalProfileRecord{}}, nil
 		}
 		return externalProfilesIndex{}, fmt.Errorf("read external profiles index: %w", err)
 	}
@@ -173,7 +416,10 @@ func readExternalProfilesIndex(dataDir string) (externalProfilesIndex, error) {
 		return externalProfilesIndex{}, fmt.Errorf("parse external profiles index: %w", err)
 	}
 	if idx.Profiles == nil {
-		idx.Profiles = []ExternalProxyProfile{}
+		idx.Profiles = []externalProfileRecord{}
+	}
+	for i := range idx.Profiles {
+		normalizeExternalProfileRecord(&idx.Profiles[i])
 	}
 	return idx, nil
 }

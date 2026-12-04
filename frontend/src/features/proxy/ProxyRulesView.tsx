@@ -2,8 +2,7 @@ import { RefreshCwIcon, SearchIcon, ShieldCheckIcon } from 'lucide-react';
 import type * as React from 'react';
 import { useMemo, useState } from 'react';
 import { Badge, Button, Input } from '@/components/ui';
-import { hasCjk } from '@/lib/i18n';
-import { safeMonoAscii, tFallback, type ProxyRuleDTO } from '@/lib/proxy-types';
+import { isPureAscii, safeMonoAscii, tFallback, type ProxyRuleDTO } from '@/lib/proxy-types';
 
 export interface ProxyRulesViewProps {
   locale: string;
@@ -41,7 +40,7 @@ export function ProxyRulesView({
       aria-label={t('proxy.rules.aria', '分流规则列表', 'Routing Rules')}
       data-testid="proxy-view-rules"
     >
-      <div className="flex min-w-0 flex-col gap-3 rounded-[14px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-5 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+      <div className="flex min-w-0 flex-col gap-3 rounded-[var(--rh-radius-lg)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-5 py-4 shadow-[var(--rh-shadow-card)]">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="relative min-w-[200px] flex-1 @[540px]:max-w-[320px]">
             <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--rh-text-muted)]" />
@@ -92,8 +91,8 @@ export function ProxyRulesView({
                 data-testid={rule.antiLoop ? `proxy-rule-antiloop-${rule.index}` : `proxy-rule-${rule.index}`}
                 className={
                   rule.antiLoop
-                    ? 'flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[var(--rh-success-border)] bg-[var(--rh-success-soft)]/50 px-3.5 py-2.5'
-                    : 'flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-3.5 py-2.5'
+                    ? 'flex flex-wrap items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-success-border)] bg-[var(--rh-success-soft)]/50 px-3.5 py-2.5'
+                    : 'flex flex-wrap items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-3.5 py-2.5'
                 }
               >
                 <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
@@ -101,7 +100,9 @@ export function ProxyRulesView({
                     #{rule.index + 1}
                   </span>
                   <Badge variant={rule.antiLoop ? 'success' : 'neutral'}>
-                    <span className="mono">{safeMonoAscii(rule.type)}</span>
+                    <span className={isPureAscii(rule.type) ? 'mono' : ''}>
+                      {isPureAscii(rule.type) ? safeMonoAscii(rule.type) : rule.type}
+                    </span>
                   </Badge>
                   {rule.antiLoop && (
                     <Badge variant="success">
@@ -111,12 +112,12 @@ export function ProxyRulesView({
                   )}
                   <span
                     className={
-                      hasCjk(rule.payload)
-                        ? 'min-w-0 break-all text-[12.5px] text-[var(--rh-text-primary)]'
-                        : 'mono min-w-0 break-all text-[12.5px] text-[var(--rh-text-primary)]'
+                      isPureAscii(rule.payload)
+                        ? 'mono min-w-0 break-all text-[12.5px] text-[var(--rh-text-primary)]'
+                        : 'min-w-0 break-all text-[12.5px] text-[var(--rh-text-primary)]'
                     }
                   >
-                    {hasCjk(rule.payload) ? rule.payload : safeMonoAscii(rule.payload)}
+                    {isPureAscii(rule.payload) ? safeMonoAscii(rule.payload) : rule.payload}
                   </span>
                 </div>
                 <Badge
@@ -128,8 +129,8 @@ export function ProxyRulesView({
                         : 'neutral'
                   }
                 >
-                  <span className={hasCjk(rule.proxy) ? '' : 'mono'}>
-                    {hasCjk(rule.proxy) ? rule.proxy : safeMonoAscii(rule.proxy)}
+                  <span className={isPureAscii(rule.proxy) ? 'mono' : ''}>
+                    {isPureAscii(rule.proxy) ? safeMonoAscii(rule.proxy) : rule.proxy}
                   </span>
                 </Badge>
               </div>

@@ -25,6 +25,7 @@ func configureSidecarCmd(cmd *exec.Cmd) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.HideWindow = true
+	cmd.SysProcAttr.CreationFlags |= windows.CREATE_NO_WINDOW
 }
 
 // attachSidecarLifecycle creates a Windows Job Object with
@@ -129,4 +130,22 @@ func terminateProcessByPID(pid int, grace time.Duration) error {
 	}
 	_, _ = windows.WaitForSingleObject(h, waitMs)
 	return nil
+}
+
+const winProcessStillActive = 259
+
+func isProcessAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return false
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	var code uint32
+	if err := windows.GetExitCodeProcess(h, &code); err != nil {
+		return false
+	}
+	return code == winProcessStillActive
 }

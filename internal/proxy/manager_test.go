@@ -170,10 +170,23 @@ func TestHelperFakeSidecarProcess(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"mode": mode, "mixed-port": doc.Inbounds[0].ListenPort})
+		resp := map[string]any{"mode": mode, "mixed-port": doc.Inbounds[0].ListenPort}
+		if rawList := strings.TrimSpace(os.Getenv("ROUTEHELM_TEST_MODE_LIST")); rawList != "" {
+			parts := strings.Split(rawList, ",")
+			resp["mode-list"] = parts
+		}
+		_ = json.NewEncoder(w).Encode(resp)
 	}))
 
 	mux.HandleFunc("/proxies", authWrap(func(w http.ResponseWriter, r *http.Request) {
+		if os.Getenv("ROUTEHELM_TEST_NO_GROUPS") == "1" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"proxies": map[string]any{
+					"Direct": map[string]any{"name": "Direct", "type": "Direct"},
+				},
+			})
+			return
+		}
 		mu.Lock()
 		curSel := selected
 		mu.Unlock()
@@ -903,5 +916,310 @@ func TestManager_AntiLoopRulesSingBox114Format(t *testing.T) {
 				t.Fatalf("isAntiLoopRule(%+v) = %v, want %v", tc.rule, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestManager_ReloadCompileBeforeStopGlitchFreeAndNoResolveOnStatus(t *testing.T) {
+	dataDir := t.TempDir()
+	cacheDir := t.TempDir()
+	backend := &memorySysProxyBackend{}
+	spawner := &mockGuardSpawner{}
+
+	port, err := allocateLoopbackPort()
+	if err != nil {
+		t.Fatalf("allocate port: %v", err)
+	}
+
+	var resolveCalls atomic.Int32
+	var failCompile atomic.Bool
+	baseCompile := makeFakeCompileFunc(t, nil, nil)
+
+	mgr := NewManager(ManagerConfig{
+		DataDir:            dataDir,
+		CacheDir:           cacheDir,
+		SysProxyBackend:    backend,
+		GuardSpawner:       spawner,
+		SidecarCommandFunc: newFakeSidecarCmdFunc(0),
+		ResolveKernelFunc: func(string) KernelInfo {
+			resolveCalls.Add(1)
+			return KernelInfo{Installed: true, Path: "fake-sing-box", Source: "managed", Version: "1.14.3"}
+		},
+		CompileFunc: func(ctx context.Context, req CompileRequest) (CompileResult, error) {
+			if failCompile.Load() {
+				return CompileResult{}, errors.New("broken external profile jsonc")
+			}
+			res, err := baseCompile(ctx, req)
+			res.DirectTag = "direct-custom"
+			return res, err
+		},
+		PollInterval: 50 * time.Millisecond,
+	})
+
+	// 1. Start with System Proxy enabled.
+	ctx := context.Background()
+	st, err := mgr.Start(ctx, StartOptions{
+		SourceKind:        SourceSubscriptionProfile,
+		ProfileID:         "p1",
+		MixedListenHost:   "127.0.0.1",
+		MixedPort:         port,
+		Mode:              ModeRule,
+		EnableSystemProxy: true,
+		SystemProxyBypass: "*.corp.local",
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _, _ = mgr.Stop(context.Background()) }()
+	firstPID := st.PID
+	if !mgr.IsRunning() {
+		t.Fatalf("expected IsRunning()=true")
+	}
+
+	// Verify Status() does NOT invoke ResolveKernelFunc (neither when running nor when stopped).
+	beforeStatusResolve := resolveCalls.Load()
+	for i := 0; i < 5; i++ {
+		_ = mgr.Status()
+	}
+	if resolveCalls.Load() != beforeStatusResolve {
+		t.Fatalf("Manager.Status() must not invoke ResolveKernelFunc, calls %d->%d", beforeStatusResolve, resolveCalls.Load())
+	}
+
+	// 2. Compile failure during Reload MUST NOT stop the running Sidecar or disable System Proxy!
+	failCompile.Store(true)
+	_, err = mgr.Reload(ctx, StartOptions{
+		SourceKind:        SourceExternalFile,
+		ProfileID:         "bad-ext",
+		MixedListenHost:   "127.0.0.1",
+		MixedPort:         port,
+		Mode:              ModeRule,
+		EnableSystemProxy: true,
+		SystemProxyBypass: "*.corp.local",
+	})
+	if err == nil {
+		t.Fatalf("expected Reload with failing compileFn to return error")
+	}
+	afterFail := mgr.Status()
+	if !afterFail.Running || afterFail.PID != firstPID || !afterFail.SystemProxyEnabled {
+		t.Fatalf("compile failure must leave running Sidecar & System Proxy intact: got %+v want pid=%d", afterFail, firstPID)
+	}
+
+	// 3. Valid Reload with same host/port/bypass & EnableSystemProxy=true keeps System Proxy + guard glitch-free!
+	failCompile.Store(false)
+	backend.mu.Lock()
+	appliesBeforeReload := len(backend.applyHistory)
+	backend.mu.Unlock()
+	spawner.mu.Lock()
+	spawnsBeforeReload := spawner.spawnCount
+	spawner.mu.Unlock()
+
+	reloaded, err := mgr.Reload(ctx, StartOptions{
+		SourceKind:        SourceSubscriptionProfile,
+		ProfileID:         "p1",
+		MixedListenHost:   "127.0.0.1",
+		MixedPort:         port,
+		Mode:              ModeRule,
+		EnableSystemProxy: true,
+		SystemProxyBypass: "*.corp.local",
+	})
+	if err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if !reloaded.Running || reloaded.PID == firstPID || !reloaded.SystemProxyEnabled {
+		t.Fatalf("expected new PID running with SystemProxyEnabled=true, got %+v", reloaded)
+	}
+	backend.mu.Lock()
+	appliesAfterReload := len(backend.applyHistory)
+	backend.mu.Unlock()
+	if appliesAfterReload != appliesBeforeReload {
+		t.Fatalf("expected glitch-free Reload with unchanged host/port/bypass to skip backend.Apply, got %d->%d", appliesBeforeReload, appliesAfterReload)
+	}
+	spawner.mu.Lock()
+	spawnsAfterReload := spawner.spawnCount
+	spawner.mu.Unlock()
+	if spawnsAfterReload != spawnsBeforeReload {
+		t.Fatalf("expected glitch-free Reload to keep existing guard running without respawn, got %d->%d", spawnsBeforeReload, spawnsAfterReload)
+	}
+
+	// Verify custom DirectTag matching in isAntiLoopRule.
+	cidrs := toLowerSet([]string{"203.0.113.10/32"})
+	domains := toLowerSet([]string{"probe.routehelm.test"})
+	if !mgr.isAntiLoopRule(ProxyRuleDTO{Type: "default", Payload: "ip_cidr=203.0.113.10/32", Proxy: "route(direct-custom)"}, cidrs, domains) {
+		t.Fatalf("expected custom DirectTag route(direct-custom) to match isAntiLoopRule")
+	}
+
+	// 4. Reload with explicit EnableSystemProxy=false must disable System Proxy (NOT override with wasSysProxy).
+	reloadedNoSys, err := mgr.Reload(ctx, StartOptions{
+		SourceKind:        SourceSubscriptionProfile,
+		ProfileID:         "p1",
+		MixedListenHost:   "127.0.0.1",
+		MixedPort:         port,
+		Mode:              ModeRule,
+		EnableSystemProxy: false,
+	})
+	if err != nil {
+		t.Fatalf("Reload(EnableSystemProxy=false): %v", err)
+	}
+	if !reloadedNoSys.Running || reloadedNoSys.SystemProxyEnabled || backend.Snapshot().Enabled {
+		t.Fatalf("expected explicit EnableSystemProxy=false respected on Reload, got st=%+v backend=%+v", reloadedNoSys, backend.Snapshot())
+	}
+
+	// 5. Stop + verify Status() still does not call resolveKernelFn + ReloadIfRunning is a safe no-op!
+	if _, err := mgr.Stop(ctx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	beforeStoppedResolve := resolveCalls.Load()
+	_ = mgr.Status()
+	if resolveCalls.Load() != beforeStoppedResolve {
+		t.Fatalf("stopped Manager.Status() must not invoke ResolveKernelFunc")
+	}
+	stNoOp, didReload, err := mgr.ReloadIfRunning(ctx, StartOptions{
+		SourceKind: SourceSubscriptionProfile,
+		ProfileID:  "p1",
+		MixedPort:  port,
+		Mode:       ModeRule,
+	})
+	if err != nil || didReload || stNoOp.Running {
+		t.Fatalf("expected ReloadIfRunning when stopped to be no-op, got didReload=%v running=%v err=%v", didReload, stNoOp.Running, err)
+	}
+}
+
+func TestManager_RunStreamLoopReconnectsOnCleanEOF(t *testing.T) {
+	mgr := NewManager(ManagerConfig{
+		DataDir:         t.TempDir(),
+		CacheDir:        t.TempDir(),
+		SysProxyBackend: &memorySysProxyBackend{},
+		GuardSpawner:    &mockGuardSpawner{},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var attempts atomic.Int32
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		mgr.runStreamLoop(ctx, func(_ context.Context) error {
+			if attempts.Add(1) >= 2 {
+				cancel()
+			}
+			// Simulate clean HTTP NDJSON EOF (returns nil even though ctx is not cancelled yet).
+			return nil
+		})
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		cancel()
+		t.Fatalf("runStreamLoop did not exit after cancel")
+	}
+	if attempts.Load() < 2 {
+		t.Fatalf("expected runStreamLoop to reconnect after nil EOF while ctx live, got %d attempt(s)", attempts.Load())
+	}
+}
+
+func TestManager_DynamicModeListAndHasGroups(t *testing.T) {
+	ctx := context.Background()
+	port, err := allocateLoopbackPort()
+	if err != nil {
+		t.Fatalf("allocateLoopbackPort: %v", err)
+	}
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+
+	var noGroups atomic.Bool
+	mgr := NewManager(ManagerConfig{
+		DataDir:         t.TempDir(),
+		CacheDir:        t.TempDir(),
+		SysProxyBackend: &memorySysProxyBackend{},
+		GuardSpawner:    &mockGuardSpawner{},
+		ResolveKernelFunc: func(string) KernelInfo {
+			return KernelInfo{Installed: true, Path: exePath, Source: "managed", Version: "1.14.3"}
+		},
+		CompileFunc: func(_ context.Context, req CompileRequest) (CompileResult, error) {
+			raw, _ := json.Marshal(map[string]any{
+				"inbounds": []map[string]any{
+					{"type": "mixed", "listen": req.MixedListenHost, "listen_port": req.MixedPort},
+				},
+				"experimental": map[string]any{
+					"clash_api": map[string]any{
+						"external_controller": req.ClashAPIAddr,
+						"secret":              req.ClashAPISecret,
+						"default_mode":        "Rule",
+					},
+				},
+			})
+			return CompileResult{ConfigJSON: raw, ProfileName: "CustomModes"}, nil
+		},
+		SidecarCommandFunc: func(cctx context.Context, _ string, configPath string) *exec.Cmd {
+			cmd := exec.CommandContext(cctx, exePath, "-test.run=^TestHelperFakeSidecarProcess$", "--", "-c", configPath)
+			env := append(os.Environ(),
+				"ROUTEHELM_TEST_FAKE_SIDECAR=1",
+				"ROUTEHELM_TEST_MODE_LIST=CN,Gaming,Rule",
+			)
+			if noGroups.Load() {
+				env = append(env, "ROUTEHELM_TEST_NO_GROUPS=1")
+			}
+			cmd.Env = env
+			return cmd
+		},
+	})
+
+	st, err := mgr.Start(ctx, StartOptions{
+		SourceKind:      SourceExternalFile,
+		ProfileID:       "p-custom",
+		MixedListenHost: "127.0.0.1",
+		MixedPort:       port,
+		Mode:            "Rule",
+	})
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	if len(st.ModeList) != 3 || st.ModeList[0] != "CN" || st.ModeList[1] != "Gaming" || st.ModeList[2] != "Rule" {
+		t.Fatalf("expected custom ModeList [CN Gaming Rule], got %+v", st.ModeList)
+	}
+	if st.GroupCount != 1 || !st.HasGroups {
+		t.Fatalf("expected GroupCount=1 HasGroups=true, got count=%d hasGroups=%v", st.GroupCount, st.HasGroups)
+	}
+
+	// Case-insensitive match against ModeList patches canonical "Gaming".
+	if err := mgr.SetMode(ctx, "gaming"); err != nil {
+		t.Fatalf("SetMode(gaming) failed: %v", err)
+	}
+	if got := mgr.Status().Mode; got != "Gaming" {
+		t.Fatalf("expected canonical mode Gaming, got %q", got)
+	}
+
+	// Unknown mode not in ModeList must return ErrInvalidMode.
+	if err := mgr.SetMode(ctx, "nonexistent"); !errors.Is(err, ErrInvalidMode) {
+		t.Fatalf("expected ErrInvalidMode for unknown mode, got %v", err)
+	}
+
+	// Stop resets ModeList, GroupCount, HasGroups.
+	stopped, err := mgr.Stop(ctx)
+	if err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+	if stopped.ModeList != nil || stopped.GroupCount != 0 || stopped.HasGroups {
+		t.Fatalf("expected ModeList/GroupCount/HasGroups reset on Stop, got %+v", stopped)
+	}
+
+	// Restart with 0 groups -> GroupCount=0, HasGroups=false.
+	noGroups.Store(true)
+	stNoGrp, err := mgr.Start(ctx, StartOptions{
+		SourceKind:      SourceExternalFile,
+		ProfileID:       "p-custom",
+		MixedListenHost: "127.0.0.1",
+		MixedPort:       port,
+		Mode:            "Rule",
+	})
+	if err != nil {
+		t.Fatalf("Start(noGroups) failed: %v", err)
+	}
+	defer func() { _, _ = mgr.Stop(ctx) }()
+	if stNoGrp.GroupCount != 0 || stNoGrp.HasGroups {
+		t.Fatalf("expected GroupCount=0 HasGroups=false when 0 groups, got count=%d hasGroups=%v", stNoGrp.GroupCount, stNoGrp.HasGroups)
 	}
 }

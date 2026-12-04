@@ -15,6 +15,7 @@ export type {
     DiffEntry,
     ExportSettings,
     HITLApprovalCard,
+    LocalProxySettings,
     MigrateDataDirResult,
     PatchOp,
     PatchOutcome,

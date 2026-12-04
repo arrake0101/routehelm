@@ -1,10 +1,12 @@
 package proxy
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 type memorySysProxyBackend struct {
@@ -261,5 +263,189 @@ func TestSysProxyGuard_Layer3CrashRecovery(t *testing.T) {
 	}
 	if backend2.Snapshot().Server != "user-new-proxy:3128" {
 		t.Fatalf("guard should not touch proxy when backup file was already removed")
+	}
+}
+
+func TestNormalizeSysProxyServer_UnspecifiedAndIPv6(t *testing.T) {
+	cases := []struct {
+		host string
+		port int
+		want string
+	}{
+		{"", 7897, "127.0.0.1:7897"},
+		{"0.0.0.0", 7897, "127.0.0.1:7897"},
+		{"::", 7897, "127.0.0.1:7897"},
+		{"[::]", 7897, "127.0.0.1:7897"},
+		{"::0", 7897, "127.0.0.1:7897"},
+		{"::1", 7897, "[::1]:7897"},
+		{"[::1]", 7897, "[::1]:7897"},
+		{"192.168.1.50", 7897, "192.168.1.50:7897"},
+	}
+	for _, tc := range cases {
+		got, _, _, err := NormalizeSysProxyServer(tc.host, tc.port)
+		if err != nil {
+			t.Fatalf("NormalizeSysProxyServer(%q, %d) error: %v", tc.host, tc.port, err)
+		}
+		if got != tc.want {
+			t.Fatalf("NormalizeSysProxyServer(%q, %d) = %q, want %q", tc.host, tc.port, got, tc.want)
+		}
+	}
+}
+
+type failingApplySysProxyBackend struct {
+	memorySysProxyBackend
+	failApply bool
+}
+
+func (f *failingApplySysProxyBackend) Apply(state SysProxyState) error {
+	if f.failApply {
+		return errors.New("simulated apply failure")
+	}
+	return f.memorySysProxyBackend.Apply(state)
+}
+
+type exitTrackableGuardProcess struct {
+	mockGuardProcess
+	doneCh chan struct{}
+}
+
+func (g *exitTrackableGuardProcess) Done() <-chan struct{} { return g.doneCh }
+
+type exitTrackableGuardSpawner struct {
+	mu         sync.Mutex
+	spawnCount int
+	lastProc   *exitTrackableGuardProcess
+}
+
+func (s *exitTrackableGuardSpawner) Spawn(string, int) (GuardProcess, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.spawnCount++
+	gp := &exitTrackableGuardProcess{doneCh: make(chan struct{})}
+	s.lastProc = gp
+	return gp, nil
+}
+
+func TestSysProxyController_GuardExitTrackingAndFailedApplyRollback(t *testing.T) {
+	cacheDir := t.TempDir()
+	backend := &failingApplySysProxyBackend{failApply: true}
+	spawner := &exitTrackableGuardSpawner{}
+	ctrl := NewSysProxyController(cacheDir, backend, spawner)
+
+	// Failed initial Enable must delete sysproxy-backup.json so no stale backup remains.
+	if err := ctrl.Enable("127.0.0.1", 7897, ""); err == nil {
+		t.Fatalf("expected Enable to fail when backend.Apply fails")
+	}
+	if _, err := os.Stat(SysProxyBackupPath(cacheDir)); !os.IsNotExist(err) {
+		t.Fatalf("expected sysproxy-backup.json rolled back on initial Enable failure, stat err=%v", err)
+	}
+
+	// Succeed on next Enable and verify guard exit tracking + respawn.
+	backend.failApply = false
+	if err := ctrl.Enable("127.0.0.1", 7897, "*.local"); err != nil {
+		t.Fatalf("Enable error: %v", err)
+	}
+	if !ctrl.GuardActive() || spawner.spawnCount != 1 {
+		t.Fatalf("expected guard active with spawnCount=1, got active=%v count=%d", ctrl.GuardActive(), spawner.spawnCount)
+	}
+
+	// Simulate external guard kill by closing doneCh.
+	close(spawner.lastProc.doneCh)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && ctrl.GuardActive() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if ctrl.GuardActive() {
+		t.Fatalf("expected GuardActive() to become false after guard exits")
+	}
+
+	// SyncEnabled with identical target should respawn dead guard without rewriting backend.
+	appliesBefore := len(backend.applyHistory)
+	if err := ctrl.SyncEnabled("127.0.0.1", 7897, "*.local"); err != nil {
+		t.Fatalf("SyncEnabled error: %v", err)
+	}
+	if !ctrl.GuardActive() || spawner.spawnCount != 2 {
+		t.Fatalf("expected dead guard respawned (spawnCount=2), got active=%v count=%d", ctrl.GuardActive(), spawner.spawnCount)
+	}
+	if len(backend.applyHistory) != appliesBefore {
+		t.Fatalf("expected SyncEnabled with unchanged target to avoid backend.Apply, got %d->%d", appliesBefore, len(backend.applyHistory))
+	}
+	_ = ctrl.Restore()
+}
+
+func TestRecoverStaleRuntime_MultiInstanceOwnerPID(t *testing.T) {
+	cacheDir := t.TempDir()
+	backupPath := SysProxyBackupPath(cacheDir)
+	pidPath := SidecarPIDPath(cacheDir)
+	cfgPath := RuntimeConfigPath(cacheDir)
+
+	// 1. Live OwnerPID (current test process) -> RecoverStaleRuntime MUST NOT touch backup, PID, runtime-config, or OS proxy.
+	liveBackup := SysProxyState{
+		Enabled:  false,
+		Bypass:   "orig",
+		OwnerPID: os.Getpid(),
+	}
+	if err := writeSysProxyBackup(backupPath, liveBackup); err != nil {
+		t.Fatalf("write backup: %v", err)
+	}
+	if err := writeSidecarPIDFile(pidPath, 999999, "sing-box"); err != nil {
+		t.Fatalf("write pid: %v", err)
+	}
+	if err := writeFileAtomic(cfgPath, []byte(`{"secret":"live"}`), 0o600); err != nil {
+		t.Fatalf("write runtime-config: %v", err)
+	}
+
+	backend := &memorySysProxyBackend{
+		current: SysProxyState{Enabled: true, Server: "127.0.0.1:7897"},
+	}
+	recovered, err := RecoverStaleRuntimeWithBackend(cacheDir, backend)
+	if err != nil {
+		t.Fatalf("RecoverStaleRuntimeWithBackend(live) error: %v", err)
+	}
+	if recovered {
+		t.Fatalf("expected recovered=false when OwnerPID is alive")
+	}
+	if !backend.Snapshot().Enabled {
+		t.Fatalf("live instance system proxy must NOT be disabled by second instance startup")
+	}
+	for _, p := range []string{backupPath, pidPath, cfgPath} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("expected live runtime file %s preserved, stat err=%v", p, err)
+		}
+	}
+
+	// 2. Legacy/dead OwnerPID (0) -> RecoverStaleRuntime restores backup with IsRestore=true and removes all stale files.
+	staleBackup := SysProxyState{
+		Enabled:          true,
+		Server:           "corp.local:8080",
+		Bypass:           "*.corp.local",
+		HasServer:        true,
+		HasBypass:        true,
+		AutoConfigURL:    "http://pac.corp/proxy.pac",
+		HasAutoConfigURL: true,
+		OwnerPID:         0,
+	}
+	if err := writeSysProxyBackup(backupPath, staleBackup); err != nil {
+		t.Fatalf("write stale backup: %v", err)
+	}
+	if err := writeFileAtomic(pidPath, []byte("999999\n"), 0o600); err != nil {
+		t.Fatalf("write legacy plain pid: %v", err)
+	}
+
+	recovered, err = RecoverStaleRuntimeWithBackend(cacheDir, backend)
+	if err != nil {
+		t.Fatalf("RecoverStaleRuntimeWithBackend(stale) error: %v", err)
+	}
+	if !recovered {
+		t.Fatalf("expected recovered=true for stale backup")
+	}
+	snap := backend.Snapshot()
+	if !snap.IsRestore || !snap.Enabled || snap.Server != "corp.local:8080" || snap.AutoConfigURL != "http://pac.corp/proxy.pac" {
+		t.Fatalf("expected verbatim backup restored with IsRestore=true, got %+v", snap)
+	}
+	for _, p := range []string{backupPath, pidPath, cfgPath} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("expected stale runtime file %s deleted, stat err=%v", p, err)
+		}
 	}
 }

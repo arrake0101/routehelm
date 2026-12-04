@@ -4,6 +4,7 @@ import {
   type ConnectionsSnapshotDTO,
   type ConnectivityCheckResult,
   type ConnectivityCheckTarget,
+  type CreateManagedProfileInput,
   type ExternalProxyProfile,
   type KernelDownloadProgress,
   type LocalProxySettings,
@@ -13,6 +14,7 @@ import {
   type ProxyImportExternalInput,
   type ProxyLogEntry,
   type ProxyLogLevel,
+  type ProxyMemorySample,
   type ProxyMode,
   type ProxyRuleDTO,
   type ProxyRuntimeStatus,
@@ -20,14 +22,17 @@ import {
   type ProxyStartInput,
   type ProxySubscriptionProfileOption,
   type ProxyTrafficSample,
+  type STUNCheckResult,
+  type UpdateManagedProfileInput,
 } from './proxy-types';
 import type { SimulateRouteInput, SimulateRouteResult } from './subscription-types';
 
 const LOG_LEVEL_RANK: Record<string, number> = {
-  debug: 0,
-  info: 1,
-  warn: 2,
-  error: 3,
+  trace: 0,
+  debug: 1,
+  info: 2,
+  warn: 3,
+  error: 4,
 };
 
 export interface StandaloneProxySeed {
@@ -78,6 +83,7 @@ function defaultExternalProfiles(): ExternalProxyProfile[] {
     {
       id: 'ext_office_lab',
       name: 'office-singbox.jsonc',
+      type: 'local',
       path: 'C:/Users/RouteHelm/profiles/office-singbox.jsonc',
       updatedAt: '2026-12-03T18:20:00Z',
     },
@@ -170,6 +176,10 @@ function defaultConnections(): ConnectionsSnapshotDTO {
         destinationPort: '443',
         network: 'tcp',
         type: 'HTTPS',
+        inbound: 'mixed-in',
+        inboundType: 'mixed',
+        outbound: 'JP-Tokyo-01',
+        source: '127.0.0.1:52104',
         process: 'Code.exe',
         processPath: 'C:/Program Files/Microsoft VS Code/Code.exe',
         rule: 'RuleSet',
@@ -177,6 +187,8 @@ function defaultConnections(): ConnectionsSnapshotDTO {
         chains: ['Strict', 'JP-Tokyo-01'],
         uploadBytes: 420 * 1024,
         downloadBytes: 2.4 * 1024 * 1024,
+        upRateBps: 18 * 1024,
+        downRateBps: 420 * 1024,
         start: '2026-12-04T06:10:11Z',
         closed: false,
       },
@@ -187,6 +199,10 @@ function defaultConnections(): ConnectionsSnapshotDTO {
         destinationPort: '22',
         network: 'tcp',
         type: 'SSH',
+        inbound: 'mixed-in',
+        inboundType: 'mixed',
+        outbound: 'Direct',
+        source: '127.0.0.1:52088',
         process: 'routehelm.exe',
         processPath: 'C:/Program Files/RouteHelm/routehelm.exe',
         rule: 'IPCIDR',
@@ -194,6 +210,8 @@ function defaultConnections(): ConnectionsSnapshotDTO {
         chains: ['Direct'],
         uploadBytes: 180 * 1024,
         downloadBytes: 630 * 1024,
+        upRateBps: 4 * 1024,
+        downRateBps: 12 * 1024,
         start: '2026-12-04T06:10:06Z',
         closed: false,
       },
@@ -204,6 +222,10 @@ function defaultConnections(): ConnectionsSnapshotDTO {
         destinationPort: '443',
         network: 'tcp',
         type: 'HTTPS',
+        inbound: 'mixed-in',
+        inboundType: 'mixed',
+        outbound: 'US-Bandwidth-01',
+        source: '127.0.0.1:52190',
         process: 'git.exe',
         processPath: 'C:/Program Files/Git/cmd/git.exe',
         rule: 'RuleSet',
@@ -211,6 +233,8 @@ function defaultConnections(): ConnectionsSnapshotDTO {
         chains: ['Proxy', 'US-Bandwidth-01'],
         uploadBytes: 1.1 * 1024 * 1024,
         downloadBytes: 48.2 * 1024 * 1024,
+        upRateBps: 62 * 1024,
+        downRateBps: 3.2 * 1024 * 1024,
         start: '2026-12-04T06:11:20Z',
         closed: false,
       },
@@ -223,6 +247,10 @@ function defaultConnections(): ConnectionsSnapshotDTO {
         destinationPort: '443',
         network: 'tcp',
         type: 'HTTPS',
+        inbound: 'mixed-in',
+        inboundType: 'mixed',
+        outbound: 'SG-BGP-02',
+        source: '127.0.0.1:51812',
         process: 'node.exe',
         processPath: 'C:/Program Files/nodejs/node.exe',
         rule: 'RuleSet',
@@ -231,6 +259,7 @@ function defaultConnections(): ConnectionsSnapshotDTO {
         uploadBytes: 64 * 1024,
         downloadBytes: 512 * 1024,
         start: '2026-12-04T05:55:02Z',
+        closedAt: '2026-12-04T05:56:40Z',
         closed: true,
       },
     ],
@@ -345,7 +374,10 @@ function defaultStatus(): ProxyRuntimeStatus {
     kernelPath: 'C:/Users/RouteHelm/AppData/Roaming/RouteHelm/workspace/bin/sing-box.exe',
     kernelInstalled: true,
     kernelSha256: 'a84c2f91e0b74d6c891f2a3e4d5c6b7a8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b',
-    mode: 'rule',
+    mode: 'Rule',
+    modeList: ['Rule', 'Global', 'Direct'],
+    groupCount: 3,
+    hasGroups: true,
     mixedListen: '127.0.0.1:7897',
     mixedPort: 7897,
     allowLan: false,
@@ -373,6 +405,7 @@ export function createStandaloneProxyApi(seed?: StandaloneProxySeed): ProxyApiBr
   };
   let settings: LocalProxySettings = {
     ...DEFAULT_LOCAL_PROXY_SETTINGS,
+    activeProfileId: 'sp_desktop_claude',
     ...(seed?.settings ?? {}),
   };
   let groups: ProxyGroupDTO[] = deepClone(seed?.groups ?? defaultGroups());
@@ -382,12 +415,48 @@ export function createStandaloneProxyApi(seed?: StandaloneProxySeed): ProxyApiBr
   let externalProfiles: ExternalProxyProfile[] = deepClone(
     seed?.externalProfiles ?? defaultExternalProfiles(),
   );
+  const profileContents = new Map<string, string>();
+  for (const ext of externalProfiles) {
+    profileContents.set(
+      ext.id,
+      JSON.stringify(
+        {
+          log: { level: 'info' },
+          inbounds: [{ type: 'mixed', tag: 'mixed-in', listen: '127.0.0.1', listen_port: 7897 }],
+          outbounds: [{ type: 'direct', tag: 'direct' }],
+        },
+        null,
+        2,
+      ),
+    );
+  }
   const subscriptionProfiles: ProxySubscriptionProfileOption[] = deepClone(
     seed?.subscriptionProfiles ?? defaultSubscriptionProfiles(),
   );
+  if (seed?.groups !== undefined) {
+    if (seed.status?.groupCount === undefined) {
+      status.groupCount = status.running ? groups.length : 0;
+    }
+    if (seed.status?.hasGroups === undefined) {
+      status.hasGroups = status.running ? groups.length > 0 : false;
+    }
+  }
+  if (!status.running) {
+    if (seed?.status?.modeList === undefined) {
+      status.modeList = [];
+    }
+    if (seed?.status?.groupCount === undefined) {
+      status.groupCount = 0;
+    }
+    if (seed?.status?.hasGroups === undefined) {
+      status.hasGroups = false;
+    }
+  }
 
   const statusListeners = new Set<(next: ProxyRuntimeStatus) => void>();
   const trafficListeners = new Set<(sample: ProxyTrafficSample) => void>();
+  const memoryListeners = new Set<(sample: ProxyMemorySample) => void>();
+  const connectionsListeners = new Set<(snapshot: ConnectionsSnapshotDTO) => void>();
   const logListeners = new Set<(entry: ProxyLogEntry) => void>();
   const progressListeners = new Set<(progress: KernelDownloadProgress) => void>();
   let downloadCancelled = false;
@@ -395,6 +464,11 @@ export function createStandaloneProxyApi(seed?: StandaloneProxySeed): ProxyApiBr
   const emitStatus = () => {
     const snap = deepClone(status);
     for (const fn of statusListeners) fn(snap);
+  };
+
+  const emitConnections = () => {
+    const snap = deepClone(connections);
+    for (const fn of connectionsListeners) fn(snap);
   };
 
   const appendLog = (level: ProxyLogLevel, payload: string) => {
@@ -437,9 +511,13 @@ export function createStandaloneProxyApi(seed?: StandaloneProxySeed): ProxyApiBr
       }
       const nextSourceKind = input?.sourceKind ?? status.activeSourceKind;
       const nextProfileId = input?.profileId ?? status.activeProfileId;
-      const nextMode = input?.mode ?? status.mode;
+      const nextMode = input?.mode ?? (status.mode || 'Rule');
       const nextSysProxy = input?.systemProxy ?? status.systemProxyEnabled;
       const listenHost = settings.allowLan ? '0.0.0.0' : settings.mixedHost || '127.0.0.1';
+      const nextModeList =
+        status.modeList && status.modeList.length > 0
+          ? status.modeList
+          : ['Rule', 'Global', 'Direct'];
       status = {
         ...status,
         running: true,
@@ -448,6 +526,9 @@ export function createStandaloneProxyApi(seed?: StandaloneProxySeed): ProxyApiBr
         startedAt: new Date().toISOString(),
         uptimeSec: Math.max(1, status.uptimeSec || 1),
         mode: nextMode,
+        modeList: nextModeList,
+        groupCount: groups.length,
+        hasGroups: groups.length > 0,
         mixedListen: `${listenHost}:${settings.mixedPort}`,
         mixedPort: settings.mixedPort,
         allowLan: settings.allowLan,
@@ -475,6 +556,9 @@ export function createStandaloneProxyApi(seed?: StandaloneProxySeed): ProxyApiBr
         downRateBps: 0,
         memoryBytes: 0,
         activeConnections: 0,
+        modeList: [],
+        groupCount: 0,
+        hasGroups: false,
         systemProxyEnabled: false,
         sysProxyGuardActive: false,
         lastError: undefined,
@@ -582,7 +666,13 @@ export function createStandaloneProxyApi(seed?: StandaloneProxySeed): ProxyApiBr
     async closeConnection(id: string): Promise<void> {
       const target = connections.active.find((c) => c.id === id);
       if (target) {
-        const closedItem: ProxyConnectionDTO = { ...target, closed: true };
+        const closedItem: ProxyConnectionDTO = {
+          ...target,
+          closed: true,
+          closedAt: new Date().toISOString(),
+          upRateBps: 0,
+          downRateBps: 0,
+        };
         connections = {
           ...connections,
           active: connections.active.filter((c) => c.id !== id),
@@ -591,11 +681,19 @@ export function createStandaloneProxyApi(seed?: StandaloneProxySeed): ProxyApiBr
         status = { ...status, activeConnections: connections.active.length };
         appendLog('info', `connections: closed ${target.host}:${target.destinationPort} (${id})`);
         emitStatus();
+        emitConnections();
       }
     },
 
     async closeAllConnections(): Promise<void> {
-      const moved = connections.active.map((c) => ({ ...c, closed: true }));
+      const closedAt = new Date().toISOString();
+      const moved = connections.active.map((c) => ({
+        ...c,
+        closed: true,
+        closedAt,
+        upRateBps: 0,
+        downRateBps: 0,
+      }));
       connections = {
         ...connections,
         active: [],
@@ -604,6 +702,7 @@ export function createStandaloneProxyApi(seed?: StandaloneProxySeed): ProxyApiBr
       status = { ...status, activeConnections: 0 };
       appendLog('info', `connections: closed all (${moved.length}) active connections`);
       emitStatus();
+      emitConnections();
     },
 
     async getRules(): Promise<ProxyRuleDTO[]> {
@@ -634,6 +733,18 @@ export function createStandaloneProxyApi(seed?: StandaloneProxySeed): ProxyApiBr
       });
     },
 
+    async runStunTest(server?: string): Promise<STUNCheckResult> {
+      const targetServer = server?.trim() || 'stun.l.google.com:19302';
+      const latencyMs = 28 + (deterministicHash(targetServer) % 65);
+      return {
+        server: targetServer,
+        reachable: true,
+        mappedAddress: '203.0.113.42:54321',
+        natBehavior: 'Endpoint-Independent Mapping (Full Cone)',
+        latencyMs,
+      };
+    },
+
     async listExternalProfiles(): Promise<ExternalProxyProfile[]> {
       return deepClone(externalProfiles);
     },
@@ -647,16 +758,161 @@ export function createStandaloneProxyApi(seed?: StandaloneProxySeed): ProxyApiBr
       const created: ExternalProxyProfile = {
         id: `ext_${deterministicHash(trimmedPath).toString(16)}`,
         name: input.name?.trim() || baseName,
+        type: 'local',
         path: trimmedPath,
         updatedAt: new Date().toISOString(),
       };
       externalProfiles = [created, ...externalProfiles.filter((p) => p.id !== created.id)];
+      profileContents.set(created.id, '{\n  "outbounds": [{ "type": "direct", "tag": "direct" }]\n}');
       appendLog('info', `external_profile: registered ${created.id}`);
       return deepClone(created);
     },
 
+    async createManagedProfile(input: CreateManagedProfileInput): Promise<ExternalProxyProfile> {
+      const nowIso = new Date().toISOString();
+      if (input.type === 'remote') {
+        const remoteUrl = (input.remoteUrl ?? '').trim();
+        if (!remoteUrl) {
+          throw new Error('Remote profile URL is required');
+        }
+        let derivedName = 'remote-profile.json';
+        try {
+          const parsed = new URL(remoteUrl);
+          const lastSeg = parsed.pathname.split('/').filter(Boolean).pop();
+          derivedName = lastSeg || parsed.hostname || derivedName;
+        } catch {
+          derivedName = 'remote-profile.json';
+        }
+        const id = `ext_remote_${deterministicHash(`${remoteUrl}:${Date.now()}`).toString(16)}`;
+        const interval = Math.max(15, Math.floor(input.autoUpdateIntervalMinutes ?? 60));
+        const created: ExternalProxyProfile = {
+          id,
+          name: input.name?.trim() || derivedName,
+          type: 'remote',
+          path: `C:/Users/RouteHelm/profiles/${id}.json`,
+          remoteUrl,
+          autoUpdate: input.autoUpdate ?? true,
+          autoUpdateIntervalMinutes: interval,
+          lastUpdated: nowIso,
+          updatedAt: nowIso,
+        };
+        externalProfiles = [created, ...externalProfiles.filter((p) => p.id !== created.id)];
+        profileContents.set(
+          created.id,
+          JSON.stringify(
+            {
+              _remoteUrl: remoteUrl,
+              outbounds: [{ type: 'direct', tag: 'direct' }],
+            },
+            null,
+            2,
+          ),
+        );
+        appendLog('info', `profile: created remote profile ${created.name} (${created.id})`);
+        return deepClone(created);
+      }
+
+      const sourcePath = (input.sourcePath ?? '').trim();
+      const content = (input.content ?? '').trim();
+      if (!sourcePath && !content) {
+        throw new Error('Local file path or JSON content is required');
+      }
+      const baseName = sourcePath
+        ? sourcePath.split(/[\\/]/).pop() || 'local-profile.json'
+        : 'custom-local.json';
+      const id = `ext_local_${deterministicHash(`${sourcePath || content}:${Date.now()}`).toString(16)}`;
+      const created: ExternalProxyProfile = {
+        id,
+        name: input.name?.trim() || baseName,
+        type: 'local',
+        path: sourcePath || `C:/Users/RouteHelm/profiles/${id}.json`,
+        updatedAt: nowIso,
+      };
+      externalProfiles = [created, ...externalProfiles.filter((p) => p.id !== created.id)];
+      profileContents.set(
+        created.id,
+        content || '{\n  "outbounds": [{ "type": "direct", "tag": "direct" }]\n}',
+      );
+      appendLog('info', `profile: created local profile ${created.name} (${created.id})`);
+      return deepClone(created);
+    },
+
+    async updateManagedProfile(input: UpdateManagedProfileInput): Promise<ExternalProxyProfile> {
+      const idx = externalProfiles.findIndex((p) => p.id === input.id);
+      if (idx < 0) {
+        throw new Error(`Profile not found: ${input.id}`);
+      }
+      const existing = externalProfiles[idx];
+      const nowIso = new Date().toISOString();
+      const updated: ExternalProxyProfile = {
+        ...existing,
+        name: input.name.trim() || existing.name,
+        remoteUrl: input.remoteUrl !== undefined ? input.remoteUrl.trim() : existing.remoteUrl,
+        autoUpdate: input.autoUpdate !== undefined ? input.autoUpdate : existing.autoUpdate,
+        autoUpdateIntervalMinutes:
+          input.autoUpdateIntervalMinutes !== undefined
+            ? Math.max(15, Math.floor(input.autoUpdateIntervalMinutes))
+            : existing.autoUpdateIntervalMinutes,
+        lastUpdated:
+          existing.type === 'remote' &&
+          input.remoteUrl !== undefined &&
+          input.remoteUrl.trim() !== existing.remoteUrl
+            ? nowIso
+            : existing.lastUpdated,
+        updatedAt: nowIso,
+      };
+      externalProfiles = externalProfiles.map((p) => (p.id === updated.id ? updated : p));
+      if (input.content !== undefined && existing.type !== 'remote') {
+        profileContents.set(updated.id, input.content);
+      }
+      if (status.activeSourceKind === 'external_file' && status.activeProfileId === updated.id) {
+        status = { ...status, activeProfileName: updated.name };
+        emitStatus();
+      }
+      appendLog('info', `profile: updated ${updated.name} (${updated.id})`);
+      return deepClone(updated);
+    },
+
+    async refreshRemoteProfile(id: string): Promise<ExternalProxyProfile> {
+      const existing = externalProfiles.find((p) => p.id === id);
+      if (!existing) {
+        throw new Error(`Profile not found: ${id}`);
+      }
+      const nowIso = new Date().toISOString();
+      const updated: ExternalProxyProfile = {
+        ...existing,
+        lastUpdated: nowIso,
+        updatedAt: nowIso,
+      };
+      externalProfiles = externalProfiles.map((p) => (p.id === id ? updated : p));
+      appendLog('info', `profile: refreshed remote profile ${updated.name}`);
+      return deepClone(updated);
+    },
+
+    async getProfileContent(id: string): Promise<string> {
+      return (
+        profileContents.get(id) ??
+        '{\n  "outbounds": [{ "type": "direct", "tag": "direct" }]\n}'
+      );
+    },
+
     async deleteExternalProfile(id: string): Promise<void> {
       externalProfiles = externalProfiles.filter((p) => p.id !== id);
+      profileContents.delete(id);
+      if (status.activeSourceKind === 'external_file' && status.activeProfileId === id) {
+        settings = {
+          ...settings,
+          activeSourceKind: 'subscription_profile',
+          activeProfileId: '',
+        };
+        status = {
+          ...status,
+          activeSourceKind: 'subscription_profile',
+          activeProfileId: '',
+          activeProfileName: '',
+        };
+        emitStatus();
+      }
     },
 
     async listSubscriptionProfiles(): Promise<ProxySubscriptionProfileOption[]> {
@@ -834,6 +1090,20 @@ export function createStandaloneProxyApi(seed?: StandaloneProxySeed): ProxyApiBr
       trafficListeners.add(cb);
       return () => {
         trafficListeners.delete(cb);
+      };
+    },
+
+    subscribeMemory(cb) {
+      memoryListeners.add(cb);
+      return () => {
+        memoryListeners.delete(cb);
+      };
+    },
+
+    subscribeConnections(cb) {
+      connectionsListeners.add(cb);
+      return () => {
+        connectionsListeners.delete(cb);
       };
     },
 

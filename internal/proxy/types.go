@@ -3,6 +3,9 @@ package proxy
 import (
 	"errors"
 	"fmt"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Runtime lifecycle states for ProxyRuntimeStatus.State.
@@ -25,6 +28,15 @@ const (
 const (
 	SourceSubscriptionProfile = "subscription_profile"
 	SourceExternalFile        = "external_file"
+)
+
+// Managed external profile types and auto-update defaults.
+const (
+	ProfileTypeLocal  = "local"
+	ProfileTypeRemote = "remote"
+
+	DefaultAutoUpdateIntervalMinutes = 60
+	MinAutoUpdateIntervalMinutes     = 15
 )
 
 // TUN mode values (Phase 2 reserved).
@@ -81,34 +93,37 @@ func (e *PortInUseError) Unwrap() error {
 
 // ProxyRuntimeStatus represents the full runtime snapshot exposed to the UI.
 type ProxyRuntimeStatus struct {
-	Running             bool   `json:"running"`
-	State               string `json:"state"`
-	PID                 int    `json:"pid"`
-	StartedAt           string `json:"startedAt,omitempty"`
-	UptimeSec           int64  `json:"uptimeSec"`
-	KernelVersion       string `json:"kernelVersion"`
-	KernelSource        string `json:"kernelSource"`
-	KernelPath          string `json:"kernelPath"`
-	KernelInstalled     bool   `json:"kernelInstalled"`
-	Mode                string `json:"mode"`
-	MixedListen         string `json:"mixedListen"`
-	MixedPort           int    `json:"mixedPort"`
-	AllowLAN            bool   `json:"allowLan"`
-	SystemProxyEnabled  bool   `json:"systemProxyEnabled"`
-	SysProxyGuardActive bool   `json:"sysProxyGuardActive"`
-	TunMode             string `json:"tunMode"`
-	ActiveSourceKind    string `json:"activeSourceKind"`
-	ActiveProfileID     string `json:"activeProfileId"`
-	ActiveProfileName   string `json:"activeProfileName"`
-	UpRateBps           int64  `json:"upRateBps"`
-	DownRateBps         int64  `json:"downRateBps"`
-	UpTotalBytes        int64  `json:"upTotalBytes"`
-	DownTotalBytes      int64  `json:"downTotalBytes"`
-	MemoryBytes         int64  `json:"memoryBytes"`
-	ActiveConnections   int    `json:"activeConnections"`
-	AntiLoopHostCount   int    `json:"antiLoopHostCount"`
-	AntiLoopProbeDomain string `json:"antiLoopProbeDomain,omitempty"`
-	LastError           string `json:"lastError,omitempty"`
+	Running             bool     `json:"running"`
+	State               string   `json:"state"`
+	PID                 int      `json:"pid"`
+	StartedAt           string   `json:"startedAt,omitempty"`
+	UptimeSec           int64    `json:"uptimeSec"`
+	KernelVersion       string   `json:"kernelVersion"`
+	KernelSource        string   `json:"kernelSource"`
+	KernelPath          string   `json:"kernelPath"`
+	KernelInstalled     bool     `json:"kernelInstalled"`
+	Mode                string   `json:"mode"`
+	ModeList            []string `json:"modeList"`
+	GroupCount          int      `json:"groupCount"`
+	HasGroups           bool     `json:"hasGroups"`
+	MixedListen         string   `json:"mixedListen"`
+	MixedPort           int      `json:"mixedPort"`
+	AllowLAN            bool     `json:"allowLan"`
+	SystemProxyEnabled  bool     `json:"systemProxyEnabled"`
+	SysProxyGuardActive bool     `json:"sysProxyGuardActive"`
+	TunMode             string   `json:"tunMode"`
+	ActiveSourceKind    string   `json:"activeSourceKind"`
+	ActiveProfileID     string   `json:"activeProfileId"`
+	ActiveProfileName   string   `json:"activeProfileName"`
+	UpRateBps           int64    `json:"upRateBps"`
+	DownRateBps         int64    `json:"downRateBps"`
+	UpTotalBytes        int64    `json:"upTotalBytes"`
+	DownTotalBytes      int64    `json:"downTotalBytes"`
+	MemoryBytes         int64    `json:"memoryBytes"`
+	ActiveConnections   int      `json:"activeConnections"`
+	AntiLoopHostCount   int      `json:"antiLoopHostCount"`
+	AntiLoopProbeDomain string   `json:"antiLoopProbeDomain,omitempty"`
+	LastError           string   `json:"lastError,omitempty"`
 }
 
 // ProxyGroupDTO describes an outbound proxy group (selector / urltest / fallback).
@@ -139,6 +154,10 @@ type ProxyConnectionDTO struct {
 	DestinationPort string   `json:"destinationPort"`
 	Network         string   `json:"network"`
 	Type            string   `json:"type"`
+	Inbound         string   `json:"inbound,omitempty"`
+	InboundType     string   `json:"inboundType,omitempty"`
+	Outbound        string   `json:"outbound,omitempty"`
+	Source          string   `json:"source,omitempty"`
 	Process         string   `json:"process"`
 	ProcessPath     string   `json:"processPath"`
 	Rule            string   `json:"rule"`
@@ -146,7 +165,10 @@ type ProxyConnectionDTO struct {
 	Chains          []string `json:"chains"`
 	UploadBytes     int64    `json:"uploadBytes"`
 	DownloadBytes   int64    `json:"downloadBytes"`
+	UpRateBps       int64    `json:"upRateBps"`
+	DownRateBps     int64    `json:"downRateBps"`
 	Start           string   `json:"start"`
+	ClosedAt        string   `json:"closedAt,omitempty"`
 	Closed          bool     `json:"closed"`
 }
 
@@ -174,12 +196,27 @@ type ProxyLogEntry struct {
 	Payload   string `json:"payload"`
 }
 
-// ExternalProxyProfile represents a user-imported external sing-box .json/.jsonc configuration.
+// ExternalProxyProfile represents a user-imported local or remote sing-box .json/.jsonc configuration.
 type ExternalProxyProfile struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Path      string `json:"path"`
-	UpdatedAt string `json:"updatedAt"`
+	ID                        string `json:"id"`
+	Name                      string `json:"name"`
+	Type                      string `json:"type"` // "local" | "remote" (default "local" if empty)
+	Path                      string `json:"path"`
+	RemoteURL                 string `json:"remoteUrl,omitempty"` // scrubbed of userinfo password
+	AutoUpdate                bool   `json:"autoUpdate"`
+	AutoUpdateIntervalMinutes int    `json:"autoUpdateIntervalMinutes"` // default 60, min 15
+	LastUpdated               string `json:"lastUpdated,omitempty"`     // RFC3339
+	UpdatedAt                 string `json:"updatedAt"`
+}
+
+// STUNCheckResult reports the outcome of an RFC 5389 UDP STUN Binding Request.
+type STUNCheckResult struct {
+	Server        string `json:"server"`
+	Reachable     bool   `json:"reachable"`
+	MappedAddress string `json:"mappedAddress"`
+	NATBehavior   string `json:"natBehavior"`
+	LatencyMs     int    `json:"latencyMs"`
+	Error         string `json:"error,omitempty"`
 }
 
 // ConnectivityTarget specifies a target endpoint for proxy reachability testing.
@@ -221,16 +258,47 @@ func DefaultConnectivityTargets() []ConnectivityTarget {
 	}
 }
 
-// NormalizeMode validates and normalizes a routing mode string.
-func NormalizeMode(mode string) (string, error) {
-	switch mode {
-	case "", ModeRule, "Rule":
-		return ModeRule, nil
-	case ModeGlobal, "Global":
-		return ModeGlobal, nil
-	case ModeDirect, "Direct":
-		return ModeDirect, nil
-	default:
-		return "", fmt.Errorf("%w: %q", ErrInvalidMode, mode)
+// ValidateMode validates any non-empty trimmed custom or built-in routing mode name
+// (<= 64 printable UTF-8 runes, no control characters).
+func ValidateMode(mode string) (string, error) {
+	trimmed := strings.TrimSpace(mode)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: mode is empty", ErrInvalidMode)
 	}
+	if !utf8.ValidString(trimmed) {
+		return "", fmt.Errorf("%w: mode contains invalid UTF-8", ErrInvalidMode)
+	}
+	if utf8.RuneCountInString(trimmed) > 64 {
+		return "", fmt.Errorf("%w: mode exceeds 64 characters", ErrInvalidMode)
+	}
+	for _, r := range trimmed {
+		if unicode.IsControl(r) || !unicode.IsPrint(r) {
+			return "", fmt.Errorf("%w: mode contains control or non-printable characters", ErrInvalidMode)
+		}
+	}
+	return trimmed, nil
+}
+
+// MatchModeInList matches mode case-insensitively against modeList and returns the canonical entry.
+func MatchModeInList(mode string, modeList []string) (string, bool) {
+	trimmed := strings.TrimSpace(mode)
+	if trimmed == "" || len(modeList) == 0 {
+		return "", false
+	}
+	for _, item := range modeList {
+		if strings.EqualFold(item, trimmed) {
+			return item, true
+		}
+	}
+	return "", false
+}
+
+// NormalizeMode validates and normalizes a routing mode string.
+// Built-in modes normalize to lowercase when empty, while custom printable modes (<= 64 chars) are preserved.
+func NormalizeMode(mode string) (string, error) {
+	trimmed := strings.TrimSpace(mode)
+	if trimmed == "" {
+		return ModeRule, nil
+	}
+	return ValidateMode(trimmed)
 }
