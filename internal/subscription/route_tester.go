@@ -192,11 +192,23 @@ func EvaluateRouteSimulation(routing RoutingProfile, allNodes []ProxyNode, rawTa
 		}
 
 		groupDisplay := resolveDisplayGroupName(cleanSlot, groupSpec, hasGroupSpec)
+		isLockedStrict := (strings.EqualFold(cleanSlot, "strict") || (hasGroupSpec && strings.EqualFold(groupSpec.Role, "strict"))) && len(cands) == 0
+		if isLockedStrict {
+			cleanSlot = "block"
+			groupDisplay = groupDisplay + " (Auto-Blocked · 0 Strict)"
+		}
 		hopChain := buildSimulationHopChain(cleanSlot, groupDisplay, cands, byID, defaultRelayName)
+		if isLockedStrict {
+			hopChain = []string{groupDisplay, "Block (REJECT · 0 Strict Nodes)"}
+		}
 
 		dnsNote := customDNSNote
 		if dnsNote == "" {
-			dnsNote = routeDNSNoteV4(cleanSlot, groupDisplay, kind, routing.L0Baseline)
+			if isLockedStrict {
+				dnsNote = "dns_reject (Strict slot locked: 0 strict nodes available)"
+			} else {
+				dnsNote = routeDNSNoteV4(cleanSlot, groupDisplay, kind, routing.L0Baseline)
+			}
 		}
 
 		mobileFallback := ""

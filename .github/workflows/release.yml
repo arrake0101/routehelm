@@ -1,0 +1,713 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build & publish (e.g. v1.0.0 or v1.0.1-beta.1)"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  prepare-release:
+    name: Prepare Draft Release
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      win_version: ${{ steps.meta.outputs.win_version }}
+      channel: ${{ steps.meta.outputs.channel }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+    steps:
+      - name: Resolve tag, version and channel
+        id: meta
+        shell: bash
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          WIN_VERSION="${VERSION%%-*}"
+          if [[ "$VERSION" == *"-"* ]]; then
+            IS_PRE="true"
+            CHANNEL="beta"
+          else
+            IS_PRE="false"
+            CHANNEL="stable"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "win_version=${WIN_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRE}" >> "$GITHUB_OUTPUT"
+
+      - name: Create or ensure draft GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          IS_PRE: ${{ steps.meta.outputs.is_prerelease }}
+        shell: bash
+        run: |
+          if ! gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            cat > release-notes.md <<EOF
+          ## RouteHelm v${VERSION}
+
+          ### 声明式安装（推荐）
+
+          **Windows (Scoop)**
+          \`\`\`powershell
+          scoop bucket add arrake https://github.com/arrake0101/scoop-bucket
+          scoop install arrake/routehelm
+          \`\`\`
+
+          **macOS (Homebrew Tap — 自动处理隔离属性，免弹“已损坏”)**
+          \`\`\`bash
+          brew tap arrake0101/tap
+          brew install --cask routehelm
+          \`\`\`
+
+          ### 预编译安装包说明
+          - **Windows (x64)**：
+            - \`RouteHelm_${VERSION}_x64-setup.exe\` — NSIS 标准安装向导（卸载默认保留用户 \`data/\` 目录）
+            - \`RouteHelm_${VERSION}_x64-portable.zip\` — 免安装绿色便携包（内置 \`portable.flag\`，亦供 Scoop 使用）
+          - **macOS（已完成深度 Ad-hoc 签名密封）**：
+            - \`RouteHelm_${VERSION}_aarch64.dmg\` — Apple Silicon (M1 ~ M4)
+            - \`RouteHelm_${VERSION}_x64.dmg\` — Intel Mac
+            - *(若直接通过浏览器下载 DMG 而非 Homebrew 安装，首次拖入 \`/Applications\` 后如遇系统拦截，执行 \`xattr -cr /Applications/RouteHelm.app\` 即可打开)*
+          - **Linux (x64)**：
+            - \`RouteHelm_${VERSION}_amd64.deb\` — Debian 13+ / Ubuntu 24.04+ 安装包（GTK4 + WebKitGTK 6.0）
+            - \`RouteHelm_${VERSION}_amd64.AppImage\` — 通用免安装包
+          - **更新清单与校验文件**：\`latest.json\`（Ed25519 签名更新清单）· \`SHA256SUMS.txt\`
+          EOF
+            PRE_FLAG=()
+            if [ "$IS_PRE" = "true" ]; then
+              PRE_FLAG+=(--prerelease)
+            fi
+            gh release create "$TAG" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --target "${GITHUB_SHA}" \
+              --title "RouteHelm ${TAG}" \
+              --notes-file release-notes.md \
+              --draft \
+              "${PRE_FLAG[@]}"
+          fi
+
+  build:
+    name: Build (${{ matrix.platform }})
+    needs: prepare-release
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            os: windows-latest
+            goos: windows
+            goarch: amd64
+          - platform: macos-aarch64
+            os: macos-latest
+            goos: darwin
+            goarch: arm64
+          - platform: macos-x64
+            os: macos-latest
+            goos: darwin
+            goarch: amd64
+          - platform: linux-x64
+            os: ubuntu-24.04
+            goos: linux
+            goarch: amd64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Wails v3 CLI
+        shell: bash
+        run: |
+          go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Install Linux GTK4 & WebKitGTK 6.0 dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            pkg-config \
+            libgtk-4-dev \
+            libwebkitgtk-6.0-dev \
+            libfuse2 \
+            file
+
+      - name: Align manifest versions with release tag (${{ needs.prepare-release.outputs.version }})
+        shell: bash
+        env:
+          REL_VERSION: ${{ needs.prepare-release.outputs.version }}
+          WIN_VERSION: ${{ needs.prepare-release.outputs.win_version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const v = process.env.REL_VERSION;
+            const winV = process.env.WIN_VERSION;
+
+            // 1. frontend/package.json
+            const pkgPath = "frontend/package.json";
+            const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+            pkg.version = v;
+            fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
+
+            // 2. build/config.yml
+            const cfgPath = "build/config.yml";
+            const cfg = fs.readFileSync(cfgPath, "utf8")
+              .replace(/^(\s*version:\s*)"[^"]*"/m, `$1"${v}"`);
+            fs.writeFileSync(cfgPath, cfg);
+
+            // 3. build/windows/info.json (numeric X.Y.Z for Windows PE / NSIS)
+            const infoPath = "build/windows/info.json";
+            const info = JSON.parse(fs.readFileSync(infoPath, "utf8"));
+            info.fixed.file_version = winV;
+            info.fixed.product_version = winV;
+            if (info.info && info.info["0409"]) {
+              info.info["0409"].FileVersion = winV;
+              info.info["0409"].ProductVersion = winV;
+            }
+            fs.writeFileSync(infoPath, JSON.stringify(info, null, "\t") + "\n");
+
+            // 4. build/darwin/Info.plist
+            const plistPath = "build/darwin/Info.plist";
+            const plist = fs.readFileSync(plistPath, "utf8")
+              .replace(/(<key>CFBundleVersion<\/key>\s*<string>)[^<]*(<\/string>)/, `$1${v}$2`)
+              .replace(/(<key>CFBundleShortVersionString<\/key>\s*<string>)[^<]*(<\/string>)/, `$1${v}$2`);
+            fs.writeFileSync(plistPath, plist);
+
+            // 5. build/linux/nfpm/nfpm.yaml
+            const nfpmPath = "build/linux/nfpm/nfpm.yaml";
+            const nfpm = fs.readFileSync(nfpmPath, "utf8")
+              .replace(/^version:\s*"[^"]*"/m, `version: "${v}"`);
+            fs.writeFileSync(nfpmPath, nfpm);
+          '
+
+      - name: Resolve updater public key ldflag (optional)
+        id: ldflags
+        shell: bash
+        env:
+          REL_VERSION: ${{ needs.prepare-release.outputs.version }}
+          UPDATER_PUB_KEY: ${{ secrets.ROUTEHELM_UPDATER_PUBLIC_KEY }}
+          UPDATER_PRIV_KEY: ${{ secrets.ROUTEHELM_UPDATER_PRIVATE_KEY }}
+        run: |
+          EXTRA="-X routehelm/internal/updater.DefaultAppVersion=${REL_VERSION}"
+          PUB_HEX="$(node -e '
+            const crypto = require("crypto");
+            const explicitPub = (process.env.UPDATER_PUB_KEY || "").trim();
+            if (explicitPub) {
+              process.stdout.write(explicitPub);
+              process.exit(0);
+            }
+            const privRaw = (process.env.UPDATER_PRIV_KEY || "").trim();
+            if (!privRaw) process.exit(0);
+            try {
+              let privKey;
+              if (privRaw.includes("BEGIN PRIVATE KEY")) {
+                privKey = crypto.createPrivateKey(privRaw);
+              } else {
+                const buf = /^[0-9a-fA-F]+$/.test(privRaw)
+                  ? Buffer.from(privRaw, "hex")
+                  : Buffer.from(privRaw, "base64");
+                const seed = buf.length === 64 ? buf.subarray(0, 32) : buf;
+                if (seed.length !== 32) process.exit(0);
+                // PKCS#8 wrapper for 32-byte Ed25519 seed
+                const pkcs8Prefix = Buffer.from("302e020100300506032b657004220420", "hex");
+                privKey = crypto.createPrivateKey({
+                  key: Buffer.concat([pkcs8Prefix, seed]),
+                  format: "der",
+                  type: "pkcs8",
+                });
+              }
+              const pubDer = crypto.createPublicKey(privKey).export({ format: "der", type: "spki" });
+              const rawPub = pubDer.subarray(pubDer.length - 32);
+              process.stdout.write(rawPub.toString("hex"));
+            } catch (_) {}
+          ')"
+          if [ -n "$PUB_HEX" ]; then
+            EXTRA="${EXTRA} -X routehelm/internal/updater.ReleasePubKeyHex=${PUB_HEX}"
+          fi
+          echo "extra=${EXTRA}" >> "$GITHUB_OUTPUT"
+
+      - name: Build production frontend
+        run: |
+          npm --prefix frontend ci
+          npm --prefix frontend run build
+
+      - name: Build, package & upload Windows assets
+        if: matrix.platform == 'windows-x64'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+          WIN_VERSION: ${{ needs.prepare-release.outputs.win_version }}
+          EXTRA_LDFLAGS: ${{ steps.ldflags.outputs.extra }}
+          CGO_ENABLED: "0"
+          GOOS: windows
+          GOARCH: amd64
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path bin | Out-Null
+
+          Push-Location build
+          wails3 generate syso -arch amd64 -icon windows/icon.ico -manifest windows/wails.exe.manifest -info windows/info.json -out ../cmd/routehelm/wails_windows_amd64.syso
+          Pop-Location
+
+          go build -tags "production,release" -trimpath -buildvcs=false -ldflags="-w -s -H windowsgui ${env:EXTRA_LDFLAGS}" -o bin/routehelm.exe ./cmd/routehelm
+          Remove-Item -Force -ErrorAction SilentlyContinue cmd/routehelm/*.syso
+
+          # 1. Build NSIS setup installer
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y
+            $env:Path = "C:\Program Files (x86)\NSIS;$env:Path"
+          }
+          wails3 generate webview2bootstrapper -dir "$PWD/build/windows/nsis"
+          $binFull = (Resolve-Path "bin/routehelm.exe").Path
+          Push-Location build/windows/nsis
+          makensis "-DINFO_PRODUCTVERSION=${env:WIN_VERSION}" "-DARG_WAILS_AMD64_BINARY=$binFull" project.nsi
+          Pop-Location
+
+          $rawNsis = Get-ChildItem "bin/*installer.exe" | Select-Object -First 1
+          if (-not $rawNsis) { throw "NSIS installer not found in bin/!" }
+          $nsisName = "RouteHelm_${env:VERSION}_x64-setup.exe"
+          Copy-Item -Force $rawNsis.FullName $nsisName
+
+          # 2. Build portable zip (with portable.flag for Scoop & green portable mode)
+          $stageDir = "portable-stage"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stageDir
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          Copy-Item "bin/routehelm.exe" -Destination "$stageDir/routehelm.exe"
+          New-Item -ItemType File -Force -Path "$stageDir/portable.flag" | Out-Null
+          if (Test-Path "LICENSE") {
+            Copy-Item "LICENSE" -Destination "$stageDir/LICENSE"
+          }
+          $zipName = "RouteHelm_${env:VERSION}_x64-portable.zip"
+          Compress-Archive -Path "$stageDir/*" -DestinationPath $zipName -Force
+
+          gh release upload "$env:TAG" $nsisName $zipName --clobber --repo "${env:GITHUB_REPOSITORY}"
+
+      - name: Build, deep ad-hoc sign & upload macOS App, tar.gz & DMG
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+          EXTRA_LDFLAGS: ${{ steps.ldflags.outputs.extra }}
+          GOOS: darwin
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "1"
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
+        run: |
+          set -euo pipefail
+          mkdir -p bin
+
+          if [ "${{ matrix.platform }}" = "macos-aarch64" ]; then
+            ARCH_LABEL="aarch64"
+            export CGO_CFLAGS="-arch arm64 -mmacosx-version-min=12.0"
+            export CGO_LDFLAGS="-arch arm64 -mmacosx-version-min=12.0"
+          else
+            ARCH_LABEL="x64"
+            export CGO_CFLAGS="-arch x86_64 -mmacosx-version-min=12.0"
+            export CGO_LDFLAGS="-arch x86_64 -mmacosx-version-min=12.0"
+          fi
+
+          go build -tags "production,release" -trimpath -buildvcs=false \
+            -ldflags="-w -s ${EXTRA_LDFLAGS}" \
+            -o bin/routehelm ./cmd/routehelm
+
+          APP_PATH="bin/RouteHelm.app"
+          rm -rf "$APP_PATH"
+          mkdir -p "$APP_PATH/Contents/MacOS" "$APP_PATH/Contents/Resources"
+          cp build/darwin/icons.icns "$APP_PATH/Contents/Resources/"
+          if [ -f build/darwin/Assets.car ]; then
+            cp build/darwin/Assets.car "$APP_PATH/Contents/Resources/"
+          fi
+          cp bin/routehelm "$APP_PATH/Contents/MacOS/routehelm"
+          chmod +x "$APP_PATH/Contents/MacOS/routehelm"
+          cp build/darwin/Info.plist "$APP_PATH/Contents/Info.plist"
+
+          # 1. Clean extended attributes and enforce strict deep ad-hoc signature seal
+          xattr -cr "$APP_PATH"
+          codesign --force --deep --sign - "$APP_PATH"
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+
+          # 2. Pack updater .app.tar.gz AFTER deep ad-hoc seal so signature matches sealed bundle
+          TAR_NAME="RouteHelm_${VERSION}_${ARCH_LABEL}.app.tar.gz"
+          COPYFILE_DISABLE=1 tar -czf "$TAR_NAME" -C "$(dirname "$APP_PATH")" "RouteHelm.app"
+
+          # 3. Build clean compressed UDZO DMG with /Applications drag target
+          DMG_NAME="RouteHelm_${VERSION}_${ARCH_LABEL}.dmg"
+          STAGE_DIR="$(mktemp -d)"
+          ditto "$APP_PATH" "$STAGE_DIR/RouteHelm.app"
+          ln -s /Applications "$STAGE_DIR/Applications"
+
+          hdiutil create -volname "RouteHelm" \
+            -srcfolder "$STAGE_DIR" \
+            -ov -format UDZO \
+            "$DMG_NAME"
+          rm -rf "$STAGE_DIR"
+
+          gh release upload "$TAG" "$DMG_NAME" "$TAR_NAME" --clobber --repo "${GITHUB_REPOSITORY}"
+
+      - name: Build, package & upload Linux DEB & AppImage assets
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+          EXTRA_LDFLAGS: ${{ steps.ldflags.outputs.extra }}
+          GOOS: linux
+          GOARCH: amd64
+          CGO_ENABLED: "1"
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          set -euo pipefail
+          mkdir -p bin
+
+          go build -tags "production,release" -trimpath -buildvcs=false \
+            -ldflags="-w -s ${EXTRA_LDFLAGS}" \
+            -o bin/routehelm ./cmd/routehelm
+
+          wails3 generate .desktop \
+            -name "routehelm" \
+            -exec "routehelm" \
+            -icon "routehelm" \
+            -outputfile "${PWD}/build/linux/routehelm.desktop" \
+            -categories "Development;"
+
+          # 1. Build .deb package via nfpm
+          GIT_COMMITTER_NAME="RouteHelm" GIT_COMMITTER_EMAIL="release@routehelm.io" \
+            wails3 tool package -name "routehelm" -format deb \
+            -config ./build/linux/nfpm/nfpm.yaml -out "${PWD}/bin"
+
+          # 2. Build .AppImage package
+          (
+            cd build/linux/appimage
+            cp ../../../bin/routehelm routehelm
+            cp ../../appicon.png routehelm.png
+            wails3 generate appimage \
+              -binary "routehelm" \
+              -icon routehelm.png \
+              -desktopfile ../routehelm.desktop \
+              -outputdir ../../../bin \
+              -builddir "${PWD}/build"
+          )
+
+          shopt -s nullglob
+          DEB_SRC=(bin/*.deb)
+          APPIMG_SRC=(bin/*.AppImage)
+          if [ ${#DEB_SRC[@]} -eq 0 ] || [ ${#APPIMG_SRC[@]} -eq 0 ]; then
+            echo "Linux bundles not found in bin/!" >&2
+            ls -la bin/ >&2
+            exit 1
+          fi
+
+          DEB_NAME="RouteHelm_${VERSION}_amd64.deb"
+          APPIMG_NAME="RouteHelm_${VERSION}_amd64.AppImage"
+          cp -f "${DEB_SRC[0]}" "$DEB_NAME"
+          cp -f "${APPIMG_SRC[0]}" "$APPIMG_NAME"
+          chmod +x "$APPIMG_NAME"
+
+          gh release upload "$TAG" "$DEB_NAME" "$APPIMG_NAME" --clobber --repo "${GITHUB_REPOSITORY}"
+
+  publish-release:
+    name: Build latest.json, SHA256 & Publish
+    needs: [prepare-release, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Generate Ed25519 signed latest.json, SHA256SUMS.txt and publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPDATER_PRIV_KEY: ${{ secrets.ROUTEHELM_UPDATER_PRIVATE_KEY }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+          CHANNEL: ${{ needs.prepare-release.outputs.channel }}
+          IS_PRE: ${{ needs.prepare-release.outputs.is_prerelease }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          gh release download "$TAG" --dir release-assets --repo "${GITHUB_REPOSITORY}"
+
+          NOTES="$(gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" --json body --jq .body || true)"
+          export RELEASE_NOTES="$NOTES"
+
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const crypto = require("crypto");
+
+            const dir = "release-assets";
+            const repo = process.env.GITHUB_REPOSITORY;
+            const tag = process.env.TAG;
+            const version = process.env.VERSION;
+            const channel = process.env.CHANNEL || "stable";
+            const privRaw = (process.env.UPDATER_PRIV_KEY || "").trim();
+            const baseUrl = `https://github.com/${repo}/releases/download/${tag}`;
+
+            if (!privRaw) {
+              console.warn("ROUTEHELM_UPDATER_PRIVATE_KEY secret not set; skipping latest.json generation.");
+              process.exit(0);
+            }
+
+            let privKey;
+            if (privRaw.includes("BEGIN PRIVATE KEY")) {
+              privKey = crypto.createPrivateKey(privRaw);
+            } else {
+              const buf = /^[0-9a-fA-F]+$/.test(privRaw)
+                ? Buffer.from(privRaw, "hex")
+                : Buffer.from(privRaw, "base64");
+              const seed = buf.length === 64 ? buf.subarray(0, 32) : buf;
+              if (seed.length !== 32) {
+                throw new Error("ROUTEHELM_UPDATER_PRIVATE_KEY must be PEM, 32-byte seed, or 64-byte Ed25519 key (hex/base64).");
+              }
+              const pkcs8Prefix = Buffer.from("302e020100300506032b657004220420", "hex");
+              privKey = crypto.createPrivateKey({
+                key: Buffer.concat([pkcs8Prefix, seed]),
+                format: "der",
+                type: "pkcs8",
+              });
+            }
+
+            const targets = [
+              ["windows/amd64", `RouteHelm_${version}_x64-setup.exe`],
+              ["darwin/arm64", `RouteHelm_${version}_aarch64.app.tar.gz`],
+              ["darwin/amd64", `RouteHelm_${version}_x64.app.tar.gz`],
+              ["linux/amd64", `RouteHelm_${version}_amd64.AppImage`],
+            ];
+
+            const assets = {};
+            for (const [platform, fileName] of targets) {
+              const filePath = path.join(dir, fileName);
+              if (!fs.existsSync(filePath)) continue;
+              const data = fs.readFileSync(filePath);
+              const size = data.length;
+              const sha256Hex = crypto.createHash("sha256").update(data).digest("hex");
+              // Matches internal/updater/verify.go CanonicalAssetMessage
+              const msg = Buffer.from(`routehelm-release-v1\n${channel}\n${version}\n${platform}\n${size}\n${sha256Hex}`, "utf8");
+              const sigHex = crypto.sign(null, msg, privKey).toString("hex");
+              assets[platform] = {
+                url: `${baseUrl}/${encodeURIComponent(fileName)}`,
+                size,
+                sha256: sha256Hex,
+                ed25519Sig: sigHex,
+              };
+            }
+
+            if (Object.keys(assets).length > 0) {
+              const manifest = {
+                version,
+                channel,
+                publishedAt: new Date().toISOString(),
+                changelog: process.env.RELEASE_NOTES || `RouteHelm v${version}`,
+                assets,
+              };
+              fs.writeFileSync(path.join(dir, "latest.json"), JSON.stringify(manifest, null, 2) + "\n");
+              console.log("Generated Ed25519 signed latest.json for:", Object.keys(assets).join(", "));
+            }
+          '
+
+          (
+            cd release-assets
+            rm -f SHA256SUMS.txt
+            sha256sum $(ls -1 | grep -v '\.sig$' | grep -v '^SHA256SUMS\.txt$') > SHA256SUMS.txt
+          )
+
+          EXTRA_UPLOADS=("release-assets/SHA256SUMS.txt")
+          if [ -f "release-assets/latest.json" ]; then
+            EXTRA_UPLOADS+=("release-assets/latest.json")
+          fi
+          gh release upload "$TAG" "${EXTRA_UPLOADS[@]}" --clobber --repo "${GITHUB_REPOSITORY}"
+
+          if [ "$IS_PRE" = "true" ]; then
+            gh release edit "$TAG" --draft=false --prerelease --repo "${GITHUB_REPOSITORY}"
+          else
+            gh release edit "$TAG" --draft=false --latest --repo "${GITHUB_REPOSITORY}"
+          fi
+
+  sync-package-managers:
+    name: Sync Scoop Bucket & Homebrew Tap
+    needs: [prepare-release, publish-release]
+    if: needs.prepare-release.outputs.is_prerelease == 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compute hashes & sync Scoop / Homebrew manifests
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PKG_TOKEN: ${{ secrets.PACKAGE_MANAGER_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+          SCOOP_REPO: "arrake0101/scoop-bucket"
+          TAP_REPO: "arrake0101/homebrew-tap"
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p pm-assets
+          gh release download "$TAG" \
+            --pattern "SHA256SUMS.txt" \
+            --dir pm-assets \
+            --repo "${GITHUB_REPOSITORY}"
+
+          WIN_ZIP="RouteHelm_${VERSION}_x64-portable.zip"
+          MAC_ARM="RouteHelm_${VERSION}_aarch64.dmg"
+          MAC_X64="RouteHelm_${VERSION}_x64.dmg"
+
+          HASH_WIN="$(awk -v f="$WIN_ZIP" '$2 == f || $2 == "*"f {print $1}' pm-assets/SHA256SUMS.txt | head -n1)"
+          HASH_ARM="$(awk -v f="$MAC_ARM" '$2 == f || $2 == "*"f {print $1}' pm-assets/SHA256SUMS.txt | head -n1)"
+          HASH_X64="$(awk -v f="$MAC_X64" '$2 == f || $2 == "*"f {print $1}' pm-assets/SHA256SUMS.txt | head -n1)"
+
+          export HASH_WIN HASH_ARM HASH_X64
+
+          python3 - <<'PY'
+          import json, os, textwrap
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          ver = os.environ["VERSION"]
+          h_win = os.environ.get("HASH_WIN", "")
+          h_arm = os.environ.get("HASH_ARM", "")
+          h_x64 = os.environ.get("HASH_X64", "")
+
+          scoop = {
+              "version": ver,
+              "description": "Cross-platform desktop host operations workbench, folder-as-flow orchestrator, subscription hub, and zero-trust AI ops assistant",
+              "homepage": f"https://github.com/{repo}",
+              "license": "MIT",
+              "architecture": {
+                  "64bit": {
+                      "url": f"https://github.com/{repo}/releases/download/v{ver}/RouteHelm_{ver}_x64-portable.zip",
+                      "hash": h_win,
+                  }
+              },
+              "bin": "routehelm.exe",
+              "shortcuts": [["routehelm.exe", "RouteHelm"]],
+              "persist": "data",
+              "checkver": {"github": f"https://github.com/{repo}"},
+              "autoupdate": {
+                  "architecture": {
+                      "64bit": {
+                          "url": f"https://github.com/{repo}/releases/download/v$version/RouteHelm_$version_x64-portable.zip"
+                      }
+                  }
+              },
+          }
+          with open("routehelm.scoop.json", "w", encoding="utf-8") as f:
+              json.dump(scoop, f, indent=2)
+              f.write("\n")
+
+          cask = textwrap.dedent(f"""\
+              cask "routehelm" do
+                version "{ver}"
+
+                on_arm do
+                  sha256 "{h_arm}"
+                  url "https://github.com/{repo}/releases/download/v#{{version}}/RouteHelm_#{{version}}_aarch64.dmg"
+                end
+                on_intel do
+                  sha256 "{h_x64}"
+                  url "https://github.com/{repo}/releases/download/v#{{version}}/RouteHelm_#{{version}}_x64.dmg"
+                end
+
+                name "RouteHelm"
+                desc "Cross-platform desktop host operations workbench, folder-as-flow orchestrator, and AI ops assistant"
+                homepage "https://github.com/{repo}"
+
+                app "RouteHelm.app"
+
+                postflight do
+                  system_command "/usr/bin/xattr",
+                                 args: ["-cr", "#{{appdir}}/RouteHelm.app"],
+                                 sudo: false
+                end
+
+                zap trash: [
+                  "~/Library/Application Support/io.routehelm.desktop",
+                  "~/Library/Application Support/RouteHelm",
+                  "~/Library/Caches/io.routehelm.desktop",
+                  "~/Library/Caches/RouteHelm",
+                  "~/Library/Preferences/io.routehelm.desktop.plist",
+                ]
+              end
+          """)
+          with open("routehelm.rb", "w", encoding="utf-8") as f:
+              f.write(cask)
+          PY
+
+          {
+            echo "### Package Manager Manifests for v${VERSION}"
+            echo "- Windows Portable SHA256: \`${HASH_WIN}\`"
+            echo "- macOS ARM64 DMG SHA256: \`${HASH_ARM}\`"
+            echo "- macOS x64 DMG SHA256: \`${HASH_X64}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ -z "${PKG_TOKEN:-}" ]; then
+            echo "::notice::PACKAGE_MANAGER_TOKEN secret not set; manifests written to Job Summary only."
+            exit 0
+          fi
+
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # 1. Push Scoop manifest
+          if git clone "https://x-access-token:${PKG_TOKEN}@github.com/${SCOOP_REPO}.git" scoop-repo 2>/dev/null; then
+            if [ -d "scoop-repo/bucket" ]; then
+              cp -f routehelm.scoop.json scoop-repo/bucket/routehelm.json
+            else
+              cp -f routehelm.scoop.json scoop-repo/routehelm.json
+            fi
+            (
+              cd scoop-repo
+              git add -A
+              if ! git diff --cached --quiet; then
+                git commit -m "routehelm: update to v${VERSION}"
+                git push
+              fi
+            )
+          fi
+
+          # 2. Push Homebrew Cask
+          if git clone "https://x-access-token:${PKG_TOKEN}@github.com/${TAP_REPO}.git" tap-repo 2>/dev/null; then
+            mkdir -p tap-repo/Casks
+            cp -f routehelm.rb tap-repo/Casks/routehelm.rb
+            (
+              cd tap-repo
+              git add -A
+              if ! git diff --cached --quiet; then
+                git commit -m "routehelm: update to v${VERSION}"
+                git push
+              fi
+            )
+          fi

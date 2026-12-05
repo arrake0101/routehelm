@@ -408,7 +408,7 @@ func TestWave20_Proof2_SingBox112Compiler_StrictGuard_DetourCycle_JSONC_ZeroSecr
 	nodeA := imp.Nodes[0]
 	nodeB := imp.Nodes[1]
 
-	// Create mobile profile with strictGuard=true -> MUST FAIL Gate 1 (strict_guard) with 0 strict nodes!
+	// Create mobile profile with 0 strict nodes -> MUST compile cleanly with StrictLocked=true and route Claude to action=reject (fail-closed, never leaking to Proxy/Direct)!
 	prof, err := h.mgr.SaveSubscriptionProfile(ctx, subscription.SubscriptionProfile{
 		Name:             "iPhone Mobile",
 		TargetFormat:     "singbox_mobile",
@@ -420,15 +420,54 @@ func TestWave20_Proof2_SingBox112Compiler_StrictGuard_DetourCycle_JSONC_ZeroSecr
 	if err != nil {
 		t.Fatalf("SaveSubscriptionProfile: %v", err)
 	}
-	prevFail, err := h.mgr.PreviewCompile(ctx, prof.ID)
+	prevLocked, err := h.mgr.PreviewCompile(ctx, prof.ID)
 	if err != nil {
-		t.Fatalf("PreviewCompile (strict guard fail): %v", err)
+		t.Fatalf("PreviewCompile (strict locked): %v", err)
 	}
-	if prevFail.OK || prevFail.StrictGuardPassed {
-		t.Fatalf("expected strict_guard to fail when 0 strict nodes exist, got %+v", prevFail)
+	if !prevLocked.OK || !prevLocked.StrictGuardPassed || !prevLocked.StrictLocked {
+		t.Fatalf("expected compile OK with StrictLocked=true when 0 strict nodes exist, got %+v", prevLocked)
 	}
-	if _, pubErr := h.mgr.PublishSubscription(ctx, prof.ID); !errors.Is(pubErr, subscription.ErrStrictGuardBlocked) {
-		t.Fatalf("expected PublishSubscription blocked by ErrStrictGuardBlocked, got %v", pubErr)
+	var lockedDoc map[string]any
+	if jerr := json.Unmarshal([]byte(prevLocked.RedactedPreview), &lockedDoc); jerr != nil {
+		t.Fatalf("unmarshal locked preview: %v", jerr)
+	}
+	if obs, ok := lockedDoc["outbounds"].([]any); ok {
+		for _, item := range obs {
+			if m, ok := item.(map[string]any); ok && m["tag"] == "Strict" {
+				t.Fatalf("Strict selector must NOT be emitted when 0 strict nodes exist: %+v", m)
+			}
+		}
+	}
+	foundClaudeReject := false
+	if routeObj, ok := lockedDoc["route"].(map[string]any); ok {
+		if rules, ok := routeObj["rules"].([]any); ok {
+			for _, item := range rules {
+				m, ok := item.(map[string]any)
+				if !ok || m["action"] == "sniff" {
+					continue
+				}
+				rawRule, _ := json.Marshal(m)
+				if strings.Contains(string(rawRule), "anthropic") || strings.Contains(string(rawRule), "sc_claude") {
+					if m["action"] != "reject" || m["outbound"] != nil {
+						t.Fatalf("expected Claude rule to fail-closed to action=reject with no outbound, got %+v", m)
+					}
+					foundClaudeReject = true
+				}
+			}
+		}
+	}
+	if !foundClaudeReject {
+		t.Fatalf("expected Claude rule with action=reject when 0 strict nodes exist")
+	}
+	if simLocked, serr := h.mgr.SimulateRoute(ctx, subscription.SimulateRouteInput{
+		RoutingProfileID: subscription.OfficialRoutingProfileID,
+		Target:           "claude.ai",
+		QueryType:        "A",
+	}); serr != nil || simLocked.TargetSlot != "block" || simLocked.CandidateNodeCount != 0 {
+		t.Fatalf("expected SimulateRoute(claude.ai) with 0 strict nodes -> TargetSlot=block, got %+v err=%v", simLocked, serr)
+	}
+	if _, pubErr := h.mgr.PublishSubscription(ctx, prof.ID); pubErr != nil {
+		t.Fatalf("expected local_export PublishSubscription to succeed with StrictLocked=true, got %v", pubErr)
 	}
 
 	// Add a strict self-hosted node chained via detour -> nodeB, and test cycle detection

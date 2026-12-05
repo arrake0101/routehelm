@@ -1,0 +1,125 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-test:
+    name: Go Vet & Race Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run go vet
+        run: go vet ./cmd/... ./internal/...
+
+      - name: Run Go unit & integration tests (-race)
+        run: go test -race -count=1 ./cmd/... ./internal/...
+
+  frontend-check:
+    name: Frontend Lint, Typecheck, Tests & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci
+
+      - name: UI boundary static check
+        run: npm --prefix frontend run lint:ui-boundary
+
+      - name: TypeScript typecheck
+        run: npm --prefix frontend run typecheck
+
+      - name: ESLint
+        run: npm --prefix frontend run lint
+
+      - name: Vitest unit tests
+        run: npm --prefix frontend run test
+
+      - name: Build production frontend
+        run: npm --prefix frontend run build
+
+  build-smoke:
+    name: Production Smoke Build (${{ matrix.os }})
+    needs: [backend-test, frontend-check]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Linux GTK4 & WebKitGTK 6.0 dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            pkg-config \
+            libgtk-4-dev \
+            libwebkitgtk-6.0-dev
+
+      - name: Build frontend assets
+        run: |
+          npm --prefix frontend ci
+          npm --prefix frontend run build
+
+      - name: Compile production binary & run --smoke-exit (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          New-Item -ItemType Directory -Force -Path bin | Out-Null
+          go build -tags production -trimpath -buildvcs=false -ldflags="-w -s" -o bin/routehelm.exe ./cmd/routehelm
+          $tmpData = Join-Path $env:RUNNER_TEMP "rh-smoke"
+          ./bin/routehelm.exe --smoke-exit --data-dir "$tmpData"
+
+      - name: Compile production binary & run --smoke-exit (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          mkdir -p bin
+          go build -tags production -trimpath -buildvcs=false -ldflags="-w -s" -o bin/routehelm ./cmd/routehelm
+          ./bin/routehelm --smoke-exit --data-dir "${RUNNER_TEMP}/rh-smoke"

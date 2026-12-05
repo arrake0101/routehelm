@@ -171,8 +171,8 @@ func TestWave22HTTPBridgeRPCsPortsAndTrayHelpers(t *testing.T) {
 		t.Fatalf("SimulateRoute HTTP %d: %+v", code, resp)
 	}
 	resMap, _ := resp["result"].(map[string]any)
-	if resMap["matchedLayer"] != "L2" || resMap["targetSlot"] != "strict" {
-		t.Fatalf("unexpected SimulateRoute result: %+v", resMap)
+	if resMap["matchedLayer"] != "L2" || resMap["targetSlot"] != "block" {
+		t.Fatalf("unexpected SimulateRoute result (0 strict nodes should auto-block): %+v", resMap)
 	}
 
 	// 2. HTTP RPC: SFTPService.Chmod (valid 0600 + blocked 4755 + blocked '/')

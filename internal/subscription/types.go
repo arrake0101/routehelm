@@ -235,6 +235,7 @@ type CompilePreviewResult struct {
 	TargetFormat      string              `json:"targetFormat"`
 	OK                bool                `json:"ok"`
 	StrictGuardPassed bool                `json:"strictGuardPassed"`
+	StrictLocked      bool                `json:"strictLocked,omitempty"`
 	ValidatorMode     string              `json:"validatorMode"` // "sing-box" | "mihomo" | "builtin"
 	ValidatorMessage  string              `json:"validatorMessage,omitempty"`
 	Gates             []CompileGateResult `json:"gates"`

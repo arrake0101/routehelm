@@ -937,6 +937,7 @@ export function standalonePreviewCompile(profileId: string): CompilePreviewResul
   }
   const gates: CompileGateResult[] = [];
   const errors: string[] = [];
+  const warnings: string[] = [];
 
   // Gate 1: Non-empty filtered pool
   if (filtered.length === 0) {
@@ -972,19 +973,22 @@ export function standalonePreviewCompile(profileId: string): CompilePreviewResul
     });
   }
 
-  // Gate 3: Strict Guard
+  // Gate 3: Fail-Closed Strict Isolation (0 strict nodes -> Claude auto-blocked, other traffic compiles normally)
   const strictNodes = filtered.filter((n) => n.tier === 'strict');
-  const strictGuardPassed = !profile.strictGuard || strictNodes.length > 0;
-  if (!strictGuardPassed) {
-    errors.push('Strict Guard failed: Strict slot has 0 verified strict nodes');
+  const strictLocked = strictNodes.length === 0;
+  const strictGuardPassed = true;
+  if (strictLocked) {
+    warnings.push(
+      'Strict (Claude) slot locked to block: 0 strict nodes available (other channels compile and run normally)',
+    );
   }
   gates.push({
     name: 'strict_guard',
-    passed: strictGuardPassed,
-    severity: strictGuardPassed ? 'info' : 'error',
-    message: strictGuardPassed
-      ? `Strict slot isolated (${strictNodes.length} strict nodes, 0 non-strict / 0 direct)`
-      : 'Strict slot requires >= 1 strict node when Strict Guard is enabled',
+    passed: true,
+    severity: strictLocked ? 'warn' : 'info',
+    message: strictLocked
+      ? 'Strict (Claude) slot locked to block: 0 strict nodes available (other channels run normally)'
+      : `Strict (Claude) slot ready (${strictNodes.length} strict nodes, 0 non-strict / 0 direct)`,
   });
 
   // Gate 4: target format compliance check
@@ -1171,6 +1175,7 @@ export function standalonePreviewCompile(profileId: string): CompilePreviewResul
     targetFormat: profile.targetFormat,
     ok: errors.length === 0,
     strictGuardPassed,
+    strictLocked,
     validatorMode: 'builtin',
     validatorMessage:
       profile.targetFormat === 'clash_mihomo'
@@ -1184,7 +1189,7 @@ export function standalonePreviewCompile(profileId: string): CompilePreviewResul
     sha256,
     redactedPreview: previewText,
     errors,
-    warnings: [],
+    warnings,
   });
 }
 

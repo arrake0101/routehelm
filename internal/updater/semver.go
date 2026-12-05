@@ -7,7 +7,9 @@ import (
 	"strings"
 )
 
-const DefaultAppVersion = "1.0.0"
+// DefaultAppVersion is overridable at link time via:
+// -ldflags "-X routehelm/internal/updater.DefaultAppVersion=<version>"
+var DefaultAppVersion = "1.0.0"
 
 // CurrentAppVersion reads ROUTEHELM_APP_VERSION dynamically, defaulting to 1.0.0.
 func CurrentAppVersion() string {

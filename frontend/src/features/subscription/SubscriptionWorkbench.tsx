@@ -368,6 +368,9 @@ function SubscriptionWorkbenchImpl({
             profiles={subscriptionProfiles}
             routingProfiles={routingProfiles}
             hosts={hosts}
+            strictNodeCount={
+              nodes.filter((n) => n.tier === 'strict' && n.status !== 'dead' && n.status !== 'disabled').length
+            }
             publishLogs={publishLogs}
             loading={loading}
             onSaveProfile={handleSaveSubProfile}

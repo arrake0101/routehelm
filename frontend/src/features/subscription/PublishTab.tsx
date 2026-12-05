@@ -66,6 +66,7 @@ export interface PublishTabProps {
   profiles: SubscriptionProfile[];
   routingProfiles: RoutingProfile[];
   hosts: HostRecord[];
+  strictNodeCount?: number;
   publishLogs: PublishLog[];
   loading?: boolean;
   onSaveProfile: (profile: SubscriptionProfile) => Promise<SubscriptionProfile>;
@@ -142,6 +143,7 @@ export function PublishTab({
   profiles,
   routingProfiles,
   hosts,
+  strictNodeCount,
   publishLogs,
   loading = false,
   onSaveProfile,
@@ -620,11 +622,20 @@ export function PublishTab({
                 <span className="truncate text-[13px] font-semibold text-[var(--rh-text-primary)]">
                   {draft.name}
                 </span>
-                <Badge variant={draft.strictGuard ? 'success' : 'warning'}>
-                  {draft.strictGuard
-                    ? t('sub.publish.strictGuardOn')
-                    : t('sub.publish.strictGuardOff')}
-                </Badge>
+                {(() => {
+                  const locked = preview
+                    ? Boolean(preview.strictLocked)
+                    : typeof strictNodeCount === 'number'
+                      ? strictNodeCount === 0
+                      : false;
+                  return (
+                    <Badge variant={locked ? 'warning' : 'success'}>
+                      {locked
+                        ? t('sub.publish.strictLocked')
+                        : t('sub.publish.strictPass')}
+                    </Badge>
+                  );
+                })()}
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
@@ -835,21 +846,32 @@ export function PublishTab({
                         />
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/60 px-2.5 py-2 text-[11.5px]">
+                      <div
+                        data-testid="sub-strict-policy-card"
+                        className="flex items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/60 px-2.5 py-2 text-[11.5px]"
+                      >
                         <div className="flex flex-col">
                           <span className="font-medium text-[var(--rh-text-primary)]">
                             {t('sub.publish.strictGuardLabel')}
                           </span>
                           <span className="text-[10.5px] text-[var(--rh-text-muted)]">
-                            {t('sub.publish.strictGuardHint')}
+                            {typeof strictNodeCount === 'number' && strictNodeCount > 0
+                              ? t('sub.publish.strictReadyHint')
+                              : t('sub.publish.strictGuardHint')}
                           </span>
                         </div>
-                        <Switch
-                          checked={draft.strictGuard}
-                          aria-label={t('sub.publish.strictGuardLabel')}
-                          data-testid="sub-profile-strict-guard"
-                          onCheckedChange={(checked) => setDraft({ ...draft, strictGuard: checked })}
-                        />
+                        <Badge
+                          variant={
+                            typeof strictNodeCount === 'number' && strictNodeCount === 0
+                              ? 'warning'
+                              : 'success'
+                          }
+                          className="shrink-0"
+                        >
+                          {typeof strictNodeCount === 'number' && strictNodeCount === 0
+                            ? t('sub.publish.strictLocked')
+                            : t('sub.publish.strictPass')}
+                        </Badge>
                       </div>
                     </div>
 
@@ -1233,12 +1255,20 @@ export function PublishTab({
                             : t('sub.publish.compileFail')}
                         </Badge>
                         <Badge
-                          variant={preview.strictGuardPassed ? 'success' : 'danger'}
+                          variant={
+                            !preview.strictGuardPassed
+                              ? 'danger'
+                              : preview.strictLocked
+                                ? 'warning'
+                                : 'success'
+                          }
                           data-testid="sub-strict-guard-badge"
                         >
-                          {preview.strictGuardPassed
-                            ? t('sub.publish.strictPass')
-                            : t('sub.publish.strictFail')}
+                          {!preview.strictGuardPassed
+                            ? t('sub.publish.strictFail')
+                            : preview.strictLocked
+                              ? t('sub.publish.strictLocked')
+                              : t('sub.publish.strictPass')}
                         </Badge>
                         <Badge variant="neutral" className="mono">
                           {stripCjkInMono(preview.validatorMode)}
@@ -1269,7 +1299,9 @@ export function PublishTab({
                             key={`${g.name}-${i}`}
                             className="flex items-center gap-1.5 text-[11px]"
                           >
-                            {g.passed ? (
+                            {g.passed && g.severity === 'warn' ? (
+                              <ShieldAlertIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-warning)]" />
+                            ) : g.passed ? (
                               <CheckCircle2Icon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-success)]" />
                             ) : (
                               <ShieldAlertIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-danger)]" />

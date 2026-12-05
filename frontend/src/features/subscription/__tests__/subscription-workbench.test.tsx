@@ -452,7 +452,7 @@ describe('Nodes & Subscriptions Workbench (4 Tabs, Shared Relay Hub, V4 DNS/Scen
     expect(await screen.findByTestId('sub-publish-tab')).toBeInTheDocument();
     expect(await screen.findByTestId('sub-profile-item-sp-mobile-main')).toBeInTheDocument();
     expect(screen.getByTestId('sub-profile-primary-only')).toBeInTheDocument();
-    expect(screen.getByTestId('sub-profile-strict-guard')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-strict-policy-card')).toBeInTheDocument();
 
     // On-Demand Connectivity Test surfaces structured per-group result without blocking publish
     fireEvent.click(screen.getByTestId('sub-test-connectivity-btn'));

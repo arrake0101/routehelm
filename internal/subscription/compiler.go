@@ -411,8 +411,8 @@ func (c singBoxCompiler) Compile(
 	for _, g := range routing.PolicyGroups {
 		if strings.EqualFold(g.Role, "strict") && g.DefaultNodeID != "" {
 			if pinned, ok := nodeByID[g.DefaultNodeID]; ok && pinned.Status != "dead" && pinned.Status != "disabled" && pinned.Tier != "disabled" {
-				if (profile.StrictGuard || g.StrictNoExternalSub) && pinned.SourceType == "subscription" {
-					strictExternalSubViolation = fmt.Sprintf("strict_guard blocked: external subscription node %q cannot be pinned to strict group %q", pinned.Name, g.Name)
+				if pinned.SourceType == "subscription" {
+					strictExternalSubViolation = fmt.Sprintf("strict isolation blocked: external subscription node %q cannot be pinned to strict group %q", pinned.Name, g.Name)
 				} else {
 					ptag := tagByID[pinned.ID]
 					pinnedStrictTags[ptag] = true
@@ -433,34 +433,35 @@ func (c singBoxCompiler) Compile(
 
 	strictSlotUsed := routingReferencesSlot(routing, "strict")
 
-	// Gate 1: Strict Guard hard assertion
+	// Gate 1: Fail-Closed Strict Isolation (0 strict nodes -> auto-reject Strict slot, never block whole compile!)
 	strictGuardOK := true
-	strictGuardMsg := "Strict slot verified: contains only explicitly approved 'strict' tier nodes"
+	strictSeverity := "info"
+	strictGuardMsg := fmt.Sprintf("Strict (Claude) slot ready: %d verified strict node(s) active (external subscriptions isolated)", len(strictTags))
 	if strictExternalSubViolation != "" {
 		strictGuardOK = false
+		strictSeverity = "error"
 		strictGuardMsg = strictExternalSubViolation
-	} else if profile.StrictGuard {
-		if strictSlotUsed && len(strictTags) == 0 {
-			strictGuardOK = false
-			strictGuardMsg = "strict_guard blocked: routing rules reference Strict slot, but 0 strict-tier nodes exist (refusing fallback to Proxy/Direct)"
-		} else {
-			for _, tag := range strictTags {
-				if (tierByTag[tag] != "strict" && !pinnedStrictTags[tag]) || sourceByTag[tag] == "subscription" || tag == "Direct" {
-					strictGuardOK = false
-					strictGuardMsg = fmt.Sprintf("strict_guard blocked: non-strict tag %q entered Strict slot", tag)
-					break
-				}
+	} else if strictSlotUsed && len(strictTags) == 0 {
+		preview.StrictLocked = true
+		strictSeverity = "warn"
+		strictGuardMsg = "Strict (Claude) slot locked to block: 0 strict nodes available (other channels compile and run normally; add Webshare residential IP or promote a node to 'strict' to unlock)"
+		preview.Warnings = append(preview.Warnings, strictGuardMsg)
+	} else {
+		for _, tag := range strictTags {
+			if (tierByTag[tag] != "strict" && !pinnedStrictTags[tag]) || sourceByTag[tag] == "subscription" || tag == "Direct" {
+				strictGuardOK = false
+				strictSeverity = "error"
+				strictGuardMsg = fmt.Sprintf("strict isolation blocked: non-strict tag %q entered Strict slot", tag)
+				break
 			}
 		}
-	} else {
-		strictGuardMsg = "Strict guard disabled on profile (warning: Strict slot may fall back)"
 	}
 	preview.StrictGuardPassed = strictGuardOK
 	preview.Gates = append(preview.Gates, CompileGateResult{
 		Name:     "strict_guard",
 		Passed:   strictGuardOK,
 		Message:  strictGuardMsg,
-		Severity: map[bool]string{true: "info", false: "error"}[strictGuardOK],
+		Severity: strictSeverity,
 	})
 	if !strictGuardOK {
 		preview.OK = false
@@ -476,7 +477,7 @@ func (c singBoxCompiler) Compile(
 	selectors, groupSlotMap, hasRelayGroup := buildSingBoxSelectors(
 		routing, selected, tagByID,
 		strictTags, qualityTags, proxyTags, downloadTags, allProxyTags, relayTags,
-		profile.StrictGuard,
+		true,
 	)
 
 	// Build concrete proxy outbounds (resolving Vault secrets strictly in memory)
@@ -622,9 +623,6 @@ func buildSingBoxSelectors(
 				memberTags = append(memberTags, t)
 			}
 		}
-		if role == "strict" && len(memberTags) == 0 && !strictGuard && !g.StrictNoExternalSub {
-			memberTags = append(memberTags, allTags...)
-		}
 		if len(memberTags) == 0 {
 			continue
 		}
@@ -716,13 +714,6 @@ func buildTierSelectors(strictTags, qualityTags, proxyTags, downloadTags, allTag
 			"tag":       "Strict",
 			"outbounds": strictTags,
 			"default":   strictTags[0],
-		})
-	} else if !strictGuard && len(allTags) > 0 {
-		selectors = append(selectors, map[string]any{
-			"type":      "selector",
-			"tag":       "Strict",
-			"outbounds": allTags,
-			"default":   allTags[0],
 		})
 	}
 
@@ -885,12 +876,34 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 		return false
 	}
 
+	isLockedStrictSlot := func(slot string) bool {
+		low := strings.ToLower(strings.TrimSpace(slot))
+		if low == "strict" {
+			return !hasSelector("Strict")
+		}
+		if g, ok := findPolicyGroupForSlot(routing.PolicyGroups, slot); ok && strings.EqualFold(g.Role, "strict") {
+			obTag := compiledGroupOutboundTag(g)
+			return obTag == "" || !hasSelector(obTag)
+		}
+		return false
+	}
+
 	resolveSlotOutbound := func(slot string) string {
+		if isLockedStrictSlot(slot) {
+			return ""
+		}
 		low := strings.ToLower(strings.TrimSpace(slot))
 		if customTag, ok := groupSlotMap[low]; ok && hasSelector(customTag) {
 			return customTag
 		}
 		return slotToOutboundTag(slot, hasSelector)
+	}
+
+	slotRuleSignature := func(slot string) string {
+		if strings.EqualFold(strings.TrimSpace(slot), "block") || isLockedStrictSlot(slot) {
+			return "__reject__"
+		}
+		return resolveSlotOutbound(slot)
 	}
 
 	// Build DNS section (sing-box 1.12+/1.14+ typed servers; NEVER sets "detour": "direct"!)
@@ -977,6 +990,9 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 	}
 
 	resolveDNSTagForSlot := func(slot string) string {
+		if strings.EqualFold(strings.TrimSpace(slot), "block") || isLockedStrictSlot(slot) {
+			return ""
+		}
 		if dt := dnsTagForSlot(slot, hasSelector); dt != "" {
 			return dt
 		}
@@ -988,6 +1004,18 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 			return "dns_proxy"
 		}
 		return ""
+	}
+
+	applyDNSSlotAction := func(rule map[string]any, slot string) bool {
+		if strings.EqualFold(strings.TrimSpace(slot), "block") || isLockedStrictSlot(slot) {
+			rule["action"] = "reject"
+			return true
+		}
+		if dnsTag := resolveDNSTagForSlot(slot); dnsTag != "" {
+			rule["server"] = dnsTag
+			return true
+		}
+		return false
 	}
 
 	dnsRules := make([]map[string]any, 0)
@@ -1105,7 +1133,7 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 	}
 
 	applySlotRuleAction := func(rule map[string]any, slot string) {
-		if strings.EqualFold(strings.TrimSpace(slot), "block") {
+		if strings.EqualFold(strings.TrimSpace(slot), "block") || isLockedStrictSlot(slot) {
 			rule["action"] = "reject"
 			return
 		}
@@ -1191,9 +1219,8 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 		maybeAppendHTTPGroupUDPReject(matchOnly, r.Slot)
 		applySlotRuleAction(ruleObj, r.Slot)
 		routeRules = append(routeRules, ruleObj)
-		if dnsRuleObj != nil && routing.L0Baseline.DNSSplitBySlot {
-			if dnsTag := resolveDNSTagForSlot(r.Slot); dnsTag != "" {
-				dnsRuleObj["server"] = dnsTag
+		if dnsRuleObj != nil && (routing.L0Baseline.DNSSplitBySlot || isLockedStrictSlot(r.Slot)) {
+			if applyDNSSlotAction(dnsRuleObj, r.Slot) {
 				dnsRules = append(dnsRules, dnsRuleObj)
 			}
 		}
@@ -1285,29 +1312,27 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 		}
 
 		// DNS split binding for scenario domains & geosite rule-sets
-		if routing.L0Baseline.DNSSplitBySlot {
-			if dnsTag := resolveDNSTagForSlot(sc.Slot); dnsTag != "" {
-				var domTags []string
-				if !c.forSidecar && scenarioInlineBuilt[inTag] && len(sc.Domains) > 0 {
-					domTags = append(domTags, inTag)
+		if routing.L0Baseline.DNSSplitBySlot || isLockedStrictSlot(sc.Slot) {
+			var domTags []string
+			if !c.forSidecar && scenarioInlineBuilt[inTag] && len(sc.Domains) > 0 {
+				domTags = append(domTags, inTag)
+			}
+			for _, rt := range sc.RuleSetTags {
+				ct := strings.TrimSpace(rt)
+				if strings.HasPrefix(ct, "geosite-") {
+					domTags = append(domTags, ct)
 				}
-				for _, rt := range sc.RuleSetTags {
-					ct := strings.TrimSpace(rt)
-					if strings.HasPrefix(ct, "geosite-") {
-						domTags = append(domTags, ct)
-					}
+			}
+			if c.forSidecar && len(sc.Domains) > 0 {
+				dRule := map[string]any{"domain_suffix": cleanDomainSuffixes(sc.Domains)}
+				if applyDNSSlotAction(dRule, sc.Slot) {
+					dnsRules = append(dnsRules, dRule)
 				}
-				if c.forSidecar && len(sc.Domains) > 0 {
-					dnsRules = append(dnsRules, map[string]any{
-						"domain_suffix": cleanDomainSuffixes(sc.Domains),
-						"server":        dnsTag,
-					})
-				}
-				if len(domTags) > 0 {
-					dnsRules = append(dnsRules, map[string]any{
-						"rule_set": domTags,
-						"server":   dnsTag,
-					})
+			}
+			if len(domTags) > 0 {
+				rsRule := map[string]any{"rule_set": domTags}
+				if applyDNSSlotAction(rsRule, sc.Slot) {
+					dnsRules = append(dnsRules, rsRule)
 				}
 			}
 		}
@@ -1406,7 +1431,7 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 	coveredRuleSetPair := make(map[string]bool)
 	for _, sc := range routing.ScenarioPresets {
 		if sc.Enabled && len(sc.ExcludeRuleSetTags) == 0 {
-			ob := resolveSlotOutbound(sc.Slot)
+			ob := slotRuleSignature(sc.Slot)
 			for _, t := range sc.RuleSetTags {
 				coveredRuleSetPair[strings.TrimSpace(t)+"->"+ob] = true
 			}
@@ -1435,7 +1460,7 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 		if len(rs.RuleSetTags) == 0 {
 			continue
 		}
-		obTarget := resolveSlotOutbound(rs.Slot)
+		obTarget := slotRuleSignature(rs.Slot)
 		validTags := make([]string, 0, len(rs.RuleSetTags))
 		for idx, rawTag := range rs.RuleSetTags {
 			tag := strings.TrimSpace(rawTag)
@@ -1480,19 +1505,17 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 		}
 
 		// Matching split DNS rule for this L2 slot
-		if routing.L0Baseline.DNSSplitBySlot {
-			if dnsTag := resolveDNSTagForSlot(rs.Slot); dnsTag != "" {
-				var domainTags []string
-				for _, t := range validTags {
-					if strings.HasPrefix(t, "geosite-") {
-						domainTags = append(domainTags, t)
-					}
+		if routing.L0Baseline.DNSSplitBySlot || isLockedStrictSlot(rs.Slot) {
+			var domainTags []string
+			for _, t := range validTags {
+				if strings.HasPrefix(t, "geosite-") {
+					domainTags = append(domainTags, t)
 				}
-				if len(domainTags) > 0 {
-					dnsRules = append(dnsRules, map[string]any{
-						"rule_set": domainTags,
-						"server":   dnsTag,
-					})
+			}
+			if len(domainTags) > 0 {
+				rsRule := map[string]any{"rule_set": domainTags}
+				if applyDNSSlotAction(rsRule, rs.Slot) {
+					dnsRules = append(dnsRules, rsRule)
 				}
 			}
 		}
@@ -1548,10 +1571,17 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 		finalOutbound = "Direct"
 	}
 	// Trailing Rule fallback keeps "Rule" in sing-box's CalculateModeList even when default_mode is "Global" or "Direct".
-	routeRules = append(routeRules, map[string]any{
-		"clash_mode": "Rule",
-		"outbound":   finalOutbound,
-	})
+	if strings.EqualFold(strings.TrimSpace(routing.FinalSlot), "block") || isLockedStrictSlot(routing.FinalSlot) {
+		routeRules = append(routeRules, map[string]any{
+			"clash_mode": "Rule",
+			"action":     "reject",
+		})
+	} else {
+		routeRules = append(routeRules, map[string]any{
+			"clash_mode": "Rule",
+			"outbound":   finalOutbound,
+		})
+	}
 	dnsFinal := "dns_proxy"
 	if !hasDNSServer("dns_proxy") {
 		dnsFinal = "dns_direct"
@@ -1901,7 +1931,7 @@ func slotToOutboundTag(slot string, hasSelector func(string) bool) string {
 		if hasSelector("Strict") {
 			return "Strict"
 		}
-		return "Proxy"
+		return ""
 	case "quality":
 		if hasSelector("Quality") {
 			return "Quality"

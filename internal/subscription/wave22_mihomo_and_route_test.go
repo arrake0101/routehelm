@@ -306,7 +306,7 @@ func TestMihomoCompilerAll7ProtocolsStrictGuardAndRedaction(t *testing.T) {
 		t.Fatalf("exported yaml file missing: %v", err)
 	}
 
-	// Test Strict Guard hard block when zero strict nodes match filter
+	// Test fail-closed Strict auto-REJECT when zero strict nodes match filter
 	noStrictProf, err := mgr.SaveSubscriptionProfile(ctx, SubscriptionProfile{
 		ID:               "sub-mihomo-nostrict",
 		Name:             "Mihomo No Strict",
@@ -320,8 +320,19 @@ func TestMihomoCompilerAll7ProtocolsStrictGuardAndRedaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("save noStrictProf: %v", err)
 	}
-	if _, err := mgr.compileProfile(ctx, noStrictProf); !errors.Is(err, ErrStrictGuardBlocked) {
-		t.Fatalf("expected ErrStrictGuardBlocked when zero strict nodes exist, got %v", err)
+	noStrictArt, err := mgr.compileProfile(ctx, noStrictProf)
+	if err != nil {
+		t.Fatalf("expected Mihomo compile to succeed with StrictLocked=true when 0 strict nodes exist, got %v", err)
+	}
+	if !noStrictArt.Preview.OK || !noStrictArt.Preview.StrictGuardPassed || !noStrictArt.Preview.StrictLocked {
+		t.Fatalf("expected OK & StrictLocked=true, got preview=%+v", noStrictArt.Preview)
+	}
+	noStrictYAML := string(noStrictArt.Content)
+	if strings.Contains(noStrictYAML, "name: Strict\n") {
+		t.Fatalf("Strict proxy-group must not be emitted when 0 strict nodes exist")
+	}
+	if !strings.Contains(noStrictYAML, "geosite-anthropic,REJECT") {
+		t.Fatalf("expected Claude rule-set to fail-closed to REJECT in Mihomo YAML, got:\n%s", noStrictYAML)
 	}
 }
 

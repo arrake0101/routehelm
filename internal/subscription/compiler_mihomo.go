@@ -181,8 +181,8 @@ func (c mihomoCompiler) Compile(
 	for _, g := range routing.PolicyGroups {
 		if strings.EqualFold(g.Role, "strict") && g.DefaultNodeID != "" {
 			if pinned, ok := nodeByID[g.DefaultNodeID]; ok && pinned.Status != "dead" && pinned.Status != "disabled" && pinned.Tier != "disabled" {
-				if (profile.StrictGuard || g.StrictNoExternalSub) && pinned.SourceType == "subscription" {
-					strictExternalSubErr = fmt.Sprintf("Strict Guard blocked publish: external subscription node %q cannot be pinned to strict group %q", pinned.Name, g.Name)
+				if pinned.SourceType == "subscription" {
+					strictExternalSubErr = fmt.Sprintf("Strict isolation blocked publish: external subscription node %q cannot be pinned to strict group %q", pinned.Name, g.Name)
 				} else {
 					ptag := tagByID[pinned.ID]
 					effectiveStrictTier[ptag] = "strict"
@@ -201,7 +201,7 @@ func (c mihomoCompiler) Compile(
 		}
 	}
 
-	// Gate 1: Strict Guard hard assertion
+	// Gate 1: Fail-Closed Strict Isolation (0 strict nodes -> auto-REJECT Strict slot, never block whole compile!)
 	strictNeeded := routingReferencesSlot(routing, "strict")
 	if strictExternalSubErr != "" {
 		preview.StrictGuardPassed = false
@@ -215,26 +215,25 @@ func (c mihomoCompiler) Compile(
 		})
 		return CompileArtifact{Preview: preview}, fmt.Errorf("%w: %s", ErrStrictGuardBlocked, strictExternalSubErr)
 	}
-	if profile.StrictGuard && strictNeeded && len(strictTags) == 0 {
-		msg := "Strict Guard blocked publish: routing profile uses 'strict' slot, but zero active strict-tier nodes exist (refusing to fallback to non-strict/external nodes)"
-		preview.StrictGuardPassed = false
-		preview.OK = false
-		preview.Errors = append(preview.Errors, msg)
+	preview.StrictGuardPassed = true
+	if strictNeeded && len(strictTags) == 0 {
+		preview.StrictLocked = true
+		msg := "Strict (Claude) slot locked to REJECT: 0 strict nodes available (other channels compile and run normally; add Webshare residential IP or promote a node to 'strict' to unlock)"
+		preview.Warnings = append(preview.Warnings, msg)
 		preview.Gates = append(preview.Gates, CompileGateResult{
 			Name:     "strict_guard",
-			Passed:   false,
+			Passed:   true,
 			Message:  msg,
-			Severity: "error",
+			Severity: "warn",
 		})
-		return CompileArtifact{Preview: preview}, fmt.Errorf("%w: %s", ErrStrictGuardBlocked, msg)
+	} else {
+		preview.Gates = append(preview.Gates, CompileGateResult{
+			Name:     "strict_guard",
+			Passed:   true,
+			Message:  fmt.Sprintf("Strict (Claude) slot ready (%d strict, %d quality, %d proxy, %d download)", len(strictTags), len(qualityTags), len(proxyTags), len(downloadTags)),
+			Severity: "info",
+		})
 	}
-	preview.StrictGuardPassed = true
-	preview.Gates = append(preview.Gates, CompileGateResult{
-		Name:     "strict_guard",
-		Passed:   true,
-		Message:  fmt.Sprintf("Strict Guard passed (%d strict, %d quality, %d proxy, %d download)", len(strictTags), len(qualityTags), len(proxyTags), len(downloadTags)),
-		Severity: "info",
-	})
 
 	allProxyTags := make([]string, 0, len(selected))
 	for _, n := range selected {
@@ -245,7 +244,7 @@ func (c mihomoCompiler) Compile(
 	groups, groupSlotMap, hasRelayGroup := buildMihomoGroupsWithPolicy(
 		routing, selected, tagByID,
 		strictTags, qualityTags, proxyTags, downloadTags, allProxyTags, relayTags,
-		profile.StrictGuard,
+		true,
 	)
 
 	// Build full (in-memory secrets) and redacted Mihomo proxies
@@ -272,18 +271,16 @@ func (c mihomoCompiler) Compile(
 		redactedProxies = append(redactedProxies, redP)
 	}
 
-	// Hard defensive assertion: if strictGuard is enabled, verify Strict group contains ONLY allowed strict nodes!
-	if profile.StrictGuard {
-		for _, g := range groups {
-			if g.Name == "Strict" {
-				for _, m := range g.Proxies {
-					if effectiveStrictTier[m] != "strict" || sourceByTag[m] == "subscription" {
-						msg := fmt.Sprintf("Strict Guard invariant violated: node %q (tier=%q, source=%q) cannot enter Strict group", m, tierByTag[m], sourceByTag[m])
-						preview.StrictGuardPassed = false
-						preview.OK = false
-						preview.Errors = append(preview.Errors, msg)
-						return CompileArtifact{Preview: preview}, fmt.Errorf("%w: %s", ErrStrictGuardBlocked, msg)
-					}
+	// Hard defensive assertion: verify Strict group contains ONLY allowed strict nodes!
+	for _, g := range groups {
+		if g.Name == "Strict" {
+			for _, m := range g.Proxies {
+				if effectiveStrictTier[m] != "strict" || sourceByTag[m] == "subscription" {
+					msg := fmt.Sprintf("Strict isolation invariant violated: node %q (tier=%q, source=%q) cannot enter Strict group", m, tierByTag[m], sourceByTag[m])
+					preview.StrictGuardPassed = false
+					preview.OK = false
+					preview.Errors = append(preview.Errors, msg)
+					return CompileArtifact{Preview: preview}, fmt.Errorf("%w: %s", ErrStrictGuardBlocked, msg)
 				}
 			}
 		}
@@ -305,7 +302,7 @@ func (c mihomoCompiler) Compile(
 	preview.SHA256 = hex.EncodeToString(sum[:])
 
 	// Gate 2: Mihomo structural + optional binary validation
-	valMode, valOK, valMsg := runMihomoValidationGate(ctx, rawBytes, profile.StrictGuard, effectiveStrictTier, scrubFn, extraSecrets)
+	valMode, valOK, valMsg := runMihomoValidationGate(ctx, rawBytes, true, effectiveStrictTier, scrubFn, extraSecrets)
 	preview.ValidatorMode = valMode
 	preview.ValidatorMessage = valMsg
 	preview.Gates = append(preview.Gates, CompileGateResult{
@@ -411,9 +408,6 @@ func buildMihomoGroupsWithPolicy(
 				members = append(members, t)
 			}
 		}
-		if role == "strict" && len(members) == 0 && !strictGuard && !g.StrictNoExternalSub {
-			members = append(members, allTags...)
-		}
 		if len(members) == 0 {
 			continue
 		}
@@ -499,12 +493,6 @@ func buildMihomoProxyGroups(strictTags, qualityTags, proxyTags, downloadTags, al
 			Name:    "Strict",
 			Type:    "select",
 			Proxies: append([]string(nil), strictTags...),
-		})
-	} else if !strictGuard && len(allTags) > 0 {
-		groups = append(groups, mihomoProxyGroup{
-			Name:    "Strict",
-			Type:    "select",
-			Proxies: append([]string(nil), allTags...),
 		})
 	}
 
@@ -778,6 +766,13 @@ func assembleMihomoDocumentWithGroups(
 			if custom, ok := groupSlotMap[strings.ToLower(strings.TrimSpace(slot))]; ok && hasGroup(custom) {
 				return custom
 			}
+		}
+		if g, ok := findPolicyGroupForSlot(routing.PolicyGroups, slot); ok && strings.EqualFold(g.Role, "strict") {
+			gName := compiledGroupOutboundTag(g)
+			if gName != "" && hasGroup(gName) {
+				return gName
+			}
+			return "REJECT"
 		}
 		return mihomoSlotToTarget(slot, hasGroup)
 	}
@@ -1157,10 +1152,7 @@ func mihomoSlotToTarget(slot string, hasGroup func(string) bool) string {
 		if hasGroup("Strict") {
 			return "Strict"
 		}
-		if hasGroup("Proxy") {
-			return "Proxy"
-		}
-		return "DIRECT"
+		return "REJECT"
 	case "quality":
 		if hasGroup("Quality") {
 			return "Quality"

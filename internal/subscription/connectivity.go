@@ -191,7 +191,11 @@ func (m *Manager) TestProfileConnectivity(ctx context.Context, profileID string)
 		}
 		if pg.pickedNode == nil {
 			chk.Reachable = false
-			chk.Message = "no active candidate nodes in group"
+			if strings.EqualFold(pg.spec.Role, "strict") {
+				chk.Message = "locked to block (0 strict nodes; other groups unaffected)"
+			} else {
+				chk.Message = "no active candidate nodes in group"
+			}
 			checks = append(checks, chk)
 			continue
 		}

@@ -326,6 +326,7 @@ export interface CompilePreviewResult {
   targetFormat: TargetFormat;
   ok: boolean;
   strictGuardPassed: boolean;
+  strictLocked?: boolean;
   validatorMode: 'sing-box' | 'mihomo' | 'builtin' | string;
   validatorMessage?: string;
   gates: CompileGateResult[];
@@ -752,6 +753,7 @@ export function normalizeSubscriptionProfile(raw: SubscriptionProfile): Subscrip
 export function normalizeCompilePreview(raw: CompilePreviewResult): CompilePreviewResult {
   return {
     ...raw,
+    strictLocked: Boolean(raw.strictLocked),
     gates: Array.isArray(raw.gates) ? raw.gates : [],
     slotCounts: raw.slotCounts && typeof raw.slotCounts === 'object' ? raw.slotCounts : {},
     addedTags: Array.isArray(raw.addedTags) ? raw.addedTags : [],

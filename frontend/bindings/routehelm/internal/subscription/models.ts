@@ -17,6 +17,7 @@ export interface CompilePreviewResult {
     "targetFormat": string;
     "ok": boolean;
     "strictGuardPassed": boolean;
+    "strictLocked"?: boolean;
 
     /**
      * "sing-box" | "mihomo" | "builtin"
