@@ -1037,10 +1037,21 @@ func (m *Manager) SetConnectorEnabledWithRev(id string, enabled bool) (Settings,
 		}
 	}
 	if idx < 0 {
-		return cloneSettings(m.current), ConnectorConfig{}, m.rev, fmt.Errorf("%w: %s", ErrConnectorNotFound, id)
+		if spec, ok := FindBuiltinConnectorSpec(cleanID); ok {
+			preset := BuildConnectorConfigFromBuiltin(spec, spec.ID, spec.Name, "", nil)
+			preset.Builtin = true
+			preset.HealthStatus = "unconfigured"
+			preset.Enabled = enabled
+			preset.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+			next.Connectors = append(next.Connectors, preset)
+			idx = len(next.Connectors) - 1
+		} else {
+			return cloneSettings(m.current), ConnectorConfig{}, m.rev, fmt.Errorf("%w: %s", ErrConnectorNotFound, id)
+		}
+	} else {
+		next.Connectors[idx].Enabled = enabled
+		next.Connectors[idx].UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
-	next.Connectors[idx].Enabled = enabled
-	next.Connectors[idx].UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	if err := m.persistLocked(next); err != nil {
 		return cloneSettings(m.current), ConnectorConfig{}, m.rev, err
 	}

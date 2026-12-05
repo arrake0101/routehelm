@@ -435,11 +435,11 @@ func buildMihomoGroupsWithPolicyAndExtras(
 		groups := buildMihomoProxyGroups(strictTags, qualityTags, proxyTags, downloadTags, allTags, strictGuard)
 		for i := range groups {
 			if groups[i].Name == "Proxy" {
-				if len(quotaStatusLabels) > 0 {
-					groups[i].Proxies = append(append([]string(nil), quotaStatusLabels...), groups[i].Proxies...)
-				}
 				if len(regionTagList) > 0 {
 					groups[i].Proxies = append(groups[i].Proxies, regionTagList...)
+				}
+				if len(quotaStatusLabels) > 0 {
+					groups[i].Proxies = append(groups[i].Proxies, quotaStatusLabels...)
 				}
 			} else if (groups[i].Name == "Quality" || groups[i].Name == "Download") && len(regionTagList) > 0 {
 				groups[i].Proxies = append(groups[i].Proxies, regionTagList...)
@@ -463,6 +463,7 @@ func buildMihomoGroupsWithPolicyAndExtras(
 	var bizGroups []mihomoProxyGroup
 	var bizNames []string
 	emitted := make(map[string]bool)
+	strictGroupNames := make(map[string]bool)
 	hasRelaySpec := false
 	quotaAttached := false
 
@@ -504,8 +505,11 @@ func buildMihomoGroupsWithPolicyAndExtras(
 			members = append(members, regionTagList...)
 		}
 		if len(quotaStatusLabels) > 0 && role == "proxy" && !g.StrictNoExternalSub {
-			members = append(append([]string(nil), quotaStatusLabels...), members...)
+			members = append(members, quotaStatusLabels...)
 			quotaAttached = true
+		}
+		if role == "strict" || g.StrictNoExternalSub {
+			strictGroupNames[gName] = true
 		}
 		bizGroups = append(bizGroups, mihomoProxyGroup{
 			Name:    gName,
@@ -526,8 +530,8 @@ func buildMihomoGroupsWithPolicyAndExtras(
 	}
 	if len(quotaStatusLabels) > 0 && !quotaAttached {
 		for i := range bizGroups {
-			if bizGroups[i].Name != "Strict" {
-				bizGroups[i].Proxies = append(append([]string(nil), quotaStatusLabels...), bizGroups[i].Proxies...)
+			if !strictGroupNames[bizGroups[i].Name] && bizGroups[i].Name != "Strict" {
+				bizGroups[i].Proxies = append(bizGroups[i].Proxies, quotaStatusLabels...)
 				break
 			}
 		}

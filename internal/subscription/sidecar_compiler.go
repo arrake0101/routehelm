@@ -149,6 +149,7 @@ func (m *Manager) CompileForSidecar(ctx context.Context, opts SidecarCompileOpti
 				profileName = filepath.Base(cleanPath)
 			}
 			nodeCount = countConcreteProxyOutbounds(doc)
+			extraSecrets = append(extraSecrets, extractSnapshotOutboundSecrets(doc)...)
 			break
 		}
 		if m == nil || m.store == nil {
@@ -1102,4 +1103,40 @@ func countConcreteProxyOutbounds(doc map[string]any) int {
 		}
 	}
 	return count
+}
+
+func extractSnapshotOutboundSecrets(doc map[string]any) []string {
+	raw, ok := doc["outbounds"].([]any)
+	if !ok {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var out []string
+	var walk func(v any)
+	walk = func(v any) {
+		switch node := v.(type) {
+		case map[string]any:
+			for k, val := range node {
+				switch strings.ToLower(strings.TrimSpace(k)) {
+				case "password", "uuid", "private_key", "auth_str", "token", "short_id", "pre_shared_key", "secret":
+					if s, ok := val.(string); ok {
+						if clean := strings.TrimSpace(s); clean != "" && clean != "info" {
+							if _, dup := seen[clean]; !dup {
+								seen[clean] = struct{}{}
+								out = append(out, clean)
+							}
+						}
+					}
+				default:
+					walk(val)
+				}
+			}
+		case []any:
+			for _, elem := range node {
+				walk(elem)
+			}
+		}
+	}
+	walk(raw)
+	return out
 }

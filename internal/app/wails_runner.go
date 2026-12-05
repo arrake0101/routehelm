@@ -18,6 +18,7 @@ func init() {
 	application.RegisterEvent[any]("settings:updated")
 	application.RegisterEvent[any]("settings:preview")
 	application.RegisterEvent[any]("settings:hitl_required")
+	application.RegisterEvent[any]("setup:updated")
 	application.RegisterEvent[any]("vault:updated")
 	application.RegisterEvent[any]("i18n:updated")
 	application.RegisterEvent[any]("shell:updated")

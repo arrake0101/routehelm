@@ -34,6 +34,7 @@ declare module "@wailsio/runtime" {
             "settings:hitl_required": any;
             "settings:preview": any;
             "settings:updated": any;
+            "setup:updated": any;
             "sftp:progress": any;
             "shell:minimized_to_tray": any;
             "shell:quit_blocked": any;

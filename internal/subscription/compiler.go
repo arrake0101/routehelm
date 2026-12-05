@@ -2170,7 +2170,7 @@ func runSingBoxValidationGate(
 	}
 	_ = tmp.Close()
 
-	checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(checkCtx, bin, "check", "-c", tmpPath)
 	hideConsoleWindowIfWindows(cmd)
@@ -2178,7 +2178,11 @@ func runSingBoxValidationGate(
 	if cerr != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg == "" {
-			msg = cerr.Error()
+			if checkCtx.Err() != nil {
+				msg = checkCtx.Err().Error()
+			} else {
+				msg = cerr.Error()
+			}
 		}
 		if scrubFn != nil {
 			msg = scrubFn(msg, extraSecrets...)

@@ -437,7 +437,9 @@ describe('Wave 2 Remediation Regression Tests', () => {
     });
     expect(createSpy.mock.calls[0][0].authKind).toBe('ssh_private_key');
     expect(createSpy.mock.calls[0][0].secret).toBe(pemKey);
-    expect((screen.getByTestId('add-host-secret-input') as HTMLInputElement).value).toBe('');
+    await waitFor(() => {
+      expect((screen.getByTestId('add-host-secret-input') as HTMLInputElement).value).toBe('');
+    });
   });
 
   it('prevents CJK characters in monospace zones (MarkdownMessage code & Chinese host names)', async () => {

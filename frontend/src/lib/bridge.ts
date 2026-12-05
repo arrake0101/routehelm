@@ -3549,6 +3549,7 @@ export const LogsApi = {
       'settings:updated',
       'settings:preview',
       'settings:hitl_required',
+      'setup:updated',
       'vault:updated',
       'i18n:updated',
       'shell:updated',

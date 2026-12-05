@@ -160,3 +160,17 @@ func TestUpdateConnectorHealthWithRevSanitizesFingerprintAndPreservesSecret(t *t
 		t.Fatalf("UpdateConnectorHealthWithRev must never alter SecretRef, got %q", updated.SecretRef)
 	}
 }
+
+func TestSetConnectorEnabledMaterializesUnconfiguredBuiltinPreset(t *testing.T) {
+	mgr, err := NewManager(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	_, saved, _, err := mgr.SetConnectorEnabledWithRev("cloudflare", true)
+	if err != nil {
+		t.Fatalf("SetConnectorEnabledWithRev on unconfigured builtin preset: %v", err)
+	}
+	if !saved.Builtin || !saved.Enabled || saved.ID != "cloudflare" {
+		t.Fatalf("unexpected materialized preset: %+v", saved)
+	}
+}

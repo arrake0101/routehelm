@@ -135,12 +135,15 @@ func (r *ConnectorRuntime) notifyAuthExpired(connectorID string, statusCode int,
 	}
 }
 
-func detectPassiveAuthExpiry(conn config.ConnectorConfig, statusCode int, rawResp []byte) (bool, string) {
+func detectPassiveAuthExpiry(conn config.ConnectorConfig, reqPath string, statusCode int, rawResp []byte) (bool, string) {
 	if statusCode == http.StatusUnauthorized {
 		return true, "HTTP 401 Unauthorized"
 	}
-	// Never treat 5xx, 404, 429, or generic 403 permission denials as expired credentials.
 	if statusCode < 200 || statusCode >= 500 {
+		return false, ""
+	}
+	cleanPath := strings.TrimRight(strings.ToLower(strings.TrimSpace(reqPath)), "/")
+	if !strings.HasSuffix(cleanPath, "/user/tokens/verify") {
 		return false, ""
 	}
 	if spec, ok := config.MatchBuiltinConnectorFamily(conn.ID, conn.BaseURL); ok && spec.ID == config.BuiltinConnectorCloudflare {
@@ -1093,8 +1096,7 @@ func (r *ConnectorRuntime) ExecuteHTTPCall(
 		rawResp = rawResp[:connectorHTTPMaxRespBytes]
 	}
 
-	// Passive E7 401 / explicit Cloudflare expired-token detector (never fires on timeout/5xx/403-scope).
-	if expired, reason := detectPassiveAuthExpiry(conn, resp.StatusCode, rawResp); expired {
+	if expired, reason := detectPassiveAuthExpiry(conn, req.URL.Path, resp.StatusCode, rawResp); expired {
 		r.notifyAuthExpired(conn.ID, resp.StatusCode, reason)
 	}
 

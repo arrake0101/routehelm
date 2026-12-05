@@ -624,6 +624,8 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     void refreshSetupInbox(true);
   }, [refreshSetupInbox]);
 
+  const setupOpenSeqRef = useRef(0);
+
   const handleOpenSetupSession = useCallback(
     (req: ConfigDrawerOpenRequest) => {
       const targetKind: 'connector' | 'probe_panel' =
@@ -635,6 +637,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
             ? 'migrate'
             : 'setup';
       const localeCode = resolveEffectiveLocale(settingsRef.current.ui.locale);
+      const seq = ++setupOpenSeqRef.current;
       void AgentApi.openOrResumeSetupSession({
         targetKind,
         targetId: req.targetId,
@@ -642,6 +645,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         locale: localeCode,
       })
         .then((res) => {
+          if (setupOpenSeqRef.current !== seq) return;
           setSharedAgentSessionId(res.sessionId);
           setSharedAgentSessionSyncNonce((v) => v + 1);
           setAgentMounted(true);
@@ -662,6 +666,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           }
         })
         .catch((err) => {
+          if (setupOpenSeqRef.current !== seq) return;
           setShellError(err instanceof Error ? err.message : String(err));
         });
     },

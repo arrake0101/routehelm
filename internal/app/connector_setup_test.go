@@ -767,3 +767,22 @@ func TestP25OpenOrResumeSetupSessionAuditAndListConnectors(t *testing.T) {
 		t.Fatalf("expected 1 setup session in ListSessions(category=setup), got %+v err=%v", setupSessions, err)
 	}
 }
+
+func TestNormalizeLoopbackProxyListenAndNilVaultHealthRefresh(t *testing.T) {
+	cases := map[string]string{
+		"0.0.0.0:7897":        "127.0.0.1:7897",
+		"[::]:7897":           "127.0.0.1:7897",
+		"http://0.0.0.0:7897": "http://127.0.0.1:7897",
+		"127.0.0.1:7897":      "127.0.0.1:7897",
+	}
+	for in, want := range cases {
+		if got := normalizeLoopbackProxyListen(in); got != want {
+			t.Fatalf("normalizeLoopbackProxyListen(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	svc := &SettingsService{deps: &Deps{}}
+	if _, err := svc.RefreshConnectorHealth(true); err == nil {
+		t.Fatalf("expected error instead of panic when Vault is nil")
+	}
+}

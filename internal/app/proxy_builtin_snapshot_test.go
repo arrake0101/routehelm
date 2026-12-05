@@ -138,6 +138,16 @@ func TestProxyService_BuiltinSnapshotDecouplingManualAndAutoUpdate(t *testing.T)
 	if compiledDecoupled.ProfileName != "Desktop Main" {
 		t.Fatalf("expected ProfileName='Desktop Main', got %q", compiledDecoupled.ProfileName)
 	}
+	foundSnapSecret := false
+	for _, s := range compiledDecoupled.ExtraSecrets {
+		if s == "pass-node-1" {
+			foundSnapSecret = true
+			break
+		}
+	}
+	if !foundSnapSecret {
+		t.Fatalf("expected CompileForSidecar snapshot path to retain ExtraSecrets for log scrubbing, got %v", compiledDecoupled.ExtraSecrets)
+	}
 
 	// Configure autoUpdate via HTTP Bridge RPC and verify interval clamping (>=15)
 	handler := NewHTTPHandler(deps, nil)

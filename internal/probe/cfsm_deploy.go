@@ -275,8 +275,8 @@ func resolveTokenOrRef(ctx context.Context, v *vault.Vault, rawOrRef string) (st
 		return "", nil
 	}
 	if strings.HasPrefix(strings.ToLower(trimmed), "vault://") {
-		if !vault.IsValidVaultRef(trimmed) || !vault.HasScopePrefix(trimmed, vault.ScopeProbe) {
-			return "", fmt.Errorf("%w: secret handle must use vault://probe/ scope", ErrInvalidProbeInput)
+		if !vault.IsValidVaultRef(trimmed) || !vault.HasScopePrefix(trimmed, vault.ScopeProbe, vault.ScopeConnector) {
+			return "", fmt.Errorf("%w: secret handle must use vault://probe/ or vault://connector/ scope", ErrInvalidProbeInput)
 		}
 		if v == nil {
 			return "", errors.New("vault unavailable to resolve secret handle")

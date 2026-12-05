@@ -247,6 +247,9 @@ export function PublishTab({
 
   const onRevealRef = useRef(onRevealPublishURL);
   onRevealRef.current = onRevealPublishURL;
+  const activeProfileIdRef = useRef(selectedId);
+  activeProfileIdRef.current = selectedId;
+  const actionSeqRef = useRef(0);
 
   // Wipe revealed URL on unmount
   useEffect(() => {
@@ -267,9 +270,11 @@ export function PublishTab({
       found &&
       (!draftState || !profiles.some((p) => p.id === draftState.id) || found.id !== draftState.id)
     ) {
+      actionSeqRef.current += 1;
       setSelectedId(found.id);
       setDraft(cloneSubProfile(found));
       setPreview(null);
+      setConnectivity(null);
       setRevealed(null);
       setQrSvgDataUri('');
     }
@@ -419,92 +424,149 @@ export function PublishTab({
 
   const handleSave = async (): Promise<SubscriptionProfile | null> => {
     if (!draft) return null;
+    const reqProfileId = draft.id;
+    const seq = ++actionSeqRef.current;
     setBusyAction('save');
     setErrorMsg('');
     setStatusMsg('');
     try {
       const saved = await onSaveProfile(draft);
+      if (actionSeqRef.current !== seq || (reqProfileId && activeProfileIdRef.current !== reqProfileId)) {
+        return saved;
+      }
       setDraft(cloneSubProfile(saved));
       setSelectedId(saved.id);
       setStatusMsg(t('sub.publish.savedNotice'));
       return saved;
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      if (actionSeqRef.current === seq) {
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      }
       return null;
     } finally {
-      setBusyAction(null);
+      if (actionSeqRef.current === seq) {
+        setBusyAction(null);
+      }
     }
   };
 
   const handlePreviewCompile = async () => {
     if (!draft) return;
+    const reqProfileId = draft.id;
+    const seq = ++actionSeqRef.current;
     setBusyAction('preview');
     setErrorMsg('');
     setStatusMsg('');
     try {
       const saved = await onSaveProfile(draft);
+      if (actionSeqRef.current !== seq || (reqProfileId && activeProfileIdRef.current !== reqProfileId)) {
+        return;
+      }
       setDraft(cloneSubProfile(saved));
       const res = await onPreviewCompile(saved.id);
+      if (actionSeqRef.current !== seq || activeProfileIdRef.current !== saved.id) {
+        return;
+      }
       setPreview(res);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      if (actionSeqRef.current === seq) {
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setBusyAction(null);
+      if (actionSeqRef.current === seq) {
+        setBusyAction(null);
+      }
     }
   };
 
   const handleTestConnectivity = async () => {
     if (!draft) return;
+    const reqProfileId = draft.id;
+    const seq = ++actionSeqRef.current;
     setBusyAction('connectivity');
     setErrorMsg('');
     setStatusMsg('');
     try {
       const saved = await onSaveProfile(draft);
+      if (actionSeqRef.current !== seq || (reqProfileId && activeProfileIdRef.current !== reqProfileId)) {
+        return;
+      }
       setDraft(cloneSubProfile(saved));
       const runner =
         onTestConnectivity ?? ((pid: string) => SubscriptionsApi.testProfileConnectivity(pid));
       const res = await runner(saved.id);
+      if (actionSeqRef.current !== seq || activeProfileIdRef.current !== saved.id) {
+        return;
+      }
       setConnectivity(res);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      if (actionSeqRef.current === seq) {
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setBusyAction(null);
+      if (actionSeqRef.current === seq) {
+        setBusyAction(null);
+      }
     }
   };
 
   const handlePublishNow = async () => {
     if (!draft) return;
+    const reqProfileId = draft.id;
+    const seq = ++actionSeqRef.current;
     setBusyAction('publish');
     setErrorMsg('');
     setStatusMsg('');
     try {
       const saved = await onSaveProfile(draft);
+      if (actionSeqRef.current !== seq || (reqProfileId && activeProfileIdRef.current !== reqProfileId)) {
+        return;
+      }
       const res = await onPublishSubscription(saved.id);
+      if (actionSeqRef.current !== seq || activeProfileIdRef.current !== saved.id) {
+        return;
+      }
       setDraft(cloneSubProfile(res.profile));
       if (res.preview) setPreview(res.preview);
       setStatusMsg(res.verifyMessage || t('sub.publish.publishedNotice'));
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      if (actionSeqRef.current === seq) {
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setBusyAction(null);
+      if (actionSeqRef.current === seq) {
+        setBusyAction(null);
+      }
     }
   };
 
   const handleExportLocal = async () => {
     if (!draft) return;
+    const reqProfileId = draft.id;
+    const seq = ++actionSeqRef.current;
     setBusyAction('export');
     setErrorMsg('');
     setStatusMsg('');
     try {
       const saved = await onSaveProfile(draft);
+      if (actionSeqRef.current !== seq || (reqProfileId && activeProfileIdRef.current !== reqProfileId)) {
+        return;
+      }
       const res = await onExportLocal(saved.id);
+      if (actionSeqRef.current !== seq || activeProfileIdRef.current !== saved.id) {
+        return;
+      }
       setDraft(cloneSubProfile(res.profile));
       if (res.preview) setPreview(res.preview);
       setStatusMsg(res.verifyMessage || t('sub.publish.exportedNotice'));
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      if (actionSeqRef.current === seq) {
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setBusyAction(null);
+      if (actionSeqRef.current === seq) {
+        setBusyAction(null);
+      }
     }
   };
 
@@ -543,17 +605,26 @@ export function PublishTab({
   const ensureRevealed = async (): Promise<RevealedPublishURL | null> => {
     if (!draft) return null;
     if (revealed) return revealed;
+    const reqProfileId = draft.id;
+    const seq = ++actionSeqRef.current;
     setBusyAction('reveal');
     setErrorMsg('');
     try {
       const data = await onRevealPublishURL(draft.id);
+      if (actionSeqRef.current !== seq || activeProfileIdRef.current !== reqProfileId) {
+        return null;
+      }
       setRevealed(data);
       return data;
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      if (actionSeqRef.current === seq) {
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      }
       return null;
     } finally {
-      setBusyAction(null);
+      if (actionSeqRef.current === seq) {
+        setBusyAction(null);
+      }
     }
   };
 

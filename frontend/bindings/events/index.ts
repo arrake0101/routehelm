@@ -139,6 +139,11 @@ export const SettingsPreview = "settings:preview";
 export const SettingsUpdated = "settings:updated";
 
 /**
+ * Name of the custom event "setup:updated".
+ */
+export const SetupUpdated = "setup:updated";
+
+/**
  * Name of the custom event "sftp:progress".
  */
 export const SftpProgress = "sftp:progress";

@@ -194,12 +194,18 @@ func TestWave30CFSMVerifyConnectClearAndNativeHubWS(t *testing.T) {
 	if !vres.Valid || vres.Status != "active" || len(vres.Accounts) != 1 || vres.Accounts[0].WorkersSubdomain != "test-sub" || !vres.HasCustomDomainPerm || len(vres.Zones) != 1 {
 		t.Fatalf("unexpected VerifyCloudflareToken result: %+v", vres)
 	}
-	// Reject non-probe Vault scope handles (both valid other-scope and malformed vault://)
 	for _, badRef := range []string{"vault://hosts/not-allowed", "vault://host/not-allowed"} {
 		badScope, err := VerifyCloudflareToken(ctx, deps, badRef)
 		if err != nil || badScope.Valid || !strings.Contains(badScope.Error, "vault://probe/") {
 			t.Fatalf("expected scope rejection for %s, got res=%+v err=%v", badRef, badScope, err)
 		}
+	}
+	if _, err := v.StoreWithRef(ctx, "vault://connector/cloudflare", "Built-in CF Token", vault.KindAPIKey, "", vault.SecretPayload{Secret: testCFToken}); err != nil {
+		t.Fatalf("store connector cf token: %v", err)
+	}
+	connRes, err := VerifyCloudflareToken(ctx, deps, "vault://connector/cloudflare")
+	if err != nil || !connRes.Valid {
+		t.Fatalf("expected vault://connector/cloudflare to verify cleanly, got res=%+v err=%v", connRes, err)
 	}
 
 	// 2. Mock native CF-Server-Monitor panel (private -> admin JWT auth + /api/servers + /api/ws batchUpdate)

@@ -586,7 +586,7 @@ func sha256HexPrefix16(secret string) string {
 // CRITICAL: marks status="expired" ONLY on explicit HTTP 401 or Cloudflare status=="expired"|"disabled";
 // marks "unreachable" on timeout/DNS/5xx — NEVER falsely marks expired!
 func (s *SettingsService) RefreshConnectorHealth(force bool) (SetupInboxStatus, error) {
-	if s == nil || s.deps == nil || s.deps.Config == nil {
+	if s == nil || s.deps == nil || s.deps.Config == nil || s.deps.Vault == nil {
 		return SetupInboxStatus{}, errors.New("settings service unavailable")
 	}
 	ctx := context.Background()
@@ -659,8 +659,25 @@ func (s *SettingsService) RefreshConnectorHealth(force bool) (SetupInboxStatus, 
 			upd.MissingScopes = &ms
 		}
 
-		nextSettings, _, rev, uerr := s.deps.Config.UpdateConnectorHealthWithRev(c.ID, upd)
-		if uerr == nil {
+		s.setupMu.Lock()
+		latestCfg := s.deps.Config.Get()
+		stillMatches := false
+		for _, cur := range latestCfg.Connectors {
+			if strings.EqualFold(cur.ID, c.ID) {
+				stillMatches = cur.SecretRef == c.SecretRef &&
+					cur.KeyVersion == c.KeyVersion &&
+					cur.KeyFingerprint == c.KeyFingerprint
+				break
+			}
+		}
+		var nextSettings config.Settings
+		var rev uint64
+		var uerr error
+		if stillMatches {
+			nextSettings, _, rev, uerr = s.deps.Config.UpdateConnectorHealthWithRev(c.ID, upd)
+		}
+		s.setupMu.Unlock()
+		if stillMatches && uerr == nil {
 			changed = true
 			s.deps.emitSettingsUpdated(rev, nextSettings)
 		}
@@ -1326,6 +1343,28 @@ func (s *SettingsService) localProxyStatus() (bool, string) {
 	return false, ""
 }
 
+func normalizeLoopbackProxyListen(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	scheme := ""
+	hostPort := trimmed
+	if idx := strings.Index(trimmed, "://"); idx > 0 {
+		scheme = trimmed[:idx+3]
+		hostPort = trimmed[idx+3:]
+	}
+	host, port, err := net.SplitHostPort(hostPort)
+	if err != nil {
+		return trimmed
+	}
+	cleanHost := strings.TrimSpace(host)
+	if cleanHost == "" || cleanHost == "0.0.0.0" || cleanHost == "::" || cleanHost == "*" {
+		return scheme + net.JoinHostPort("127.0.0.1", port)
+	}
+	return trimmed
+}
+
 func (s *SettingsService) buildVerifyHTTPClient(useLocalProxy bool) (*http.Client, error) {
 	timeout := defaultVerifyTimeout
 	if s != nil && s.verifyTimeout > 0 {
@@ -1341,7 +1380,7 @@ func (s *SettingsService) buildVerifyHTTPClient(useLocalProxy bool) (*http.Clien
 	if !running || strings.TrimSpace(listen) == "" {
 		return nil, errors.New("local proxy is not running")
 	}
-	proxyRaw := listen
+	proxyRaw := normalizeLoopbackProxyListen(listen)
 	if !strings.Contains(proxyRaw, "://") {
 		proxyRaw = "http://" + proxyRaw
 	}

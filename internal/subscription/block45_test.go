@@ -413,6 +413,9 @@ func TestBlock45_AssemblyBlocks_OptInExternal_Manual_DetourDep_RegionAuto_QuotaC
 	if !foundQuotaA {
 		t.Fatalf("expected AirportA remote quota status line in proxies: %v", aProxies)
 	}
+	if len(aGroups["Proxy"]) > 0 && strings.Contains(aGroups["Proxy"][0], "📊") {
+		t.Fatalf("quota pseudo-node must not occupy Proxy[0] default slot: %v", aGroups["Proxy"])
+	}
 
 	// Case 3: Manual mode picking ONLY usResFixed -> auto-pulls hkJump fixed detour dependency!
 	profManual, err := h.mgr.SaveSubscriptionProfile(ctx, subscription.SubscriptionProfile{

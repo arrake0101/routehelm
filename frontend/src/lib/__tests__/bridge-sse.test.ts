@@ -115,9 +115,21 @@ describe('LogsApi.subscribe HTTP SSE multiplexing and rev split', () => {
     expect(appSettingsEvents).toHaveLength(1);
 
     // Other SSE events still fan out to matching subscribers
+    const setupEvents: unknown[] = [];
+    const unsubSetup = LogsApi.subscribe(
+      (ev, data) => {
+        if (ev === 'setup:updated') {
+          setupEvents.push(data);
+        }
+      },
+      { events: ['setup:updated'] },
+    );
     es.emit('agent:stream', { text: 'ok' });
     es.emit('flow:run', { runId: 'r1' });
+    es.emit('setup:updated', { expiredCount: 1 });
     expect(agentEvents).toHaveLength(1);
+    expect(setupEvents).toEqual([{ expiredCount: 1 }]);
+    unsubSetup();
     expect(workflowEvents).toHaveLength(1);
 
     // Ref-counted cleanup closes EventSource only after the final subscriber unsubscribes
