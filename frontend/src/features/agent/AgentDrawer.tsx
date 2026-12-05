@@ -91,6 +91,7 @@ export interface AgentDrawerProps {
   contextSeed?: AgentContextSeed | null;
   legacyPromptSeed?: string;
   sharedSessionId?: string;
+  sharedSessionSyncNonce?: number;
   initialDraft?: string;
   sharedContextRefs?: AgentContextRef[];
   externalFocusTick?: number;
@@ -102,6 +103,7 @@ export interface AgentDrawerProps {
   onOpenAgentSettings: () => void;
   onJumpToHost?: (hostId: string) => boolean | void;
   onOpenSubscriptions?: () => void;
+  onOpenProxy?: () => void;
   onJumpToWorkflow?: (workflowId: string, nodeId?: string) => boolean | void | Promise<boolean | void>;
   /** Alias for onJumpToWorkflow */
   onJumpToFlow?: (slug: string, stepId?: string) => boolean | void | Promise<boolean | void>;
@@ -239,6 +241,7 @@ function AgentDrawerImpl({
   contextSeed,
   legacyPromptSeed,
   sharedSessionId = '',
+  sharedSessionSyncNonce = 0,
   initialDraft = '',
   sharedContextRefs,
   externalFocusTick = 0,
@@ -250,10 +253,12 @@ function AgentDrawerImpl({
   onOpenAgentSettings,
   onJumpToHost,
   onOpenSubscriptions,
+  onOpenProxy,
   onJumpToWorkflow,
   onJumpToFlow,
   onOpenWorkflowRun,
   onOpenFlowRun,
+  onUiNav,
   onUnreadCronChange,
   onSettingsHitlRequired,
   onActiveSessionChange,
@@ -397,6 +402,7 @@ function AgentDrawerImpl({
   const sidebarInjectedHostRefIdRef = useRef<string | null>(null);
   const hasLoadedHostsRef = useRef(false);
   const lastHydratedSharedSessionIdRef = useRef<string>('');
+  const lastHydratedSharedSyncNonceRef = useRef<number>(0);
   const lastSyncedContextRefsRef = useRef<AgentContextRef[]>(sharedContextRefs ?? []);
   const localeRef = useRef(locale);
   localeRef.current = locale;
@@ -686,14 +692,22 @@ function AgentDrawerImpl({
       lastHydratedSharedSessionIdRef.current = '';
       return;
     }
+    const nonceChanged =
+      sharedSessionSyncNonce > 0 &&
+      sharedSessionSyncNonce !== lastHydratedSharedSyncNonceRef.current;
     if (
-      sharedSessionId !== activeSessionIdRef.current &&
-      sharedSessionId !== lastHydratedSharedSessionIdRef.current
+      nonceChanged ||
+      (sharedSessionId !== activeSessionIdRef.current &&
+        sharedSessionId !== lastHydratedSharedSessionIdRef.current)
     ) {
       lastHydratedSharedSessionIdRef.current = sharedSessionId;
+      lastHydratedSharedSyncNonceRef.current = sharedSessionSyncNonce;
+      if (nonceChanged) {
+        setView('chat');
+      }
       void loadSessionRef.current(sharedSessionId, { preserveRunningOnSameSession: true });
     }
-  }, [open, sharedSessionId]);
+  }, [open, sharedSessionId, sharedSessionSyncNonce]);
 
   useEffect(() => {
     const prev = lastSyncedContextRefsRef.current;
@@ -813,6 +827,11 @@ function AgentDrawerImpl({
     ) {
       setContextRefs((prev) => {
         const map = new Map(prev.map((r) => [r.id, r]));
+        if (contextSeed.contextRefs.some((r) => r.type === 'subscription_profile')) {
+          for (const [k, v] of map.entries()) {
+            if (v.type === 'subscription_profile') map.delete(k);
+          }
+        }
         for (const r of contextSeed.contextRefs) {
           map.set(r.id, r);
         }
@@ -1144,6 +1163,7 @@ function AgentDrawerImpl({
                           failPolicy: hs.failPolicy ?? p.failPolicy,
                           matrix: hs.matrix ?? p.matrix,
                           connectorPreview: hs.connectorPreview ?? p.connectorPreview,
+                          subscriptionPreview: hs.subscriptionPreview ?? p.subscriptionPreview,
                           ...(hs.riskTier !== undefined ? { riskTier: hs.riskTier } : {}),
                           ...(hs.canGrantSessionHost !== undefined
                             ? { canGrantSessionHost: hs.canGrantSessionHost }
@@ -1243,22 +1263,32 @@ function AgentDrawerImpl({
         void refreshUnreadRef.current();
       } else if (ev === 'agent:session_updated' && data && typeof data === 'object') {
         const upd = data as Partial<AgentSessionUpdatedPayload>;
-        if (upd.sessionId && typeof upd.title === 'string') {
-          const nextTitle = upd.title;
-          const exists = sessionsRef.current.some((s) => s.id === upd.sessionId);
-          setSessions((prev) =>
-            prev.map((s) =>
-              s.id === upd.sessionId
-                ? { ...s, title: nextTitle, updatedAt: upd.updatedAt || s.updatedAt }
-                : s,
-            ),
-          );
-          if (!exists && (!editingTitleRef.current || activeSessionIdRef.current !== upd.sessionId)) {
-            if (openRef.current) {
-              void refreshSessionsRef.current();
-            } else {
-              dirtySessionsRef.current = true;
+        if (upd.sessionId) {
+          if (typeof upd.title === 'string') {
+            const nextTitle = upd.title;
+            const exists = sessionsRef.current.some((s) => s.id === upd.sessionId);
+            setSessions((prev) =>
+              prev.map((s) =>
+                s.id === upd.sessionId
+                  ? { ...s, title: nextTitle, updatedAt: upd.updatedAt || s.updatedAt }
+                  : s,
+              ),
+            );
+            if (!exists && (!editingTitleRef.current || activeSessionIdRef.current !== upd.sessionId)) {
+              if (openRef.current) {
+                void refreshSessionsRef.current();
+              } else {
+                dirtySessionsRef.current = true;
+              }
             }
+          }
+          if (
+            upd.sessionId === activeSessionIdRef.current &&
+            openRef.current &&
+            !streamingRunIdRef.current &&
+            !sendingRef.current
+          ) {
+            void loadSessionRef.current(upd.sessionId, { preserveRunningOnSameSession: true });
           }
         }
       } else if (ev === 'agent:providers' && data && typeof data === 'object') {
@@ -2875,6 +2905,7 @@ function AgentDrawerImpl({
                 onSelectQuickPrompt={handleSelectQuickPrompt}
                 onJumpToHost={onJumpToHost}
                 onOpenSubscriptions={onOpenSubscriptions}
+                onOpenProxy={onOpenProxy ?? (onUiNav ? () => onUiNav({ route: 'proxy' }) : undefined)}
                 onChoiceResolved={handleRunbookChoiceResolved}
                 onResolveSecretInput={handleResolveSecretInput}
                 onApproveHitl={handleApproveHitl}

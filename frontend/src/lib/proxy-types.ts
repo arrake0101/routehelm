@@ -37,6 +37,11 @@ export interface ProxyRuntimeStatus {
   activeSourceKind: ProxySourceKind;
   activeProfileId: string;
   activeProfileName: string;
+  activeProfileVersion?: number;
+  latestPublishedVersion?: number;
+  activeProfileLastUpdated?: string;
+  activeProfileAutoUpdate?: boolean;
+  activeProfileAutoUpdateInterval?: number;
   upRateBps: number;
   downRateBps: number;
   upTotalBytes: number;
@@ -228,6 +233,12 @@ export interface ProxyApiBridge {
   setMode(mode: ProxyMode): Promise<ProxyRuntimeStatus>;
   setSystemProxy(enabled: boolean): Promise<ProxyRuntimeStatus>;
   selectProfile(sourceKind: ProxySourceKind, profileId: string): Promise<ProxyRuntimeStatus>;
+  refreshBuiltinProfile?(profileId: string): Promise<ProxyRuntimeStatus>;
+  updateBuiltinProfileSettings?(
+    profileId: string,
+    autoUpdate: boolean,
+    intervalMinutes: number,
+  ): Promise<ProxyRuntimeStatus>;
   getGroups(): Promise<ProxyGroupDTO[]>;
   selectGroupNode(group: string, node: string): Promise<ProxyGroupDTO[]>;
   testNodeDelay(node: string, testUrl?: string, timeoutMs?: number): Promise<number>;

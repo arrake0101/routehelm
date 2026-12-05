@@ -234,10 +234,38 @@ func newAppProxyManager(d *Deps) *proxy.Manager {
 				cacheFilePath = filepath.Join(cacheDir, "singbox", "cache.db")
 			}
 
+			snapshotPath := ""
+			profileNameOverride := ""
+			if strings.EqualFold(strings.TrimSpace(req.SourceKind), proxy.SourceSubscriptionProfile) && strings.TrimSpace(req.ProfileID) != "" && d.Proxy != nil {
+				if meta, found, merr := d.Proxy.GetBuiltinProfileMeta(req.ProfileID); merr == nil && found && strings.TrimSpace(meta.SnapshotPath) != "" {
+					if st, serr := os.Stat(meta.SnapshotPath); serr == nil && !st.IsDir() && st.Size() > 0 {
+						snapshotPath = meta.SnapshotPath
+					}
+				}
+				if snapshotPath == "" {
+					snapArt, serr := d.Subscription.CompileBuiltinProfileSnapshot(ctx, req.ProfileID, customBin)
+					if serr != nil {
+						return proxy.CompileResult{}, serr
+					}
+					profileNameOverride = snapArt.ProfileName
+					writtenMeta, werr := d.Proxy.WriteBuiltinProfileSnapshot(req.ProfileID, snapArt.ConfigJSON, snapArt.PublishVersion)
+					clear(snapArt.ConfigJSON)
+					for i := range snapArt.ExtraSecrets {
+						snapArt.ExtraSecrets[i] = ""
+					}
+					if werr != nil {
+						return proxy.CompileResult{}, werr
+					}
+					snapshotPath = writtenMeta.SnapshotPath
+				}
+			}
+
 			compiled, err := d.Subscription.CompileForSidecar(ctx, subscription.SidecarCompileOptions{
 				SourceKind:          req.SourceKind,
 				ProfileID:           req.ProfileID,
 				ExternalFilePath:    req.ExternalFilePath,
+				SnapshotFilePath:    snapshotPath,
+				ProfileNameOverride: profileNameOverride,
 				MixedListenHost:     req.MixedListenHost,
 				MixedPort:           req.MixedPort,
 				AllowLAN:            req.AllowLAN,
@@ -601,6 +629,30 @@ func (s *ProxyService) enrichStatus(ctx context.Context, base proxy.ProxyRuntime
 		}
 		base.ActiveProfileID = lp.ActiveProfileID
 		base.ActiveProfileName = s.resolveProfileDisplayName(ctx, lp.ActiveSourceKind, lp.ActiveProfileID)
+	}
+
+	// Enrich built-in SubscriptionProfile snapshot version & auto-update metadata (SFW-style decoupled status).
+	effSourceKind := strings.ToLower(strings.TrimSpace(base.ActiveSourceKind))
+	effProfileID := strings.TrimSpace(base.ActiveProfileID)
+	if effSourceKind == proxy.SourceSubscriptionProfile && effProfileID != "" && s.deps != nil {
+		if s.deps.Proxy != nil {
+			if meta, found, merr := s.deps.Proxy.GetBuiltinProfileMeta(effProfileID); merr == nil && found {
+				base.ActiveProfileVersion = meta.LoadedVersion
+				base.ActiveProfileLastUpdated = meta.LastUpdated
+				base.ActiveProfileAutoUpdate = meta.AutoUpdate
+				base.ActiveProfileAutoUpdateInterval = proxy.NormalizeAutoUpdateIntervalMinutes(meta.AutoUpdateIntervalMinutes)
+			} else {
+				base.ActiveProfileAutoUpdateInterval = proxy.DefaultAutoUpdateIntervalMinutes
+			}
+		}
+		if s.deps.Store != nil {
+			if rec, gerr := s.deps.Store.GetSubscriptionProfile(ctx, effProfileID); gerr == nil {
+				base.LatestPublishedVersion = rec.PublishVersion
+				if base.ActiveProfileName == "" {
+					base.ActiveProfileName = rec.Name
+				}
+			}
+		}
 	}
 
 	sha := kInfo.SHA256
@@ -1692,6 +1744,101 @@ func (s *ProxyService) UpdateManagedProfile(req UpdateManagedProfileRequest) (pr
 	return saved, nil
 }
 
+// RefreshBuiltinProfile explicitly recompiles the built-in SubscriptionProfile into its pinned
+// snapshot (<dataDir>/proxy_profiles/builtin_<profileId>.json), updates loadedVersion & lastUpdated,
+// and smoothly hot-reloads Local Proxy if this built-in profile is currently running.
+func (s *ProxyService) RefreshBuiltinProfile(profileId string) (ProxyRuntimeStatusDTO, error) {
+	ctx, cancel := s.opContext(proxyStartRPCTimeout)
+	defer cancel()
+	return s.refreshBuiltinProfileWithContext(ctx, profileId)
+}
+
+func (s *ProxyService) refreshBuiltinProfileWithContext(ctx context.Context, profileId string) (ProxyRuntimeStatusDTO, error) {
+	if s == nil || s.deps == nil || s.deps.Proxy == nil || s.deps.Subscription == nil {
+		return ProxyRuntimeStatusDTO{}, errors.New("proxy runtime unavailable")
+	}
+	cleanID := strings.TrimSpace(profileId)
+	if cleanID == "" {
+		lp := s.localProxySettings()
+		if strings.EqualFold(strings.TrimSpace(lp.ActiveSourceKind), proxy.SourceSubscriptionProfile) {
+			cleanID = strings.TrimSpace(lp.ActiveProfileID)
+		}
+	}
+	if cleanID == "" {
+		return ProxyRuntimeStatusDTO{}, fmt.Errorf("%w: profileId is required", ErrInvalidInput)
+	}
+
+	customBin := strings.TrimSpace(s.localProxySettings().CustomBinPath)
+	snapArt, err := s.deps.Subscription.CompileBuiltinProfileSnapshot(ctx, cleanID, customBin)
+	if err != nil {
+		return s.enrichStatus(ctx, s.deps.Proxy.Status()), s.deps.scrubErr(err)
+	}
+	defer func() {
+		clear(snapArt.ConfigJSON)
+		for i := range snapArt.ExtraSecrets {
+			snapArt.ExtraSecrets[i] = ""
+		}
+	}()
+
+	meta, err := s.deps.Proxy.WriteBuiltinProfileSnapshot(cleanID, snapArt.ConfigJSON, snapArt.PublishVersion)
+	if err != nil {
+		return s.enrichStatus(ctx, s.deps.Proxy.Status()), s.deps.scrubErr(err)
+	}
+
+	if s.deps.Proxy.IsRunning() {
+		cur := s.deps.Proxy.Status()
+		if strings.EqualFold(strings.TrimSpace(cur.ActiveSourceKind), proxy.SourceSubscriptionProfile) && strings.TrimSpace(cur.ActiveProfileID) == cleanID {
+			if _, _, rerr := s.reloadWithRequest(ctx, ProxyStartRequest{
+				SourceKind: proxy.SourceSubscriptionProfile,
+				ProfileID:  cleanID,
+			}, true); rerr != nil {
+				return s.enrichStatus(ctx, s.deps.Proxy.Status()), s.deps.scrubErr(rerr)
+			}
+		}
+	}
+
+	enriched := s.enrichStatus(ctx, s.deps.Proxy.Status())
+	s.deps.Emit(proxy.EventProxyStatus, enriched)
+	if s.deps.Logs != nil {
+		s.deps.Logs.Publish(CategorySystem, "info", "proxy.builtin_refresh", fmt.Sprintf("Refreshed built-in proxy snapshot %q (v%d)", snapArt.ProfileName, meta.LoadedVersion), map[string]any{
+			"profileId":     cleanID,
+			"loadedVersion": meta.LoadedVersion,
+		})
+	}
+	return enriched, nil
+}
+
+// UpdateBuiltinProfileSettings persists autoUpdate and intervalMinutes for a built-in SubscriptionProfile snapshot.
+func (s *ProxyService) UpdateBuiltinProfileSettings(profileId string, autoUpdate bool, intervalMinutes int) (ProxyRuntimeStatusDTO, error) {
+	if s == nil || s.deps == nil || s.deps.Proxy == nil {
+		return ProxyRuntimeStatusDTO{}, errors.New("proxy runtime unavailable")
+	}
+	ctx, cancel := s.opContext(10 * time.Second)
+	defer cancel()
+
+	cleanID := strings.TrimSpace(profileId)
+	if cleanID == "" {
+		lp := s.localProxySettings()
+		if strings.EqualFold(strings.TrimSpace(lp.ActiveSourceKind), proxy.SourceSubscriptionProfile) {
+			cleanID = strings.TrimSpace(lp.ActiveProfileID)
+		}
+	}
+	if cleanID == "" {
+		return ProxyRuntimeStatusDTO{}, fmt.Errorf("%w: profileId is required", ErrInvalidInput)
+	}
+	if s.deps.Store != nil {
+		if _, err := s.deps.Store.GetSubscriptionProfile(ctx, cleanID); err != nil {
+			return s.enrichStatus(ctx, s.deps.Proxy.Status()), s.deps.scrubErr(err)
+		}
+	}
+	if _, err := s.deps.Proxy.UpdateBuiltinProfileSettings(cleanID, autoUpdate, intervalMinutes); err != nil {
+		return s.enrichStatus(ctx, s.deps.Proxy.Status()), s.deps.scrubErr(err)
+	}
+	enriched := s.enrichStatus(ctx, s.deps.Proxy.Status())
+	s.deps.Emit(proxy.EventProxyStatus, enriched)
+	return enriched, nil
+}
+
 // RefreshRemoteProfile re-downloads and validates a remote profile, updates LastUpdated,
 // and hot-reloads Sidecar ONLY if the downloaded content changed and this profile is active and running.
 func (s *ProxyService) RefreshRemoteProfile(id string) (proxy.ExternalProxyProfile, error) {
@@ -2511,6 +2658,7 @@ func (s *ProxyService) startRemoteProfileAutoUpdater() {
 				return
 			case <-ticker.C:
 				s.runDueRemoteProfileUpdates(bgCtx)
+				s.runDueBuiltinProfileUpdates(bgCtx)
 			}
 		}
 	})
@@ -2562,6 +2710,68 @@ func (s *ProxyService) runDueRemoteProfileUpdates(ctx context.Context) int {
 		if rerr != nil {
 			if !errors.Is(rerr, context.Canceled) && s.deps.Logs != nil {
 				s.deps.Logs.Publish(CategorySystem, "warn", "proxy.autoupdate", fmt.Sprintf("Auto-update remote profile %q failed: %s", p.Name, s.deps.scrubErr(rerr).Error()), nil)
+			}
+			continue
+		}
+		updatedCount++
+	}
+	return updatedCount
+}
+
+func (s *ProxyService) runDueBuiltinProfileUpdates(ctx context.Context) int {
+	if s == nil || s.deps == nil || s.deps.Proxy == nil || s.deps.Store == nil || s.deps.Subscription == nil || s.deps.isClosing() {
+		return 0
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return 0
+	}
+	metas, err := s.deps.Proxy.ListBuiltinProfileMetas()
+	if err != nil || len(metas) == 0 {
+		return 0
+	}
+
+	now := time.Now().UTC()
+	updatedCount := 0
+	for _, meta := range metas {
+		if ctx != nil && ctx.Err() != nil {
+			break
+		}
+		if !meta.AutoUpdate || strings.TrimSpace(meta.ProfileID) == "" {
+			continue
+		}
+		rec, gerr := s.deps.Store.GetSubscriptionProfile(ctx, meta.ProfileID)
+		if gerr != nil {
+			continue
+		}
+		// Only auto-refresh when a newer published version exists; draft edits never trigger auto-refresh.
+		if rec.PublishVersion <= meta.LoadedVersion {
+			continue
+		}
+		interval := time.Duration(proxy.NormalizeAutoUpdateIntervalMinutes(meta.AutoUpdateIntervalMinutes)) * time.Minute
+		var baseline time.Time
+		if ts := strings.TrimSpace(meta.LastUpdated); ts != "" {
+			if parsed, perr := time.Parse(time.RFC3339, ts); perr == nil {
+				baseline = parsed
+			}
+		}
+		attemptKey := "builtin:" + meta.ProfileID
+		s.autoUpdateMu.Lock()
+		if lastAttempt, ok := s.remoteLastAttempts[attemptKey]; ok && lastAttempt.After(baseline) {
+			baseline = lastAttempt
+		}
+		if !baseline.IsZero() && now.Sub(baseline) < interval {
+			s.autoUpdateMu.Unlock()
+			continue
+		}
+		s.remoteLastAttempts[attemptKey] = now
+		s.autoUpdateMu.Unlock()
+
+		refCtx, cancel := context.WithTimeout(ctx, proxyStartRPCTimeout)
+		_, rerr := s.refreshBuiltinProfileWithContext(refCtx, meta.ProfileID)
+		cancel()
+		if rerr != nil {
+			if !errors.Is(rerr, context.Canceled) && s.deps.Logs != nil {
+				s.deps.Logs.Publish(CategorySystem, "warn", "proxy.builtin_autoupdate", fmt.Sprintf("Auto-update built-in profile %q failed: %s", rec.Name, s.deps.scrubErr(rerr).Error()), nil)
 			}
 			continue
 		}

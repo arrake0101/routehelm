@@ -66,6 +66,10 @@ var reservedOutboundTags = map[string]bool{
 }
 
 func compilerForFormat(format, homeDir string) (Compiler, error) {
+	return compilerForFormatWithSources(format, homeDir, nil)
+}
+
+func compilerForFormatWithSources(format, homeDir string, sources []SubscriptionSource) (Compiler, error) {
 	tf, err := ValidateTargetFormat(format)
 	if err != nil {
 		return nil, err
@@ -76,15 +80,16 @@ func compilerForFormat(format, homeDir string) (Compiler, error) {
 	case "singbox_desktop":
 		return singBoxCompiler{mobile: false, homeDir: homeDir}, nil
 	case "clash_mihomo":
-		return mihomoCompiler{}, nil
+		return mihomoCompiler{sources: sources}, nil
 	case "uri_list":
-		return uriListCompiler{}, nil
+		return uriListCompiler{sources: sources}, nil
 	default:
 		return nil, fmt.Errorf("%w: unsupported format %q", ErrInvalidInput, format)
 	}
 }
 
-// filterNodes applies SubscriptionNodeFilter (sourceTypes, tiers, regions, protocols, activeOnly, primaryPerHostOnly)
+// filterNodes applies SubscriptionNodeFilter (selectionMode, sourceTypes, sourceIds, tiers, regions,
+// protocols, includeNodeIds, excludeNodeIds, includeExternalSubscriptions, activeOnly, primaryPerHostOnly)
 // and resolves any active detour parent nodes or shared relay candidates needed by selected chain nodes.
 func filterNodes(allNodes []ProxyNode, filter SubscriptionNodeFilter) ([]ProxyNode, map[string]ProxyNode, []string) {
 	byID := make(map[string]ProxyNode, len(allNodes))
@@ -97,10 +102,14 @@ func filterNodes(allNodes []ProxyNode, filter SubscriptionNodeFilter) ([]ProxyNo
 	if filter.ActiveOnly != nil {
 		activeOnly = *filter.ActiveOnly
 	}
+	selMode := strings.ToLower(strings.TrimSpace(filter.SelectionMode))
 	srcSet := toLowerSet(filter.SourceTypes)
+	sourceIDSet := toExactSet(filter.SourceIDs)
 	tierSet := toLowerSet(filter.Tiers)
 	regionSet := toUpperSet(filter.Regions)
 	protoSet := toLowerSet(filter.Protocols)
+	includeSet := toExactSet(filter.IncludeNodeIDs)
+	excludeSet := toExactSet(filter.ExcludeNodeIDs)
 
 	// Determine primary node per host when primaryPerHostOnly is enabled
 	hostHasPrimary := make(map[string]bool)
@@ -117,35 +126,79 @@ func filterNodes(allNodes []ProxyNode, filter SubscriptionNodeFilter) ([]ProxyNo
 	hostPicked := make(map[string]bool)
 	var warnings []string
 
-	for _, n := range allNodes {
-		n.DetourNodeID = NormalizeDetourNodeID(n.DetourNodeID)
-		if activeOnly && (n.Status == "disabled" || n.Status == "dead" || n.Tier == "disabled") {
-			continue
-		}
-		if len(srcSet) > 0 && !srcSet[strings.ToLower(n.SourceType)] {
-			continue
-		}
-		if len(tierSet) > 0 && !tierSet[strings.ToLower(n.Tier)] {
-			continue
-		}
-		if len(regionSet) > 0 && !regionSet[strings.ToUpper(n.Region)] {
-			continue
-		}
-		if len(protoSet) > 0 && !protoSet[strings.ToLower(n.Protocol)] {
-			continue
-		}
-		if filter.PrimaryPerHostOnly && n.HostID != "" {
-			if hostHasPrimary[n.HostID] {
-				if !n.IsPrimary {
-					continue
-				}
-			} else if hostPicked[n.HostID] {
+	if selMode == "manual" {
+		for _, n := range allNodes {
+			n.DetourNodeID = NormalizeDetourNodeID(n.DetourNodeID)
+			if !includeSet[n.ID] || excludeSet[n.ID] {
 				continue
 			}
-			hostPicked[n.HostID] = true
+			if activeOnly && (n.Status == "disabled" || n.Status == "dead" || n.Tier == "disabled") {
+				continue
+			}
+			selected = append(selected, n)
+			selectedIDs[n.ID] = true
 		}
-		selected = append(selected, n)
-		selectedIDs[n.ID] = true
+	} else {
+		for _, n := range allNodes {
+			n.DetourNodeID = NormalizeDetourNodeID(n.DetourNodeID)
+			if excludeSet[n.ID] {
+				continue
+			}
+			if activeOnly && (n.Status == "disabled" || n.Status == "dead" || n.Tier == "disabled") {
+				continue
+			}
+			// Explicitly pinned node in rule mode bypasses source/tier/region filters.
+			if includeSet[n.ID] {
+				selected = append(selected, n)
+				selectedIDs[n.ID] = true
+				continue
+			}
+
+			srcLower := strings.ToLower(strings.TrimSpace(n.SourceType))
+			if srcLower == "subscription" {
+				if filter.IncludeExternalSubscriptions != nil && !*filter.IncludeExternalSubscriptions {
+					continue
+				}
+				if len(sourceIDSet) > 0 {
+					if !sourceIDSet[strings.TrimSpace(n.SubscriptionID)] {
+						continue
+					}
+				} else {
+					optedIn := srcSet["subscription"] || (filter.IncludeExternalSubscriptions != nil && *filter.IncludeExternalSubscriptions)
+					if !optedIn {
+						// External airport subscriptions are opt-in by default in explicit rule mode;
+						// when SelectionMode is empty (legacy fixtures), honor SourceTypes if specified.
+						if selMode == "rule" || len(srcSet) > 0 {
+							continue
+						}
+					}
+				}
+			} else if len(srcSet) > 0 && !srcSet[srcLower] {
+				continue
+			}
+
+			if len(tierSet) > 0 && !tierSet[strings.ToLower(n.Tier)] {
+				continue
+			}
+			if len(regionSet) > 0 && !regionSet[effectiveNodeRegion(n)] {
+				continue
+			}
+			if len(protoSet) > 0 && !protoSet[strings.ToLower(n.Protocol)] {
+				continue
+			}
+			if filter.PrimaryPerHostOnly && n.HostID != "" {
+				if hostHasPrimary[n.HostID] {
+					if !n.IsPrimary {
+						continue
+					}
+				} else if hostPicked[n.HostID] {
+					continue
+				}
+				hostPicked[n.HostID] = true
+			}
+			selected = append(selected, n)
+			selectedIDs[n.ID] = true
+		}
 	}
 
 	// Ensure any concrete detour parent referenced by a selected node is present in outbounds (without elevating its tier!)
@@ -176,23 +229,40 @@ func filterNodes(allNodes []ProxyNode, filter SubscriptionNodeFilter) ([]ProxyNo
 	}
 
 	// If any selected node depends on "__relay_group__" and filter excluded all encrypted direct-dialing nodes,
-	// auto-include active encrypted direct-dialing nodes from the pool to populate "中转".
+	// auto-include eligible encrypted direct-dialing nodes (preferring self-hosted transit nodes first!) to populate "中转".
 	if needsRelayHub && len(selectRelayCandidateNodes(selected)) == 0 {
-		addedRelay := 0
-		for _, cand := range allNodes {
-			cand.DetourNodeID = NormalizeDetourNodeID(cand.DetourNodeID)
-			if selectedIDs[cand.ID] {
-				continue
+		addRelayCandidates := func(match func(ProxyNode) bool) int {
+			added := 0
+			for _, cand := range allNodes {
+				cand.DetourNodeID = NormalizeDetourNodeID(cand.DetourNodeID)
+				if selectedIDs[cand.ID] {
+					continue
+				}
+				if cand.Status == "disabled" || cand.Status == "dead" || cand.Tier == "disabled" {
+					continue
+				}
+				if IsPlaintextResidentialProtocol(cand.Protocol) || cand.DetourNodeID != "" {
+					continue
+				}
+				if !match(cand) {
+					continue
+				}
+				selected = append(selected, cand)
+				selectedIDs[cand.ID] = true
+				added++
 			}
-			if cand.Status == "disabled" || cand.Status == "dead" || cand.Tier == "disabled" {
-				continue
-			}
-			if IsPlaintextResidentialProtocol(cand.Protocol) || cand.DetourNodeID != "" {
-				continue
-			}
-			selected = append(selected, cand)
-			selectedIDs[cand.ID] = true
-			addedRelay++
+			return added
+		}
+		addedRelay := addRelayCandidates(func(n ProxyNode) bool {
+			return strings.EqualFold(n.SourceType, "self_hosted")
+		})
+		if addedRelay == 0 {
+			addedRelay = addRelayCandidates(func(n ProxyNode) bool {
+				return !strings.EqualFold(n.SourceType, "subscription")
+			})
+		}
+		if addedRelay == 0 {
+			addedRelay = addRelayCandidates(func(n ProxyNode) bool { return true })
 		}
 		if addedRelay > 0 {
 			warnings = append(warnings, fmt.Sprintf("auto-included %d encrypted direct node(s) for shared relay group %q", addedRelay, RelaySelectorTag))
@@ -362,7 +432,8 @@ func (c singBoxCompiler) Compile(
 		return CompileArtifact{Preview: preview}, err
 	}
 
-	tagByID := assignUniqueTags(selected, collectCustomGroupReservedTags(routing.PolicyGroups)...)
+	reservedTags := append(collectCustomGroupReservedTags(routing.PolicyGroups), collectReservedRegionTags(selected, profile.RegionAutoGroups)...)
+	tagByID := assignUniqueTags(selected, reservedTags...)
 	relayTags := buildRelayGroupTags(selected, tagByID, defaultRelayNodeIDFromGroups(routing.PolicyGroups))
 
 	// Gate 0: Exit Relay Guard (blocks active http/socks residential nodes from direct dial without relay)
@@ -474,10 +545,14 @@ func (c singBoxCompiler) Compile(
 		allProxyTags = append(allProxyTags, tagByID[n.ID])
 	}
 
-	selectors, groupSlotMap, hasRelayGroup := buildSingBoxSelectors(
+	var regionGroups []regionAutoGroupSpec
+	if profile.RegionAutoGroups {
+		regionGroups = buildRegionAutoGroupSpecs(selected, tagByID)
+	}
+	selectors, groupSlotMap, hasRelayGroup := buildSingBoxSelectorsWithRegions(
 		routing, selected, tagByID,
 		strictTags, qualityTags, proxyTags, downloadTags, allProxyTags, relayTags,
-		true,
+		regionGroups, true,
 	)
 
 	// Build concrete proxy outbounds (resolving Vault secrets strictly in memory)
@@ -579,14 +654,57 @@ func buildSingBoxSelectors(
 	strictTags, qualityTags, proxyTags, downloadTags, allTags, relayTags []string,
 	strictGuard bool,
 ) (selectors []map[string]any, groupSlotMap map[string]string, hasRelayGroup bool) {
+	return buildSingBoxSelectorsWithRegions(
+		routing, selected, tagByID,
+		strictTags, qualityTags, proxyTags, downloadTags, allTags, relayTags,
+		nil, strictGuard,
+	)
+}
+
+func buildSingBoxSelectorsWithRegions(
+	routing RoutingProfile,
+	selected []ProxyNode,
+	tagByID map[string]string,
+	strictTags, qualityTags, proxyTags, downloadTags, allTags, relayTags []string,
+	regionGroups []regionAutoGroupSpec,
+	strictGuard bool,
+) (selectors []map[string]any, groupSlotMap map[string]string, hasRelayGroup bool) {
 	groupSlotMap = make(map[string]string)
+
+	regionTagList := make([]string, 0, len(regionGroups))
+	regionOutbounds := make([]map[string]any, 0, len(regionGroups))
+	for _, rg := range regionGroups {
+		if len(rg.MemberTags) < 2 || rg.Tag == "" {
+			continue
+		}
+		regionTagList = append(regionTagList, rg.Tag)
+		regionOutbounds = append(regionOutbounds, map[string]any{
+			"type":      "urltest",
+			"tag":       rg.Tag,
+			"outbounds": append([]string(nil), rg.MemberTags...),
+			"url":       "https://www.gstatic.com/generate_204",
+			"interval":  "5m",
+			"tolerance": 50,
+		})
+	}
 
 	if len(routing.PolicyGroups) == 0 {
 		selectors = buildTierSelectors(strictTags, qualityTags, proxyTags, downloadTags, allTags, strictGuard)
+		if len(regionTagList) > 0 {
+			for _, sel := range selectors {
+				tag := strFromAny(sel["tag"])
+				if tag == "Proxy" || tag == "Quality" || tag == "Download" {
+					if cur, ok := sel["outbounds"].([]string); ok {
+						sel["outbounds"] = append(cur, regionTagList...)
+					}
+				}
+			}
+		}
+		directOb := selectors[len(selectors)-1]
+		selectors = selectors[:len(selectors)-1]
+		selectors = append(selectors, regionOutbounds...)
 		if anyNodeUsesRelaySentinel(selected) && len(relayTags) > 0 {
-			// Insert "中转" right before trailing Direct outbound
-			directOb := selectors[len(selectors)-1]
-			selectors = append(selectors[:len(selectors)-1],
+			selectors = append(selectors,
 				map[string]any{
 					"type":                        "selector",
 					"tag":                         RelaySelectorTag,
@@ -594,10 +712,10 @@ func buildSingBoxSelectors(
 					"default":                     relayTags[0],
 					"interrupt_exist_connections": true,
 				},
-				directOb,
 			)
 			hasRelayGroup = true
 		}
+		selectors = append(selectors, directOb)
 		return selectors, groupSlotMap, hasRelayGroup
 	}
 
@@ -617,7 +735,7 @@ func buildSingBoxSelectors(
 			continue
 		}
 		cands := candidateNodesForPolicyGroup(selected, g)
-		memberTags := make([]string, 0, len(cands))
+		memberTags := make([]string, 0, len(cands)+len(regionTagList))
 		for _, cn := range cands {
 			if t := tagByID[cn.ID]; t != "" {
 				memberTags = append(memberTags, t)
@@ -625,6 +743,9 @@ func buildSingBoxSelectors(
 		}
 		if len(memberTags) == 0 {
 			continue
+		}
+		if len(regionTagList) > 0 && role != "strict" && !g.StrictNoExternalSub {
+			memberTags = append(memberTags, regionTagList...)
 		}
 		defTag := memberTags[0]
 		if g.DefaultNodeID != "" {
@@ -686,6 +807,13 @@ func buildSingBoxSelectors(
 	}
 
 	selectors = append(selectors, bizSelectors...)
+	for _, rgOb := range regionOutbounds {
+		rtag := strFromAny(rgOb["tag"])
+		if !emittedTags[rtag] {
+			selectors = append(selectors, rgOb)
+			emittedTags[rtag] = true
+		}
+	}
 
 	if (hasRelaySpec || anyNodeUsesRelaySentinel(selected)) && len(relayTags) > 0 && !emittedTags[RelaySelectorTag] {
 		selectors = append(selectors, map[string]any{
@@ -2260,11 +2388,13 @@ func StripJSONC(src string) string {
 
 // --- URI List Compiler ---
 
-type uriListCompiler struct{}
+type uriListCompiler struct {
+	sources []SubscriptionSource
+}
 
 func (uriListCompiler) Format() string { return "uri_list" }
 
-func (uriListCompiler) Compile(
+func (c uriListCompiler) Compile(
 	ctx context.Context,
 	profile SubscriptionProfile,
 	routing RoutingProfile,
@@ -2310,6 +2440,14 @@ func (uriListCompiler) Compile(
 		extraSecrets  []string
 		tags          []string
 	)
+	if profile.InjectRemoteQuotaNodes {
+		infoCreds := base64.RawURLEncoding.EncodeToString([]byte("aes-128-gcm:info"))
+		for _, label := range BuildRemoteQuotaStatusLabels(selected, c.sources) {
+			infoURI := fmt.Sprintf("ss://%s@127.0.0.1:1#%s", infoCreds, url.QueryEscape(label))
+			fullLines = append(fullLines, infoURI)
+			redactedLines = append(redactedLines, infoURI)
+		}
+	}
 	for _, n := range selected {
 		preview.SlotCounts[n.Tier]++
 		tags = append(tags, n.Name)
@@ -2491,6 +2629,16 @@ func toUpperSet(items []string) map[string]bool {
 	out := make(map[string]bool, len(items))
 	for _, s := range items {
 		if t := strings.ToUpper(strings.TrimSpace(s)); t != "" {
+			out[t] = true
+		}
+	}
+	return out
+}
+
+func toExactSet(items []string) map[string]bool {
+	out := make(map[string]bool, len(items))
+	for _, s := range items {
+		if t := strings.TrimSpace(s); t != "" {
 			out[t] = true
 		}
 	}

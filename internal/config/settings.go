@@ -127,6 +127,7 @@ type ConnectorEndpoint struct {
 type ConnectorConfig struct {
 	ID              string              `json:"id"`
 	Name            string              `json:"name"`
+	Builtin         bool                `json:"builtin,omitempty"`
 	BaseURL         string              `json:"baseUrl"`
 	AllowedHosts    []string            `json:"allowedHosts"`
 	AuthType        string              `json:"authType"` // "bearer" | "header" | "query" | "basic" | "custom" | "none"
@@ -139,8 +140,55 @@ type ConnectorConfig struct {
 	Endpoints       []ConnectorEndpoint `json:"endpoints,omitempty"`
 	Enabled         bool                `json:"enabled"`
 	Notes           string              `json:"notes,omitempty"`
+	HealthStatus    string              `json:"healthStatus,omitempty"` // "ready" | "partial" | "expired" | "unreachable" | "unconfigured"
+	AccountLabel    string              `json:"accountLabel,omitempty"`
+	Scopes          []string            `json:"scopes,omitempty"`
+	MissingScopes   []string            `json:"missingScopes,omitempty"`
+	ExpiresOn       string              `json:"expiresOn,omitempty"`
+	LastVerifiedAt  string              `json:"lastVerifiedAt,omitempty"`
+	LastError       string              `json:"lastError,omitempty"`
+	KeyFingerprint  string              `json:"keyFingerprint,omitempty"` // first 16 hex chars of sha256 only, NEVER plaintext
+	KeyVersion      int                 `json:"keyVersion,omitempty"`
 	CreatedAt       string              `json:"createdAt,omitempty"`
 	UpdatedAt       string              `json:"updatedAt,omitempty"`
+}
+
+// ConnectorHealthUpdate carries non-secret health metadata fields for atomic health-only updates.
+type ConnectorHealthUpdate struct {
+	HealthStatus   string
+	AccountLabel   *string
+	Scopes         *[]string
+	MissingScopes  *[]string
+	ExpiresOn      *string
+	LastVerifiedAt *string
+	LastError      *string
+	KeyFingerprint *string
+}
+
+func NormalizeConnectorHealthStatus(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "ready", "partial", "expired", "unreachable", "unconfigured":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+
+func sanitizeKeyFingerprint(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	var sb strings.Builder
+	for _, r := range s {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') {
+			sb.WriteRune(r)
+			if sb.Len() >= 16 {
+				break
+			}
+		}
+	}
+	return sb.String()
 }
 
 type AppearanceSettings struct {
@@ -763,6 +811,17 @@ func (m *Manager) UpsertConnectorWithRev(c ConnectorConfig) (Settings, Connector
 	c.AllowedHosts = NormalizeAllowedHosts(c.AllowedHosts)
 	c.SecretPaths = normalizeStringList(c.SecretPaths)
 	c.Endpoints = NormalizeConnectorEndpoints(c.Endpoints)
+	c.HealthStatus = NormalizeConnectorHealthStatus(c.HealthStatus)
+	c.AccountLabel = strings.TrimSpace(c.AccountLabel)
+	c.Scopes = normalizeStringList(c.Scopes)
+	c.MissingScopes = normalizeStringList(c.MissingScopes)
+	c.ExpiresOn = strings.TrimSpace(c.ExpiresOn)
+	c.LastVerifiedAt = strings.TrimSpace(c.LastVerifiedAt)
+	c.LastError = strings.TrimSpace(c.LastError)
+	c.KeyFingerprint = sanitizeKeyFingerprint(c.KeyFingerprint)
+	if c.KeyVersion < 0 {
+		c.KeyVersion = 0
+	}
 
 	idx := -1
 	for i, existing := range next.Connectors {
@@ -828,6 +887,59 @@ func (m *Manager) UpdateConnectorMetadataWithRev(
 		merged = append(merged, cur.Endpoints...)
 		merged = append(merged, endpoints...)
 		cur.Endpoints = NormalizeConnectorEndpoints(merged)
+	}
+	cur.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	next.Connectors[idx] = cur
+	if err := m.persistLocked(next); err != nil {
+		return cloneSettings(m.current), ConnectorConfig{}, m.rev, err
+	}
+	m.current = next
+	m.rev++
+	return cloneSettings(next), cur, m.rev, nil
+}
+
+// UpdateConnectorHealthWithRev atomically updates ONLY non-secret health metadata on an existing
+// connector without ever modifying baseUrl, allowedHosts, secretRef, endpoints, or authType.
+func (m *Manager) UpdateConnectorHealthWithRev(id string, upd ConnectorHealthUpdate) (Settings, ConnectorConfig, uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	cleanID := strings.ToLower(strings.TrimSpace(id))
+	next := cloneSettings(m.current)
+	idx := -1
+	for i, c := range next.Connectors {
+		if strings.EqualFold(c.ID, cleanID) {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return cloneSettings(m.current), ConnectorConfig{}, m.rev, fmt.Errorf("%w: %s", ErrConnectorNotFound, id)
+	}
+	cur := next.Connectors[idx]
+	if st := NormalizeConnectorHealthStatus(upd.HealthStatus); st != "" {
+		cur.HealthStatus = st
+	}
+	if upd.AccountLabel != nil {
+		cur.AccountLabel = strings.TrimSpace(*upd.AccountLabel)
+	}
+	if upd.Scopes != nil {
+		cur.Scopes = normalizeStringList(*upd.Scopes)
+	}
+	if upd.MissingScopes != nil {
+		cur.MissingScopes = normalizeStringList(*upd.MissingScopes)
+	}
+	if upd.ExpiresOn != nil {
+		cur.ExpiresOn = strings.TrimSpace(*upd.ExpiresOn)
+	}
+	if upd.LastVerifiedAt != nil {
+		cur.LastVerifiedAt = strings.TrimSpace(*upd.LastVerifiedAt)
+	}
+	if upd.LastError != nil {
+		cur.LastError = strings.TrimSpace(*upd.LastError)
+	}
+	if upd.KeyFingerprint != nil {
+		cur.KeyFingerprint = sanitizeKeyFingerprint(*upd.KeyFingerprint)
 	}
 	cur.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	next.Connectors[idx] = cur

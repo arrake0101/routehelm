@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +24,7 @@ type ParsedNode struct {
 	Server            string
 	Port              int
 	Region            string
+	Multiplier        string
 	StableFingerprint string
 	PublicConfig      map[string]any
 	SecretPayload     string // encrypted into vault://node/...; NEVER stored in SQLite config_json!
@@ -65,6 +68,170 @@ func ParseSubscriptionUserInfo(headerVal string) UserInfoQuota {
 	return q
 }
 
+var (
+	reNoticeNodeName = regexp.MustCompile(`(?i)(剩余|流量|到期|过期|套餐|重置|可用|已用|官网|traffic|expire|remain|reset|quota)`)
+	reQuotaPair      = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*(TB|TiB|GB|GiB|MB|MiB|KB|KiB|T|G|M|K)B?\s*/\s*(\d+(?:\.\d+)?)\s*(TB|TiB|GB|GiB|MB|MiB|KB|KiB|T|G|M|K)B?`)
+	reQuotaSingle    = regexp.MustCompile(`(?i)(?:剩余流量|剩余|可用流量|可用|流量|已用流量|已用|remain(?:ing)?|traffic|quota|used)[^0-9]{0,12}(\d+(?:\.\d+)?)\s*(TB|TiB|GB|GiB|MB|MiB|KB|KiB|T|G|M|K)B?`)
+	reExpireDate     = regexp.MustCompile(`(?:20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})日?`)
+	reExpireDateFull = regexp.MustCompile(`(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})日?(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?`)
+
+	reMultiplierBei    = regexp.MustCompile(`(?:^|[^0-9.])(\d+(?:\.\d+)?)\s*倍`)
+	reMultiplierCrossL = regexp.MustCompile(`×\s*(\d+(?:\.\d+)?)(?:$|[^0-9.])`)
+	reMultiplierCrossT = regexp.MustCompile(`(?:^|[^0-9.])(\d+(?:\.\d+)?)×(?:$|[^0-9.])`)
+	reMultiplierLabel  = regexp.MustCompile(`倍率\s*[:：]?\s*(\d+(?:\.\d+)?)`)
+	reMultiplierXTrail = regexp.MustCompile(`(?i)(?:^|[^0-9a-z.])(\d+(?:\.\d+)?)x(?:$|[^0-9a-z.])`)
+	reMultiplierXLead  = regexp.MustCompile(`(?i)(?:^|[^0-9a-z.])x(\d+(?:\.\d+)?)(?:$|[^0-9a-z.])`)
+)
+
+func parseTrafficSizeBytes(numStr, unitStr string) int64 {
+	val, err := strconv.ParseFloat(strings.TrimSpace(numStr), 64)
+	if err != nil || math.IsNaN(val) || math.IsInf(val, 0) || val < 0 {
+		return 0
+	}
+	u := strings.ToUpper(strings.TrimSpace(unitStr))
+	var mult float64 = 1
+	switch u {
+	case "T", "TB", "TIB":
+		mult = 1024 * 1024 * 1024 * 1024
+	case "G", "GB", "GIB":
+		mult = 1024 * 1024 * 1024
+	case "M", "MB", "MIB":
+		mult = 1024 * 1024
+	case "K", "KB", "KIB":
+		mult = 1024
+	default:
+		return 0
+	}
+	return int64(math.Round(val * mult))
+}
+
+// ExtractQuotaFromNoticeNodes scans announcement/notice pseudo-nodes (e.g. "剩余流量：88GB", "套餐到期：2026-12-31")
+// BEFORE regex exclusion removes them, backfilling missing TotalBytes or ExpireAt when the upstream HTTP
+// Subscription-Userinfo header was absent or incomplete.
+func ExtractQuotaFromNoticeNodes(nodes []ParsedNode, existing UserInfoQuota) UserInfoQuota {
+	out := existing
+	needQuota := out.TotalBytes <= 0
+	needExpire := strings.TrimSpace(out.ExpireAt) == ""
+	if !needQuota && !needExpire {
+		return out
+	}
+
+	for _, pn := range nodes {
+		name := strings.TrimSpace(pn.Name)
+		if name == "" || !reNoticeNodeName.MatchString(name) {
+			continue
+		}
+		low := strings.ToLower(name)
+
+		if needQuota {
+			if m := reQuotaPair.FindStringSubmatch(name); len(m) == 5 {
+				v1 := parseTrafficSizeBytes(m[1], m[2])
+				v2 := parseTrafficSizeBytes(m[3], m[4])
+				if v2 > 0 {
+					out.TotalBytes = v2
+					if strings.Contains(name, "剩余") || strings.Contains(name, "可用") || strings.Contains(low, "remain") || strings.Contains(low, "left") {
+						if v2 >= v1 {
+							out.DownloadBytes = v2 - v1
+						} else {
+							out.DownloadBytes = 0
+						}
+						out.UploadBytes = 0
+					} else {
+						out.DownloadBytes = v1
+						out.UploadBytes = 0
+					}
+					needQuota = false
+				}
+			} else if m := reQuotaSingle.FindStringSubmatch(name); len(m) == 3 {
+				v := parseTrafficSizeBytes(m[1], m[2])
+				if v > 0 {
+					if strings.Contains(name, "已用") || strings.Contains(low, "used") {
+						out.DownloadBytes = v
+					} else {
+						// Remaining/available single value: record as TotalBytes with 0 used so remaining == v.
+						out.TotalBytes = v
+						out.UploadBytes = 0
+						out.DownloadBytes = 0
+						needQuota = false
+					}
+				}
+			}
+		}
+
+		if needExpire && (strings.Contains(name, "到期") || strings.Contains(name, "过期") || strings.Contains(name, "重置") || strings.Contains(name, "套餐") || strings.Contains(low, "expire") || strings.Contains(low, "reset")) {
+			if m := reExpireDateFull.FindStringSubmatch(name); len(m) >= 4 {
+				yr, _ := strconv.Atoi(m[1])
+				mo, _ := strconv.Atoi(m[2])
+				dy, _ := strconv.Atoi(m[3])
+				hr, mi, sc := 0, 0, 0
+				if len(m) >= 6 && m[4] != "" {
+					hr, _ = strconv.Atoi(m[4])
+					mi, _ = strconv.Atoi(m[5])
+				}
+				if len(m) >= 7 && m[6] != "" {
+					sc, _ = strconv.Atoi(m[6])
+				}
+				if yr >= 2020 && yr <= 2100 && mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31 {
+					t := time.Date(yr, time.Month(mo), dy, hr, mi, sc, 0, time.UTC)
+					if t.Year() == yr && int(t.Month()) == mo && t.Day() == dy {
+						out.ExpireAt = t.Format(time.RFC3339)
+						needExpire = false
+					}
+				}
+			}
+		}
+
+		if !needQuota && !needExpire {
+			break
+		}
+	}
+	_ = reExpireDate
+	return out
+}
+
+// ExtractRateMultiplier extracts an optional billing rate multiplier (e.g. "0.5x", "1.5x", "2x", "x2", "2倍", "×2")
+// from a remote proxy node name. Returns "" for 1x or unmarked nodes.
+func ExtractRateMultiplier(name string) string {
+	s := strings.TrimSpace(name)
+	if s == "" {
+		return ""
+	}
+	parseCandidate := func(numStr string) (string, bool) {
+		val, err := strconv.ParseFloat(strings.TrimSpace(numStr), 64)
+		if err != nil || math.IsNaN(val) || math.IsInf(val, 0) || val <= 0 || val > 20 {
+			return "", false
+		}
+		if math.Abs(val-1.0) < 1e-9 {
+			return "", true
+		}
+		return strconv.FormatFloat(val, 'f', -1, 64) + "x", true
+	}
+	for _, re := range []*regexp.Regexp{
+		reMultiplierLabel,
+		reMultiplierBei,
+		reMultiplierCrossL,
+		reMultiplierCrossT,
+		reMultiplierXTrail,
+		reMultiplierXLead,
+	} {
+		if m := re.FindStringSubmatch(s); len(m) >= 2 {
+			if formatted, ok := parseCandidate(m[1]); ok {
+				return formatted
+			}
+		}
+	}
+	return ""
+}
+
+func annotateParsedMultipliers(nodes []ParsedNode) []ParsedNode {
+	for i := range nodes {
+		if nodes[i].Multiplier == "" {
+			nodes[i].Multiplier = ExtractRateMultiplier(nodes[i].Name)
+		}
+	}
+	return nodes
+}
+
 // ParseSubscriptionPayload auto-detects and normalizes all 3 subscription formats:
 //  1. sing-box JSON ({"outbounds": [...]})
 //  2. Clash / Mihomo YAML (proxies: [...])
@@ -82,7 +249,7 @@ func ParseSubscriptionPayload(raw []byte) (nodes []ParsedNode, formatDetected st
 		}
 		if json.Unmarshal([]byte(trimmed), &sbDoc) == nil && len(sbDoc.Outbounds) > 0 {
 			parsed, warns := parseSingBoxOutbounds(sbDoc.Outbounds)
-			return parsed, "singbox_json", warns, nil
+			return annotateParsedMultipliers(parsed), "singbox_json", warns, nil
 		}
 	}
 
@@ -93,7 +260,7 @@ func ParseSubscriptionPayload(raw []byte) (nodes []ParsedNode, formatDetected st
 		}
 		if yerr := yaml.Unmarshal([]byte(trimmed), &clashDoc); yerr == nil && len(clashDoc.Proxies) > 0 {
 			parsed, warns := parseClashProxies(clashDoc.Proxies)
-			return parsed, "clash_yaml", warns, nil
+			return annotateParsedMultipliers(parsed), "clash_yaml", warns, nil
 		}
 	}
 
@@ -108,7 +275,7 @@ func ParseSubscriptionPayload(raw []byte) (nodes []ParsedNode, formatDetected st
 	}
 	if containsAnyProxyScheme(uriText) {
 		parsed, warns := parseURIList(uriText)
-		return parsed, formatDetected, warns, nil
+		return annotateParsedMultipliers(parsed), formatDetected, warns, nil
 	}
 
 	// Last-resort Clash YAML parse (in case proxies key appeared later in YAML)
@@ -117,7 +284,7 @@ func ParseSubscriptionPayload(raw []byte) (nodes []ParsedNode, formatDetected st
 	}
 	if yerr := yaml.Unmarshal([]byte(trimmed), &clashFallback); yerr == nil && len(clashFallback.Proxies) > 0 {
 		parsed, warns := parseClashProxies(clashFallback.Proxies)
-		return parsed, "clash_yaml", warns, nil
+		return annotateParsedMultipliers(parsed), "clash_yaml", warns, nil
 	}
 
 	return nil, "unknown", nil, fmt.Errorf("%w: unrecognized subscription payload format", ErrInvalidInput)

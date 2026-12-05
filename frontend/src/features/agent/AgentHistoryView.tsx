@@ -86,6 +86,7 @@ export function AgentHistoryView({
   const categories: Array<{ id: 'all' | AgentSessionCategory; label: string; count?: number }> = [
     { id: 'all', label: t('core.agent.history.catAll') },
     { id: 'manual', label: t('core.agent.history.catManual') },
+    { id: 'setup', label: t('core.agent.history.catSetup') },
     { id: 'cron_report', label: t('core.agent.history.catCron'), count: unreadCronCount },
     { id: 'auto_diag', label: t('core.agent.history.catDiag') },
     { id: 'multihost', label: t('core.agent.history.catMultihost') },
@@ -121,6 +122,8 @@ export function AgentHistoryView({
 
   const catLabel = (cat: AgentSessionCategory) => {
     switch (cat) {
+      case 'setup':
+        return t('core.agent.history.catSetup');
       case 'cron_report':
         return t('core.agent.history.catCron');
       case 'auto_diag':

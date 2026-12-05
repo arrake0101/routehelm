@@ -7,7 +7,7 @@ info:
   description: "RouteHelm Desktop Host Operations Workbench & Visual Workflow Orchestrator"
   copyright: "(c) 2026 RouteHelm"
   comments: "RouteHelm"
-  version: "1.0.0"
+  version: "1.1.0"
 
 dev_mode:
   root_path: .

@@ -1,11 +1,9 @@
 import {
-  ArrowUpRightIcon,
   DownloadIcon,
   GlobeIcon,
   Loader2,
   PlusIcon,
   SearchIcon,
-  ServerIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
   StarIcon,
@@ -35,7 +33,7 @@ import {
   Textarea,
 } from '@/components/ui';
 import type { HostRecord } from '@/lib/bridge';
-import { stripCjkInMono, translate } from '@/lib/i18n';
+import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
 import {
   DETOUR_RELAY_GROUP_SENTINEL,
   NODE_SOURCE_TYPES,
@@ -62,7 +60,7 @@ export interface NodesPoolTabProps {
   locale: string;
   nodes: ProxyNode[];
   sources: SubscriptionSource[];
-  hosts: HostRecord[];
+  hosts?: HostRecord[];
   loading?: boolean;
   onUpdateNodeTier: (id: string, tier: NodeTier, confirmStrict: boolean) => Promise<void>;
   onSetHostPrimary: (hostId: string, nodeId: string) => Promise<void>;
@@ -70,6 +68,7 @@ export interface NodesPoolTabProps {
   onDeleteNode: (id: string) => Promise<void>;
   onImportText: (input: ImportNodesInput) => Promise<ImportNodesResult>;
   onJumpToHost?: (hostId: string) => void;
+  onOpenSources?: () => void;
 }
 
 export function localizeTierLabel(locale: string, tier: NodeTier): string {
@@ -171,14 +170,13 @@ export function NodesPoolTab({
   locale,
   nodes,
   sources,
-  hosts,
   loading = false,
   onUpdateNodeTier,
   onSetHostPrimary,
   onSaveNode,
   onDeleteNode,
   onImportText,
-  onJumpToHost,
+  onOpenSources,
 }: NodesPoolTabProps): React.ReactElement {
   const t = (k: string) => translate(locale, k);
 
@@ -210,7 +208,6 @@ export function NodesPoolTab({
     () => new Map(sources.map((s) => [s.id, s.name])),
     [sources],
   );
-  const hostById = useMemo(() => new Map(hosts.map((h) => [h.id, h])), [hosts]);
 
   const filteredNodes = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -515,10 +512,10 @@ export function NodesPoolTab({
             <div className="divide-y divide-[var(--rh-border-subtle)]">
               {filteredNodes.map((node) => {
                 const isBusy = busyNodeId === node.id;
-                const host = node.hostId ? hostById.get(node.hostId) : undefined;
                 const srcName = node.subscriptionId
                   ? sourceNameById.get(node.subscriptionId)
                   : undefined;
+                const multiplierText = (node.multiplier ?? '').trim();
                 const isResidential = isPlaintextResidentialProtocol(node.protocol);
                 const normDetour = normalizeDetourNodeId(node.detourNodeId);
                 const isRelayGroup = normDetour === DETOUR_RELAY_GROUP_SENTINEL;
@@ -596,6 +593,35 @@ export function NodesPoolTab({
                           >
                             {localizeNodeStatus(locale, node.status)}
                           </Badge>
+                          {node.sourceType === 'subscription' && (
+                            <button
+                              type="button"
+                              data-testid={`sub-node-source-jump-${node.id}`}
+                              onClick={() => onOpenSources?.()}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-1.5 py-0 text-[10px] font-medium text-[var(--rh-text-secondary)] transition-colors hover:border-[var(--rh-primary-border)] hover:bg-[var(--rh-primary-soft)] hover:text-[var(--rh-brand-text)]"
+                            >
+                              <span>
+                                {srcName
+                                  ? `${t('sub.nodes.airportPrefix')} · ${srcName}`
+                                  : t('sub.nodes.airportPrefix')}
+                              </span>
+                            </button>
+                          )}
+                          {multiplierText && (
+                            <Badge
+                              variant="warning"
+                              data-testid={`sub-node-multiplier-${node.id}`}
+                              className={
+                                hasCjk(multiplierText)
+                                  ? 'px-1.5 py-0 text-[10px]'
+                                  : 'mono px-1.5 py-0 text-[10px]'
+                              }
+                            >
+                              {hasCjk(multiplierText)
+                                ? multiplierText
+                                : stripCjkInMono(multiplierText)}
+                            </Badge>
+                          )}
                           {isResidential && (
                             <Badge
                               variant="primary"
@@ -608,23 +634,6 @@ export function NodesPoolTab({
                         </div>
 
                         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--rh-text-muted)]">
-                          {node.sourceType === 'self_hosted' && node.hostId ? (
-                            <button
-                              type="button"
-                              data-testid={`sub-node-host-jump-${node.id}`}
-                              onClick={() => onJumpToHost?.(node.hostId!)}
-                              className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--rh-radius-sm)] border border-[var(--rh-primary-border)] bg-[var(--rh-primary-soft)] px-1.5 py-0 text-[10.5px] font-medium text-[var(--rh-brand-text)] transition-colors hover:opacity-85"
-                            >
-                              <ServerIcon className="h-2.5 w-2.5" />
-                              <span>{host?.name || node.hostId}</span>
-                              <ArrowUpRightIcon className="h-2.5 w-2.5" />
-                            </button>
-                          ) : (
-                            <Badge variant="neutral" className="px-1.5 py-0 text-[10px]">
-                              {srcName || localizeSourceType(locale, node.sourceType)}
-                            </Badge>
-                          )}
-
                           <span className="mono rounded-[var(--rh-radius-sm)] bg-[var(--rh-bg-muted)] px-1.5 py-0 text-[10.5px] font-medium text-[var(--rh-text-primary)]">
                             {stripCjkInMono(protocolDisplay(node.protocol))}
                           </span>

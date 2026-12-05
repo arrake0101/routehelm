@@ -28,6 +28,7 @@ const (
 	CategoryCronReport = "cron_report"
 	CategoryAutoDiag   = "auto_diag"
 	CategoryMultihost  = "multihost"
+	CategorySetup      = "setup"
 )
 
 func NormalizeSessionCategory(cat string) string {
@@ -38,6 +39,8 @@ func NormalizeSessionCategory(cat string) string {
 		return CategoryAutoDiag
 	case CategoryMultihost, "batch_ops":
 		return CategoryMultihost
+	case CategorySetup:
+		return CategorySetup
 	default:
 		return CategoryManual
 	}
@@ -47,6 +50,7 @@ type ChatSessionRecord struct {
 	ID                 string `json:"id"`
 	Title              string `json:"title"`
 	Category           string `json:"category"`
+	SetupKey           string `json:"setupKey,omitempty"`
 	Pinned             bool   `json:"pinned"`
 	Archived           bool   `json:"archived"`
 	Unread             bool   `json:"unread"`
@@ -162,15 +166,16 @@ func (s *Store) CreateChatSession(ctx context.Context, v *vault.Vault, rec ChatS
 	}
 
 	pinnedInt, archivedInt, unreadInt := boolToInt(rec.Pinned), boolToInt(rec.Archived), boolToInt(rec.Unread)
+	rec.SetupKey = strings.TrimSpace(rec.SetupKey)
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO chat_sessions (
-	id, title, category, pinned, archived, unread,
+	id, title, category, setup_key, pinned, archived, unread,
 	parent_session_id, fork_message_id, host_ids_json,
 	workflow_id, workflow_run_id, workflow_node_id,
 	provider_id, model_id, compacted_summary, compacted_before_seq,
 	created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		rec.ID, rec.Title, rec.Category, pinnedInt, archivedInt, unreadInt,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		rec.ID, rec.Title, rec.Category, rec.SetupKey, pinnedInt, archivedInt, unreadInt,
 		rec.ParentSessionID, rec.ForkMessageID, scrubJSONStr(v, rec.HostIDsJSON),
 		rec.WorkflowID, rec.WorkflowRunID, rec.WorkflowNodeID,
 		rec.ProviderID, rec.ModelID, scrubStr(v, rec.CompactedSummary), rec.CompactedBeforeSeq,
@@ -194,7 +199,7 @@ func (s *Store) GetChatSession(ctx context.Context, id string) (ChatSessionRecor
 		return ChatSessionRecord{}, errStoreClosed
 	}
 	row := s.db.QueryRowContext(ctx, `
-SELECT cs.id, cs.title, cs.category, cs.pinned, cs.archived, cs.unread,
+SELECT cs.id, cs.title, cs.category, cs.setup_key, cs.pinned, cs.archived, cs.unread,
        cs.parent_session_id, cs.fork_message_id, cs.host_ids_json,
        cs.workflow_id, cs.workflow_run_id, cs.workflow_node_id,
        cs.provider_id, cs.model_id, cs.compacted_summary, cs.compacted_before_seq,
@@ -209,11 +214,46 @@ WHERE cs.id = ?`, strings.TrimSpace(id))
 	return rec, err
 }
 
+// FindActiveSetupSessionByKey locates the newest non-archived setup session matching setupKey.
+func (s *Store) FindActiveSetupSessionByKey(ctx context.Context, setupKey string) (ChatSessionRecord, bool, error) {
+	cleanKey := strings.TrimSpace(setupKey)
+	if cleanKey == "" {
+		return ChatSessionRecord{}, false, nil
+	}
+	if s == nil {
+		return ChatSessionRecord{}, false, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return ChatSessionRecord{}, false, errStoreClosed
+	}
+	row := s.db.QueryRowContext(ctx, `
+SELECT cs.id, cs.title, cs.category, cs.setup_key, cs.pinned, cs.archived, cs.unread,
+       cs.parent_session_id, cs.fork_message_id, cs.host_ids_json,
+       cs.workflow_id, cs.workflow_run_id, cs.workflow_node_id,
+       cs.provider_id, cs.model_id, cs.compacted_summary, cs.compacted_before_seq,
+       (SELECT COUNT(*) FROM chat_messages cm WHERE cm.session_id = cs.id) AS msg_count,
+       cs.created_at, cs.updated_at
+FROM chat_sessions cs
+WHERE cs.setup_key = ? AND cs.archived = 0
+ORDER BY cs.updated_at DESC, cs.id DESC
+LIMIT 1`, cleanKey)
+	rec, err := scanChatSessionRow(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ChatSessionRecord{}, false, nil
+	}
+	if err != nil {
+		return ChatSessionRecord{}, false, err
+	}
+	return rec, true, nil
+}
+
 func scanChatSessionRow(scanner interface{ Scan(dest ...any) error }) (ChatSessionRecord, error) {
 	var r ChatSessionRecord
 	var pinned, archived, unread int
 	if err := scanner.Scan(
-		&r.ID, &r.Title, &r.Category, &pinned, &archived, &unread,
+		&r.ID, &r.Title, &r.Category, &r.SetupKey, &pinned, &archived, &unread,
 		&r.ParentSessionID, &r.ForkMessageID, &r.HostIDsJSON,
 		&r.WorkflowID, &r.WorkflowRunID, &r.WorkflowNodeID,
 		&r.ProviderID, &r.ModelID, &r.CompactedSummary, &r.CompactedBeforeSeq,
@@ -270,7 +310,7 @@ func (s *Store) ListChatSessions(ctx context.Context, filter ChatSessionFilter) 
 	}
 
 	sqlStr := `
-SELECT cs.id, cs.title, cs.category, cs.pinned, cs.archived, cs.unread,
+SELECT cs.id, cs.title, cs.category, cs.setup_key, cs.pinned, cs.archived, cs.unread,
        cs.parent_session_id, cs.fork_message_id, cs.host_ids_json,
        cs.workflow_id, cs.workflow_run_id, cs.workflow_node_id,
        cs.provider_id, cs.model_id, cs.compacted_summary, cs.compacted_before_seq,
@@ -339,7 +379,7 @@ func (s *Store) listChatSessionsLikeOnly(ctx context.Context, filter ChatSession
 	args = append(args, likePattern, likePattern, likePattern, limit)
 
 	sqlStr := `
-SELECT cs.id, cs.title, cs.category, cs.pinned, cs.archived, cs.unread,
+SELECT cs.id, cs.title, cs.category, cs.setup_key, cs.pinned, cs.archived, cs.unread,
        cs.parent_session_id, cs.fork_message_id, cs.host_ids_json,
        cs.workflow_id, cs.workflow_run_id, cs.workflow_node_id,
        cs.provider_id, cs.model_id, cs.compacted_summary, cs.compacted_before_seq,

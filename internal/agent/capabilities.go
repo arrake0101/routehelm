@@ -76,6 +76,12 @@ type UpdaterPort interface {
 	CheckNowReadOnly(ctx context.Context) (any, error)
 }
 
+// InitStatusPort provides read-only external service & probe panel setup status
+// for Agent `/init` and `system_init_check` without circular imports.
+type InitStatusPort interface {
+	GetSetupInboxStatus(ctx context.Context) (any, error)
+}
+
 type CapabilityRegistry struct {
 	homeDir            string
 	store              *store.Store
@@ -97,6 +103,7 @@ type CapabilityRegistry struct {
 	sftpChmodPort       SFTPChmodPort
 	terminalSnippetPort TerminalSnippetPort
 	updaterPort        UpdaterPort
+	initStatusPort     InitStatusPort
 	connectors         *ConnectorRuntime
 	renameSessionFn  func(ctx context.Context, sessionID, title, source string) (SessionDTO, error)
 	hasSessionGrant  func(sessionID, hostID string) bool
@@ -535,6 +542,16 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 			Parameters: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
+			},
+		},
+		LLMToolDef{
+			Name:        "system_init_check",
+			Description: "Read-only check of built-in connectors (narwhal-cloud/cloudflare/webshare) and Probe Panel host eligibility.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"target": map[string]any{"type": "string"},
+				},
 			},
 		},
 		LLMToolDef{
@@ -1515,6 +1532,9 @@ func (r *CapabilityRegistry) ExecuteTool(
 		}
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
 			fmt.Errorf("%w: skill %q not found", ErrInvalidInput, slug)
+
+	case "system_init_check":
+		return r.execSystemInitCheck(ctx, args, start)
 
 	case "updater_check":
 		if r.updaterPort != nil {
@@ -2976,7 +2996,9 @@ func (r *CapabilityRegistry) execDocFetch(ctx context.Context, args map[string]a
 
 	var existingConns []config.ConnectorConfig
 	if r.cfg != nil {
-		existingConns = r.cfg.ListConnectors()
+		existingConns = config.MergeBuiltinConnectors(r.cfg.ListConnectors())
+	} else {
+		existingConns = config.MergeBuiltinConnectors(nil)
 	}
 
 	res, err := r.connectors.DocFetchWithOptions(ctx, rawURL, query, section, offset, limit, forceRefresh, existingConns)
@@ -3230,8 +3252,16 @@ func (r *CapabilityRegistry) execConnectorHTTPCall(ctx context.Context, sessionI
 	}
 	conn, ok := r.cfg.GetConnector(connectorID)
 	if !ok {
+		if spec, isBuiltin := config.FindBuiltinConnectorSpec(connectorID); isBuiltin {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+				fmt.Errorf("%w: built-in connector %q (%s) is not configured yet (configured=false, missing API key; open its setup wizard or run /init %s)", ErrConnectorDisabled, spec.ID, spec.NameEn, spec.ID)
+		}
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
 			fmt.Errorf("%w: %s", config.ErrConnectorNotFound, connectorID)
+	}
+	if spec, isBuiltin := config.FindBuiltinConnectorSpec(conn.ID); isBuiltin && strings.TrimSpace(conn.SecretRef) == "" && !strings.EqualFold(conn.AuthType, "none") {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+			fmt.Errorf("%w: built-in connector %q (%s) has no API key bound (configured=false; open its setup wizard or run /init %s)", ErrConnectorDisabled, spec.ID, spec.NameEn, spec.ID)
 	}
 	query := stringMapArg(args, "query")
 	headers := stringMapArg(args, "headers")
@@ -3562,5 +3592,154 @@ func buildCustomNodeApprovalPreview(runnerKind, sourceKind string, runnerMap, so
 		return strings.TrimSpace("[inline] " + snippet)
 	default:
 		return runnerKind
+	}
+}
+
+func (r *CapabilityRegistry) execSystemInitCheck(ctx context.Context, args map[string]any, start time.Time) (toolExecOutcome, error) {
+	target := strings.ToLower(strings.TrimSpace(stringArg(args, "target")))
+	var raw any
+	if r.initStatusPort != nil {
+		res, err := r.initStatusPort.GetSetupInboxStatus(ctx)
+		if err != nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds(), ReadOnly: true}, errors.New(r.scrubText(err.Error()))
+		}
+		raw = res
+	} else {
+		raw = buildFallbackInitStatus(ctx, r.cfg, r.store, r.vault)
+	}
+	payload := enrichInitStatusWithTarget(raw, target)
+	return toolExecOutcome{
+		Result:     r.scrubAny(payload),
+		ReadOnly:   true,
+		DurationMs: time.Since(start).Milliseconds(),
+	}, nil
+}
+
+func enrichInitStatusWithTarget(raw any, target string) any {
+	if strings.TrimSpace(target) == "" || raw == nil {
+		return raw
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return raw
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil || m == nil {
+		return raw
+	}
+	m["focusTarget"] = strings.ToLower(strings.TrimSpace(target))
+	return m
+}
+
+func buildFallbackInitStatus(ctx context.Context, cfgMgr *config.Manager, st *store.Store, v *vault.Vault) map[string]any {
+	var cfg config.Settings
+	if cfgMgr != nil {
+		cfg = cfgMgr.Get()
+	} else {
+		cfg = config.DefaultSettings()
+	}
+	llmReady := false
+	llmProvider := ""
+	for id, p := range cfg.Agent.Providers {
+		if !p.Enabled || strings.TrimSpace(p.Endpoint) == "" {
+			continue
+		}
+		if strings.TrimSpace(p.SecretRef) != "" {
+			if v == nil {
+				llmReady = true
+				llmProvider = id
+				break
+			}
+			if payload, _, err := v.Resolve(ctx, p.SecretRef); err == nil && strings.TrimSpace(payload.Secret) != "" {
+				llmReady = true
+				llmProvider = id
+				break
+			}
+		}
+	}
+	if !llmReady {
+		return map[string]any{
+			"llmReady":     false,
+			"llmProvider":  "",
+			"pendingCount": 0,
+			"expiredCount": 0,
+			"items":        []any{},
+			"probePanel": map[string]any{
+				"configured":    false,
+				"activeBackend": "none",
+				"eligibleHosts": []any{},
+				"excludedHosts": []any{},
+			},
+		}
+	}
+	existingByID := make(map[string]config.ConnectorConfig, len(cfg.Connectors))
+	for _, c := range cfg.Connectors {
+		existingByID[strings.ToLower(strings.TrimSpace(c.ID))] = c
+	}
+	items := make([]map[string]any, 0, 3)
+	pending := 0
+	expired := 0
+	for _, spec := range config.DefaultBuiltinConnectorSpecs() {
+		status := "unconfigured"
+		acct := ""
+		if ex, ok := existingByID[spec.ID]; ok && strings.TrimSpace(ex.SecretRef) != "" {
+			status = config.NormalizeConnectorHealthStatus(ex.HealthStatus)
+			if status == "" || status == "unconfigured" {
+				status = "ready"
+			}
+			acct = ex.AccountLabel
+		}
+		if status == "expired" {
+			expired++
+			pending++
+		} else if status == "unconfigured" {
+			pending++
+		}
+		items = append(items, map[string]any{
+			"id":           spec.ID,
+			"kind":         "connector",
+			"builtin":      true,
+			"name":         spec.Name,
+			"nameEn":       spec.NameEn,
+			"category":     spec.Category,
+			"baseUrl":      spec.BaseURL,
+			"status":       status,
+			"accountLabel": acct,
+			"desc":         spec.Desc,
+			"descEn":       spec.DescEn,
+		})
+	}
+	eligible := []probe.PanelHostEligibility{}
+	excluded := []probe.PanelHostEligibility{}
+	if st != nil {
+		if hosts, err := st.ListHosts(ctx); err == nil {
+			for _, h := range hosts {
+				elig := probe.EvaluatePanelHostEligibility(h)
+				if elig.Eligible {
+					eligible = append(eligible, elig)
+				} else {
+					excluded = append(excluded, elig)
+				}
+			}
+		}
+	}
+	panelConfigured := strings.TrimSpace(cfg.ProbeHub.Endpoint) != "" ||
+		strings.TrimSpace(cfg.ProbeHub.CFWorkerURL) != "" ||
+		strings.TrimSpace(cfg.ProbeHub.FallbackPublicBaseURL) != ""
+	if !panelConfigured {
+		pending++
+	}
+	return map[string]any{
+		"llmReady":     true,
+		"llmProvider":  llmProvider,
+		"pendingCount": pending,
+		"expiredCount": expired,
+		"items":        items,
+		"probePanel": map[string]any{
+			"configured":    panelConfigured,
+			"activeBackend": "none",
+			"eligibleHosts": eligible,
+			"excludedHosts": excluded,
+		},
 	}
 }

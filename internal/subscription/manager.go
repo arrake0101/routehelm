@@ -33,6 +33,7 @@ type Manager struct {
 	pooledMu       sync.Mutex
 	pooledHTTP     *http.Client
 	pooledLoopback bool
+	cfDeps         CloudflarePublishDeps
 }
 
 // Close releases idle HTTP keep-alive connections held by the subscription manager.
@@ -230,7 +231,7 @@ func (m *Manager) SaveSource(ctx context.Context, in SaveSourceInput) (Subscript
 		if hasExisting && existing.UserAgent != "" {
 			ua = existing.UserAgent
 		} else {
-			ua = "sing-box/1.14.3"
+			ua = "auto"
 		}
 	}
 	if !hasExisting && exc == "" && in.FilterExcludeRegex == "" {
@@ -324,8 +325,8 @@ func (m *Manager) SyncSource(ctx context.Context, sourceID string) (SyncSourceRe
 		return SyncSourceResult{}, fmt.Errorf("build subscription request failed")
 	}
 	ua := strings.TrimSpace(rec.UserAgent)
-	if ua == "" {
-		ua = "sing-box/1.14.3"
+	if ua == "" || strings.EqualFold(ua, "auto") {
+		ua = DefaultAutoSubscriptionUserAgent
 	}
 	req.Header.Set("User-Agent", ua)
 	resp, err := client.Do(req)
@@ -363,6 +364,8 @@ func (m *Manager) SyncSource(ctx context.Context, sourceID string) (SyncSourceRe
 		_, _ = m.store.UpsertSubscriptionSource(ctx, m.vault, rec)
 		return SyncSourceResult{}, perr
 	}
+	rec.TotalNodeCount = len(parsed)
+	quota = ExtractQuotaFromNoticeNodes(parsed, quota)
 
 	var incRe, excRe *regexp.Regexp
 	if strings.TrimSpace(rec.FilterIncludeRegex) != "" {
@@ -441,6 +444,7 @@ func (m *Manager) SyncSource(ctx context.Context, sourceID string) (SyncSourceRe
 			Tier:              defaultTier,
 			TierLocked:        false,
 			Region:            pn.Region,
+			Multiplier:        pn.Multiplier,
 			TagsJSON:          "[]",
 			Status:            "active",
 			CreatedAt:         prev.CreatedAt,
@@ -539,12 +543,30 @@ func (m *Manager) ListNodes(ctx context.Context, filter SubscriptionNodeFilter) 
 
 func applyListNodeFilter(allNodes []ProxyNode, filter SubscriptionNodeFilter) []ProxyNode {
 	activeOnly := filter.ActiveOnly != nil && *filter.ActiveOnly
+	mode := strings.ToLower(strings.TrimSpace(filter.SelectionMode))
 	srcSet := toLowerSet(filter.SourceTypes)
+	sourceIDSet := toExactSet(filter.SourceIDs)
+	includeIDSet := toExactSet(filter.IncludeNodeIDs)
+	excludeIDSet := toExactSet(filter.ExcludeNodeIDs)
 	tierSet := toLowerSet(filter.Tiers)
 	regionSet := toUpperSet(filter.Regions)
 	protoSet := toLowerSet(filter.Protocols)
-	if !activeOnly && len(srcSet) == 0 && len(tierSet) == 0 && len(regionSet) == 0 && len(protoSet) == 0 && !filter.PrimaryPerHostOnly {
+	if !activeOnly && mode == "" && filter.IncludeExternalSubscriptions == nil &&
+		len(srcSet) == 0 && len(sourceIDSet) == 0 && len(includeIDSet) == 0 && len(excludeIDSet) == 0 &&
+		len(tierSet) == 0 && len(regionSet) == 0 && len(protoSet) == 0 && !filter.PrimaryPerHostOnly {
 		return allNodes
+	}
+	if mode == "manual" {
+		out := make([]ProxyNode, 0, len(includeIDSet))
+		for _, n := range allNodes {
+			if activeOnly && (n.Status == "dead" || n.Status == "disabled" || n.Tier == "disabled") {
+				continue
+			}
+			if includeIDSet[n.ID] && !excludeIDSet[n.ID] {
+				out = append(out, n)
+			}
+		}
+		return out
 	}
 	primaryByHost := make(map[string]string)
 	if filter.PrimaryPerHostOnly {
@@ -559,6 +581,21 @@ func applyListNodeFilter(allNodes []ProxyNode, filter SubscriptionNodeFilter) []
 	for _, n := range allNodes {
 		if activeOnly && (n.Status == "dead" || n.Status == "disabled" || n.Tier == "disabled") {
 			continue
+		}
+		if excludeIDSet[n.ID] {
+			continue
+		}
+		if includeIDSet[n.ID] {
+			out = append(out, n)
+			continue
+		}
+		if n.SourceType == "subscription" {
+			if filter.IncludeExternalSubscriptions != nil && !*filter.IncludeExternalSubscriptions && len(sourceIDSet) == 0 && !srcSet["subscription"] {
+				continue
+			}
+			if len(sourceIDSet) > 0 && !sourceIDSet[n.SubscriptionID] {
+				continue
+			}
 		}
 		if len(srcSet) > 0 && !srcSet[strings.ToLower(n.SourceType)] {
 			continue
@@ -688,6 +725,10 @@ func (m *Manager) SaveNode(ctx context.Context, in ProxyNode) (ProxyNode, error)
 		name = fmt.Sprintf("%s-%s:%d", strings.ToUpper(proto), in.Server, in.Port)
 	}
 
+	mult := strings.TrimSpace(in.Multiplier)
+	if !hasExistingNode && mult == "" {
+		mult = ExtractRateMultiplier(name)
+	}
 	saved, err := m.store.UpsertProxyNode(ctx, m.vault, store.ProxyNodeRecord{
 		ID:                in.ID,
 		Name:              name,
@@ -705,6 +746,7 @@ func (m *Manager) SaveNode(ctx context.Context, in ProxyNode) (ProxyNode, error)
 		TierLocked:        in.TierLocked,
 		IsPrimary:         in.IsPrimary,
 		Region:            firstNonEmpty(in.Region, inferRegion(name)),
+		Multiplier:        mult,
 		TagsJSON:          string(tagsBytes),
 		IPQualitySummary:  in.IPQualitySummary,
 		RTTMs:             in.RTTMs,
@@ -835,6 +877,7 @@ func (m *Manager) ImportNodesFromText(ctx context.Context, in ImportNodesInput) 
 			DetourNodeID:      detourID,
 			Tier:              defaultTier,
 			Region:            pn.Region,
+			Multiplier:        pn.Multiplier,
 			TagsJSON:          "[]",
 			Status:            "active",
 		})
@@ -1253,7 +1296,7 @@ func (m *Manager) SaveSubscriptionProfile(ctx context.Context, in SubscriptionPr
 	if pubMode == "" {
 		pubMode = "sftp_static"
 	}
-	if pubMode != "sftp_static" && pubMode != "local_export" {
+	if pubMode != "sftp_static" && pubMode != "local_export" && pubMode != "cloudflare_worker" {
 		return SubscriptionProfile{}, fmt.Errorf("%w: invalid publishMode %q", ErrInvalidInput, pubMode)
 	}
 	remoteDir := strings.TrimSpace(in.RemoteDir)
@@ -1269,6 +1312,22 @@ func (m *Manager) SaveSubscriptionProfile(ctx context.Context, in SubscriptionPr
 		if _, uerr := ValidatePublicBaseURL(in.PublicBaseURL); uerr != nil {
 			return SubscriptionProfile{}, uerr
 		}
+	}
+	cfConnectorID := strings.TrimSpace(in.CloudflareConnectorID)
+	if cfConnectorID == "" {
+		cfConnectorID = DefaultCloudflareConnectorID
+	}
+	cfWorkerName, err := ValidateCloudflareWorkerName(in.CloudflareWorkerName)
+	if err != nil {
+		return SubscriptionProfile{}, err
+	}
+	cfCustomDomain, err := ValidateCloudflareCustomDomain(in.CloudflareCustomDomain)
+	if err != nil {
+		return SubscriptionProfile{}, err
+	}
+	quotaHeaderMode := strings.TrimSpace(in.RemoteQuotaHeaderMode)
+	if quotaHeaderMode == "" {
+		quotaHeaderMode = "auto"
 	}
 
 	var existing store.SubscriptionProfileRecord
@@ -1295,22 +1354,29 @@ func (m *Manager) SaveSubscriptionProfile(ctx context.Context, in SubscriptionPr
 	}
 	filterBytes, _ := json.Marshal(in.NodeFilter)
 	saved, err := m.store.UpsertSubscriptionProfile(ctx, m.vault, store.SubscriptionProfileRecord{
-		ID:               strings.TrimSpace(in.ID),
-		Name:             strings.TrimSpace(in.Name),
-		TargetFormat:     tf,
-		RoutingProfileID: firstNonEmpty(in.RoutingProfileID, OfficialRoutingProfileID),
-		NodeFilterJSON:   string(filterBytes),
-		StrictGuard:      in.StrictGuard,
-		PublishMode:      pubMode,
-		PublishHostID:    strings.TrimSpace(in.PublishHostID),
-		PublicBaseURL:    strings.TrimRight(strings.TrimSpace(in.PublicBaseURL), "/"),
-		RemoteDir:        remoteDir,
-		FileSlug:         slug,
-		TokenSecretRef:   tokenRef,
-		LastPublishedAt:  firstNonEmpty(in.LastPublishedAt, existing.LastPublishedAt),
-		LastSHA256:       firstNonEmpty(in.LastSHA256, existing.LastSHA256),
-		LastError:        existing.LastError,
-		CreatedAt:        firstNonEmpty(in.CreatedAt, existing.CreatedAt),
+		ID:                     strings.TrimSpace(in.ID),
+		Name:                   strings.TrimSpace(in.Name),
+		TargetFormat:           tf,
+		RoutingProfileID:       firstNonEmpty(in.RoutingProfileID, OfficialRoutingProfileID),
+		NodeFilterJSON:         string(filterBytes),
+		StrictGuard:            in.StrictGuard,
+		RegionAutoGroups:       in.RegionAutoGroups,
+		RemoteQuotaHeaderMode:  quotaHeaderMode,
+		InjectRemoteQuotaNodes: in.InjectRemoteQuotaNodes,
+		PublishMode:            pubMode,
+		PublishHostID:          strings.TrimSpace(in.PublishHostID),
+		PublicBaseURL:          strings.TrimRight(strings.TrimSpace(in.PublicBaseURL), "/"),
+		RemoteDir:              remoteDir,
+		FileSlug:               slug,
+		CloudflareConnectorID:  cfConnectorID,
+		CloudflareWorkerName:   cfWorkerName,
+		CloudflareCustomDomain: cfCustomDomain,
+		PublishVersion:         existing.PublishVersion,
+		TokenSecretRef:         tokenRef,
+		LastPublishedAt:        firstNonEmpty(in.LastPublishedAt, existing.LastPublishedAt),
+		LastSHA256:             firstNonEmpty(in.LastSHA256, existing.LastSHA256),
+		LastError:              existing.LastError,
+		CreatedAt:              firstNonEmpty(in.CreatedAt, existing.CreatedAt),
 	})
 	if err != nil {
 		return SubscriptionProfile{}, err
@@ -1336,11 +1402,20 @@ func (m *Manager) DeleteSubscriptionProfile(ctx context.Context, id string) erro
 }
 
 func (m *Manager) compileProfile(ctx context.Context, profile SubscriptionProfile) (CompileArtifact, error) {
-	compiler, err := compilerForFormat(profile.TargetFormat, m.homeDir)
+	return m.compileProfileForFormat(ctx, profile, "")
+}
+
+func (m *Manager) compileProfileForFormat(ctx context.Context, profile SubscriptionProfile, overrideFormat string) (CompileArtifact, error) {
+	effectiveProfile := profile
+	if strings.TrimSpace(overrideFormat) != "" {
+		effectiveProfile.TargetFormat = strings.TrimSpace(overrideFormat)
+	}
+	sources, _ := m.ListSources(ctx)
+	compiler, err := compilerForFormatWithSources(effectiveProfile.TargetFormat, m.homeDir, sources)
 	if err != nil {
 		return CompileArtifact{}, err
 	}
-	rpRec, err := m.store.GetRoutingProfile(ctx, firstNonEmpty(profile.RoutingProfileID, OfficialRoutingProfileID))
+	rpRec, err := m.store.GetRoutingProfile(ctx, firstNonEmpty(effectiveProfile.RoutingProfileID, OfficialRoutingProfileID))
 	if err != nil {
 		return CompileArtifact{}, err
 	}
@@ -1381,7 +1456,7 @@ func (m *Manager) compileProfile(ctx context.Context, profile SubscriptionProfil
 	scrub := func(s string, extras ...string) string {
 		return m.scrubWithExtras(s, extras)
 	}
-	return compiler.Compile(ctx, profile, routing, allNodes, resolver, scrub)
+	return compiler.Compile(ctx, effectiveProfile, routing, allNodes, resolver, scrub)
 }
 
 func (m *Manager) PreviewCompile(ctx context.Context, profileID string) (CompilePreviewResult, error) {
@@ -1411,6 +1486,10 @@ func (m *Manager) publishWithAction(ctx context.Context, profileID, action, oldT
 		return PublishResult{}, err
 	}
 	profile := subProfileRecordToDTO(rec)
+
+	if profile.PublishMode == "cloudflare_worker" {
+		return m.publishCloudflareWorker(ctx, rec, profile, action)
+	}
 
 	art, cerr := m.compileProfile(ctx, profile)
 	defer func() {
@@ -1545,6 +1624,7 @@ func (m *Manager) publishWithAction(ctx context.Context, profileID, action, oldT
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	rec.PublishVersion++
 	rec.LastPublishedAt = now
 	rec.LastSHA256 = art.SHA256
 	rec.LastError = ""
@@ -1582,8 +1662,8 @@ func (m *Manager) RotatePublishToken(ctx context.Context, profileID string) (Pub
 	if err != nil {
 		return PublishResult{}, err
 	}
-	if rec.PublishMode != "sftp_static" {
-		return PublishResult{}, fmt.Errorf("%w: rotate publish token requires sftp_static publish mode", ErrInvalidInput)
+	if rec.PublishMode != "sftp_static" && rec.PublishMode != "cloudflare_worker" {
+		return PublishResult{}, fmt.Errorf("%w: rotate publish token requires sftp_static or cloudflare_worker publish mode", ErrInvalidInput)
 	}
 	if m.vault == nil {
 		return PublishResult{}, errors.New("vault unavailable")
@@ -1617,7 +1697,7 @@ func (m *Manager) RotatePublishToken(ctx context.Context, profileID string) (Pub
 	res, pubErr := m.publishWithAction(ctx, profileID, "rotate", oldToken)
 	if pubErr != nil {
 		// Rollback to old token ref and best-effort remove any unverified remote dir for newToken
-		if rec.PublishHostID != "" {
+		if rec.PublishMode == "sftp_static" && rec.PublishHostID != "" {
 			_ = m.removeRemoteTokenDir(ctx, rec.PublishHostID, firstNonEmpty(rec.RemoteDir, "/srv/routehelm-sub"), newToken)
 		}
 		rec.TokenSecretRef = oldRef
@@ -1638,7 +1718,11 @@ func (m *Manager) RevokeSubscription(ctx context.Context, profileID string) (Pub
 	if err != nil {
 		return PublishResult{}, err
 	}
-	if rec.PublishMode == "sftp_static" && rec.PublishHostID != "" && rec.TokenSecretRef != "" && m.vault != nil {
+	if rec.PublishMode == "cloudflare_worker" {
+		if rerr := m.deleteCloudflareSubWorker(ctx, rec.CloudflareConnectorID, rec.CloudflareWorkerName); rerr != nil {
+			return PublishResult{}, rerr
+		}
+	} else if rec.PublishMode == "sftp_static" && rec.PublishHostID != "" && rec.TokenSecretRef != "" && m.vault != nil {
 		if strings.HasPrefix(rec.TokenSecretRef, "vault://sub/") {
 			if p, meta, rerr := m.vault.Resolve(ctx, rec.TokenSecretRef); rerr == nil &&
 				(meta.Kind == "" || meta.Kind == vault.KindPublishToken) &&
@@ -1747,6 +1831,7 @@ func (m *Manager) ExportLocalSubscription(ctx context.Context, profileID, destPa
 		return PublishResult{}, err
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	rec.PublishVersion++
 	rec.LastPublishedAt = now
 	rec.LastSHA256 = art.SHA256
 	rec.LastError = ""
@@ -1799,6 +1884,18 @@ func (m *Manager) RevealPublishURL(ctx context.Context, profileID string) (Revea
 	token := strings.TrimSpace(p.Secret)
 	if !rePublishToken.MatchString(token) {
 		return RevealedPublishURL{}, fmt.Errorf("%w: invalid publish token format", ErrInvalidInput)
+	}
+	if rec.PublishMode == "cloudflare_worker" {
+		subURL := strings.TrimRight(rec.PublicBaseURL, "/") + "/s/" + token
+		sbImport := fmt.Sprintf("sing-box://import-remote-profile?url=%s#%s", url.QueryEscape(subURL), url.QueryEscape(rec.Name))
+		clashImport := fmt.Sprintf("clash://install-config?url=%s&name=%s", url.QueryEscape(subURL), url.QueryEscape(rec.Name))
+		return RevealedPublishURL{
+			SubscribeURL:     subURL,
+			SingboxImportURL: sbImport,
+			ClashImportURL:   clashImport,
+			FileName:         rec.FileSlug,
+			SHA256:           rec.LastSHA256,
+		}, nil
 	}
 	fileName := buildPublishedFileName(rec.FileSlug, rec.TargetFormat)
 	subURL := strings.TrimRight(rec.PublicBaseURL, "/") + "/s/" + token + "/" + fileName
@@ -1882,6 +1979,7 @@ func sourceRecordToDTO(r store.SubscriptionSourceRecord) SubscriptionSource {
 		ExpireAt:           r.ExpireAt,
 		LastSyncedAt:       r.LastSyncedAt,
 		LastError:          r.LastError,
+		TotalNodeCount:     r.TotalNodeCount,
 		CreatedAt:          r.CreatedAt,
 		UpdatedAt:          r.UpdatedAt,
 	}
@@ -1912,6 +2010,7 @@ func proxyNodeRecordToDTO(r store.ProxyNodeRecord) ProxyNode {
 		TierLocked:        r.TierLocked,
 		IsPrimary:         r.IsPrimary,
 		Region:            r.Region,
+		Multiplier:        r.Multiplier,
 		Tags:              tags,
 		IPQualitySummary:  r.IPQualitySummary,
 		RTTMs:             r.RTTMs,
@@ -2002,23 +2101,30 @@ func subProfileRecordToDTO(r store.SubscriptionProfileRecord) SubscriptionProfil
 		_ = json.Unmarshal([]byte(r.NodeFilterJSON), &f)
 	}
 	return SubscriptionProfile{
-		ID:               r.ID,
-		Name:             r.Name,
-		TargetFormat:     r.TargetFormat,
-		RoutingProfileID: r.RoutingProfileID,
-		NodeFilter:       f,
-		StrictGuard:      r.StrictGuard,
-		PublishMode:      r.PublishMode,
-		PublishHostID:    r.PublishHostID,
-		PublicBaseURL:    r.PublicBaseURL,
-		RemoteDir:        r.RemoteDir,
-		FileSlug:         r.FileSlug,
-		TokenSecretRef:   r.TokenSecretRef,
-		LastPublishedAt:  r.LastPublishedAt,
-		LastSHA256:       r.LastSHA256,
-		LastError:        r.LastError,
-		CreatedAt:        r.CreatedAt,
-		UpdatedAt:        r.UpdatedAt,
+		ID:                     r.ID,
+		Name:                   r.Name,
+		TargetFormat:           r.TargetFormat,
+		RoutingProfileID:       r.RoutingProfileID,
+		NodeFilter:             f,
+		StrictGuard:            r.StrictGuard,
+		RegionAutoGroups:       r.RegionAutoGroups,
+		RemoteQuotaHeaderMode:  firstNonEmpty(r.RemoteQuotaHeaderMode, "auto"),
+		InjectRemoteQuotaNodes: r.InjectRemoteQuotaNodes,
+		PublishMode:            r.PublishMode,
+		PublishHostID:          r.PublishHostID,
+		PublicBaseURL:          r.PublicBaseURL,
+		RemoteDir:              r.RemoteDir,
+		FileSlug:               r.FileSlug,
+		CloudflareConnectorID:  firstNonEmpty(r.CloudflareConnectorID, DefaultCloudflareConnectorID),
+		CloudflareWorkerName:   firstNonEmpty(r.CloudflareWorkerName, DefaultCloudflareWorkerName),
+		CloudflareCustomDomain: r.CloudflareCustomDomain,
+		PublishVersion:         r.PublishVersion,
+		TokenSecretRef:         r.TokenSecretRef,
+		LastPublishedAt:        r.LastPublishedAt,
+		LastSHA256:             r.LastSHA256,
+		LastError:              r.LastError,
+		CreatedAt:              r.CreatedAt,
+		UpdatedAt:              r.UpdatedAt,
 	}
 }
 

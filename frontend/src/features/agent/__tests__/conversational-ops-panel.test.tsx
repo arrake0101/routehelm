@@ -2067,7 +2067,8 @@ describe('Conversational Ops Panel, Pre-send Airlock & Inline Runbook Sheet', ()
     expect(await screen.findByTestId('host-run-open-flr-failed-live-1')).toBeInTheDocument();
     tabView.unmount();
 
-    // F-P1-6: ProxyWorkbench debounces subscription:updated -> refreshes subscription profiles & groups
+    // Block 4 decoupled behavior: draft subscription:updated edits do NOT disturb running Local Proxy;
+    // only subscription:published quietly refreshes profile metadata & status (without reloading groups).
     const listSubProfilesSpy = vi.fn().mockResolvedValue([
       { id: 'sp-auto', name: 'Auto Updated Profile', routingProfileId: 'rp_official_tiered' },
     ]);
@@ -2080,15 +2081,16 @@ describe('Conversational Ops Panel, Pre-send Airlock & Inline Runbook Sheet', ()
         nodes: [{ name: 'HK-Node', type: 'VLESS', delayMs: 42 }],
       },
     ]);
+    const getStatusSpy = vi.fn().mockResolvedValue({
+      ...(await standaloneProxyApi.getStatus()),
+      running: true,
+      state: 'running',
+      hasGroups: true,
+      groupCount: 1,
+    });
     const mockProxyApi = {
       ...standaloneProxyApi,
-      getStatus: vi.fn().mockResolvedValue({
-        ...(await standaloneProxyApi.getStatus()),
-        running: true,
-        state: 'running',
-        hasGroups: true,
-        groupCount: 1,
-      }),
+      getStatus: getStatusSpy,
       listExternalProfiles: vi.fn().mockResolvedValue([]),
       listSubscriptionProfiles: listSubProfilesSpy,
       getGroups: getGroupsSpy,
@@ -2102,17 +2104,28 @@ describe('Conversational Ops Panel, Pre-send Airlock & Inline Runbook Sheet', ()
     const subCallsBefore = listSubProfilesSpy.mock.calls.length;
     const groupCallsBefore = getGroupsSpy.mock.calls.length;
 
+    // Draft node/source edits must NOT trigger Local Proxy refresh or reload
     act(() => {
       for (const cb of [...subs]) {
         cb('subscription:updated', { kind: 'node', action: 'self_hosted_synced' });
         cb('subscription:updated', { kind: 'node', action: 'saved' });
       }
     });
+    await new Promise((r) => setTimeout(r, 320));
+    expect(listSubProfilesSpy.mock.calls.length).toBe(subCallsBefore);
+    expect(getGroupsSpy.mock.calls.length).toBe(groupCallsBefore);
+
+    // Publish event quietly refreshes subscription profile list & status (for inline version hint) without disturbing groups
+    act(() => {
+      for (const cb of [...subs]) {
+        cb('subscription:published', { profileId: 'sp-auto' });
+      }
+    });
 
     await waitFor(() => {
       expect(listSubProfilesSpy.mock.calls.length).toBe(subCallsBefore + 1);
-      expect(getGroupsSpy.mock.calls.length).toBeGreaterThan(groupCallsBefore);
     });
+    expect(getGroupsSpy.mock.calls.length).toBe(groupCallsBefore);
     proxyView.unmount();
   });
 

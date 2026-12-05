@@ -112,9 +112,14 @@ type ProxyRuntimeStatus struct {
 	SystemProxyEnabled  bool     `json:"systemProxyEnabled"`
 	SysProxyGuardActive bool     `json:"sysProxyGuardActive"`
 	TunMode             string   `json:"tunMode"`
-	ActiveSourceKind    string   `json:"activeSourceKind"`
-	ActiveProfileID     string   `json:"activeProfileId"`
-	ActiveProfileName   string   `json:"activeProfileName"`
+	ActiveSourceKind                string   `json:"activeSourceKind"`
+	ActiveProfileID                 string   `json:"activeProfileId"`
+	ActiveProfileName               string   `json:"activeProfileName"`
+	ActiveProfileVersion            int      `json:"activeProfileVersion,omitempty"`
+	LatestPublishedVersion          int      `json:"latestPublishedVersion,omitempty"`
+	ActiveProfileLastUpdated        string   `json:"activeProfileLastUpdated,omitempty"`
+	ActiveProfileAutoUpdate         bool     `json:"activeProfileAutoUpdate,omitempty"`
+	ActiveProfileAutoUpdateInterval int      `json:"activeProfileAutoUpdateInterval,omitempty"`
 	UpRateBps           int64    `json:"upRateBps"`
 	DownRateBps         int64    `json:"downRateBps"`
 	UpTotalBytes        int64    `json:"upTotalBytes"`
@@ -207,6 +212,17 @@ type ExternalProxyProfile struct {
 	AutoUpdateIntervalMinutes int    `json:"autoUpdateIntervalMinutes"` // default 60, min 15
 	LastUpdated               string `json:"lastUpdated,omitempty"`     // RFC3339
 	UpdatedAt                 string `json:"updatedAt"`
+}
+
+// BuiltinProfileSnapshotMeta records the pinned local snapshot metadata for a built-in SubscriptionProfile
+// under <DataDir>/proxy_profiles/builtin_<profileId>.json so Local Proxy stays decoupled from draft pool edits.
+type BuiltinProfileSnapshotMeta struct {
+	ProfileID                 string `json:"profileId"`
+	SnapshotPath              string `json:"snapshotPath"`
+	LoadedVersion             int    `json:"loadedVersion"`
+	LastUpdated               string `json:"lastUpdated,omitempty"`     // RFC3339
+	AutoUpdate                bool   `json:"autoUpdate"`
+	AutoUpdateIntervalMinutes int    `json:"autoUpdateIntervalMinutes"` // default 60, min 15
 }
 
 // STUNCheckResult reports the outcome of an RFC 5389 UDP STUN Binding Request.

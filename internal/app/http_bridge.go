@@ -824,6 +824,35 @@ func dispatchRPCWithRev(deps *Deps, name string, raw []byte) (any, int, uint64, 
 		}
 		rev, err := deps.Settings.deleteConnectorWithRev(in.ID)
 		return wrapWithRev(map[string]bool{"ok": err == nil}, rev, err)
+	case "SettingsService.GetSetupInboxStatus":
+		return deps.Settings.GetSetupInboxStatus(), http.StatusOK, 0, nil
+	case "SettingsService.RefreshConnectorHealth":
+		var in struct {
+			Force bool `json:"force"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.Settings.RefreshConnectorHealth(in.Force)
+		return wrap(res, err)
+	case "SettingsService.VerifyAndSaveConnectorKey":
+		var in VerifyConnectorKeyInput
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.Settings.VerifyAndSaveConnectorKey(in)
+		in.Secret = ""
+		return wrap(res, err)
+	case "SettingsService.ClearConnectorKey":
+		var in struct {
+			ID        string `json:"id"`
+			SessionID string `json:"sessionId"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.Settings.ClearConnectorKey(in.ID, in.SessionID)
+		return wrap(res, err)
 	case "SettingsService.GetDataDirInfo":
 		return deps.Settings.GetDataDirInfo(), http.StatusOK, 0, nil
 	case "SettingsService.ConfirmDataDir":
@@ -1414,6 +1443,13 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
 		}
 		res, err := deps.AgentSvc.CreateSession(in)
+		return wrapRes(res, err)
+	case "AgentService.OpenOrResumeSetupSession":
+		var in OpenSetupSessionInput
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.AgentSvc.OpenOrResumeSetupSession(in)
 		return wrapRes(res, err)
 	case "AgentService.GetSession":
 		var in struct {
@@ -2451,6 +2487,43 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
 		}
 		res, err := deps.ProxySvc.RefreshRemoteProfile(in.ID)
+		return wrapRes(res, err)
+	case "ProxyService.RefreshBuiltinProfile":
+		var in struct {
+			ProfileID string `json:"profileId"`
+			ID        string `json:"id"`
+		}
+		if trimmed != "" && trimmed != "{}" {
+			if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+				return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+			}
+		}
+		pid := strings.TrimSpace(in.ProfileID)
+		if pid == "" {
+			pid = strings.TrimSpace(in.ID)
+		}
+		res, err := deps.ProxySvc.RefreshBuiltinProfile(pid)
+		return wrapRes(res, err)
+	case "ProxyService.UpdateBuiltinProfileSettings":
+		var in struct {
+			ProfileID                 string `json:"profileId"`
+			ID                        string `json:"id"`
+			AutoUpdate                bool   `json:"autoUpdate"`
+			IntervalMinutes           int    `json:"intervalMinutes"`
+			AutoUpdateIntervalMinutes int    `json:"autoUpdateIntervalMinutes"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		pid := strings.TrimSpace(in.ProfileID)
+		if pid == "" {
+			pid = strings.TrimSpace(in.ID)
+		}
+		interval := in.IntervalMinutes
+		if interval == 0 {
+			interval = in.AutoUpdateIntervalMinutes
+		}
+		res, err := deps.ProxySvc.UpdateBuiltinProfileSettings(pid, in.AutoUpdate, interval)
 		return wrapRes(res, err)
 	case "ProxyService.GetProfileContent":
 		var in struct {

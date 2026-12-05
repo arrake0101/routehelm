@@ -17,7 +17,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-type mihomoCompiler struct{}
+type mihomoCompiler struct {
+	sources []SubscriptionSource
+}
 
 func (mihomoCompiler) Format() string { return "clash_mihomo" }
 
@@ -51,9 +53,12 @@ type mihomoDNSConfig struct {
 }
 
 type mihomoProxyGroup struct {
-	Name    string   `yaml:"name"`
-	Type    string   `yaml:"type"`
-	Proxies []string `yaml:"proxies"`
+	Name      string   `yaml:"name"`
+	Type      string   `yaml:"type"`
+	Proxies   []string `yaml:"proxies"`
+	URL       string   `yaml:"url,omitempty"`
+	Interval  int      `yaml:"interval,omitempty"`
+	Tolerance int      `yaml:"tolerance,omitempty"`
 }
 
 type mihomoRuleProvider struct {
@@ -132,7 +137,13 @@ func (c mihomoCompiler) Compile(
 		return CompileArtifact{Preview: preview}, err
 	}
 
-	tagByID := assignUniqueTags(selected, collectCustomGroupReservedTags(routing.PolicyGroups)...)
+	var quotaStatusLabels []string
+	if profile.InjectRemoteQuotaNodes {
+		quotaStatusLabels = BuildRemoteQuotaStatusLabels(selected, c.sources)
+	}
+	reservedTags := append(collectCustomGroupReservedTags(routing.PolicyGroups), collectReservedRegionTags(selected, profile.RegionAutoGroups)...)
+	reservedTags = append(reservedTags, quotaStatusLabels...)
+	tagByID := assignUniqueTags(selected, reservedTags...)
 	relayTags := buildRelayGroupTags(selected, tagByID, defaultRelayNodeIDFromGroups(routing.PolicyGroups))
 
 	// Gate 0: Exit Relay Guard
@@ -240,17 +251,35 @@ func (c mihomoCompiler) Compile(
 		allProxyTags = append(allProxyTags, tagByID[n.ID])
 	}
 
+	var regionGroups []regionAutoGroupSpec
+	if profile.RegionAutoGroups {
+		regionGroups = buildRegionAutoGroupSpecs(selected, tagByID)
+	}
+
 	// Build proxy-groups first so we know whether "中转" group was emitted
-	groups, groupSlotMap, hasRelayGroup := buildMihomoGroupsWithPolicy(
+	groups, groupSlotMap, hasRelayGroup := buildMihomoGroupsWithPolicyAndExtras(
 		routing, selected, tagByID,
 		strictTags, qualityTags, proxyTags, downloadTags, allProxyTags, relayTags,
-		true,
+		regionGroups, quotaStatusLabels, true,
 	)
 
 	// Build full (in-memory secrets) and redacted Mihomo proxies
-	fullProxies := make([]map[string]any, 0, len(selected))
-	redactedProxies := make([]map[string]any, 0, len(selected))
+	fullProxies := make([]map[string]any, 0, len(quotaStatusLabels)+len(selected))
+	redactedProxies := make([]map[string]any, 0, len(quotaStatusLabels)+len(selected))
 	var extraSecrets []string
+
+	for _, label := range quotaStatusLabels {
+		infoProxy := map[string]any{
+			"name":     label,
+			"type":     "ss",
+			"server":   "127.0.0.1",
+			"port":     1,
+			"cipher":   "aes-128-gcm",
+			"password": "info",
+		}
+		fullProxies = append(fullProxies, infoProxy)
+		redactedProxies = append(redactedProxies, cloneMapShallow(infoProxy))
+	}
 
 	for _, n := range selected {
 		tag := tagByID[n.ID]
@@ -366,23 +395,68 @@ func buildMihomoGroupsWithPolicy(
 	strictTags, qualityTags, proxyTags, downloadTags, allTags, relayTags []string,
 	strictGuard bool,
 ) ([]mihomoProxyGroup, map[string]string, bool) {
+	return buildMihomoGroupsWithPolicyAndExtras(
+		routing, selected, tagByID,
+		strictTags, qualityTags, proxyTags, downloadTags, allTags, relayTags,
+		nil, nil, strictGuard,
+	)
+}
+
+func buildMihomoGroupsWithPolicyAndExtras(
+	routing RoutingProfile,
+	selected []ProxyNode,
+	tagByID map[string]string,
+	strictTags, qualityTags, proxyTags, downloadTags, allTags, relayTags []string,
+	regionGroups []regionAutoGroupSpec,
+	quotaStatusLabels []string,
+	strictGuard bool,
+) ([]mihomoProxyGroup, map[string]string, bool) {
 	groupSlotMap := make(map[string]string)
 	hasRelayGroup := false
 
+	regionTagList := make([]string, 0, len(regionGroups))
+	regionMihomoGroups := make([]mihomoProxyGroup, 0, len(regionGroups))
+	for _, rg := range regionGroups {
+		if len(rg.MemberTags) < 2 || rg.Tag == "" {
+			continue
+		}
+		regionTagList = append(regionTagList, rg.Tag)
+		regionMihomoGroups = append(regionMihomoGroups, mihomoProxyGroup{
+			Name:      rg.Tag,
+			Type:      "urltest",
+			Proxies:   append([]string(nil), rg.MemberTags...),
+			URL:       "https://www.gstatic.com/generate_204",
+			Interval:  300,
+			Tolerance: 50,
+		})
+	}
+
 	if len(routing.PolicyGroups) == 0 {
 		groups := buildMihomoProxyGroups(strictTags, qualityTags, proxyTags, downloadTags, allTags, strictGuard)
+		for i := range groups {
+			if groups[i].Name == "Proxy" {
+				if len(quotaStatusLabels) > 0 {
+					groups[i].Proxies = append(append([]string(nil), quotaStatusLabels...), groups[i].Proxies...)
+				}
+				if len(regionTagList) > 0 {
+					groups[i].Proxies = append(groups[i].Proxies, regionTagList...)
+				}
+			} else if (groups[i].Name == "Quality" || groups[i].Name == "Download") && len(regionTagList) > 0 {
+				groups[i].Proxies = append(groups[i].Proxies, regionTagList...)
+			}
+		}
+		directGrp := groups[len(groups)-1]
+		groups = groups[:len(groups)-1]
+		groups = append(groups, regionMihomoGroups...)
 		if anyNodeUsesRelaySentinel(selected) && len(relayTags) > 0 {
-			directGrp := groups[len(groups)-1]
-			groups = append(groups[:len(groups)-1],
-				mihomoProxyGroup{
-					Name:    RelaySelectorTag,
-					Type:    "select",
-					Proxies: append([]string(nil), relayTags...),
-				},
-				directGrp,
-			)
+			groups = append(groups, mihomoProxyGroup{
+				Name:    RelaySelectorTag,
+				Type:    "select",
+				Proxies: append([]string(nil), relayTags...),
+			})
 			hasRelayGroup = true
 		}
+		groups = append(groups, directGrp)
 		return groups, groupSlotMap, hasRelayGroup
 	}
 
@@ -390,6 +464,7 @@ func buildMihomoGroupsWithPolicy(
 	var bizNames []string
 	emitted := make(map[string]bool)
 	hasRelaySpec := false
+	quotaAttached := false
 
 	for _, g := range routing.PolicyGroups {
 		role := strings.ToLower(strings.TrimSpace(g.Role))
@@ -402,7 +477,7 @@ func buildMihomoGroupsWithPolicy(
 			continue
 		}
 		cands := candidateNodesForPolicyGroup(selected, g)
-		members := make([]string, 0, len(cands))
+		members := make([]string, 0, len(cands)+len(regionTagList)+len(quotaStatusLabels))
 		for _, cn := range cands {
 			if t := tagByID[cn.ID]; t != "" {
 				members = append(members, t)
@@ -425,6 +500,13 @@ func buildMihomoGroupsWithPolicy(
 				}
 			}
 		}
+		if len(regionTagList) > 0 && role != "strict" && !g.StrictNoExternalSub {
+			members = append(members, regionTagList...)
+		}
+		if len(quotaStatusLabels) > 0 && role == "proxy" && !g.StrictNoExternalSub {
+			members = append(append([]string(nil), quotaStatusLabels...), members...)
+			quotaAttached = true
+		}
 		bizGroups = append(bizGroups, mihomoProxyGroup{
 			Name:    gName,
 			Type:    "select",
@@ -440,6 +522,14 @@ func buildMihomoGroupsWithPolicy(
 		}
 		if g.NameEN != "" {
 			groupSlotMap[strings.ToLower(strings.TrimSpace(g.NameEN))] = gName
+		}
+	}
+	if len(quotaStatusLabels) > 0 && !quotaAttached {
+		for i := range bizGroups {
+			if bizGroups[i].Name != "Strict" {
+				bizGroups[i].Proxies = append(append([]string(nil), quotaStatusLabels...), bizGroups[i].Proxies...)
+				break
+			}
 		}
 	}
 
@@ -467,6 +557,12 @@ func buildMihomoGroupsWithPolicy(
 	}
 
 	groups = append(groups, bizGroups...)
+	for _, rg := range regionMihomoGroups {
+		if !emitted[rg.Name] {
+			groups = append(groups, rg)
+			emitted[rg.Name] = true
+		}
+	}
 
 	if (hasRelaySpec || anyNodeUsesRelaySentinel(selected)) && len(relayTags) > 0 && !emitted[RelaySelectorTag] {
 		groups = append(groups, mihomoProxyGroup{

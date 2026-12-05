@@ -138,9 +138,14 @@ describe('Nodes & Subscriptions Workbench (4 Tabs, Shared Relay Hub, V4 DNS/Scen
     // Pure node pool: zero connector sync buttons in NodesPoolTab or floating relay bar
     expect(container.textContent).not.toContain('Webshare');
 
-    // Clickable self-hosted host jump badge navigates to the owning host
-    fireEvent.click(screen.getByTestId('sub-node-host-jump-node-jp-vless'));
-    expect(onJumpToHost).toHaveBeenCalledWith('jp-tokyo-01');
+    // Redundant line-2 host jump chip removed; ★ primary protocol star preserved
+    expect(screen.queryByTestId('sub-node-host-jump-node-jp-vless')).toBeNull();
+    expect(screen.getByTestId('sub-node-primary-node-jp-vless')).toBeInTheDocument();
+
+    // External subscription node shows multiplier badge + clickable "机场 · <source>" badge on line 1
+    expect(screen.getByTestId('sub-node-multiplier-node-sub-sg').textContent).toBe('1.5x');
+    const sourceJump = screen.getByTestId('sub-node-source-jump-node-sub-sg');
+    expect(sourceJump.textContent).toContain('机场 · 亚太高速多线订阅');
 
     // Toggle primary protocol star on jp-tokyo-01 from VLESS to AnyTLS
     const anytlsStar = screen.getByTestId('sub-node-primary-node-jp-anytls');
@@ -251,9 +256,13 @@ describe('Nodes & Subscriptions Workbench (4 Tabs, Shared Relay Hub, V4 DNS/Scen
     ).toThrow(/detour relay/i);
 
     assertNoCjkInMono(baseElement);
+
+    // Clicking external node's airport source badge switches cleanly to the Sources tab
+    fireEvent.click(screen.getByTestId('sub-node-source-jump-node-sub-sg'));
+    expect(await screen.findByTestId('sub-sources-tab')).toBeInTheDocument();
   });
 
-  it('SourcesTab: masks URL via SecretInput, enforces safe default tier lock omitting Strict, saves new source, and renders Sync diff summary', async () => {
+  it('SourcesTab: masks URL via SecretInput, defaults UA to auto, shows nodeCount/totalNodeCount, enforces safe default tier lock omitting Strict, saves new source, and renders Sync diff summary', async () => {
     const { baseElement } = render(
       <div style={{ width: 1200, height: 760, display: 'flex' }}>
         <SubscriptionWorkbench locale="zh-CN" hosts={MOCK_HOSTS} initialTab="sources" />
@@ -263,14 +272,17 @@ describe('Nodes & Subscriptions Workbench (4 Tabs, Shared Relay Hub, V4 DNS/Scen
     expect(await screen.findByTestId('sub-sources-tab')).toBeInTheDocument();
     const demoCard = await screen.findByTestId('sub-source-card-sub-src-demo-01');
     expect(demoCard).toBeInTheDocument();
+    expect(screen.getByTestId('sub-source-count-sub-src-demo-01').textContent).toBe('2 / 16');
 
     // 1-click Sync surfaces diff summary cleanly
     fireEvent.click(screen.getByTestId('sub-source-sync-sub-src-demo-01'));
     expect(await screen.findByTestId('sub-source-sync-diff-sub-src-demo-01')).toBeInTheDocument();
 
-    // Add Source modal uses SecretInput (password-masked) AND omits Strict from defaultTier choices
+    // Add Source modal uses SecretInput (password-masked), defaults UA to 'auto', AND omits Strict from defaultTier choices
     fireEvent.click(screen.getByTestId('sub-add-source-btn'));
     expect(await screen.findByTestId('sub-source-modal')).toBeInTheDocument();
+
+    expect((screen.getByTestId('sub-source-ua-input') as HTMLInputElement).value).toBe('auto');
 
     const urlInput = screen.getByTestId('sub-source-url-input') as HTMLInputElement;
     expect(urlInput.type).toBe('password');
@@ -442,7 +454,7 @@ describe('Nodes & Subscriptions Workbench (4 Tabs, Shared Relay Hub, V4 DNS/Scen
     assertNoCjkInMono(container);
   });
 
-  it('PublishTab: runs Pre-Flight Compile preview, on-demand Connectivity Test, pure-JS offline SVG QR, and ConfirmDialogs on Init Host, Rotate, and Revoke', async () => {
+  it('PublishTab: runs Node Assembly (opt-in external airport + conditional quota), Cloudflare Workers mode, Pre-Flight Compile, Connectivity Test, direct SVG QR (zero "离线二维码" button), and ConfirmDialogs', async () => {
     const { container, baseElement } = render(
       <div style={{ width: 1200, height: 760, display: 'flex' }}>
         <SubscriptionWorkbench locale="zh-CN" hosts={MOCK_HOSTS} initialTab="publish" />
@@ -451,14 +463,47 @@ describe('Nodes & Subscriptions Workbench (4 Tabs, Shared Relay Hub, V4 DNS/Scen
 
     expect(await screen.findByTestId('sub-publish-tab')).toBeInTheDocument();
     expect(await screen.findByTestId('sub-profile-item-sp-mobile-main')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-assembly-card')).toBeInTheDocument();
     expect(screen.getByTestId('sub-profile-primary-only')).toBeInTheDocument();
     expect(screen.getByTestId('sub-strict-policy-card')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-profile-region-auto')).toBeInTheDocument();
+
+    // External airport source is opt-in (unchecked) by default -> remote quota settings hidden!
+    const extChip = screen.getByTestId('sub-assembly-ext-sub-src-demo-01');
+    expect(extChip).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByTestId('sub-remote-quota-settings')).toBeNull();
+    expect(screen.getByTestId('sub-assembly-count-badge').textContent).toContain('2 / 5');
+
+    // Opting in the external airport source reveals Remote Quota settings & updates live assembled count
+    fireEvent.click(extChip);
+    expect(extChip).toHaveAttribute('aria-pressed', 'true');
+    expect(await screen.findByTestId('sub-remote-quota-settings')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-profile-quota-header-mode')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-profile-inject-quota-nodes')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-assembly-count-badge').textContent).toContain('4 / 5');
+
+    // Click a matched node chip to exclude it, then click again to restore it
+    const subSgChip = screen.getByTestId('sub-assembly-node-chip-node-sub-sg');
+    fireEvent.click(subSgChip);
+    expect(screen.getByTestId('sub-assembly-count-badge').textContent).toContain('3 / 5');
+    fireEvent.click(subSgChip);
+    expect(screen.getByTestId('sub-assembly-count-badge').textContent).toContain('4 / 5');
+
+    // Switch between rule and manual mode cleanly (keep external source opted-in so Download/Proxy groups are populated)
+    fireEvent.click(screen.getByTestId('sub-assembly-mode-manual'));
+    expect(await screen.findByTestId('sub-assembly-manual-chips')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('sub-assembly-mode-rule'));
+    expect(await screen.findByTestId('sub-assembly-preview-chips')).toBeInTheDocument();
 
     // On-Demand Connectivity Test surfaces structured per-group result without blocking publish
     fireEvent.click(screen.getByTestId('sub-test-connectivity-btn'));
     expect(await screen.findByTestId('sub-connectivity-result-card')).toBeInTheDocument();
     expect(screen.getByTestId('sub-connectivity-status-badge').textContent).toContain('连通正常');
     expect(screen.getByTestId('sub-connectivity-group-strict')).toBeInTheDocument();
+
+    // Unchecking external source hides remote quota settings again
+    fireEvent.click(screen.getByTestId('sub-assembly-ext-sub-src-demo-01'));
+    expect(screen.queryByTestId('sub-remote-quota-settings')).toBeNull();
 
     // Pre-Flight Compile & Preview renders status + Strict Guard badge + redacted preview
     fireEvent.click(screen.getByTestId('sub-preview-compile-btn'));
@@ -471,7 +516,7 @@ describe('Nodes & Subscriptions Workbench (4 Tabs, Shared Relay Hub, V4 DNS/Scen
     expect(previewText).not.toContain('[non-ascii-redacted]');
     expect(baseElement.textContent).not.toContain('[non-ascii-redacted]');
 
-    // Init Publish Host opens confirmation dialog
+    // Init Publish Host opens confirmation dialog (SFTP mode)
     fireEvent.click(screen.getByTestId('sub-init-host-btn'));
     expect(await screen.findByTestId('sub-init-host-dialog')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('sub-init-host-dialog-cancel'));
@@ -479,13 +524,21 @@ describe('Nodes & Subscriptions Workbench (4 Tabs, Shared Relay Hub, V4 DNS/Scen
       expect(screen.queryByTestId('sub-init-host-dialog')).toBeNull();
     });
 
-    // Delivery card: masked URL + pure-JS offline SVG QR (data:image/svg+xml, zero external CDN)
+    // Delivery card: masked URL + DIRECT scannable SVG QR (NO "离线二维码" button!) + "复制链接"
     expect(screen.getByTestId('sub-delivery-card')).toBeInTheDocument();
     expect(screen.getByTestId('sub-masked-url').textContent).toContain('***');
-    fireEvent.click(screen.getByTestId('sub-show-qr-btn'));
+    expect(screen.queryByTestId('sub-show-qr-btn')).toBeNull();
+    expect(container.textContent).not.toContain('离线二维码');
     const qrImg = (await screen.findByTestId('sub-offline-qr-img')) as HTMLImageElement;
     expect(qrImg.src).toMatch(/^data:image\/svg\+xml;charset=utf-8,/);
     expect(qrImg.src).not.toMatch(/^https?:\/\//);
+    expect(screen.getByTestId('sub-copy-url-btn').textContent).toContain('复制链接');
+
+    // Switch to Cloudflare Workers publish mode -> shows Worker name, custom domain, readiness row
+    await selectBaseUiOption(screen.getByTestId('sub-profile-mode-select'), /Cloudflare/);
+    expect(await screen.findByTestId('sub-profile-cf-worker-name')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-profile-cf-custom-domain')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-cf-readiness')).toBeInTheDocument();
 
     // Rotate Token requires ConfirmDialog and appends publish history log
     const historyCard = screen.getByTestId('sub-publish-history');
@@ -513,7 +566,7 @@ describe('Nodes & Subscriptions Workbench (4 Tabs, Shared Relay Hub, V4 DNS/Scen
     assertNoCjkInMono(container);
   });
 
-  it('App Integration, en-US Zero-CJK & Wave 9 Copy Hygiene: navigates via NavRail & CommandPalette, jumps back to Host, and keeps all 4 tabs & locale keys clean', async () => {
+  it('App Integration, Quiet Sidebar AI Entry, en-US Zero-CJK & Copy Hygiene: opens real AgentDrawer with @发布方案 context and keeps all 4 tabs & locale keys clean', async () => {
     vi.spyOn(HostsApi, 'list').mockResolvedValue(MOCK_HOSTS);
 
     const appView = render(<App initialRoute="hosts" />);
@@ -526,11 +579,16 @@ describe('Nodes & Subscriptions Workbench (4 Tabs, Shared Relay Hub, V4 DNS/Scen
       '节点与订阅',
     );
 
-    // Clicking a self-hosted node's host badge jumps cleanly back to Hosts workbench
-    fireEvent.click(await screen.findByTestId('sub-node-host-jump-node-jp-vless'));
-    expect(await screen.findByTestId('host-workbench')).toBeInTheDocument();
+    // Switch to Publish tab -> quiet AI button in left sidebar (NOT top header) opens REAL AgentDrawer with @发布方案 context
+    fireEvent.click(screen.getByTestId('sub-tab-publish'));
+    const aiAssistBtn = await screen.findByTestId('sub-publish-ai-assist-btn');
+    fireEvent.click(aiAssistBtn);
+    const drawer = await screen.findByTestId('agent-drawer', undefined, { timeout: 5000 });
+    expect(drawer).toBeInTheDocument();
+    const ctxCapsule = await within(drawer).findByTestId('agent-context-capsule-sp-mobile-main');
+    expect(ctxCapsule.textContent).toContain('@发布方案: 手机主力');
 
-    // CommandPalette (Ctrl+K) jump returns cleanly to Subscriptions workbench
+    // CommandPalette (Ctrl+K) jump stays clean
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     const paletteSubItem = await screen.findByTestId('palette-item-nav-subscriptions');
     fireEvent.click(paletteSubItem);

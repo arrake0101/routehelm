@@ -39,6 +39,7 @@ import {
   type ProxyRuntimeStatus,
   type ProxyTrafficSample,
   type QuitGuardStatus,
+  type SetupInboxStatus,
   type SshStreamChunk,
   type UpdaterStatus,
 } from '@/lib/bridge';
@@ -72,6 +73,11 @@ import {
   useProbeHubStatus,
   type HostProbeStage,
 } from '@/lib/runtime-stores';
+import { SetupConfigActionsContext } from '@/features/agent/InlineSetupWizardCard';
+import {
+  SetupInboxBar,
+  type ConfigDrawerOpenRequest,
+} from '@/features/agent/SetupInboxBar';
 import {
   HostWorkbench,
   prefetchSshTerminalTab,
@@ -99,7 +105,7 @@ import type { SubscriptionTabKey } from '@/features/subscription/SubscriptionWor
 import type { ActiveFlowMeta, FlowWorkspaceProps } from '@/features/flow/FlowWorkspace';
 import type { FlowAskAgentPayload, FlowWorkspaceSeed } from '@/features/flow/flowUtils';
 import type { AgentContextRef, AgentContextSeed } from '@/lib/agent-types';
-import type { SimulateRouteInput } from '@/lib/subscription-types';
+import type { SimulateRouteInput, SubscriptionProfile } from '@/lib/subscription-types';
 import {
   normalizeProbeTelemetryEvent,
   type ProbeTelemetryEvent,
@@ -347,8 +353,11 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
   const [agentMounted, setAgentMounted] = useState(false);
+  const [setupInbox, setSetupInbox] = useState<SetupInboxStatus | null>(null);
+  const [setupInboxRefreshing, setSetupInboxRefreshing] = useState(false);
   const [agentSeed, setAgentSeed] = useState<AgentContextSeed | null>(null);
   const [sharedAgentSessionId, setSharedAgentSessionId] = useState('');
+  const [sharedAgentSessionSyncNonce, setSharedAgentSessionSyncNonce] = useState(0);
   const sharedAgentDraftRef = useRef('');
   const [sharedAgentContextRefs, setSharedAgentContextRefs] = useState<AgentContextRef[]>([]);
   const [agentWorkspaceFocusTick, setAgentWorkspaceFocusTick] = useState(0);
@@ -597,6 +606,81 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     setAgentOpen(false);
   }, []);
 
+  const refreshSetupInbox = useCallback(async (forceHealth = false) => {
+    if (forceHealth) setSetupInboxRefreshing(true);
+    try {
+      const next = forceHealth
+        ? await SettingsApi.refreshConnectorHealth(true)
+        : await SettingsApi.getSetupInboxStatus();
+      setSetupInbox(next);
+    } catch {
+      // ignore transient setup inbox errors
+    } finally {
+      if (forceHealth) setSetupInboxRefreshing(false);
+    }
+  }, []);
+
+  const handleRefreshSetupHealth = useCallback(() => {
+    void refreshSetupInbox(true);
+  }, [refreshSetupInbox]);
+
+  const handleOpenSetupSession = useCallback(
+    (req: ConfigDrawerOpenRequest) => {
+      const targetKind: 'connector' | 'probe_panel' =
+        req.targetKind ?? (req.targetId === 'probe_panel' ? 'probe_panel' : 'connector');
+      const normalizedMode: 'setup' | 'rotate' | 'migrate' =
+        req.mode === 'rotate'
+          ? 'rotate'
+          : req.mode === 'migrate'
+            ? 'migrate'
+            : 'setup';
+      const localeCode = resolveEffectiveLocale(settingsRef.current.ui.locale);
+      void AgentApi.openOrResumeSetupSession({
+        targetKind,
+        targetId: req.targetId,
+        mode: normalizedMode,
+        locale: localeCode,
+      })
+        .then((res) => {
+          setSharedAgentSessionId(res.sessionId);
+          setSharedAgentSessionSyncNonce((v) => v + 1);
+          setAgentMounted(true);
+          if (req.actionPrompt) {
+            setAgentSeed({
+              nonce: nextAgentSeedNonce(),
+              hostIds: [],
+              contextRefs: [],
+              prompt: req.actionPrompt,
+              startNewChat: false,
+              suppressSeedCard: true,
+            });
+          }
+          if (activeRouteRef.current !== 'agent') {
+            setAgentOpen(true);
+          } else {
+            setAgentWorkspaceFocusTick((v) => v + 1);
+          }
+        })
+        .catch((err) => {
+          setShellError(err instanceof Error ? err.message : String(err));
+        });
+    },
+    [nextAgentSeedNonce],
+  );
+
+  const handleClearSetupConnectorKey = useCallback(
+    async (id: string) => {
+      try {
+        const next = await SettingsApi.clearConnectorKey(id);
+        setSetupInbox(next);
+        void refreshVault();
+      } catch {
+        // ignore clear error
+      }
+    },
+    [refreshVault],
+  );
+
   const handleToggleAgentDrawer = useCallback(() => {
     if (activeRouteRef.current === 'agent') {
       setAgentOpen(false);
@@ -642,6 +726,22 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     setActiveRoute('settings');
     setSettingsTab('agent');
   }, []);
+
+  const handleOpenProbeHubSettings = useCallback(() => {
+    setActiveRoute('settings');
+    setSettingsTab('probeHub');
+  }, []);
+
+  const setupConfigActions = useMemo(
+    () => ({
+      openConfigDrawer: handleOpenSetupSession,
+      openSettingsAi: handleOpenAgentSettings,
+      openProbeHubSettings: handleOpenProbeHubSettings,
+      inbox: setupInbox,
+      onInboxUpdated: setSetupInbox,
+    }),
+    [handleOpenSetupSession, handleOpenAgentSettings, handleOpenProbeHubSettings, setupInbox],
+  );
 
   const handleJumpToHost = useCallback((hostId: string) => {
     const cleanId = (hostId || '').trim();
@@ -763,14 +863,41 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     [nextFlowSeedNonce],
   );
 
-  const handleOpenProbeHubSettings = useCallback(() => {
-    setActiveRoute('settings');
-    setSettingsTab('probeHub');
-  }, []);
-
   const handleOpenProxy = useCallback(() => {
     setActiveRoute('proxy');
   }, []);
+
+  const handleSubscriptionAskAgent = useCallback(
+    (profile: SubscriptionProfile) => {
+      const isZh = resolveEffectiveLocale(settingsRef.current.ui.locale)
+        .toLowerCase()
+        .startsWith('zh');
+      const label = isZh ? `发布方案: ${profile.name}` : `Profile: ${profile.name}`;
+      setAgentMounted(true);
+      setAgentSeed({
+        nonce: nextAgentSeedNonce(),
+        hostIds: [],
+        contextRefs: [
+          {
+            type: 'subscription_profile',
+            id: profile.id,
+            label,
+            path: profile.id,
+            excerpt: `profileId: ${profile.id}\nname: ${profile.name}\npublishMode: ${profile.publishMode}`,
+          },
+        ],
+        prompt: '',
+        startNewChat: false,
+        suppressSeedCard: true,
+      });
+      if (activeRouteRef.current !== 'agent') {
+        setAgentOpen(true);
+      } else {
+        setAgentWorkspaceFocusTick((v) => v + 1);
+      }
+    },
+    [nextAgentSeedNonce],
+  );
 
   const handleOpenLocalProxySettings = useCallback(() => {
     setActiveRoute('settings');
@@ -1064,6 +1191,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         setInitialLogs(recentLogs);
         setUnreadCronCount(unread);
         setCronSessions(extractCronSessionsFromFlows(flows));
+        void refreshSetupInbox(false);
         if (updSt) setUpdaterStatus(updSt);
         if (bootstrap) {
           if (bootstrap.dataDir) {
@@ -1120,6 +1248,8 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       'agent:ui_nav',
       'settings:hitl_required',
       'vault:updated',
+      'setup:updated',
+      'connector:updated',
       'i18n:updated',
       'ssh:data',
       'ssh:state',
@@ -1193,6 +1323,9 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           }
           setHitlError('');
           setPendingHitlCard(null);
+          void refreshSetupInbox(false);
+        } else if (ev === 'setup:updated' || ev === 'connector:updated') {
+          void refreshSetupInbox(false);
         } else if (ev === 'settings:preview' && data && typeof data === 'object') {
           const next = data as Settings;
           userDirtyPreviewRef.current = true;
@@ -1223,6 +1356,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           setPendingHitlCard(incoming);
         } else if (ev === 'vault:updated') {
           void refreshVault();
+          void refreshSetupInbox(false);
         } else if (ev === 'i18n:updated' && Array.isArray(data)) {
           setLocales(data as LocaleInfo[]);
         } else if (ev === 'ssh:data' && data) {
@@ -1233,6 +1367,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           scheduleHostsRefresh();
         } else if (ev === 'vps:updated') {
           scheduleHostsRefresh();
+          void refreshSetupInbox(false);
         } else if (ev === 'probe:updated') {
           const payload = data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
           const stageRaw = typeof payload?.probeStage === 'string' ? payload.probeStage : '';
@@ -1296,7 +1431,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       pendingTelemetryEvents = [];
       unsub();
     };
-  }, [refreshVault, refreshCronSessions, applyCommittedSettings, applyUiNavDirective]);
+  }, [refreshVault, refreshCronSessions, refreshSetupInbox, applyCommittedSettings, applyUiNavDirective]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1922,11 +2057,23 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
 
   return (
     <TooltipProvider>
+      <SetupConfigActionsContext.Provider value={setupConfigActions}>
       <div className="rh-app" data-testid="rh-app">
         <Titlebar
           breadcrumb={breadcrumb}
           flowDirBadge={titlebarFlowDirBadge}
           proxyStatus={proxyStatus}
+          setupInboxSlot={
+            <SetupInboxBar
+              status={setupInbox}
+              locale={effectiveLocale}
+              refreshing={setupInboxRefreshing}
+              onRefreshHealth={handleRefreshSetupHealth}
+              onOpenSettingsAi={handleOpenAgentSettings}
+              onOpenConfigDrawer={handleOpenSetupSession}
+              onClearConnectorKey={handleClearSetupConnectorKey}
+            />
+          }
           effectiveMode={effectiveMode}
           locale={effectiveLocale}
           locales={locales}
@@ -2052,12 +2199,14 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                     hostsRefreshTick={hostsRefreshTick}
                     contextSeed={agentSeed}
                     sharedSessionId={sharedAgentSessionId}
+                    sharedSessionSyncNonce={sharedAgentSessionSyncNonce}
                     initialDraft={sharedAgentDraftRef.current}
                     sharedContextRefs={sharedAgentContextRefs}
                     composerFocusTick={agentWorkspaceFocusTick}
                     onOpenAgentSettings={handleOpenAgentSettings}
                     onJumpToHost={handleJumpToHost}
                     onOpenSubscriptions={handleOpenSubscriptions}
+                    onOpenProxy={handleOpenProxy}
                     onJumpToFlow={handleJumpToFlow}
                     onOpenFlowRun={handleOpenFlowRunFromAgent}
                     onUiNav={applyUiNavDirective}
@@ -2143,6 +2292,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                     hosts={subscriptionHosts}
                     initialTab={subscriptionTab}
                     onJumpToHost={handleJumpToHost}
+                    onAskAgentForProfile={handleSubscriptionAskAgent}
                   />
                 </Suspense>
               )}
@@ -2212,6 +2362,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                         userCommittedSettingsRef.current = true;
                         userDirtyPreviewRef.current = false;
                         applyCommittedSettings(next);
+                        void refreshSetupInbox(false);
                       }
                     }}
                     onRequestHitlCard={(card, onRejectCleanup) => {
@@ -2265,6 +2416,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                     }
                     contextSeed={agentSeed}
                     sharedSessionId={sharedAgentSessionId}
+                    sharedSessionSyncNonce={sharedAgentSessionSyncNonce}
                     initialDraft={sharedAgentDraftRef.current}
                     sharedContextRefs={sharedAgentContextRefs}
                     onClose={handleCloseAgent}
@@ -2274,6 +2426,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                     onOpenAgentSettings={handleOpenAgentSettings}
                     onJumpToHost={handleJumpToHost}
                     onOpenSubscriptions={handleOpenSubscriptions}
+                    onOpenProxy={handleOpenProxy}
                     onJumpToFlow={handleJumpToFlow}
                     onJumpToWorkflow={handleJumpToFlow}
                     onOpenFlowRun={handleOpenFlowRunFromAgent}
@@ -2329,6 +2482,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                 userDirtyPreviewRef.current = false;
                 applyCommittedSettings(next);
                 void refreshVault();
+                void refreshSetupInbox(false);
               } catch (e: unknown) {
                 setHitlError(e instanceof Error ? e.message : String(e));
               }
@@ -2445,6 +2599,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           </DialogPopup>
         </Dialog>
       </div>
+      </SetupConfigActionsContext.Provider>
     </TooltipProvider>
   );
 }

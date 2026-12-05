@@ -42,8 +42,8 @@ func TestWave27BoilerplateTokenDietAndCapabilityGating(t *testing.T) {
 	}
 
 	defTools := mgr.caps.ToolDefinitions(defCfg)
-	if len(defTools) != 31 {
-		t.Fatalf("expected 31 default tools (Wave 29 30 tools + read-only proxy_status_read), got %d", len(defTools))
+	if len(defTools) != 32 {
+		t.Fatalf("expected 32 default tools (Wave 31 31 tools + read-only system_init_check), got %d", len(defTools))
 	}
 	defToolsJSON, _ := json.Marshal(defTools)
 	defTotalBytes := len(defSys) + len(defToolsJSON)
@@ -51,8 +51,17 @@ func TestWave27BoilerplateTokenDietAndCapabilityGating(t *testing.T) {
 		len(defSys), len(defToolsJSON), defTotalBytes, (defTotalBytes+3)/4)
 
 	// Baseline was ~8,354 B system + ~29,051 B tools = ~37,405 B (excl. skills); enforce >50% savings!
-	if len(defSys) > 3600 {
-		t.Fatalf("expected compact default system prompt <=3600 B (was 8354 B), got %d B", len(defSys))
+	defSysExclSkills := defSys
+	if skIdx := strings.Index(defSysExclSkills, "Operational skills (call read_skill(slug) on demand):\n"); skIdx >= 0 {
+		if locIdx := strings.Index(defSysExclSkills[skIdx:], replyLocalePromptMarker); locIdx >= 0 {
+			defSysExclSkills = defSysExclSkills[:skIdx] + defSysExclSkills[skIdx+locIdx:]
+		}
+	}
+	if len(defSysExclSkills) > 3600 {
+		t.Fatalf("expected compact default system prompt (excl. skills) <=3600 B (was 8354 B), got %d B", len(defSysExclSkills))
+	}
+	if len(defSys) > 5200 {
+		t.Fatalf("expected total default system prompt incl. embedded built-in skills <=5200 B, got %d B", len(defSys))
 	}
 	if len(defToolsJSON) > 15500 {
 		t.Fatalf("expected slimmed default 31-tool JSON <=15500 B (was ~29051 B), got %d B", len(defToolsJSON))
@@ -67,8 +76,8 @@ func TestWave27BoilerplateTokenDietAndCapabilityGating(t *testing.T) {
 	setCapTest(t, cfg, config.PatchOp{Path: "agent.capabilities.apiConnectors", Value: true})
 	allCfg := cfg.Get()
 	allTools := mgr.caps.ToolDefinitions(allCfg)
-	if len(allTools) != 39 {
-		t.Fatalf("expected 39 tools with all 13 capabilities enabled, got %d", len(allTools))
+	if len(allTools) != 40 {
+		t.Fatalf("expected 40 tools with all 13 capabilities enabled, got %d", len(allTools))
 	}
 	allToolsJSON, _ := json.Marshal(allTools)
 	allSys := mgr.buildLLMMessages(ctx, sess.ID, "zh-CN", nil)[0].Content

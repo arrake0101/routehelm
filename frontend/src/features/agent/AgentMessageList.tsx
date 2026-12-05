@@ -1,4 +1,17 @@
-import { BotIcon, CornerUpLeftIcon, LockIcon, SparklesIcon } from 'lucide-react';
+import {
+  AlertTriangleIcon,
+  ArrowRightIcon,
+  ArrowUpRightIcon,
+  BotIcon,
+  CheckCircle2Icon,
+  CheckIcon,
+  CopyIcon,
+  CornerUpLeftIcon,
+  Loader2Icon,
+  LockIcon,
+  ServerIcon,
+  SparklesIcon,
+} from 'lucide-react';
 import type * as React from 'react';
 import {
   createContext,
@@ -35,8 +48,21 @@ import type {
   UIMessage,
   UIMessagePart,
 } from '@/lib/agent-types';
-import { previewPromptAirlockStandalone, type CredentialMeta, type FlowRunResult } from '@/lib/bridge';
-import { translate } from '@/lib/i18n';
+import {
+  previewPromptAirlockStandalone,
+  SubscriptionsApi,
+  type CredentialMeta,
+  type FlowRunResult,
+  type SetupInboxStatus,
+} from '@/lib/bridge';
+import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
+import { isZhLocale } from '@/lib/runbook-utils';
+import {
+  InlineSetupWizardCard,
+  isSetupWizardCardPart,
+  useSetupConfigActions,
+} from './InlineSetupWizardCard';
+import type { ConfigDrawerOpenRequest } from './SetupInboxBar';
 import { HitlApprovalCard } from './HitlApprovalCard';
 import { InlineVaultInputCard } from './InlineVaultInputCard';
 import { MarkdownMessage } from './MarkdownMessage';
@@ -70,6 +96,9 @@ export interface AgentMessageListProps {
   onSelectQuickPrompt?: (prompt: string) => void;
   onJumpToHost?: (hostId: string) => boolean | void;
   onOpenSubscriptions?: () => void;
+  onOpenProxy?: () => void;
+  onOpenConfigDrawer?: (req: ConfigDrawerOpenRequest) => void;
+  onOpenSettingsAi?: () => void;
   onChoiceResolved?: (messageId: string, toolCallId: string, result: FlowRunResult) => void;
   onResolveSecretInput?: (
     sessionId: string,
@@ -322,6 +351,528 @@ const StreamingAnswerFooter = memo(function StreamingAnswerFooter({
   );
 });
 
+function isSystemInitCheckPart(call: UIMessagePart, res?: UIMessagePart): boolean {
+  const name = res?.toolName || call.toolName;
+  if (name !== 'system_init_check') return false;
+  return Boolean(res && res.result && typeof res.result === 'object');
+}
+
+function parseSystemInitStatus(raw: unknown): SetupInboxStatus | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const nested =
+    obj.inbox && typeof obj.inbox === 'object' ? (obj.inbox as Record<string, unknown>) : obj;
+  if (typeof nested.llmReady !== 'boolean' && !Array.isArray(nested.items)) {
+    return null;
+  }
+  const rawPanel =
+    nested.probePanel && typeof nested.probePanel === 'object'
+      ? (nested.probePanel as Record<string, unknown>)
+      : {};
+  return {
+    llmReady: Boolean(nested.llmReady),
+    llmProvider: typeof nested.llmProvider === 'string' ? nested.llmProvider : '',
+    pendingCount: typeof nested.pendingCount === 'number' ? nested.pendingCount : 0,
+    expiredCount: typeof nested.expiredCount === 'number' ? nested.expiredCount : 0,
+    items: Array.isArray(nested.items) ? (nested.items as SetupInboxStatus['items']) : [],
+    probePanel: {
+      configured: Boolean(rawPanel.configured),
+      activeBackend: typeof rawPanel.activeBackend === 'string' ? rawPanel.activeBackend : '',
+      targetLabel: typeof rawPanel.targetLabel === 'string' ? rawPanel.targetLabel : '',
+      endpoint: typeof rawPanel.endpoint === 'string' ? rawPanel.endpoint : '',
+      eligibleHosts: Array.isArray(rawPanel.eligibleHosts)
+        ? (rawPanel.eligibleHosts as SetupInboxStatus['probePanel']['eligibleHosts'])
+        : [],
+      excludedHosts: Array.isArray(rawPanel.excludedHosts)
+        ? (rawPanel.excludedHosts as SetupInboxStatus['probePanel']['excludedHosts'])
+        : [],
+    },
+  };
+}
+
+const SystemInitCheckCard = memo(function SystemInitCheckCard({
+  resultPart,
+  locale,
+  onOpenConfigDrawer,
+  onOpenSettingsAi,
+}: {
+  resultPart?: UIMessagePart;
+  locale: string;
+  onOpenConfigDrawer?: (req: ConfigDrawerOpenRequest) => void;
+  onOpenSettingsAi?: () => void;
+}): React.ReactElement | null {
+  const ctxActions = useSetupConfigActions();
+  const openDrawer = onOpenConfigDrawer ?? ctxActions?.openConfigDrawer;
+  const openSettingsAi = onOpenSettingsAi ?? ctxActions?.openSettingsAi;
+  const data = useMemo(() => parseSystemInitStatus(resultPart?.result), [resultPart?.result]);
+  if (!data) return null;
+
+  const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
+
+  if (!data.llmReady) {
+    return (
+      <div
+        data-testid="agent-system-init-card"
+        data-llm-ready="false"
+        className="flex flex-col gap-2.5 rounded-[12px] border border-[var(--rh-danger-border)] bg-[var(--rh-danger-soft)] p-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--rh-text-primary)]">
+            <AlertTriangleIcon className="h-4 w-4 shrink-0 text-[var(--rh-danger)]" aria-hidden="true" />
+            <span>{t('setup.inbox.prereqTitle')}</span>
+          </div>
+          <Badge variant="neutral" className="text-[10px]">
+            {t('setup.initCard.zeroLlmBadge')}
+          </Badge>
+        </div>
+        <p className="m-0 text-[12px] leading-relaxed text-[var(--rh-text-secondary)]">
+          {t('setup.inbox.prereqDesc')}
+        </p>
+        {openSettingsAi && (
+          <div className="flex justify-end">
+            <Button
+              type="button"
+              size="xs"
+              variant="primary"
+              data-testid="agent-init-open-settings-ai"
+              onClick={openSettingsAi}
+              className="gap-1"
+            >
+              <span>{t('setup.inbox.prereqCta')}</span>
+              <ArrowRightIcon className="h-3 w-3" aria-hidden="true" />
+            </Button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-testid="agent-system-init-card"
+      data-llm-ready="true"
+      className="flex flex-col gap-2.5 rounded-[12px] border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] p-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--rh-text-primary)]">
+          <CheckCircle2Icon className="h-4 w-4 shrink-0 text-[var(--rh-primary)]" aria-hidden="true" />
+          <span>{t('setup.initCard.title')}</span>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <Badge variant="neutral" className="text-[10px]">
+            {t('setup.initCard.zeroLlmBadge')}
+          </Badge>
+          <Badge
+            variant={
+              data.expiredCount > 0 ? 'danger' : data.pendingCount > 0 ? 'warning' : 'success'
+            }
+            className="text-[10px]"
+          >
+            {data.pendingCount > 0
+              ? t('setup.initCard.pendingSummary', { count: data.pendingCount })
+              : t('setup.initCard.allReadySummary')}
+          </Badge>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        {data.items.map((item) => {
+          const isExpired = item.status === 'expired';
+          const isUnconfigured = item.status === 'unconfigured';
+          const isPartial = item.status === 'partial';
+          const isUnreachable = item.status === 'unreachable';
+          const desc = isZhLocale(locale) ? item.desc || item.descEn : item.descEn || item.desc;
+          const ctaLabel = isExpired
+            ? t('setup.inbox.ctaRotateExpired')
+            : isUnconfigured
+              ? t('setup.inbox.ctaSetup')
+              : isPartial
+                ? t('setup.inbox.ctaUpgradeScopes')
+                : t('setup.inbox.ctaRotate');
+          return (
+            <div
+              key={item.id}
+              data-testid={`agent-init-item-${item.id}`}
+              className={`flex items-center justify-between gap-2.5 rounded-[8px] border px-2.5 py-2 ${
+                isExpired
+                  ? 'border-[var(--rh-danger-border)] bg-[var(--rh-danger-soft)]'
+                  : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-canvas)]'
+              }`}
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5 text-[12px] font-medium text-[var(--rh-text-primary)]">
+                  <span>{isZhLocale(locale) ? item.name || item.nameEn : item.nameEn || item.name}</span>
+                  <Badge
+                    variant={
+                      isExpired
+                        ? 'danger'
+                        : isUnconfigured || isPartial || isUnreachable
+                          ? 'warning'
+                          : 'success'
+                    }
+                    className="text-[10px]"
+                  >
+                    {isExpired
+                      ? t('setup.inbox.badgeExpired')
+                      : isUnconfigured
+                        ? t('setup.inbox.badgePending')
+                        : isUnreachable
+                          ? t('setup.inbox.badgeUnreachable')
+                          : isPartial
+                            ? t('setup.inbox.badgePartial')
+                            : t('setup.inbox.badgeReady')}
+                  </Badge>
+                  {item.accountLabel && (
+                    <span
+                      className={
+                        hasCjk(item.accountLabel)
+                          ? 'text-[10.5px] text-[var(--rh-text-muted)]'
+                          : 'mono text-[10.5px] text-[var(--rh-text-muted)]'
+                      }
+                    >
+                      {item.accountLabel}
+                    </span>
+                  )}
+                </div>
+                {desc && (
+                  <div className="mt-0.5 truncate text-[11px] text-[var(--rh-text-secondary)]">
+                    {desc}
+                  </div>
+                )}
+              </div>
+              {openDrawer && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={isExpired ? 'danger' : isUnconfigured ? 'primary' : 'outline'}
+                  data-testid={`agent-init-cta-${item.id}`}
+                  onClick={() =>
+                    openDrawer({
+                      targetKind: 'connector',
+                      targetId: item.id,
+                      mode: isUnconfigured ? 'setup' : 'rotate',
+                    })
+                  }
+                  className="shrink-0"
+                >
+                  {ctaLabel}
+                </Button>
+              )}
+            </div>
+          );
+        })}
+
+        {/* Probe Panel row */}
+        <div
+          data-testid="agent-init-item-probe_panel"
+          className="flex items-center justify-between gap-2.5 rounded-[8px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-canvas)] px-2.5 py-2"
+        >
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5 text-[12px] font-medium text-[var(--rh-text-primary)]">
+              <ServerIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-primary)]" aria-hidden="true" />
+              <span>{t('setup.inbox.probePanelTitle')}</span>
+              <Badge variant={data.probePanel.configured ? 'success' : 'warning'} className="text-[10px]">
+                {data.probePanel.configured
+                  ? t('setup.inbox.probePanelRunning')
+                  : t('setup.inbox.probePanelNotDeployed')}
+              </Badge>
+              {data.probePanel.configured && data.probePanel.targetLabel && (
+                <span
+                  className={
+                    hasCjk(data.probePanel.targetLabel)
+                      ? 'text-[10.5px] text-[var(--rh-text-muted)]'
+                      : 'mono text-[10.5px] text-[var(--rh-text-muted)]'
+                  }
+                >
+                  {data.probePanel.targetLabel}
+                </span>
+              )}
+            </div>
+            <div className="mt-0.5 truncate text-[11px] text-[var(--rh-text-secondary)]">
+              {t('setup.inbox.probePanelTodoDesc')}
+            </div>
+          </div>
+          {openDrawer && (
+            <Button
+              type="button"
+              size="xs"
+              variant={data.probePanel.configured ? 'outline' : 'primary'}
+              data-testid="agent-init-cta-probe_panel"
+              onClick={() =>
+                openDrawer({
+                  targetKind: 'probe_panel',
+                  targetId: 'probe_panel',
+                  mode: data.probePanel.configured ? 'migrate' : 'setup',
+                })
+              }
+              className="shrink-0"
+            >
+              {data.probePanel.configured
+                ? t('setup.inbox.ctaMigratePanel')
+                : t('setup.inbox.ctaDeployPanel')}
+            </Button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+});
+
+interface SubPublishDeliveryMeta {
+  profileId: string;
+  profileName: string;
+  publishVersion?: number;
+  publishMode?: string;
+  maskedUrl?: string;
+  nodeCount?: number;
+  verified: boolean;
+}
+
+function parseSubPublishDeliveryMeta(
+  call: UIMessagePart,
+  res?: UIMessagePart,
+): SubPublishDeliveryMeta | null {
+  const name = res?.toolName || call.toolName;
+  if (name !== 'sub_profile_publish') return null;
+  if (!res || res.status === 'error' || !res.result || typeof res.result !== 'object') return null;
+  const raw = res.result as Record<string, unknown>;
+  const action = String(raw.action ?? call.args?.action ?? '').toLowerCase();
+  if (action === 'revoke' || action === 'export_local') return null;
+  const del =
+    raw.delivery && typeof raw.delivery === 'object'
+      ? (raw.delivery as Record<string, unknown>)
+      : raw;
+  const profileId = String(del.profileId ?? raw.profileId ?? call.args?.profileId ?? '').trim();
+  if (!profileId) return null;
+  const verified =
+    del.verified !== undefined
+      ? Boolean(del.verified)
+      : raw.verified !== undefined
+        ? Boolean(raw.verified)
+        : raw.status === 'published' || raw.status === 'rotated';
+  if (!verified) return null;
+  const profileName = String(
+    del.profileName ?? raw.profileName ?? call.args?.profileName ?? profileId,
+  ).trim();
+  const publishVersion =
+    typeof del.publishVersion === 'number'
+      ? del.publishVersion
+      : typeof raw.publishVersion === 'number'
+        ? raw.publishVersion
+        : undefined;
+  const publishMode = String(del.publishMode ?? raw.publishMode ?? '').trim() || undefined;
+  const maskedUrl = String(del.maskedUrl ?? raw.maskedUrl ?? '').trim() || undefined;
+  const nodeCount =
+    typeof del.nodeCount === 'number'
+      ? del.nodeCount
+      : typeof raw.nodeCount === 'number'
+        ? raw.nodeCount
+        : undefined;
+  return {
+    profileId,
+    profileName,
+    publishVersion,
+    publishMode,
+    maskedUrl,
+    nodeCount,
+    verified,
+  };
+}
+
+function isSubPublishDeliveryPart(call: UIMessagePart, res?: UIMessagePart): boolean {
+  return parseSubPublishDeliveryMeta(call, res) !== null;
+}
+
+const SubscriptionDeliveryCard = memo(function SubscriptionDeliveryCard({
+  callPart,
+  resultPart,
+  locale,
+  onOpenProxy,
+}: {
+  callPart: UIMessagePart;
+  resultPart?: UIMessagePart;
+  locale: string;
+  onOpenProxy?: () => void;
+}): React.ReactElement | null {
+  const data = useMemo(
+    () => parseSubPublishDeliveryMeta(callPart, resultPart),
+    [callPart, resultPart],
+  );
+  const [revealedUrl, setRevealedUrl] = useState('');
+  const [qrSvgDataUri, setQrSvgDataUri] = useState('');
+  const [loadingQr, setLoadingQr] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!data?.profileId) {
+      setRevealedUrl('');
+      setQrSvgDataUri('');
+      return;
+    }
+    let cancelled = false;
+    setLoadingQr(true);
+    void SubscriptionsApi.revealPublishURL(data.profileId)
+      .then(async (res) => {
+        if (cancelled) return;
+        const url = (res.subscribeUrl || '').trim();
+        setRevealedUrl(url);
+        if (!url) {
+          setQrSvgDataUri('');
+          return;
+        }
+        const mod = await import('qrcode');
+        const qr = mod.default ?? mod;
+        const svg = await qr.toString(url, {
+          type: 'svg',
+          margin: 2,
+          width: 152,
+          errorCorrectionLevel: 'M',
+          color: { dark: '#111827', light: '#ffffff' },
+        });
+        if (!cancelled) {
+          setQrSvgDataUri(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setQrSvgDataUri('');
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingQr(false);
+      });
+    return () => {
+      cancelled = true;
+      setRevealedUrl('');
+      setQrSvgDataUri('');
+    };
+  }, [data?.profileId, data?.publishVersion]);
+
+  if (!data) return null;
+
+  const t = (k: string) => translate(locale, k);
+
+  const handleCopy = async () => {
+    let url = revealedUrl;
+    if (!url) {
+      try {
+        const res = await SubscriptionsApi.revealPublishURL(data.profileId);
+        url = (res.subscribeUrl || '').trim();
+        setRevealedUrl(url);
+      } catch {
+        return;
+      }
+    }
+    if (!url) return;
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(url);
+      } catch {
+        // ignore restricted clipboard errors
+      }
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1600);
+  };
+
+  const modeBadge =
+    data.publishMode === 'cloudflare_worker'
+      ? 'Cloudflare Workers'
+      : data.publishMode === 'sftp_static'
+        ? 'SFTP'
+        : data.publishMode || '';
+
+  return (
+    <div
+      data-testid="agent-sub-delivery-card"
+      data-profile-id={data.profileId}
+      className="flex min-w-0 max-w-full flex-col gap-2.5 rounded-[12px] border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] p-3 shadow-[var(--rh-shadow-card)]"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5 text-[12.5px] font-semibold text-[var(--rh-text-primary)]">
+          <CheckCircle2Icon className="h-4 w-4 shrink-0 text-[var(--rh-success)]" aria-hidden="true" />
+          <span className="truncate">{data.profileName}</span>
+          {typeof data.publishVersion === 'number' && data.publishVersion > 0 && (
+            <Badge variant="neutral" className="mono px-1.5 py-0 text-[10px]">
+              v{data.publishVersion}
+            </Badge>
+          )}
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-1">
+          {modeBadge && (
+            <Badge variant="primary" className="px-1.5 py-0 text-[10px]">
+              {modeBadge}
+            </Badge>
+          )}
+          {typeof data.nodeCount === 'number' && (
+            <Badge variant="neutral" className="mono px-1.5 py-0 text-[10px]">
+              {data.nodeCount} nodes
+            </Badge>
+          )}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-start gap-3 rounded-[9px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/65 p-2.5">
+        <div className="flex h-[152px] w-[152px] shrink-0 items-center justify-center rounded-[var(--rh-radius-sm)] bg-white p-1.5 shadow-xs">
+          {qrSvgDataUri ? (
+            <img
+              src={qrSvgDataUri}
+              alt={t('sub.publish.qrAlt')}
+              width={140}
+              height={140}
+              data-testid="agent-sub-delivery-qr"
+              className="block h-[140px] w-[140px]"
+            />
+          ) : loadingQr ? (
+            <Loader2Icon className="h-4 w-4 animate-spin text-[var(--rh-text-muted)]" />
+          ) : (
+            <span className="text-[11px] text-[var(--rh-text-muted)]">--</span>
+          )}
+        </div>
+
+        <div className="flex min-w-[180px] flex-1 flex-col justify-between gap-2 text-[11.5px]">
+          <div className="flex flex-col gap-1">
+            <span className="font-medium text-[var(--rh-text-primary)]">
+              {t('sub.publish.deliveryReadyTitle')}
+            </span>
+            {data.maskedUrl && (
+              <span
+                className="mono break-all text-[10.5px] text-[var(--rh-text-secondary)]"
+                data-testid="agent-sub-delivery-masked-url"
+              >
+                {stripCjkInMono(data.maskedUrl)}
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              size="xs"
+              variant="primary"
+              data-testid="agent-sub-delivery-copy-btn"
+              onClick={() => void handleCopy()}
+            >
+              {copied ? <CheckIcon className="h-3 w-3" /> : <CopyIcon className="h-3 w-3" />}
+              <span>{copied ? t('sub.publish.copiedBtn') : t('sub.publish.copyLinkBtn')}</span>
+            </Button>
+            {onOpenProxy && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                data-testid="agent-sub-delivery-open-proxy-btn"
+                onClick={onOpenProxy}
+              >
+                <span>{t('sub.publish.goProxyManualUpdateBtn')}</span>
+                <ArrowUpRightIcon className="h-3 w-3" aria-hidden="true" />
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+});
+
 export interface MessageItemProps {
   msg: UIMessage;
   mode?: 'drawer' | 'workspace';
@@ -335,6 +886,10 @@ export interface MessageItemProps {
   onFork: (messageId: string) => void;
   onJumpToHost?: (hostId: string) => boolean | void;
   onOpenSubscriptions?: () => void;
+  onOpenProxy?: () => void;
+  onOpenConfigDrawer?: (req: ConfigDrawerOpenRequest) => void;
+  onOpenSettingsAi?: () => void;
+  onSelectQuickPrompt?: (prompt: string) => void;
   onChoiceResolved?: (messageId: string, toolCallId: string, result: FlowRunResult) => void;
   onResolveSecretInput: (
     sessionId: string,
@@ -353,6 +908,9 @@ export interface MessageItemProps {
 
 type AssistantTimelineSegment =
   | { kind: 'text'; key: string; text: string }
+  | { kind: 'system-init-check'; key: string; call: UIMessagePart; result?: UIMessagePart }
+  | { kind: 'setup-wizard-card'; key: string; call: UIMessagePart; result?: UIMessagePart }
+  | { kind: 'sub-delivery'; key: string; call: UIMessagePart; result?: UIMessagePart }
   | { kind: 'host-created'; key: string; call: UIMessagePart; result?: UIMessagePart }
   | { kind: 'runbook-sheet'; key: string; call: UIMessagePart; result?: UIMessagePart }
   | { kind: 'repair-diff'; key: string; call: UIMessagePart; result?: UIMessagePart }
@@ -373,6 +931,10 @@ function MessageItemImpl({
   onFork,
   onJumpToHost,
   onOpenSubscriptions,
+  onOpenProxy,
+  onOpenConfigDrawer,
+  onOpenSettingsAi,
+  onSelectQuickPrompt,
   onChoiceResolved,
   onResolveSecretInput,
   onApproveHitl,
@@ -421,6 +983,33 @@ function MessageItemImpl({
 
     const segments: AssistantTimelineSegment[] = [];
     const appendToolCall = (call: UIMessagePart, res: UIMessagePart | undefined, fallbackIdx: number) => {
+      if (isSystemInitCheckPart(call, res)) {
+        segments.push({
+          kind: 'system-init-check',
+          key: call.toolCallId || `init-${fallbackIdx}`,
+          call,
+          result: res,
+        });
+        return;
+      }
+      if (isSetupWizardCardPart(call, res)) {
+        segments.push({
+          kind: 'setup-wizard-card',
+          key: call.toolCallId || `setup-card-${fallbackIdx}`,
+          call,
+          result: res,
+        });
+        return;
+      }
+      if (isSubPublishDeliveryPart(call, res)) {
+        segments.push({
+          kind: 'sub-delivery',
+          key: call.toolCallId || `sub-delivery-${fallbackIdx}`,
+          call,
+          result: res,
+        });
+        return;
+      }
       if (isHostCreatedInlinePart(call, res)) {
         segments.push({
           kind: 'host-created',
@@ -668,6 +1257,37 @@ function MessageItemImpl({
                 />
               </MessageContent>
             );
+          case 'system-init-check':
+            return (
+              <SystemInitCheckCard
+                key={seg.key}
+                resultPart={seg.result}
+                locale={locale}
+                onOpenConfigDrawer={onOpenConfigDrawer}
+                onOpenSettingsAi={onOpenSettingsAi}
+              />
+            );
+          case 'setup-wizard-card':
+            return (
+              <InlineSetupWizardCard
+                key={seg.key}
+                resultPart={seg.result}
+                sessionId={msg.sessionId}
+                locale={locale}
+                onOpenSetupSession={onOpenConfigDrawer}
+                onSendQuickPrompt={onSelectQuickPrompt}
+              />
+            );
+          case 'sub-delivery':
+            return (
+              <SubscriptionDeliveryCard
+                key={seg.key}
+                callPart={seg.call}
+                resultPart={seg.result}
+                locale={locale}
+                onOpenProxy={onOpenProxy}
+              />
+            );
           case 'host-created':
             return (
               <HostCreatedInlinePill
@@ -846,6 +1466,9 @@ function AgentMessageListImpl({
   onSelectQuickPrompt,
   onJumpToHost,
   onOpenSubscriptions,
+  onOpenProxy,
+  onOpenConfigDrawer,
+  onOpenSettingsAi,
   onChoiceResolved,
   onResolveSecretInput,
   onApproveHitl,
@@ -887,8 +1510,12 @@ function AgentMessageListImpl({
     onRewind,
     onRetry,
     onFork,
+    onSelectQuickPrompt,
     onJumpToHost,
     onOpenSubscriptions,
+    onOpenProxy,
+    onOpenConfigDrawer,
+    onOpenSettingsAi,
     onChoiceResolved,
     onResolveSecretInput,
     onApproveHitl,
@@ -900,8 +1527,12 @@ function AgentMessageListImpl({
     onRewind,
     onRetry,
     onFork,
+    onSelectQuickPrompt,
     onJumpToHost,
     onOpenSubscriptions,
+    onOpenProxy,
+    onOpenConfigDrawer,
+    onOpenSettingsAi,
     onChoiceResolved,
     onResolveSecretInput,
     onApproveHitl,
@@ -915,6 +1546,22 @@ function AgentMessageListImpl({
 
   const stableOnOpenSubscriptions = useCallback(() => {
     callbacksRef.current.onOpenSubscriptions?.();
+  }, []);
+
+  const stableOnOpenProxy = useCallback(() => {
+    callbacksRef.current.onOpenProxy?.();
+  }, []);
+
+  const stableOnOpenConfigDrawer = useCallback((req: ConfigDrawerOpenRequest) => {
+    callbacksRef.current.onOpenConfigDrawer?.(req);
+  }, []);
+
+  const stableOnOpenSettingsAi = useCallback(() => {
+    callbacksRef.current.onOpenSettingsAi?.();
+  }, []);
+
+  const stableOnSelectQuickPrompt = useCallback((prompt: string) => {
+    callbacksRef.current.onSelectQuickPrompt?.(prompt);
   }, []);
 
   const stableOnChoiceResolved = useCallback(
@@ -1091,6 +1738,10 @@ function AgentMessageListImpl({
               onFork={stableOnFork}
               onJumpToHost={onJumpToHost ? stableOnJumpToHost : undefined}
               onOpenSubscriptions={onOpenSubscriptions ? stableOnOpenSubscriptions : undefined}
+              onOpenProxy={onOpenProxy ? stableOnOpenProxy : undefined}
+              onOpenConfigDrawer={onOpenConfigDrawer ? stableOnOpenConfigDrawer : undefined}
+              onOpenSettingsAi={onOpenSettingsAi ? stableOnOpenSettingsAi : undefined}
+              onSelectQuickPrompt={onSelectQuickPrompt ? stableOnSelectQuickPrompt : undefined}
               onChoiceResolved={onChoiceResolved ? stableOnChoiceResolved : undefined}
               onResolveSecretInput={stableOnResolveSecretInput}
               onApproveHitl={stableOnApproveHitl}

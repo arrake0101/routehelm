@@ -128,10 +128,13 @@ export interface ProxyOverviewViewProps {
   dashboardCards?: DashboardCardConfig[];
   busyAction?: string | null;
   refreshingProfileId?: string | null;
+  refreshingBuiltin?: boolean;
   onSelectMode: (mode: ProxyMode) => void | Promise<void>;
   onSelectProfile: (sourceKind: ProxySourceKind, profileId: string) => void | Promise<void>;
   onToggleSystemProxy: (enabled: boolean) => void | Promise<void>;
   onOpenAddProfile: () => void;
+  onRefreshBuiltinProfile?: () => void | Promise<void>;
+  onOpenEditBuiltinProfile?: () => void;
   onEditExternalProfile?: (profile: ExternalProxyProfile) => void;
   onRefreshRemoteProfile?: (id: string) => void | Promise<void>;
   onDeleteExternalProfile?: (id: string) => void | Promise<void>;
@@ -199,6 +202,29 @@ function formatShortTimestampAscii(iso?: string): string {
   return `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
 }
 
+function formatRelativeTimeLocalized(locale: string, iso?: string): string {
+  if (!iso) return '--';
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return iso.slice(0, 16);
+  const diffSec = Math.max(0, Math.floor((Date.now() - parsed) / 1000));
+  if (diffSec < 60) {
+    return tFallback(locale, 'proxy.profile.justNow', '刚刚', 'just now');
+  }
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) {
+    return tFallback(locale, 'proxy.profile.minsAgo', '{{count}} 分钟前', '{{count}}m ago', {
+      count: mins,
+    });
+  }
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) {
+    return tFallback(locale, 'proxy.profile.hoursAgo', '{{count}} 小时前', '{{count}}h ago', {
+      count: hours,
+    });
+  }
+  return formatShortTimestampAscii(iso);
+}
+
 const CARD_CLS =
   'flex min-w-0 flex-col gap-3 rounded-[var(--rh-radius-lg)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-5 py-4 shadow-[var(--rh-shadow-card)]';
 
@@ -229,10 +255,13 @@ export function ProxyOverviewView({
   dashboardCards = DEFAULT_DASHBOARD_CARDS,
   busyAction,
   refreshingProfileId,
+  refreshingBuiltin = false,
   onSelectMode,
   onSelectProfile,
   onToggleSystemProxy,
   onOpenAddProfile,
+  onRefreshBuiltinProfile,
+  onOpenEditBuiltinProfile,
   onEditExternalProfile,
   onRefreshRemoteProfile,
   onDeleteExternalProfile,
@@ -419,9 +448,40 @@ export function ProxyOverviewView({
                     </Badge>
                   )
                 ) : (
-                  <Badge variant="primary" data-testid="proxy-profile-type-badge">
-                    <span>{t('proxy.profile.typeBuiltin', '内置订阅方案', 'Built-in Subscription')}</span>
-                  </Badge>
+                  <>
+                    <Badge variant="primary" data-testid="proxy-profile-type-badge">
+                      <span>{t('proxy.profile.typeBuiltin', '内置订阅方案', 'Built-in Subscription')}</span>
+                    </Badge>
+                    <span
+                      className="inline-flex items-center gap-1 text-[11.5px]"
+                      data-testid="proxy-builtin-version"
+                    >
+                      <span>{t('proxy.profile.currentVersion', '当前版本', 'Version')}</span>
+                      <span className="mono font-medium text-[var(--rh-text-secondary)]">
+                        {typeof status.activeProfileVersion === 'number' &&
+                        status.activeProfileVersion > 0
+                          ? `v${status.activeProfileVersion}`
+                          : '--'}
+                      </span>
+                    </span>
+                    <span
+                      className="inline-flex items-center gap-1 text-[11.5px]"
+                      data-testid="proxy-builtin-last-updated"
+                    >
+                      <span>{t('proxy.profile.lastUpdatedShort', '最后更新', 'Last updated')} ·</span>
+                      <span className="text-[var(--rh-text-secondary)]">
+                        {formatRelativeTimeLocalized(locale, status.activeProfileLastUpdated)}
+                      </span>
+                    </span>
+                    <span
+                      className="text-[11.5px] text-[var(--rh-text-secondary)]"
+                      data-testid="proxy-builtin-auto-status"
+                    >
+                      {status.activeProfileAutoUpdate
+                        ? t('proxy.profile.autoUpdateOn', '自动更新：开', 'Auto-Update: On')
+                        : t('proxy.profile.autoUpdateOff', '自动更新：关', 'Auto-Update: Off')}
+                    </span>
+                  </>
                 )}
 
                 {activeExternal && isRemote && (
@@ -487,6 +547,34 @@ export function ProxyOverviewView({
                   </Button>
                 )}
 
+                {status.activeSourceKind === 'subscription_profile' && onRefreshBuiltinProfile && (
+                  <Button
+                    size="xs"
+                    variant="default"
+                    disabled={refreshingBuiltin || Boolean(busyAction)}
+                    data-testid="proxy-refresh-builtin-btn"
+                    onClick={() => void onRefreshBuiltinProfile()}
+                  >
+                    <RefreshCwIcon
+                      className={refreshingBuiltin ? 'h-3 w-3 animate-spin' : 'h-3 w-3'}
+                    />
+                    <span>{t('proxy.profile.refreshBuiltinBtn', '更新订阅', 'Update Subscription')}</span>
+                  </Button>
+                )}
+
+                {status.activeSourceKind === 'subscription_profile' && onOpenEditBuiltinProfile && (
+                  <Button
+                    size="xs"
+                    variant="default"
+                    disabled={Boolean(busyAction)}
+                    data-testid="proxy-edit-builtin-btn"
+                    onClick={onOpenEditBuiltinProfile}
+                  >
+                    <PencilIcon className="h-3 w-3" />
+                    <span>{t('proxy.profile.editBuiltinBtn', '编辑配置', 'Edit Profile')}</span>
+                  </Button>
+                )}
+
                 {status.activeSourceKind === 'subscription_profile' && onEditRoutingPolicy && (
                   <Button
                     size="xs"
@@ -500,6 +588,22 @@ export function ProxyOverviewView({
                 )}
               </div>
             </div>
+
+            {status.activeSourceKind === 'subscription_profile' &&
+              typeof status.latestPublishedVersion === 'number' &&
+              status.latestPublishedVersion > (status.activeProfileVersion ?? 0) && (
+                <div
+                  className="text-[11.5px] text-[var(--rh-text-muted)]"
+                  data-testid="proxy-profile-update-hint"
+                >
+                  {t(
+                    'proxy.profile.newPublishedHint',
+                    '发布中心有新版 v{{version}}',
+                    'New version v{{version}} available in Publish Center',
+                    { version: status.latestPublishedVersion },
+                  )}
+                </div>
+              )}
           </>
         )}
       </div>

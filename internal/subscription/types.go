@@ -8,12 +8,15 @@ import (
 )
 
 const (
-	DefaultSourceExcludeRegex = `剩余流量|到期|官网|重置|套餐|过期`
-	OfficialRoutingProfileID  = "rp_official_tiered"
-	DefaultMobileMTU          = 1400
-	DetourRelayGroupSentinel  = "__relay_group__"
-	RelaySelectorTag          = "中转"
-	GlobalSelectorTag         = "全局"
+	DefaultSourceExcludeRegex        = `剩余流量|到期|官网|重置|套餐|过期`
+	OfficialRoutingProfileID         = "rp_official_tiered"
+	DefaultMobileMTU                 = 1400
+	DetourRelayGroupSentinel         = "__relay_group__"
+	RelaySelectorTag                 = "中转"
+	GlobalSelectorTag                = "全局"
+	DefaultAutoSubscriptionUserAgent = "clash-verge/v2.0.0"
+	DefaultCloudflareConnectorID     = "cloudflare"
+	DefaultCloudflareWorkerName      = "routehelm-sub"
 )
 
 var (
@@ -44,6 +47,7 @@ type SubscriptionSource struct {
 	LastSyncedAt       string `json:"lastSyncedAt,omitempty"`
 	LastError          string `json:"lastError,omitempty"`
 	NodeCount          int    `json:"nodeCount,omitempty"`
+	TotalNodeCount     int    `json:"totalNodeCount,omitempty"`
 	CreatedAt          string `json:"createdAt,omitempty"`
 	UpdatedAt          string `json:"updatedAt,omitempty"`
 }
@@ -90,6 +94,7 @@ type ProxyNode struct {
 	TierLocked        bool     `json:"tierLocked"`
 	IsPrimary         bool     `json:"isPrimary"`
 	Region            string   `json:"region,omitempty"`
+	Multiplier        string   `json:"multiplier,omitempty"`
 	Tags              []string `json:"tags"`
 	IPQualitySummary  string   `json:"ipQualitySummary,omitempty"`
 	RTTMs             int      `json:"rttMs"`
@@ -101,12 +106,17 @@ type ProxyNode struct {
 }
 
 type SubscriptionNodeFilter struct {
-	SourceTypes        []string `json:"sourceTypes,omitempty"`
-	Tiers              []string `json:"tiers,omitempty"`
-	Regions            []string `json:"regions,omitempty"`
-	Protocols          []string `json:"protocols,omitempty"`
-	ActiveOnly         *bool    `json:"activeOnly,omitempty"`
-	PrimaryPerHostOnly bool     `json:"primaryPerHostOnly,omitempty"`
+	SelectionMode                string   `json:"selectionMode,omitempty"` // "rule" (default) | "manual"
+	SourceTypes                  []string `json:"sourceTypes,omitempty"`
+	SourceIDs                    []string `json:"sourceIds,omitempty"`
+	Tiers                        []string `json:"tiers,omitempty"`
+	Regions                      []string `json:"regions,omitempty"`
+	Protocols                    []string `json:"protocols,omitempty"`
+	IncludeNodeIDs               []string `json:"includeNodeIds,omitempty"`
+	ExcludeNodeIDs               []string `json:"excludeNodeIds,omitempty"`
+	IncludeExternalSubscriptions *bool    `json:"includeExternalSubscriptions,omitempty"`
+	ActiveOnly                   *bool    `json:"activeOnly,omitempty"`
+	PrimaryPerHostOnly           bool     `json:"primaryPerHostOnly,omitempty"`
 }
 
 type PolicyGroupSpec struct {
@@ -191,23 +201,30 @@ type RoutingProfile struct {
 }
 
 type SubscriptionProfile struct {
-	ID               string                 `json:"id"`
-	Name             string                 `json:"name"`
-	TargetFormat     string                 `json:"targetFormat"` // "singbox_mobile" | "singbox_desktop" | "clash_mihomo" | "uri_list"
-	RoutingProfileID string                 `json:"routingProfileId"`
-	NodeFilter       SubscriptionNodeFilter `json:"nodeFilter"`
-	StrictGuard      bool                   `json:"strictGuard"`
-	PublishMode      string                 `json:"publishMode"` // "sftp_static" | "local_export"
-	PublishHostID    string                 `json:"publishHostId,omitempty"`
-	PublicBaseURL    string                 `json:"publicBaseUrl,omitempty"`
-	RemoteDir        string                 `json:"remoteDir,omitempty"`
-	FileSlug         string                 `json:"fileSlug"`
-	TokenSecretRef   string                 `json:"tokenSecretRef,omitempty"`
-	LastPublishedAt  string                 `json:"lastPublishedAt,omitempty"`
-	LastSHA256       string                 `json:"lastSha256,omitempty"`
-	LastError        string                 `json:"lastError,omitempty"`
-	CreatedAt        string                 `json:"createdAt,omitempty"`
-	UpdatedAt        string                 `json:"updatedAt,omitempty"`
+	ID                     string                 `json:"id"`
+	Name                   string                 `json:"name"`
+	TargetFormat           string                 `json:"targetFormat"` // "singbox_mobile" | "singbox_desktop" | "clash_mihomo" | "uri_list"
+	RoutingProfileID       string                 `json:"routingProfileId"`
+	NodeFilter             SubscriptionNodeFilter `json:"nodeFilter"`
+	StrictGuard            bool                   `json:"strictGuard"`
+	PublishMode            string                 `json:"publishMode"` // "cloudflare_worker" | "sftp_static" | "local_export"
+	PublishHostID          string                 `json:"publishHostId,omitempty"`
+	PublicBaseURL          string                 `json:"publicBaseUrl,omitempty"`
+	RemoteDir              string                 `json:"remoteDir,omitempty"`
+	FileSlug               string                 `json:"fileSlug"`
+	TokenSecretRef         string                 `json:"tokenSecretRef,omitempty"`
+	LastPublishedAt        string                 `json:"lastPublishedAt,omitempty"`
+	LastSHA256             string                 `json:"lastSha256,omitempty"`
+	LastError              string                 `json:"lastError,omitempty"`
+	RegionAutoGroups       bool                   `json:"regionAutoGroups,omitempty"`
+	RemoteQuotaHeaderMode  string                 `json:"remoteQuotaHeaderMode,omitempty"` // "auto" | "tightest" | "off" | "<sourceId>"
+	InjectRemoteQuotaNodes bool                   `json:"injectRemoteQuotaNodes,omitempty"`
+	CloudflareConnectorID  string                 `json:"cloudflareConnectorId,omitempty"`
+	CloudflareWorkerName   string                 `json:"cloudflareWorkerName,omitempty"`
+	CloudflareCustomDomain string                 `json:"cloudflareCustomDomain,omitempty"`
+	PublishVersion         int                    `json:"publishVersion,omitempty"`
+	CreatedAt              string                 `json:"createdAt,omitempty"`
+	UpdatedAt              string                 `json:"updatedAt,omitempty"`
 }
 
 type PublishLog struct {

@@ -323,7 +323,8 @@ func TestWave21_AgentHostUpdatePreservesMetadata_And_ProbeHubBridgeKeyParity(t *
 		t.Fatalf("reset route to system: %v", err)
 	}
 
-	// 2. agentProbeHubPortBridge.DeployHostHub with exact Agent JSON keys (`port: 19443`) must NOT drop custom port!
+	// 2. agentProbeHubPortBridge.DeployHostHub MUST reject NAT host jp-meta-01 (P2 hard guard),
+	//    and on an eligible public-IP host with exact Agent JSON keys (`port: 19443`) must NOT drop custom port!
 	hubSrv, err := probe.NewProbeHubServer(probe.ProbeHubServerConfig{
 		WriteMasterSecret: "bridge-parity-write",
 		ReadToken:         "bridge-parity-read",
@@ -336,8 +337,31 @@ func TestWave21_AgentHostUpdatePreservesMetadata_And_ProbeHubBridgeKeyParity(t *
 	defer hubTS.Close()
 
 	bridge := agentProbeHubPortBridge{deps: deps}
-	dhRes, err := bridge.DeployHostHub(ctx, map[string]any{
+	if _, natErr := bridge.DeployHostHub(ctx, map[string]any{
 		"hostId":           "jp-meta-01",
+		"publicBaseUrl":    hubTS.URL,
+		"port":             19443,
+		"confirmCaddyInit": true,
+	}); natErr == nil {
+		t.Fatalf("expected DeployHostHub to reject NAT host jp-meta-01")
+	}
+
+	if err := deps.Store.UpsertHost(ctx, store.HostRecord{
+		ID:          "jp-pub-01",
+		Name:        "JP-Pub-01",
+		Host:        "127.0.0.1",
+		Port:        sshSrv.Port("jp-tokyo-01"),
+		Username:    "root",
+		CredRef:     pwMeta.Ref,
+		Role:        "ops",
+		NetworkMode: "public_ip",
+		FactsJSON:   `{"networkMode":"public_ip","ramTotalMb":2048,"diskTotalGb":20.0,"diskUsedGb":2.0}`,
+	}); err != nil {
+		t.Fatalf("UpsertHost(jp-pub-01): %v", err)
+	}
+
+	dhRes, err := bridge.DeployHostHub(ctx, map[string]any{
+		"hostId":           "jp-pub-01",
 		"publicBaseUrl":    hubTS.URL,
 		"port":             19443,
 		"confirmCaddyInit": true,

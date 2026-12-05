@@ -72,7 +72,7 @@ function emptySourceDraft(): SourceDraft {
   return {
     name: '',
     url: '',
-    userAgent: 'sing-box/1.12',
+    userAgent: 'auto',
     syncCron: '',
     filterIncludeRegex: '',
     filterExcludeRegex: DEFAULT_SOURCE_EXCLUDE_REGEX,
@@ -129,7 +129,7 @@ export function SourcesTab({
       name: src.name,
       url: '', // never expose Vault plaintext; optional replacement only
       urlSecretRef: src.urlSecretRef,
-      userAgent: src.userAgent || 'sing-box/1.12',
+      userAgent: src.userAgent || 'auto',
       syncCron: src.syncCron || '',
       filterIncludeRegex: src.filterIncludeRegex || '',
       filterExcludeRegex: src.filterExcludeRegex ?? DEFAULT_SOURCE_EXCLUDE_REGEX,
@@ -167,7 +167,7 @@ export function SourcesTab({
         name: draft.name.trim(),
         ...(draft.url.trim() ? { url: draft.url.trim() } : {}),
         ...(draft.urlSecretRef ? { urlSecretRef: draft.urlSecretRef } : {}),
-        userAgent: draft.userAgent.trim() || 'sing-box/1.12',
+        userAgent: draft.userAgent.trim() || 'auto',
         syncCron: draft.syncCron.trim(),
         filterIncludeRegex: draft.filterIncludeRegex,
         filterExcludeRegex: draft.filterExcludeRegex,
@@ -285,8 +285,14 @@ export function SourcesTab({
                           <Badge variant={tierBadgeVariant(src.defaultTier)}>
                             {localizeTierLabel(locale, src.defaultTier)}
                           </Badge>
-                          <Badge variant="neutral" className="mono">
-                            {src.nodeCount ?? 0} nodes
+                          <Badge
+                            variant="neutral"
+                            className="mono"
+                            data-testid={`sub-source-count-${src.id}`}
+                          >
+                            {src.totalNodeCount && src.totalNodeCount > 0
+                              ? `${src.nodeCount ?? 0} / ${src.totalNodeCount}`
+                              : `${src.nodeCount ?? 0} nodes`}
                           </Badge>
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[var(--rh-text-muted)]">
@@ -541,10 +547,13 @@ export function SourcesTab({
                     aria-label={t('sub.sources.userAgentLabel')}
                     data-testid="sub-source-ua-input"
                     className="mono"
-                    placeholder="sing-box/1.12"
+                    placeholder="auto"
                     value={draft.userAgent}
                     onChange={(e) => setDraft((p) => ({ ...p, userAgent: e.target.value }))}
                   />
+                  <span className="text-[10.5px] text-[var(--rh-text-muted)]">
+                    {t('sub.sources.userAgentAutoHint')}
+                  </span>
                 </label>
               </div>
             </div>

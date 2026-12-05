@@ -8,11 +8,12 @@ import {
   PlugIcon,
   PlusIcon,
   ShieldCheckIcon,
+  SparklesIcon,
   Trash2Icon,
   XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
   Badge,
@@ -37,8 +38,9 @@ import {
   SelectValue,
   Switch,
 } from '@/components/ui';
-import { ConnectorsApi } from '@/lib/bridge';
-import { stripCjkInMono, translate } from '@/lib/i18n';
+import { useSetupConfigActions } from '@/features/agent/InlineSetupWizardCard';
+import { ConnectorsApi, LogsApi, openExternalURL, SettingsApi } from '@/lib/bridge';
+import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
 import type { ConnectorConfig, ConnectorEndpoint, Settings } from '@/lib/settings-schema';
 
 export interface ConnectorsTabProps {
@@ -55,13 +57,16 @@ export function ConnectorsTab({
   onConnectorsMutated,
 }: ConnectorsTabProps): React.ReactElement {
   const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
+  const setupActions = useSetupConfigActions();
   const [connectors, setConnectors] = useState<ConnectorConfig[]>(() => settings.connectors ?? []);
   const [tabError, setTabError] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [busyConnectorId, setBusyConnectorId] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<ConnectorConfig | null>(null);
+  const [clearKeyTarget, setClearKeyTarget] = useState<ConnectorConfig | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [clearingKey, setClearingKey] = useState(false);
   const [expandedEndpoints, setExpandedEndpoints] = useState<Record<string, boolean>>({});
 
   const [connId, setConnId] = useState('');
@@ -80,8 +85,13 @@ export function ConnectorsTab({
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    setConnectors(settings.connectors ?? []);
+  const refreshConnectorList = useCallback(async () => {
+    try {
+      const list = await ConnectorsApi.list();
+      setConnectors(list);
+    } catch {
+      setConnectors(settings.connectors ?? []);
+    }
   }, [settings.connectors]);
 
   useEffect(() => {
@@ -91,12 +101,24 @@ export function ConnectorsTab({
         if (active) setConnectors(list);
       })
       .catch(() => {
-        // fallback to settings.connectors
+        if (active) setConnectors(settings.connectors ?? []);
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [settings.connectors]);
+
+  useEffect(() => {
+    const unsub = LogsApi.subscribe(
+      (ev) => {
+        if (ev === 'setup:updated' || ev === 'vault:updated' || ev === 'connector:updated') {
+          void refreshConnectorList();
+        }
+      },
+      { events: ['setup:updated', 'vault:updated', 'connector:updated'] },
+    );
+    return unsub;
+  }, [refreshConnectorList]);
 
   // Wipe secret on unmount
   useEffect(() => {
@@ -257,6 +279,28 @@ export function ConnectorsTab({
     }
   };
 
+  const handleConfirmClearKey = async () => {
+    if (!clearKeyTarget || clearingKey) return;
+    const id = clearKeyTarget.id;
+    setTabError('');
+    setClearingKey(true);
+    setBusyConnectorId(id);
+    try {
+      const nextInbox = await SettingsApi.clearConnectorKey(id);
+      setupActions?.onInboxUpdated?.(nextInbox);
+      const latest = await ConnectorsApi.list();
+      setConnectors(latest);
+      await onConnectorsMutated();
+      setClearKeyTarget(null);
+    } catch (e) {
+      setTabError(e instanceof Error ? e.message : String(e));
+      setClearKeyTarget(null);
+    } finally {
+      setClearingKey(false);
+      setBusyConnectorId('');
+    }
+  };
+
   return (
     <div className="flex flex-col gap-3 p-4" data-testid="connectors-settings-tab">
       {tabError && (
@@ -316,10 +360,32 @@ export function ConnectorsTab({
             <div className="flex flex-col gap-2.5">
               {connectors.map((conn) => {
                 const isRowBusy = busyConnectorId === conn.id;
+                const isBuiltin = Boolean(conn.builtin);
+                const needsKey = !conn.secretRef && (conn.authType || 'bearer') !== 'none';
+                const health = (conn.healthStatus || '').trim().toLowerCase();
+                const healthBadge = needsKey
+                  ? { variant: 'warning' as const, label: t('core.connectors.statusNeedsKey') }
+                  : health === 'expired'
+                    ? { variant: 'danger' as const, label: t('core.connectors.statusExpired') }
+                    : health === 'partial'
+                      ? { variant: 'warning' as const, label: t('core.connectors.statusPartial') }
+                      : health === 'unreachable'
+                        ? { variant: 'warning' as const, label: t('core.connectors.statusUnreachable') }
+                        : health === 'ready' || Boolean(conn.secretRef)
+                          ? { variant: 'success' as const, label: t('core.connectors.statusReady') }
+                          : null;
+                const setupCtaLabel = needsKey
+                  ? t('core.connectors.setupBtn')
+                  : health === 'expired'
+                    ? t('setup.inbox.ctaRotateExpired')
+                    : health === 'partial'
+                      ? t('core.connectors.upgradeScopesBtn')
+                      : t('core.connectors.rotateKeyBtn');
                 return (
                   <div
                     key={conn.id}
                     data-testid={`connector-row-${conn.id}`}
+                    data-builtin={isBuiltin ? 'true' : undefined}
                     className="flex flex-col gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/55 p-3"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -327,12 +393,30 @@ export function ConnectorsTab({
                         <span className="truncate text-[13px] font-semibold text-[var(--rh-text-primary)]">
                           {conn.name}
                         </span>
+                        {isBuiltin && (
+                          <Badge
+                            variant="primary"
+                            className="text-[10px]"
+                            data-testid={`connector-builtin-badge-${conn.id}`}
+                          >
+                            {t('core.connectors.builtinBadge')}
+                          </Badge>
+                        )}
                         <Badge variant="neutral" className="mono text-[10px]">
                           {stripCjkInMono(conn.id)}
                         </Badge>
                         <Badge variant="neutral" className="text-[10px]">
                           {authTypeLabel(conn.authType || 'bearer')}
                         </Badge>
+                        {healthBadge && (isBuiltin || Boolean(conn.healthStatus)) && (
+                          <Badge
+                            variant={healthBadge.variant}
+                            className="text-[10px]"
+                            data-testid={`connector-health-badge-${conn.id}`}
+                          >
+                            {healthBadge.label}
+                          </Badge>
+                        )}
                         {conn.secretRef ? (
                           <Badge
                             variant="success"
@@ -342,14 +426,45 @@ export function ConnectorsTab({
                             <KeyRoundIcon className="h-3 w-3" />
                             <span>{stripCjkInMono(conn.secretRef)}</span>
                           </Badge>
-                        ) : (
+                        ) : !isBuiltin ? (
                           <Badge variant="neutral" className="text-[10px]">
                             {t('core.connectors.secretUnbound')}
                           </Badge>
+                        ) : null}
+                        {conn.accountLabel && (
+                          <span
+                            className={
+                              hasCjk(conn.accountLabel)
+                                ? 'text-[11px] text-[var(--rh-text-muted)]'
+                                : 'mono text-[11px] text-[var(--rh-text-muted)]'
+                            }
+                          >
+                            {conn.accountLabel}
+                          </span>
                         )}
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-1.5">
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        {isBuiltin && setupActions && (
+                          <Button
+                            size="xs"
+                            variant={needsKey || health === 'expired' ? 'primary' : 'outline'}
+                            disabled={isRowBusy}
+                            aria-label={`${setupCtaLabel} ${conn.name}`}
+                            data-testid={`connector-setup-btn-${conn.id}`}
+                            onClick={() =>
+                              setupActions.openConfigDrawer({
+                                targetKind: 'connector',
+                                targetId: conn.id,
+                                mode: needsKey ? 'setup' : 'rotate',
+                              })
+                            }
+                            className="gap-1"
+                          >
+                            <SparklesIcon className="h-3 w-3 shrink-0" />
+                            <span>{setupCtaLabel}</span>
+                          </Button>
+                        )}
                         <Switch
                           checked={conn.enabled}
                           disabled={isRowBusy}
@@ -368,16 +483,32 @@ export function ConnectorsTab({
                           <PencilIcon className="h-3 w-3" />
                           <span>{t('core.connectors.editBtn')}</span>
                         </Button>
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          disabled={isRowBusy}
-                          aria-label={`${t('core.connectors.deleteBtn')} ${conn.name}`}
-                          data-testid={`connector-delete-${conn.id}`}
-                          onClick={() => setDeleteTarget(conn)}
-                        >
-                          <Trash2Icon className="h-3.5 w-3.5 text-[var(--rh-danger)]" />
-                        </Button>
+                        {isBuiltin ? (
+                          conn.secretRef ? (
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              disabled={isRowBusy}
+                              aria-label={`${t('core.connectors.clearKeyBtn')} ${conn.name}`}
+                              data-testid={`connector-clear-key-${conn.id}`}
+                              onClick={() => setClearKeyTarget(conn)}
+                              className="text-[var(--rh-danger)] hover:bg-[var(--rh-danger-soft)]"
+                            >
+                              <Trash2Icon className="h-3.5 w-3.5" />
+                            </Button>
+                          ) : null
+                        ) : (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            disabled={isRowBusy}
+                            aria-label={`${t('core.connectors.deleteBtn')} ${conn.name}`}
+                            data-testid={`connector-delete-${conn.id}`}
+                            onClick={() => setDeleteTarget(conn)}
+                          >
+                            <Trash2Icon className="h-3.5 w-3.5 text-[var(--rh-danger)]" />
+                          </Button>
+                        )}
                       </div>
                     </div>
 
@@ -402,6 +533,12 @@ export function ConnectorsTab({
                     {conn.authDescription && (
                       <div className="text-[11.5px] text-[var(--rh-text-secondary)]">
                         {conn.authDescription}
+                      </div>
+                    )}
+
+                    {conn.notes && (
+                      <div className="text-[11.5px] leading-snug text-[var(--rh-text-muted)]">
+                        {conn.notes}
                       </div>
                     )}
 
@@ -446,15 +583,31 @@ export function ConnectorsTab({
                                 </span>
                               </button>
                             )}
-                            {conn.docUrl && (
-                              <span
-                                className="mono min-w-0 max-w-full truncate text-[10.5px] text-[var(--rh-text-muted)]"
-                                title={conn.docUrl}
-                                data-testid={`connector-docurl-${conn.id}`}
-                              >
-                                {stripCjkInMono(conn.docUrl)}
-                              </span>
-                            )}
+                            {conn.docUrl &&
+                              (/^https?:\/\//i.test(conn.docUrl.trim()) ? (
+                                <a
+                                  href={conn.docUrl.trim()}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={(e) => {
+                                    e.preventDefault();
+                                    void openExternalURL(conn.docUrl!.trim());
+                                  }}
+                                  className="mono min-w-0 max-w-full truncate text-[10.5px] text-[var(--rh-brand-text)] hover:underline"
+                                  title={conn.docUrl}
+                                  data-testid={`connector-docurl-${conn.id}`}
+                                >
+                                  {stripCjkInMono(conn.docUrl)}
+                                </a>
+                              ) : (
+                                <span
+                                  className="mono min-w-0 max-w-full truncate text-[10.5px] text-[var(--rh-text-muted)]"
+                                  title={conn.docUrl}
+                                  data-testid={`connector-docurl-${conn.id}`}
+                                >
+                                  {stripCjkInMono(conn.docUrl)}
+                                </span>
+                              ))}
                           </div>
 
                           {endpoints.length === 0 && conn.docUrl && (
@@ -742,6 +895,32 @@ export function ConnectorsTab({
         busy={deleting}
         onConfirm={handleConfirmDelete}
         testId="connector-delete-confirm"
+      />
+
+      <ConfirmDialog
+        open={Boolean(clearKeyTarget)}
+        onOpenChange={(open) => {
+          if (!open && !clearingKey) setClearKeyTarget(null);
+        }}
+        title={t('core.connectors.clearKeyConfirmTitle')}
+        description={
+          clearKeyTarget
+            ? t('core.connectors.clearKeyConfirmDesc', { name: clearKeyTarget.name })
+            : ''
+        }
+        detail={
+          clearKeyTarget ? (
+            <div className="mono rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2.5 py-1.5 text-[11.5px]">
+              {stripCjkInMono(`${clearKeyTarget.id} · ${clearKeyTarget.secretRef || ''}`)}
+            </div>
+          ) : null
+        }
+        confirmLabel={t('core.connectors.clearKeyBtn')}
+        cancelLabel={t('host.add.cancel')}
+        confirmVariant="danger"
+        busy={clearingKey}
+        onConfirm={handleConfirmClearKey}
+        testId="connector-clear-key-confirm"
       />
     </div>
   );

@@ -948,6 +948,25 @@ ALTER TABLE flow_trust ADD COLUMN last_app_digest TEXT NOT NULL DEFAULT '';
 ALTER TABLE flow_trust ADD COLUMN last_app_actor TEXT NOT NULL DEFAULT '';
 ALTER TABLE flow_trust ADD COLUMN import_reviewed INTEGER NOT NULL DEFAULT 1;`,
 	},
+	{
+		version: 17,
+		sql: `
+ALTER TABLE chat_sessions ADD COLUMN setup_key TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_setup_key ON chat_sessions(setup_key, archived, updated_at DESC);`,
+	},
+	{
+		version: 18,
+		sql: `
+ALTER TABLE subscription_sources ADD COLUMN total_node_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE proxy_nodes ADD COLUMN multiplier TEXT NOT NULL DEFAULT '';
+ALTER TABLE subscription_profiles ADD COLUMN region_auto_groups INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE subscription_profiles ADD COLUMN remote_quota_header_mode TEXT NOT NULL DEFAULT 'auto';
+ALTER TABLE subscription_profiles ADD COLUMN inject_remote_quota_nodes INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE subscription_profiles ADD COLUMN cloudflare_connector_id TEXT NOT NULL DEFAULT 'cloudflare';
+ALTER TABLE subscription_profiles ADD COLUMN cloudflare_worker_name TEXT NOT NULL DEFAULT 'routehelm-sub';
+ALTER TABLE subscription_profiles ADD COLUMN cloudflare_custom_domain TEXT NOT NULL DEFAULT '';
+ALTER TABLE subscription_profiles ADD COLUMN publish_version INTEGER NOT NULL DEFAULT 0;`,
+	},
 }
 
 // RetentionStats summarizes rows pruned by PruneRetention across bounded append-only tables.

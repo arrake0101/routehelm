@@ -4,6 +4,7 @@ import {
   GLOBAL_SELECTOR_TAG,
   OFFICIAL_ROUTING_PROFILE_ID,
   RELAY_SELECTOR_TAG,
+  computeNodeAssembly,
   defaultOfficialPolicyGroups,
   defaultOfficialScenarioPresets,
   isPlaintextResidentialProtocol,
@@ -196,7 +197,7 @@ function createInitialStandaloneState(): StandaloneSubscriptionState {
       id: 'sub-src-demo-01',
       name: '亚太高速多线订阅',
       urlSecretRef: 'vault://sub/src_demo_01',
-      userAgent: 'sing-box/1.12',
+      userAgent: 'auto',
       syncCron: '0 */6 * * *',
       filterIncludeRegex: '',
       filterExcludeRegex: DEFAULT_SOURCE_EXCLUDE_REGEX,
@@ -209,6 +210,7 @@ function createInitialStandaloneState(): StandaloneSubscriptionState {
       lastSyncedAt: now,
       lastError: '',
       nodeCount: 2,
+      totalNodeCount: 16,
       createdAt: now,
       updatedAt: now,
     },
@@ -321,6 +323,7 @@ function createInitialStandaloneState(): StandaloneSubscriptionState {
       tierLocked: false,
       isPrimary: false,
       region: 'SG',
+      multiplier: '1.5x',
       tags: ['ext', 'hy2'],
       rttMs: 68,
       throughputMbps: 520,
@@ -365,6 +368,11 @@ function createInitialStandaloneState(): StandaloneSubscriptionState {
       targetFormat: 'singbox_mobile',
       routingProfileId: OFFICIAL_ROUTING_PROFILE_ID,
       nodeFilter: {
+        selectionMode: 'rule',
+        sourceTypes: ['self_hosted', 'manual'],
+        sourceIds: [],
+        excludeNodeIds: [],
+        includeExternalSubscriptions: false,
         activeOnly: true,
         primaryPerHostOnly: true,
       },
@@ -374,6 +382,9 @@ function createInitialStandaloneState(): StandaloneSubscriptionState {
       publicBaseUrl: 'https://sub.example.com',
       remoteDir: '/var/www/routehelm-sub',
       fileSlug: 'mobile-main',
+      cloudflareConnectorId: 'cloudflare',
+      cloudflareWorkerName: 'routehelm-sub',
+      publishVersion: 1,
       tokenSecretRef: 'vault://sub_publish/sp_mobile_main',
       lastPublishedAt: now,
       lastSha256: initSha,
@@ -468,7 +479,7 @@ export function standaloneSaveSource(input: SaveSourceInput): SubscriptionSource
     if (input.url && input.url.trim()) {
       existing.urlSecretRef = existing.urlSecretRef || `vault://sub/${existing.id}`;
     }
-    existing.userAgent = input.userAgent?.trim() || existing.userAgent || 'sing-box/1.12';
+    existing.userAgent = input.userAgent?.trim() || existing.userAgent || 'auto';
     existing.syncCron = input.syncCron?.trim() ?? existing.syncCron ?? '';
     existing.filterIncludeRegex = input.filterIncludeRegex ?? existing.filterIncludeRegex ?? '';
     existing.filterExcludeRegex = input.filterExcludeRegex ?? existing.filterExcludeRegex ?? '';
@@ -486,7 +497,7 @@ export function standaloneSaveSource(input: SaveSourceInput): SubscriptionSource
     id,
     name,
     urlSecretRef: input.urlSecretRef?.trim() || `vault://sub/${id.replace(/[^a-z0-9_]/gi, '_')}`,
-    userAgent: input.userAgent?.trim() || 'sing-box/1.12',
+    userAgent: input.userAgent?.trim() || 'auto',
     syncCron: input.syncCron?.trim() || '',
     filterIncludeRegex: input.filterIncludeRegex || '',
     filterExcludeRegex: input.filterExcludeRegex ?? DEFAULT_SOURCE_EXCLUDE_REGEX,
@@ -580,43 +591,7 @@ export function standaloneSyncSource(id: string): SyncSourceResult {
 
 export function standaloneListNodes(filter?: SubscriptionNodeFilter): ProxyNode[] {
   const st = getState();
-  let list = st.nodes.slice();
-  if (filter) {
-    if (filter.sourceTypes && filter.sourceTypes.length > 0) {
-      list = list.filter((n) => filter.sourceTypes!.includes(n.sourceType));
-    }
-    if (filter.tiers && filter.tiers.length > 0) {
-      list = list.filter((n) => filter.tiers!.includes(n.tier));
-    }
-    if (filter.protocols && filter.protocols.length > 0) {
-      list = list.filter((n) => filter.protocols!.includes(n.protocol));
-    }
-    if (filter.regions && filter.regions.length > 0) {
-      list = list.filter((n) => n.region && filter.regions!.includes(n.region));
-    }
-    if (filter.activeOnly) {
-      list = list.filter(
-        (n) => n.status !== 'dead' && n.status !== 'disabled' && n.tier !== 'disabled',
-      );
-    }
-    if (filter.primaryPerHostOnly) {
-      const seenHosts = new Set<string>();
-      const primaryByHost = new Map<string, string>();
-      for (const n of list) {
-        if (n.sourceType === 'self_hosted' && n.hostId && n.isPrimary) {
-          primaryByHost.set(n.hostId, n.id);
-        }
-      }
-      list = list.filter((n) => {
-        if (n.sourceType !== 'self_hosted' || !n.hostId) return true;
-        const preferred = primaryByHost.get(n.hostId);
-        if (preferred) return n.id === preferred;
-        if (seenHosts.has(n.hostId)) return false;
-        seenHosts.add(n.hostId);
-        return true;
-      });
-    }
-  }
+  const list = filter ? computeNodeAssembly(st.nodes, filter).assembled : st.nodes.slice();
   return deepClone(list).map(normalizeProxyNode);
 }
 
@@ -1199,7 +1174,17 @@ function fileExtForFormat(fmt: TargetFormat): string {
   return 'json';
 }
 
+function buildCloudflareBaseUrl(profile: SubscriptionProfile): string {
+  const custom = (profile.cloudflareCustomDomain || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  if (custom) return `https://${custom}`;
+  const worker = (profile.cloudflareWorkerName || 'routehelm-sub').trim() || 'routehelm-sub';
+  return `https://${worker}.workers.dev`;
+}
+
 function buildMaskedUrl(profile: SubscriptionProfile): string {
+  if (profile.publishMode === 'cloudflare_worker') {
+    return `${buildCloudflareBaseUrl(profile)}/s/********`;
+  }
   const base = (profile.publicBaseUrl || 'https://sub.example.com').replace(/\/$/, '');
   const ext = fileExtForFormat(profile.targetFormat);
   return `${base}/s/********/${profile.fileSlug}.${ext}`;
@@ -1217,6 +1202,7 @@ export function standalonePublishSubscription(profileId: string): PublishResult 
     st.publishTokens.set(profile.id, randomTokenHex(32));
   }
   const now = new Date().toISOString();
+  profile.publishVersion = (profile.publishVersion || 0) + 1;
   profile.lastPublishedAt = now;
   profile.lastSha256 = preview.sha256;
   profile.lastError = '';
@@ -1233,7 +1219,9 @@ export function standalonePublishSubscription(profileId: string): PublishResult 
     verifyMessage:
       profile.publishMode === 'local_export'
         ? `Exported locally (${profile.fileSlug}.${ext})`
-        : 'HTTP 200 OK · SHA-256 verified',
+        : profile.publishMode === 'cloudflare_worker'
+          ? 'Cloudflare Worker deployed · HTTP 200 OK'
+          : 'HTTP 200 OK · SHA-256 verified',
     createdAt: now,
   };
   st.publishLogs.unshift(log);
@@ -1242,7 +1230,10 @@ export function standalonePublishSubscription(profileId: string): PublishResult 
     log: deepClone(log),
     preview,
     maskedUrl: buildMaskedUrl(profile),
-    remotePath: `${(profile.remoteDir || '/var/www/routehelm-sub').replace(/\/$/, '')}/s/********/${profile.fileSlug}.${ext}`,
+    remotePath:
+      profile.publishMode === 'cloudflare_worker'
+        ? undefined
+        : `${(profile.remoteDir || '/var/www/routehelm-sub').replace(/\/$/, '')}/s/********/${profile.fileSlug}.${ext}`,
     verifyStatus: log.verifyStatus,
     verifyMessage: log.verifyMessage,
   };
@@ -1291,6 +1282,7 @@ export function standaloneRotatePublishToken(profileId: string): PublishResult {
   }
   st.publishTokens.set(profile.id, randomTokenHex(32));
   const now = new Date().toISOString();
+  profile.publishVersion = (profile.publishVersion || 0) + 1;
   profile.lastPublishedAt = now;
   profile.lastSha256 = preview.sha256;
   profile.lastError = '';
@@ -1354,6 +1346,7 @@ export function standaloneExportLocalSubscription(profileId: string): PublishRes
   }
   const ext = fileExtForFormat(profile.targetFormat);
   const now = new Date().toISOString();
+  profile.publishVersion = (profile.publishVersion || 0) + 1;
   const localPath = `exports/${profile.fileSlug}.${ext}`;
   const log: PublishLog = {
     id: `plog-exp-${Date.now().toString(36)}`,
@@ -1386,10 +1379,12 @@ export function standaloneRevealPublishURL(profileId: string): RevealedPublishUR
     token = randomTokenHex(32);
     st.publishTokens.set(profile.id, token);
   }
-  const base = (profile.publicBaseUrl || 'https://sub.example.com').replace(/\/$/, '');
   const ext = fileExtForFormat(profile.targetFormat);
   const fileName = `${profile.fileSlug}.${ext}`;
-  const subscribeUrl = `${base}/s/${token}/${fileName}`;
+  const subscribeUrl =
+    profile.publishMode === 'cloudflare_worker'
+      ? `${buildCloudflareBaseUrl(profile)}/s/${token}`
+      : `${(profile.publicBaseUrl || 'https://sub.example.com').replace(/\/$/, '')}/s/${token}/${fileName}`;
   const singboxImportUrl = `sing-box://import-remote-profile?url=${encodeURIComponent(subscribeUrl)}#${encodeURIComponent(profile.name)}`;
   const clashImportUrl = `clash://install-config?url=${encodeURIComponent(subscribeUrl)}&name=${encodeURIComponent(profile.name)}`;
   return {

@@ -1,7 +1,7 @@
 import type { TrustDiffReport } from './flow-types';
 import type { HITLApprovalCard } from './settings-schema';
 
-export type AgentSessionCategory = 'manual' | 'cron_report' | 'auto_diag' | 'multihost';
+export type AgentSessionCategory = 'manual' | 'cron_report' | 'auto_diag' | 'multihost' | 'setup';
 
 export type MultiHostExecMode = 'parallel' | 'serial' | 'canary';
 export type MultiHostFailPolicy = 'stop_on_error' | 'continue_on_error';
@@ -36,6 +36,30 @@ export interface ConnectorSecretDraft {
   defaultHeaders?: Record<string, string>;
   secretPaths?: string[];
   notes?: string;
+}
+
+export interface SubscriptionPublishHITLPreview {
+  action?: string;
+  profileId?: string;
+  profileName?: string;
+  targetFormat?: string;
+  publishMode?: string;
+  publishTarget?: string;
+  routingProfileId?: string;
+  routingProfileName?: string;
+  selectionMode?: string;
+  nodeCount?: number;
+  externalSourceCount?: number;
+  regionAutoGroups?: boolean;
+  remoteQuotaHeaderMode?: string;
+  injectRemoteQuotaNodes?: boolean;
+  strictLocked?: boolean;
+  cloudflareWorkerName?: string;
+  cloudflareCustomDomain?: string;
+  publishVersion?: number;
+  compileOk?: boolean | null;
+  summaryLines?: string[] | null;
+  maskedUrl?: string;
 }
 
 export interface ConnectorHITLPreview {
@@ -117,7 +141,11 @@ export type ApprovalKind =
   | 'workflow_rescue'
   | 'connector_register'
   | 'connector_http_call'
-  | 'connector_save_skill';
+  | 'connector_save_skill'
+  | 'sub_source_manage'
+  | 'sub_node_manage'
+  | 'sub_routing_save'
+  | 'sub_profile_publish';
 
 export type AgentRiskTier = 'L0' | 'L1' | 'L2';
 
@@ -177,6 +205,7 @@ export interface UIMessagePart {
   diffCard?: HITLApprovalCard;
   matrix?: MultiHostHostStatus[];
   connectorPreview?: ConnectorHITLPreview;
+  subscriptionPreview?: SubscriptionPublishHITLPreview;
 
   secretPrompt?: SecretPromptState;
 
@@ -187,7 +216,7 @@ export interface UIMessagePart {
 }
 
 export interface AgentContextRef {
-  type: 'host' | 'file' | 'logs' | 'settings' | 'workflow' | 'flow';
+  type: 'host' | 'file' | 'logs' | 'settings' | 'workflow' | 'flow' | 'subscription_profile';
   id: string;
   label: string;
   slug?: string;
@@ -211,6 +240,7 @@ export interface AgentSession {
   workflowNodeId?: string;
   providerId?: string;
   modelId?: string;
+  setupKey?: string;
   compactedSummary?: string;
   messageCount: number;
   createdAt: string;
@@ -256,6 +286,21 @@ export interface SendMessageAck {
   sessionId: string;
   runId: string;
   messageId: string;
+}
+
+export interface OpenSetupSessionInput {
+  targetKind: 'connector' | 'probe_panel';
+  targetId: string;
+  mode?: 'setup' | 'rotate' | 'deploy' | 'migrate' | 'use';
+  locale?: string;
+}
+
+export interface OpenSetupSessionResult {
+  sessionId: string;
+  created: boolean;
+  resumed: boolean;
+  setupKey: string;
+  session: AgentSessionDetail;
 }
 
 export interface AgentExportResult {
@@ -364,6 +409,7 @@ export interface AgentHITLState {
   diffCard?: HITLApprovalCard;
   matrix?: MultiHostHostStatus[];
   connectorPreview?: ConnectorHITLPreview;
+  subscriptionPreview?: SubscriptionPublishHITLPreview;
   canaryPending?: boolean;
   error?: string;
 }

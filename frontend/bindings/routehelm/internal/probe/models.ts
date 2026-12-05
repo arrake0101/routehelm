@@ -538,6 +538,30 @@ export interface NetworkMetrics {
     "error"?: string;
 }
 
+/**
+ * PanelHostEligibility describes whether a managed VPS host meets the hard resource and network
+ * requirements to host a Probe Hub panel or Subscription Publish endpoint.
+ */
+export interface PanelHostEligibility {
+    "hostId": string;
+    "hostName": string;
+    "name": string;
+    "address": string;
+    "host": string;
+    "port": number;
+    "region"?: string;
+    "networkMode": string;
+    "memTotalMb": number;
+    "diskTotalGb"?: number;
+    "diskUsedGb"?: number;
+    "diskAvailGb": number;
+    "eligible": boolean;
+    "reason": string;
+    "reasonEn": string;
+    "reasons"?: string[] | null;
+    "reasonsEn"?: string[] | null;
+}
+
 export interface ParsedHostEmail {
     "name": string;
     "host": string;

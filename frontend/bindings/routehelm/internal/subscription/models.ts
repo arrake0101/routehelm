@@ -132,6 +132,7 @@ export interface ProxyNode {
     "tierLocked": boolean;
     "isPrimary": boolean;
     "region"?: string;
+    "multiplier"?: string;
     "tags": string[] | null;
     "ipQualitySummary"?: string;
     "rttMs": number;
@@ -367,10 +368,18 @@ export interface SimulateRouteResult {
 }
 
 export interface SubscriptionNodeFilter {
+    /**
+     * "rule" (default) | "manual"
+     */
+    "selectionMode"?: string;
     "sourceTypes"?: string[] | null;
+    "sourceIds"?: string[] | null;
     "tiers"?: string[] | null;
     "regions"?: string[] | null;
     "protocols"?: string[] | null;
+    "includeNodeIds"?: string[] | null;
+    "excludeNodeIds"?: string[] | null;
+    "includeExternalSubscriptions"?: boolean | null;
     "activeOnly"?: boolean | null;
     "primaryPerHostOnly"?: boolean;
 }
@@ -388,7 +397,7 @@ export interface SubscriptionProfile {
     "strictGuard": boolean;
 
     /**
-     * "sftp_static" | "local_export"
+     * "cloudflare_worker" | "sftp_static" | "local_export"
      */
     "publishMode": string;
     "publishHostId"?: string;
@@ -399,6 +408,17 @@ export interface SubscriptionProfile {
     "lastPublishedAt"?: string;
     "lastSha256"?: string;
     "lastError"?: string;
+    "regionAutoGroups"?: boolean;
+
+    /**
+     * "auto" | "tightest" | "off" | "<sourceId>"
+     */
+    "remoteQuotaHeaderMode"?: string;
+    "injectRemoteQuotaNodes"?: boolean;
+    "cloudflareConnectorId"?: string;
+    "cloudflareWorkerName"?: string;
+    "cloudflareCustomDomain"?: string;
+    "publishVersion"?: number;
     "createdAt"?: string;
     "updatedAt"?: string;
 }
@@ -424,6 +444,7 @@ export interface SubscriptionSource {
     "lastSyncedAt"?: string;
     "lastError"?: string;
     "nodeCount"?: number;
+    "totalNodeCount"?: number;
     "createdAt"?: string;
     "updatedAt"?: string;
 }

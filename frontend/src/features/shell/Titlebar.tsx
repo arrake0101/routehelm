@@ -40,6 +40,7 @@ export interface TitlebarProps {
   breadcrumb: string;
   flowDirBadge?: TitlebarFlowDirBadge | null;
   proxyStatus?: ProxyRuntimeStatus | null;
+  setupInboxSlot?: React.ReactNode;
   effectiveMode: 'light' | 'dark';
   locale: string;
   locales?: LocaleInfo[];
@@ -55,6 +56,7 @@ function TitlebarImpl({
   breadcrumb,
   flowDirBadge = null,
   proxyStatus = null,
+  setupInboxSlot = null,
   effectiveMode,
   locale,
   locales = FALLBACK_LOCALES,
@@ -129,6 +131,7 @@ function TitlebarImpl({
       <div className="rh-titlebar-drag" data-wails-drag="" />
 
       <div className="rh-titlebar-actions">
+        {setupInboxSlot}
         {proxyStatus && (
           <TitlebarProxyChip status={proxyStatus} locale={locale} onClick={onOpenProxy} />
         )}

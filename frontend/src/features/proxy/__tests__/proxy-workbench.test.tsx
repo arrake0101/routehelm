@@ -883,6 +883,56 @@ describe('ProxyWorkbench & Local Proxy UI', () => {
     });
   });
 
+  it('supports SFW-style built-in subscription profile manual refresh, auto-update settings modal, and quiet new-version hint without disturbing running proxy', async () => {
+    const api = createStandaloneProxyApi({
+      status: {
+        running: true,
+        state: 'running',
+        activeSourceKind: 'subscription_profile',
+        activeProfileId: 'sp_desktop_claude',
+        activeProfileName: 'claude (Desktop Primary · 14 Nodes)',
+        activeProfileVersion: 1,
+        latestPublishedVersion: 3,
+        activeProfileLastUpdated: '2026-12-03T18:00:00Z',
+        activeProfileAutoUpdate: false,
+        activeProfileAutoUpdateInterval: 60,
+      },
+    });
+    const refreshBuiltinSpy = vi.spyOn(api, 'refreshBuiltinProfile');
+    const updateSettingsSpy = vi.spyOn(api, 'updateBuiltinProfileSettings');
+
+    const { container } = render(<ProxyWorkbench locale="zh-CN" api={api} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('proxy-card-profile')).toBeInTheDocument();
+    });
+
+    // Shows version, last updated, auto-update status, and quiet inline hint when latest > active
+    expect(screen.getByTestId('proxy-builtin-version').textContent).toContain('v1');
+    expect(screen.getByTestId('proxy-builtin-auto-status').textContent).toContain('自动更新：关');
+    expect(screen.getByTestId('proxy-profile-update-hint').textContent).toContain('发布中心有新版 v3');
+
+    // Open SFW-style Edit Built-in Profile modal & save auto-update settings
+    fireEvent.click(screen.getByTestId('proxy-edit-builtin-btn'));
+    expect(await screen.findByTestId('proxy-edit-builtin-dialog')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('proxy-builtin-auto-update'));
+    fireEvent.change(screen.getByTestId('proxy-builtin-interval'), { target: { value: '30' } });
+    fireEvent.click(screen.getByTestId('proxy-builtin-edit-submit'));
+    await waitFor(() => {
+      expect(updateSettingsSpy).toHaveBeenCalledWith('sp_desktop_claude', true, 30);
+      expect(screen.getByTestId('proxy-builtin-auto-status').textContent).toContain('自动更新：开');
+    });
+
+    // Click manual "更新订阅" button -> refreshes snapshot to v3 & clears quiet hint
+    fireEvent.click(screen.getByTestId('proxy-refresh-builtin-btn'));
+    await waitFor(() => {
+      expect(refreshBuiltinSpy).toHaveBeenCalledWith('sp_desktop_claude');
+      expect(screen.getByTestId('proxy-builtin-version').textContent).toContain('v3');
+      expect(screen.queryByTestId('proxy-profile-update-hint')).toBeNull();
+    });
+    assertZeroCjkInMono(container);
+  });
+
   it('enforces 4-file 1:1 i18n key parity and zero forbidden Route A imports across all proxy files', () => {
     const repoRoot = path.resolve(__dirname, '../../../../..');
     const zhJsonKeys = Object.keys(

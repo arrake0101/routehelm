@@ -381,7 +381,7 @@ func (r *CapabilityRegistry) appendWave21ToolDefs(defs []LLMToolDef, caps config
 			},
 			LLMToolDef{
 				Name:        "sub_profile_publish",
-				Description: "HITL publish lifecycle: save, delete, init_host, publish, rotate_token, revoke, export_local, test_connectivity.",
+				Description: "HITL publish: save (profile: nodeFilter, regionAutoGroups, remoteQuotaHeaderMode, injectRemoteQuotaNodes, cloudflare_*), delete, init_host, publish, rotate_token, revoke, export_local, test_connectivity.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -389,6 +389,7 @@ func (r *CapabilityRegistry) appendWave21ToolDefs(defs []LLMToolDef, caps config
 						"profileId":     map[string]any{"type": "string"},
 						"profile":       map[string]any{"type": "object"},
 						"targetFormat":  map[string]any{"type": "string", "enum": []string{"singbox_mobile", "singbox_desktop", "clash_mihomo", "uri_list"}},
+						"publishMode":   map[string]any{"type": "string", "enum": []string{"cloudflare_worker", "sftp_static", "local_export"}},
 						"hostId":        map[string]any{"type": "string"},
 						"remoteDir":     map[string]any{"type": "string"},
 						"publicBaseUrl": map[string]any{"type": "string"},
@@ -481,6 +482,23 @@ func (r *CapabilityRegistry) createWave21HITLProposal(
 	}); err != nil {
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, err
 	}
+	var subPreview *SubscriptionPublishHITLPreview
+	if payload != nil {
+		if rawSP, ok := payload["subscriptionPreview"]; ok && rawSP != nil {
+			if typed, ok2 := rawSP.(*SubscriptionPublishHITLPreview); ok2 && typed != nil {
+				cp := *typed
+				subPreview = &cp
+			} else if typedVal, ok2 := rawSP.(SubscriptionPublishHITLPreview); ok2 {
+				cp := typedVal
+				subPreview = &cp
+			} else if b, merr := json.Marshal(rawSP); merr == nil && string(b) != "null" {
+				var parsed SubscriptionPublishHITLPreview
+				if json.Unmarshal(b, &parsed) == nil {
+					subPreview = &parsed
+				}
+			}
+		}
+	}
 	state := &HITLState{
 		ApprovalID:          approvalID,
 		RunID:               runID,
@@ -491,6 +509,7 @@ func (r *CapabilityRegistry) createWave21HITLProposal(
 		RiskTier:            policyDec.Tier,
 		CanGrantSessionHost: policyDec.CanGrantSessionHost,
 		Command:             scrubbedCmd,
+		SubscriptionPreview: subPreview,
 	}
 	part := &UIMessagePart{
 		Type:                "approval-request",
@@ -502,6 +521,7 @@ func (r *CapabilityRegistry) createWave21HITLProposal(
 		RiskTier:            policyDec.Tier,
 		CanGrantSessionHost: policyDec.CanGrantSessionHost,
 		ApprovalStatus:      "pending",
+		SubscriptionPreview: subPreview,
 	}
 	res := map[string]any{
 		"status":       "awaiting_approval",
@@ -880,8 +900,15 @@ func (r *CapabilityRegistry) execSubPreviewCompile(ctx context.Context, args map
 	if err != nil {
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New(r.scrubText(err.Error()))
 	}
+	enriched := make(map[string]any, len(res)+1)
+	for k, v := range res {
+		enriched[k] = v
+	}
+	if summary := r.buildSubscriptionHITLPreview(ctx, "preview", profileID, nil, res); summary != nil {
+		enriched["assemblySummary"] = summary
+	}
 	return toolExecOutcome{
-		Result:     r.sanitizeAgentResult(res),
+		Result:     r.sanitizeAgentResult(enriched),
 		ReadOnly:   true,
 		DurationMs: time.Since(start).Milliseconds(),
 	}, nil
@@ -1472,11 +1499,34 @@ func (r *CapabilityRegistry) execSubProfilePublish(
 		if profObj == nil {
 			// Allow flat profile arguments as convenience
 			profObj = map[string]any{}
-			for _, key := range []string{"id", "name", "targetFormat", "routingProfileId", "nodeFilter", "strictGuard", "publishMode", "publishHostId", "publicBaseUrl", "remoteDir", "fileSlug"} {
+			for _, key := range []string{
+				"id", "name", "targetFormat", "routingProfileId", "nodeFilter", "strictGuard",
+				"regionAutoGroups", "remoteQuotaHeaderMode", "injectRemoteQuotaNodes",
+				"publishMode", "publishHostId", "publicBaseUrl", "remoteDir", "fileSlug",
+				"cloudflareConnectorId", "cloudflareWorkerName", "cloudflareCustomDomain",
+			} {
 				if v, ok := args[key]; ok {
 					profObj[key] = v
 				}
 			}
+		} else {
+			// Clone shallowly and merge any top-level override fields when omitted in nested profile
+			cloned := make(map[string]any, len(profObj)+8)
+			for k, v := range profObj {
+				cloned[k] = v
+			}
+			for _, key := range []string{
+				"targetFormat", "nodeFilter", "regionAutoGroups", "remoteQuotaHeaderMode",
+				"injectRemoteQuotaNodes", "publishMode", "cloudflareConnectorId",
+				"cloudflareWorkerName", "cloudflareCustomDomain",
+			} {
+				if _, exists := cloned[key]; !exists {
+					if v, ok := args[key]; ok {
+						cloned[key] = v
+					}
+				}
+			}
+			profObj = cloned
 		}
 		if stringArg(profObj, "name") == "" && stringArg(profObj, "id") == "" {
 			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New("INVALID_ARGS: save requires profile.name")
@@ -1495,15 +1545,35 @@ func (r *CapabilityRegistry) execSubProfilePublish(
 					fmt.Errorf("INVALID_ARGS: unsupported targetFormat %q (must be singbox_mobile|singbox_desktop|clash_mihomo|uri_list)", tf)
 			}
 		}
+		if pm := strings.ToLower(strings.TrimSpace(stringArg(profObj, "publishMode"))); pm != "" {
+			switch pm {
+			case "cloudflare_worker", "sftp_static", "local_export":
+				profObj["publishMode"] = pm
+			default:
+				return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+					fmt.Errorf("INVALID_ARGS: unsupported publishMode %q (must be cloudflare_worker|sftp_static|local_export)", pm)
+			}
+		}
 		// Never allow plaintext token injection
 		delete(profObj, "token")
+		delete(profObj, "cfApiToken")
 		label := nonEmptyStr(stringArg(profObj, "name"), stringArg(profObj, "id"))
+		subPreview := r.buildSubscriptionHITLPreview(ctx, "save", stringArg(profObj, "id"), profObj, nil)
 		summary := fmt.Sprintf("Save subscription publish profile %q", label)
-		cmd := fmt.Sprintf("sub_profile_publish save name=%q format=%s", label, stringArg(profObj, "targetFormat"))
-		return r.createWave21HITLProposal(ctx, sessionID, runID, "sub_profile_publish", summary, cmd, map[string]any{
+		if subPreview != nil && len(subPreview.SummaryLines) > 0 {
+			summary = fmt.Sprintf("Save subscription profile %q (%s)", label, strings.Join(subPreview.SummaryLines, " · "))
+		}
+		cmd := fmt.Sprintf("sub_profile_publish save name=%q mode=%s format=%s", label, nonEmptyStr(stringArg(profObj, "publishMode"), "sftp_static"), nonEmptyStr(stringArg(profObj, "targetFormat"), "singbox_mobile"))
+		payload := map[string]any{
 			"action":  "save",
 			"profile": profObj,
-		}, map[string]any{"action": "save", "name": label}, start)
+		}
+		extra := map[string]any{"action": "save", "name": label}
+		if subPreview != nil {
+			payload["subscriptionPreview"] = subPreview
+			extra["subscriptionPreview"] = subPreview
+		}
+		return r.createWave21HITLProposal(ctx, sessionID, runID, "sub_profile_publish", summary, cmd, payload, extra, start)
 
 	case "delete":
 		if profileID == "" {
@@ -1544,16 +1614,37 @@ func (r *CapabilityRegistry) execSubProfilePublish(
 		if profileID == "" {
 			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, fmt.Errorf("INVALID_ARGS: profileId is required for %s", action)
 		}
+		var preflight map[string]any
+		if action == "publish" || action == "rotate_token" {
+			if prev, perr := r.subscriptionPort.PreviewCompile(ctx, profileID); perr == nil {
+				preflight = prev
+			}
+		}
+		subPreview := r.buildSubscriptionHITLPreview(ctx, action, profileID, nil, preflight)
+		displayTarget := profileID
+		if subPreview != nil && subPreview.ProfileName != "" {
+			displayTarget = subPreview.ProfileName
+		}
 		descMap := map[string]string{
-			"publish":      fmt.Sprintf("Compile, validate (3 gates), and atomically publish subscription %q", profileID),
-			"rotate_token": fmt.Sprintf("Rotate publish URL token for %q and delete old remote artifact immediately", profileID),
-			"revoke":       fmt.Sprintf("Revoke & remove published remote subscription artifact for %q", profileID),
+			"publish":      fmt.Sprintf("Compile, validate (3 gates), and atomically publish subscription %q", displayTarget),
+			"rotate_token": fmt.Sprintf("Rotate publish URL token for %q and invalidate old endpoint immediately", displayTarget),
+			"revoke":       fmt.Sprintf("Revoke & remove published remote subscription artifact for %q", displayTarget),
+		}
+		summary := descMap[action]
+		if subPreview != nil && len(subPreview.SummaryLines) > 0 {
+			summary = fmt.Sprintf("%s (%s)", summary, strings.Join(subPreview.SummaryLines, " · "))
 		}
 		cmd := fmt.Sprintf("sub_profile_publish %s profileId=%s", action, profileID)
-		return r.createWave21HITLProposal(ctx, sessionID, runID, "sub_profile_publish", descMap[action], cmd, map[string]any{
+		payload := map[string]any{
 			"action":    action,
 			"profileId": profileID,
-		}, map[string]any{"action": action, "profileId": profileID}, start)
+		}
+		extra := map[string]any{"action": action, "profileId": profileID}
+		if subPreview != nil {
+			payload["subscriptionPreview"] = subPreview
+			extra["subscriptionPreview"] = subPreview
+		}
+		return r.createWave21HITLProposal(ctx, sessionID, runID, "sub_profile_publish", summary, cmd, payload, extra, start)
 
 	case "export_local":
 		if profileID == "" {
@@ -1563,13 +1654,24 @@ func (r *CapabilityRegistry) execSubProfilePublish(
 		if destPath != "" && strings.Contains(filepath.ToSlash(destPath), "..") {
 			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New("INVALID_ARGS: destPath must not contain path traversal (..)")
 		}
+		var preflight map[string]any
+		if prev, perr := r.subscriptionPort.PreviewCompile(ctx, profileID); perr == nil {
+			preflight = prev
+		}
+		subPreview := r.buildSubscriptionHITLPreview(ctx, "export_local", profileID, nil, preflight)
 		summary := fmt.Sprintf("Compile & export local subscription file for profile %q", profileID)
 		cmd := fmt.Sprintf("sub_profile_publish export_local profileId=%s destPath=%q", profileID, destPath)
-		return r.createWave21HITLProposal(ctx, sessionID, runID, "sub_profile_publish", summary, cmd, map[string]any{
+		payload := map[string]any{
 			"action":    "export_local",
 			"profileId": profileID,
 			"destPath":  destPath,
-		}, map[string]any{"action": "export_local", "profileId": profileID}, start)
+		}
+		extra := map[string]any{"action": "export_local", "profileId": profileID}
+		if subPreview != nil {
+			payload["subscriptionPreview"] = subPreview
+			extra["subscriptionPreview"] = subPreview
+		}
+		return r.createWave21HITLProposal(ctx, sessionID, runID, "sub_profile_publish", summary, cmd, payload, extra, start)
 
 	case "test_connectivity":
 		if profileID == "" {
@@ -2570,13 +2672,35 @@ func (m *Manager) executeApprovedWave21HITL(ctx context.Context, rec store.Agent
 			if err != nil {
 				return nil, errors.New(m.scrubText(err.Error()))
 			}
-			return map[string]any{"status": "published", "action": "publish", "result": m.sanitizeAgentResult(res)}, nil
+			sanitized := m.sanitizeAgentResult(res)
+			delivery := buildSanitizedSubDelivery(pid, res)
+			out := map[string]any{
+				"status":   "published",
+				"action":   "publish",
+				"delivery": m.sanitizeAgentResult(delivery),
+				"result":   sanitized,
+			}
+			for k, v := range delivery {
+				out[k] = v
+			}
+			return out, nil
 		case "rotate_token":
 			res, err := m.subscriptionPort.RotatePublishToken(ctx, pid)
 			if err != nil {
 				return nil, errors.New(m.scrubText(err.Error()))
 			}
-			return map[string]any{"status": "rotated", "action": "rotate_token", "result": m.sanitizeAgentResult(res)}, nil
+			sanitized := m.sanitizeAgentResult(res)
+			delivery := buildSanitizedSubDelivery(pid, res)
+			out := map[string]any{
+				"status":   "rotated",
+				"action":   "rotate_token",
+				"delivery": m.sanitizeAgentResult(delivery),
+				"result":   sanitized,
+			}
+			for k, v := range delivery {
+				out[k] = v
+			}
+			return out, nil
 		case "revoke":
 			res, err := m.subscriptionPort.RevokeSubscription(ctx, pid)
 			if err != nil {
@@ -2588,7 +2712,18 @@ func (m *Manager) executeApprovedWave21HITL(ctx context.Context, rec store.Agent
 			if err != nil {
 				return nil, errors.New(m.scrubText(err.Error()))
 			}
-			return map[string]any{"status": "exported", "action": "export_local", "result": m.sanitizeAgentResult(res)}, nil
+			sanitized := m.sanitizeAgentResult(res)
+			delivery := buildSanitizedSubDelivery(pid, res)
+			out := map[string]any{
+				"status":   "exported",
+				"action":   "export_local",
+				"delivery": m.sanitizeAgentResult(delivery),
+				"result":   sanitized,
+			}
+			for k, v := range delivery {
+				out[k] = v
+			}
+			return out, nil
 		case "test_connectivity":
 			connPort, ok := m.subscriptionPort.(SubscriptionConnectivityPort)
 			if !ok {
@@ -4012,4 +4147,234 @@ func ternaryStr(cond bool, a, b string) string {
 		return a
 	}
 	return b
+}
+
+func anySliceToMapSlice(raw any) []map[string]any {
+	return toMapSlice(raw)
+}
+
+func intFromMap(m map[string]any, key string) int {
+	if m == nil {
+		return 0
+	}
+	switch v := m[key].(type) {
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case float64:
+		return int(v)
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			return int(n)
+		}
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+			return n
+		}
+	}
+	return 0
+}
+
+func boolFromMap(m map[string]any, key string) (bool, bool) {
+	if m == nil {
+		return false, false
+	}
+	v, ok := m[key]
+	if !ok || v == nil {
+		return false, false
+	}
+	b, ok := v.(bool)
+	return b, ok
+}
+
+func stringSliceFromMap(m map[string]any, key string) []string {
+	if m == nil {
+		return nil
+	}
+	switch v := m[key].(type) {
+	case []string:
+		return v
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func (r *CapabilityRegistry) buildSubscriptionHITLPreview(
+	ctx context.Context,
+	action, profileID string,
+	overrideProf map[string]any,
+	previewRes map[string]any,
+) *SubscriptionPublishHITLPreview {
+	if r == nil || r.subscriptionPort == nil {
+		return nil
+	}
+	var prof map[string]any
+	var allNodes []map[string]any
+	if ov, err := r.subscriptionPort.GetOverview(ctx); err == nil && ov != nil {
+		allNodes = extractMapSlice(ov, "nodes")
+		for _, cand := range extractMapSlice(ov, "subscriptionProfiles") {
+			if profileID != "" && strings.EqualFold(stringArg(cand, "id"), profileID) {
+				prof = cand
+				break
+			}
+		}
+	}
+	merged := map[string]any{}
+	for k, v := range prof {
+		merged[k] = v
+	}
+	for k, v := range overrideProf {
+		merged[k] = v
+	}
+	if len(merged) == 0 && previewRes == nil {
+		return nil
+	}
+
+	nf, _ := merged["nodeFilter"].(map[string]any)
+	selMode := strings.ToLower(strings.TrimSpace(stringArg(nf, "selectionMode")))
+	if selMode == "" {
+		selMode = "rule"
+	}
+	pubMode := strings.ToLower(strings.TrimSpace(stringArg(merged, "publishMode")))
+	if pubMode == "" {
+		pubMode = "sftp_static"
+	}
+	quotaMode := strings.TrimSpace(stringArg(merged, "remoteQuotaHeaderMode"))
+	if quotaMode == "" {
+		quotaMode = "auto"
+	}
+	cfWorker := strings.TrimSpace(stringArg(merged, "cloudflareWorkerName"))
+	if cfWorker == "" && pubMode == "cloudflare_worker" {
+		cfWorker = "routehelm-sub"
+	}
+
+	extSrcIDs := map[string]bool{}
+	for _, sid := range stringSliceFromMap(nf, "sourceIds") {
+		extSrcIDs[sid] = true
+	}
+	if len(extSrcIDs) == 0 {
+		incExt, hasIncExt := boolFromMap(nf, "includeExternalSubscriptions")
+		incIDs := make(map[string]bool)
+		for _, nid := range stringSliceFromMap(nf, "includeNodeIds") {
+			incIDs[nid] = true
+		}
+		srcTypes := make(map[string]bool)
+		for _, st := range stringSliceFromMap(nf, "sourceTypes") {
+			srcTypes[strings.ToLower(st)] = true
+		}
+		for _, n := range allNodes {
+			if strings.ToLower(stringArg(n, "sourceType")) != "subscription" {
+				continue
+			}
+			sid := stringArg(n, "subscriptionId")
+			if sid == "" {
+				continue
+			}
+			if selMode == "manual" {
+				if incIDs[stringArg(n, "id")] {
+					extSrcIDs[sid] = true
+				}
+			} else if (hasIncExt && incExt) || srcTypes["subscription"] || incIDs[stringArg(n, "id")] {
+				extSrcIDs[sid] = true
+			}
+		}
+	}
+
+	strictGuard, hasStrict := boolFromMap(merged, "strictGuard")
+	if !hasStrict {
+		strictGuard = true
+	}
+	regAuto, _ := boolFromMap(merged, "regionAutoGroups")
+	injQuota, _ := boolFromMap(merged, "injectRemoteQuotaNodes")
+
+	out := &SubscriptionPublishHITLPreview{
+		Action:                 action,
+		ProfileID:              nonEmptyStr(stringArg(merged, "id"), profileID),
+		ProfileName:            nonEmptyStr(stringArg(merged, "name"), profileID),
+		PublishMode:            pubMode,
+		TargetFormat:           nonEmptyStr(stringArg(merged, "targetFormat"), "singbox_mobile"),
+		SelectionMode:          selMode,
+		ExternalSourceCount:    len(extSrcIDs),
+		RegionAutoGroups:       regAuto,
+		RemoteQuotaHeaderMode:  quotaMode,
+		InjectRemoteQuotaNodes: injQuota,
+		StrictLocked:           strictGuard,
+		CloudflareWorkerName:   cfWorker,
+		CloudflareCustomDomain: strings.TrimSpace(stringArg(merged, "cloudflareCustomDomain")),
+		PublishVersion:         intFromMap(merged, "publishVersion"),
+	}
+
+	if previewRes != nil {
+		out.NodeCount = intFromMap(previewRes, "nodeCount")
+		if okVal, hasOK := boolFromMap(previewRes, "ok"); hasOK {
+			okCopy := okVal
+			out.CompileOK = &okCopy
+		}
+	}
+
+	var lines []string
+	if pubMode == "cloudflare_worker" {
+		target := cfWorker
+		if out.CloudflareCustomDomain != "" {
+			target = out.CloudflareCustomDomain
+		}
+		lines = append(lines, fmt.Sprintf("Delivery: Cloudflare Worker (%s)", target))
+	} else {
+		lines = append(lines, fmt.Sprintf("Delivery: %s (%s)", pubMode, out.TargetFormat))
+	}
+	if out.NodeCount > 0 {
+		lines = append(lines, fmt.Sprintf("Nodes: %d (mode=%s, externalSources=%d)", out.NodeCount, selMode, out.ExternalSourceCount))
+	} else {
+		lines = append(lines, fmt.Sprintf("Selection: %s (externalSources=%d)", selMode, out.ExternalSourceCount))
+	}
+	if regAuto {
+		lines = append(lines, "Region auto urltest groups: enabled")
+	}
+	if out.ExternalSourceCount > 0 {
+		lines = append(lines, fmt.Sprintf("Remote quota header: %s · status lines: %t", quotaMode, injQuota))
+	}
+	if out.CompileOK != nil {
+		if *out.CompileOK {
+			lines = append(lines, "Pre-flight 3-gate check: PASS")
+		} else {
+			lines = append(lines, "Pre-flight 3-gate check: FAILED")
+		}
+	}
+	out.SummaryLines = lines
+	return out
+}
+
+// buildSanitizedSubDelivery builds the redacted delivery card payload for chat UI (ZERO raw token/URL).
+func buildSanitizedSubDelivery(fallbackProfileID string, res map[string]any) map[string]any {
+	profMap, _ := res["profile"].(map[string]any)
+	previewMap, _ := res["preview"].(map[string]any)
+	logMap, _ := res["log"].(map[string]any)
+
+	nodeCount := intFromMap(previewMap, "nodeCount")
+	if nodeCount == 0 {
+		nodeCount = intFromMap(logMap, "nodeCount")
+	}
+	if nodeCount == 0 {
+		nodeCount = intFromMap(res, "nodeCount")
+	}
+	verifyStatus := strings.ToLower(strings.TrimSpace(stringArg(res, "verifyStatus")))
+	verified := verifyStatus == "verified" || verifyStatus == "exported"
+
+	return map[string]any{
+		"profileId":      nonEmptyStr(stringArg(profMap, "id"), fallbackProfileID),
+		"profileName":    stringArg(profMap, "name"),
+		"publishVersion": intFromMap(profMap, "publishVersion"),
+		"publishMode":    stringArg(profMap, "publishMode"),
+		"maskedUrl":      stringArg(res, "maskedUrl"),
+		"nodeCount":      nodeCount,
+		"verified":       verified,
+	}
 }

@@ -75,6 +75,7 @@ type ConnectorRuntime struct {
 	allowLoopbackForTest bool // test-only unexported hook; NEVER exposed via config or RPC
 	pooledTransport      http.RoundTripper
 	pooledAllowLoopback  bool
+	onAuthExpired        func(connectorID string, statusCode int, reason string)
 }
 
 func NewConnectorRuntime() *ConnectorRuntime {
@@ -108,6 +109,58 @@ func (r *ConnectorRuntime) SetAllowLoopbackForTest(allow bool) {
 		}
 	}
 	r.mu.Unlock()
+}
+
+// SetOnAuthExpired registers a passive E7 callback invoked ONLY when an external connector
+// call receives an explicit HTTP 401 Unauthorized or explicit Cloudflare expired/disabled token
+// response. Network timeouts, DNS errors, 5xx, 404, and 403 permission errors NEVER fire it.
+func (r *ConnectorRuntime) SetOnAuthExpired(fn func(connectorID string, statusCode int, reason string)) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.onAuthExpired = fn
+	r.mu.Unlock()
+}
+
+func (r *ConnectorRuntime) notifyAuthExpired(connectorID string, statusCode int, reason string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	cb := r.onAuthExpired
+	r.mu.Unlock()
+	if cb != nil {
+		cb(connectorID, statusCode, reason)
+	}
+}
+
+func detectPassiveAuthExpiry(conn config.ConnectorConfig, statusCode int, rawResp []byte) (bool, string) {
+	if statusCode == http.StatusUnauthorized {
+		return true, "HTTP 401 Unauthorized"
+	}
+	// Never treat 5xx, 404, 429, or generic 403 permission denials as expired credentials.
+	if statusCode < 200 || statusCode >= 500 {
+		return false, ""
+	}
+	if spec, ok := config.MatchBuiltinConnectorFamily(conn.ID, conn.BaseURL); ok && spec.ID == config.BuiltinConnectorCloudflare {
+		trimmed := bytes.TrimSpace(rawResp)
+		if len(trimmed) > 0 && trimmed[0] == '{' {
+			var cfResp struct {
+				Success bool `json:"success"`
+				Result  struct {
+					Status string `json:"status"`
+				} `json:"result"`
+			}
+			if json.Unmarshal(trimmed, &cfResp) == nil {
+				st := strings.ToLower(strings.TrimSpace(cfResp.Result.Status))
+				if st == "expired" || st == "disabled" || st == "revoked" {
+					return true, fmt.Sprintf("Cloudflare token status: %s", st)
+				}
+			}
+		}
+	}
+	return false, ""
 }
 
 // CloseIdleConnections releases idle keep-alive sockets owned by the pooled SSRF-safe transport.
@@ -374,9 +427,9 @@ func findRegisteredConnectorForDocURL(origURL, resolvedURL string, connectors []
 	normResolved := normalizeDocMatchURL(resolvedURL)
 	resolvedU, _ := url.Parse(resolvedURL)
 
-	// Pass 1: exact docUrl match (direct or Swagger ?url= unwrapped).
+	// Pass 1: exact docUrl match (direct or Swagger ?url= unwrapped), including unconfigured built-in presets.
 	for _, c := range connectors {
-		if !c.Enabled || strings.TrimSpace(c.DocURL) == "" {
+		if (!c.Enabled && !c.Builtin) || strings.TrimSpace(c.DocURL) == "" {
 			continue
 		}
 		normConnDoc := normalizeDocMatchURL(c.DocURL)
@@ -391,10 +444,10 @@ func findRegisteredConnectorForDocURL(origURL, resolvedURL string, connectors []
 		}
 	}
 
-	// Pass 2: enabled connector already carrying learned endpoints or a playbook on the same host.
+	// Pass 2: enabled or built-in connector already carrying learned endpoints or a playbook on the same host.
 	if resolvedU != nil && resolvedU.Host != "" {
 		for _, c := range connectors {
-			if !c.Enabled || (len(c.Endpoints) == 0 && strings.TrimSpace(c.PlaybookSkill) == "") {
+			if (!c.Enabled && !c.Builtin) || (len(c.Endpoints) == 0 && strings.TrimSpace(c.PlaybookSkill) == "") {
 				continue
 			}
 			if config.HostMatchesAllowed(resolvedU.Host, c.AllowedHosts) {
@@ -405,9 +458,31 @@ func findRegisteredConnectorForDocURL(origURL, resolvedURL string, connectors []
 	return config.ConnectorConfig{}, false
 }
 
+func connectorIsConfigured(c config.ConnectorConfig) bool {
+	if !c.Enabled {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(c.AuthType), "none") {
+		return true
+	}
+	return strings.TrimSpace(c.SecretRef) != ""
+}
+
 func formatAlreadyRegisteredDocHint(c config.ConnectorConfig) string {
 	epCount := len(c.Endpoints)
 	slug := strings.TrimSpace(c.PlaybookSkill)
+	if c.Builtin && !connectorIsConfigured(c) {
+		if slug != "" {
+			return fmt.Sprintf(
+				"Built-in connector '%s' already includes %d endpoints and playbook '%s' (configured=false; no API key bound yet). Call read_skill('%s') or ask the user to bind an API key via /init %s.",
+				c.ID, epCount, slug, slug, c.ID,
+			)
+		}
+		return fmt.Sprintf(
+			"Built-in connector '%s' already includes %d endpoints (configured=false; no API key bound yet). Ask the user to bind an API key via /init %s.",
+			c.ID, epCount, c.ID,
+		)
+	}
 	switch {
 	case epCount > 0 && slug != "":
 		return fmt.Sprintf(
@@ -604,6 +679,8 @@ func (r *ConnectorRuntime) DocFetchWithOptions(
 			hint := formatAlreadyRegisteredDocHint(matchedConn)
 			res["alreadyRegistered"] = true
 			res["registeredConnectorId"] = matchedConn.ID
+			res["builtin"] = matchedConn.Builtin
+			res["configured"] = connectorIsConfigured(matchedConn)
 			res["endpointCount"] = len(matchedConn.Endpoints)
 			if matchedConn.PlaybookSkill != "" {
 				res["playbookSkill"] = matchedConn.PlaybookSkill
@@ -1014,6 +1091,11 @@ func (r *ConnectorRuntime) ExecuteHTTPCall(
 	truncated := len(rawResp) > connectorHTTPMaxRespBytes
 	if truncated {
 		rawResp = rawResp[:connectorHTTPMaxRespBytes]
+	}
+
+	// Passive E7 401 / explicit Cloudflare expired-token detector (never fires on timeout/5xx/403-scope).
+	if expired, reason := detectPassiveAuthExpiry(conn, resp.StatusCode, rawResp); expired {
+		r.notifyAuthExpired(conn.ID, resp.StatusCode, reason)
 	}
 
 	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))

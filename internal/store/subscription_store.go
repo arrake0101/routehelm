@@ -51,6 +51,7 @@ type SubscriptionSourceRecord struct {
 	ExpireAt           string `json:"expireAt"`
 	LastSyncedAt       string `json:"lastSyncedAt"`
 	LastError          string `json:"lastError"`
+	TotalNodeCount     int    `json:"totalNodeCount"`
 	CreatedAt          string `json:"createdAt"`
 	UpdatedAt          string `json:"updatedAt"`
 }
@@ -72,6 +73,7 @@ type ProxyNodeRecord struct {
 	TierLocked        bool    `json:"tierLocked"`
 	IsPrimary         bool    `json:"isPrimary"`
 	Region            string  `json:"region"`
+	Multiplier        string  `json:"multiplier"`
 	TagsJSON          string  `json:"tagsJson"`
 	IPQualitySummary  string  `json:"ipQualitySummary"`
 	RTTMs             int     `json:"rttMs"`
@@ -97,23 +99,30 @@ type RoutingProfileRecord struct {
 }
 
 type SubscriptionProfileRecord struct {
-	ID               string `json:"id"`
-	Name             string `json:"name"`
-	TargetFormat     string `json:"targetFormat"`
-	RoutingProfileID string `json:"routingProfileId"`
-	NodeFilterJSON   string `json:"nodeFilterJson"`
-	StrictGuard      bool   `json:"strictGuard"`
-	PublishMode      string `json:"publishMode"`
-	PublishHostID    string `json:"publishHostId"`
-	PublicBaseURL    string `json:"publicBaseUrl"`
-	RemoteDir        string `json:"remoteDir"`
-	FileSlug         string `json:"fileSlug"`
-	TokenSecretRef   string `json:"tokenSecretRef"`
-	LastPublishedAt  string `json:"lastPublishedAt"`
-	LastSHA256       string `json:"lastSha256"`
-	LastError        string `json:"lastError"`
-	CreatedAt        string `json:"createdAt"`
-	UpdatedAt        string `json:"updatedAt"`
+	ID                     string `json:"id"`
+	Name                   string `json:"name"`
+	TargetFormat           string `json:"targetFormat"`
+	RoutingProfileID       string `json:"routingProfileId"`
+	NodeFilterJSON         string `json:"nodeFilterJson"`
+	StrictGuard            bool   `json:"strictGuard"`
+	PublishMode            string `json:"publishMode"`
+	PublishHostID          string `json:"publishHostId"`
+	PublicBaseURL          string `json:"publicBaseUrl"`
+	RemoteDir              string `json:"remoteDir"`
+	FileSlug               string `json:"fileSlug"`
+	TokenSecretRef         string `json:"tokenSecretRef"`
+	LastPublishedAt        string `json:"lastPublishedAt"`
+	LastSHA256             string `json:"lastSha256"`
+	LastError              string `json:"lastError"`
+	RegionAutoGroups       bool   `json:"regionAutoGroups"`
+	RemoteQuotaHeaderMode  string `json:"remoteQuotaHeaderMode"`
+	InjectRemoteQuotaNodes bool   `json:"injectRemoteQuotaNodes"`
+	CloudflareConnectorID  string `json:"cloudflareConnectorId"`
+	CloudflareWorkerName   string `json:"cloudflareWorkerName"`
+	CloudflareCustomDomain string `json:"cloudflareCustomDomain"`
+	PublishVersion         int    `json:"publishVersion"`
+	CreatedAt              string `json:"createdAt"`
+	UpdatedAt              string `json:"updatedAt"`
 }
 
 type PublishLogRecord struct {
@@ -221,7 +230,7 @@ func (s *Store) ListSubscriptionSources(ctx context.Context) ([]SubscriptionSour
 	rows, err := db.QueryContext(ctx, `
 SELECT id, name, url_secret_ref, user_agent, sync_cron, filter_include_regex, filter_exclude_regex,
 	name_prefix, default_tier, upload_bytes, download_bytes, total_bytes, expire_at,
-	last_synced_at, last_error, created_at, updated_at
+	last_synced_at, last_error, total_node_count, created_at, updated_at
 FROM subscription_sources ORDER BY updated_at DESC, name ASC`)
 	if err != nil {
 		return nil, err
@@ -233,7 +242,7 @@ FROM subscription_sources ORDER BY updated_at DESC, name ASC`)
 		if err := rows.Scan(
 			&r.ID, &r.Name, &r.URLSecretRef, &r.UserAgent, &r.SyncCron, &r.FilterIncludeRegex, &r.FilterExcludeRegex,
 			&r.NamePrefix, &r.DefaultTier, &r.UploadBytes, &r.DownloadBytes, &r.TotalBytes, &r.ExpireAt,
-			&r.LastSyncedAt, &r.LastError, &r.CreatedAt, &r.UpdatedAt,
+			&r.LastSyncedAt, &r.LastError, &r.TotalNodeCount, &r.CreatedAt, &r.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -251,11 +260,11 @@ func (s *Store) GetSubscriptionSource(ctx context.Context, id string) (Subscript
 	err = db.QueryRowContext(ctx, `
 SELECT id, name, url_secret_ref, user_agent, sync_cron, filter_include_regex, filter_exclude_regex,
 	name_prefix, default_tier, upload_bytes, download_bytes, total_bytes, expire_at,
-	last_synced_at, last_error, created_at, updated_at
+	last_synced_at, last_error, total_node_count, created_at, updated_at
 FROM subscription_sources WHERE id = ?`, strings.TrimSpace(id)).Scan(
 		&r.ID, &r.Name, &r.URLSecretRef, &r.UserAgent, &r.SyncCron, &r.FilterIncludeRegex, &r.FilterExcludeRegex,
 		&r.NamePrefix, &r.DefaultTier, &r.UploadBytes, &r.DownloadBytes, &r.TotalBytes, &r.ExpireAt,
-		&r.LastSyncedAt, &r.LastError, &r.CreatedAt, &r.UpdatedAt,
+		&r.LastSyncedAt, &r.LastError, &r.TotalNodeCount, &r.CreatedAt, &r.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SubscriptionSourceRecord{}, ErrSubscriptionSourceNotFound
@@ -275,7 +284,7 @@ func (s *Store) UpsertSubscriptionSource(ctx context.Context, v *vault.Vault, re
 		return SubscriptionSourceRecord{}, fmt.Errorf("invalid source defaultTier %q: must be 'proxy' or 'download'", rec.DefaultTier)
 	}
 	if strings.TrimSpace(rec.UserAgent) == "" {
-		rec.UserAgent = "sing-box/1.14.3"
+		rec.UserAgent = "auto"
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if rec.CreatedAt == "" {
@@ -289,8 +298,8 @@ func (s *Store) UpsertSubscriptionSource(ctx context.Context, v *vault.Vault, re
 INSERT INTO subscription_sources (
 	id, name, url_secret_ref, user_agent, sync_cron, filter_include_regex, filter_exclude_regex,
 	name_prefix, default_tier, upload_bytes, download_bytes, total_bytes, expire_at,
-	last_synced_at, last_error, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	last_synced_at, last_error, total_node_count, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	name=excluded.name,
 	url_secret_ref=excluded.url_secret_ref,
@@ -306,10 +315,11 @@ ON CONFLICT(id) DO UPDATE SET
 	expire_at=excluded.expire_at,
 	last_synced_at=excluded.last_synced_at,
 	last_error=excluded.last_error,
+	total_node_count=excluded.total_node_count,
 	updated_at=excluded.updated_at`,
 		rec.ID, rec.Name, rec.URLSecretRef, rec.UserAgent, rec.SyncCron, rec.FilterIncludeRegex, rec.FilterExcludeRegex,
 		rec.NamePrefix, rec.DefaultTier, rec.UploadBytes, rec.DownloadBytes, rec.TotalBytes, rec.ExpireAt,
-		rec.LastSyncedAt, rec.LastError, rec.CreatedAt, rec.UpdatedAt,
+		rec.LastSyncedAt, rec.LastError, rec.TotalNodeCount, rec.CreatedAt, rec.UpdatedAt,
 	)
 	if err != nil {
 		return SubscriptionSourceRecord{}, err
@@ -341,7 +351,7 @@ func (s *Store) ListProxyNodes(ctx context.Context) ([]ProxyNodeRecord, error) {
 	}
 	rows, err := db.QueryContext(ctx, `
 SELECT id, name, source_type, host_id, subscription_id, stable_fingerprint, protocol, server, port,
-	config_json, secret_ref, detour_node_id, tier, tier_locked, is_primary, region, tags_json,
+	config_json, secret_ref, detour_node_id, tier, tier_locked, is_primary, region, multiplier, tags_json,
 	ip_quality_summary, rtt_ms, throughput_mbps, status, last_tested_at, created_at, updated_at
 FROM proxy_nodes ORDER BY is_primary DESC, updated_at DESC, name ASC`)
 	if err != nil {
@@ -366,7 +376,7 @@ func (s *Store) ListProxyNodesBySubscription(ctx context.Context, subID string) 
 	}
 	rows, err := db.QueryContext(ctx, `
 SELECT id, name, source_type, host_id, subscription_id, stable_fingerprint, protocol, server, port,
-	config_json, secret_ref, detour_node_id, tier, tier_locked, is_primary, region, tags_json,
+	config_json, secret_ref, detour_node_id, tier, tier_locked, is_primary, region, multiplier, tags_json,
 	ip_quality_summary, rtt_ms, throughput_mbps, status, last_tested_at, created_at, updated_at
 FROM proxy_nodes WHERE subscription_id = ? ORDER BY name ASC`, strings.TrimSpace(subID))
 	if err != nil {
@@ -391,7 +401,7 @@ func (s *Store) ListProxyNodesByHost(ctx context.Context, hostID string) ([]Prox
 	}
 	rows, err := db.QueryContext(ctx, `
 SELECT id, name, source_type, host_id, subscription_id, stable_fingerprint, protocol, server, port,
-	config_json, secret_ref, detour_node_id, tier, tier_locked, is_primary, region, tags_json,
+	config_json, secret_ref, detour_node_id, tier, tier_locked, is_primary, region, multiplier, tags_json,
 	ip_quality_summary, rtt_ms, throughput_mbps, status, last_tested_at, created_at, updated_at
 FROM proxy_nodes WHERE host_id = ? ORDER BY is_primary DESC, protocol ASC`, strings.TrimSpace(hostID))
 	if err != nil {
@@ -416,7 +426,7 @@ func (s *Store) GetProxyNode(ctx context.Context, id string) (ProxyNodeRecord, e
 	}
 	row := db.QueryRowContext(ctx, `
 SELECT id, name, source_type, host_id, subscription_id, stable_fingerprint, protocol, server, port,
-	config_json, secret_ref, detour_node_id, tier, tier_locked, is_primary, region, tags_json,
+	config_json, secret_ref, detour_node_id, tier, tier_locked, is_primary, region, multiplier, tags_json,
 	ip_quality_summary, rtt_ms, throughput_mbps, status, last_tested_at, created_at, updated_at
 FROM proxy_nodes WHERE id = ?`, strings.TrimSpace(id))
 	r, err := scanProxyNode(row)
@@ -431,7 +441,7 @@ func scanProxyNode(sc interface{ Scan(...any) error }) (ProxyNodeRecord, error) 
 	var tierLocked, isPrimary int
 	err := sc.Scan(
 		&r.ID, &r.Name, &r.SourceType, &r.HostID, &r.SubscriptionID, &r.StableFingerprint, &r.Protocol, &r.Server, &r.Port,
-		&r.ConfigJSON, &r.SecretRef, &r.DetourNodeID, &r.Tier, &tierLocked, &isPrimary, &r.Region, &r.TagsJSON,
+		&r.ConfigJSON, &r.SecretRef, &r.DetourNodeID, &r.Tier, &tierLocked, &isPrimary, &r.Region, &r.Multiplier, &r.TagsJSON,
 		&r.IPQualitySummary, &r.RTTMs, &r.ThroughputMbps, &r.Status, &r.LastTestedAt, &r.CreatedAt, &r.UpdatedAt,
 	)
 	if err != nil {
@@ -474,9 +484,9 @@ func (s *Store) UpsertProxyNode(ctx context.Context, v *vault.Vault, rec ProxyNo
 	_, err = db.ExecContext(ctx, `
 INSERT INTO proxy_nodes (
 	id, name, source_type, host_id, subscription_id, stable_fingerprint, protocol, server, port,
-	config_json, secret_ref, detour_node_id, tier, tier_locked, is_primary, region, tags_json,
+	config_json, secret_ref, detour_node_id, tier, tier_locked, is_primary, region, multiplier, tags_json,
 	ip_quality_summary, rtt_ms, throughput_mbps, status, last_tested_at, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	name=excluded.name,
 	source_type=excluded.source_type,
@@ -493,6 +503,7 @@ ON CONFLICT(id) DO UPDATE SET
 	tier_locked=excluded.tier_locked,
 	is_primary=excluded.is_primary,
 	region=excluded.region,
+	multiplier=excluded.multiplier,
 	tags_json=excluded.tags_json,
 	ip_quality_summary=excluded.ip_quality_summary,
 	rtt_ms=excluded.rtt_ms,
@@ -502,7 +513,7 @@ ON CONFLICT(id) DO UPDATE SET
 	updated_at=excluded.updated_at`,
 		rec.ID, rec.Name, rec.SourceType, rec.HostID, rec.SubscriptionID, rec.StableFingerprint, rec.Protocol, rec.Server, rec.Port,
 		rec.ConfigJSON, rec.SecretRef, rec.DetourNodeID, rec.Tier, boolToInt(rec.TierLocked), boolToInt(rec.IsPrimary),
-		rec.Region, rec.TagsJSON, rec.IPQualitySummary, rec.RTTMs, rec.ThroughputMbps, rec.Status, rec.LastTestedAt,
+		rec.Region, strings.TrimSpace(rec.Multiplier), rec.TagsJSON, rec.IPQualitySummary, rec.RTTMs, rec.ThroughputMbps, rec.Status, rec.LastTestedAt,
 		rec.CreatedAt, rec.UpdatedAt,
 	)
 	if err != nil {
@@ -699,7 +710,10 @@ func (s *Store) ListSubscriptionProfiles(ctx context.Context) ([]SubscriptionPro
 	rows, err := db.QueryContext(ctx, `
 SELECT id, name, target_format, routing_profile_id, node_filter_json, strict_guard,
 	publish_mode, publish_host_id, public_base_url, remote_dir, file_slug, token_secret_ref,
-	last_published_at, last_sha256, last_error, created_at, updated_at
+	last_published_at, last_sha256, last_error,
+	region_auto_groups, remote_quota_header_mode, inject_remote_quota_nodes,
+	cloudflare_connector_id, cloudflare_worker_name, cloudflare_custom_domain, publish_version,
+	created_at, updated_at
 FROM subscription_profiles ORDER BY updated_at DESC, name ASC`)
 	if err != nil {
 		return nil, err
@@ -724,7 +738,10 @@ func (s *Store) GetSubscriptionProfile(ctx context.Context, id string) (Subscrip
 	row := db.QueryRowContext(ctx, `
 SELECT id, name, target_format, routing_profile_id, node_filter_json, strict_guard,
 	publish_mode, publish_host_id, public_base_url, remote_dir, file_slug, token_secret_ref,
-	last_published_at, last_sha256, last_error, created_at, updated_at
+	last_published_at, last_sha256, last_error,
+	region_auto_groups, remote_quota_header_mode, inject_remote_quota_nodes,
+	cloudflare_connector_id, cloudflare_worker_name, cloudflare_custom_domain, publish_version,
+	created_at, updated_at
 FROM subscription_profiles WHERE id = ?`, strings.TrimSpace(id))
 	r, err := scanSubProfile(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -735,16 +752,30 @@ FROM subscription_profiles WHERE id = ?`, strings.TrimSpace(id))
 
 func scanSubProfile(sc interface{ Scan(...any) error }) (SubscriptionProfileRecord, error) {
 	var r SubscriptionProfileRecord
-	var strictGuard int
+	var strictGuard, regionAutoGroups, injectRemoteQuotaNodes int
 	err := sc.Scan(
 		&r.ID, &r.Name, &r.TargetFormat, &r.RoutingProfileID, &r.NodeFilterJSON, &strictGuard,
 		&r.PublishMode, &r.PublishHostID, &r.PublicBaseURL, &r.RemoteDir, &r.FileSlug, &r.TokenSecretRef,
-		&r.LastPublishedAt, &r.LastSHA256, &r.LastError, &r.CreatedAt, &r.UpdatedAt,
+		&r.LastPublishedAt, &r.LastSHA256, &r.LastError,
+		&regionAutoGroups, &r.RemoteQuotaHeaderMode, &injectRemoteQuotaNodes,
+		&r.CloudflareConnectorID, &r.CloudflareWorkerName, &r.CloudflareCustomDomain, &r.PublishVersion,
+		&r.CreatedAt, &r.UpdatedAt,
 	)
 	if err != nil {
 		return SubscriptionProfileRecord{}, err
 	}
 	r.StrictGuard = strictGuard != 0
+	r.RegionAutoGroups = regionAutoGroups != 0
+	r.InjectRemoteQuotaNodes = injectRemoteQuotaNodes != 0
+	if strings.TrimSpace(r.RemoteQuotaHeaderMode) == "" {
+		r.RemoteQuotaHeaderMode = "auto"
+	}
+	if strings.TrimSpace(r.CloudflareConnectorID) == "" {
+		r.CloudflareConnectorID = "cloudflare"
+	}
+	if strings.TrimSpace(r.CloudflareWorkerName) == "" {
+		r.CloudflareWorkerName = "routehelm-sub"
+	}
 	return r, nil
 }
 
@@ -774,6 +805,15 @@ func (s *Store) UpsertSubscriptionProfile(ctx context.Context, v *vault.Vault, r
 	if strings.TrimSpace(rec.FileSlug) == "" {
 		rec.FileSlug = "mobile"
 	}
+	if strings.TrimSpace(rec.RemoteQuotaHeaderMode) == "" {
+		rec.RemoteQuotaHeaderMode = "auto"
+	}
+	if strings.TrimSpace(rec.CloudflareConnectorID) == "" {
+		rec.CloudflareConnectorID = "cloudflare"
+	}
+	if strings.TrimSpace(rec.CloudflareWorkerName) == "" {
+		rec.CloudflareWorkerName = "routehelm-sub"
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if rec.CreatedAt == "" {
 		rec.CreatedAt = now
@@ -786,8 +826,11 @@ func (s *Store) UpsertSubscriptionProfile(ctx context.Context, v *vault.Vault, r
 INSERT INTO subscription_profiles (
 	id, name, target_format, routing_profile_id, node_filter_json, strict_guard,
 	publish_mode, publish_host_id, public_base_url, remote_dir, file_slug, token_secret_ref,
-	last_published_at, last_sha256, last_error, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	last_published_at, last_sha256, last_error,
+	region_auto_groups, remote_quota_header_mode, inject_remote_quota_nodes,
+	cloudflare_connector_id, cloudflare_worker_name, cloudflare_custom_domain, publish_version,
+	created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	name=excluded.name,
 	target_format=excluded.target_format,
@@ -803,10 +846,20 @@ ON CONFLICT(id) DO UPDATE SET
 	last_published_at=excluded.last_published_at,
 	last_sha256=excluded.last_sha256,
 	last_error=excluded.last_error,
+	region_auto_groups=excluded.region_auto_groups,
+	remote_quota_header_mode=excluded.remote_quota_header_mode,
+	inject_remote_quota_nodes=excluded.inject_remote_quota_nodes,
+	cloudflare_connector_id=excluded.cloudflare_connector_id,
+	cloudflare_worker_name=excluded.cloudflare_worker_name,
+	cloudflare_custom_domain=excluded.cloudflare_custom_domain,
+	publish_version=excluded.publish_version,
 	updated_at=excluded.updated_at`,
 		rec.ID, rec.Name, rec.TargetFormat, rec.RoutingProfileID, rec.NodeFilterJSON, boolToInt(rec.StrictGuard),
 		rec.PublishMode, rec.PublishHostID, rec.PublicBaseURL, rec.RemoteDir, rec.FileSlug, rec.TokenSecretRef,
-		rec.LastPublishedAt, rec.LastSHA256, rec.LastError, rec.CreatedAt, rec.UpdatedAt,
+		rec.LastPublishedAt, rec.LastSHA256, rec.LastError,
+		boolToInt(rec.RegionAutoGroups), strings.TrimSpace(rec.RemoteQuotaHeaderMode), boolToInt(rec.InjectRemoteQuotaNodes),
+		strings.TrimSpace(rec.CloudflareConnectorID), strings.TrimSpace(rec.CloudflareWorkerName), strings.TrimSpace(rec.CloudflareCustomDomain), rec.PublishVersion,
+		rec.CreatedAt, rec.UpdatedAt,
 	)
 	if err != nil {
 		return SubscriptionProfileRecord{}, err

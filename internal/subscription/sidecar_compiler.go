@@ -29,6 +29,8 @@ type SidecarCompileOptions struct {
 	SourceKind          string   `json:"sourceKind"` // "subscription_profile" | "external_file"
 	ProfileID           string   `json:"profileId,omitempty"`
 	ExternalFilePath    string   `json:"externalFilePath,omitempty"`
+	SnapshotFilePath    string   `json:"snapshotFilePath,omitempty"`
+	ProfileNameOverride string   `json:"profileNameOverride,omitempty"`
 	MixedListenHost     string   `json:"mixedListenHost,omitempty"` // default "127.0.0.1", or "0.0.0.0" if AllowLAN
 	MixedPort           int      `json:"mixedPort,omitempty"`       // default 7897
 	AllowLAN            bool     `json:"allowLan,omitempty"`
@@ -122,6 +124,33 @@ func (m *Manager) CompileForSidecar(ctx context.Context, opts SidecarCompileOpti
 
 	switch sourceKind {
 	case "subscription_profile":
+		if snapPath := strings.TrimSpace(opts.SnapshotFilePath); snapPath != "" {
+			cleanPath, err := validateSidecarExternalFilePath(snapPath, homeDir)
+			if err != nil {
+				return SidecarCompileResult{}, err
+			}
+			rawBytes, err := readBoundedRegularFile(cleanPath, maxSidecarExternalBytes)
+			if err != nil {
+				return SidecarCompileResult{}, err
+			}
+			if err := json.Unmarshal(rawBytes, &doc); err != nil {
+				return SidecarCompileResult{}, fmt.Errorf("%w: parse pinned built-in snapshot: %v", ErrInvalidInput, err)
+			}
+			if doc == nil {
+				return SidecarCompileResult{}, fmt.Errorf("%w: pinned built-in snapshot must be a JSON object", ErrInvalidInput)
+			}
+			profileName = strings.TrimSpace(opts.ProfileNameOverride)
+			if profileName == "" && m != nil && m.store != nil && strings.TrimSpace(opts.ProfileID) != "" {
+				if rec, gerr := m.store.GetSubscriptionProfile(ctx, strings.TrimSpace(opts.ProfileID)); gerr == nil {
+					profileName = rec.Name
+				}
+			}
+			if profileName == "" {
+				profileName = filepath.Base(cleanPath)
+			}
+			nodeCount = countConcreteProxyOutbounds(doc)
+			break
+		}
 		if m == nil || m.store == nil {
 			return SidecarCompileResult{}, errors.New("subscription manager unavailable")
 		}
@@ -268,6 +297,72 @@ func (m *Manager) CompileForSidecar(ctx context.Context, opts SidecarCompileOpti
 		DirectDomainCount: len(bypassDomains),
 		NodeCount:         nodeCount,
 		ProfileName:       profileName,
+	}, nil
+}
+
+// BuiltinSnapshotArtifact holds the compiled sing-box desktop JSON for a built-in SubscriptionProfile
+// ready to be pinned under <dataDir>/proxy_profiles/builtin_<profileId>.json.
+type BuiltinSnapshotArtifact struct {
+	ConfigJSON     []byte
+	ExtraSecrets   []string
+	ProfileID      string
+	ProfileName    string
+	PublishVersion int
+	NodeCount      int
+}
+
+// CompileBuiltinProfileSnapshot compiles a managed SubscriptionProfile into a clean sing-box desktop
+// configuration snapshot decoupled from subsequent draft edits in the Node Pool.
+func (m *Manager) CompileBuiltinProfileSnapshot(ctx context.Context, profileID, customSingBoxPath string) (BuiltinSnapshotArtifact, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if m == nil || m.store == nil {
+		return BuiltinSnapshotArtifact{}, errors.New("subscription manager unavailable")
+	}
+	cleanID := strings.TrimSpace(profileID)
+	if cleanID == "" {
+		return BuiltinSnapshotArtifact{}, fmt.Errorf("%w: profileId is required", ErrInvalidInput)
+	}
+	rec, err := m.store.GetSubscriptionProfile(ctx, cleanID)
+	if err != nil {
+		return BuiltinSnapshotArtifact{}, err
+	}
+	profile := subProfileRecordToDTO(rec)
+	profile.TargetFormat = "singbox_desktop"
+
+	rpRec, err := m.store.GetRoutingProfile(ctx, firstNonEmpty(profile.RoutingProfileID, OfficialRoutingProfileID))
+	if err != nil {
+		return BuiltinSnapshotArtifact{}, err
+	}
+	routing := routingProfileRecordToDTO(rpRec)
+	allNodes, err := m.listAllNodes(ctx)
+	if err != nil {
+		return BuiltinSnapshotArtifact{}, err
+	}
+	resolver := m.buildNodeSecretResolver()
+	scrub := func(s string, extras ...string) string {
+		return m.scrubWithExtras(s, extras)
+	}
+	compiler := singBoxCompiler{
+		mobile:            false,
+		forSidecar:        true,
+		homeDir:           m.homeDir,
+		customSingBoxPath: strings.TrimSpace(customSingBoxPath),
+	}
+	art, err := compiler.Compile(ctx, profile, routing, allNodes, resolver, scrub)
+	if err != nil {
+		wipeSecrets(art.ExtraSecrets)
+		clear(art.Content)
+		return BuiltinSnapshotArtifact{}, err
+	}
+	return BuiltinSnapshotArtifact{
+		ConfigJSON:     art.Content,
+		ExtraSecrets:   art.ExtraSecrets,
+		ProfileID:      profile.ID,
+		ProfileName:    profile.Name,
+		PublishVersion: profile.PublishVersion,
+		NodeCount:      art.Preview.NodeCount,
 	}, nil
 }
 

@@ -34,6 +34,7 @@ import {
   Streamdown,
 } from 'streamdown';
 import { Button, CodeBlock, CodeBlockCode, CodeBlockGroup } from '@/components/ui';
+import { openExternalURL } from '@/lib/bridge';
 import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
 
 export interface MarkdownMessageProps {
@@ -1198,11 +1199,20 @@ function MarkdownMessageImpl({
           );
         }
         const isHash = safeHref.startsWith('#');
+        const isHttp = /^https?:\/\//i.test(safeHref);
         return (
           <a
             href={safeHref}
             target={isHash ? undefined : '_blank'}
             rel={isHash ? undefined : 'noopener noreferrer'}
+            onClick={
+              isHttp
+                ? (e) => {
+                    e.preventDefault();
+                    void openExternalURL(safeHref);
+                  }
+                : undefined
+            }
             className="break-all font-medium text-[var(--rh-brand-text)] underline underline-offset-2 transition-opacity hover:opacity-85"
           >
             {children}

@@ -105,6 +105,13 @@ export interface ConnectorEndpoint {
   responseHint?: string;
 }
 
+export type ConnectorHealthStatus =
+  | 'ready'
+  | 'partial'
+  | 'expired'
+  | 'unreachable'
+  | 'unconfigured';
+
 export interface ConnectorConfig {
   id: string;
   name: string;
@@ -119,9 +126,139 @@ export interface ConnectorConfig {
   playbookSkill?: string;
   endpoints?: ConnectorEndpoint[];
   enabled: boolean;
+  builtin?: boolean;
   notes?: string;
+  healthStatus?: ConnectorHealthStatus | string;
+  accountLabel?: string;
+  scopes?: string[];
+  missingScopes?: string[];
+  expiresOn?: string;
+  lastVerifiedAt?: string;
+  keyFingerprint?: string;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface SetupQuickAction {
+  id: string;
+  label: string;
+  labelEn?: string;
+  prompt: string;
+}
+
+export interface SetupInboxItem {
+  id: string;
+  kind: 'connector' | string;
+  builtin: boolean;
+  name: string;
+  nameEn?: string;
+  category?: string;
+  baseUrl: string;
+  status: ConnectorHealthStatus;
+  accountLabel?: string;
+  scopes?: string[];
+  missingScopes?: string[];
+  expiresOn?: string;
+  expiringSoon?: boolean;
+  lastVerifiedAt?: string;
+  lastError?: string;
+  keyVersion?: number;
+  desc: string;
+  descEn?: string;
+  consoleUrl?: string;
+  consoleLabel?: string;
+  consoleLabelEn?: string;
+  formatHint?: string;
+  formatHintEn?: string;
+  guideSteps?: string[];
+  guideStepsEn?: string[];
+  quickActions?: SetupQuickAction[];
+}
+
+export interface PanelHostEligibility {
+  hostId: string;
+  hostName?: string;
+  name?: string;
+  address?: string;
+  host?: string;
+  region?: string;
+  networkMode?: string;
+  memTotalMb?: number;
+  diskAvailGb?: number;
+  eligible: boolean;
+  reason?: string;
+  reasonEn?: string;
+  reasons?: string[];
+  reasonsEn?: string[];
+}
+
+export interface SetupProbePanelStatus {
+  configured: boolean;
+  activeBackend?: string;
+  targetLabel?: string;
+  endpoint?: string;
+  eligibleHosts: PanelHostEligibility[];
+  excludedHosts: PanelHostEligibility[];
+}
+
+export interface SetupInboxStatus {
+  llmReady: boolean;
+  llmProvider?: string;
+  pendingCount: number;
+  expiredCount: number;
+  items: SetupInboxItem[];
+  probePanel: SetupProbePanelStatus;
+}
+
+export interface VerifyConnectorKeyInput {
+  id: string;
+  secret: string;
+  sessionId?: string;
+  useLocalProxy?: boolean;
+  acceptPartialScopes?: boolean;
+  confirmAccountSwitch?: boolean;
+  saveAsNew?: boolean;
+}
+
+export interface ConnectorScopeCheck {
+  scope?: string;
+  name?: string;
+  label?: string;
+  labelEn?: string;
+  endpoint?: string;
+  ok: boolean;
+  required?: boolean;
+  detail?: string;
+  detailEn?: string;
+}
+
+export type VerifyConnectorKeyOutcome =
+  | 'saved'
+  | 'saved_partial'
+  | 'saved_as_new'
+  | 'unchanged'
+  | 'format_error'
+  | 'auth_failed'
+  | 'partial_scopes'
+  | 'network_timeout'
+  | 'account_conflict'
+  | 'error';
+
+export interface VerifyConnectorKeyResult {
+  ok: boolean;
+  outcome: VerifyConnectorKeyOutcome | string;
+  message: string;
+  messageEn?: string;
+  strippedPrefix?: boolean;
+  connectorId?: string;
+  accountLabel?: string;
+  prevAccountLabel?: string;
+  keyVersion?: number;
+  expiresOn?: string;
+  scopeChecks?: ConnectorScopeCheck[];
+  canRetryViaLocalProxy?: boolean;
+  localProxyListen?: string;
+  inbox?: SetupInboxStatus;
 }
 
 export interface ProviderConfig {

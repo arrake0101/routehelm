@@ -39,9 +39,20 @@ export interface AppearanceSettings {
     "overrides"?: { [_ in string]?: string } | null;
 }
 
+/**
+ * BuiltinConnectorQuickAction defines a clickable follow-up prompt chip shown on ready connectors.
+ */
+export interface BuiltinConnectorQuickAction {
+    "id": string;
+    "label": string;
+    "labelEn": string;
+    "prompt": string;
+}
+
 export interface ConnectorConfig {
     "id": string;
     "name": string;
+    "builtin"?: boolean;
     "baseUrl": string;
     "allowedHosts": string[] | null;
 
@@ -58,6 +69,23 @@ export interface ConnectorConfig {
     "endpoints"?: ConnectorEndpoint[] | null;
     "enabled": boolean;
     "notes"?: string;
+
+    /**
+     * "ready" | "partial" | "expired" | "unreachable" | "unconfigured"
+     */
+    "healthStatus"?: string;
+    "accountLabel"?: string;
+    "scopes"?: string[] | null;
+    "missingScopes"?: string[] | null;
+    "expiresOn"?: string;
+    "lastVerifiedAt"?: string;
+    "lastError"?: string;
+
+    /**
+     * first 16 hex chars of sha256 only, NEVER plaintext
+     */
+    "keyFingerprint"?: string;
+    "keyVersion"?: number;
     "createdAt"?: string;
     "updatedAt"?: string;
 }

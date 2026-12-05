@@ -356,6 +356,34 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 			d.Logs.Publish(LogCategory(cat), level, source, msg, meta)
 		},
 	)
+	d.Subscription.SetCloudflareDeps(subscription.CloudflarePublishDeps{
+		ResolveConnector: func(ctx context.Context, connectorID string) (string, string, string, error) {
+			cleanID := strings.TrimSpace(connectorID)
+			if cleanID == "" {
+				cleanID = subscription.DefaultCloudflareConnectorID
+			}
+			cfg := d.Config.Get()
+			merged := config.MergeBuiltinConnectors(cfg.Connectors)
+			secretRef := "vault://connector/" + cleanID
+			apiBase := ""
+			for _, c := range merged {
+				if strings.EqualFold(strings.TrimSpace(c.ID), cleanID) {
+					if strings.TrimSpace(c.SecretRef) != "" {
+						secretRef = strings.TrimSpace(c.SecretRef)
+					}
+					if strings.TrimSpace(c.BaseURL) != "" {
+						apiBase = strings.TrimSpace(c.BaseURL)
+					}
+					break
+				}
+			}
+			accountIDHint := ""
+			if cleanID == subscription.DefaultCloudflareConnectorID {
+				accountIDHint = strings.TrimSpace(cfg.ProbeHub.CFAccountID)
+			}
+			return secretRef, apiBase, accountIDHint, nil
+		},
+	})
 
 	d.ProbeHub = probe.NewHubManager(
 		cfgMgr,
@@ -389,6 +417,7 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 		})
 	}
 	flowStorePort := flowStoreAdapter{store: st, vault: v}
+	flowConnRt := agent.NewConnectorRuntimeWithCacheDir(paths.CacheDir)
 	d.FlowRunner = flow.NewRunner(flow.RunnerDeps{
 		Repo:       flowRepo,
 		Store:      flowStorePort,
@@ -398,7 +427,7 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 		Subs:       flowSubscriptionAdapter{deps: d},
 		Probes:     flowProbeAdapter{deps: d},
 		AgentJudge: flowAgentJudgeAdapter{deps: d},
-		Connectors: flowConnectorAdapter{deps: d, rt: agent.NewConnectorRuntimeWithCacheDir(paths.CacheDir)},
+		Connectors: flowConnectorAdapter{deps: d, rt: flowConnRt},
 		Emit:       makeFlowEventEmitter(d),
 		ResolvePhysicalLocalIPFn: func(targetHost string) net.IP {
 			_, localIP, err := ssh.ResolvePhysicalNICIP("", targetHost)
@@ -467,6 +496,14 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	d.Agent.SetDirectNICPort(agentDirectNICPortBridge{deps: d})
 	d.Agent.SetProxyStatusPort(agentProxyStatusPortBridge{deps: d})
 	d.Agent.SetFlowAgentPort(flowAgentPortAdapter{deps: d})
+	d.Agent.SetInitStatusPort(agentInitStatusPortBridge{deps: d})
+	onConnAuthExpired := func(connectorID string, _ int, reason string) {
+		if d.Settings != nil {
+			d.Settings.MarkConnectorExpired(connectorID, reason)
+		}
+	}
+	d.Agent.SetConnectorAuthExpiredCallback(onConnAuthExpired)
+	flowConnRt.SetOnAuthExpired(onConnAuthExpired)
 	d.FlowSched.Start(d.bgCtx)
 
 	d.Updater = updater.NewManager(updater.ManagerConfig{
@@ -1354,7 +1391,14 @@ func (s *ShellService) MinimizeToTray() error {
 
 // --- SettingsService ---
 
-type SettingsService struct{ deps *Deps }
+type SettingsService struct {
+	deps                       *Deps
+	setupMu                    sync.Mutex
+	verifyTimeout              time.Duration
+	allowLoopbackVerifyForTest bool
+	builtinBaseURLOverrides    map[string]string
+	localProxyStatusOverride   func() (bool, string)
+}
 
 func NewSettingsService(deps *Deps) *SettingsService { return &SettingsService{deps: deps} }
 
@@ -1553,7 +1597,26 @@ type UpsertConnectorInput struct {
 }
 
 func (s *SettingsService) ListConnectors() []config.ConnectorConfig {
-	return s.deps.Config.ListConnectors()
+	merged := config.MergeBuiltinConnectors(s.deps.Config.ListConnectors())
+	ctx := context.Background()
+	for i := range merged {
+		if strings.EqualFold(strings.TrimSpace(merged[i].AuthType), "none") {
+			if merged[i].HealthStatus == "" && merged[i].Enabled {
+				merged[i].HealthStatus = "ready"
+			}
+			continue
+		}
+		if s.hasResolvedVaultSecret(ctx, merged[i].SecretRef) {
+			if merged[i].HealthStatus == "" || merged[i].HealthStatus == "unconfigured" {
+				merged[i].HealthStatus = "ready"
+			}
+		} else {
+			merged[i].HealthStatus = "unconfigured"
+			merged[i].SecretRef = ""
+			merged[i].Enabled = false
+		}
+	}
+	return merged
 }
 
 func (s *SettingsService) UpsertConnector(in UpsertConnectorInput) (config.ConnectorConfig, error) {
@@ -1707,7 +1770,7 @@ func (s *SettingsService) upsertConnectorWithRev(in UpsertConnectorInput) (confi
 		return config.ConnectorConfig{}, 0, fmt.Errorf("%w: unsupported secretMode %q", ErrInvalidInput, in.SecretMode)
 	}
 
-	nextSettings, saved, rev, err := s.deps.Config.UpsertConnectorWithRev(config.ConnectorConfig{
+	upsertConn := config.ConnectorConfig{
 		ID:              connID,
 		Name:            name,
 		BaseURL:         strings.TrimSpace(in.BaseURL),
@@ -1722,7 +1785,19 @@ func (s *SettingsService) upsertConnectorWithRev(in UpsertConnectorInput) (confi
 		Endpoints:       endpoints,
 		Enabled:         in.Enabled,
 		Notes:           strings.TrimSpace(in.Notes),
-	})
+	}
+	if hasExisting && mode == "keep" {
+		upsertConn.HealthStatus = existing.HealthStatus
+		upsertConn.AccountLabel = existing.AccountLabel
+		upsertConn.Scopes = existing.Scopes
+		upsertConn.MissingScopes = existing.MissingScopes
+		upsertConn.ExpiresOn = existing.ExpiresOn
+		upsertConn.LastVerifiedAt = existing.LastVerifiedAt
+		upsertConn.LastError = existing.LastError
+		upsertConn.KeyFingerprint = existing.KeyFingerprint
+		upsertConn.KeyVersion = existing.KeyVersion
+	}
+	nextSettings, saved, rev, err := s.deps.Config.UpsertConnectorWithRev(upsertConn)
 	if err != nil {
 		if createdNewSecret && secretRef != "" {
 			_ = s.deps.Vault.Delete(ctx, secretRef)
@@ -1764,6 +1839,33 @@ func (s *SettingsService) DeleteConnector(id string) error {
 }
 
 func (s *SettingsService) deleteConnectorWithRev(id string) (uint64, error) {
+	cleanID := strings.ToLower(strings.TrimSpace(id))
+	if config.IsBuiltinConnectorID(cleanID) {
+		// Built-in connectors reset cleanly back to their unconfigured preset instead of disappearing.
+		ctx := context.Background()
+		vaultRef := "vault://connector/" + cleanID
+		var rev uint64
+		if existing, ok := s.deps.Config.GetConnector(cleanID); ok {
+			if strings.HasPrefix(strings.TrimSpace(existing.SecretRef), "vault://connector/") {
+				vaultRef = strings.TrimSpace(existing.SecretRef)
+			}
+			nextSettings, _, nextRev, err := s.deps.Config.DeleteConnectorWithRev(cleanID)
+			if err != nil {
+				return nextRev, s.deps.scrubErr(err)
+			}
+			rev = nextRev
+			s.deps.emitSettingsUpdated(rev, nextSettings)
+		}
+		if derr := s.deps.Vault.Delete(ctx, vaultRef); derr == nil {
+			s.deps.Emit("vault:updated", map[string]string{"deleted": vaultRef, "connectorId": cleanID})
+		}
+		s.deps.Emit("setup:updated", s.buildSetupInboxStatus(ctx))
+		s.deps.Logs.Publish(CategoryConfig, "info", "settings.connector", fmt.Sprintf("Reset built-in connector %s to unconfigured preset", cleanID), map[string]any{
+			"connectorId": cleanID,
+		})
+		return rev, nil
+	}
+
 	nextSettings, removed, rev, err := s.deps.Config.DeleteConnectorWithRev(id)
 	if err != nil {
 		return rev, s.deps.scrubErr(err)
@@ -1774,6 +1876,7 @@ func (s *SettingsService) deleteConnectorWithRev(id string) (uint64, error) {
 			s.deps.Emit("vault:updated", map[string]string{"deleted": removed.SecretRef, "connectorId": removed.ID})
 		}
 	}
+	s.deps.Emit("setup:updated", s.buildSetupInboxStatus(context.Background()))
 	s.deps.Logs.Publish(CategoryConfig, "info", "settings.connector", fmt.Sprintf("Deleted connector %s", removed.ID), map[string]any{
 		"connectorId": removed.ID,
 	})

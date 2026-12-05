@@ -3,6 +3,9 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as agent$0 from "../agent/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as config$0 from "../config/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -77,6 +80,20 @@ export interface BootstrapState {
     "needsDataDirConfirm"?: boolean;
     "legacyDir"?: string;
     "legacyDetected"?: boolean;
+}
+
+/**
+ * ConnectorScopeCheck reports an individual permission/endpoint check result (e.g. Cloudflare E3).
+ */
+export interface ConnectorScopeCheck {
+    "scope": string;
+    "label": string;
+    "labelEn"?: string;
+    "endpoint"?: string;
+    "ok": boolean;
+    "required": boolean;
+    "detail"?: string;
+    "detailEn"?: string;
 }
 
 export interface CreateFlowRequest {
@@ -211,6 +228,38 @@ export interface LogEntry {
     "meta"?: { [_ in string]?: any } | null;
 }
 
+/**
+ * OpenSetupSessionInput is the RPC input for AgentService.OpenOrResumeSetupSession.
+ */
+export interface OpenSetupSessionInput {
+    /**
+     * "connector" | "probe_panel"
+     */
+    "targetKind": string;
+    "targetId": string;
+
+    /**
+     * "setup" | "rotate" | "migrate"
+     */
+    "mode"?: string;
+
+    /**
+     * "zh-CN" | "en-US"
+     */
+    "locale"?: string;
+}
+
+/**
+ * OpenSetupSessionResult is the RPC response for AgentService.OpenOrResumeSetupSession.
+ */
+export interface OpenSetupSessionResult {
+    "sessionId": string;
+    "created": boolean;
+    "resumed": boolean;
+    "setupKey": string;
+    "session": agent$0.SessionDetail;
+}
+
 export interface PaletteItem {
     "id": string;
     "group": string;
@@ -255,6 +304,11 @@ export interface ProxyRuntimeStatusDTO {
     "activeSourceKind": string;
     "activeProfileId": string;
     "activeProfileName": string;
+    "activeProfileVersion"?: number;
+    "latestPublishedVersion"?: number;
+    "activeProfileLastUpdated"?: string;
+    "activeProfileAutoUpdate"?: boolean;
+    "activeProfileAutoUpdateInterval"?: number;
     "upRateBps": number;
     "downRateBps": number;
     "upTotalBytes": number;
@@ -319,6 +373,75 @@ export interface RunFlowResponse {
     "singBoxMissing"?: boolean;
     "result"?: flow$0.RunResult | null;
     "error"?: string;
+}
+
+/**
+ * SetupInboxItem represents one external connector item inside SetupInboxStatus.
+ */
+export interface SetupInboxItem {
+    "id": string;
+
+    /**
+     * "connector"
+     */
+    "kind": string;
+    "builtin": boolean;
+    "name": string;
+    "nameEn"?: string;
+    "category"?: string;
+    "baseUrl": string;
+
+    /**
+     * "ready"|"partial"|"expired"|"unreachable"|"unconfigured"
+     */
+    "status": string;
+    "accountLabel"?: string;
+    "scopes": string[] | null;
+    "missingScopes": string[] | null;
+    "expiresOn"?: string;
+    "expiringSoon": boolean;
+    "lastVerifiedAt"?: string;
+    "lastError"?: string;
+    "keyVersion"?: number;
+    "desc": string;
+    "descEn"?: string;
+    "consoleUrl"?: string;
+    "consoleLabel"?: string;
+    "consoleLabelEn"?: string;
+    "formatHint"?: string;
+    "formatHintEn"?: string;
+    "guideSteps": string[] | null;
+    "guideStepsEn": string[] | null;
+    "quickActions": config$0.BuiltinConnectorQuickAction[] | null;
+}
+
+/**
+ * SetupInboxStatus is the canonical response for SettingsService.GetSetupInboxStatus,
+ * RefreshConnectorHealth, ClearConnectorKey, and Agent `/init` / `system_init_check`.
+ */
+export interface SetupInboxStatus {
+    "llmReady": boolean;
+    "llmProvider"?: string;
+    "pendingCount": number;
+    "expiredCount": number;
+    "items": SetupInboxItem[] | null;
+    "probePanel": SetupProbePanelStatus;
+}
+
+/**
+ * SetupProbePanelStatus describes Probe Hub deployment status and eligible/excluded hosts.
+ */
+export interface SetupProbePanelStatus {
+    "configured": boolean;
+
+    /**
+     * "cloudflare"|"cfsm"|"host"|"none"
+     */
+    "activeBackend": string;
+    "targetLabel"?: string;
+    "endpoint"?: string;
+    "eligibleHosts": probe$0.PanelHostEligibility[] | null;
+    "excludedHosts": probe$0.PanelHostEligibility[] | null;
 }
 
 export interface StoreCredentialInput {
@@ -402,6 +525,43 @@ export interface UpsertConnectorInput {
     "endpoints"?: config$0.ConnectorEndpoint[] | null;
     "enabled": boolean;
     "notes"?: string;
+}
+
+/**
+ * VerifyConnectorKeyInput is the RPC input for SettingsService.VerifyAndSaveConnectorKey.
+ */
+export interface VerifyConnectorKeyInput {
+    "id": string;
+    "secret": string;
+    "sessionId"?: string;
+    "useLocalProxy"?: boolean;
+    "acceptPartialScopes"?: boolean;
+    "confirmAccountSwitch"?: boolean;
+    "saveAsNew"?: boolean;
+}
+
+/**
+ * VerifyConnectorKeyResult is the RPC response for SettingsService.VerifyAndSaveConnectorKey.
+ */
+export interface VerifyConnectorKeyResult {
+    "ok": boolean;
+
+    /**
+     * "saved"|"saved_partial"|"saved_as_new"|"unchanged"|"format_error"|"auth_failed"|"partial_scopes"|"network_timeout"|"account_conflict"
+     */
+    "outcome": string;
+    "message": string;
+    "messageEn"?: string;
+    "strippedPrefix"?: boolean;
+    "connectorId"?: string;
+    "accountLabel"?: string;
+    "prevAccountLabel"?: string;
+    "keyVersion"?: number;
+    "expiresOn"?: string;
+    "scopeChecks"?: ConnectorScopeCheck[] | null;
+    "canRetryViaLocalProxy"?: boolean;
+    "localProxyListen"?: string;
+    "inbox"?: SetupInboxStatus | null;
 }
 
 export interface WriteFlowFileRequest {

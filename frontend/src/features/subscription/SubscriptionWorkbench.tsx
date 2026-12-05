@@ -41,6 +41,7 @@ export interface SubscriptionWorkbenchProps {
   locale: string;
   hosts: HostRecord[];
   onJumpToHost?: (hostId: string) => void;
+  onAskAgentForProfile?: (profile: SubscriptionProfile) => void;
   initialTab?: SubscriptionTabKey;
 }
 
@@ -48,6 +49,7 @@ function SubscriptionWorkbenchImpl({
   locale,
   hosts,
   onJumpToHost,
+  onAskAgentForProfile,
   initialTab = 'nodes',
 }: SubscriptionWorkbenchProps): React.ReactElement {
   const t = (k: string) => translate(locale, k);
@@ -337,6 +339,7 @@ function SubscriptionWorkbenchImpl({
             onDeleteNode={handleDeleteNode}
             onImportText={handleImportText}
             onJumpToHost={onJumpToHost}
+            onOpenSources={() => setActiveTab('sources')}
           />
         </TabsPanel>
 
@@ -367,6 +370,8 @@ function SubscriptionWorkbenchImpl({
             locale={locale}
             profiles={subscriptionProfiles}
             routingProfiles={routingProfiles}
+            nodes={nodes}
+            sources={sources}
             hosts={hosts}
             strictNodeCount={
               nodes.filter((n) => n.tier === 'strict' && n.status !== 'dead' && n.status !== 'disabled').length
@@ -385,6 +390,7 @@ function SubscriptionWorkbenchImpl({
             onRevokeSubscription={handleRevoke}
             onExportLocal={handleExportLocal}
             onRevealPublishURL={(pid) => SubscriptionsApi.revealPublishURL(pid)}
+            onAskAgent={onAskAgentForProfile}
           />
         </TabsPanel>
       </Tabs>

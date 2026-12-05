@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"routehelm/internal/netsec"
+	"routehelm/internal/probe"
 	"routehelm/internal/ssh"
 )
 
@@ -292,8 +293,12 @@ func (m *Manager) InitPublishHost(ctx context.Context, hostID, remoteDir, public
 		return PublishHostProbeResult{}, errors.New("ssh manager unavailable")
 	}
 	if m.store != nil {
-		if _, err := m.store.GetHost(ctx, cleanHostID); err != nil {
+		hostRec, err := m.store.GetHost(ctx, cleanHostID)
+		if err != nil {
 			return PublishHostProbeResult{}, fmt.Errorf("host %q not found: %w", cleanHostID, err)
+		}
+		if elig := probe.EvaluatePanelHostEligibility(hostRec); !elig.Eligible {
+			return PublishHostProbeResult{}, fmt.Errorf("%w: host %q (%s) rejected — %s (%s)", probe.ErrHostIneligibleForPanel, elig.Name, cleanHostID, elig.Reason, elig.ReasonEn)
 		}
 		// Auto-discover remoteDir / publicBaseURL from any profile bound to this host when omitted
 		if strings.TrimSpace(remoteDir) == "" || strings.TrimSpace(publicBaseURL) == "" {

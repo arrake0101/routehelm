@@ -24,6 +24,7 @@ export type {
     SessionDetail,
     SessionFilter,
     SkillSOP,
+    SubscriptionPublishHITLPreview,
     TokenUsage,
     UIMessagePart,
     UpdateSessionInput

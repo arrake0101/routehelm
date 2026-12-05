@@ -217,6 +217,11 @@ func (a *AgentService) CreateSession(in agent.CreateSessionInput) (agent.Session
 	return res, a.deps.scrubErr(err)
 }
 
+func (a *AgentService) OpenOrResumeSetupSession(in OpenSetupSessionInput) (OpenSetupSessionResult, error) {
+	res, err := a.deps.openOrResumeSetupSession(context.Background(), in)
+	return res, a.deps.scrubErr(err)
+}
+
 func (a *AgentService) GetSession(sessionID string) (agent.SessionDetail, error) {
 	res, err := a.deps.Agent.GetSession(context.Background(), sessionID)
 	return res, a.deps.scrubErr(err)

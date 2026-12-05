@@ -179,6 +179,7 @@ function AgentComposerImpl({
   const [mentionRange, setMentionRange] = useState<{ start: number; end: number } | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
+  const [slashIndex, setSlashIndex] = useState(0);
   const [suspiciousGateOpen, setSuspiciousGateOpen] = useState(false);
   const [pendingSuspiciousAction, setPendingSuspiciousAction] = useState<'send' | 'queue' | 'steer'>(
     'send',
@@ -462,18 +463,48 @@ function AgentComposerImpl({
     !trimmedSlashDraft.includes('\n')
       ? trimmedSlashDraft.toLowerCase()
       : null;
-  const showSlashFlowMenu = slashQuery !== null && '/flow'.startsWith(slashQuery);
 
-  const executeSlashFlow = () => {
+  const slashCandidates = useMemo(() => {
+    if (slashQuery === null) return [];
+    const all = [
+      {
+        id: 'flow',
+        command: '/flow',
+        testId: 'agent-slash-option-flow',
+        desc: translate(locale, 'agent.flow.slashDesc'),
+      },
+      {
+        id: 'init',
+        command: '/init',
+        testId: 'agent-slash-option-init',
+        desc: translateWithFallback(
+          locale,
+          'core.agent.slash.initDesc',
+          '只读检查外部服务连接器与探针面板就绪状态（不消耗模型 Token）',
+          'Read-only check of external connectors and Probe Panel status (0 LLM tokens)',
+        ),
+      },
+    ];
+    return all.filter((item) => item.command.startsWith(slashQuery));
+  }, [locale, slashQuery]);
+
+  const showSlashMenu = slashCandidates.length > 0;
+  const clampedSlashIdx =
+    slashCandidates.length > 0 ? Math.min(slashIndex, slashCandidates.length - 1) : 0;
+
+  const executeSlashCommand = (cmd: string) => {
     if (streaming || sending) return;
     if (!isControlled) {
       setLocalDraft('');
     }
     setSlashDismissed(false);
+    setSlashIndex(0);
     setMentionQuery(null);
     setMentionRange(null);
-    onSend('/flow');
+    onSend(cmd);
   };
+
+  const executeSlashFlow = () => executeSlashCommand('/flow');
 
   const showActiveHostPill = Boolean(
     activeHost && !contextRefs.some((r) => r.hostId === activeHost.id || r.id === `host:${activeHost.id}`),
@@ -544,7 +575,7 @@ function AgentComposerImpl({
         </div>
       )}
 
-      {showSlashFlowMenu && (
+      {showSlashMenu && (
         <div
           role="listbox"
           aria-label={translateWithFallback(locale, 'core.agent.slash.title', '快捷命令', 'Slash command')}
@@ -554,22 +585,37 @@ function AgentComposerImpl({
           <div className="px-2 py-1 text-[11px] font-medium text-[var(--rh-text-muted)]">
             {translateWithFallback(locale, 'core.agent.slash.title', '快捷命令', 'Slash command')}
           </div>
-          <button
-            type="button"
-            role="option"
-            aria-selected={true}
-            data-testid="agent-slash-option-flow"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              executeSlashFlow();
-            }}
-            className="flex w-full cursor-pointer items-start gap-2 rounded-[var(--rh-radius-sm)] bg-[var(--rh-primary-soft)] px-2.5 py-2 text-left text-[12px] transition-colors motion-reduce:transition-none"
-          >
-            <span className="mono shrink-0 font-semibold text-[var(--rh-brand-text)]">/flow</span>
-            <span className="min-w-0 flex-1 text-[var(--rh-text-secondary)]">
-              {t('agent.flow.slashDesc')}
-            </span>
-          </button>
+          <div className="flex flex-col gap-0.5">
+            {slashCandidates.map((cand, idx) => {
+              const highlighted = idx === clampedSlashIdx;
+              return (
+                <button
+                  key={cand.id}
+                  type="button"
+                  role="option"
+                  aria-selected={highlighted}
+                  data-testid={cand.testId}
+                  onMouseEnter={() => setSlashIndex(idx)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    executeSlashCommand(cand.command);
+                  }}
+                  className={`flex w-full cursor-pointer items-start gap-2 rounded-[var(--rh-radius-sm)] px-2.5 py-2 text-left text-[12px] transition-colors motion-reduce:transition-none ${
+                    highlighted
+                      ? 'bg-[var(--rh-primary-soft)]'
+                      : 'hover:bg-[var(--rh-bg-subtle)]'
+                  }`}
+                >
+                  <span className="mono shrink-0 font-semibold text-[var(--rh-brand-text)]">
+                    {cand.command}
+                  </span>
+                  <span className="min-w-0 flex-1 text-[var(--rh-text-secondary)]">
+                    {cand.desc}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
       {mentionQuery !== null && (
@@ -944,6 +990,7 @@ function AgentComposerImpl({
             cancelMentionBlurTimer();
             const val = e.target.value;
             setSlashDismissed(false);
+            setSlashIndex(0);
             updateDraft(val);
             if (isComposingRef.current || (e.nativeEvent as InputEvent).isComposing) {
               return;
@@ -979,15 +1026,30 @@ function AgentComposerImpl({
               setSuspiciousGateOpen(false);
               return;
             }
-            if (showSlashFlowMenu) {
+            if (showSlashMenu) {
               if (e.key === 'Escape') {
                 e.preventDefault();
                 setSlashDismissed(true);
                 return;
               }
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setSlashIndex((idx) => (idx + 1) % slashCandidates.length);
+                return;
+              }
+              if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setSlashIndex(
+                  (idx) => (idx - 1 + slashCandidates.length) % slashCandidates.length,
+                );
+                return;
+              }
               if (e.key === 'Enter' || e.key === 'Tab') {
                 e.preventDefault();
-                executeSlashFlow();
+                const chosen = slashCandidates[clampedSlashIdx];
+                if (chosen) {
+                  executeSlashCommand(chosen.command);
+                }
                 return;
               }
             }

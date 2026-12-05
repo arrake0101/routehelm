@@ -16,7 +16,7 @@ import { ThinkingBar } from '@/features/agent/ThinkingBar';
 import { ToolTraceCollapsible } from '@/features/agent/ToolTraceCollapsible';
 import { AgentSettingsTab } from '@/features/settings/AgentSettingsTab';
 import type { UIMessagePart } from '@/lib/agent-types';
-import { AgentApi, FlowApi, LogsApi } from '@/lib/bridge';
+import { AgentApi, FlowApi, LogsApi, SubscriptionsApi } from '@/lib/bridge';
 import { hasCjk } from '@/lib/i18n';
 import { defaultSettings } from '@/lib/settings-schema';
 
@@ -847,7 +847,7 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
     assertStrictAsciiMono(container);
   });
 
-  it('Wave 25 D7 & D8: AgentComposer exposes ONLY /flow slash command, renders distill pill without duplicating /flow, and upgrades autonomy to 3 tiers in Composer & Settings', async () => {
+  it('Wave 25 D7 & D8 + P2: AgentComposer exposes /flow and /init slash commands with keyboard nav, renders distill pill without duplicating /flow, and upgrades autonomy to 3 tiers in Composer & Settings', async () => {
     const onSend = vi.fn();
     const onChangeAutonomy = vi.fn();
     const legacySettings = {
@@ -888,13 +888,14 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
     fireEvent.click(distillPill);
     expect(onSend).toHaveBeenCalledWith('/flow');
 
-    // Typing `/` shows slash popup with STRICTLY ONLY `/flow` (ZERO /edit or /run!)
+    // Typing `/` shows slash popup with `/flow` and `/init` (ZERO /edit or /run!)
     const textarea = screen.getByTestId('agent-composer-textarea');
     fireEvent.change(textarea, { target: { value: '/' } });
     const slashPopover = screen.getByTestId('agent-slash-popover');
     const options = within(slashPopover).getAllByRole('option');
-    expect(options).toHaveLength(1);
+    expect(options).toHaveLength(2);
     expect(options[0]).toHaveAttribute('data-testid', 'agent-slash-option-flow');
+    expect(options[1]).toHaveAttribute('data-testid', 'agent-slash-option-init');
     expect(slashPopover.textContent).not.toContain('/edit');
     expect(slashPopover.textContent).not.toContain('/run');
 
@@ -902,6 +903,14 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
     fireEvent.keyDown(textarea, { key: 'Enter' });
     expect(onSend).toHaveBeenCalledTimes(2);
     expect(onSend).toHaveBeenLastCalledWith('/flow');
+
+    // Typing `/` then ArrowDown + Enter selects and sends `/init`
+    fireEvent.change(textarea, { target: { value: '/' } });
+    fireEvent.keyDown(textarea, { key: 'ArrowDown' });
+    expect(screen.getByTestId('agent-slash-option-init')).toHaveAttribute('aria-selected', 'true');
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    expect(onSend).toHaveBeenCalledTimes(3);
+    expect(onSend).toHaveBeenLastCalledWith('/init');
 
     // Legacy 'controlled' smoothly maps to '严格确认' in Composer 3-tier selector
     expect(screen.getByTestId('agent-composer-autonomy-select').textContent).toContain('严格确认');
@@ -2188,5 +2197,130 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
         ]),
       }),
     );
+  });
+
+  it('Block 5: HitlApprovalCard renders sub_profile_publish metadata & AgentMessageList renders direct QR Delivery Card via local revealPublishURL', async () => {
+    const revealSpy = vi.spyOn(SubscriptionsApi, 'revealPublishURL').mockResolvedValue({
+      subscribeUrl: 'https://routehelm-sub.workers.dev/s/local-only-secret-token-xyz',
+      singboxImportUrl: 'sing-box://import-remote-profile?url=https%3A%2F%2Froutehelm-sub.workers.dev%2Fs%2Flocal-only-secret-token-xyz',
+      clashImportUrl: 'clash://install-config?url=https%3A%2F%2Froutehelm-sub.workers.dev%2Fs%2Flocal-only-secret-token-xyz',
+      fileName: 'mobile.json',
+      sha256: 'deadbeef1234',
+    });
+    const onOpenProxy = vi.fn();
+
+    const hitlPart: UIMessagePart = {
+      type: 'approval-request',
+      approvalId: 'ap-sub-pub-1',
+      approvalKind: 'sub_profile_publish',
+      approvalStatus: 'pending',
+      riskTier: 'L1',
+      summary: '发布订阅方案：手机主力',
+      subscriptionPreview: {
+        action: 'publish',
+        profileId: 'sp-mobile-main',
+        profileName: '手机主力',
+        publishMode: 'cloudflare_worker',
+        publishTarget: 'routehelm-sub.workers.dev',
+        routingProfileName: '官方分级推荐方案',
+        nodeCount: 5,
+        externalSourceCount: 1,
+        regionAutoGroups: true,
+        remoteQuotaHeaderMode: 'auto',
+        injectRemoteQuotaNodes: true,
+        compileOk: true,
+        maskedUrl: 'https://routehelm-sub.workers.dev/s/********',
+      },
+    };
+
+    const { container: hitlContainer } = render(
+      <HitlApprovalCard
+        part={hitlPart}
+        locale="zh-CN"
+        onApprove={vi.fn().mockResolvedValue(undefined)}
+        onReject={vi.fn().mockResolvedValue(undefined)}
+        onRetryHost={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    const subHitlBox = screen.getByTestId('agent-hitl-sub-publish-ap-sub-pub-1');
+    expect(subHitlBox.textContent).toContain('手机主力');
+    expect(subHitlBox.textContent).toContain('Cloudflare Workers');
+    expect(subHitlBox.textContent).toContain('官方分级推荐方案');
+    expect(subHitlBox.textContent).toContain('routehelm-sub.workers.dev');
+    assertStrictAsciiMono(hitlContainer);
+
+    const { container: listContainer } = render(
+      <AgentMessageList
+        sessionId="sess-sub-deliv"
+        messages={[
+          {
+            id: 'm-sub-deliv-1',
+            sessionId: 'sess-sub-deliv',
+            seq: 1,
+            role: 'assistant',
+            plainText: '订阅方案已发布完成。',
+            createdAt: '2026-12-06T00:00:00Z',
+            parts: [
+              {
+                type: 'tool-call',
+                toolCallId: 'tc-sub-pub-1',
+                toolName: 'sub_profile_publish',
+                status: 'ok',
+              },
+              {
+                type: 'tool-result',
+                toolCallId: 'tc-sub-pub-1',
+                toolName: 'sub_profile_publish',
+                status: 'ok',
+                result: {
+                  status: 'published',
+                  action: 'publish',
+                  profileId: 'sp-mobile-main',
+                  profileName: '手机主力',
+                  publishVersion: 2,
+                  publishMode: 'cloudflare_worker',
+                  maskedUrl: 'https://routehelm-sub.workers.dev/s/********',
+                  nodeCount: 5,
+                  verified: true,
+                  delivery: {
+                    profileId: 'sp-mobile-main',
+                    profileName: '手机主力',
+                    publishVersion: 2,
+                    publishMode: 'cloudflare_worker',
+                    maskedUrl: 'https://routehelm-sub.workers.dev/s/********',
+                    nodeCount: 5,
+                    verified: true,
+                  },
+                },
+              },
+            ],
+          },
+        ]}
+        streaming={false}
+        locale="zh-CN"
+        onCopy={vi.fn()}
+        onFork={vi.fn()}
+        onOpenProxy={onOpenProxy}
+        onApproveHitl={vi.fn().mockResolvedValue(undefined)}
+        onRejectHitl={vi.fn().mockResolvedValue(undefined)}
+        onRetryHost={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    const deliveryCard = await screen.findByTestId('agent-sub-delivery-card');
+    expect(deliveryCard.textContent).toContain('手机主力');
+    expect(deliveryCard.textContent).toContain('v2');
+    expect(deliveryCard.textContent).not.toContain('离线二维码');
+    expect(deliveryCard.textContent).not.toContain('local-only-secret-token-xyz');
+
+    const qrImg = (await screen.findByTestId('agent-sub-delivery-qr')) as HTMLImageElement;
+    expect(qrImg.src).toMatch(/^data:image\/svg\+xml;charset=utf-8,/);
+    expect(revealSpy).toHaveBeenCalledWith('sp-mobile-main');
+
+    expect(screen.getByTestId('agent-sub-delivery-copy-btn').textContent).toContain('复制链接');
+    fireEvent.click(screen.getByTestId('agent-sub-delivery-open-proxy-btn'));
+    expect(onOpenProxy).toHaveBeenCalledTimes(1);
+    assertStrictAsciiMono(listContainer);
   });
 });

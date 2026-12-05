@@ -799,7 +799,7 @@ func TestSettingsServiceConnectorsCRUDHTTPBridge(t *testing.T) {
 		t.Fatalf("expected Vault decrypted connector secret %q, got %q (%v)", connAPIKey, dec.Secret, err)
 	}
 
-	// 3. ListConnectors & SetConnectorEnabled
+	// 3. ListConnectors & SetConnectorEnabled (built-ins narwhal-cloud/cloudflare/webshare are default-visible)
 	listReq := httptest.NewRequest(http.MethodPost, "/api/rpc/SettingsService.ListConnectors", bytes.NewReader([]byte(`{}`)))
 	listRec := httptest.NewRecorder()
 	handler.ServeHTTP(listRec, listReq)
@@ -809,8 +809,15 @@ func TestSettingsServiceConnectorsCRUDHTTPBridge(t *testing.T) {
 	var listOut struct {
 		Result []config.ConnectorConfig `json:"result"`
 	}
-	if err := json.Unmarshal(listRec.Body.Bytes(), &listOut); err != nil || len(listOut.Result) != 1 || !listOut.Result[0].Enabled {
-		t.Fatalf("unexpected ListConnectors response: %s (%v)", listRec.Body.String(), err)
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listOut); err != nil || len(listOut.Result) != 3 {
+		t.Fatalf("unexpected ListConnectors response (expected 3 built-ins): %s (%v)", listRec.Body.String(), err)
+	}
+	byID := make(map[string]config.ConnectorConfig, len(listOut.Result))
+	for _, c := range listOut.Result {
+		byID[c.ID] = c
+	}
+	if !byID["narwhal-cloud"].Enabled || !byID["narwhal-cloud"].Builtin || byID["cloudflare"].Enabled || !byID["cloudflare"].Builtin || byID["webshare"].Enabled || !byID["webshare"].Builtin {
+		t.Fatalf("unexpected built-in connector merge states: %+v", byID)
 	}
 
 	togReq := httptest.NewRequest(http.MethodPost, "/api/rpc/SettingsService.SetConnectorEnabled", bytes.NewReader([]byte(`{"id":"narwhal-cloud","enabled":false}`)))
@@ -823,15 +830,21 @@ func TestSettingsServiceConnectorsCRUDHTTPBridge(t *testing.T) {
 		t.Fatalf("expected connector disabled after SetConnectorEnabled(false), got %+v", c)
 	}
 
-	// 4. DeleteConnector removes connector from settings.json & cleans up unused Vault credential
+	// 4. DeleteConnector on a built-in connector cleans up its Vault secret & resets it back to unconfigured preset
 	delReq := httptest.NewRequest(http.MethodPost, "/api/rpc/SettingsService.DeleteConnector", bytes.NewReader([]byte(`{"id":"narwhal-cloud"}`)))
 	delRec := httptest.NewRecorder()
 	handler.ServeHTTP(delRec, delReq)
 	if delRec.Code != http.StatusOK {
 		t.Fatalf("DeleteConnector HTTP %d: %s", delRec.Code, delRec.Body.String())
 	}
-	if len(deps.Settings.ListConnectors()) != 0 {
-		t.Fatalf("expected 0 connectors after DeleteConnector")
+	afterDel := deps.Settings.ListConnectors()
+	if len(afterDel) != 3 {
+		t.Fatalf("expected 3 built-in presets to remain visible after resetting built-in narwhal-cloud, got %d", len(afterDel))
+	}
+	for _, c := range afterDel {
+		if c.ID == "narwhal-cloud" && (c.Enabled || c.SecretRef != "" || c.HealthStatus != "unconfigured") {
+			t.Fatalf("expected narwhal-cloud reset to unconfigured built-in preset, got %+v", c)
+		}
 	}
 	if _, _, rerr := deps.Vault.Resolve(ctx, "vault://connector/narwhal-cloud"); !errors.Is(rerr, vault.ErrCredentialNotFound) {
 		t.Fatalf("expected unused connector Vault secret cleaned up on delete, got %v", rerr)

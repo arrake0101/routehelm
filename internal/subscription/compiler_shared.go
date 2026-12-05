@@ -2,7 +2,10 @@ package subscription
 
 import (
 	"fmt"
+	"math"
+	"sort"
 	"strings"
+	"time"
 )
 
 // checkExitRelayGuard enforces that active plaintext residential proxy nodes (http / socks)
@@ -229,4 +232,340 @@ func slotUsesHTTPProxy(slot string, groups []PolicyGroupSpec, selected []ProxyNo
 		return false
 	}
 	return strings.EqualFold(cands[0].Protocol, "http")
+}
+
+// regionAutoGroupSpec describes a per-region urltest auto-selection group emitted when RegionAutoGroups is enabled.
+type regionAutoGroupSpec struct {
+	Region     string
+	Tag        string
+	MemberTags []string
+}
+
+var canonicalRegionOrder = []struct {
+	code  string
+	label string
+}{
+	{"JP", "🇯🇵 日本自动"},
+	{"SG", "🇸🇬 新加坡自动"},
+	{"HK", "🇭🇰 香港自动"},
+	{"US", "🇺🇸 美国自动"},
+	{"TW", "🇹🇼 台湾自动"},
+	{"KR", "🇰🇷 韩国自动"},
+	{"GB", "🇬🇧 英国自动"},
+	{"DE", "🇩🇪 德国自动"},
+	{"FR", "🇫🇷 法国自动"},
+	{"NL", "🇳🇱 荷兰自动"},
+	{"CA", "🇨🇦 加拿大自动"},
+	{"AU", "🇦🇺 澳大利亚自动"},
+}
+
+func regionAutoGroupTag(regionCode string) string {
+	code := strings.ToUpper(strings.TrimSpace(regionCode))
+	if code == "" {
+		return ""
+	}
+	for _, r := range canonicalRegionOrder {
+		if r.code == code {
+			return r.label
+		}
+	}
+	return fmt.Sprintf("🌐 %s 自动", code)
+}
+
+func effectiveNodeRegion(n ProxyNode) string {
+	r := strings.ToUpper(strings.TrimSpace(n.Region))
+	if r == "" {
+		r = strings.ToUpper(strings.TrimSpace(inferRegion(n.Name)))
+	}
+	return r
+}
+
+func collectReservedRegionTags(selected []ProxyNode, enabled bool) []string {
+	if !enabled {
+		return nil
+	}
+	counts := make(map[string]int)
+	for _, n := range selected {
+		if n.Status == "dead" || n.Status == "disabled" || n.Tier == "disabled" {
+			continue
+		}
+		if r := effectiveNodeRegion(n); r != "" {
+			counts[r]++
+		}
+	}
+	var out []string
+	for r, cnt := range counts {
+		if cnt >= 2 {
+			if tag := regionAutoGroupTag(r); tag != "" {
+				out = append(out, tag)
+			}
+		}
+	}
+	return out
+}
+
+// buildRegionAutoGroupSpecs returns deterministic per-region urltest specs for every region
+// having >= 2 active assembled nodes.
+func buildRegionAutoGroupSpecs(selected []ProxyNode, tagByID map[string]string) []regionAutoGroupSpec {
+	byRegion := make(map[string][]string)
+	for _, n := range selected {
+		if n.Status == "dead" || n.Status == "disabled" || n.Tier == "disabled" {
+			continue
+		}
+		r := effectiveNodeRegion(n)
+		if r == "" {
+			continue
+		}
+		if tag := tagByID[n.ID]; tag != "" {
+			byRegion[r] = append(byRegion[r], tag)
+		}
+	}
+
+	seen := make(map[string]bool)
+	var specs []regionAutoGroupSpec
+	for _, canon := range canonicalRegionOrder {
+		members := byRegion[canon.code]
+		if len(members) >= 2 {
+			specs = append(specs, regionAutoGroupSpec{
+				Region:     canon.code,
+				Tag:        canon.label,
+				MemberTags: members,
+			})
+			seen[canon.code] = true
+		}
+	}
+	var extras []string
+	for r, members := range byRegion {
+		if !seen[r] && len(members) >= 2 {
+			extras = append(extras, r)
+		}
+	}
+	sort.Strings(extras)
+	for _, r := range extras {
+		specs = append(specs, regionAutoGroupSpec{
+			Region:     r,
+			Tag:        regionAutoGroupTag(r),
+			MemberTags: byRegion[r],
+		})
+	}
+	return specs
+}
+
+func includedExternalSources(selected []ProxyNode, sources []SubscriptionSource) []SubscriptionSource {
+	if len(selected) == 0 || len(sources) == 0 {
+		return nil
+	}
+	subIDs := make(map[string]bool)
+	for _, n := range selected {
+		if strings.EqualFold(strings.TrimSpace(n.SourceType), "subscription") && strings.TrimSpace(n.SubscriptionID) != "" {
+			subIDs[strings.TrimSpace(n.SubscriptionID)] = true
+		}
+	}
+	if len(subIDs) == 0 {
+		return nil
+	}
+	out := make([]SubscriptionSource, 0, len(subIDs))
+	for _, src := range sources {
+		if subIDs[strings.TrimSpace(src.ID)] {
+			out = append(out, src)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+func parseSourceExpireTime(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+func formatSubscriptionUserInfoHeader(upload, download, total int64, expireAt string) string {
+	if upload < 0 {
+		upload = 0
+	}
+	if download < 0 {
+		download = 0
+	}
+	if total < 0 {
+		total = 0
+	}
+	if upload == 0 && download == 0 && total == 0 && strings.TrimSpace(expireAt) == "" {
+		return ""
+	}
+	parts := []string{
+		fmt.Sprintf("upload=%d", upload),
+		fmt.Sprintf("download=%d", download),
+		fmt.Sprintf("total=%d", total),
+	}
+	if t, ok := parseSourceExpireTime(expireAt); ok && t.Unix() > 0 {
+		parts = append(parts, fmt.Sprintf("expire=%d", t.Unix()))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// ComputeSubscriptionUserInfoHeader computes the HTTP Subscription-Userinfo header value
+// STRICTLY when the assembled node list includes >= 1 external subscription node AND mode != "off".
+// Pure self-hosted / manual profiles ALWAYS return "".
+func ComputeSubscriptionUserInfoHeader(mode string, selected []ProxyNode, sources []SubscriptionSource) string {
+	cleanMode := strings.TrimSpace(mode)
+	if strings.EqualFold(cleanMode, "off") {
+		return ""
+	}
+	inc := includedExternalSources(selected, sources)
+	if len(inc) == 0 {
+		return ""
+	}
+	withMeta := make([]SubscriptionSource, 0, len(inc))
+	for _, src := range inc {
+		if src.TotalBytes > 0 || src.UploadBytes > 0 || src.DownloadBytes > 0 || strings.TrimSpace(src.ExpireAt) != "" {
+			withMeta = append(withMeta, src)
+		}
+	}
+	if len(withMeta) == 0 {
+		return ""
+	}
+
+	lowMode := strings.ToLower(cleanMode)
+	if lowMode != "" && lowMode != "auto" && lowMode != "tightest" {
+		for _, src := range withMeta {
+			if src.ID == cleanMode {
+				return formatSubscriptionUserInfoHeader(src.UploadBytes, src.DownloadBytes, src.TotalBytes, src.ExpireAt)
+			}
+		}
+		// Specified sourceId wasn't in assembled nodes -> do NOT leak unrelated source quota.
+		return ""
+	}
+
+	if lowMode == "tightest" {
+		bestIdx := 0
+		bestRatio := math.MaxFloat64
+		bestRem := int64(math.MaxInt64)
+		var bestExp time.Time
+		hasBestExp := false
+		for i, src := range withMeta {
+			used := src.UploadBytes + src.DownloadBytes
+			rem := src.TotalBytes - used
+			if rem < 0 {
+				rem = 0
+			}
+			ratio := math.MaxFloat64
+			if src.TotalBytes > 0 {
+				ratio = float64(rem) / float64(src.TotalBytes)
+			}
+			exp, hasExp := parseSourceExpireTime(src.ExpireAt)
+			better := false
+			if i == 0 {
+				better = true
+			} else if ratio < bestRatio-1e-9 {
+				better = true
+			} else if math.Abs(ratio-bestRatio) <= 1e-9 && rem < bestRem {
+				better = true
+			} else if math.Abs(ratio-bestRatio) <= 1e-9 && rem == bestRem && hasExp && (!hasBestExp || exp.Before(bestExp)) {
+				better = true
+			}
+			if better {
+				bestIdx = i
+				bestRatio = ratio
+				bestRem = rem
+				bestExp = exp
+				hasBestExp = hasExp
+			}
+		}
+		pick := withMeta[bestIdx]
+		return formatSubscriptionUserInfoHeader(pick.UploadBytes, pick.DownloadBytes, pick.TotalBytes, pick.ExpireAt)
+	}
+
+	// Default ("auto" or ""): single source directly, or sum across included sources + earliest expiry
+	if len(withMeta) == 1 {
+		s := withMeta[0]
+		return formatSubscriptionUserInfoHeader(s.UploadBytes, s.DownloadBytes, s.TotalBytes, s.ExpireAt)
+	}
+	var sumUp, sumDown, sumTotal int64
+	var earliestExp time.Time
+	hasEarliest := false
+	for _, s := range withMeta {
+		sumUp += s.UploadBytes
+		sumDown += s.DownloadBytes
+		sumTotal += s.TotalBytes
+		if exp, ok := parseSourceExpireTime(s.ExpireAt); ok {
+			if !hasEarliest || exp.Before(earliestExp) {
+				earliestExp = exp
+				hasEarliest = true
+			}
+		}
+	}
+	expStr := ""
+	if hasEarliest {
+		expStr = earliestExp.Format(time.RFC3339)
+	}
+	return formatSubscriptionUserInfoHeader(sumUp, sumDown, sumTotal, expStr)
+}
+
+func formatBytesShortQuota(b int64) string {
+	if b <= 0 {
+		return "0 GB"
+	}
+	const (
+		gib = 1024 * 1024 * 1024
+		tib = 1024 * gib
+		mib = 1024 * 1024
+	)
+	switch {
+	case b >= tib:
+		return fmt.Sprintf("%.2f TB", float64(b)/float64(tib))
+	case b >= gib:
+		v := float64(b) / float64(gib)
+		if v >= 100 {
+			return fmt.Sprintf("%.0f GB", v)
+		}
+		return fmt.Sprintf("%.1f GB", v)
+	default:
+		return fmt.Sprintf("%.0f MB", float64(b)/float64(mib))
+	}
+}
+
+// BuildRemoteQuotaStatusLabels returns read-only status line labels ONLY for included external
+// subscription sources (NEVER self-hosted VPS or manual nodes).
+func BuildRemoteQuotaStatusLabels(selected []ProxyNode, sources []SubscriptionSource) []string {
+	inc := includedExternalSources(selected, sources)
+	if len(inc) == 0 {
+		return nil
+	}
+	labels := make([]string, 0, len(inc))
+	for _, src := range inc {
+		var parts []string
+		if src.TotalBytes > 0 {
+			used := src.UploadBytes + src.DownloadBytes
+			rem := src.TotalBytes - used
+			if rem < 0 {
+				rem = 0
+			}
+			parts = append(parts, fmt.Sprintf("剩 %s/%s", formatBytesShortQuota(rem), formatBytesShortQuota(src.TotalBytes)))
+		}
+		if exp, ok := parseSourceExpireTime(src.ExpireAt); ok {
+			parts = append(parts, "到期 "+exp.Format("2006-01-02"))
+		}
+		if len(parts) == 0 {
+			continue
+		}
+		name := strings.TrimSpace(src.Name)
+		if name == "" {
+			name = src.ID
+		}
+		labels = append(labels, fmt.Sprintf("📊 %s · %s", name, strings.Join(parts, " · ")))
+	}
+	return labels
 }

@@ -35,6 +35,7 @@ export type {
     ManagedSingBoxInfo,
     MonitorSnapshotDTO,
     NetworkMetrics,
+    PanelHostEligibility,
     ParsedHostEmail,
     PhysicalDirectProbeResult,
     PreviewCFSMThemeResult,

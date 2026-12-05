@@ -29,7 +29,11 @@ export type PolicyGroupRole = 'strict' | 'quality' | 'proxy' | 'download' | 'cus
 
 export type TargetFormat = 'singbox_mobile' | 'singbox_desktop' | 'clash_mihomo' | 'uri_list';
 
-export type PublishMode = 'sftp_static' | 'local_export';
+export type PublishMode = 'cloudflare_worker' | 'sftp_static' | 'local_export';
+
+export type NodeSelectionMode = 'rule' | 'manual';
+
+export type RemoteQuotaHeaderMode = 'auto' | 'tightest' | 'off' | (string & {});
 
 export type PublishAction = 'publish' | 'rotate' | 'revoke' | 'local_export';
 
@@ -134,6 +138,7 @@ export interface SubscriptionSource {
   lastSyncedAt?: string;
   lastError?: string;
   nodeCount?: number;
+  totalNodeCount?: number;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -181,6 +186,7 @@ export interface ProxyNode {
   tierLocked: boolean;
   isPrimary: boolean;
   region?: string;
+  multiplier?: string;
   tags: string[];
   ipQualitySummary?: string;
   rttMs: number;
@@ -192,7 +198,12 @@ export interface ProxyNode {
 }
 
 export interface SubscriptionNodeFilter {
+  selectionMode?: NodeSelectionMode;
   sourceTypes?: NodeSourceType[];
+  sourceIds?: string[];
+  includeNodeIds?: string[];
+  excludeNodeIds?: string[];
+  includeExternalSubscriptions?: boolean;
   tiers?: NodeTier[];
   regions?: string[];
   protocols?: ProxyProtocol[];
@@ -288,11 +299,18 @@ export interface SubscriptionProfile {
   routingProfileId: string;
   nodeFilter: SubscriptionNodeFilter;
   strictGuard: boolean;
+  regionAutoGroups?: boolean;
+  remoteQuotaHeaderMode?: RemoteQuotaHeaderMode;
+  injectRemoteQuotaNodes?: boolean;
   publishMode: PublishMode;
   publishHostId?: string;
   publicBaseUrl?: string;
   remoteDir?: string;
   fileSlug: string;
+  cloudflareConnectorId?: string;
+  cloudflareWorkerName?: string;
+  cloudflareCustomDomain?: string;
+  publishVersion?: number;
   tokenSecretRef?: string;
   lastPublishedAt?: string;
   lastSha256?: string;
@@ -737,7 +755,14 @@ export function normalizeSubscriptionProfile(raw: SubscriptionProfile): Subscrip
   return {
     ...raw,
     nodeFilter: {
+      ...(f.selectionMode ? { selectionMode: f.selectionMode } : {}),
       ...(Array.isArray(f.sourceTypes) ? { sourceTypes: f.sourceTypes } : {}),
+      ...(Array.isArray(f.sourceIds) ? { sourceIds: f.sourceIds } : {}),
+      ...(Array.isArray(f.includeNodeIds) ? { includeNodeIds: f.includeNodeIds } : {}),
+      ...(Array.isArray(f.excludeNodeIds) ? { excludeNodeIds: f.excludeNodeIds } : {}),
+      ...(f.includeExternalSubscriptions !== undefined
+        ? { includeExternalSubscriptions: Boolean(f.includeExternalSubscriptions) }
+        : {}),
       ...(Array.isArray(f.tiers) ? { tiers: f.tiers } : {}),
       ...(Array.isArray(f.regions) ? { regions: f.regions } : {}),
       ...(Array.isArray(f.protocols) ? { protocols: f.protocols } : {}),
@@ -745,7 +770,163 @@ export function normalizeSubscriptionProfile(raw: SubscriptionProfile): Subscrip
       primaryPerHostOnly: Boolean(f.primaryPerHostOnly),
     },
     strictGuard: raw.strictGuard !== false,
+    regionAutoGroups: Boolean(raw.regionAutoGroups),
+    remoteQuotaHeaderMode: raw.remoteQuotaHeaderMode || 'auto',
+    injectRemoteQuotaNodes: Boolean(raw.injectRemoteQuotaNodes),
     publishMode: raw.publishMode || 'sftp_static',
+    cloudflareConnectorId: raw.cloudflareConnectorId || 'cloudflare',
+    cloudflareWorkerName: raw.cloudflareWorkerName || 'routehelm-sub',
+    cloudflareCustomDomain: raw.cloudflareCustomDomain || '',
+    publishVersion: typeof raw.publishVersion === 'number' ? raw.publishVersion : 0,
+  };
+}
+
+export interface NodeAssemblyPreview {
+  activePool: ProxyNode[];
+  ruleCandidates: ProxyNode[];
+  assembled: ProxyNode[];
+  excludedIds: Set<string>;
+  autoDependencyIds: Set<string>;
+  hasExternalSubscription: boolean;
+  includedSourceIds: string[];
+}
+
+/**
+ * Compute assembled nodes for a SubscriptionNodeFilter, mirroring backend rule/manual +
+ * external-subscription opt-in + fixed detour dependency protection semantics.
+ */
+export function computeNodeAssembly(
+  allNodes: ProxyNode[],
+  filter: SubscriptionNodeFilter,
+): NodeAssemblyPreview {
+  const activePool =
+    filter.activeOnly !== false
+      ? allNodes.filter(
+          (n) => n.status !== 'dead' && n.status !== 'disabled' && n.tier !== 'disabled',
+        )
+      : allNodes.slice();
+
+  const excludeSet = new Set(filter.excludeNodeIds ?? []);
+  const includeSet = new Set(filter.includeNodeIds ?? []);
+  const mode: NodeSelectionMode = filter.selectionMode === 'manual' ? 'manual' : 'rule';
+
+  let ruleCandidates: ProxyNode[] = [];
+  let selected: ProxyNode[] = [];
+
+  if (mode === 'manual') {
+    ruleCandidates = activePool;
+    selected = activePool.filter((n) => includeSet.has(n.id));
+  } else {
+    let list = activePool.slice();
+    const hasExplicitSelection =
+      filter.selectionMode === 'rule' ||
+      filter.sourceTypes !== undefined ||
+      (filter.sourceIds && filter.sourceIds.length > 0) ||
+      filter.includeExternalSubscriptions !== undefined;
+
+    if (hasExplicitSelection) {
+      const hasExplicitSourceTypes = filter.sourceTypes !== undefined;
+      const allowSelfHosted = hasExplicitSourceTypes
+        ? filter.sourceTypes!.includes('self_hosted')
+        : true;
+      const allowManual = hasExplicitSourceTypes
+        ? filter.sourceTypes!.includes('manual')
+        : true;
+      const sourceIdSet = new Set(filter.sourceIds ?? []);
+      const allowAllSubscriptions =
+        (hasExplicitSourceTypes && filter.sourceTypes!.includes('subscription')) ||
+        filter.includeExternalSubscriptions === true;
+
+      list = list.filter((n) => {
+        if (n.sourceType === 'self_hosted') return allowSelfHosted;
+        if (n.sourceType === 'manual') return allowManual;
+        if (n.sourceType === 'subscription') {
+          if (sourceIdSet.size > 0) {
+            return Boolean(n.subscriptionId && sourceIdSet.has(n.subscriptionId));
+          }
+          return allowAllSubscriptions;
+        }
+        return false;
+      });
+    }
+
+    if (filter.tiers && filter.tiers.length > 0) {
+      list = list.filter((n) => filter.tiers!.includes(n.tier));
+    }
+    if (filter.protocols && filter.protocols.length > 0) {
+      list = list.filter((n) => filter.protocols!.includes(n.protocol));
+    }
+    if (filter.regions && filter.regions.length > 0) {
+      list = list.filter((n) => Boolean(n.region && filter.regions!.includes(n.region)));
+    }
+    if (filter.primaryPerHostOnly) {
+      const seenHosts = new Set<string>();
+      const primaryByHost = new Map<string, string>();
+      for (const n of list) {
+        if (n.sourceType === 'self_hosted' && n.hostId && n.isPrimary) {
+          primaryByHost.set(n.hostId, n.id);
+        }
+      }
+      list = list.filter((n) => {
+        if (n.sourceType !== 'self_hosted' || !n.hostId) return true;
+        const preferred = primaryByHost.get(n.hostId);
+        if (preferred) return n.id === preferred;
+        if (seenHosts.has(n.hostId)) return false;
+        seenHosts.add(n.hostId);
+        return true;
+      });
+    }
+
+    ruleCandidates = list;
+    selected = list.filter((n) => !excludeSet.has(n.id));
+
+    if (includeSet.size > 0) {
+      const selectedIds = new Set(selected.map((n) => n.id));
+      for (const n of activePool) {
+        if (includeSet.has(n.id) && !selectedIds.has(n.id) && !excludeSet.has(n.id)) {
+          selected.push(n);
+          selectedIds.add(n.id);
+        }
+      }
+    }
+  }
+
+  // Fixed detour auto-dependency protection
+  const byId = new Map(allNodes.map((n) => [n.id, n]));
+  const assembledIds = new Set(selected.map((n) => n.id));
+  const autoDependencyIds = new Set<string>();
+  const queue = selected.slice();
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    const detour = normalizeDetourNodeId(cur.detourNodeId);
+    if (!detour || detour === DETOUR_RELAY_GROUP_SENTINEL) continue;
+    if (assembledIds.has(detour)) continue;
+    const dep = byId.get(detour);
+    if (dep && dep.status !== 'dead' && dep.status !== 'disabled') {
+      selected.push(dep);
+      assembledIds.add(dep.id);
+      autoDependencyIds.add(dep.id);
+      queue.push(dep);
+    }
+  }
+
+  const includedSourceIdSet = new Set<string>();
+  let hasExternalSubscription = false;
+  for (const n of selected) {
+    if (n.sourceType === 'subscription') {
+      hasExternalSubscription = true;
+      if (n.subscriptionId) includedSourceIdSet.add(n.subscriptionId);
+    }
+  }
+
+  return {
+    activePool,
+    ruleCandidates,
+    assembled: selected,
+    excludedIds: excludeSet,
+    autoDependencyIds,
+    hasExternalSubscription,
+    includedSourceIds: Array.from(includedSourceIdSet),
   };
 }
 

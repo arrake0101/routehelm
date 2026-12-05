@@ -10,6 +10,7 @@ export type {
     AgentRouting,
     AgentSettings,
     AppearanceSettings,
+    BuiltinConnectorQuickAction,
     ConnectorConfig,
     ConnectorEndpoint,
     DiffEntry,

@@ -70,6 +70,7 @@ type Manager struct {
 	proxyStatusPort     ProxyStatusPort
 	sftpChmodPort       SFTPChmodPort
 	terminalSnippetPort TerminalSnippetPort
+	initStatusPort      InitStatusPort
 	workflowHITLCb     WorkflowHITLCallback
 	emitFn         func(event string, data any)
 	logFn          func(category, level, source, message string, meta map[string]any)
@@ -265,6 +266,37 @@ func (m *Manager) SetUpdaterPort(p UpdaterPort) {
 		m.caps.updaterPort = p
 	}
 	m.mu.Unlock()
+}
+
+func (m *Manager) SetInitStatusPort(p InitStatusPort) {
+	m.mu.Lock()
+	m.initStatusPort = p
+	if m.caps != nil {
+		m.caps.initStatusPort = p
+	}
+	m.mu.Unlock()
+}
+
+// HasDetectedMagpie reports whether local Magpie has already been discovered in memory (0 network I/O).
+func (m *Manager) HasDetectedMagpie() bool {
+	if m == nil || m.llm == nil {
+		return false
+	}
+	ep, _ := m.llm.detectedMagpieSnapshot()
+	return strings.TrimSpace(ep) != ""
+}
+
+// SetConnectorAuthExpiredCallback registers the passive E7 401 callback on the Agent's ConnectorRuntime.
+func (m *Manager) SetConnectorAuthExpiredCallback(fn func(connectorID string, statusCode int, reason string)) {
+	if m == nil {
+		return
+	}
+	if m.connectors != nil {
+		m.connectors.SetOnAuthExpired(fn)
+	}
+	if m.caps != nil && m.caps.connectors != nil && m.caps.connectors != m.connectors {
+		m.caps.connectors.SetOnAuthExpired(fn)
+	}
 }
 
 func (m *Manager) SetHostCreatorPort(p HostCreatorPort) {
@@ -1854,6 +1886,7 @@ func (m *Manager) CreateSession(ctx context.Context, in CreateSessionInput) (Ses
 	rec, err := m.store.CreateChatSession(ctx, m.vault, store.ChatSessionRecord{
 		Title:          in.Title,
 		Category:       in.Category,
+		SetupKey:       strings.TrimSpace(in.SetupKey),
 		Unread:         in.Unread,
 		HostIDsJSON:    store.MarshalStringListJSON(in.HostIDs),
 		WorkflowID:     in.WorkflowID,
@@ -2799,6 +2832,68 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID, user
 		return
 	}
 
+	// P2: Deterministic `/init [optional target]` setup check (0 LLM tokens needed).
+	if isInitCmd, initTarget := parseInitSlashCommand(in.Prompt); isInitCmd {
+		summaryText, cardData, ierr := m.handleInitSlashCommand(ctx, replyLocale, initTarget)
+		var iParts []UIMessagePart
+		if ierr != nil {
+			cleanErr := m.scrubText(ierr.Error())
+			_ = m.store.UpdateAgentRunStatus(context.Background(), m.vault, ar.id, "failed", cleanErr)
+			m.emit("agent:stream", StreamEvent{
+				SessionID:  sessionID,
+				RunID:      ar.id,
+				MessageID:  assistantMsg.ID,
+				EventType:  "error",
+				StopReason: "error",
+				LatencyMs:  time.Since(start).Milliseconds(),
+				Error:      cleanErr,
+			})
+			return
+		}
+		if cardData != nil {
+			resPart := UIMessagePart{
+				Type:       "tool-result",
+				ToolCallID: "init_check_" + uuid.NewString()[:8],
+				ToolName:   "system_init_check",
+				Status:     "ok",
+				Result:     cardData,
+				ReadOnly:   true,
+			}
+			iParts = append(iParts, resPart)
+			m.emit("agent:stream", StreamEvent{
+				SessionID: sessionID,
+				RunID:     ar.id,
+				MessageID: assistantMsg.ID,
+				EventType: "part",
+				Part:      &resPart,
+			})
+		}
+		textPart := UIMessagePart{Type: "text", Text: summaryText}
+		iParts = append(iParts, textPart)
+		m.emit("agent:stream", StreamEvent{
+			SessionID: sessionID,
+			RunID:     ar.id,
+			MessageID: assistantMsg.ID,
+			EventType: "part",
+			Part:      &textPart,
+		})
+		b, _ := json.Marshal(m.scrubAny(iParts))
+		assistantMsg.PartsJSON = string(b)
+		assistantMsg.PlainText = m.scrubText(summaryText)
+		assistantMsg.LatencyMs = time.Since(start).Milliseconds()
+		_ = m.store.UpdateChatMessage(context.Background(), m.vault, assistantMsg)
+		_ = m.store.UpdateAgentRunStatus(context.Background(), m.vault, ar.id, "completed", "")
+		m.emit("agent:stream", StreamEvent{
+			SessionID:  sessionID,
+			RunID:      ar.id,
+			MessageID:  assistantMsg.ID,
+			EventType:  "finish",
+			StopReason: "stop",
+			LatencyMs:  time.Since(start).Milliseconds(),
+		})
+		return
+	}
+
 	llmMsgs := m.buildLLMMessages(ctx, sessionID, replyLocale, in.ContextRefs)
 	if in.Prompt != "" && len(llmMsgs) > 0 && llmMsgs[len(llmMsgs)-1].Role == "user" && !strings.Contains(llmMsgs[len(llmMsgs)-1].Content, in.Prompt) {
 		curText := m.scrubText(in.Prompt)
@@ -3247,7 +3342,7 @@ func (m *Manager) buildLLMMessages(ctx context.Context, sessionID, replyLocale s
 	}
 
 	var sys strings.Builder
-	sys.WriteString("You are RouteHelm Operations Agent. Zero-trust rules: never print or ask for plaintext secrets in chat; use read-only tools for inspection, HITL approvals for writes, and inline Vault cards for credentials. Call session_rename(title) once when a generic title (e.g. \"hi\", \"你好\", \"新对话\") becomes clear or on user request.\n")
+	sys.WriteString("You are RouteHelm Operations Agent. Zero-trust rules: never print or ask for plaintext secrets in chat; use read-only tools for inspection, HITL approvals for writes, and inline Vault cards for credentials. Call session_rename(title) once when a generic title (e.g. \"hi\", \"你好\", \"新对话\") becomes clear or on user request. Use system_init_check when asked which external connectors or probe panel items need setup.\n")
 	sys.WriteString("Markdown formatting rules:\n")
 	sys.WriteString("- When the user asks for formatted Markdown output (or to test Markdown rendering), output the rendered Markdown directly rather than wrapping it inside a ```markdown code block.\n")
 	sys.WriteString("- When explicitly showing raw Markdown source containing fenced code blocks, ALWAYS wrap the outer block with 4 backticks (````markdown ... ````) so nested 3-backtick blocks never break CommonMark parsing.\n")
@@ -3258,7 +3353,7 @@ func (m *Manager) buildLLMMessages(ctx context.Context, sessionID, replyLocale s
 			sys.WriteString("Use vps_facts_read for HostFacts, manual tags, 6-dim autoTags (net_env/ip_type/ip_risk/unlock/speed/probe, e.g. 原生IP, 高速, 待装探针, 探针在线), and mutedAutoTags; probe_telemetry_read for zero-SSH live metrics; vps_direct_nic_probe for direct-NIC TCP checks. ")
 		}
 		if caps.VPSManage {
-			sys.WriteString("For vps_create_host/vps_update_host, Airlock pre-tokenizes pasted secrets as {{SSH_PASSWORD_1}}/{{SSH_PRIVATE_KEY_1}} (connectors: vault://ephemeral/<id>) — pass credRef directly (strict tool-bound dereference only; never pass placeholders to ssh_exec/sftp_write/flow_upsert/connector_http_call). Omit credRef/secret to open the Vault card when none was provided. On AUTH_FAILED/Permission denied, do 0 retries (anti-fail2ban) and ask to update via vps_rotate_credential/vps_update_host. Use vps_update_host (mutedAutoTags preserves manual tags), probe_hub_manage, and terminal_snippet_manage. ")
+			sys.WriteString("For vps_create_host/vps_update_host, Airlock pre-tokenizes pasted secrets as {{SSH_PASSWORD_1}}/{{SSH_PRIVATE_KEY_1}} (connectors: vault://ephemeral/<id>) — pass credRef directly (strict tool-bound dereference only; never pass placeholders to ssh_exec/sftp_write/flow_upsert/connector_http_call). Omit credRef/secret to open the Vault card when none was provided. On AUTH_FAILED/Permission denied, do 0 retries (anti-fail2ban) and ask to update via vps_rotate_credential/vps_update_host. Use vps_update_host (mutedAutoTags preserves manual tags), probe_hub_manage, and terminal_snippet_manage. Panel/publish host guard: NEVER select NAT or <512MB RAM or <1.5GB free disk hosts for Probe Hub or subscription publish; use eligible public-IP hosts or Cloudflare Workers. ")
 		}
 		if caps.VaultInput {
 			sys.WriteString("Use vault_request_secret(kind, label, description) for any sensitive credential to obtain an opaque vault:// handle. ")
@@ -3282,7 +3377,7 @@ func (m *Manager) buildLLMMessages(ctx context.Context, sessionID, replyLocale s
 	}
 
 	if caps.WorkflowEdit || caps.WorkflowDispatch {
-		sys.WriteString("Flows (Folder-as-Flow v2): Use flow_list, flow_inspect (full sandboxed scripts/** & flow.yaml), and flow_runs_read. Attached @flow:<slug> edits/runs directly (never invent slash commands; /flow is the ONLY command and distills succeeded session steps into a draft folder). ")
+		sys.WriteString("Flows (Folder-as-Flow v2): Use flow_list, flow_inspect (full sandboxed scripts/** & flow.yaml), and flow_runs_read. Attached @flow:<slug> edits/runs directly (never invent slash commands; /flow and /init are the ONLY commands — /flow distills succeeded steps into a draft folder, /init checks external connectors & probe panel setup with 0 LLM tokens). ")
 		if caps.WorkflowEdit {
 			sys.WriteString("Use flow_upsert (L0 local draft w/ .rh-undo/ snapshot, vault:// secrets only). ")
 		}
@@ -3294,10 +3389,14 @@ func (m *Manager) buildLLMMessages(ctx context.Context, sessionID, replyLocale s
 
 	if caps.APIConnectors {
 		sys.WriteString("External API Connectors: Learn Once, Reuse Forever — use doc_fetch for new docs, connector_register (with docUrl, learned endpoints, optional playbook; HITL + Vault), connector_http_call ({{vault://connector/<id>}}, writes HITL-gated, sensitive fields -> vault://ephemeral/<id>; relay CAPTCHA/Turnstile verbatim), connector_update_endpoints, and connector_save_skill.\n")
+		mergedConns := config.MergeBuiltinConnectors(curCfg.Connectors)
 		var enabledConns []config.ConnectorConfig
-		for _, c := range curCfg.Connectors {
-			if c.Enabled {
+		var unconfBuiltins []config.ConnectorConfig
+		for _, c := range mergedConns {
+			if connectorIsConfigured(c) {
 				enabledConns = append(enabledConns, c)
+			} else if c.Builtin {
+				unconfBuiltins = append(unconfBuiltins, c)
 			}
 		}
 		if len(enabledConns) > 0 {
@@ -3376,6 +3475,16 @@ func (m *Manager) buildLLMMessages(ctx context.Context, sessionID, replyLocale s
 				}
 			}
 		}
+		if len(unconfBuiltins) > 0 {
+			sys.WriteString("Built-in Connector Presets (configured: false — bind API key via /init or Setup card):\n")
+			for _, c := range unconfBuiltins {
+				fmt.Fprintf(&sys, "- %s (id: %s, baseUrl: %s, authType: %s, configured: false, endpoints: %d", c.Name, c.ID, c.BaseURL, c.AuthType, len(c.Endpoints))
+				if c.PlaybookSkill != "" {
+					fmt.Fprintf(&sys, ", playbookSkill: %s", c.PlaybookSkill)
+				}
+				sys.WriteString(")\n")
+			}
+		}
 	}
 
 	skills := m.reloadSkills()
@@ -3400,11 +3509,19 @@ func (m *Manager) buildLLMMessages(ctx context.Context, sessionID, replyLocale s
 
 	out := []LLMMessage{{Role: "system", Content: sys.String()}}
 
-	if sess, err := m.store.GetChatSession(ctx, sessionID); err == nil && sess.CompactedSummary != "" {
-		out = append(out, LLMMessage{
-			Role:    "system",
-			Content: "Compacted earlier session summary:\n" + m.scrubText(sess.CompactedSummary),
-		})
+	if sess, err := m.store.GetChatSession(ctx, sessionID); err == nil {
+		if sess.Category == store.CategorySetup && strings.TrimSpace(sess.SetupKey) != "" {
+			out = append(out, LLMMessage{
+				Role:    "system",
+				Content: buildSetupSessionContextPrompt(sess.SetupKey),
+			})
+		}
+		if sess.CompactedSummary != "" {
+			out = append(out, LLMMessage{
+				Role:    "system",
+				Content: "Compacted earlier session summary:\n" + m.scrubText(sess.CompactedSummary),
+			})
+		}
 	}
 
 	msgs, err := m.store.ListChatMessages(ctx, sessionID, false)
@@ -3730,6 +3847,35 @@ func (m *Manager) hydrateContextRefsForLLM(ctx context.Context, refs []ContextRe
 				curCfg := m.cfg.Get()
 				if b, merr := json.Marshal(m.scrubAny(curCfg)); merr == nil {
 					fmt.Fprintf(&ctxNote, "\n```json\n%s\n```", truncateRunes(m.scrubText(string(b)), 3600))
+				}
+			}
+		case refType == "subscription_profile" || refType == "sub_profile":
+			if m.subscriptionPort != nil {
+				candID := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(ref.ID), "subscription_profile:"), "sub_profile:")
+				if candID == "" {
+					candID = strings.TrimSpace(ref.Path)
+				}
+				if ov, oerr := m.subscriptionPort.GetOverview(ctx); oerr == nil && ov != nil {
+					var matched map[string]any
+					for _, rawP := range anySliceToMapSlice(ov["subscriptionProfiles"]) {
+						pid := stringArg(rawP, "id")
+						pname := stringArg(rawP, "name")
+						if (candID != "" && strings.EqualFold(pid, candID)) ||
+							(strings.TrimSpace(ref.Label) != "" && strings.EqualFold(pname, strings.TrimSpace(ref.Label))) {
+							matched = rawP
+							break
+						}
+					}
+					if matched != nil {
+						summaryObj := map[string]any{
+							"profile":      matched,
+							"totalNodes":   len(anySliceToMapSlice(ov["nodes"])),
+							"totalSources": len(anySliceToMapSlice(ov["sources"])),
+						}
+						if b, merr := json.Marshal(m.sanitizeAgentResult(summaryObj)); merr == nil {
+							fmt.Fprintf(&ctxNote, "\n```json\n%s\n```", truncateRunes(m.scrubText(string(b)), 2200))
+						}
+					}
 				}
 			}
 		case refType == "flow":
@@ -5009,6 +5155,7 @@ func sessionRecordToDTO(r store.ChatSessionRecord) SessionDTO {
 		ID:               r.ID,
 		Title:            r.Title,
 		Category:         r.Category,
+		SetupKey:         r.SetupKey,
 		Pinned:           r.Pinned,
 		Archived:         r.Archived,
 		Unread:           r.Unread,
@@ -5132,6 +5279,12 @@ func hitlRecordToState(r store.AgentHITLRecord) HITLState {
 			var cp ConnectorHITLPreview
 			if json.Unmarshal(b, &cp) == nil && (cp.ConnectorID != "" || cp.Slug != "" || cp.URL != "") {
 				st.ConnectorPreview = &cp
+			}
+		}
+		if b, err := json.Marshal(raw["subscriptionPreview"]); err == nil && string(b) != "null" {
+			var sp SubscriptionPublishHITLPreview
+			if json.Unmarshal(b, &sp) == nil && (sp.ProfileID != "" || sp.ProfileName != "" || sp.Action != "") {
+				st.SubscriptionPreview = &sp
 			}
 		}
 	}
@@ -5539,4 +5692,181 @@ func (m *Manager) RunWorkflowAIStep(ctx context.Context, req WorkflowAIStepReque
 		}
 	}
 	return res, nil
+}
+
+// --- Deterministic /init [optional target] Setup Check (0 LLM tokens) ---
+
+func parseInitSlashCommand(prompt string) (isInitCmd bool, target string) {
+	trimmed := strings.TrimSpace(prompt)
+	if strings.EqualFold(trimmed, "/init") {
+		return true, ""
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "/init ") || strings.HasPrefix(lower, "/init\t") || strings.HasPrefix(lower, "/init\n") {
+		return true, strings.TrimSpace(trimmed[len("/init"):])
+	}
+	return false, ""
+}
+
+type initStatusSummaryView struct {
+	LLMReady     bool   `json:"llmReady"`
+	LLMProvider  string `json:"llmProvider"`
+	PendingCount int    `json:"pendingCount"`
+	ExpiredCount int    `json:"expiredCount"`
+	Items        []struct {
+		ID           string `json:"id"`
+		Name         string `json:"name"`
+		NameEn       string `json:"nameEn"`
+		Builtin      bool   `json:"builtin"`
+		Status       string `json:"status"`
+		AccountLabel string `json:"accountLabel"`
+		ExpiringSoon bool   `json:"expiringSoon"`
+	} `json:"items"`
+	ProbePanel struct {
+		Configured    bool   `json:"configured"`
+		ActiveBackend string `json:"activeBackend"`
+		TargetLabel   string `json:"targetLabel"`
+		EligibleHosts []struct {
+			HostID string `json:"hostId"`
+			Name   string `json:"name"`
+		} `json:"eligibleHosts"`
+		ExcludedHosts []struct {
+			HostID string `json:"hostId"`
+			Name   string `json:"name"`
+		} `json:"excludedHosts"`
+	} `json:"probePanel"`
+}
+
+func (m *Manager) handleInitSlashCommand(
+	ctx context.Context,
+	replyLocale string,
+	target string,
+) (summaryText string, cardData any, err error) {
+	isZh := strings.HasPrefix(strings.ToLower(strings.TrimSpace(replyLocale)), "zh")
+	var raw any
+	if m.initStatusPort != nil {
+		raw, err = m.initStatusPort.GetSetupInboxStatus(ctx)
+		if err != nil {
+			return "", nil, err
+		}
+	} else {
+		raw = buildFallbackInitStatus(ctx, m.cfg, m.store, m.vault)
+	}
+
+	cardData = enrichInitStatusWithTarget(raw, target)
+	b, _ := json.Marshal(raw)
+	var view initStatusSummaryView
+	_ = json.Unmarshal(b, &view)
+
+	if !view.LLMReady {
+		if isZh {
+			return "当前尚未配置 **AI 模型 API**（前置条件）。\n\n请先前往「设置 → AI 助手」配置并启用你的大模型提供商与 API Key，完成后再执行 `/init` 或点击顶栏消息栏配置外部服务。", cardData, nil
+		}
+		return "**AI Model API** is not configured yet (prerequisite).\n\nOpen **Settings -> AI Assistant** to configure an enabled provider and API key first, then run `/init` again to set up external services.", cardData, nil
+	}
+
+	var sb strings.Builder
+	if isZh {
+		fmt.Fprintf(&sb, "外部服务与探针面板初始化检查完成（待配置 %d 项", view.PendingCount)
+		if view.ExpiredCount > 0 {
+			fmt.Fprintf(&sb, "，其中密钥失效 %d 项", view.ExpiredCount)
+		}
+		sb.WriteString("）：\n\n")
+		for _, it := range view.Items {
+			label := it.Name
+			if label == "" {
+				label = it.ID
+			}
+			statusZh := map[string]string{
+				"ready":        "已就绪",
+				"partial":      "部分权限",
+				"expired":      "密钥失效（需更新）",
+				"unreachable":  "暂不可达",
+				"unconfigured": "待配置",
+			}[it.Status]
+			if statusZh == "" {
+				statusZh = it.Status
+			}
+			fmt.Fprintf(&sb, "- **%s** (`%s`)：%s", label, it.ID, statusZh)
+			if it.AccountLabel != "" {
+				fmt.Fprintf(&sb, " · %s", it.AccountLabel)
+			}
+			if it.ExpiringSoon {
+				sb.WriteString(" · 即将到期")
+			}
+			sb.WriteByte('\n')
+		}
+		if view.ProbePanel.Configured {
+			tl := view.ProbePanel.TargetLabel
+			if tl == "" {
+				tl = view.ProbePanel.ActiveBackend
+			}
+			fmt.Fprintf(&sb, "- **探针面板**：已部署（%s）\n", tl)
+		} else {
+			fmt.Fprintf(&sb, "- **探针面板**：未部署（达标公网主机 %d 台，已自动排除 NAT/低配主机 %d 台）\n",
+				len(view.ProbePanel.EligibleHosts), len(view.ProbePanel.ExcludedHosts))
+		}
+		if cleanTarget := strings.TrimSpace(target); cleanTarget != "" {
+			fmt.Fprintf(&sb, "\n已聚焦目标 `%s`，点击上方卡片对应按钮即可在右侧滑出配置向导。", cleanTarget)
+		} else {
+			sb.WriteString("\n点击上方清单卡片中的按钮，即可在右侧打开专用配置向导完成配置。")
+		}
+	} else {
+		fmt.Fprintf(&sb, "External services & Probe Panel setup check complete (%d pending", view.PendingCount)
+		if view.ExpiredCount > 0 {
+			fmt.Fprintf(&sb, ", %d expired", view.ExpiredCount)
+		}
+		sb.WriteString("):\n\n")
+		for _, it := range view.Items {
+			label := it.NameEn
+			if label == "" {
+				label = it.Name
+			}
+			if label == "" {
+				label = it.ID
+			}
+			fmt.Fprintf(&sb, "- **%s** (`%s`): %s", label, it.ID, it.Status)
+			if it.AccountLabel != "" {
+				fmt.Fprintf(&sb, " · %s", it.AccountLabel)
+			}
+			if it.ExpiringSoon {
+				sb.WriteString(" · expiring soon")
+			}
+			sb.WriteByte('\n')
+		}
+		if view.ProbePanel.Configured {
+			tl := view.ProbePanel.TargetLabel
+			if tl == "" {
+				tl = view.ProbePanel.ActiveBackend
+			}
+			fmt.Fprintf(&sb, "- **Probe Panel**: configured (%s)\n", tl)
+		} else {
+			fmt.Fprintf(&sb, "- **Probe Panel**: not deployed (%d eligible public-IP host(s), %d NAT/low-spec host(s) excluded)\n",
+				len(view.ProbePanel.EligibleHosts), len(view.ProbePanel.ExcludedHosts))
+		}
+		if cleanTarget := strings.TrimSpace(target); cleanTarget != "" {
+			fmt.Fprintf(&sb, "\nFocused on `%s` — click the matching action button on the card above to open the setup drawer.", cleanTarget)
+		} else {
+			sb.WriteString("\nUse the action buttons in the card above to open the guided setup drawer.")
+		}
+	}
+	return sb.String(), cardData, nil
+}
+
+func buildSetupSessionContextPrompt(setupKey string) string {
+	clean := strings.TrimSpace(setupKey)
+	parts := strings.SplitN(clean, ":", 3)
+	targetKind := ""
+	targetID := ""
+	if len(parts) == 3 && parts[0] == "setup" {
+		targetKind = parts[1]
+		targetID = parts[2]
+	}
+	if targetKind == "probe_panel" {
+		return "Dedicated Setup Session Context (" + clean + "): You are guiding the user to deploy or migrate the RouteHelm Probe Panel. STRICT HARD GUARD: NEVER recommend or deploy onto NAT hosts (networkMode==\"nat\") or low-spec hosts (<512MB RAM or <1.5GB free disk). Only recommend Cloudflare Workers (if Cloudflare token has Workers/D1 scopes) or eligible public-IP hosts (>=512MB RAM, >=1.5GB free disk). Never ask for raw plaintext API keys in chat — direct the user to the inline setup card or Vault card."
+	}
+	if targetKind == "connector" && targetID != "" {
+		return fmt.Sprintf("Dedicated Setup Session Context (%s): You are guiding the user to configure, rotate, or troubleshoot the %q external API connector. ZERO-TRUST RULE: NEVER ask the user to paste raw plaintext API keys directly in plain chat text — instruct them to paste into the inline setup card (local Vault-only encryption) or inline Vault card. Call read_skill(%q) if they ask about required scopes, auth header quirks, or endpoints, and use system_init_check for live setup status.", clean, targetID, targetID)
+	}
+	return "Dedicated Setup Session Context (" + clean + "): Guide the user through configuring this external service. NEVER ask for raw plaintext API keys in plain chat; use the inline setup card or Vault card."
 }

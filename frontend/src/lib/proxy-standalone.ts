@@ -387,6 +387,11 @@ function defaultStatus(): ProxyRuntimeStatus {
     activeSourceKind: 'subscription_profile',
     activeProfileId: 'sp_desktop_claude',
     activeProfileName: 'claude (Desktop Primary · 14 Nodes)',
+    activeProfileVersion: 1,
+    latestPublishedVersion: 1,
+    activeProfileLastUpdated: '2026-12-03T18:00:00Z',
+    activeProfileAutoUpdate: false,
+    activeProfileAutoUpdateInterval: 60,
     upRateBps: 84 * 1024,
     downRateBps: 18.4 * 1024 * 1024,
     upTotalBytes: 28.8 * 1024 * 1024 * 1024,
@@ -617,6 +622,42 @@ export function createStandaloneProxyApi(seed?: StandaloneProxySeed): ProxyApiBr
         activeProfileName: name,
       };
       appendLog('info', `profile switched => ${sourceKind}:${profileId}`);
+      emitStatus();
+      return deepClone(status);
+    },
+
+    async refreshBuiltinProfile(profileId: string): Promise<ProxyRuntimeStatus> {
+      const targetId = profileId || status.activeProfileId;
+      const nowIso = new Date().toISOString();
+      const nextVer = Math.max(status.activeProfileVersion ?? 1, status.latestPublishedVersion ?? 1);
+      status = {
+        ...status,
+        activeProfileVersion: nextVer,
+        latestPublishedVersion: nextVer,
+        activeProfileLastUpdated: nowIso,
+        lastError: undefined,
+      };
+      appendLog('info', `builtin_profile: refreshed snapshot ${targetId} => v${nextVer}`);
+      emitStatus();
+      return deepClone(status);
+    },
+
+    async updateBuiltinProfileSettings(
+      profileId: string,
+      autoUpdate: boolean,
+      intervalMinutes: number,
+    ): Promise<ProxyRuntimeStatus> {
+      const targetId = profileId || status.activeProfileId;
+      const clamped = Math.max(15, Math.floor(Number.isFinite(intervalMinutes) ? intervalMinutes : 60));
+      status = {
+        ...status,
+        activeProfileAutoUpdate: Boolean(autoUpdate),
+        activeProfileAutoUpdateInterval: clamped,
+      };
+      appendLog(
+        'info',
+        `builtin_profile: updated settings ${targetId} (autoUpdate=${Boolean(autoUpdate)}, interval=${clamped}m)`,
+      );
       emitStatus();
       return deepClone(status);
     },

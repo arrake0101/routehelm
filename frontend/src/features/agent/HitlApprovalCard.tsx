@@ -286,6 +286,8 @@ export function HitlApprovalCard({
     kindStr === 'sub_node_manage' ||
     kindStr === 'sub_routing_save' ||
     kindStr === 'sub_profile_publish';
+  const isSubPublishKind = kindStr === 'sub_profile_publish';
+  const sp = part.subscriptionPreview;
   const isProbeHubKind = kindStr === 'probe_hub_manage';
   const isFlowRunKind = kindStr === 'flow_run';
   const isWorkflowManageKind =
@@ -686,6 +688,130 @@ export function HitlApprovalCard({
 
       {part.remotePath && !isSsh && !isSftpChmodKind && (
         <CodeBlock code={`SFTP write -> ${part.remotePath} (.bak)`} />
+      )}
+
+      {/* Block 5: sub_profile_publish structured assembly & target preview */}
+      {isSubPublishKind && sp && (
+        <div
+          className="flex min-w-0 max-w-full flex-col gap-2 overflow-hidden rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/75 p-2.5 text-[11.5px]"
+          data-testid={`agent-hitl-sub-publish-${approvalId}`}
+        >
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
+            <span className="min-w-0 flex-1 truncate font-semibold text-[var(--rh-text-primary)]">
+              {sp.profileName || sp.profileId || t('core.agent.trace.tool.sub_profile_publish')}
+            </span>
+            <div className="flex shrink-0 flex-wrap items-center gap-1">
+              {sp.action && (
+                <Badge variant="neutral" className="mono px-1.5 py-0 text-[10px]">
+                  {stripCjkInMono(sp.action)}
+                </Badge>
+              )}
+              {typeof sp.publishVersion === 'number' && sp.publishVersion > 0 && (
+                <Badge variant="neutral" className="mono px-1.5 py-0 text-[10px]">
+                  v{sp.publishVersion}
+                </Badge>
+              )}
+              {sp.compileOk !== undefined && sp.compileOk !== null && (
+                <Badge variant={sp.compileOk ? 'success' : 'danger'} className="px-1.5 py-0 text-[10px]">
+                  {sp.compileOk ? t('sub.publish.compilePass') : t('sub.publish.compileFail')}
+                </Badge>
+              )}
+              {sp.strictLocked && (
+                <Badge variant="warning" className="px-1.5 py-0 text-[10px]">
+                  {t('sub.publish.strictLocked')}
+                </Badge>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-1.5 text-[11px] sm:grid-cols-2">
+            {typeof sp.nodeCount === 'number' && (
+              <div className="flex items-center justify-between gap-2 rounded bg-[var(--rh-bg-surface)] px-2 py-1">
+                <span className="text-[var(--rh-text-muted)]">
+                  {tFallback(locale, 'sub.hitl.nodeCount', '装配节点', 'Nodes')}
+                </span>
+                <span className="mono font-medium text-[var(--rh-text-primary)]">
+                  {sp.nodeCount}
+                  {typeof sp.externalSourceCount === 'number' && sp.externalSourceCount > 0
+                    ? ` (+${sp.externalSourceCount} ext)`
+                    : ''}
+                </span>
+              </div>
+            )}
+
+            {(sp.routingProfileName || sp.routingProfileId || sp.regionAutoGroups) && (
+              <div className="flex items-center justify-between gap-2 rounded bg-[var(--rh-bg-surface)] px-2 py-1">
+                <span className="text-[var(--rh-text-muted)]">
+                  {tFallback(locale, 'sub.hitl.routing', '分流规则', 'Routing')}
+                </span>
+                <span className="truncate font-medium text-[var(--rh-text-primary)]">
+                  {sp.routingProfileName ||
+                    sp.routingProfileId ||
+                    (sp.regionAutoGroups
+                      ? tFallback(locale, 'sub.hitl.regionAutoShort', '地区自动', 'Region Auto')
+                      : '')}
+                  {(sp.routingProfileName || sp.routingProfileId) && sp.regionAutoGroups
+                    ? ` · ${tFallback(locale, 'sub.hitl.regionAutoShort', '地区自动', 'Region Auto')}`
+                    : ''}
+                </span>
+              </div>
+            )}
+
+            {(sp.publishMode || sp.publishTarget || sp.cloudflareCustomDomain || sp.cloudflareWorkerName) && (
+              <div className="flex items-center justify-between gap-2 rounded bg-[var(--rh-bg-surface)] px-2 py-1">
+                <span className="text-[var(--rh-text-muted)]">
+                  {tFallback(locale, 'sub.hitl.publishTarget', '发布目标', 'Target')}
+                </span>
+                <span className="truncate font-medium text-[var(--rh-text-primary)]">
+                  {sp.publishMode === 'cloudflare_worker'
+                    ? 'Cloudflare Workers'
+                    : sp.publishMode === 'sftp_static'
+                      ? 'SFTP'
+                      : sp.publishMode === 'local_export'
+                        ? t('sub.publish.modeLocalExport')
+                        : sp.publishMode || ''}
+                  {(() => {
+                    const targetDetail =
+                      sp.publishTarget || sp.cloudflareCustomDomain || sp.cloudflareWorkerName || '';
+                    return targetDetail ? ` · ${targetDetail}` : '';
+                  })()}
+                </span>
+              </div>
+            )}
+
+            {((typeof sp.externalSourceCount === 'number' && sp.externalSourceCount > 0) ||
+              sp.remoteQuotaHeaderMode ||
+              sp.injectRemoteQuotaNodes) && (
+              <div className="flex items-center justify-between gap-2 rounded bg-[var(--rh-bg-surface)] px-2 py-1">
+                <span className="text-[var(--rh-text-muted)]">
+                  {tFallback(locale, 'sub.hitl.remoteQuota', '远端流量', 'Remote Quota')}
+                </span>
+                <span className="truncate text-[var(--rh-text-primary)]">
+                  {sp.remoteQuotaHeaderMode || 'auto'}
+                  {sp.injectRemoteQuotaNodes
+                    ? ` · ${tFallback(locale, 'sub.hitl.quotaRowsOn', '含流量行', 'Quota Rows')}`
+                    : ''}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {Array.isArray(sp.summaryLines) && sp.summaryLines.length > 0 && (
+            <ul className="flex flex-col gap-0.5 rounded bg-[var(--rh-bg-surface)] px-2 py-1 text-[10.5px] text-[var(--rh-text-secondary)]">
+              {sp.summaryLines.slice(0, 6).map((line, i) => (
+                <li key={`${approvalId}-sp-line-${i}`} className="break-words">
+                  {line}
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {sp.maskedUrl && (
+            <div className="mono break-all rounded bg-[var(--rh-bg-surface)] px-2 py-1 text-[10.5px] text-[var(--rh-text-secondary)]">
+              {stripCjkInMono(sp.maskedUrl)}
+            </div>
+          )}
+        </div>
       )}
 
       {/* Batch 8: connector_register structured domain-lock preview */}

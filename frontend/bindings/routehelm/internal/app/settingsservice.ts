@@ -27,6 +27,15 @@ export function AuditThemeWCAG(tokens: { [_ in string]?: string } | null): $Canc
     return $Call.ByID(4186203780, tokens);
 }
 
+/**
+ * ClearConnectorKey deletes vault://connector/<id> and resets/removes connector auth WITHOUT
+ * touching hosts, proxy_nodes, subscriptions, or the running local proxy.
+ * When sessionID is non-empty, marks the active setup_wizard_card cleared and appends a sanitized audit note.
+ */
+export function ClearConnectorKey(id: string, sessionID: string): $CancellablePromise<$models.SetupInboxStatus> {
+    return $Call.ByID(67581833, id, sessionID);
+}
+
 export function ConfirmDataDir(targetDir: string): $CancellablePromise<$models.DataDirInfoDTO> {
     return $Call.ByID(3378759349, targetDir);
 }
@@ -59,6 +68,14 @@ export function GetSettings(): $CancellablePromise<config$0.Settings> {
     return $Call.ByID(3516070847);
 }
 
+/**
+ * GetSetupInboxStatus returns the current prerequisite LLM gate, merged built-in + custom
+ * connectors, and Probe Panel deployment/eligibility state with zero external network I/O.
+ */
+export function GetSetupInboxStatus(): $CancellablePromise<$models.SetupInboxStatus> {
+    return $Call.ByID(12898975);
+}
+
 export function GetThemePresets(): $CancellablePromise<config$0.ThemePreset[] | null> {
     return $Call.ByID(1528427709);
 }
@@ -75,6 +92,15 @@ export function ListConnectors(): $CancellablePromise<config$0.ConnectorConfig[]
     return $Call.ByID(2527171042);
 }
 
+/**
+ * MarkConnectorExpired is the passive E7 callback handler invoked when ConnectorRuntime observes
+ * an explicit HTTP 401 (or Cloudflare expired/disabled status) at runtime.
+ * Never touches Vault secrets, hosts, proxy_nodes, or the running local proxy.
+ */
+export function MarkConnectorExpired(connectorID: string, reason: string): $CancellablePromise<void> {
+    return $Call.ByID(169529891, connectorID, reason);
+}
+
 export function MigrateDataDir(targetDir: string): $CancellablePromise<config$0.MigrateDataDirResult> {
     return $Call.ByID(4067183390, targetDir);
 }
@@ -85,6 +111,16 @@ export function OpenDataDir(): $CancellablePromise<string> {
 
 export function Patch(req: config$0.PatchRequest): $CancellablePromise<config$0.PatchOutcome> {
     return $Call.ByID(1333685860, req);
+}
+
+/**
+ * RefreshConnectorHealth checks configured built-in connectors via lightweight read-only endpoints.
+ * Respects a 12h cooldown per connector when force=false.
+ * CRITICAL: marks status="expired" ONLY on explicit HTTP 401 or Cloudflare status=="expired"|"disabled";
+ * marks "unreachable" on timeout/DNS/5xx — NEVER falsely marks expired!
+ */
+export function RefreshConnectorHealth(force: boolean): $CancellablePromise<$models.SetupInboxStatus> {
+    return $Call.ByID(2695865958, force);
 }
 
 export function RejectPatch(token: string): $CancellablePromise<void> {
@@ -105,4 +141,11 @@ export function UndoLast(): $CancellablePromise<config$0.Settings> {
 
 export function UpsertConnector($in: $models.UpsertConnectorInput): $CancellablePromise<config$0.ConnectorConfig> {
     return $Call.ByID(3416620460, $in);
+}
+
+/**
+ * VerifyAndSaveConnectorKey implements the full E1–E8 API key validation & atomic save state machine.
+ */
+export function VerifyAndSaveConnectorKey(req: $models.VerifyConnectorKeyInput): $CancellablePromise<$models.VerifyConnectorKeyResult> {
+    return $Call.ByID(1289335967, req);
 }

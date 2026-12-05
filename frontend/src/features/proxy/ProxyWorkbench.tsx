@@ -194,7 +194,15 @@ export function ProxyWorkbench({
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [refreshingProfileId, setRefreshingProfileId] = useState<string | null>(null);
+  const [refreshingBuiltin, setRefreshingBuiltin] = useState(false);
   const [loadingSubView, setLoadingSubView] = useState(false);
+
+  // Edit Built-in Subscription Profile Settings Dialog (SFW-style)
+  const [editBuiltinOpen, setEditBuiltinOpen] = useState(false);
+  const [editBuiltinAutoUpdate, setEditBuiltinAutoUpdate] = useState(false);
+  const [editBuiltinInterval, setEditBuiltinInterval] = useState('60');
+  const [editBuiltinSaving, setEditBuiltinSaving] = useState(false);
+  const [editBuiltinError, setEditBuiltinError] = useState('');
   const [actionError, setActionError] = useState<string>('');
   const [dismissedLastError, setDismissedLastError] = useState<string>('');
   const [downloadProgress, setDownloadProgress] = useState<KernelDownloadProgress | null>(null);
@@ -403,9 +411,13 @@ export function ProxyWorkbench({
           })
           .catch(() => {});
       }
-      if (statusRunningRef.current) {
-        void syncGroups();
-      }
+      // Quietly refresh status so latestPublishedVersion updates for inline hint without interrupting proxy
+      void api
+        .getStatus()
+        .then((nextStatus) => {
+          if (active) applyStatus(nextStatus);
+        })
+        .catch(() => {});
     };
 
     const scheduleSubscriptionRefresh = () => {
@@ -525,15 +537,16 @@ export function ProxyWorkbench({
         }),
       );
     }
+    // Decoupled: ignore draft node/source edits (`subscription:updated`); only silently sync metadata on publish
     unsubs.push(
       LogsApi.subscribe(
         (ev) => {
           if (!active) return;
-          if (ev === 'subscription:updated' || ev === 'subscription:published') {
+          if (ev === 'subscription:published') {
             scheduleSubscriptionRefresh();
           }
         },
-        { events: ['subscription:updated', 'subscription:published'] },
+        { events: ['subscription:published'] },
       ),
     );
 
@@ -1007,6 +1020,54 @@ export function ProxyWorkbench({
     }
   };
 
+  const handleRefreshBuiltinProfile = async () => {
+    setActionError('');
+    setRefreshingBuiltin(true);
+    try {
+      const next = api.refreshBuiltinProfile
+        ? await api.refreshBuiltinProfile(status.activeProfileId)
+        : await api.reload();
+      applyStatus(next);
+      if (next.running) {
+        await syncGroups();
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRefreshingBuiltin(false);
+    }
+  };
+
+  const handleOpenEditBuiltinProfile = () => {
+    setEditBuiltinAutoUpdate(Boolean(status.activeProfileAutoUpdate));
+    setEditBuiltinInterval(String(Math.max(15, status.activeProfileAutoUpdateInterval ?? 60)));
+    setEditBuiltinError('');
+    setEditBuiltinOpen(true);
+  };
+
+  const handleSaveEditBuiltinProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setEditBuiltinError('');
+    const parsedInterval = Number.parseInt(editBuiltinInterval, 10);
+    const intervalMinutes = Number.isFinite(parsedInterval) ? Math.max(15, parsedInterval) : 60;
+    setEditBuiltinSaving(true);
+    try {
+      if (api.updateBuiltinProfileSettings) {
+        const next = await api.updateBuiltinProfileSettings(
+          status.activeProfileId,
+          editBuiltinAutoUpdate,
+          intervalMinutes,
+        );
+        applyStatus(next);
+      }
+      setEditBuiltinOpen(false);
+    } catch (err) {
+      setEditBuiltinError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setEditBuiltinSaving(false);
+    }
+  };
+
   const handleRefreshRemoteProfile = async (id: string) => {
     setActionError('');
     setRefreshingProfileId(id);
@@ -1468,10 +1529,13 @@ export function ProxyWorkbench({
                     dashboardCards={dashboardCards}
                     busyAction={busyAction}
                     refreshingProfileId={refreshingProfileId}
+                    refreshingBuiltin={refreshingBuiltin}
                     onSelectMode={handleSetMode}
                     onSelectProfile={handleSelectProfile}
                     onToggleSystemProxy={handleToggleSysProxy}
                     onOpenAddProfile={openAddProfileDialog}
+                    onRefreshBuiltinProfile={handleRefreshBuiltinProfile}
+                    onOpenEditBuiltinProfile={handleOpenEditBuiltinProfile}
                     onEditExternalProfile={(profile) => void handleOpenEditProfile(profile)}
                     onRefreshRemoteProfile={(id) => void handleRefreshRemoteProfile(id)}
                     onDeleteExternalProfile={async (id) => {
@@ -2098,6 +2162,121 @@ export function ProxyWorkbench({
                 data-testid="proxy-edit-profile-submit"
               >
                 {editProfileSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>{t('proxy.common.save', '保存', 'Save')}</span>
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogPopup>
+      </Dialog>
+
+      {/* Dialog: Edit Built-in Subscription Profile Settings (SFW-Style) */}
+      <Dialog open={editBuiltinOpen} onOpenChange={setEditBuiltinOpen}>
+        <DialogPopup
+          className="max-w-[440px]"
+          closeLabel={t('proxy.common.close', '关闭', 'Close')}
+          data-testid="proxy-edit-builtin-dialog"
+        >
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <FileCodeIcon className="h-4 w-4 text-[var(--rh-primary)]" />
+              <span>{t('proxy.profile.editBuiltinTitle', '编辑订阅配置', 'Edit Subscription Profile')}</span>
+            </DialogTitle>
+            <DialogDescription>
+              {t(
+                'proxy.profile.editBuiltinDesc',
+                '管理内置订阅方案的自动更新策略，节点编辑不会自动打断当前运行。',
+                'Configure auto-update settings for this built-in profile; node edits never interrupt the running proxy.',
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={(e) => void handleSaveEditBuiltinProfile(e)}>
+            <div className="flex flex-col gap-3 px-4 py-3">
+              <div className="flex items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-3 py-2 text-[12.5px]">
+                <span className="text-[var(--rh-text-muted)]">
+                  {t('proxy.profile.nameRequiredLabel', '配置名称', 'Profile Name')}
+                </span>
+                <span
+                  className="truncate font-medium text-[var(--rh-text-primary)]"
+                  data-testid="proxy-builtin-modal-name"
+                >
+                  {status.activeProfileName || status.activeProfileId || '--'}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-3 py-2 text-[12.5px]">
+                <span className="text-[var(--rh-text-muted)]">
+                  {t('proxy.profile.typeLabel', '配置类型', 'Type')}
+                </span>
+                <Badge variant="primary">
+                  {t('proxy.profile.typeBuiltin', '内置订阅方案', 'Built-in Subscription')}
+                </Badge>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-3 py-2">
+                <span className="text-[12.5px] text-[var(--rh-text-primary)]">
+                  {t('proxy.profile.autoUpdate', '自动更新', 'Auto Update')}
+                </span>
+                <Switch
+                  checked={editBuiltinAutoUpdate}
+                  aria-label={t('proxy.profile.autoUpdate', '自动更新', 'Auto Update')}
+                  data-testid="proxy-builtin-auto-update"
+                  onCheckedChange={setEditBuiltinAutoUpdate}
+                />
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor="proxy-builtin-interval-input"
+                  className="text-[12px] font-medium text-[var(--rh-text-secondary)]"
+                >
+                  {t(
+                    'proxy.profile.intervalLabel',
+                    '更新间隔（分钟，最小 15）',
+                    'Update Interval (minutes, min 15)',
+                  )}
+                </label>
+                <Input
+                  id="proxy-builtin-interval-input"
+                  type="number"
+                  min={15}
+                  value={editBuiltinInterval}
+                  onChange={(e) => setEditBuiltinInterval(e.target.value)}
+                  data-testid="proxy-builtin-interval"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-3 py-2 text-[12px]">
+                <span className="text-[var(--rh-text-muted)]">
+                  {t('proxy.profile.lastUpdatedShort', '最后更新', 'Last updated')}
+                </span>
+                <span
+                  className="mono text-[var(--rh-text-secondary)]"
+                  data-testid="proxy-builtin-modal-last-updated"
+                >
+                  {status.activeProfileLastUpdated
+                    ? safeMonoAscii(
+                        status.activeProfileLastUpdated.replace('T', ' ').slice(0, 16),
+                      )
+                    : '--'}
+                </span>
+              </div>
+
+              {editBuiltinError && (
+                <div className="text-[12px] text-[var(--rh-danger)]">{editBuiltinError}</div>
+              )}
+            </div>
+            <DialogFooter>
+              <Button size="sm" variant="outline" onClick={() => setEditBuiltinOpen(false)}>
+                {t('proxy.common.cancel', '取消', 'Cancel')}
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                variant="primary"
+                disabled={editBuiltinSaving}
+                data-testid="proxy-builtin-edit-submit"
+              >
+                {editBuiltinSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 <span>{t('proxy.common.save', '保存', 'Save')}</span>
               </Button>
             </DialogFooter>

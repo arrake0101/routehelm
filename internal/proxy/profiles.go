@@ -32,6 +32,21 @@ func ManagedProfileFilePath(dataDir, id string) string {
 	return filepath.Join(dataDir, externalProfilesDirName, strings.TrimSpace(id)+".json")
 }
 
+// BuiltinSnapshotFilePath returns <DataDir>/proxy_profiles/builtin_<profileId>.json after validating profileID.
+func BuiltinSnapshotFilePath(dataDir, profileID string) (string, error) {
+	cleanID := strings.TrimSpace(profileID)
+	if cleanID == "" {
+		return "", fmt.Errorf("%w: builtin profile id is required", ErrInvalidProfilePath)
+	}
+	if strings.ContainsAny(cleanID, `/\:*?"<>|`+"\x00") || strings.Contains(cleanID, "..") {
+		return "", fmt.Errorf("%w: invalid builtin profile id %q", ErrInvalidProfilePath, profileID)
+	}
+	if strings.TrimSpace(dataDir) == "" {
+		return "", fmt.Errorf("dataDir is required to locate builtin profile snapshot")
+	}
+	return filepath.Join(dataDir, externalProfilesDirName, "builtin_"+cleanID+".json"), nil
+}
+
 // IsManagedProfileFile reports whether filePath resides strictly inside <DataDir>/proxy_profiles/
 // (excluding index.json).
 func IsManagedProfileFile(dataDir, filePath string) bool {
@@ -62,7 +77,8 @@ type externalProfileRecord struct {
 }
 
 type externalProfilesIndex struct {
-	Profiles []externalProfileRecord `json:"profiles"`
+	Profiles        []externalProfileRecord               `json:"profiles"`
+	BuiltinProfiles map[string]BuiltinProfileSnapshotMeta `json:"builtinProfiles,omitempty"`
 }
 
 func normalizeExternalProfileRecord(rec *externalProfileRecord) {
@@ -399,6 +415,118 @@ func (m *Manager) DeleteExternalProfileWithMeta(id string) (deletedPath, authSec
 	return deletedPath, authSecretRef, removedManagedFile, nil
 }
 
+// WriteBuiltinProfileSnapshot atomically pins a compiled built-in SubscriptionProfile snapshot (0600)
+// to <DataDir>/proxy_profiles/builtin_<profileId>.json and records its version & update metadata.
+func (m *Manager) WriteBuiltinProfileSnapshot(profileID string, content []byte, loadedVersion int) (BuiltinProfileSnapshotMeta, error) {
+	cleanID := strings.TrimSpace(profileID)
+	targetPath, err := BuiltinSnapshotFilePath(m.dataDir, cleanID)
+	if err != nil {
+		return BuiltinProfileSnapshotMeta{}, err
+	}
+	if len(content) == 0 {
+		return BuiltinProfileSnapshotMeta{}, fmt.Errorf("%w: builtin snapshot content is empty", ErrInvalidProfilePath)
+	}
+	if len(content) > maxExternalProfileBytes {
+		return BuiltinProfileSnapshotMeta{}, fmt.Errorf("%w: builtin snapshot content exceeds 4 MiB limit", ErrInvalidProfilePath)
+	}
+	if err := writeFileAtomic(targetPath, content, 0o600); err != nil {
+		return BuiltinProfileSnapshotMeta{}, fmt.Errorf("write builtin profile snapshot: %w", err)
+	}
+
+	m.profilesMu.Lock()
+	defer m.profilesMu.Unlock()
+
+	idx, err := readExternalProfilesIndex(m.dataDir)
+	if err != nil {
+		return BuiltinProfileSnapshotMeta{}, err
+	}
+	if idx.BuiltinProfiles == nil {
+		idx.BuiltinProfiles = make(map[string]BuiltinProfileSnapshotMeta)
+	}
+	meta := idx.BuiltinProfiles[cleanID]
+	meta.ProfileID = cleanID
+	meta.SnapshotPath = targetPath
+	meta.LoadedVersion = loadedVersion
+	meta.LastUpdated = time.Now().UTC().Format(time.RFC3339)
+	meta.AutoUpdateIntervalMinutes = NormalizeAutoUpdateIntervalMinutes(meta.AutoUpdateIntervalMinutes)
+	idx.BuiltinProfiles[cleanID] = meta
+	if err := writeExternalProfilesIndex(m.dataDir, idx); err != nil {
+		return BuiltinProfileSnapshotMeta{}, err
+	}
+	return meta, nil
+}
+
+// GetBuiltinProfileMeta returns the persisted snapshot metadata for a built-in SubscriptionProfile.
+func (m *Manager) GetBuiltinProfileMeta(profileID string) (BuiltinProfileSnapshotMeta, bool, error) {
+	cleanID := strings.TrimSpace(profileID)
+	if cleanID == "" {
+		return BuiltinProfileSnapshotMeta{}, false, nil
+	}
+	m.profilesMu.Lock()
+	defer m.profilesMu.Unlock()
+
+	idx, err := readExternalProfilesIndex(m.dataDir)
+	if err != nil {
+		return BuiltinProfileSnapshotMeta{}, false, err
+	}
+	meta, ok := idx.BuiltinProfiles[cleanID]
+	if !ok {
+		return BuiltinProfileSnapshotMeta{}, false, nil
+	}
+	meta.AutoUpdateIntervalMinutes = NormalizeAutoUpdateIntervalMinutes(meta.AutoUpdateIntervalMinutes)
+	return meta, true, nil
+}
+
+// ListBuiltinProfileMetas returns all persisted built-in profile snapshot metadata entries.
+func (m *Manager) ListBuiltinProfileMetas() ([]BuiltinProfileSnapshotMeta, error) {
+	m.profilesMu.Lock()
+	defer m.profilesMu.Unlock()
+
+	idx, err := readExternalProfilesIndex(m.dataDir)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]BuiltinProfileSnapshotMeta, 0, len(idx.BuiltinProfiles))
+	for _, meta := range idx.BuiltinProfiles {
+		meta.AutoUpdateIntervalMinutes = NormalizeAutoUpdateIntervalMinutes(meta.AutoUpdateIntervalMinutes)
+		out = append(out, meta)
+	}
+	return out, nil
+}
+
+// UpdateBuiltinProfileSettings persists autoUpdate and interval settings for a built-in SubscriptionProfile.
+func (m *Manager) UpdateBuiltinProfileSettings(profileID string, autoUpdate bool, intervalMinutes int) (BuiltinProfileSnapshotMeta, error) {
+	cleanID := strings.TrimSpace(profileID)
+	snapPath, err := BuiltinSnapshotFilePath(m.dataDir, cleanID)
+	if err != nil {
+		return BuiltinProfileSnapshotMeta{}, err
+	}
+	m.profilesMu.Lock()
+	defer m.profilesMu.Unlock()
+
+	idx, err := readExternalProfilesIndex(m.dataDir)
+	if err != nil {
+		return BuiltinProfileSnapshotMeta{}, err
+	}
+	if idx.BuiltinProfiles == nil {
+		idx.BuiltinProfiles = make(map[string]BuiltinProfileSnapshotMeta)
+	}
+	meta := idx.BuiltinProfiles[cleanID]
+	meta.ProfileID = cleanID
+	if strings.TrimSpace(meta.SnapshotPath) == "" {
+		if st, serr := os.Stat(snapPath); serr == nil && !st.IsDir() {
+			meta.SnapshotPath = snapPath
+		}
+	}
+	meta.AutoUpdate = autoUpdate
+	meta.AutoUpdateIntervalMinutes = NormalizeAutoUpdateIntervalMinutes(intervalMinutes)
+	idx.BuiltinProfiles[cleanID] = meta
+	if err := writeExternalProfilesIndex(m.dataDir, idx); err != nil {
+		return BuiltinProfileSnapshotMeta{}, err
+	}
+	return meta, nil
+}
+
 func readExternalProfilesIndex(dataDir string) (externalProfilesIndex, error) {
 	if strings.TrimSpace(dataDir) == "" {
 		return externalProfilesIndex{Profiles: []externalProfileRecord{}}, nil
@@ -417,6 +545,9 @@ func readExternalProfilesIndex(dataDir string) (externalProfilesIndex, error) {
 	}
 	if idx.Profiles == nil {
 		idx.Profiles = []externalProfileRecord{}
+	}
+	if idx.BuiltinProfiles == nil {
+		idx.BuiltinProfiles = make(map[string]BuiltinProfileSnapshotMeta)
 	}
 	for i := range idx.Profiles {
 		normalizeExternalProfileRecord(&idx.Profiles[i])

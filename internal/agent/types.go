@@ -66,9 +66,10 @@ type UIMessagePart struct {
 	WorkflowNodeID   string                   `json:"workflowNodeId,omitempty"`
 	Mode             string                   `json:"mode,omitempty"`       // "parallel" | "serial" | "canary"
 	FailPolicy       string                   `json:"failPolicy,omitempty"` // "stop_on_error" | "continue_on_error"
-	DiffCard         *config.HITLApprovalCard `json:"diffCard,omitempty"`
-	Matrix           []MultiHostHostStatus    `json:"matrix,omitempty"`
-	ConnectorPreview *ConnectorHITLPreview    `json:"connectorPreview,omitempty"`
+	DiffCard            *config.HITLApprovalCard        `json:"diffCard,omitempty"`
+	Matrix              []MultiHostHostStatus           `json:"matrix,omitempty"`
+	ConnectorPreview    *ConnectorHITLPreview           `json:"connectorPreview,omitempty"`
+	SubscriptionPreview *SubscriptionPublishHITLPreview `json:"subscriptionPreview,omitempty"`
 
 	// secret-input-request (zero-trust blocking inline Vault capture)
 	SecretPrompt *SecretPromptState `json:"secretPrompt,omitempty"`
@@ -92,7 +93,8 @@ type ContextRef struct {
 type SessionDTO struct {
 	ID               string   `json:"id"`
 	Title            string   `json:"title"`
-	Category         string   `json:"category"` // "manual" | "cron_report" | "auto_diag" | "multihost"
+	Category         string   `json:"category"` // "manual" | "cron_report" | "auto_diag" | "multihost" | "setup"
+	SetupKey         string   `json:"setupKey,omitempty"`
 	Pinned           bool     `json:"pinned"`
 	Archived         bool     `json:"archived"`
 	Unread           bool     `json:"unread"`
@@ -169,6 +171,7 @@ type SessionUpdatedEvent struct {
 type CreateSessionInput struct {
 	Title          string   `json:"title"`
 	Category       string   `json:"category"`
+	SetupKey       string   `json:"setupKey,omitempty"`
 	HostIDs        []string `json:"hostIds,omitempty"`
 	WorkflowID     string   `json:"workflowId,omitempty"`
 	WorkflowRunID  string   `json:"workflowRunId,omitempty"`
@@ -303,11 +306,34 @@ type HITLState struct {
 	FlowTrustDiff       map[string]any           `json:"flowTrustDiff,omitempty"`
 	Mode           string                   `json:"mode,omitempty"`
 	FailPolicy     string                   `json:"failPolicy,omitempty"`
-	DiffCard         *config.HITLApprovalCard `json:"diffCard,omitempty"`
-	Matrix           []MultiHostHostStatus    `json:"matrix,omitempty"`
-	ConnectorPreview *ConnectorHITLPreview    `json:"connectorPreview,omitempty"`
-	CanaryPending    bool                     `json:"canaryPending,omitempty"`
-	Error            string                   `json:"error,omitempty"`
+	DiffCard            *config.HITLApprovalCard        `json:"diffCard,omitempty"`
+	Matrix              []MultiHostHostStatus           `json:"matrix,omitempty"`
+	ConnectorPreview    *ConnectorHITLPreview           `json:"connectorPreview,omitempty"`
+	SubscriptionPreview *SubscriptionPublishHITLPreview `json:"subscriptionPreview,omitempty"`
+	CanaryPending       bool                            `json:"canaryPending,omitempty"`
+	Error               string                          `json:"error,omitempty"`
+}
+
+// SubscriptionPublishHITLPreview carries structured, redacted subscription assembly & delivery details
+// rendered in the HITL approval card before saving or publishing a subscription profile.
+type SubscriptionPublishHITLPreview struct {
+	Action                 string   `json:"action,omitempty"`
+	ProfileID              string   `json:"profileId,omitempty"`
+	ProfileName            string   `json:"profileName,omitempty"`
+	PublishMode            string   `json:"publishMode,omitempty"`
+	TargetFormat           string   `json:"targetFormat,omitempty"`
+	SelectionMode          string   `json:"selectionMode,omitempty"`
+	NodeCount              int      `json:"nodeCount,omitempty"`
+	ExternalSourceCount    int      `json:"externalSourceCount,omitempty"`
+	RegionAutoGroups       bool     `json:"regionAutoGroups,omitempty"`
+	RemoteQuotaHeaderMode  string   `json:"remoteQuotaHeaderMode,omitempty"`
+	InjectRemoteQuotaNodes bool     `json:"injectRemoteQuotaNodes,omitempty"`
+	StrictLocked           bool     `json:"strictLocked,omitempty"`
+	CloudflareWorkerName   string   `json:"cloudflareWorkerName,omitempty"`
+	CloudflareCustomDomain string   `json:"cloudflareCustomDomain,omitempty"`
+	PublishVersion         int      `json:"publishVersion,omitempty"`
+	CompileOK              *bool    `json:"compileOk,omitempty"`
+	SummaryLines           []string `json:"summaryLines,omitempty"`
 }
 
 type ConnectorHITLPreview struct {

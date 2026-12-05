@@ -169,6 +169,15 @@ export function PickLocalFile(title: string): $CancellablePromise<string> {
 }
 
 /**
+ * RefreshBuiltinProfile explicitly recompiles the built-in SubscriptionProfile into its pinned
+ * snapshot (<dataDir>/proxy_profiles/builtin_<profileId>.json), updates loadedVersion & lastUpdated,
+ * and smoothly hot-reloads Local Proxy if this built-in profile is currently running.
+ */
+export function RefreshBuiltinProfile(profileId: string): $CancellablePromise<$models.ProxyRuntimeStatusDTO> {
+    return $Call.ByID(3489850430, profileId);
+}
+
+/**
  * RefreshRemoteProfile re-downloads and validates a remote profile, updates LastUpdated,
  * and hot-reloads Sidecar ONLY if the downloaded content changed and this profile is active and running.
  */
@@ -260,6 +269,13 @@ export function TestGroupDelay(group: string, testURL: string, timeoutMs: number
  */
 export function TestNodeDelay(node: string, testURL: string, timeoutMs: number): $CancellablePromise<number> {
     return $Call.ByID(1414909434, node, testURL, timeoutMs);
+}
+
+/**
+ * UpdateBuiltinProfileSettings persists autoUpdate and intervalMinutes for a built-in SubscriptionProfile snapshot.
+ */
+export function UpdateBuiltinProfileSettings(profileId: string, autoUpdate: boolean, intervalMinutes: number): $CancellablePromise<$models.ProxyRuntimeStatusDTO> {
+    return $Call.ByID(351861663, profileId, autoUpdate, intervalMinutes);
 }
 
 /**

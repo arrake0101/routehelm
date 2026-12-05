@@ -1,14 +1,19 @@
 package agent
 
 import (
+	"embed"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 )
+
+//go:embed builtin_skills/*/SKILL.md
+var embeddedBuiltinSkillsFS embed.FS
 
 const MaxSkillFileBytes = 64 * 1024 // 64 KiB cap per SKILL.md to prevent OOM & prompt bloat
 
@@ -19,13 +24,33 @@ func IsValidSkillSlug(slug string) bool {
 	return reSkillSlug.MatchString(strings.TrimSpace(slug))
 }
 
-// LoadSkillsReadOnly reads data/skills/*/SKILL.md without mutating any files.
+// LoadSkillsReadOnly reads embedded built-in SKILL.md files and overlays any disk data/skills/*/SKILL.md
+// without mutating any files. Works even when bin/routehelm.exe is launched outside the repo cwd.
 func LoadSkillsReadOnly() []SkillSOP {
-	skillsDir := resolveSkillsDir()
-	if skillsDir == "" {
+	byID := make(map[string]SkillSOP)
+	if sub, err := fs.Sub(embeddedBuiltinSkillsFS, "builtin_skills"); err == nil {
+		for _, s := range loadSkillsFromEmbedFS(sub, "builtin") {
+			byID[s.ID] = s
+		}
+	}
+	if skillsDir := resolveSkillsDir(); skillsDir != "" {
+		for _, s := range loadSkillsFromDir(skillsDir, "builtin") {
+			byID[s.ID] = s
+		}
+	}
+	if len(byID) == 0 {
 		return nil
 	}
-	return loadSkillsFromDir(skillsDir, "builtin")
+	ids := make([]string, 0, len(byID))
+	for id := range byID {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := make([]SkillSOP, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, byID[id])
+	}
+	return out
 }
 
 // LoadSkillsWithUserDir loads both built-in read-only skills and user-saved <homeDir>/skills/*/SKILL.md.
@@ -176,6 +201,7 @@ func skillsDirSignature(homeDir string) string {
 			fmt.Fprintf(&b, "%s:%d:%d;", ent.Name(), info.Size(), info.ModTime().UnixNano())
 		}
 	}
+	b.WriteString("embed=v1;")
 	writeDirSig("b", resolveSkillsDir())
 	cleanHome := strings.TrimSpace(homeDir)
 	if cleanHome != "" {
@@ -220,6 +246,39 @@ func loadSkillsFromDir(skillsDir, source string) []SkillSOP {
 	return out
 }
 
+func loadSkillsFromEmbedFS(fsys fs.FS, source string) []SkillSOP {
+	if fsys == nil {
+		return nil
+	}
+	entries, err := fs.ReadDir(fsys, ".")
+	if err != nil {
+		return nil
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	var out []SkillSOP
+	for _, ent := range entries {
+		if !ent.IsDir() {
+			continue
+		}
+		raw, rerr := fs.ReadFile(fsys, ent.Name()+"/SKILL.md")
+		if rerr != nil || len(raw) == 0 {
+			continue
+		}
+		if len(raw) > MaxSkillFileBytes {
+			raw = raw[:MaxSkillFileBytes]
+		}
+		name, desc, body := parseSkillMarkdown(ent.Name(), string(raw))
+		out = append(out, SkillSOP{
+			ID:          ent.Name(),
+			Name:        name,
+			Description: desc,
+			Content:     body,
+			Source:      source,
+		})
+	}
+	return out
+}
+
 func resolveSkillsDir() string {
 	candidates := []string{
 		strings.TrimSpace(os.Getenv("ROUTEHELM_SKILLS_DIR")),
@@ -228,6 +287,13 @@ func resolveSkillsDir() string {
 		candidates = append(candidates, filepath.Join(legacy, "skills"))
 	}
 	candidates = append(candidates, filepath.Join("data", "skills"))
+	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+		exeDir := filepath.Dir(exe)
+		candidates = append(candidates,
+			filepath.Join(exeDir, "data", "skills"),
+			filepath.Join(exeDir, "..", "data", "skills"),
+		)
+	}
 	for _, dir := range candidates {
 		if dir == "" {
 			continue

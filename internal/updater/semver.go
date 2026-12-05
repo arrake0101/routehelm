@@ -9,9 +9,9 @@ import (
 
 // DefaultAppVersion is overridable at link time via:
 // -ldflags "-X routehelm/internal/updater.DefaultAppVersion=<version>"
-var DefaultAppVersion = "1.0.0"
+var DefaultAppVersion = "1.1.0"
 
-// CurrentAppVersion reads ROUTEHELM_APP_VERSION dynamically, defaulting to 1.0.0.
+// CurrentAppVersion reads ROUTEHELM_APP_VERSION dynamically, defaulting to 1.1.0.
 func CurrentAppVersion() string {
 	if v := strings.TrimSpace(os.Getenv("ROUTEHELM_APP_VERSION")); v != "" {
 		return v

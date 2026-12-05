@@ -17,6 +17,10 @@ import * as agent$0 from "../agent/models.js";
 // @ts-ignore: Unused imports
 import * as vault$0 from "../vault/models.js";
 
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as $models from "./models.js";
+
 export function ApproveHITL(approvalID: string, editedCommand: string, mode: string, failPolicy: string): $CancellablePromise<agent$0.HITLState> {
     return $Call.ByID(3184047264, approvalID, editedCommand, mode, failPolicy);
 }
@@ -79,6 +83,10 @@ export function ListSkills(): $CancellablePromise<agent$0.SkillSOP[] | null> {
 
 export function MarkSessionRead(sessionID: string): $CancellablePromise<void> {
     return $Call.ByID(2468720037, sessionID);
+}
+
+export function OpenOrResumeSetupSession($in: $models.OpenSetupSessionInput): $CancellablePromise<$models.OpenSetupSessionResult> {
+    return $Call.ByID(166697995, $in);
 }
 
 export function PreviewPromptSecrets(raw: string): $CancellablePromise<vault$0.AirlockResult> {

@@ -15,12 +15,14 @@ export interface AgentWorkspacePanelProps {
   hostsRefreshTick?: number;
   contextSeed?: AgentContextSeed | null;
   sharedSessionId?: string;
+  sharedSessionSyncNonce?: number;
   initialDraft?: string;
   sharedContextRefs?: AgentContextRef[];
   composerFocusTick?: number;
   onOpenAgentSettings: () => void;
   onJumpToHost?: (hostId: string) => boolean | void;
   onOpenSubscriptions?: () => void;
+  onOpenProxy?: () => void;
   onJumpToFlow?: (slug: string, stepId?: string) => boolean | void | Promise<boolean | void>;
   onOpenFlowRun?: (slug: string, runId: string) => void;
   onUiNav?: (directive: AgentUiNavDirective) => void;
@@ -94,12 +96,14 @@ function AgentWorkspacePanelImpl({
   hostsRefreshTick = 0,
   contextSeed = null,
   sharedSessionId = '',
+  sharedSessionSyncNonce = 0,
   initialDraft = '',
   sharedContextRefs,
   composerFocusTick = 0,
   onOpenAgentSettings,
   onJumpToHost,
   onOpenSubscriptions,
+  onOpenProxy,
   onJumpToFlow,
   onOpenFlowRun,
   onUiNav,
@@ -401,6 +405,7 @@ function AgentWorkspacePanelImpl({
           mobileHeaderLeft={mobileHeaderLeft}
           contextSeed={effectiveSeed}
           sharedSessionId={sharedSessionId}
+          sharedSessionSyncNonce={sharedSessionSyncNonce}
           initialDraft={initialDraft}
           sharedContextRefs={sharedContextRefs}
           externalFocusTick={composerFocusTick}
@@ -411,6 +416,7 @@ function AgentWorkspacePanelImpl({
           onOpenAgentSettings={onOpenAgentSettings}
           onJumpToHost={onJumpToHost}
           onOpenSubscriptions={onOpenSubscriptions}
+          onOpenProxy={onOpenProxy}
           onJumpToFlow={onJumpToFlow}
           onOpenFlowRun={onOpenFlowRun}
           onUiNav={onUiNav}

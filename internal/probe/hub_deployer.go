@@ -613,8 +613,12 @@ func DeployHostProbeHub(ctx context.Context, deps *HubDeployDeps, req DeployHost
 	if hostID == "" {
 		return DeployHostHubResult{}, fmt.Errorf("%w: fallback hostId is required", ErrInvalidProbeInput)
 	}
-	if _, err := deps.Store.GetHost(ctx, hostID); err != nil {
+	hostRec, err := deps.Store.GetHost(ctx, hostID)
+	if err != nil {
 		return DeployHostHubResult{}, fmt.Errorf("host %q not found: %w", hostID, err)
+	}
+	if elig := EvaluatePanelHostEligibility(hostRec); !elig.Eligible {
+		return DeployHostHubResult{}, fmt.Errorf("%w: host %q (%s) rejected — %s (%s)", ErrHostIneligibleForPanel, elig.Name, hostID, elig.Reason, elig.ReasonEn)
 	}
 
 	port := req.Port

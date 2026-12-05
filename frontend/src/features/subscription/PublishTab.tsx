@@ -2,24 +2,26 @@ import {
   ActivityIcon,
   CheckCircle2Icon,
   CheckIcon,
+  CloudIcon,
   CopyIcon,
   DownloadIcon,
   EyeIcon,
+  LayersIcon,
   Loader2,
   PlayIcon,
   PlusIcon,
-  QrCodeIcon,
   RefreshCwIcon,
   SaveIcon,
   ServerIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
+  SparklesIcon,
   Trash2Icon,
   UploadCloudIcon,
   XCircleIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   AlertDescription,
@@ -40,31 +42,43 @@ import {
   SelectValue,
   Switch,
 } from '@/components/ui';
+import { useSetupConfigActions } from '@/features/agent/InlineSetupWizardCard';
 import { SubscriptionsApi, type HostRecord } from '@/lib/bridge';
-import { resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
+import { hasCjk, resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
 import {
   OFFICIAL_ROUTING_PROFILE_ID,
   TARGET_FORMATS,
+  computeNodeAssembly,
   type CompilePreviewResult,
+  type NodeSelectionMode,
+  type NodeSourceType,
+  type NodeTier,
   type ProfileConnectivityResult,
+  type ProxyNode,
   type PublishAction,
   type PublishHostProbeResult,
   type PublishLog,
   type PublishMode,
   type PublishResult,
+  type RemoteQuotaHeaderMode,
   type RevealedPublishURL,
   type RoutingProfile,
+  type SubscriptionNodeFilter,
   type SubscriptionProfile,
+  type SubscriptionSource,
   type TargetFormat,
 } from '@/lib/subscription-types';
 import { localizeTierLabel, protocolDisplay } from './NodesPoolTab';
 
 const HOST_NONE = '__none__';
+const SELECTABLE_TIERS: NodeTier[] = ['strict', 'quality', 'proxy', 'download'];
 
 export interface PublishTabProps {
   locale: string;
   profiles: SubscriptionProfile[];
   routingProfiles: RoutingProfile[];
+  nodes?: ProxyNode[];
+  sources?: SubscriptionSource[];
   hosts: HostRecord[];
   strictNodeCount?: number;
   publishLogs: PublishLog[];
@@ -79,6 +93,8 @@ export interface PublishTabProps {
   onRevokeSubscription: (profileId: string) => Promise<PublishResult>;
   onExportLocal: (profileId: string) => Promise<PublishResult>;
   onRevealPublishURL: (profileId: string) => Promise<RevealedPublishURL>;
+  onAskAgent?: (profile: SubscriptionProfile) => void;
+  onOpenCloudflareSetup?: () => void;
 }
 
 async function copyTextSafe(text: string): Promise<void> {
@@ -111,9 +127,25 @@ function fileExtensionForFormat(fmt: TargetFormat): string {
 }
 
 function localizePublishMode(locale: string, mode: PublishMode): string {
-  return mode === 'local_export'
-    ? translate(locale, 'sub.publish.modeLocalExport')
-    : translate(locale, 'sub.publish.modeSftpStatic');
+  switch (mode) {
+    case 'cloudflare_worker':
+      return translate(locale, 'sub.publish.modeCloudflareWorker');
+    case 'local_export':
+      return translate(locale, 'sub.publish.modeLocalExport');
+    default:
+      return translate(locale, 'sub.publish.modeSftpStatic');
+  }
+}
+
+function publishModeShortLabel(locale: string, mode: PublishMode): string {
+  switch (mode) {
+    case 'cloudflare_worker':
+      return 'CF Workers';
+    case 'local_export':
+      return translate(locale, 'sub.publish.modeLocalShort');
+    default:
+      return 'SFTP';
+  }
 }
 
 function localizePublishAction(locale: string, action: PublishAction): string {
@@ -138,10 +170,24 @@ function formatShortTime(iso?: string): string {
   return iso.replace('T', ' ').slice(0, 16);
 }
 
+function buildMaskedUrlPreview(draft: SubscriptionProfile): string {
+  if (draft.publishMode === 'cloudflare_worker') {
+    const custom = (draft.cloudflareCustomDomain || '')
+      .trim()
+      .replace(/^https?:\/\//i, '')
+      .replace(/\/+$/, '');
+    const host = custom || `${(draft.cloudflareWorkerName || 'routehelm-sub').trim() || 'routehelm-sub'}.workers.dev`;
+    return `https://${host}/s/********`;
+  }
+  return `${(draft.publicBaseUrl || 'https://sub.example.com').replace(/\/$/, '')}/s/********/${draft.fileSlug}.${fileExtensionForFormat(draft.targetFormat)}`;
+}
+
 export function PublishTab({
   locale,
   profiles,
   routingProfiles,
+  nodes = [],
+  sources = [],
   hosts,
   strictNodeCount,
   publishLogs,
@@ -156,9 +202,12 @@ export function PublishTab({
   onRevokeSubscription,
   onExportLocal,
   onRevealPublishURL,
+  onAskAgent,
+  onOpenCloudflareSetup,
 }: PublishTabProps): React.ReactElement {
-  const t = (k: string) => translate(locale, k);
+  const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
   const isZh = resolveEffectiveLocale(locale).toLowerCase().startsWith('zh');
+  const setupActions = useSetupConfigActions();
 
   const [selectedId, setSelectedId] = useState<string>(() => profiles[0]?.id ?? '');
   const [draftState, setDraft] = useState<SubscriptionProfile | null>(() =>
@@ -179,7 +228,7 @@ export function PublishTab({
   const [connectivity, setConnectivity] = useState<ProfileConnectivityResult | null>(null);
   const [revealed, setRevealed] = useState<RevealedPublishURL | null>(null);
   const [qrSvgDataUri, setQrSvgDataUri] = useState('');
-  const [qrOpen, setQrOpen] = useState(false);
+  const [qrLoading, setQrLoading] = useState(false);
   const [copiedWhich, setCopiedWhich] = useState<'url' | 'singbox' | 'clash' | null>(null);
 
   // Confirm dialogs
@@ -196,6 +245,9 @@ export function PublishTab({
   const [pendingDelete, setPendingDelete] = useState<SubscriptionProfile | null>(null);
   const [deleteError, setDeleteError] = useState('');
 
+  const onRevealRef = useRef(onRevealPublishURL);
+  onRevealRef.current = onRevealPublishURL;
+
   // Wipe revealed URL on unmount
   useEffect(() => {
     return () => {
@@ -211,53 +263,106 @@ export function PublishTab({
       return;
     }
     const found = profiles.find((p) => p.id === selectedId) ?? profiles[0];
-    if (found && (!draftState || !profiles.some((p) => p.id === draftState.id) || found.id !== draftState.id)) {
+    if (
+      found &&
+      (!draftState || !profiles.some((p) => p.id === draftState.id) || found.id !== draftState.id)
+    ) {
       setSelectedId(found.id);
       setDraft(cloneSubProfile(found));
       setPreview(null);
       setRevealed(null);
       setQrSvgDataUri('');
-      setQrOpen(false);
     }
   }, [profiles, selectedId, draftState]);
 
-  // Offline SVG QR generation when QR panel is open and revealed URL is present
+  const isPublishedDeliverable = Boolean(
+    draft &&
+      draft.id &&
+      draft.lastPublishedAt &&
+      (draft.publishMode === 'cloudflare_worker' || draft.publishMode === 'sftp_static'),
+  );
+
+  // Automatically reveal & render scannable SVG QR directly whenever a profile is published
   useEffect(() => {
-    let cancelled = false;
-    const isClash = draft?.targetFormat === 'clash_mihomo';
-    const clashFallback = revealed?.subscribeUrl
-      ? `clash://install-config?url=${encodeURIComponent(revealed.subscribeUrl)}&name=${encodeURIComponent(draft?.name || 'RouteHelm')}`
-      : '';
-    const qrTarget = isClash
-      ? revealed?.clashImportUrl || clashFallback || revealed?.subscribeUrl || ''
-      : revealed?.singboxImportUrl || revealed?.subscribeUrl || '';
-    if (!qrOpen || !qrTarget) {
+    if (!isPublishedDeliverable || !draft) {
+      setRevealed(null);
       setQrSvgDataUri('');
+      setQrLoading(false);
       return;
     }
-    void import('qrcode')
-      .then((mod) => {
+    let cancelled = false;
+    setQrLoading(true);
+    void onRevealRef
+      .current(draft.id)
+      .then(async (data) => {
+        if (cancelled) return;
+        setRevealed(data);
+        const qrTarget =
+          draft.publishMode === 'cloudflare_worker'
+            ? data.subscribeUrl
+            : draft.targetFormat === 'clash_mihomo'
+              ? data.clashImportUrl ||
+                `clash://install-config?url=${encodeURIComponent(data.subscribeUrl)}&name=${encodeURIComponent(draft.name || 'RouteHelm')}`
+              : data.singboxImportUrl || data.subscribeUrl;
+        if (!qrTarget) {
+          setQrSvgDataUri('');
+          return;
+        }
+        const mod = await import('qrcode');
         const qr = mod.default ?? mod;
-        return qr.toString(qrTarget, {
+        const svg = await qr.toString(qrTarget, {
           type: 'svg',
           margin: 2,
-          width: 176,
+          width: 164,
           errorCorrectionLevel: 'M',
           color: { dark: '#111827', light: '#ffffff' },
         });
-      })
-      .then((svg) => {
         if (!cancelled) {
           setQrSvgDataUri(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
         }
       })
       .catch(() => {
-        if (!cancelled) setQrSvgDataUri('');
+        if (!cancelled) {
+          setQrSvgDataUri('');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setQrLoading(false);
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [qrOpen, revealed, draft?.targetFormat, draft?.name]);
+  }, [
+    isPublishedDeliverable,
+    draft?.id,
+    draft?.lastPublishedAt,
+    draft?.lastSha256,
+    draft?.publishMode,
+    draft?.publishVersion,
+    draft?.targetFormat,
+    draft?.name,
+  ]);
+
+  const assembly = useMemo(
+    () => (draft ? computeNodeAssembly(nodes, draft.nodeFilter) : null),
+    [nodes, draft],
+  );
+
+  const sourceNameById = useMemo(
+    () => new Map(sources.map((s) => [s.id, s.name])),
+    [sources],
+  );
+
+  const cloudflareConnectorItem = useMemo(() => {
+    const cid = draft?.cloudflareConnectorId || 'cloudflare';
+    return setupActions?.inbox?.items.find((it) => it.id === cid) ?? null;
+  }, [setupActions?.inbox?.items, draft?.cloudflareConnectorId]);
+
+  const updateFilter = (updater: (prev: SubscriptionNodeFilter) => SubscriptionNodeFilter) => {
+    setDraft((prev) => (prev ? { ...prev, nodeFilter: updater(prev.nodeFilter) } : prev));
+  };
 
   const selectProfile = (p: SubscriptionProfile) => {
     setSelectedId(p.id);
@@ -266,7 +371,6 @@ export function PublishTab({
     setConnectivity(null);
     setRevealed(null);
     setQrSvgDataUri('');
-    setQrOpen(false);
     setErrorMsg('');
     setStatusMsg('');
   };
@@ -282,9 +386,23 @@ export function PublishTab({
         name: t('sub.publish.newProfileDefaultName'),
         targetFormat: 'singbox_mobile',
         routingProfileId: routingProfiles[0]?.id || OFFICIAL_ROUTING_PROFILE_ID,
-        nodeFilter: { activeOnly: true, primaryPerHostOnly: true },
+        nodeFilter: {
+          selectionMode: 'rule',
+          sourceTypes: ['self_hosted', 'manual'],
+          sourceIds: [],
+          excludeNodeIds: [],
+          includeExternalSubscriptions: false,
+          activeOnly: true,
+          primaryPerHostOnly: true,
+        },
         strictGuard: true,
-        publishMode: 'sftp_static',
+        regionAutoGroups: false,
+        remoteQuotaHeaderMode: 'auto',
+        injectRemoteQuotaNodes: false,
+        publishMode: 'cloudflare_worker',
+        cloudflareConnectorId: 'cloudflare',
+        cloudflareWorkerName: 'routehelm-sub',
+        cloudflareCustomDomain: '',
         publishHostId: hosts[0]?.id || '',
         publicBaseUrl: 'https://sub.example.com',
         remoteDir: '/var/www/routehelm-sub',
@@ -308,7 +426,6 @@ export function PublishTab({
       const saved = await onSaveProfile(draft);
       setDraft(cloneSubProfile(saved));
       setSelectedId(saved.id);
-      setRevealed(null);
       setStatusMsg(t('sub.publish.savedNotice'));
       return saved;
     } catch (err) {
@@ -457,17 +574,6 @@ export function PublishTab({
     window.setTimeout(() => setCopiedWhich(null), 1600);
   };
 
-  const handleToggleQr = async () => {
-    if (qrOpen) {
-      setQrOpen(false);
-      return;
-    }
-    const data = await ensureRevealed();
-    if (data) {
-      setQrOpen(true);
-    }
-  };
-
   const confirmRotateToken = async () => {
     if (!draft) return;
     setRotateError('');
@@ -476,7 +582,6 @@ export function PublishTab({
       setDraft(cloneSubProfile(res.profile));
       setRevealed(null);
       setQrSvgDataUri('');
-      setQrOpen(false);
       setStatusMsg(res.verifyMessage || t('sub.publish.rotatedNotice'));
       setRotateConfirmOpen(false);
     } catch (err) {
@@ -492,7 +597,6 @@ export function PublishTab({
       setDraft(cloneSubProfile(res.profile));
       setRevealed(null);
       setQrSvgDataUri('');
-      setQrOpen(false);
       setStatusMsg(res.verifyMessage || t('sub.publish.revokedNotice'));
       setRevokeConfirmOpen(false);
     } catch (err) {
@@ -511,19 +615,171 @@ export function PublishTab({
     }
   };
 
+  const handleOpenCloudflareConfig = () => {
+    if (onOpenCloudflareSetup) {
+      onOpenCloudflareSetup();
+      return;
+    }
+    const isExpired = cloudflareConnectorItem?.status === 'expired';
+    setupActions?.openConfigDrawer({
+      targetKind: 'connector',
+      targetId: draft?.cloudflareConnectorId || 'cloudflare',
+      mode: isExpired ? 'rotate' : 'setup',
+    });
+  };
+
+  // Node Assembly helpers
+  const selectionMode: NodeSelectionMode =
+    draft?.nodeFilter.selectionMode === 'manual' ? 'manual' : 'rule';
+
+  const handleSwitchSelectionMode = (nextMode: NodeSelectionMode) => {
+    if (!draft || nextMode === selectionMode) return;
+    if (nextMode === 'manual') {
+      const existingPicks = draft.nodeFilter.includeNodeIds ?? [];
+      const seededPicks =
+        existingPicks.length > 0
+          ? existingPicks
+          : (assembly?.assembled ?? []).map((n) => n.id);
+      updateFilter((prev) => ({
+        ...prev,
+        selectionMode: 'manual',
+        includeNodeIds: seededPicks,
+      }));
+    } else {
+      updateFilter((prev) => ({
+        ...prev,
+        selectionMode: 'rule',
+        sourceTypes: prev.sourceTypes ?? ['self_hosted', 'manual'],
+        sourceIds: prev.sourceIds ?? [],
+        includeNodeIds: [],
+      }));
+    }
+  };
+
+  const isSourceTypeSelected = (st: 'self_hosted' | 'manual'): boolean => {
+    if (!draft) return true;
+    const types = draft.nodeFilter.sourceTypes;
+    if (types === undefined) return true;
+    return types.includes(st);
+  };
+
+  const toggleBuiltInSourceType = (st: 'self_hosted' | 'manual') => {
+    updateFilter((prev) => {
+      const base: NodeSourceType[] =
+        prev.sourceTypes !== undefined
+          ? prev.sourceTypes.filter((x) => x !== 'subscription')
+          : ['self_hosted', 'manual'];
+      const has = base.includes(st);
+      const next = has ? base.filter((x) => x !== st) : [...base, st];
+      return {
+        ...prev,
+        selectionMode: 'rule',
+        sourceTypes: next,
+      };
+    });
+  };
+
+  const isExternalSourceSelected = (sourceId: string): boolean => {
+    if (!draft) return false;
+    const ids = draft.nodeFilter.sourceIds ?? [];
+    if (ids.length > 0) return ids.includes(sourceId);
+    if (
+      draft.nodeFilter.includeExternalSubscriptions === true ||
+      draft.nodeFilter.sourceTypes?.includes('subscription')
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const toggleExternalSource = (sourceId: string) => {
+    updateFilter((prev) => {
+      const prevIds = prev.sourceIds ?? [];
+      let currentIds: string[];
+      if (
+        prevIds.length === 0 &&
+        (prev.includeExternalSubscriptions === true || prev.sourceTypes?.includes('subscription'))
+      ) {
+        currentIds = sources.map((s) => s.id);
+      } else {
+        currentIds = prevIds.slice();
+      }
+      const nextIds = currentIds.includes(sourceId)
+        ? currentIds.filter((id) => id !== sourceId)
+        : [...currentIds, sourceId];
+      const nextTypes =
+        prev.sourceTypes !== undefined
+          ? prev.sourceTypes.filter((x) => x !== 'subscription')
+          : (['self_hosted', 'manual'] as NodeSourceType[]);
+      return {
+        ...prev,
+        selectionMode: 'rule',
+        sourceTypes: nextTypes,
+        sourceIds: nextIds,
+        includeExternalSubscriptions: nextIds.length > 0,
+      };
+    });
+  };
+
+  const isTierSelected = (tier: NodeTier): boolean => {
+    const tiers = draft?.nodeFilter.tiers;
+    if (!tiers || tiers.length === 0) return true;
+    return tiers.includes(tier);
+  };
+
+  const toggleTier = (tier: NodeTier) => {
+    updateFilter((prev) => {
+      const cur = prev.tiers && prev.tiers.length > 0 ? prev.tiers.slice() : SELECTABLE_TIERS.slice();
+      const has = cur.includes(tier);
+      const next = has ? cur.filter((x) => x !== tier) : [...cur, tier];
+      if (next.length === 0 || next.length === SELECTABLE_TIERS.length) {
+        const rest = { ...prev };
+        delete rest.tiers;
+        return rest;
+      }
+      return { ...prev, tiers: next };
+    });
+  };
+
+  const toggleExcludeNode = (nodeId: string) => {
+    updateFilter((prev) => {
+      const cur = prev.excludeNodeIds ?? [];
+      const next = cur.includes(nodeId) ? cur.filter((id) => id !== nodeId) : [...cur, nodeId];
+      return { ...prev, excludeNodeIds: next };
+    });
+  };
+
+  const toggleManualNode = (nodeId: string) => {
+    updateFilter((prev) => {
+      const cur = prev.includeNodeIds ?? [];
+      const next = cur.includes(nodeId) ? cur.filter((id) => id !== nodeId) : [...cur, nodeId];
+      return { ...prev, selectionMode: 'manual', includeNodeIds: next };
+    });
+  };
+
   const profileLogs = publishLogs.filter((l) => !draft || l.profileId === draft.id);
-  const maskedUrl = draft
-    ? `${(draft.publicBaseUrl || 'https://sub.example.com').replace(/\/$/, '')}/s/********/${draft.fileSlug}.${fileExtensionForFormat(draft.targetFormat)}`
-    : '';
+  const maskedUrl = draft ? buildMaskedUrlPreview(draft) : '';
   const selectedRouting = routingProfiles.find((r) => r.id === draft?.routingProfileId);
   const selectedHost = hosts.find((h) => h.id === draft?.publishHostId);
+
+  const assembledStrictCount = assembly
+    ? assembly.assembled.filter((n) => n.tier === 'strict').length
+    : strictNodeCount ?? 0;
+
+  const quotaHeaderModeLabel = (mode: RemoteQuotaHeaderMode): string => {
+    if (mode === 'auto' || !mode) return t('sub.publish.quotaHeaderAuto');
+    if (mode === 'tightest') return t('sub.publish.quotaHeaderTightest');
+    if (mode === 'off') return t('sub.publish.quotaHeaderOff');
+    const srcName = sourceNameById.get(mode);
+    return srcName ? `${t('sub.publish.quotaHeaderPinnedPrefix')}: ${srcName}` : mode;
+  };
 
   return (
     <div
       className="flex min-h-0 flex-1 gap-3 overflow-hidden"
       data-testid="sub-publish-tab"
     >
-      {/* Left Multi-Profile Sidebar */}
+      {/* Left Multi-Profile Sidebar + Quiet AI Entry at Bottom */}
       <aside className="flex w-[228px] shrink-0 flex-col overflow-hidden rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)]">
         <div className="flex items-center justify-between gap-1.5 border-b border-[var(--rh-border-subtle)] px-3 py-2.5">
           <span className="text-[12px] font-semibold text-[var(--rh-text-primary)]">
@@ -571,10 +827,15 @@ export function PublishTab({
                       <span className="w-full truncate text-[12px] font-medium text-[var(--rh-text-primary)]">
                         {p.name}
                       </span>
-                      <div className="flex items-center gap-1">
+                      <div className="flex flex-wrap items-center gap-1">
                         <Badge variant="neutral" className="px-1.5 py-0 text-[9.5px]">
-                          {localizeFormat(locale, p.targetFormat)}
+                          {publishModeShortLabel(locale, p.publishMode)}
                         </Badge>
+                        {typeof p.publishVersion === 'number' && p.publishVersion > 0 && (
+                          <span className="mono text-[9.5px] text-[var(--rh-text-muted)]">
+                            v{p.publishVersion}
+                          </span>
+                        )}
                         {p.lastPublishedAt && (
                           <span
                             className="h-1.5 w-1.5 rounded-full bg-[var(--rh-success)]"
@@ -606,9 +867,25 @@ export function PublishTab({
             </div>
           )}
         </ScrollArea>
+
+        {/* Quiet AI Entry in Left Profile Sidebar Footer */}
+        {onAskAgent && (
+          <div className="border-t border-[var(--rh-border-subtle)] p-2">
+            <button
+              type="button"
+              disabled={!draft}
+              data-testid="sub-publish-ai-assist-btn"
+              onClick={() => draft && onAskAgent(draft)}
+              className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/70 px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--rh-text-secondary)] transition-colors hover:border-[var(--rh-agent-border)] hover:bg-[var(--rh-agent-soft)]/60 hover:text-[var(--rh-agent-text)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <SparklesIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">{t('sub.publish.aiAssistBtn')}</span>
+            </button>
+          </div>
+        )}
       </aside>
 
-      {/* Right Workbench: Config + Pre-Flight Compile + Delivery Card + History */}
+      {/* Right Workbench: Card 1 Assembly -> Card 2 Target -> Card 3 Delivery -> Connectivity/Preview/History */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)]">
         {!draft ? (
           <div className="flex flex-1 items-center justify-center text-[12px] text-[var(--rh-text-muted)]">
@@ -622,17 +899,18 @@ export function PublishTab({
                 <span className="truncate text-[13px] font-semibold text-[var(--rh-text-primary)]">
                   {draft.name}
                 </span>
+                {typeof draft.publishVersion === 'number' && draft.publishVersion > 0 && (
+                  <Badge variant="neutral" className="mono px-1.5 py-0 text-[10px]">
+                    v{draft.publishVersion}
+                  </Badge>
+                )}
                 {(() => {
                   const locked = preview
                     ? Boolean(preview.strictLocked)
-                    : typeof strictNodeCount === 'number'
-                      ? strictNodeCount === 0
-                      : false;
+                    : assembledStrictCount === 0;
                   return (
                     <Badge variant={locked ? 'warning' : 'success'}>
-                      {locked
-                        ? t('sub.publish.strictLocked')
-                        : t('sub.publish.strictPass')}
+                      {locked ? t('sub.publish.strictLocked') : t('sub.publish.strictPass')}
                     </Badge>
                   );
                 })()}
@@ -684,25 +962,27 @@ export function PublishTab({
                   )}
                   {t('sub.publish.testConnectivityBtn')}
                 </Button>
+                {draft.publishMode !== 'local_export' && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="primary"
+                    disabled={Boolean(busyAction)}
+                    data-testid="sub-publish-now-btn"
+                    onClick={() => void handlePublishNow()}
+                  >
+                    {busyAction === 'publish' ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <UploadCloudIcon className="h-3 w-3" />
+                    )}
+                    {t('sub.publish.publishBtn')}
+                  </Button>
+                )}
                 <Button
                   type="button"
                   size="xs"
-                  variant="primary"
-                  disabled={Boolean(busyAction)}
-                  data-testid="sub-publish-now-btn"
-                  onClick={() => void handlePublishNow()}
-                >
-                  {busyAction === 'publish' ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    <UploadCloudIcon className="h-3 w-3" />
-                  )}
-                  {t('sub.publish.publishBtn')}
-                </Button>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
+                  variant={draft.publishMode === 'local_export' ? 'primary' : 'outline'}
                   disabled={Boolean(busyAction)}
                   data-testid="sub-export-local-btn"
                   onClick={() => void handleExportLocal()}
@@ -730,15 +1010,246 @@ export function PublishTab({
                   </Alert>
                 )}
 
-                {/* 1. Profile Configuration Card */}
-                <Card>
+                {/* Card 1: Node Assembly (Rule + Fine-tune vs Manual Pick) */}
+                <Card data-testid="sub-assembly-card">
+                  <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+                    <CardTitle className="flex items-center gap-1.5 text-[12.5px]">
+                      <LayersIcon className="h-3.5 w-3.5 text-[var(--rh-primary)]" />
+                      <span>{t('sub.publish.assemblyCardTitle')}</span>
+                    </CardTitle>
+                    <Badge variant="primary" data-testid="sub-assembly-count-badge">
+                      {t('sub.publish.assemblyCount', {
+                        selected: assembly?.assembled.length ?? 0,
+                        total: assembly?.activePool.length ?? 0,
+                      })}
+                    </Badge>
+                  </CardHeader>
+                  <CardContent className="flex flex-col gap-3 px-3.5 pb-3.5">
+                    {/* Clean Mode Switch */}
+                    <div
+                      className="inline-flex w-fit rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] p-0.5"
+                      role="radiogroup"
+                      aria-label={t('sub.publish.assemblyCardTitle')}
+                    >
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={selectionMode === 'rule'}
+                        data-testid="sub-assembly-mode-rule"
+                        onClick={() => handleSwitchSelectionMode('rule')}
+                        className={`cursor-pointer rounded-[var(--rh-radius-xs)] px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                          selectionMode === 'rule'
+                            ? 'bg-[var(--rh-bg-surface)] text-[var(--rh-text-primary)] shadow-xs'
+                            : 'text-[var(--rh-text-secondary)] hover:text-[var(--rh-text-primary)]'
+                        }`}
+                      >
+                        {t('sub.publish.assemblyModeRule')}
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={selectionMode === 'manual'}
+                        data-testid="sub-assembly-mode-manual"
+                        onClick={() => handleSwitchSelectionMode('manual')}
+                        className={`cursor-pointer rounded-[var(--rh-radius-xs)] px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                          selectionMode === 'manual'
+                            ? 'bg-[var(--rh-bg-surface)] text-[var(--rh-text-primary)] shadow-xs'
+                            : 'text-[var(--rh-text-secondary)] hover:text-[var(--rh-text-primary)]'
+                        }`}
+                      >
+                        {t('sub.publish.assemblyModeManual')}
+                      </button>
+                    </div>
+
+                    {selectionMode === 'rule' ? (
+                      <>
+                        {/* Source Filter Chips */}
+                        <div className="flex flex-col gap-1.5">
+                          <span className="text-[11px] font-medium text-[var(--rh-text-secondary)]">
+                            {t('sub.publish.assemblySourcesLabel')}
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              aria-pressed={isSourceTypeSelected('self_hosted')}
+                              data-testid="sub-assembly-src-self_hosted"
+                              onClick={() => toggleBuiltInSourceType('self_hosted')}
+                              className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                                isSourceTypeSelected('self_hosted')
+                                  ? 'border-[var(--rh-primary-border)] bg-[var(--rh-primary-soft)] text-[var(--rh-brand-text)]'
+                                  : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]'
+                              }`}
+                            >
+                              {isSourceTypeSelected('self_hosted') && (
+                                <CheckIcon className="h-3 w-3 shrink-0" />
+                              )}
+                              <span>{t('sub.publish.srcSelfHosted')}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              aria-pressed={isSourceTypeSelected('manual')}
+                              data-testid="sub-assembly-src-manual"
+                              onClick={() => toggleBuiltInSourceType('manual')}
+                              className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                                isSourceTypeSelected('manual')
+                                  ? 'border-[var(--rh-primary-border)] bg-[var(--rh-primary-soft)] text-[var(--rh-brand-text)]'
+                                  : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]'
+                              }`}
+                            >
+                              {isSourceTypeSelected('manual') && (
+                                <CheckIcon className="h-3 w-3 shrink-0" />
+                              )}
+                              <span>{t('sub.publish.srcManualResidential')}</span>
+                            </button>
+
+                            {sources.map((src) => {
+                              const checked = isExternalSourceSelected(src.id);
+                              return (
+                                <button
+                                  key={src.id}
+                                  type="button"
+                                  aria-pressed={checked}
+                                  data-testid={`sub-assembly-ext-${src.id}`}
+                                  onClick={() => toggleExternalSource(src.id)}
+                                  className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                                    checked
+                                      ? 'border-[var(--rh-primary-border)] bg-[var(--rh-primary-soft)] text-[var(--rh-brand-text)]'
+                                      : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]'
+                                  }`}
+                                >
+                                  {checked && <CheckIcon className="h-3 w-3 shrink-0" />}
+                                  <span>{src.name}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Tier Filter Chips + Primary-per-Host Switch */}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="mr-0.5 text-[11px] font-medium text-[var(--rh-text-secondary)]">
+                              {t('sub.publish.assemblyTiersLabel')}
+                            </span>
+                            {SELECTABLE_TIERS.map((tier) => {
+                              const active = isTierSelected(tier);
+                              return (
+                                <button
+                                  key={tier}
+                                  type="button"
+                                  aria-pressed={active}
+                                  data-testid={`sub-assembly-tier-${tier}`}
+                                  onClick={() => toggleTier(tier)}
+                                  className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                                    active
+                                      ? 'border-[var(--rh-primary-border)] bg-[var(--rh-primary-soft)] text-[var(--rh-brand-text)]'
+                                      : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]'
+                                  }`}
+                                >
+                                  <span>{localizeTierLabel(locale, tier)}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          <div className="flex items-center gap-2 text-[11.5px]">
+                            <span className="text-[var(--rh-text-secondary)]">
+                              {t('sub.publish.primaryPerHostLabel')}
+                            </span>
+                            <Switch
+                              checked={Boolean(draft.nodeFilter.primaryPerHostOnly)}
+                              aria-label={t('sub.publish.primaryPerHostLabel')}
+                              data-testid="sub-profile-primary-only"
+                              onCheckedChange={(checked) =>
+                                updateFilter((prev) => ({ ...prev, primaryPerHostOnly: checked }))
+                              }
+                            />
+                          </div>
+                        </div>
+
+                        {/* Compact Matched Node Chip Preview (click to exclude / restore) */}
+                        <div
+                          className="flex flex-wrap items-center gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/50 p-2"
+                          data-testid="sub-assembly-preview-chips"
+                        >
+                          {assembly && assembly.ruleCandidates.length > 0 ? (
+                            assembly.ruleCandidates.map((n) => {
+                              const excluded = assembly.excludedIds.has(n.id);
+                              return (
+                                <button
+                                  key={n.id}
+                                  type="button"
+                                  aria-pressed={!excluded}
+                                  data-testid={`sub-assembly-node-chip-${n.id}`}
+                                  onClick={() => toggleExcludeNode(n.id)}
+                                  className={`inline-flex cursor-pointer items-center gap-1 rounded-[var(--rh-radius-sm)] border px-2 py-0.5 text-[11px] transition-colors ${
+                                    excluded
+                                      ? 'border-dashed border-[var(--rh-border-subtle)] bg-transparent text-[var(--rh-text-muted)] line-through opacity-65 hover:opacity-100'
+                                      : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] text-[var(--rh-text-primary)] hover:border-[var(--rh-danger-border)]'
+                                  }`}
+                                >
+                                  <span className="max-w-[180px] truncate">{n.name}</span>
+                                </button>
+                              );
+                            })
+                          ) : (
+                            <span className="text-[11px] text-[var(--rh-text-muted)]">
+                              {t('sub.publish.assemblyEmptyHint')}
+                            </span>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      /* Manual Mode: Direct Clickable Node Selection Chips */
+                      <div
+                        className="flex flex-wrap items-center gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/50 p-2"
+                        data-testid="sub-assembly-manual-chips"
+                      >
+                        {assembly && assembly.activePool.length > 0 ? (
+                          assembly.activePool.map((n) => {
+                            const picked = (draft.nodeFilter.includeNodeIds ?? []).includes(n.id);
+                            return (
+                              <button
+                                key={n.id}
+                                type="button"
+                                aria-pressed={picked}
+                                data-testid={`sub-assembly-manual-chip-${n.id}`}
+                                onClick={() => toggleManualNode(n.id)}
+                                className={`inline-flex cursor-pointer items-center gap-1 rounded-[var(--rh-radius-sm)] border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                                  picked
+                                    ? 'border-[var(--rh-primary-border)] bg-[var(--rh-primary-soft)] text-[var(--rh-brand-text)]'
+                                    : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] text-[var(--rh-text-secondary)] hover:text-[var(--rh-text-primary)]'
+                                }`}
+                              >
+                                {picked && <CheckIcon className="h-3 w-3 shrink-0" />}
+                                <span className="max-w-[180px] truncate">{n.name}</span>
+                              </button>
+                            );
+                          })
+                        ) : (
+                          <span className="text-[11px] text-[var(--rh-text-muted)]">
+                            {t('sub.publish.assemblyEmptyHint')}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+
+                {/* Card 2: Assembly & Publish Target */}
+                <Card data-testid="sub-publish-target-card">
                   <CardHeader className="px-3.5 py-2.5">
                     <CardTitle className="text-[12.5px]">
                       {t('sub.publish.configCardTitle')}
                     </CardTitle>
                   </CardHeader>
                   <CardContent className="flex flex-col gap-3 px-3.5 pb-3.5">
-                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                    <div
+                      className={`grid grid-cols-1 gap-2.5 sm:grid-cols-2 ${
+                        draft.publishMode === 'cloudflare_worker' ? 'lg:grid-cols-2' : 'lg:grid-cols-4'
+                      }`}
+                    >
                       <label className="flex flex-col gap-1 text-[11px] text-[var(--rh-text-secondary)]">
                         <span>{t('sub.publish.profileNameLabel')}</span>
                         <Input
@@ -748,35 +1259,6 @@ export function PublishTab({
                           onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                           className="h-8 text-[12px]"
                         />
-                      </label>
-
-                      <label className="flex flex-col gap-1 text-[11px] text-[var(--rh-text-secondary)]">
-                        <span>{t('sub.publish.formatLabel')}</span>
-                        <Select
-                          value={draft.targetFormat}
-                          onValueChange={(v) => {
-                            if (!v) return;
-                            setDraft({ ...draft, targetFormat: v as TargetFormat });
-                            setRevealed(null);
-                            setQrOpen(false);
-                            setQrSvgDataUri('');
-                          }}
-                        >
-                          <SelectTrigger
-                            aria-label={t('sub.publish.formatLabel')}
-                            data-testid="sub-profile-format-select"
-                            className="h-8 text-[12px]"
-                          >
-                            <SelectValue>{localizeFormat(locale, draft.targetFormat)}</SelectValue>
-                          </SelectTrigger>
-                          <SelectPopup>
-                            {TARGET_FORMATS.map((fmt) => (
-                              <SelectItem key={fmt} value={fmt}>
-                                {localizeFormat(locale, fmt)}
-                              </SelectItem>
-                            ))}
-                          </SelectPopup>
-                        </Select>
                       </label>
 
                       <label className="flex flex-col gap-1 text-[11px] text-[var(--rh-text-secondary)]">
@@ -810,38 +1292,69 @@ export function PublishTab({
                         </Select>
                       </label>
 
-                      <label className="flex flex-col gap-1 text-[11px] text-[var(--rh-text-secondary)]">
-                        <span>{t('sub.publish.fileSlugLabel')}</span>
-                        <Input
-                          aria-label={t('sub.publish.fileSlugLabel')}
-                          data-testid="sub-profile-slug-input"
-                          className="mono h-8 text-[12px]"
-                          value={draft.fileSlug}
-                          onChange={(e) => setDraft({ ...draft, fileSlug: e.target.value })}
-                        />
-                      </label>
+                      {draft.publishMode !== 'cloudflare_worker' && (
+                        <>
+                          <label className="flex flex-col gap-1 text-[11px] text-[var(--rh-text-secondary)]">
+                            <span>{t('sub.publish.formatLabel')}</span>
+                            <Select
+                              value={draft.targetFormat}
+                              onValueChange={(v) => {
+                                if (!v) return;
+                                setDraft({ ...draft, targetFormat: v as TargetFormat });
+                                setRevealed(null);
+                                setQrSvgDataUri('');
+                              }}
+                            >
+                              <SelectTrigger
+                                aria-label={t('sub.publish.formatLabel')}
+                                data-testid="sub-profile-format-select"
+                                className="h-8 text-[12px]"
+                              >
+                                <SelectValue>
+                                  {localizeFormat(locale, draft.targetFormat)}
+                                </SelectValue>
+                              </SelectTrigger>
+                              <SelectPopup>
+                                {TARGET_FORMATS.map((fmt) => (
+                                  <SelectItem key={fmt} value={fmt}>
+                                    {localizeFormat(locale, fmt)}
+                                  </SelectItem>
+                                ))}
+                              </SelectPopup>
+                            </Select>
+                          </label>
+
+                          <label className="flex flex-col gap-1 text-[11px] text-[var(--rh-text-secondary)]">
+                            <span>{t('sub.publish.fileSlugLabel')}</span>
+                            <Input
+                              aria-label={t('sub.publish.fileSlugLabel')}
+                              data-testid="sub-profile-slug-input"
+                              className="mono h-8 text-[12px]"
+                              value={draft.fileSlug}
+                              onChange={(e) => setDraft({ ...draft, fileSlug: e.target.value })}
+                            />
+                          </label>
+                        </>
+                      )}
                     </div>
 
-                    {/* Filter & Safety Switches */}
+                    {/* Region Auto-Groups Switch & Strict Policy Guard */}
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       <div className="flex items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/60 px-2.5 py-2 text-[11.5px]">
                         <div className="flex flex-col">
                           <span className="font-medium text-[var(--rh-text-primary)]">
-                            {t('sub.publish.primaryPerHostLabel')}
+                            {t('sub.publish.regionAutoGroupsLabel')}
                           </span>
                           <span className="text-[10.5px] text-[var(--rh-text-muted)]">
-                            {t('sub.publish.primaryPerHostHint')}
+                            {t('sub.publish.regionAutoGroupsHint')}
                           </span>
                         </div>
                         <Switch
-                          checked={Boolean(draft.nodeFilter.primaryPerHostOnly)}
-                          aria-label={t('sub.publish.primaryPerHostLabel')}
-                          data-testid="sub-profile-primary-only"
+                          checked={Boolean(draft.regionAutoGroups)}
+                          aria-label={t('sub.publish.regionAutoGroupsLabel')}
+                          data-testid="sub-profile-region-auto"
                           onCheckedChange={(checked) =>
-                            setDraft({
-                              ...draft,
-                              nodeFilter: { ...draft.nodeFilter, primaryPerHostOnly: checked },
-                            })
+                            setDraft({ ...draft, regionAutoGroups: checked })
                           }
                         />
                       </div>
@@ -855,148 +1368,299 @@ export function PublishTab({
                             {t('sub.publish.strictGuardLabel')}
                           </span>
                           <span className="text-[10.5px] text-[var(--rh-text-muted)]">
-                            {typeof strictNodeCount === 'number' && strictNodeCount > 0
+                            {assembledStrictCount > 0
                               ? t('sub.publish.strictReadyHint')
                               : t('sub.publish.strictGuardHint')}
                           </span>
                         </div>
                         <Badge
-                          variant={
-                            typeof strictNodeCount === 'number' && strictNodeCount === 0
-                              ? 'warning'
-                              : 'success'
-                          }
+                          variant={assembledStrictCount === 0 ? 'warning' : 'success'}
                           className="shrink-0"
                         >
-                          {typeof strictNodeCount === 'number' && strictNodeCount === 0
+                          {assembledStrictCount === 0
                             ? t('sub.publish.strictLocked')
                             : t('sub.publish.strictPass')}
                         </Badge>
                       </div>
                     </div>
 
-                    {/* Publish Target Host & SFTP Settings */}
-                    <div className="grid grid-cols-1 gap-2.5 border-t border-[var(--rh-border-subtle)] pt-3 sm:grid-cols-2 lg:grid-cols-4">
-                      <label className="flex flex-col gap-1 text-[11px] text-[var(--rh-text-secondary)]">
-                        <span>{t('sub.publish.modeLabel')}</span>
-                        <Select
-                          value={draft.publishMode}
-                          onValueChange={(v) =>
-                            v && setDraft({ ...draft, publishMode: v as PublishMode })
-                          }
-                        >
-                          <SelectTrigger
-                            aria-label={t('sub.publish.modeLabel')}
-                            data-testid="sub-profile-mode-select"
-                            className="h-8 text-[12px]"
+                    {/* Conditional Remote Quota Settings (ONLY visible when >= 1 external subscription node assembled) */}
+                    {assembly?.hasExternalSubscription && (
+                      <div
+                        className="grid grid-cols-1 gap-2.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/40 p-2.5 sm:grid-cols-2"
+                        data-testid="sub-remote-quota-settings"
+                      >
+                        <label className="flex flex-col gap-1 text-[11px] text-[var(--rh-text-secondary)]">
+                          <span>{t('sub.publish.quotaHeaderLabel')}</span>
+                          <Select
+                            value={draft.remoteQuotaHeaderMode || 'auto'}
+                            onValueChange={(v) =>
+                              v &&
+                              setDraft({
+                                ...draft,
+                                remoteQuotaHeaderMode: v as RemoteQuotaHeaderMode,
+                              })
+                            }
                           >
-                            <SelectValue>{localizePublishMode(locale, draft.publishMode)}</SelectValue>
-                          </SelectTrigger>
-                          <SelectPopup>
-                            <SelectItem value="sftp_static">
-                              {t('sub.publish.modeSftpStatic')}
-                            </SelectItem>
-                            <SelectItem value="local_export">
-                              {t('sub.publish.modeLocalExport')}
-                            </SelectItem>
-                          </SelectPopup>
-                        </Select>
-                      </label>
+                            <SelectTrigger
+                              aria-label={t('sub.publish.quotaHeaderLabel')}
+                              data-testid="sub-profile-quota-header-mode"
+                              className="h-8 text-[12px]"
+                            >
+                              <SelectValue>
+                                {quotaHeaderModeLabel(draft.remoteQuotaHeaderMode || 'auto')}
+                              </SelectValue>
+                            </SelectTrigger>
+                            <SelectPopup>
+                              <SelectItem value="auto">
+                                {t('sub.publish.quotaHeaderAuto')}
+                              </SelectItem>
+                              <SelectItem value="tightest">
+                                {t('sub.publish.quotaHeaderTightest')}
+                              </SelectItem>
+                              <SelectItem value="off">
+                                {t('sub.publish.quotaHeaderOff')}
+                              </SelectItem>
+                              {assembly.includedSourceIds.length > 1 &&
+                                assembly.includedSourceIds.map((sid) => (
+                                  <SelectItem key={sid} value={sid}>
+                                    {quotaHeaderModeLabel(sid)}
+                                  </SelectItem>
+                                ))}
+                            </SelectPopup>
+                          </Select>
+                        </label>
 
-                      {draft.publishMode === 'sftp_static' && (
-                        <>
-                          <label className="flex flex-col gap-1 text-[11px] text-[var(--rh-text-secondary)]">
-                            <span>{t('sub.publish.hostLabel')}</span>
-                            <div className="flex items-center gap-1">
-                              <div className="min-w-0 flex-1">
-                                <Select
-                                  value={draft.publishHostId || HOST_NONE}
-                                  onValueChange={(v) =>
-                                    v &&
-                                    setDraft({
-                                      ...draft,
-                                      publishHostId: v === HOST_NONE ? '' : v,
-                                    })
-                                  }
-                                >
-                                  <SelectTrigger
-                                    aria-label={t('sub.publish.hostLabel')}
-                                    data-testid="sub-profile-host-select"
-                                    className="h-8 text-[12px]"
+                        <div className="flex items-center justify-between gap-2 self-end rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-2.5 py-2 text-[11.5px]">
+                          <span className="font-medium text-[var(--rh-text-primary)]">
+                            {t('sub.publish.injectRemoteQuotaNodesLabel')}
+                          </span>
+                          <Switch
+                            checked={Boolean(draft.injectRemoteQuotaNodes)}
+                            aria-label={t('sub.publish.injectRemoteQuotaNodesLabel')}
+                            data-testid="sub-profile-inject-quota-nodes"
+                            onCheckedChange={(checked) =>
+                              setDraft({ ...draft, injectRemoteQuotaNodes: checked })
+                            }
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Publish Mode & Target Settings */}
+                    <div className="flex flex-col gap-2.5 border-t border-[var(--rh-border-subtle)] pt-3">
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                        <label className="flex flex-col gap-1 text-[11px] text-[var(--rh-text-secondary)]">
+                          <span>{t('sub.publish.modeLabel')}</span>
+                          <Select
+                            value={draft.publishMode}
+                            onValueChange={(v) => {
+                              if (!v) return;
+                              setDraft({ ...draft, publishMode: v as PublishMode });
+                              setRevealed(null);
+                              setQrSvgDataUri('');
+                            }}
+                          >
+                            <SelectTrigger
+                              aria-label={t('sub.publish.modeLabel')}
+                              data-testid="sub-profile-mode-select"
+                              className="h-8 text-[12px]"
+                            >
+                              <SelectValue>
+                                {localizePublishMode(locale, draft.publishMode)}
+                              </SelectValue>
+                            </SelectTrigger>
+                            <SelectPopup>
+                              <SelectItem value="cloudflare_worker">
+                                {t('sub.publish.modeCloudflareWorker')}
+                              </SelectItem>
+                              <SelectItem value="sftp_static">
+                                {t('sub.publish.modeSftpStatic')}
+                              </SelectItem>
+                              <SelectItem value="local_export">
+                                {t('sub.publish.modeLocalExport')}
+                              </SelectItem>
+                            </SelectPopup>
+                          </Select>
+                        </label>
+
+                        {draft.publishMode === 'cloudflare_worker' && (
+                          <>
+                            <label className="flex flex-col gap-1 text-[11px] text-[var(--rh-text-secondary)]">
+                              <span>{t('sub.publish.cfWorkerNameLabel')}</span>
+                              <Input
+                                aria-label={t('sub.publish.cfWorkerNameLabel')}
+                                data-testid="sub-profile-cf-worker-name"
+                                className="mono h-8 text-[11.5px]"
+                                placeholder="routehelm-sub"
+                                value={draft.cloudflareWorkerName ?? 'routehelm-sub'}
+                                onChange={(e) =>
+                                  setDraft({ ...draft, cloudflareWorkerName: e.target.value })
+                                }
+                              />
+                            </label>
+
+                            <label className="flex flex-col gap-1 text-[11px] text-[var(--rh-text-secondary)] sm:col-span-2">
+                              <span>{t('sub.publish.cfCustomDomainLabel')}</span>
+                              <Input
+                                aria-label={t('sub.publish.cfCustomDomainLabel')}
+                                data-testid="sub-profile-cf-custom-domain"
+                                className="mono h-8 text-[11.5px]"
+                                placeholder="sub.example.com"
+                                value={draft.cloudflareCustomDomain ?? ''}
+                                onChange={(e) =>
+                                  setDraft({ ...draft, cloudflareCustomDomain: e.target.value })
+                                }
+                              />
+                            </label>
+                          </>
+                        )}
+
+                        {draft.publishMode === 'sftp_static' && (
+                          <>
+                            <label className="flex flex-col gap-1 text-[11px] text-[var(--rh-text-secondary)]">
+                              <span>{t('sub.publish.hostLabel')}</span>
+                              <div className="flex items-center gap-1">
+                                <div className="min-w-0 flex-1">
+                                  <Select
+                                    value={draft.publishHostId || HOST_NONE}
+                                    onValueChange={(v) =>
+                                      v &&
+                                      setDraft({
+                                        ...draft,
+                                        publishHostId: v === HOST_NONE ? '' : v,
+                                      })
+                                    }
                                   >
-                                    <SelectValue>
-                                      {selectedHost
-                                        ? selectedHost.name
-                                        : t('sub.publish.selectHostPlaceholder')}
-                                    </SelectValue>
-                                  </SelectTrigger>
-                                  <SelectPopup>
-                                    <SelectItem value={HOST_NONE}>
-                                      {t('sub.publish.selectHostPlaceholder')}
-                                    </SelectItem>
-                                    {hosts.map((h) => (
-                                      <SelectItem key={h.id} value={h.id}>
-                                        {h.name}
+                                    <SelectTrigger
+                                      aria-label={t('sub.publish.hostLabel')}
+                                      data-testid="sub-profile-host-select"
+                                      className="h-8 text-[12px]"
+                                    >
+                                      <SelectValue>
+                                        {selectedHost
+                                          ? selectedHost.name
+                                          : t('sub.publish.selectHostPlaceholder')}
+                                      </SelectValue>
+                                    </SelectTrigger>
+                                    <SelectPopup>
+                                      <SelectItem value={HOST_NONE}>
+                                        {t('sub.publish.selectHostPlaceholder')}
                                       </SelectItem>
-                                    ))}
-                                  </SelectPopup>
-                                </Select>
+                                      {hosts.map((h) => (
+                                        <SelectItem key={h.id} value={h.id}>
+                                          {h.name}
+                                        </SelectItem>
+                                      ))}
+                                    </SelectPopup>
+                                  </Select>
+                                </div>
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="outline"
+                                  disabled={!draft.publishHostId || Boolean(busyAction)}
+                                  data-testid="sub-init-host-btn"
+                                  title={t('sub.publish.initHostBtn')}
+                                  className="h-8 shrink-0 px-2"
+                                  onClick={() => void handleProbePublishHost()}
+                                >
+                                  {busyAction === 'probe_host' ? (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                  ) : (
+                                    <ServerIcon className="h-3 w-3" />
+                                  )}
+                                  <span>{t('sub.publish.initHostShort')}</span>
+                                </Button>
                               </div>
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="outline"
-                                disabled={!draft.publishHostId || Boolean(busyAction)}
-                                data-testid="sub-init-host-btn"
-                                title={t('sub.publish.initHostBtn')}
-                                className="h-8 shrink-0 px-2"
-                                onClick={() => void handleProbePublishHost()}
-                              >
-                                {busyAction === 'probe_host' ? (
-                                  <Loader2 className="h-3 w-3 animate-spin" />
-                                ) : (
-                                  <ServerIcon className="h-3 w-3" />
+                            </label>
+
+                            <label className="flex flex-col gap-1 text-[11px] text-[var(--rh-text-secondary)]">
+                              <span>{t('sub.publish.publicBaseUrlLabel')}</span>
+                              <Input
+                                aria-label={t('sub.publish.publicBaseUrlLabel')}
+                                data-testid="sub-profile-base-url"
+                                className="mono h-8 text-[11.5px]"
+                                placeholder="https://sub.example.com"
+                                value={draft.publicBaseUrl ?? ''}
+                                onChange={(e) =>
+                                  setDraft({ ...draft, publicBaseUrl: e.target.value })
+                                }
+                              />
+                            </label>
+
+                            <label className="flex flex-col gap-1 text-[11px] text-[var(--rh-text-secondary)]">
+                              <span>{t('sub.publish.remoteDirLabel')}</span>
+                              <Input
+                                aria-label={t('sub.publish.remoteDirLabel')}
+                                data-testid="sub-profile-remote-dir"
+                                className="mono h-8 text-[11.5px]"
+                                placeholder="/var/www/routehelm-sub"
+                                value={draft.remoteDir ?? ''}
+                                onChange={(e) =>
+                                  setDraft({ ...draft, remoteDir: e.target.value })
+                                }
+                              />
+                            </label>
+                          </>
+                        )}
+                      </div>
+
+                      {draft.publishMode === 'cloudflare_worker' && (
+                        <div
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/60 px-2.5 py-2 text-[11px]"
+                          data-testid="sub-cf-readiness"
+                        >
+                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                            <CloudIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-primary)]" />
+                            {cloudflareConnectorItem?.status === 'ready' ||
+                            cloudflareConnectorItem?.status === 'partial' ? (
+                              <>
+                                <Badge variant="success" className="px-1.5 py-0 text-[10px]">
+                                  {t('sub.publish.cfReadyBadge')}
+                                </Badge>
+                                {cloudflareConnectorItem.accountLabel && (
+                                  <span
+                                    className={
+                                      hasCjk(cloudflareConnectorItem.accountLabel)
+                                        ? 'text-[var(--rh-text-secondary)]'
+                                        : 'mono text-[var(--rh-text-secondary)]'
+                                    }
+                                  >
+                                    {cloudflareConnectorItem.accountLabel}
+                                  </span>
                                 )}
-                                <span>{t('sub.publish.initHostShort')}</span>
-                              </Button>
-                            </div>
-                          </label>
-
-                          <label className="flex flex-col gap-1 text-[11px] text-[var(--rh-text-secondary)]">
-                            <span>{t('sub.publish.publicBaseUrlLabel')}</span>
-                            <Input
-                              aria-label={t('sub.publish.publicBaseUrlLabel')}
-                              data-testid="sub-profile-base-url"
-                              className="mono h-8 text-[11.5px]"
-                              placeholder="https://sub.example.com"
-                              value={draft.publicBaseUrl ?? ''}
-                              onChange={(e) =>
-                                setDraft({ ...draft, publicBaseUrl: e.target.value })
-                              }
-                            />
-                          </label>
-
-                          <label className="flex flex-col gap-1 text-[11px] text-[var(--rh-text-secondary)]">
-                            <span>{t('sub.publish.remoteDirLabel')}</span>
-                            <Input
-                              aria-label={t('sub.publish.remoteDirLabel')}
-                              data-testid="sub-profile-remote-dir"
-                              className="mono h-8 text-[11.5px]"
-                              placeholder="/var/www/routehelm-sub"
-                              value={draft.remoteDir ?? ''}
-                              onChange={(e) =>
-                                setDraft({ ...draft, remoteDir: e.target.value })
-                              }
-                            />
-                          </label>
-                        </>
+                              </>
+                            ) : (
+                              <>
+                                <Badge variant="warning" className="px-1.5 py-0 text-[10px]">
+                                  {t('sub.publish.cfUnconfiguredBadge')}
+                                </Badge>
+                                {(onOpenCloudflareSetup || setupActions?.openConfigDrawer) && (
+                                  <button
+                                    type="button"
+                                    data-testid="sub-cf-configure-link"
+                                    onClick={handleOpenCloudflareConfig}
+                                    className="cursor-pointer font-medium text-[var(--rh-brand-text)] underline-offset-2 hover:underline"
+                                  >
+                                    {t('sub.publish.cfConfigureLink')}
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
+                          <span className="text-[var(--rh-text-muted)]">
+                            {t('sub.publish.cfSingleLinkHint')}
+                          </span>
+                        </div>
                       )}
                     </div>
                   </CardContent>
                 </Card>
 
-                {/* 2. Delivery Card (Masked URL + Copy + Offline SVG QR + Rotate + Revoke) */}
-                {draft.publishMode === 'sftp_static' && (
+                {/* Card 3: Client Delivery (Direct Scannable SVG QR + Copy Link + Rotate + Revoke) */}
+                {(draft.publishMode === 'cloudflare_worker' ||
+                  draft.publishMode === 'sftp_static') && (
                   <Card data-testid="sub-delivery-card">
                     <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
                       <CardTitle className="flex items-center gap-1.5 text-[12.5px]">
@@ -1041,111 +1705,111 @@ export function PublishTab({
                       </div>
                     </CardHeader>
                     <CardContent className="flex flex-col gap-3 px-3.5 pb-3.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-3 py-2">
-                        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                          <span className="text-[10.5px] text-[var(--rh-text-muted)]">
-                            {t('sub.publish.maskedUrlLabel')}
-                          </span>
-                          <span
-                            className="mono truncate text-[11.5px] text-[var(--rh-text-primary)]"
-                            data-testid="sub-masked-url"
-                          >
-                            {stripCjkInMono(maskedUrl)}
-                          </span>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="outline"
-                            disabled={Boolean(busyAction)}
-                            data-testid="sub-copy-url-btn"
-                            onClick={() => void handleCopyUrl('url')}
-                          >
-                            {copiedWhich === 'url' ? (
-                              <CheckIcon className="h-3 w-3 text-[var(--rh-success)]" />
-                            ) : (
-                              <CopyIcon className="h-3 w-3" />
-                            )}
-                            {copiedWhich === 'url'
-                              ? t('sub.publish.copiedBtn')
-                              : t('sub.publish.copyHttpsBtn')}
-                          </Button>
-                          {draft.targetFormat === 'clash_mihomo' ? (
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              disabled={Boolean(busyAction)}
-                              data-testid="sub-copy-clash-btn"
-                              onClick={() => void handleCopyUrl('clash')}
-                            >
-                              {copiedWhich === 'clash' ? (
-                                <CheckIcon className="h-3 w-3 text-[var(--rh-success)]" />
-                              ) : (
-                                <CopyIcon className="h-3 w-3" />
-                              )}
-                              {copiedWhich === 'clash'
-                                ? t('sub.publish.copiedBtn')
-                                : t('sub.publish.copyClashBtn')}
-                            </Button>
-                          ) : (
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              disabled={Boolean(busyAction)}
-                              data-testid="sub-copy-singbox-btn"
-                              onClick={() => void handleCopyUrl('singbox')}
-                            >
-                              {copiedWhich === 'singbox' ? (
-                                <CheckIcon className="h-3 w-3 text-[var(--rh-success)]" />
-                              ) : (
-                                <CopyIcon className="h-3 w-3" />
-                              )}
-                              {copiedWhich === 'singbox'
-                                ? t('sub.publish.copiedBtn')
-                                : t('sub.publish.copySingboxBtn')}
-                            </Button>
-                          )}
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant={qrOpen ? 'primary' : 'outline'}
-                            disabled={Boolean(busyAction)}
-                            data-testid="sub-show-qr-btn"
-                            onClick={() => void handleToggleQr()}
-                          >
-                            <QrCodeIcon className="h-3 w-3" />
-                            {qrOpen ? t('sub.publish.hideQrBtn') : t('sub.publish.showQrBtn')}
-                          </Button>
-                        </div>
-                      </div>
-
-                      {/* Pure-JS Offline SVG QR Panel (Zero External CDN, White Quiet Zone) */}
-                      {qrOpen && qrSvgDataUri && (
+                      {draft.lastPublishedAt ? (
                         <div
-                          className="flex flex-wrap items-center gap-4 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/70 p-3"
+                          className="flex flex-wrap items-start gap-4 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/70 p-3"
                           data-testid="sub-offline-qr-panel"
                         >
-                          <div className="shrink-0 rounded-[var(--rh-radius-sm)] bg-white p-2 shadow-xs">
-                            <img
-                              src={qrSvgDataUri}
-                              alt={t('sub.publish.qrAlt')}
-                              width={156}
-                              height={156}
-                              data-testid="sub-offline-qr-img"
-                              className="block h-[156px] w-[156px]"
-                            />
+                          {/* Direct Scannable SVG QR + Copy Link right underneath */}
+                          <div className="flex shrink-0 flex-col items-center gap-2">
+                            <div className="flex h-[168px] w-[168px] items-center justify-center rounded-[var(--rh-radius-sm)] bg-white p-1.5 shadow-xs">
+                              {qrSvgDataUri ? (
+                                <img
+                                  src={qrSvgDataUri}
+                                  alt={t('sub.publish.qrAlt')}
+                                  width={156}
+                                  height={156}
+                                  data-testid="sub-offline-qr-img"
+                                  className="block h-[156px] w-[156px]"
+                                />
+                              ) : qrLoading ? (
+                                <Loader2 className="h-5 w-5 animate-spin text-[var(--rh-text-muted)]" />
+                              ) : (
+                                <span className="text-[11px] text-[var(--rh-text-muted)]">--</span>
+                              )}
+                            </div>
+
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="primary"
+                              disabled={Boolean(busyAction)}
+                              data-testid="sub-copy-url-btn"
+                              className="w-full"
+                              onClick={() => void handleCopyUrl('url')}
+                            >
+                              {copiedWhich === 'url' ? (
+                                <CheckIcon className="h-3 w-3" />
+                              ) : (
+                                <CopyIcon className="h-3 w-3" />
+                              )}
+                              {copiedWhich === 'url'
+                                ? t('sub.publish.copiedBtn')
+                                : t('sub.publish.copyLinkBtn')}
+                            </Button>
                           </div>
-                          <div className="flex min-w-[200px] flex-1 flex-col gap-1.5 text-[11.5px]">
-                            <div className="font-semibold text-[var(--rh-text-primary)]">
-                              {t('sub.publish.qrTitle')}
+
+                          <div className="flex min-w-[220px] flex-1 flex-col gap-2 text-[11.5px]">
+                            <div className="flex flex-col gap-0.5">
+                              <span className="text-[10.5px] text-[var(--rh-text-muted)]">
+                                {t('sub.publish.maskedUrlLabel')}
+                              </span>
+                              <span
+                                className="mono break-all text-[11.5px] text-[var(--rh-text-primary)]"
+                                data-testid="sub-masked-url"
+                              >
+                                {stripCjkInMono(maskedUrl)}
+                              </span>
                             </div>
+
                             <div className="text-[var(--rh-text-secondary)]">
-                              {t('sub.publish.qrOfflineHint')}
+                              {draft.publishMode === 'cloudflare_worker'
+                                ? t('sub.publish.cfSingleLinkHint')
+                                : t('sub.publish.qrScanHint')}
                             </div>
+
+                            {draft.publishMode === 'sftp_static' && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {draft.targetFormat === 'clash_mihomo' ? (
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="outline"
+                                    disabled={Boolean(busyAction)}
+                                    data-testid="sub-copy-clash-btn"
+                                    onClick={() => void handleCopyUrl('clash')}
+                                  >
+                                    {copiedWhich === 'clash' ? (
+                                      <CheckIcon className="h-3 w-3 text-[var(--rh-success)]" />
+                                    ) : (
+                                      <CopyIcon className="h-3 w-3" />
+                                    )}
+                                    {copiedWhich === 'clash'
+                                      ? t('sub.publish.copiedBtn')
+                                      : t('sub.publish.copyClashBtn')}
+                                  </Button>
+                                ) : (
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="outline"
+                                    disabled={Boolean(busyAction)}
+                                    data-testid="sub-copy-singbox-btn"
+                                    onClick={() => void handleCopyUrl('singbox')}
+                                  >
+                                    {copiedWhich === 'singbox' ? (
+                                      <CheckIcon className="h-3 w-3 text-[var(--rh-success)]" />
+                                    ) : (
+                                      <CopyIcon className="h-3 w-3" />
+                                    )}
+                                    {copiedWhich === 'singbox'
+                                      ? t('sub.publish.copiedBtn')
+                                      : t('sub.publish.copySingboxBtn')}
+                                  </Button>
+                                )}
+                              </div>
+                            )}
+
                             {draft.lastSha256 && (
                               <div className="mono break-all text-[10.5px] text-[var(--rh-text-muted)]">
                                 SHA-256: {stripCjkInMono(draft.lastSha256)}
@@ -1153,12 +1817,25 @@ export function PublishTab({
                             )}
                           </div>
                         </div>
+                      ) : (
+                        <div
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] border border-dashed border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/50 px-3 py-3 text-[11.5px] text-[var(--rh-text-muted)]"
+                          data-testid="sub-delivery-unpublished"
+                        >
+                          <span>{t('sub.publish.unpublishedDeliveryHint')}</span>
+                          <span
+                            className="mono text-[11px] text-[var(--rh-text-secondary)]"
+                            data-testid="sub-masked-url"
+                          >
+                            {stripCjkInMono(maskedUrl)}
+                          </span>
+                        </div>
                       )}
                     </CardContent>
                   </Card>
                 )}
 
-                {/* 2.5 On-Demand Profile Connectivity Result Card */}
+                {/* On-Demand Profile Connectivity Result Card */}
                 {connectivity && (
                   <Card data-testid="sub-connectivity-result-card">
                     <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
@@ -1239,7 +1916,7 @@ export function PublishTab({
                   </Card>
                 )}
 
-                {/* 3. Pre-Flight Compile & Redacted Preview Card */}
+                {/* Pre-Flight Compile & Redacted Preview Card */}
                 {preview && (
                   <Card data-testid="sub-compile-preview-card">
                     <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
@@ -1292,7 +1969,7 @@ export function PublishTab({
                         ))}
                       </div>
 
-                      {/* 3 Pre-Publish Gates */}
+                      {/* Pre-Publish Gates */}
                       <div className="flex flex-col gap-1">
                         {preview.gates.map((g, i) => (
                           <div
@@ -1311,7 +1988,7 @@ export function PublishTab({
                         ))}
                       </div>
 
-                      {/* 100% Redacted Preview (strict ASCII-only .mono discipline; non-ASCII renders in sans) */}
+                      {/* 100% Redacted Preview */}
                       {preview.redactedPreview && (
                         <div data-testid="sub-compile-redacted-preview">
                           {Array.from(preview.redactedPreview).every(
@@ -1335,7 +2012,7 @@ export function PublishTab({
                   </Card>
                 )}
 
-                {/* 4. Publish History Table */}
+                {/* Publish History Table */}
                 <Card data-testid="sub-publish-history">
                   <CardHeader className="px-3.5 py-2.5">
                     <CardTitle className="flex items-center gap-1.5 text-[12.5px]">

@@ -91,6 +91,7 @@ export interface ContextRef {
 export interface CreateSessionInput {
     "title": string;
     "category": string;
+    "setupKey"?: string;
     "hostIds"?: string[] | null;
     "workflowId"?: string;
     "workflowRunId"?: string;
@@ -142,6 +143,7 @@ export interface HITLState {
     "diffCard"?: config$0.HITLApprovalCard | null;
     "matrix"?: MultiHostHostStatus[] | null;
     "connectorPreview"?: ConnectorHITLPreview | null;
+    "subscriptionPreview"?: SubscriptionPublishHITLPreview | null;
     "canaryPending"?: boolean;
     "error"?: string;
 }
@@ -321,9 +323,10 @@ export interface SessionDTO {
     "title": string;
 
     /**
-     * "manual" | "cron_report" | "auto_diag" | "multihost"
+     * "manual" | "cron_report" | "auto_diag" | "multihost" | "setup"
      */
     "category": string;
+    "setupKey"?: string;
     "pinned": boolean;
     "archived": boolean;
     "unread": boolean;
@@ -365,6 +368,30 @@ export interface SkillSOP {
      * "builtin" | "user"
      */
     "source"?: string;
+}
+
+/**
+ * SubscriptionPublishHITLPreview carries structured, redacted subscription assembly & delivery details
+ * rendered in the HITL approval card before saving or publishing a subscription profile.
+ */
+export interface SubscriptionPublishHITLPreview {
+    "action"?: string;
+    "profileId"?: string;
+    "profileName"?: string;
+    "publishMode"?: string;
+    "targetFormat"?: string;
+    "selectionMode"?: string;
+    "nodeCount"?: number;
+    "externalSourceCount"?: number;
+    "regionAutoGroups"?: boolean;
+    "remoteQuotaHeaderMode"?: string;
+    "injectRemoteQuotaNodes"?: boolean;
+    "strictLocked"?: boolean;
+    "cloudflareWorkerName"?: string;
+    "cloudflareCustomDomain"?: string;
+    "publishVersion"?: number;
+    "compileOk"?: boolean | null;
+    "summaryLines"?: string[] | null;
 }
 
 export interface TokenUsage {
@@ -454,6 +481,7 @@ export interface UIMessagePart {
     "diffCard"?: config$0.HITLApprovalCard | null;
     "matrix"?: MultiHostHostStatus[] | null;
     "connectorPreview"?: ConnectorHITLPreview | null;
+    "subscriptionPreview"?: SubscriptionPublishHITLPreview | null;
 
     /**
      * secret-input-request (zero-trust blocking inline Vault capture)
