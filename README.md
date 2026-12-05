@@ -16,7 +16,7 @@
     <img src="https://img.shields.io/github/actions/workflow/status/arrake0101/routehelm/ci.yml?label=CI&style=flat-square" alt="CI Status" />
   </a>
   <a href="https://github.com/arrake0101/routehelm/actions/workflows/release.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/arrake0101/routehelm/release.yml?label=Release&style=flat-square" alt="Release Status" />
+    <img src="https://img.shields.io/github/actions/workflow/status/arrake0101/routehelm/release.yml?event=push&label=Release&style=flat-square" alt="Release Status" />
   </a>
   <a href="./LICENSE">
     <img src="https://img.shields.io/github/license/arrake0101/routehelm?style=flat-square" alt="License: MIT" />
