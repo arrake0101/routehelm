@@ -1,11 +1,11 @@
 # 交付面向实际使用的 RouteHelm v1 跨平台桌面主机运维工作台与可视化流程编排器
 
-> 形态：`desktop`（Go 1.27.4 + Wails v3.1（13服务/179方法/30事件+托盘/裁剪二进制26.79MiB）+ sqlite（零CGO WAL v15/数据与缓存隔离）+ 纯Go线性目录即流程引擎（零图编排框架/codeDigest/.rhflow.zip/AnyTLS+REALITY与真实CFSM）+ SSH池；React 19 + TS 5.8 + Vite 7（dist 3.26MiB/FlowWorkspace 89KiB）+ @base-ui/react 1.9（34项Route A/740px步骤弹窗）+ 统一PolicyEngine + 5项正交流程工具 + 1,342键） ｜ 本波必做进度：`31/31` 已落地 ｜ 状态真源：`.spec/state.db`
+> 形态：`desktop`（Go + Wails v3.1（14服务/38注册事件含setup:updated与托盘/纯Go零CGO SQLite WAL）+ 纯Go线性目录即流程引擎 + 模块化Agent能力总线/会话管理/前端领域桥接 + 内置连接器与/init配置收件箱 + 订阅节点编排与Cloudflare Workers单链UA自适应发布 + 本机代理内置快照解耦更新；React 19 + TS 5.8 + Vite 7 + @base-ui/react 1.9（34项Route A统一封装）+ 统一PolicyEngine三级风险总线 + 2,213项1:1双语键） ｜ 本波必做进度：`31/31` 已落地 ｜ 状态真源：`.spec/state.db`
 
 ## 总纲 · 技术底座与不做边界
 
 - **核心目标**：交付面向实际使用的 RouteHelm v1 跨平台桌面主机运维工作台与可视化流程编排器
-- **技术底座与约束**：Go 1.27.4 + Wails v3.1（13服务/179方法/30事件+托盘/裁剪二进制26.79MiB）+ sqlite（零CGO WAL v15/数据与缓存隔离）+ 纯Go线性目录即流程引擎（零图编排框架/codeDigest/.rhflow.zip/AnyTLS+REALITY与真实CFSM）+ SSH池；React 19 + TS 5.8 + Vite 7（dist 3.26MiB/FlowWorkspace 89KiB）+ @base-ui/react 1.9（34项Route A/740px步骤弹窗）+ 统一PolicyEngine + 5项正交流程工具 + 1,342键
+- **技术底座与约束**：Go + Wails v3.1（14服务/38注册事件含setup:updated与托盘/纯Go零CGO SQLite WAL）+ 纯Go线性目录即流程引擎 + 模块化Agent能力总线/会话管理/前端领域桥接 + 内置连接器与/init配置收件箱 + 订阅节点编排与Cloudflare Workers单链UA自适应发布 + 本机代理内置快照解耦更新；React 19 + TS 5.8 + Vite 7 + @base-ui/react 1.9（34项Route A统一封装）+ 统一PolicyEngine三级风险总线 + 2,213项1:1双语键
 - **明确不做边界（Non-Goals）**：
   - 不做外部 Agent CLI 网关（Codex/AGY/Claude Code）
   - 不做第三方外部 Sub-Store 后端、多租户 SaaS 或外部云数据库
@@ -120,6 +120,10 @@
 1. 默认初始化与旧版配置兼容加载后活跃能力为 `11/13`；关闭任意能力后不仅工具注册表即时剔除对应工具，连此前挂起的旧审批卡、凭据卡或单机重试请求在二次复核时亦被拒绝；并发提交同一审批或凭据请求仅允许一次原子认领成功。
 2. `read_skill` 严格限制 64 KiB 与目录边界；统一 `PolicyEngine` 与词法分类器 100% 拦截 `awk`/`sed`/`curl -L`/IMDS/`jq env`/`*.env` 等全部 L0 绕过、混淆 L2 红线与 `sftp_read` 敏感路径；`strict` 模式、L2 项及批量批准含 L2 项绝不泄漏会话授权；Agent 企图自启 `apiConnectors` 或篡改自主级别被硬拦截。
 
+### v1.1.0 与 v2 架构演进补充
+- 按业务域同包拆解能力总线与工具执行器（主机、SSH/SFTP、探针、流程、本机代理、订阅/分流、连接器、系统与 HITL），消除历史阶段命名，保持全部工具名、权限门禁与三级风险语义零漂移。
+- Cloudflare 探针面板部署同时接受 `vault://probe/` 与 `vault://connector/` 凭据句柄，复用内置连接器凭据无需重复录入。
+
 #### 1.2 端口无关智能本地 Magpie 发现、models.dev 同步与主备降级路由
 > 状态：已落地 ｜ 波次计划：`active` ｜ 前置依赖：3.1、5.1 ｜ 验收命令：`go test -race -count=1 ./cmd/... ./internal/...` ｜ ID：`F_AGENT_PROVIDERS`
 
@@ -176,6 +180,11 @@
 1. 对接本地模拟 LLM 完整验证五态流转、默认折叠 `Reasoning`/`Tool` 原语、流式 `tool-result` 失败态即时显示、3 轮对话撤回至第 2 轮后 SQLite 与 UI 同步清除第 2–3 轮及孤立挂起确认/凭据卡并回填第 2 轮提问与 `@` 上下文，以及 `RetryFromMessageID` 截断后续全部轮次。
 2. `InlineVaultInputCard` 零信任提交→明文擦除→5 分钟 20 轮并发受控多步续跑、已过期卡片转只读 `expired`、失败 `connector_http_call` 转只读 `failed`、`RetryHost` 拒绝工作流卡片、376px 抽屉与 `HitlDiffModal` 零溢出零裁切均 100% 通过。
 
+### v1.1.0 与 v2 架构演进补充
+- 新增独立 AI 运维工作台主视图，与右侧 376px 抽屉共享会话状态、流式增量与任务队列，并在发送前执行语义凭据气闸预检。
+- 在真实 Agent 抽屉内支持按项复用的初始化向导会话（`category: setup`）与内联向导卡片，并注册同步 `setup:updated` 事件至桌面端与无头 SSE 通道。
+- 将抽屉状态订阅、上下文同步、排队控制、HITL 审批与前端桥接层按业务域高内聚拆解，保持既有视觉布局、交互入口与外部接口零变化。
+
 #### 1.5 Vercel ui-sdk 权限受控前端 UI 操控桥接（后续规划）
 > 状态：后续波次 ｜ 波次计划：`later` ｜ 前置依赖：1.4 ｜ 验收命令：`npm --prefix frontend run typecheck && npm --prefix frontend test` ｜ ID：`F_AGENT_VERCEL_SDK`
 
@@ -230,6 +239,11 @@
 ### 确定性验收规则与异常边界
 1. 首次对接模拟云商 API 完成 `doc_fetch`→`connector_register`（持久化 `docUrl`+`endpoints`+自动绑定 `SKILL.md`）后，开启全新会话系统提示词自动注入接口列表与防重复抓取约束（`doc_fetch` 调用数为 `0`），跨重启重复抓取命中 24h 磁盘缓存并返回 `alreadyRegistered` 提示；`connector_update_endpoints` 仅改元数据绝不越权修改域名/密钥，设置页编辑连接器完整保留 `playbookSkill` 与已学习接口，明文泄露数为 `0`。
 2. 在桌面 TUN Fake-IP 或系统代理环境下公网调用正常且本地 Magpie/Ollama 绕过代理；任何字面 Fake-IP、混合 DNS、独立 `fc00::/7`、含 `%` IPv6 区域标识、变形 IP、本地后缀/单标签主机、伪造数字顶级域、含明文密钥的 `docUrl`、多行提示词注入载荷、跨主机/降级跳转透传认证头或跨会话/跨连接器复用临时句柄均在 Go 侧硬拒绝。
+
+### v1.1.0 与 v2 架构演进补充
+- 内置预配置连接器（Cloudflare、Webshare、Narwhal Cloud）及内嵌运维 Playbook 技能，提供 Cloudflare 预填权限授权外链并通过系统默认浏览器打开外部链接。
+- 提供顶栏配置收件箱状态条、`/init` 斜杠指令与公网面板主机准入守卫；未配置内置连接器支持直接启用持久化，健康检查在并发轮换/清空时按凭据版本防陈旧回写。
+- 被动凭据过期检测限定仅对 Cloudflare 令牌校验端点或 HTTP 401 生效，避免普通只读接口误报过期；启用局域网监听时自动规范化本机代理回环拨号地址。
 
 #### 1.8 13 项细粒度 Agent 能力与全模块跨领域零信任工具闭环
 > 状态：已落地 ｜ 波次计划：`active` ｜ 前置依赖：1.1、6.5、9.3、8.2 ｜ 验收命令：`npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist` ｜ ID：`F_AGENT_FULL_MODULE_COVERAGE`
@@ -634,6 +648,10 @@ SQLite WAL v15（零 CGO、5 张 Flow v2 本地状态表、6 复合索引与启�
 1. 三格式解析完整覆盖加密代理与 `http`/`socks` 住宅协议，导入住宅节点自动默认 `detourNodeId: "__relay_group__"`，AI 批量导入拒绝审批后暂存 `vault://node/*` 句柄 100% 清理，全链路日志、配置预览与对话历史中明文账号密码泄露数为 `0`。
 2. 企图将活跃 `http`/`socks` 节点设为直连无跳板、将外部源设为默认严选、绕过 `confirmStrict` 晋升严选、跨作用域混用凭据句柄或同步私网 SSRF 地址时，后端全部硬拒绝并返回结构化错误。
 
+### v1.1.0 与 v2 架构演进补充
+- 远程订阅同步自动采用 Clash UA 获取 `Subscription-Userinfo` 流量配额头，支持公告伪节点配额兜底解析与倍率解析。
+- 紧凑化外部订阅源与节点池列表密度，支持外链订阅按需勾选纳入发布编排。
+
 #### 9.2 sing-box 与 Clash/Mihomo 双格式编译器、可配置策略组、V4 DNS/场景优化与增量 Agent 补丁
 > 状态：已落地 ｜ 波次计划：`active` ｜ 前置依赖：9.1 ｜ 验收命令：`go test -race -count=1 ./cmd/... ./internal/...` ｜ ID：`F_SUB_ROUTING_COMPILER`
 
@@ -657,6 +675,10 @@ SQLite WAL v15（零 CGO、5 张 Flow v2 本地状态表、6 复合索引与启�
 1. 编译含 `http`/`socks` + `__relay_group__`、自定义策略组、V4 DNS 开关与 7 项场景预设的 `singbox_mobile`、`singbox_desktop` 及 `clash_mihomo` 配置均一次通过真实 `sing-box check -c` 与 `ValidateMihomoConfig`；`singbox_mobile` 产物中 `process_name`/`process_path` 残留数为 `0`；`*.hf.co` 稳定优先命中下载组，`ToDesk.exe`/`todesk.com` 稳定命中本机直连。
 2. `SimulateRoute` 在 `A`/`AAAA`/`HTTPS`/`QUIC` 下与真实编译规则同源一致并返回准确 `hopChain`；Agent `sub_routing_save(action: "patch")` 增量修改后原自定义规则与策略组零丢失；按需 `TestProfileConnectivity` 不阻塞快速发布且预检预览零明文泄露。
 
+### v1.1.0 与 v2 架构演进补充
+- 支持规则模式与手工勾选模式节点编排：外链机场默认显式勾选才纳入、手工勾选节点自动补齐固定跳板依赖、按区域自动生成测速策略组并支持条件化远端配额注入。
+- Clash/Mihomo 编译时将远端配额提示伪节点追加在真实可用节点之后，确保默认代理组首位与自定义默认节点不被不可路由伪节点抢占，同时按角色严格隔离严选组。
+
 #### 9.3 纳管公网主机 SFTP 原子发布、源站验活、令牌轮换撤销与离线二维码交付
 > 状态：已落地 ｜ 波次计划：`active` ｜ 前置依赖：4.1、9.2、8.2 ｜ 验收命令：`npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist` ｜ ID：`F_SUB_PUBLISH_DELIVERY`
 
@@ -673,6 +695,10 @@ SQLite WAL v15（零 CGO、5 张 Flow v2 本地状态表、6 复合索引与启�
 ### 确定性验收规则与异常边界
 1. 对接进程内 SFTP/SSH 与 HTTP 源站夹具完整验证：原子推送 + 源站 `200 OK` SHA-256 验活 -> 轮换令牌后新链接 `200 OK` 且旧链接立即 `404` 且旧密钥回收 -> 撤销下线后立即 `404` -> 本地导出写入受控 `exports/` 目录（`0600`）。
 2. 全四标签工作台在 `1280×800` 浅/暗双主题与 `zh-CN`/`en-US` 下零横向溢出、零 `en-US` 中文泄漏、零 `.mono` 中文与 `[non-ascii-redacted]`、离线二维码外部网络请求数为 `0`；未经确认的 `InitPublishHost` 与非法主机名/路径穿越参数全部被后端拒绝。
+
+### v1.1.0 与 v2 架构演进补充
+- 新增 Cloudflare Workers 单链 UA 自适应发布模式：同一加密路径根据客户端 User-Agent 自动分发 sing-box、Clash/Mihomo 或 URI 订阅内容，并直接呈现离线 SVG 二维码交付卡片。
+- 发布页签增加切换配置防串态序列守卫，并在切换配置时清空上一配置的连通性结果。
 
 #### 9.4 托管 sing-box CLI 内核全生命周期、五级查找、测速校验复用与 Sidecar 防自环编译
 > 状态：已落地 ｜ 波次计划：`active` ｜ 前置依赖：3.1、9.2 ｜ 验收命令：`go test ./internal/probe/... ./internal/subscription/... ./internal/proxy/...` ｜ ID：`F_SINGBOX_MANAGED_KERNEL`
@@ -722,6 +748,10 @@ SQLite WAL v15（零 CGO、5 张 Flow v2 本地状态表、6 复合索引与启�
 2. 真实 `sing-box 1.14.3` 驱动下：0 分组 0 `clash_mode` 本地配置回报 `hasGroups: false`、`modeList: ["Rule"]`；自定义 `CN / Gaming` `clash_mode` + `selector` 分组配置回报 `hasGroups: true`、`modeList` 包含自定义模式并支持大小写无关热切为规范大小写；切回内置 `SubscriptionProfile` 自动回退标准模式并完成 `Global -> Direct -> Rule` 切换。
 3. 远程 URL 配置支持 Basic-Auth 脱敏入 Vault、离线缓存校验、手动/定时 SHA-256 差异热重载与删除联动清理；`组` 折叠延迟点阵、`连接` 多维检索与实时速率、`日志` 暂停冻结高亮导出及 `工具` RFC 5389 STUN 检测全部通过全量测试与多视口校验。
 4. 监听端口冲突与内核缺失均返回结构化引导而不崩溃；模拟主进程异常退出或残留备份快照冷启动后，系统代理完整恢复至原始状态并移除备份快照。
+
+### v1.1.0 与 v2 架构演进补充
+- 支持对齐官方 SFW 习惯的内置订阅配置解耦快照机制：支持手动刷新快照与可配置自动更新周期，使节点池草稿编辑不意外污染当前运行中的本机代理配置。
+- 从固定快照编译 Sidecar 配置时同步提取出站节点敏感凭据注入日志与校验脱敏列表，避免明文密码或 UUID 在校验报错或内核日志中泄漏。
 
 ## 业务状态流转闭环
 
