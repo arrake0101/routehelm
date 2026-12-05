@@ -709,7 +709,8 @@ func readGatewayMetadata(path string) (magpieCandidate, bool) {
 }
 
 func isMagpieProcessName(name string) bool {
-	base := strings.ToLower(strings.TrimSpace(filepath.Base(name)))
+	normalized := strings.ReplaceAll(strings.TrimSpace(name), "\\", "/")
+	base := strings.ToLower(filepath.Base(normalized))
 	base = strings.TrimSuffix(base, ".exe")
 	switch base {
 	case "magpie", "magpie-ai", "magpie-gateway", "magpie-server":
