@@ -143,12 +143,6 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Install Wails v3 CLI
-        shell: bash
-        run: |
-          go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-
       - name: Install Linux GTK4 & WebKitGTK 6.0 dependencies
         if: runner.os == 'Linux'
         run: |
@@ -160,6 +154,12 @@ jobs:
             libwebkitgtk-6.0-dev \
             libfuse2 \
             file
+
+      - name: Install Wails v3 CLI
+        shell: bash
+        run: |
+          go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Align manifest versions with release tag (${{ needs.prepare-release.outputs.version }})
         shell: bash
